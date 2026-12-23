@@ -21,7 +21,7 @@ fn passed_on_under_a_landing_pad(argument: Expr) -> FunctionIr {
     let returned = |at: u64| Stmt {
         at: Some(at),
         kind: StmtKind::Ret {
-            released: None,
+            instruction: None,
             value: Expr::number(0),
         },
     };

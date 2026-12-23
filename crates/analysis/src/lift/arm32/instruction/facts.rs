@@ -2,7 +2,7 @@
 //! only need to know that.
 
 use super::{
-    Address, Alu, Amount, Coprocessor, Index, Instruction, Offset, Op, Operand, PC, SP, Shift,
+    Address, Alu, Amount, Coprocessor, Index, Instruction, LR, Offset, Op, Operand, PC, SP, Shift,
     float, media,
 };
 
@@ -301,6 +301,40 @@ impl Instruction {
             && !matches!(self.op, Op::Call { .. } | Op::CallRegister { .. })
     }
 
+    /// Whether the instruction goes back to the caller where it runs: through the link
+    /// register, or through a word that comes off the stack, by a load that moves the
+    /// stack pointer past it or that brings the stack pointer back too.
+    pub fn returns(&self) -> bool {
+        match self.op {
+            Op::BranchRegister { m: LR }
+            | Op::Move {
+                inverted: false,
+                d: PC,
+                operand:
+                    Operand::Register {
+                        register: LR,
+                        shift: Shift::Left,
+                        amount: Amount::Constant(0),
+                    },
+                flags: false,
+            } => true,
+            Op::Transfer {
+                load: true,
+                t: PC,
+                address,
+                ..
+            } => address.base == SP && address.index == Index::Post,
+            Op::TransferMultiple {
+                load: true,
+                n,
+                list,
+                user: false,
+                ..
+            } => list >> PC != 0 && (n == SP || list >> SP & 1 != 0),
+            _ => false,
+        }
+    }
+
     /// What the instruction adds to the register, when it is a constant and
     /// all that the register gets.
     pub(in crate::lift) fn adds_to(&self, register: u8) -> Option<i64> {
@@ -339,9 +373,10 @@ impl Instruction {
                 base,
                 down,
                 writeback: true,
+                spare,
                 ..
             }) if base == register => {
-                let bytes = i64::from(count) * i64::from(first.bytes());
+                let bytes = float::transferred(first, count, spare);
                 Some(if down { -bytes } else { bytes })
             }
             _ => None,

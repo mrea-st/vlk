@@ -2,18 +2,7 @@ use super::{Image, NameSource, upsert};
 use vlk_base::target::Format;
 
 fn word(image: &Image, address: u64, offset: u64, width: u64) -> Option<u64> {
-    let address = address.checked_add(offset)?;
-    let section = image.section_at(address)?;
-    let (Some(end), Some(section_end)) = (
-        address.checked_add(width),
-        section.vaddr.checked_add(section.size),
-    ) else {
-        return None;
-    };
-    if !matches!(width, 4 | 8) || end > section_end {
-        return None;
-    }
-    super::image_reads::word(image, address, width)
+    super::image_reads::word(image, address.checked_add(offset)?, width)
 }
 
 fn string(image: &Image, address: u64, selector: bool) -> Option<String> {
@@ -105,10 +94,7 @@ fn methods(image: &mut Image, list: u64, owner: &str, kind: char) {
         let Some(selector) = string(image, name, true) else {
             continue;
         };
-        if !image
-            .section_at(implementation_address)
-            .is_some_and(|section| section.executable)
-        {
+        if !image.is_code(implementation_address) {
             continue;
         }
         upsert(

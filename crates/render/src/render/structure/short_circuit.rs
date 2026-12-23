@@ -5,7 +5,7 @@
 use rustc_hash::FxHashMap;
 
 use super::Node;
-use vlk_ir::ir::cfg::{Cfg, end_of_jumps};
+use vlk_ir::ir::cfg::{Cfg, JumpEnds};
 use vlk_ir::ir::{Cond, Expr, FunctionIr, Stmt, StmtKind};
 
 const MAX_TESTS: usize = 4;
@@ -189,6 +189,7 @@ pub(super) fn short_circuited(ir: &FunctionIr) -> Option<FunctionIr> {
     }
     let graph = Cfg::of(ir);
     let index = &graph.index;
+    let ends = JumpEnds::new(&ir.blocks, index);
     let mut entries: Vec<usize> = graph.predecessors.iter().map(Vec::len).collect();
     let mut joined: Option<FunctionIr> = None;
     let mut following: Vec<usize> = (1..=ir.blocks.len()).collect();
@@ -199,7 +200,7 @@ pub(super) fn short_circuited(ir: &FunctionIr) -> Option<FunctionIr> {
         let found = if taken_in[block] {
             None
         } else {
-            join(current, &entries, index, &following, block)
+            join(current, &entries, index, &ends, &following, block)
         };
         let Some((stmt, second)) = found else {
             block += 1;
@@ -272,6 +273,7 @@ fn join(
     ir: &FunctionIr,
     entries: &[usize],
     index: &FxHashMap<u64, usize>,
+    ends: &JumpEnds,
     following: &[usize],
     block: usize,
 ) -> Option<(Stmt, usize)> {
@@ -280,7 +282,7 @@ fn join(
     let next = following[block];
     let fallthrough = starts(next)?;
     let position = |start: u64| index.get(&start).copied();
-    let same = |one: u64, other: u64| same_place(ir, index, one, other);
+    let same = |one: u64, other: u64| same_place(ir, index, ends, one, other);
     let first_test = || (first, lhs.clone(), rhs.clone());
     for second in [Some(next), position(taken)].into_iter().flatten() {
         let candidate = &ir.blocks[second];
@@ -336,11 +338,14 @@ fn join(
 
 /// Whether going to `one` does what going to `other` does: they lead to
 /// the same block, or to blocks that only return the same value.
-fn same_place(ir: &FunctionIr, index: &FxHashMap<u64, usize>, one: u64, other: u64) -> bool {
-    let (one, other) = (
-        end_of_jumps(&ir.blocks, index, one),
-        end_of_jumps(&ir.blocks, index, other),
-    );
+fn same_place(
+    ir: &FunctionIr,
+    index: &FxHashMap<u64, usize>,
+    ends: &JumpEnds,
+    one: u64,
+    other: u64,
+) -> bool {
+    let (one, other) = (ends.of(one), ends.of(other));
     if one == other {
         return true;
     }

@@ -116,6 +116,28 @@ fn words(words: &[u32]) -> Vec<u8> {
 }
 
 #[test]
+fn a_write_of_half_a_register_leaves_the_flags_the_whole_one_they_compare() {
+    // seta al; movzx eax, al; ret
+    let above = [0x0f, 0x97, 0xc0, 0x0f, 0xb6, 0xc0, 0xc3];
+    // cmp rdi, 1000; lea edi, [rdi - 7]
+    let borrowing = [0x48, 0x81, 0xff, 0xe8, 0x03, 0, 0, 0x8d, 0x7f, 0xf9];
+    // cmp rax, 5; lea eax, [rax]
+    let copying = [0x48, 0x83, 0xf8, 0x05, 0x8d, 0x00];
+    for (code, register, value, expected) in [
+        (&borrowing[..], 7, 3, 0),
+        (&borrowing, 7, 1001, 1),
+        (&copying, 0, 1 << 32, 1),
+        (&copying, 0, 5, 0),
+    ] {
+        assert_eq!(
+            returns(Isa::X86_64, [code, &above].concat(), &[(register, value)]),
+            expected,
+            "{value:#x}"
+        );
+    }
+}
+
+#[test]
 fn x86_extensions_from_a_high_byte_read_that_byte() {
     let originals = [
         (0, 0xfedc_ba98_7654_3210),
@@ -1206,6 +1228,32 @@ fn x87_widens_and_rounds_the_floats_it_moves() {
 }
 
 #[test]
+fn frndint_rounds_as_the_control_word_says() {
+    // mov word [rsp - 8], control; fldcw [rsp - 8]; fld qword [rdi]; frndint;
+    // fstp qword [rsi]; ret
+    for (control, expected) in [
+        (0x037fu16, 2.0f64),
+        (0x077f, 2.0),
+        (0x0b7f, 3.0),
+        (0x0f7f, 2.0),
+    ] {
+        let [low, high] = control.to_le_bytes();
+        let code = vec![
+            0x66, 0xc7, 0x44, 0x24, 0xf8, low, high, 0xd9, 0x6c, 0x24, 0xf8, 0xdd, 0x07, 0xd9,
+            0xfc, 0xdd, 0x1e, 0xc3,
+        ];
+        let memory = memory_after(
+            code,
+            &[(4, 0x8000), (7, 0x1000), (6, 0x2000)],
+            &[(0x1000, 2.5f64.to_bits())],
+        );
+        let stored =
+            std::array::from_fn(|at| memory.get(&(0x2000 + at as u64)).copied().unwrap_or(0));
+        assert_eq!(f64::from_le_bytes(stored), expected, "{control:x}");
+    }
+}
+
+#[test]
 fn an_x87_store_is_left_unmodeled_where_the_rounding_may_be_another() {
     let unmodeled = |code: &[u8]| {
         blocks(code.to_vec())
@@ -1272,6 +1320,40 @@ fn the_x87_status_word_holds_the_last_comparison_wherever_it_is_stored() {
             .iter()
             .any(|stmt| stmt.operands().into_iter().any(reads));
         assert!(stored, "{stmts:?}");
+    }
+}
+
+/// The low bit of the quotient stands in C1 until the next x87 instruction.
+#[test]
+fn the_x87_status_word_holds_the_quotient_of_a_remainder_just_taken() {
+    use vlk_arch::arch::x86::X87_STATUS;
+    // fldpi; fld1; fprem; then a wait, fxch or a jump to it before fnstsw ax; ret
+    for (between, others) in [
+        (&[][..], 0xb8ff_u64),
+        (&[0x9b], 0xb8ff),
+        (&[0xd9, 0xc9], 0xbaff),
+        (&[0x74, 0x00], 0xbaff),
+    ] {
+        let code = [
+            &[0xd9, 0xeb, 0xd9, 0xe8, 0xd9, 0xf8][..],
+            between,
+            &[0xdf, 0xe0, 0xc3],
+        ]
+        .concat();
+        let blocks = blocks(code);
+        let stored = blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .find_map(|stmt| match &stmt.kind {
+                StmtKind::Assign { value, .. }
+                    if vlk_ir::ir::visit::count_register(value, X87_STATUS) == 1 =>
+                {
+                    Some(format!("{value:?}"))
+                }
+                _ => None,
+            })
+            .expect("a stored status word");
+        assert!(stored.contains(&others.to_string()), "{stored}");
     }
 }
 
@@ -1923,7 +2005,9 @@ fn only_the_lift_for_a_run_notes_where_calls_and_returns_go() {
         for stmt in blocks.expect("lifts").iter().flat_map(|b| &b.stmts) {
             match &stmt.kind {
                 StmtKind::Call(call) => notes.push(call.next),
-                StmtKind::Ret { released, .. } => notes.push(released.map(u64::from)),
+                StmtKind::Ret { instruction, .. } => {
+                    notes.push(instruction.as_ref().map(|by| u64::from(by.released)));
+                }
                 StmtKind::Trap(trap) => {
                     notes.push((*trap == vlk_ir::ir::Trap::Breakpoint).then_some(3));
                 }
@@ -1941,4 +2025,132 @@ fn only_the_lift_for_a_run_notes_where_calls_and_returns_go() {
     // int3; ud2
     assert_eq!(notes(&[0xcc], true), [Some(3)]);
     assert_eq!(notes(&[0x0f, 0x0b], true), [None]);
+}
+
+#[test]
+fn the_lift_for_a_run_notes_where_a_return_finds_its_target() {
+    let targets = |isa, code: Vec<u8>| {
+        let len = code.len() as u64;
+        let program = vlk_program::program::Program::new(Image::from_code(isa, 0, code));
+        super::lift_for_execution(&program, 0, len, &FxHashSet::default())
+            .expect("lifts")
+            .into_iter()
+            .flat_map(|block| block.stmts)
+            .filter_map(|stmt| match stmt.kind {
+                StmtKind::Ret { instruction, .. } => Some(instruction.expect("noted").target),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let word = |code: u32| code.to_le_bytes().to_vec();
+    // ret; ret x5; retaa
+    for (code, target) in [
+        (0xd65f_03c0, Some(Expr::reg(30, 64))),
+        (0xd65f_00a0, Some(Expr::reg(5, 64))),
+        (0xd65f_0bff, None),
+    ] {
+        assert_eq!(targets(Isa::AArch64, word(code)), [target], "{code:#x}");
+    }
+    let from = |offset: i64| {
+        let address = Expr::bin(
+            vlk_ir::ir::BinOp::Add,
+            Expr::reg(13, 32),
+            Expr::number(offset as u64),
+        );
+        Some(Expr::Load {
+            addr: Box::new(super::arm32::low(address)),
+            width: 4,
+            signed: false,
+        })
+    };
+    for (code, target) in [
+        // bx lr
+        (0xe12f_ff1e, Some(Expr::reg(14, 32))),
+        // ldr pc, [sp], #8
+        (0xe49d_f008, from(-8)),
+        // pop {r4, pc}
+        (0xe8bd_8010, from(-4)),
+        // ldmib sp!, {r4, pc}
+        (0xe9bd_8010, from(0)),
+        // ldm sp, {r4, pc}
+        (0xe89d_8010, from(4)),
+        // ldm sp, {r4, sp, pc}
+        (0xe89d_a010, None),
+    ] {
+        assert_eq!(targets(Isa::Arm32, word(code)), [target], "{code:#x}");
+    }
+}
+
+#[test]
+fn an_address_beside_the_instruction_lies_in_the_segment_too() {
+    // mov rax, fs:[rip + 0x100]; ret, and lea with the same operand, which takes the
+    // offset alone.
+    for (opcode, expected) in [(0x8b, 0x55), (0x8d, 0x108)] {
+        let code = vec![0x64, 0x48, opcode, 0x05, 0, 1, 0, 0, 0xc3];
+        let registers = [(vlk_arch::arch::x86::FS_BASE, 0x1000)];
+        assert_eq!(
+            returns_with(Isa::X86_64, code, &registers, &[(0x1108, 0x55)]),
+            expected
+        );
+    }
+}
+
+#[test]
+fn landing_marks_of_either_width_change_nothing() {
+    for mark in [0xfa, 0xfb] {
+        // endbr64 or endbr32; mov eax, 1; ret
+        let code = vec![0xf3, 0x0f, 0x1e, mark, 0xb8, 1, 0, 0, 0, 0xc3];
+        assert_eq!(returns(Isa::X86_64, code.clone(), &[]), 1);
+        assert_eq!(returns(Isa::I386, code, &[]), 1);
+    }
+}
+
+#[test]
+fn an_exchange_of_a_register_with_itself_writes_it() {
+    let junk = 0xfeed_0000_0000_0000;
+    // xchg eax, eax; ret
+    let exchanged = vec![0x87, 0xc0, 0xc3];
+    assert_eq!(returns(Isa::X86_64, exchanged, &[(0, junk | 10)]), 10);
+    // cmpxchg eax, ecx; sete dl; movzx edx, dl; shl rdx, 32; or rax, rdx; ret
+    let compared = vec![
+        0x0f, 0xb1, 0xc8, 0x0f, 0x94, 0xc2, 0x0f, 0xb6, 0xd2, 0x48, 0xc1, 0xe2, 0x20, 0x48, 0x09,
+        0xd0, 0xc3,
+    ];
+    assert_eq!(
+        returns(Isa::X86_64, compared, &[(0, junk | 5), (1, 9)]),
+        1 << 32 | 9
+    );
+}
+
+#[test]
+fn a_system_call_keeps_the_wide_registers() {
+    // vmovdqa64 zmm16, zmm0; syscall or call rax; vmovdqa64 zmm0, zmm16; ret
+    let lost = |call: [u8; 2]| {
+        let code = [
+            &[0x62, 0xe1, 0xfd, 0x48, 0x6f, 0xc0][..],
+            &call,
+            &[0x62, 0xb1, 0xfd, 0x48, 0x6f, 0xc0, 0xc3],
+        ]
+        .concat();
+        let undefined = Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new());
+        blocks(code)
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .any(|stmt| matches!(&stmt.kind, StmtKind::Assign { value, .. } if *value == undefined))
+    };
+    assert!(!lost([0x0f, 0x05]));
+    assert!(lost([0xff, 0xd0]));
+}
+
+#[test]
+fn an_i386_offset_in_a_segment_may_lie_below_its_base() {
+    let base = (vlk_arch::arch::x86::GS_BASE, 0x1000);
+    // mov eax, gs:[0xfffffffc]; ret, and mov eax, gs:[eax]; ret
+    for (code, offset) in [
+        (vec![0x65, 0xa1, 0xfc, 0xff, 0xff, 0xff, 0xc3], 0),
+        (vec![0x65, 0x8b, 0x00, 0xc3], 0xffff_fffc),
+    ] {
+        let read = returns_with(Isa::I386, code, &[base, (0, offset)], &[(0xffc, 0x55)]);
+        assert_eq!(read as u32, 0x55);
+    }
 }

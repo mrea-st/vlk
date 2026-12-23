@@ -45,12 +45,10 @@ fn whole_binary_c_and_navigation_are_identical_across_thread_limits() {
         assert_eq!(one.stdout, many.stdout, "{fixture}");
         assert!(!one.stdout.is_empty(), "{fixture}");
 
-        // The functions printed together call each other as their printed
-        // definitions declare.
         let mut binary = Binary::open(&common::fixtures_dir().join(fixture)).unwrap();
         let addresses: Vec<_> = binary.image().functions.keys().copied().collect();
         let units: Vec<_> = binary
-            .decompile_program(&addresses, None)
+            .decompile_many(&addresses, None)
             .unwrap()
             .into_iter()
             .flatten()
@@ -67,6 +65,30 @@ fn whole_binary_c_and_navigation_are_identical_across_thread_limits() {
         assert_eq!(one.status.code(), many.status.code(), "{fixture}");
         assert_eq!(one.stderr, many.stderr, "{fixture}");
         assert_eq!(one.stdout, many.stdout, "{fixture}");
+    }
+}
+
+/// A call passes what the definition of its callee declares whether that is printed too,
+/// or not.
+#[test]
+fn a_whole_program_holds_each_function_as_it_is_printed_alone() {
+    for fixture in [
+        "calls_a64.elf",
+        "metrics/struct_calls.x86_64.O2.stripped.elf",
+        "metrics/struct_calls.aarch64.O2.stripped.elf",
+        "metrics/l0_arith.i386.O2.debug.elf",
+    ] {
+        let mut binary = Binary::open(&common::fixtures_dir().join(fixture)).unwrap();
+        let alone: Vec<_> = binary
+            .code_functions()
+            .into_iter()
+            .filter_map(|address| binary.decompile_unit(address, None).ok())
+            .collect();
+        assert_eq!(
+            String::from_utf8(cli(fixture, 4, "--decompile", &["*"]).stdout).unwrap(),
+            vlk::render::join(&alone),
+            "{fixture}"
+        );
     }
 }
 
@@ -138,9 +160,9 @@ fn a_program_prints_each_function_alike_whatever_the_order_it_is_asked_in() {
         let addresses: Vec<_> = forward.image().functions.keys().copied().collect();
         let mut reversed = addresses.clone();
         reversed.reverse();
-        let first = forward.decompile_program(&addresses, None).unwrap();
+        let first = forward.decompile_many(&addresses, None).unwrap();
         let mut backward = Binary::open(&path).unwrap();
-        let mut second = backward.decompile_program(&reversed, None).unwrap();
+        let mut second = backward.decompile_many(&reversed, None).unwrap();
         second.reverse();
         for ((address, one), other) in addresses.iter().zip(first).zip(second) {
             assert_eq!(
@@ -395,7 +417,7 @@ fn a_printed_program_tests_a_narrow_result_of_its_own_function_in_place() {
     let mut binary = Binary::open(&common::fixtures_dir().join("rust_probe")).unwrap();
     let addresses: Vec<_> = binary.image().functions.keys().copied().collect();
     let units: Vec<_> = binary
-        .decompile_program(&addresses, None)
+        .decompile_many(&addresses, None)
         .unwrap()
         .into_iter()
         .flatten()

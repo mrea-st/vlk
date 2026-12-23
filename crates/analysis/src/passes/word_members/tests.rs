@@ -90,7 +90,7 @@ fn a_member_is_read_with_its_sign() {
         (shifted(extended(word(), 8), 56), Some((3, 1))),
         (shifted(extended(upper, 4), 24), Some((3, 1))),
         (extended(word(), 2), None),
-        (shifted(extended(word(), 4), 16), None),
+        (shifted(extended(word(), 8), 48), None),
     ] {
         let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(value.clone())]);
         let variables = split(&mut ir, 7, 8, &PLACES);
@@ -100,6 +100,29 @@ fn a_member_is_read_with_its_sign() {
         });
         assert_eq!(ir.blocks[0].stmts.last(), Some(&Stmt::ret(expected)));
     }
+    // The upper half of a member is read from that member.
+    let half = |word| Stmt::ret(shifted(extended(word, 4), 16));
+    let mut ir = FunctionIr::single_block(Isa::X86_64, vec![half(word())]);
+    let variables = split(&mut ir, 7, 8, &PLACES).expect("a whole member is read");
+    assert_eq!(
+        ir.blocks[0].stmts.last(),
+        Some(&half(Expr::reg(variables[0], 64)))
+    );
+}
+
+#[test]
+fn a_member_shifted_down_in_a_word_leaves_the_bits_above_it_clear() {
+    let extended = |value, width| Expr::SignExtend {
+        value: Box::new(value),
+        width,
+    };
+    let upper = Expr::bin(BinOp::Shr, Expr::reg(7, 64), Expr::number(32));
+    let value = Expr::op(BinOp::Sar, 32, extended(upper, 4), Expr::number(24));
+    let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(value)]);
+    let variables = split(&mut ir, 7, 8, &PLACES).expect("a whole member is read");
+    let member = extended(Expr::reg(variables[3], 64), 1);
+    let expected = Expr::bin(BinOp::And, member, Expr::number(0xffff_ffff));
+    assert_eq!(ir.blocks[0].stmts.last(), Some(&Stmt::ret(expected)));
 }
 
 #[test]
@@ -108,4 +131,37 @@ fn a_read_across_members_keeps_the_word() {
     let mut split_ir = ir.clone();
     assert_eq!(split(&mut split_ir, 7, 8, &PLACES), None);
     assert_eq!(split_ir.blocks[0].stmts, ir.blocks[0].stmts);
+}
+
+#[test]
+fn a_copy_of_the_word_is_read_a_member_at_a_time() {
+    use vlk_types::types::{CType, Param};
+    let copy = 40;
+    let mut ir = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![
+            Stmt::assign(
+                RegRef {
+                    index: copy,
+                    width: 64,
+                },
+                Expr::reg(7, 64),
+            ),
+            Stmt::ret(Expr::bin(
+                BinOp::And,
+                Expr::reg(copy, 64),
+                Expr::number(0xffff_ffff),
+            )),
+        ],
+    );
+    ir.params = vec![Param {
+        index: 7,
+        name: "a0".to_owned(),
+        ty: CType::U64,
+    }];
+    ir.variable_registers.insert(copy, 7);
+    let variables = split(&mut ir, 7, 8, &PLACES).expect("a whole member is read");
+    let stmts = &ir.blocks[0].stmts;
+    assert_eq!(stmts.len(), PLACES.len() + 1);
+    assert_eq!(stmts.last(), Some(&Stmt::ret(Expr::reg(variables[0], 32))));
 }

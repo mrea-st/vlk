@@ -149,7 +149,7 @@ pub(super) trait Domain: Values {
     }
 
     fn argument(&mut self, index: usize) -> Result<u64, Self::Error> {
-        let bits = u32::from(vlk_arch::arch::pointer_bytes(self.image().isa)) * 8;
+        let bits = u32::from(vlk_arch::arch::pointer_bits(self.image().isa));
         let value = self.parameter(index, bits)?;
         self.resolve(&value)
     }

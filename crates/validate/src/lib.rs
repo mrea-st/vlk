@@ -324,6 +324,17 @@ fn spills(ir: &FunctionIr) -> Option<(i64, i64)> {
     }
 }
 
+/// The bytes past the stack pointer on entry that hold the function's stack arguments.
+fn own_arguments(ir: &FunctionIr) -> Option<(i64, i64)> {
+    let start = ir.stack_params.iter().map(|param| param.offset).min()?;
+    let end = ir.stack_params.iter().map(|param| {
+        param
+            .offset
+            .saturating_add(i64::try_from(param.size).unwrap_or(i64::MAX))
+    });
+    end.max().filter(|&end| start < end).map(|end| (start, end))
+}
+
 /// The low bits of the returned value the return type keeps, and whether it is a signed
 /// integer; none for `void`.
 fn returned(ir: &FunctionIr) -> Option<(u32, bool)> {
@@ -404,6 +415,7 @@ struct Meaning<'f> {
     parameters: BTreeSet<u16>,
     variadic: bool,
     spills: Option<(i64, i64)>,
+    own_arguments: Option<(i64, i64)>,
     returned: Option<(u32, bool)>,
 }
 
@@ -420,6 +432,7 @@ impl<'f> Meaning<'f> {
             parameters: ir.params.iter().map(|param| param.index).collect(),
             variadic: ir.variadic,
             spills: spills(ir),
+            own_arguments: own_arguments(ir),
             returned: returned(ir),
         }
     }
@@ -841,10 +854,11 @@ fn whole(
         frame_disputed,
         landing_pads: original.landing_pads.clone(),
         spills: spills(original),
+        own_arguments: private_frame.and_then(|_| own_arguments(original)),
         unreached: BTreeSet::new(),
         first: None,
         separated: None,
-        narrow_stack: (pointer_bits(original.isa) == 32).then_some(sp),
+        narrow_stack: (vlk_arch::arch::pointer_bits(original.isa) == 32).then_some(sp),
         big_endian: original.big_endian,
         stack_entries: (sp, stack_entries),
         private_frame,
@@ -867,6 +881,7 @@ fn whole(
         narrowed: narrowed(original, ir, boundary),
         compared: compared(original, boundary),
         addressed_saves: boundary.returns.addressed_saves,
+        own_return: boundary.returns.own_return,
         faulting_division: ZeroDivisor::of(original.isa) == ZeroDivisor::Faults
             && before
                 .iter()
@@ -1038,7 +1053,10 @@ fn record(
             }
             continue;
         }
-        let mut state = Block::new((pointer_bits(ir.isa), ir.big_endian));
+        let mut state = Block::new((
+            u32::from(vlk_arch::arch::pointer_bits(ir.isa)),
+            ir.big_endian,
+        ));
         for (old, new) in original.stmts.iter().zip(&block.stmts) {
             state.rewrite(site, application, old, new);
             state.advance(new);
@@ -1191,10 +1209,6 @@ fn divides(expr: &Expr) -> bool {
     ) || vlk_ir::ir::visit::children(expr).into_iter().any(divides)
 }
 
-fn pointer_bits(isa: vlk_base::target::Isa) -> u32 {
-    u32::from(vlk_arch::arch::pointer_bytes(isa)) * 8
-}
-
 /// What a statement makes observable: values at the bits it keeps, or the
 /// truth of the condition it branches on.
 enum Effect<'s> {
@@ -1262,7 +1276,9 @@ pub(crate) fn modeled(op: Operation) -> bool {
         | Operation::FloatNegate(_)
         | Operation::FloatAbs(_)
         | Operation::FloatMulAdd(_)
+        | Operation::FloatScale(_)
         | Operation::FloatExtreme { .. }
+        | Operation::ReciprocalStep { .. }
         | Operation::FloatEqual(_)
         | Operation::FloatLess(_)
         | Operation::FloatLessEqual(_)
@@ -1298,7 +1314,10 @@ pub(crate) fn modeled(op: Operation) -> bool {
         | Operation::RoundExtended(_)
         | Operation::FloatQuiet(_)
         | Operation::ReciprocalEstimate { .. } => true,
-        Operation::Extended(op) => !matches!(op, ExtendedOp::Significand(_) | ExtendedOp::Top(_)),
+        Operation::Extended(op) => !matches!(
+            op,
+            ExtendedOp::Significand(_) | ExtendedOp::Top(_) | ExtendedOp::RemainderStatus { .. }
+        ),
         Operation::MultiplyAddPairs
         | Operation::Results
         | Operation::LongDouble
@@ -1521,8 +1540,6 @@ impl Script {
 
     /// The definitions and free symbols `texts` refer to, through the bodies the Horn
     /// clauses take where `horn`.
-    /// The definitions `texts` use, directly or through other definitions,
-    /// and the free symbols among what they all read.
     fn reached<'a>(
         &'a self,
         texts: &[&'a str],

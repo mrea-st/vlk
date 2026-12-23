@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use super::{Value, constant, memory_value, memory_value_resolved};
-use vlk_ir::ir::{BinOp, Expr, ExtendedOp, LaneOp, Operation, Rounding};
+use vlk_ir::ir::{BinOp, Estimated, Expr, ExtendedOp, LaneOp, Operation, Rounding};
 use vlk_types::types::Precision;
 
 struct Random(u64);
@@ -77,7 +77,7 @@ const BINARY: [BinOp; 15] = [
     BinOp::ModU,
 ];
 
-const LANES: [LaneOp; 25] = [
+const LANES: [LaneOp; 27] = [
     LaneOp::Add,
     LaneOp::Sub,
     LaneOp::Mul,
@@ -102,6 +102,8 @@ const LANES: [LaneOp; 25] = [
     LaneOp::Average,
     LaneOp::MulHighSigned,
     LaneOp::MulHighUnsigned,
+    LaneOp::MulCarryless,
+    LaneOp::MulHighCarryless,
     LaneOp::CountLeadingZeros,
 ];
 
@@ -412,17 +414,23 @@ fn loads_agree_with_the_interpreter() {
     let words: Vec<(u64, u64)> = (0..33)
         .map(|word| (START + 8 * word, random.next()))
         .collect();
-    let mut memory = "((as const (Array (_ BitVec 64) (_ BitVec 8))) #x00)".to_owned();
-    for (address, word) in &words {
-        for (at, byte) in (*address..).zip(word.to_le_bytes()) {
-            memory = format!("(store {memory} {} #x{byte:02x})", constant(at));
+    let orders = [
+        (false, "little", u64::to_le_bytes as fn(u64) -> [u8; 8]),
+        (true, "big", u64::to_be_bytes),
+    ];
+    for (_, name, bytes) in orders {
+        let mut memory = "((as const (Array (_ BitVec 64) (_ BitVec 8))) #x00)".to_owned();
+        for &(address, word) in &words {
+            for (at, byte) in (address..).zip(bytes(word)) {
+                memory = format!("(store {memory} {} #x{byte:02x})", constant(at));
+            }
         }
+        writeln!(
+            solver.stdin,
+            "(define-fun {name} () (Array (_ BitVec 64) (_ BitVec 8)) {memory})"
+        )
+        .expect("write the memory");
     }
-    writeln!(
-        solver.stdin,
-        "(define-fun known () (Array (_ BitVec 64) (_ BitVec 8)) {memory})"
-    )
-    .expect("write the memory");
     let load = |random: &mut Random, address: Expr| Expr::Load {
         addr: Box::new(Expr::unfolded(
             BinOp::Add,
@@ -447,7 +455,7 @@ fn loads_agree_with_the_interpreter() {
             .iter()
             .map(|&(index, value)| (index, constant(value)))
             .collect();
-        for big_endian in [false, true] {
+        for (big_endian, name, _) in orders {
             let mut ir = vlk_ir::ir::FunctionIr::single_block(
                 vlk_base::target::Isa::X86_64,
                 vec![vlk_ir::ir::Stmt::ret(expr.clone())],
@@ -463,7 +471,7 @@ fn loads_agree_with_the_interpreter() {
                 panic!("{expr:?} is not run");
             };
             let translated =
-                memory_value_resolved(&expr, &named, "known", (64, big_endian), &|_| None, &[]);
+                memory_value_resolved(&expr, &named, name, (64, big_endian), &|_| None, &[]);
             assert_eq!(
                 solver.computed(&expr, &translated),
                 Some(value),
@@ -574,6 +582,36 @@ const EXTENDED_EXPONENTS: [u64; 16] = [
     0x407f, 0x43fe, 0x7fff,
 ];
 
+/// Powers of two: none, past every range, near the ends of singles and doubles, no integer.
+const SCALE_EDGES: [f64; 11] = [
+    f64::NAN,
+    f64::INFINITY,
+    f64::NEG_INFINITY,
+    f64::MAX,
+    -1e30,
+    0.0,
+    -0.1,
+    2.9,
+    -148.5,
+    -1073.0,
+    1023.0,
+];
+
+/// Factors whose product is no number, passes the range of singles or doubles, or is near
+/// what a step subtracts it from.
+const STEP_EDGES: [f64; 10] = [
+    0.0,
+    -0.0,
+    f64::INFINITY,
+    f64::NEG_INFINITY,
+    f64::MAX,
+    -1.5,
+    2.0,
+    0.999_999_9,
+    1.732_050_8,
+    f64::MIN_POSITIVE,
+];
+
 /// Operations on constants, at the edges of their domains: what the IR folds them to
 /// is what the translation computes. The operations on tables of halves, which nested
 /// random expressions reach seldom, are compared on random arguments too.
@@ -669,6 +707,38 @@ fn constant_operations_agree_with_the_interpreter() {
                 applications.push((op, args));
             }
         }
+        for square_root in [false, true] {
+            let op = Operation::ReciprocalStep {
+                precision,
+                square_root,
+            };
+            for a in STEP_EDGES {
+                for b in STEP_EDGES {
+                    applications.push((op, vec![encode(a), encode(b)]));
+                }
+            }
+        }
+        for mode in [
+            Rounding::NearestEven,
+            Rounding::TowardZero,
+            Rounding::Down,
+            Rounding::Up,
+        ] {
+            let op = Operation::FloatScale(precision).rounded(mode);
+            for a in [
+                0.0,
+                -0.1,
+                1.5,
+                f64::INFINITY,
+                f64::MAX,
+                f64::MIN_POSITIVE,
+                f64::NAN,
+            ] {
+                for b in SCALE_EDGES {
+                    applications.push((op, vec![encode(a), encode(b)]));
+                }
+            }
+        }
         for op in float_to_int_operations(precision) {
             for number in FLOAT_TO_INT_EDGES {
                 applications.push((op, vec![encode(number)]));
@@ -751,7 +821,16 @@ fn constant_operations_agree_with_the_interpreter() {
     operations.push(Operation::SumAbsoluteDifferences);
     for precision in [Precision::Single, Precision::Double] {
         operations.push(Operation::HalfToFloat(precision));
-        operations.push(Operation::FloatToHalf(precision));
+        operations.extend(
+            [
+                Rounding::NearestEven,
+                Rounding::NearestAway,
+                Rounding::TowardZero,
+                Rounding::Down,
+                Rounding::Up,
+            ]
+            .map(|rounding| Operation::FloatToHalf(precision).rounded(rounding)),
+        );
         for quiet in [false, true] {
             operations.push(Operation::ExtendSignificand {
                 from: precision,
@@ -763,8 +842,12 @@ fn constant_operations_agree_with_the_interpreter() {
         operations.push(Operation::FloatQuiet(precision));
     }
     for square_root in [false, true] {
-        for float in [false, true] {
-            operations.push(Operation::ReciprocalEstimate { square_root, float });
+        for of in [
+            Estimated::Fraction,
+            Estimated::Single { flushed: true },
+            Estimated::Single { flushed: false },
+        ] {
+            operations.push(Operation::ReciprocalEstimate { square_root, of });
         }
     }
     for bits in [8, 16, 32, 64] {
@@ -785,7 +868,7 @@ fn constant_operations_agree_with_the_interpreter() {
     }
     // Zeros, infinities, NaNs, subnormals and the ends of the half range, as
     // halves, singles and doubles.
-    const FLOAT_EDGES: [u64; 24] = [
+    const FLOAT_EDGES: [u64; 34] = [
         0,
         1,
         0x3ff,
@@ -806,16 +889,27 @@ fn constant_operations_agree_with_the_interpreter() {
         0x7fc0_0001,
         0x3fff_ffff,
         0x4000_0000,
+        0x001f_ffff,
+        0x0020_0000,
+        0x8040_0000,
+        0x7e80_0000,
+        0xfe7f_ffff,
+        0x7f7f_ffff,
         0x7ff0_0000_0000_0001,
         0xfff0_0000_0000_0000,
         0x40ef_fc00_0000_0000,
         0x3e70_0000_0000_0000,
+        0x0000_0000_0000_0001,
+        0x8000_0000_0000_0001,
+        0xffef_ffff_ffff_ffff,
+        0xff7f_ffff,
     ];
     for op in operations {
         let float = matches!(
             op,
             Operation::HalfToFloat(_)
                 | Operation::FloatToHalf(_)
+                | Operation::Rounded { .. }
                 | Operation::ExtendSignificand { .. }
                 | Operation::ExtendTop(_)
                 | Operation::FloatQuiet(_)

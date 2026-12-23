@@ -11,7 +11,7 @@ use super::{EntryRead, InlineFunction, Rendered, SegmentBaseRead};
 mod definition;
 mod printed;
 
-pub(super) use definition::{Definition, Definitions, held};
+pub(super) use definition::{Definition, Definitions, Signature, held, returned_alike};
 pub use printed::Printed;
 
 const START: &str = "/* vlk prelude */\n";
@@ -47,6 +47,8 @@ pub struct Unit {
 pub(super) struct Prototype {
     definition: Definition,
     pub(super) params: Vec<CType>,
+    /// How many arguments it takes, where it takes no more than it names.
+    pub(super) takes: Option<usize>,
     pub(super) ret: CType,
 }
 
@@ -61,6 +63,7 @@ impl Prototype {
             definition: Definition::helper(format!("{signature};"))
                 .holding([ret])
                 .taking(&params),
+            takes: Some(params.len()),
             params,
             ret: ret.clone(),
         }
@@ -106,16 +109,20 @@ impl Unit {
         }
     }
 
-    /// Notes what declares the function `name`, which `heading` opens.
+    /// Notes what declares the function `name`, which `heading` opens and which takes more
+    /// than `params` where it is `variadic`.
     pub(super) fn declared_by<'a>(
         &mut self,
         name: String,
         heading: &str,
         ret: &CType,
         params: impl IntoIterator<Item = &'a CType>,
+        variadic: bool,
     ) {
         let signature = heading.trim_end().trim_end_matches(" {");
-        self.prototype = Some((name, Prototype::new(signature, ret, params)));
+        let mut prototype = Prototype::new(signature, ret, params);
+        prototype.takes = prototype.takes.filter(|_| !variadic);
+        self.prototype = Some((name, prototype));
     }
 
     /// Puts `comments` before the function.
@@ -201,9 +208,11 @@ pub fn joined<'u>(units: impl IntoIterator<Item = &'u Unit>) -> Joined {
     let functions = units
         .iter()
         .map(|unit| {
-            let written = unit
-                .open
-                .closed(globals.written(&unit.globals, &unit.code), &prototypes);
+            let written = unit.open.closed(
+                globals.written(&unit.globals, &unit.code),
+                &unit.definitions.signatures(),
+                &prototypes,
+            );
             let written = match &unit.origins {
                 Some(origins) => super::lines::with_addresses(&written, origins),
                 None => written,
@@ -213,6 +222,10 @@ pub fn joined<'u>(units: impl IntoIterator<Item = &'u Unit>) -> Joined {
         .collect();
     definitions.extend(globals.into_declarations());
     definitions.declare_as(&prototypes);
+    let quad = |text: &str| super::function::code_mentions(text, "_Float128");
+    if quad(&definitions.texts()) || units.iter().any(|unit| quad(&unit.code)) {
+        definitions.add(Definition::quad());
+    }
     let platform = units
         .first()
         .map_or_else(Platform::default, |unit| unit.platform);

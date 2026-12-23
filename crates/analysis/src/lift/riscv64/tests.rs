@@ -510,3 +510,28 @@ fn every_word_that_decodes_can_be_lifted() {
         }
     }
 }
+
+#[test]
+fn a_branch_to_itself_in_an_object_leaves_only_where_the_linker_fills_it() {
+    for (filled, target, leaves) in [
+        (false, None, false),
+        (true, None, true),
+        // A function whose jump to its own start has a relocation.
+        (true, Some(0), false),
+    ] {
+        let mut image = Image::from_code(Isa::RiscV64, 0, jal(0, 0).to_le_bytes().to_vec());
+        image.relocatable = true;
+        if filled {
+            image.relocated.fields.insert(0);
+        }
+        image.relocations.extend(target.map(|target| (0, target)));
+        let program = Program::new(image);
+        let blocks = crate::lift::lift(&program, 0, 4, &FxHashSet::default()).expect("a lift");
+        let last = blocks[0].stmts.last().map(|stmt| &stmt.kind);
+        if leaves {
+            assert!(matches!(last, Some(StmtKind::Ret { .. })), "{last:?}");
+        } else {
+            assert_eq!(last, Some(&StmtKind::Br { target: 0 }));
+        }
+    }
+}

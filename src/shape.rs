@@ -1,6 +1,4 @@
-use crate::ir::{BinOp, Call, Expr, FunctionIr, StmtKind};
-
-const TOKEN_LIMIT: usize = 128;
+use crate::ir::{BinOp, Call, Expr, FunctionIr, MachineInstruction, StmtKind};
 
 /// A digest of the operations of a function, without its registers, constants and addresses.
 #[must_use]
@@ -47,13 +45,9 @@ fn tokens(ir: &FunctionIr) -> Vec<String> {
                 StmtKind::Trap(_) => out.push("trap".to_owned()),
                 StmtKind::ExceptionReturn => out.push("eret".to_owned()),
                 StmtKind::Machine { instruction, .. } => {
-                    out.push(format!("machine:{instruction:?}"))
+                    out.push(format!("machine:{}", machine(*instruction)));
                 }
                 StmtKind::Unsupported { .. } => out.push("unsupported".to_owned()),
-            }
-            if out.len() >= TOKEN_LIMIT {
-                out.truncate(TOKEN_LIMIT);
-                return out;
             }
         }
     }
@@ -100,6 +94,23 @@ fn expr_tokens(expr: &Expr, out: &mut Vec<String>) {
     }
 }
 
+fn machine(instruction: MachineInstruction) -> String {
+    match instruction {
+        MachineInstruction::ArmSystem { register: _, write } => format!("ArmSystem:{write}"),
+        MachineInstruction::RiscvCsr {
+            register: _,
+            change,
+        } => format!("RiscvCsr:{change}"),
+        MachineInstruction::MipsFloatControl { register: _, write } => {
+            format!("MipsFloatControl:{write}")
+        }
+        MachineInstruction::ArmFloatSystem { register: _, write } => {
+            format!("ArmFloatSystem:{write}")
+        }
+        other => format!("{other:?}"),
+    }
+}
+
 fn operator(op: BinOp) -> &'static str {
     match op {
         BinOp::Add => "add",
@@ -131,4 +142,50 @@ fn hash(tokens: &[String]) -> String {
         value = value.wrapping_mul(0x0000_0100_0000_01b3);
     }
     format!("{value:016x}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::{RegRef, Stmt};
+
+    #[test]
+    fn functions_that_differ_only_at_their_end_have_different_hashes() {
+        let ending = |op: BinOp| {
+            let register = RegRef::new(0, 64);
+            let mut stmts: Vec<_> = (0..500)
+                .map(|value| Stmt::assign(register, Expr::number(value)))
+                .collect();
+            stmts.push(Stmt::ret(Expr::bin(op, Expr::reg(0, 64), Expr::number(1))));
+            FunctionIr::single_block(crate::target::Isa::AArch64, stmts)
+        };
+        assert_ne!(
+            shape_hash(&ending(BinOp::Add)),
+            shape_hash(&ending(BinOp::Xor))
+        );
+        assert_eq!(
+            shape_hash(&ending(BinOp::Add)),
+            shape_hash(&ending(BinOp::Add))
+        );
+    }
+
+    #[test]
+    fn a_machine_instruction_counts_without_the_register_it_names() {
+        let hash = |instruction| {
+            let machine = StmtKind::Machine {
+                instruction,
+                inputs: Vec::new(),
+                outputs: Vec::new(),
+            };
+            shape_hash(&FunctionIr::single_block(
+                crate::target::Isa::AArch64,
+                vec![machine.into()],
+            ))
+        };
+        let system = |register, write| hash(MachineInstruction::ArmSystem { register, write });
+        assert_eq!(system(0xde82, false), system(0xda20, false));
+        assert_ne!(system(0xde82, false), system(0xde82, true));
+        let barrier = |option| hash(MachineInstruction::ArmBarrier { kind: 0, option });
+        assert_ne!(barrier(11), barrier(15));
+    }
 }

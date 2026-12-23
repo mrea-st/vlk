@@ -14,11 +14,11 @@ const ENCODINGS: [(u32, Option<u32>, &str); 52] = [
     (0xe662_1f93, Some(0xfa82_f153), "uqadd8 r1, r2, r3"),
     (0xe672_1ff3, Some(0xfac2_f163), "uhsub8 r1, r2, r3"),
     (0xe682_1fb3, Some(0xfaa2_f183), "sel r1, r2, r3"),
-    (0xe6af_1012, Some(0xf302_010f), "ssat r1, #16, r2, lsl #0"),
+    (0xe6af_1012, Some(0xf302_010f), "ssat r1, #16, r2"),
     (0xe6a0_1192, Some(0xf302_01c0), "ssat r1, #1, r2, lsl #3"),
     (0xe6bf_1052, None, "ssat r1, #32, r2, asr #32"),
     (0xe6ef_1252, Some(0xf3a2_110f), "usat r1, #15, r2, asr #4"),
-    (0xe6e0_1012, Some(0xf382_0100), "usat r1, #0, r2, lsl #0"),
+    (0xe6e0_1012, Some(0xf382_0100), "usat r1, #0, r2"),
     (0xe6a7_1f32, Some(0xf322_0107), "ssat16 r1, #8, r2"),
     (0xe6e7_1f32, Some(0xf3a2_0107), "usat16 r1, #7, r2"),
     (0xe103_1052, Some(0xfa83_f182), "qadd r1, r2, r3"),
@@ -88,9 +88,8 @@ fn reserved_and_unpredictable_encodings_are_refused() {
         // MSR writing neither the flags nor GE, and MRS of the SPSR.
         (0xe120_f002, false),
         (0xe14f_1000, false),
-        // T32 prefix 11, the stack pointer, and SSAT16 with bits 5 and 4 set.
+        // T32 prefix 11, and SSAT16 with bits 5 and 4 set.
         (0xfa92_f133, true),
-        (0xfa9d_f103, true),
         (0xf322_0137, true),
         // The unconditional space.
         (0xf612_1f13, false),

@@ -1,7 +1,7 @@
 use super::arguments::{Argument, ParameterTypes, Parameters, arguments, declared_argument};
 use super::{
-    Call, Ctx, Expr, Stmt, StmtKind, identity_output, pointer_function, pointer_type, results,
-    return_type,
+    Call, Ctx, Expr, Stmt, StmtKind, called_slot, identity_output, pointer_function, pointer_type,
+    results, return_type,
 };
 use vlk_ir::ir::Passed;
 use vlk_types::types::CType;
@@ -25,12 +25,16 @@ fn callee_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
     } else {
         "uint64_t"
     };
+    let returned = || match results(call, ctx) {
+        Some(results) => super::super::results::type_name(results),
+        None if super::extended_outputs(call, ctx).is_some() => "long double".to_owned(),
+        None => word_type.to_owned(),
+    };
     match (through, target) {
         _ if convention.is_system_call() => "syscall".to_owned(),
-        (Some(Expr::Load { addr, width, .. }), _)
-            if *width == vlk_arch::arch::pointer_bytes(ctx.isa)
-                && let Expr::Const(slot, _) = addr.as_ref()
-                && let Some(name) = ctx.symbols.import_name(slot) =>
+        (Some(through), _)
+            if let Some(slot) = called_slot(through, ctx.isa)
+                && let Some(name) = ctx.symbols.import_name(&slot) =>
         {
             vlk_types::types::sanitize(name)
         }
@@ -59,8 +63,7 @@ fn callee_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
                 crate::render::expr::print_value_at(through, ctx, 64, false),
             )
             .text;
-            let returned = results(call, ctx)
-                .map_or_else(|| word_type.to_owned(), super::super::results::type_name);
+            let returned = returned();
             if text.contains(char::is_whitespace) {
                 format!("(({returned} (*)())({text}))")
             } else {
@@ -70,8 +73,7 @@ fn callee_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
         (None, Some(target)) => ctx.symbols.function_name(*target),
         (None, None) => format!(
             "(({} (*)())(uintptr_t){}())",
-            results(call, ctx)
-                .map_or_else(|| word_type.to_owned(), super::super::results::type_name),
+            returned(),
             ctx.call_outputs.dynamic_target
         ),
     }
@@ -93,10 +95,9 @@ pub(super) fn returns_word(call: &Stmt, ctx: &Ctx<'_>) -> bool {
         return false;
     }
     match (through, target) {
-        (Some(Expr::Load { addr, width, .. }), _)
-            if *width == vlk_arch::arch::pointer_bytes(ctx.isa)
-                && let Expr::Const(slot, _) = addr.as_ref()
-                && ctx.symbols.import_name(slot).is_some() =>
+        (Some(through), _)
+            if called_slot(through, ctx.isa)
+                .is_some_and(|slot| ctx.symbols.import_name(&slot).is_some()) =>
         {
             false
         }
@@ -120,25 +121,6 @@ fn selector<'a>(argument: Option<&Expr>, ctx: &'a Ctx<'_>) -> Option<&'a String>
 }
 
 const UNKNOWN_ARGUMENTS: &str = "/* unknown call arguments */";
-
-/// The address of the slot an import is called through, or that of the callee.
-pub(super) fn callee_address(call: &Stmt, ctx: &Ctx<'_>) -> Option<u64> {
-    match &call.kind {
-        StmtKind::Call(Call {
-            through: Some(Expr::Load { addr, width, .. }),
-            ..
-        }) if *width == vlk_arch::arch::pointer_bytes(ctx.isa) => match addr.as_ref() {
-            Expr::Const(slot, _) => Some(*slot),
-            _ => None,
-        },
-        StmtKind::Call(Call {
-            target,
-            through: None,
-            ..
-        }) => *target,
-        _ => None,
-    }
-}
 
 pub(in crate::render) fn expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
     let text = typed_expression(call, ctx);
@@ -189,9 +171,17 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
             recovered: super::composites::recovered(signature, ctx.ir),
             unread: false,
         };
-        let scalar = |value: &Expr, ty: &CType| match ty.precision() {
+        let scalar = |position: usize, value: &Expr, ty: &CType| match ty.precision() {
             Some(precision) => super::super::expr::float(value, precision, ctx).text,
-            None => declared_argument(value, ty, known, ctx).text,
+            None => {
+                let printed = declared_argument(value, ty, known, ctx);
+                let text = super::super::naming::whole(printed.text.clone());
+                if known.recovered && through.is_none() {
+                    super::open::argument(&callee, position, &printed, text, &ctx.opened)
+                } else {
+                    text
+                }
+            }
         };
         if let Some((_, arguments)) = super::composites::arguments(call, signature, &scalar, ctx) {
             ctx.taken.borrow_mut().insert(callee.clone());
@@ -203,7 +193,12 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
                 .entry(callee.clone())
                 .and_modify(|seen| *seen |= returns_used)
                 .or_insert(returns_used);
-            return format!("{callee}({})", whole(arguments));
+            let name = if known.recovered && through.is_none() {
+                super::open::callee(&callee, arguments.len(), returns_used, &ctx.opened)
+            } else {
+                callee
+            };
+            return format!("{name}({})", whole(arguments));
         }
     }
     let unknown_arguments = args.is_none() && ctx.isa == vlk_base::target::Isa::I386;
@@ -279,11 +274,9 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
             format: None,
             scans: false,
         });
-    let library = ctx
-        .symbols
-        .library_prototypes
-        .get(&callee)
-        .or(variadic.as_ref());
+    let library = ctx.symbols.library_prototypes.get(&callee);
+    let of_program = library.is_none() && variadic.is_some();
+    let library = library.or(variadic.as_ref());
     let unread = open.is_some() && promoted.is_none();
     // A callee whose declaration is known takes each argument as the type
     // it declares: an integer converts to its parameter's width as C
@@ -309,6 +302,7 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
             } else {
                 Some(prototype)
             },
+            recovered: of_program,
         }
     } else {
         Parameters::Unknown
@@ -329,7 +323,7 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
     }
     passed.resize_with(count, Argument::missing);
     if unread {
-        return format!("{callee}({})", open_arguments(&callee, &passed, ctx));
+        return open_call(&callee, &passed, returns_used, ctx);
     }
     // A list left as the frame object it is has a type of its own; where
     // `va_list` is a structure, no cast makes it one.
@@ -373,7 +367,7 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
     let callee = if let Some(ret) = unmatched {
         let ret = results(call, ctx).map_or_else(
             || ret.clone(),
-            |count| CType::Named(super::super::results::type_name(count)),
+            |results| CType::Named(super::super::results::type_name(results)),
         );
         let pointer = super::super::declaration(&ret, "(*)()");
         format!("/* unresolved call signature */ (({pointer}){callee})")
@@ -400,31 +394,34 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
     {
         let ordered = order
             .iter()
-            .map(|place| match place {
-                Passed::Argument(at) => passed[*at].text(ctx),
+            .enumerate()
+            .map(|(position, place)| match place {
+                Passed::Argument(at) => passed[*at].open_text(&callee, position, ctx),
                 Passed::Structure(ty, words) => {
                     super::composites::gathered(ty, &values[words.clone()], ctx)
                 }
             })
             .collect();
-        return format!("{callee}({})", whole(ordered));
+        let name = super::open::callee(&callee, order.len(), returns_used, &ctx.opened);
+        return format!("{name}({})", whole(ordered));
     }
-    let passed = if direct.is_some() && unmatched.is_none() {
-        open_arguments(&callee, &passed, ctx)
+    if direct.is_some() && unmatched.is_none() {
+        open_call(&callee, &passed, returns_used, ctx)
     } else {
-        written(&passed, ctx)
-    };
-    format!("{callee}({passed})")
+        format!("{callee}({})", written(&passed, ctx))
+    }
 }
 
-/// The arguments of a call to a function whose definition may type them.
-fn open_arguments(callee: &str, arguments: &[Argument<'_>], ctx: &Ctx<'_>) -> String {
+/// A call to a function whose definition may say what it takes and returns, which the call
+/// may `read`.
+fn open_call(callee: &str, arguments: &[Argument<'_>], read: bool, ctx: &Ctx<'_>) -> String {
+    let name = super::open::callee(callee, arguments.len(), read, &ctx.opened);
     let arguments: Vec<String> = arguments
         .iter()
         .enumerate()
         .map(|(position, argument)| argument.open_text(callee, position, ctx))
         .collect();
-    arguments.join(", ")
+    format!("{name}({})", arguments.join(", "))
 }
 
 fn written(arguments: &[Argument<'_>], ctx: &Ctx<'_>) -> String {

@@ -996,9 +996,20 @@ fn table_shift_and_aes_results_match_the_processor() {
         0x4ee2_4420, // sshl v0.2d, v1.2d, v2.2d
         0x4e22_4420, // sshl v0.16b, v1.16b, v2.16b
         0x6ea2_b420, // sqrdmulh v0.4s, v1.4s, v2.4s
+        0x5e62_b420, // sqdmulh h0, h1, h2
+        0x5ea2_b420, // sqdmulh s0, s1, s2
+        0x7e62_b420, // sqrdmulh h0, h1, h2
+        0x7ea2_b420, // sqrdmulh s0, s1, s2
+        0x5f52_c020, // sqdmulh h0, h1, v2.h[1]
+        0x5fa2_d020, // sqrdmulh s0, s1, v2.s[1]
         0x4f42_c020, // sqdmulh v0.8h, v1.8h, v2.h[0]
         0x0fa2_c820, // sqdmulh v0.2s, v1.2s, v2.s[3]
         0x4f42_d020, // sqrdmulh v0.8h, v1.8h, v2.h[0]
+        0x0ee2_e020, // pmull v0.1q, v1.1d, v2.1d
+        0x4ee0_e020, // pmull2 v0.1q, v1.2d, v0.2d
+        0x0e22_e020, // pmull v0.8h, v1.8b, v2.8b
+        0x4e22_e020, // pmull2 v0.8h, v1.16b, v2.16b
+        0x6e22_9c20, // pmul v0.16b, v1.16b, v2.16b
         0x4e82_9420, // sdot v0.4s, v1.16b, v2.16b
         0x6e82_9420, // udot v0.4s, v1.16b, v2.16b
         0x4f82_e020, // sdot v0.4s, v1.16b, v2.4b[0]
@@ -1018,6 +1029,8 @@ fn table_shift_and_aes_results_match_the_processor() {
                     0 => 0,
                     1 => u64::MAX,
                     2 => 0x807f_403f_201f_100f,
+                    3 => 0x8000_0000_8000_8000,
+                    4 => 0x8000_0000_8000_0000,
                     _ => hash(seed, half as u64),
                 };
             }
@@ -1043,9 +1056,87 @@ fn table_shift_and_aes_results_match_the_processor() {
     }
 }
 
+/// Conversions of halves, alone and in vectors, and what a compare of two decides.
 #[test]
-fn float_extremes_match_the_processor() {
+fn conversions_of_halves_match_the_processor() {
+    let page = Page::new();
+    let singles = |a: f32, b: f32| u64::from(a.to_bits()) | u64::from(b.to_bits()) << 32;
+    let values = [
+        0,
+        u64::MAX,
+        1.5f64.to_bits(),
+        (-2.5f64).to_bits(),
+        65504f64.to_bits(),
+        65520f64.to_bits(),
+        2f64.powi(-25).to_bits(),
+        (-1e-300f64).to_bits(),
+        f64::NEG_INFINITY.to_bits(),
+        0x7ff4_0000_0000_0001,
+        singles(1.5, -65519.0),
+        singles(65520.0, 2f32.powi(-14)),
+        singles(f32::INFINITY, 1e-7),
+        // Halves: numbers, the infinities, the least and signaling NaNs.
+        0x3e00_c100_7bff_0400,
+        0x7c00_fc00_0001_83ff,
+        0x7d01_fd01_7e01_8000,
+        2049,
+        65520,
+        -2049i64 as u64,
+        i64::MAX as u64,
+    ];
+    for words in [
+        &[0x1e23_c020][..],          // fcvt h0, s1
+        &[0x1e63_c020],              // fcvt h0, d1
+        &[0x1ee2_4020],              // fcvt s0, h1
+        &[0x1ee2_c020],              // fcvt d0, h1
+        &[0x0e21_6820],              // fcvtn v0.4h, v1.4s
+        &[0x4e21_6820],              // fcvtn2 v0.8h, v1.4s
+        &[0x0e21_7820],              // fcvtl v0.4s, v1.4h
+        &[0x4e21_7820],              // fcvtl2 v0.4s, v1.8h
+        &[0x1ee2_0020],              // scvtf h0, w1
+        &[0x9ee3_0020],              // ucvtf h0, x1
+        &[0x1ec2_f020],              // scvtf h0, w1, #4
+        &[0x1ef8_0020],              // fcvtzs w0, h1
+        &[0x9ef9_0020],              // fcvtzu x0, h1
+        &[0x1ee0_0020],              // fcvtns w0, h1
+        &[0x9ee5_0020],              // fcvtau x0, h1
+        &[0x1ed8_f420],              // fcvtzs w0, h1, #3
+        &[0x1ee1_2040, 0x1a9f_97e0], // fcmp h2, h1; cset w0, hi
+        &[0x1ee0_2028, 0x1a9f_57e0], // fcmp h1, #0.0; cset w0, mi
+    ] {
+        let ir = lift_words(&[words, &[RET]].concat()).expect("lifts");
+        assert!(unsupported(&ir).is_none(), "{words:08x?}: {}", ir.render());
+        for a in values {
+            for b in values {
+                let mut state = [0; 46];
+                state[0] = b;
+                state[1] = a;
+                state[VECTORS..VECTORS + 6].copy_from_slice(&[b, a, a, b, b, a]);
+                let registers = registers(&state);
+                assert!(page.run(words, &mut state), "{words:08x?}");
+                let (after, _) =
+                    eval::state_after(&ir, &super::setup(&registers)).expect("evaluation");
+                let v0 = vlk_arch::arch::aarch64::V0;
+                for (register, processor) in [
+                    (0, state[0]),
+                    (v0, state[VECTORS]),
+                    (v0 + 1, state[VECTORS + 1]),
+                ] {
+                    assert_eq!(
+                        after[&register], processor,
+                        "{words:08x?} of {a:#x} and {b:#x}, register {register}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn float_extremes_and_reciprocal_steps_match_the_processor() {
     const VALUES: [f64; 6] = [0.0, -0.0, 1.5, -2.0, f64::INFINITY, f64::NAN];
+    /// The largest number, whose product with another passes the range.
+    const LARGEST: [u64; 2] = [0x7fef_ffff_ffff_ffff, 0x7f7f_ffff_7f7f_ffff];
     /// Signaling NaNs, as a double and as two singles.
     const SIGNALING: [u64; 2] = [0x7ff4_0000_0000_0001, 0x7fa0_0001_ffa0_0001];
     let page = Page::new();
@@ -1054,9 +1145,11 @@ fn float_extremes_match_the_processor() {
     let values: Vec<u64> = doubles
         .into_iter()
         .chain(singles)
+        .chain(LARGEST)
         .chain(SIGNALING)
         .collect();
-    // fmax, fmin, fmaxnm and fminnm of d0, s0, v0.2d, v0.4s and v0.2s from v1 and v2.
+    // fmax, fmin, fmaxnm and fminnm of d0, s0, v0.2d, v0.4s and v0.2s from v1 and v2, then
+    // frecps and frsqrts.
     for word in [
         0x1e62_4820,
         0x1e62_5820,
@@ -1078,6 +1171,16 @@ fn float_extremes_match_the_processor() {
         0x0ea2_f420,
         0x0e22_c420,
         0x0ea2_c420,
+        0x5e62_fc20,
+        0x5e22_fc20,
+        0x4e62_fc20,
+        0x4e22_fc20,
+        0x0e22_fc20,
+        0x5ee2_fc20,
+        0x5ea2_fc20,
+        0x4ee2_fc20,
+        0x4ea2_fc20,
+        0x0ea2_fc20,
     ] {
         let ir = lift_words(&[word, RET]).expect("lifts");
         assert!(unsupported(&ir).is_none(), "{word:08x}: {}", ir.render());

@@ -1,6 +1,8 @@
 //! The layout of printed structures. The code beside them computes with the target's
 //! offsets, so a definition must give every member its place there on any host.
 
+use rustc_hash::{FxHashMap, FxHashSet};
+
 use super::{CType, declaration};
 use vlk_base::target::{Format, Isa};
 use vlk_types::types::{Definition, Member};
@@ -73,17 +75,10 @@ fn written_member(text: &str, field: &str, pointer: u8) -> String {
 }
 
 /// The alignment a member of type `ty` gets where no scalar is aligned to more than `most`.
-fn alignment(ty: &CType, layouts: &Layouts<'_>, most: u64, depth: usize) -> u64 {
+fn alignment(ty: &CType, layouts: &Layouts<'_>, most: u64) -> u64 {
     match (ty, ty.record()) {
-        (CType::Array(element), _) => alignment(element, layouts, most, depth),
-        (_, Some(name)) => layouts
-            .definitions
-            .iter()
-            .find(|definition| definition.name == name)
-            .filter(|_| depth > 0)
-            .map_or(1, |definition| {
-                layouts.alignment(definition, most, depth - 1)
-            }),
+        (CType::Array(element), _) => alignment(element, layouts, most),
+        (_, Some(name)) => layouts.alignments.get(&(name, most)).copied().unwrap_or(1),
         _ => scalar_alignment(ty, layouts.pointer).min(most),
     }
 }
@@ -104,11 +99,13 @@ pub(super) fn scalar_alignment(ty: &CType, pointer: u8) -> u64 {
 
 /// The structures of the debug information, as this host lays them out.
 pub(super) struct Layouts<'a> {
-    pub(super) definitions: &'a [Definition],
-    pub(super) members: Vec<&'a Member>,
-    pub(super) pointer: u8,
+    /// The members of each structure, by its tag.
+    members: FxHashMap<&'a str, Vec<&'a Member>>,
+    pointer: u8,
     /// The most the target aligns a scalar in a structure to.
-    pub(super) scalar: u64,
+    scalar: u64,
+    /// The alignment of each definition, by its name, where no scalar is aligned to more.
+    alignments: FxHashMap<(&'a str, u64), u64>,
 }
 
 /// This host aligns every scalar to its size.
@@ -124,45 +121,104 @@ pub(super) fn most_scalar_alignment(isa: Isa, format: Option<Format>) -> u64 {
     }
 }
 
-impl Layouts<'_> {
-    /// Each member of `definition` that has a name, by offset and alignment.
-    fn places(&self, definition: &Definition, most: u64, depth: usize) -> Vec<(u64, u64)> {
-        let Some((_, tag)) = definition.name.split_once(' ') else {
-            return Vec::new();
+impl<'a> Layouts<'a> {
+    pub(super) fn new(
+        definitions: &'a [Definition],
+        members: impl IntoIterator<Item = &'a Member>,
+        pointer: u8,
+        scalar: u64,
+    ) -> Self {
+        let mut layouts = Self {
+            members: FxHashMap::default(),
+            pointer,
+            scalar,
+            alignments: FxHashMap::default(),
         };
-        self.members
+        for member in members {
+            layouts
+                .members
+                .entry(member.structure.as_str())
+                .or_default()
+                .push(member);
+        }
+        let mut named: FxHashMap<&str, &Definition> = FxHashMap::default();
+        for definition in definitions {
+            named.entry(&definition.name).or_insert(definition);
+        }
+        // Each after those it holds by value.
+        let mut entered = FxHashSet::default();
+        let mut pending: Vec<_> = definitions
             .iter()
-            .filter(|member| member.structure == tag && definition.fields.contains(&member.name))
+            .map(|definition| (definition, false))
+            .collect();
+        while let Some((definition, ready)) = pending.pop() {
+            let name = definition.name.as_str();
+            if ready {
+                for most in [HOST, scalar] {
+                    let alignment = layouts.alignment(definition, most);
+                    layouts.alignments.insert((name, most), alignment);
+                }
+            } else if entered.insert(name) {
+                pending.push((definition, true));
+                pending.extend(
+                    layouts
+                        .members_of(definition)
+                        .flat_map(|member| super::super::unit::held(&member.ty))
+                        .filter_map(|record| Some((*named.get(record.as_str())?, false))),
+                );
+            }
+        }
+        layouts
+    }
+
+    /// The members of `definition` that have a name.
+    fn members_of(&self, definition: &Definition) -> impl Iterator<Item = &'a Member> + use<'a> {
+        let fields: FxHashSet<&str> = definition.fields.iter().map(String::as_str).collect();
+        definition
+            .name
+            .split_once(' ')
+            .and_then(|(_, tag)| self.members.get(tag))
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|member| fields.contains(member.name.as_str()))
+            .collect::<Vec<_>>()
+            .into_iter()
+    }
+
+    /// Each of them by offset and alignment.
+    fn places(&self, definition: &Definition, most: u64) -> Vec<(u64, u64)> {
+        self.members_of(definition)
             .filter_map(|member| {
                 let offset = u64::try_from(member.offset).ok()?;
-                Some((offset, alignment(&member.ty, self, most, depth)))
+                Some((offset, alignment(&member.ty, self, most)))
             })
             .collect()
     }
 
     /// The alignment the members of `definition` give it, where all are printed in place.
-    fn natural(&self, definition: &Definition, most: u64, depth: usize) -> u64 {
-        let host = self.places(definition, HOST, depth);
+    fn natural(&self, definition: &Definition, most: u64) -> u64 {
+        let host = self.places(definition, HOST);
         if misplaced(&host, Some(definition.size)) {
             return 1;
         }
         let places = if most == HOST {
             host
         } else {
-            self.places(definition, most, depth)
+            self.places(definition, most)
         };
         places.iter().map(|(_, align)| *align).max().unwrap_or(1)
     }
 
-    fn alignment(&self, definition: &Definition, most: u64, depth: usize) -> u64 {
-        let natural = self.natural(definition, most, depth);
+    fn alignment(&self, definition: &Definition, most: u64) -> u64 {
+        let natural = self.natural(definition, most);
         let Some(alignment) = recorded(definition) else {
             return natural;
         };
         let target = if most == self.scalar {
             natural
         } else {
-            self.natural(definition, self.scalar, depth)
+            self.natural(definition, self.scalar)
         };
         if alignment < target {
             alignment
@@ -174,7 +230,7 @@ impl Layouts<'_> {
     /// The members of `definition` as printed, and whether it has to be packed.
     pub(super) fn declared(&self, definition: &Definition) -> (Vec<String>, bool) {
         if let Some((_, tag)) = definition.name.split_once(' ')
-            && called_by_name(self.members.iter().copied(), tag)
+            && called_by_name(self.members.values().flatten().copied(), tag)
         {
             return (definition.members.clone(), false);
         }
@@ -190,9 +246,9 @@ impl Layouts<'_> {
                     .unwrap_or_else(|| text.clone())
             })
             .collect();
-        let mut packed = misplaced(&self.places(definition, HOST, 8), Some(definition.size));
+        let mut packed = misplaced(&self.places(definition, HOST), Some(definition.size));
         if let Some(alignment) = recorded(definition) {
-            let mut natural = self.natural(definition, self.scalar, 8);
+            let mut natural = self.natural(definition, self.scalar);
             if alignment < natural {
                 (packed, natural) = (true, 1);
             }

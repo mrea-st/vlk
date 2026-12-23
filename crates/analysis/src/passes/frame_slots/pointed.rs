@@ -91,7 +91,7 @@ pub(super) fn ranges(ir: &FunctionIr, frame: &Frame) -> Vec<(i64, i64)> {
     let entries = forward(
         &mut pointers,
         &ir.blocks,
-        &Cfg::with_unknown_cases(ir),
+        &Cfg::of(ir),
         [(0, Held::default())],
     );
     let mut accesses: BTreeSet<(i64, i64)> = BTreeSet::new();

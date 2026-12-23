@@ -29,6 +29,7 @@ mod solver;
 #[cfg(test)]
 mod tests;
 mod undefined;
+pub(crate) mod walk;
 
 use candidates::{candidates, read};
 use dead_stores::Reread;
@@ -100,6 +101,8 @@ pub struct Application {
     /// Whether a register is taken to come back from a slot of the frame past a store or a
     /// call that may reach it.
     pub addressed_saves: bool,
+    /// Whether the stack pointer is taken to come back where it was set from memory.
+    pub own_return: bool,
     /// Whether the passes' own analysis finds the frame private where
     /// [`private_frame`] does not.
     pub frame_disputed: bool,
@@ -169,6 +172,9 @@ pub struct Application {
     /// The bytes past the stack pointer on entry the convention gives the function to
     /// keep its register arguments in, which nothing of its caller is in.
     pub spills: Option<(i64, i64)>,
+    /// The bytes past the stack pointer on entry that hold the function's own stack
+    /// arguments, when it hands out no address of its frame.
+    pub own_arguments: Option<(i64, i64)>,
     /// Blocks to be shown never reached, which [`paired`] gives.
     pub unreached: BTreeSet<u64>,
     /// The slots of the private frame the blocks read and write as registers, which
@@ -207,6 +213,7 @@ impl Application {
             compared,
             faulting_division,
             addressed_saves,
+            own_return,
             frame_disputed,
             landing_pads,
             narrow_stack,
@@ -232,6 +239,7 @@ impl Application {
             variable_arguments,
             list_fields,
             spills,
+            own_arguments,
             unreached,
             separated,
             first,
@@ -243,7 +251,7 @@ impl Application {
             hashing,
             "site {site:?}\nbefore {before:?}\nafter {after:?}\n\
              unmodeled {unmodeled:?}\nnarrowed {narrowed:?}\ncompared {compared:?}\nfaulting_division {faulting_division:?}\n\
-             addressed_saves {addressed_saves:?}\n\
+             addressed_saves {addressed_saves:?}\nown_return {own_return:?}\n\
              frame_disputed {frame_disputed:?}\nlanding_pads {landing_pads:?}\nnarrow_stack {narrow_stack:?}\n\
              big_endian {big_endian:?}\n\
              stack_entries {stack_entries:?}\nprivate_frame {private_frame:?}\n\
@@ -263,6 +271,9 @@ impl Application {
         .expect("hashing does not fail");
         if let Some(spills) = spills {
             writeln!(hashing, "spills {spills:?}").expect("hashing does not fail");
+        }
+        if let Some(own) = own_arguments {
+            writeln!(hashing, "own_arguments {own:?}").expect("hashing does not fail");
         }
         if !unreached.is_empty() {
             writeln!(hashing, "unreached {unreached:?}").expect("hashing does not fail");
@@ -548,6 +559,10 @@ fn check_reading(
     {
         verdict =
             verdict.unsure("the walk does not follow whether the function gives a register back");
+    }
+    if matches!(&verdict, Verdict::NotProved { what, .. } if what.ends_with(run::UNRELATED_STACK)) {
+        verdict =
+            verdict.unsure("the walk does not relate the two sides' stack pointers at a call");
     }
     if matches!(&verdict, Verdict::NotProved { what, .. } if what.ends_with(run::FREE_VALUE)) {
         verdict = verdict.unsure("the state gives an unmodeled operation a value it may not have");
@@ -1012,13 +1027,9 @@ impl Product {
                 work.extend(runs[block].edges.iter().map(|edge| edge.target));
             }
         }
-        let successors: Vec<Vec<usize>> = runs
-            .iter()
-            .map(|run| run.edges.iter().map(|edge| edge.target).collect())
-            .collect();
         let broken = samples::broken(application, &candidates);
         let followed = samples::followed(&candidates);
-        let read: Vec<BTreeSet<usize>> = read(application, &successors, &candidates)
+        let read: Vec<BTreeSet<usize>> = read(application, &candidates)
             .into_iter()
             .zip(&broken)
             .map(|(read, broken)| read.difference(broken).copied().collect())

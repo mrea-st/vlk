@@ -68,7 +68,7 @@ pub(super) fn scalar_output<'a>(call: &'a Stmt, ctx: &Ctx<'_>) -> Option<Option<
 pub(super) fn arguments<'a>(
     call: &'a Stmt,
     signature: &DeclaredSignature,
-    scalar: &dyn Fn(&Expr, &CType) -> String,
+    scalar: &dyn Fn(usize, &Expr, &CType) -> String,
     ctx: &Ctx<'_>,
 ) -> Option<(Option<&'a Expr>, Vec<String>)> {
     let StmtKind::Call(Call {
@@ -89,7 +89,8 @@ pub(super) fn arguments<'a>(
         _ => None,
     };
     let mut printed = Vec::new();
-    for ((_, ty), value) in signature.params.iter().zip(&abi.arguments) {
+    let params = signature.params.iter().zip(&abi.arguments);
+    for (position, ((_, ty), value)) in params.enumerate() {
         let Passing::Direct(pieces) = &value.passing else {
             let address = crate::render::argument(values.next()?, ctx).text;
             printed.push(format!("*({} *)({address})", ty.to_string().trim_end()));
@@ -97,9 +98,13 @@ pub(super) fn arguments<'a>(
         };
         if !value.aggregate && value.size <= 8 {
             printed.push(if in_float_register(pieces) {
-                scalar(values.next()?, &ty.held(ctx.isa, ctx.ir.float_abi))
+                scalar(
+                    position,
+                    values.next()?,
+                    &ty.held(ctx.isa, ctx.ir.float_abi),
+                )
             } else {
-                scalar(values.next()?, ty)
+                scalar(position, values.next()?, ty)
             });
             continue;
         }
@@ -148,11 +153,11 @@ fn aggregate(
     ctx: &Ctx<'_>,
 ) -> String {
     let word = word_bytes(pieces, convention, ctx.ir.big_endian);
-    if let Some(leaves) =
+    if let Some(mut leaves) =
         vlk_analysis::analysis::layouts::leaves(&ctx.ir.members, ty, &value.defined_bits)
     {
         let mut members = Vec::new();
-        let complete = leaves.iter().all(|leaf| {
+        let complete = leaves.all(|leaf| {
             let Some((piece, value)) = pieces.iter().zip(words).find(|(piece, _)| {
                 piece.object_offset <= leaf.offset
                     && leaf.offset + leaf.width <= piece.object_offset + piece.bytes
@@ -224,9 +229,14 @@ fn aggregate(
             }
         })
         .collect();
+    of_words(ty, word as u8, &words)
+}
+
+/// The value of type `ty` that `words` of `bytes` make up.
+fn of_words(ty: &CType, bytes: u8, words: &[String]) -> String {
     format!(
         "((union {{ {} words[{}]; {}; }}){{ .words = {{ {} }} }}).value",
-        type_of(word as u8, false),
+        type_of(bytes, false),
         words.len(),
         crate::render::declaration(ty, "value"),
         words.join(", ")
@@ -250,7 +260,6 @@ pub(super) fn gathered(ty: &CType, words: &[Expr], ctx: &Ctx<'_>) -> String {
         .iter()
         .map(|word| crate::render::expr::print_declared_value(word, ctx, Some(integer)).text)
         .collect();
-    let values = values.join(", ");
     let whole = |field: &CType| {
         !field.is_pointer() && field.integer().is_some_and(|(width, _)| width == bits)
     };
@@ -260,14 +269,9 @@ pub(super) fn gathered(ty: &CType, words: &[Expr], ctx: &Ctx<'_>) -> String {
             && structure.fields.iter().all(|(_, field)| whole(field))
     });
     if one_by_one {
-        return format!("({ty}){{ {values} }}");
+        return format!("({ty}){{ {} }}", values.join(", "));
     }
-    format!(
-        "((union {{ {} words[{}]; {}; }}){{ .words = {{ {values} }} }}).value",
-        type_of(bytes, false),
-        words.len(),
-        crate::render::declaration(ty, "value"),
-    )
+    of_words(ty, bytes, &values)
 }
 
 /// The statement of a call whose callee returns a structure or union: the
@@ -344,52 +348,18 @@ pub(super) fn returned(
     if used.is_empty() {
         return Some(Body::of_text(&format!("{text};")));
     }
-    let leaves = vlk_analysis::analysis::layouts::leaves(&ctx.ir.members, ty, &result.defined_bits)
-        .unwrap_or_default();
     let word = word_bytes(pieces, abi.convention, ctx.ir.big_endian);
-    let named: Option<Vec<_>> = used
-        .iter()
-        .map(|output| {
-            let mut held = pieces
-                .iter()
-                .filter(|piece| piece.location == AbiLocation::Register(output.register));
-            let (piece, None) = (held.next()?, held.next()) else {
-                return None;
-            };
-            let whole =
-                |leaf: &&Leaf| leaf.offset == piece.object_offset && leaf.width == piece.bytes;
-            if let Some(leaf) = leaves
-                .iter()
-                .find(|leaf| whole(leaf) && leaf.ty.precision().is_some())
-            {
-                return Some((*output, leaf));
-            }
-            // The low bits of the register are the member there where it has as many as the
-            // variable that takes them.
-            let declared = ctx.known(output.dest.index).declared.as_ref();
-            let leaf = leaves
-                .iter()
-                .find(|leaf| lowest(leaf, piece, word, ctx.ir.big_endian))?;
-            (whole(&leaf)
-                || declared.is_some_and(|declared| u64::from(declared.bits) == leaf.width * 8))
-            .then_some((*output, leaf))
-        })
-        .collect();
-    if let Some(named) = named {
-        let member = |output: &CallOutput, leaf: &Leaf, value: &str| {
-            let ty = leaf.ty.held(ctx.isa, ctx.ir.float_abi);
-            assign(
-                output,
-                outputs::declared(format!("{value}.{}", leaf.path), &ty),
-            )
+    if let Some(named) = named(signature, used, ctx) {
+        let taken = |output: &CallOutput, leaf: &Leaf, value: &str| {
+            assign(output, member(value, leaf, ctx))
         };
         if let [(output, leaf)] = named.as_slice() {
-            return Some(Body::of(member(output, leaf, text)));
+            return Some(Body::of(taken(output, leaf, text)));
         }
         let name = &ctx.call_outputs.temporary;
         let lines: Vec<_> = named
             .iter()
-            .map(|(output, leaf)| format!("    {}\n", member(output, leaf, name).statement()))
+            .map(|(output, leaf)| format!("    {}\n", taken(output, leaf, name).statement()))
             .collect();
         return Some(Body::of_text(&format!(
             "{{\n    {} = {text};\n{}}}",
@@ -447,6 +417,80 @@ pub(super) fn returned(
     }
     lines.push("}".to_owned());
     Some(Body::of_text(&lines.join("\n")))
+}
+
+/// The member of the structure `signature` returns in registers that each of `used` takes.
+fn named<'a>(
+    signature: &DeclaredSignature,
+    used: &[&'a CallOutput],
+    ctx: &Ctx<'_>,
+) -> Option<Vec<(&'a CallOutput, Leaf)>> {
+    let abi = signature.abi.as_ref().ok()?;
+    let result = abi.result.as_ref()?;
+    let Passing::Direct(pieces) = &result.passing else {
+        return None;
+    };
+    let end = pieces
+        .iter()
+        .map(|piece| piece.object_offset + piece.bytes)
+        .max()?;
+    let leaves: Vec<Leaf> = vlk_analysis::analysis::layouts::leaves(
+        &ctx.ir.members,
+        &signature.ret,
+        &result.defined_bits,
+    )?
+    .take_while(|leaf| leaf.offset < end)
+    .collect();
+    let word = word_bytes(pieces, abi.convention, ctx.ir.big_endian);
+    used.iter()
+        .map(|output| {
+            let mut held = pieces
+                .iter()
+                .filter(|piece| piece.location == AbiLocation::Register(output.register));
+            let (piece, None) = (held.next()?, held.next()) else {
+                return None;
+            };
+            let whole =
+                |leaf: &&Leaf| leaf.offset == piece.object_offset && leaf.width == piece.bytes;
+            if let Some(leaf) = leaves
+                .iter()
+                .find(|leaf| whole(leaf) && leaf.ty.precision().is_some())
+            {
+                return Some((*output, leaf.clone()));
+            }
+            // The low bits of the register are the member there where it has as many as the
+            // variable that takes them.
+            let declared = ctx.known(output.dest.index).declared.as_ref();
+            let leaf = leaves
+                .iter()
+                .find(|leaf| lowest(leaf, piece, word, ctx.ir.big_endian))?;
+            (whole(&leaf)
+                || declared.is_some_and(|declared| u64::from(declared.bits) == leaf.width * 8))
+            .then(|| (*output, leaf.clone()))
+        })
+        .collect()
+}
+
+/// The member `leaf` of the structure printed as `value`.
+pub(super) fn member(value: &str, leaf: &Leaf, ctx: &Ctx<'_>) -> Printed {
+    let ty = leaf.ty.held(ctx.isa, ctx.ir.float_abi);
+    outputs::declared(format!("{value}.{}", leaf.path), &ty)
+}
+
+/// The one member that is read of the structure `call` returns in registers, and the
+/// output that takes it.
+pub(super) fn member_output<'a>(call: &'a Stmt, ctx: &Ctx<'_>) -> Option<(&'a CallOutput, Leaf)> {
+    let signature = signature(call, ctx)?;
+    if !signature.abi.as_ref().ok()?.result.as_ref()?.aggregate {
+        return None;
+    }
+    let mut used = call.call_outputs().iter().filter(|output| {
+        ctx.call_outputs.used(call, output) && !super::identity_output(call, output, ctx)
+    });
+    let (output, None) = (used.next()?, used.next()) else {
+        return None;
+    };
+    named(signature, &[output], ctx)?.pop()
 }
 
 /// Whether the lowest bits of the register of `word` bytes that holds `piece` are `leaf`.

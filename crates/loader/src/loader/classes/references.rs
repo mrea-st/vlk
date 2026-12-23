@@ -14,10 +14,7 @@ pub fn read(image: &Image) -> BTreeMap<u64, String> {
     };
     let bases = crate::loader::relocate::layout(&file);
     for section in file.sections() {
-        let base = bases
-            .get(&section.index())
-            .copied()
-            .unwrap_or(section.address());
+        let base = crate::loader::relocate::section_base(&bases, &section);
         for (offset, relocation) in section.relocations() {
             let RelocationTarget::Symbol(index) = relocation.target() else {
                 continue;

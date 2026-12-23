@@ -13,6 +13,8 @@ pub(super) struct Form {
     /// `scanf` accepts a prefix `0x` without a digit and has no result for a
     /// value that does not fit.
     pub(super) scan: bool,
+    /// Whether the prefix `0b` is read in base 0 and 2.
+    pub(super) binary: bool,
 }
 
 pub(super) struct Parsed<V> {
@@ -27,7 +29,13 @@ pub(super) struct Parsed<V> {
 const ERANGE: u64 = 34;
 
 pub(super) fn call<D: Domain>(domain: &mut D, hook: Hook) -> Result<Option<D::Value>, D::Error> {
-    let Hook::Integer { width, signed, end } = hook else {
+    let Hook::Integer {
+        width,
+        signed,
+        end,
+        binary,
+    } = hook
+    else {
         return Ok(None);
     };
     let bits = width_bits(domain, width);
@@ -49,6 +57,7 @@ pub(super) fn call<D: Domain>(domain: &mut D, hook: Hook) -> Result<Option<D::Va
         bits,
         signed,
         scan: false,
+        binary,
     };
     let parsed = parse(domain, &text, form)?;
     if end {
@@ -88,17 +97,22 @@ pub(super) fn parse<D: Domain>(
     position += usize::from(sign.is_some());
     let mut base = form.base;
     let mut prefixed = false;
-    if matches!(base, 0 | 16) {
-        prefixed = has_hex_prefix(domain, &text[position..], form.scan)?;
-        if prefixed {
+    for (letter, of) in [(b'x', 16), (b'b', 2)] {
+        if !prefixed
+            && (form.base == 0 || form.base == of)
+            && (of == 16 || form.binary)
+            && has_prefix(domain, &text[position..], (letter, of), form.scan)?
+        {
+            prefixed = true;
             position += 2;
-            base = 16;
-        } else if base == 0 {
-            base = match text.get(position) {
-                Some(byte) if domain.equal(byte, u64::from(b'0'))? => 8,
-                _ => 10,
-            };
+            base = of;
         }
+    }
+    if base == 0 {
+        base = match text.get(position) {
+            Some(byte) if domain.equal(byte, u64::from(b'0'))? => 8,
+            _ => 10,
+        };
     }
     let digits = leading_digits(domain, &text[position..], base)?;
     let consumed = position + digits.len();
@@ -227,16 +241,19 @@ fn sign<D: Domain>(domain: &mut D, byte: Option<&D::Value>) -> Result<Option<u8>
     Ok(None)
 }
 
-fn has_hex_prefix<D: Domain>(
+/// Whether the text starts with a zero and the letter, in either case, and
+/// a digit in the base follows or need not.
+fn has_prefix<D: Domain>(
     domain: &mut D,
     text: &[D::Value],
+    (letter, base): (u8, u64),
     without_digit: bool,
 ) -> Result<bool, D::Error> {
     let [first, second, rest @ ..] = text else {
         return Ok(false);
     };
     let [one, no, zero, letter] =
-        [1, 0, u64::from(b'0'), u64::from(b'x')].map(|value| domain.constant(value));
+        [1, 0, u64::from(b'0'), u64::from(letter)].map(|value| domain.constant(value));
     let second = lower_case(domain, second)?;
     let truth = domain.choose((Cond::Eq, &second, &letter), &one, &no)?;
     let truth = domain.choose((Cond::Eq, first, &zero), &truth, &no)?;
@@ -246,7 +263,7 @@ fn has_hex_prefix<D: Domain>(
     match rest.first() {
         _ if without_digit => Ok(true),
         Some(byte) => {
-            let digit = is_digit(domain, byte, 16)?;
+            let digit = is_digit(domain, byte, base)?;
             domain.holds(&digit, false)
         }
         None => Ok(false),

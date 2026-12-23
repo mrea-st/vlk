@@ -133,7 +133,7 @@ fn a_second_result_word_left_unset_is_no_argument() {
         })
         .collect();
     let units: Vec<_> = binary
-        .decompile_program(&addresses, None)
+        .decompile_many(&addresses, None)
         .expect("the program decompiles")
         .into_iter()
         .map(|unit| unit.expect("each function decompiles"))

@@ -120,3 +120,38 @@ fn a_landing_pad_reads_the_variable_set_last_before_its_call() {
     assert_ne!(first, last);
     assert_eq!(shown[2].0, Stmt::ret(Expr::reg(last, 64)));
 }
+
+#[test]
+fn unrelated_values_of_a_vector_half_are_variables_of_their_own() {
+    const XMM0_HIGH: u16 = 19;
+    let load = |offset: u64| Expr::Load {
+        addr: Box::new(Expr::bin(
+            vlk_ir::ir::BinOp::Add,
+            Expr::reg(7, 64),
+            Expr::number(offset),
+        )),
+        width: 8,
+        signed: false,
+    };
+    let copy = |offset: u64| {
+        [
+            crate::testing::assign(XMM0_HIGH, load(offset)),
+            Stmt::store(Expr::reg(6, 64), Expr::reg(XMM0_HIGH, 64), 8),
+        ]
+    };
+    let mut stmts: Vec<Stmt> = copy(0).into();
+    stmts.extend(copy(8));
+    stmts.push(Stmt::ret(Expr::number(0)));
+    let original = crate::testing::function(vlk_base::target::Isa::X86_64, vec![stmts]);
+    let mut lowered = original.clone();
+    super::split(&original, &mut lowered, &mut [(0, 0)]);
+    let written: std::collections::BTreeSet<u16> = lowered.blocks[0]
+        .stmts
+        .iter()
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Assign { dest, .. } => Some(dest.index),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(written.len(), 2, "{}", lowered.render());
+}

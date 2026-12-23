@@ -50,13 +50,23 @@ pub(super) fn result(isa: Isa, op: Operation, args: &[u64], result: u64) -> u64 
         | Operation::FloatDiv(p)
         | Operation::FloatSqrt(p)
         | Operation::FloatRound(p, _)
-        | Operation::FloatMulAdd(p) => (p, p),
+        | Operation::FloatMulAdd(p)
+        | Operation::FloatScale(p)
+        | Operation::ReciprocalStep { precision: p, .. } => (p, p),
         Operation::FloatConvert { from, to } => (from, to),
         _ => return result,
     };
     if !is_nan(result, to) {
         return result;
     }
+    // The step negates its first operand, whatever it is.
+    let negated;
+    let args = if let Operation::ReciprocalStep { .. } = op {
+        negated = [apply(Operation::FloatNegate(from), args), args[1]];
+        negated.as_slice()
+    } else {
+        args
+    };
     let Some(rule) = rule(isa) else {
         return result;
     };
@@ -75,6 +85,17 @@ pub(super) fn result(isa: Isa, op: Operation, args: &[u64], result: u64) -> u64 
         .filter(|value| is_nan(*value, from));
     let chosen = match rule.choice {
         Choice::Default => None,
+        // On Arm a product of infinity and zero is invalid beside a quiet
+        // addend too.
+        Choice::SignalingFirst
+            if matches!(op, Operation::FloatMulAdd(_))
+                && invalid_product(args, from)
+                && args
+                    .get(2)
+                    .is_some_and(|addend| addend & quiet_bit(from) != 0) =>
+        {
+            None
+        }
         Choice::First => nans.next(),
         Choice::SignalingFirst => {
             let first = nans.clone().next();
@@ -134,6 +155,18 @@ fn is_nan(value: u64, precision: Precision) -> bool {
     }
 }
 
+fn invalid_product(args: &[u64], precision: Precision) -> bool {
+    let [a, b, ..] = args else {
+        return false;
+    };
+    let magnitude = |value: u64| match precision {
+        Precision::Double => f64::from_bits(value).abs(),
+        Precision::Single => f64::from(f32::from_bits(value as u32).abs()),
+    };
+    let (a, b) = (magnitude(*a), magnitude(*b));
+    a == 0.0 && b == f64::INFINITY || a == f64::INFINITY && b == 0.0
+}
+
 fn quiet_bit(precision: Precision) -> u64 {
     match precision {
         Precision::Double => 1 << 51,
@@ -190,6 +223,17 @@ mod tests {
     }
 
     #[test]
+    fn a_step_gives_the_nan_of_its_first_operand_negated() {
+        let step = Operation::ReciprocalStep {
+            precision: Precision::Double,
+            square_root: false,
+        };
+        let (nan, one) = (POSITIVE | 1, 1f64.to_bits());
+        assert_eq!(run(Isa::AArch64, step, &[nan, one]), NEGATIVE | 1);
+        assert_eq!(run(Isa::AArch64, step, &[one, nan]), nan);
+    }
+
+    #[test]
     fn a_fused_operation_takes_its_operands_in_the_order_of_the_manual() {
         let fused = Operation::FloatMulAdd(Precision::Double);
         let [a, b, c] = [1, 2, 3].map(|payload| POSITIVE | payload);
@@ -202,5 +246,25 @@ mod tests {
             assert_eq!(run(isa, fused, &[a, b, c]), expected, "{isa:?}");
         }
         assert_eq!(run(Isa::PowerPc64, fused, &[1f64.to_bits(), b, c]), c);
+    }
+
+    #[test]
+    fn an_invalid_product_beside_a_quiet_nan_gives_the_default_on_arm() {
+        let fused = Operation::FloatMulAdd(Precision::Double);
+        let (infinity, quiet) = (f64::INFINITY.to_bits(), POSITIVE | 1);
+        let signaling = 0x7ff0_0000_0000_0001;
+        for isa in [Isa::AArch64, Isa::Arm32] {
+            for [a, b] in [[0, infinity], [infinity, 1 << 63]] {
+                assert_eq!(run(isa, fused, &[a, b, quiet]), POSITIVE, "{isa:?}");
+                assert_eq!(run(isa, fused, &[a, b, signaling]), quiet, "{isa:?}");
+            }
+            assert_eq!(run(isa, fused, &[0, 0, quiet]), quiet, "{isa:?}");
+        }
+        assert_eq!(run(Isa::PowerPc64, fused, &[0, infinity, quiet]), quiet);
+        let single = Operation::FloatMulAdd(Precision::Single);
+        assert_eq!(
+            run(Isa::AArch64, single, &[0, 0x7f80_0000, 0x7fc0_0001]),
+            0x7fc0_0000
+        );
     }
 }

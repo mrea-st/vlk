@@ -110,6 +110,39 @@ fn uses_a_previously_decoded_string_at_the_referenced_address() {
 }
 
 #[test]
+fn a_listing_goes_on_after_code_that_does_not_decode() {
+    // Reserved words, each between two instructions that do nothing.
+    let cases: [(Isa, &[u8], &[u8]); 5] = [
+        (
+            Isa::AArch64,
+            &[0x1f, 0x20, 0x03, 0xd5],
+            &[0xff, 0xff, 0xff, 0xff],
+        ),
+        (Isa::RiscV64, &[0x13, 0, 0, 0], &[0x7f, 0, 0, 0]),
+        (Isa::RiscV64, &[0x01, 0], &[0, 0]),
+        (Isa::Mips32, &[0, 0, 0, 0], &[0x28, 0, 0, 0]),
+        (Isa::PowerPc, &[0x60, 0, 0, 0], &[0, 0, 0, 0]),
+    ];
+    for (isa, nop, reserved) in cases {
+        let code = [nop, reserved, nop].concat();
+        let image = Image::from_code(isa, 0x1000, code.clone());
+        let lines = listing(&image, 0x1000, code.len() as u64, usize::MAX, &[]).unwrap();
+        let addresses: Vec<u64> = lines.iter().map(|line| line.addr).collect();
+        let second = 0x1000 + nop.len() as u64;
+        assert_eq!(
+            addresses,
+            [0x1000, second, second + reserved.len() as u64],
+            "{isa}: {lines:?}"
+        );
+        assert!(
+            lines[1].instruction.starts_with("(undecodable"),
+            "{isa}: {lines:?}"
+        );
+        assert_eq!(lines[0].instruction, lines[2].instruction, "{isa}");
+    }
+}
+
+#[test]
 fn an_arm_preview_ends_at_the_first_exit() {
     for (code, lines) in [
         // bx lr; the literal after it is no code.

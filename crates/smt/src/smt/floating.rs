@@ -39,7 +39,7 @@ fn rounding(rounding: Rounding) -> &'static str {
 
 /// The conversions to and from half precision; a NaN keeps the top of its
 /// payload, made quiet.
-fn half(op: Operation, raw: &str) -> Option<String> {
+fn half(op: Operation, toward: &str, raw: &str) -> Option<String> {
     let bit = |value: &str, index: u32| format!("((_ extract {index} {index}) {value})");
     let shifted =
         |value: String, shift: u32| format!("(bvshl {value} {})", constant(u64::from(shift)));
@@ -94,7 +94,7 @@ fn half(op: Operation, raw: &str) -> Option<String> {
             );
             let value = float(raw, from);
             format!(
-                "(ite (fp.isNaN {value}) {nan} ((_ zero_extend 48) (fp.to_ieee_bv ((_ to_fp 5 11) RNE {value}))))"
+                "(ite (fp.isNaN {value}) {nan} ((_ zero_extend 48) (fp.to_ieee_bv ((_ to_fp 5 11) {toward} {value}))))"
             )
         }
         _ => return None,
@@ -212,7 +212,9 @@ fn moved() -> String {
 fn extended_operation(op: ExtendedOp, args: &[Value]) -> Option<String> {
     let mut terms = Terms::default();
     match op {
-        ExtendedOp::Significand(_) | ExtendedOp::Top(_) => None,
+        ExtendedOp::Significand(_) | ExtendedOp::Top(_) | ExtendedOp::RemainderStatus { .. } => {
+            None
+        }
         ExtendedOp::IntegerSignificand | ExtendedOp::IntegerTop => {
             terms.bind("x", args[0].term.clone());
             terms.bind("sign", bits_of("x", 63, 63));
@@ -487,9 +489,6 @@ impl Terms {
 }
 
 pub(super) fn operation(op: Operation, args: &[Value]) -> Option<String> {
-    if let Some(converted) = half(op, &args[0].term).or_else(|| extended(op, args)) {
-        return Some(converted);
-    }
     let (op, toward) = match op {
         Operation::Rounded {
             operation,
@@ -497,6 +496,9 @@ pub(super) fn operation(op: Operation, args: &[Value]) -> Option<String> {
         } => (operation.nearest(), rounding(toward)),
         other => (other, "RNE"),
     };
+    if let Some(converted) = half(op, toward, &args[0].term).or_else(|| extended(op, args)) {
+        return Some(converted);
+    }
     let precision = match op {
         Operation::FloatAdd(p)
         | Operation::FloatSub(p)
@@ -507,11 +509,13 @@ pub(super) fn operation(op: Operation, args: &[Value]) -> Option<String> {
         | Operation::FloatAbs(p)
         | Operation::FloatRound(p, _)
         | Operation::FloatMulAdd(p)
+        | Operation::FloatScale(p)
         | Operation::FloatEqual(p)
         | Operation::FloatLess(p)
         | Operation::FloatLessEqual(p)
         | Operation::FloatUnordered(p)
-        | Operation::FloatExtreme { precision: p, .. } => p,
+        | Operation::FloatExtreme { precision: p, .. }
+        | Operation::ReciprocalStep { precision: p, .. } => p,
         Operation::IntToFloat { to, .. } => to,
         Operation::FloatConvert { from, .. } | Operation::FloatToInt { from, .. } => from,
         _ => return None,
@@ -586,6 +590,47 @@ pub(super) fn operation(op: Operation, args: &[Value]) -> Option<String> {
             b.expect("ternary float operation"),
             float(&args[2].term, precision)
         ),
+        Operation::FloatScale(_) => {
+            let b = b.expect("binary float operation");
+            let (exponent, significand) = format_widths(precision);
+            let fraction = significand - 1;
+            let quiet = fraction - 1;
+            let number = |value: &str| format!("((_ to_fp {exponent} {significand}) RNE {value})");
+            // The product is exact with the exponents of the sort it is made in.
+            let (least, most) = (number("(- 5000.0)"), number("5000.0"));
+            let power = format!(
+                "((_ fp.to_sbv 15) RTN (ite (fp.lt {b} {least}) {least} (ite (fp.gt {b} {most}) {most} {b})))"
+            );
+            let factor = format!("(fp #b0 (bvadd {power} (_ bv16383 15)) (_ bv0 {fraction}))");
+            let scaled = format!(
+                "((_ to_fp {exponent} {significand}) {toward} (fp.mul RNE ((_ to_fp 15 {significand}) RNE {a}) {factor}))"
+            );
+            let factor =
+                format!("(ite (fp.isPositive {b}) {b} (_ +zero {exponent} {significand}))");
+            format!(
+                "(ite (fp.isInfinite {b}) (ite (and (fp.isNaN {a}) (= ((_ extract {quiet} {quiet}) {raw}) #b1)) {factor} (fp.mul RNE {a} {factor})) (ite (or (fp.isNaN {a}) (fp.isNaN {b})) (fp.add RNE {a} {b}) {scaled}))"
+            )
+        }
+        Operation::ReciprocalStep { square_root, .. } => {
+            let b = b.expect("binary float operation");
+            let (exponent, significand) = format_widths(precision);
+            let number = |value: &str| format!("((_ to_fp {exponent} {significand}) RNE {value})");
+            let step =
+                |a: &str, from: &str| format!("(fp.fma RNE (fp.neg {a}) {b} {})", number(from));
+            let (none, step) = if square_root {
+                // Half of the difference is in range where the difference is not.
+                let (twice, two) = (step(&a, "3.0"), number("2.0"));
+                let halved = step(&format!("(fp.div RNE {a} {two})"), "1.5");
+                let step =
+                    format!("(ite (fp.isInfinite {twice}) {halved} (fp.div RNE {twice} {two}))");
+                (number("1.5"), step)
+            } else {
+                (number("2.0"), step(&a, "2.0"))
+            };
+            format!(
+                "(ite (or (and (fp.isInfinite {a}) (fp.isZero {b})) (and (fp.isZero {a}) (fp.isInfinite {b}))) {none} {step})"
+            )
+        }
         Operation::FloatRound(_, mode) => format!("(fp.roundToIntegral {} {a})", rounding(mode)),
         Operation::FloatConvert { to, .. } => {
             let (exponent, significand) = format_widths(to);

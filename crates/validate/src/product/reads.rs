@@ -3,10 +3,11 @@
 //! Where it is volatile or another thread writes it, the second may give a value that the
 //! original never saw.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::FxHashMap;
-use vlk_ir::ir::{Block, Expr, Stmt, StmtKind, visit};
+use vlk_ir::ir::cfg::{self, Cfg, Forward, Place};
+use vlk_ir::ir::{BinOp, Block, Expr, Parts, Stmt, StmtKind, visit};
 
 use super::dead_stores::Frame;
 use super::{Application, Verdict};
@@ -18,21 +19,11 @@ use super::{Application, Verdict};
 pub(super) fn more(application: &Application) -> Option<Verdict> {
     let frames = [Frame::of(application, 0), Frame::of(application, 1)];
     let sides = [&application.before, &application.after];
-    let added: Vec<i64> = (0..application.before.len())
-        .map(|block| {
-            let [old, new] =
-                [0, 1].map(|side| outside(application, sides[side], frames[side].as_ref(), block));
-            let count = if new.len() > old.len() {
-                spans(&new).max(old.len())
-            } else {
-                new.len()
-            };
-            count as i64 - old.len() as i64
-        })
-        .collect();
-    if added.iter().all(|&added| added <= 0) {
-        return None;
-    }
+    let reads = [0, 1].map(|side| {
+        (0..sides[side].len())
+            .map(|block| outside(application, sides[side], frames[side].as_ref(), block))
+            .collect::<Vec<_>>()
+    });
     let more = |block: usize| {
         let refuted = Verdict::NotProved {
             what: format!(
@@ -49,8 +40,45 @@ pub(super) fn more(application: &Application) -> Option<Verdict> {
             refuted.unsure("a load added may be from the frame")
         }
     };
-    let successors =
-        vlk_ir::ir::cfg::Cfg::open(&application.before, &application.landing_pads).successors;
+    let graphs = sides.map(|blocks| Cfg::open(blocks, &application.landing_pads));
+    let graph = &graphs[0];
+    let [old, new] = [0, 1].map(|side| {
+        reads[side]
+            .iter()
+            .map(|read| read.concat())
+            .collect::<Vec<Loads>>()
+    });
+    if let Some(block) = grown(&added(&old, &new), graph) {
+        return Some(more(block));
+    }
+    // As many loads may still read one place again where the original read another.
+    let [old, new] = [0, 1].map(|side| again(sides[side], &graphs[side], &reads[side]));
+    let block = grown(&added(&old, &new), graph)?;
+    Some(more(block).unsure("the original may read twice what the rewritten side does"))
+}
+
+/// How many more loads each block of the rewritten side has.
+fn added(old: &[Loads], new: &[Loads]) -> Vec<i64> {
+    old.iter()
+        .zip(new)
+        .map(|(old, new)| {
+            let count = if new.len() > old.len() {
+                spans(new).max(old.len())
+            } else {
+                new.len()
+            };
+            count as i64 - old.len() as i64
+        })
+        .collect()
+}
+
+/// A block where a path has more loads added than are gone.
+fn grown(added: &[i64], graph: &Cfg) -> Option<usize> {
+    if added.iter().all(|&added| added <= 0) {
+        return None;
+    }
+    let mut added = added.to_vec();
+    added.resize(graph.len(), 0);
     // The most reads added on a path to where each block starts. A path without a loop has at
     // most every block, so what still grows after as many passes grows on a loop.
     let mut most: Vec<Option<i64>> = vec![None; added.len()];
@@ -61,39 +89,45 @@ pub(super) fn more(application: &Application) -> Option<Verdict> {
             let Some(leaving) = most[block].map(|most| most + added) else {
                 continue;
             };
-            for &next in &successors[block] {
+            for &next in &graph.successors[block] {
                 if most[next].is_none_or(|most| most < leaving) {
                     most[next] = Some(leaving);
-                    grown = Some(next);
+                    // The way to anywhere is no block of the function.
+                    grown = Some(if graph.anywhere == Some(next) {
+                        block
+                    } else {
+                        next
+                    });
                 }
             }
         }
         match grown {
             None => break,
-            Some(block) if pass == added.len() => return Some(more(block)),
+            Some(block) if pass == added.len() => return Some(block),
             Some(_) => {}
         }
     }
-    (0..added.len())
-        .find(|&block| {
-            successors[block].is_empty() && most[block].is_some_and(|most| most + added[block] > 0)
-        })
-        .map(more)
+    (0..added.len()).find(|&block| {
+        graph.successors[block].is_empty()
+            && most[block].is_some_and(|most| most + added[block] > 0)
+    })
 }
 
-/// The address and width of each load of a block that is neither from the frame nor from the
-/// binary's constant data, on the path through its selects that has the most.
+type Loads<'a> = Vec<(&'a Expr, u8)>;
+
+/// The address and width of each load of a block, by statement, that is neither from the frame
+/// nor from the binary's constant data, on the path through its selects that has the most.
 fn outside<'a>(
     application: &Application,
     blocks: &'a [Block],
     frame: Option<&Frame>,
     block: usize,
-) -> Vec<(&'a Expr, u8)> {
+) -> Vec<Loads<'a>> {
     let constant = |addr: &Expr, width: u8| {
         matches!(addr, Expr::Const(address, _) if (0..u64::from(width))
             .all(|byte| application.constant_reads.contains_key(&address.wrapping_add(byte))))
     };
-    let mut kept = Vec::new();
+    let mut all = Vec::new();
     let mut fields = Fields {
         all: &application.list_fields,
         read: BTreeSet::new(),
@@ -103,6 +137,7 @@ fn outside<'a>(
             !constant(addr, width)
                 && frame.is_none_or(|frame| frame.slot(addr, (block, number)).is_none())
         };
+        let mut kept = Vec::new();
         for operand in stmt.operands() {
             let back = match &stmt.kind {
                 StmtKind::Store { addr, value, width } if std::ptr::eq(operand, value) => {
@@ -113,8 +148,234 @@ fn outside<'a>(
             loads(operand, back, &counted, &mut fields, &mut kept);
         }
         fields.pass(stmt);
+        all.push(kept);
     }
-    kept
+    all
+}
+
+/// Of the loads of each block, those of a byte that some path there has read before.
+fn again<'a>(blocks: &[Block], cfg: &Cfg, reads: &[Vec<Loads<'a>>]) -> Vec<Loads<'a>> {
+    let start = || (!blocks.is_empty()).then_some(0);
+    let mut values = Values::default();
+    let entries = cfg::forward(
+        &mut values,
+        blocks,
+        cfg,
+        start().map(|block| (block, Registers::new())),
+    );
+    let mut places: Vec<Vec<Vec<(Value, u8)>>> = reads
+        .iter()
+        .map(|block| vec![Vec::new(); block.len()])
+        .collect();
+    let mut found = Vec::new();
+    cfg::visit(&mut values, blocks, &entries, |registers, at, _| {
+        if !reads[at.block][at.position].is_empty() {
+            found.push((at, registers.clone()));
+        }
+    });
+    for (at, registers) in found {
+        places[at.block][at.position] = reads[at.block][at.position]
+            .iter()
+            .map(|&(addr, width)| (values.of(&registers, addr), width))
+            .collect();
+    }
+    let mut analysis = Again {
+        values: &values,
+        places: &places,
+        anywhere: cfg.anywhere,
+    };
+    let entries = cfg::forward(
+        &mut analysis,
+        blocks,
+        cfg,
+        start().map(|block| (block, BTreeSet::new())),
+    );
+    let mut found = vec![Vec::new(); blocks.len()];
+    cfg::visit(&mut analysis, blocks, &entries, |read, at, _| {
+        let loads = &reads[at.block][at.position];
+        let repeated = repeated(&values, &places, &mut read.clone(), at);
+        found[at.block].extend(repeated.into_iter().map(|number| loads[number]));
+    });
+    found
+}
+
+/// The bytes read on some path.
+struct Again<'a> {
+    values: &'a Values,
+    places: &'a [Vec<Vec<(Value, u8)>>],
+    anywhere: Option<usize>,
+}
+
+impl Forward for Again<'_> {
+    type State = BTreeSet<Value>;
+
+    fn step(&mut self, read: &mut Self::State, at: Place, _: &Stmt) {
+        repeated(self.values, self.places, read, at);
+    }
+
+    fn join(&self, known: &mut Self::State, other: &Self::State, block: usize) -> bool {
+        let before = known.len();
+        // No statement stands there to forget the values made there.
+        let anew = |(node, _): &&Value| {
+            self.anywhere == Some(block) && self.values.made[*node].contains(&(block, None))
+        };
+        known.extend(other.iter().filter(|value| !anew(value)));
+        known.len() > before
+    }
+}
+
+/// Which loads of the statement at `at` read a byte of `read`, to which all of them are added.
+fn repeated(
+    values: &Values,
+    places: &[Vec<Vec<(Value, u8)>>],
+    read: &mut BTreeSet<Value>,
+    at: Place,
+) -> Vec<usize> {
+    // A value made here is another one than the last time.
+    read.retain(|(node, _)| {
+        let made = &values.made[*node];
+        !made.contains(&(at.block, Some(at.position)))
+            && (at.position > 0 || !made.contains(&(at.block, None)))
+    });
+    let mut repeated = Vec::new();
+    for (number, &((node, offset), width)) in places[at.block][at.position].iter().enumerate() {
+        let bytes = (0..width).map(|past| (node, offset.wrapping_add(i64::from(past))));
+        if bytes.clone().any(|byte| read.contains(&byte)) {
+            repeated.push(number);
+        }
+        read.extend(bytes);
+    }
+    repeated
+}
+
+/// A node of [`Values`] and what is added to it.
+type Value = (usize, i64);
+
+/// What each register holds that the function has written; any other holds what it entered with.
+type Registers = BTreeMap<u16, Held>;
+
+#[derive(Clone, PartialEq)]
+enum Held {
+    Value(Value),
+    /// Another value on each way into this block.
+    Met(usize),
+}
+
+/// The values of one side's registers, by how they are computed from those the function
+/// enters with, those that calls and instructions leave and those that differ where ways meet.
+#[derive(Default)]
+struct Values {
+    nodes: FxHashMap<Node, usize>,
+    /// Where the values each node is computed from are made anew: before a statement, or
+    /// where a block is entered.
+    made: Vec<BTreeSet<(usize, Option<usize>)>>,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+enum Node {
+    Entry(u16),
+    Made((usize, Option<usize>), u16),
+    Applied(Parts, Vec<Value>),
+}
+
+impl Values {
+    fn node(&mut self, node: Node) -> Value {
+        let made = match &node {
+            Node::Entry(_) => BTreeSet::new(),
+            Node::Made(at, _) => BTreeSet::from([*at]),
+            Node::Applied(_, operands) => operands
+                .iter()
+                .flat_map(|(operand, _)| self.made[*operand].clone())
+                .collect(),
+        };
+        let next = self.nodes.len();
+        let number = *self.nodes.entry(node).or_insert(next);
+        if number == next {
+            self.made.push(made);
+        }
+        (number, 0)
+    }
+
+    fn register(&mut self, registers: &Registers, register: u16) -> Value {
+        match registers.get(&register) {
+            Some(Held::Value(value)) => *value,
+            Some(Held::Met(block)) => self.node(Node::Made((*block, None), register)),
+            None => self.node(Node::Entry(register)),
+        }
+    }
+
+    fn narrow(&mut self, value: Value, width: u8) -> Value {
+        match width {
+            64.. => value,
+            _ => self.node(Node::Applied(Parts::Reg(0, width), vec![value])),
+        }
+    }
+
+    fn of(&mut self, registers: &Registers, expr: &Expr) -> Value {
+        match expr {
+            Expr::Reg { index, width } => {
+                let value = self.register(registers, *index);
+                self.narrow(value, *width)
+            }
+            Expr::Const(value, _) => {
+                let (zero, _) = self.node(Node::Applied(Parts::Const(0), Vec::new()));
+                (zero, *value as i64)
+            }
+            Expr::Bin {
+                op: op @ (BinOp::Add | BinOp::Sub),
+                width: 64,
+                lhs,
+                rhs,
+            } if let Expr::Const(offset, _) = **rhs => {
+                let (node, past) = self.of(registers, lhs);
+                let offset = offset as i64;
+                let past = match op {
+                    BinOp::Add => past.wrapping_add(offset),
+                    _ => past.wrapping_sub(offset),
+                };
+                (node, past)
+            }
+            _ => {
+                let operands = visit::children(expr)
+                    .into_iter()
+                    .map(|child| self.of(registers, child))
+                    .collect();
+                self.node(Node::Applied(expr.parts(), operands))
+            }
+        }
+    }
+}
+
+impl Forward for Values {
+    type State = Registers;
+
+    fn step(&mut self, registers: &mut Self::State, at: Place, stmt: &Stmt) {
+        if let StmtKind::Assign { dest, value } = &stmt.kind {
+            let value = self.of(registers, value);
+            let value = self.narrow(value, dest.width);
+            registers.insert(dest.index, Held::Value(value));
+            return;
+        }
+        visit::for_each_write(stmt, |register| {
+            let made = Node::Made((at.block, Some(at.position)), register);
+            registers.insert(register, Held::Value(self.node(made)));
+        });
+    }
+
+    fn join(&self, known: &mut Self::State, other: &Self::State, block: usize) -> bool {
+        let before = known.clone();
+        for (&register, held) in other {
+            if known.get(&register) != Some(held) {
+                known.insert(register, Held::Met(block));
+            }
+        }
+        for (register, held) in known.iter_mut() {
+            if !other.contains_key(register) {
+                *held = Held::Met(block);
+            }
+        }
+        *known != before
+    }
 }
 
 /// The fields of argument lists `va_arg` reads. The statements it stands for name a field

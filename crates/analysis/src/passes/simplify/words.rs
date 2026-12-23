@@ -41,30 +41,7 @@ fn half_of(expr: &Expr, words: &Words) -> Option<(Half, Expr)> {
         } if matches!(rhs.as_ref(), Expr::Const(32, _)) => Some((Half::High, lhs.as_ref().clone())),
         _ => None,
     }
-    .filter(|(_, whole)| vlk_ir::ir::visit::expr_width(whole) == Some(64))
-}
-
-/// The low and high word of `low | high << 32`.
-fn words_of(expr: &Expr) -> Option<(&Expr, &Expr)> {
-    let Expr::Bin {
-        op: BinOp::Or,
-        lhs,
-        rhs,
-        ..
-    } = expr
-    else {
-        return None;
-    };
-    let Expr::Bin {
-        op: BinOp::Shl,
-        lhs: high,
-        rhs: shift,
-        ..
-    } = rhs.as_ref()
-    else {
-        return None;
-    };
-    matches!(shift.as_ref(), Expr::Const(32, _)).then_some((lhs, high))
+    .filter(|(_, whole)| vlk_ir::ir::semantics::width(whole) == 64)
 }
 
 /// Reads a word of a register that holds two words joined, `low | high <<
@@ -169,7 +146,7 @@ pub(super) fn rejoin(expr: &mut Expr, words: &Words) {
     for child in vlk_ir::ir::visit::children_mut(expr) {
         rejoin(child, words);
     }
-    let Some((lhs, high)) = words_of(expr) else {
+    let Some((lhs, high)) = vlk_ir::ir::visit::halves(expr) else {
         return;
     };
     if let (Some((Half::Low, low)), Some((Half::High, whole))) =
@@ -351,8 +328,7 @@ fn stored_word(stmt: &Stmt, words: &Words) -> Option<(Word, Expr)> {
         Expr::Const(word, _) => Word::Const(word & 0xffff_ffff),
         _ => {
             let (half, whole) = half_of(value, words).or_else(|| {
-                (vlk_ir::ir::visit::expr_width(value) == Some(64))
-                    .then(|| (Half::Low, value.clone()))
+                (vlk_ir::ir::semantics::width(value) == 64).then(|| (Half::Low, value.clone()))
             })?;
             if vlk_ir::ir::visit::reads_memory(&whole) {
                 return None;
@@ -479,7 +455,7 @@ fn loaded_words<'a>(expr: &'a Expr, layout: Layout<'_>) -> Option<(&'a Expr, &'a
             width: 4,
             signed: false,
         },
-    )) = words_of(expr)
+    )) = vlk_ir::ir::visit::halves(expr)
     else {
         return None;
     };

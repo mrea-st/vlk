@@ -2,8 +2,10 @@
 //! computed from is still the same at another place.
 
 use rustc_hash::{FxHashMap, FxHashSet};
+
+use crate::passes::memory::Moves;
 use vlk_ir::ir::def_use::Definitions;
-use vlk_ir::ir::visit::{collect_reads, for_each_write, statement_writes_register};
+use vlk_ir::ir::visit::{collect_reads, for_each_write, reads_register, statement_writes_register};
 use vlk_ir::ir::{Expr, FunctionIr, MachineInstruction, RegRef, Stmt, StmtKind};
 
 /// A statement, by its block and its position there.
@@ -27,10 +29,11 @@ fn own_word(stmt: &Stmt) -> bool {
 }
 
 pub(super) struct Sources {
-    /// The variables written once, by an assignment.
+    /// The variables written once, by an assignment that does not read what they held.
     pub(super) single: FxHashMap<u16, Definition>,
     /// Those written with words of the unit's own only.
     pub(super) words: FxHashSet<u16>,
+    moves: Moves,
     predecessors: Vec<Vec<usize>>,
 }
 
@@ -44,7 +47,9 @@ impl Sources {
             for (position, stmt) in stmts.iter().enumerate() {
                 match &stmt.kind {
                     StmtKind::Assign { dest, value, .. }
-                        if !given.contains(&dest.index) && writes.of(dest.index).len() == 1 =>
+                        if !given.contains(&dest.index)
+                            && writes.of(dest.index).len() == 1
+                            && !reads_register(value, dest.index) =>
                     {
                         let definition = Definition {
                             dest: *dest,
@@ -70,6 +75,7 @@ impl Sources {
         Self {
             single,
             words,
+            moves: Moves::of(ir),
             predecessors: vlk_ir::ir::cfg::Cfg::normal(&ir.blocks).predecessors,
         }
     }
@@ -87,21 +93,10 @@ impl Sources {
         for value in values {
             collect_reads(value, &mut reads);
         }
-        let memory = values.iter().any(vlk_ir::ir::visit::reads_memory);
         let kept = |stmts: &[Stmt]| {
-            !stmts.iter().any(|stmt| {
-                memory
-                    && !matches!(
-                        &stmt.kind,
-                        StmtKind::Assign { .. }
-                            | StmtKind::Br { .. }
-                            | StmtKind::Brif { .. }
-                            | StmtKind::Machine {
-                                instruction: MachineInstruction::X87Word { .. },
-                                ..
-                            }
-                    )
-                    || reads
+            stmts.iter().all(|stmt| {
+                values.iter().all(|value| self.moves.past(value, stmt))
+                    && !reads
                         .iter()
                         .any(|register| statement_writes_register(stmt, *register))
             })

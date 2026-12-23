@@ -38,7 +38,7 @@ fn descriptors(image: &Image, width: u64) -> BTreeMap<u64, Class> {
         if !section.loaded || section.executable || section.file_offset.is_none() {
             continue;
         }
-        let Some(bytes) = image.read_vaddr(section.vaddr, section.size) else {
+        let Some(bytes) = image.bytes_from(section.vaddr, section.size) else {
             continue;
         };
         for (index, chunk) in bytes.chunks_exact(width as usize).enumerate() {
@@ -155,7 +155,7 @@ fn attach_vtables(image: &Image, width: u64, classes: &mut BTreeMap<u64, Class>)
         if !section.loaded || section.executable || section.file_offset.is_none() {
             continue;
         }
-        let Some(bytes) = image.read_vaddr(section.vaddr, section.size) else {
+        let Some(bytes) = image.bytes_from(section.vaddr, section.size) else {
             continue;
         };
         for (index, chunk) in bytes.chunks_exact(width as usize).enumerate() {

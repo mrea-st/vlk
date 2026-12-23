@@ -113,6 +113,10 @@ fn add(held: &mut [u64], other: &[u64]) {
 /// Goes from what is live after `stmt` to what is live before it, where it
 /// does not unwind.
 fn step(registers: &Registers, sp: u16, stmt: &Stmt, held: &mut [u64]) {
+    if matches!(&stmt.kind, StmtKind::Unsupported { .. }) {
+        held.fill(u64::MAX);
+        return;
+    }
     for_each_write(stmt, |written| {
         if let Some((word, bit)) = registers.place(written) {
             held[word] &= !bit;
@@ -246,7 +250,9 @@ impl Liveness {
     /// `block`, whose statements are `stmts`.
     pub fn read_after(&self, block: usize, stmts: &[Stmt], from: usize, register: u16) -> bool {
         for (position, stmt) in stmts.iter().enumerate().skip(from) {
-            if statement_reads_register(stmt, register) {
+            if statement_reads_register(stmt, register)
+                || matches!(&stmt.kind, StmtKind::Unsupported { .. })
+            {
                 return true;
             }
             if statement_writes_register(stmt, register) {

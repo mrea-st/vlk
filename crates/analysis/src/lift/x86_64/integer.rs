@@ -1,7 +1,7 @@
 use super::{
     BinOp, Cond, ConditionCode, Expr, Flags, Instruction, Lifter, Mnemonic, OpKind, Operation, RAX,
-    RDX, RSP, Stmt, gpr, load_at, memory_address, operand, operand_width, write_destination,
-    write_operand,
+    RDX, RSP, Register, Stmt, gpr, load_at, memory_address, operand, operand_width,
+    write_destination, write_operand,
 };
 use crate::lift::flags::{ADJUST, ALL, CARRY, OVERFLOW, PARITY, SIGN, ZERO};
 use vlk_base::target::Isa;
@@ -60,7 +60,12 @@ pub(super) fn lift_exchange(lifter: &mut Lifter, instruction: &Instruction) -> O
         && instruction.op1_kind() == OpKind::Register
         && instruction.op0_register() == instruction.op1_register();
     match instruction.mnemonic() {
-        Mnemonic::Xchg if same_register => {}
+        // Even this write of 32 bits clears the upper half.
+        Mnemonic::Xchg if same_register => {
+            if width == 32 {
+                write_operand(lifter, instruction, 0, source)?;
+            }
+        }
         Mnemonic::Xchg => {
             let old = hold(lifter, current);
             write_operand(lifter, instruction, 0, source)?;
@@ -86,10 +91,16 @@ pub(super) fn lift_exchange(lifter: &mut Lifter, instruction: &Instruction) -> O
             let select = |then: Expr, els: Expr| {
                 Expr::choice(Cond::Eq, old.clone(), expected.clone(), then, els)
             };
-            write_destination(lifter, instruction, select(source, old.clone()))?;
             // The flags compare the accumulator with the old value.
             lifter.set_flags(Flags::difference(width, expected.clone(), old.clone()));
-            write_accumulator(lifter, old, expected, width);
+            write_destination(lifter, instruction, select(source, old.clone()))?;
+            // The accumulator equals itself, and then only receives the source.
+            if !matches!(
+                instruction.op0_register(),
+                Register::AL | Register::AX | Register::EAX | Register::RAX
+            ) {
+                write_accumulator(lifter, old, expected, width);
+            }
         }
     }
     Some(())
@@ -707,15 +718,8 @@ pub(super) fn with_carry(
 /// `lahf`: sign, zero, adjust, parity and carry into bits 7, 6, 4, 2 and 0
 /// of `ah`, with bit 1 set; unsupported when the flags here leave one open.
 pub(super) fn lift_lahf(lifter: &mut Lifter, instruction: &Instruction) -> Option<()> {
-    let bits = lifter.out.flags.pending.as_ref().and_then(|flags| {
-        flags
-            .byte_tests(vlk_base::target::Isa::X86_64)
-            .into_iter()
-            .try_fold(Expr::number(2), |byte, (test, bit)| {
-                let value = test.select(Expr::number(1 << bit), Expr::number(0))?;
-                Some(Expr::bin(BinOp::Or, byte, value))
-            })
-    });
+    let pending = lifter.out.flags.pending.as_ref();
+    let bits = pending.and_then(|flags| flags.byte(Isa::X86_64, 2, |_| None));
     let Some(byte) = bits else {
         return unknown_flags(lifter, instruction, ALL);
     };

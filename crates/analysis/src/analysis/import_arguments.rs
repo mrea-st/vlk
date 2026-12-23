@@ -426,8 +426,14 @@ fn undecided(
 
 /// The call at `site`, which shows no argument, where its first argument register is
 /// untouched since its function was entered or holds the result of another call: it may
-/// pass a parameter nothing tells of, or that result.
-fn unshown(site: &Site, sites: &[Site], convention: Convention) -> Option<Undecided> {
+/// pass a parameter nothing tells of, or that result. Not where the calls together show
+/// the `arguments`, which it passes too.
+fn unshown(
+    site: &Site,
+    sites: &[Site],
+    arguments: Option<&Arguments>,
+    convention: Convention,
+) -> Option<Undecided> {
     let first = |site: &Site| {
         if convention.counts_floats_with_integers() {
             placed(site, convention).registers.first().copied()
@@ -435,11 +441,11 @@ fn unshown(site: &Site, sites: &[Site], convention: Convention) -> Option<Undeci
             site.integers.first().copied()
         }
     };
-    let sets = |site: &Site| [&site.integers, &site.floats].map(|kind| last_set(kind)) != [None; 2];
-    (matches!(first(site), Some(Register::Entered | Register::Given))
-        && !sites
-            .iter()
-            .any(|site| sets(site) || first(site) == Some(Register::Lost)))
+    let sets = [&site.integers, &site.floats].map(|kind| last_set(kind)) != [None; 2];
+    (arguments.is_none()
+        && !sets
+        && matches!(first(site), Some(Register::Entered | Register::Given))
+        && !sites.iter().any(|site| first(site) == Some(Register::Lost)))
     .then(Undecided::default)
 }
 
@@ -462,7 +468,7 @@ fn calls_absent(image: &Image, stmt: &Stmt) -> bool {
 }
 
 /// Calls, by their block and position, with the registers they hand on.
-type Handed = Vec<((usize, usize), Vec<u16>)>;
+pub(super) type Handed = Vec<((usize, usize), Vec<u16>)>;
 
 /// The calls in `blocks` that show no argument themselves and hand on what the function
 /// was given, each with the argument registers that still hold it: those of code the
@@ -547,7 +553,7 @@ pub(super) fn hand_on(program: &Program, unseen: Handed, blocks: &mut [Block]) {
             .as_mut()
             .and_then(|args| crate::lift::take_result_address(*convention, args));
         if !call.handed.is_empty() && args.as_ref().map_or(0, Vec::len) == call.known {
-            let width = vlk_arch::arch::pointer_bytes(image.isa) * 8;
+            let width = vlk_arch::arch::pointer_bits(image.isa);
             let integers = convention.arguments();
             args.get_or_insert_default()
                 .extend(call.handed.iter().map(|register| {
@@ -703,6 +709,7 @@ pub(super) fn undeclared(image: &Image, addr: u64) -> bool {
     };
     function.is_import_stub()
         && super::summary::by_name(image, addr).arguments.is_none()
+        && crate::lift::pairs32::quad_function(image, addr).is_none()
         && !matches!(super::calls::declaration(image, addr), Ok(Some(_)))
 }
 
@@ -817,7 +824,7 @@ fn all(program: &Program) -> ImportArguments {
                         convention,
                         float_registers,
                     )
-                    .or_else(|| unshown(site, &different, convention))
+                    .or_else(|| unshown(site, &different, shown.as_ref(), convention))
                 };
                 match &named {
                     Some(named) => named.undecided(site, convention, open),
@@ -905,11 +912,7 @@ fn lifted(program: &Program, addr: u64) -> Option<Vec<Block>> {
         noreturn: super::summary::by_name(image, target).noreturn,
         ..Summary::default()
     };
-    let size = image
-        .functions
-        .get(&addr)?
-        .size
-        .unwrap_or(super::UNKNOWN_SIZE);
+    let size = super::size_of(image, image.functions.get(&addr)?);
     let targets = FxHashSet::default();
     // On ARM the calls of imports get their registers from what this finds.
     let mut blocks = if image.isa == vlk_base::target::Isa::Arm32 {
@@ -1033,10 +1036,6 @@ pub(crate) fn register_parameters(
     parameters.known.remove(&function).unwrap_or_default()
 }
 
-/// How many callers are asked for the parameters of a function. One that sets an
-/// argument register, or leaves one changed, tells.
-const CALLERS: usize = 4;
-
 /// Which argument registers hold parameters of the functions that call an import.
 struct Parameters<'a> {
     program: &'a Program,
@@ -1079,7 +1078,6 @@ impl Parameters<'_> {
                     super::results::callers(self.program, function)
                         .iter()
                         .copied()
-                        .take(CALLERS)
                         .filter(|caller| !self.lifted.contains(caller)),
                 );
             }
@@ -1189,7 +1187,7 @@ fn argument_registers(image: &Image, convention: Convention) -> Vec<u16> {
 /// The calls to `targets` whose result, left in the register `slot` or copied from it,
 /// their block uses as a float before anything writes it. Calls leave the register
 /// changed, so it holds the result.
-fn results_of(
+pub(super) fn results_of(
     image: &Image,
     blocks: &[Block],
     slot: u16,
@@ -1217,21 +1215,9 @@ fn results_of(
                 }
                 continue;
             }
-            let used = |register: u16| match &stmt.kind {
-                StmtKind::Store { value, width, .. } if is_register(value, register) => match width
-                {
-                    4 => Some(Precision::Single),
-                    8 => Some(Precision::Double),
-                    _ => None,
-                },
-                _ => stmt
-                    .operands()
-                    .into_iter()
-                    .find_map(|value| used_as(value, register)),
-            };
             if let Some((target, precision)) = held
                 .iter()
-                .find_map(|(target, register)| Some((*target, used(*register)?)))
+                .find_map(|(target, register)| Some((*target, float_read(stmt, *register)?)))
             {
                 found.push((target, precision));
                 held.retain(|(other, _)| *other != target);
@@ -1302,6 +1288,22 @@ fn float_result_register(image: &Image) -> Option<u16> {
         float_registers(image, Convention::Aapcs32).first().copied()
     } else {
         super::float_result::float_return_slot(image)
+    }
+}
+
+/// The precision of the float that `stmt` reads in the float register `register`: that of
+/// an operation, or the width of a store.
+pub(super) fn float_read(stmt: &Stmt, register: u16) -> Option<Precision> {
+    match &stmt.kind {
+        StmtKind::Store { value, width, .. } if is_register(value, register) => match width {
+            4 => Some(Precision::Single),
+            8 => Some(Precision::Double),
+            _ => None,
+        },
+        _ => stmt
+            .operands()
+            .into_iter()
+            .find_map(|value| used_as(value, register)),
     }
 }
 
@@ -1570,14 +1572,14 @@ fn pass(image: &Image, registers: &[u16], sources: &mut Sources, stmt: &Stmt, at
                 outputs,
                 ..
             }) => {
-                // A second result register is seldom one.
+                // A second result register is seldom one, but where a result of 64 bits
+                // takes two.
+                let results = convention.results();
+                let words = 1 + usize::from(convention.splits_wide_arguments());
                 let result = !nothing
                     && *kind != CallKind::Syscall
-                    && [
-                        convention.results().first(),
-                        convention.float_arguments().first(),
-                    ]
-                    .contains(&Some(register))
+                    && (results[..words.min(results.len())].contains(register)
+                        || convention.float_arguments().first() == Some(register))
                     && outputs.iter().any(|output| output.register == *register)
                     || *convention == Convention::Aapcs32 && *register == vlk_arch::arch::arm32::D0;
                 if result {
@@ -1685,6 +1687,7 @@ fn passes_a_value(
             && match convention {
                 Convention::Aapcs64
                 | Convention::AppleArm64
+                | Convention::WindowsArm64
                 | Convention::SysV
                 | Convention::Win64 => register == dest.index + 1,
                 Convention::PowerPc | Convention::Elfv2 => {
@@ -1697,12 +1700,12 @@ fn passes_a_value(
     // An instruction in the delay slot of the call has the address of the call.
     let delayed = stmts
         .iter()
-        .any(|stmt| matches!(&stmt.kind, StmtKind::Call(_)) && stmt.origin() == *at);
+        .any(|stmt| matches!(&stmt.kind, StmtKind::Call(_)) && stmt.at == *at);
     let alone = at.is_some()
         && (delayed
             || !stmts.iter().enumerate().any(|(other, stmt)| {
                 other != position
-                    && stmt.origin() == *at
+                    && stmt.at == *at
                     && (matches!(&stmt.kind, StmtKind::Store { .. })
                         || vlk_ir::ir::visit::statement_writes(stmt)
                             .iter()

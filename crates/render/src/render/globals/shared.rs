@@ -53,6 +53,22 @@ impl Object {
         }
     }
 
+    /// The array of integers it is, when `table` has all of them.
+    fn definition(&self, table: &ConstantTable) -> Option<Definition> {
+        let Some(CType::Array(element)) = &self.ty else {
+            return None;
+        };
+        let (bits, signed) = element.integer()?;
+        let whole = self.header.is_none()
+            && !element.is_volatile()
+            && bits == u32::from(table.width) * 8
+            && self.size == table.values.len() as u64 * u64::from(table.width);
+        whole.then(|| {
+            let ty = element.unqualified().to_string();
+            Definition::object(None, table_definition(&ty, &self.name, table, signed))
+        })
+    }
+
     fn declaration(&self, address: u64) -> Definition {
         if let Some(header) = self.header {
             return Definition::include(header);
@@ -157,17 +173,22 @@ impl Shared {
             let name = name(group.base, &users, &mut taken);
             shared.declare(base, &group, &name, &users);
         }
-        let declared = objects
-            .iter()
-            .map(|(address, object)| object.declaration(*address));
-        shared.declarations.extend(declared);
-        let external = objects.iter().filter(|(_, object)| object.header.is_none());
-        shared
-            .globals
-            .extend(external.map(|(address, object)| Global {
-                name: object.name.clone(),
-                address: *address,
-            }));
+        for (address, object) in objects {
+            let definition = functions
+                .iter()
+                .flat_map(|(uses, _)| &uses.tables)
+                .filter(|table| table.address == address && !base.bindings.contains_key(&address))
+                .find_map(|table| object.definition(table));
+            if definition.is_none() && object.header.is_none() {
+                shared.globals.push(Global {
+                    name: object.name.clone(),
+                    address,
+                });
+            }
+            shared
+                .declarations
+                .push(definition.unwrap_or_else(|| object.declaration(address)));
+        }
         shared
     }
 
@@ -242,18 +263,7 @@ impl Shared {
             .collect::<Option<Vec<_>>>()
             .and_then(|tables| tables.into_iter().max_by_key(|table| table.values.len()));
         if let Some(table) = table {
-            let values: Vec<String> = table
-                .values
-                .iter()
-                .map(|value| {
-                    if *value < 256 {
-                        value.to_string()
-                    } else {
-                        format!("0x{value:x}")
-                    }
-                })
-                .collect();
-            let text = table_definition(ty, name, &values, start);
+            let text = table_definition(ty, name, table, /* signed */ false);
             self.declarations.push(Definition::object(None, text));
             return;
         }
@@ -450,6 +460,32 @@ mod tests {
                 ["static const uint8_t g_b50[3] = {10, 20, 35}; /* address: 0xb50 */"]
             );
         }
+    }
+
+    #[test]
+    fn an_array_of_a_known_type_is_defined_where_all_of_it_is_known() {
+        let words = CType::Array(Box::new(CType::Named("const int".to_owned())));
+        let typed = |values: &[u64]| Uses {
+            objects: [(
+                0xb50,
+                Object {
+                    name: "words".to_owned(),
+                    ty: Some(words.clone()),
+                    size: 8,
+                    header: None,
+                },
+            )]
+            .into(),
+            views: FxHashMap::default(),
+            names: BTreeMap::new(),
+            ..reader(4, values)
+        };
+        let (whole, part) = (typed(&[7, 0xffff_fffe]), typed(&[7]));
+        let defined = "static const int words[2] = {7, -2}; /* address: 0xb50 */";
+        assert_eq!(declarations(&[&whole]), [defined]);
+        assert_eq!(declarations(&[&part, &whole]), [defined]);
+        let declared = "extern const int words[]; /* address: 0xb50 */";
+        assert_eq!(declarations(&[&part]), [declared]);
     }
 
     #[test]

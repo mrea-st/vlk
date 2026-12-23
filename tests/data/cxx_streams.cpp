@@ -173,7 +173,8 @@ extern "C" __attribute__((noinline)) int manipulated() {
               << -42 << '|' << std::internal << std::setw(6) << -42 << '|' << std::setw(3)
               << 12345 << '|' << std::setw(4) << 'c' << '|' << std::showpos << 7 << ':' << -7
               << std::noshowpos << '\n';
-    std::cout << true << std::boolalpha << true << false << std::noboolalpha << false << '\n';
+    std::cout << true << std::boolalpha << true << false << std::noboolalpha << false
+              << std::showpos << true << false << std::noshowpos << '\n';
     std::cin >> std::setw(3) >> text;
     std::cout << text;
     std::cin >> text;

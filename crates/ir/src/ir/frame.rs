@@ -8,7 +8,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_base::target::Isa;
 use vlk_types::types::{Convention, EntryAlignment};
 
-use super::cfg::{Cfg, Forward, Place, forward, leaving, visit};
+use super::cfg::{Cfg, Forward, Place, forward, forward_on_known_ways, leaving, visit};
 use super::memory::{CallReach, NARROW_FRAME, call_reach};
 use super::semantics;
 use super::visit::{for_each_read, for_each_write};
@@ -718,7 +718,12 @@ impl State {
     }
 }
 
-struct Follow;
+#[derive(Default)]
+struct Follow {
+    /// Where the stack pointer is as each block is entered on the ways known to
+    /// exist, for a function with a switch that has cases its table does not show.
+    heights: Vec<Option<i64>>,
+}
 
 impl Forward for Follow {
     type State = State;
@@ -734,6 +739,15 @@ impl Forward for Follow {
     fn unwind(&mut self, state: &mut State, at: Place, stmt: &Stmt) {
         state.unwind(at, stmt);
     }
+
+    /// Code runs with the stack pointer in one place, whichever way leads there:
+    /// no case enters between a push and its pop.
+    fn may_enter(&self, state: &State, block: usize) -> bool {
+        match (self.heights.get(block), state.displacement()) {
+            (Some(Some(height)), Some(moved)) => *height == moved,
+            _ => true,
+        }
+    }
 }
 
 /// What is known as each block of a function is entered.
@@ -743,7 +757,7 @@ pub struct Frame {
 
 impl Frame {
     pub fn of(ir: &FunctionIr) -> Self {
-        Self::new(&ir.blocks, &Cfg::with_unknown_cases(ir), Rules::of(ir))
+        Self::new(&ir.blocks, &Cfg::of(ir), Rules::of(ir))
     }
 
     pub fn new(blocks: &[Block], cfg: &Cfg, rules: Rules) -> Self {
@@ -754,8 +768,24 @@ impl Frame {
             });
         }
         let start = (!blocks.is_empty()).then(|| (0, State::on_entry(rules, read)));
+        let mut follow = Follow::default();
+        let open = |block: &Block| {
+            matches!(
+                block.stmts.last(),
+                Some(Stmt {
+                    kind: StmtKind::Switch { open: true, .. },
+                    ..
+                })
+            )
+        };
+        if blocks.iter().any(open) {
+            follow.heights = forward_on_known_ways(&mut follow, blocks, cfg, start.clone())
+                .into_iter()
+                .map(|state| state?.displacement())
+                .collect();
+        }
         Self {
-            entries: forward(&mut Follow, blocks, cfg, start),
+            entries: forward(&mut follow, blocks, cfg, start),
         }
     }
 
@@ -768,7 +798,7 @@ impl Frame {
     /// Gives `see` each statement a path from the entry leads to and what is
     /// known before it.
     pub fn visit(&self, blocks: &[Block], see: impl FnMut(&State, Place, &Stmt)) {
-        visit(&mut Follow, blocks, &self.entries, see);
+        visit(&mut Follow::default(), blocks, &self.entries, see);
     }
 
     /// Lets `edit` change the operands of each statement a path from the entry
@@ -788,7 +818,7 @@ impl Frame {
     /// How far the stack pointer is from its value on entry at the end of each
     /// block, where known.
     pub fn heights(&self, blocks: &[Block]) -> Vec<Option<i64>> {
-        leaving(&mut Follow, blocks, self.entries.clone())
+        leaving(&mut Follow::default(), blocks, self.entries.clone())
             .into_iter()
             .map(|state| state?.displacement())
             .collect()

@@ -4,6 +4,7 @@ use super::run::observable;
 use super::{Application, Candidate};
 use crate::{determined, registers_read, shape};
 use rustc_hash::FxHashSet;
+use vlk_ir::ir::cfg::{Cfg, backward};
 use vlk_ir::ir::visit::reads_memory;
 use vlk_ir::ir::{Block, Expr, Stmt, StmtKind};
 
@@ -17,7 +18,7 @@ fn by_instruction<'a>(old: &'a [Stmt], new: &'a [Stmt]) -> Option<Vec<(&'a Stmt,
     let groups = |stmts: &'a [Stmt]| -> Option<Vec<(u64, Vec<&'a Stmt>)>> {
         let mut groups: Vec<(u64, Vec<&'a Stmt>)> = Vec::new();
         for stmt in stmts {
-            let Some(at) = stmt.origin() else {
+            let Some(at) = stmt.at else {
                 continue;
             };
             match groups.last_mut() {
@@ -91,6 +92,18 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
                 _ => {}
             }
         }
+    }
+    // A callee is entered with the stack pointer, which the entries of a block may not relate.
+    let (sp, entries) = &application.stack_entries;
+    let unrelated = |block: usize| {
+        entries
+            .iter()
+            .any(|entries| !matches!(entries.get(block), Some(Some(_))))
+    };
+    if application.before.iter().enumerate().any(|(index, block)| {
+        unrelated(index) && block.stmts.iter().any(|stmt| stmt.call().is_some())
+    }) {
+        registers.insert(*sp);
     }
     // The low bits of a register an assignment demands are demanded of
     // what it is assigned.
@@ -445,11 +458,10 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
     // the original side and the second on the rewritten one, as a variable split into
     // many registers has a few of them live in each block. One no longer read may still
     // say what another holds.
-    let successors =
-        vlk_ir::ir::cfg::Cfg::new(&application.before, &application.landing_pads).successors;
+    let cfg = Cfg::new(&application.before, &application.landing_pads);
     let (old, new) = (
-        live(&application.before, &successors),
-        live(&application.after, &successors),
+        live(&application.before, &cfg),
+        live(&application.after, &cfg),
     );
     let mut related: BTreeSet<(u16, u16)> = BTreeSet::new();
     let pairs = members
@@ -1214,48 +1226,24 @@ fn read_anywhere(application: &Application, register: u16) -> bool {
         || application.compared.contains_key(&register)
 }
 
-/// The registers each block's side reads from its entry on before assigning them.
-pub(super) fn live(blocks: &[Block], successors: &[Vec<usize>]) -> Vec<BTreeSet<u16>> {
-    let effects: Vec<(BTreeSet<u16>, BTreeSet<u16>)> = blocks
-        .iter()
-        .map(|block| {
-            let (mut reads, mut writes) = (BTreeSet::new(), BTreeSet::new());
-            for stmt in block.stmts.iter().rev() {
-                if let StmtKind::Assign { dest, .. } = &stmt.kind {
-                    reads.remove(&dest.index);
-                    writes.insert(dest.index);
-                }
-                for expr in stmt.operands() {
-                    registers_read(expr, &mut reads);
-                }
-                if matches!(&stmt.kind, StmtKind::Call(_)) {
-                    reads.extend(stmt.unnamed_call_reads());
-                }
-            }
-            (reads, writes)
-        })
-        .collect();
-    let mut live: Vec<BTreeSet<u16>> = effects.iter().map(|(reads, _)| reads.clone()).collect();
-    loop {
-        let mut changed = false;
-        for index in (0..blocks.len()).rev() {
-            let mut next = live[index].clone();
-            for &successor in &successors[index] {
-                next.extend(
-                    live[successor]
-                        .iter()
-                        .filter(|register| !effects[index].1.contains(register)),
-                );
-            }
-            if next != live[index] {
-                live[index] = next;
-                changed = true;
-            }
+/// The registers each block's side reads from its entry on before assigning them, along the
+/// edges of `cfg`. One a call changes counts as read past it all the same: what the call leaves
+/// is related too.
+pub(super) fn live(blocks: &[Block], cfg: &Cfg) -> Vec<BTreeSet<u16>> {
+    backward(cfg, &BTreeSet::new(), |block, entering, live| {
+        for &next in &cfg.successors[block] {
+            live.extend(&entering[next]);
         }
-        if !changed {
-            return live;
+        for stmt in blocks[block].stmts.iter().rev() {
+            if let StmtKind::Assign { dest, .. } = &stmt.kind {
+                live.remove(&dest.index);
+            }
+            for expr in stmt.operands() {
+                registers_read(expr, live);
+            }
+            live.extend(stmt.unnamed_call_reads());
         }
-    }
+    })
 }
 
 /// The candidates each block needs, leaving out those it mostly does without: those that
@@ -1266,15 +1254,12 @@ pub(super) fn live(blocks: &[Block], successors: &[Vec<usize>]) -> Vec<BTreeSet<
 /// which every block's facts and comparisons may read. A register's equation with
 /// itself stays where a candidate that reads memory reads the register, as it makes
 /// the two sides' addresses one term.
-pub(super) fn read(
-    application: &Application,
-    successors: &[Vec<usize>],
-    candidates: &[Candidate],
-) -> Vec<BTreeSet<usize>> {
+pub(super) fn read(application: &Application, candidates: &[Candidate]) -> Vec<BTreeSet<usize>> {
     let read_anywhere = |register: u16| read_anywhere(application, register);
+    let cfg = Cfg::new(&application.before, &application.landing_pads);
     let (old, new) = (
-        live(&application.before, successors),
-        live(&application.after, successors),
+        live(&application.before, &cfg),
+        live(&application.after, &cfg),
     );
     let reads = |expr: &Expr, live: &BTreeSet<u16>| {
         let mut read = BTreeSet::new();

@@ -8,7 +8,7 @@ use crate::render::registers::Registers;
 /// Whether C scales arithmetic on a pointer of this type: it points at
 /// something wider than a byte.
 pub(in crate::render) fn scales(ty: &CType) -> bool {
-    ty.is_pointer() && !ty.is_void_pointer() && ty.pointee_size() != Some(1)
+    ty.is_pointer() && !ty.is_void_pointer() && !ty.points_to_bytes()
 }
 
 /// How a register that captures an entry value is declared: as its

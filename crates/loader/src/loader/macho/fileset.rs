@@ -53,6 +53,26 @@ fn error(what: impl std::fmt::Display) -> String {
     what.to_string()
 }
 
+/// Where a load command holds offsets in the file, besides those rebuilt here.
+fn offsets(command: macho::LoadCommandType) -> &'static [usize] {
+    match command {
+        macho::LC_MAIN
+        | macho::LC_DYLD_CHAINED_FIXUPS
+        | macho::LC_DYLD_EXPORTS_TRIE
+        | macho::LC_CODE_SIGNATURE
+        | macho::LC_SEGMENT_SPLIT_INFO
+        | macho::LC_DATA_IN_CODE
+        | macho::LC_DYLIB_CODE_SIGN_DRS
+        | macho::LC_LINKER_OPTIMIZATION_HINT
+        | macho::LC_ATOM_INFO
+        | macho::LC_TWOLEVEL_HINTS
+        | macho::LC_ENCRYPTION_INFO
+        | macho::LC_ENCRYPTION_INFO_64 => &[8],
+        macho::LC_DYLD_INFO | macho::LC_DYLD_INFO_ONLY => &[8, 16, 24, 32, 40],
+        _ => &[],
+    }
+}
+
 /// A section of an entry, placed in a segment of the collection.
 struct Placed {
     section: macho::Section64<Endianness>,
@@ -92,13 +112,11 @@ pub(crate) fn rebuild(bytes: &[u8]) -> Result<Rebuilt, String> {
                 String::from_utf8_lossy(id).into_owned(),
                 entry.fileoff.get(endian),
             ));
-        } else if command.cmd() == macho::LC_DYLD_CHAINED_FIXUPS {
-            kept.push((true, command.raw_data().to_vec()));
         } else if !matches!(
             command.cmd(),
-            macho::LC_SYMTAB | macho::LC_DYSYMTAB | macho::LC_FUNCTION_STARTS
+            macho::LC_SYMTAB | macho::LC_DYSYMTAB | macho::LC_FUNCTION_STARTS | macho::LC_NOTE
         ) {
-            kept.push((false, command.raw_data().to_vec()));
+            kept.push((offsets(command.cmd()), command.raw_data().to_vec()));
         }
     }
     let text = segments
@@ -155,18 +173,17 @@ pub(crate) fn rebuild(bytes: &[u8]) -> Result<Rebuilt, String> {
         }
         count += 1;
     }
-    for (fixups, raw) in &kept {
-        let mut raw = raw.clone();
-        if *fixups {
-            let (command, _) = pod::from_bytes::<macho::LinkeditDataCommand<Endianness>>(&raw)
-                .map_err(|()| error("chained fixups command"))?;
-            let mut command = *command;
-            let offset = u64::from(command.dataoff.get(endian)) + shift;
-            command.dataoff.set(
-                endian,
-                u32::try_from(offset).map_err(|_| error("fixups past 4 GiB"))?,
-            );
-            raw[..std::mem::size_of_val(&command)].copy_from_slice(pod::bytes_of(&command));
+    for (offsets, mut raw) in kept {
+        for at in offsets {
+            let field = raw
+                .get_mut(*at..*at + 4)
+                .ok_or_else(|| error("truncated load command"))?;
+            let offset = super::super::image_reads::unsigned(field, true);
+            if offset != 0 {
+                let moved = u32::try_from(offset + shift)
+                    .map_err(|_| error("a command's data past 4 GiB"))?;
+                field.copy_from_slice(&moved.to_le_bytes());
+            }
         }
         out.extend_from_slice(&raw);
         count += 1;

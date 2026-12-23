@@ -14,6 +14,7 @@ pub(super) fn apply_call_return(ir: &mut FunctionIr, program: &Program) {
     if ir.ret_type == CType::Void {
         return;
     }
+    let model = vlk_arch::arch::DataModel::of(image.isa, image.format);
     let mut width = None;
     for block in &ir.blocks {
         let Some(Stmt {
@@ -22,6 +23,10 @@ pub(super) fn apply_call_return(ir: &mut FunctionIr, program: &Program) {
         }) = block.stmts.last()
         else {
             continue;
+        };
+        let value = match value {
+            Expr::SignExtend { value, .. } => value.as_ref(),
+            value => value,
         };
         let (register, offset) = match value {
             Expr::Reg { index, .. } => (*index, false),
@@ -46,7 +51,20 @@ pub(super) fn apply_call_return(ir: &mut FunctionIr, program: &Program) {
             return;
         };
         let prototype = prototypes::called(image, call);
-        if offset && !prototype.is_some_and(|prototype| prototype.ret.integer().is_some()) {
+        // A sum computed in more bits than the callee returns is no value of its type.
+        let bits = if ir.ret_type.is_32_bit_int() {
+            32
+        } else {
+            u32::from(vlk_arch::arch::pointer_bits(ir.isa))
+        };
+        if offset
+            && !prototype.is_some_and(|prototype| {
+                prototype
+                    .ret
+                    .integer_in(model)
+                    .is_some_and(|(width, _)| width == bits)
+            })
+        {
             return;
         }
         let returned = register;

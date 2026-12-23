@@ -3,7 +3,7 @@ use super::memory::{copied_load, lvalue};
 use super::{Ctx, binary, integral, print, signed_constant, type_of};
 use crate::render::float_conversions::rounding_function;
 use crate::render::int::{ALL, Int, Printed, Range, ValueKind};
-use vlk_ir::ir::{BinOp, Expr, Operation, StringFunction};
+use vlk_ir::ir::{BinOp, Expr, Operation, RoundedOperation, StringFunction};
 use vlk_types::types::{CType, Precision};
 
 pub(super) fn unmasked_float(expr: &Expr, precision: Precision) -> Option<&Expr> {
@@ -242,11 +242,7 @@ fn float_to_int(op: Operation, value: &Expr, ctx: &Ctx<'_>) -> Printed {
         };
         (format!("({ty}){operand}"), 12)
     };
-    let bits = u32::from(bits);
-    // The IR holds a narrower result with zeros above it, where C extends a
-    // signed one with its sign.
-    let exact = if signed && bits < 64 { bits } else { ALL };
-    Printed::new(text, Int::promoted(bits, signed), exact, precedence)
+    Printed::typed(text, bits, signed, precedence)
 }
 
 fn zero_count(name: &str, bits: u8, value: &Expr, ctx: &Ctx<'_>) -> Printed {
@@ -262,6 +258,15 @@ fn zero_count(name: &str, bits: u8, value: &Expr, ctx: &Ctx<'_>) -> Printed {
 
 fn bit_count(text: String) -> Printed {
     Printed::new(text, Int::INT, ALL, 13).ranging(Range::Unsigned(7))
+}
+
+/// `operand` with a sign, and in parentheses where two in a row would be a decrement.
+pub(super) fn negated(operand: &str) -> String {
+    if operand.starts_with('-') {
+        format!("-({operand})")
+    } else {
+        format!("-{operand}")
+    }
 }
 
 /// `op` applied to `args`.
@@ -287,7 +292,7 @@ pub(super) fn operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> Printed 
     };
     let float_infix = |p, symbol, strength| Printed::float(infix(p, symbol, strength), p, strength);
     let comparison = |text, strength| Printed::new(text, Int::INT, ALL, strength);
-    let call = |name: &str, precision: Option<Precision>| {
+    let arguments = |precision: Option<Precision>| {
         let parts: Vec<String> = args
             .iter()
             .map(|arg| match precision {
@@ -295,16 +300,17 @@ pub(super) fn operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> Printed 
                 None => integral(arg, ctx, 64).text,
             })
             .collect();
-        format!("{name}({})", parts.join(", "))
+        parts.join(", ")
     };
+    let call = |name: &str, precision| format!("{name}({})", arguments(precision));
     let function = |name: &str, p: Precision| {
         Printed::float(call(&format!("{name}{}", p.suffix()), Some(p)), p, 13)
     };
     let cast = |to: Precision, operand: String| {
         Printed::float(format!("({}){operand}", to.name()), to, 12)
     };
-    let helper_name = || crate::render::vector_helpers::called(op, &ctx.helpers);
-    let helper = |precision| Printed::opaque(call(&helper_name(), precision), 13);
+    let helper =
+        |precision| crate::render::vector_helpers::call(op, &arguments(precision), &ctx.helpers);
     match op {
         Operation::FloatAdd(p) => float_infix(p, "+", 10),
         Operation::FloatSub(p) => float_infix(p, "-", 10),
@@ -317,35 +323,27 @@ pub(super) fn operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> Printed 
         Operation::FloatSqrt(p) => function("sqrt", p),
         Operation::FloatAbs(p) => function("fabs", p),
         Operation::FloatNegate(p) => {
-            let operand = float_operand(&args[0], p, ctx, 12, false);
-            // Two signs in a row would be a decrement.
-            let text = match unmasked_float(&args[0], p).unwrap_or(&args[0]) {
-                Expr::Const(..)
-                | Expr::Apply {
-                    op: Operation::FloatNegate(_),
-                    ..
-                } => format!("-({operand})"),
-                _ => format!("-{operand}"),
-            };
+            let text = negated(&float_operand(&args[0], p, ctx, 12, false));
             Printed::float(text, p, 12)
         }
         Operation::FloatMulAdd(p) => function("fma", p),
-        Operation::FloatExtreme { precision, .. } => {
-            Printed::float(call(&helper_name(), Some(precision)), precision, 13)
-        }
+        Operation::FloatExtreme { precision, .. }
+        | Operation::FloatScale(precision)
+        | Operation::ReciprocalStep { precision, .. } => helper(Some(precision)),
         Operation::FloatRound(p, rounding) => {
             function(rounding_function(rounding).unwrap_or("trunc"), p)
         }
-        Operation::Rounded { operation, .. } => {
-            let text = match operation.nearest() {
-                Operation::IntToFloat { signed, bits, .. } => {
-                    let value = converted_integer(&args[0], bits, signed, ctx);
-                    format!("{}({})", helper_name(), value.text)
-                }
-                nearest => call(&helper_name(), nearest.argument_precision()),
-            };
-            Printed::float(text, operation.result(), 13)
-        }
+        Operation::Rounded {
+            operation: RoundedOperation::ToHalf(_),
+            ..
+        } => helper(None),
+        Operation::Rounded { operation, .. } => match operation.nearest() {
+            Operation::IntToFloat { signed, bits, .. } => {
+                let value = converted_integer(&args[0], bits, signed, ctx);
+                crate::render::vector_helpers::call(op, &value.text, &ctx.helpers)
+            }
+            nearest => helper(nearest.argument_precision()),
+        },
         // C does not say whether a copy of a signalling NaN is quiet.
         Operation::FloatQuiet(p) => float(&args[0], p, ctx),
         Operation::IntToFloat { signed, bits, to } => cast(
@@ -360,7 +358,7 @@ pub(super) fn operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> Printed 
         }
         Operation::RoundExtended(to) => match super::extended::rounded(to, args, ctx) {
             Some(value) => value,
-            None => Printed::float(call(&helper_name(), None), to, 13),
+            None => helper(None),
         },
         Operation::Extended(op) => super::extended::operation(op, args, ctx),
         Operation::ExtendSignificand { from: p, .. } | Operation::ExtendTop(p) => helper(Some(p)),

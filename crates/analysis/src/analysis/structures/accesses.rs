@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use vlk_arch::arch::pointer_bytes;
+use vlk_arch::arch::{pointer_bits, pointer_bytes};
 use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, MachineAccess, Stmt, StmtKind, visit};
 use vlk_types::types::CType;
 
@@ -263,7 +263,7 @@ struct Copies {
 
 impl Copies {
     fn of(ir: &FunctionIr, frame: &FrameSlots) -> Self {
-        let bits = pointer_bytes(ir.isa) * 8;
+        let bits = pointer_bits(ir.isa);
         let mut sources: BTreeMap<u16, Vec<Option<u16>>> = BTreeMap::new();
         for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
             let source = match &stmt.kind {
@@ -446,26 +446,32 @@ impl Writes {
 struct Indexes {
     /// The index and the scale of each, with the place of its assignment.
     scaled: FxHashMap<u16, (Expr, u64, Position)>,
-    /// Each register the function writes, with whether one assignment is all.
-    assigned_once: FxHashMap<u16, bool>,
+    /// Each register that is written or holds a value on entry, with whether it
+    /// never holds another.
+    single: FxHashMap<u16, bool>,
 }
 
 impl Indexes {
     fn of(ir: &FunctionIr) -> Self {
-        let mut assigned_once: FxHashMap<u16, bool> = FxHashMap::default();
+        let mut single: FxHashMap<u16, bool> = vlk_ir::ir::cfg::live_in(ir)
+            .into_iter()
+            .take(1)
+            .flatten()
+            .map(|register| (register, true))
+            .collect();
         for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
             let assigns = matches!(&stmt.kind, StmtKind::Assign { .. });
             visit::for_each_write(stmt, |register| {
-                assigned_once
+                single
                     .entry(register)
-                    .and_modify(|once| *once = false)
+                    .and_modify(|single| *single = false)
                     .or_insert(assigns);
             });
         }
         let scaled = positions(ir)
             .filter_map(|(at, stmt)| match &stmt.kind {
                 StmtKind::Assign { dest, value, .. }
-                    if dest.index >= vlk_ir::ir::VARIABLE_BASE && assigned_once[&dest.index] =>
+                    if dest.index >= vlk_ir::ir::VARIABLE_BASE && single[&dest.index] =>
                 {
                     let (index, scale) = index_scale(value)?;
                     Some((dest.index, (index.clone(), scale, at)))
@@ -473,16 +479,13 @@ impl Indexes {
                 _ => None,
             })
             .collect();
-        Indexes {
-            scaled,
-            assigned_once,
-        }
+        Indexes { scaled, single }
     }
 
     /// The index and the scale that `register` holds, where the index reads the same at
     /// `used` as where the register is set: in the same block when nothing between
-    /// writes what it reads, elsewhere when it reads no memory and only registers set at
-    /// most once.
+    /// writes what it reads, elsewhere when it reads no memory and only registers that
+    /// hold one value.
     fn at(&self, ir: &FunctionIr, register: u16, used: Position) -> Option<(&Expr, u64)> {
         let (index, scale, (block, set)) = self.scaled.get(&register)?;
         let mut reads = FxHashSet::default();
@@ -503,7 +506,7 @@ impl Indexes {
             !memory
                 && reads
                     .iter()
-                    .all(|register| self.assigned_once.get(register).copied().unwrap_or(true))
+                    .all(|register| self.single.get(register).copied().unwrap_or(true))
         };
         same.then_some((index, *scale))
     }

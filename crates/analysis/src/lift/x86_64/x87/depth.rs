@@ -24,6 +24,7 @@ enum State {
     Unknown,
 }
 
+#[derive(Default)]
 pub(super) struct Depths {
     /// The depth before each instruction, where every way there agrees.
     before: FxHashMap<u64, u8>,
@@ -47,7 +48,7 @@ impl Depths {
         extra_targets: &FxHashSet<u64>,
         target: &dyn Fn(&Instruction) -> Option<u64>,
         returns: &dyn Fn(u64) -> bool,
-    ) -> Option<Self> {
+    ) -> Self {
         let index: FxHashMap<u64, usize> = decoded
             .iter()
             .enumerate()
@@ -63,8 +64,8 @@ impl Depths {
             results: FxHashMap::default(),
             shown: FxHashMap::default(),
         };
-        // Each round knows more of the results the calls leave.
-        for _ in 0..=2 * MOST_RESULTS {
+        // Each round knows more of the results the calls leave, up to the most of each.
+        loop {
             let states = walk.round();
             if !walk.shown.is_empty() {
                 walk.results.extend(walk.shown.drain());
@@ -90,9 +91,8 @@ impl Depths {
                     _ => None,
                 })
                 .collect();
-            return Some(Self { before, at_first });
+            return Self { before, at_first };
         }
-        None
     }
 }
 

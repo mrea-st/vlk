@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use super::{Base, Class, VirtualBase, Vtable};
 use crate::loader::Image;
+use crate::loader::image_reads::{unsigned, word};
 
 const PRIMITIVES: [(&str, &str); 6] = [
     (".H", "int"),
@@ -43,20 +44,18 @@ pub fn read(image: &Image) -> Vec<Class> {
         if !section.loaded || section.executable || !section.read_only {
             continue;
         }
-        let Some(bytes) = image.read_vaddr(section.vaddr, section.size) else {
+        let Some(bytes) = image.bytes_from(section.vaddr, section.size) else {
             continue;
         };
         for (index, chunk) in bytes.chunks_exact(width as usize).enumerate() {
-            let mut value = [0; 8];
-            value[..chunk.len()].copy_from_slice(chunk);
-            let locator = u64::from_le_bytes(value);
-            if crate::loader::image_reads::word(image, locator, 4) != Some(u64::from(width == 8)) {
+            let locator = unsigned(chunk, true);
+            if word(image, locator, 4) != Some(u64::from(width == 8)) {
                 continue;
             }
             let field = |offset| {
                 locator
                     .checked_add(offset)
-                    .and_then(|at| crate::loader::image_reads::word(image, at, 4))
+                    .and_then(|at| word(image, at, 4))
             };
             let rva = |offset| field(offset).and_then(|rva| base.checked_add(rva));
             let (Some(offset), Some(displacement), Some(info), Some(hierarchy)) =
@@ -98,13 +97,11 @@ pub fn read(image: &Image) -> Vec<Class> {
         if !section.loaded || section.executable || section.file_offset.is_none() {
             continue;
         }
-        let Some(bytes) = image.read_vaddr(section.vaddr, section.size) else {
+        let Some(bytes) = image.bytes_from(section.vaddr, section.size) else {
             continue;
         };
         for (index, chunk) in bytes.chunks_exact(width as usize).enumerate() {
-            let mut value = [0; 8];
-            value[..chunk.len()].copy_from_slice(chunk);
-            let target = u64::from_le_bytes(value);
+            let target = unsigned(chunk, true);
             let Some(function) = image.functions.get(&target) else {
                 continue;
             };
@@ -134,7 +131,7 @@ fn bases(image: &Image, base: u64, hierarchy: u64, own: u64) -> Option<Vec<Base>
     let field = |offset| {
         hierarchy
             .checked_add(offset)
-            .and_then(|at| crate::loader::image_reads::word(image, at, 4))
+            .and_then(|at| word(image, at, 4))
     };
     let (Some(0), Some(count), Some(array)) = (
         field(0),
@@ -151,12 +148,12 @@ fn bases(image: &Image, base: u64, hierarchy: u64, own: u64) -> Option<Vec<Base>
     for index in 0..count {
         let descriptor = array
             .checked_add(index * 4)
-            .and_then(|at| crate::loader::image_reads::word(image, at, 4))
+            .and_then(|at| word(image, at, 4))
             .and_then(|rva| base.checked_add(rva))?;
         let field = |offset| {
             descriptor
                 .checked_add(offset)
-                .and_then(|at| crate::loader::image_reads::word(image, at, 4))
+                .and_then(|at| word(image, at, 4))
         };
         let (
             Some(info),
@@ -217,13 +214,7 @@ pub(super) struct Thunk {
 }
 
 pub(super) fn adjustment_thunk(image: &Image, address: u64) -> Option<Thunk> {
-    let section = image.section_at(address)?;
-    let available = section
-        .vaddr
-        .saturating_add(section.size)
-        .saturating_sub(address)
-        .min(15);
-    let bytes = image.read_vaddr(address, available)?;
+    let bytes = image.bytes_from(address, 15)?;
     // These adjust only the Windows x64 object argument before a tail jump.
     let size = if bytes.starts_with(&[
         0x31, 0xc0, 0x2b, 0x41, 0xfc, 0x48, 0x98, 0x48, 0x01, 0xc1, 0xe9,
@@ -241,11 +232,7 @@ pub(super) fn adjustment_thunk(image: &Image, address: u64) -> Option<Thunk> {
         i32::from_le_bytes(displacement.try_into().expect("a four-byte displacement"));
     let end = address.checked_add(size as u64)?;
     let target = end.checked_add_signed(i64::from(displacement))?;
-    if (address..end).contains(&target)
-        || !image
-            .section_at(target)
-            .is_some_and(|section| section.executable)
-    {
+    if (address..end).contains(&target) || !image.is_code(target) {
         return None;
     }
     Some(Thunk {

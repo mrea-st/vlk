@@ -9,8 +9,11 @@ use vlk_program::program::Program;
 
 use super::Analysis;
 
+/// The most neighbors analysed for one function.
 pub const NEIGHBORS: usize = 8;
 
+/// The functions `analysis` calls or is called by that can tell it types, those with the
+/// lowest addresses where there are more than [`NEIGHBORS`].
 pub fn neighbors(program: &Program, analysis: &Analysis) -> Vec<u64> {
     let image = program.image();
     let addr = analysis.ir.addr;
@@ -26,8 +29,7 @@ pub fn neighbors(program: &Program, analysis: &Analysis) -> Vec<u64> {
                 .iter()
                 .any(|param| param.index == register && param.ty.is_pointer())
     };
-    let mut neighbors = std::collections::BTreeSet::new();
-    let mut required = std::collections::BTreeSet::new();
+    let mut neighbors = BTreeSet::new();
     let statements = ir.blocks.iter().flat_map(|block| &block.stmts);
     for stmt in statements {
         let vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call {
@@ -56,32 +58,22 @@ pub fn neighbors(program: &Program, analysis: &Analysis) -> Vec<u64> {
             || outputs.iter().any(|output| pointer(output.dest.index))
             || (!image.go_code(*target)
                 && super::summary::parameter_kinds(program, *target).pointers != 0);
+        let defined = !image.go_code(*target) && !function.is_import_stub();
         if pointer_dependency
-            || stack_arguments
-            || (!image.go_code(*target) && !function.is_import_stub())
+            || (stack_arguments || defined)
+                && (!image.go_code(addr) && !ir.structures.is_empty()
+                    || !image.go_code(*target)
+                        && super::summary::needs_parameter_analysis(program, *target))
         {
             neighbors.insert(*target);
-            if pointer_dependency
-                || (!image.go_code(addr) && !ir.structures.is_empty())
-                || (!image.go_code(*target)
-                    && super::summary::needs_parameter_analysis(program, *target))
-            {
-                required.insert(*target);
-            }
         }
     }
     if ir.params.iter().any(|param| param.ty.is_pointer()) {
         let callers = super::results::callers(program, addr);
         neighbors.extend(callers.iter());
-        required.extend(callers.iter());
     }
     neighbors.remove(&addr);
-    // Prune after the limit so skipped callees do not change the sharing neighborhood.
-    neighbors
-        .into_iter()
-        .take(NEIGHBORS)
-        .filter(|addr| required.contains(addr))
-        .collect()
+    neighbors.into_iter().take(NEIGHBORS).collect()
 }
 
 /// The types of the arguments a call of a definition passes, in the order it
@@ -99,7 +91,7 @@ pub struct Placed {
 /// The parameters of `ir` as its definition declares them, or None for a
 /// definition whose calls take what it declares some other way. Its calls
 /// list the arguments in that order already when `as_declared`.
-pub fn placed_parameters(ir: &vlk_ir::ir::FunctionIr, as_declared: bool) -> Option<Placed> {
+fn placed_parameters(ir: &vlk_ir::ir::FunctionIr, as_declared: bool) -> Option<Placed> {
     if ir.variadic
         || matches!(
             ir.convention,
@@ -215,6 +207,31 @@ pub fn calls(ir: &vlk_ir::ir::FunctionIr) -> impl Iterator<Item = u64> + '_ {
             }) => Some(*target),
             _ => None,
         })
+}
+
+/// The functions `ir` calls whose definitions may declare how the calls pass arguments:
+/// the imports of linkage stubs are declared elsewhere, and the metadata of Go types its own.
+pub fn defined_callees(
+    image: &vlk_loader::loader::Image,
+    ir: &vlk_ir::ir::FunctionIr,
+) -> BTreeSet<u64> {
+    calls(ir)
+        .filter(|target| {
+            !image.go_code(*target)
+                && image
+                    .functions
+                    .get(target)
+                    .is_some_and(|function| !function.is_import_stub())
+        })
+        .collect()
+}
+
+/// The parameters of `ir`, a function of `program`, as [`placed_parameters`] gives them.
+pub fn definition(program: &Program, ir: &vlk_ir::ir::FunctionIr) -> Option<Placed> {
+    placed_parameters(
+        ir,
+        crate::lift::pairs32::listed_as_declared(program, ir.addr),
+    )
 }
 
 /// Types the calls `analysis` makes to the definitions of `placed`, and what they return.
@@ -370,20 +387,41 @@ fn result_dependencies(program: &Program, functions: &[Analysis], root: u64) -> 
             }
         }
     }
-    // A callee passes the memory on to callees of its own.
-    let mut chain = vec![root];
+    // A callee passes the memory on to callees of its own, as their result or
+    // as the argument at a position.
+    let mut chain: Vec<(u64, Option<usize>)> = vec![(root, None)];
     let mut seen = FxHashSet::default();
-    while let Some(addr) = chain.pop() {
-        if !seen.insert(addr) {
+    while let Some((addr, position)) = chain.pop() {
+        if !seen.insert((addr, position)) {
             continue;
         }
         let Some(ir) = body(addr) else {
             continue;
         };
-        for target in calls(ir).filter(|target| takes(*target)) {
-            wanted.push(target);
-            chain.push(target);
-        }
+        let register = match position {
+            Some(position) => ir.params.get(position).map(|param| param.index),
+            None => {
+                chain.extend(
+                    calls(ir)
+                        .filter(|target| takes(*target))
+                        .map(|target| (target, None)),
+                );
+                ir.convention.indirect_result()
+            }
+        };
+        let handed =
+            register.map(|register| super::indirect_result::handed_on(program, ir, register));
+        chain.extend(
+            handed
+                .into_iter()
+                .flatten()
+                .filter_map(|(target, position)| {
+                    let function = image.functions.get(&target)?;
+                    (!function.is_import_stub() && !image.go_code(target))
+                        .then_some((target, Some(position)))
+                }),
+        );
+        wanted.extend(chain.iter().map(|(target, _)| *target));
     }
     wanted.sort_unstable();
     wanted.dedup();
@@ -449,24 +487,33 @@ pub fn shared<E>(
         .expect("root belongs to its neighborhood"))
 }
 
+fn direct_callees(ir: &vlk_ir::ir::FunctionIr) -> impl Iterator<Item = u64> + '_ {
+    ir.blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Call(Call {
+                target: Some(target),
+                through: None,
+                ..
+            }) => Some(*target),
+            _ => None,
+        })
+}
+
 /// The functions `ir` is, calls directly or takes the address of.
 pub(super) fn mentioned(
     image: &vlk_loader::loader::Image,
     ir: &vlk_ir::ir::FunctionIr,
 ) -> BTreeSet<u64> {
     let mut found = BTreeSet::from([ir.addr]);
-    let mut operands: Vec<&Expr> = Vec::new();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        operands.extend(stmt.operands());
-        if let StmtKind::Call(Call {
-            target: Some(target),
-            through: None,
-            ..
-        }) = &stmt.kind
-        {
-            found.insert(*target);
-        }
-    }
+    found.extend(direct_callees(ir));
+    let mut operands: Vec<&Expr> = ir
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .flat_map(vlk_ir::ir::Stmt::operands)
+        .collect();
     while let Some(value) = operands.pop() {
         operands.extend(vlk_ir::ir::visit::children(value));
         if let Expr::Const(address, _) = value
@@ -485,17 +532,7 @@ pub fn dependencies(program: &Program, root: &Analysis) -> BTreeSet<u64> {
         return BTreeSet::new();
     }
     let targets = mentioned(image, &root.ir);
-    let mut callees = BTreeSet::new();
-    for stmt in root.ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let StmtKind::Call(Call {
-            target: Some(target),
-            through: None,
-            ..
-        }) = &stmt.kind
-        {
-            callees.insert(*target);
-        }
-    }
+    let callees: BTreeSet<u64> = direct_callees(&root.ir).collect();
     let mut addresses = BTreeSet::new();
     for target in targets {
         if image.go_code(target) {

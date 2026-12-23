@@ -4,7 +4,8 @@ use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 
-const MAX_STRING: u64 = 95;
+/// The most characters every compiler takes in one string literal (C11 5.2.4.1).
+const LONGEST_LITERAL: u64 = 4095;
 
 /// The fewest characters a constant needs to read as a string when nothing
 /// says it points at one: shorter text is as likely any other data.
@@ -50,7 +51,7 @@ fn string_at(image: &Image, addr: u64, shortest: usize) -> Option<String> {
     if image.section_at(addr)?.executable {
         return None;
     }
-    let text = image.c_string(addr, MAX_STRING)?;
+    let text = image.c_string(addr, LONGEST_LITERAL)?;
     if text.len() < shortest {
         return None;
     }
@@ -110,6 +111,8 @@ pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
         predecessors: vlk_ir::ir::cfg::Cfg::of(ir).predecessors,
         references: Vec::new(),
         settled: Vec::new(),
+        places: Vec::new(),
+        measured: Vec::new(),
     };
     found.constants();
     for (block, contents) in ir.blocks.iter().enumerate() {
@@ -139,6 +142,7 @@ pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
             }
         }
     }
+    found.name_measured();
     found.references.sort_by_key(|reference| reference.addr);
     found.references
 }
@@ -155,6 +159,19 @@ struct Found<'a> {
     /// Strings not guessed: a prototype declares them C strings, or a call
     /// passes them with their length.
     settled: Vec<u64>,
+    /// The address of each constant, once for each time the code names it.
+    places: Vec<u64>,
+    measured: Vec<Measured>,
+}
+
+/// A length passed with the string at `addr`.
+struct Measured {
+    addr: u64,
+    length: u64,
+    /// Whether it counts only where a zero byte follows.
+    terminated: bool,
+    /// Whether a register holds the address there.
+    held: bool,
 }
 
 impl Found<'_> {
@@ -177,6 +194,7 @@ impl Found<'_> {
             }
         }
         candidates.sort_unstable();
+        self.places.clone_from(&candidates);
         candidates.dedup();
         let guessed = self.guessed();
         for addr in candidates {
@@ -334,13 +352,40 @@ impl Found<'_> {
             &pair[0],
             &pair[1],
         ) {
+            self.measured.push(Measured {
+                addr,
+                length,
+                terminated,
+                held: matches!(pair[0], Expr::Reg { .. }),
+            });
+        }
+    }
+
+    /// Names each string passed with a length. The output has one text for an address, so
+    /// the longest length decides, and only where every use of the address has one.
+    fn name_measured(&mut self) {
+        let mut without = rustc_hash::FxHashMap::<u64, usize>::default();
+        for place in &self.places {
+            *without.entry(*place).or_default() += 1;
+        }
+        // Several paths bring the one address a register holds.
+        let mut held = rustc_hash::FxHashSet::default();
+        for measured in &self.measured {
+            if (!measured.held || held.insert(measured.addr))
+                && let Some(uses) = without.get_mut(&measured.addr)
+            {
+                *uses = uses.saturating_sub(1);
+            }
+        }
+        self.measured
+            .sort_by_key(|measured| std::cmp::Reverse(measured.length));
+        for measured in &self.measured {
             note_sized_string(
                 &mut self.references,
                 &mut self.settled,
                 self.image,
-                addr,
-                length,
-                terminated,
+                measured,
+                without.get(&measured.addr).is_some_and(|uses| *uses > 0),
             );
         }
     }
@@ -405,24 +450,29 @@ pub fn functions(ir: &FunctionIr, image: &Image) -> BTreeSet<u64> {
     values.into_iter().filter(named).collect()
 }
 
-/// Names the `length` bytes at `addr` as a string passed with its length.
-/// The length decides the text over one only guessed up to a zero byte;
-/// with `terminated`, the length counts only where a zero byte follows, and
-/// then names the same text that byte ends.
+/// Names the bytes that `measured` says as a string passed with its length.
+/// The length decides the text over one only guessed up to a zero byte, unless
+/// that text is used `whole` elsewhere. A length that counts only where a zero
+/// byte follows names the same text that byte ends.
 fn note_sized_string(
     references: &mut Vec<Reference>,
     settled: &mut Vec<u64>,
     image: &Image,
-    addr: u64,
-    length: u64,
-    terminated: bool,
+    measured: &Measured,
+    whole: bool,
 ) {
+    let &Measured {
+        addr,
+        length,
+        terminated,
+        ..
+    } = measured;
     let known = references.iter().position(|known| known.addr == addr);
     if known.is_some_and(|known| {
         let known = &references[known];
         known.guid.is_some()
             || known.pointer.is_some()
-            || (known.text.is_some() && (terminated || settled.contains(&addr)))
+            || (known.text.is_some() && (terminated || whole || settled.contains(&addr)))
     }) {
         return;
     }
@@ -490,66 +540,50 @@ fn constant_pairs(
         })
         .collect(),
         (Expr::Reg { index: pointer, .. }, Expr::Reg { index: length, .. }) => {
-            let mut pairs = Vec::new();
-            let mut visited = rustc_hash::FxHashSet::default();
-            reaching_pairs(
-                ir,
-                predecessors,
-                (block, index),
-                [*pointer, *length],
-                [None, None],
-                &mut visited,
-                &mut pairs,
-            );
-            pairs.sort_unstable();
-            pairs.dedup();
-            pairs
+            reaching_pairs(ir, predecessors, (block, index), [*pointer, *length])
         }
         _ => Vec::new(),
     }
 }
 
-/// Follows each path back from the statement at `end` until both
-/// `registers` have been written, and collects the constants a path writes
-/// to both. `found` holds what the path has seen so far.
+/// Follows each path back from the statement at `at` until both `registers`
+/// have been written, and collects the constants a path writes to both.
 fn reaching_pairs(
     ir: &FunctionIr,
     predecessors: &[Vec<usize>],
-    (block, end): (usize, usize),
+    at: (usize, usize),
     registers: [u16; 2],
-    found: [Option<Option<u64>>; 2],
-    visited: &mut rustc_hash::FxHashSet<(usize, [Option<Option<u64>>; 2])>,
-    pairs: &mut Vec<(u64, u64)>,
-) {
-    let before = &ir.blocks[block].stmts[..end];
+) -> Vec<(u64, u64)> {
     let read: [fn(&Expr) -> Option<u64>; 2] = [Expr::place, |length| match length {
         Expr::Const(length, _) => Some(*length),
         _ => None,
     }];
-    let found = [0, 1].map(|slot| {
-        found[slot].or_else(|| last_write(before, registers[slot]).map(|value| read[slot](value?)))
-    });
-    match found {
-        [Some(Some(pointer)), Some(Some(length))] => pairs.push((pointer, length)),
-        [Some(None), _] | [_, Some(None)] => {}
-        _ => {
-            for &predecessor in &predecessors[block] {
-                if !visited.insert((predecessor, found)) {
-                    continue;
+    let mut pairs = Vec::new();
+    let mut visited = rustc_hash::FxHashSet::default();
+    // Where each path is and what it has seen of the registers so far.
+    let mut paths: Vec<(_, [Option<Option<u64>>; 2])> = vec![(at, [None, None])];
+    while let Some(((block, end), found)) = paths.pop() {
+        let before = &ir.blocks[block].stmts[..end];
+        let found = [0, 1].map(|slot| {
+            found[slot]
+                .or_else(|| last_write(before, registers[slot]).map(|value| read[slot](value?)))
+        });
+        match found {
+            [Some(Some(pointer)), Some(Some(length))] => pairs.push((pointer, length)),
+            [Some(None), _] | [_, Some(None)] => {}
+            _ => {
+                for &predecessor in &predecessors[block] {
+                    if visited.insert((predecessor, found)) {
+                        let end = ir.blocks[predecessor].stmts.len();
+                        paths.push(((predecessor, end), found));
+                    }
                 }
-                let end = ir.blocks[predecessor].stmts.len();
-                reaching_pairs(
-                    ir,
-                    predecessors,
-                    (predecessor, end),
-                    registers,
-                    found,
-                    visited,
-                    pairs,
-                );
             }
         }
     }
+    pairs.sort_unstable();
+    pairs.dedup();
+    pairs
 }
 
 /// What the last write to `register` among `stmts` leaves in it: `None`
@@ -579,7 +613,7 @@ fn sized_string(
     length: u64,
     terminated: bool,
 ) -> Option<(String, String)> {
-    if !(1..=256).contains(&length) {
+    if !(1..=LONGEST_LITERAL).contains(&length) {
         return None;
     }
     // Only read-only data holds string literals; a size passed with a count
@@ -637,6 +671,21 @@ mod tests {
             image.sections[0].read_only = true;
             let text = Some((0x1000 + 2 * word, "some text".to_owned()));
             assert_eq!(pointed_string(&image, 0x1000), text, "{isa:?}");
+        }
+    }
+
+    #[test]
+    fn a_string_is_named_as_long_as_a_literal_may_be() {
+        for (length, named) in [(96, true), (4095, true), (4096, false)] {
+            let mut bytes = vec![b'a'; length as usize];
+            bytes.push(0);
+            let mut image = Image::from_code(Isa::X86_64, 0x1000, bytes);
+            image.sections[0].executable = false;
+            image.sections[0].read_only = true;
+            let text = string_at(&image, 0x1000, SHORTEST_GUESSED);
+            assert_eq!(text.map(|text| text.len() as u64), named.then_some(length));
+            let sized = sized_string(&image, 0x1000, length, true);
+            assert_eq!(sized.is_some(), named, "{length}");
         }
     }
 
@@ -725,13 +774,13 @@ mod tests {
     fn a_length_chosen_with_its_pointer_names_that_many_bytes() {
         let data = 0x20000;
         let program = program(data);
-        let assign = |register: u16, value: u64| {
+        let assign = |register: u16, value: Expr| {
             Stmt::assign(
                 vlk_ir::ir::RegRef {
                     index: register,
                     width: 8,
                 },
-                Expr::address(value),
+                value,
             )
         };
         let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
@@ -747,11 +796,18 @@ mod tests {
             },
             vlk_ir::ir::Block {
                 start: 0x10,
-                stmts: vec![assign(17, data), assign(18, 5), Stmt::branch(0x30)],
+                stmts: vec![
+                    assign(17, Expr::address(data)),
+                    assign(18, Expr::number(5)),
+                    Stmt::branch(0x30),
+                ],
             },
             vlk_ir::ir::Block {
                 start: 0x20,
-                stmts: vec![assign(17, data + TAIL), assign(18, 3)],
+                stmts: vec![
+                    assign(17, Expr::address(data + TAIL)),
+                    assign(18, Expr::number(3)),
+                ],
             },
             vlk_ir::ir::Block {
                 start: 0x30,
@@ -770,23 +826,41 @@ mod tests {
             .map(|reference| (reference.addr, reference.text))
             .collect();
         assert_eq!(found, expected);
-        let select = |then: u64, els: u64| {
+        let select = |then: Expr, els: Expr| {
             Expr::choice(
                 vlk_ir::ir::Cond::Eq,
                 Expr::reg(0, 64),
                 Expr::number(0),
-                Expr::address(then),
-                Expr::number(els),
+                then,
+                els,
             )
         };
         let found = texts(
             &program,
             vec![call(
                 INTERNAL,
-                vec![select(data, data + TAIL), select(5, 3)],
+                vec![
+                    select(Expr::address(data), Expr::address(data + TAIL)),
+                    select(Expr::number(5), Expr::number(3)),
+                ],
             )],
         );
         assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn a_length_is_found_however_long_the_way_to_the_call_is() {
+        let data = 0x20000;
+        let set = |register, value| Stmt::assign(vlk_ir::ir::RegRef::new(register, 64), value);
+        let mut bodies = vec![Vec::new(); 200_000];
+        bodies[0] = vec![set(17, Expr::address(data)), set(18, Expr::number(5))];
+        bodies.push(vec![
+            call(INTERNAL, vec![Expr::reg(17, 64), Expr::reg(18, 64)]),
+            Stmt::ret(Expr::number(0)),
+        ]);
+        let ir = crate::testing::function(Isa::X86_64, bodies);
+        let found = collect(&ir, &program(data));
+        assert_eq!(found[0].text.as_deref(), Some("%s: f"));
     }
 
     fn in_language(data: u64, language: vlk_loader::loader::language::Language) -> Program {
@@ -826,7 +900,6 @@ mod tests {
         type Row = (
             &'static str,
             &'static [Option<Language>],
-            &'static [u64],
             fn(u64) -> Vec<Stmt>,
             &'static [(u64, Option<&'static str>)],
         );
@@ -834,13 +907,10 @@ mod tests {
             &[Some(Language::C), Some(Language::Cpp)],
             &[Some(Language::Rust), Some(Language::Go)],
         );
-        // Below 0x10000 an address is not guessed at without other evidence.
-        let (low, high, both) = (&[0x2000], &[0x20000], &[0x2000, 0x20000]);
         let rows: &[Row] = &[
             (
                 "a string and its tail end at their shared zero byte",
                 &[None],
-                high,
                 |d| {
                     vec![
                         call(
@@ -858,7 +928,6 @@ mod tests {
             (
                 "a number after text passed to an unknown import is no length",
                 &[None],
-                low,
                 |d| {
                     vec![
                         call(
@@ -871,21 +940,41 @@ mod tests {
                         ),
                     ]
                 },
-                &[(TAIL, UNLOCK)],
+                &[(0, FULL), (TAIL, UNLOCK)],
             ),
             // Go and Rust pass a string as a pointer and a length, and the
             // bytes after it are often the next string rather than a zero byte.
             (
                 "a pointer passed with its length names that many bytes",
                 &[None],
-                both,
                 |d| vec![call(INTERNAL, vec![Expr::address(d), Expr::number(5)])],
+                &[(0, FIVE)],
+            ),
+            (
+                "a string also used without a length ends at its zero byte",
+                &[None],
+                |d| {
+                    vec![
+                        call(INTERNAL, vec![Expr::address(d), Expr::number(5)]),
+                        call(INTERNAL, vec![Expr::address(d)]),
+                    ]
+                },
+                &[(0, FULL)],
+            ),
+            (
+                "the longest of the lengths passed with a string counts",
+                &[None, Some(Language::Rust)],
+                |d| {
+                    vec![
+                        call(INTERNAL, vec![Expr::address(d), Expr::number(2)]),
+                        call(INTERNAL, vec![Expr::address(d), Expr::number(5)]),
+                    ]
+                },
                 &[(0, FIVE)],
             ),
             (
                 "a prototype's C string keeps its zero byte whatever a later call passes",
                 &[None],
-                high,
                 |d| {
                     vec![
                         call(SETLOCALE, vec![Expr::number(6), Expr::address(d + TAIL)]),
@@ -897,14 +986,12 @@ mod tests {
             (
                 "C reads a literal a function takes to its zero byte",
                 c,
-                high,
                 |d| vec![call(INTERNAL, vec![Expr::address(d), Expr::number(5)])],
                 &[(0, FULL)],
             ),
             (
                 "C reads a literal an import takes to its zero byte",
                 c,
-                high,
                 |d| {
                     vec![call(
                         UNKNOWN_IMPORT,
@@ -914,21 +1001,19 @@ mod tests {
                 &[(0, FULL)],
             ),
             (
-                "C names low data a function takes only where the zero byte follows",
+                "C reads a literal and its tail a function takes to their zero byte",
                 c,
-                low,
                 |d| {
                     vec![
                         call(INTERNAL, vec![Expr::address(d), Expr::number(5)]),
                         call(INTERNAL, vec![Expr::address(d + TAIL), Expr::number(10)]),
                     ]
                 },
-                &[(TAIL, UNLOCK)],
+                &[(0, FULL), (TAIL, UNLOCK)],
             ),
             (
-                "C names low data an import takes only where the zero byte follows",
+                "C reads a literal and its tail an import takes to their zero byte",
                 c,
-                low,
                 |d| {
                     vec![
                         call(UNKNOWN_IMPORT, vec![Expr::address(d), Expr::number(5)]),
@@ -938,19 +1023,17 @@ mod tests {
                         ),
                     ]
                 },
-                &[(TAIL, UNLOCK)],
+                &[(0, FULL), (TAIL, UNLOCK)],
             ),
             (
                 "Rust and Go read a literal a function takes to its length",
                 rust_go,
-                both,
                 |d| vec![call(INTERNAL, vec![Expr::address(d), Expr::number(5)])],
                 &[(0, FIVE)],
             ),
             (
                 "Rust and Go read a literal an import takes to its length",
                 rust_go,
-                both,
                 |d| {
                     vec![call(
                         UNKNOWN_IMPORT,
@@ -962,33 +1045,29 @@ mod tests {
             (
                 "a language of unknown strings follows the callee",
                 &[Some(Language::Other)],
-                low,
                 |d| {
                     vec![
                         call(UNKNOWN_IMPORT, vec![Expr::address(d), Expr::number(5)]),
                         call(INTERNAL, vec![Expr::address(d + TAIL), Expr::number(3)]),
                     ]
                 },
-                &[(TAIL, Some("unl"))],
+                &[(0, FULL), (TAIL, Some("unl"))],
             ),
             (
                 "Go returns a string with its length",
                 &[Some(Language::Go)],
-                high,
                 |d| vec![returned(d, 5)],
                 &[(0, FIVE)],
             ),
             (
                 "C returns a string that ends at its zero byte",
                 &[Some(Language::C)],
-                high,
                 |d| vec![returned(d, 5)],
                 &[(0, FULL)],
             ),
             (
                 "a declared C string may be short or empty",
                 &[None],
-                both,
                 |d| {
                     vec![
                         call(
@@ -1003,14 +1082,12 @@ mod tests {
             (
                 "an undeclared short run of text is as likely other data",
                 &[None],
-                high,
                 |d| vec![call(UNKNOWN_IMPORT, vec![Expr::address(d + ONE_CHARACTER)])],
                 &[(ONE_CHARACTER, None)],
             ),
             (
                 "C ends a constant address at its zero byte",
                 &[Some(Language::C)],
-                high,
                 |d| vec![assign(d)],
                 &[(0, FULL)],
             ),
@@ -1018,21 +1095,18 @@ mod tests {
             (
                 "Rust and Go keep a constant without a length an address",
                 rust_go,
-                high,
                 |d| vec![assign(d)],
                 &[(0, None)],
             ),
             (
                 "Rust and Go keep a pointer a function takes alone an address",
                 rust_go,
-                high,
                 |d| vec![call(INTERNAL, vec![Expr::address(d + TAIL)])],
                 &[(TAIL, None)],
             ),
             (
                 "Rust and Go end a literal at a length or a declared C string",
                 rust_go,
-                high,
                 |d| {
                     vec![
                         assign(d),
@@ -1046,16 +1120,16 @@ mod tests {
                 &[(0, FIVE), (ONE_CHARACTER, Some("C"))],
             ),
         ];
-        for (name, languages, bases, stmts, expected) in rows {
+        for (name, languages, stmts, expected) in rows {
             for language in *languages {
-                for data in *bases {
+                for data in [0x2000, 0x20000] {
                     let program = match language {
-                        Some(language) => in_language(*data, *language),
-                        None => program(*data),
+                        Some(language) => in_language(data, *language),
+                        None => program(data),
                     };
                     assert_eq!(
-                        texts(&program, stmts(*data)),
-                        at(*data, expected),
+                        texts(&program, stmts(data)),
+                        at(data, expected),
                         "{name}: {language:?} {data:#x}"
                     );
                 }

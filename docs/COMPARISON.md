@@ -45,7 +45,8 @@ destination declarations block types that would change meaning.
 Globals are matched by their read, write and address-reference locations in matched functions
 with equal shapes and constants, which must agree uniquely in both directions. These are
 heuristic matches: review global types when the data layout changes. Existing destination
-annotations are never overwritten, and names already used at the destination are skipped.
+annotations are never overwritten; a name already used at the destination is printed with a
+suffix, as in `name_2`.
 `transfer.copied` and `transfer.skipped` list source and destination targets and reasons.
 Repeating a transfer copies nothing new. Transferring to the same binary or project file is
 rejected.

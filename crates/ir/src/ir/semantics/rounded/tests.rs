@@ -1,6 +1,6 @@
 use super::apply;
 use crate::ir::semantics;
-use crate::ir::{RoundedOperation, Rounding};
+use crate::ir::{Operation, RoundedOperation, Rounding};
 use vlk_types::types::Precision::{self, Double, Single};
 
 fn operations() -> Vec<RoundedOperation> {
@@ -63,7 +63,7 @@ fn every_rounding_is_next_to_the_nearest() {
     let mut state = 1;
     for operation in operations() {
         let nearest = operation.nearest();
-        let to = operation.result();
+        let to = operation.result().expect("a single or a double");
         for _ in 0..20_000 {
             let args: Vec<u64> = (0..nearest.arity().expect("a fixed count"))
                 .map(|_| operand(&mut state, nearest.argument_precision().unwrap_or(Double)))
@@ -98,6 +98,75 @@ fn every_rounding_is_next_to_the_nearest() {
             }
         }
     }
+}
+
+/// The table of special cases in the manual, and results at the ends of the range.
+#[test]
+fn scaling_takes_the_power_down_to_an_integer() {
+    let scale = |a: f64, b: f64, rounding| {
+        let op = Operation::FloatScale(Double).rounded(rounding);
+        f64::from_bits(semantics::apply(op, &[a.to_bits(), b.to_bits()]))
+    };
+    let nearest = |a, b| scale(a, b, Rounding::NearestEven);
+    let (infinity, nan) = (f64::INFINITY, f64::NAN);
+    for (a, b, expected) in [
+        (1.5, 2.9, 6.0),
+        (1.5, -0.1, 0.75),
+        (-3.0, 1e300, -infinity),
+        (-3.0, -infinity, -0.0),
+        (-0.0, 1e300, -0.0),
+        (-0.0, -infinity, -0.0),
+        (-infinity, -1e300, -infinity),
+        (-infinity, infinity, -infinity),
+        (nan, infinity, infinity),
+        (nan, -infinity, 0.0),
+        (f64::from_bits(1), 2097.0, 2f64.powi(1023)),
+    ] {
+        assert_eq!(nearest(a, b).to_bits(), expected.to_bits(), "{a} by {b}");
+    }
+    let signaling = f64::from_bits(0x7ff0_0000_0000_0001);
+    for (a, b) in [
+        (nan, 1.0),
+        (1.0, nan),
+        (infinity, nan),
+        (0.0, infinity),
+        (infinity, -infinity),
+        (signaling, infinity),
+        (signaling, -infinity),
+    ] {
+        assert!(nearest(a, b).is_nan(), "{a} by {b}");
+    }
+    let least = f64::from_bits(1);
+    assert_eq!(scale(1.0, -5000.0, Rounding::Up), least);
+    assert_eq!(scale(-1.0, -5000.0, Rounding::Up).to_bits(), 1 << 63);
+    assert_eq!(scale(1.0, 5000.0, Rounding::TowardZero), f64::MAX);
+    // Halfway between the least number and twice that.
+    assert_eq!(scale(1.5, -1074.0, Rounding::NearestEven), 2.0 * least);
+    assert_eq!(scale(1.5, -1074.0, Rounding::Down), least);
+}
+
+#[test]
+fn halves_round_as_the_direction_says() {
+    use Rounding::*;
+    let every = |value: f64| {
+        [NearestEven, NearestAway, TowardZero, Down, Up].map(|rounding| {
+            let half = Operation::FloatToHalf(Double).rounded(rounding);
+            semantics::apply(half, &[value.to_bits()])
+        })
+    };
+    // Halfway between one and the next half, past the largest, and below the least.
+    let one = 0x3c00;
+    let halfway = 1.0 + 2f64.powi(-11);
+    assert_eq!(every(halfway), [one, one + 1, one, one, one + 1]);
+    let sign = 0x8000;
+    assert_eq!(
+        every(-halfway),
+        [one, one + 1, one, one + 1, one].map(|half| sign | half)
+    );
+    assert_eq!(every(65520.0), [0x7c00, 0x7c00, 0x7bff, 0x7bff, 0x7c00]);
+    assert_eq!(every(65519.0), [0x7bff, 0x7bff, 0x7bff, 0x7bff, 0x7c00]);
+    assert_eq!(every(-1e-300), [sign, sign, sign, sign | 1, sign]);
+    assert_eq!(every(f64::NAN), [0x7e00; 5]);
 }
 
 #[test]

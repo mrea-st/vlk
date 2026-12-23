@@ -19,6 +19,7 @@ use vlk_base::deadline::passed;
 use vlk_base::error::Result;
 use vlk_ir::ir::FunctionIr;
 
+pub(super) use cleanup::drop_unread_constants;
 pub use node::Node;
 pub(in crate::render) use node::{breaks_out, continues_out, ends};
 
@@ -97,7 +98,7 @@ mod tests {
                 then: vec![Node::Stmt(Stmt {
                     at,
                     kind: StmtKind::Ret {
-                        released: None,
+                        instruction: None,
                         value: Expr::number(7),
                     },
                 })],

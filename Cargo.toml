@@ -98,7 +98,7 @@ include = ["/src", "/build.rs", "/README.md", "/LICENSE"]
 timing = ["vlk-base/timing"]
 fuzzing = []
 # Checks each rewrite with z3 as decompilation applies it (tests/validate.rs).
-validate = ["vlk-analysis/validate", "vlk-validate/validate"]
+validate = ["dep:vlk-validate", "vlk-analysis/validate", "vlk-validate/validate"]
 
 [dependencies]
 vlk-analysis.workspace = true
@@ -113,7 +113,7 @@ vlk-render.workspace = true
 vlk-sigs.workspace = true
 vlk-smt.workspace = true
 vlk-types.workspace = true
-vlk-validate.workspace = true
+vlk-validate = { workspace = true, optional = true }
 clap.workspace = true
 iced-x86.workspace = true
 libc.workspace = true

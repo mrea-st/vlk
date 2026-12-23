@@ -292,11 +292,10 @@ fn entry_decoder(image: &Image, bitness: u32) -> Option<Decoder<'_>> {
     let Some(entry) = image.entry else {
         return None;
     };
-    let Some(section) = image.section_at(entry).filter(|section| section.executable) else {
+    if !image.is_code(entry) {
         return None;
-    };
-    let size = section.file_size.saturating_sub(entry - section.vaddr);
-    let Some(bytes) = image.read_vaddr(entry, size) else {
+    }
+    let Some(bytes) = image.bytes_from(entry, u64::MAX) else {
         return None;
     };
     Some(Decoder::with_ip(

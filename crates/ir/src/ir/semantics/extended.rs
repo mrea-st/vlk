@@ -10,7 +10,8 @@ pub(super) mod arithmetic;
 
 const SPECIAL: u64 = 0x7fff;
 
-struct Format {
+#[derive(Clone, Copy)]
+pub(super) struct Format {
     fraction_bits: u32,
     /// The largest exponent field, of the infinities and NaNs.
     special: u64,
@@ -19,8 +20,8 @@ struct Format {
     rebias: i32,
 }
 
-impl Format {
-    fn of(precision: Precision) -> Self {
+impl From<Precision> for Format {
+    fn from(precision: Precision) -> Self {
         match precision {
             Precision::Single => Format {
                 fraction_bits: 23,
@@ -36,6 +37,15 @@ impl Format {
             },
         }
     }
+}
+
+impl Format {
+    pub(super) const HALF: Self = Self {
+        fraction_bits: 10,
+        special: 0x1f,
+        sign_shift: 15,
+        rebias: 16383 - 15,
+    };
 
     fn quiet_bit(&self) -> u64 {
         1 << (self.fraction_bits - 1)
@@ -48,8 +58,8 @@ impl Format {
 
 /// The significand and the sign with the exponent of `bits`; a NaN becomes quiet
 /// where `quiet` says so.
-pub(super) fn widen(bits: u64, precision: Precision, quiet: bool) -> (u64, u64) {
-    let format = Format::of(precision);
+pub(super) fn widen(bits: u64, format: impl Into<Format>, quiet: bool) -> (u64, u64) {
+    let format = format.into();
     let sign = (bits >> format.sign_shift & 1) << 15;
     let exponent = bits >> format.fraction_bits & format.special;
     let fraction = (bits & mask(format.fraction_bits)) << (63 - format.fraction_bits);
@@ -70,9 +80,25 @@ pub(super) fn widen(bits: u64, precision: Precision, quiet: bool) -> (u64, u64) 
     (fraction << zeros, sign | exponent as u64)
 }
 
-/// The value rounded to nearest, ties to even.
-pub(super) fn narrow(significand: u64, top: u64, precision: Precision) -> u64 {
-    let format = Format::of(precision);
+/// A float in another format, rounded so where it has no such number; a NaN is made quiet
+/// and keeps the top of its payload.
+pub(super) fn convert(
+    bits: u64,
+    from: impl Into<Format>,
+    to: impl Into<Format>,
+    rounding: Rounding,
+) -> u64 {
+    let (significand, top) = widen(bits, from, true);
+    narrow(significand, top, to, rounding)
+}
+
+pub(super) fn narrow(
+    significand: u64,
+    top: u64,
+    format: impl Into<Format>,
+    rounding: Rounding,
+) -> u64 {
+    let format = format.into();
     let sign = (top >> 15 & 1) << format.sign_shift;
     let exponent = top & SPECIAL;
     if exponent != 0 && significand >> 63 == 0 {
@@ -80,12 +106,8 @@ pub(super) fn narrow(significand: u64, top: u64, precision: Precision) -> u64 {
         return 1 << format.sign_shift | format.infinity() | format.quiet_bit();
     }
     let fraction = (significand & mask(63)) >> (63 - format.fraction_bits);
-    round(
-        arithmetic::exact((significand, top)),
-        precision,
-        Rounding::NearestEven,
-    )
-    .unwrap_or(sign | format.infinity() | format.quiet_bit() | fraction)
+    round(arithmetic::exact((significand, top)), format, rounding)
+        .unwrap_or(sign | format.infinity() | format.quiet_bit() | fraction)
 }
 
 pub(super) fn exact(bits: u64, precision: Precision) -> Exact {
@@ -93,8 +115,8 @@ pub(super) fn exact(bits: u64, precision: Precision) -> Exact {
 }
 
 /// The bits of the float `exact` rounds to; none where it is no number.
-pub(super) fn round(exact: Exact, precision: Precision, rounding: Rounding) -> Option<u64> {
-    let format = Format::of(precision);
+pub(super) fn round(exact: Exact, format: impl Into<Format>, rounding: Rounding) -> Option<u64> {
+    let format = format.into();
     let bias = 16383 - format.rebias;
     let layout = Layout {
         digits: format.fraction_bits + 1,
@@ -109,7 +131,7 @@ pub(super) fn round(exact: Exact, precision: Precision, rounding: Rounding) -> O
 
 /// The same bits, a NaN made quiet.
 pub(super) fn quiet(bits: u64, precision: Precision) -> u64 {
-    let format = Format::of(precision);
+    let format = Format::from(precision);
     let bits = bits & mask(format.sign_shift + 1);
     if bits & mask(format.sign_shift) > format.infinity() {
         bits | format.quiet_bit()

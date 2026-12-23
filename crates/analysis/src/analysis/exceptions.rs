@@ -183,7 +183,7 @@ fn following(stmts: &[Stmt], at: usize, call: u64) -> Option<(usize, u64)> {
         .enumerate()
         .skip(at + 1)
         .find_map(|(position, stmt)| {
-            let origin = stmt.origin().filter(|origin| *origin != call)?;
+            let origin = stmt.at.filter(|origin| *origin != call)?;
             Some((position, origin))
         })?;
     // Statements without an address, as a temporary's, belong to the
@@ -191,7 +191,7 @@ fn following(stmts: &[Stmt], at: usize, call: u64) -> Option<(usize, u64)> {
     let unnamed = stmts[at + 1..named]
         .iter()
         .rev()
-        .take_while(|stmt| stmt.origin().is_none())
+        .take_while(|stmt| stmt.at.is_none())
         .count();
     Some((named - unnamed, start))
 }

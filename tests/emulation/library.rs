@@ -114,6 +114,61 @@ int unsigned_high(const char *text) { return (int)(strtoull(text, 0, 10) >> 32);
     }
 }
 
+const BIG_ENDIAN: [(&str, &[&str]); 4] = [
+    ("mips-linux-gnu", &["-march=mips32r2"]),
+    ("mips64-linux-gnuabi64", &["-march=mips64r2"]),
+    ("powerpc-linux-gnu", &[]),
+    ("powerpc64-linux-gnu", &["-mabi=elfv2"]),
+];
+
+/// The high word comes first, and where registers are paired it is in the
+/// first of a pair.
+#[test]
+fn a_big_endian_target_passes_a_long_long_high_word_first() {
+    let source = r#"
+int sprintf(char *, const char *, ...);
+int strcmp(const char *, const char *);
+int wide(char *text) {
+    sprintf(text, "%lld %d %llx", 1LL, 7, 0x123456789abcdef0LL);
+    return strcmp(text, "1 7 123456789abcdef0");
+}
+"#;
+    for (target, arguments) in BIG_ENDIAN {
+        let binary = library_caller("big-pairs", source, target, arguments);
+        assert_eq!(result(&binary, "wide", &" ".repeat(64), ""), 0, "{target}");
+    }
+}
+
+#[test]
+fn a_big_endian_list_holds_an_int_at_the_end_of_its_slot() {
+    let source = r#"
+int vsprintf(char *, const char *, __builtin_va_list);
+int strcmp(const char *, const char *);
+static void print(char *text, const char *format, ...) {
+    __builtin_va_list list;
+    __builtin_va_start(list, format);
+    vsprintf(text, format, list);
+    __builtin_va_end(list);
+}
+int listed(char *text) {
+    print(text, "%d %lld %x", 5, 1LL << 40, 0xabcu);
+    return strcmp(text, "5 1099511627776 abc");
+}
+"#;
+    // The list of 32-bit PowerPC is not modeled.
+    for (target, arguments) in BIG_ENDIAN
+        .into_iter()
+        .filter(|(target, _)| *target != "powerpc-linux-gnu")
+    {
+        let binary = library_caller("big-lists", source, target, arguments);
+        assert_eq!(
+            result(&binary, "listed", &" ".repeat(64), ""),
+            0,
+            "{target}"
+        );
+    }
+}
+
 #[test]
 fn a_vertical_tab_is_white_space() {
     let source = r#"
@@ -128,6 +183,43 @@ int matched(const char *text) { int value = 0; sscanf(text, "a\v%d", &value); re
     assert_eq!(result(&binary, "converted", "\t\u{b}42", ""), 42);
     assert_eq!(result(&binary, "scanned", "\u{b}42", ""), 42);
     assert_eq!(result(&binary, "matched", "a  42", ""), 42);
+}
+
+/// The functions that C23 headers name read the prefix `0b`, the ones of the
+/// standards before do not.
+#[test]
+fn the_functions_of_c23_read_binary_numbers() {
+    let source = r#"
+long __isoc23_strtol(const char *, char **, int);
+long strtol(const char *, char **, int);
+int __isoc23_sscanf(const char *, const char *, ...);
+int sscanf(const char *, const char *, ...);
+int any(const char *text) { char *end; long value = __isoc23_strtol(text, &end, 0); return value * 100 + (end - text); }
+int two(const char *text) { char *end; long value = __isoc23_strtol(text, &end, 2); return value * 100 + (end - text); }
+int older(const char *text) { char *end; long value = strtol(text, &end, 0); return value * 100 + (end - text); }
+int scanned(const char *text) { int value = 9; __isoc23_sscanf(text, "%i", &value); return value; }
+int scanned_older(const char *text) { int value = 9; sscanf(text, "%i", &value); return value; }
+"#;
+    let (target, arguments) = TARGETS[0];
+    let binary = library_caller("binary-prefix", source, target, arguments);
+    for (function, text, expected) in [
+        ("any", "0b1012", 505),
+        ("any", "0B11", 304),
+        ("any", "0b2", 1),
+        ("any", "0x1f", 3104),
+        ("any", "017", 1503),
+        ("two", "0b101", 505),
+        ("two", "101", 503),
+        ("older", "0b101", 1),
+        ("scanned", "0b101", 5),
+        ("scanned_older", "0b101", 0),
+    ] {
+        assert_eq!(
+            result(&binary, function, text, ""),
+            expected,
+            "{function} {text}"
+        );
+    }
 }
 
 const MODELS: [&str; 9] = [
@@ -213,6 +305,68 @@ int refused(void) {
             );
         }
     }
+}
+
+/// MIPS and PowerPC say in a register of its own that a system call failed,
+/// and give the error number as it is; elsewhere it is given negated.
+#[test]
+fn a_failed_system_call_is_told_as_the_kernel_tells_it() {
+    let source = r#"
+static long protect(char *address, long length) {
+#if defined(__mips__)
+    register long number __asm__("$2") = sizeof(long) == 8 ? 5010 : 4125;
+    register long first __asm__("$4") = (long)address;
+    register long second __asm__("$5") = length;
+    register long third __asm__("$6") = 1;
+    register long failed __asm__("$7");
+    __asm__ volatile("syscall" : "+r"(number), "=r"(failed) : "r"(first), "r"(second), "r"(third)
+                     : "$1", "$3", "$8", "$9", "$10", "$11", "$12", "$13", "$14", "$15", "$24", "$25", "memory");
+    return failed == 1 ? 1000 + number : failed == 0 ? number : -1;
+#elif defined(__powerpc__)
+    register long number __asm__("r0") = 125;
+    register long first __asm__("r3") = (long)address;
+    register long second __asm__("r4") = length;
+    register long third __asm__("r5") = 1;
+    __asm__ volatile("sc\n\tbns 1f\n\taddi 3, 3, 1000\n1:" : "+r"(first), "+r"(number), "+r"(second), "+r"(third)
+                     :: "r6", "r7", "r8", "r9", "r10", "r11", "r12", "cr0", "memory");
+    return first;
+#else
+    long number = 10;
+    __asm__ volatile("syscall" : "+a"(number) : "D"(address), "S"(length), "d"(1L) : "rcx", "r11", "memory");
+    return number < 0 ? 1000 - number : number;
+#endif
+}
+int refused(char *text) { return (int)protect(text + 1, 1); }
+int accepted(char *text) { return (int)protect(text, 0); }
+"#;
+    let (x86, _) = TARGETS.split_at(1);
+    let little = ["mipsel-linux-gnu", "powerpc64le-linux-gnu"];
+    for &(target, arguments) in x86
+        .iter()
+        .chain(TARGETS.iter().filter(|(target, _)| little.contains(target)))
+        .chain(&BIG_ENDIAN)
+    {
+        let binary = library_caller("system-call", source, target, arguments);
+        assert_eq!(result(&binary, "refused", "", ""), 1022, "{target}");
+        assert_eq!(result(&binary, "accepted", "", ""), 0, "{target}");
+    }
+}
+
+/// Functions that end in jumps to each other use no more stack however often
+/// they do, as a function does with a part placed elsewhere.
+#[test]
+fn jumps_between_functions_do_not_count_as_calls() {
+    let source = r#"
+__asm__(".text\n"
+        ".globl bounced\n.type bounced, @function\n"
+        "bounced: mov $1000, %eax\n\tjmp first\n.size bounced, . - bounced\n"
+        ".type first, @function\n"
+        "first: sub $1, %eax\n\tjnz second\n\tmov $7, %eax\n\tret\n.size first, . - first\n"
+        ".type second, @function\n"
+        "second: jmp first\n.size second, . - second\n");
+"#;
+    let binary = library_caller("jumps", source, "x86_64-linux-gnu", &[]);
+    assert_eq!(result(&binary, "bounced", "", ""), 7);
 }
 
 /// A compiler keeps the stack aligned with a push of any register and a pop

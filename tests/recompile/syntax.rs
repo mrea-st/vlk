@@ -27,9 +27,9 @@ fn mixed_global_array_views_keep_byte_offsets() {
         vec![Param::new(7, "offset", CType::U64)],
         CType::U64,
         vec![
-            Stmt::store(Expr::number(0x2000), Expr::number(0x8877665544332211), 8),
+            Stmt::store(Expr::address(0x2000), Expr::number(0x8877665544332211), 8),
             Stmt::ret(Expr::load(
-                Expr::bin(BinOp::Add, Expr::number(0x2000), Expr::reg(7, 64)),
+                Expr::bin(BinOp::Add, Expr::address(0x2000), Expr::reg(7, 64)),
                 4,
             )),
         ],
@@ -50,8 +50,8 @@ fn global_accesses_wider_than_debug_objects_keep_neighboring_bytes() {
         vec![],
         CType::U64,
         vec![
-            Stmt::store(Expr::number(0x2000), Expr::number(0x1234), 4),
-            Stmt::ret(Expr::load(Expr::number(0x2000), 8)),
+            Stmt::store(Expr::address(0x2000), Expr::number(0x1234), 4),
+            Stmt::ret(Expr::load(Expr::address(0x2000), 8)),
         ],
     );
     ir.debug_globals = vec![(0x2000, CType::I32, 4)];
@@ -118,13 +118,13 @@ fn named_globals_are_shared_by_standalone_and_combined_functions() {
         data: [(0x2000, "counter".into())].into_iter().collect(),
         ..Default::default()
     };
-    let load = Expr::load(Expr::number(0x2000), 4);
+    let load = Expr::load(Expr::address(0x2000), 4);
     let mut combined = String::new();
     for name in ["increment", "read_counter"] {
         let mut stmts = Vec::new();
         if name == "increment" {
             stmts.push(Stmt::store(
-                Expr::number(0x2000),
+                Expr::address(0x2000),
                 Expr::bin(BinOp::Add, load.clone(), Expr::number(1)),
                 4,
             ));
@@ -164,7 +164,7 @@ fn inferred_global_arrays_have_no_invented_bound() {
         vec![Stmt::ret(Expr::load(
             Expr::bin(
                 BinOp::Add,
-                Expr::number(0x2000),
+                Expr::address(0x2000),
                 Expr::bin(BinOp::Mul, Expr::reg(7, 64), Expr::number(4)),
             ),
             4,
@@ -192,15 +192,15 @@ fn joined_functions_share_one_declaration_of_data_they_read_differently() {
     let program = common::Program::default();
     let element = Expr::bin(
         BinOp::Add,
-        Expr::number(0x2000),
+        Expr::address(0x2000),
         Expr::bin(BinOp::Mul, Expr::reg(7, 64), Expr::number(8)),
     );
     let mut code = String::new();
     for (name, address, width) in [
-        ("byte_value", Expr::number(0x2000), 1),
-        ("word_value", Expr::number(0x2000), 8),
+        ("byte_value", Expr::address(0x2000), 1),
+        ("word_value", Expr::address(0x2000), 8),
         ("array_value", element, 8),
-        ("offset_value", Expr::number(0x2001), 1),
+        ("offset_value", Expr::address(0x2001), 1),
     ] {
         let ir = synthetic_ir(
             name,
@@ -427,7 +427,7 @@ fn typed_global_objects_preserve_signed_bits_and_stores() {
             vec![],
             CType::U64,
             vec![Stmt::ret(Expr::Load {
-                addr: Box::new(Expr::number(0x2000)),
+                addr: Box::new(Expr::address(0x2000)),
                 width: 4,
                 signed,
             })],
@@ -476,7 +476,7 @@ fn typed_global_struct_arrays_preserve_field_offsets() {
         vec![Stmt::ret(Expr::load(
             Expr::bin(
                 BinOp::Add,
-                Expr::number(0x2008),
+                Expr::address(0x2008),
                 Expr::bin(BinOp::Mul, Expr::reg(7, 64), Expr::number(24)),
             ),
             8,
@@ -539,7 +539,7 @@ fn typed_global_struct_arrays_preserve_field_offsets() {
         Stmt::ret(Expr::load(
             Expr::bin(
                 BinOp::Add,
-                Expr::number(0x2008),
+                Expr::address(0x2008),
                 Expr::reg(vlk::ir::VARIABLE_BASE, 64),
             ),
             8,
@@ -901,7 +901,7 @@ fn taken_callees_accept_arguments_and_return_values() {
         vec![
             Stmt::assign(
                 vlk::ir::RegRef::new(vlk::ir::VARIABLE_BASE, 64),
-                Expr::number(0x1234_5678_9abc_def0),
+                Expr::address(0x1234_5678_9abc_def0),
             ),
             call(
                 Convention::SysV,
@@ -1054,7 +1054,7 @@ fn library_declarations_agree_with_system_headers() {
             );
         }
         let units: Vec<_> = binary
-            .decompile_program(&addresses, None)
+            .decompile_many(&addresses, None)
             .unwrap()
             .into_iter()
             .map(Result::unwrap)
@@ -1074,10 +1074,7 @@ fn library_declarations_agree_with_system_headers() {
     // Called as the headers declare them, the variadic one with its fixed
     // arguments converted and the rest passed as they are.
     let code = printed("run_clean");
-    assert!(
-        code.contains("int (execle)(const char *, const char *, ...);"),
-        "{code}"
-    );
+    assert!(code.contains("#include <unistd.h>"), "{code}");
     assert!(code.contains("return execle(path, path, 0, a1);"), "{code}");
     let code = printed("wait_signal");
     assert!(
@@ -1538,14 +1535,17 @@ fn standalone_loops_declare_imports_and_boolean_types() {
     let code = vlk::render::render(&ir, &[], &symbols, &[]);
     assert!(code.contains("bool import_loop"), "{code}");
     assert!(code.contains("#include <stdbool.h>"), "{code}");
-    assert!(code.contains("void (__stack_chk_fail)(void);"), "{code}");
+    assert!(
+        code.contains("_Noreturn void (__stack_chk_fail)(void);"),
+        "{code}"
+    );
     assert!(code.contains("uint64_t unknown_import();"), "{code}");
     let scratch = scratch_dir("standalone-import-loop");
     let path = scratch.join("function.c");
     assert_eq!(check(&code, &path), None, "{code}");
     for incomplete in [
         code.replace("#include <stdbool.h>", ""),
-        code.replace("void (__stack_chk_fail)(void);", ""),
+        code.replace("_Noreturn void (__stack_chk_fail)(void);", ""),
         code.replace("uint64_t unknown_import();", ""),
     ] {
         assert!(check(&incomplete, &path).is_some(), "{incomplete}");
@@ -1692,70 +1692,8 @@ fn unnamed_callees_keep_recorded_floating_returns() {
     );
 }
 
-/// The errors that keep the functions of a fixture from compiling as one
-/// file: the fixture, the message without the names in it, and the reason.
-const PROGRAM_ERRORS: &[(&str, &str, &str)] = &[
-    ("go_probe", "-Wint-conversion", OWN_TYPES),
-    ("go_probe", "-Wincompatible-pointer-types", OWN_TYPES),
-    (
-        "go_probe",
-        "-Wincompatible-pointer-types-discards-qualifiers",
-        "a constant pointer goes to a parameter printed without const",
-    ),
-    (
-        "go_probe",
-        "too few arguments to function call",
-        OWN_PARAMETERS,
-    ),
-    (
-        "go_probe",
-        "too many arguments to function call",
-        OWN_PARAMETERS,
-    ),
-    ("go_probe", "initializing", VOID_RESULT),
-    ("rust_probe", "redefinition of", ONE_NAME),
-    (
-        "rust_probe_arm64",
-        "-Wincompatible-pointer-types",
-        OWN_TYPES,
-    ),
-    ("rust_probe_arm64", "assigning to", OWN_TYPES),
-    ("rust_probe_arm64", "redefinition of", ONE_NAME),
-    ("rust_probe_arm64", "operand of type", VOID_RESULT),
-    (
-        "rust_probe_arm64",
-        "too few arguments to function call",
-        OWN_PARAMETERS,
-    ),
-    (
-        "rust_probe_arm64",
-        "too many arguments to function call",
-        OWN_PARAMETERS,
-    ),
-];
-const ONE_NAME: &str = "two structures get one name";
-const VOID_RESULT: &str = "a caller uses the result of a function printed void";
-const OWN_TYPES: &str = "a caller and its callee are printed with types recovered from each alone";
-const OWN_PARAMETERS: &str = "a call passes other parameters than its callee is printed with";
-
-/// The kind of a compiler's error: the option that names it, or its words
-/// before the first name, type or number.
-fn error_kind(message: &str) -> &str {
-    if let Some((_, options)) = message.rsplit_once(" [")
-        && let Some(option) = options.strip_suffix(']')
-    {
-        return option.rsplit(',').next().unwrap_or(option);
-    }
-    message
-        .split(['\'', '"', ',', ';'])
-        .next()
-        .unwrap_or(message)
-        .trim_end()
-}
-
 /// The functions of a fixture printed together as one program compile as
-/// one file, but for the errors listed, and with no more of them than the
-/// same functions printed one by one.
+/// one file.
 #[test]
 fn fixture_programs_compile_as_one_file() {
     let scratch = scratch_dir("program-syntax");
@@ -1796,6 +1734,10 @@ fn fixture_programs_compile_as_one_file() {
         "rust_probe_arm64",
         "seh.O2.dll",
     ] {
+        if cfg!(target_os = "macos") && fixture == "rust_probe" {
+            eprintln!("{fixture}: not checked, it needs the pthread types of the Linux headers");
+            continue;
+        }
         let mut binary =
             Binary::open(&common::fixtures_dir().join(fixture)).expect("fixture opens");
         let addresses: Vec<u64> = binary
@@ -1805,57 +1747,20 @@ fn fixture_programs_compile_as_one_file() {
             .filter(|function| !function.sources.contains(&vlk::loader::NameSource::Plt))
             .map(|function| function.addr)
             .collect();
-        let mut found = Vec::new();
         let units: Vec<_> = binary
-            .decompile_program(&addresses, None)
-            .expect("functions decompile")
-            .into_iter()
-            .flatten()
-            .collect();
-        let functions: Vec<_> = binary
             .decompile_many(&addresses, None)
             .expect("functions decompile")
             .into_iter()
             .flatten()
             .collect();
-        for (mode, code) in [
-            ("program", vlk::render::join(&units)),
-            ("functions", vlk::render::join(&functions)),
-        ] {
-            let path = scratch.join(format!("{fixture}-{mode}.c"));
-            std::fs::write(&path, code).expect("saved C");
-            found.push(errors(&path));
-        }
-        eprintln!(
-            "{fixture}: {} errors as one program, {} as functions",
-            found[0].len(),
-            found[1].len()
-        );
-        if found[0].len() > found[1].len() {
+        let path = scratch.join(format!("{fixture}.c"));
+        std::fs::write(&path, vlk::render::join(&units)).expect("saved C");
+        let errors = errors(&path);
+        if let Some(first) = errors.first() {
             failures.push(format!(
-                "{fixture}: {} errors as one program, {} as functions",
-                found[0].len(),
-                found[1].len()
+                "{fixture}: {} errors, as in: {first}",
+                errors.len()
             ));
-        }
-        let mut kinds: BTreeMap<&str, &String> = BTreeMap::new();
-        for message in &found[0] {
-            kinds.entry(error_kind(message)).or_insert(message);
-        }
-        let known = |kind: &str| {
-            PROGRAM_ERRORS
-                .iter()
-                .any(|(name, listed, _)| *name == fixture && *listed == kind)
-        };
-        for (kind, message) in &kinds {
-            if !known(kind) {
-                failures.push(format!("{fixture}: `{kind}`, as in: {message}"));
-            }
-        }
-        for (_, listed, _) in PROGRAM_ERRORS.iter().filter(|(name, ..)| *name == fixture) {
-            if !kinds.contains_key(listed) {
-                failures.push(format!("{fixture}: `{listed}` is listed, but no error"));
-            }
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

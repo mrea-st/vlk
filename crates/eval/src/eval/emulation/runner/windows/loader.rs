@@ -36,10 +36,7 @@ fn headers(image: &Image) -> Result<Headers, String> {
 
 /// The bytes of the file from a relative address to the end of its section.
 fn mapped(image: &Image, base: u64, address: u32) -> Option<&[u8]> {
-    let address = base.checked_add(address.into())?;
-    let section = image.section_at(address)?;
-    let length = section.file_size.checked_sub(address - section.vaddr)?;
-    image.read_vaddr(address, length)
+    image.bytes_from(base.checked_add(address.into())?, u64::MAX)
 }
 
 fn put(bytes: &mut [u8], offset: usize, value: u64, width: usize) {
@@ -60,15 +57,15 @@ pub struct Layout {
 /// listed with every function known of it.
 fn layout(names: &BTreeSet<String>) -> Layout {
     let text: usize = names.iter().map(|name| name.len() + 1).sum();
-    if names.len() <= 512 && text <= 0x8000 - 0x2500 {
+    if names.len() <= 512 && text <= 0x8000 - 0x2600 {
         return Layout {
             size: 0x10000,
             entries: 0x8000,
             addresses: 0x1100,
             names: 0x1900,
             ordinals: 0x2100,
-            library: 0x2400,
-            strings: 0x2500,
+            library: 0x2500,
+            strings: 0x2600,
         };
     }
     Layout {
@@ -545,16 +542,26 @@ impl Runner<'_> {
             self.setup_unicode(full + u64::from(width) * 2, basename)?;
             entries.push(entry);
         }
-        for list in 0..3u64 {
+        // The program is not in the list by order of initialization, where a
+        // library follows the ones it needs.
+        let mut initialized: Vec<usize> = (1..modules.len()).collect();
+        initialized.sort_by_key(|&index| match modules[index].name.as_str() {
+            "ntdll.dll" => 0,
+            "kernelbase.dll" => 1,
+            "kernel32.dll" => 2,
+            _ => 3,
+        });
+        let loaded: Vec<usize> = (0..modules.len()).collect();
+        for (list, order) in (0u64..).zip([&loaded, &loaded, &initialized]) {
             let head = ldr + if width == 8 { 0x10 } else { 0xc } + list * u64::from(width) * 2;
-            let links: Vec<u64> = entries
+            let links: Vec<u64> = order
                 .iter()
-                .map(|entry| entry + list * u64::from(width) * 2)
+                .map(|&index| entries[index] + list * u64::from(width) * 2)
                 .collect();
             self.setup_store(head, links[0], width);
             self.setup_store(
                 head + u64::from(width),
-                *links.last().expect("main module"),
+                *links.last().expect("system libraries"),
                 width,
             );
             for (index, &link) in links.iter().enumerate() {
@@ -701,12 +708,7 @@ impl Runner<'_> {
             if address == 0 {
                 return Ok(addresses);
             }
-            if !self
-                .program
-                .image()
-                .section_at(address)
-                .is_some_and(|section| section.executable)
-            {
+            if !self.program.image().is_code(address) {
                 return Err(format!(
                     "PE TLS callback at 0x{address:x} is not executable"
                 ));
@@ -714,5 +716,30 @@ impl Runner<'_> {
             addresses.push(address);
         }
         Err("PE TLS callback table exceeds 128 entries".to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_library_keeps_its_name_beside_all_its_exports() {
+        for count in [1, 384, 385, 512, 513, 4096] {
+            let names: BTreeSet<String> = (0..count).map(|index| format!("f{index}")).collect();
+            let (bytes, layout) = synthetic_image("library.dll", &names, 8).expect("an image");
+            let text = |start: usize| {
+                let length = bytes[start..].iter().position(|byte| *byte == 0);
+                std::str::from_utf8(&bytes[start..start + length.expect("an end")]).expect("a name")
+            };
+            assert_eq!(text(layout.library), "library.dll", "{count}");
+            for (index, name) in names.iter().enumerate() {
+                let entry = layout.names + index * 4;
+                let start = u32::from_le_bytes(bytes[entry..entry + 4].try_into().expect("a word"));
+                assert_eq!(text(start as usize), name, "{count}");
+                let ordinal = layout.ordinals + index * 2;
+                assert_eq!(bytes[ordinal..ordinal + 2], (index as u16).to_le_bytes());
+            }
+        }
     }
 }

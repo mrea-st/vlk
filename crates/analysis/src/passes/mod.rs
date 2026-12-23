@@ -53,11 +53,15 @@ fn control_within(ir: &FunctionIr) -> Option<(u64, &Stmt)> {
     })
 }
 
-#[derive(Debug, Default)]
+/// What a pass relies on of the functions the rewritten one calls.
+#[derive(Clone, Debug, Default)]
 pub struct Callees {
     pub narrow_results: Vec<u64>,
     /// The callees that take no result address in `AArch64`'s x8.
     pub without_result_address: Vec<u64>,
+    /// The positions of the arguments of which a callee takes a `float`, the low half
+    /// of the register, where a vector register passes them.
+    pub single_arguments: std::collections::BTreeMap<u64, Vec<usize>>,
 }
 
 #[inline]
@@ -108,6 +112,7 @@ pub(crate) fn checked_assuming<R>(
                 site,
                 before,
                 after: ir.clone(),
+                callees: callees.clone(),
             };
             PRINTING.with(|printing| {
                 if let Some(steps) = printing.borrow_mut().as_mut() {
@@ -129,6 +134,7 @@ pub struct Step {
     pub site: &'static str,
     pub before: FunctionIr,
     pub after: FunctionIr,
+    pub callees: Callees,
 }
 
 /// The rewrite `site` made of `before` into `after`, for [`printed`], when the checker
@@ -143,6 +149,7 @@ pub fn step(site: &'static str, before: &FunctionIr, after: &FunctionIr) -> Opti
             site,
             before: before.clone(),
             after: after.clone(),
+            callees: Callees::default(),
         });
     }
     #[cfg(not(feature = "validate"))]
@@ -195,7 +202,7 @@ pub fn printed<'s>(function: u64, steps: impl IntoIterator<Item = &'s Step>) {
                 index,
                 step.before.clone(),
                 &step.after,
-                &Callees::default(),
+                &step.callees,
             );
             index += 1;
             last = Some(&step.after);
@@ -279,7 +286,6 @@ pub fn optimize(ir: &mut FunctionIr) -> deobfuscation::Simplification {
     cse::cse(ir);
     simplify::simplify(ir);
     division::recover_divisions(ir);
-    simplify::simplify(ir);
     frame_slots::name_addresses(ir);
     frame::elide_callee_saves(ir);
     copies::copy_propagate(ir);
@@ -289,7 +295,6 @@ pub fn optimize(ir: &mut FunctionIr) -> deobfuscation::Simplification {
     copies::inline_local_copies(ir);
     copies::copy_propagate(ir);
     simplify::simplify(ir);
-    dce::dce(ir);
     memory::fuse_load_op_store(ir);
     let facts = crate::ssa::propagate_facts(ir);
     let found = deobfuscation::Simplification::new(facts.branches, 0, mba::simplify(ir));

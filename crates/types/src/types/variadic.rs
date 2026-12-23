@@ -18,8 +18,9 @@ pub enum ListLayout {
     /// floating-point registers taken, a byte each, then the overflow area
     /// and the register save area, which holds r3 to r10 and then f1 to f8.
     PowerPc,
-    /// A pointer, `word` bytes wide, to the next argument.
-    Pointer { word: u8 },
+    /// A pointer, `word` bytes wide, to the next argument, and whether one of
+    /// two words begins at a multiple of two words.
+    Pointer { word: u8, pairs_aligned: bool },
 }
 
 /// The places and numbers of a layout, by class where two are given:
@@ -96,7 +97,10 @@ impl ListLayout {
                 slots: [(0, 4), (32, 8)],
                 stack_slots: [(4, None), (8, Some(8))],
             },
-            Self::Pointer { word } => Descriptor {
+            Self::Pointer {
+                word,
+                pairs_aligned,
+            } => Descriptor {
                 offsets: [None, None],
                 stack: 0,
                 tops: [i64::from(word), 2 * i64::from(word)],
@@ -111,7 +115,7 @@ impl ListLayout {
                 stack_slots: if word == 8 {
                     [(8, None), (8, None)]
                 } else {
-                    [(4, None), (8, Some(8))]
+                    [(4, None), (8, pairs_aligned.then_some(8))]
                 },
             },
         }
@@ -244,7 +248,6 @@ impl Convention {
         use SaveArea::{Joined, Separate};
 
         let word = self.stack_slot_bytes() as u8;
-        let pointer = ListLayout::Pointer { word };
         let general = |area| Saves {
             word,
             floats: None,
@@ -255,20 +258,25 @@ impl Convention {
             floats: Some(FloatSaves { bytes, spacing }),
             area: Separate,
         };
-        let (list, saves, floats, pairs_aligned) = match self {
-            Self::SysV => (ListLayout::SysV, Some(with_floats(16, 16)), Float, true),
-            Self::Aapcs64 => (ListLayout::Aapcs64, Some(with_floats(16, 16)), Float, true),
-            Self::PowerPc => (ListLayout::PowerPc, Some(with_floats(8, 8)), Float, true),
-            Self::AppleArm64 => (pointer, None, Stack, true),
-            Self::Cdecl => (pointer, None, Stack, false),
+        let pairs_aligned = !matches!(self, Self::Cdecl | Self::Win64);
+        let pointer = ListLayout::Pointer {
+            word,
+            pairs_aligned,
+        };
+        let (list, saves, floats) = match self {
+            Self::SysV => (ListLayout::SysV, Some(with_floats(16, 16)), Float),
+            Self::Aapcs64 => (ListLayout::Aapcs64, Some(with_floats(16, 16)), Float),
+            Self::PowerPc => (ListLayout::PowerPc, Some(with_floats(8, 8)), Float),
+            Self::AppleArm64 => (pointer, None, Stack),
+            Self::Cdecl => (pointer, None, Stack),
             // The caller provides the places of the registers.
-            Self::Win64 => (pointer, Some(general(Joined(8))), General, false),
-            Self::Elfv2 => (pointer, Some(general(Joined(32))), General, true),
-            Self::O32 => (pointer, Some(general(Joined(0))), General, true),
+            Self::Win64 => (pointer, Some(general(Joined(8))), General),
+            Self::Elfv2 => (pointer, Some(general(Joined(32))), General),
+            Self::O32 => (pointer, Some(general(Joined(0))), General),
             // The callee makes them just below its arguments on the stack.
-            Self::Aapcs32 | Self::Ilp32 | Self::Lp64 | Self::N64 => {
+            Self::Aapcs32 | Self::WindowsArm64 | Self::Ilp32 | Self::Lp64 | Self::N64 => {
                 let below = -(self.arguments().len() as i64) * i64::from(word);
-                (pointer, Some(general(Joined(below))), General, true)
+                (pointer, Some(general(Joined(below))), General)
             }
             Self::Stdcall
             | Self::Fastcall

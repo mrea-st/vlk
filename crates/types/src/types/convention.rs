@@ -47,7 +47,8 @@ pub enum Convention {
     /// arguments; it overwrites x0.
     SyscallArm,
     /// A Linux system call on 32-bit MIPS: the number in v0, then the
-    /// arguments in a0 to a3; it overwrites v0, v1 and a3.
+    /// arguments in a0 to a3 and on the stack, where o32 has them; it
+    /// overwrites v0, v1 and a3.
     SyscallMips,
     /// A Linux system call on 64-bit MIPS: the number in v0, then the
     /// arguments in a0 to a5; it overwrites v0, v1 and a3.
@@ -87,6 +88,9 @@ pub enum Convention {
     /// callee reaches nothing else of its caller but the stack pointer,
     /// which it keeps.
     Wasm,
+    /// The standard `AArch64` convention as Windows changed it: a variadic call
+    /// passes every argument, also a float, in x0 to x7 and then on the stack.
+    WindowsArm64,
 }
 
 /// The registers that carry a WebAssembly call's arguments and results.
@@ -221,6 +225,7 @@ impl Convention {
             Self::SysV | Self::Win64 => (8, 16),
             Self::Aapcs64
             | Self::AppleArm64
+            | Self::WindowsArm64
             | Self::Lp64
             | Self::Ilp32
             | Self::N64
@@ -253,6 +258,7 @@ impl Convention {
         match isa {
             Isa::AArch64 if go => Self::GoArm64,
             Isa::AArch64 if format == Format::MachO => Self::AppleArm64,
+            Isa::AArch64 if matches!(format, Format::Pe | Format::Coff) => Self::WindowsArm64,
             Isa::AArch64 => Self::Aapcs64,
             Isa::Arm32 => Self::Aapcs32,
             Isa::RiscV32 => Self::Ilp32,
@@ -279,6 +285,7 @@ impl Convention {
             }
             Self::GoAmd64 | Self::GoAbi0 | Self::GoWriteBarrier | Self::SyscallX86 => Self::SysV,
             Self::AppleArm64
+            | Self::WindowsArm64
             | Self::GoArm64
             | Self::GoAbi0Arm64
             | Self::GoWriteBarrierArm64
@@ -312,6 +319,7 @@ impl Convention {
             Self::Regparm => &[0, 2, 1],
             Self::Aapcs64
             | Self::AppleArm64
+            | Self::WindowsArm64
             | Self::Lp64
             | Self::Ilp32
             | Self::PowerPc
@@ -376,8 +384,8 @@ impl Convention {
 
     /// Whether a floating-point argument past the named ones of a variadic call takes the
     /// next integer register or stack slot, as the bits of its value or, on Windows x64 and
-    /// PowerPC ELF v2, beside a copy in a float register. System V x86-64, `AArch64` and
-    /// 32-bit PowerPC pass it in a float register instead.
+    /// PowerPC ELF v2, beside a copy in a float register. System V x86-64, `AArch64` other than
+    /// on Windows, and 32-bit PowerPC pass it in a float register instead.
     #[must_use]
     pub fn unnamed_floats_take_integer_places(self) -> bool {
         matches!(
@@ -389,6 +397,7 @@ impl Convention {
                 | Self::Lp64
                 | Self::N64
                 | Self::Win64
+                | Self::WindowsArm64
                 | Self::Elfv2
         )
     }
@@ -429,10 +438,24 @@ impl Convention {
                 Self::SysV
                     | Self::Aapcs64
                     | Self::AppleArm64
+                    | Self::WindowsArm64
                     | Self::Lp64
                     | Self::N64
                     | Self::Elfv2
             )
+    }
+
+    /// The registers that return floats. A structure of floats of one type comes back in
+    /// one for each: it may have four members under AAPCS64, eight under ELF v2.
+    #[must_use]
+    pub fn float_results(self) -> &'static [u16] {
+        match self {
+            // d0 to d3.
+            Self::Aapcs64 | Self::AppleArm64 | Self::WindowsArm64 => &[32, 34, 36, 38],
+            // f1 to f8.
+            Self::Elfv2 => &[37, 38, 39, 40, 41, 42, 43, 44],
+            _ => &self.results()[self.integer_results().len()..],
+        }
     }
 
     /// The registers of `results` that hold integers, which come before
@@ -464,6 +487,7 @@ impl Convention {
             | Self::Win64 => return Some((0, 2)),
             Self::Aapcs64
             | Self::AppleArm64
+            | Self::WindowsArm64
             | Self::Lp64
             | Self::Ilp32
             | Self::O32
@@ -517,16 +541,16 @@ impl Convention {
             Self::Win64 => Some(40),
             Self::Aapcs64
             | Self::AppleArm64
+            | Self::WindowsArm64
             | Self::Aapcs32
             | Self::Lp64
             | Self::Ilp32
             | Self::N64 => Some(0),
-            Self::O32 => Some(16),
+            Self::O32 | Self::SyscallMips => Some(16),
             Self::GoAbi0 | Self::GoAbi0Arm64 | Self::GoAmd64 | Self::GoArm64 => Some(8),
             Self::SyscallI386
             | Self::SyscallX86
             | Self::SyscallArm
-            | Self::SyscallMips
             | Self::SyscallMips64
             | Self::SyscallRiscv
             | Self::SyscallPowerPc
@@ -548,6 +572,7 @@ impl Convention {
             | Self::Regparm
             | Self::Aapcs32
             | Self::O32
+            | Self::SyscallMips
             | Self::Ilp32
             | Self::PowerPc => 4,
             _ => 8,
@@ -588,6 +613,7 @@ impl Convention {
             Self::Aapcs32
             | Self::Aapcs64
             | Self::AppleArm64
+            | Self::WindowsArm64
             | Self::Lp64
             | Self::Ilp32
             | Self::O32
@@ -615,7 +641,9 @@ impl Convention {
     #[must_use]
     pub fn float_arguments(self) -> &'static [u16] {
         match self {
-            Self::Aapcs64 | Self::AppleArm64 => &[32, 34, 36, 38, 40, 42, 44, 46],
+            Self::Aapcs64 | Self::AppleArm64 | Self::WindowsArm64 => {
+                &[32, 34, 36, 38, 40, 42, 44, 46]
+            }
             Self::Lp64 | Self::Ilp32 => &[42, 43, 44, 45, 46, 47, 48, 49],
             // f12 and f14.
             Self::O32 => &[40, 41],
@@ -703,7 +731,11 @@ impl Convention {
     pub fn link_register(self) -> Option<u16> {
         match self {
             Self::Aapcs32 => Some(14),
-            Self::Aapcs64 | Self::AppleArm64 | Self::GoArm64 | Self::GoAbi0Arm64 => Some(30),
+            Self::Aapcs64
+            | Self::AppleArm64
+            | Self::WindowsArm64
+            | Self::GoArm64
+            | Self::GoAbi0Arm64 => Some(30),
             Self::Lp64 | Self::Ilp32 => Some(27),
             Self::O32 | Self::N64 => Some(30),
             Self::PowerPc | Self::Elfv2 => Some(32),
@@ -726,7 +758,7 @@ impl Convention {
     pub fn context_registers(self) -> &'static [u16] {
         match self {
             Self::SysV | Self::Win64 => &[12, 13, 14],
-            Self::Aapcs64 | Self::AppleArm64 => &[20, 21, 22],
+            Self::Aapcs64 | Self::AppleArm64 | Self::WindowsArm64 => &[20, 21, 22],
             Self::Aapcs32 => &[8, 10],
             _ => &[],
         }
@@ -736,7 +768,7 @@ impl Convention {
     /// memory in, where that is no argument register.
     #[must_use]
     pub fn indirect_result(self) -> Option<u16> {
-        matches!(self, Self::Aapcs64 | Self::AppleArm64).then_some(8)
+        matches!(self, Self::Aapcs64 | Self::AppleArm64 | Self::WindowsArm64).then_some(8)
     }
 
     /// Registers a call may read besides its arguments: `AArch64`'s indirect
@@ -744,7 +776,7 @@ impl Convention {
     #[must_use]
     pub fn call_extra(self) -> &'static [u16] {
         match self {
-            Self::Aapcs64 | Self::AppleArm64 => &[8],
+            Self::Aapcs64 | Self::AppleArm64 | Self::WindowsArm64 => &[8],
             Self::SysV => &[0],
             Self::Cdecl
             | Self::Stdcall
@@ -788,7 +820,7 @@ impl Convention {
             }
             Self::SysV => &[0, 2, 18, 20],
             Self::Win64 => &[0, 18],
-            Self::Aapcs64 | Self::AppleArm64 => &[0, 1, 32, 34],
+            Self::Aapcs64 | Self::AppleArm64 | Self::WindowsArm64 => &[0, 1, 32, 34],
             Self::Aapcs32 => &[0, 1],
             // v0 and v1; f0 and f2.
             Self::O32 => &[0, 1, 34, 35],
@@ -821,7 +853,7 @@ impl Convention {
     pub fn float_result(self) -> Option<u16> {
         match self {
             Self::SysV | Self::Win64 | Self::GoAmd64 => Some(18),
-            Self::Aapcs64 | Self::AppleArm64 | Self::GoArm64 => Some(32),
+            Self::Aapcs64 | Self::AppleArm64 | Self::WindowsArm64 | Self::GoArm64 => Some(32),
             // d0.
             Self::Aapcs32 => Some(64),
             // f0.
@@ -869,6 +901,7 @@ impl Convention {
             Self::Aapcs32 => &[13],
             Self::Aapcs64
             | Self::AppleArm64
+            | Self::WindowsArm64
             | Self::SyscallArm
             | Self::GoAbi0Arm64
             | Self::GoWriteBarrierArm64 => &[31],
@@ -897,7 +930,7 @@ impl Convention {
         match self {
             // And the link register x30, v0 to v7 and v16 to v31, and the
             // high halves of v8 to v15.
-            Self::Aapcs64 | Self::AppleArm64 => &[
+            Self::Aapcs64 | Self::AppleArm64 | Self::WindowsArm64 => &[
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 30, 32, 33, 34,
                 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 49, 51, 53, 55, 57, 59, 61, 63,
                 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84,
@@ -1033,6 +1066,7 @@ impl CallKind {
                 Isa::AArch64,
                 Convention::Aapcs64
                 | Convention::AppleArm64
+                | Convention::WindowsArm64
                 | Convention::GoArm64
                 | Convention::GoAbi0Arm64
                 | Convention::GoWriteBarrierArm64,
@@ -1080,7 +1114,8 @@ impl CallKind {
 
     /// Where the stack slot the callee finds at `callee_offset` from its
     /// entry stack pointer lies from the stack pointer at the transfer;
-    /// None for a system call, a kind that does not fit, or an overflow.
+    /// None for a system call without stack arguments, a kind that does not
+    /// fit, or an overflow.
     #[must_use]
     pub fn stack_offset(
         self,
@@ -1088,7 +1123,7 @@ impl CallKind {
         convention: Convention,
         callee_offset: i64,
     ) -> Option<i64> {
-        if self == Self::Syscall {
+        if self == Self::Syscall && convention.stack_arguments().is_none() {
             return None;
         }
         let Some(pushed) = self.push_bytes(isa, convention) else {

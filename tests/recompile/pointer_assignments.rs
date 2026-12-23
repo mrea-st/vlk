@@ -1,6 +1,34 @@
 use super::*;
 use vlk::ir::{RegRef, VALUE_BASE, VARIABLE_BASE};
 
+/// `caller` printed by itself, and the program it makes with the function `callee` it calls
+/// at 0x1000.
+fn printed_with_callee(caller: &FunctionIr, callee: &FunctionIr) -> (String, String) {
+    let program = common::Program::default();
+    let name = callee.name.clone().expect("a named function");
+    let symbols = vlk::render::Symbols {
+        functions: [(0x1000, name)].into_iter().collect(),
+        ..Default::default()
+    };
+    let [caller, callee] = [caller, callee].map(|ir| program.render(ir, &[], &symbols, &[]));
+    let joined = program.joined(&format!("{caller}{callee}"));
+    (caller, joined)
+}
+
+/// A function of one parameter that returns `value`, for the target of `caller`.
+fn callee(name: &str, param: Param, value: Expr, caller: &FunctionIr) -> FunctionIr {
+    let mut ir = synthetic_ir(
+        name,
+        vec![param],
+        caller.ret_type.clone(),
+        vec![Stmt::ret(value)],
+    );
+    ir.isa = caller.isa;
+    ir.convention = caller.convention;
+    ir.structures.clone_from(&caller.structures);
+    ir
+}
+
 #[test]
 fn word_pointer_assignments_to_byte_pointers_preserve_offsets() {
     for isa in [Isa::X86_64, Isa::AArch64] {
@@ -34,16 +62,11 @@ fn word_pointer_assignments_to_byte_pointers_preserve_offsets() {
 
 #[test]
 fn word_buffer_arguments_compile_with_separately_printed_byte_parameters() {
-    let program = common::Program::default();
     let scratch = scratch_dir("pointer-arguments");
     for isa in [Isa::X86_64, Isa::AArch64] {
         let convention = Convention::of(isa, vlk::target::Format::Elf, false);
         let argument = convention.arguments()[0];
         for known in 0..2 {
-            let symbols = vlk::render::Symbols {
-                functions: [(0x1000, "read_byte".into())].into_iter().collect(),
-                ..Default::default()
-            };
             let mut ir = synthetic_ir(
                 "word_buffer",
                 vec![Param::new(argument, "words", CType::pointer_to(CType::U32))],
@@ -69,20 +92,15 @@ fn word_buffer_arguments_compile_with_separately_printed_byte_parameters() {
                     abi: Err(vlk::types::AbiIssue::UnknownLayout),
                 });
             }
-            let caller = program.render(&ir, &[], &symbols, &[]);
-            let code = program.joined(&format!(
-                "{caller}\nuint64_t read_byte(uint8_t *bytes) {{\n    return bytes[3];\n}}\n"
-            ));
-            let call = if known == 1 {
-                "read_byte((uint8_t *)words)"
-            } else {
-                assert!(
-                    code.contains("uint64_t read_byte(uint8_t *bytes);"),
-                    "{code}"
-                );
-                "read_byte((void *)words)"
-            };
-            assert!(code.replace("(words)", "words").contains(call), "{code}");
+            let bytes = Param::new(argument, "bytes", CType::pointer_to(CType::int(1, false)));
+            let third = Expr::bin(BinOp::Add, Expr::reg(argument, 64), Expr::number(3));
+            let callee = callee("read_byte", bytes, Expr::load(third, 1), &ir);
+            let (_, code) = printed_with_callee(&ir, &callee);
+            assert!(
+                code.contains("uint64_t read_byte(uint8_t *bytes);"),
+                "{code}"
+            );
+            assert!(code.contains("read_byte((uint8_t *)words)"), "{code}");
             let source = scratch.join("argument.c");
             std::fs::write(&source, &code).expect("write pointer argument test");
             let compile = || {
@@ -102,18 +120,15 @@ fn word_buffer_arguments_compile_with_separately_printed_byte_parameters() {
                 "{}",
                 String::from_utf8_lossy(&accepted.stderr)
             );
-            if known == 1 {
-                std::fs::write(&source, code.replace("(uint8_t *)words", "words"))
-                    .expect("write unconverted pointer argument");
-                let rejected = compile();
-                assert!(!rejected.status.success(), "{code}");
-                assert!(
-                    String::from_utf8_lossy(&rejected.stderr)
-                        .contains("incompatible pointer types"),
-                    "{}",
-                    String::from_utf8_lossy(&rejected.stderr)
-                );
-            }
+            std::fs::write(&source, code.replace("(uint8_t *)words", "words"))
+                .expect("write unconverted pointer argument");
+            let rejected = compile();
+            assert!(!rejected.status.success(), "{code}");
+            assert!(
+                String::from_utf8_lossy(&rejected.stderr).contains("incompatible pointer types"),
+                "{}",
+                String::from_utf8_lossy(&rejected.stderr)
+            );
             syntax::run_printed(
                 &code,
                 "",
@@ -126,7 +141,6 @@ fn word_buffer_arguments_compile_with_separately_printed_byte_parameters() {
 
 #[test]
 fn compatible_pointer_arguments_keep_their_types() {
-    let program = common::Program::default();
     for isa in [Isa::X86_64, Isa::AArch64] {
         let convention = Convention::of(isa, vlk::target::Format::Elf, false);
         let argument = convention.arguments()[0];
@@ -137,13 +151,9 @@ fn compatible_pointer_arguments_keep_their_types() {
                 CType::int(1, false)
             };
             let pointer = CType::pointer_to(target);
-            let symbols = vlk::render::Symbols {
-                functions: [(0x1000, "read_value".into())].into_iter().collect(),
-                ..Default::default()
-            };
             let mut ir = synthetic_ir(
                 "read_buffer",
-                vec![Param::new(argument, "buffer", pointer)],
+                vec![Param::new(argument, "buffer", pointer.clone())],
                 CType::U64,
                 vec![
                     call(
@@ -166,16 +176,16 @@ fn compatible_pointer_arguments_keep_their_types() {
                     elements: vec![],
                 });
             }
-            let caller = program.render(&ir, &[], &symbols, &[]);
+            let value = Expr::load(Expr::reg(argument, 64), 1);
+            let callee = callee(
+                "read_value",
+                Param::new(argument, "value", pointer),
+                value,
+                &ir,
+            );
+            let (caller, code) = printed_with_callee(&ir, &callee);
             assert!(caller.contains("read_value(buffer)"), "{caller}");
-            let parameter = if let Some(name) = name {
-                format!("struct {name} *")
-            } else {
-                "uint8_t *".to_owned()
-            };
-            let code = program.joined(&format!(
-                "{caller}\nuint64_t read_value({parameter}value) {{ return *(uint8_t *)value; }}\n"
-            ));
+            assert!(code.contains("read_value(buffer)"), "{code}");
             let value = if let Some(name) = name {
                 format!("struct {name} value = {{42}};")
             } else {
@@ -192,14 +202,9 @@ fn compatible_pointer_arguments_keep_their_types() {
 
 #[test]
 fn integer_addresses_passed_to_recovered_structures_keep_their_values() {
-    let program = common::Program::default();
     for isa in [Isa::I386, Isa::X86_64, Isa::AArch64, Isa::Arm32] {
         let convention = Convention::of(isa, vlk::target::Format::Elf, false);
         let argument = convention.arguments().first().copied().unwrap_or(7);
-        let symbols = vlk::render::Symbols {
-            functions: [(0x1000, "read_value".into())].into_iter().collect(),
-            ..Default::default()
-        };
         let mut ir = synthetic_ir(
             "read_address",
             vec![Param::new(argument, "address", CType::U64)],
@@ -218,15 +223,27 @@ fn integer_addresses_passed_to_recovered_structures_keep_their_values() {
         ir.isa = isa;
         ir.convention = convention;
         let word = common::result_register(isa);
-        let caller = program.render(&ir, &[], &symbols, &[]);
+        let record = CType::pointer_to(CType::Named("struct record".into()));
+        let value = Expr::load(Expr::reg(argument, 64), 1);
+        let mut callee = callee(
+            "read_value",
+            Param::new(argument, "value", record),
+            value,
+            &ir,
+        );
+        callee.structures.push(vlk::types::Structure {
+            name: "record".into(),
+            fields: vec![(0, CType::int(1, false))],
+            size: Some(1),
+            elements: vec![],
+        });
+        let (caller, code) = printed_with_callee(&ir, &callee);
         assert!(
             caller.contains(&format!("{word} read_value();")),
             "{caller}"
         );
         assert!(caller.contains("read_value(address)"), "{caller}");
-        let code = program.joined(&format!(
-            "struct record {{ uint8_t f_0; }};\n{caller}\n{word} read_value(struct record *value) {{\n    return value->f_0;\n}}\n"
-        ));
+        assert!(code.contains("read_value((struct record *)"), "{code}");
         syntax::run_printed(
             &code,
             "",
@@ -237,16 +254,9 @@ fn integer_addresses_passed_to_recovered_structures_keep_their_values() {
 
 #[test]
 fn pointer_arguments_to_recovered_integer_parameters_keep_their_values() {
-    let program = common::Program::default();
     for isa in [Isa::I386, Isa::X86_64, Isa::AArch64, Isa::Arm32] {
         let convention = Convention::of(isa, vlk::target::Format::Elf, false);
         let argument = convention.arguments().first().copied().unwrap_or(7);
-        let symbols = vlk::render::Symbols {
-            functions: [(0x1000, "read_address_value".into())]
-                .into_iter()
-                .collect(),
-            ..Default::default()
-        };
         let mut ir = synthetic_ir(
             "pass_pointer",
             vec![Param::new(
@@ -269,14 +279,17 @@ fn pointer_arguments_to_recovered_integer_parameters_keep_their_values() {
         ir.isa = isa;
         ir.convention = convention;
         let word = common::result_register(isa);
-        let caller = program.render(&ir, &[], &symbols, &[]);
+        let param = Param::new(argument, "value", CType::U64);
+        let callee = callee("read_address_value", param, Expr::reg(argument, 64), &ir);
+        let (caller, code) = printed_with_callee(&ir, &callee);
         assert!(caller.contains("read_address_value(buffer)"), "{caller}");
-        let code = program.joined(&format!(
-            "{caller}\n{word} read_address_value(uint64_t value) {{\n    return value;\n}}\n"
-        ));
         assert!(
             caller.contains(&format!("{word} read_address_value();")),
             "{caller}"
+        );
+        assert!(
+            code.contains("read_address_value((uintptr_t)buffer)"),
+            "{code}"
         );
         let result = if matches!(isa, Isa::I386 | Isa::Arm32) {
             "uint8_t value = 42; return (uint32_t)pass_pointer(&value) != (uint32_t)(uintptr_t)&value;"
@@ -416,7 +429,7 @@ fn printed_global_offsets_keep_the_data_address_separate() {
         let offset = Expr::reg(VARIABLE_BASE, 64);
         let address = Expr::bin(
             BinOp::Add,
-            Expr::bin(BinOp::Add, Expr::number(BASE), offset.clone()),
+            Expr::bin(BinOp::Add, Expr::address(BASE), offset.clone()),
             Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::number(width.into())),
         );
         let address = Expr::bin(BinOp::Add, address, Expr::number(8));

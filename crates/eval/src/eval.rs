@@ -66,7 +66,7 @@ pub struct Setup<'a> {
     pub convention: Convention<'a>,
     /// Initial register values; any other register reads a hashed value.
     pub registers: &'a [(u16, u64)],
-    /// Initial little-endian 64-bit words; other memory reads hashed bytes.
+    /// Initial 64-bit words, in the function's byte order; other memory reads hashed bytes.
     pub memory: &'a [(u64, u64)],
     pub step_limit: usize,
 }
@@ -387,10 +387,8 @@ pub fn in_stack(addr: u64, isa: vlk_base::target::Isa) -> bool {
 
 #[must_use]
 pub fn hash(seed: u64, key: u64) -> u64 {
-    let mut value = seed ^ key.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    value ^ (value >> 31)
+    use vlk_base::random::{GAMMA, mix};
+    mix(seed ^ key.wrapping_mul(GAMMA))
 }
 
 impl Interpreter<'_> {
@@ -479,7 +477,7 @@ impl Interpreter<'_> {
                             self.machine.eval(rhs)?,
                             bits,
                         ) {
-                            next = match self.jump(*target, stmt.origin(), observe) {
+                            next = match self.jump(*target, stmt.at, observe) {
                                 Flow::Block(index) => index,
                                 Flow::Return(value) => return Ok(Some(value)),
                             };
@@ -490,7 +488,7 @@ impl Interpreter<'_> {
                         let count = branch_decisions_by_target.entry(*target).or_insert(0);
                         *count += 1;
                         if hash(self.machine.space.seed, *target ^ (*count << 48)) & 1 == 1 {
-                            next = match self.jump(*target, stmt.origin(), observe) {
+                            next = match self.jump(*target, stmt.at, observe) {
                                 Flow::Block(index) => index,
                                 Flow::Return(value) => return Ok(Some(value)),
                             };
@@ -498,7 +496,7 @@ impl Interpreter<'_> {
                         }
                     }
                     StmtKind::Br { target, .. } => {
-                        next = match self.jump(*target, stmt.origin(), observe) {
+                        next = match self.jump(*target, stmt.at, observe) {
                             Flow::Block(index) => index,
                             Flow::Return(value) => return Ok(Some(value)),
                         };
@@ -507,7 +505,7 @@ impl Interpreter<'_> {
                     StmtKind::BrIndirect { target, .. } => {
                         let target = self.machine.eval(target)?;
                         let target = vlk_arch::arch::code_address(self.machine.isa, target);
-                        match self.jump(target, stmt.origin(), observe) {
+                        match self.jump(target, stmt.at, observe) {
                             Flow::Block(index) => {
                                 next = index;
                                 break;
@@ -526,7 +524,7 @@ impl Interpreter<'_> {
                         let Some(target) = case_taken(index, *width, cases, *default) else {
                             return Err("switch without a matching case");
                         };
-                        next = match self.jump(target, stmt.origin(), observe) {
+                        next = match self.jump(target, stmt.at, observe) {
                             Flow::Block(index) => index,
                             Flow::Return(value) => return Ok(Some(value)),
                         };
@@ -560,7 +558,7 @@ impl Interpreter<'_> {
                                 .collect(),
                         };
                         let call = Call { target, arguments };
-                        observe.call(&call, stmt.origin(), &self.machine);
+                        observe.call(&call, stmt.at, &self.machine);
                         self.calls.push(call);
                         // A register it changes holds a result, or else a
                         // value the caller cannot rely on, read as zero as

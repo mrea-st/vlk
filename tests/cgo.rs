@@ -53,7 +53,7 @@ fn c_functions_take_their_declared_prototypes() {
         ),
         (
             C_CHECKSUM,
-            "unsigned int c_checksum(unsigned char *data, long unsigned int size) {",
+            "unsigned int c_checksum(const unsigned char *data, long unsigned int size) {",
         ),
         (C_GREETING, "char *c_greeting(int formal) {"),
         (

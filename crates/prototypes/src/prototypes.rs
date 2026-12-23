@@ -16,7 +16,7 @@ pub mod headers;
 pub mod syscalls;
 mod tables;
 pub use generated::variable;
-use tables::{DEMANGLED, LIBRARY, RUNTIME};
+use tables::{DEMANGLED, LIBRARY, QUAD_LIBRARY, QUAD_RUNTIME, RUNTIME};
 
 #[derive(Clone)]
 pub struct LibraryVariable {
@@ -382,6 +382,41 @@ pub fn runtime(name: &str) -> Option<&'static Prototype> {
     runtime_table().get(name)
 }
 
+/// The declaration of a function of the compiler's runtime that takes or returns
+/// `_Float128`.
+#[must_use]
+pub fn quad_runtime(name: &str) -> Option<&'static Prototype> {
+    static TABLE: OnceLock<Table> = OnceLock::new();
+    TABLE
+        .get_or_init(|| table(QUAD_RUNTIME))
+        .get(undecorated(name, false))
+}
+
+/// The declaration of a function of the C library that takes or returns `long double`,
+/// with `_Float128` for that type, whose format it has. C names one of `<math.h>` like
+/// the function on `double` with an `l` after it, and gives it the same parameters but
+/// for that type.
+#[must_use]
+pub fn quad_library(name: &str) -> Option<Prototype> {
+    static TABLE: OnceLock<Table> = OnceLock::new();
+    let name = undecorated(name, false);
+    if let Some(prototype) = TABLE.get_or_init(|| table(QUAD_LIBRARY)).get(name) {
+        return Some(prototype.clone());
+    }
+    let header = headers::header(headers::Platform::Linux, headers::Declared::Function, name);
+    let double = of(name.strip_suffix('l')?, false).filter(|_| header == Some("math.h"))?;
+    let widened = |ty: &CType| match ty {
+        CType::Pointer(target) if target.precision().is_some() => CType::pointer_to(CType::quad()),
+        ty if ty.precision().is_some() => CType::quad(),
+        ty => ty.clone(),
+    };
+    Some(Prototype {
+        params: double.params.iter().map(widened).collect(),
+        ret: widened(&double.ret),
+        ..double.clone()
+    })
+}
+
 pub fn pointer_slot(image: &Image, through: &vlk_ir::ir::Expr) -> Option<u64> {
     let vlk_ir::ir::Expr::Load { addr, width, .. } = through else {
         return None;
@@ -695,12 +730,53 @@ fn scanned(letter: char, length: &str, allocates: bool, dialect: Dialect) -> Opt
     })
 }
 
+/// The number of the argument that the digits and `$` next in `chars` name, past
+/// which it moves.
+fn argument_number(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<usize> {
+    let mut ahead = chars.clone();
+    let mut digits = String::new();
+    while let Some(digit) = ahead.next_if(char::is_ascii_digit) {
+        digits.push(digit);
+    }
+    if digits.is_empty() || ahead.next() != Some('$') {
+        return None;
+    }
+    *chars = ahead;
+    Some(digits.parse().unwrap_or(usize::MAX))
+}
+
+/// The arguments in the order the call passes them. A format numbers all of
+/// them, each at least once, or none.
+fn in_order(found: Vec<(Option<usize>, Conversion)>) -> Option<Vec<Conversion>> {
+    if found.iter().all(|(number, _)| number.is_none()) {
+        return Some(
+            found
+                .into_iter()
+                .map(|(_, conversion)| conversion)
+                .collect(),
+        );
+    }
+    let mut numbered = std::collections::BTreeMap::new();
+    for (number, conversion) in found {
+        let width = conversion.width;
+        if numbered.entry(number?).or_insert(conversion).width != width {
+            return None;
+        }
+    }
+    numbered
+        .keys()
+        .copied()
+        .eq(1..=numbered.len())
+        .then(|| numbered.into_values().collect())
+}
+
 /// The arguments the conversions of `format` take, in order: a `printf`
 /// format, or a `scanf` one when `scans` is set, under the rules of
 /// `dialect`. Each `*` width or precision of `printf` takes an `int`; `%%`,
 /// a `scanf` conversion that `*` suppresses and the GNU C library's `%m` of
 /// `printf` take none. `None` where a conversion is not one the dialect
-/// defines, so what the arguments after it are is unknown.
+/// defines, so what the arguments after it are is unknown, and where the
+/// conversions number their arguments but not all of them.
 #[must_use]
 pub fn conversions(format: &str, scans: bool, dialect: Dialect) -> Option<Vec<Conversion>> {
     let mut found = Vec::new();
@@ -713,20 +789,24 @@ pub fn conversions(format: &str, scans: bool, dialect: Dialect) -> Option<Vec<Co
             chars.next();
             continue;
         }
+        let number = argument_number(&mut chars);
         let mut length = String::new();
         let mut suppressed = false;
         let mut allocates = false;
         // Flags, width and precision, then the length, up to the conversion.
         let letter = loop {
             let Some(next) = chars.next() else {
-                return Some(found);
+                return in_order(found);
             };
             match next {
                 '*' if scans => suppressed = true,
-                '*' => found.push(Conversion {
-                    ty: CType::Named("int".to_owned()),
-                    width: Width::Int,
-                }),
+                '*' => found.push((
+                    argument_number(&mut chars),
+                    Conversion {
+                        ty: CType::Named("int".to_owned()),
+                        width: Width::Int,
+                    },
+                )),
                 'm' if scans => allocates = true,
                 'h' | 'l' | 'q' | 'j' | 'z' | 't' | 'L' => length.push(next),
                 // Microsoft's integer lengths, `I` alone or with its bits.
@@ -748,7 +828,7 @@ pub fn conversions(format: &str, scans: bool, dialect: Dialect) -> Option<Vec<Co
                     }
                 }
                 _ if next.is_ascii_alphabetic() || next == '[' => break next,
-                '-' | '+' | ' ' | '#' | '0'..='9' | '.' | '$' | '\'' => {}
+                '-' | '+' | ' ' | '#' | '0'..='9' | '.' | '\'' => {}
                 _ => return None,
             }
         };
@@ -770,13 +850,14 @@ pub fn conversions(format: &str, scans: bool, dialect: Dialect) -> Option<Vec<Co
         if suppressed || (letter == 'm' && !scans) {
             continue;
         }
-        found.push(if scans {
+        let conversion = if scans {
             scanned(letter, &length, allocates, dialect)?
         } else {
             printed(letter, &length, dialect)?
-        });
+        };
+        found.push((number, conversion));
     }
-    Some(found)
+    in_order(found)
 }
 
 /// The arguments of the conversions of `format` that a call under

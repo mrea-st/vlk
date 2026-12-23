@@ -112,7 +112,7 @@ pub(super) fn assigned(application: &Application) -> Option<Application> {
             let mut stmts = Vec::new();
             for (at, mut stmt) in std::mem::take(&mut block.stmts).into_iter().enumerate() {
                 if let Some((_, operands)) = moved.next_if(|(moved, _)| *moved == at) {
-                    let origin = stmt.origin();
+                    let origin = stmt.at;
                     let mut values: Vec<&mut Expr> = stmt.operands_mut().into_iter().collect();
                     for (operand, register) in operands {
                         let value =

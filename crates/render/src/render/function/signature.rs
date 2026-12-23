@@ -5,11 +5,11 @@ pub(super) fn definition_heading(
     ir: &FunctionIr,
     interface: &Interface,
     name: &str,
-    results: usize,
+    results: &[vlk_ir::ir::ResultRegister],
     logical: Option<&abi::Plan>,
     reserved: &mut impl super::super::names::Taken,
 ) -> String {
-    let return_type = if results > 0 {
+    let return_type = if !results.is_empty() {
         CType::Named(super::super::results::type_name(results))
     } else {
         interface.ret_type.clone()

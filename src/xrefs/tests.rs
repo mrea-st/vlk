@@ -149,6 +149,41 @@ fn targeted_string_reads_require_the_exact_start_and_handle_utf16() {
 }
 
 #[test]
+fn strings_end_where_the_file_stops_backing_their_section() {
+    let mut code = vec![0xc3; 8];
+    code.extend(b"first text\0other text\0");
+    let mut image = image(code);
+    image.sections[0].size = 8;
+    image.sections[0].file_size = 8;
+    // One section reaches over what follows it in the file, one past its end.
+    for size in [22, 0x100] {
+        image.sections.push(crate::loader::Section {
+            name: ".data".into(),
+            vaddr: 0x2000 + size * 0x100,
+            size,
+            file_offset: Some(8),
+            file_size: 11,
+            executable: false,
+            loaded: true,
+            read_only: false,
+        });
+        let start = 0x2000 + size * 0x100;
+        let found: Vec<_> = strings::strings(&image)
+            .into_iter()
+            .filter(|literal| literal.addr >= start)
+            .map(|literal| (literal.addr, literal.text))
+            .collect();
+        assert_eq!(found, [(start, "first text".to_owned())], "{size:#x}");
+        assert_eq!(
+            strings::at(&image, start).as_deref(),
+            Some("first text"),
+            "{size:#x}"
+        );
+        assert_eq!(strings::at(&image, start + 11), None, "{size:#x}");
+    }
+}
+
+#[test]
 fn loads_are_not_repeated_when_their_results_are_used() {
     // mov rax,[0x1000]; add rax,1; ret
     let program = crate::program::Program::new(image(vec![
@@ -423,5 +458,38 @@ fn arm32_constants_follow_modes() {
         (0x56781234, 0x100a),
     ] {
         assert_eq!(uses(thumb_code(), value), [address]);
+    }
+}
+
+#[test]
+fn references_to_a_thumb_function_name_its_address() {
+    use crate::loader::ArmMode;
+
+    // movw r0,#0x1011; movt r0,#0; str r0,[r1]; blx r0; bx lr; nop
+    let mut bytes = vec![
+        0x41, 0xf2, 0x11, 0x00, 0xc0, 0xf2, 0x00, 0x00, 0x08, 0x60, 0x80, 0x47, 0x70, 0x47, 0x00,
+        0xbf,
+    ];
+    // bx lr
+    bytes.extend([0x70, 0x47]);
+    let mut image = code(Isa::Arm32, bytes);
+    image.arm_modes.insert(0x1000, ArmMode::Thumb);
+    let mut callee = image.functions[&0x1000].clone();
+    callee.addr = 0x1010;
+    callee.size = Some(2);
+    callee.name = Some("callee".into());
+    image.functions.insert(0x1010, callee);
+    image.functions.get_mut(&0x1000).unwrap().size = Some(16);
+    let index = Index::build(&crate::program::Program::new(image), None).unwrap();
+    assert!(index.failures.is_empty(), "{:?}", index.failures);
+    assert!(index.to(0x1011).is_empty(), "{:?}", index.to(0x1011));
+    let found = index.to(0x1010);
+    for kind in [Kind::Address, Kind::ResolvedCall] {
+        assert!(
+            found
+                .iter()
+                .any(|xref| xref.kind == kind && xref.name.as_deref() == Some("callee")),
+            "{kind:?}: {found:?}"
+        );
     }
 }

@@ -3,14 +3,32 @@ use std::time::Instant;
 use serde_json::{Map, Value, json};
 
 use crate::loader::Image;
+use vlk_arch::arch::DataModel;
 use vlk_base::deadline::passed;
 use vlk_base::error::Result;
-use vlk_types::types::{CType, Definition, Member};
+use vlk_base::target::{Format, Isa};
+use vlk_types::types::{CType, Definition, Member, Precision};
 
 use super::{bytes, error, little_endian, pointer_width, span, unsigned};
 
 const MAX_VALUES: u64 = 65536;
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+enum Scalar {
+    Integer { bits: u32, signed: bool },
+    Float(Precision),
+}
+
+impl Scalar {
+    fn size(self) -> u64 {
+        match self {
+            Self::Integer { bits, .. } => u64::from(bits / 8),
+            Self::Float(Precision::Single) => 4,
+            Self::Float(Precision::Double) => 8,
+        }
+    }
+}
 
 struct Reader<'image> {
     image: &'image Image,
@@ -22,21 +40,35 @@ struct Reader<'image> {
 }
 
 impl Reader<'_> {
-    fn scalar(&self, name: &str) -> Option<(u64, bool)> {
-        let (size, signed) = match name {
-            "u8" | "uint8_t" | "unsigned char" => (1, false),
-            "i8" | "int8_t" | "signed char" => (1, true),
-            "u16" | "uint16_t" | "unsigned short" => (2, false),
-            "i16" | "int16_t" | "short" | "short int" => (2, true),
-            "u32" | "uint32_t" | "unsigned" | "unsigned int" => (4, false),
-            "i32" | "int32_t" | "int" | "signed int" => (4, true),
-            "u64" | "uint64_t" | "unsigned long long" => (8, false),
-            "i64" | "int64_t" | "long long" | "long long int" => (8, true),
-            "f32" | "float" => (4, false),
-            "f64" | "double" => (8, false),
-            _ => return None,
+    fn scalar(&self, name: &str) -> Option<Scalar> {
+        let ty = CType::Named(name.to_owned());
+        let precision = match name {
+            "f32" => Some(Precision::Single),
+            "f64" => Some(Precision::Double),
+            _ => ty.precision(),
         };
-        Some((size, signed))
+        if let Some(precision) = precision {
+            return Some(Scalar::Float(precision));
+        }
+        let model = DataModel::of(self.image.isa, self.image.format);
+        ty.integer_in(model).map(|(bits, signed)| Scalar::Integer {
+            bits,
+            signed: signed && !(ty.is_plain_char() && self.unsigned_char()),
+        })
+    }
+
+    /// Whether the platform's `char` has no sign.
+    fn unsigned_char(&self) -> bool {
+        self.image.format == Format::Elf
+            && matches!(
+                self.image.isa,
+                Isa::Arm32
+                    | Isa::AArch64
+                    | Isa::PowerPc
+                    | Isa::PowerPc64
+                    | Isa::RiscV32
+                    | Isa::RiscV64
+            )
     }
 
     fn array(&self, name: &str) -> Result<Option<(String, u64)>> {
@@ -73,11 +105,11 @@ impl Reader<'_> {
                 None => Err(error("array size exceeds 16 MiB")),
             };
         }
-        if let Some((size, _)) = self.scalar(name) {
-            return Ok(size);
-        }
         if name == "pointer" || name.ends_with('*') {
             return pointer_width(self.image);
+        }
+        if let Some(scalar) = self.scalar(name) {
+            return Ok(scalar.size());
         }
         if name.starts_with("struct ") {
             let mut found = self
@@ -162,41 +194,34 @@ impl Reader<'_> {
             return Ok((Value::Object(result), size));
         }
         let raw = unsigned(&value_bytes, self.little);
-        let value = match name {
-            "f32" | "float" => {
+        let finite = |value: f64, text: String| {
+            if value.is_finite() {
+                json!(value)
+            } else {
+                json!(text)
+            }
+        };
+        let scalar = self.scalar(name).filter(|_| !name.ends_with('*'));
+        let value = match scalar {
+            Some(Scalar::Float(Precision::Single)) => {
                 let value = f32::from_bits(raw as u32);
-                if value.is_finite() {
-                    json!(value)
-                } else {
-                    json!(value.to_string())
-                }
+                finite(value.into(), value.to_string())
             }
-            "f64" | "double" => {
+            Some(Scalar::Float(Precision::Double)) => {
                 let value = f64::from_bits(raw);
-                if value.is_finite() {
-                    json!(value)
-                } else {
+                finite(value, value.to_string())
+            }
+            Some(Scalar::Integer { signed: true, .. }) => {
+                let shift = 64 - size * 8;
+                let value = ((raw << shift) as i64) >> shift;
+                if size == 8 {
                     json!(value.to_string())
-                }
-            }
-            "pointer" => json!(vlk_base::addr::format(raw)),
-            _ if name.ends_with('*') => json!(vlk_base::addr::format(raw)),
-            _ => {
-                let signed = self.scalar(name).is_some_and(|(_, signed)| signed);
-                if signed {
-                    let shift = 64 - size * 8;
-                    let value = ((raw << shift) as i64) >> shift;
-                    if size == 8 {
-                        json!(value.to_string())
-                    } else {
-                        json!(value)
-                    }
-                } else if size == 8 {
-                    json!(vlk_base::addr::format(raw))
                 } else {
-                    json!(raw)
+                    json!(value)
                 }
             }
+            Some(Scalar::Integer { .. }) if size < 8 => json!(raw),
+            _ => json!(vlk_base::addr::format(raw)),
         };
         Ok((value, size))
     }
@@ -210,21 +235,6 @@ impl Reader<'_> {
                     return Err(error("unknown debug array length"));
                 }
                 Ok(format!("{base_name}[{}]", width / size))
-            }
-            CType::Named(name)
-                if matches!(
-                    name.as_str(),
-                    "long" | "long int" | "unsigned long" | "long unsigned int"
-                ) =>
-            {
-                if !matches!(width, 4 | 8) {
-                    return Err(error("unknown debug long width"));
-                }
-                Ok(format!(
-                    "{}{}",
-                    if name.contains("unsigned") { "u" } else { "i" },
-                    width * 8
-                ))
             }
             _ => Ok(ty.to_string()),
         }

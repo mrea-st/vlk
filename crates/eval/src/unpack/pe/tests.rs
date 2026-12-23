@@ -200,3 +200,18 @@ fn an_entry_or_a_region_the_image_cannot_address_is_refused() {
     );
     assert!(rebuild(image.input(), &[], base + 0x1000, &[], &none, 0x100).is_err());
 }
+
+#[test]
+fn a_range_overlaps_the_joined_ones_where_it_overlaps_one_of_them() {
+    let listed = [40..48, 8..16, 12..20, 20..24, 60..64];
+    let joined = super::joined(listed.to_vec());
+    assert_eq!(joined, [8..24, 40..48, 60..64]);
+    for start in 0..70 {
+        for end in start + 1..72 {
+            let expected = listed
+                .iter()
+                .any(|range| start < range.end && range.start < end);
+            assert_eq!(super::overlaps(&joined, &(start..end)), expected);
+        }
+    }
+}

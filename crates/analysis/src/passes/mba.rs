@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, StmtKind};
+use super::copies::expr_size;
+use vlk_ir::ir::{BinOp, Expr, FunctionIr};
 
 #[cfg(test)]
 mod tests;
@@ -217,13 +218,6 @@ fn expression(polynomial: &Polynomial, registers: &[Expr]) -> Expr {
     result
 }
 
-fn size(expr: &Expr) -> usize {
-    1 + vlk_ir::ir::visit::children(expr)
-        .into_iter()
-        .map(size)
-        .sum::<usize>()
-}
-
 fn arithmetic_and_bitwise_presence(expr: &Expr) -> (bool, bool) {
     let mut arithmetic = false;
     let mut bitwise = false;
@@ -250,7 +244,7 @@ fn has_nonconstant_bitwise_operands(expr: &Expr) -> bool {
         || has_nonconstant_bitwise_operands(rhs)
 }
 
-fn replacement(expr: &Expr, preserve_width: bool) -> Option<Expr> {
+fn replacement(expr: &Expr) -> Option<Expr> {
     let mut registers = Vec::new();
     let mut nodes = 0;
     if !collect_supported_registers(expr, &mut registers, &mut nodes, 0)
@@ -262,15 +256,13 @@ fn replacement(expr: &Expr, preserve_width: bool) -> Option<Expr> {
     let Some(polynomial) = normalize(expr, &registers) else {
         return None;
     };
-    let width = vlk_ir::ir::semantics::width(expr);
     // Expanding scaled complements loses the array index form used for
     // named structure fields. Retain it unless the arithmetic cancels.
     let combines_bits = has_nonconstant_bitwise_operands(expr);
     let mut best = expr.clone();
     let mut consider = |candidate: Expr| {
-        if size(&candidate) < size(&best)
+        if expr_size(&candidate) < expr_size(&best)
             && (combines_bits || matches!(candidate, Expr::Const(..) | Expr::Reg { .. }))
-            && (!preserve_width || vlk_ir::ir::semantics::width(&candidate) == width)
             && normalize(&candidate, &registers).as_ref() == Some(&polynomial)
         {
             best = candidate;
@@ -296,16 +288,16 @@ fn replacement(expr: &Expr, preserve_width: bool) -> Option<Expr> {
     (best != *expr).then_some(best)
 }
 
-fn rewrite(expr: &mut Expr, preserve_width: bool) -> usize {
+fn rewrite(expr: &mut Expr) -> usize {
     // Try the complete expression first, so simplifying one term cannot hide
     // a cancellation between several terms of a polynomial.
-    if let Some(result) = replacement(expr, preserve_width) {
+    if let Some(result) = replacement(expr) {
         *expr = result;
         return 1;
     }
     let mut changed = 0;
     for child in vlk_ir::ir::visit::children_mut(expr) {
-        changed += rewrite(child, /* preserve_width */ true);
+        changed += rewrite(child);
     }
     changed
 }
@@ -317,14 +309,8 @@ pub(super) fn simplify(ir: &mut FunctionIr) -> usize {
 fn simplify_unchecked(ir: &mut FunctionIr) -> usize {
     let mut changed = 0;
     for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-        // A comparison, and a machine operation, may take the width of its
-        // operands from them.
-        let preserve_width = matches!(
-            &mut stmt.kind,
-            StmtKind::Brif { .. } | StmtKind::Machine { .. }
-        );
         for operand in stmt.operands_mut() {
-            changed += rewrite(operand, preserve_width);
+            changed += rewrite(operand);
         }
     }
     changed

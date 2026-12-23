@@ -3,6 +3,8 @@ use rustc_hash::FxHashSet;
 use vlk_ir::ir::cfg::{Cfg, live_in, opaque};
 
 use crate::passes::copies::{left_by_call, substitute, truncated, volatile_registers};
+use crate::passes::memory::Moves;
+use vlk_ir::ir::memory::split_offset;
 use vlk_ir::ir::visit::{
     children, collect_reads, count_register, faults, for_each_write, reads_memory,
     statement_reads_register, statement_writes_register,
@@ -19,7 +21,7 @@ const ARGUMENT_NODES: usize = 28;
 const OPERAND_DEPTH: usize = 5;
 
 /// `v5 = *(p + 8); f(v5);` reads `f(*(p + 8))`. A value that reads memory or may fault
-/// moves past no other memory access, call or unmodeled instruction; floats and
+/// moves past nothing that could be seen to run before it; floats and
 /// structure pointers that do stay.
 pub fn fold_values_read_once(ir: &mut FunctionIr) {
     fold_values_read_once_except(ir, &FxHashSet::default());
@@ -74,6 +76,7 @@ fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads, declared: &FxHashSet<u16>)
     let mut live_in = live_in(ir);
     let volatile = volatile_registers(ir);
     let cfg = Cfg::of(ir);
+    let moves = Moves::of(ir);
     let kept = |index: u16, value: &Expr| {
         !(VARIABLE_BASE..VALUE_BASE).contains(&index)
             || types.get(&index).is_none_or(|ty| match ty {
@@ -105,6 +108,7 @@ fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads, declared: &FxHashSet<u16>)
                 &Paths {
                     cfg: &cfg,
                     live_in: &live_in,
+                    moves: &moves,
                 },
                 (block, index),
                 dest.index,
@@ -122,17 +126,12 @@ fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads, declared: &FxHashSet<u16>)
             }
             let mut folded = ir.blocks[at].stmts[reader].clone();
             if !substitute(&mut folded, dest, &value) {
-                // A wider read of a value of fewer bits reads its extension.
-                if crate::ssa::ranges::of(&value).hi > vlk_ir::ir::semantics::mask(32) {
-                    continue;
-                }
-                folded = ir.blocks[at].stmts[reader].clone();
-                let extended = Expr::bin(BinOp::And, value.clone(), Expr::number(0xffff_ffff));
-                if !substitute(&mut folded, dest, &extended) {
-                    continue;
-                }
+                continue;
             }
-            if !readable(&folded, sp) {
+            super::simplify::cancel_in_comparisons(&mut folded);
+            // A register or constant in place of a variable is as short as that.
+            let longer = !matches!(value, Expr::Reg { .. } | Expr::Const(..));
+            if longer && !readable(&folded, sp) {
                 continue;
             }
             ir.blocks[at].stmts[reader] = folded;
@@ -152,6 +151,7 @@ fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads, declared: &FxHashSet<u16>)
 struct Paths<'a> {
     cfg: &'a Cfg,
     live_in: &'a [FxHashSet<u16>],
+    moves: &'a Moves,
 }
 
 impl Paths<'_> {
@@ -197,7 +197,8 @@ fn reader(
     {
         return None;
     }
-    let ordered = reads_memory(value) || faults(value);
+    let loads = reads_memory(value);
+    let ordered = loads || paths.moves.faults(value);
     let frame_load = frame_loads == FrameLoads::Disjoint && allocated_frame_load(value, ir, sp);
     let mut found = None;
     let mut start = index + 1;
@@ -224,14 +225,12 @@ fn reader(
                 return None;
             }
             let quiet = match &stmt.kind {
-                StmtKind::Assign { value, .. } => !reads_memory(value) || frame_load,
-                StmtKind::Store { addr, width, .. } if frame_load => {
-                    super::memory::loads_avoid(value, addr, *width)
-                }
+                StmtKind::Assign { value, .. } => !loads || !reads_memory(value) || frame_load,
+                StmtKind::Store { .. } => !loads || frame_load,
                 StmtKind::Br { .. } => true,
                 _ => false,
             };
-            if ordered && !quiet {
+            if ordered && !(quiet && paths.moves.past(value, stmt)) {
                 return None;
             }
         }
@@ -353,22 +352,8 @@ fn wrapped_address(expr: &Expr) -> Option<&Expr> {
 }
 
 fn slot(expr: &Expr, sp: u16) -> bool {
-    let Expr::Load { addr, .. } = expr else {
-        return false;
-    };
-    match addr.as_ref() {
-        Expr::Reg { index, .. } => *index == sp,
-        Expr::Bin {
-            op: BinOp::Add,
-            lhs,
-            rhs,
-            ..
-        } => {
-            matches!(lhs.as_ref(), Expr::Reg { index, .. } if *index == sp)
-                && matches!(rhs.as_ref(), Expr::Const(..))
-        }
-        _ => false,
-    }
+    matches!(expr, Expr::Load { addr, .. }
+        if matches!(split_offset(addr).0, Expr::Reg { index, .. } if *index == sp))
 }
 
 #[cfg(test)]

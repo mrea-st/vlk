@@ -55,7 +55,7 @@ fn block(name: &str, ty: BlockType) -> String {
     }
 }
 
-/// The text of `op`; an access to memory shows its offset when it has one.
+/// The text of `op`; an access to memory shows its offset.
 #[must_use]
 pub fn text(op: &Op) -> String {
     match op {
@@ -78,8 +78,8 @@ pub fn text(op: &Op) -> String {
         Op::Br(depth) => format!("br {depth}"),
         Op::BrIf(depth) => format!("br_if {depth}"),
         Op::BrTable(cases, default) => {
-            let cases: Vec<String> = cases.iter().map(u32::to_string).collect();
-            format!("br_table {{{}, {default}}}", cases.join(", "))
+            let labels: Vec<String> = cases.iter().chain([default]).map(u32::to_string).collect();
+            format!("br_table {{{}}}", labels.join(", "))
         }
         Op::Return => "return".to_owned(),
         Op::Call(function) => format!("call {function}"),
@@ -110,7 +110,14 @@ pub fn text(op: &Op) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::hex_float;
+    use super::{Op, hex_float, text};
+
+    #[test]
+    fn a_branch_table_lists_its_default_last() {
+        let table = |cases: &[u32]| text(&Op::BrTable(cases.into(), 2));
+        assert_eq!(table(&[]), "br_table {2}");
+        assert_eq!(table(&[0, 1]), "br_table {0, 1, 2}");
+    }
 
     #[test]
     fn floats_are_written_exactly_in_hexadecimal() {

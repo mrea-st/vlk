@@ -1,28 +1,36 @@
 use rustc_hash::FxHashMap;
 
+use vlk_ir::ir::visit::{for_each_write, statement_destinations};
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Operation, Origin, StmtKind};
 
 /// How many low bits can be set in what each variable holds. An address
 /// takes a whole pointer however small its value: in a position-independent
 /// image the value is only an offset from where the image is loaded.
 pub fn value_bits(ir: &FunctionIr) -> FxHashMap<u16, u32> {
-    let pointer = u32::from(vlk_arch::arch::pointer_bytes(ir.isa)) * 8;
+    let pointer = u32::from(vlk_arch::arch::pointer_bits(ir.isa));
     let variable = |index: u16| (vlk_ir::ir::TEMP_BASE..vlk_ir::ir::VALUE_BASE).contains(&index);
     let mut known: FxHashMap<u16, u32> = FxHashMap::default();
     let mut assigned = Vec::new();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        match &stmt.kind {
-            StmtKind::Assign { dest, value, .. } if variable(dest.index) => {
-                known.entry(dest.index).or_insert(0);
-                assigned.push((dest.index, value));
+        let mut write = |index: u16, width: u32| {
+            if variable(index) {
+                let bits = known.entry(index).or_insert(0);
+                *bits = (*bits).max(width);
             }
-            StmtKind::Call(_) => {
-                for output in stmt.call_outputs() {
-                    let bits = known.entry(output.dest.index).or_insert(0);
-                    *bits = (*bits).max(u32::from(output.dest.width));
+        };
+        match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } => {
+                write(dest.index, 0);
+                if variable(dest.index) {
+                    assigned.push((dest.index, value));
                 }
             }
-            _ => {}
+            StmtKind::Unsupported { .. } => for_each_write(stmt, |index| write(index, 64)),
+            _ => {
+                for dest in statement_destinations(stmt) {
+                    write(dest.index, u32::from(dest.width));
+                }
+            }
         }
     }
     // Each round widens what an assignment shows to be wider, until none
@@ -63,7 +71,7 @@ pub fn value_bits(ir: &FunctionIr) -> FxHashMap<u16, u32> {
 
 /// Whether `expr` is an address, one chosen among some, or one moved by an offset: where
 /// the code does not say, it is one of the `addresses` the output names.
-pub(super) fn address(expr: &Expr, addresses: &std::collections::BTreeSet<u64>) -> bool {
+pub(crate) fn address(expr: &Expr, addresses: &std::collections::BTreeSet<u64>) -> bool {
     match expr {
         Expr::Const(_, Origin::Address) => true,
         Expr::Const(..) => expr.place().is_some_and(|value| addresses.contains(&value)),

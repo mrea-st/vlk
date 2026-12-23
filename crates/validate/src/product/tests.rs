@@ -73,6 +73,7 @@ fn application(before: Vec<Block>, after: Vec<Block>) -> Application {
         compared: BTreeMap::new(),
         faulting_division: false,
         addressed_saves: false,
+        own_return: false,
         frame_disputed: false,
         landing_pads: Vec::new(),
         separated: None,
@@ -99,6 +100,7 @@ fn application(before: Vec<Block>, after: Vec<Block>) -> Application {
         variable_arguments: BTreeSet::new(),
         list_fields: Vec::new(),
         spills: None,
+        own_arguments: None,
         unreached: BTreeSet::new(),
         first: None,
     }
@@ -607,13 +609,17 @@ fn a_settled_frame_keeps_its_slot_past_a_call() {
         if let StmtKind::Call(Call { args, .. }) = &mut calling.kind {
             *args = Some(vec![Expr::number(0); 3]);
         }
+        let mut lowered = calling.clone();
+        if let StmtKind::Call(Call { stack_depth, .. }) = &mut lowered.kind {
+            *stack_depth = 32;
+        }
         let mut application = application(
             vec![block(
                 0,
                 vec![
                     assign(4, plus(4, -32)),
                     store(40),
-                    calling.clone(),
+                    calling,
                     assign(2, load(40)),
                     assign(4, plus(4, 32)),
                     ret(r(2)),
@@ -621,7 +627,7 @@ fn a_settled_frame_keeps_its_slot_past_a_call() {
             )],
             vec![block(
                 0,
-                vec![store(8), calling, assign(2, load(8)), ret(r(2))],
+                vec![store(8), lowered, assign(2, load(8)), ret(r(2))],
             )],
         );
         application.private_frame = Some(4);
@@ -709,6 +715,31 @@ fn a_dropped_move_of_the_stack_pointer_around_a_call_is_refuted() {
     );
     moved.stack_entries = (4, [vec![Some(0)], vec![Some(0)]]);
     assert!(not_proved(&check(&moved, 50_000_000, 1_000_000_000)));
+}
+
+#[test]
+fn a_call_is_entered_with_one_stack_pointer_also_where_no_walk_relates_the_sides() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    // The stack pointer comes from a register in one block, and a later one calls.
+    let calling = |from: Expr| {
+        vec![
+            block(0, vec![assign(4, from), br(1)]),
+            block(1, vec![call(), ret(Expr::number(0))]),
+        ]
+    };
+    let checked = |after| {
+        let application = followed(calling(r(5)), calling(after));
+        assert_eq!(application.stack_entries.1, [vec![], vec![]]);
+        check(&application, 50_000_000, 1_000_000_000)
+    };
+    assert_eq!(
+        checked(raw_bin(BinOp::Sub, r(5), Expr::number(0))),
+        Verdict::Proved
+    );
+    let moved = checked(plus(5, -16));
+    assert!(matches!(moved, Verdict::Unsure { .. }), "{moved:?}");
 }
 
 #[test]
@@ -1409,6 +1440,84 @@ fn what_a_call_leaves_is_undefined_through_a_temporary_too() {
     assert_eq!(reused(1, 2), Verdict::Proved);
     // A register the call keeps holds the value it had, which is no choice.
     assert!(not_proved(&reused(1, 5)));
+}
+
+#[test]
+fn a_removed_division_is_trusted_not_to_fault() {
+    let quotient = || raw_bin(BinOp::DivU, r(1), r(2));
+    let slot = || store(plus(4, 8), quotient());
+    for faulting_division in [true, false] {
+        let application = Application {
+            faulting_division,
+            ..framed_unfollowed(in_frame(vec![slot()]), in_frame(Vec::new()))
+        };
+        let Some(Ok(trusted)) = super::dead_stores::check(&application) else {
+            panic!("a dead store");
+        };
+        assert_eq!(
+            trusted.contains(&Assumption::FaultingDivision),
+            faulting_division
+        );
+    }
+}
+
+#[test]
+fn an_argument_one_side_names_narrow_is_on_an_assumption() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let calling = |args| vec![block(0, vec![call_of(Convention::SysV, args), ret(r(0))])];
+    let trusts = |width| {
+        let named = Some(vec![Expr::reg(7, width)]);
+        let application = application(calling(None), calling(named));
+        assert_eq!(
+            check(&application, 50_000_000, 1_000_000_000),
+            Verdict::Proved
+        );
+        assumed(&application).contains(&Assumption::NarrowArgument)
+    };
+    assert!(trusts(32));
+    assert!(!trusts(64));
+}
+
+#[test]
+fn reads_of_other_processor_state_give_other_values() {
+    use vlk_ir::ir::MachineInstruction::X87Word;
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let read = |status: bool| {
+        let dest = RegRef {
+            index: 0,
+            width: 64,
+        };
+        let word = Stmt::machine(X87Word { status }, Vec::new(), vec![dest]);
+        vec![block(0, vec![word.with_origin(Some(0x10)), ret(r(0))])]
+    };
+    assert_eq!(verdict(read(true), read(true)), Verdict::Proved);
+    assert!(not_proved(&verdict(read(true), read(false))));
+}
+
+#[test]
+fn two_undefined_values_are_not_one_the_original_reads_twice() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let undefined = || Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new());
+    let returned = |read: [Expr; 2], value: Expr| {
+        let [first, second] = read;
+        let stmts = vec![call(), assign(12, first), assign(13, second), ret(value)];
+        vec![block(0, stmts)]
+    };
+    let compared = |value: Expr| {
+        verdict(
+            returned([r(1), r(1)], value.clone()),
+            returned([undefined(), undefined()], value),
+        )
+    };
+    let same = Expr::select(Cond::Eq, 64, r(12), r(13), Expr::number(1), Expr::number(0));
+    assert!(not_proved(&compared(same)));
+    assert_eq!(compared(r(12)), Verdict::Proved);
 }
 
 #[test]
@@ -2309,10 +2418,13 @@ fn a_solver_past_its_memory_leaves_the_query_undecided_and_answers_the_next() {
         (assert (distinct (bvurem (bvmul (bvurem a c) (bvurem b c)) c) (bvurem (bvmul a b) c)))\n";
     let started = std::time::Instant::now();
     let mut solver = Solver::start_within(None, Some(20)).expect("z3");
+    solver.assumed.insert(Assumption::PlainLoads);
     assert!(matches!(
         solver.answer(hard, u64::from(u32::MAX), Strategy::WordLevel, &[]),
         Reply::Unknown(_)
     ));
+    // What the check goes on to prove still rests on what it took on trust before.
+    assert!(solver.assumed.contains(&Assumption::PlainLoads));
     assert!(started.elapsed() < std::time::Duration::from_secs(60));
     assert!(matches!(
         solver.answer(easy, 1_000_000, Strategy::WordLevel, &[]),
@@ -2668,6 +2780,37 @@ fn a_save_and_its_reload_may_go_where_the_register_is_not_read_after() {
 }
 
 #[test]
+fn the_registers_an_exception_return_hands_back_are_on_an_assumption() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let checked = |before: Vec<Stmt>, after: Vec<Stmt>| {
+        let [before, after] = [before, after].map(|mut stmts| {
+            stmts.push(StmtKind::ExceptionReturn.into());
+            vec![block(0, stmts)]
+        });
+        let application = followed(before, after);
+        (
+            check(&application, 50_000_000, 1_000_000_000),
+            assumed(&application).contains(&Assumption::ResumedRegisters),
+        )
+    };
+    let seen = || store(r(1), r(2));
+    assert_eq!(
+        checked(vec![assign(3, plus(3, 1)), seen()], vec![seen()]),
+        (Verdict::Proved, true)
+    );
+    let saved = vec![
+        store(plus(4, -8), r(3)),
+        assign(3, plus(1, 1)),
+        seen(),
+        assign(3, load_of(plus(4, -8), 8)),
+    ];
+    let kept = vec![assign(3, plus(1, 1)), seen()];
+    assert_eq!(checked(saved, kept), (Verdict::Proved, true));
+}
+
+#[test]
 fn the_register_a_function_returns_through_may_lose_its_reload() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
@@ -2821,6 +2964,43 @@ fn a_frame_slot_lies_outside_the_loaded_sections() {
     // The table outside the loaded sections may be where the frame is.
     assert!(not_proved(&checked(Vec::new())));
     assert!(not_proved(&checked(vec![(0x5000, 0x6000)])));
+}
+
+#[test]
+fn a_store_from_outside_misses_the_functions_own_stack_arguments() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let argument = |offset| Expr::Load {
+        addr: Box::new(plus(4, offset)),
+        width: 8,
+        signed: false,
+    };
+    let function = |read_first: bool, offset: i64| {
+        let given = store(r(7), r(1));
+        let read = assign(0, argument(offset));
+        let (first, second) = if read_first {
+            (read, given)
+        } else {
+            (given, read)
+        };
+        vec![block(0x1000, vec![first, second, ret(r(0))])]
+    };
+    let checked = |offset, own_arguments| {
+        check(
+            &Application {
+                own_arguments,
+                ..followed(function(false, offset), function(true, offset))
+            },
+            50_000_000,
+            1_000_000_000,
+        )
+    };
+    assert_eq!(checked(16, Some((8, 24))), Verdict::Proved);
+    assert!(not_proved(&checked(16, None)));
+    // Past the arguments is the caller's memory.
+    assert!(not_proved(&checked(20, Some((8, 24)))));
+    assert!(not_proved(&checked(24, Some((8, 24)))));
 }
 
 #[test]
@@ -3569,6 +3749,52 @@ fn undefined_bits_handed_on_may_be_anything() {
 }
 
 #[test]
+fn only_what_undefined_bits_reach_may_be_anything() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let undefined = || Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new());
+    // r1 is undefined; a value computed from it is returned.
+    let returned = |old: Expr, new: u64| {
+        let side = |value: Expr| vec![block(0, vec![assign(1, undefined()), ret(value)])];
+        verdict(side(old), side(Expr::number(new)))
+    };
+    let op = |op, rhs: Expr| raw_bin(op, r(1), rhs);
+    let number = Expr::number;
+    for (old, reached, missed) in [
+        (op(BinOp::Mul, number(2)), 6, 1),
+        (op(BinOp::Mul, number(12)), 4, 2),
+        (op(BinOp::Add, number(5)), 0, u64::MAX),
+        (op(BinOp::Shl, number(4)), 0x30, 0x38),
+        (op(BinOp::Shr, number(60)), 15, 16),
+        (op(BinOp::And, number(6)), 4, 1),
+        (op(BinOp::Or, number(6)), 7, 1),
+        (op(BinOp::Xor, r(1)), 0, 1),
+        (op(BinOp::Sub, r(1)), 0, 1),
+        (raw_bin(BinOp::And, op(BinOp::And, r(6)), number(1)), 0, 1),
+        (
+            Expr::select(Cond::Eq, 64, r(1), number(3), number(1), number(0)),
+            1,
+            2,
+        ),
+        (
+            Expr::select(Cond::Cc, 64, r(1), number(0), number(1), number(0)),
+            0,
+            1,
+        ),
+    ] {
+        assert_eq!(returned(old.clone(), reached), Verdict::Proved, "{old:?}");
+        // Every value is reached by a sum.
+        if missed != u64::MAX {
+            assert!(not_proved(&returned(old.clone(), missed)), "{old:?}");
+        }
+    }
+    let side = |value: Expr| vec![block(0, vec![assign(1, undefined()), ret(value)])];
+    let given = assumed(&application(side(r(1)), side(number(0))));
+    assert!(given.contains(&Assumption::UndefinedApart));
+}
+
+#[test]
 fn samples_are_models_of_the_query() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
@@ -4180,7 +4406,6 @@ fn a_register_a_memory_candidate_reads_keeps_its_equation() {
         block(1, vec![ret(r(3))]),
     ];
     let application = application(blocks.clone(), blocks);
-    let successors = vec![vec![1], Vec::new()];
     let loaded = Expr::Load {
         addr: Box::new(r(2)),
         width: 8,
@@ -4189,11 +4414,11 @@ fn a_register_a_memory_candidate_reads_keeps_its_equation() {
     let without = vec![(r(2), r(2)), (r(5), r(5))];
     let with = vec![(r(2), r(2)), (r(5), r(5)), (loaded.clone(), loaded)];
     assert_eq!(
-        read(&application, &successors, &without),
+        read(&application, &without),
         vec![BTreeSet::from([0]), BTreeSet::new()]
     );
     assert_eq!(
-        read(&application, &successors, &with),
+        read(&application, &with),
         vec![BTreeSet::from([0, 2]), BTreeSet::from([0, 2])]
     );
 }
@@ -7062,7 +7287,7 @@ fn a_branch_left_out_goes_the_way_the_rewritten_side_does() {
         assert!(paired(&never, &after, &[]).is_none());
     }
 
-    let switching = |index: Expr| {
+    let switching_on = |index: Expr, cases: Vec<(i64, u64)>| {
         vec![
             block(
                 0,
@@ -7071,7 +7296,7 @@ fn a_branch_left_out_goes_the_way_the_rewritten_side_does() {
                     kind: StmtKind::Switch {
                         width: 64,
                         index,
-                        cases: vec![(1, 0x10), (3, 0x20)],
+                        cases,
                         default: Some(0x30),
                         open: false,
                     },
@@ -7082,7 +7307,21 @@ fn a_branch_left_out_goes_the_way_the_rewritten_side_does() {
             never[3].clone(),
         ]
     };
+    let switching = |index: Expr| switching_on(index, vec![(1, 0x10), (3, 0x20)]);
     let three = || raw_bin(BinOp::Or, bit(), Expr::number(3));
+    // Several numbers go one way.
+    let shared = || vec![(1, 0x10), (2, 0x20), (3, 0x20), (4, 0x10)];
+    assert_eq!(
+        checked(&switching_on(three(), shared()), &jumping(0x20)),
+        Verdict::Proved
+    );
+    let verdict = checked(&switching_on(bit(), shared()), &jumping(0x20));
+    assert!(not_proved(&verdict), "{verdict:?}");
+    // The way found is the one whose statements are left, though another is of the same kinds.
+    let [first, second] = [goes(r(3)), goes(r(6))].map(|[merged, _]| merged);
+    let one = || Expr::number(1);
+    assert_eq!(checked(&switching(one()), &first), Verdict::Proved);
+    assert_eq!(checked(&switching(three()), &second), Verdict::Proved);
     assert_eq!(
         checked(&switching(three()), &jumping(0x20)),
         Verdict::Proved
@@ -8140,6 +8379,24 @@ fn a_call_of_unknown_arguments_takes_no_saved_register_on_an_assumption() {
     assert_eq!(saving(Convention::SysV, 3, plain()), (true, true));
     assert_eq!(named.take(), BTreeSet::from([Assumption::UnpassedSaves]));
     assert_eq!(saving(Convention::SysV, 3, vec![call()]), (true, false));
+    // Nor are they where the call may pass more than it lists.
+    let mut more = call();
+    if let StmtKind::Call(call) = &mut more.kind {
+        call.undecided = true;
+    }
+    assert_eq!(
+        saving(Convention::SysV, 3, vec![more.clone()]),
+        (true, true)
+    );
+    assert_eq!(named.take(), BTreeSet::from([Assumption::UnpassedSaves]));
+    let passing = |stored: bool| {
+        let word = stored.then(|| store(slot(), r(1)));
+        in_frame(word.into_iter().chain([more.clone()]).collect())
+    };
+    assert_eq!(
+        checked(Convention::SysV, passing(true), passing(false)),
+        (false, false)
+    );
 
     // Neither the return address nor Go's frame pointer carries an argument.
     for (convention, register, what) in [
@@ -9709,6 +9966,30 @@ fn memory_outside_the_frame_is_not_read_more_often_on_a_path() {
         around(vec![assign(5, read())], r(5)),
         around(Vec::new(), read())
     )));
+
+    // One place read twice where the original read two, whatever registers name it.
+    let element = |register, used: Expr| {
+        vec![
+            block(
+                0,
+                vec![
+                    assign(8, plus(7, 0)),
+                    assign(5, read()),
+                    assign(6, load_of(r(register), 8)),
+                    branch(2),
+                ],
+            ),
+            block(1, vec![ret(used)]),
+            block(2, vec![ret(Expr::number(0))]),
+        ]
+    };
+    let unread = || element(9, r(5));
+    assert_eq!(checked(unread(), unread()), Verdict::Proved);
+    assert!(matches!(
+        checked(unread(), element(8, r(5))),
+        Verdict::Unsure { .. }
+    ));
+    assert_eq!(checked(element(8, r(5)), element(8, r(6))), Verdict::Proved);
 
     // A load split into its halves reads each byte once.
     let half = |offset| load_of(plus(7, offset), 4);

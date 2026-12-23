@@ -63,6 +63,58 @@ fn universal_slices_match_thin_images_and_original_file_offsets() {
 }
 
 #[test]
+fn slices_keep_separate_project_files() {
+    let path = common::scratch("slices").join("universal.o");
+    fs::copy(common::root().join("tests/universal/universal.o"), &path).unwrap();
+    let run = |arch: &str, arguments: &[&str]| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_vlk"))
+            .arg(arguments[0])
+            .arg(&path)
+            .args(&arguments[1..])
+            .args(["--arch", arch, "--cache", "off"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output
+    };
+    let output =
+        |arch: &str, arguments: &[&str]| String::from_utf8(run(arch, arguments).stdout).unwrap();
+    let comment = r#"{"target":{"kind":"comment","address":"0x0"},"text":"first_slice"}"#;
+    output("arm64", &["--annotate", comment]);
+    assert!(output("arm64", &["--annotations"]).contains("first_slice"));
+    assert!(!output("x86_64", &["--annotations"]).contains("first_slice"));
+
+    // A file named after the binary alone does not say which slice it is for.
+    let path = path.canonicalize().unwrap();
+    let own = vlk::project::member_path(&path, None, Some("arm64"));
+    let former = vlk::project::path(&path);
+    fs::rename(&own, &former).unwrap();
+    let note = |arch: &str| {
+        let output = run(arch, &["--annotations"]);
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("first_slice"));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let told = note("arm64");
+    assert!(
+        told.contains(former.to_str().unwrap()) && told.contains("--project"),
+        "{told}"
+    );
+    let named = run(
+        "arm64",
+        &["--annotations", "--project", former.to_str().unwrap()],
+    );
+    assert!(String::from_utf8_lossy(&named.stdout).contains("first_slice"));
+    assert_eq!(String::from_utf8_lossy(&named.stderr), "");
+    let other = r#"{"target":{"kind":"comment","address":"0x0"},"text":"second_slice"}"#;
+    output("arm64", &["--annotate", other]);
+    assert_eq!(note("arm64"), "");
+}
+
+#[test]
 fn scripts_keep_simultaneous_architecture_handles_independent() {
     let engine = vlk::script::Engine::new().unwrap();
     let path = common::root().join("tests/universal/universal.o");

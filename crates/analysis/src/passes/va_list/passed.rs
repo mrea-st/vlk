@@ -10,7 +10,6 @@ use super::{
     mentions_arguments, normalize_addresses, observed, references_ranges, save_areas, saved_places,
     slot, start, unread_without_floats,
 };
-use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, MachineInstruction, Operation, Stmt, StmtKind};
 use vlk_types::types::Convention;
 
@@ -28,29 +27,15 @@ fn overlaps(place: Place, from: i64, end: i64) -> bool {
     matches!(place, Place::Slot(start, width) if start < end && start + i64::from(width) > from)
 }
 
+/// What the slot holds, where that is known whole or made of constants.
 fn read(held: &Held, offset: i64, width: u8, big_endian: bool) -> Option<Expr> {
-    if let Some(value) = held.get(&Place::Slot(offset, width)) {
-        return Some(value.clone());
-    }
-    let shift = |byte: i64, size: u8| {
-        8 * if big_endian {
-            i64::from(size) - 1 - byte
-        } else {
-            byte
-        }
-    };
-    let mut bits = 0;
-    for byte in (0..width).map(i64::from) {
-        let at = offset + byte;
-        let (Place::Slot(start, size), Expr::Const(value, _)) = held
-            .iter()
-            .find(|(place, _)| overlaps(**place, at, at + 1))?
-        else {
-            return None;
-        };
-        bits |= (value >> shift(at - start, *size) & 0xff) << shift(byte, width);
-    }
-    Some(Expr::number(bits))
+    let slots = held.iter().filter_map(|(place, value)| match place {
+        Place::Slot(offset, width) => Some(((*offset, *width), value)),
+        Place::Register(_) => None,
+    });
+    super::stored(slots, (offset, width), big_endian).filter(|value| {
+        matches!(value, Expr::Const(..)) || held.contains_key(&Place::Slot(offset, width))
+    })
 }
 
 /// How the function addresses its frame.
@@ -69,7 +54,7 @@ fn value(held: &Held, expr: &Expr, frame: Frame) -> Option<Expr> {
     match expr {
         Expr::Const(..) => Some(expr.clone()),
         Expr::Reg { index, width } => match held.get(&Place::Register(*index))? {
-            Expr::Const(value, _) => Some(Expr::number(value & mask(u32::from(*width)))),
+            constant @ Expr::Const(..) => Some(constant.clone().low(*width)),
             address => (*width >= frame.address).then(|| address.clone()),
         },
         Expr::Load {
@@ -161,7 +146,7 @@ impl Search<'_> {
                 dest, value: new, ..
             } => {
                 let new = known(held, new).and_then(|new| match new {
-                    Expr::Const(new, _) => Some(Expr::number(new & mask(u32::from(dest.width)))),
+                    Expr::Const(..) => Some(new.low(dest.width)),
                     new => (dest.width >= self.frame().address).then_some(new),
                 });
                 match new {
@@ -210,7 +195,7 @@ impl Search<'_> {
                 }
                 if let Some(new) = new {
                     let new = match new {
-                        Expr::Const(new, _) => Expr::number(new & mask(u32::from(*width) * 8)),
+                        Expr::Const(..) => new.low(width.saturating_mul(8)),
                         new => new,
                     };
                     held.insert(Place::Slot(at, *width), new);
@@ -319,29 +304,22 @@ impl Search<'_> {
             lists,
         })
     }
-
-    /// Whether each of `calls` may run after one of them has: the list C
-    /// hands over is spent by then, and has to start again.
-    fn again(&self, calls: &[(usize, usize)]) -> Vec<bool> {
-        calls
-            .iter()
-            .map(|call| {
-                calls
-                    .iter()
-                    .any(|earlier| follows(self.ir, *earlier, *call))
-            })
-            .collect()
-    }
 }
 
 /// `value` with each register set once to a frame address read as that
 /// address.
 pub(crate) fn with_frame_addresses(ir: &FunctionIr, sp: u16) -> FunctionIr {
     let mut ir = ir.clone();
-    let address = vlk_arch::arch::pointer_bytes(ir.isa) * 8;
+    let address = vlk_arch::arch::pointer_bits(ir.isa);
     normalize_addresses(&mut ir, sp);
+    let mut arguments = ir.convention.arguments();
     for block in &mut ir.blocks {
-        super::forward(&mut block.stmts, &[], (sp, address));
+        // Only the first block has the arguments where they arrive.
+        super::forward(
+            &mut block.stmts,
+            std::mem::take(&mut arguments),
+            (sp, address),
+        );
     }
     let mut set: BTreeMap<u16, Option<Expr>> = BTreeMap::new();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
@@ -372,22 +350,20 @@ pub(crate) fn with_frame_addresses(ir: &FunctionIr, sp: u16) -> FunctionIr {
     ir
 }
 
-/// Whether the statement at `(other, at)` may run after the one at
-/// `(block, position)` has.
-fn follows(
-    ir: &FunctionIr,
-    (block, position): (usize, usize),
-    (other, at): (usize, usize),
-) -> bool {
-    let successors = vlk_ir::ir::cfg::Cfg::of(ir).successors;
-    let mut reached = FxHashSet::default();
-    let mut pending = successors[block].clone();
-    while let Some(next) = pending.pop() {
-        if reached.insert(next) {
-            pending.extend(successors[next].iter().copied());
-        }
+/// Whether each statement of `later` may run after one of `earlier` has.
+fn follow(ir: &FunctionIr, earlier: &[(usize, usize)], later: &[(usize, usize)]) -> Vec<bool> {
+    let entered = vlk_ir::ir::cfg::Cfg::of(ir).after(earlier.iter().map(|(block, _)| *block));
+    let mut first: FxHashMap<usize, usize> = FxHashMap::default();
+    for &(block, position) in earlier {
+        let first = first.entry(block).or_insert(position);
+        *first = position.min(*first);
     }
-    reached.contains(&other) || other == block && at > position
+    later
+        .iter()
+        .map(|(block, position)| {
+            entered[*block] || first.get(block).is_some_and(|first| first < position)
+        })
+        .collect()
 }
 
 /// The stores just before the end of `stmts` that copy the whole of `list` to
@@ -593,9 +569,7 @@ pub(super) fn used_after_call(ir: &FunctionIr) -> bool {
             }
         }
     }
-    calls
-        .iter()
-        .any(|call| uses.iter().any(|later| follows(ir, *call, *later)))
+    follow(ir, &calls, &uses).contains(&true)
 }
 
 /// The `va_start` that sets the list of `setup`, whose save areas are
@@ -657,7 +631,7 @@ pub(super) fn recover(ir: &FunctionIr, layout: Variadic, facts: &Facts<'_>) -> O
                 return None;
             };
             let value = match value {
-                Expr::Const(value, _) => Expr::number(value & mask(u32::from(*width) * 8)),
+                Expr::Const(..) => value.clone().low(width.saturating_mul(8)),
                 value => address(sp, slot(value, sp)?),
             };
             Some((slot(addr, sp)?, *width, value))
@@ -698,7 +672,8 @@ pub(super) fn recover(ir: &FunctionIr, layout: Variadic, facts: &Facts<'_>) -> O
     {
         return None;
     }
-    let again = search.again(&passed.calls);
+    // The list C hands over is spent by a call, and has to start again before the next.
+    let again = follow(&found, &passed.calls, &passed.calls);
     list.base = match passed.lists.first() {
         Some(base) => *base,
         None => super::below_frame(&found, sp)?,
@@ -783,7 +758,7 @@ pub(super) fn place(
     if changed {
         return None;
     }
-    let at = ir.blocks[last.0].stmts[last.1].origin();
+    let at = ir.blocks[last.0].stmts[last.1].at;
     ir.blocks[last.0].stmts[last.1] = setup.with_origin(at);
     for (block, position) in stores[..stores.len() - 1].iter().rev() {
         ir.blocks[*block].stmts.remove(*position);

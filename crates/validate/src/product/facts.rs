@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::walk::{Graph, Outside, Walk, Way, walk};
 use vlk_ir::ir::{Block, Call, Expr, Operation, Stmt, StmtKind, cfg};
 
 #[cfg(test)]
@@ -18,19 +19,6 @@ fn computes_with(expr: &Expr, held: &BTreeSet<u16>) -> bool {
             .into_iter()
             .any(|child| computes_with(child, held)),
     }
-}
-
-/// The landing pads a call at `at` in `block` may unwind to.
-pub(super) fn unwinds(
-    blocks: &[Block],
-    landing_pads: &[(u64, Vec<(u64, u64)>)],
-    block: usize,
-    at: Option<u64>,
-) -> impl Iterator<Item = u64> {
-    landing_pads
-        .iter()
-        .filter(move |(_, sites)| cfg::unwinds_into(blocks, block, at, sites))
-        .map(|(pad, _)| *pad)
 }
 
 /// The registers a call reads besides its operands, as its convention names them.
@@ -57,98 +45,82 @@ fn implicit_reads(stmt: &Stmt) -> Vec<u16> {
 /// callee reaches from it is what the convention places there.
 #[must_use]
 pub fn frame_private(blocks: &[Block], landing_pads: &[(u64, Vec<(u64, u64)>)], sp: u16) -> bool {
-    let Some(first) = blocks.first() else {
-        return true;
-    };
     let index = cfg::index(blocks);
-    let mut entries: BTreeMap<usize, BTreeSet<u16>> = BTreeMap::new();
-    entries.insert(index[&first.start], BTreeSet::from([sp]));
-    let mut pending = vec![0];
-    let join = |entries: &mut BTreeMap<usize, BTreeSet<u16>>,
-                pending: &mut Vec<usize>,
-                target: usize,
-                held: &BTreeSet<u16>| {
-        let fresh = !entries.contains_key(&target);
-        let entry = entries.entry(target).or_default();
-        let known = entry.len();
-        entry.extend(held);
-        if fresh || entry.len() != known {
-            pending.push(target);
-        }
+    let graph = Graph {
+        blocks,
+        landing_pads,
+        index: &index,
     };
-    while let Some(current) = pending.pop() {
-        let mut held = entries[&current].clone();
-        let mut falls = true;
-        for stmt in &blocks[current].stmts {
-            let escapes = match &stmt.kind {
-                StmtKind::Unsupported { .. }
-                | StmtKind::BrIndirect { .. }
-                | StmtKind::BrifFlags { .. } => true,
-                StmtKind::Assign { dest, value, .. } => {
-                    if dest.index != sp {
-                        let computed = computes_with(value, &held);
+    walk(&mut Private { sp }, graph, (0, 0), BTreeSet::from([sp])).is_ok()
+}
+
+struct Private {
+    sp: u16,
+}
+
+/// The state is the registers that may hold a frame address.
+impl Walk for Private {
+    type State = BTreeSet<u16>;
+    type Stop = ();
+
+    fn step(
+        &mut self,
+        held: &mut BTreeSet<u16>,
+        _: (usize, usize),
+        stmt: &Stmt,
+    ) -> Result<Way, ()> {
+        let sp = self.sp;
+        let escapes = match &stmt.kind {
+            StmtKind::Unsupported { .. }
+            | StmtKind::BrIndirect { .. }
+            | StmtKind::BrifFlags { .. } => true,
+            StmtKind::Assign { dest, value, .. } => {
+                if dest.index != sp {
+                    if computes_with(value, held) {
+                        held.insert(dest.index);
+                    } else {
                         held.remove(&dest.index);
-                        if computed {
-                            held.insert(dest.index);
-                        }
                     }
-                    false
                 }
-                StmtKind::Store { value, .. } | StmtKind::Ret { value, .. } => {
-                    computes_with(value, &held)
-                }
-                StmtKind::Call(_) | StmtKind::Machine { .. } => {
-                    let escapes = stmt
-                        .operands()
+                false
+            }
+            StmtKind::Store { value, .. } | StmtKind::Ret { value, .. } => {
+                computes_with(value, held)
+            }
+            StmtKind::Call(_) | StmtKind::Machine { .. } => {
+                let escapes = stmt
+                    .operands()
+                    .into_iter()
+                    .any(|operand| computes_with(operand, held))
+                    || implicit_reads(stmt)
                         .into_iter()
-                        .any(|operand| computes_with(operand, &held))
-                        || implicit_reads(stmt)
-                            .into_iter()
-                            .any(|register| register != sp && held.contains(&register));
-                    vlk_ir::ir::visit::for_each_write(stmt, |register| {
-                        if register != sp {
-                            held.remove(&register);
-                        }
-                    });
-                    if let Stmt {
-                        at,
-                        kind: StmtKind::Call(_),
-                    } = stmt
-                    {
-                        for pad in unwinds(blocks, landing_pads, current, *at) {
-                            let Some(&pad) = index.get(&pad) else {
-                                return false;
-                            };
-                            join(&mut entries, &mut pending, pad, &held);
-                        }
+                        .any(|register| register != sp && held.contains(&register));
+                vlk_ir::ir::visit::for_each_write(stmt, |register| {
+                    if register != sp {
+                        held.remove(&register);
                     }
-                    escapes
-                }
-                StmtKind::Brif { .. }
-                | StmtKind::Switch { .. }
-                | StmtKind::Br { .. }
-                | StmtKind::Trap(_)
-                | StmtKind::ExceptionReturn => false,
-            };
-            if escapes {
-                return false;
+                });
+                escapes
             }
-            for &target in stmt.targets() {
-                let Some(&target) = index.get(&target) else {
-                    return false;
-                };
-                join(&mut entries, &mut pending, target, &held);
-            }
-            if !cfg::runs_on(Some(stmt)) {
-                falls = false;
-                break;
-            }
-        }
-        if falls && current + 1 < blocks.len() {
-            join(&mut entries, &mut pending, current + 1, &held);
+            StmtKind::Brif { .. }
+            | StmtKind::Switch { .. }
+            | StmtKind::Br { .. }
+            | StmtKind::Trap(_)
+            | StmtKind::ExceptionReturn => false,
+        };
+        if escapes { Err(()) } else { Ok(Way::On) }
+    }
+
+    fn join(&self, known: &BTreeSet<u16>, other: &BTreeSet<u16>) -> Result<BTreeSet<u16>, ()> {
+        Ok(known | other)
+    }
+
+    fn outside(&self, outside: Outside) -> Result<(), ()> {
+        match outside {
+            Outside::Branch | Outside::Unwinding => Err(()),
+            Outside::End => Ok(()),
         }
     }
-    true
 }
 
 /// Whether `expr` computes lanes of vector data, with no scalar floating-point
@@ -179,7 +151,9 @@ fn vector_data(expr: &Expr) -> bool {
                 | Operation::FloatNegate(_)
                 | Operation::FloatAbs(_)
                 | Operation::FloatMulAdd(_)
+                | Operation::FloatScale(_)
                 | Operation::FloatExtreme { .. }
+                | Operation::ReciprocalStep { .. }
                 | Operation::FloatEqual(_)
                 | Operation::FloatLess(_)
                 | Operation::FloatLessEqual(_)

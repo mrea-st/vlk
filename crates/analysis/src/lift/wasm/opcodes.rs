@@ -7,9 +7,9 @@ use vlk_types::types::Precision;
 
 use Follows::{Access, AccessLane, Indices, Lane, Lanes, Nothing, Words, Zero};
 use Meaning::{
-    Atomic, Bits, Compare, CompareFloats, CopySign, Count, DropSegment, EqualsZero, Extreme, Fence,
-    Float, Integer, Load, MemoryCopy, MemoryFill, MemoryGrow, MemorySize, Resize, Rotate, Round,
-    Shift, SignExtend, Store, ToFloat, ToInteger, Unmodelled,
+    Atomic, Bits, Compare, CompareFloats, CopySign, Count, EqualsZero, Extreme, Fence, Float,
+    Integer, Load, MemoryCopy, MemoryFill, MemoryGrow, MemorySize, Resize, Rotate, Round, Shift,
+    SignExtend, Store, ToFloat, ToInteger, Unmodelled,
 };
 
 /// What follows the opcode in the code.
@@ -89,8 +89,6 @@ pub enum Meaning {
     MemoryGrow,
     MemoryCopy,
     MemoryFill,
-    /// Gives up a segment that `memory.init` or `table.init` reads.
-    DropSegment,
     Unmodelled,
 }
 
@@ -114,7 +112,7 @@ pub struct Row {
 }
 
 /// The operands of an instruction that takes `count` of `ty`.
-const fn alike(ty: ValType, count: usize) -> &'static [ValType] {
+pub(super) const fn alike(ty: ValType, count: usize) -> &'static [ValType] {
     let all: &[ValType; 3] = match ty {
         I32 => &[I32; 3],
         I64 => &[I64; 3],
@@ -452,11 +450,11 @@ static BULK: [Row; 18] = [
     one("i64.trunc_sat_f64_s", F64, I64, ToInteger { signed: true }),
     one("i64.trunc_sat_f64_u", F64, I64, ToInteger { signed: false }),
     indexed("memory.init", &[I32; 3], None, (2, 1), Unmodelled),
-    indexed("data.drop", &[], None, (1, 0), DropSegment),
+    indexed("data.drop", &[], None, (1, 0), Unmodelled),
     indexed("memory.copy", &[I32; 3], None, (2, 2), MemoryCopy),
     indexed("memory.fill", &[I32; 3], None, (1, 1), MemoryFill),
     indexed("table.init", &[I32; 3], None, (2, 0), Unmodelled),
-    indexed("elem.drop", &[], None, (1, 0), DropSegment),
+    indexed("elem.drop", &[], None, (1, 0), Unmodelled),
     indexed("table.copy", &[I32; 3], None, (2, 0), Unmodelled),
     indexed("table.grow", &[Ref, I32], Some(I32), (1, 0), Unmodelled),
     indexed("table.size", &[], Some(I32), (1, 0), Unmodelled),

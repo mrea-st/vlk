@@ -66,7 +66,7 @@ fn places(ir: &FunctionIr) -> Option<BTreeMap<(usize, usize), BTreeSet<Range>>> 
         let high = vector_half(ir.isa, register) == Some(true);
         floats.contains(&(register - u16::from(high)))
     };
-    let cfg = Cfg::with_unknown_cases(ir);
+    let cfg = Cfg::of(ir);
     let mut stores = Vec::new();
     // What reads a list ends its setup.
     let mut reads: Vec<(Place, Option<Range>)> = Vec::new();

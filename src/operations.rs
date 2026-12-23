@@ -12,7 +12,7 @@ use crate::card::DEFAULT_BUDGET;
 use crate::deadline::passed;
 use crate::error::{Error, Result};
 use crate::project::{Annotation, Project, Target};
-use crate::service::{Binary, OpenOptions, Session};
+use crate::service::{Binary, OpenOptions, Printing, Session};
 use crate::sigs::Database;
 
 /// A binary and how it is opened.
@@ -32,7 +32,11 @@ impl BinaryRef {
         session: &'session mut Session,
         deadline: Option<Instant>,
     ) -> Result<&'session mut Binary> {
-        session.open_within(&self.path, &self.options, deadline)
+        let binary = session.open_within(&self.path, &self.options, deadline)?;
+        if let Some(note) = binary.take_note() {
+            eprintln!("{note}");
+        }
+        Ok(binary)
     }
 }
 
@@ -409,13 +413,13 @@ pub fn handle(
 }
 
 /// Builds a signature database from a binary, from every object file of a static
-/// library where no architecture or mapping selects one image.
+/// library where the options select no image.
 pub fn build_signatures(
     session: &mut Session,
     bin: &BinaryRef,
     deadline: Option<Instant>,
 ) -> Result<Database> {
-    if bin.options.arch.is_none() && bin.options.raw.is_none() {
+    if !bin.options.select_image() {
         return crate::sigs::build(&bin.path, deadline);
     }
     bin.open(session, deadline)?.build_signatures(deadline)
@@ -432,16 +436,21 @@ impl Operation {
                 binary.image().save_unpacked(&path)?;
                 json!({ "saved": path })
             }
-            Self::Sections => json!(binary.image().sections),
-            Self::Classes => json!(binary.image().classes()),
+            Self::Sections => json!(binary.sections().collect::<Vec<_>>()),
+            Self::Classes => {
+                let image = binary.image();
+                let classes = image.classes().iter();
+                let listed = classes.filter(|class| image.in_scope(class.type_info));
+                json!(listed.collect::<Vec<_>>())
+            }
             Self::LibraryType { name } => {
                 json!(crate::prototypes::record(&name, binary.image()))
             }
             Self::Functions => json!(binary.functions()),
             Self::Find { target } => {
-                let addr = binary.find(&target)?.addr;
-                let mut functions = binary.functions().into_iter();
-                json!(functions.find(|function| function.addr == addr))
+                let mut function = binary.find(&target)?.clone();
+                function.name = binary.function_name(function.addr).map(str::to_owned);
+                json!(function)
             }
             Self::Card { target, budget } => {
                 let addr = binary.find_code(&target)?;
@@ -452,17 +461,18 @@ impl Operation {
                 decode_strings,
                 addresses,
             } => {
-                binary.set_string_decoding(decode_strings);
-                binary.set_instruction_addresses(addresses);
                 let addr = binary.find_code(&target)?;
-                let unit = binary.decompile_unit(addr, deadline)?;
+                let printing = Printing {
+                    string_decoding: decode_strings,
+                    instruction_addresses: addresses,
+                };
+                let unit =
+                    binary.print_with(printing, |binary| binary.decompile_unit(addr, deadline))?;
                 let code = json!(unit);
                 printed.push(unit);
                 code
             }
             Self::DecompileMany { targets, addresses } => {
-                binary.set_string_decoding(true);
-                binary.set_instruction_addresses(addresses);
                 let addrs = match targets {
                     Some(targets) => targets
                         .iter()
@@ -470,7 +480,12 @@ impl Operation {
                         .collect::<Result<_>>()?,
                     None => binary.code_functions(),
                 };
-                let results = binary.decompile_many(&addrs, deadline)?;
+                let printing = Printing {
+                    string_decoding: true,
+                    instruction_addresses: addresses,
+                };
+                let results = binary
+                    .print_with(printing, |binary| binary.decompile_many(&addrs, deadline))?;
                 let codes = crate::parallel::map(&results, |result| {
                     result.as_ref().ok().map(crate::render::Unit::code)
                 });
@@ -487,6 +502,7 @@ impl Operation {
             }
             Self::Disasm { target, limit } => {
                 let addr = binary.find_code(&target)?;
+                binary.decoded_strings_at(addr, deadline)?;
                 json!(binary.disasm(addr, limit.unwrap_or(usize::MAX))?)
             }
             Self::Ir { target } => {
@@ -585,11 +601,13 @@ impl Operation {
             Self::Iocs { decode } => json!({ "indicators": binary.iocs(decode, deadline)? }),
             Self::Constants { value } => {
                 let number = addr::parse(&value).ok_or(Error::BadAddress(value))?;
-                let index = binary.navigation(deadline)?;
+                binary.navigation(deadline)?;
+                let (index, _) = binary.built_navigation();
                 let matches: Vec<_> = index
                     .constants
                     .iter()
                     .filter(|constant| constant.value == number)
+                    .filter(|constant| binary.image().in_scope(constant.function))
                     .collect();
                 json!({ "matches": matches, "failures": index.failures })
             }
@@ -748,11 +766,12 @@ fn strings(
         Vec::new()
     };
     let configurations = crate::string_decoding::configurations(&decoded);
-    let (index, names) = binary.navigation_with_names(deadline)?;
+    binary.navigation(deadline)?;
+    let (index, names) = binary.built_navigation();
     let wanted = |text: &str| contains.is_none_or(|part| text.contains(part));
     let literals = index.strings().iter();
     let literals: Vec<_> = literals
-        .filter(|string| wanted(&string.text))
+        .filter(|string| wanted(&string.text) && binary.image().in_scope(string.addr))
         .map(|string| index.referenced(string, &names))
         .collect();
     let decoded = decoded.iter().filter(|string| wanted(&string.text));

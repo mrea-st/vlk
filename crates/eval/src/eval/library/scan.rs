@@ -4,15 +4,24 @@ use super::integers::{Form, parse, scan_token, skip_space};
 use crate::emulation::HEAP_SIZE;
 use crate::eval::domain::Domain;
 
+/// What `scanf` reads.
+pub(super) struct Input<V> {
+    pub(super) text: Vec<V>,
+    /// Whether it is standard input.
+    pub(super) standard: bool,
+    /// Whether `%i` reads the prefix `0b`.
+    pub(super) binary: bool,
+}
+
 /// Stores what `scanf` reads from `input` for `format`. Returns the
 /// function's result and how much of the input it takes.
 pub(super) fn scan<D: Domain>(
     domain: &mut D,
     format: &[u8],
-    input: &[D::Value],
-    standard_input: bool,
+    source: &Input<D::Value>,
     arguments: &mut Arguments,
 ) -> Result<(u64, usize), D::Error> {
+    let input = &source.text;
     let mut position = 0;
     let mut consumed = 0;
     let mut assignments = 0;
@@ -96,7 +105,7 @@ pub(super) fn scan<D: Domain>(
                 domain.write(destination, &bytes)?;
             }
         } else {
-            let token = if standard_input
+            let token = if source.standard
                 && !suppress
                 && width == 0
                 && length.is_empty()
@@ -120,6 +129,7 @@ pub(super) fn scan<D: Domain>(
                         bits: 64,
                         signed: false,
                         scan: true,
+                        binary: source.binary,
                     };
                     parse(domain, field, form)?
                 }

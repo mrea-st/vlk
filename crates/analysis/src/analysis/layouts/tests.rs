@@ -1,4 +1,4 @@
-use super::usable;
+use super::{leaves, usable};
 use vlk_base::target::Isa;
 use vlk_ir::ir::FunctionIr;
 use vlk_types::types::{CType, Convention, Definition, Member};
@@ -33,4 +33,31 @@ fn a_pointer_member_takes_the_target_s_pointer_size() {
         };
         assert!(usable(&ir, &definition, "pair"), "{isa:?}");
     }
+}
+
+#[test]
+fn an_array_is_read_no_further_than_asked() {
+    let member = |name: &str, offset, width, ty| Member {
+        structure: "record".to_owned(),
+        name: name.to_owned(),
+        offset,
+        width,
+        ty,
+    };
+    let bytes = CType::Array(Box::new(CType::int(1, false)));
+    let members = [
+        member("count", 0, 4, CType::U32),
+        member("bytes", 4, 1 << 40, bytes),
+    ];
+    let record = CType::Named("struct record".to_owned());
+    let found: Vec<(String, u64)> = leaves(&members, &record, &[(0, 64)])
+        .expect("scalars alone")
+        .take(3)
+        .map(|leaf| (leaf.path, leaf.offset))
+        .collect();
+    let expected = [("count", 0), ("bytes[0]", 4), ("bytes[1]", 5)];
+    assert_eq!(
+        found,
+        expected.map(|(path, offset)| (path.to_owned(), offset))
+    );
 }

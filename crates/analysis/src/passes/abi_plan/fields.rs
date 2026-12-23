@@ -141,7 +141,10 @@ pub(super) fn split(ir: &mut FunctionIr, plan: &mut Plan) {
             captures.push(Capture {
                 register,
                 piece: capture.piece.clone(),
-                ty: CType::int(member.width as u8, false),
+                ty: CType::int(
+                    member.width as u8,
+                    member.ty.integer().is_some_and(|(_, signed)| signed),
+                ),
                 parameter: capture.parameter,
                 field: Some(member.clone()),
                 parts: Vec::new(),

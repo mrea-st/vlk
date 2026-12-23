@@ -282,6 +282,66 @@ fn an_argument_added_to_a_slot_as_it_is_read_is_taken() {
     same(&original, &recovered, &states);
 }
 
+/// Each statement reads the last value twice, so that written out it doubles.
+#[test]
+fn an_argument_is_taken_before_a_value_too_large_to_write_out() {
+    let mixed = |of: Expr| {
+        let shifted = Expr::bin(BinOp::Shr, of.clone(), Expr::number(1));
+        Expr::bin(BinOp::Xor, of, shifted)
+    };
+    let mut stmts = vec![
+        put(field(0), Expr::number(8), 4),
+        set(2, 8, plus(read(field(16), 8), 8)),
+        put(field(0), Expr::number(16), 4),
+        set(3, 8, read(value(2, 8), 8)),
+    ];
+    stmts.extend((0..64).map(|_| set(3, 8, mixed(value(3, 8)))));
+    stmts.push(give(value(3, 8)));
+    let original = function(Isa::X86_64, false, vec![stmts]);
+    let mut recovered = original.clone();
+    let mut fresh = (0..16).map(variable).collect();
+    assert!(recover(&mut recovered, &classes(), &mut fresh));
+    vlk_ir::ir::va_list::expand(&mut recovered.blocks, false);
+    let words = [
+        (LIST_AT, 48 << 32),
+        (LIST_AT + 8, AREA_AT + 0x80),
+        (LIST_AT + 16, AREA_AT),
+    ];
+    same(&original, &recovered, &[(memory(&words), Vec::new())]);
+}
+
+/// With no register left, an integer and a double are found at the same places: arguments
+/// that cannot be taken together are not tried as every mix of the two.
+#[test]
+fn arguments_on_the_stack_are_tried_as_one_class() {
+    let mut stmts = vec![
+        put(field(0), Expr::number(48), 4),
+        put(field(4), Expr::number(176), 4),
+        set(1, 8, read(field(8), 8)),
+        set(3, 8, Expr::number(0)),
+    ];
+    for _ in 0..24 {
+        stmts.extend([
+            set(2, 8, read(field(8), 8)),
+            put(field(8), plus(value(2, 8), 8), 8),
+            set(
+                3,
+                8,
+                Expr::bin(BinOp::Add, value(3, 8), read(value(2, 8), 8)),
+            ),
+        ]);
+    }
+    // Where the first argument is stays in a register, which no `va_arg` leaves there.
+    stmts.push(give(Expr::bin(BinOp::Add, value(1, 8), value(3, 8))));
+    let original = function(Isa::X86_64, false, vec![stmts]);
+    let mut recovered = original.clone();
+    let mut fresh = (0..16).map(variable).collect();
+    assert!(recover(&mut recovered, &classes(), &mut fresh));
+    vlk_ir::ir::va_list::expand(&mut recovered.blocks, false);
+    let words = [(LIST_AT + 8, AREA_AT + 0x40), (LIST_AT + 16, AREA_AT)];
+    same(&original, &recovered, &[(memory(&words), Vec::new())]);
+}
+
 /// What the ways leave differently in a slot matters only where it is read
 /// before the next store to it.
 #[test]

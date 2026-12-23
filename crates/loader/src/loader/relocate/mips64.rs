@@ -6,9 +6,7 @@ use object::elf::{
     R_MIPS_NONE, R_MIPS_SUB, RelocationType,
 };
 use object::read::File as ObjFile;
-use object::{
-    Object, ObjectSection, ObjectSymbol, RelocationFlags, RelocationTarget, SectionIndex,
-};
+use object::{Object, ObjectSection, RelocationFlags, RelocationTarget, SectionIndex};
 use rustc_hash::FxHashMap;
 
 use super::{MipsTable, end_of_sections, read_u32, symbol_address, write_u32, write_u64};
@@ -75,7 +73,8 @@ pub(super) fn apply(
                 continue;
             };
             let pc = base.wrapping_add(offset);
-            let defined = (!symbol.is_undefined()).then(|| symbol_address(file, &symbol, bases));
+            let defined =
+                (!super::placed_at_load(&symbol)).then(|| symbol_address(file, &symbol, bases));
             // What the instruction holds the address of itself, rather than
             // through the table, may be another module's.
             let placed = defined.or_else(|| externals.places.get(&index).copied());
@@ -123,6 +122,7 @@ pub(super) fn apply(
                 }
                 [R_MIPS_HIGHER, R_MIPS_NONE, R_MIPS_NONE] if placed.is_some() => {
                     write_field(bytes, place, value.wrapping_add(0x8000_8000) >> 32);
+                    put(pc, value);
                 }
                 [R_MIPS_HIGHEST, R_MIPS_NONE, R_MIPS_NONE] if placed.is_some() => {
                     write_field(bytes, place, value.wrapping_add(0x8000_8000_8000) >> 48);

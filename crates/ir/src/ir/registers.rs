@@ -2,7 +2,7 @@ pub mod temporaries;
 
 use vlk_base::target::Isa;
 
-use super::cfg::Cfg;
+use super::cfg::{Cfg, UnusedStarts};
 use super::{Block, FunctionIr, Stmt};
 
 impl FunctionIr {
@@ -14,8 +14,7 @@ impl FunctionIr {
             .first()
             .is_some_and(|first| Cfg::of(self).entries(first.start) != 0);
         if entered_again || self.blocks.is_empty() {
-            let last = self.blocks.iter().map(|block| block.start).max();
-            let start = last.map_or(self.addr, |last| last + 1);
+            let start = UnusedStarts::of(self).take();
             self.blocks.insert(
                 0,
                 Block {

@@ -109,7 +109,7 @@ pub(super) fn keeps_target(ir: &FunctionIr, call: &Stmt, symbols: &FunctionSymbo
     (args.is_none() && method(call, symbols, ir).is_some())
         || through.is_some()
             && call
-                .origin()
+                .at
                 .is_some_and(|at| symbols.call_comments.contains_key(&at))
 }
 

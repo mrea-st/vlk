@@ -1,14 +1,13 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::passes::frame::MayBeVolatile;
-use crate::passes::memory::{crosses_barrier, loads_avoid, memory_ordering_barrier};
+use crate::passes::memory::{Moves, crosses_barrier, memory_ordering_barrier};
 use vlk_ir::ir::cfg::Liveness;
-use vlk_ir::ir::memory::{MayWrite, may_write};
 use vlk_ir::ir::visit::{
-    children, children_mut, collect_reads, count_register, deeper_than, expr_width, faults,
-    reads_memory, statement_loads, statement_reads, statement_writes,
+    children, children_mut, collect_reads, count_register, deeper_than, faults, reads_memory,
+    statement_loads, statement_reads, statement_writes,
 };
-use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
 use vlk_types::types::CType;
 
 mod available;
@@ -20,7 +19,7 @@ pub use stack_locals::fold_stack_locals;
 const SMALL: usize = 8;
 
 /// No value nested deeper is folded into its reader: expressions are walked by recursion.
-const DEEPEST: usize = 200;
+pub(crate) const DEEPEST: usize = 200;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Moved {
@@ -47,7 +46,7 @@ pub fn copy_propagate(ir: &mut FunctionIr) {
 
 /// The value a register of `width` bits holds once it is assigned `value`:
 /// a narrow destination drops the high bits a sum or product may carry.
-pub(crate) fn truncated(value: &Expr, width: u8) -> Expr {
+pub fn truncated(value: &Expr, width: u8) -> Expr {
     let mask = vlk_ir::ir::semantics::mask(u32::from(width));
     if width >= 64 || crate::ssa::ranges::of(value).hi <= mask {
         return value.clone();
@@ -123,12 +122,12 @@ pub(crate) fn volatile_registers(ir: &FunctionIr) -> FxHashSet<u16> {
 
 fn fold(ir: &mut FunctionIr, moved: Moved, eligible: impl Fn(u16, &Expr) -> bool) {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let reads = MayBeVolatile::of(ir);
+    let moves = Moves::of(ir);
     let candidate = |stmt: &Stmt| match &stmt.kind {
         StmtKind::Assign { dest, value, .. } => {
             let small = match value {
                 Expr::Reg { .. } | Expr::SignExtend { .. } => true,
-                _ => expr_size(value) <= SMALL && !reads.reads(value),
+                _ => expr_size(value) <= SMALL && !moves.volatile.reads(value),
             };
             (small || moved == Moved::Any)
                 && !deeper_than(value, DEEPEST)
@@ -147,9 +146,8 @@ fn fold(ir: &mut FunctionIr, moved: Moved, eligible: impl Fn(u16, &Expr) -> bool
     let liveness = Liveness::of(ir);
     let volatile = volatile_registers(ir);
     let params: FxHashSet<u16> = ir.params.iter().map(|param| param.index).collect();
-    let private_frame = super::memory::fixed_private_frame(ir, sp);
     for (position, block) in ir.blocks.iter_mut().enumerate() {
-        let mut uses = Uses::new(&block.stmts, sp);
+        let mut uses = Uses::new(&block.stmts, &moves);
         let mut gone = vec![false; block.stmts.len()];
         for (index, gone) in gone.iter_mut().enumerate() {
             if !candidate(&block.stmts[index]) {
@@ -178,10 +176,9 @@ fn fold(ir: &mut FunctionIr, moved: Moved, eligible: impl Fn(u16, &Expr) -> bool
                 .iter()
                 .any(|source| uses.written(*source, index + 1, reader))
                 || ((reader != index + 1 || reads_in_reader > 1) && !volatile.is_disjoint(&sources))
-                || !between
-                    .copied()
-                    .all(|at| moves_past(&value, &stmts[at], sp, private_frame))
-                || !crosses_barrier(&value, &stmts[reader], sp, private_frame)
+                || (moves.faults(&value) && uses.seen(index + 1, reader))
+                || !between.copied().all(|at| moves.past(&value, &stmts[at]))
+                || !crosses_barrier(&value, &stmts[reader], sp, moves.private_frame)
                 || (reads_in_reader > 1
                     && !repeats(&value, &stmts[reader], dest.index, reads_in_reader))
                 || !further_result_moves(stmts, &uses, &params, index, reader)
@@ -196,6 +193,9 @@ fn fold(ir: &mut FunctionIr, moved: Moved, eligible: impl Fn(u16, &Expr) -> bool
             block.stmts[reader] = folded;
             *gone = true;
             uses.moved(index, reader, dest.index, &sources);
+            if moves.volatile.reads(&value) {
+                insert(&mut uses.seen, reader);
+            }
         }
         let mut gone = gone.into_iter();
         block.stmts.retain(|_| gone.next() != Some(true));
@@ -247,12 +247,13 @@ fn chooses(value: &Expr) -> bool {
     matches!(value, Expr::Select { .. }) || children(value).into_iter().any(chooses)
 }
 
-/// Where the statements of a block read and write each register and may touch memory,
-/// each list ascending.
+/// Where the statements of a block read and write each register, may touch memory and may
+/// be seen to run, each list ascending.
 struct Uses {
     reads: FxHashMap<u16, Vec<usize>>,
     writes: FxHashMap<u16, Vec<usize>>,
     effects: Vec<usize>,
+    seen: Vec<usize>,
     unmodeled: Vec<usize>,
     count: usize,
 }
@@ -263,12 +264,19 @@ fn within(positions: &[usize], from: usize, to: usize) -> &[usize] {
     &positions[start..end.max(start)]
 }
 
+fn insert(positions: &mut Vec<usize>, at: usize) {
+    if let Err(place) = positions.binary_search(&at) {
+        positions.insert(place, at);
+    }
+}
+
 impl Uses {
-    fn new(stmts: &[Stmt], sp: u16) -> Uses {
+    fn new(stmts: &[Stmt], moves: &Moves) -> Uses {
         let mut uses = Uses {
             reads: FxHashMap::default(),
             writes: FxHashMap::default(),
             effects: Vec::new(),
+            seen: Vec::new(),
             unmodeled: Vec::new(),
             count: stmts.len(),
         };
@@ -276,7 +284,7 @@ impl Uses {
             let mut reads = statement_reads(stmt);
             // A callee is entered with the stack pointer.
             if matches!(&stmt.kind, StmtKind::Call(_)) {
-                reads.insert(sp);
+                reads.insert(moves.volatile.sp);
             }
             for register in reads {
                 uses.reads.entry(register).or_default().push(at);
@@ -291,6 +299,9 @@ impl Uses {
             {
                 uses.effects.push(at);
             }
+            if moves.is_seen(stmt) {
+                uses.seen.push(at);
+            }
             if matches!(&stmt.kind, StmtKind::Unsupported { .. }) {
                 uses.unmodeled.push(at);
             }
@@ -304,6 +315,10 @@ impl Uses {
 
     fn effects(&self, from: usize, to: usize) -> &[usize] {
         within(&self.effects, from, to)
+    }
+
+    fn seen(&self, from: usize, to: usize) -> bool {
+        !within(&self.seen, from, to).is_empty()
     }
 
     fn written(&self, register: u16, from: usize, to: usize) -> bool {
@@ -348,26 +363,9 @@ impl Uses {
         drop(&mut self.reads, register, reader);
         for source in sources {
             drop(&mut self.reads, *source, index);
-            let positions = self.reads.entry(*source).or_default();
-            if let Err(place) = positions.binary_search(&reader) {
-                positions.insert(place, reader);
-            }
+            insert(self.reads.entry(*source).or_default(), reader);
         }
     }
-}
-
-/// Whether `value` is the same computed after `stmt`, whose writes to registers are not
-/// looked at, as before it.
-fn moves_past(value: &Expr, stmt: &Stmt, sp: u16, private_frame: bool) -> bool {
-    if memory_ordering_barrier(stmt) {
-        return crosses_barrier(value, stmt, sp, private_frame);
-    }
-    !reads_memory(value)
-        || match may_write(stmt) {
-            MayWrite::Bytes(addr, width) => loads_avoid(value, addr, width),
-            MayWrite::Anything => false,
-            MayWrite::Nothing => true,
-        }
 }
 
 /// A copy of what a call left in a parameter's register, such as a further result,
@@ -405,48 +403,32 @@ fn further_result_moves(
         )
 }
 
-/// Replaces the reads of `dest` in the statement with the value it holds. False where a
-/// read has another width than the value, or where a call reads the register without
-/// naming it; the statement is then of no use.
+/// Replaces the reads of `dest` in the statement with the value it was assigned, each
+/// read cut to its width. False where a call reads the register without naming it; the
+/// statement then stays.
 pub fn substitute(stmt: &mut Stmt, dest: RegRef, value: &Expr) -> bool {
-    let unnamed = |call: &Call| {
-        call.unnamed_reads().contains(&dest.index)
-            || call
-                .preserved_output_sources()
-                .iter()
-                .any(|(_, register)| *register == dest.index)
-    };
-    if matches!(&stmt.kind, StmtKind::Call(call) if unnamed(call)) {
+    if stmt.unnamed_call_reads().contains(&dest.index)
+        || stmt
+            .preserved_output_sources()
+            .iter()
+            .any(|(_, register)| *register == dest.index)
+    {
         return false;
     }
-    let width = expr_width(value).unwrap_or(dest.width);
+    let value = truncated(value, dest.width);
     for operand in stmt.operands_mut() {
-        if !substitute_in(operand, dest.index, width, value) {
-            return false;
-        }
+        substitute_in(operand, dest.index, &value);
     }
     true
 }
 
-/// Replaces the reads of `dest` in `expr` with its `value` of `width` bits. False where
-/// a read has another width than the value; `expr` is then of no use.
-pub(crate) fn substitute_in(expr: &mut Expr, dest: u16, width: u8, value: &Expr) -> bool {
-    let bits = |width: u8| vlk_ir::ir::semantics::mask(u32::from(width));
-    let within = |operand: &mut Expr| substitute_in(operand, dest, width, value);
+/// Replaces the reads of `dest` in `expr` with the `value` the register holds.
+pub(crate) fn substitute_in(expr: &mut Expr, dest: u16, value: &Expr) {
     match expr {
-        Expr::Reg { index, width: read } => {
-            if *index != dest {
-                return true;
+        Expr::Reg { index, width } => {
+            if *index == dest {
+                *expr = truncated(value, *width);
             }
-            // A narrower read of a value that fits it reads the whole value, and a wider
-            // one of a 32-bit value its extension.
-            let fits = *read < width && crate::ssa::ranges::of(value).hi <= bits(*read);
-            let extended = *read > 32 && width <= 32 && expr_width(value) == Some(32);
-            if *read != width && !fits && !extended {
-                return false;
-            }
-            *expr = truncated(value, *read);
-            true
         }
         // The mask and the width of the read decide which bits are read.
         Expr::Bin {
@@ -454,19 +436,18 @@ pub(crate) fn substitute_in(expr: &mut Expr, dest: u16, width: u8, value: &Expr)
             lhs,
             rhs,
             ..
-        } if matches!((lhs.as_ref(), rhs.as_ref()),
-            (Expr::Reg { index, .. }, Expr::Const(..))
-                if *index == dest) =>
+        } if let (Expr::Reg { index, width }, Expr::Const(mask, _)) =
+            (lhs.as_ref(), rhs.as_ref())
+            && *index == dest =>
         {
-            let (Expr::Reg { width: read, .. }, Expr::Const(mask, _)) =
-                (lhs.as_ref(), rhs.as_ref())
-            else {
-                return false;
-            };
-            *expr = Expr::bin(BinOp::And, value.clone(), Expr::number(mask & bits(*read)));
-            true
+            let kept = mask & vlk_ir::ir::semantics::mask(u32::from(*width));
+            *expr = Expr::bin(BinOp::And, value.clone(), Expr::number(kept));
         }
-        _ => children_mut(expr).into_iter().all(within),
+        _ => {
+            for child in children_mut(expr) {
+                substitute_in(child, dest, value);
+            }
+        }
     }
 }
 
@@ -476,6 +457,16 @@ pub fn left_by_call(stmts: &[Stmt], register: u16) -> bool {
         .rev()
         .find(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, register))
         .is_some_and(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
+}
+
+/// The nodes of all expressions of the function.
+pub(crate) fn nodes(ir: &FunctionIr) -> usize {
+    ir.blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .flat_map(Stmt::operands)
+        .map(expr_size)
+        .sum()
 }
 
 /// Number of expression nodes, used to keep inlining from exploding.

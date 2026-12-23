@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use super::horn::{Asked, HORN_SECONDS};
 use crate::{Replies, Strategy};
+use vlk_base::random;
 
 #[derive(Clone)]
 pub(crate) enum Reply {
@@ -13,16 +14,25 @@ pub(crate) enum Reply {
     Unknown(String),
 }
 
+/// A running z3 and what it holds.
+struct Process {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    stdout: BufReader<std::process::ChildStdout>,
+    satisfied: Option<String>,
+    /// The query the sampling process holds, and how many guesses it has declared there.
+    held: Option<(Digest, usize)>,
+    /// The work z3 had counted at the last check since its last reset.
+    counted: u64,
+}
+
 pub(crate) struct Solver {
-    pub(super) child: std::process::Child,
-    pub(super) stdin: std::process::ChildStdin,
-    pub(super) stdout: BufReader<std::process::ChildStdout>,
+    process: Process,
     pub(super) stats: Stats,
     /// Keyed by the query's digest: the queries of one large function, kept whole, take
     /// gigabytes.
     pub(super) replies: FxHashMap<(Digest, Strategy, u64), Reply>,
     pub(super) horns: FxHashMap<(Digest, u64), Reply>,
-    satisfied: Option<String>,
     /// When the process stops answering: z3 exits by itself then, and every
     /// query after it is undecided.
     deadline: Option<Instant>,
@@ -44,10 +54,6 @@ pub(crate) struct Solver {
     /// Horn clauses asked ahead of the check made again, with their key and start.
     ahead: Option<((Digest, u64), Instant, Asked)>,
     settled: bool,
-    /// The query the sampling process holds, and how many guesses it has declared there.
-    held: Option<(Digest, usize)>,
-    /// The work z3 had counted at the last check since its last reset.
-    counted: u64,
     /// Where replies are recalled from and kept.
     kept: Option<std::sync::Arc<dyn Replies>>,
     /// The equations that proved the model last checked, as `hints` writes them.
@@ -73,6 +79,51 @@ pub struct Stats {
     pub units: u64,
     /// The stages the check went through and when each began. The last one gave the verdict.
     pub stages: Vec<(&'static str, Instant)>,
+}
+
+impl Process {
+    fn start(deadline: Option<Instant>, megabytes: Option<u32>) -> Option<Self> {
+        let mut command = Command::new("z3");
+        command.args(["-in", "-smt2"]);
+        if let Some(deadline) = deadline {
+            let left = deadline.saturating_duration_since(Instant::now());
+            command.arg(format!("-T:{}", left.as_secs() + 1));
+        }
+        if let Some(megabytes) = megabytes {
+            command.arg(format!("-memory:{megabytes}"));
+        }
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .ok()?;
+        let stdin = child.stdin.take()?;
+        let stdout = BufReader::new(child.stdout.take()?);
+        Some(Self {
+            child,
+            stdin,
+            stdout,
+            satisfied: None,
+            held: None,
+            counted: 0,
+        })
+    }
+
+    fn exchange(&mut self, request: &str) -> Option<Vec<String>> {
+        writeln!(self.stdin, "{request}\n(echo \"{END}\")").ok()?;
+        self.stdin.flush().ok()?;
+        let mut lines = Vec::new();
+        loop {
+            let mut line = String::new();
+            if self.stdout.read_line(&mut line).ok()? == 0 {
+                return None;
+            }
+            match line.trim() {
+                END => return Some(lines),
+                line => lines.push(line.to_owned()),
+            }
+        }
+    }
 }
 
 impl Solver {
@@ -126,30 +177,11 @@ impl Solver {
     }
 
     pub(super) fn start_within(deadline: Option<Instant>, megabytes: Option<u32>) -> Option<Self> {
-        let mut command = Command::new("z3");
-        command.args(["-in", "-smt2"]);
-        if let Some(deadline) = deadline {
-            let left = deadline.saturating_duration_since(Instant::now());
-            command.arg(format!("-T:{}", left.as_secs() + 1));
-        }
-        if let Some(megabytes) = megabytes {
-            command.arg(format!("-memory:{megabytes}"));
-        }
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .ok()?;
-        let stdin = child.stdin.take()?;
-        let stdout = BufReader::new(child.stdout.take()?);
         Some(Self {
-            child,
-            stdin,
-            stdout,
+            process: Process::start(deadline, megabytes)?,
             stats: Stats::default(),
             replies: FxHashMap::default(),
             horns: FxHashMap::default(),
-            satisfied: None,
             deadline,
             megabytes,
             sampler: None,
@@ -159,8 +191,6 @@ impl Solver {
             wholly: false,
             ahead: None,
             settled: false,
-            held: None,
-            counted: 0,
             kept: None,
             proof: None,
             assumed: std::collections::BTreeSet::new(),
@@ -170,21 +200,11 @@ impl Solver {
     /// Reads up to a marker echoed after the request, so that an error z3 prints is never
     /// taken as the reply to a later request. None when z3 has stopped; it then starts again.
     fn request(&mut self, request: &str) -> Option<Vec<String>> {
-        let lines = self.exchange(request);
+        let lines = self.process.exchange(request);
         if lines.is_none()
-            && let Some(again) = Self::start_within(self.deadline, self.megabytes)
+            && let Some(again) = Process::start(self.deadline, self.megabytes)
         {
-            let mut old = std::mem::replace(self, again);
-            self.stats = std::mem::take(&mut old.stats);
-            self.replies = std::mem::take(&mut old.replies);
-            self.horns = std::mem::take(&mut old.horns);
-            self.exact = old.exact;
-            self.guessed = old.guessed;
-            self.guesses = std::mem::take(&mut old.guesses);
-            self.wholly = old.wholly;
-            self.ahead = old.ahead.take();
-            self.settled = old.settled;
-            self.kept = old.kept.take();
+            self.process = again;
         }
         lines
     }
@@ -194,22 +214,6 @@ impl Solver {
             .is_some_and(|deadline| Instant::now() >= deadline)
     }
 
-    fn exchange(&mut self, request: &str) -> Option<Vec<String>> {
-        writeln!(self.stdin, "{request}\n(echo \"{END}\")").ok()?;
-        self.stdin.flush().ok()?;
-        let mut lines = Vec::new();
-        loop {
-            let mut line = String::new();
-            if self.stdout.read_line(&mut line).ok()? == 0 {
-                return None;
-            }
-            match line.trim() {
-                END => return Some(lines),
-                line => lines.push(line.to_owned()),
-            }
-        }
-    }
-
     /// The reply to a request that ends in a check, whose counted work
     /// goes to the statistics.
     fn checked(&mut self, request: &str) -> Result<String, String> {
@@ -217,11 +221,11 @@ impl Solver {
             .request(&format!("{request}\n(get-info :rlimit)"))
             .ok_or("z3 stopped")?;
         if request.starts_with("(reset)") {
-            self.counted = 0;
+            self.process.counted = 0;
         }
         if let Some(units) = lines.last().and_then(|line| units(line)) {
-            self.stats.units += units.saturating_sub(self.counted);
-            self.counted = units;
+            self.stats.units += units.saturating_sub(self.process.counted);
+            self.process.counted = units;
             lines.pop();
         }
         if lines.iter().any(|line| line.starts_with("(error")) {
@@ -286,9 +290,9 @@ impl Solver {
             // z3 holds a model of the query with its constants pinned, which is one of the
             // query, only after a reply kept as the query's.
             if !matches!(reply, Some((Reply::Sat(_), true))) {
-                self.satisfied = None;
-            } else if self.satisfied.is_some() {
-                self.satisfied = Some(query.to_owned());
+                self.process.satisfied = None;
+            } else if self.process.satisfied.is_some() {
+                self.process.satisfied = Some(query.to_owned());
             }
             self.stats.queries[0] += 1;
             self.stats.seconds[0] += started.elapsed().as_secs_f64();
@@ -308,7 +312,7 @@ impl Solver {
         {
             let started = Instant::now();
             let reply = self.answer(&wholly, rlimit / 10, strategy, &[]);
-            self.satisfied = None;
+            self.process.satisfied = None;
             self.stats.queries[0] += 1;
             self.stats.seconds[0] += started.elapsed().as_secs_f64();
             if matches!(reply, Reply::Unsat) {
@@ -447,7 +451,7 @@ impl Solver {
         let Some(request) = request(query, rlimit, strategy) else {
             return (Reply::Unknown(format!("no {strategy:?} form")), None);
         };
-        self.satisfied = None;
+        self.process.satisfied = None;
         let key = kept_key(&["answer", &request, &names.join(" "), &constants.join(" ")]);
         if let Some(kept) = self.kept.as_ref().and_then(|kept| kept.recall(&key))
             && let Some(kept) = decoded(&kept)
@@ -464,7 +468,7 @@ impl Solver {
             kept.keep(&key, &text);
         }
         if matches!(reply, Reply::Sat(_)) {
-            self.satisfied = Some(query.to_owned());
+            self.process.satisfied = Some(query.to_owned());
         }
         (reply, values)
     }
@@ -584,10 +588,10 @@ impl Solver {
                 symbol.starts_with('a').then(|| {
                     // Small values and stack-like addresses besides any
                     // value, as constants and offsets in the code tend to be.
-                    let value = match splitmix(&mut state) % 3 {
-                        0 => splitmix(&mut state) & 0xff,
-                        1 => 0x1000 + 8 * (splitmix(&mut state) & 0xff),
-                        _ => splitmix(&mut state),
+                    let value = match random::next(&mut state) % 3 {
+                        0 => random::next(&mut state) & 0xff,
+                        1 => 0x1000 + 8 * (random::next(&mut state) & 0xff),
+                        _ => random::next(&mut state),
                     };
                     let value = value & (u64::MAX >> 64u32.saturating_sub(width));
                     format!("(= {symbol} (_ bv{value} {width}))")
@@ -597,7 +601,7 @@ impl Solver {
         // z3 keeps the query between the tries of one sample and between samples of the same
         // query, so only the guesses are sent each time.
         let key = digest(query, &rlimit.to_string());
-        let mut declared = match self.held {
+        let mut declared = match self.process.held {
             Some((held, declared)) if held == key => declared,
             _ => 0,
         };
@@ -624,7 +628,7 @@ impl Solver {
                 .map(|index| format!("guess{index}"))
                 .collect();
             declared += hints.len().max(1);
-            self.held = None;
+            self.process.held = None;
             let answer = self
                 .checked(&format!(
                     "{}{guesses}(check-sat-assuming ({}))",
@@ -632,7 +636,7 @@ impl Solver {
                     assumed.join(" ")
                 ))
                 .ok()?;
-            self.held = Some((key, declared));
+            self.process.held = Some((key, declared));
             match answer.as_str() {
                 "sat" => {
                     let values = booleans(
@@ -673,7 +677,7 @@ impl Solver {
             return None;
         }
         let key = kept_key(&["model", query, &symbols.join(" ")]);
-        if self.satisfied.as_deref() != Some(query) {
+        if self.process.satisfied.as_deref() != Some(query) {
             return self.kept.as_ref()?.recall(&key);
         }
         let values = self
@@ -692,7 +696,7 @@ impl Solver {
         if symbols.is_empty() {
             return String::new();
         }
-        if self.satisfied.as_deref() != Some(query) {
+        if self.process.satisfied.as_deref() != Some(query) {
             let wanted = digest(query, "");
             let asked = self
                 .replies
@@ -705,11 +709,11 @@ impl Solver {
             let Some(request) = request(query, rlimit, strategy) else {
                 return "no model".to_owned();
             };
-            self.satisfied = None;
+            self.process.satisfied = None;
             if !matches!(self.ask(&request, strategy, &[], &[]).0, Reply::Sat(_)) {
                 return "no model".to_owned();
             }
-            self.satisfied = Some(query.to_owned());
+            self.process.satisfied = Some(query.to_owned());
         }
         self.reply(&format!("(get-value ({}))", symbols.join(" ")))
             .unwrap_or_else(|printed| printed)
@@ -861,7 +865,7 @@ const MEGABYTES: u32 = 1024;
 
 const END: &str = "vlk-end";
 
-impl Drop for Solver {
+impl Drop for Process {
     fn drop(&mut self) {
         let _ = writeln!(self.stdin, "(exit)");
         let _ = self.stdin.flush();
@@ -885,13 +889,4 @@ pub(super) fn booleans(text: &str) -> Vec<bool> {
             _ => None,
         })
         .collect()
-}
-
-/// The next value of a `SplitMix64` sequence.
-fn splitmix(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    let mut z = *state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    z ^ (z >> 31)
 }

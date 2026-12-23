@@ -1,6 +1,6 @@
 use super::*;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::{FunctionIr, Origin, Stmt, StmtKind};
 use vlk_types::types::{CType, Convention, Definition, Member, Param, Structure};
 
 fn address(offset: u64) -> Expr {
@@ -541,8 +541,9 @@ fn a_member_offset_inside_the_data_is_no_table() {
 /// one field that no data address reaches shows the others are members.
 #[test]
 fn a_recovered_structure_shows_a_member_by_a_field_outside_the_data() {
-    let text = |fields: Vec<(u64, CType)>| {
-        let mut ir = function(vec![ret(load(0x1008, 8))]);
+    let text = |constant: Expr, fields: Vec<(u64, CType)>| {
+        let place = Expr::bin(BinOp::Add, Expr::reg(7, 64), constant);
+        let mut ir = function(vec![ret(Expr::load(place, 8))]);
         ir.ret_type = CType::U64;
         ir.params[0].ty = CType::pointer_to(CType::Named("struct S1".to_owned()));
         ir.structures = vec![Structure {
@@ -557,14 +558,17 @@ fn a_recovered_structure_shows_a_member_by_a_field_outside_the_data() {
         };
         crate::render::render(&ir, &[], &symbols, &[(0x1000, 0x100)])
     };
-    let tables = text(vec![(0x1000, CType::U64), (0x1008, CType::U64)]);
+    let whole = vec![(0x1000, CType::U64), (0x1008, CType::U64)];
+    let tables = text(Expr::address(0x1008), whole);
     assert!(
         tables.contains("(uintptr_t)g_1008 + (uintptr_t)p"),
         "{tables}"
     );
-    let member = text(vec![(0x8, CType::U64), (0x1008, CType::U64)]);
-    assert!(member.contains("return p->f_1008;"), "{member}");
-    assert!(!member.contains("counter"), "{member}");
+    for constant in [Expr::number(0x1008), Expr::literal(0x1008, Origin::Unknown)] {
+        let member = text(constant, vec![(0x8, CType::U64), (0x1008, CType::U64)]);
+        assert!(member.contains("return p->f_1008;"), "{member}");
+        assert!(!member.contains("counter"), "{member}");
+    }
 }
 
 /// A member's address names the member and an array's names the array, while

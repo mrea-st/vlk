@@ -8,7 +8,7 @@ pub(super) const WORD: u64 = 0xffff_ffff;
 
 pub(super) fn low(value: Expr) -> Expr {
     match value {
-        Expr::Const(value, _) => Expr::number(value & WORD),
+        Expr::Const(..) => value.low(32),
         value => Expr::bin(BinOp::And, value, Expr::number(WORD)),
     }
 }
@@ -42,10 +42,31 @@ pub(super) fn read(isa: Isa, index: u16) -> Expr {
     Expr::reg(index, if whole { 64 } else { 32 })
 }
 
+/// The value `read` gives, as an operation takes it whose result depends on the
+/// bits past a word, as an order, a right shift or a division does: of a
+/// register of a 32-bit machine only 32 bits, the stack and frame pointers
+/// included, which may hold any number.
+pub(super) fn operand(isa: Isa, value: Expr) -> Expr {
+    match value {
+        Expr::Reg { index, .. } => Expr::reg(index, vlk_arch::arch::pointer_bytes(isa) * 8),
+        value => value,
+    }
+}
+
+/// What the register `index` keeps of `value`: on a 32-bit machine its low 32
+/// bits, or the whole of a frame address.
+pub(super) fn kept(isa: Isa, index: u16, value: Expr) -> Expr {
+    if vlk_arch::arch::pointer_bytes(isa) == 8 || is_frame_address(isa, index, &value) {
+        value
+    } else {
+        low(value)
+    }
+}
+
 /// Whether `value`, written to a 32-bit register, is a frame address: one the
 /// stack or frame pointer gives the stack pointer, or the stack pointer gives
 /// the frame pointer.
-pub(super) fn is_frame_address(isa: Isa, index: u16, value: &Expr) -> bool {
+fn is_frame_address(isa: Isa, index: u16, value: &Expr) -> bool {
     let base = match value {
         Expr::Bin { lhs, .. } => lhs.as_ref(),
         value => value,

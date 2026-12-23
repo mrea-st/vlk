@@ -24,7 +24,8 @@ pub fn join(ir: &mut FunctionIr) -> bool {
 
 fn join_unchecked(ir: &mut FunctionIr) -> bool {
     fn joins(expr: &Expr) -> bool {
-        joined_words(expr).is_some() || vlk_ir::ir::visit::children(expr).into_iter().any(joins)
+        vlk_ir::ir::visit::halves(expr).is_some()
+            || vlk_ir::ir::visit::children(expr).into_iter().any(joins)
     }
     if !ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
         matches!(&stmt.kind, StmtKind::Store { width: 4, .. })
@@ -299,7 +300,7 @@ impl Words {
         for child in vlk_ir::ir::visit::children_mut(expr) {
             changed |= self.rewrite(child);
         }
-        if let Some((low, high)) = joined_words(expr)
+        if let Some((low, high)) = vlk_ir::ir::visit::halves(expr)
             && let Some(whole) = self.whole_of(low, high)
         {
             *expr = whole;
@@ -511,7 +512,7 @@ impl Words {
                 }
             }
             if let Some((second, addr, value)) = joined {
-                let at = stmts[first].origin();
+                let at = stmts[first].at;
                 stmts[first] = Stmt {
                     at,
                     kind: StmtKind::Store {
@@ -1157,20 +1158,9 @@ impl Search<'_> {
                 lhs,
                 rhs,
                 ..
-            } if **rhs == Expr::number(32)
-                && vlk_ir::ir::semantics::width(&whole) == 64
-                && **lhs == whole =>
-            {
-                Some(whole)
-            }
-            Expr::Bin {
-                op: BinOp::Sar,
-                lhs,
-                rhs,
-                ..
-            } if **rhs == Expr::number(31)
-                && vlk_ir::ir::semantics::width(lhs) == 32
-                && words.same(lhs, low) =>
+            } if **rhs == Expr::number(32) && **lhs == whole => Some(whole),
+            high if super::simplify::sign_copied(high, 32)
+                .is_some_and(|value| words.same(value, low)) =>
             {
                 Some(Expr::SignExtend {
                     value: Box::new(low.clone()),
@@ -1213,35 +1203,6 @@ impl Search<'_> {
                 }
             }),
         }
-    }
-}
-
-/// The low and high word of `low | high << 32`.
-fn joined_words(expr: &Expr) -> Option<(&Expr, &Expr)> {
-    let Expr::Bin {
-        op: BinOp::Or,
-        lhs,
-        rhs,
-        ..
-    } = expr
-    else {
-        return None;
-    };
-    fn high(expr: &Expr) -> Option<&Expr> {
-        match expr {
-            Expr::Bin {
-                op: BinOp::Shl,
-                lhs,
-                rhs,
-                ..
-            } if **rhs == Expr::number(32) => Some(lhs.as_ref()),
-            _ => None,
-        }
-    }
-    match (high(rhs), high(lhs)) {
-        (Some(high), _) => Some((lhs, high)),
-        (None, Some(high)) => Some((rhs, high)),
-        _ => None,
     }
 }
 

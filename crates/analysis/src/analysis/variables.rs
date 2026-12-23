@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use crate::analysis::signature::unwrapped;
 use crate::analysis::typing::SignEvidence;
 use crate::analysis::widths::Narrow;
-use vlk_ir::ir::visit::low_word;
+use vlk_ir::ir::visit::{low_word, scaled, sum_terms};
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
 use vlk_types::types::{CType, Precision};
 
@@ -609,24 +609,10 @@ fn is_multiple_of_size(expr: &Expr, size: u64) -> bool {
             rhs,
             ..
         } => is_multiple_of_size(lhs, size) && is_multiple_of_size(rhs, size),
-        Expr::Bin {
-            op: BinOp::Mul,
-            lhs,
-            rhs,
-            ..
-        } => match (lhs.as_ref(), rhs.as_ref()) {
-            (_, Expr::Const(scale, _)) | (Expr::Const(scale, _), _) => scale.is_multiple_of(size),
-            _ => false,
-        },
-        Expr::Bin {
-            op: BinOp::Shl,
-            rhs,
-            ..
-        } => {
-            matches!(rhs.as_ref(), Expr::Const(shift, _)
-                if *shift < 64 && (1u64 << shift).is_multiple_of(size))
+        _ => {
+            let (_, scale) = scaled(expr);
+            scale != 1 && scale.is_multiple_of(size)
         }
-        _ => false,
     }
 }
 
@@ -978,8 +964,8 @@ fn held_fields(
         .collect()
 }
 
-/// Gives each 8-byte field of `structure` outside a union the pointer type of what
-/// `seen` says it holds, where it says it holds only pointers.
+/// Gives each field of `structure` as wide as a pointer and outside a union the pointer
+/// type of what `seen` says it holds, where it says it holds only pointers.
 pub fn settle_pointer_fields(
     structure: &mut vlk_types::types::Structure,
     pointer: u8,
@@ -992,7 +978,9 @@ pub fn settle_pointer_fields(
         .flat_map(|(_, _, fields)| fields.into_iter().map(|(offset, _)| offset))
         .collect();
     for (offset, ty) in &mut structure.fields {
-        if ty.integer().map(|(bits, _)| bits) != Some(64) || shared.contains(offset) {
+        if ty.integer().map(|(bits, _)| bits) != Some(8 * u32::from(pointer))
+            || shared.contains(offset)
+        {
             continue;
         }
         let Some(seen) = seen(*offset) else {
@@ -1174,9 +1162,10 @@ fn element(ir: &FunctionIr, uses: &Uses, index: u16, widths: &[u8], mixed: Mixed
         .iter()
         .filter(|source| **source != index)
         .map(|source| {
-            ir.params
-                .iter()
-                .find(|param| param.index == *source && param.ty.pointee_size() == Some(width))
+            ir.params.iter().find(|param| {
+                param.index == *source
+                    && param.ty.pointee_size(vlk_arch::arch::pointer_bytes(ir.isa)) == Some(width)
+            })
         });
     if let Some(Some(param)) = from_params.next()
         && from_params.all(|other| other.is_some_and(|other| other.ty == param.ty))
@@ -1387,30 +1376,11 @@ pub(super) fn copied(expr: &Expr) -> Option<u16> {
 pub fn base(addr: &Expr) -> Option<u16> {
     // An address wrapped to 32 bits, as a 32-bit target computes it.
     let addr = low_word(addr);
-    fn terms<'e>(expr: &'e Expr, out: &mut Vec<&'e Expr>) {
-        match expr {
-            Expr::Bin {
-                op: BinOp::Add,
-                lhs,
-                rhs,
-                ..
-            } => {
-                terms(lhs, out);
-                terms(rhs, out);
-            }
-            Expr::Bin {
-                op: BinOp::Sub,
-                lhs,
-                rhs,
-                ..
-            } if matches!(rhs.as_ref(), Expr::Const(..)) => terms(lhs, out),
-            other => out.push(other),
-        }
-    }
     let mut found = Vec::new();
-    terms(addr, &mut found);
+    sum_terms(addr, false, &mut found);
+    found.retain(|(_, negative)| !negative);
     // A 32-bit target keeps its addresses in 32-bit registers.
-    let mut registers = found.iter().filter_map(|term| match term {
+    let mut registers = found.iter().filter_map(|(term, _)| match term {
         Expr::Reg {
             index,
             width: 32 | 64,
@@ -1420,7 +1390,7 @@ pub fn base(addr: &Expr) -> Option<u16> {
     let Some(register) = registers.next() else {
         return None;
     };
-    let rest_are_offsets = found.iter().all(|term| match term {
+    let rest_are_offsets = found.iter().all(|(term, _)| match term {
         Expr::Reg { index, .. } => *index == register,
         Expr::Const(..) => !term.is_address(),
         Expr::Bin {
@@ -1487,7 +1457,10 @@ mod tests {
                 vec![
                     Stmt::machine(
                         vlk_ir::ir::MachineInstruction::VaArg(vlk_ir::ir::va_list::Arg {
-                            layout: vlk_ir::ir::va_list::Layout::Pointer { word: 4 },
+                            layout: vlk_ir::ir::va_list::Layout::Pointer {
+                                word: 4,
+                                pairs_aligned: true,
+                            },
                             float: false,
                             width: 4,
                             signed,
@@ -1536,7 +1509,10 @@ mod tests {
             vec![
                 Stmt::machine(
                     vlk_ir::ir::MachineInstruction::VaArg(vlk_ir::ir::va_list::Arg {
-                        layout: vlk_ir::ir::va_list::Layout::Pointer { word: 4 },
+                        layout: vlk_ir::ir::va_list::Layout::Pointer {
+                            word: 4,
+                            pairs_aligned: true,
+                        },
                         float: false,
                         width: 4,
                         signed: true,

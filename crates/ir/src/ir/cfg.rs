@@ -29,26 +29,62 @@ pub fn index(blocks: &[Block]) -> FxHashMap<u64, usize> {
     index
 }
 
-/// Where control goes from `start`, past blocks that only jump or are empty.
-pub fn end_of_jumps(blocks: &[Block], index: &FxHashMap<u64, usize>, start: u64) -> u64 {
-    let mut end = start;
-    let mut passed = Vec::new();
-    while let Some(block) = index.get(&end)
-        && !passed.contains(block)
-    {
-        passed.push(*block);
-        end = match blocks[*block].stmts.as_slice() {
+/// Where control goes from the start of each block, past blocks that only jump or are
+/// empty. A circle of such blocks ends where it is entered.
+pub struct JumpEnds(FxHashMap<u64, u64>);
+
+impl JumpEnds {
+    pub fn new(blocks: &[Block], index: &FxHashMap<u64, usize>) -> JumpEnds {
+        let next = |block: usize| match blocks[block].stmts.as_slice() {
             [
                 Stmt {
                     kind: StmtKind::Br { target, .. },
                     ..
                 },
-            ] => *target,
-            [] if let Some(next) = blocks.get(block + 1) => next.start,
-            _ => break,
+            ] => Some(*target),
+            [] => blocks.get(block + 1).map(|next| next.start),
+            _ => None,
         };
+        let mut ends: Vec<Option<u64>> = vec![None; blocks.len()];
+        let mut passed: Vec<Option<usize>> = vec![None; blocks.len()];
+        for first in 0..blocks.len() {
+            let mut way: Vec<usize> = Vec::new();
+            let mut block = first;
+            let end = loop {
+                if let Some(end) = ends[block] {
+                    break end;
+                }
+                if let Some(entered) = passed[block] {
+                    for around in &way[entered..] {
+                        ends[*around] = Some(blocks[*around].start);
+                    }
+                    break blocks[block].start;
+                }
+                passed[block] = Some(way.len());
+                way.push(block);
+                let Some(target) = next(block) else {
+                    break blocks[block].start;
+                };
+                let Some(target) = index.get(&target) else {
+                    break target;
+                };
+                block = *target;
+            };
+            for block in way {
+                ends[block].get_or_insert(end);
+            }
+        }
+        JumpEnds(
+            index
+                .iter()
+                .filter_map(|(start, block)| Some((*start, ends[*block]?)))
+                .collect(),
+        )
     }
-    end
+
+    pub fn of(&self, start: u64) -> u64 {
+        self.0.get(&start).copied().unwrap_or(start)
+    }
 }
 
 /// The blocks each block is entered from, in block order, one entry per edge.
@@ -85,6 +121,10 @@ pub struct Cfg {
     /// The calls of each block that unwind into a landing pad, in order.
     /// In [`Cfg::open`], a branch before the last statement of a block is one too.
     pub unwinds: Vec<Vec<Unwind>>,
+    /// The last block of [`Cfg::open`], which is none of the function: where control
+    /// may go anywhere it goes there, and from there to each block. None where no
+    /// such way is.
+    pub anywhere: Option<usize>,
     /// How many of the successors are no landing pads.
     branches: Vec<usize>,
     leaves: Vec<bool>,
@@ -112,10 +152,11 @@ impl Cfg {
         let mut branches = Vec::with_capacity(blocks.len());
         let mut unwinds = Vec::with_capacity(blocks.len());
         let mut leaves = Vec::with_capacity(blocks.len());
+        let anywhere = blocks.len();
+        let mut strays = false;
         for (block, code) in blocks.iter().enumerate() {
             let mut next = Vec::new();
             let mut unwinding = Vec::new();
-            let anywhere = |position| (0..blocks.len()).map(move |pad| Unwind { position, pad });
             let mut outside = matches!(
                 code.stmts.last(),
                 Some(Stmt {
@@ -129,7 +170,10 @@ impl Cfg {
                 if stmt.targets().next().is_some() {
                     early = true;
                     if open {
-                        unwinding.extend(anywhere(position));
+                        unwinding.push(Unwind {
+                            position,
+                            pad: anywhere,
+                        });
                     }
                 }
             }
@@ -143,9 +187,7 @@ impl Cfg {
                 next.push(block + 1);
             }
             if open && outside {
-                next.extend(0..blocks.len());
-                next.sort_unstable();
-                next.dedup();
+                next.push(anywhere);
             }
             outside |= early
                 || matches!(
@@ -164,7 +206,10 @@ impl Cfg {
                         None => {
                             outside = true;
                             if open {
-                                unwinding.extend(anywhere(position));
+                                unwinding.push(Unwind {
+                                    position,
+                                    pad: anywhere,
+                                });
                             }
                         }
                     }
@@ -176,15 +221,23 @@ impl Cfg {
                     next.push(unwind.pad);
                 }
             }
+            strays |= next.contains(&anywhere);
             successors.push(next);
             unwinds.push(unwinding);
             leaves.push(outside);
+        }
+        if strays {
+            branches.push(blocks.len());
+            successors.push((0..blocks.len()).collect());
+            unwinds.push(Vec::new());
+            leaves.push(false);
         }
         Cfg {
             predecessors: predecessors(&successors),
             index,
             successors,
             unwinds,
+            anywhere: strays.then_some(anywhere),
             branches,
             leaves,
             order: OnceCell::new(),
@@ -200,9 +253,9 @@ impl Cfg {
         Cfg::new(blocks, &[])
     }
 
-    /// The edges of [`Cfg::new`], and one to every block from each that may lead
-    /// where none is known: for what must hold wherever such a jump goes. The cases
-    /// a switch does not show are no edges, as in every graph but
+    /// The edges of [`Cfg::new`], and ways through [`Cfg::anywhere`] to every block from
+    /// each that may lead where none is known: for what must hold wherever such a jump
+    /// goes. The cases a switch does not show are no edges, as in every graph but
     /// [`Cfg::with_unknown_cases`]; [`forward`] follows them.
     pub fn open(blocks: &[Block], landing_pads: &LandingPads) -> Cfg {
         Cfg::build(blocks, landing_pads, true)
@@ -338,30 +391,17 @@ impl Cfg {
 
 /// Whether a block with this last statement may run on into the next.
 pub fn runs_on(terminator: Option<&Stmt>) -> bool {
-    !matches!(
-        terminator,
-        Some(
-            Stmt {
-                kind: StmtKind::Br { .. },
-                ..
-            } | Stmt {
-                kind: StmtKind::BrIndirect { .. },
-                ..
-            } | Stmt {
-                kind: StmtKind::Switch { .. },
-                ..
-            } | Stmt {
-                kind: StmtKind::Ret { .. },
-                ..
-            } | Stmt {
-                kind: StmtKind::Trap(_),
-                ..
-            } | Stmt {
-                kind: StmtKind::ExceptionReturn,
-                ..
-            }
+    !terminator.is_some_and(|stmt| {
+        matches!(
+            stmt.kind,
+            StmtKind::Br { .. }
+                | StmtKind::BrIndirect { .. }
+                | StmtKind::Switch { .. }
+                | StmtKind::Ret { .. }
+                | StmtKind::Trap(_)
+                | StmtKind::ExceptionReturn
         )
-    )
+    })
 }
 
 /// The positions in `block` of the statements that may unwind into the landing
@@ -383,7 +423,7 @@ fn unwinding_calls(
                 StmtKind::Unsupported { .. } => true,
                 _ => false,
             };
-            unwinds && unwinds_into(blocks, block, stmt.origin(), sites)
+            unwinds && unwinds_into(blocks, block, stmt.at, sites)
         })
         .map(|(position, _)| position)
 }

@@ -3,7 +3,7 @@
 
 use vlk_arch::arch::RETURN;
 use vlk_ir::ir::visit::statement_writes_register;
-use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
+use vlk_ir::ir::{Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
 use vlk_loader::loader::{Function, Image};
 use vlk_program::program::{Program, Returned, Summary};
 use vlk_types::types::{CType, Param};
@@ -132,23 +132,9 @@ fn sources(blocks: &[Block]) -> Vec<Source<'_>> {
 fn partial<'a>(values: impl Iterator<Item = &'a Expr>) -> Option<u8> {
     let mut width = None;
     for value in values {
-        let Expr::Bin {
-            op: BinOp::Or, lhs, ..
-        } = value
-        else {
-            return None;
-        };
-        let bytes = match lhs.as_ref() {
-            Expr::Bin {
-                op: BinOp::And,
-                lhs: kept,
-                rhs,
-                ..
-            } if matches!(kept.as_ref(), Expr::Reg { index: RETURN, .. }) => match rhs.as_ref() {
-                Expr::Const(0xffff_ffff_ffff_ff00, _) => 1,
-                Expr::Const(0xffff_ffff_ffff_0000, _) => 2,
-                _ => return None,
-            },
+        let bytes = match super::partial_write(value, RETURN)?.0 {
+            0xffff_ffff_ffff_ff00 => 1,
+            0xffff_ffff_ffff_0000 => 2,
             _ => return None,
         };
         if width.replace(bytes).is_some_and(|known| known != bytes) {

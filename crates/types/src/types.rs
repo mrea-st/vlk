@@ -305,6 +305,17 @@ impl CType {
         self.unqualified() == CType::Named("long double".to_owned())
     }
 
+    /// The 128-bit format of IEEE 754, whatever `long double` is on the target.
+    #[must_use]
+    pub fn quad() -> Self {
+        CType::Named("_Float128".to_owned())
+    }
+
+    #[must_use]
+    pub fn is_quad(&self) -> bool {
+        self.unqualified() == Self::quad()
+    }
+
     #[must_use]
     pub fn precision(&self) -> Option<Precision> {
         let CType::Named(name) = self else {
@@ -389,8 +400,7 @@ impl CType {
     }
 
     /// Whether C takes a pointer to this type for a pointer to `target` without a cast:
-    /// to one type but for qualifiers it adds, to or from `void`, or, as compilers do,
-    /// to an integer type that differs only in its sign.
+    /// to one type but for qualifiers it adds, or to or from `void`.
     #[must_use]
     pub fn points_as(&self, target: &CType) -> bool {
         if self == target {
@@ -408,10 +418,7 @@ impl CType {
         if function(&from) || function(&to) {
             return from == to;
         }
-        from == CType::Void
-            || to == CType::Void
-            || from == to
-            || matches!((&from, &to), (CType::Int { bytes, .. }, CType::Int { bytes: other, .. }) if bytes == other)
+        from == CType::Void || to == CType::Void || from == to
     }
 
     #[must_use]
@@ -490,16 +497,34 @@ impl CType {
         }
     }
 
+    /// The bytes of a scalar of this type on a target whose pointers have `pointer`.
     #[must_use]
-    pub fn pointee_size(&self) -> Option<u8> {
+    pub fn size(&self, pointer: u8) -> Option<u8> {
+        match self {
+            CType::Int { bytes, .. } => Some(*bytes),
+            CType::Pointer(_) => Some(pointer),
+            CType::Named(name) if pointer == 4 => scalar_size(name, DataModel::ILP32),
+            CType::Named(name) => scalar_size(name, DataModel::LP64),
+            CType::Void | CType::Array(_) | CType::Function { .. } => None,
+        }
+    }
+
+    /// The bytes C moves a pointer of this type by for each element, on a target whose
+    /// pointers have `pointer`. Code of a 32-bit target is compiled for 64 bits too, so
+    /// there it is only known of elements that have one size on both.
+    #[must_use]
+    pub fn pointee_size(&self, pointer: u8) -> Option<u8> {
         let CType::Pointer(target) = self else {
             return None;
         };
-        match target.as_ref() {
-            CType::Int { bytes, .. } => Some(*bytes),
-            CType::Named(name) => scalar_size(name, DataModel::LP64),
-            _ => None,
-        }
+        target
+            .size(pointer)
+            .filter(|size| pointer == 8 || target.size(8) == Some(*size))
+    }
+
+    #[must_use]
+    pub fn points_to_bytes(&self) -> bool {
+        self.pointee_size(8) == Some(1)
     }
 
     pub fn pointee_struct(&self) -> Option<&str> {
@@ -787,6 +812,7 @@ impl Definition {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Member {
+    /// Its tag.
     pub structure: String,
     pub offset: i64,
     pub name: String,

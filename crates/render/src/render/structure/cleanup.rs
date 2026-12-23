@@ -1,7 +1,7 @@
 mod returns;
 mod switch;
 
-pub(crate) use returns::return_known_constants;
+pub(crate) use returns::{drop_unread_constants, return_known_constants};
 pub(crate) use switch::absorb_equalities;
 pub(crate) use switch::order_switch_cases;
 pub(crate) use switch::share_switch_tails;
@@ -431,17 +431,7 @@ pub(crate) fn prune_unreachable(nodes: &mut Vec<Node>) {
             if !reachable {
                 return false;
             }
-            if matches!(
-                &stmt.kind,
-                StmtKind::Br { .. }
-                    | StmtKind::BrIndirect { .. }
-                    | StmtKind::Switch { .. }
-                    | StmtKind::Ret { .. }
-                    | StmtKind::Trap(_)
-                    | StmtKind::ExceptionReturn
-            ) {
-                reachable = false;
-            }
+            reachable = vlk_ir::ir::cfg::runs_on(Some(stmt));
             true
         }
         Node::Label(_) => {
@@ -824,14 +814,25 @@ pub(super) fn prune_plain_labels(nodes: &mut Vec<Node>, entries: &FxHashSet<u64>
 /// After a test that leaves unless `n >= 1`, `i = 0; do { ...; i += 1; } while (i != n);`
 /// runs as `while (i < n)`. The body may change neither `i` nor `n` but at its last step.
 pub(crate) fn undo_loop_inversion(nodes: &mut Vec<Node>) {
-    invert_loops(nodes, &FxHashSet::default());
+    let jumps = node::jumps(nodes);
+    invert_loops(nodes, &FxHashSet::default(), &jumps);
+}
+
+/// Whether a jump from elsewhere goes to a label in `nodes`.
+fn entered(nodes: &[Node], jumps: &FxHashMap<u64, usize>) -> bool {
+    let own = node::jumps(nodes);
+    node::any(
+        nodes,
+        &|node| matches!(node, Node::Label(label) if own.get(label) != jumps.get(label)),
+    )
 }
 
 /// A register as a comparison reads it: how many of its bits, and at which width.
 type Compared = (u16, u8, u8);
 
-/// The same, with `known` the registers an enclosing test leaves at least one.
-fn invert_loops(nodes: &mut Vec<Node>, known: &FxHashSet<Compared>) {
+/// The same, with `known` the registers an enclosing test leaves at least one, and `jumps`
+/// how many go to each label of the function.
+fn invert_loops(nodes: &mut Vec<Node>, known: &FxHashSet<Compared>, jumps: &FxHashMap<u64, usize>) {
     use vlk_ir::ir::{BinOp, Cond};
     let register = |expr: &Expr| match expr {
         Expr::Reg { index, .. } => Some(*index),
@@ -871,7 +872,7 @@ fn invert_loops(nodes: &mut Vec<Node>, known: &FxHashSet<Compared>) {
             }
         }
         for child in nodes[index].bodies_mut() {
-            invert_loops(child, &kept);
+            invert_loops(child, &kept, jumps);
         }
         let before = std::mem::replace(&mut known, kept);
         // What a test that leaves here guarantees holds for what follows.
@@ -930,7 +931,7 @@ fn invert_loops(nodes: &mut Vec<Node>, known: &FxHashSet<Compared>) {
             continue;
         };
         let written = writes(rest);
-        if written.contains(&counter) || written.contains(&limit) {
+        if written.contains(&counter) || written.contains(&limit) || entered(body, jumps) {
             index += 1;
             continue;
         }

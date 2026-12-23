@@ -320,6 +320,47 @@ fn missing_solver_only_affects_symbolic_operations() {
     assert!(output.status.success(), "{output:?}");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_solver_that_ends_between_two_queries_is_an_error() {
+    let path = fixtures().join("x86_64-O0.elf");
+    let solver = "sh -c 'while read -r line; do case $line in *check-sat*) break;; esac; done; \
+                  exec <&-; echo sat; exec sleep 60'";
+    let command = |arguments: &[&str]| {
+        let mut command = common::command_line();
+        command.env("VLK_SOLVER", solver).args(arguments);
+        command
+    };
+    let explored = command(&["--explore", "password", "--find", "0x1"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert_eq!(explored.status.code(), Some(1), "{explored:?}");
+    let error = String::from_utf8_lossy(&explored.stderr);
+    assert!(error.contains("writing to solver"), "{error}");
+
+    let mut server = command(&["--serve"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let code = format!("vlk.open({}).symbolic('password').constant(1)", json!(path));
+    let mut input = server.stdin.take().unwrap();
+    for request in [
+        json!({"id": 0, "code": code}),
+        json!({"id": 1, "code": "'here'"}),
+    ] {
+        std::io::Write::write_all(&mut input, format!("{request}\n").as_bytes()).unwrap();
+    }
+    drop(input);
+    let output = server.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let answers = String::from_utf8_lossy(&output.stdout);
+    let answers: Vec<&str> = answers.lines().collect();
+    assert!(answers[0].contains("writing to solver"), "{answers:?}");
+    assert!(answers[1].contains("here"), "{answers:?}");
+}
+
 #[test]
 fn nested_expressions_preserve_intermediate_values_and_widths() {
     if !solver_available() {

@@ -498,7 +498,9 @@ pub fn text(instruction: &Instruction, pc: u64, wide: bool) -> String {
             instruction.field_written()
         ),
         Op::MoveFromFloatStatus => format!("mffs{dot} {rt}"),
-        Op::MoveToFloatStatus => format!("mtfsf{dot} {}, {rb}", (word >> 17) & 255),
+        Op::MoveToFloatStatus => {
+            format!("mtfsf{dot} {}, {rb}", instruction.float_status_mask())
+        }
         Op::MoveToFloatStatusBit { set } => {
             format!("mtfsb{}{dot} {rt}", if set { 1 } else { 0 })
         }

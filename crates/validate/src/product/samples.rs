@@ -5,6 +5,7 @@
 use rustc_hash::FxHashMap;
 use std::collections::{BTreeMap, BTreeSet};
 
+use vlk_base::random;
 use vlk_ir::ir::semantics::{case_taken, faults, fold, holds, mask, scalar, sign_extend};
 use vlk_ir::ir::visit::reads_memory;
 use vlk_ir::ir::{Block, Expr, Operation, RegRef, Stmt, StmtKind};
@@ -191,15 +192,9 @@ fn applies_undefined(expr: &Expr) -> bool {
 
 /// A value that `parts` fix: the same wherever they are the same.
 fn chosen(parts: &[u64]) -> u64 {
-    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
-    for &part in parts {
-        state = (state ^ part).wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        state = z ^ (z >> 31);
-    }
-    state
+    parts.iter().fold(random::GAMMA, |state, part| {
+        random::next(&mut (state ^ part))
+    })
 }
 
 #[derive(Clone)]
@@ -824,8 +819,7 @@ fn overlapping(application: &Application) -> Vec<State> {
 pub(super) fn pointers(application: &Application) -> Vec<u16> {
     let blocks = &application.before;
     let sp = application.stack_entries.0;
-    let successors = vlk_ir::ir::cfg::Cfg::normal(blocks).successors;
-    let live = super::candidates::live(blocks, &successors);
+    let live = super::candidates::live(blocks, &vlk_ir::ir::cfg::Cfg::normal(blocks));
     let Some(mut entered) = live.into_iter().next() else {
         return Vec::new();
     };

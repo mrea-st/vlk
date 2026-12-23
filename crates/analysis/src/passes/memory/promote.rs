@@ -107,7 +107,7 @@ fn slots(ir: &FunctionIr, frame: &Frame) -> Vec<Slot> {
         .copied()
         .filter(|&(at, bytes)| {
             matches!(bytes, 1 | 2 | 4 | 8)
-                && super::private_slot(at.offset, bytes, spills)
+                && super::private_place(at, bytes, spills)
                 && !pointed(at)
                 && !volatile.hold(at, bytes)
                 && machine

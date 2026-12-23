@@ -151,7 +151,7 @@ fn compare(object: &Path, divisions: &[Division]) -> Vec<String> {
         .collect();
     let addresses: Vec<u64> = functions.iter().map(|(address, _)| *address).collect();
     let units: Vec<_> = binary
-        .decompile_program(&addresses, None)
+        .decompile_many(&addresses, None)
         .expect("the functions are printed")
         .into_iter()
         .zip(&functions)
@@ -334,7 +334,7 @@ fn a_narrow_dividend_is_divided_only_where_it_is_declared() {
             .expect("the function is found")
             .addr;
         let printed = binary
-            .decompile_program(&[address], None)
+            .decompile_many(&[address], None)
             .expect("the function is printed")
             .remove(0)
             .unwrap_or_else(|error| panic!("{error}"))

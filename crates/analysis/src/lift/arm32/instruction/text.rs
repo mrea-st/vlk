@@ -162,7 +162,6 @@ fn status_fields(saved: bool, fields: u8) -> String {
     }
 }
 
-/// The special registers of the M profile.
 /// The name of a special register of the M profile.
 pub(super) fn system_register(number: u8) -> Option<&'static str> {
     Some(match number {

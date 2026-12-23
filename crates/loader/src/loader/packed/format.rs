@@ -52,6 +52,12 @@ impl Checksum {
     }
 }
 
+pub(in crate::loader) fn adler32(bytes: &[u8]) -> u32 {
+    let mut checksum = Checksum::new();
+    checksum.update(bytes);
+    checksum.value() as u32
+}
+
 #[cfg(kani)]
 mod proofs {
     use super::*;

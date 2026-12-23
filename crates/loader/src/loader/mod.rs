@@ -45,7 +45,7 @@ pub use input::{ByteOrder, RawArchitecture, RawOptions};
 #[cfg(kani)]
 pub(crate) use load::MAX_EXPORTS;
 pub(crate) use load::limited_exports;
-pub use load::{debug_path, isa_of, load, load_unpacked};
+pub use load::{Input, debug_path, isa_of, load, load_input, load_unpacked};
 #[cfg(test)]
 pub(crate) use load::{load_file, named};
 pub use sections::Sections;

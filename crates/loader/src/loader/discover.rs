@@ -161,10 +161,8 @@ pub fn direct_calls(image: &mut super::Image, decode: &dyn Decode) {
                 .vaddr
                 .saturating_add(section.size)
                 .min(section_starts.get(next).copied().unwrap_or(u64::MAX));
-            let available = section.file_size.saturating_sub(address - section.vaddr);
-            let contiguous = image.read_vaddr(address, available);
-            let Some(bytes) = contiguous.or_else(|| image.read_vaddr(address, available.min(15)))
-            else {
+            let whole = image.bytes_from(address, u64::MAX);
+            let Some(bytes) = whole.or_else(|| image.bytes_from(address, 15)) else {
                 continue;
             };
             let mut at = address;
@@ -188,11 +186,7 @@ pub fn direct_calls(image: &mut super::Image, decode: &dyn Decode) {
                 match step.transfer {
                     Transfer::Call(target) => {
                         let target = relocated(image, at, target);
-                        if target != step.next
-                            && image
-                                .section_at(target)
-                                .is_some_and(|section| section.executable)
-                        {
+                        if target != step.next && image.is_code(target) {
                             called.insert(target);
                         }
                     }
@@ -204,7 +198,7 @@ pub fn direct_calls(image: &mut super::Image, decode: &dyn Decode) {
                     Transfer::Return | Transfer::IndirectJump | Transfer::Fault => break,
                     Transfer::Next | Transfer::Stop => {}
                 }
-                if contiguous.is_none() {
+                if whole.is_none() {
                     pending.push(step.next);
                     break;
                 }
@@ -236,20 +230,9 @@ fn relocated(image: &super::Image, address: u64, target: u64) -> u64 {
 /// Names the function at `address` as the program's `main`. Where it was unknown, the
 /// functions reached only through it are added too.
 pub fn add_main(image: &mut super::Image, address: u64, scan: Option<&'static dyn Scan>) {
-    let start = super::load::physical(address, image.isa == vlk_base::target::Isa::Arm32);
-    if !image
-        .section_at(start)
-        .is_some_and(|section| section.executable)
-    {
+    let Some(start) = image.code_start(address) else {
         return;
-    }
-    if image.isa == vlk_base::target::Isa::Arm32 {
-        image.arm_modes.entry(start).or_insert(if address & 1 == 0 {
-            super::ArmMode::Arm
-        } else {
-            super::ArmMode::Thumb
-        });
-    }
+    };
     let known = image.functions.contains_key(&start);
     if !known && image.fragment_at(start).is_none() {
         let extents = Extents::new(image.functions.values());

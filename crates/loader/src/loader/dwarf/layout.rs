@@ -1,9 +1,10 @@
 use super::aggregates::parts;
 use super::{
-    Types, attribute, byte_count, member_offset, plausible_type, type_name, type_of,
-    untagged_aggregate,
+    Types, aggregate_keyword, attribute, byte_count, is_alias, member_offset, plausible_type,
+    type_name, type_of, untagged_aggregate,
 };
 use crate::loader::aggregates::{Aggregate, Padding, laid_out};
+use crate::loader::language::Language;
 use gimli::{AttributeValue, Dwarf, EndianSlice, RunTimeEndian, Unit};
 use vlk_types::types::abi::{LayoutField, LayoutKind, TypeLayout};
 use vlk_types::types::{AbiIssue, Precision};
@@ -17,16 +18,10 @@ pub(super) fn plain_function(
     let mut entries = unit.entries();
     let dfs = entries.next_dfs().map_err(|_| AbiIssue::UnknownLayout)?;
     let root = dfs.ok_or(AbiIssue::UnknownLayout)?;
-    if !matches!(
-        attribute(root, gimli::DW_AT_language),
-        Some(AttributeValue::Language(
-            gimli::DW_LANG_C
-                | gimli::DW_LANG_C89
-                | gimli::DW_LANG_C99
-                | gimli::DW_LANG_C11
-                | gimli::DW_LANG_C17
-        ))
-    ) {
+    let Some(AttributeValue::Language(language)) = attribute(root, gimli::DW_AT_language) else {
+        return Err(AbiIssue::UnsupportedProfile);
+    };
+    if Language::from_dwarf(language) != Language::C {
         return Err(AbiIssue::UnsupportedProfile);
     }
     match attribute(function, gimli::DW_AT_calling_convention) {
@@ -62,14 +57,7 @@ pub fn read(
     let entry = unit.entry(offset)?;
     let explicit_alignment = alignment(attribute(&entry, gimli::DW_AT_alignment))?;
     let byte_size = attribute(&entry, gimli::DW_AT_byte_size).and_then(byte_count);
-    if matches!(
-        entry.tag(),
-        gimli::DW_TAG_typedef
-            | gimli::DW_TAG_const_type
-            | gimli::DW_TAG_volatile_type
-            | gimli::DW_TAG_restrict_type
-            | gimli::DW_TAG_atomic_type
-    ) {
+    if is_alias(entry.tag()) {
         let target = type_offset(&entry)?;
         let mut layout = read(unit, target, depth - 1)?;
         if explicit_alignment.is_some() {
@@ -97,6 +85,7 @@ pub fn read(
                 Some(AttributeValue::Encoding(gimli::DW_ATE_float)) => match size {
                     4 => LayoutKind::Float(Precision::Single),
                     8 => LayoutKind::Float(Precision::Double),
+                    16 if unit.quad => LayoutKind::LongDouble,
                     _ => return Err(AbiIssue::UnsupportedType),
                 },
                 _ => return Err(AbiIssue::UnsupportedType),
@@ -118,7 +107,7 @@ pub fn read(
             return Ok(layout);
         }
         gimli::DW_TAG_array_type => array_layout(unit, offset, &entry, byte_size, depth)?,
-        gimli::DW_TAG_structure_type | gimli::DW_TAG_union_type | gimli::DW_TAG_class_type => {
+        tag if aggregate_keyword(tag).is_some() => {
             aggregate_layout(unit, offset, &entry, byte_size, depth)?
         }
         _ => return Err(AbiIssue::UnsupportedType),
@@ -315,11 +304,7 @@ pub(super) fn declaration(
             let ty = type_name(dwarf, unit, offset, depth)?;
             Some(format!("{};", ty.declaration(name)))
         }
-        gimli::DW_TAG_typedef
-        | gimli::DW_TAG_const_type
-        | gimli::DW_TAG_volatile_type
-        | gimli::DW_TAG_restrict_type
-        | gimli::DW_TAG_atomic_type => {
+        tag if is_alias(tag) => {
             let text = declaration(dwarf, unit, target?, name, depth - 1)?;
             let ty = type_name(dwarf, unit, offset, depth)?;
             Some(crate::loader::qualifiers::member(text, &ty))
@@ -353,16 +338,12 @@ pub(super) fn generated(
     let original = vlk_types::types::abi::canonical(&member_layout)?;
     let entry = unit.entry(offset)?;
     match entry.tag() {
-        gimli::DW_TAG_typedef
-        | gimli::DW_TAG_const_type
-        | gimli::DW_TAG_volatile_type
-        | gimli::DW_TAG_restrict_type
-        | gimli::DW_TAG_atomic_type => {
+        tag if is_alias(tag) => {
             let target = type_offset(&entry)?;
             generated(dwarf, unit, target, padding, depth - 1)
         }
         gimli::DW_TAG_array_type => generated_array(dwarf, unit, offset, &entry, padding, depth),
-        gimli::DW_TAG_structure_type | gimli::DW_TAG_union_type => {
+        tag if aggregate_keyword(tag).is_some() => {
             let aggregate = Aggregate {
                 union: entry.tag() == gimli::DW_TAG_union_type,
                 size: original.size,

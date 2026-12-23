@@ -129,19 +129,31 @@ fn origin(expr: &Expr, state: &Derived) -> Option<Option<i64>> {
     )
 }
 
+/// Whether `expr` may hold the address. What it loads does not: the address
+/// is never stored.
 fn contains_origin(expr: &Expr, state: &Derived) -> bool {
-    vlk_ir::ir::visit::reads_any(expr, |register| state.contains_key(&register))
+    match expr {
+        Expr::Load { .. } => false,
+        Expr::Reg { index, .. } => state.contains_key(index),
+        _ => vlk_ir::ir::visit::children(expr)
+            .into_iter()
+            .any(|child| contains_origin(child, state)),
+    }
 }
 
 /// What a function returning a structure in memory its caller provides does
 /// with that memory: the register the address arrives in, how many bytes
-/// past it the function itself reads or writes, and the calls it passes the
-/// address to, with the argument and the offset it passes.
+/// past it the function itself or a library function it calls reads or writes,
+/// and the other calls it passes the address to, with the argument and the
+/// offset it passes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResultMemory {
     pub register: u16,
     pub extent: u64,
     pub passed: Vec<(u64, usize, i64)>,
+    /// Whether it also passes the address where the callee, the argument or
+    /// the offset is not known.
+    pub open: bool,
 }
 
 /// The result memory of `ir`, an `AArch64` function that takes the address
@@ -153,6 +165,15 @@ pub fn result_memory(
     ir: &FunctionIr,
     written: &dyn Fn(&Stmt, usize) -> Option<u64>,
 ) -> Option<ResultMemory> {
+    memory_through(ir, ir.convention.indirect_result()?, written)
+}
+
+/// The same for the memory whose address `ir` is given in `register`.
+fn memory_through(
+    ir: &FunctionIr,
+    register: u16,
+    written: &dyn Fn(&Stmt, usize) -> Option<u64>,
+) -> Option<ResultMemory> {
     use vlk_ir::ir::cfg;
     if ir.isa != vlk_base::target::Isa::AArch64
         || !ir.stack_params.is_empty()
@@ -161,14 +182,13 @@ pub fn result_memory(
     {
         return None;
     }
-    let register = ir.convention.indirect_result()?;
     if !ir.params.iter().any(|param| param.index == register) {
         return None;
     }
     let reloaded = read_from_register(ir, register);
     let ir = reloaded.as_ref().unwrap_or(ir);
     let mut analysis = cfg::analysis(
-        |state: &mut Derived, _, stmt| derive(stmt, state),
+        |state: &mut Derived, _, stmt| derive(ir, stmt, state),
         |known, other| {
             let before = known.clone();
             for (key, value) in other {
@@ -192,6 +212,7 @@ pub fn result_memory(
     );
     let mut extent = 0u64;
     let mut passed = Vec::new();
+    let mut open = false;
     let mut reach = |offset: i64, bytes: u64| -> Option<()> {
         let end = u64::try_from(offset).ok()?.checked_add(bytes)?;
         extent = extent.max(end);
@@ -226,31 +247,36 @@ pub fn result_memory(
                     ..
                 }) => {
                     for (position, arg) in args.iter().enumerate() {
-                        let Some(offset) = origin(arg, &state) else {
-                            continue;
-                        };
-                        if let Some(offset) = offset {
-                            if let Some(bytes) = written(stmt, position) {
-                                reach(offset, bytes)?;
-                            }
-                            if let Some(target) = target {
+                        match (origin(arg, &state), written(stmt, position), target) {
+                            (None, ..) => open |= contains_origin(arg, &state),
+                            (Some(_), Some(0), _) => {}
+                            (Some(Some(offset)), Some(bytes), _) => reach(offset, bytes)?,
+                            (Some(Some(offset)), None, Some(target)) => {
                                 passed.push((*target, position, offset));
                             }
+                            (Some(_), ..) => open = true,
                         }
                     }
+                }
+                StmtKind::Call(Call { args: None, .. }) => {
+                    open |= stmt
+                        .unnamed_call_reads()
+                        .iter()
+                        .any(|register| state.contains_key(register));
                 }
                 _ => {}
             }
             for operand in stmt.operands() {
                 loads(operand, &state, &mut reach)?;
             }
-            derive(stmt, &mut state);
+            derive(ir, stmt, &mut state);
         }
     }
     Some(ResultMemory {
         register,
         extent,
         passed,
+        open,
     })
 }
 
@@ -314,20 +340,30 @@ fn loads(
 
 /// Carries what derives from the result address through `stmt`: a value
 /// computed from it derives from it, and a call given it, among the argument
-/// registers where its arguments are unknown, may return it.
-fn derive(stmt: &Stmt, state: &mut Derived) {
+/// registers where its arguments are unknown, may return it. A callee given it for
+/// its own result returns that result there, and nothing in a register.
+fn derive(ir: &FunctionIr, stmt: &Stmt, state: &mut Derived) {
+    let returnable = |call: &Call| {
+        let result = usize::from(
+            call.target
+                .and_then(|target| ir.callee(target))
+                .is_some_and(|callee| callee.result_address),
+        );
+        let args = call.args.as_deref().unwrap_or_default();
+        call.through
+            .iter()
+            .chain(&args[..args.len().saturating_sub(result)])
+            .any(|arg| contains_origin(arg, state))
+    };
     let derived = match &stmt.kind {
         StmtKind::Assign { dest, value, .. } => match origin(value, state) {
             Some(offset) if dest.width == 64 => Some(vec![(dest.index, offset)]),
             _ if contains_origin(value, state) => Some(vec![(dest.index, None)]),
             _ => None,
         },
-        StmtKind::Call(Call { args, through, .. })
-            if through
-                .iter()
-                .chain(args.iter().flatten())
-                .any(|arg| contains_origin(arg, state))
-                || (args.is_none()
+        StmtKind::Call(call)
+            if returnable(call)
+                || (call.args.is_none()
                     && stmt
                         .unnamed_call_reads()
                         .iter()
@@ -412,78 +448,187 @@ pub fn result_reads(ir: &FunctionIr, calls: &dyn Fn(&Stmt) -> bool, from: u64) -
     most
 }
 
+/// The most bytes the result of the calls that `calls` picks can take in the
+/// frame of their function: those from its place to the next saved register, or
+/// to the end of the frame. None where the function puts anything else there,
+/// which could as well be a part of the result it sets itself.
+fn result_room(ir: &FunctionIr, calls: &dyn Fn(&Stmt) -> bool) -> Option<u64> {
+    fn unplaced(expr: &Expr, known: &dyn Fn(&Expr) -> bool) -> bool {
+        !known(expr)
+            && vlk_ir::ir::visit::children(expr)
+                .into_iter()
+                .any(|child| match expr {
+                    Expr::Load { .. } => unplaced(child, known),
+                    _ => known(child) || unplaced(child, known),
+                })
+    }
+    let mut results = Vec::new();
+    let mut others = Vec::new();
+    let mut unknown = false;
+    Frame::of(ir).visit(&ir.blocks, |state, _, stmt| {
+        let known = |expr: &Expr| state.stack(expr).is_some();
+        unknown |= stmt
+            .operands()
+            .into_iter()
+            .any(|operand| unplaced(operand, &known));
+        match &stmt.kind {
+            StmtKind::Call(Call {
+                args: Some(args), ..
+            }) => {
+                let result = args.len().checked_sub(1).filter(|_| calls(stmt));
+                for (position, arg) in args.iter().enumerate() {
+                    match state.stack(arg) {
+                        Some(start) if Some(position) == result => results.push(start),
+                        Some(start) => others.push(start),
+                        None => unknown |= Some(position) == result,
+                    }
+                }
+            }
+            StmtKind::Store { addr, value, .. } => {
+                others.extend(state.stack(addr));
+                others.extend(state.stack(value));
+            }
+            StmtKind::Call(_)
+            | StmtKind::Unsupported { .. }
+            | StmtKind::Machine { .. }
+            | StmtKind::BrIndirect { .. } => unknown = true,
+            _ => {}
+        }
+    });
+    if unknown {
+        return None;
+    }
+    let rooms = results.iter().map(|start| {
+        let saved = ir.saved_slots.iter().filter(|slot| *slot > start).min();
+        let end = saved.copied().unwrap_or(0);
+        let free = !others.iter().any(|other| (start + 1..end).contains(other));
+        free.then(|| u64::try_from(end.checked_sub(*start)?).ok())
+            .flatten()
+    });
+    rooms.collect::<Option<Vec<u64>>>()?.into_iter().min()
+}
+
 /// The most callers whose reads size a result; past them only the callee's
 /// own accesses do, the same in every request.
 pub const READ_CALLERS: usize = 16;
 
-/// Gives each function among `functions` that builds its result in memory
-/// its caller passes in x8 that result as a structure returned by value,
-/// and `root` the declarations of the callees among them it calls. The
-/// structure spans what the callee and the callees it passes the memory on
-/// to reach, and what every caller reads of it that it never writes itself.
-pub fn settle(program: &Program, functions: &mut [crate::analysis::Analysis], root: u64) {
-    let image = program.image();
-    if image.isa != vlk_base::target::Isa::AArch64 {
-        return;
-    }
-    let written = |stmt: &Stmt, position: usize| -> Option<u64> {
-        let StmtKind::Call(Call {
-            target: Some(target),
-            args: Some(args),
-            ..
-        }) = &stmt.kind
-        else {
-            return None;
-        };
-        let (name, _) = crate::lift::pairs32::callee_name(image, *target)?;
-        let buffer = vlk_prototypes::prototypes::effects::lookup(name)?
-            .buffer
-            .as_ref()?;
-        if !buffer.arguments.contains(&position) {
-            return None;
-        }
-        match args.get(buffer.size_argument) {
-            Some(Expr::Const(size, _)) => Some(*size),
-            _ => None,
-        }
+/// How many bytes past the argument at `position` the library function `stmt`
+/// calls writes, or reads and writes, where its declaration tells. One that
+/// only reads them finds there what is written elsewhere.
+fn written(image: &vlk_loader::loader::Image, stmt: &Stmt, position: usize) -> Option<u64> {
+    let StmtKind::Call(Call { target, args, .. }) = &stmt.kind else {
+        return None;
     };
-    let mut memories: std::collections::BTreeMap<u64, ResultMemory> = functions
+    if let Some((name, _)) =
+        target.and_then(|target| crate::lift::pairs32::callee_name(image, target))
+        && let Some(effects) = vlk_prototypes::prototypes::effects::lookup(name)
+        && let Some(buffer) = &effects.buffer
+        && buffer.arguments.contains(&position)
+        && let Some(Expr::Const(size, _)) = args.as_ref()?.get(buffer.size_argument)
+    {
+        return Some(*size);
+    }
+    let prototype = vlk_prototypes::prototypes::called(image, stmt)?;
+    match prototype.params.get(position)? {
+        vlk_types::types::CType::Pointer(pointee) if pointee.is_const() => Some(0),
+        _ => None,
+    }
+}
+
+/// The calls through which `ir` hands on the address it is given in
+/// `register`: each callee, with the position of the argument.
+pub(super) fn handed_on(program: &Program, ir: &FunctionIr, register: u16) -> Vec<(u64, usize)> {
+    let written = |stmt: &Stmt, position: usize| written(program.image(), stmt, position);
+    let memory = memory_through(ir, register, &written);
+    let passed = memory.into_iter().flat_map(|memory| memory.passed);
+    passed
+        .map(|(target, position, _)| (target, position))
+        .collect()
+}
+
+/// The result memory of each function of `bodies` that is given one, spanning also
+/// what the callees reach that it hands the address on to. That of one that hands
+/// it to a callee whose accesses are not known is open, and spans at least as much.
+fn result_memories(
+    bodies: &std::collections::BTreeMap<u64, &FunctionIr>,
+    written: &dyn Fn(&Stmt, usize) -> Option<u64>,
+) -> std::collections::BTreeMap<u64, ResultMemory> {
+    use std::collections::BTreeMap;
+    // The size a declaration gives the result it returns in memory.
+    let declared = |ir: &FunctionIr| {
+        let signature = ir.declared_signature.as_ref()?;
+        let result = signature.abi.as_ref().ok()?.result.as_ref();
+        Some(result.map_or(0, |result| result.size))
+    };
+    let handed = |&(target, position, _): &(u64, usize, i64)| {
+        let param = bodies.get(&target)?.params.get(position)?;
+        Some((target, param.index))
+    };
+    let own: Vec<(u64, u16)> = bodies
         .iter()
-        // A declaration whose values cannot be placed tells nothing here.
-        .filter(|analysis| {
-            let declared = analysis.ir.declared_signature.as_ref();
-            declared.is_none_or(|signature| signature.abi.is_err())
-        })
-        .filter_map(|analysis| Some((analysis.ir.addr, result_memory(&analysis.ir, &written)?)))
+        .filter(|(_, ir)| declared(ir).is_none())
+        .filter_map(|(addr, ir)| Some((*addr, ir.convention.indirect_result()?)))
         .collect();
-    let parameters: std::collections::BTreeMap<u64, usize> = functions
-        .iter()
-        .map(|analysis| (analysis.ir.addr, analysis.ir.params.len()))
+    let mut found: BTreeMap<(u64, u16), Option<ResultMemory>> = BTreeMap::new();
+    let mut pending = own.clone();
+    while let Some(key @ (addr, register)) = pending.pop() {
+        if found.contains_key(&key) {
+            continue;
+        }
+        let memory = bodies.get(&addr).and_then(|ir| {
+            let size = declared(ir).filter(|_| ir.convention.indirect_result() == Some(register));
+            match size {
+                Some(extent) => Some(ResultMemory {
+                    register,
+                    extent,
+                    passed: Vec::new(),
+                    open: false,
+                }),
+                None => memory_through(ir, register, written),
+            }
+        });
+        let passed = memory.iter().flat_map(|memory| &memory.passed);
+        pending.extend(passed.filter_map(handed));
+        found.insert(key, memory);
+    }
+    let mut memories: BTreeMap<(u64, u16), ResultMemory> = found
+        .into_iter()
+        .filter_map(|(key, memory)| Some((key, memory?)))
         .collect();
-    // The memory passed on as a callee's own result spans what the callee's does.
-    for _ in 0..memories.len() {
-        let extents: Vec<(u64, u64)> = memories
+    loop {
+        let unknown: Vec<(u64, u16)> = memories
             .iter()
-            .map(|(addr, memory)| {
-                let reached = memory
-                    .passed
-                    .iter()
-                    .filter_map(|&(target, position, offset)| {
-                        let callee = memories.get(&target)?;
-                        (position + 1 == parameters[&target])
-                            .then(|| callee.extent.checked_add(u64::try_from(offset).ok()?))
-                            .flatten()
+            .filter(|(_, memory)| {
+                !memory.open
+                    && memory.passed.iter().any(|passed| {
+                        handed(passed)
+                            .and_then(|key| memories.get(&key))
+                            .is_none_or(|callee| callee.open)
                     })
-                    .max()
-                    .unwrap_or(0);
-                (*addr, memory.extent.max(reached))
+            })
+            .map(|(key, _)| *key)
+            .collect();
+        if unknown.is_empty() {
+            break;
+        }
+        for key in unknown {
+            memories.get_mut(&key).expect("a known memory").open = true;
+        }
+    }
+    for _ in 0..memories.len() {
+        let extents: Vec<((u64, u16), u64)> = memories
+            .iter()
+            .map(|(key, memory)| {
+                let reached = memory.passed.iter().filter_map(|passed| {
+                    let callee = memories.get(&handed(passed)?)?;
+                    callee.extent.checked_add(u64::try_from(passed.2).ok()?)
+                });
+                (*key, reached.fold(memory.extent, u64::max))
             })
             .collect();
         let mut changed = false;
-        for (addr, extent) in extents {
-            let memory = memories
-                .get_mut(&addr)
-                .expect("a function with result memory");
+        for (key, extent) in extents {
+            let memory = memories.get_mut(&key).expect("a known memory");
             changed |= memory.extent != extent;
             memory.extent = extent;
         }
@@ -491,6 +636,102 @@ pub fn settle(program: &Program, functions: &mut [crate::analysis::Analysis], ro
             break;
         }
     }
+    own.into_iter()
+        .filter_map(|key| Some((key.0, memories.remove(&key)?)))
+        .collect()
+}
+
+/// Gives each function of `memories` that leaves its result to a callee the structure
+/// that callee returns.
+fn lend_structures(
+    functions: &mut [crate::analysis::Analysis],
+    memories: &std::collections::BTreeMap<u64, ResultMemory>,
+) {
+    use vlk_types::types::CType;
+    let known = |ir: &FunctionIr, register: u16| {
+        result_structure(ir, register)
+            .filter(|structure| !structure.fields.is_empty())
+            .map(|structure| structure.name.clone())
+    };
+    loop {
+        let lent: Vec<(usize, u64, u16, String)> = functions
+            .iter()
+            .enumerate()
+            .filter_map(|(at, analysis)| {
+                let memory = memories.get(&analysis.ir.addr)?;
+                if known(&analysis.ir, memory.register).is_some() {
+                    return None;
+                }
+                memory
+                    .passed
+                    .iter()
+                    .find_map(|&(target, position, offset)| {
+                        let callee = &functions
+                            .iter()
+                            .find(|analysis| analysis.ir.addr == target)?
+                            .ir;
+                        let register = memories.get(&target)?.register;
+                        let whole = offset == 0 && callee.params.get(position)?.index == register;
+                        let name = known(callee, register).filter(|_| whole)?;
+                        Some((at, target, memory.register, name))
+                    })
+            })
+            .collect();
+        if lent.is_empty() {
+            return;
+        }
+        for (at, target, register, name) in lent {
+            let callee = &functions
+                .iter()
+                .find(|analysis| analysis.ir.addr == target)
+                .expect("a callee with a structure")
+                .ir;
+            let structures = carried(&callee.structures, &name);
+            let shared: Vec<String> = structures
+                .iter()
+                .map(|structure| structure.name.clone())
+                .filter(|name| callee.shared_structures.contains(name))
+                .collect();
+            let ir = &mut functions[at].ir;
+            for structure in structures {
+                ir.structures.retain(|other| other.name != structure.name);
+                ir.structures.push(vlk_types::types::Structure {
+                    elements: Vec::new(),
+                    ..structure
+                });
+            }
+            ir.shared_structures.extend(shared);
+            let result = ir.params.iter_mut().find(|param| param.index == register);
+            result.expect("the result address").ty =
+                CType::pointer_to(CType::Named(format!("struct {name}")));
+        }
+    }
+}
+
+/// Gives each function among `functions` that builds its result in memory
+/// its caller passes in x8 that result as a structure returned by value,
+/// and `root` the declarations of the callees among them it calls. The
+/// structure spans what the callee and the callees it passes the memory on
+/// to reach, and what every caller reads of it that it never writes itself.
+/// Where the memory is passed to a callee of unknown accesses, it spans what
+/// every caller has room for, and the address stays an argument if that is not
+/// known either.
+pub fn settle(program: &Program, functions: &mut [crate::analysis::Analysis], root: u64) {
+    let image = program.image();
+    if image.isa != vlk_base::target::Isa::AArch64 {
+        return;
+    }
+    let written = |stmt: &Stmt, position: usize| written(image, stmt, position);
+    let bodies = functions
+        .iter()
+        .map(|analysis| (analysis.ir.addr, &analysis.ir))
+        .collect();
+    let memories = result_memories(&bodies, &written);
+    lend_structures(functions, &memories);
+    let parameters: std::collections::BTreeMap<u64, usize> = functions
+        .iter()
+        .map(|analysis| (analysis.ir.addr, analysis.ir.params.len()))
+        .collect();
     let mut sizes = std::collections::BTreeMap::new();
     for (&addr, memory) in &memories {
         let callers = crate::analysis::results::callers(program, addr);
@@ -521,10 +762,28 @@ pub fn settle(program: &Program, functions: &mut [crate::analysis::Analysis], ro
             continue;
         };
         let bytes = memory.extent.max(read).max(structure_end(layout));
-        sizes.insert(
-            addr,
-            (bytes, returned_size(bytes, structure_alignment(layout))),
-        );
+        let alignment = structure_alignment(layout);
+        let mut size = returned_size(bytes, alignment);
+        if memory.open {
+            if callers.is_empty() || callers.len() > READ_CALLERS {
+                continue;
+            }
+            let calls = |stmt: &Stmt| calls_with_result(stmt, addr, parameters[&addr]);
+            let rooms = callers.iter().map(|caller| {
+                let analysis = functions.iter().find(|other| other.ir.addr == *caller)?;
+                result_room(&analysis.ir, &calls)
+            });
+            let Some(room) = rooms
+                .collect::<Option<Vec<u64>>>()
+                .and_then(|rooms| rooms.into_iter().min())
+                .map(|room| room - room % alignment)
+                .filter(|room| *room >= size)
+            else {
+                continue;
+            };
+            size = room;
+        }
+        sizes.insert(addr, (bytes, size));
     }
     for analysis in functions.iter_mut() {
         let ir = &mut analysis.ir;
@@ -710,19 +969,24 @@ fn returned_size(bytes: u64, alignment: u64) -> u64 {
 /// Gives `ir` the structure its result address points at, spanning `size`
 /// bytes, as the type it returns.
 fn return_by_value(ir: &mut FunctionIr, register: u16, size: u64) {
-    let name = result_structure(ir, register)
+    use vlk_types::types::CType;
+    let mut structure = result_structure(ir, register)
         .expect("a result structure")
-        .name
         .clone();
-    let structure = ir
-        .structures
-        .iter_mut()
-        .find(|structure| structure.name == name)
-        .expect("the result structure");
-    if size > structure_end(structure).next_multiple_of(structure_alignment(structure)) {
+    let known = structure.name.clone();
+    if size > structure_end(&structure).next_multiple_of(structure_alignment(&structure)) {
         structure.size = Some(size);
+        // Other functions share the structure without the padding.
+        if ir.shared_structures.contains(&known) {
+            structure.name = format!("{known}_{size:x}");
+            let ty = CType::pointer_to(CType::Named(format!("struct {}", structure.name)));
+            super::shared_structures::point_to(ir, |name| name == known, &ty);
+        } else {
+            ir.structures.retain(|other| other.name != known);
+        }
+        ir.structures.push(structure.clone());
     }
-    ir.ret_type = vlk_types::types::CType::Named(format!("struct {name}"));
+    ir.ret_type = CType::Named(format!("struct {}", structure.name));
 }
 
 /// The declaration a caller gives `callee`: its parameters but the result

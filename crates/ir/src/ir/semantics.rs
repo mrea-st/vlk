@@ -5,7 +5,12 @@ mod exact;
 mod extended;
 mod rounded;
 
-use super::{BinOp, Cond, Expr, ExtendedOp, LaneOp, Operation, Origin, Rounding, StringFunction};
+use extended::Format;
+
+use super::{
+    BinOp, Cond, Estimated, Expr, ExtendedOp, LaneOp, Operation, Origin, RoundedOperation,
+    Rounding, StringFunction,
+};
 use vlk_types::types::Precision;
 
 pub fn mask(bits: u32) -> u64 {
@@ -84,7 +89,7 @@ pub fn width(expr: &Expr) -> u32 {
             Operation::SumLanesLong { bits, .. } => 2 * u32::from(*bits),
             Operation::Crc32 { .. } | Operation::ReciprocalEstimate { .. } => 32,
             Operation::HalfToFloat(precision) => u32::from(precision.bits()),
-            Operation::FloatToHalf(_) | Operation::ExtendTop(_) => 16,
+            Operation::FloatToHalf(_) | Operation::Rounded { .. } | Operation::ExtendTop(_) => 16,
             Operation::Extended(op) => match op {
                 ExtendedOp::Significand(_) | ExtendedOp::IntegerSignificand => 64,
                 ExtendedOp::Top(_) | ExtendedOp::IntegerTop => 16,
@@ -93,7 +98,7 @@ pub fn width(expr: &Expr) -> u32 {
                 | ExtendedOp::Less
                 | ExtendedOp::LessEqual
                 | ExtendedOp::Unordered => 1,
-                ExtendedOp::Relation => 16,
+                ExtendedOp::Relation | ExtendedOp::RemainderStatus { .. } => 16,
             },
             Operation::WideDivide { bits, .. } => u32::from(*bits),
             Operation::SignBits(bits) => 64 / u32::from(*bits),
@@ -285,7 +290,11 @@ pub fn fold(op: Operation, args: &[u64]) -> Option<u64> {
         return None;
     }
     let value = apply(op, args);
-    let nan = match op {
+    let nearest = match op {
+        Operation::Rounded { operation, .. } => operation.nearest(),
+        op => op,
+    };
+    let nan = match nearest {
         Operation::FloatAdd(p)
         | Operation::FloatSub(p)
         | Operation::FloatMul(p)
@@ -293,7 +302,9 @@ pub fn fold(op: Operation, args: &[u64]) -> Option<u64> {
         | Operation::FloatSqrt(p)
         | Operation::FloatRound(p, _)
         | Operation::FloatMulAdd(p)
+        | Operation::FloatScale(p)
         | Operation::FloatExtreme { precision: p, .. }
+        | Operation::ReciprocalStep { precision: p, .. }
         | Operation::FloatConvert { to: p, .. } => match p {
             Precision::Double => f64::from_bits(value).is_nan(),
             Precision::Single => f32::from_bits(value as u32).is_nan(),
@@ -368,11 +379,19 @@ fn lanes(op: LaneOp, bits: u32, a: u64, b: u64) -> u64 {
             LaneOp::Average => ((u128::from(x) + u128::from(y) + 1) >> 1) as u64,
             LaneOp::MulHighSigned => ((i128::from(sx) * i128::from(sy)) >> bits) as u64,
             LaneOp::MulHighUnsigned => ((u128::from(x) * u128::from(y)) >> bits) as u64,
+            LaneOp::MulCarryless => carryless(x, y) as u64,
+            LaneOp::MulHighCarryless => (carryless(x, y) >> bits) as u64,
             LaneOp::PopCount => u64::from(x.count_ones()),
             LaneOp::CountLeadingZeros => u64::from(x.leading_zeros() - (64 - bits)),
         };
         out | (lane & ones) << shift
     })
+}
+
+fn carryless(x: u64, y: u64) -> u128 {
+    (0..64)
+        .filter(|bit| y >> bit & 1 == 1)
+        .fold(0, |product, bit| product ^ u128::from(x) << bit)
 }
 
 fn clamp_signed(value: i64, bits: u32) -> u64 {
@@ -420,7 +439,9 @@ pub fn argument_bits(op: Operation) -> u32 {
         | Operation::FloatAbs(p)
         | Operation::FloatRound(p, _)
         | Operation::FloatMulAdd(p)
+        | Operation::FloatScale(p)
         | Operation::FloatExtreme { precision: p, .. }
+        | Operation::ReciprocalStep { precision: p, .. }
         | Operation::FloatEqual(p)
         | Operation::FloatLess(p)
         | Operation::FloatLessEqual(p)
@@ -591,6 +612,17 @@ pub fn apply(op: Operation, args: &[u64]) -> u64 {
             rounding,
         } => rounded::apply(operation, rounding, args)
             .unwrap_or_else(|| apply(operation.nearest(), args)),
+        Operation::FloatScale(precision) => rounded::apply(
+            RoundedOperation::Scale(precision),
+            Rounding::NearestEven,
+            args,
+        )
+        .unwrap_or_else(|| apply(Operation::FloatAdd(precision), args)),
+        Operation::ReciprocalStep {
+            precision,
+            square_root,
+        } => rounded::reciprocal_step(precision, square_root, args)
+            .unwrap_or_else(|| apply(Operation::FloatAdd(precision), args)),
         Operation::FloatRound(precision, rounding) => match precision {
             Precision::Double => round(double(args[0]), rounding).to_bits(),
             // Rounding a single as a double gives the same integral value.
@@ -817,19 +849,16 @@ pub fn apply(op: Operation, args: &[u64]) -> u64 {
                 .fold(0, |out, lane| out | mask(bits) << (lane * bits))
         }
         Operation::HalfToFloat(precision) => {
-            let value = half_to_double(args[0] as u16);
-            match precision {
-                Precision::Double => value,
-                Precision::Single => u64::from(narrow_exactly(value)),
-            }
+            extended::convert(args[0], Format::HALF, precision, Rounding::NearestEven)
         }
-        Operation::FloatToHalf(precision) => u64::from(double_to_half(match precision {
-            Precision::Double => args[0],
-            Precision::Single => widen(args[0] as u32),
-        })),
+        Operation::FloatToHalf(precision) => {
+            extended::convert(args[0], precision, Format::HALF, Rounding::NearestEven)
+        }
         Operation::ExtendSignificand { from, quiet } => extended::widen(args[0], from, quiet).0,
         Operation::ExtendTop(precision) => extended::widen(args[0], precision, true).1,
-        Operation::RoundExtended(precision) => extended::narrow(args[0], args[1], precision),
+        Operation::RoundExtended(precision) => {
+            extended::narrow(args[0], args[1], precision, Rounding::NearestEven)
+        }
         Operation::FloatQuiet(precision) => extended::quiet(args[0], precision),
         Operation::Extended(op) => {
             let pair = |at: usize| (args[at], args[at + 1]);
@@ -854,6 +883,9 @@ pub fn apply(op: Operation, args: &[u64]) -> u64 {
                 ExtendedOp::Unordered => {
                     u64::from(extended::arithmetic::unordered(pair(0), pair(2)))
                 }
+                ExtendedOp::RemainderStatus { nearest } => {
+                    extended::arithmetic::remainder_status(pair(0), pair(2), nearest)
+                }
                 ExtendedOp::Relation => {
                     let [greater, less, equal, unordered] = super::RELATIONS;
                     if extended::arithmetic::unordered(pair(0), pair(2)) {
@@ -870,12 +902,12 @@ pub fn apply(op: Operation, args: &[u64]) -> u64 {
         }
         Operation::ReciprocalEstimate {
             square_root,
-            float: false,
+            of: Estimated::Fraction,
         } => u64::from(integer_estimate(args[0] as u32, square_root)),
         Operation::ReciprocalEstimate {
             square_root,
-            float: true,
-        } => u64::from(float_estimate(args[0] as u32, square_root)),
+            of: of @ Estimated::Single { .. },
+        } => u64::from(float_estimate(args[0] as u32, square_root, of)),
         Operation::Aes { round, high } => {
             let state = u128::from(args[0]) | (u128::from(args[1]) << 64);
             let key = u128::from(args[2]) | (u128::from(args[3]) << 64);
@@ -887,79 +919,6 @@ pub fn apply(op: Operation, args: &[u64]) -> u64 {
             }
         }
     }
-}
-
-/// A single as a double, NaNs keeping their payload.
-fn widen(single: u32) -> u64 {
-    let value = f32::from_bits(single);
-    if value.is_nan() {
-        u64::from(single >> 31) << 63 | 0x7ff8_0000_0000_0000 | u64::from(single & 0x3f_ffff) << 29
-    } else {
-        f64::from(value).to_bits()
-    }
-}
-
-/// A double a single holds exactly, NaNs keeping the top of their payload.
-fn narrow_exactly(double: u64) -> u32 {
-    let value = f64::from_bits(double);
-    if value.is_nan() {
-        ((double >> 63) as u32) << 31 | 0x7fc0_0000 | ((double >> 29) as u32 & 0x3f_ffff)
-    } else {
-        (value as f32).to_bits()
-    }
-}
-
-fn half_to_double(half: u16) -> u64 {
-    let sign = u64::from(half >> 15) << 63;
-    let exponent = i32::from((half >> 10) & 31);
-    let fraction = u64::from(half & 0x3ff);
-    match exponent {
-        31 if fraction == 0 => sign | 0x7ff0_0000_0000_0000,
-        31 => sign | 0x7ff8_0000_0000_0000 | (fraction & 0x1ff) << 42,
-        0 => sign | (fraction as f64 * 2f64.powi(-24)).to_bits(),
-        _ => sign | ((exponent - 15 + 1023) as u64) << 52 | fraction << 42,
-    }
-}
-
-/// A double rounded to nearest, ties to even, to half precision.
-fn double_to_half(double: u64) -> u16 {
-    let sign = ((double >> 48) & 0x8000) as u16;
-    let exponent = ((double >> 52) & 0x7ff) as i32;
-    let fraction = double & mask(52);
-    if exponent == 0x7ff {
-        return if fraction == 0 {
-            sign | 0x7c00
-        } else {
-            sign | 0x7e00 | ((fraction >> 42) & 0x1ff) as u16
-        };
-    }
-    if exponent == 0 {
-        return sign;
-    }
-    let power = exponent - 1023;
-    let significand = fraction | 1 << 52;
-    // Halves below 2^-14 are multiples of 2^-24.
-    let dropped = 42 + (-14 - power).max(0);
-    if dropped > 54 {
-        return sign;
-    }
-    let kept = significand >> dropped;
-    let rest = significand & mask(dropped as u32);
-    let half = 1 << (dropped - 1);
-    let rounded = kept + u64::from(rest > half || (rest == half && kept & 1 == 1));
-    if power < -14 {
-        // Rounding up to 2^-10 units gives the smallest normal half.
-        return sign | rounded as u16;
-    }
-    let (rounded, power) = if rounded == 1 << 11 {
-        (1 << 10, power + 1)
-    } else {
-        (rounded, power)
-    };
-    if power > 15 {
-        return sign | 0x7c00;
-    }
-    sign | ((power + 15) as u16) << 10 | (rounded & 0x3ff) as u16
 }
 
 /// The 8-bit estimate, from 256 to 511 for 1 to 511/256, of the reciprocal
@@ -994,39 +953,52 @@ fn integer_estimate(value: u32, square_root: bool) -> u32 {
     }
 }
 
-fn float_estimate(value: u32, square_root: bool) -> u32 {
+fn float_estimate(value: u32, square_root: bool, of: Estimated) -> u32 {
+    let flushed = of == Estimated::Single { flushed: true };
     const DEFAULT_NAN: u32 = 0x7fc0_0000;
+    const QUIET: u32 = 0x40_0000;
+    const FRACTION: u32 = 0x7f_ffff;
     let sign = value & 0x8000_0000;
-    let exponent = (value >> 23) & 255;
-    let fraction = value & 0x7f_ffff;
-    let infinity = 0x7f80_0000;
+    let infinity = sign | 0x7f80_0000;
+    let mut exponent = (value >> 23 & 255) as i32;
+    let mut fraction = value & FRACTION;
     if exponent == 255 && fraction != 0 {
-        return DEFAULT_NAN;
+        return if flushed { DEFAULT_NAN } else { value | QUIET };
     }
-    if exponent == 0 {
-        return sign | infinity;
+    if exponent == 0 && (flushed || fraction == 0) {
+        return infinity;
     }
-    if !square_root {
-        if exponent >= 253 {
-            return sign;
-        }
-        let estimate = estimate(256 | fraction >> 15, false);
-        return sign | (253 - exponent) << 23 | (estimate & 255) << 15;
-    }
-    if sign != 0 {
+    if square_root && sign != 0 {
         return DEFAULT_NAN;
     }
     if exponent == 255 {
-        return 0;
+        return sign;
     }
-    // An even exponent scales the operand to [1/2, 1), an odd one to [1/4, 1/2).
-    let scaled = if exponent & 1 == 0 {
-        256 | fraction >> 15
-    } else {
-        128 | fraction >> 16
-    };
-    let estimate = estimate(scaled, true);
-    ((380 - exponent) / 2) << 23 | (estimate & 255) << 15
+    if exponent == 0 {
+        // The reciprocal of a value below 2^-128 is out of range.
+        if !square_root && fraction < 1 << 21 {
+            return infinity;
+        }
+        let shift = fraction.leading_zeros() - 8;
+        exponent = 1 - shift as i32;
+        fraction = fraction << shift & FRACTION;
+    }
+    if square_root {
+        // An even exponent scales the operand to [1/2, 1), an odd one to [1/4, 1/2).
+        let scaled = if exponent & 1 == 0 {
+            256 | fraction >> 15
+        } else {
+            128 | fraction >> 16
+        };
+        let estimate = estimate(scaled, true);
+        return (((380 - exponent) / 2) as u32) << 23 | (estimate & 255) << 15;
+    }
+    let significand = estimate(256 | fraction >> 15, false) << 15;
+    match 253 - exponent {
+        power @ 1.. => sign | (power as u32) << 23 | significand & FRACTION,
+        _ if flushed => sign,
+        power => sign | significand >> (1 - power),
+    }
 }
 
 /// The AES S-box, or its inverse: each byte's multiplicative inverse in

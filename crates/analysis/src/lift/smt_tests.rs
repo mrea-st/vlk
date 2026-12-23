@@ -258,8 +258,17 @@ fn recovered_operands_and_partial_register_writes_are_equivalent() {
     let mut proofs = Proofs::default();
     for bits in [8, 16, 32, 64] {
         let x = Expr::reg(0, bits);
-        for op in [BinOp::Add, BinOp::Sub] {
-            let written = Expr::bin(op, x.clone(), Expr::reg(1, bits));
+        let kept = Expr::number(vlk_ir::ir::semantics::mask(u32::from(bits)));
+        for (op, masked) in [
+            (BinOp::Add, false),
+            (BinOp::Add, true),
+            (BinOp::Sub, false),
+            (BinOp::Sub, true),
+        ] {
+            let mut written = Expr::bin(op, x.clone(), Expr::reg(1, bits));
+            if masked {
+                written = Expr::bin(BinOp::And, written, kept.clone());
+            }
             let recovered = recover_operand(&x, &written, 0, bits).expect("invertible operand");
             let before = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(x.clone())]);
             let after = FunctionIr::single_block(
@@ -272,14 +281,14 @@ fn recovered_operands_and_partial_register_writes_are_equivalent() {
                         },
                         written,
                     ),
-                    Stmt::ret(Expr::bin(
-                        BinOp::And,
-                        recovered,
-                        Expr::number(vlk_ir::ir::semantics::mask(u32::from(bits))),
-                    )),
+                    Stmt::ret(Expr::bin(BinOp::And, recovered, kept.clone())),
                 ],
             );
-            proofs.function(format!("recover operand/{bits}/{op:?}"), &before, &after);
+            proofs.function(
+                format!("recover operand/{bits}/{op:?}/{masked}"),
+                &before,
+                &after,
+            );
         }
     }
     for (code, bits, offset) in [

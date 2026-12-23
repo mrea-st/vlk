@@ -135,9 +135,13 @@ impl Forward for Stores<'_> {
     }
 
     fn join(&self, known: &mut Vec<Stored>, other: &Vec<Stored>, _: usize) -> bool {
-        let before = known.len();
-        known.retain(|stored| other.contains(stored));
-        known.len() != before
+        let mut changed = false;
+        known.retain_mut(|stored| {
+            let same = other.iter().find(|other| *other == stored);
+            changed |= same.is_none_or(|same| stored.value.join_origins(&same.value));
+            same.is_some()
+        });
+        changed
     }
 
     fn unwind(&mut self, known: &mut Vec<Stored>, at: Place, call: &Stmt) {
@@ -154,7 +158,7 @@ fn unchecked(ir: &mut FunctionIr) {
     {
         return;
     }
-    let cfg = Cfg::with_unknown_cases(ir);
+    let cfg = Cfg::of(ir);
     let frame = Frame::new(&ir.blocks, &cfg, Rules::of(ir));
     let volatile = VolatileSlots::of(ir);
     let mut stores = Stores {

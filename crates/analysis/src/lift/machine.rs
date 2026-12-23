@@ -1,9 +1,10 @@
 use rustc_hash::FxHashSet;
 
 use vlk_base::target::Isa;
-use vlk_ir::ir::visit::{collect_reads, reads_memory, reads_register};
+use vlk_ir::ir::visit::{collect_reads, for_each_write, reads_memory, reads_register, unmasked};
 use vlk_ir::ir::{
-    Block, Cond, Expr, FLAG_OPERANDS, MachineInstruction, Ordering, RegRef, Stmt, StmtKind,
+    Block, Cond, Expr, FLAG_OPERANDS, MachineInstruction, Operation, Ordering, RegRef,
+    ReturnInstruction, Rounding, Stmt, StmtKind,
 };
 
 use vlk_program::program::Program;
@@ -23,8 +24,9 @@ pub(super) trait Machine {
     /// Appends the instruction's statements and reports whether it ends the block.
     fn step(&mut self, instruction: &Self::Instruction, pc: u64) -> bool;
     fn out(&mut self) -> &mut Emitter;
-    /// The bytes of stack arguments a return instruction takes off.
-    fn released(&self, _: &Self::Instruction) -> Option<u16> {
+    /// What a run needs to know of a return instruction; none also where the architecture
+    /// has none but those through the link register.
+    fn returned(&self, _: &Self::Instruction) -> Option<ReturnInstruction> {
         None
     }
     fn is_breakpoint(&self, _: &Self::Instruction) -> bool {
@@ -68,6 +70,9 @@ pub(super) trait Machine {
     ) -> Vec<u64> {
         Vec::new()
     }
+    /// Gives the calls of the function at an address the arguments that only its blocks
+    /// together show.
+    fn place_arguments(&self, _: super::Summaries<'_>, _start: u64, _: &mut [Block]) {}
     /// Looks at all of the function's blocks once they are lifted for analysis.
     fn finish(&self, _: &mut Vec<Block>) {}
     fn rules(&self) -> constants::Rules {
@@ -84,6 +89,18 @@ pub(super) trait Machine {
 /// A word that does not decode, which may change anything.
 pub(super) fn undecodable(pc: u64) -> Stmt {
     Stmt::unsupported(format!("undecodable instruction at 0x{pc:x}"))
+}
+
+/// The statement of an Arm hint; none for one that only advises the processor, such as
+/// `nop`, `bti` and those not allocated.
+pub(super) fn arm_hint(number: u8) -> Option<Stmt> {
+    matches!(number, 1..=5 | 16..=20 | 22).then(|| {
+        Stmt::machine(
+            MachineInstruction::ArmHint { number },
+            Vec::new(),
+            Vec::new(),
+        )
+    })
 }
 
 /// The load or store, of `value`, of an exclusive pair; `output` receives the
@@ -122,7 +139,7 @@ pub(super) fn known<I>(
 }
 
 pub(super) enum Write<'a> {
-    /// A register and, when the register then holds exactly it, the value it receives.
+    /// A register and, where it is known, the value it then holds.
     Register(u16, Option<&'a Expr>),
     Memory,
 }
@@ -136,6 +153,11 @@ pub(super) struct Emitter {
     pub(super) conditional: bool,
     /// The blocks the instruction being lifted adds after its own.
     pub(super) extra: Vec<(Block, carry::Exit)>,
+    /// How the float control register has the instruction being lifted round,
+    /// where that is known.
+    pub(super) rounding: Option<Rounding>,
+    /// Whether a statement was built that rounds in a mode not known.
+    unrounded: std::cell::Cell<bool>,
 }
 
 impl Emitter {
@@ -147,9 +169,39 @@ impl Emitter {
                 pending: flags,
                 ..Default::default()
             },
-            conditional: false,
-            extra: Vec::new(),
+            ..Self::default()
         }
+    }
+
+    /// The mode in force. Where it is not known the statement must go, by
+    /// [`Self::take_unrounded`].
+    pub(super) fn current_rounding(&self) -> Rounding {
+        self.rounding.unwrap_or_else(|| {
+            self.unrounded.set(true);
+            Rounding::NearestEven
+        })
+    }
+
+    /// `op` rounding in the mode in force, if it rounds.
+    pub(super) fn rounded(&self, op: Operation) -> Operation {
+        if op.rounded(Rounding::TowardZero) == op {
+            op
+        } else {
+            op.rounded(self.current_rounding())
+        }
+    }
+
+    /// Takes back the statements from `from` on if one rounds in a mode not
+    /// known, and gives the registers they write.
+    pub(super) fn take_unrounded(&mut self, from: usize) -> Option<Vec<u16>> {
+        if !self.unrounded.take() {
+            return None;
+        }
+        let mut writes = Vec::new();
+        for stmt in self.stmts.drain(from..) {
+            for_each_write(&stmt, |register| writes.push(register));
+        }
+        Some(writes)
     }
 
     /// Ends the block with a branch past the instruction at `pc`, to `next`,
@@ -172,7 +224,7 @@ impl Emitter {
                     kind: StmtKind::Trap(_),
                     ..
                 } | Stmt {
-                    kind: StmtKind::BrIndirect { .. },
+                    kind: StmtKind::Br { .. } | StmtKind::BrIndirect { .. },
                     ..
                 }
             )
@@ -182,7 +234,7 @@ impl Emitter {
         for stmt in &mut stmts {
             if !matches!(&mut stmt.kind, StmtKind::Assign { dest, .. } if vlk_ir::ir::is_temp(dest.index))
             {
-                stmt.set_origin(Some(pc));
+                stmt.at = Some(pc);
             }
         }
         self.extra.push((
@@ -248,6 +300,16 @@ impl Emitter {
             self.set_flags(None);
         }
         self.stmts.push(Stmt::unsupported(note));
+    }
+
+    /// Adds a statement that may write memory and registers without saying what they
+    /// receive, keeping what the pending flags still read of them.
+    pub(super) fn push_writing(&mut self, stmt: Stmt) {
+        self.preserve(Write::Memory);
+        for_each_write(&stmt, |register| {
+            self.preserve(Write::Register(register, None));
+        });
+        self.stmts.push(stmt);
     }
 
     pub(super) fn store(&mut self, addr: Expr, value: Expr, width: u8) {
@@ -334,7 +396,7 @@ impl Emitter {
             if let Write::Register(index, Some(value)) = write
                 && !self.conditional
             {
-                if *operand == *value {
+                if *operand == *value || *operand == *unmasked(value, width.into()) {
                     *operand = Expr::reg(index, width);
                     continue;
                 }
@@ -348,10 +410,10 @@ impl Emitter {
     }
 }
 
-/// `a` from the register that receives `a - b`, `a + b` or `0 - a`, when
-/// `b` does not read that register.
+/// The low `width` bits of `a` from the register that receives `a - b`, `a + b` or
+/// `0 - a`, masked or not, when `b` does not read that register.
 pub(super) fn recover_operand(operand: &Expr, value: &Expr, index: u16, width: u8) -> Option<Expr> {
-    let Expr::Bin { op, lhs, rhs, .. } = value else {
+    let Expr::Bin { op, lhs, rhs, .. } = unmasked(value, width.into()) else {
         return None;
     };
     if *op == vlk_ir::ir::BinOp::Sub

@@ -1,7 +1,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
 
-use vlk_arch::arch::pointer_bytes;
+use vlk_arch::arch::{pointer_bits, pointer_bytes};
 use vlk_ir::ir::frame::Frame;
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_program::program::Program;
@@ -129,11 +129,6 @@ pub(super) fn holds_pointer(width: u8, bits: u8) -> bool {
     width == 64 || width == bits
 }
 
-/// The width in bits of the registers that hold pointers on the target of `ir`.
-fn pointer_bits(ir: &FunctionIr) -> u8 {
-    pointer_bytes(ir.isa) * 8
-}
-
 fn stepped_variables(ir: &FunctionIr) -> FxHashSet<u16> {
     ir.blocks
         .iter()
@@ -152,7 +147,7 @@ fn stepped_variables(ir: &FunctionIr) -> FxHashSet<u16> {
 
 /// The variables that addresses are computed from, and those copied into them.
 fn pointer_variables(ir: &FunctionIr, accesses: &Accesses) -> BTreeSet<u16> {
-    let bits = pointer_bits(ir);
+    let bits = pointer_bits(ir.isa);
     let mut copies: FxHashMap<u16, Vec<u16>> = FxHashMap::default();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         if let StmtKind::Assign {
@@ -188,17 +183,19 @@ fn variable_structures(
 ) {
     let stepped = stepped_variables(ir);
     let mut number = 0;
-    // The layouts named so far, to share a name between equal ones.
-    let mut named: Vec<(String, Layout, Option<u64>)> = Vec::new();
+    let mut layouts = Layouts::default();
+    layouts.read(structures);
+    let mut elements: FxHashSet<u16> = structures
+        .iter()
+        .flat_map(|structure| structure.elements.iter().copied())
+        .collect();
     for variable in pointer_variables(ir, accesses) {
         if stepped.contains(&variable)
             || ir
                 .value_types
                 .get(&variable)
                 .is_some_and(|ty| declared.contains(ty))
-            || structures
-                .iter()
-                .any(|structure| structure.elements.contains(&variable))
+            || elements.contains(&variable)
         {
             continue;
         }
@@ -208,30 +205,23 @@ fn variable_structures(
         let (layout, size) = (pointed.layout, pointed.size);
         let mut holders = pointed.copies;
         holders.push(variable);
-        let known = named
-            .iter()
-            .find(|(_, known, known_size)| known.declares_as(&layout) && *known_size == size)
-            .map(|(name, _, _)| name.clone())
-            // A parameter's structure of the same layout.
-            .or_else(|| declared_as(structures, &layout, size));
-        let name = match known {
-            Some(name) => {
-                let known = structures
-                    .iter_mut()
-                    .find(|known| known.name == name)
-                    .expect("a known structure");
+        elements.extend(holders.iter().copied());
+        let name = match layouts.declared_as(structures, &layout, size) {
+            Some(at) => {
+                let known = &mut structures[at];
                 known.elements.extend(holders.iter().copied());
                 known.elements.sort_unstable();
                 known.elements.dedup();
-                name
+                known.name.clone()
             }
             None => {
                 number += 1;
                 let name = format!("{function}_s{number}");
                 let (structure, inner) = layout.declare(&name, size, holders.clone());
                 structures.extend(inner);
+                layouts.read(structures);
                 structures.push(structure);
-                named.push((name.clone(), layout, size));
+                layouts.0.push(Some(layout));
                 name
             }
         };
@@ -243,15 +233,32 @@ fn variable_structures(
     }
 }
 
-/// The name of the structure of `structures` with the members of `layout` and `size`.
-fn declared_as(structures: &[Structure], layout: &Layout, size: Option<u64>) -> Option<String> {
-    structures
-        .iter()
-        .find(|known| {
+/// The layouts of the structures found so far, in their order.
+#[derive(Default)]
+struct Layouts(Vec<Option<Layout>>);
+
+impl Layouts {
+    /// Reads those of the structures added since the last time.
+    fn read(&mut self, structures: &[Structure]) {
+        let added = &structures[self.0.len()..];
+        self.0
+            .extend(added.iter().map(|known| Layout::of(known, structures)));
+    }
+
+    /// The structure of `structures` with the members of `layout` and `size`.
+    fn declared_as(
+        &self,
+        structures: &[Structure],
+        layout: &Layout,
+        size: Option<u64>,
+    ) -> Option<usize> {
+        structures.iter().zip(&self.0).position(|(known, members)| {
             known.size == size
-                && Layout::of(known, structures).is_some_and(|known| known.declares_as(layout))
+                && members
+                    .as_ref()
+                    .is_some_and(|members| members.declares_as(layout))
         })
-        .map(|known| known.name.clone())
+    }
 }
 
 /// A frame slot that only ever holds a pointer loaded or computed, rather than a
@@ -265,6 +272,8 @@ fn slot_structures(
     structures: &mut Vec<Structure>,
 ) {
     let frame = &accesses.frame;
+    let mut layouts = Layouts::default();
+    layouts.read(structures);
     for (slot, values) in &frame.stored {
         let stepped = || {
             values.iter().any(|value| {
@@ -282,16 +291,20 @@ fn slot_structures(
         let Some(layout) = accesses.slot_layout(*slot, 2) else {
             continue;
         };
-        let name = declared_as(structures, &layout, None).unwrap_or_else(|| {
-            let name = (1..)
-                .map(|number| format!("{function}_s{number}"))
-                .find(|name| !structures.iter().any(|known| known.name == *name))
-                .expect("an unused name");
-            let (structure, inner) = layout.declare(&name, None, Vec::new());
-            structures.extend(inner);
-            structures.push(structure);
-            name
-        });
+        let name = match layouts.declared_as(structures, &layout, None) {
+            Some(at) => structures[at].name.clone(),
+            None => {
+                let name = (1..)
+                    .map(|number| format!("{function}_s{number}"))
+                    .find(|name| !structures.iter().any(|known| known.name == *name))
+                    .expect("an unused name");
+                let (structure, inner) = layout.declare(&name, None, Vec::new());
+                structures.extend(inner);
+                structures.push(structure);
+                layouts.read(structures);
+                name
+            }
+        };
         ir.slot_types.insert(*slot, pointer_to(&name));
     }
 }
@@ -312,7 +325,7 @@ fn only_offset(ir: &FunctionIr, register: u16) -> bool {
                 .all(|child| whole(child, register, bits, false)),
         }
     }
-    let bits = pointer_bits(ir);
+    let bits = pointer_bits(ir.isa);
     ir.blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -328,7 +341,7 @@ pub fn index_constants(ir: &FunctionIr) -> FxHashMap<u16, u64> {
         let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
             continue;
         };
-        let constant = (dest.width == pointer_bits(ir) && vlk_ir::ir::is_temp(dest.index))
+        let constant = (dest.width == pointer_bits(ir.isa) && vlk_ir::ir::is_temp(dest.index))
             .then(|| {
                 let mut terms = Vec::new();
                 vlk_ir::ir::visit::sum_terms(value, false, &mut terms);
@@ -366,6 +379,9 @@ pub(super) struct FrameSlots {
     /// the function writes only count when there is one, as later ones could store
     /// another value of it.
     pub(super) held: BTreeMap<i64, u16>,
+    /// The addresses naming each slot, and the slots that hold each register.
+    addresses: FxHashMap<i64, Vec<Expr>>,
+    holding: FxHashMap<u16, Vec<i64>>,
     /// The width of a pointer in bytes.
     pointer: u8,
 }
@@ -377,6 +393,8 @@ impl FrameSlots {
             places: FxHashMap::default(),
             stored: BTreeMap::new(),
             held: BTreeMap::new(),
+            addresses: FxHashMap::default(),
+            holding: FxHashMap::default(),
             pointer,
         };
         // The writes to the frame as the bytes they cover, with the value of
@@ -473,9 +491,16 @@ impl FrameSlots {
                 }
             }
             if !changed {
-                return slots;
+                break;
             }
         }
+        for (addr, slot) in &slots.places {
+            slots.addresses.entry(*slot).or_default().push(addr.clone());
+        }
+        for (slot, register) in &slots.held {
+            slots.holding.entry(*register).or_default().push(*slot);
+        }
+        slots
     }
 
     /// The slot `value` loads whole.
@@ -490,23 +515,17 @@ impl FrameSlots {
 
     /// The addresses naming `slot`.
     pub(super) fn addresses(&self, slot: i64) -> FxHashSet<&Expr> {
-        self.places
-            .iter()
-            .filter(|(_, place)| **place == slot)
-            .map(|(addr, _)| addr)
-            .collect()
+        self.addresses.get(&slot).into_iter().flatten().collect()
     }
 
     /// The addresses of the slots that only ever hold one of `registers`.
     fn holding(&self, registers: &FxHashSet<u16>) -> FxHashSet<&Expr> {
-        self.places
+        registers
             .iter()
-            .filter(|(_, slot)| {
-                self.held
-                    .get(slot)
-                    .is_some_and(|register| registers.contains(register))
-            })
-            .map(|(addr, _)| addr)
+            .filter_map(|register| self.holding.get(register))
+            .flatten()
+            .filter_map(|slot| self.addresses.get(slot))
+            .flatten()
             .collect()
     }
 }
@@ -639,6 +658,7 @@ struct DeclaredMembers<'ir> {
     /// The structures and unions each holds by value.
     embedded: &'ir [Member],
     defined: FxHashSet<&'ir str>,
+    pointer: u8,
 }
 
 impl<'ir> DeclaredMembers<'ir> {
@@ -658,6 +678,7 @@ impl<'ir> DeclaredMembers<'ir> {
                 .iter()
                 .filter_map(|definition| definition.name.strip_prefix("struct "))
                 .collect(),
+            pointer: pointer_bits(ir.isa) / 8,
         }
     }
 
@@ -700,7 +721,10 @@ impl<'ir> DeclaredMembers<'ir> {
             .get(structure)?
             .iter()
             .find(|member| member.offset == offset)?;
-        (member.ty.pointee_size().is_some_and(|size| size != 0)
+        (member
+            .ty
+            .pointee_size(self.pointer)
+            .is_some_and(|size| size != 0)
             && self.alone(member, |other| std::ptr::eq(other, member)))
         .then(|| member.ty.clone())
     }
@@ -767,18 +791,7 @@ fn whole_elements(term: &Expr, size: u64) -> bool {
     match term {
         _ if size == 1 => true,
         Expr::Const(value, _) => value.is_multiple_of(size),
-        Expr::Bin {
-            op: BinOp::Mul,
-            rhs,
-            ..
-        } => matches!(rhs.as_ref(), Expr::Const(factor, _) if factor.is_multiple_of(size)),
-        Expr::Bin {
-            op: BinOp::Shl,
-            rhs,
-            ..
-        } => matches!(rhs.as_ref(), Expr::Const(shift, _)
-            if *shift < 64 && (1u64 << shift).is_multiple_of(size)),
-        _ => false,
+        _ => vlk_ir::ir::visit::scaled(term).1.is_multiple_of(size),
     }
 }
 
@@ -803,7 +816,7 @@ pub(crate) fn declare_scalar_pointers(ir: &mut FunctionIr, types: &BTreeMap<u16,
     if ir.members.is_empty() {
         return false;
     }
-    let bits = pointer_bits(ir);
+    let bits = pointer_bits(ir.isa);
     let slots = declared_slots(ir);
     let pointers = DeclaredPointers::of(ir, &slots);
     let mut moves: Vec<(u16, Vec<&Expr>)> = Vec::new();
@@ -840,7 +853,7 @@ pub(crate) fn declare_scalar_pointers(ir: &mut FunctionIr, types: &BTreeMap<u16,
     }
     for (variable, terms) in moves {
         if let Some(ty) = held.get_mut(&variable)
-            && let Some(size) = ty.as_ref().and_then(CType::pointee_size)
+            && let Some(size) = ty.as_ref().and_then(|ty| ty.pointee_size(bits / 8))
             && !terms
                 .iter()
                 .all(|term| whole_elements(term, u64::from(size)))
@@ -998,7 +1011,7 @@ fn declared_variables(ir: &FunctionIr, slots: &BTreeMap<i64, CType>) -> FxHashMa
     if slots.is_empty() && ir.members.is_empty() {
         return FxHashMap::default();
     }
-    let bits = pointer_bits(ir);
+    let bits = pointer_bits(ir.isa);
     let mut pointers = DeclaredPointers::of(ir, slots);
     let typed = pointers.variables.clone();
     let definitions = vlk_ir::ir::def_use::Definitions::new(&ir.blocks);

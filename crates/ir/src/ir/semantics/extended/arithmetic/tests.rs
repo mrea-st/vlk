@@ -92,7 +92,10 @@ fn single_operations_agree_with_the_machine() {
             (Sqrt, a.sqrt()),
         ] {
             let (significand, top) = apply(op, wide(a), wide(b));
-            let result = f32::from_bits(super::super::narrow(significand, top, Single) as u32);
+            let result =
+                f32::from_bits(
+                    super::super::narrow(significand, top, Single, Rounding::NearestEven) as u32,
+                );
             assert!(
                 result.to_bits() == expected.to_bits() || result.is_nan() && expected.is_nan(),
                 "{op:?} {a:e} {b:e}: {result:e}, not {expected:e}"
@@ -136,6 +139,135 @@ fn special_values_follow_the_manual() {
         (Sqrt, negated(INFINITY), ZERO, DEFAULT_NAN),
     ] {
         assert_eq!(apply(op, a, b), expected, "{op:?} {a:x?} {b:x?}");
+    }
+}
+
+#[test]
+fn a_number_rounds_to_the_integer_beside_it() {
+    use Rounding::{Down, NearestEven, TowardZero, Up};
+    let (two, three) = ((1 << 63, 0x4000), (3 << 62, 0x4000));
+    let half = (1 << 63, 0x3ffe);
+    let below = (u64::MAX, 0x403d);
+    let odd = ((1 << 63) + 1, 0x403e);
+    for (value, rounding, expected) in [
+        ((5 << 61, 0x4000), NearestEven, two),
+        ((5 << 61, 0x4000), Up, three),
+        ((5 << 61, 0x4000), Down, two),
+        (negated((5 << 61, 0x4000)), Down, negated(three)),
+        (negated(half), NearestEven, negated(ZERO)),
+        (negated(half), Down, negated(ONE)),
+        (negated(half), Up, negated(ZERO)),
+        ((1, 0), Up, ONE),
+        (negated(ZERO), Up, negated(ZERO)),
+        (below, NearestEven, (1 << 63, 0x403e)),
+        (below, TowardZero, (u64::MAX - 1, 0x403d)),
+        (odd, NearestEven, odd),
+        (negated(INFINITY), Up, negated(INFINITY)),
+        ((5 << 61, 0x7fff), Up, (7 << 61, 0x7fff)),
+        ((1, 0x3fff), Up, DEFAULT_NAN),
+    ] {
+        let rounded = arithmetic(ExtendedArithmetic::Round(rounding), &[value.0, value.1]);
+        assert_eq!(rounded, expected, "{rounding:?} {value:x?}");
+    }
+}
+
+/// The remainders and the quotients' low bits are the exact ones, computed with fractions.
+#[test]
+fn a_remainder_leaves_the_low_bits_of_its_quotient() {
+    #[rustfmt::skip]
+    let cases = [
+        (false, (0xa000000000000000, 0x4001), (0xc000000000000000, 0x3fff), (0x8000000000000000, 0x3ffe), 0x4200),
+        (true, (0xa000000000000000, 0x4001), (0xc000000000000000, 0x3fff), (0x8000000000000000, 0x3ffe), 0x4200),
+        (false, (0xa000000000000000, 0xc001), (0xc000000000000000, 0x3fff), (0x8000000000000000, 0xbffe), 0x4200),
+        (true, (0xa000000000000000, 0xc001), (0xc000000000000000, 0x3fff), (0x8000000000000000, 0xbffe), 0x4200),
+        (false, (0xe000000000000000, 0x4001), (0x8000000000000000, 0x4000), (0x8000000000000000, 0x3fff), 0x4200),
+        (true, (0xe000000000000000, 0x4001), (0x8000000000000000, 0x4000), (0x8000000000000000, 0xbfff), 0x100),
+        (false, (0x8000000000000000, 0x3fff), (0xc000000000000000, 0x3fff), (0x8000000000000000, 0x3fff), 0x0),
+        (true, (0x8000000000000000, 0x3fff), (0xc000000000000000, 0x3fff), (0x8000000000000000, 0xbffe), 0x200),
+        (false, (0xe000000000000000, 0x3ffe), (0x8000000000000000, 0x3fff), (0xe000000000000000, 0x3ffe), 0x0),
+        (true, (0xe000000000000000, 0x3ffe), (0x8000000000000000, 0x3fff), (0x8000000000000000, 0xbffc), 0x200),
+        (false, (0x8000000000000000, 0x3ffe), (0x8000000000000000, 0x3fff), (0x8000000000000000, 0x3ffe), 0x0),
+        (true, (0x8000000000000000, 0x3ffe), (0x8000000000000000, 0x3fff), (0x8000000000000000, 0x3ffe), 0x0),
+        (false, (0xc000000000000000, 0xbfff), (0x8000000000000000, 0x3fff), (0x8000000000000000, 0xbffe), 0x200),
+        (true, (0xc000000000000000, 0xbfff), (0x8000000000000000, 0x3fff), (0x8000000000000000, 0x3ffe), 0x4000),
+        (false, (0xffffffffffffffff, 0x403e), (0x8000000000000001, 0x4000), (0x8000000000000004, 0x3fff), 0x4100),
+        (true, (0xffffffffffffffff, 0x403e), (0x8000000000000001, 0x4000), (0xfffffffffffffffc, 0xbffe), 0x4300),
+        (false, (0xffffffffffffffff, 0x403e), (0x8000000000000001, 0x3fff), (0xc000000000000000, 0x3fc1), 0x300),
+        (true, (0xffffffffffffffff, 0x403e), (0x8000000000000001, 0x3fff), (0xc000000000000000, 0x3fc1), 0x300),
+        (false, (0xc90fdaa22168c235, 0x4005), (0xc90fdaa22168c235, 0x3ffd), (0x0, 0x0), 0x0),
+        (true, (0xc90fdaa22168c235, 0x4005), (0xc90fdaa22168c235, 0x3ffd), (0x0, 0x0), 0x0),
+        (false, (0x8000000000000000, 0x4000), (0x8000000000000000, 0xbffe), (0x0, 0x0), 0x100),
+        (true, (0x8000000000000000, 0x4000), (0x8000000000000000, 0xbffe), (0x0, 0x0), 0x100),
+        (false, (0x8000000000000001, 0x5), (0x3, 0x0), (0x200000010, 0x0), 0x400),
+        (true, (0x8000000000000001, 0x5), (0x3, 0x0), (0x200000010, 0x0), 0x400),
+        (false, (0x8000000000000000, 0x3ff0), (0x8000000000000000, 0x3fff), (0x8000000000000000, 0x3ff0), 0x0),
+        (true, (0x8000000000000000, 0x3ff0), (0x8000000000000000, 0x3fff), (0x8000000000000000, 0x3ff0), 0x0),
+    ];
+    for (nearest, a, b, expected, status) in cases {
+        let op = ExtendedArithmetic::PartialRemainder { nearest };
+        assert_eq!(apply(op, a, b), expected, "{nearest} {a:x?} {b:x?}");
+        assert_eq!(
+            remainder_status(a, b, nearest),
+            status,
+            "{nearest} {a:x?} {b:x?}"
+        );
+    }
+    for nearest in [false, true] {
+        let op = ExtendedArithmetic::PartialRemainder { nearest };
+        for (a, b, expected) in [
+            (INFINITY, ONE, DEFAULT_NAN),
+            (ONE, ZERO, DEFAULT_NAN),
+            (negated(ONE), INFINITY, negated(ONE)),
+            (negated(ZERO), ONE, negated(ZERO)),
+        ] {
+            assert_eq!(apply(op, a, b), expected);
+            assert_eq!(remainder_status(a, b, nearest), 0);
+        }
+    }
+}
+
+/// Where the exponents lie far apart, one step leaves a value with the same remainder and
+/// says that it is not reached.
+#[test]
+fn a_remainder_is_reached_in_steps() {
+    let by = (0xc90f_daa2_2168_c235, 0x3fff);
+    let mut left = (0xffff_ffff_ffff_fff1, 0x7ffe);
+    let mut steps = 0;
+    while remainder_status(left, by, false) == 0x400 {
+        let next = apply(
+            ExtendedArithmetic::PartialRemainder { nearest: false },
+            left,
+            by,
+        );
+        assert!(next.1 <= left.1 - 32, "{left:x?} {next:x?}");
+        left = next;
+        steps += 1;
+    }
+    assert!((16_000 / 64..=16_400 / 32).contains(&steps), "{steps}");
+}
+
+#[test]
+fn a_scale_is_exact_but_for_the_rounding_of_small_numbers() {
+    #[rustfmt::skip]
+    let cases = [
+        ((0xa000000000000000, 0x4001), (0xe000000000000000, 0x4000), (0xa000000000000000, 0x4004)),
+        ((0xa000000000000000, 0x4001), (0xe000000000000000, 0xc000), (0xa000000000000000, 0x3ffe)),
+        ((0xa000000000000000, 0x4001), (0xffffffffffffffff, 0x3ffe), (0xa000000000000000, 0x4001)),
+        ((0x8000000000000001, 0x1), (0x8000000000000000, 0xbfff), (0x4000000000000000, 0x0)),
+        ((0x3, 0x0), (0x8000000000000000, 0x4005), (0xc000000000000000, 0x3)),
+        ((0x8000000000000000, 0x7ffe), (0x8000000000000000, 0x3fff), (0x8000000000000000, 0x7fff)),
+        ((0xc000000000000001, 0xbfff), (0x807c000000000000, 0xc00d), (0x1, 0x8000)),
+        ((0x8000000000000000, 0x3fff), (0x8000000000000000, 0x4020), (0x8000000000000000, 0x7fff)),
+        ((0x8000000000000000, 0xbfff), (0x8000000000000000, 0xc020), (0x0, 0x8000)),
+        (ONE, INFINITY, INFINITY),
+        (negated(ONE), negated(INFINITY), negated(ZERO)),
+        (ZERO, INFINITY, DEFAULT_NAN),
+        (INFINITY, negated(INFINITY), DEFAULT_NAN),
+        (negated(ZERO), ONE, negated(ZERO)),
+    ];
+    for (a, b, expected) in cases {
+        let scaled = apply(ExtendedArithmetic::Scale, a, b);
+        assert_eq!(scaled, expected, "{a:x?} {b:x?}");
     }
 }
 

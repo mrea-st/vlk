@@ -98,7 +98,7 @@ pub(in crate::ir::semantics) fn arithmetic(op: ExtendedArithmetic, args: &[u64])
         lowest: LOWEST + 1,
         special: SPECIAL,
     };
-    let count = if op == ExtendedArithmetic::Sqrt { 1 } else { 2 };
+    let count = op.values();
     let values: Vec<Extended> = args
         .chunks(2)
         .take(count)
@@ -118,6 +118,9 @@ pub(in crate::ir::semantics) fn arithmetic(op: ExtendedArithmetic, args: &[u64])
         ExtendedArithmetic::Mul => a.product(b),
         ExtendedArithmetic::Div => a.quotient(b),
         ExtendedArithmetic::Sqrt => a.root(),
+        ExtendedArithmetic::Round(rounding) => return integral(values[0], rounding),
+        ExtendedArithmetic::Scale => scaled(a, values[1]),
+        ExtendedArithmetic::PartialRemainder { nearest } => partial_remainder(a, b, nearest).0,
     };
     result
         .rounded(&LAYOUT, Rounding::NearestEven)
@@ -127,18 +130,123 @@ pub(in crate::ir::semantics) fn arithmetic(op: ExtendedArithmetic, args: &[u64])
         })
 }
 
+/// `source` times two to the power of `by`, a number, without its fraction.
+fn scaled(source: Exact, by: Extended) -> Exact {
+    // More takes any value past the numbers of the format.
+    const MOST: u128 = 1 << 16;
+    let down = negative(by);
+    match value(by) {
+        Value::Infinity if down => source.product(Exact::Zero {
+            negative: Some(false),
+        }),
+        Value::Infinity => source.product(Exact::Infinity { negative: false }),
+        Value::Finite { significand, power } => {
+            let whole = if power > 0 {
+                MOST
+            } else {
+                magnitude(significand, power, down, Rounding::TowardZero).min(MOST)
+            } as i32;
+            source.scaled(if down { -whole } else { whole })
+        }
+        _ => source,
+    }
+}
+
+/// What `fprem`, or with `nearest` `fprem1`, leaves of `a`, and the condition bits.
+fn partial_remainder(a: Exact, b: Exact, nearest: bool) -> (Exact, u64) {
+    let (
+        Exact::Finite {
+            negative,
+            wide: x,
+            power: p,
+        },
+        Exact::Finite {
+            wide: y, power: q, ..
+        },
+    ) = (a, b)
+    else {
+        let none = matches!(a, Exact::Invalid | Exact::Infinity { .. })
+            || matches!(b, Exact::Invalid | Exact::Zero { .. });
+        return (if none { Exact::Invalid } else { a }, 0);
+    };
+    let left = |rest: u128, power: i32, flipped: bool| {
+        if rest == 0 {
+            Exact::Zero {
+                negative: Some(negative),
+            }
+        } else {
+            Exact::Finite {
+                negative: negative != flipped,
+                wide: rest,
+                power,
+            }
+        }
+    };
+    let apart = p - q;
+    if apart >= 64 {
+        // The manual leaves open how far one instruction goes, from 32 to 63 places.
+        let places = 32 + apart % 32;
+        return (left((x << places) % y, p - places, false), 0x400);
+    }
+    if apart < -1 {
+        return (a, 0);
+    }
+    let power = p.min(q);
+    let (x, y) = (x << (p - power), y << (q - power));
+    let (quotient, rest) = (x / y, x % y);
+    let up = nearest && (2 * rest > y || 2 * rest == y && quotient & 1 == 1);
+    let quotient = (quotient + u128::from(up)) as u64;
+    let rest = if up { y - rest } else { rest };
+    let status = (quotient >> 2 & 1) << 8 | (quotient & 1) << 9 | (quotient >> 1 & 1) << 14;
+    (left(rest, power, up), status)
+}
+
+pub(in crate::ir::semantics) fn remainder_status(a: Extended, b: Extended, nearest: bool) -> u64 {
+    partial_remainder(exact(a), exact(b), nearest).1
+}
+
 /// The signed 64-bit integer of `bits`, which the format holds exactly.
 pub(in crate::ir::semantics) fn from_integer(bits: u64) -> Extended {
     let value = bits as i64;
-    let magnitude = value.unsigned_abs();
+    whole(value < 0, value.unsigned_abs())
+}
+
+fn whole(negative: bool, magnitude: u64) -> Extended {
     if magnitude == 0 {
-        return (0, 0);
+        return (0, signed(negative, 0));
     }
     let zeros = magnitude.leading_zeros();
     (
         magnitude << zeros,
-        signed(value < 0, u64::from(16383 + 63 - zeros)),
+        signed(negative, u64::from(16383 + 63 - zeros)),
     )
+}
+
+/// The number `source` rounded to an integer, a zero with its sign.
+fn integral(source: Extended, rounding: Rounding) -> Extended {
+    match value(source) {
+        Value::Finite { significand, power } if power < 0 => {
+            let negative = negative(source);
+            let magnitude = magnitude(significand, power, negative, rounding);
+            whole(negative, magnitude as u64)
+        }
+        _ => source,
+    }
+}
+
+/// The integer next to `significand * 2^power`, where `power` is not above zero.
+fn magnitude(significand: u64, power: i32, negative: bool, rounding: Rounding) -> u128 {
+    let dropped = power.unsigned_abs();
+    let wide = u128::from(significand) << 63;
+    // Past 66 places nothing is left that rounding could see.
+    let wide = if dropped > 66 {
+        1
+    } else {
+        wide >> dropped | u128::from(wide & ((1 << dropped) - 1) != 0)
+    };
+    let (kept, rest) = (wide >> 63, wide & ((1 << 63) - 1));
+    let half = 1 << 62;
+    kept + u128::from(rounds_up(rounding, negative, kept, rest, half))
 }
 
 /// The signed integer of `bits` bits, or the lowest one where the value has none.
@@ -159,17 +267,7 @@ pub(in crate::ir::semantics) fn to_integer(
     if power > 0 {
         return lowest;
     }
-    let dropped = power.unsigned_abs();
-    let wide = u128::from(significand) << 63;
-    // Past 66 places nothing is left that rounding could see.
-    let wide = if dropped > 66 {
-        1
-    } else {
-        wide >> dropped | u128::from(wide & ((1 << dropped) - 1) != 0)
-    };
-    let (kept, rest) = (wide >> 63, wide & ((1 << 63) - 1));
-    let half = 1 << 62;
-    let kept = kept + u128::from(rounds_up(rounding, sign, kept, rest, half));
+    let kept = magnitude(significand, power, sign, rounding);
     let limit = u128::from(lowest);
     if kept > limit || kept == limit && !sign {
         return lowest;

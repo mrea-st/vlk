@@ -60,8 +60,10 @@ impl Binary {
         indicators: &mut Indicators,
         deadline: Option<Instant>,
     ) -> Result<()> {
-        let index = self.navigation(deadline)?;
-        for literal in index.strings() {
+        self.navigation(deadline)?;
+        let (index, _) = self.built_navigation();
+        let literals = index.strings().iter();
+        for literal in literals.filter(|literal| self.image().in_scope(literal.addr)) {
             for (kind, value) in crate::iocs::classify(&literal.text) {
                 let indicator = found(indicators, kind, value, "staticString");
                 for xref in index.references(literal) {
@@ -116,12 +118,22 @@ impl Binary {
             }
             let kind = "cryptoConstant".to_owned();
             let indicator = found(indicators, kind, matched.name, "staticConstant");
-            for function in matched.functions {
-                indicator.references.push(Reference {
+            if matched.section.is_none() {
+                let uses = matched.functions.iter().map(|&function| Reference {
                     function,
                     address: matched.addr,
                 });
+                indicator.references.extend(uses);
+                continue;
             }
+            let range = matched.addr..matched.addr.saturating_add(matched.size);
+            let (index, _) = self.built_navigation();
+            indicator
+                .references
+                .extend(index.into(range).map(|xref| Reference {
+                    function: xref.function,
+                    address: xref.block,
+                }));
         }
         Ok(())
     }

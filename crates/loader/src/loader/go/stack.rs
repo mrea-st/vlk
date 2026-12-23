@@ -7,7 +7,7 @@ pub(super) fn ranges(image: &Image) -> FxHashMap<u64, (i64, i64)> {
     let mut ranges = FxHashMap::default();
     // FUNCDATA_ArgLiveInfo is entry six after the PCDATA offsets.
     function_data(image, 6, |address, args, data| {
-        let Some(live) = crate::loader::image_reads::bounded_bytes(image, data, 1) else {
+        let Some(live) = image.read_vaddr(data, 1) else {
             return;
         };
         let start = i64::from(live[0]);
@@ -28,11 +28,10 @@ pub(super) fn argument_registers(image: &Image) -> FxHashMap<u64, usize> {
     let mut counts = FxHashMap::default();
     // FUNCDATA_ArgInfo is entry five.
     function_data(image, 5, |address, _, data| {
-        let list = image
-            .section_at(data)
-            .map(|section| section.vaddr.saturating_add(section.size) - data)
-            .and_then(|left| image.read_vaddr(data, left.min(LONGEST_LIST)));
-        if let Some(count) = list.and_then(listed_registers) {
+        if let Some(count) = image
+            .bytes_from(data, LONGEST_LIST)
+            .and_then(listed_registers)
+        {
             counts.insert(address, count);
         }
     });
@@ -80,13 +79,8 @@ fn function_data(image: &Image, index: u8, mut visit: impl FnMut(u64, i32, u64))
     else {
         return;
     };
-    let Some((_, functions)) = tables.entries.split_last() else {
-        return;
-    };
-    for entry in functions {
-        let pc = u32::from_le_bytes(entry[..4].try_into().expect("four bytes"));
-        let offset = u32::from_le_bytes(entry[4..].try_into().expect("four bytes"));
-        let Some(function) = tables.data.get(offset as usize..) else {
+    for (address, offset) in super::table_functions(tables.entries, module.text) {
+        let Some(function) = tables.data.get(offset..) else {
             continue;
         };
         let Some(header) = function.get(..44) else {
@@ -113,10 +107,7 @@ fn function_data(image: &Image, index: u8, mut visit: impl FnMut(u64, i32, u64))
         if offset == u32::MAX || args <= 0 {
             continue;
         }
-        let (Some(data), Some(address)) = (
-            data.checked_add(u64::from(offset)),
-            module.text.checked_add(u64::from(pc)),
-        ) else {
+        let Some(data) = data.checked_add(u64::from(offset)) else {
             continue;
         };
         visit(address, args, data);

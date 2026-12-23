@@ -7,8 +7,8 @@
 
 use std::fmt;
 
-use super::Lifter;
 use super::instruction::Name;
+use super::{Lifter, signed_word};
 use crate::lift::flags::Flags;
 use crate::lift::lanes::{Halving, complement, halved, lanewise, replicated};
 use vlk_arch::arch::arm32::{GE, Q};
@@ -485,13 +485,6 @@ fn decode_thumb(word: u32) -> Option<Instruction> {
 
 fn read(register: u8) -> Expr {
     Expr::reg(u16::from(register), 32)
-}
-
-fn signed_word(value: Expr) -> Expr {
-    Expr::SignExtend {
-        value: Box::new(value),
-        width: 4,
-    }
 }
 
 fn halfword(register: u8, top: bool) -> Expr {

@@ -4,14 +4,26 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_prototypes::prototypes::headers::{self, Declared, Platform};
-use vlk_types::types::CType;
+use vlk_types::types::{CType, Precision};
+
+const QUAD_DEFINITION: &str = "\
+#if !defined(__FLT128_MANT_DIG__)
+#if __LDBL_MANT_DIG__ == 113
+typedef long double _Float128;
+#elif defined(__SIZEOF_FLOAT128__)
+typedef __float128 _Float128;
+#else
+#error \"this code needs the 128-bit float of IEEE 754: compile it for a target that has one\"
+#endif
+#endif";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Group {
     Include,
+    /// A type the compiler may lack or know by another name.
+    Builtin,
     Project,
-    /// Records named before they are defined, and those every program of a
-    /// language shares.
+    /// Records named before they are defined.
     Forward,
     Record,
     Object,
@@ -28,13 +40,91 @@ pub struct Definition {
     /// What a header may declare in its place, and whether it agrees with the
     /// platform's own header.
     library: Option<(Declared, String, bool)>,
-    /// What a function returns, where that is known.
-    ret: Option<CType>,
+    /// What a function takes and returns, where that is known.
+    signature: Option<Signature>,
+    /// It is a function no call of which returns.
+    noreturn: bool,
+    /// How it is declared for System V on x86-64, where a function called without a
+    /// prototype is told how many vector registers the call uses.
+    unspecified: Option<String>,
     /// The records it needs defined before it.
     needs: BTreeSet<String>,
     /// The records its parameters are the first to name otherwise: a tag declared
     /// there means another type in every other declaration.
     names: BTreeSet<String>,
+}
+
+/// The types a caller declares a function with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::render) struct Signature {
+    pub(in crate::render) ret: CType,
+    /// Those of its parameters, none where the declaration leaves them open.
+    pub(in crate::render) params: Vec<CType>,
+}
+
+impl Signature {
+    pub(in crate::render) fn new<'a>(
+        ret: &CType,
+        params: impl IntoIterator<Item = &'a CType>,
+    ) -> Self {
+        Self {
+            ret: ret.clone(),
+            params: params.into_iter().cloned().collect(),
+        }
+    }
+
+    /// The parameters of a pointer to call the function through, whose arguments are
+    /// converted to those of `prototype`. A `float` is passed as one only where they are
+    /// named.
+    pub(in crate::render) fn passing(&self, prototype: &super::Prototype) -> String {
+        if !self
+            .params
+            .iter()
+            .any(|param| param.precision() == Some(Precision::Single))
+        {
+            return String::new();
+        }
+        let word = |ty: &CType| ty.is_pointer() || ty.integer().is_some();
+        let params: Vec<String> = self
+            .params
+            .iter()
+            .enumerate()
+            .map(|(position, param)| {
+                let param = (prototype.params.get(position))
+                    .filter(|defined| word(param) && word(defined))
+                    .unwrap_or(param);
+                param.to_string()
+            })
+            .collect();
+        params.join(", ")
+    }
+}
+
+/// Where a function returns a value of a type, and of what width a float is there.
+#[derive(PartialEq)]
+enum Returned {
+    Nowhere,
+    Integer,
+    Float(Precision),
+    Other(CType),
+}
+
+fn returned(ty: &CType) -> Returned {
+    if *ty == CType::Void {
+        Returned::Nowhere
+    } else if ty.is_pointer() || ty.integer().is_some() {
+        Returned::Integer
+    } else if let Some(precision) = ty.precision() {
+        Returned::Float(precision)
+    } else {
+        Returned::Other(ty.unqualified())
+    }
+}
+
+/// Whether a caller that reads a value of type `read` finds it where one of type `ret` is
+/// returned.
+pub(in crate::render) fn returned_alike(read: &CType, ret: &CType) -> bool {
+    returned(read) == returned(ret)
 }
 
 impl Definition {
@@ -44,7 +134,9 @@ impl Definition {
             group,
             header: None,
             library: None,
-            ret: None,
+            signature: None,
+            noreturn: false,
+            unspecified: None,
             needs: BTreeSet::new(),
             names: BTreeSet::new(),
         }
@@ -70,6 +162,11 @@ impl Definition {
         Self::of(Group::Other, text)
     }
 
+    /// `_Float128`, never as a type of another format.
+    pub(in crate::render) fn quad() -> Self {
+        Self::of(Group::Builtin, QUAD_DEFINITION)
+    }
+
     /// `struct name;`
     pub(in crate::render) fn forward(record: &str) -> Self {
         Self {
@@ -91,14 +188,6 @@ impl Definition {
         }
     }
 
-    /// A record every program of a language shares, before the others.
-    pub(in crate::render) fn shared_record(name: &str, text: impl Into<String>) -> Self {
-        Self {
-            group: Group::Forward,
-            ..Self::record(name, text, [])
-        }
-    }
-
     /// The object `text` declares with the type `ty`.
     pub(in crate::render) fn object(ty: Option<&CType>, text: impl Into<String>) -> Self {
         let mut object = Self::of(Group::Object, text);
@@ -116,9 +205,10 @@ impl Definition {
         params: impl IntoIterator<Item = &'a CType>,
     ) -> Self {
         let mut function = Self::of(Group::Other, text);
+        let params: Vec<&CType> = params.into_iter().collect();
         if let Some(ret) = ret {
             function.uses(ret);
-            function.ret = Some(ret.clone());
+            function.signature = Some(Signature::new(ret, params.iter().copied()));
         }
         function.library = Some((Declared::Function, name.to_owned(), false));
         function.taking(params)
@@ -133,29 +223,31 @@ impl Definition {
         self
     }
 
+    /// The function, which does not return where `noreturn` says so.
+    pub(in crate::render) fn noreturn(mut self, noreturn: bool) -> Self {
+        self.noreturn |= noreturn;
+        self
+    }
+
+    /// The function, declared by `text` for System V on x86-64.
+    pub(in crate::render) fn unspecified(mut self, text: String) -> Self {
+        self.unspecified = Some(text);
+        self
+    }
+
     pub(in crate::render) fn text(&self) -> &str {
         &self.text
     }
 
-    /// The header that declares this function, with every record its type names, on both
-    /// systems. Any other would keep the code from compiling on one of them.
-    pub(in crate::render) fn portable_header(&self, platform: Platform) -> Option<&'static str> {
-        let shared = |kind, name: &str| {
-            headers::header(platform, kind, name).filter(|header| {
-                headers::declared_on_both(platform, kind, name, [*header].into_iter())
-            })
-        };
-        let header = shared(Declared::Function, self.declares(Declared::Function)?)?;
-        let mut portable = self
-            .names
-            .iter()
-            .all(|record| shared(Declared::Record, record).is_some());
-        if let Some(ret) = &self.ret {
-            records(ret, Named::Held, &mut |record, _| {
-                portable &= shared(Declared::Record, record).is_some();
-            });
+    fn printed(&self) -> String {
+        let specifier = if self.noreturn { "_Noreturn " } else { "" };
+        let text = format!("{specifier}{}", self.text);
+        match &self.unspecified {
+            Some(unspecified) => format!(
+                "#if defined(__x86_64__) && !defined(_WIN32)\n{specifier}{unspecified}\n#else\n{text}\n#endif"
+            ),
+            None => text,
         }
-        portable.then_some(header)
     }
 
     /// The same, which holds values of `types`.
@@ -281,21 +373,27 @@ impl Extend<Definition> for Definitions {
 
 impl Definitions {
     pub(in crate::render) fn add(&mut self, definition: Definition) {
+        let noreturn = definition.noreturn;
         self.known
             .entry((definition.group, definition.text.clone()))
-            .or_insert(definition);
+            .or_insert(definition)
+            .noreturn |= noreturn;
     }
 
     pub(in crate::render) fn texts(&self) -> String {
-        self.known
-            .values()
-            .flat_map(|definition| [definition.text.as_str(), "\n"])
-            .collect()
+        let mut texts = String::new();
+        for definition in self.known.values() {
+            texts.push_str(&definition.printed());
+            texts.push('\n');
+        }
+        texts
     }
 
     pub(in crate::render) fn join(&mut self, other: &Self) {
         for (key, definition) in &other.known {
-            if !self.known.contains_key(key) {
+            if let Some(known) = self.known.get_mut(key) {
+                known.noreturn |= definition.noreturn;
+            } else {
                 self.known.insert(key.clone(), definition.clone());
             }
         }
@@ -313,7 +411,7 @@ impl Definitions {
     }
 
     /// Declares each function of `prototypes` that a caller declares as its definition
-    /// does.
+    /// does. One that a caller knows not to return is declared so.
     pub(in crate::render) fn declare_as(
         &mut self,
         prototypes: &FxHashMap<&str, &super::Prototype>,
@@ -323,25 +421,37 @@ impl Definitions {
             let own = definition
                 .declares(Declared::Function)
                 .and_then(|name| prototypes.get(name));
-            called.extend(own.map(|own| own.definition.clone()));
+            called.extend(own.map(|own| own.definition.clone().noreturn(definition.noreturn)));
             own.is_none()
         });
         self.extend(called);
     }
 
+    /// How it declares each function.
+    pub(in crate::render) fn signatures(&self) -> FxHashMap<&str, &Signature> {
+        self.known
+            .values()
+            .filter_map(|definition| {
+                let name = definition.declares(Declared::Function)?;
+                Some((name, definition.signature.as_ref()?))
+            })
+            .collect()
+    }
+
     /// One declaration of each function of no known definition that its callers declare
     /// differently: the library's own, or the one that returns the most, of which each
-    /// caller takes the part it reads. A float is returned apart from the integers, so
-    /// declarations that disagree on that stay as they are.
+    /// caller takes the part it reads. A caller that reads a value returned elsewhere, as a
+    /// float is apart from the integers, calls it through a pointer.
     pub(in crate::render) fn reconciled(
         &self,
         defined: &FxHashMap<&str, &super::Prototype>,
     ) -> Vec<(String, super::Prototype)> {
         let mut declared: BTreeMap<&str, Vec<(&Definition, &CType)>> = BTreeMap::new();
         for definition in self.known.values() {
-            if let (Some(name), Some(ret)) =
-                (definition.declares(Declared::Function), &definition.ret)
-                && !defined.contains_key(name)
+            if let (Some(name), Some(Signature { ret, .. })) = (
+                definition.declares(Declared::Function),
+                &definition.signature,
+            ) && !defined.contains_key(name)
             {
                 declared.entry(name).or_default().push((definition, ret));
             }
@@ -350,24 +460,23 @@ impl Definitions {
             .into_iter()
             .filter(|(_, declared)| declared.len() > 1)
             .filter_map(|(name, declared)| {
-                let ranked: Option<Vec<_>> = declared
-                    .iter()
-                    .map(|(definition, ret)| {
-                        let bits = match ret {
-                            CType::Void => 0,
-                            CType::Pointer(_) => 64,
-                            ret => ret.integer()?.0,
-                        };
-                        let typed = matches!(definition.library, Some((_, _, true)));
-                        Some(((typed, bits), *definition, *ret))
-                    })
-                    .collect();
-                let (_, definition, ret) = ranked?.into_iter().max_by_key(|(rank, ..)| *rank)?;
+                let (definition, ret) = declared.into_iter().max_by_key(|(definition, ret)| {
+                    let typed = matches!(definition.library, Some((_, _, true)));
+                    let (kind, bits) = match returned(ret) {
+                        Returned::Nowhere => (0, 0),
+                        Returned::Integer => (1, ret.integer().map_or(64, |(bits, _)| bits)),
+                        Returned::Float(Precision::Single) => (2, 32),
+                        Returned::Float(Precision::Double) => (2, 64),
+                        Returned::Other(_) => (3, 0),
+                    };
+                    (typed, kind, bits)
+                })?;
                 Some((
                     name.to_owned(),
                     super::Prototype {
                         definition: definition.clone(),
                         params: Vec::new(),
+                        takes: None,
                         ret: ret.clone(),
                     },
                 ))
@@ -439,7 +548,7 @@ impl Definitions {
             .chain(self.named.iter().map(|record| (record, true)))
             .filter(|(record, after)| {
                 !(*after && known.contains(record.as_str()))
-                    && !headers::declared(
+                    && !headers::declared_on_both(
                         platform,
                         Declared::Record,
                         record,
@@ -480,9 +589,12 @@ impl Definitions {
         let mut ready: BTreeSet<usize> = (0..definitions.len())
             .filter(|at| waits[*at] == 0)
             .collect();
+        let mut left: BTreeSet<usize> = (0..definitions.len()).collect();
         let mut output = String::new();
         let mut previous = None;
-        while let Some(at) = ready.pop_first() {
+        // Records that hold each other have no order.
+        while let Some(at) = ready.pop_first().or_else(|| left.first().copied()) {
+            left.remove(&at);
             let definition = definitions[at];
             let group = match definition.group {
                 Group::Forward => Group::Record,
@@ -491,12 +603,12 @@ impl Definitions {
             if previous.is_some_and(|previous| previous != group || group == Group::Project) {
                 output.push('\n');
             }
-            output.push_str(&definition.text);
+            output.push_str(&definition.printed());
             output.push('\n');
             previous = Some(group);
             for &dependent in &dependents[at] {
                 waits[dependent] -= 1;
-                if waits[dependent] == 0 {
+                if waits[dependent] == 0 && left.contains(&dependent) {
                     ready.insert(dependent);
                 }
             }
@@ -521,6 +633,20 @@ mod tests {
     }
 
     #[test]
+    fn the_quad_type_precedes_the_records_that_hold_one() {
+        let record = Definition::record("struct s", "struct s { _Float128 x; };", []);
+        let text = printed([record, Definition::quad()], Platform::Linux);
+        assert!(
+            text.starts_with("#if !defined(__FLT128_MANT_DIG__)"),
+            "{text}"
+        );
+        assert!(
+            text.ends_with("#endif\n\nstruct s { _Float128 x; };\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn a_record_follows_those_it_holds_and_precedes_the_functions() {
         let inner = named("struct z_inner");
         let outer = Definition::record("struct outer", "struct outer { struct z_inner a; };", [])
@@ -531,6 +657,23 @@ mod tests {
             printed([callee, outer, inner], Platform::Linux),
             "struct z_inner { int x; };\nstruct outer { struct z_inner a; };\n\nvoid take(struct outer);\n"
         );
+    }
+
+    #[test]
+    fn records_that_hold_each_other_are_printed() {
+        let record = |name: &str, held: &str| {
+            let text = format!("{name} {{ {held} a; }};");
+            Definition::record(name, text, [held.to_owned()])
+        };
+        let records = [
+            record("struct a", "struct b"),
+            record("struct b", "struct a"),
+            record("struct c", "struct a"),
+        ];
+        let code = printed(records, Platform::Linux);
+        for name in ["struct a {", "struct b {", "struct c {"] {
+            assert_eq!(code.matches(name).count(), 1, "{code}");
+        }
     }
 
     #[test]
@@ -589,7 +732,7 @@ mod tests {
             (vec![&unused, &half], Some("uint32_t f();")),
             (vec![&unused, &half, &whole], Some("uint64_t f();")),
             (vec![&whole, &library], Some("int (f)(void);")),
-            (vec![&whole, &float], None),
+            (vec![&whole, &float], Some("double f();")),
             (vec![&whole], None),
         ] {
             let definitions: Definitions = declared.into_iter().cloned().collect();
@@ -600,6 +743,35 @@ mod tests {
                 .collect();
             assert_eq!(texts, chosen.as_slice());
         }
+    }
+
+    #[test]
+    fn a_function_known_not_to_return_is_declared_so_once() {
+        let declared = |text: &str| Definition::function("stop", text, Some(&CType::Void), []);
+        let caller: Definitions = [declared("void stop();").noreturn(true)]
+            .into_iter()
+            .collect();
+        assert_eq!(
+            caller.clone().print(Platform::Linux),
+            "_Noreturn void stop();\n"
+        );
+        let own = super::super::Prototype::new("void stop(int code)", &CType::Void, [&CType::I32]);
+        let prototypes: FxHashMap<_, _> = [("stop", &own)].into_iter().collect();
+        let mut program = Definitions::default();
+        program.join(&[declared("void stop();")].into_iter().collect());
+        program.join(&caller);
+        program.declare_as(&prototypes);
+        assert_eq!(
+            program.print(Platform::Linux),
+            "_Noreturn void stop(int code);\n"
+        );
+        let import = declared("void stop(int);")
+            .unspecified("void stop();".into())
+            .noreturn(true);
+        assert_eq!(
+            printed([import], Platform::Linux),
+            "#if defined(__x86_64__) && !defined(_WIN32)\n_Noreturn void stop();\n#else\n_Noreturn void stop(int);\n#endif\n"
+        );
     }
 
     #[test]

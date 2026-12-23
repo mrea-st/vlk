@@ -135,34 +135,52 @@ pub(super) struct Place {
     /// The address within one declared object, and the bytes left of it.
     pub(super) transfer: Option<(String, u64)>,
     pub(super) parts: Vec<Part>,
+    /// What the address points at, where that is known and no byte.
+    pub(super) target: Option<CType>,
 }
 
 #[derive(Clone, Debug, Default)]
-pub(super) struct Places(FxHashMap<Key, Place>);
+pub(super) struct Places {
+    starts: FxHashMap<Key, Place>,
+    /// The ends of objects, by what their addresses add to the stack pointer: where the
+    /// object starts, and its size.
+    ends: FxHashMap<(i64, i64), Place>,
+}
 
 impl Places {
     pub(super) fn get(&self, key: Key) -> Option<&Place> {
-        self.0.get(&key)
+        self.starts.get(&key)
+    }
+
+    pub(super) fn end_at(&mut self, start: i64, size: i64) -> &mut Place {
+        self.ends.entry((start, size)).or_default()
     }
 
     pub(super) fn at(&mut self, key: Key) -> &mut Place {
-        self.0.entry(key).or_default()
+        self.starts.entry(key).or_default()
     }
 
     #[cfg(test)]
     pub(super) fn values(&self) -> impl Iterator<Item = &Place> {
-        self.0.values()
+        self.starts.values()
     }
 
     pub(super) fn values_mut(&mut self) -> impl Iterator<Item = &mut Place> {
-        self.0.values_mut()
+        self.starts.values_mut().chain(self.ends.values_mut())
     }
 }
 
 impl super::Ctx<'_> {
     pub(super) fn place(&self, addr: &Expr) -> Option<&Place> {
-        self.places
-            .get(key(addr, vlk_arch::arch::stack_pointer(self.isa))?)
+        let sp = vlk_arch::arch::stack_pointer(self.isa);
+        self.end(addr).or_else(|| self.places.get(key(addr, sp)?))
+    }
+
+    /// The end of the object that `addr` is written as.
+    pub(super) fn end(&self, addr: &Expr) -> Option<&Place> {
+        let sp = vlk_arch::arch::stack_pointer(self.isa);
+        let parts = vlk_analysis::passes::frame_objects::end_parts(addr, sp)?;
+        self.places.ends.get(&parts)
     }
 
     pub(super) fn variable_at(&self, addr: &Expr) -> Option<&Variable> {

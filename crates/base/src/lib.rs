@@ -2,7 +2,9 @@ pub mod addr;
 pub mod deadline;
 pub mod error;
 pub mod parallel;
+pub mod random;
 pub mod target;
+pub mod text;
 pub mod timing;
 
 /// Reports a test that cannot run here for want of a tool, and lets it pass;

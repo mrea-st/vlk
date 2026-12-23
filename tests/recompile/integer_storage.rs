@@ -250,7 +250,7 @@ fn data_page_bases_use_the_data_address() {
         "data_page",
         vec![],
         CType::U64,
-        vec![Stmt::ret(Expr::number(0x100001000))],
+        vec![Stmt::ret(Expr::address(0x100001000))],
     );
     ir.isa = Isa::AArch64;
     ir.convention = Convention::Aapcs64;

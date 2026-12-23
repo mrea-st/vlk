@@ -1,6 +1,6 @@
 use super::{
-    Types, attribute, byte_count, layout, member_offset, name_of, plausible_type, source_id,
-    type_name, type_of, type_size, typedef_tags,
+    Types, aggregate_keyword, attribute, byte_count, is_alias, layout, member_offset, name_of,
+    plausible_type, source_id, type_name, type_of, type_size, typedef_tags,
 };
 use crate::loader::aggregates::{
     Aggregate, Members, Padding, Part, StructureFields, Walk, arranged, definition,
@@ -81,10 +81,8 @@ fn named_aggregates(
     let mut entries = unit.entries();
     let mut aggregates = Vec::new();
     while let Ok(Some(entry)) = entries.next_dfs() {
-        let union = match entry.tag() {
-            gimli::DW_TAG_structure_type => false,
-            gimli::DW_TAG_union_type => true,
-            _ => continue,
+        let Some(keyword) = aggregate_keyword(entry.tag()) else {
+            continue;
         };
         // A declaration alone has no members to give.
         if attribute(entry, gimli::DW_AT_declaration).is_some() {
@@ -97,7 +95,7 @@ fn named_aggregates(
         let Some(size) = attribute(entry, gimli::DW_AT_byte_size).and_then(byte_count) else {
             continue;
         };
-        aggregates.push((entry.offset(), name, union, size));
+        aggregates.push((entry.offset(), name, keyword == "union", size));
     }
     aggregates
 }
@@ -203,14 +201,9 @@ fn direct_fields(
             ancestors.pop();
         }
         match entry.tag() {
-            gimli::DW_TAG_structure_type | gimli::DW_TAG_union_type => {
+            tag if let Some(keyword) = aggregate_keyword(tag) => {
                 let name =
                     name_of(dwarf, unit, entry).or_else(|| tags.get(&entry.offset()).cloned());
-                let keyword = if entry.tag() == gimli::DW_TAG_union_type {
-                    "union"
-                } else {
-                    "struct"
-                };
                 if let Some(definition) = name
                     .as_ref()
                     .and_then(|name| by_name.get(format!("{keyword} {name}").as_str()))
@@ -220,10 +213,7 @@ fn direct_fields(
                 fields.insert(entry.offset(), (name, Vec::new()));
                 ancestors.push((entry.depth(), entry.offset()));
             }
-            gimli::DW_TAG_typedef
-            | gimli::DW_TAG_const_type
-            | gimli::DW_TAG_volatile_type
-            | gimli::DW_TAG_restrict_type => {
+            tag if is_alias(tag) => {
                 if let Some(target) = type_of(entry) {
                     aliases.insert(entry.offset(), target);
                 }

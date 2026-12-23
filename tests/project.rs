@@ -525,8 +525,21 @@ fn renaming_to_a_library_function_cannot_enable_library_assumptions() {
     let mut binary = Binary::open(&fixture.binary).unwrap();
     let address = binary.find("triple").unwrap().addr;
     fixture.set(json!({"target":{"kind":"function","address":address},"name":"malloc"}));
-    let error = binary.decompile(address, None).unwrap_err();
-    assert!(error.to_string().contains("name_collision"));
+    let code = binary.decompile(address, None).unwrap();
+    assert!(code.contains(" malloc_2("), "{code}");
+    assert!(!code.contains("malloc("), "{code}");
+}
+
+#[test]
+fn a_name_that_is_taken_is_printed_with_a_suffix() {
+    let fixture = Fixture::native();
+    let mut binary = Binary::open(&fixture.binary).unwrap();
+    let address = binary.find("triple").unwrap().addr;
+    let other = binary.find("add_pair").unwrap().addr;
+    let other = binary.symbols().functions[&other].clone();
+    fixture.set(json!({"target":{"kind":"function","address":address},"name":other}));
+    let code = binary.decompile(address, None).unwrap();
+    assert!(code.contains(&format!(" {other}_2(")), "{code}");
 }
 
 #[test]

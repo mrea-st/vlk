@@ -187,3 +187,24 @@ fn an_address_takes_a_whole_pointer_however_small() {
     let bits = crate::analysis::value_width::value_bits(&ir(&[0x8764, 0x879e]));
     assert_eq!((bits[&V1], bits[&V2]), (64, 64));
 }
+
+#[test]
+fn a_variable_an_instruction_also_writes_holds_what_it_leaves() {
+    use vlk_ir::ir::{MachineInstruction, RegRef};
+    // v1 = 1; v1 = xgetbv(0): bits past the first are the instruction's.
+    let ir = FunctionIr::single_block(
+        vlk_base::target::Isa::X86_64,
+        vec![
+            assign(V1, Expr::number(1)),
+            Stmt {
+                at: None,
+                kind: StmtKind::Machine {
+                    instruction: MachineInstruction::Xgetbv,
+                    inputs: vec![Expr::number(0)],
+                    outputs: vec![RegRef::new(V1, 64)],
+                },
+            },
+        ],
+    );
+    assert_eq!(crate::analysis::value_width::value_bits(&ir)[&V1], 64);
+}

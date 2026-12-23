@@ -140,7 +140,8 @@ fn saved_virtual_target_is_not_reloaded_after_a_store() {
         ],
     );
     let code = vlk::render::render(&ir, &[], &symbols, &[]);
-    assert!(code.contains("((uint64_t (*)())"), "{code}");
+    let (_, after) = code.split_once("*a0 = 0;").expect("the store");
+    assert!(!after.contains("*a0") && !after.contains("a0->"), "{code}");
     let mut text = String::from(HEADER);
     text.push_str(&code);
     text.push_str(

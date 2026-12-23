@@ -259,6 +259,67 @@ fn a_spilled_word_address_reloads_as_the_object() {
     assert_eq!(value, &load32(at(bindings[0].register, 4)));
 }
 
+/// A callee that is given the slot reads the address there, and one that is not leaves it
+/// to be read back.
+#[test]
+fn an_address_in_the_frame_that_something_reads_is_stored() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::X86_64);
+    let reloaded = VARIABLE_BASE;
+    let spill = |value| Stmt::store(at(sp, -8), value, 8);
+    let call = |args| {
+        let mut call = unknown_call();
+        let StmtKind::Call(made) = &mut call.kind else {
+            unreachable!()
+        };
+        made.args = Some(args);
+        call
+    };
+    for (args, last) in [
+        (vec![at(sp, -8)], ret(Expr::number(0))),
+        (vec![Expr::number(1)], ret(load(reloaded, 8))),
+    ] {
+        let mut ir = FunctionIr::single_block(
+            Isa::X86_64,
+            vec![
+                spill(at(7, 16)),
+                call(args),
+                assign(reloaded, load(sp, -8)),
+                last.clone(),
+            ],
+        );
+        let bindings = prepare(&mut ir, &[object(Source::Register(7))]).unwrap();
+        let stmts = &ir.blocks[0].stmts;
+        assert_eq!(stmts[1], spill(at(bindings[0].register, 16)));
+        assert_eq!(stmts.last(), Some(&last));
+    }
+}
+
+/// A store through an object leaves the addresses kept in the frame.
+#[test]
+fn an_address_is_read_back_after_a_store_to_the_object() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::X86_64);
+    let reloaded = VARIABLE_BASE;
+    let mut ir = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![
+            Stmt::store(at(sp, -8), Expr::reg(7, 64), 8),
+            store(at(7, 0), 1),
+            assign(reloaded, load(sp, -8)),
+            ret(load(reloaded, 8)),
+        ],
+    );
+    let bindings = prepare(&mut ir, &[object(Source::Register(7))]).unwrap();
+    let register = bindings[0].register;
+    assert_eq!(
+        ir.blocks[0].stmts,
+        [
+            assign(register, Expr::reg(7, 64)),
+            store(Expr::reg(register, 64), 1),
+            ret(load(register, 8)),
+        ]
+    );
+}
+
 /// A call with unknown arguments stays when no register holds an address
 /// of an object.
 #[test]
@@ -360,10 +421,6 @@ fn unsupported_object_uses_are_rejected_without_changing_the_ir() {
         output: true,
         ..register()
     };
-    let padded = Object {
-        defined_bits: vec![(0, 32), (64, 64)],
-        ..register()
-    };
     let spilled = || Object {
         size: 8,
         defined_bits: vec![(0, 64)],
@@ -447,11 +504,6 @@ fn unsupported_object_uses_are_rejected_without_changing_the_ir() {
             vec![output()],
         ),
         (
-            "an input padding read",
-            aarch64(vec![ret(load(0, 0))]),
-            vec![padded],
-        ),
-        (
             "half a spilled address read",
             arm32(vec![
                 store32(at(arm_sp, -8), Expr::reg(VARIABLE_BASE, 32)),
@@ -475,6 +527,21 @@ fn unsupported_object_uses_are_rejected_without_changing_the_ir() {
         assert_eq!(ir.render(), before, "{case}");
         assert!(ir.params.is_empty(), "{case}");
     }
+}
+
+/// A structure copied by words is read with its padding, which the caller's has too.
+#[test]
+fn the_padding_of_an_object_may_be_read_with_its_members() {
+    let mut ir = FunctionIr::single_block(Isa::AArch64, vec![ret(load(0, 0))]);
+    let padded = Object {
+        defined_bits: vec![(0, 32), (64, 64)],
+        ..object(Source::Register(0))
+    };
+    let bindings = prepare(&mut ir, &[padded]).unwrap();
+    assert_eq!(
+        ir.blocks[0].stmts.last(),
+        Some(&ret(load(bindings[0].register, 0)))
+    );
 }
 
 /// On a 32-bit target an address keeps the points where the original cut

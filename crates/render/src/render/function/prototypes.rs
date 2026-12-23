@@ -35,9 +35,11 @@ pub(super) fn callees(input: &Input<'_>) -> Vec<Definition> {
     // What a function of that name returns, as far as it is known.
     let returned = |name: &str| -> Option<CType> {
         let addresses = symbols.addresses(name);
-        let results = addresses.iter().find_map(|at| ir.callee(*at)?.results);
-        if let Some(count) = results {
-            return Some(CType::Named(crate::render::results::type_name(count)));
+        let results = addresses
+            .iter()
+            .find_map(|at| ir.callee(*at)?.results.as_ref());
+        if let Some(results) = results {
+            return Some(CType::Named(crate::render::results::type_name(results)));
         }
         let known = |types: &dyn Fn(&u64) -> Option<CType>| addresses.iter().find_map(types);
         known(&|at| ir.callee(*at)?.returns.clone())
@@ -91,7 +93,8 @@ pub(super) fn callees(input: &Input<'_>) -> Vec<Definition> {
                 format!("{prototype};"),
                 Some(&signature.ret),
                 types,
-            );
+            )
+            .noreturn(ir.callee(*target).is_some_and(|callee| callee.noreturn));
             Some((callee, declared))
         })
         .collect();
@@ -115,10 +118,19 @@ pub(super) fn callees(input: &Input<'_>) -> Vec<Definition> {
             continue;
         }
         let format = symbols.target_format;
+        // One that returns more than its declaration says is declared by its calls.
+        let several = symbols
+            .addresses(callee)
+            .iter()
+            .filter_map(|address| ir.callee(*address))
+            .any(|callee| callee.results.is_some());
+        let runtime = || vlk_prototypes::prototypes::runtime(callee).filter(|_| !several);
         let declaration = match vlk_prototypes::prototypes::of(
             callee,
             format == Some(vlk_base::target::Format::MachO),
-        ) {
+        )
+        .or_else(runtime)
+        {
             Some(prototype) => super::super::support::prototype(callee, prototype, format),
             None => match super::super::support::declaration_header(callee, format) {
                 Some(header) => Definition::include(header),
@@ -132,6 +144,113 @@ pub(super) fn callees(input: &Input<'_>) -> Vec<Definition> {
     {
         *prototype = entry();
     }
+    let undefined = |taken: &String| {
+        if taken == "main" && !call_returns_used.contains_key("main") {
+            return entry();
+        }
+        let addresses = symbols.addresses(taken);
+        let called = || addresses.iter().filter_map(|address| ir.callee(*address));
+        let undeclared = || crate::render::calls::undeclared_result(ir, &addresses);
+        if let Some(types) = called().find_map(|callee| callee.import_arguments.as_ref()) {
+            let ty = returned(taken).unwrap_or_else(undeclared);
+            let params = if types.is_empty() {
+                "void".to_owned()
+            } else {
+                types
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let specified = declaration(&ty, &format!("{taken}({params})"));
+            let unspecified = declaration(&ty, &format!("{taken}()"));
+            return Definition::function(taken, format!("{specified};"), Some(&ty), types)
+                .unspecified(format!("{unspecified};"));
+        }
+        if let Some(types) = called().find_map(|callee| callee.unread.as_ref()) {
+            let several = called().any(|callee| callee.results.is_some());
+            let unknown = types.params.is_empty()
+                && types.ret == CType::Void
+                && call_returns_used.get(taken) == Some(&true);
+            let ret = if several || unknown {
+                returned(taken).unwrap_or_else(undeclared)
+            } else {
+                types.ret.clone()
+            };
+            let parameters = if types
+                .params
+                .iter()
+                .any(vlk_types::types::promoted_parameter)
+            {
+                unused_signature(
+                    &types.params,
+                    &mut rustc_hash::FxHashSet::<String>::default(),
+                )
+            } else {
+                String::new()
+            };
+            let prototype = declaration(&ret, &format!("{taken}({parameters})"));
+            let named = if parameters.is_empty() {
+                &[][..]
+            } else {
+                &types.params
+            };
+            return Definition::function(taken, format!("{prototype};"), Some(&ret), named);
+        }
+        if let Some((callee, types)) =
+            called().find_map(|callee| Some((callee, callee.arguments.as_ref()?)))
+        {
+            let ret = returned(taken).unwrap_or_else(undeclared);
+            let ordered: Vec<CType> = match &callee.order {
+                Some(order) if vlk_ir::ir::Passed::cover(order, types.len()) => order
+                    .iter()
+                    .map(|passed| match passed {
+                        vlk_ir::ir::Passed::Argument(at) => types[*at].clone(),
+                        vlk_ir::ir::Passed::Structure(ty, _) => ty.clone(),
+                    })
+                    .collect(),
+                _ => types.clone(),
+            };
+            // A structure is named apart in each function's output, so its
+            // pointer is passed as an untyped one.
+            let ordered: Vec<CType> = ordered
+                .into_iter()
+                .map(|ty| {
+                    if ty.pointee_struct().is_some() {
+                        CType::pointer_to(CType::Void)
+                    } else {
+                        ty
+                    }
+                })
+                .collect();
+            let params =
+                unused_signature(&ordered, &mut rustc_hash::FxHashSet::<String>::default());
+            return Definition::function(
+                taken,
+                format!("{};", declaration(&ret, &format!("{taken}({params})"))),
+                Some(&ret),
+                &ordered,
+            );
+        }
+        let named = called().find_map(|callee| callee.named_parameters.as_ref());
+        let further = named.map_or(String::new(), |params| {
+            let named = params.iter().map(ToString::to_string);
+            named
+                .chain(["...".to_owned()])
+                .collect::<Vec<_>>()
+                .join(", ")
+        });
+        let unknown = if call_returns_used.contains_key(taken)
+            || super::super::support::header_declares_import(taken, symbols)
+        {
+            undeclared()
+        } else {
+            CType::Void
+        };
+        let ty = returned(taken).unwrap_or(unknown);
+        let text = format!("{};", declaration(&ty, &format!("{taken}({further})")));
+        Definition::function(taken, text, Some(&ty), named.into_iter().flatten())
+    };
     let mut prototypes: Vec<Definition> = taken
         .iter()
         .filter(|taken| {
@@ -140,105 +259,11 @@ pub(super) fn callees(input: &Input<'_>) -> Vec<Definition> {
                 && code_names.contains(taken.as_str())
         })
         .map(|taken| {
-            if taken == "main" && !call_returns_used.contains_key("main") {
-                return entry();
-            }
-            let addresses = symbols.addresses(taken);
-            let called = || addresses.iter().filter_map(|address| ir.callee(*address));
-            let undeclared = || crate::render::calls::undeclared_result(ir, &addresses);
-            if let Some(types) = called().find_map(|callee| callee.import_arguments.as_ref()) {
-                let ty = returned(taken).unwrap_or_else(undeclared);
-                let params = if types.is_empty() {
-                    "void".to_owned()
-                } else {
-                    types
-                        .iter()
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                };
-                let specified = declaration(&ty, &format!("{taken}({params})"));
-                let unspecified = declaration(&ty, &format!("{taken}()"));
-                return Definition::function(
-                    taken,
-                    format!("#if defined(__x86_64__) && !defined(_WIN32)\n{unspecified};\n#else\n{specified};\n#endif"),
-                    Some(&ty),
-                    types,
-                );
-            }
-            if let Some(types) = called().find_map(|callee| callee.unread.as_ref()) {
-                let several = called().any(|callee| callee.results.is_some());
-                let unknown = types.params.is_empty()
-                    && types.ret == CType::Void
-                    && call_returns_used.get(taken) == Some(&true);
-                let ret = if several || unknown {
-                    returned(taken).unwrap_or_else(undeclared)
-                } else {
-                    types.ret.clone()
-                };
-                let parameters = if types.params.iter().any(vlk_types::types::promoted_parameter) {
-                    unused_signature(&types.params, &mut rustc_hash::FxHashSet::<String>::default())
-                } else {
-                    String::new()
-                };
-                let prototype = declaration(&ret, &format!("{taken}({parameters})"));
-                let named = if parameters.is_empty() { &[][..] } else { &types.params };
-                return Definition::function(taken, format!("{prototype};"), Some(&ret), named);
-            }
-            if let Some((callee, types)) =
-                called().find_map(|callee| Some((callee, callee.arguments.as_ref()?)))
-            {
-                let ret = returned(taken).unwrap_or_else(undeclared);
-                let ordered: Vec<CType> = match &callee.order {
-                    Some(order)
-                        if vlk_ir::ir::Passed::cover(order, types.len()) =>
-                    {
-                        order
-                            .iter()
-                            .map(|passed| match passed {
-                                vlk_ir::ir::Passed::Argument(at) => types[*at].clone(),
-                                vlk_ir::ir::Passed::Structure(ty, _) => ty.clone(),
-                            })
-                            .collect()
-                    }
-                    _ => types.clone(),
-                };
-                // A structure is named apart in each function's output, so its
-                // pointer is passed as an untyped one.
-                let ordered: Vec<CType> = ordered
-                    .into_iter()
-                    .map(|ty| {
-                        if ty.pointee_struct().is_some() {
-                            CType::pointer_to(CType::Void)
-                        } else {
-                            ty
-                        }
-                    })
-                    .collect();
-                let params = unused_signature(&ordered, &mut rustc_hash::FxHashSet::<String>::default());
-                return Definition::function(
-                    taken,
-                    format!("{};", declaration(&ret, &format!("{taken}({params})"))),
-                    Some(&ret),
-                    &ordered,
-                );
-            }
-            let named = called().find_map(|callee| callee.named_parameters.as_ref());
-            let further = named
-                .map_or(String::new(), |params| {
-                    let named = params.iter().map(ToString::to_string);
-                    named.chain(["...".to_owned()]).collect::<Vec<_>>().join(", ")
-                });
-            let unknown = if call_returns_used.contains_key(taken)
-                || super::super::support::header_declares_import(taken, symbols)
-            {
-                undeclared()
-            } else {
-                CType::Void
-            };
-            let ty = returned(taken).unwrap_or(unknown);
-            let text = format!("{};", declaration(&ty, &format!("{taken}({further})")));
-            Definition::function(taken, text, Some(&ty), named.into_iter().flatten())
+            let noreturn = symbols
+                .addresses(taken)
+                .iter()
+                .any(|at| ir.callee(*at).is_some_and(|callee| callee.noreturn));
+            undefined(taken).noreturn(noreturn)
         })
         .collect();
     prototypes.extend(declared_callees.into_values());

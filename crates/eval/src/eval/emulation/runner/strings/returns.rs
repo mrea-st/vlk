@@ -1,6 +1,5 @@
 use vlk_base::target::Isa;
-use vlk_ir::ir::Expr;
-use vlk_loader::loader::ArmMode;
+use vlk_ir::ir::{Expr, ReturnInstruction};
 
 use super::super::{Runner, Stop};
 
@@ -24,19 +23,9 @@ impl Runner<'_> {
         if self.recovery.is_none() {
             return Ok(());
         }
-        let width = vlk_arch::arch::pointer_bytes(self.program.image().isa);
-        let stack = self.eval(&Expr::reg(
-            vlk_arch::arch::stack_pointer(self.program.image().isa),
-            width * 8,
-        ))?;
-        let target = match vlk_arch::arch::link_register(self.program.image().isa) {
-            Some(link) => self
-                .register_fact(link, 64)
-                .ok()
-                .and_then(|fact| fact.singleton()),
-            None => self.recovery_load(stack, width, false)?.singleton(),
-        };
-        let Some(target) = target else {
+        let isa = self.program.image().isa;
+        let stack = self.eval(&stack_pointer(isa))?;
+        let Some(target) = self.value_fact(&return_place(isa))?.singleton() else {
             return Err(Stop::Error("unknown return address".to_owned()));
         };
         self.recovery
@@ -47,98 +36,47 @@ impl Runner<'_> {
         Ok(())
     }
 
-    pub(in super::super) fn check_recovery_return(&self, depth: usize) -> Result<(), Stop> {
+    pub(in super::super) fn check_recovery_return(
+        &self,
+        instruction: Option<&ReturnInstruction>,
+        depth: usize,
+    ) -> Result<(), Stop> {
         let Some(recovery) = &self.recovery else {
             return Ok(());
         };
         let Some(expected) = recovery.returns.get(&depth) else {
             return Err(Stop::Error("missing return address".to_owned()));
         };
-        let width = vlk_arch::arch::pointer_bytes(self.program.image().isa);
-        let stack = self.eval(&Expr::reg(
-            vlk_arch::arch::stack_pointer(self.program.image().isa),
-            width * 8,
-        ))?;
-        let actual = match self.program.image().isa {
-            Isa::X86_64 | Isa::I386 if stack == expected.stack => self
-                .recovery_load(stack, width, false)
-                .ok()
-                .and_then(|fact| fact.singleton()),
-            Isa::AArch64 => {
-                let Some(bytes) = self.program.image().read_vaddr(self.address, 4) else {
-                    return Err(Stop::Error("missing return instruction".to_owned()));
-                };
-                let word = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-                if word & 0xffff_fc1f != 0xd65f_0000 {
-                    return Err(Stop::Error("unsupported return authentication".to_owned()));
-                }
-                self.register_fact(((word >> 5) & 31) as u16, 64)
-                    .ok()
-                    .and_then(|fact| fact.singleton())
-            }
-            Isa::Arm32 => self.arm_return_target(stack),
-            _ => None,
+        let isa = self.program.image().isa;
+        let place = match instruction {
+            Some(instruction) => instruction
+                .target
+                .clone()
+                .ok_or_else(|| Stop::Error("unsupported return".to_owned()))?,
+            None => return_place(isa),
         };
-        if actual != Some(expected.target) {
+        let moved = vlk_arch::arch::link_register(isa).is_none()
+            && self.eval(&stack_pointer(isa))? != expected.stack;
+        if moved || self.value_fact(&place)?.singleton() != Some(expected.target) {
             return Err(Stop::Error("changed or unknown return address".to_owned()));
         }
         Ok(())
     }
+}
 
-    fn arm_return_target(&self, stack: u64) -> Option<u64> {
-        let bytes = self.program.image().read_vaddr(self.address, 4)?;
-        let half = u16::from_le_bytes([bytes[0], bytes[1]]);
-        let word = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-        let load = |address| {
-            self.recovery_load(address, 4, false)
-                .ok()
-                .and_then(|fact| fact.singleton())
-        };
-        let link = || {
-            self.register_fact(14, 32)
-                .ok()
-                .and_then(|fact| fact.singleton())
-        };
-        match self.program.image().arm_mode(self.address) {
-            ArmMode::Arm => {
-                if word & 0x0fff_ffff == 0x012f_ff1e || word & 0x0fff_ffff == 0x01a0_f00e {
-                    return link();
-                }
-                if word & 0x0fff_ffff == 0x049d_f004 {
-                    return stack.checked_sub(4).and_then(load);
-                }
-                if word & 0x0e1f_8000 == 0x081d_8000 {
-                    let count = u64::from((word & 0xffff).count_ones()) * 4;
-                    let add = word & (1 << 23) != 0;
-                    let pre_indexed = word & (1 << 24) != 0;
-                    let old_stack = if word & (1 << 21) == 0 {
-                        stack
-                    } else if add {
-                        stack.checked_sub(count)?
-                    } else {
-                        stack.checked_add(count)?
-                    };
-                    let offset = if add {
-                        count as i64 - if pre_indexed { 0 } else { 4 }
-                    } else if pre_indexed {
-                        -4
-                    } else {
-                        0
-                    };
-                    return old_stack.checked_add_signed(offset).and_then(load);
-                }
-                None
-            }
-            ArmMode::Thumb => {
-                if half == 0x4770 || half == 0x46f7 {
-                    return link();
-                }
-                if half & 0xff00 == 0xbd00 || (half == 0xe8bd && word & 0x8000_0000 != 0) {
-                    return stack.checked_sub(4).and_then(load);
-                }
-                None
-            }
-            ArmMode::Data => None,
-        }
+fn stack_pointer(isa: Isa) -> Expr {
+    let bits = vlk_arch::arch::pointer_bits(isa);
+    Expr::reg(vlk_arch::arch::stack_pointer(isa), bits)
+}
+
+/// Where a function finds the address to go back to when it is entered.
+fn return_place(isa: Isa) -> Expr {
+    match vlk_arch::arch::link_register(isa) {
+        Some(link) => Expr::reg(link, 64),
+        None => Expr::Load {
+            addr: Box::new(stack_pointer(isa)),
+            width: vlk_arch::arch::pointer_bytes(isa),
+            signed: false,
+        },
     }
 }

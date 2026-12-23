@@ -6,6 +6,7 @@
 use rustc_hash::FxHashMap;
 
 use serde::Deserialize;
+use vlk_types::types::CType;
 
 /// The C library whose headers printed code is compiled with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -112,6 +113,22 @@ pub fn declared_on_both<'a>(
 ) -> bool {
     declaring(platform, kind, name)
         .is_some_and(|Declaring(portable, _)| included.any(|header| portable.contains(&header)))
+}
+
+/// The header that declares the function `name` on both systems with types C converts to
+/// and from alike: of any other a call compiles on one of them only.
+#[must_use]
+pub fn portable_header(platform: Platform, name: &str) -> Option<&'static str> {
+    let header = declaring(platform, Declared::Function, name)?.0.first()?;
+    let [linux, macos] = [false, true].map(|macho| super::of(name, macho));
+    let (linux, macos) = (linux?, macos?);
+    let alike = |a: &CType, b: &CType| a == b || a.integer().is_some() && b.integer().is_some();
+    let params = linux.params.iter().zip(&macos.params);
+    (linux.variadic == macos.variadic
+        && linux.params.len() == macos.params.len()
+        && alike(&linux.ret, &macos.ret)
+        && params.into_iter().all(|(a, b)| alike(a, b)))
+    .then_some(*header)
 }
 
 /// The header to include for `name` on `platform`, or `None` when no
@@ -247,6 +264,24 @@ mod tests {
             Platform::of(Some(vlk_base::target::Format::Elf)),
             Platform::Linux
         );
+    }
+
+    #[test]
+    fn a_header_whose_types_differ_between_the_systems_is_not_portable() {
+        for (name, header) in [
+            ("execle", Some("unistd.h")),
+            ("stat", Some("sys/stat.h")),
+            // The offset is a `long` on one and a `long long` on the other.
+            ("lseek", Some("unistd.h")),
+            // The thread is an integer on one and a pointer on the other.
+            ("pthread_self", None),
+            ("pthread_key_create", None),
+            ("fflagstostr", None),
+        ] {
+            for platform in [Platform::Linux, Platform::MacOs] {
+                assert_eq!(portable_header(platform, name), header, "{name}");
+            }
+        }
     }
 
     #[test]

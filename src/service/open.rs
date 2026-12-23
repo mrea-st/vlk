@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use super::{Binary, CacheLocation, Derived, OpenOptions, Session, SignatureOptions, cache};
+use super::{
+    Binary, CacheLocation, Derived, OpenOptions, Printing, Session, SignatureOptions, cache,
+};
 use crate::deadline::passed;
 use crate::error::{Error, Result};
 use crate::loader;
@@ -22,6 +24,10 @@ fn canonicalize(path: &Path) -> Result<PathBuf> {
         }),
     }
 }
+
+/// The most binaries a session keeps. Closing the one unused longest saves its analysis
+/// where the session keeps any, and the next request opens it again.
+pub(super) const KEPT_BINARIES: usize = 16;
 
 impl Session {
     /// A session that keeps the analysis of each binary at `cache` where its options name
@@ -57,7 +63,13 @@ impl Session {
             cache: options.cache.clone().or_else(|| self.cache.clone()),
             ..options.clone()
         };
-        let mut entry = match self.binaries.entry((path.clone(), options.clone())) {
+        let key = (path.clone(), options.clone());
+        self.recent.retain(|other| *other != key);
+        self.recent.push(key.clone());
+        if self.recent.len() > KEPT_BINARIES {
+            self.binaries.remove(&self.recent.remove(0));
+        }
+        let mut entry = match self.binaries.entry(key) {
             Entry::Occupied(mut entry) => {
                 let binary = entry.get_mut();
                 if !binary.sources.unchanged() {
@@ -105,14 +117,28 @@ impl Binary {
         options: &OpenOptions,
     ) -> Result<Self> {
         let path = canonicalize(path)?;
-        let project_path = options
-            .project
-            .clone()
-            .unwrap_or_else(|| crate::project::member_path(&path, options.member.as_deref()));
-        let project = crate::project::load_at(&path, &project_path, &mut project_digest)?;
-        let options = options_with_project(options, project.as_ref())?;
+        // Before the file is read, so that a later change is seen.
         let mut sources = cache::Sources::default();
         sources.add(&path);
+        let member = options.member.as_deref();
+        let input = match options.raw {
+            Some(_) => None,
+            None => Some(loader::Input::read(&path, member)),
+        };
+        let project_path = options.project.clone().unwrap_or_else(|| {
+            let slice = match &input {
+                Some(Ok(input)) => input.slice_name(options.arch),
+                _ => None,
+            };
+            crate::project::member_path(&path, member, slice.as_deref())
+        });
+        let former_project = match options.project {
+            Some(_) => None,
+            None => crate::project::passed_over(&path, member, &project_path),
+        };
+        let project = crate::project::load_at(&path, &project_path, &mut project_digest)?;
+        let requested_mapping = options.raw.clone();
+        let options = options_with_project(options, project.as_ref())?;
         for file in &options.signatures.files {
             sources.add(file);
         }
@@ -125,7 +151,7 @@ impl Binary {
             mut program,
             cache,
             reused,
-        } = load_program(&files, &options)?;
+        } = load_program(&files, input, &options)?;
         if let Some(debug) = &program.image().debug_path {
             sources.add(debug);
         }
@@ -146,14 +172,18 @@ impl Binary {
             path: path.to_owned(),
             project,
             project_path,
+            former_project,
             project_digest,
-            string_decoding: true,
-            instruction_addresses: false,
+            printing: Printing {
+                string_decoding: true,
+                instruction_addresses: false,
+            },
             symbols: render::Symbols::default(),
             data_ranges: Vec::new(),
             program,
             unpacking,
             options,
+            requested_mapping,
             signature_database: Cow::Owned(Database::new(Vec::new())),
             symbolic_identifications: OnceLock::new(),
             derived: Derived::default(),
@@ -231,8 +261,12 @@ impl Binary {
             let found = project.as_ref().map(Project::classifications);
             found.unwrap_or_default().into_iter().cloned().collect()
         };
+        let options = OpenOptions {
+            raw: self.requested_mapping.clone(),
+            ..self.options.clone()
+        };
         if classifications(&current) == classifications(&self.project)
-            && options_with_project(&self.options, current.as_ref())? == self.options
+            && options_with_project(&options, current.as_ref())? == self.options
         {
             self.project = current;
             self.derived.prepared = OnceLock::new();
@@ -247,7 +281,7 @@ impl Binary {
                 Box::new(Self::load(
                     &self.path,
                     self.project_digest.clone(),
-                    &self.options,
+                    &options,
                 )?)
             }
         };
@@ -255,7 +289,7 @@ impl Binary {
             self.reopened = Some(binary);
             return Err(error);
         }
-        binary.string_decoding = self.string_decoding;
+        binary.printing = self.printing;
         self.cache = None;
         *self = *binary;
         Ok(())
@@ -320,34 +354,48 @@ struct Loaded {
 /// Loads the image, restoring what an earlier load saved in the cache when
 /// the input is unchanged. The cache is not consulted when unpacking by
 /// emulation is asked for.
-fn load_program(files: &InputFiles, options: &OpenOptions) -> Result<Loaded> {
+fn load_program(
+    files: &InputFiles,
+    input: Option<Result<loader::Input>>,
+    options: &OpenOptions,
+) -> Result<Loaded> {
+    if options.unpack.is_none() {
+        cache::check_location(files.path, options)?;
+    }
     let mut cache = None;
     let mut reused = false;
-    let image = loader::load(
-        files.path,
-        options.arch,
-        options.member.as_deref(),
-        options.raw.as_ref(),
-        &crate::lift::scan,
-        |image| {
-            if options.unpack.is_some() {
-                return false;
-            }
-            let source_digest = cache::image_source_digest(image, &options.signatures);
-            cache = cache::Cache::new(
-                files.path,
-                files.project_path,
-                image.debug_path.as_deref(),
-                source_digest.as_deref(),
-                options,
-                files.project,
-            );
-            reused = cache
-                .as_mut()
-                .is_some_and(|cache| cache.restore_image(image));
-            reused
-        },
-    )?;
+    let restore = |image: &mut loader::Image| {
+        if options.unpack.is_some() {
+            return false;
+        }
+        let source_digest = cache::image_source_digest(image, &options.signatures);
+        cache = cache::Cache::new(
+            files.path,
+            files.project_path,
+            image.debug_path.as_deref(),
+            source_digest.as_deref(),
+            options,
+            files.project,
+        );
+        reused = cache
+            .as_mut()
+            .is_some_and(|cache| cache.restore_image(image));
+        reused
+    };
+    let scan = &crate::lift::scan;
+    let image = match input {
+        Some(input) if options.raw.is_none() => {
+            loader::load_input(files.path, input?, options.arch, scan, restore)?
+        }
+        _ => loader::load(
+            files.path,
+            options.arch,
+            options.member.as_deref(),
+            options.raw.as_ref(),
+            scan,
+            restore,
+        )?,
+    };
     let facts = match &mut cache {
         Some(cache) if reused => cache.read_facts(),
         _ => None,

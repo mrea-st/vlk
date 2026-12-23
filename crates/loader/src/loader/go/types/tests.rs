@@ -131,6 +131,7 @@ fn structure_names_fields_and_shape_offsets_are_exact() {
         image: &image,
         start: 0x1000,
         end: 0x1800,
+        map: None,
     };
     let layout = reader.structure(0x1000).unwrap();
     assert_eq!(layout.definition.name, "struct go_demo_Record_1000");
@@ -172,6 +173,7 @@ fn malformed_layouts_are_refused() {
             image: &image,
             start: 0x1000,
             end: 0x1800,
+            map: None,
         };
         assert!(reader.structure(0x1000).is_none(), "offset {at}");
     }
@@ -281,6 +283,7 @@ fn printed_shapes_and_record_layout_compile_with_exact_offsets() {
         image: &image,
         start: 0x1000,
         end: 0x1800,
+        map: None,
     };
     let layout = reader.structure(0x1000).unwrap();
     let mut ir = FunctionIr::single_block(
@@ -326,4 +329,61 @@ fn printed_shapes_and_record_layout_compile_with_exact_offsets() {
         String::from_utf8_lossy(&output.stderr)
     );
     std::fs::remove_dir_all(scratch).unwrap();
+}
+
+#[test]
+fn a_map_descriptor_has_the_size_of_its_release() {
+    let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+    for (release, size) in [
+        ("1.19", 88),
+        ("1.22", 88),
+        ("1.23", 88),
+        ("1.24", 112),
+        ("1.26", 112),
+        ("1.27", 136),
+    ] {
+        let path = root.join(format!("tests/fixtures/compilers/go_probe.go{release}"));
+        let image = crate::loader::load_file(&path).unwrap();
+        let version = crate::loader::go::version(&image).unwrap();
+        assert!(version.starts_with(&format!("go{release}.")), "{version}");
+        assert_eq!(super::map_descriptor(version), Some(size), "{version}");
+    }
+    let experiment = "go1.25.1 X:noswissmap";
+    assert_eq!(super::map_descriptor(experiment), Some(88));
+    let development = "devel go1.28-0123abcdef Mon Jan 5";
+    assert_eq!(super::map_descriptor(development), Some(136));
+    assert_eq!(super::map_descriptor("unknown"), None);
+}
+
+/// A map with one method, which returns a string.
+#[test]
+fn the_methods_of_a_map_type_follow_its_descriptor() {
+    let mut bytes = vec![0; 512];
+    let mut put = |at: usize, value: &[u8]| bytes[at..at + value.len()].copy_from_slice(value);
+    for (at, kind) in [(0, 21), (0x100, 19), (0x180, 24)] {
+        put(at, &(if kind == 24 { 16u64 } else { 8 }).to_le_bytes());
+        put(at + 21, &[8, 8, kind]);
+    }
+    put(20, &[1]);
+    // One method, 16 bytes past the record, with its type and its function.
+    put(112 + 4, &1u16.to_le_bytes());
+    put(112 + 8, &16u32.to_le_bytes());
+    for (at, value) in [(4, 0x100i32), (8, 0x40), (12, 0x40)] {
+        put(128 + at, &value.to_le_bytes());
+    }
+    put(0x100 + 50, &1u16.to_le_bytes());
+    put(0x100 + 56, &0x1180u64.to_le_bytes());
+    let image = Image::from_code(Isa::X86_64, 0x1000, bytes);
+    let methods = |map| {
+        let reader = super::Reader {
+            image: &image,
+            start: 0x1000,
+            end: 0x1200,
+            map,
+        };
+        reader.methods(0x1000, 21, 9)
+    };
+    assert_eq!(methods(Some(112)), [(0x40, Some(2)); 2]);
+    assert!(methods(Some(136)).is_empty());
+    assert!(methods(None).is_empty());
 }

@@ -53,6 +53,31 @@ fn image(words: &[u32]) -> Image {
     image
 }
 
+/// A body that is changed after the lift, here by the call the jump of `ldr x1, [x0]; br x1`
+/// becomes, is the same body in the next round.
+#[test]
+fn a_signature_is_kept_where_the_lift_is_the_same() {
+    let program = vlk_program::program::Program::new(image(&[0xf940_0001, 0xd61f_0020]));
+    let again = |seen: Option<&super::CachedSignature>| {
+        super::compute(
+            &program,
+            0,
+            &|_| Summary::default(),
+            seen,
+            false,
+            super::Typing::Typed,
+        )
+        .2
+        .expect("recovered signature")
+    };
+    let first = again(None);
+    assert!(!Arc::ptr_eq(&first.lifted, &first.blocks));
+    assert!(Arc::ptr_eq(
+        &first.signature,
+        &again(Some(&first)).signature
+    ));
+}
+
 #[test]
 fn summary_body_splits_exception_boundaries_and_agrees_with_main_stack_recovery() {
     let mut program = vlk_program::program::Program::new(image(&[

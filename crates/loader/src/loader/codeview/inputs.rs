@@ -1,5 +1,6 @@
 use super::records::Reader;
 use super::{CodeViewData, msf, symbols, types};
+use crate::loader::bytes::Bytes;
 use crate::loader::discover::read_word;
 use object::{Object, ObjectSection, ObjectSymbol};
 use std::path::Path;
@@ -25,36 +26,39 @@ pub(super) fn type_stream(bytes: &[u8]) -> types::Types {
     types
 }
 
-pub(super) fn pdb(
-    path: &Path,
-    filename: &[u8],
-    age: u32,
-    guid: [u8; 16],
-    sections: &[(u64, u64)],
-) -> CodeViewData {
-    let mut data = CodeViewData::default();
+/// The bytes of the PDB beside the image at `path`, where there is one.
+pub(super) fn sidecar(path: &Path, filename: &[u8]) -> Option<vlk_base::error::Result<Bytes>> {
     // Resolve the filename beside the image; never follow a build machine's path.
     let filename = filename
         .rsplit(|byte| matches!(byte, b'/' | b'\\'))
         .next()
-        .unwrap_or(&[]);
-    let Ok(filename) = std::str::from_utf8(filename) else {
-        return data;
-    };
-    if filename.is_empty() || filename == "." || filename == ".." {
-        return data;
+        .and_then(|name| std::str::from_utf8(name).ok())
+        .filter(|name| !matches!(*name, "" | "." | ".."))?;
+    let path = path.with_file_name(filename);
+    path.is_file().then(|| Bytes::read(&path))
+}
+
+/// What the PDB in `bytes` tells of the image that names it by `guid` and `age`.
+pub(super) fn pdb(
+    bytes: &[u8],
+    age: u32,
+    guid: [u8; 16],
+    sections: &[(u64, u64)],
+) -> Result<CodeViewData, &'static str> {
+    const DAMAGED: &str = "it cannot be read";
+    let mut data = CodeViewData::default();
+    let msf = msf::Msf::open(bytes).ok_or(DAMAGED)?;
+    let identity = msf.stream(1).ok_or(DAMAGED)?;
+    let dbi = msf.stream(3).ok_or(DAMAGED)?;
+    // The age in the information stream also counts what was written later.
+    if identity.get(12..28) != Some(guid.as_slice()) || read_word(&dbi, 8) != Some(age) {
+        return Err("it belongs to another build of the image");
     }
-    let Ok(bytes) = std::fs::read(path.with_file_name(filename)) else {
-        return data;
-    };
-    let Some(msf) = msf::Msf::open(&bytes) else {
-        return data;
-    };
-    let Some(identity) = msf.stream(1) else {
-        return data;
-    };
-    if read_word(&identity, 8) != Some(age) || identity.get(12..28) != Some(guid.as_slice()) {
-        return data;
+    if read_word(&dbi, 0) != Some(u32::MAX) {
+        return Err(DAMAGED);
+    }
+    if dbi.get(58..60) != Some(0x8664u16.to_le_bytes().as_slice()) {
+        return Err("it is for another processor");
     }
     if let Some(types) = msf.stream(2) {
         data.types = type_stream(&types);
@@ -62,34 +66,21 @@ pub(super) fn pdb(
     if let Some(ids) = msf.stream(4) {
         data.ids = type_stream(&ids);
     }
-    // OMAP remaps optimized addresses; do not interpret them as image offsets.
-    let Some(dbi) = msf.stream(3) else {
-        return data;
-    };
-    if read_word(&dbi, 0) != Some(u32::MAX)
-        || read_word(&dbi, 8) != Some(age)
-        || dbi.get(58..60) != Some(0x8664u16.to_le_bytes().as_slice())
-    {
-        return CodeViewData::default();
-    }
     let sizes = [24, 28, 32, 36, 40, 52].map(|at| read_word(&dbi, at).unwrap_or(u32::MAX) as usize);
-    let Some(offset) = sizes
+    let offset = sizes
         .into_iter()
         .try_fold(64usize, |sum, size| sum.checked_add(size))
-    else {
-        return CodeViewData::default();
-    };
-    let Some(size) = read_word(&dbi, 48).map(|size| size as usize) else {
-        return CodeViewData::default();
-    };
-    let Some(table) = dbi.get(offset..offset.saturating_add(size)) else {
-        return CodeViewData::default();
-    };
+        .ok_or(DAMAGED)?;
+    let size = read_word(&dbi, 48).ok_or(DAMAGED)? as usize;
+    let table = dbi
+        .get(offset..offset.saturating_add(size))
+        .ok_or(DAMAGED)?;
+    // OMAP remaps optimized addresses; do not interpret them as image offsets.
     for at in [6, 8] {
         if let Some(entry) = table.get(at..at + 2)
             && entry != u16::MAX.to_le_bytes().as_slice()
         {
-            return CodeViewData::default();
+            return Err("the image was rearranged after it was linked");
         }
     }
     for symbols in msf.modules() {
@@ -102,7 +93,7 @@ pub(super) fn pdb(
         symbols::read(&mut data, &symbols, sections, true);
     }
     data.symbols.sort_by_key(|symbol| symbol.ty.is_none());
-    data
+    Ok(data)
 }
 
 pub(super) fn coff(file: &object::File<'_>, sections: &[(u64, u64)]) -> CodeViewData {

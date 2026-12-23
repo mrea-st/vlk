@@ -81,7 +81,7 @@ pub(super) fn lift_load(
         operand => memory(operand)?,
     };
     if let Some((slot, bits)) = simd(ops[0]) {
-        let halves = simd_load(&mem.address, bits);
+        let halves = simd_load(lifter, &mem.address, bits);
         lifter.write_simd(slot, bits, halves);
     } else {
         // A load into the zero register discards the value.
@@ -128,8 +128,8 @@ pub(super) fn lift_pair(
             // Both loads read memory as it was before either write.
             MemoryAccess::Load => {
                 let (a, b) = (
-                    simd_load(&mem.address, bits),
-                    simd_load(&second_address, bits),
+                    simd_load(lifter, &mem.address, bits),
+                    simd_load(lifter, &second_address, bits),
                 );
                 lifter.write_simd(first, bits, a);
                 lifter.write_simd(second, bits, b);
@@ -174,10 +174,12 @@ pub(super) fn load(address: Expr, width: u8, signed: bool) -> Expr {
 }
 
 /// The low and high halves `bits` of memory at `address` fill.
-pub(super) fn simd_load(address: &Expr, bits: u16) -> (Expr, Expr) {
+fn simd_load(lifter: &Lifter, address: &Expr, bits: u16) -> (Expr, Expr) {
     if bits == 128 {
-        let high = Expr::bin(BinOp::Add, address.clone(), Expr::number(8));
-        (load(address.clone(), 8, false), load(high, 8, false))
+        lifter
+            .half_addresses(address)
+            .map(|address| load(address, 8, false))
+            .into()
     } else {
         (
             load(address.clone(), (bits / 8) as u8, false),

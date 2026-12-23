@@ -200,9 +200,13 @@ fn stack_offset(
             let rows = image
                 .stack_rows
                 .get_or_init(|| crate::loader::unwind::stack_rows(image));
+            let rows = rows.iter().filter(|row| row.start < end && row.end > start);
+            // A frame counted from the stack pointer is counted from where the function
+            // moves it to, if it does.
+            let moved = frame_base && register == sp && rows.clone().any(|row| !row.at_entry);
             let mut base = None;
-            for row in rows.iter().filter(|row| row.start < end && row.end > start) {
-                if row.cfa.0 != register || (frame_base && register == sp && row.at_entry) {
+            for row in rows {
+                if row.cfa.0 != register || (moved && row.at_entry) {
                     continue;
                 }
                 let value = entry_offset

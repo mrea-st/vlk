@@ -61,11 +61,12 @@ in [input](INPUT.md).
 ## Saved analysis and annotations
 
 Opening a binary saves analysis in `<binary>.vlk-cache`. Move it with `--cache PATH` or
-`VLK_CACHE`, or disable it with `--cache off` (`VLK_CACHE=off`). See
-[saved analysis](ANALYSIS_CACHE.md).
+`VLK_CACHE`, or disable it with `--cache off` (`VLK_CACHE=off`). The file is trusted as vlk's own: delete one that
+came with a sample, or open the sample with `--cache off`. See [saved analysis](ANALYSIS_CACHE.md).
 
 Names, types and comments set with `--annotate` are stored in a project file,
-`<binary>.vlk.json` by default; `--project PATH` selects another file. The
+`<binary>.vlk.json` by default; `--project PATH` selects another file. Each slice of a universal
+Mach-O file has its own, `<binary>.vlk.arm64.json` for one. The
 `binary` topic of `vlk --api-docs` describes the annotation targets.
 
 ## Scripts and the JSON server

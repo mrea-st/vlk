@@ -14,6 +14,9 @@ use super::{Lifts, ParameterKinds, Summary, pairs32};
 pub struct Facts {
     pub summaries: Memo<u64, Summary>,
     pub parameter_kinds: Memo<u64, Kinds>,
+    /// The types of the parameters a variadic function of the program names.
+    #[serde(skip)]
+    pub named_parameters: Memo<u64, Option<Vec<vlk_types::types::CType>>>,
     /// The direct calls and jumps the code makes, by target: the address of
     /// each instruction.
     #[serde(with = "whole")]
@@ -24,20 +27,15 @@ pub struct Facts {
     /// The addresses the code computes relative to the program counter, as
     /// where a table begins.
     #[serde(with = "whole")]
-    pub addressed: OnceLock<FxHashSet<u64>>,
+    pub addressed: OnceLock<BTreeSet<u64>>,
     /// Whether the code of a function repeats.
     #[serde(skip)]
     pub loops: Memo<u64, bool>,
-    /// The functions some caller reads the float return register after,
-    /// before anything else writes it.
-    #[serde(skip)]
-    pub float_readers: OnceLock<FxHashSet<u64>>,
     /// Whether some caller reads what the function returns.
     pub result_reads: Memo<(u64, u16), bool>,
     /// How many integer results past the first the callers of each Go
-    /// function read, for each number of callers in a row that may pass
-    /// the results on by returning them.
-    pub further_results: Memo<(u64, u8), usize>,
+    /// function read, themselves or by returning them to theirs.
+    pub further_results: Memo<u64, usize>,
     /// What the body of each function shows of results; none where it has no body to
     /// lift.
     #[serde(skip)]
@@ -47,6 +45,18 @@ pub struct Facts {
     /// code does not tell.
     #[serde(skip)]
     pub results_set: Memo<u64, Option<usize>>,
+    /// The floats each function leaves in the float result registers on every path to its
+    /// returns, with the precision where the code tells it, for each number of calls in a
+    /// row whose floats it may return.
+    #[serde(skip)]
+    pub floats_left: Memo<(u64, u8), Vec<Option<vlk_types::types::Precision>>>,
+    /// How many floats the code of each function shows it to return in a structure, for
+    /// each such number of calls.
+    #[serde(skip)]
+    pub floats_made: Memo<(u64, u8), usize>,
+    /// How many floats each function returns.
+    #[serde(skip)]
+    pub float_results: Memo<u64, usize>,
     /// The declaration of each function called that is declared to return a
     /// value of several words, with where its convention places each word.
     #[serde(skip)]
@@ -55,6 +65,9 @@ pub struct Facts {
     /// function of its name at each address.
     #[serde(skip)]
     pub runtime_declarations: Memo<u64, bool>,
+    /// Whether an `AArch64` function is a piece of its callers.
+    #[serde(skip)]
+    pub outlined: Memo<u64, Outlined>,
     #[serde(skip)]
     pub lifts: Lifts,
     pub word_pairs: pairs32::Cache,
@@ -73,6 +86,15 @@ pub struct Facts {
     /// The prefixes of structure names that several functions would share.
     #[serde(skip)]
     pub repeated_prefixes: OnceLock<FxHashSet<String>>,
+}
+
+/// Whether a call of a function runs its code as a part of the caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outlined {
+    Never,
+    /// Only a caller that then reads the flags the function sets.
+    WhereFlagsAreRead,
+    Always,
 }
 
 impl Facts {
@@ -101,12 +123,13 @@ impl Facts {
 pub struct ResultsShown {
     /// Whether it returns a value of its own.
     pub returns_value: bool,
-    /// What it does with the integer results past the first of the functions it calls,
+    /// What it does with the results past the first integer one of the functions it calls,
     /// by their addresses.
     pub further: BTreeMap<u64, ResultUse>,
 }
 
-/// A bit for each result register past the first, from the lowest up.
+/// A bit for each result register past the first integer one, from the lowest up, and
+/// outside Go one more for that.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ResultUse {
     pub read: u32,
@@ -121,6 +144,8 @@ pub struct ResultUse {
 pub struct I386 {
     /// By address and size; none where the code cannot be read.
     pub scans: Memo<(u64, u64), Option<I386Scan>>,
+    /// The bytes the returns of a function pop, by its address.
+    pub removed: Memo<u64, Option<u16>>,
     /// For the functions whose code is known.
     pub inputs: OnceLock<FxHashMap<u64, I386Inputs>>,
     /// The registers debug information has the parameters in on entry.
@@ -151,7 +176,10 @@ pub struct I386Inputs {
 /// The C++ virtual tables.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct VirtualTables {
-    /// The address points of the tables.
+    /// The address points that symbols or type information name.
+    #[serde(skip)]
+    pub named: OnceLock<BTreeSet<u64>>,
+    /// The address points of the tables, guessed from the code where nothing names one.
     #[serde(with = "whole")]
     pub points: OnceLock<BTreeSet<u64>>,
     /// The functions each slot holds in the tables, the smallest first.

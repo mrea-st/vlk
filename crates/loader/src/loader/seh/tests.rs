@@ -110,8 +110,19 @@ fn frames_that_share_a_table_give_a_limited_number_of_regions() {
         .collect();
     let handler = &image.exception_handlers[0];
     let mut left = Rows::new(1000);
-    let regions =
-        |left: &mut Rows| cpp_regions(&image, base, handler.data, handler.function, &frames, left);
+    let header = function_info(&image, handler.data).unwrap();
+    let regions = |left: &mut Rows| {
+        let tries = tries(&image, base, header, left);
+        cpp_regions(
+            &image,
+            base,
+            header,
+            handler.function,
+            &tries,
+            &frames,
+            left,
+        )
+    };
     assert_eq!(regions(&mut left).len(), handler.regions.len());
     let total: usize = (0..1000).map(|_| regions(&mut left).len()).sum();
     assert!(total <= 1000);
@@ -155,4 +166,61 @@ fn only_one_is_a_constant_filter() {
                 .any(|f| f.name.as_deref() == Some(filter_name))
         );
     }
+}
+
+#[test]
+fn every_handler_that_checks_scopes_has_its_table_read() {
+    let mut image = fixture();
+    let expected = image.exception_handlers[0].scopes.len();
+    let address = image.exception_handlers[0].address;
+    for (name, scopes) in [("__GSHandlerCheck_SEH", expected), ("__GSHandlerCheck", 0)] {
+        image.functions.get_mut(&address).unwrap().name = Some(name.to_owned());
+        let handlers = read(&image, &unwind::frames(&image), &mut Rows::of(&image));
+        assert_eq!(handlers[0].scopes.len(), scopes, "{name}");
+    }
+}
+
+#[test]
+fn a_catch_of_a_type_without_a_readable_name_is_kept() {
+    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .join("tests/fixtures/seh_cpp.O2.dll");
+    let mut image = crate::loader::load_file(&path).unwrap();
+    let handler = image
+        .exception_handlers
+        .iter()
+        .find(|handler| !handler.regions.is_empty())
+        .unwrap()
+        .clone();
+    let at = |address| image.base + u64::from(word(image.read_vaddr(address, 4).unwrap(), 0));
+    let first = at(at(handler.data + 16) + 16);
+    write_word(&mut image, first + 4, 1);
+    let handlers = read(&image, &unwind::frames(&image), &mut Rows::of(&image));
+    let changed = handlers
+        .iter()
+        .find(|found| found.function == handler.function)
+        .unwrap();
+    assert_eq!(changed.regions.len(), handler.regions.len());
+    assert!(
+        changed
+            .regions
+            .iter()
+            .any(|region| region.catches[0].starts_with("unknown type at 0x1"))
+    );
+}
+
+#[test]
+fn chained_unwind_data_describes_a_fragment() {
+    let mut image = fixture();
+    let (base, table) = exception_directory(&image).unwrap();
+    let [start, _, record] = entries(table).next().unwrap();
+    let (start, record) = (base + u64::from(start), base + u64::from(record));
+    let kind = |image: &Image| {
+        let frames = unwind::frames(image);
+        let frame = frames.iter().find(|frame| frame.start == start);
+        frame.unwrap().kind
+    };
+    assert_eq!(kind(&image), unwind::FrameKind::Entry);
+    let offset = image.virtual_offset(record).unwrap() as usize;
+    image.bytes[offset] = image.bytes[offset] & 7 | 4 << 3;
+    assert_eq!(kind(&image), unwind::FrameKind::Fragment);
 }

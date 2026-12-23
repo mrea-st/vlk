@@ -164,36 +164,33 @@ fn is_width_mask(expr: &Expr) -> bool {
 
 #[derive(Default)]
 pub(in crate::render) struct Roles {
-    candidates: Vec<(NamedPlace, Option<String>)>,
+    registers: FxHashMap<u16, String>,
+    slots: FxHashMap<Expr, String>,
 }
 
 impl Roles {
     fn suggest_first(&mut self, place: NamedPlace, name: impl Into<String>) {
-        if !self.candidates.iter().any(|(key, _)| *key == place) {
-            self.candidates.push((place, Some(name.into())));
+        match place {
+            NamedPlace::Register(index) => {
+                self.registers.entry(index).or_insert_with(|| name.into());
+            }
+            NamedPlace::Slot(addr) => {
+                self.slots.entry(addr).or_insert_with(|| name.into());
+            }
         }
     }
 
     fn prefer(&mut self, other: Self) {
-        self.candidates
-            .retain(|(key, _)| !other.candidates.iter().any(|(other, _)| key == other));
-        self.candidates.extend(other.candidates);
+        self.registers.extend(other.registers);
+        self.slots.extend(other.slots);
     }
 
     pub(in crate::render) fn register(&self, index: u16) -> Option<&str> {
-        self.candidates.iter().find_map(|(key, name)| {
-            (*key == NamedPlace::Register(index))
-                .then_some(name.as_deref())
-                .flatten()
-        })
+        self.registers.get(&index).map(String::as_str)
     }
 
     pub(in crate::render) fn slot(&self, addr: &Expr) -> Option<&str> {
-        self.candidates.iter().find_map(|(key, name)| {
-            matches!(key, NamedPlace::Slot(key) if key == addr)
-                .then_some(name.as_deref())
-                .flatten()
-        })
+        self.slots.get(addr).map(String::as_str)
     }
 }
 
@@ -296,12 +293,9 @@ pub(in crate::render) fn infer_with_nodes(
         };
         let name = target
             .and_then(|address| symbols.original_or_printed_function_name(address))
-            .or_else(|| match through {
-                Some(Expr::Load { addr, width: 8, .. }) => match addr.as_ref() {
-                    Expr::Const(slot, _) => symbols.import_name(slot),
-                    _ => None,
-                },
-                _ => None,
+            .or_else(|| {
+                let slot = crate::render::calls::called_slot(through.as_ref()?, ir.isa)?;
+                symbols.import_name(&slot)
             });
         let signature = target
             .and_then(|target| ir.callee(target))

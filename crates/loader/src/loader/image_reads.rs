@@ -9,40 +9,19 @@ pub(super) fn read_range(bytes: &[u8], slice_offset: u64, offset: u64, len: u64)
     bytes.get(start..end)
 }
 
-pub fn bounded_bytes(image: &Image, address: u64, size: u64) -> Option<&[u8]> {
-    let section = image.section_at(address)?;
-    if address
-        .checked_add(size)
-        .is_none_or(|end| end > section.vaddr.saturating_add(section.size))
-    {
-        return None;
-    }
-    image.read_vaddr(address, size)
-}
-
 /// The `size`-byte unsigned value at `address` in the image's byte order,
 /// when one section holds all of it.
 pub fn word(image: &Image, address: u64, size: u64) -> Option<u64> {
     if size > 8 {
         return None;
     }
-    let bytes = bounded_bytes(image, address, size)?;
-    Some(unsigned(
-        bytes,
-        image.byte_order() != Some(object::Endianness::Big),
-    ))
+    Some(image.value(image.read_vaddr(address, size)?))
 }
 
 /// The text at `address` up to a zero byte in its section.
 pub(crate) fn text(image: &Image, address: u64) -> Option<&str> {
     const MOST: u64 = 4096;
-    let section = image.section_at(address)?;
-    let size = section
-        .vaddr
-        .saturating_add(section.size)
-        .saturating_sub(address)
-        .min(MOST);
-    let bytes = image.read_vaddr(address, size)?;
+    let bytes = image.bytes_from(address, MOST)?;
     let end = bytes.iter().position(|byte| *byte == 0)?;
     std::str::from_utf8(&bytes[..end]).ok()
 }

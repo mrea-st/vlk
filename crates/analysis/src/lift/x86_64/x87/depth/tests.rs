@@ -7,7 +7,7 @@ fn depths(code: &[u8]) -> Vec<Option<u8>> {
     found(code, |found, address| found.before(address))
 }
 
-fn found<T: Default>(code: &[u8], of: impl Fn(&Depths, u64) -> T) -> Vec<T> {
+fn found<T>(code: &[u8], of: impl Fn(&Depths, u64) -> T) -> Vec<T> {
     let decoded: Vec<Decoded<Instruction>> =
         Decoder::with_ip(32, code, 0x1000, DecoderOptions::NONE)
             .into_iter()
@@ -24,12 +24,7 @@ fn found<T: Default>(code: &[u8], of: impl Fn(&Depths, u64) -> T) -> Vec<T> {
     let found = Depths::find(&decoded, &FxHashSet::default(), &target, &|_| true);
     decoded
         .iter()
-        .map(|decoded| {
-            found
-                .as_ref()
-                .map(|found| of(found, decoded.pc))
-                .unwrap_or_default()
-        })
+        .map(|decoded| of(&found, decoded.pc))
         .collect()
 }
 

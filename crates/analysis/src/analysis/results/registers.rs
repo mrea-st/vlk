@@ -1,0 +1,495 @@
+//! The registers a function that returns several values returns them in: Go gives the
+//! integers and the floats registers of their own, in the order of the results. Elsewhere
+//! they are the members of a structure, whose floats come back in float registers.
+
+use rustc_hash::FxHashSet;
+use vlk_base::target::{FloatAbi, Isa};
+use vlk_ir::ir::visit::statement_writes;
+use vlk_ir::ir::{ResultRegister, Stmt, StmtKind};
+use vlk_loader::loader::Image;
+use vlk_loader::loader::dwarf::go_results;
+use vlk_program::program::Program;
+use vlk_types::types::{CType, Convention, Precision};
+
+use super::super::float_result::{left_on_every_path, made_to_return};
+use super::super::import_arguments::{results_of, undeclared};
+use super::{Uses, furthest};
+
+/// How many calls in a row may each return the floats of the next.
+const PASSED_ON: u8 = 2;
+
+/// The integers the function at `addr` returns before the floats; a list of one where it
+/// is not known to return more. Those of Go's assembly ABI are on the stack, and a call
+/// has each in the register of its position.
+pub(crate) fn result_registers(program: &Program, addr: u64) -> Vec<ResultRegister> {
+    let image = program.image();
+    let assembly = crate::lift::convention_of(program, addr);
+    if assembly.go_assembly() {
+        let summary = super::super::summary::summary(program, addr);
+        let results = summary
+            .stack_results
+            .iter()
+            .filter(|(_, width)| *width != 0);
+        let registers = assembly.results().iter().zip(results);
+        return registers
+            .map(|(&register, _)| ResultRegister {
+                register,
+                ty: CType::I64,
+            })
+            .collect();
+    }
+    let convention = crate::lift::language_convention(image, addr);
+    let floats = float_results(program, addr);
+    let further = super::further_results(program, addr);
+    let integers = if floats.is_empty() || further > 0 {
+        further + 1
+    } else if !convention.go_registers() {
+        usize::from(first_integer_used(program, addr))
+    } else if let Some(stated) = super::stated_results(image, addr) {
+        stated
+    } else {
+        usize::from(
+            super::super::summary::summary(program, addr).float_return == 0
+                && !super::ignored_by_callers(program, addr),
+        )
+    };
+    ResultRegister::integers(&convention.integer_results()[..integers])
+        .into_iter()
+        .chain(float_members(
+            image.isa,
+            image.float_abi,
+            convention,
+            &floats,
+        ))
+        .collect()
+}
+
+/// The registers of `floats` as members of the structure that holds the results.
+pub(crate) fn float_members(
+    isa: Isa,
+    abi: FloatAbi,
+    convention: Convention,
+    floats: &[Option<Precision>],
+) -> Vec<ResultRegister> {
+    let holds = |precision| floats.contains(&Some(precision));
+    let one_type = if holds(Precision::Single) && !holds(Precision::Double) {
+        Precision::Single
+    } else {
+        Precision::Double
+    };
+    let registers = float_registers(convention).iter().enumerate();
+    registers
+        .zip(floats)
+        .map(|((at, &register), held)| {
+            let precision = match convention {
+                // Only floats of one type come back in more than one register.
+                Convention::Aapcs64
+                | Convention::AppleArm64
+                | Convention::WindowsArm64
+                | Convention::Elfv2 => one_type,
+                // Each register holds eight bytes: a float with another after it would
+                // share the first.
+                Convention::SysV if at + 1 < floats.len() => Precision::Double,
+                _ => held.unwrap_or(Precision::Double),
+            };
+            ResultRegister {
+                register,
+                ty: CType::Named(precision.held(isa, abi).name().to_owned()),
+            }
+        })
+        .collect()
+}
+
+/// The registers whose uses after a call a [`ResultUse`] tells, in its order.
+pub(super) fn followed_registers(convention: Convention) -> Vec<u16> {
+    let integers = convention.integer_results();
+    let first = (!convention.go_registers()).then_some(&integers[..1]);
+    [&integers[1..], float_registers(convention)]
+        .into_iter()
+        .chain(first)
+        .flatten()
+        .copied()
+        .collect()
+}
+
+pub(super) fn float_registers(convention: Convention) -> &'static [u16] {
+    if convention.several_results() {
+        convention.float_results()
+    } else {
+        &[]
+    }
+}
+
+/// The bits of `uses`, one of a [`ResultUse`], for the float registers.
+fn of_floats(convention: Convention, uses: u32) -> u32 {
+    let floats = float_registers(convention).len();
+    uses >> (convention.integer_results().len() - 1) & ((1 << floats) - 1)
+}
+
+/// Whether a caller of the function at `addr` reads the first integer register after a
+/// call, and the function writes it.
+fn first_integer_used(program: &Program, addr: u64) -> bool {
+    let image = program.image();
+    let convention = crate::lift::language_convention(image, addr);
+    let first = 1 << (followed_registers(convention).len() - 1);
+    let written = || {
+        super::body(program, addr).is_some_and(|blocks| {
+            let mut stmts = blocks.iter().flat_map(|block| &block.stmts);
+            stmts.any(|stmt| statement_writes(stmt).contains(&convention.integer_results()[0]))
+        })
+    };
+    super::uses_by_callers(program, addr)
+        .iter()
+        .any(|(_, uses)| uses.read & first != 0)
+        && (undeclared(image, addr) || written())
+}
+
+/// Whether nothing states the result of the function at `addr`, outside Go, and it may be
+/// in float registers.
+fn floats_unstated(image: &Image, addr: u64) -> bool {
+    image.float_abi.in_registers(8) && (undeclared(image, addr) || !super::declared(image, addr))
+}
+
+/// The floats a function returns, with the precision where the code tells it. Of a Go
+/// function they are those its debug information lists. Else they are those the function
+/// leaves on every path, up to the last one that a caller uses or, outside Go, that
+/// its own code makes only to return.
+fn float_results(program: &Program, addr: u64) -> Vec<Option<Precision>> {
+    let image = program.image();
+    let go = crate::lift::language_convention(image, addr).go_registers();
+    let stated = |addr| go_results::result_registers(image, addr).filter(|_| go);
+    if let Some(stated) = stated(addr) {
+        return stated.floats.iter().copied().map(Some).collect();
+    }
+    let count = super::settled(
+        addr,
+        float_registers(crate::lift::language_convention(image, addr)).len(),
+        &program.facts().float_results,
+        |addr| floats_used(program, addr),
+        |addr| {
+            if stated(addr).is_some() {
+                usize::MAX
+            } else {
+                floats_left(program, addr, PASSED_ON).len()
+            }
+        },
+    );
+    if count == 0 {
+        return Vec::new();
+    }
+    let mut left = floats_left(program, addr, PASSED_ON);
+    left.truncate(count);
+    left
+}
+
+/// How many of the floats the function at `addr` leaves its callers use, those before the
+/// last one included, or its code shows it to return.
+fn floats_used(program: &Program, addr: u64) -> Uses {
+    let image = program.image();
+    let convention = crate::lift::language_convention(image, addr);
+    let none = |used| Uses {
+        used,
+        returned: Vec::new(),
+    };
+    let floats = float_registers(convention);
+    if floats.is_empty() || super::assembly(image, addr) {
+        return none(0);
+    }
+    let go = convention.go_registers();
+    let (mut used, left) = if go {
+        if let Some(stated) = go_results::result_registers(image, addr) {
+            return none(stated.floats.len());
+        }
+        let returned = super::super::summary::summary(program, addr).float_return != 0;
+        (usize::from(returned), floats.len())
+    } else {
+        let left = if floats_unstated(image, addr) {
+            floats_left(program, addr, PASSED_ON).len()
+        } else {
+            0
+        };
+        if left == 0 {
+            return none(0);
+        }
+        (floats_made(program, addr, PASSED_ON).min(left), left)
+    };
+    let kept = |uses| of_floats(convention, uses) & ((1 << left) - 1);
+    let callers = super::uses_by_callers(program, addr);
+    for (_, uses) in &callers {
+        used = used.max(furthest(kept(uses.read)));
+        for (callee, convention, handed) in &uses.handed {
+            let handed = kept(*handed);
+            // Outside Go the arguments of another function are found from its code or its
+            // calls, so this one's own would repeat what is being decided.
+            if furthest(handed) <= used || !go && (*callee == addr || undeclared(image, *callee)) {
+                continue;
+            }
+            let Some(arguments) = super::super::summary::summary(program, *callee).arguments else {
+                continue;
+            };
+            let taken = (0..floats.len())
+                .filter(|&at| {
+                    if go {
+                        arguments.may_take(*convention, floats[at])
+                    } else {
+                        arguments.registers().any(|register| register == floats[at])
+                    }
+                })
+                .fold(0, |taken, at| taken | 1 << at);
+            used = used.max(furthest(handed & taken));
+        }
+    }
+    let returned = callers
+        .iter()
+        .map(|(caller, uses)| (*caller, kept(uses.returned)))
+        .filter(|(caller, bits)| *caller != addr && furthest(*bits) > used)
+        .collect();
+    Uses { used, returned }
+}
+
+/// The floats the function at `addr` leaves on every path to a return, from the first
+/// register on, and outside Go up to the last one that it writes; of an import that nothing
+/// declares, those its callers read. `passes` is the number of calls in a row whose floats
+/// it may return.
+fn floats_left(program: &Program, addr: u64, passes: u8) -> Vec<Option<Precision>> {
+    program.facts().floats_left.get_or((addr, passes), || {
+        let image = program.image();
+        let convention = crate::lift::language_convention(image, addr);
+        let go = convention.go_registers();
+        if !go && undeclared(image, addr) {
+            return floats_read(program, addr);
+        }
+        let Some(blocks) = super::body(program, addr) else {
+            return Vec::new();
+        };
+        let floats = float_registers(convention);
+        let written = |register: &u16| {
+            let mut stmts = blocks.iter().flat_map(|block| &block.stmts);
+            stmts.any(|stmt| statement_writes(stmt).contains(register))
+        };
+        let count = if go {
+            floats.len()
+        } else {
+            floats.iter().rposition(written).map_or(0, |last| last + 1)
+        };
+        let left_by_call = |stmt: &Stmt, at: usize| {
+            if at == 0
+                && let Some(prototype) = vlk_prototypes::prototypes::called(image, stmt)
+            {
+                return prototype.ret.precision();
+            }
+            let callee = crate::lift::called(image, stmt)?;
+            // A path that returns the function's own floats adds none to the others.
+            if callee == addr {
+                return Some(Precision::Double);
+            }
+            let left = floats_left(program, callee, passes.checked_sub(1)?);
+            left.get(at)
+                .map(|precision| precision.unwrap_or(Precision::Double))
+        };
+        floats[..count]
+            .iter()
+            .enumerate()
+            .map_while(|(at, &register)| {
+                left_on_every_path(&blocks, image, register, &|stmt| left_by_call(stmt, at))
+            })
+            .collect()
+    })
+}
+
+/// The floats that the callers of the import at `addr` read after a call, those before the
+/// last one included.
+fn floats_read(program: &Program, addr: u64) -> Vec<Option<Precision>> {
+    let image = program.image();
+    let convention = crate::lift::language_convention(image, addr);
+    let callers = super::uses_by_callers(program, addr);
+    let read = callers
+        .iter()
+        .map(|(_, uses)| furthest(of_floats(convention, uses.read)));
+    let count = read.max().unwrap_or(0);
+    let import = FxHashSet::from_iter([addr]);
+    float_registers(convention)[..count]
+        .iter()
+        .map(|&register| {
+            let mut read = callers
+                .iter()
+                .filter_map(|(caller, _)| super::body(program, *caller))
+                .flat_map(|blocks| results_of(image, &blocks, register, &import))
+                .map(|(_, precision)| precision);
+            let first = read.next()?;
+            read.all(|precision| precision == first).then_some(first)
+        })
+        .collect()
+}
+
+/// How many floats the code of the function at `addr`, outside Go, shows it to return in a
+/// structure: up to the last register past the first in which it leaves a value that
+/// serves nothing else, or as many as a call left whose structure it keeps. Where the
+/// function has callers, they tell whether it returns what a call left. `passes` is the
+/// number of calls in a row whose floats it may return.
+fn floats_made(program: &Program, addr: u64, passes: u8) -> usize {
+    program.facts().floats_made.get_or((addr, passes), || {
+        let image = program.image();
+        let Some(blocks) = super::body(program, addr) else {
+            return 0;
+        };
+        let convention = crate::lift::language_convention(image, addr);
+        let integers = convention.integer_results();
+        let floats = float_registers(convention);
+        let of_call = |stmt: &Stmt| {
+            let (Some(callee), Some(passes)) =
+                (crate::lift::called(image, stmt), passes.checked_sub(1))
+            else {
+                return 0;
+            };
+            if undeclared(image, callee) {
+                floats_left(program, callee, passes).len()
+            } else if floats_unstated(image, callee) {
+                floats_made(program, callee, passes)
+            } else {
+                0
+            }
+        };
+        let made = |of_call: &dyn Fn(&Stmt) -> usize| {
+            let registers = [integers, floats].concat();
+            let made = made_to_return(
+                super::super::summary::whole(image, addr, &blocks),
+                addr,
+                &registers,
+                &|stmt| Some(floats[..of_call(stmt)].to_vec()),
+            );
+            made.map_or_else(Vec::new, |made| made[integers.len()..].to_vec())
+        };
+        let stmts = || blocks.iter().flat_map(|block| &block.stmts);
+        let assigned = stmts().any(|stmt| {
+            matches!(&stmt.kind, StmtKind::Assign { dest, .. }
+                if floats.iter().skip(1).any(|register| *register == dest.index))
+        });
+        let own = if assigned {
+            let last = made(&|_| 0).iter().rposition(|made| *made);
+            last.filter(|last| *last > 0).map_or(0, |last| last + 1)
+        } else {
+            0
+        };
+        let passed = if super::callers(program, addr).is_empty() {
+            stmts().map(of_call).max().unwrap_or(0)
+        } else {
+            0
+        };
+        if passed > own.max(1) && made(&of_call).iter().take(passed).skip(1).all(|made| *made) {
+            passed
+        } else {
+            own
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The results of the functions of `code`, which start at `starts`.
+    fn results_of_code(isa: Isa, code: &[u8], starts: &[u64]) -> Vec<Vec<(u16, String)>> {
+        let mut image = Image::from_code(isa, 0, code.to_vec());
+        let ends = starts.iter().skip(1).copied().chain([code.len() as u64]);
+        for (&addr, end) in starts.iter().zip(ends) {
+            let function = vlk_loader::loader::Function {
+                addr,
+                size: Some(end - addr),
+                size_estimated: false,
+                name: None,
+                aliases: Vec::new(),
+                library: None,
+                sources: Vec::new(),
+            };
+            image.functions.insert(addr, function);
+        }
+        let program = Program::new(image);
+        let results = |addr: &u64| {
+            result_registers(&program, *addr)
+                .into_iter()
+                .map(|result| (result.register, result.ty.to_string()))
+                .collect()
+        };
+        starts.iter().map(results).collect()
+    }
+
+    fn named(results: &[(u16, &str)]) -> Vec<(u16, String)> {
+        let owned = |(register, ty): &(u16, &str)| (*register, (*ty).to_owned());
+        results.iter().map(owned).collect()
+    }
+
+    #[test]
+    fn a_function_returns_the_floats_it_makes_or_a_call_leaves() {
+        let words = [
+            // three(d0): fmov d1, #1.0; fmov d2, #2.0; fadd d1, d0, d1; fadd d2, d0, d2; ret
+            0x1e6e_1001_u32,
+            0x1e60_1002,
+            0x1e61_2801,
+            0x1e62_2802,
+            0xd65f_03c0,
+            // The last of the three: str x30, [sp, #-16]!; bl three; fmov d0, d2;
+            // ldr x30, [sp], #16; ret
+            0xf81f_0ffe,
+            0x97ff_fffa,
+            0x1e60_4040,
+            0xf841_07fe,
+            0xd65f_03c0,
+            // The three with one added to the first: str x30, [sp, #-16]!; bl three;
+            // fmov d3, #1.0; fadd d0, d0, d3; ldr x30, [sp], #16; ret
+            0xf81f_0ffe,
+            0x97ff_fff5,
+            0x1e6e_1003,
+            0x1e63_2800,
+            0xf841_07fe,
+            0xd65f_03c0,
+        ];
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let results = results_of_code(Isa::AArch64, &code, &[0, 0x14, 0x28]);
+        let three = named(&[(32, "double"), (34, "double"), (36, "double")]);
+        assert_eq!(results[0], three);
+        assert!(results[1].len() < 2, "{:?}", results[1]);
+        assert_eq!(results[2], three);
+    }
+
+    #[test]
+    fn an_integer_and_a_float_a_caller_reads_are_both_returned() {
+        let code = [
+            // lea rax, [rdi + 1]; addsd xmm0, xmm0; ret
+            0x48, 0x8d, 0x47, 0x01, 0xf2, 0x0f, 0x58, 0xc0, 0xc3,
+            // push rax; call 0; cvtsi2sd xmm1, rax; addsd xmm0, xmm1; pop rax; ret
+            0x50, 0xe8, 0xf1, 0xff, 0xff, 0xff, 0xf2, 0x48, 0x0f, 0x2a, 0xc8, 0xf2, 0x0f, 0x58,
+            0xc1, 0x58, 0xc3,
+        ];
+        let results = results_of_code(Isa::X86_64, &code, &[0, 9]);
+        assert_eq!(results[0], named(&[(0, "int64_t"), (18, "double")]));
+        assert!(results[1].len() < 2, "{:?}", results[1]);
+    }
+
+    /// `runtime.modf` returns the whole part and the fraction, of which `runtime.floor`
+    /// returns the first.
+    #[test]
+    fn a_go_function_returns_the_floats_its_callers_read() {
+        let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+            .join("tests/fixtures/go_probe_arm64_1_27");
+        let program = Program::new(crate::lift::load(&path).unwrap());
+        for (name, floats) in [("runtime.modf", vec![32, 34]), ("runtime.floor", vec![32])] {
+            let mut functions = program.image().functions.values();
+            let function = functions
+                .find(|function| function.name.as_deref() == Some(name))
+                .expect(name);
+            let expected: Vec<_> = floats
+                .into_iter()
+                .map(|register| ResultRegister {
+                    register,
+                    ty: CType::Named("double".to_owned()),
+                })
+                .collect();
+            assert_eq!(
+                result_registers(&program, function.addr),
+                expected,
+                "{name}"
+            );
+        }
+    }
+}

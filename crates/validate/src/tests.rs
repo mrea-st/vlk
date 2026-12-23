@@ -94,6 +94,7 @@ fn application_of_blocks(
         compared: BTreeMap::new(),
         faulting_division: false,
         addressed_saves: false,
+        own_return: false,
         frame_disputed: false,
         landing_pads: Vec::new(),
         separated: None,
@@ -120,6 +121,7 @@ fn application_of_blocks(
         variable_arguments: BTreeSet::new(),
         list_fields: Vec::new(),
         spills: None,
+        own_arguments: None,
         unreached: BTreeSet::new(),
         first: None,
     }
@@ -275,12 +277,19 @@ fn a_zero_divisor_gives_what_the_architecture_computes() {
     }
     // MIPS and PowerPC leave the result undefined, so any value refines it,
     // but the function goes on past it: what follows is compared.
-    for isa in [Isa::Mips32, Isa::Mips64, Isa::PowerPc] {
+    for isa in [Isa::Mips32, Isa::Mips64, Isa::PowerPc, Isa::PowerPc64] {
         assert!(proved(verdict_on(
             isa,
             division(BinOp::DivU),
             when_zero(Expr::number(7), BinOp::DivU)
         )));
+        // Any other divisor gives the quotient.
+        for wrong in [division(BinOp::ModU), Expr::number(0)] {
+            assert!(
+                refuted(verdict_on(isa, division(BinOp::DivU), wrong.clone())),
+                "{isa:?} {wrong:?}"
+            );
+        }
     }
     let exploited = Expr::choice(Cond::Eq, r(2), Expr::number(0), Expr::number(5), r(2));
     for (isa, kept) in [
@@ -288,6 +297,7 @@ fn a_zero_divisor_gives_what_the_architecture_computes() {
         (Isa::Mips32, false),
         (Isa::Mips64, false),
         (Isa::PowerPc, false),
+        (Isa::PowerPc64, false),
         (Isa::AArch64, false),
     ] {
         let verdict = verdict_returning(
@@ -666,6 +676,31 @@ fn a_second_result_is_compared_by_its_place_in_the_return() {
 }
 
 #[test]
+fn a_wider_result_is_compared_whole() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    use vlk_types::types::CType;
+    let low = || Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::number(0xffff_ffff));
+    for narrow in [CType::U32, CType::Void] {
+        let mut before = returning(Expr::reg(0, 64));
+        before.ret_type = narrow;
+        let widened = |value: Expr| {
+            let mut after = returning(value);
+            after.ret_type = CType::U64;
+            let application = whole_application(before.clone(), &after);
+            assert_eq!(application.returned, Some(64));
+            assert!(application.narrowed.is_none());
+            product::check(&application, 50_000_000, 1_000_000_000)
+        };
+        let kept = widened(Expr::bin(BinOp::Or, Expr::reg(0, 64), low()));
+        assert_eq!(kept, product::Verdict::Proved);
+        let cut = widened(low());
+        assert!(matches!(cut, product::Verdict::NotProved { .. }), "{cut:?}");
+    }
+}
+
+#[test]
 fn a_changed_result_alone_goes_to_the_whole_check() {
     let _serial = SERIAL.lock().expect("serial validation tests");
     let before = returning(Expr::reg(0, 64));
@@ -823,7 +858,10 @@ fn a_recovered_variable_argument_lies_apart_from_its_list_on_an_assumption() {
             handed_out(),
             Stmt::machine(
                 vlk_ir::ir::MachineInstruction::VaArg(Arg {
-                    layout: Layout::Pointer { word: 8 },
+                    layout: Layout::Pointer {
+                        word: 8,
+                        pairs_aligned: false,
+                    },
                     float: false,
                     width: 8,
                     signed: false,
@@ -1009,6 +1047,7 @@ fn printed_rewrites_follow_the_pipeline_and_what_is_not_checked_shows() {
         site,
         before: function(before),
         after: function(after),
+        callees: vlk_analysis::passes::Callees::default(),
     };
     begin("test");
     let mut analyzed = function(0);

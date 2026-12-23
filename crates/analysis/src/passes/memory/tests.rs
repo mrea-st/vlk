@@ -1,6 +1,6 @@
 use super::{forward_stored_values, fuse_load_op_store};
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, FunctionIr, Origin, RegRef, Stmt, StmtKind};
 
 fn slot(offset: i64) -> Expr {
     Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::number(offset as u64))
@@ -1347,4 +1347,53 @@ fn a_slot_stored_whole_becomes_a_variable_where_a_part_of_it_is_read() {
         true,
     );
     assert_eq!(ir.blocks[2].stmts, [Stmt::ret(byte(3, false))]);
+}
+
+#[test]
+fn a_constant_stored_from_two_places_has_no_known_origin_where_they_meet() {
+    let ends_at = |start, stmts| Block { start, stmts };
+    let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
+    ir.blocks = vec![
+        ends_at(
+            0,
+            vec![Stmt::brif(Cond::Eq, Expr::reg(0, 64), Expr::number(0), 8)],
+        ),
+        ends_at(
+            4,
+            vec![store(-8, Expr::address(0x4000), 8), Stmt::branch(12)],
+        ),
+        ends_at(8, vec![store(-8, Expr::number(0x4000), 8)]),
+        ends_at(12, vec![Stmt::ret(load(-8, 8))]),
+    ];
+
+    forward_stored_values(&mut ir);
+
+    let StmtKind::Ret { value, .. } = &ir.blocks[3].stmts[0].kind else {
+        panic!("{}", ir.render());
+    };
+    assert!(
+        value.same_origins(&Expr::literal(0x4000, Origin::Unknown)),
+        "{value:?}"
+    );
+}
+
+/// A slot counted from a stack pointer the function was given lies in its caller's memory.
+#[test]
+fn a_store_through_a_stack_pointer_taken_from_an_argument_stays() {
+    let sp = |value: Expr| Stmt::assign(RegRef::new(31, 64), value);
+    for (switched, stores) in [(true, 1), (false, 0)] {
+        let from = Expr::reg(if switched { 0 } else { 31 }, 64);
+        let mut ir = FunctionIr::single_block(
+            Isa::AArch64,
+            vec![
+                sp(Expr::bin(BinOp::Sub, from, Expr::number(16))),
+                store(8, Expr::reg(1, 64), 8),
+                Stmt::ret(load(8, 8)),
+            ],
+        );
+        super::promote_frame_slots(&mut ir);
+        let left = ir.blocks[0].stmts.iter();
+        let left = left.filter(|stmt| matches!(&stmt.kind, StmtKind::Store { .. }));
+        assert_eq!(left.count(), stores, "{}", ir.render());
+    }
 }

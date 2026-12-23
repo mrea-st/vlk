@@ -10,7 +10,7 @@ use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 
 /// The frame addresses a value may point from, with how far past each it points,
 /// or `None` where that is not one constant.
-type Held = BTreeMap<i64, Option<i64>>;
+pub(super) type Held = BTreeMap<i64, Option<i64>>;
 
 /// Merges `from` into `into`; whether that changed it.
 fn merge(into: &mut Held, from: &Held) -> bool {
@@ -31,7 +31,7 @@ fn merge(into: &mut Held, from: &Held) -> bool {
     changed
 }
 
-struct Kept<'a> {
+pub(super) struct Kept<'a> {
     ir: &'a FunctionIr,
     sp: u16,
     /// The bytes of an address.
@@ -41,8 +41,18 @@ struct Kept<'a> {
     slots: BTreeMap<i64, Held>,
 }
 
-impl Kept<'_> {
-    fn held(&self, value: &Expr, state: &State, registers: &BTreeMap<u16, Held>) -> Held {
+impl<'a> Kept<'a> {
+    pub fn of(ir: &'a FunctionIr, frame: &'a Frame) -> Self {
+        Self {
+            ir,
+            sp: vlk_arch::arch::stack_pointer(ir.isa),
+            pointer: vlk_arch::arch::pointer_bytes(ir.isa),
+            frame,
+            slots: BTreeMap::new(),
+        }
+    }
+
+    pub fn held(&self, value: &Expr, state: &State, registers: &BTreeMap<u16, Held>) -> Held {
         let past = |value: &Expr, delta: Option<i64>| -> Held {
             self.held(value, state, registers)
                 .into_iter()
@@ -126,10 +136,10 @@ impl Kept<'_> {
     }
 
     /// Calls `visit` on each statement reached with what the registers hold before it.
-    fn walk(
+    pub fn walk(
         &self,
         registers: &[BTreeMap<u16, Held>],
-        mut visit: impl FnMut(&Stmt, &State, &BTreeMap<u16, Held>),
+        mut visit: impl FnMut(Place, &Stmt, &State, &BTreeMap<u16, Held>),
         mut leave: impl FnMut(usize, BTreeMap<u16, Held>),
     ) {
         for (block, code) in self.ir.blocks.iter().enumerate() {
@@ -138,7 +148,8 @@ impl Kept<'_> {
             };
             let mut registers = registers[block].clone();
             for (position, stmt) in code.stmts.iter().enumerate() {
-                visit(stmt, &state, &registers);
+                let at = Place { block, position };
+                visit(at, stmt, &state, &registers);
                 let assigned = match &stmt.kind {
                     StmtKind::Assign { dest, value, .. }
                         if dest.width >= self.pointer * 8 && dest.index != self.sp =>
@@ -153,7 +164,7 @@ impl Kept<'_> {
                 if let Some((dest, held)) = assigned.filter(|(_, held)| !held.is_empty()) {
                     registers.insert(dest, held);
                 }
-                state.step(Place { block, position }, stmt);
+                state.step(at, stmt);
             }
             leave(block, registers);
         }
@@ -161,7 +172,7 @@ impl Kept<'_> {
 
     /// What the registers may hold on entry to each block, `slots` growing by what
     /// is stored back.
-    fn solve(&mut self) -> Vec<BTreeMap<u16, Held>> {
+    pub fn solve(&mut self) -> Vec<BTreeMap<u16, Held>> {
         let successors = vlk_ir::ir::cfg::Cfg::of(self.ir).successors;
         let mut entries = vec![BTreeMap::new(); self.ir.blocks.len()];
         loop {
@@ -169,7 +180,7 @@ impl Kept<'_> {
             let mut left = Vec::new();
             self.walk(
                 &entries,
-                |stmt, state, registers| {
+                |_, stmt, state, registers| {
                     if let StmtKind::Store {
                         addr, value, width, ..
                     } = &stmt.kind
@@ -209,13 +220,7 @@ pub(super) fn ranges(
     frame: &Frame,
     end_of: &dyn Fn(i64) -> i64,
 ) -> Vec<(i64, i64)> {
-    let mut kept = Kept {
-        ir,
-        sp: vlk_arch::arch::stack_pointer(ir.isa),
-        pointer: vlk_arch::arch::pointer_bytes(ir.isa),
-        frame,
-        slots: BTreeMap::new(),
-    };
+    let mut kept = Kept::of(ir, frame);
     let registers = kept.solve();
     let mut ranges = Vec::new();
     let mut reach = |held: Held, width: Option<u8>| {
@@ -235,7 +240,7 @@ pub(super) fn ranges(
     let mut escaped = Held::new();
     kept.walk(
         &registers,
-        |stmt, state, registers| {
+        |_, stmt, state, registers| {
             match &stmt.kind {
                 StmtKind::Store {
                     addr, value, width, ..

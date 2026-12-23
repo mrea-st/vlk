@@ -1,6 +1,6 @@
 use rustc_hash::FxHashMap;
 
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, StmtKind, VALUE_BASE, VARIABLE_BASE};
+use vlk_ir::ir::{Expr, FunctionIr, StmtKind, VALUE_BASE, VARIABLE_BASE};
 
 pub(crate) fn register_scales(ir: &FunctionIr) -> FxHashMap<u16, u64> {
     let mut scales = FxHashMap::default();
@@ -15,27 +15,7 @@ pub(crate) fn register_scales(ir: &FunctionIr) -> FxHashMap<u16, u64> {
         if dest.index < VARIABLE_BASE || dest.width != 64 {
             continue;
         }
-        let (index, scale) = match value {
-            Expr::Bin {
-                op: BinOp::Mul,
-                lhs,
-                rhs,
-                ..
-            } => match (lhs.as_ref(), rhs.as_ref()) {
-                (index, Expr::Const(scale, _)) | (Expr::Const(scale, _), index) => (index, *scale),
-                _ => continue,
-            },
-            Expr::Bin {
-                op: BinOp::Shl,
-                lhs,
-                rhs,
-                ..
-            } => match rhs.as_ref() {
-                Expr::Const(shift, _) if *shift < 31 => (lhs.as_ref(), 1u64 << shift),
-                _ => continue,
-            },
-            _ => continue,
-        };
+        let (index, scale) = vlk_ir::ir::visit::scaled(value);
         // A 32-bit index times this scale cannot wrap a signed 64-bit offset.
         if !(2..=i32::MAX as u64).contains(&scale) {
             continue;

@@ -158,6 +158,11 @@ unsigned usleep_clock(void) {
     if (clock_gettime(1, &first) != 0 || usleep(10) != 0 || clock_gettime(1, &second) != 0) return 0;
     return second.tv_sec > first.tv_sec || second.tv_nsec >= first.tv_nsec + 10000;
 }
+unsigned long_usleep_clock(void) {
+    struct timespec first, second;
+    if (clock_gettime(1, &first) != 0 || usleep(2500000) != 0 || clock_gettime(1, &second) != 0) return 0;
+    return second.tv_sec >= first.tv_sec + 2;
+}
 unsigned nanosleep_clock(void) {
     struct timespec first, second, request = { 0, 1234567 };
     if (clock_gettime(1, &first) != 0 || nanosleep(&request, 0) != 0 || clock_gettime(1, &second) != 0) return 0;
@@ -166,8 +171,6 @@ unsigned nanosleep_clock(void) {
 extern int *__errno_location(void);
 unsigned invalid_sleep_arguments(void) {
     struct timespec request = { 0, 1000000000 };
-    *__errno_location() = 0;
-    if (usleep(1000000) != -1 || *__errno_location() != 22) return 0;
     *__errno_location() = 0;
     return nanosleep(&request, 0) == -1 && *__errno_location() == 22;
 }

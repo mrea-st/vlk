@@ -400,6 +400,7 @@ impl Types {
                     Convention::Win64,
                     Convention::Aapcs64,
                     Convention::AppleArm64,
+                    Convention::WindowsArm64,
                 ]
             } else {
                 vec![Convention::Aapcs32]

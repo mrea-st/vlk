@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rustc_hash::FxHashMap;
 
 use crate::analysis::value_width::value_width_in;
+use vlk_base::target::Isa;
 use vlk_ir::ir::cfg::{self, Cfg, Place};
 use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::visit::{children_mut, count_register, reads_memory};
@@ -32,9 +33,9 @@ pub(super) fn ordering(acquires_and_releases: (bool, bool)) -> Ordering {
     }
 }
 
-/// `observed` is a register that keeps what a compare-exchange found, and `pointer` the
-/// bytes of an address.
-pub(super) fn recover(blocks: &mut [Block], observed: u16, pointer: u8) {
+/// `observed` is a register that keeps what a compare-exchange found, of code
+/// for `isa`.
+pub(super) fn recover(blocks: &mut [Block], observed: u16, isa: Isa) {
     let mut entered: FxHashMap<u64, usize> = FxHashMap::default();
     for stmt in blocks.iter().flat_map(|block| &block.stmts) {
         if let StmtKind::Br { target, .. }
@@ -49,7 +50,11 @@ pub(super) fn recover(blocks: &mut [Block], observed: u16, pointer: u8) {
             found.replace(blocks);
         }
     }
-    replace_pairs(blocks, observed, u32::from(pointer) * 8);
+    replace_pairs(
+        blocks,
+        observed,
+        u32::from(vlk_arch::arch::pointer_bytes(isa)) * 8,
+    );
 }
 
 /// An exclusive load that no store has used yet.
@@ -286,7 +291,7 @@ fn replace_pairs(blocks: &mut [Block], observed: u16, bits: u32) {
     }
     for (at, mut stmts) in replaced.into_iter().rev() {
         let block = &mut blocks[at.block].stmts;
-        let origin = block[at.position].origin();
+        let origin = block[at.position].at;
         let first = stmts.remove(0).with_origin(origin);
         block.splice(
             at.position..=at.position,
@@ -479,7 +484,7 @@ impl Loop {
         stmts.pop();
         let (block, at) = self.load;
         let stmts = &mut blocks[block].stmts;
-        let origin = stmts[at].origin();
+        let origin = stmts[at].at;
         stmts[at] = load.with_origin(origin);
         // The operation gives the old value at the width of the location.
         let narrowed = [(self.loaded, whole)];

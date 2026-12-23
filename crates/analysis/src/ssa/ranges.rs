@@ -1721,7 +1721,7 @@ fn terminate(
             if next.is_none() || !ranges.starts.contains_key(&target) {
                 return;
             }
-            let at = stmts.pop().and_then(|stmt| stmt.origin());
+            let at = stmts.pop().and_then(|stmt| stmt.at);
             if taken && Some(target) != next {
                 stmts.push(Stmt {
                     at,
@@ -1777,7 +1777,7 @@ fn terminate(
                 changes.defaults += 1;
             }
             if let [target] = targets[..] {
-                let at = stmts.pop().and_then(|stmt| stmt.origin());
+                let at = stmts.pop().and_then(|stmt| stmt.at);
                 if Some(target) != next {
                     stmts.push(Stmt {
                         at,

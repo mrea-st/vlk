@@ -224,6 +224,46 @@ pub(super) const DEMANGLED: &[(&str, &str)] = &[
     ("std::terminate()", "_ZSt9terminatev"),
 ];
 
+/// The compiler's arithmetic on the 128-bit format of IEEE 754.
+pub(super) const QUAD_RUNTIME: &[&str] = &[
+    "_Float128 __addtf3(_Float128, _Float128)",
+    "_Float128 __subtf3(_Float128, _Float128)",
+    "_Float128 __multf3(_Float128, _Float128)",
+    "_Float128 __divtf3(_Float128, _Float128)",
+    "_Float128 __negtf2(_Float128)",
+    "_Float128 __powitf2(_Float128, int32_t)",
+    "int32_t __eqtf2(_Float128, _Float128)",
+    "int32_t __netf2(_Float128, _Float128)",
+    "int32_t __lttf2(_Float128, _Float128)",
+    "int32_t __letf2(_Float128, _Float128)",
+    "int32_t __gttf2(_Float128, _Float128)",
+    "int32_t __getf2(_Float128, _Float128)",
+    "int32_t __unordtf2(_Float128, _Float128)",
+    "_Float128 __extendsftf2(float)",
+    "_Float128 __extenddftf2(double)",
+    "float __trunctfsf2(_Float128)",
+    "double __trunctfdf2(_Float128)",
+    "int32_t __fixtfsi(_Float128)",
+    "int64_t __fixtfdi(_Float128)",
+    "__int128 __fixtfti(_Float128)",
+    "uint32_t __fixunstfsi(_Float128)",
+    "uint64_t __fixunstfdi(_Float128)",
+    "unsigned __int128 __fixunstfti(_Float128)",
+    "_Float128 __floatsitf(int32_t)",
+    "_Float128 __floatditf(int64_t)",
+    "_Float128 __floattitf(__int128)",
+    "_Float128 __floatunsitf(uint32_t)",
+    "_Float128 __floatunditf(uint64_t)",
+    "_Float128 __floatuntitf(unsigned __int128)",
+];
+
+/// The C library's functions on `long double`, of that format, that are named like no
+/// function on `double`.
+pub(super) const QUAD_LIBRARY: &[&str] = &[
+    "_Float128 strtold(const char *, char **)",
+    "_Float128 wcstold(const wchar_t *, wchar_t **)",
+];
+
 /// Runtime functions whose arguments have stayed the same across releases,
 /// in the registers of the language's own convention. A Go `int` and
 /// `uintptr` are 64 bits.

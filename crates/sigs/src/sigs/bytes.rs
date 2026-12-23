@@ -130,7 +130,11 @@ pub fn image_entries(image: &Image, deadline: Option<Instant>) -> Result<Vec<Ent
     if !covers_byte_order(image.isa, image.byte_order()) {
         return Ok(Vec::new());
     }
-    let functions: Vec<_> = image.functions.values().collect();
+    let functions: Vec<_> = image
+        .functions
+        .values()
+        .filter(|function| image.in_scope(function.addr))
+        .collect();
     let found = vlk_base::parallel::map(&functions, |function| {
         passed(deadline)?;
         let (Some(name), Some(size)) = (&function.name, function.size) else {

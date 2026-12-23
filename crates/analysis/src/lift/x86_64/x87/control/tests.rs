@@ -124,3 +124,19 @@ fn an_aligned_frame_keeps_its_own_slots() {
         Mode::UNKNOWN
     );
 }
+
+#[test]
+fn a_function_that_takes_many_addresses_is_followed_in_the_end() {
+    // lea eax, [ebp - 6 - 8n] for each n, the first the slot of the word; fldcw [ebp-6];
+    // ret
+    let taken = (0..1 << 14).flat_map(|index: i32| {
+        let [a, b, c, d] = (-6 - 8 * index).to_le_bytes();
+        [0x8d, 0x85, a, b, c, d]
+    });
+    let code: Vec<u8> = STORED
+        .into_iter()
+        .chain(taken)
+        .chain([0xd9, 0x6d, 0xfa, 0xc3])
+        .collect();
+    assert_eq!(modes(&code, 1), [Mode::UNKNOWN]);
+}

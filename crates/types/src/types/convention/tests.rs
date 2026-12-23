@@ -43,6 +43,21 @@ fn integer_results_leave_out_the_float_registers() {
 }
 
 #[test]
+fn a_structure_of_floats_comes_back_in_as_many_registers_as_the_abi_gives_it() {
+    for (convention, expected) in [
+        (Convention::SysV, &[18, 20][..]),
+        (Convention::Win64, &[18]),
+        (Convention::Aapcs64, &[32, 34, 36, 38]),
+        (Convention::Aapcs32, &[]),
+        (Convention::Lp64, &[42, 43]),
+        (Convention::Elfv2, &[37, 38, 39, 40, 41, 42, 43, 44]),
+        (Convention::GoAmd64, &[18, 20, 22, 24]),
+    ] {
+        assert_eq!(convention.float_results(), expected, "{convention:?}");
+    }
+}
+
+#[test]
 fn risc_v_and_mips64_sign_extend_every_32_bit_integer() {
     for convention in [Convention::Lp64, Convention::N64] {
         for ty in [
@@ -301,6 +316,11 @@ fn call_stack_coordinates_distinguish_invoke_tail_and_syscall() {
         assert_eq!(CallKind::Invoke.push_bytes(isa, convention), None);
         assert_eq!(CallKind::Tail.push_bytes(isa, convention), None);
     }
+    // The kernel reads the fifth argument where an o32 callee does.
+    assert_eq!(
+        CallKind::Syscall.stack_offset(Isa::Mips32, Convention::SyscallMips, 16),
+        Some(16)
+    );
 }
 
 #[test]

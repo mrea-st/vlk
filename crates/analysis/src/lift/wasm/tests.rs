@@ -642,6 +642,88 @@ fn selections_and_branch_tables_choose_as_the_specification_says() {
     }
 }
 
+/// The cases of a `br_table` that name one label share its way there, with
+/// the value it carries out over one that is dropped.
+#[test]
+fn cases_of_one_label_share_their_target() {
+    let code = vec![
+        0x02, I32, 0x02, I32, 0x41, 7, 0x41, 9, 0x20, 0, // 7 and 9 in two blocks
+        0x0e, 5, 1, 0, 1, 0, 1, 0, 0x0b, // br_table 1 0 1 0 1, default 0
+        0x41, 1, 0x6a, 0x0b, // one more
+    ];
+    let function = || Function {
+        params: vec![I32],
+        results: vec![I32],
+        code: code.clone(),
+    };
+    let program = loaded("shared", &[function()]);
+    let module = program.image().wasm.as_deref().expect("a module");
+    let (_, address) = module.functions[0];
+    let size = program.image().functions[&address].size.expect("a size");
+    let bytes = program.image().read_vaddr(address, size).expect("the body");
+    let (decoded, stop) = super::decode::decode(module, bytes, address);
+    assert_eq!(stop, None);
+    let targets = decoded
+        .iter()
+        .map(|d| &d.instruction)
+        .find(|instruction| matches!(instruction.op, super::decode::Op::BrTable(..)))
+        .map(|instruction| instruction.targets.len());
+    assert_eq!(targets, Some(2));
+    let ir = lifted("shared-run", &[function()]).remove(0);
+    for (index, expected) in [(0, 9), (1, 10), (4, 9), (5, 10), (0xffff_ffff, 10)] {
+        match run(&ir, &[index], &[]) {
+            Outcome::Return { value, .. } if value as u32 == expected => {}
+            outcome => panic!("{index:#x}: {outcome:x?}"),
+        }
+    }
+}
+
+/// A local holds an address in the stack only where every local it is copied
+/// from does, however long the chain.
+#[test]
+fn a_chain_of_locals_holds_a_stack_address_only_from_its_first_link() {
+    use super::decode::{Op, Whole};
+    // Locals 1 to 9: 9 is the stack pointer or the parameter, and each other
+    // one a copy of the next.
+    let chain = |first: [u8; 2]| {
+        let mut code = Vec::new();
+        for local in 1..9 {
+            code.extend([0x20, local + 1, 0x21, local]);
+        }
+        code.extend(first);
+        code.extend([0x21, 9]);
+        code
+    };
+    let mut body = vec![1, 9, I32];
+    for (name, first, whole) in [("stack", [0x23, 0], true), ("other", [0x20, 0], false)] {
+        body.truncate(3);
+        body.extend(chain(first));
+        body.push(0x0b);
+        let mut bytes = Vec::new();
+        sized(&body, &mut bytes);
+        let program = loaded(
+            name,
+            &[Function {
+                params: vec![I32],
+                results: Vec::new(),
+                code: Vec::new(),
+            }],
+        );
+        let module = program.image().wasm.as_deref().expect("a module");
+        let (_, address) = module.functions[0];
+        let (decoded, stop) = super::decode::decode(module, &bytes, address);
+        assert_eq!(stop, None, "{name}");
+        let mut sets = 0;
+        for d in &decoded {
+            if matches!(d.instruction.op, Op::LocalSet(_)) {
+                assert_eq!(d.instruction.whole == Whole::Yes, whole, "{name}");
+                sets += 1;
+            }
+        }
+        assert_eq!(sets, 9);
+    }
+}
+
 #[test]
 fn a_listing_line_exits_after_a_trap_branch_return_or_tail_call() {
     let exits = |bytes: &[u8]| {
@@ -741,6 +823,25 @@ fn parameters_past_the_thirty_second_leave_the_stack_pointer_alone() {
     }
 }
 
+/// What a caller is told of the arguments has a bit for each of the first 32.
+#[test]
+fn parameters_past_the_thirty_second_are_not_taken_for_the_first_ones() {
+    let mut params = vec![I32; 34];
+    params[32] = I64;
+    let program = loaded(
+        "kinds",
+        &[Function {
+            params,
+            results: vec![I64],
+            // The sum of the parameter 32 and what 33 points to.
+            code: vec![0x20, 32, 0x20, 33, 0x29, 3, 0, 0x7c],
+        }],
+    );
+    let (_, address) = program.image().wasm.as_deref().expect("a module").functions[0];
+    let kinds = crate::analysis::summary::parameter_kinds(&program, address);
+    assert_eq!((kinds.pointers, kinds.strings, kinds.wide), (0, 0, 0));
+}
+
 #[test]
 fn bulk_operations_on_another_memory_do_not_decode() {
     let decodes = |bytes: &[u8]| super::decode::operation(&mut Reader::new(bytes, 0)).is_some();
@@ -802,6 +903,26 @@ fn code_goes_on_after_an_operation_on_vectors() {
             ..
         })
     ));
+}
+
+#[test]
+fn giving_up_a_segment_is_shown() {
+    let drops = Function {
+        params: vec![],
+        results: vec![],
+        code: vec![0xfc, 9, 3, 0xfc, 13, 1],
+    };
+    let ir = lifted("drops", &[drops]).remove(0);
+    let texts: Vec<&str> = ir
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Unsupported { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, ["data.drop 3", "elem.drop 1"]);
 }
 
 /// `(if (local.get 0) (then (return (i32.const 7))))`, then a byte no

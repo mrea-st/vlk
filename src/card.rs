@@ -56,10 +56,7 @@ impl StructureLayout {
                     crate::analysis::extent(layout, *offset, stride)
                         .map_or(stride, |count| count * stride)
                 }
-                CType::Pointer(_) => u64::from(pointer),
-                ty => CType::pointer_to(ty.clone())
-                    .pointee_size()
-                    .map_or(0, u64::from),
+                ty => ty.size(pointer).map_or(0, u64::from),
             };
             minimum_size = minimum_size.max(offset.saturating_add(size));
             fields.push(StructureField {
@@ -124,9 +121,7 @@ pub fn build(
     budget: usize,
 ) -> Card {
     let lines = budget.saturating_sub(BASE_TOKENS) / TOKENS_PER_LINE;
-    let preview_len = function
-        .size
-        .map_or(PREVIEW_MAX_BYTES, |size| size.min(PREVIEW_MAX_BYTES));
+    let preview_len = crate::analysis::size_of(image, function).min(PREVIEW_MAX_BYTES);
     let disasm_preview = disasm::preview(image, function.addr, preview_len, lines);
 
     let mut hard_reasons = Vec::new();

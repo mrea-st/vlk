@@ -172,12 +172,6 @@ const KNOWN: &[(&str, &[&str], &[&str], &str)] = &[
     ),
     (
         "further",
-        &["arm32", "thumb", "riscv32"],
-        &["mmany"],
-        "the arguments on the stack are not found where integers and doubles mix there",
-    ),
-    (
-        "further",
         &["powerpc"],
         &["few", "many"],
         "the callee keeps the address of its list, so whether it takes doubles is not known",
@@ -682,6 +676,22 @@ fn arguments(code: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether the call of `say` passes a string literal first, converted or not.
+fn passes_a_literal(code: &str) -> bool {
+    code.lines()
+        .filter(|line| line.starts_with(' '))
+        .filter_map(|line| Some(line.split_once("say(")?.1))
+        .any(|mut first| {
+            while let Some(rest) = ["(", "uintptr_t)", "void *)"]
+                .iter()
+                .find_map(|cast| first.strip_prefix(cast))
+            {
+                first = rest;
+            }
+            first.starts_with('"')
+        })
+}
+
 /// A call to a variadic function of the program passes what its format asks
 /// for: none without conversions, those past the argument registers on the
 /// stack, and no word for the gap before a 64-bit value. Where the format is
@@ -746,7 +756,7 @@ fn calls_pass_what_the_format_of_a_local_function_asks_for() {
             }
             outcomes.push((target.name, function, ensure(right, &code)));
             if function != "passed" {
-                literal = literal.and(ensure(code.contains("say(\""), &code));
+                literal = literal.and(ensure(passes_a_literal(&code), &code));
             }
         }
         outcomes.push((target.name, "literal", literal));
@@ -803,7 +813,7 @@ fn strings_of_an_object_print_as_literals() {
                 .enumerate()
         {
             let together = binary
-                .decompile_program(&addresses, None)
+                .decompile_many(&addresses, None)
                 .expect("the functions are printed")
                 .remove(position)
                 .expect(function)

@@ -8,6 +8,10 @@ pub(super) struct Arguments {
     list: Option<Variadic>,
 }
 
+fn big_endian<D: Domain>(domain: &D) -> bool {
+    domain.image().byte_order() == Some(object::Endianness::Big)
+}
+
 /// Where a `va_list` stands.
 enum Variadic {
     Linear { next: u64, slot: u8, alignment: u8 },
@@ -93,22 +97,27 @@ impl Arguments {
         let bits = u32::from(width) * 8;
         let Some(list) = &mut self.list else {
             let isa = domain.image().isa;
-            let word = u32::from(vlk_arch::arch::pointer_bytes(isa)) * 8;
+            let word = u32::from(vlk_arch::arch::pointer_bits(isa));
             if bits <= word {
                 self.index += 1;
                 return domain.parameter(self.index - 1, bits);
             }
-            if matches!(isa, Isa::Arm32 | Isa::RiscV32 | Isa::Mips32) {
+            if matches!(isa, Isa::Arm32 | Isa::RiscV32 | Isa::Mips32 | Isa::PowerPc) {
                 self.index = self.index.next_multiple_of(2);
             }
-            let low = domain.parameter(self.index, word)?;
-            let high = domain.parameter(self.index + 1, word)?;
+            let first = domain.parameter(self.index, word)?;
+            let second = domain.parameter(self.index + 1, word)?;
             self.index += 2;
+            let (low, high) = if big_endian(domain) {
+                (second, first)
+            } else {
+                (first, second)
+            };
             let shift = domain.constant(word.into());
             let high = domain.binary(BinOp::Shl, &high, &shift)?;
             return domain.binary(BinOp::Or, &low, &high);
         };
-        let location = match list {
+        let (location, slot) = match list {
             Variadic::Linear {
                 next,
                 slot,
@@ -117,24 +126,31 @@ impl Arguments {
                 let alignment = u64::from(width.min(*alignment).max(*slot));
                 let location = aligned(domain, *next, alignment)?;
                 *next = address(domain, location, width.max(*slot).into())?;
-                location
+                (location, *slot)
             }
             Variadic::SysV { offset, saved, .. } if *offset < 48 => {
                 let location = address(domain, *saved, (*offset).into())?;
                 *offset += 8;
-                location
+                (location, 8)
             }
             Variadic::Aapcs64 { offset, top, .. } if *offset < 0 => {
                 let location = address(domain, *top, (*offset).into())?;
                 *offset += 8;
-                location
+                (location, 8)
             }
             Variadic::SysV { stack, .. } | Variadic::Aapcs64 { stack, .. } => {
                 let location = aligned(domain, *stack, 8)?;
                 *stack = address(domain, location, 8)?;
-                location
+                (location, 8)
             }
         };
+        // A narrower argument is in the low bytes of its slot.
+        let before = if big_endian(domain) {
+            slot.saturating_sub(width)
+        } else {
+            0
+        };
+        let location = address(domain, location, before.into())?;
         domain.load(location, width)
     }
 

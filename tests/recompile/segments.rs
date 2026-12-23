@@ -446,7 +446,12 @@ fn segment_providers_need_an_adapter_and_do_not_replace_function_addresses() {
     assert_eq!(declared_functions(&address.code), vec![provider.as_str()]);
     let source = program(&[&state, &address], &[&[], &[]], &[0, 1], Mode::Memory);
     assert!(source.text.contains(&format!("void {provider}(void) {{}}")));
-    assert!(!source.text.contains(&format!("uint64_t {provider}(void)")));
+    // The state's own provider is defined under another name.
+    assert!(
+        !source
+            .text
+            .contains(&format!("uint64_t {provider}(void) {{"))
+    );
     let executable = build(&source, &scratch, "-O0", &[]);
     assert!(executable.is_file());
     std::fs::remove_dir_all(&scratch).ok();

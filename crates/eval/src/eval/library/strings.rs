@@ -132,7 +132,7 @@ fn byte<D: Domain>(domain: &mut D, base: u64, index: u64) -> Result<D::Value, D:
 
 /// The string at `start` without its terminator; with a `limit`, at most
 /// that many bytes of it.
-pub(super) fn string<D: Domain>(
+pub(in crate::eval) fn string<D: Domain>(
     domain: &mut D,
     start: u64,
     limit: Option<u64>,

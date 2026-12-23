@@ -131,3 +131,72 @@ fn a_value_held_since_entry_is_as_wide_as_its_register() {
     let returned = returned_width(&ir, &|_| false).expect("an SSA form");
     assert_eq!((returned.width, returned.entered), (Width::Word, vec![10]));
 }
+
+/// Whichever of two values a function returns.
+fn either(isa: Isa, one: Vec<Stmt>, other: Vec<Stmt>) -> FunctionIr {
+    let mut ir = FunctionIr::single_block(
+        isa,
+        vec![Stmt::brif(
+            Cond::Eq,
+            Expr::reg(VARIABLE_BASE, 64),
+            Expr::number(0),
+            2,
+        )],
+    );
+    for (start, mut stmts) in [(1, one), (2, other)] {
+        stmts.push(ret(Expr::reg(VARIABLE_BASE + 1, 64)));
+        ir.blocks.push(Block { start, stmts });
+    }
+    ir
+}
+
+#[test]
+fn a_result_extended_both_ways_is_no_word_on_powerpc() {
+    let words = |one, other| {
+        let set = |signed| vec![assign(VARIABLE_BASE + 1, load(4, signed))];
+        let ir = either(Isa::PowerPc64, set(one), set(other));
+        returned_width(&ir, &|_| false).expect("an SSA form").width
+    };
+    assert_eq!(words(true, true), Width::Word);
+    assert_eq!(words(false, false), Width::Word);
+    assert_eq!(words(true, false), Width::Wide);
+}
+
+/// The least `int` divided by -1 is 2³¹.
+#[test]
+fn a_quotient_of_words_is_a_word_where_the_divisor_is_not_minus_one() {
+    let quotient = |divisor| {
+        let value = Expr::op(BinOp::DivS, 64, load(4, true), divisor);
+        width(Isa::RiscV64, vec![ret(value)]).0
+    };
+    assert_eq!(quotient(load(4, true)), Width::Wide);
+    assert_eq!(quotient(Expr::number(u64::MAX)), Width::Wide);
+    assert_eq!(quotient(Expr::number(10)), Width::Word);
+    assert_eq!(quotient(load(2, false)), Width::Word);
+}
+
+/// `0xffffffff` beside the result of a callee is -1 where that may be an
+/// `int`, and a number of 64 bits where the callee is declared to return one.
+#[test]
+fn a_declared_wide_result_makes_the_negative_word_beside_it_wide() {
+    for (name, expected) in [("atoi", Width::Word), ("strlen", Width::Wide)] {
+        let mut image = vlk_loader::loader::Image::from_code(Isa::AArch64, 0, Vec::new());
+        image.imports.insert(0x3000, name.to_owned());
+        let program = vlk_program::program::Program::new(image);
+        let mut call = two_outputs();
+        if let StmtKind::Call(call) = &mut call.kind {
+            call.target = None;
+            call.through = Some(Expr::load(Expr::number(0x3000), 8));
+            call.outputs.retain(|output| output.register == 0);
+            call.outputs[0].dest.index = VARIABLE_BASE + 1;
+        }
+        let ir = either(
+            Isa::AArch64,
+            vec![call],
+            vec![assign(VARIABLE_BASE + 1, Expr::number(0xffff_ffff))],
+        );
+        let returned = returned_width(&ir, &|_| false).expect("an SSA form");
+        let returned = super::with_words(&program, &ir, ir.addr, returned);
+        assert_eq!(returned.width, expected, "{name}");
+    }
+}

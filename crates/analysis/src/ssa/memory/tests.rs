@@ -99,12 +99,13 @@ fn an_address_read_from_memory_is_followed() {
 #[test]
 fn a_slot_written_once_before_the_read_holds_the_constant_across_other_writes() {
     let through = |register| store(at(register, 0), Expr::number(1));
+    let given = std::cell::Cell::new(0);
     let spilled = |stmts: Vec<Stmt>, read: usize| {
         let (ssa, memory) = named(vec![stmts]);
         let Expr::Reg { index, .. } = assigned(&ssa, 0, read) else {
             return None;
         };
-        memory.spilled(&ssa, index)
+        memory.spilled(&ssa, index, || given.get())
     };
     let write = store(at(SP, -8), Expr::number(0x4000));
     let read = set(1, load(at(SP, -8)));
@@ -112,6 +113,15 @@ fn a_slot_written_once_before_the_read_holds_the_constant_across_other_writes() 
         spilled(vec![write.clone(), through(3), read.clone()], 2),
         Some(0x4000)
     );
+    // Something else has an address at the slot or below it.
+    for from in [-8, -16] {
+        given.set(from);
+        assert_eq!(
+            spilled(vec![write.clone(), through(3), read.clone()], 2),
+            None
+        );
+    }
+    given.set(0);
     // Written after the read, and written twice.
     assert_eq!(spilled(vec![read.clone(), write.clone()], 0), None);
     let again = store(at(SP, -8), Expr::number(0x5000));

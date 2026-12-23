@@ -408,7 +408,7 @@ fn a_global_keeps_its_qualifier_or_has_no_type() {
     }
     abbreviations.push(0);
     const HEADER: usize = 11;
-    let mut dies = vec![1, gimli::DW_LANG_C99.0 as u8];
+    let mut dies = vec![1, crate::loader::language::DW_LANG_C23.0 as u8];
     let int = HEADER + dies.len();
     dies.extend(b"\x02int\0\x05\x04");
     let mut derived = |kind: u8, of: usize| {
@@ -462,4 +462,123 @@ fn a_parameter_points_to_what_its_declaration_says() {
     assert_eq!(first("read_volatile"), "volatile int *");
     assert_eq!(first("string_length"), "const char *");
     assert_eq!(first("swap_ints"), "int *");
+}
+
+/// The definitions of the only unit of `dies`.
+fn written(dies: &[u8], abbreviations: &[u8]) -> Vec<(String, String)> {
+    let image = image(&information(dies), abbreviations);
+    let dwarf = super::load(&image);
+    let header = dwarf.units().next().unwrap().unwrap();
+    let unit = super::Types::of_unit(dwarf.unit(header).unwrap());
+    super::definitions(&dwarf, &unit, None)
+        .into_iter()
+        .map(|definition| (definition.name, definition.members.join(" ")))
+        .collect()
+}
+
+/// `struct s { _Atomic int n; _Atomic int *p; };`
+#[test]
+fn an_atomic_member_has_the_size_of_its_type() {
+    // 1: a unit; 2: a base type, name, encoding and size; 3: a structure, name and
+    // size; 4: a member, name, type and place; 5: atomic; 6: a pointer.
+    let abbreviations = [
+        1, 0x11, 1, 0, 0, 2, 0x24, 0, 0x03, 0x08, 0x3e, 0x0b, 0x0b, 0x0b, 0, 0, 3, 0x13, 1, 0x03,
+        0x08, 0x0b, 0x0b, 0, 0, 4, 0x0d, 0, 0x03, 0x08, 0x49, 0x13, 0x38, 0x0b, 0, 0, 5, 0x47, 0,
+        0x49, 0x13, 0, 0, 6, 0x0f, 0, 0x49, 0x13, 0, 0, 0,
+    ];
+    let mut dies = vec![1];
+    dies.extend(b"\x02int\0\x05\x04");
+    let (int, atomic, pointer) = (12u32, 19u32, 24u32);
+    dies.push(5);
+    dies.extend(int.to_le_bytes());
+    dies.push(6);
+    dies.extend(atomic.to_le_bytes());
+    dies.extend(b"\x03s\0\x10");
+    for (name, ty, place) in [(b'n', atomic, 0), (b'p', pointer, 8)] {
+        dies.extend([4, name, 0]);
+        dies.extend(ty.to_le_bytes());
+        dies.push(place);
+    }
+    dies.extend([0, 0]);
+    let members = "int n; uint8_t gap_0x4[0x4]; int *p;";
+    let expected = [("struct s".to_owned(), members.to_owned())];
+    assert_eq!(written(&dies, &abbreviations), expected);
+}
+
+/// `class c; class d { int m; c *p; };`
+#[test]
+fn a_class_is_written_as_a_structure() {
+    // 1: a unit; 2: a base type, name, encoding and size; 3: a class that is a
+    // declaration, name; 4: a pointer; 5: a class, name and size; 6: a member, name,
+    // type and place.
+    let abbreviations = [
+        1, 0x11, 1, 0, 0, 2, 0x24, 0, 0x03, 0x08, 0x3e, 0x0b, 0x0b, 0x0b, 0, 0, 3, 0x02, 0, 0x03,
+        0x08, 0x3c, 0x19, 0, 0, 4, 0x0f, 0, 0x49, 0x13, 0, 0, 5, 0x02, 1, 0x03, 0x08, 0x0b, 0x0b,
+        0, 0, 6, 0x0d, 0, 0x03, 0x08, 0x49, 0x13, 0x38, 0x0b, 0, 0, 0,
+    ];
+    let mut dies = vec![1];
+    dies.extend(b"\x02int\0\x05\x04\x03c\0\x04");
+    let (int, class, pointer) = (12u32, 19u32, 22u32);
+    dies.extend(class.to_le_bytes());
+    dies.extend(b"\x05d\0\x10");
+    for (name, ty, place) in [(b'm', int, 0), (b'p', pointer, 8)] {
+        dies.extend([6, name, 0]);
+        dies.extend(ty.to_le_bytes());
+        dies.push(place);
+    }
+    dies.extend([0, 0]);
+    let members = "int m; uint8_t gap_0x4[0x4]; struct c *p;";
+    let expected = [("struct d".to_owned(), members.to_owned())];
+    assert_eq!(written(&dies, &abbreviations), expected);
+}
+
+#[test]
+fn sections_with_the_old_name_of_compressed_ones_are_read() {
+    let contents: [(&str, &[u8]); 2] = [(".zdebug_info", b"info"), (".debug_abbrev", b"abbrev")];
+    let image = super::testing::image_of(&contents);
+    let section = |id| super::section(&image, id);
+    assert_eq!(section(gimli::SectionId::DebugInfo), b"info");
+    assert_eq!(section(gimli::SectionId::DebugAbbrev), b"abbrev");
+    assert_eq!(section(gimli::SectionId::DebugLine), b"");
+}
+
+#[test]
+fn a_frame_counted_from_the_stack_pointer_is_where_the_function_leaves_it() {
+    // 1: a unit; 2: a function, name, low_pc, high_pc (data4) and frame base; 3: a
+    // variable, name, type and location; 4: a base type.
+    let abbreviations = [
+        1, 0x11, 1, 0, 0, 2, 0x2e, 1, 0x03, 0x08, 0x11, 0x01, 0x12, 0x06, 0x40, 0x18, 0, 0, 3,
+        0x34, 0, 0x03, 0x08, 0x49, 0x13, 0x02, 0x18, 0, 0, 4, 0x24, 0, 0x03, 0x08, 0x0b, 0x0b,
+        0x3e, 0x0b, 0, 0, 0,
+    ];
+    // The frame base is the stack pointer, and the variable 8 bytes below or above it.
+    let slot = |offset: u8, rows: &[(u16, i64)]| {
+        let mut dies = vec![1, 2, b'f', 0];
+        dies.extend(0x1000u64.to_le_bytes());
+        dies.extend(0x20u32.to_le_bytes());
+        dies.extend([1, 0x6f, 3, b'v', 0]);
+        let ty = 11 + dies.len() as u32 + 4 + 3 + 1;
+        dies.extend(ty.to_le_bytes());
+        dies.extend([2, 0x91, offset, 0]);
+        dies.extend(b"\x04int\0\x04\x05\0");
+        let image = image(&information(&dies), &abbreviations);
+        let rows = rows.iter().enumerate().map(|(index, &(register, offset))| {
+            let start = 0x1000 + index as u64 * 16;
+            crate::loader::unwind::StackRow {
+                start,
+                end: start + 16,
+                at_entry: index == 0,
+                cfa: (gimli::Register(register), offset),
+                args_size: 0,
+            }
+        });
+        image.stack_rows.set(rows.collect()).unwrap();
+        let types = super::function_types(&image, 0x1000).unwrap();
+        types.locals.first().map(|local| local.slot)
+    };
+    let (below, above) = (0x78, 8);
+    assert_eq!(slot(below, &[(31, 0)]), Some(-8));
+    assert_eq!(slot(above, &[(31, 0), (31, 16)]), Some(-8));
+    // It moves, and the table does not say how far.
+    assert_eq!(slot(above, &[(31, 0), (29, 16)]), None);
 }

@@ -1,6 +1,6 @@
 use super::{Frame, FrameKind};
-use crate::loader::Image;
 use crate::loader::discover::read_word;
+use crate::loader::{Image, seh};
 use vlk_base::target::Isa;
 
 pub(super) fn frames(image: &Image) -> Vec<Frame> {
@@ -10,59 +10,46 @@ pub(super) fn frames(image: &Image) -> Vec<Frame> {
         Isa::AArch64 => return arm_frames(image, 4),
         _ => return Vec::new(),
     }
-    let Some((base, entries)) = crate::loader::seh::exception_directory(image) else {
+    let Some((base, entries)) = seh::exception_directory(image) else {
         return Vec::new();
     };
     let mut frames = Vec::new();
-    for entry in entries.as_chunks::<12>().0 {
-        let rva =
-            |offset| u64::from(read_word(entry, offset).expect("each field lies in its entry"));
-        let (Some(start), Some(end), Some(unwind)) = (
-            base.checked_add(rva(0)),
-            base.checked_add(rva(4)),
-            base.checked_add(rva(8)),
+    for [start, end, record] in seh::entries(entries) {
+        let size = u64::from(end.saturating_sub(start));
+        let (Some(start), Some(unwind)) = (
+            base.checked_add(u64::from(start)),
+            base.checked_add(u64::from(record)),
         ) else {
             continue;
         };
-        if end <= start || rva(8) & 3 != 0 {
+        if size == 0 || record & 3 != 0 || !in_code(image, start, size) {
             continue;
         }
-        let Some(section) = image.section_at(start) else {
+        let Some(info) = seh::UnwindInfo::at(image, unwind) else {
             continue;
         };
-        if !section.executable || end > section.vaddr.saturating_add(section.size) {
-            continue;
-        }
-        let Some(header) = image.read_vaddr(unwind, 4) else {
-            continue;
-        };
-        // Chained unwind records describe additional ranges of an existing function.
-        if !matches!(header[0] & 7, 1 | 2)
-            || header[0] >> 3 & !3 != 0
-            || u64::from(header[1]) > end - start
-        {
-            continue;
-        }
-        let codes_size = 4 + u64::from(header[2]) * 2;
-        let Some(section) = image.section_at(unwind) else {
-            continue;
-        };
-        if unwind
-            .checked_add(codes_size)
-            .is_none_or(|end| end > section.vaddr.saturating_add(section.size))
-            || image.read_vaddr(unwind, codes_size).is_none()
-        {
+        if u64::from(info.prologue) > size {
             continue;
         }
         frames.push(Frame {
             start,
-            size: end - start,
-            kind: FrameKind::Entry,
+            size,
+            kind: if info.chained() {
+                FrameKind::Fragment
+            } else {
+                FrameKind::Entry
+            },
         });
     }
     frames.sort_by_key(|frame| frame.start);
     frames.dedup_by_key(|frame| frame.start);
     frames
+}
+
+fn in_code(image: &Image, start: u64, size: u64) -> bool {
+    image
+        .section_at(start)
+        .is_some_and(|section| section.executable && start - section.vaddr + size <= section.size)
 }
 
 /// The functions of a 32-bit or 64-bit ARM image, whose exception directory gives each
@@ -71,7 +58,7 @@ pub(super) fn frames(image: &Image) -> Vec<Frame> {
 /// flag, or a 32-bit ARM record with its fragment bit, describes code split off a
 /// function. A 32-bit ARM start has the Thumb bit set.
 fn arm_frames(image: &Image, unit: u64) -> Vec<Frame> {
-    let Some((base, entries)) = crate::loader::seh::exception_directory(image) else {
+    let Some((base, entries)) = seh::exception_directory(image) else {
         return Vec::new();
     };
     let mut frames = Vec::new();
@@ -95,13 +82,7 @@ fn arm_frames(image: &Image, unit: u64) -> Vec<Frame> {
             _ => continue,
         };
         let size = u64::from(length) * unit;
-        let Some(section) = image.section_at(start) else {
-            continue;
-        };
-        if size == 0
-            || !section.executable
-            || start + size > section.vaddr.saturating_add(section.size)
-        {
+        if size == 0 || !in_code(image, start, size) {
             continue;
         }
         frames.push(Frame {

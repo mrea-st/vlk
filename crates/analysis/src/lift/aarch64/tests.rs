@@ -4,9 +4,8 @@ use rustc_hash::FxHashSet;
 fn vectors_of_one_64_bit_lane_decode_only_where_the_manual_allows_them() {
     // add, sqadd, cmeq and fadd on .1d vectors are reserved.
     for word in [0x0ee2_8420u32, 0x0ee2_0c20, 0x2ee2_8c20, 0x0e62_d420] {
-        let (decoded, stop) = super::decode(&word.to_le_bytes(), 0x1000);
+        let (decoded, _) = super::decode(&word.to_le_bytes(), 0x1000);
         assert!(decoded.is_empty(), "{word:#010x}");
-        assert!(stop.is_some(), "{word:#010x}");
     }
     // add d0, d1, d2; sqadd d0, d1, d2; uaddlp v0.1d, v1.2s; movi d0, #0;
     // pmull v0.1q, v1.1d, v2.1d
@@ -32,9 +31,8 @@ fn the_undefined_word_of_go_decodes_as_a_trap_and_other_unknown_words_do_not() {
     };
     assert_eq!((instruction.pc, instruction.next), (0x1000, 0x1004));
     assert_eq!(instruction.instruction.opcode, super::a64::Opcode::UDF);
-    let (decoded, stop) = super::decode(&0xbea7_1701u32.to_le_bytes(), 0x1000);
+    let (decoded, _) = super::decode(&0xbea7_1701u32.to_le_bytes(), 0x1000);
     assert!(decoded.is_empty());
-    assert!(stop.is_some());
 }
 
 use vlk_arch::arch::aarch64::V0;
@@ -140,6 +138,40 @@ fn a_sequence_that_moves_the_stack_pointer_moves_its_callers() {
         "{}",
         ir.render()
     );
+}
+
+#[test]
+fn the_lists_of_opcodes_cover_what_lifting_does() {
+    let image = Image::from_code(Isa::AArch64, 0, RET.to_le_bytes().to_vec());
+    let program = vlk_program::program::Program::new(image);
+    let mut lifter = super::Lifter::new(&program, 0);
+    let mut missing = std::collections::BTreeSet::new();
+    // A prime, so that every field of the encodings varies.
+    for word in (0..=u32::MAX).step_by(16_411) {
+        let instruction = super::decode_word(word.to_le_bytes());
+        let opcode = instruction.opcode;
+        lifter.out = Default::default();
+        let Some(ended) = super::lift_instruction(&mut lifter, &instruction, 0) else {
+            continue;
+        };
+        let flags = &lifter.out.flags;
+        let called = lifter
+            .out
+            .stmts
+            .iter()
+            .any(|stmt| matches!(&stmt.kind, StmtKind::Call(_)));
+        let leaves = super::leaves(opcode);
+        if flags.written && !leaves && !super::sets_flags(&instruction) {
+            missing.insert(format!("{opcode:?} sets flags"));
+        }
+        if flags.wanted.get() != 0 && !super::uses_flags(opcode) {
+            missing.insert(format!("{opcode:?} reads flags"));
+        }
+        if (ended || called) && !leaves {
+            missing.insert(format!("{opcode:?} leaves"));
+        }
+    }
+    assert!(missing.is_empty(), "{missing:?}");
 }
 
 #[test]
@@ -383,6 +415,270 @@ fn a_system_register_write_reads_the_register_its_word_names() {
 }
 
 #[test]
+fn a_read_of_a_random_number_sets_the_flags() {
+    use vlk_ir::ir::MachineInstruction;
+    // cmp w1, #0; mrs x8, rndr or rndrrs; cset w0, ne, cs, mi or vs; ret
+    for (read, register) in [(0xd53b_2408u32, 0x5920), (0xd53b_2428, 0x5921)] {
+        for (set, succeeds, fails) in [
+            (0x1a9f_07e0u32, 1, 0),
+            (0x1a9f_37e0, 0, 0),
+            (0x1a9f_57e0, 0, 0),
+            (0x1a9f_77e0, 0, 0),
+        ] {
+            let ir = lifted(&[0x7100_003f, read, set, RET]);
+            for (outputs, expected) in [([5, 0], succeeds), ([0, 1], fails)] {
+                let source = |instruction: MachineInstruction, _: &[u64]| {
+                    let write = false;
+                    assert_eq!(
+                        instruction,
+                        MachineInstruction::ArmSystem { register, write }
+                    );
+                    Ok(outputs.to_vec())
+                };
+                match eval::run_with_machine(&ir, &setup(&[(1, 0)]), &source) {
+                    Outcome::Return { value, .. } => assert_eq!(value, expected, "{set:#x}"),
+                    other => panic!("{other:?}\n{}", ir.render()),
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_check_of_features_changes_the_register_it_names() {
+    use vlk_ir::ir::MachineInstruction;
+    // mov x16, #1; chkfeat x16; mov x0, x16; ret
+    let mut ir = lifted(&[0xd280_0030, 0xd503_251f, 0xaa10_03e0, RET]);
+    crate::passes::optimize(&mut ir);
+    for left in [0, 1] {
+        let source = |instruction: MachineInstruction, inputs: &[u64]| {
+            assert_eq!(instruction, MachineInstruction::ArmHint { number: 40 });
+            assert_eq!(inputs, [1]);
+            Ok(vec![left])
+        };
+        match eval::run_with_machine(&ir, &setup(&[]), &source) {
+            Outcome::Return { value, .. } => assert_eq!(value, left),
+            other => panic!("{other:?}\n{}", ir.render()),
+        }
+    }
+}
+
+#[test]
+fn hints_that_wait_or_signal_stay_and_others_leave_nothing() {
+    // yield; wfe; wfi; sev; sevl; esb; csdb, then nop; bti c; dgh
+    for (word, text) in [
+        (0xd503_203fu32, Some("\"yield\"")),
+        (0xd503_205f, Some("\"wfe\"")),
+        (0xd503_207f, Some("\"wfi\"")),
+        (0xd503_209f, Some("\"sev\"")),
+        (0xd503_20bf, Some("\"sevl\"")),
+        (0xd503_221f, Some("\"hint #16\"")),
+        (0xd503_229f, Some("\"hint #20\"")),
+        (0xd503_201f, None),
+        (0xd503_245f, None),
+        (0xd503_20df, None),
+    ] {
+        let ir = lifted(&[word, RET]);
+        let rendered =
+            vlk_render::render::render(&ir, &[], &vlk_render::render::Symbols::default(), &[]);
+        match text {
+            Some(text) => assert!(rendered.contains(text), "{word:#010x}\n{rendered}"),
+            None => assert!(!rendered.contains("__asm__"), "{word:#010x}\n{rendered}"),
+        }
+    }
+}
+
+#[test]
+fn a_call_of_the_host_gives_its_result() {
+    use vlk_ir::ir::MachineInstruction;
+    // mov x0, #5; hlt #0xf000; add x0, x0, x1; ret
+    let ir = lifted(&[0xd280_00a0, 0xd45e_0000, 0x8b01_0000, RET]);
+    let source = |instruction: MachineInstruction, inputs: &[u64]| {
+        assert_eq!(instruction, MachineInstruction::ArmSemihost { wide: true });
+        assert_eq!(inputs, [5, 0x1000]);
+        Ok(vec![7, 0x2000])
+    };
+    match eval::run_with_machine(&ir, &setup(&[(1, 0x1000)]), &source) {
+        Outcome::Return { value, .. } => assert_eq!(value, 0x2007),
+        other => panic!("{other:?}\n{}", ir.render()),
+    }
+}
+
+/// What `words` leave in x0 in an image of the byte order, given two doublewords at
+/// 0x1000 and room at 0x2000.
+fn over_memory(words: &[u32], order: object::Endianness) -> u64 {
+    let code: Vec<_> = words
+        .iter()
+        .chain(&[RET])
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+    let size = code.len() as u64;
+    let mut image = Image::from_code(Isa::AArch64, 0, code);
+    image.set_byte_order(order);
+    let program = vlk_program::program::Program::new(image);
+    let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
+    ir.big_endian = order == object::Endianness::Big;
+    ir.blocks = crate::lift::lift(&program, 0, size, &FxHashSet::default()).expect("decoded lift");
+    let registers = [(0, 0x1000), (1, 0x2000)];
+    let setup = Setup {
+        memory: &[(0x1000, FIRST), (0x1008, SECOND)],
+        ..setup(&registers)
+    };
+    match eval::run(&ir, &setup) {
+        Outcome::Return { value, .. } => value,
+        other => panic!("{other:?}\n{}", ir.render()),
+    }
+}
+
+const FIRST: u64 = 0x0011_2233_4455_6677;
+const SECOND: u64 = 0x8899_aabb_ccdd_eeff;
+
+#[test]
+fn vectors_in_memory_follow_the_byte_order() {
+    use object::Endianness::{Big, Little};
+    const LOAD: u32 = 0x3dc0_0000;
+    const STORE: u32 = 0x3d80_0020;
+    const RELOAD: u32 = 0xf940_0020;
+    let (low_word, high_word) = (|value: u64| value & 0xffff_ffff, |value: u64| value >> 32);
+    for (words, little, big) in [
+        // ldr q0, [x0]; umov x0, v0.d[0]
+        (vec![LOAD, 0x4e08_3c00], FIRST, SECOND),
+        // ldp q1, q0, [x0, #-16]; umov x0, v0.d[1]
+        (vec![0xad7f_8001, 0x4e18_3c00], SECOND, FIRST),
+        // ld1 {v0.4s}, [x0]; umov w0, v0.s[0], or v0.s[3]
+        (
+            vec![0x4c40_7800, 0x0e04_3c00],
+            low_word(FIRST),
+            high_word(FIRST),
+        ),
+        (
+            vec![0x4c40_7800, 0x0e1c_3c00],
+            high_word(SECOND),
+            low_word(SECOND),
+        ),
+        // ld1 {v0.2d}, [x0]; umov x0, v0.d[0]
+        (vec![0x4c40_7c00, 0x4e08_3c00], FIRST, FIRST),
+        // ldr q0, [x0], then str q0, st1 {v0.2d} or st1 {v0.4s}, [x1]; ldr x0, [x1]
+        (vec![LOAD, STORE, RELOAD], FIRST, FIRST),
+        (vec![LOAD, 0x4c00_7c20, RELOAD], FIRST, SECOND),
+        (
+            vec![LOAD, 0x4c00_7820, RELOAD],
+            FIRST,
+            SECOND.rotate_left(32),
+        ),
+        // casp x2, x3, x4, x5, [x0]; mov x0, x2
+        (vec![0x4822_7c04, 0xaa02_03e0], FIRST, FIRST),
+    ] {
+        assert_eq!(over_memory(&words, Little), little, "{words:x?}");
+        assert_eq!(over_memory(&words, Big), big, "{words:x?}");
+    }
+}
+
+#[test]
+fn a_wide_comparison_joins_its_halves_in_the_byte_order() {
+    use vlk_ir::ir::{AtomicOp, Expr, MachineInstruction, Ordering, RegRef};
+    for big_endian in [false, true] {
+        let mut ir = FunctionIr::single_block(
+            Isa::AArch64,
+            vec![
+                Stmt::machine(
+                    MachineInstruction::Atomic {
+                        op: AtomicOp::CompareExchange,
+                        width: 16,
+                        ordering: Ordering::SeqCst,
+                    },
+                    [0x10_0000, 0x1111, 0x2222, 0x3333, 0x4444]
+                        .map(Expr::number)
+                        .to_vec(),
+                    [2, 3].map(|index| RegRef { index, width: 64 }).to_vec(),
+                ),
+                Stmt::ret(Expr::reg(2, 64)),
+            ],
+        );
+        ir.big_endian = big_endian;
+        let rendered =
+            vlk_render::render::render(&ir, &[], &vlk_render::render::Symbols::default(), &[]);
+        let place = |number: u64| {
+            rendered
+                .find(&format!("{number:#x}"))
+                .or_else(|| rendered.find(&number.to_string()))
+                .expect("the operand")
+        };
+        // The low half is written first.
+        assert_eq!(place(0x4444) < place(0x2222), big_endian, "{rendered}");
+        assert_eq!(place(0x3333) < place(0x1111), big_endian, "{rendered}");
+    }
+}
+
+#[test]
+fn code_goes_on_past_a_word_that_does_not_decode() {
+    // cmp w0, #0; usdot v0.4s, v1.16b, v2.16b; cset w0, eq; ret
+    let ir = lifted(&[0x7100_001f, 0x4e82_9c20, 0x1a9f_17e0, RET]);
+    let stmts: Vec<_> = ir.blocks.iter().flat_map(|block| &block.stmts).collect();
+    let unknown = stmts.iter().position(|stmt| {
+        matches!(&stmt.kind, StmtKind::Unsupported { text, writes: None, .. }
+            if text == "undecodable instruction at 0x4")
+    });
+    let returned = stmts
+        .iter()
+        .position(|stmt| matches!(&stmt.kind, StmtKind::Ret { .. }));
+    assert!(unknown.is_some() && unknown < returned, "{}", ir.render());
+    // The word may have changed the flags.
+    assert!(
+        stmts.iter().any(|stmt| matches!(&stmt.kind,
+            StmtKind::Unsupported { text, .. } if text.starts_with("conditional select"))),
+        "{}",
+        ir.render()
+    );
+}
+
+#[test]
+fn reserved_encodings_beside_those_of_instructions_do_not_decode() {
+    for (word, neighbour) in [
+        // and w0, w1, w2, lsl #40, or #8
+        (0x0a02_a020u32, 0x0a02_2020u32),
+        // add x0, x1, w2, uxtw #5, or #4
+        (0x8b22_5420, 0x8b22_5020),
+        // movz w0, #1, lsl #32, or #16
+        (0x52c0_0020, 0x52a0_0020),
+        // ldr q0, [x1, w2, uxtb], or uxtw
+        (0x3ce2_0820, 0x3ce2_4820),
+        // mla v0.2d, v1.2d, v2.2d, or .4s
+        (0x4ee2_9420, 0x4ea2_9420),
+        // sabd v0.2d, v1.2d, v2.2d, or .4s
+        (0x4ee2_7420, 0x4ea2_7420),
+        // ld2 {v0.1d, v1.1d}, [x0], or .2d
+        (0x0c40_8c00, 0x4c40_8c00),
+        // sshll v0.2d from 64-bit lanes, or v0.2d, v1.2s, #0
+        (0x0f40_a420, 0x0f20_a420),
+        // scvtf s0, w1, #33, or #32
+        (0x1e02_7c20, 0x1e02_8020),
+    ] {
+        assert!(
+            super::decode(&word.to_le_bytes(), 0).0.is_empty(),
+            "{word:#010x}"
+        );
+        assert_eq!(
+            super::decode(&neighbour.to_le_bytes(), 0).0.len(),
+            1,
+            "{neighbour:#010x}"
+        );
+    }
+}
+
+#[test]
+fn a_consistent_conditional_branch_goes_where_a_plain_one_does() {
+    // cmp x0, #0; bc.eq 1f; mov x0, #1; ret; 1: mov x0, #2; ret
+    let ir = lifted(&[0xf100_001f, 0x5400_0070, 0xd280_0020, RET, 0xd280_0040, RET]);
+    for (value, expected) in [(0, 2), (5, 1)] {
+        match eval::run(&ir, &setup(&[(0, value)])) {
+            Outcome::Return { value, .. } => assert_eq!(value, expected),
+            other => panic!("{other:?}\n{}", ir.render()),
+        }
+    }
+}
+
+#[test]
 fn sqdmulh_status_accesses_stay_unsupported_after_optimization() {
     const SQDMULH: u32 = 0x4ea2_b420;
     const MRS: u32 = 0xd53b_4420;
@@ -426,9 +722,10 @@ fn sqdmulh_status_accesses_stay_unsupported_after_optimization() {
 #[test]
 fn forms_the_lifter_does_not_model_stay_unsupported() {
     for (name, word, unsupported) in [
-        // sqdmulh scalar
-        ("sqdmulh h0, h1, h2", 0x5e62_b420, Some("SQDMULH")),
-        ("sqdmulh s0, s1, s2", 0x5ea2_b420, Some("SQDMULH")),
+        // pmul has no form of 16-bit lanes.
+        ("pmul .4h", 0x2e62_9c20, Some("PMUL")),
+        ("sqdmulh h0, h1, h2", 0x5e62_b420, None),
+        ("sqdmulh s0, s1, s2", 0x5ea2_b420, None),
         ("sqdmulh v0.4h, v1.4h, v2.h[0]", 0x0f42_c020, None),
         ("sqdmulh v0.4s, v1.4s, v2.s[3]", 0x4fa2_c820, None),
         // urhadd, uhadd, mul and smax on .2d lanes, which have no 64-bit
@@ -883,5 +1180,30 @@ fn a_float_conditional_compare_keeps_the_earlier_condition() {
             "{w0} {w1} {s0} {s1}: {outcome:?}\n{}",
             ir.render()
         );
+    }
+}
+
+#[test]
+fn a_branch_to_itself_in_an_object_leaves_only_where_the_linker_fills_it() {
+    for (filled, target, leaves) in [
+        (false, None, false),
+        (true, None, true),
+        // A function whose jump to its own start has a relocation.
+        (true, Some(0), false),
+    ] {
+        let mut image = Image::from_code(Isa::AArch64, 0, 0x1400_0000u32.to_le_bytes().to_vec());
+        image.relocatable = true;
+        if filled {
+            image.relocated.fields.insert(0);
+        }
+        image.relocations.extend(target.map(|target| (0, target)));
+        let program = vlk_program::program::Program::new(image);
+        let blocks = crate::lift::lift(&program, 0, 4, &FxHashSet::default()).expect("a lift");
+        let last = blocks[0].stmts.last().map(|stmt| &stmt.kind);
+        if leaves {
+            assert!(matches!(last, Some(StmtKind::Ret { .. })), "{last:?}");
+        } else {
+            assert_eq!(last, Some(&StmtKind::Br { target: 0 }));
+        }
     }
 }

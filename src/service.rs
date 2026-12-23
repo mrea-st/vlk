@@ -18,8 +18,8 @@ pub use description::{
 
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -56,6 +56,8 @@ impl Default for SignatureOptions {
 #[derive(Default)]
 pub struct Session {
     binaries: FxHashMap<(PathBuf, OpenOptions), Binary>,
+    /// Those of `binaries`, the one used last at the end.
+    recent: Vec<(PathBuf, OpenOptions)>,
     cache: Option<CacheLocation>,
 }
 
@@ -78,6 +80,20 @@ pub struct OpenOptions {
     pub signatures: SignatureOptions,
 }
 
+impl OpenOptions {
+    /// Whether they choose one image of a file that may hold several, or change it.
+    pub(crate) fn select_image(&self) -> bool {
+        self.arch.is_some() || self.member.is_some() || self.raw.is_some() || self.unpack.is_some()
+    }
+}
+
+/// What printed functions show beside their statements.
+#[derive(Clone, Copy)]
+pub(crate) struct Printing {
+    pub string_decoding: bool,
+    pub instruction_addresses: bool,
+}
+
 pub struct Binary {
     /// What is left of opening the file, until all of it is done.
     opening: Option<open::Opening>,
@@ -85,15 +101,18 @@ pub struct Binary {
     reopened: Option<Box<Binary>>,
     cache: Option<cache::Cache>,
     sources: cache::Sources,
-    string_decoding: bool,
-    instruction_addresses: bool,
+    printing: Printing,
     path: PathBuf,
     project: Option<crate::project::Project>,
     project_path: PathBuf,
+    /// An annotation file under a name no longer used, until that is told.
+    former_project: Option<PathBuf>,
     pub(crate) project_digest: Option<String>,
     program: Program,
     unpacking: Option<crate::unpack::Report>,
     options: OpenOptions,
+    /// The mapping asked for, which `options` holds too where the project file gives it.
+    requested_mapping: Option<loader::RawOptions>,
     signature_database: Cow<'static, Database>,
     symbolic_identifications: OnceLock<BTreeMap<u64, crate::loader::library::Evidence>>,
     symbols: render::Symbols,
@@ -116,6 +135,8 @@ struct Derived {
     /// The summaries of the functions an interrupted pass of sharing made, by address,
     /// so that the next request goes on from them.
     summaries: std::sync::Mutex<FxHashMap<u64, Option<analysis::shared_structures::Summary>>>,
+    /// The analyses of a batch that ran out of time, for the next one.
+    spill: Option<spill::Spill>,
     /// The annotation project as read for the binary, and the signatures it declares.
     prepared: OnceLock<crate::project::Prepared>,
     declared_signatures: Option<std::sync::Arc<BTreeMap<u64, crate::types::DeclaredSignature>>>,
@@ -141,6 +162,17 @@ impl Binary {
 
     pub(crate) fn project_path(&self) -> &Path {
         &self.project_path
+    }
+
+    /// What to tell once of an annotation file that was not read.
+    pub fn take_note(&mut self) -> Option<String> {
+        self.former_project.take().map(|former| {
+            format!(
+                "note: the annotations in {} were not read; name the file with --project, or the \
+                 `project` option, if they belong to this slice or member",
+                former.display()
+            )
+        })
     }
 
     /// The discovered functions with project names applied, keeping to the module
@@ -170,6 +202,13 @@ impl Binary {
             .collect()
     }
 
+    /// The sections of the image, or of the module chosen.
+    pub fn sections(&self) -> impl Iterator<Item = &loader::Section> {
+        let image = self.program.image();
+        let sections = image.sections.iter();
+        sections.filter(|section| image.in_scope(section.vaddr))
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -192,11 +231,27 @@ impl Binary {
     }
 
     pub fn set_string_decoding(&mut self, enabled: bool) {
-        self.string_decoding = enabled;
+        self.printing.string_decoding = enabled;
+    }
+
+    pub(crate) fn decodes_strings(&self) -> bool {
+        self.printing.string_decoding
     }
 
     pub fn set_instruction_addresses(&mut self, enabled: bool) {
-        self.instruction_addresses = enabled;
+        self.printing.instruction_addresses = enabled;
+    }
+
+    /// Prints as `printing` says, and leaves what other requests print as it was.
+    pub(crate) fn print_with<T>(
+        &mut self,
+        printing: Printing,
+        print: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let before = std::mem::replace(&mut self.printing, printing);
+        let printed = print(self);
+        self.printing = before;
+        printed
     }
 
     /// Recovers strings in one function using only known execution inputs.
@@ -296,7 +351,8 @@ impl Binary {
         Ok(self.built_navigation())
     }
 
-    fn built_navigation(&self) -> (&crate::xrefs::Index, BTreeMap<u64, &str>) {
+    /// The index [`Self::navigation`] built, with the names annotations give.
+    pub(crate) fn built_navigation(&self) -> (&crate::xrefs::Index, BTreeMap<u64, &str>) {
         let names = self.project.as_ref().map(crate::project::Project::names);
         let index = self.derived.navigation.as_ref();
         (
@@ -305,42 +361,102 @@ impl Binary {
         )
     }
 
+    /// Resolves an address, or a name of code or data. What the image defines comes before
+    /// what it imports, and a call to an import is found at the slot it goes through.
     pub fn find_address(&self, target: &str) -> Result<u64> {
         if let Some(addr) = crate::addr::parse(target) {
             return Ok(addr);
         }
-        let matches: std::collections::BTreeSet<_> = self
-            .program
-            .image()
-            .imports
-            .iter()
-            .chain(self.program.image().data_symbols.iter())
-            .filter(|(_, name)| name.as_str() == target)
-            .map(|(addr, _)| *addr)
-            .collect();
-        if matches.len() == 1
-            && let Some(&addr) = matches.first()
-        {
-            return Ok(addr);
-        }
-        if matches.len() > 1 {
-            return Err(Error::AmbiguousName {
-                name: target.to_owned(),
-                shown: matches
-                    .iter()
-                    .take(SHOWN_CANDIDATES)
-                    .map(|addr| crate::addr::format(*addr))
-                    .collect(),
-                total: matches.len(),
-            });
+        let image = self.program.image();
+        let mut defined = self.defined_functions(target);
+        defined.extend(self.named(&image.data_symbols, target));
+        for candidates in [defined, self.named(&image.imports, target)] {
+            if let Some(addr) = self.found(target, &candidates)? {
+                return Ok(addr);
+            }
         }
         self.find(target).map(|function| function.addr)
     }
 
     /// `find_address` for a target that is code: its address without a mode bit.
     pub(crate) fn find_code(&self, target: &str) -> Result<u64> {
-        self.find_address(target)
-            .map(|addr| self.program.image().code_address(addr))
+        let addr = match self.found(target, &self.defined_functions(target))? {
+            Some(addr) => addr,
+            None => self.find_address(target)?,
+        };
+        Ok(self.program.image().code_address(addr))
+    }
+
+    /// The addresses `names` gives the name `target`, in the module chosen.
+    fn named(&self, names: &BTreeMap<u64, String>, target: &str) -> BTreeSet<u64> {
+        let image = self.program.image();
+        names
+            .iter()
+            .filter(|(addr, name)| name.as_str() == target && image.in_scope(**addr))
+            .map(|(addr, _)| *addr)
+            .collect()
+    }
+
+    /// The functions named exactly `target` that are no import stubs. A name an annotation
+    /// gives comes before those of the file.
+    fn defined_functions(&self, target: &str) -> BTreeSet<u64> {
+        let exact = |name: &str| name == target;
+        let annotated = self.annotated_functions(exact);
+        if annotated.is_empty() {
+            self.functions_named(false, exact)
+        } else {
+            annotated
+        }
+    }
+
+    /// The functions in the module chosen that an annotation gives a name `wanted` takes.
+    fn annotated_functions(&self, wanted: impl Fn(&str) -> bool) -> BTreeSet<u64> {
+        let annotations = self.project.iter().flat_map(|project| &project.annotations);
+        annotations
+            .filter(|annotation| annotation.name.as_deref().is_some_and(&wanted))
+            .filter_map(|annotation| match annotation.target {
+                crate::project::Target::Function { address } => Some(address),
+                _ => None,
+            })
+            .filter(|address| self.program.image().in_scope(*address))
+            .collect()
+    }
+
+    /// The functions in the module chosen, either the import stubs or the others, to which
+    /// the file gives a name `wanted` takes.
+    fn functions_named(&self, stubs: bool, wanted: impl Fn(&str) -> bool) -> BTreeSet<u64> {
+        let image = self.program.image();
+        let functions = image.functions.values();
+        functions
+            .filter(|function| function.is_import_stub() == stubs)
+            .filter(|function| image.in_scope(function.addr) && names(function).any(&wanted))
+            .map(|function| function.addr)
+            .collect()
+    }
+
+    /// The one address of `candidates`, or an error that lists them when there are several.
+    fn found(&self, target: &str, candidates: &BTreeSet<u64>) -> Result<Option<u64>> {
+        if candidates.len() < 2 {
+            return Ok(candidates.first().copied());
+        }
+        let image = self.program.image();
+        let shown = candidates.iter().take(SHOWN_CANDIDATES).map(|addr| {
+            let mut shown: Vec<&str> = image
+                .functions
+                .get(addr)
+                .map_or(vec![target], |function| names(function).collect());
+            if let Some(name) = self.function_name(*addr)
+                && !shown.contains(&name)
+            {
+                shown.insert(0, name);
+            }
+            format!("{} ({})", shown.join(" / "), crate::addr::format(*addr))
+        });
+        Err(Error::AmbiguousName {
+            name: target.to_owned(),
+            shown: shown.collect(),
+            total: candidates.len(),
+        })
     }
 
     /// The name of the import whose slot or linkage stub is at `addr`.
@@ -361,66 +477,31 @@ impl Binary {
         if let Some(addr) = crate::addr::parse(target) {
             return self.function(addr);
         }
-        if let Some(project) = &self.project {
-            for annotation in &project.annotations {
-                if let crate::project::Target::Function { address } = annotation.target
-                    && annotation.name.as_deref() == Some(target)
-                {
-                    return self.function(address);
-                }
+        let image = self.program.image();
+        let macho = image.format == crate::target::Format::MachO;
+        let undecorated = |name: &str| macho && name.strip_prefix('_') == Some(target);
+        let needle = target.to_lowercase();
+        let partial = |name: &str| name.to_lowercase().contains(&needle);
+        for candidates in [
+            self.defined_functions(target),
+            self.functions_named(true, |name| name == target),
+            self.functions_named(false, undecorated),
+            self.functions_named(true, undecorated),
+        ] {
+            if let Some(addr) = self.found(target, &candidates)? {
+                return self.function(addr);
             }
         }
-        let functions = self.program.image().functions.values();
-        if let Some(found) = functions
-            .clone()
-            .filter(|f| names(f).any(|name| name == target))
-            .min_by_key(|f| f.is_import_stub())
-        {
-            return Ok(found);
-        }
-        if self.program.image().format == crate::target::Format::MachO
-            && let Some(found) = functions
-                .clone()
-                .find(|f| names(f).any(|name| name.strip_prefix('_') == Some(target)))
-        {
-            return Ok(found);
-        }
-        let needle = target.to_lowercase();
-        let partial: Vec<&Function> = functions
-            .filter(|f| {
-                names(f).any(|name| name.to_lowercase().contains(&needle))
-                    || self
-                        .project
-                        .as_ref()
-                        .and_then(|project| {
-                            project.get(&crate::project::Target::Function { address: f.addr })
-                        })
-                        .and_then(|entry| entry.name.as_ref())
-                        .is_some_and(|name| name.to_lowercase().contains(&needle))
-            })
-            .collect();
-        match partial.as_slice() {
-            [] if self.program.image().stripped => Err(Error::StrippedFunctionName {
+        let mut candidates = self.annotated_functions(partial);
+        candidates.extend(self.functions_named(false, partial));
+        candidates.extend(self.functions_named(true, partial));
+        match self.found(target, &candidates)? {
+            Some(addr) => self.function(addr),
+            None if image.stripped => Err(Error::StrippedFunctionName {
                 name: target.to_owned(),
-                entry: self.program.image().entry,
+                entry: image.entry,
             }),
-            [] => Err(Error::NoFunctionNamed(target.to_owned())),
-            [only] => Ok(only),
-            many => Err(Error::AmbiguousName {
-                name: target.to_owned(),
-                shown: many
-                    .iter()
-                    .take(SHOWN_CANDIDATES)
-                    .map(|f| {
-                        format!(
-                            "{} ({})",
-                            names(f).collect::<Vec<_>>().join(" / "),
-                            crate::addr::format(f.addr)
-                        )
-                    })
-                    .collect(),
-                total: many.len(),
-            }),
+            None => Err(Error::NoFunctionNamed(target.to_owned())),
         }
     }
 
@@ -435,19 +516,8 @@ impl Binary {
 
     pub fn analysis(&mut self, addr: u64, deadline: Option<Instant>) -> Result<&Analysis> {
         let addr = self.program.image().code_address(addr);
-        if !self.program.image().functions.contains_key(&addr) {
-            return Err(Error::NoFunctionAt(addr));
-        }
         self.prepare_structures(addr, deadline)?;
-        let Some(function) = self.program.image().functions.get(&addr) else {
-            return Err(Error::NoFunctionAt(addr));
-        };
-        let analyzed = cached(
-            &mut self.derived.shared_analyses,
-            &self.program,
-            function,
-            deadline,
-        )?;
+        let analyzed = &self.derived.shared_analyses[&addr];
         analyzed.as_ref().map_err(|source| Error::Lift {
             addr,
             source: source.clone(),
@@ -473,22 +543,25 @@ impl Binary {
             .filter(|addr| !shared_analyses.contains_key(addr))
             .filter_map(|addr| functions.get(addr))
             .collect();
-        let missing: Vec<&Function> = wanted
-            .iter()
-            .copied()
-            .filter(|function| !analyses.contains_key(&function.addr))
-            .collect();
-        let made = crate::parallel::map(&missing, |function| analyzed(program, function, deadline));
-        for (function, analysis) in missing.iter().zip(made) {
-            analyses.insert(function.addr, analysis?);
+        if wanted.is_empty() {
+            return Ok(());
         }
+        let applied = |analysis: &Analysis| {
+            let mut analysis = analysis.clone();
+            sharing.apply(&mut analysis.ir);
+            analysis
+        };
+        analyze_missing(analyses, program, wanted.iter().copied(), deadline)?;
+        // Those around several of them are analyzed once.
+        let around = crate::parallel::map(&wanted, |function| match &analyses[&function.addr] {
+            Ok(analysis) => analysis::sharing::neighbors(program, &applied(analysis)),
+            Err(_) => Vec::new(),
+        });
+        let around: BTreeSet<u64> = around.into_iter().flatten().collect();
+        let around = around.iter().filter_map(|addr| functions.get(addr));
+        analyze_missing(analyses, program, around, deadline)?;
         let shared = crate::parallel::map(&wanted, |function| {
             passed(deadline)?;
-            let applied = |analysis: &Analysis| {
-                let mut analysis = analysis.clone();
-                sharing.apply(&mut analysis.ir);
-                analysis
-            };
             let root = match &analyses[&function.addr] {
                 Ok(analysis) => applied(analysis),
                 Err(source) => return Ok(Err(source.clone())),
@@ -531,33 +604,21 @@ impl Binary {
 
     pub fn card(&mut self, addr: u64, budget: usize, deadline: Option<Instant>) -> Result<Card> {
         let addr = self.program.image().code_address(addr);
-        if !self.program.image().functions.contains_key(&addr) {
-            return Err(Error::NoFunctionAt(addr));
-        }
+        self.prepare_structures(addr, deadline)?;
         let identified = self
             .identified(addr)
             .map(|evidence| evidence.candidates[0].name.clone());
-        self.prepare_structures(addr, deadline)?;
-        let Some(function) = self.program.image().functions.get(&addr) else {
-            return Err(Error::NoFunctionAt(addr));
-        };
-        let analysis = cached(
-            &mut self.derived.shared_analyses,
-            &self.program,
-            function,
-            deadline,
-        )?
-        .as_ref();
         passed(deadline)?;
         Ok(card::build(
             self.program.image(),
-            function,
-            analysis,
+            self.function(addr)?,
+            self.derived.shared_analyses[&addr].as_ref(),
             identified,
             budget,
         ))
     }
 
+    /// Puts what the analysis of `addr` gives into the shared ones.
     fn prepare_structures(&mut self, addr: u64, deadline: Option<Instant>) -> Result<()> {
         crate::timing::scope!("service::prepare_structures");
         passed(deadline)?;
@@ -599,6 +660,8 @@ impl Binary {
         Ok(())
     }
 
+    /// The instructions of a function, with the strings it decodes as comments. Those
+    /// [`Self::decoded_strings_at`] found are used again.
     pub fn disasm(
         &self,
         addr: u64,
@@ -606,13 +669,17 @@ impl Binary {
     ) -> Result<Vec<crate::disasm::DisassemblyLine>> {
         let addr = self.program.image().code_address(addr);
         let function = self.function(addr)?;
-        let len = function.size.unwrap_or(analysis::UNKNOWN_SIZE);
-        let decoded_strings = self
-            .derived
-            .decoded_strings
-            .get(&addr)
-            .map_or(&[][..], Vec::as_slice);
-        disasm::listing(self.program.image(), addr, len, max_lines, decoded_strings)
+        let image = self.program.image();
+        let len = analysis::size_of(image, function);
+        let decoded_strings: Cow<'_, [_]> = if self.printing.string_decoding {
+            match self.derived.decoded_strings.get(&addr) {
+                Some(strings) => Cow::Borrowed(strings.as_slice()),
+                None => Cow::Owned(crate::string_decoding::recover(&self.program, addr, None)?),
+            }
+        } else {
+            Cow::default()
+        };
+        disasm::listing(image, addr, len, max_lines, &decoded_strings)
             .map_err(|source| Error::Lift { addr, source })
     }
 
@@ -650,7 +717,7 @@ impl Binary {
         self.analysis(addr, deadline)?;
         let index = self.similarity_index(deadline)?;
         let Some(features) = index.features(addr) else {
-            return Err(Error::NoFunctionAt(addr));
+            return Err(Error::NotCompared(addr));
         };
         index.search(&features, Some(addr), limit, deadline)
     }
@@ -661,6 +728,33 @@ impl Binary {
     }
 }
 
+/// Analyzes those of `functions` that `analyses` lacks, on all threads.
+fn analyze_missing<'f>(
+    analyses: &mut FxHashMap<u64, Result<Analysis, LiftError>>,
+    program: &Program,
+    functions: impl Iterator<Item = &'f Function>,
+    deadline: Option<Instant>,
+) -> Result<()> {
+    let missing: Vec<&Function> = functions
+        .filter(|function| !analyses.contains_key(&function.addr))
+        .collect();
+    let made = crate::parallel::map(&missing, |function| analyzed(program, function, deadline));
+    for (function, analysis) in missing.iter().zip(made) {
+        analyses.insert(function.addr, analysis?);
+    }
+    Ok(())
+}
+
+/// What is kept of an analysis: it, or why the function does not lift. Any other error, as
+/// that the time ran out, says nothing about the function.
+fn settled(analysis: Result<Analysis>) -> Result<Result<Analysis, LiftError>> {
+    match analysis {
+        Ok(analysis) => Ok(Ok(analysis)),
+        Err(Error::Lift { source, .. }) => Ok(Err(source)),
+        Err(error) => Err(error),
+    }
+}
+
 /// The analysis that is kept for `function`; only that one records the passes it applies.
 fn analyzed(
     program: &Program,
@@ -668,13 +762,9 @@ fn analyzed(
     deadline: Option<Instant>,
 ) -> Result<Result<Analysis, LiftError>> {
     passed(deadline)?;
-    let analyzed = match crate::passes::pipeline(function.addr, || {
+    let analyzed = settled(crate::passes::pipeline(function.addr, || {
         analysis::analyze(program, function, deadline)
-    }) {
-        Ok(analysis) => Ok(analysis),
-        Err(Error::Lift { source, .. }) => Err(source),
-        Err(error) => return Err(error),
-    };
+    }))?;
     passed(deadline)?;
     Ok(analyzed)
 }

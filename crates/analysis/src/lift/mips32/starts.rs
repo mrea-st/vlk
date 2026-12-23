@@ -1,7 +1,7 @@
 use rustc_hash::FxHashSet;
 
 use super::decode::{self, Alu, Instruction, Op, Variant};
-use super::steps::{always_taken, written_register};
+use super::steps::{always_taken, never_taken, written_register};
 use super::text;
 use crate::lift::scan::starts::{Flow, Unit};
 
@@ -18,7 +18,7 @@ pub(crate) fn function_loads(image: &vlk_loader::loader::Image) -> Vec<(u64, u64
     };
     let variant = Variant::of(image);
     for section in image.sections.iter().filter(|section| section.executable) {
-        let Some(bytes) = image.read_vaddr(section.vaddr, section.size) else {
+        let Some(bytes) = image.bytes_from(section.vaddr, section.size) else {
             continue;
         };
         let mut holders = PointerHolders::default();
@@ -140,6 +140,7 @@ impl PointerHolders {
             self.parts[usize::from(written)] = parts;
         }
         let kept = match op {
+            _ if never_taken(instruction) => None,
             Op::Jump { link }
             | Op::JumpRegister { link }
             | Op::JumpIndexed { link }
@@ -237,6 +238,7 @@ pub(in crate::lift) fn units(
             .and_then(at)
             .is_some_and(|before| before.op == Op::Register(Alu::Add) && before.rd == through);
         let flow = match (instruction.op, target) {
+            _ if never_taken(&instruction) => Flow::Next,
             (
                 Op::Jump { link: true }
                 | Op::JumpRegister { link: true }

@@ -32,6 +32,12 @@ pub trait Forward {
     fn unwind(&mut self, state: &mut Self::State, at: Place, call: &Stmt) {
         self.step(state, at, call);
     }
+
+    /// Whether a case that a table does not show may lead from a switch left
+    /// with `state` to `block`.
+    fn may_enter(&self, _state: &Self::State, _block: usize) -> bool {
+        true
+    }
 }
 
 /// The analysis of these two functions, where the block of a join and what an
@@ -68,7 +74,7 @@ pub fn analysis<S: Clone>(
 /// What holds as each block is entered, none for a block no edge of `cfg`
 /// leads to from `starts`, the blocks entered from outside with what holds
 /// there. A switch with cases its table does not show may go to any block the
-/// known ones lead to.
+/// known ones lead to, and to any that no edge leads to.
 pub fn forward<A: Forward>(
     analysis: &mut A,
     blocks: &[Block],
@@ -99,11 +105,11 @@ fn solve<A: Forward>(
     if blocks.is_empty() {
         return Vec::new();
     }
-    let mut rank = vec![usize::MAX; blocks.len()];
+    let mut rank = vec![usize::MAX; cfg.len()];
     for (position, block) in cfg.order().iter().enumerate() {
         rank[*block] = position;
     }
-    let mut entries: Vec<Option<A::State>> = vec![None; blocks.len()];
+    let mut entries: Vec<Option<A::State>> = vec![None; cfg.len()];
     let mut pending = BTreeSet::new();
     let enter = |analysis: &A,
                  entries: &mut Vec<Option<A::State>>,
@@ -121,13 +127,18 @@ fn solve<A: Forward>(
             pending.insert((rank[block], block));
         }
     };
+    let mut unentered: Vec<bool> = cfg.predecessors.iter().map(Vec::is_empty).collect();
     for (block, state) in starts {
+        unentered[block] = false;
         enter(analysis, &mut entries, &mut pending, block, &state);
     }
     while let Some((_, block)) = pending.pop_first() {
         let mut state = entries[block].clone().expect("a pending block was entered");
+        let stmts = blocks
+            .get(block)
+            .map_or(&[][..], |block| block.stmts.as_slice());
         let mut unwinds = cfg.unwinds[block].iter().peekable();
-        for (position, stmt) in blocks[block].stmts.iter().enumerate() {
+        for (position, stmt) in stmts.iter().enumerate() {
             let at = Place { block, position };
             if unwinds
                 .peek()
@@ -146,7 +157,7 @@ fn solve<A: Forward>(
         }
         if unknown_cases
             && matches!(
-                blocks[block].stmts.last(),
+                stmts.last(),
                 Some(Stmt {
                     kind: StmtKind::Switch { open: true, .. },
                     ..
@@ -154,12 +165,13 @@ fn solve<A: Forward>(
             )
         {
             for (next, after) in cfg.after([block]).into_iter().enumerate() {
-                if after {
+                if (after || unentered[next]) && analysis.may_enter(&state, next) {
                     enter(analysis, &mut entries, &mut pending, next, &state);
                 }
             }
         }
     }
+    entries.truncate(blocks.len());
     entries
 }
 

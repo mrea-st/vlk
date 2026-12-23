@@ -203,7 +203,8 @@ fn printed_imports(image: &Image, named: &[Named<'_>], import_wrappers: bool) ->
 
 /// The name each function goes by: its identifier, with its address
 /// appended where another function has the same identifier. A function of the image that
-/// is named like one it imports is another function: a static one.
+/// is named like one it imports is another function: a static one. A symbol may also be
+/// named as one without a name at another address is printed.
 fn distinct_names(
     named: &[Named<'_>],
     imports: &FxHashSet<String>,
@@ -224,7 +225,11 @@ fn distinct_names(
                 return (*address, base.clone());
             }
             let mut name = base.clone();
-            if bases.get(base.as_str()) != Some(&1) || imports.contains(base) {
+            let unnamed = base
+                .strip_prefix("sub_")
+                .and_then(|digits| u64::from_str_radix(digits, 16).ok())
+                .is_some_and(|other| other != *address && *base == format!("sub_{other:x}"));
+            if bases.get(base.as_str()) != Some(&1) || imports.contains(base) || unnamed {
                 let candidate = format!("{base}_{address:x}");
                 name = candidate.clone();
                 let mut suffix = 2usize;

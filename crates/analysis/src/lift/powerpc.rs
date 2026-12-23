@@ -18,10 +18,9 @@ use decode::{Arith, Barrier, ConditionLogic, Instruction, Logic, Op, Rotate, Sec
 use super::calls::{self, links_only};
 use super::constants::{Known, Rules};
 use super::machine::exclusive;
-use super::registers::{self, WORD, is_frame_address, low, offset_by, sign_extend};
+use super::registers::{self, WORD, low, offset_by, sign_extend};
 use super::{Decoded, Machine};
 use vlk_arch::arch::powerpc::{CA, CTR, F0, LR, R2, R31, SO, SP, condition, slot};
-use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Cond, Expr, Operation, Ordering, Origin, RegRef, Stmt, StmtKind};
 use vlk_types::types::{Convention, Precision};
 
@@ -41,8 +40,6 @@ pub(super) struct Lifter<'a> {
     wide: bool,
     /// Where the lifted code begins.
     start: u64,
-    /// Blocks a conditional return or trap branches to, past its
-    /// instruction's address.
     /// The address of the `mfcr` just lifted, the register it wrote and
     /// the fields it copied.
     copied: Option<(u64, u8, u8)>,
@@ -96,16 +93,6 @@ pub(crate) fn mask(start: u8, end: u8) -> u64 {
     if start <= end { from & to } else { from | to }
 }
 
-/// What a register keeps of `value`: its low 32 bits, or the whole of a
-/// frame address that sp gives r31, or sp or r31 give sp.
-fn narrowed(index: u16, value: Expr) -> Expr {
-    if is_frame_address(Isa::PowerPc, index, &value) {
-        value
-    } else {
-        low(value)
-    }
-}
-
 fn precision(single: bool) -> Precision {
     if single {
         Precision::Single
@@ -114,12 +101,8 @@ fn precision(single: bool) -> Precision {
     }
 }
 
-fn apply(op: Operation, args: Vec<Expr>) -> Expr {
-    Expr::Apply { op, args }
-}
-
 pub(super) fn to_single(value: Expr) -> Expr {
-    apply(
+    Expr::apply(
         Operation::FloatConvert {
             from: Precision::Double,
             to: Precision::Single,
@@ -129,7 +112,7 @@ pub(super) fn to_single(value: Expr) -> Expr {
 }
 
 pub(super) fn to_double(value: Expr) -> Expr {
-    apply(
+    Expr::apply(
         Operation::FloatConvert {
             from: Precision::Single,
             to: Precision::Double,
@@ -201,7 +184,7 @@ pub(crate) fn toc_from_code(image: &vlk_loader::loader::Image) -> Option<u64> {
         .iter()
         .filter(|section| section.executable)
         .find_map(|section| {
-            let bytes = image.read_vaddr(section.vaddr, section.size)?;
+            let bytes = image.bytes_from(section.vaddr, section.size)?;
             toc_pairs(bytes, variant.big).find_map(|(at, setup)| match setup {
                 Some(TocSetup::FromEntry(offset)) => {
                     Some(section.vaddr.wrapping_add(at).wrapping_add_signed(offset))
@@ -267,7 +250,7 @@ impl<'a> Lifter<'a> {
     /// A register's value as an operand of an operation that is not an
     /// addition: in 32-bit code its 32 bits, sp and r31 included.
     fn operand(&self, register: u8) -> Expr {
-        Expr::reg(slot(register), self.width())
+        registers::operand(self.image.isa, self.read(register))
     }
 
     fn pointer_bytes(&self) -> u8 {
@@ -297,11 +280,7 @@ impl<'a> Lifter<'a> {
 
     fn write(&mut self, register: u8, value: Expr) {
         let index = slot(register);
-        let value = if self.wide {
-            value
-        } else {
-            narrowed(index, value)
-        };
+        let value = registers::kept(self.image.isa, index, value);
         self.assign(index, value);
     }
 
@@ -1268,7 +1247,7 @@ impl<'a> Lifter<'a> {
             } else {
                 Operation::CountTrailingZeros(bits)
             };
-            apply(operation, vec![value])
+            Expr::apply(operation, vec![value])
         };
         match instruction.op {
             Op::Extend(bytes) => sign_extend(self.operand(rs), bytes),
@@ -1448,7 +1427,7 @@ impl<'a> Lifter<'a> {
                 self.write(rt, value);
             }
             Op::CompareBytes => {
-                let value = apply(
+                let value = Expr::apply(
                     Operation::Lanes(decode::LaneOp::Equal, 8),
                     vec![self.operand(rt), self.operand(rb)],
                 );
@@ -1518,7 +1497,14 @@ impl<'a> Lifter<'a> {
             | Op::MoveToFloatStatusBit { .. }
             | Op::MoveToFloatStatusImmediate
             | Op::VectorScalarWord { .. }
-            | Op::VectorScalarCopySign => self.float_op(instruction, pc),
+            | Op::VectorScalarCopySign => {
+                let from = self.out.stmts.len();
+                self.float_op(instruction, pc);
+                if let Some(writes) = self.out.take_unrounded(from) {
+                    self.kept = 0;
+                    self.unsupported(instruction, pc, writes);
+                }
+            }
             Op::FloatLoadWord { .. }
             | Op::PopCount { .. }
             | Op::VectorLoad(_)
@@ -1536,7 +1522,14 @@ impl<'a> Lifter<'a> {
             | Op::VectorSplatImmediate { .. }
             | Op::VectorLanes { .. }
             | Op::VectorPermute
-            | Op::VectorPack { .. } => self.vector_op(instruction),
+            | Op::VectorPack { .. } => {
+                let from = self.out.stmts.len();
+                self.vector_op(instruction);
+                if let Some(writes) = self.out.take_unrounded(from) {
+                    self.kept = 0;
+                    self.unsupported(instruction, pc, writes);
+                }
+            }
         }
         false
     }
@@ -1700,11 +1693,8 @@ impl Machine for Lifter<'_> {
     }
 
     fn finish(&self, blocks: &mut Vec<vlk_ir::ir::Block>) {
-        super::exclusive_loops::recover(
-            blocks,
-            vlk_ir::ir::temporaries::EXCLUSIVE_OBSERVED,
-            vlk_arch::arch::pointer_bytes(self.image.isa),
-        );
+        let observed = vlk_ir::ir::temporaries::EXCLUSIVE_OBSERVED;
+        super::exclusive_loops::recover(blocks, observed, self.image.isa);
     }
 
     fn rules(&self) -> Rules {
@@ -1722,6 +1712,7 @@ impl Machine for Lifter<'_> {
                 fixed: &[R2],
                 frame: &[SP, R31],
                 saved: &[],
+                stored_by_calls: Some(if self.image.powerpc_elfv2 { 24 } else { 40 }),
                 folds: true,
                 calls_through_registers: false,
             };
@@ -1733,6 +1724,7 @@ impl Machine for Lifter<'_> {
             fixed: &[27],
             frame: &[SP, R31],
             saved: &[27],
+            stored_by_calls: None,
             folds: true,
             calls_through_registers: false,
         }

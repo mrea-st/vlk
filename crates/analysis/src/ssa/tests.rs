@@ -1512,7 +1512,7 @@ fn a_register_a_landing_pad_takes_from_a_throwing_call_keeps_its_name() {
     let returned = |at: u64| Stmt {
         at: Some(at),
         kind: StmtKind::Ret {
-            released: None,
+            instruction: None,
             value: Expr::reg(0, 64),
         },
     };
@@ -1669,7 +1669,7 @@ fn entry_demands_count_the_reads_of_landing_pads() {
     let returned = |value: Expr, at: u64| Stmt {
         at: Some(at),
         kind: StmtKind::Ret {
-            released: None,
+            instruction: None,
             value,
         },
     };
@@ -1709,4 +1709,52 @@ fn entry_demands_count_the_reads_of_landing_pads() {
     ir.landing_pads = vec![(0x30, vec![(0x0, 0xc)])];
     assert_eq!(entry_demands(&ir, &[u64::MAX]), None);
     assert_unobserved_matches_demands("a pad outside the blocks", &ir, &[u64::MAX]);
+}
+
+/// A machine instruction reads what was stored where it loads from.
+#[test]
+fn stored_bits_a_machine_instruction_loads_are_demanded() {
+    let loaded = Stmt::machine(
+        vlk_ir::ir::MachineInstruction::LoadLanes { lanes: 4, bits: 32 },
+        vec![stack_at(-16), Expr::number(0xf)],
+        vec![RegRef::new(2, 64)],
+    );
+    let ir = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![
+            store(stack_at(-16), Expr::reg(7, 64), 8),
+            store(stack_at(-8), Expr::reg(6, 64), 8),
+            store(stack_at(-24), Expr::reg(3, 64), 8),
+            loaded,
+            ret(Expr::reg(2, 64)),
+        ],
+    );
+    let demands = entry_demands(&ir, &[u64::MAX]).expect("demands");
+    let read = |register: u16| demands.get(&register).copied().unwrap_or(0);
+    assert_eq!([read(7), read(6), read(3)], [u64::MAX, u64::MAX, 0]);
+}
+
+/// The ABI extends a result to the whole register; a call whose result was cut to a word
+/// says nothing of the rest.
+#[test]
+fn a_result_cut_to_a_word_is_not_taken_for_its_extension() {
+    for (width, extended) in [(32, false), (64, true)] {
+        let mut call = Call::to(0x2000, vlk_types::types::Convention::Lp64).with_args(vec![]);
+        call.outputs = vec![vlk_ir::ir::CallOutput {
+            register: 10,
+            dest: RegRef::new(10, width),
+        }];
+        let mut ir =
+            FunctionIr::single_block(Isa::RiscV64, vec![call.into(), ret(Expr::reg(10, 64))]);
+        ir.result_extensions.callees.insert(
+            0x2000,
+            vlk_types::types::Extension {
+                bits: 32,
+                width: 64,
+                signed: true,
+            },
+        );
+        let ssa = build(&ir).expect("SSA form");
+        assert_eq!(super::extended_values(&ssa).len(), usize::from(extended));
+    }
 }

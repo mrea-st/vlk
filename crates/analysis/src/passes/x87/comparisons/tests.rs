@@ -150,3 +150,32 @@ fn the_bits_a_test_masks_away_do_not_matter() {
     let (before, after) = beside(0x145);
     assert_eq!(before, after);
 }
+
+/// Each variable reads the one before twice.
+#[test]
+fn a_word_is_followed_through_every_variable_it_was_computed_in() {
+    let mut alone = tested(Cond::Ne, high(0x45), 0);
+    settle_comparisons(&mut alone);
+    let mut ir = tested(Cond::Ne, high(0x45), 0);
+    let stmts = &mut ir.blocks[0].stmts;
+    let Some(last) = stmts.pop() else {
+        panic!("the branch");
+    };
+    let first = vlk_ir::ir::VARIABLE_BASE;
+    let mut before = STORED;
+    for variable in first..first + 40 {
+        let part = |mask| bits(BinOp::And, Expr::reg(before, 64), mask);
+        stmts.push(assign(
+            variable,
+            Expr::bin(BinOp::Or, part(0xff00), part(0xff)),
+        ));
+        before = variable;
+    }
+    let StmtKind::Brif { cond, rhs, .. } = last.kind else {
+        panic!("the branch");
+    };
+    let shifted = bits(BinOp::Shr, Expr::reg(before, 64), 8);
+    stmts.push(Stmt::brif(cond, bits(BinOp::And, shifted, 0x45), rhs, 0));
+    settle_comparisons(&mut ir);
+    assert_eq!(branch(&ir), branch(&alone));
+}

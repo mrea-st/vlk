@@ -7,9 +7,9 @@
 use super::decode::{
     FloatArith, FloatTest, FloatUnary, Instruction, LaneOp, Logic, Op, ScalarOperands, VectorMemory,
 };
-use super::{Lifter, apply, low, precision, sign_extend, to_double, to_single};
-use vlk_arch::arch::powerpc::{F0, condition, doublewords};
-use vlk_ir::ir::{BinOp, Cond, Expr, Operation, Stmt};
+use super::{HELD, Lifter, low, precision, sign_extend, to_double, to_single};
+use vlk_arch::arch::powerpc::{condition, doublewords};
+use vlk_ir::ir::{BinOp, Cond, Expr, FloatStatus, MachineInstruction, Operation, RegRef, Stmt};
 use vlk_types::types::Precision;
 
 const SIGN: u64 = 1 << 63;
@@ -57,7 +57,7 @@ fn lanes(op: LaneOp, bits: u8, a: Expr, b: Expr) -> Expr {
     match (op, bits) {
         (LaneOp::Add, 64) => Expr::bin(BinOp::Add, a, b),
         (LaneOp::Sub, 64) => Expr::bin(BinOp::Sub, a, b),
-        _ => apply(Operation::Lanes(op, bits), vec![a, b]),
+        _ => Expr::apply(Operation::Lanes(op, bits), vec![a, b]),
     }
 }
 
@@ -204,6 +204,7 @@ impl Lifter<'_> {
             Op::Float { op, single } => {
                 let p = precision(single);
                 let operand = |register| self.scalar(register, single);
+                let apply = |op, args| Expr::apply(self.out.rounded(op), args);
                 let value = match op {
                     FloatArith::Add => apply(Operation::FloatAdd(p), vec![operand(a), operand(b)]),
                     FloatArith::Subtract => {
@@ -259,21 +260,24 @@ impl Lifter<'_> {
                 self.write_scalar(target, value, single);
             }
             Op::FloatUnary(FloatUnary::RoundToSingle) => {
-                let value = self.scalar(b, true);
+                let value = match self.scalar(b, true) {
+                    Expr::Apply { op, args } => Expr::apply(self.out.rounded(op), args),
+                    kept => kept,
+                };
                 self.write_scalar(target, value, true);
             }
             Op::FloatUnary(op) => {
                 let value = first(b);
                 let value = match op {
                     FloatUnary::Move | FloatUnary::RoundToSingle => value,
-                    FloatUnary::Negate => apply(Operation::FloatNegate(p), vec![value]),
-                    FloatUnary::Absolute => apply(Operation::FloatAbs(p), vec![value]),
-                    FloatUnary::NegativeAbsolute => apply(
+                    FloatUnary::Negate => Expr::apply(Operation::FloatNegate(p), vec![value]),
+                    FloatUnary::Absolute => Expr::apply(Operation::FloatAbs(p), vec![value]),
+                    FloatUnary::NegativeAbsolute => Expr::apply(
                         Operation::FloatNegate(p),
-                        vec![apply(Operation::FloatAbs(p), vec![value])],
+                        vec![Expr::apply(Operation::FloatAbs(p), vec![value])],
                     ),
                     FloatUnary::Round(rounding) => {
-                        apply(Operation::FloatRound(p, rounding), vec![value])
+                        Expr::apply(Operation::FloatRound(p, rounding), vec![value])
                     }
                 };
                 self.write_scalar(target, value, false);
@@ -305,7 +309,7 @@ impl Lifter<'_> {
                 toward_zero,
                 unsigned,
             } => {
-                let value = apply(
+                let value = Expr::apply(
                     Operation::FloatToInt {
                         signed: !unsigned,
                         bits: if double { 64 } else { 32 },
@@ -314,7 +318,7 @@ impl Lifter<'_> {
                         rounding: if toward_zero {
                             vlk_ir::ir::Rounding::TowardZero
                         } else {
-                            vlk_ir::ir::Rounding::NearestEven
+                            self.out.current_rounding()
                         },
                     },
                     vec![first(b)],
@@ -322,38 +326,60 @@ impl Lifter<'_> {
                 self.write_scalar(target, value, false);
             }
             Op::IntegerToFloat { unsigned, single } => {
-                let value = apply(
-                    Operation::IntToFloat {
+                let value = Expr::apply(
+                    self.out.rounded(Operation::IntToFloat {
                         signed: !unsigned,
                         bits: 64,
                         to: precision(single),
-                    },
+                    }),
                     vec![first(b)],
                 );
                 self.write_scalar(target, value, single);
             }
             Op::FloatCompare { .. } => {
                 let field = instruction.field_written() * 4;
-                let test = |operation, x, y| apply(operation, vec![first(x), first(y)]);
+                let test = |operation, x, y| Expr::apply(operation, vec![first(x), first(y)]);
                 self.set_bit(field, test(Operation::FloatLess(p), a, b));
                 self.set_bit(field + 1, test(Operation::FloatLess(p), b, a));
                 self.set_bit(field + 2, test(Operation::FloatEqual(p), a, b));
                 self.set_bit(field + 3, test(Operation::FloatUnordered(p), a, b));
             }
-            _ => {
-                let writes = match instruction.op {
-                    Op::MoveFromFloatStatus => vec![F0 + u16::from(instruction.rt())],
-                    _ => Vec::new(),
+            Op::MoveFromFloatStatus => {
+                let output = RegRef {
+                    index: HELD[0],
+                    width: 64,
                 };
-                self.unsupported(instruction, pc, writes);
-                return;
+                self.status(FloatStatus::Read, Vec::new(), vec![output]);
+                self.write_float(instruction.rt(), Expr::reg(output.index, 64));
             }
+            Op::MoveToFloatStatus => {
+                let fields = instruction.float_status_mask();
+                let value = first(instruction.rb());
+                self.status(FloatStatus::Fields(fields), vec![value], Vec::new());
+            }
+            Op::MoveToFloatStatusImmediate => {
+                let below = 7 - instruction.field_written();
+                let value = u64::from(instruction.word >> 12 & 15) << (4 * below);
+                let status = FloatStatus::Fields(1 << below);
+                self.status(status, vec![Expr::number(value)], Vec::new());
+            }
+            Op::MoveToFloatStatusBit { set } => {
+                let bit = instruction.rt();
+                self.status(FloatStatus::Bit { bit, set }, Vec::new(), Vec::new());
+            }
+            _ => unreachable!("{:?} of float registers", instruction.op),
         }
         if instruction.record() {
             // A recording float instruction copies exception bits of the
             // status register into cr1, which is not followed.
             self.unsupported(instruction, pc, (4..8).map(condition).collect());
         }
+    }
+
+    fn status(&mut self, status: FloatStatus, inputs: Vec<Expr>, outputs: Vec<RegRef>) {
+        let instruction = MachineInstruction::PowerPcFloatStatus(status);
+        let stmt = Stmt::machine(instruction, inputs, outputs);
+        self.out.stmts.push(stmt);
     }
 
     fn vector_whole(&mut self, instruction: &Instruction) {
@@ -363,17 +389,22 @@ impl Lifter<'_> {
                 logical(op, first(xa), first(xb)),
                 logical(op, second(xa), second(xb)),
             ),
-            Op::VectorFloat(op) if let Some(operation) = of_doubles(op) => (
-                apply(operation, vec![first(xa), first(xb)]),
-                apply(operation, vec![second(xa), second(xb)]),
-            ),
+            Op::VectorFloat(op) if let Some(operation) = of_doubles(op) => {
+                let operation = self.out.rounded(operation);
+                (
+                    Expr::apply(operation, vec![first(xa), first(xb)]),
+                    Expr::apply(operation, vec![second(xa), second(xb)]),
+                )
+            }
             Op::VectorFloatCompare { test, record } => {
                 let p = Precision::Double;
                 let mask = |a: Expr, b: Expr| {
                     let holds = match test {
-                        FloatTest::Equal => apply(Operation::FloatEqual(p), vec![a, b]),
-                        FloatTest::Greater => apply(Operation::FloatLess(p), vec![b, a]),
-                        FloatTest::GreaterEqual => apply(Operation::FloatLessEqual(p), vec![b, a]),
+                        FloatTest::Equal => Expr::apply(Operation::FloatEqual(p), vec![a, b]),
+                        FloatTest::Greater => Expr::apply(Operation::FloatLess(p), vec![b, a]),
+                        FloatTest::GreaterEqual => {
+                            Expr::apply(Operation::FloatLessEqual(p), vec![b, a])
+                        }
                     };
                     Expr::bin(BinOp::Sub, Expr::number(0), holds)
                 };
@@ -399,12 +430,12 @@ impl Lifter<'_> {
                     } else {
                         value
                     };
-                    apply(
-                        Operation::IntToFloat {
+                    Expr::apply(
+                        self.out.rounded(Operation::IntToFloat {
                             signed: !unsigned,
                             bits: if words { 32 } else { 64 },
                             to: Precision::Double,
-                        },
+                        }),
                         vec![value],
                     )
                 };
@@ -443,8 +474,8 @@ impl Lifter<'_> {
                     (first(xa), first(xb))
                 };
                 (
-                    apply(Operation::InterleaveHigh(32), vec![b.clone(), a.clone()]),
-                    apply(Operation::InterleaveLow(32), vec![b, a]),
+                    Expr::apply(Operation::InterleaveHigh(32), vec![b.clone(), a.clone()]),
+                    Expr::apply(Operation::InterleaveLow(32), vec![b, a]),
                 )
             }
             Op::VectorSplat { bits } => {
@@ -476,7 +507,7 @@ impl Lifter<'_> {
                 // The bytes are numbered from the most significant of the
                 // first source.
                 let pick = |half: Expr| {
-                    apply(
+                    Expr::apply(
                         Operation::Permute { bits: 8, tables: 4 },
                         vec![invert(half), second(xb), first(xb), second(xa), first(xa)],
                     )
@@ -484,8 +515,8 @@ impl Lifter<'_> {
                 (pick(first(choices)), pick(second(choices)))
             }
             Op::VectorPack { from } => (
-                apply(Operation::Narrow(from), vec![second(xa), first(xa)]),
-                apply(Operation::Narrow(from), vec![second(xb), first(xb)]),
+                Expr::apply(Operation::Narrow(from), vec![second(xa), first(xa)]),
+                Expr::apply(Operation::Narrow(from), vec![second(xb), first(xb)]),
             ),
             _ => unreachable!("{:?} on whole registers", instruction.op),
         };
@@ -520,9 +551,9 @@ impl Lifter<'_> {
                 self.assign(doublewords(instruction.xt()).0, value);
             }
             Op::PopCount { bytes } => {
-                let count = |bits, value| apply(Operation::PopCount(bits), vec![value]);
+                let count = |bits, value| Expr::apply(Operation::PopCount(bits), vec![value]);
                 let value = match bytes {
-                    1 => apply(
+                    1 => Expr::apply(
                         Operation::Lanes(LaneOp::PopCount, 8),
                         vec![self.operand(rs), Expr::number(0)],
                     ),

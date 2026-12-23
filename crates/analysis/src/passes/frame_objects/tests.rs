@@ -27,6 +27,29 @@ fn a_buffer_a_call_fills_holds_the_slots_inside_it() {
     }
 }
 
+/// `lock add dword [sp - 32], 1` beside a store at `sp - 8`: the instruction reaches the
+/// four bytes it accesses, and not what lies above them.
+#[test]
+fn an_atomic_operation_reaches_the_bytes_it_accesses() {
+    use vlk_ir::ir::{AtomicOp, MachineInstruction, Ordering, RegRef, VARIABLE_BASE};
+    let add = Stmt::machine(
+        MachineInstruction::Atomic {
+            op: AtomicOp::Add,
+            width: 4,
+            ordering: Ordering::SeqCst,
+        },
+        vec![slot(-32), Expr::number(1)],
+        vec![RegRef::new(VARIABLE_BASE, 32)],
+    );
+    let ir = FunctionIr::single_block(
+        Isa::AArch64,
+        vec![store(-8, 8), add, Stmt::ret(Expr::number(0))],
+    );
+    let layout = layout(&ir, displacements(&ir), &|_| None);
+    assert_eq!(layout.placement().objects, vec![(-32, 4), (-8, 8)]);
+    assert!(layout.buffers.is_empty());
+}
+
 /// The placement records the outer objects, and the bytes the call reaches
 /// through its buffer whether or not they make one object.
 #[test]
@@ -246,5 +269,70 @@ fn slots_reached_through_a_copied_address_are_one_object() {
         assert_eq!((first.width, first.size), object, "{name}");
         let joined = (object != (4, 0)).then_some(&-24);
         assert_eq!(layout.enclosing.get(&-20), joined, "{name}");
+    }
+}
+
+/// A pointer walks the sixteen bytes at `sp - 32` until it is the address `sp - 16`, where
+/// another object starts whose address goes to a call.
+#[test]
+fn an_address_a_pointer_is_compared_with_ends_the_object_the_pointer_is_in() {
+    for named in [false, true] {
+        let (pointer, end) = (vlk_ir::ir::VARIABLE_BASE, vlk_ir::ir::VARIABLE_BASE + 1);
+        let register = |index| Expr::reg(index, 64);
+        let set = |index, value| Stmt::assign(vlk_ir::ir::RegRef { index, width: 64 }, value);
+        let call = |argument| Stmt {
+            at: Some(0x200),
+            kind: StmtKind::Call(Call {
+                target: Some(0x100),
+                args: Some(vec![argument]),
+                ..Call::new(
+                    vlk_types::types::CallKind::Invoke,
+                    vlk_types::types::Convention::Aapcs64,
+                )
+            }),
+        };
+        let block = |start, stmts| vlk_ir::ir::Block { start, stmts };
+        let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
+        ir.blocks = vec![
+            block(0, vec![set(pointer, slot(-32)), set(end, slot(-16))]),
+            block(
+                0x10,
+                vec![
+                    Stmt::store(register(pointer), Expr::number(1), 8),
+                    set(
+                        pointer,
+                        Expr::bin(BinOp::Add, register(pointer), Expr::number(8)),
+                    ),
+                    Stmt {
+                        at: None,
+                        kind: StmtKind::Brif {
+                            cond: vlk_ir::ir::Cond::Ne,
+                            width: 64,
+                            lhs: register(pointer),
+                            rhs: if named { register(end) } else { slot(-16) },
+                            target: 0x10,
+                        },
+                    },
+                ],
+            ),
+            block(0x20, vec![call(slot(-16)), Stmt::ret(Expr::number(0))]),
+        ];
+        let layout = layout(&ir, displacements(&ir), &|_| None);
+        let ends = super::write_ends(&mut ir, &layout, &Default::default());
+        let expected = super::End {
+            slot: -32,
+            start: -32,
+            size: 16,
+        };
+        assert_eq!(ends, [expected], "{}", ir.render());
+        let StmtKind::Assign { value, .. } = &ir.blocks[0].stmts[1].kind else {
+            unreachable!("the variable is assigned");
+        };
+        let StmtKind::Brif { rhs, .. } = &ir.blocks[1].stmts[2].kind else {
+            unreachable!("the loop ends in its test");
+        };
+        let written = if named { value } else { rhs };
+        assert_eq!(super::end_parts(written, SP), Some((-32, 16)));
+        assert_eq!(ir.blocks[2].stmts[0], call(slot(-16)));
     }
 }

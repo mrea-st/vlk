@@ -10,7 +10,9 @@ mod select;
 mod slots;
 
 use super::{Instruction, Lifter, Mnemonic};
-pub(super) use floats::{FusedMultiply, compared, extreme, rounding, to_integer};
+pub(super) use floats::{
+    Floats, FusedMultiply, compared, extreme, round_scaled, rounding, to_integer,
+};
 pub(super) use form::Form;
 
 pub(super) fn lift(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {

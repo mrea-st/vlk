@@ -50,13 +50,15 @@ pub(crate) fn fixed_load(image: &Image, addr: &Expr, width: u8, signed: bool) ->
 
 /// The fixed entry of the global offset table at `address`: the address of an
 /// object, or the offset of a thread-local one.
-pub(crate) fn table_entry(image: &Image, address: u64) -> Option<Expr> {
+fn table_entry(image: &Image, address: u64) -> Option<Expr> {
     let value = image.fixed_table_entry(address)?;
-    Some(if image.section_at(value).is_some() {
-        Expr::address(value)
-    } else {
-        Expr::number(value)
-    })
+    Some(
+        if image.local_entry(address) || image.section_at(value).is_some() {
+            Expr::address(value)
+        } else {
+            Expr::number(value)
+        },
+    )
 }
 
 /// The value at `address` that is the same on every run: constant data outside the import

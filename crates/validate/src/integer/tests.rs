@@ -85,6 +85,7 @@ fn each_operation_has_its_exact_value_over_integers() {
         "(bvsub X Y)",
         "(bvneg X)",
         "(bvnot X)",
+        "((_ extract 191 128) (bvnot ((_ sign_extend 184) X)))",
         "(bvmul X #x0d)",
         "(bvmul #x03 X #x05)",
         "(bvand X #x00)",

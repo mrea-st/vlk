@@ -32,6 +32,7 @@ fn windows_process_and_imports() {
             for function in [
                 "process_state",
                 "resolve_exports",
+                "initialization_order",
                 "process_parameters",
                 "thread_storage",
                 "process_clocks",
@@ -1080,6 +1081,26 @@ fn windows_libraries_and_functions_resolve_by_name_when_calls_are_skipped() {
                 report["returnValue"], "0x101f",
                 "{architecture} {optimization}: {report}"
             );
+        }
+    }
+}
+
+/// A writable page of the file is shared until it is written.
+#[test]
+fn windows_image_pages_tell_their_first_protection() {
+    for architecture in ["x86_64", "i386"] {
+        for optimization in ["O0", "O2"] {
+            let path = fixtures().join(format!("{architecture}.memory.{optimization}.exe"));
+            let binary = Binary::open(&path).unwrap();
+            for (page, expected) in [(0, "0x8"), (1, "0x4"), (2, "0x80")] {
+                let mut settings = options();
+                settings["arguments"] = json!([page]);
+                let report = matrix::run(&binary, "first_protection", settings);
+                assert_eq!(
+                    report["returnValue"], expected,
+                    "{architecture} {optimization} {page}: {report}"
+                );
+            }
         }
     }
 }

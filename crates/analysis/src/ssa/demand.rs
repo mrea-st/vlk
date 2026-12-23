@@ -1,6 +1,7 @@
 use super::{Ssa, build, lower};
 use crate::passes::frame::MayBeVolatile;
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_ir::ir::frame::{Address, VolatileSlots};
 use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
 
@@ -86,22 +87,56 @@ pub(crate) fn statement_demand(stmt: &Stmt, set: impl Fn(u16) -> u64) -> Needs {
     let first = match &stmt.kind {
         StmtKind::Assign { dest, .. } => [set(dest.index) & mask(u32::from(dest.width)), u64::MAX],
         StmtKind::Store { width, .. } => [u64::MAX, mask(u32::from(*width) * 8)],
+        StmtKind::Brif { width, .. } | StmtKind::Switch { width, .. } => {
+            [mask(u32::from(*width)); 2]
+        }
         _ => [u64::MAX; 2],
     };
     first.into_iter().chain(std::iter::repeat(u64::MAX))
 }
 
+/// The bits of each register that the expressions of `stmts` need where everything
+/// they set is.
+pub(crate) fn needed<'a>(stmts: impl IntoIterator<Item = &'a Stmt>) -> FxHashMap<u16, u64> {
+    let mut demand = Demand::default();
+    for stmt in stmts {
+        let needs = statement_demand(stmt, |_| u64::MAX);
+        for (operand, needed) in stmt.operands().into_iter().zip(needs) {
+            demand.walk(operand, needed);
+        }
+    }
+    demand.bits
+}
+
 /// The bits of `register` that `stmt` needs where everything it sets is.
 pub(crate) fn needed_by(stmt: &Stmt, register: u16) -> u64 {
-    let mut demand = Demand::default();
-    for (operand, needed) in stmt
-        .operands()
-        .into_iter()
-        .zip(statement_demand(stmt, |_| u64::MAX))
-    {
-        demand.walk(operand, needed);
+    needed([stmt]).get(&register).copied().unwrap_or(0)
+}
+
+/// Those of `registers` of which nothing needs more than the low 32 bits, where they are
+/// needed for one another at most.
+pub fn needed_as_words(ir: &FunctionIr, mut registers: FxHashSet<u16>) -> FxHashSet<u16> {
+    let word = mask(32);
+    loop {
+        let mut demand = Demand::default();
+        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+            let set = |register| {
+                if registers.contains(&register) {
+                    word
+                } else {
+                    u64::MAX
+                }
+            };
+            for (operand, needed) in stmt.operands().into_iter().zip(statement_demand(stmt, set)) {
+                demand.walk(operand, needed);
+            }
+        }
+        let known = registers.len();
+        registers.retain(|register| demand.of(*register) & !word == 0);
+        if registers.len() == known {
+            return registers;
+        }
     }
-    demand.of(register)
 }
 
 /// A store needs its width, a mask its bits, and the low bits of a sum, product or
@@ -247,6 +282,7 @@ fn private_store_demands(ir: &FunctionIr) -> Option<FxHashMap<(usize, usize), u6
         }
         Some(())
     }
+    let volatile = VolatileSlots::of(ir);
     let frames = crate::passes::frame_slots::displacements(ir);
     let mut read = Vec::new();
     let mut stores = Vec::new();
@@ -260,7 +296,10 @@ fn private_store_demands(ir: &FunctionIr) -> Option<FxHashMap<(usize, usize), u6
                 let Some((start, end)) = range(addr, *width, frame, sp) else {
                     return None;
                 };
-                if start >= -(vlk_arch::arch::STACK_SPAN as i64) && end <= 0 {
+                if start >= -(vlk_arch::arch::STACK_SPAN as i64)
+                    && end <= 0
+                    && !volatile.hold(Address::stack(start), *width)
+                {
                     stores.push(((block, at), start, end));
                 }
             }
@@ -268,6 +307,12 @@ fn private_store_demands(ir: &FunctionIr) -> Option<FxHashMap<(usize, usize), u6
                 let Some(()) = loads(operand, frame, sp, &mut read) else {
                     return None;
                 };
+            }
+            if let Some((addr, accessed)) = stmt.machine_memory()
+                && accessed.reads
+            {
+                let start = slot(addr, frame, sp)?;
+                read.push((start, start.checked_add(i64::from(accessed.bytes))?));
             }
         }
     }

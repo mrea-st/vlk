@@ -24,6 +24,19 @@ pub fn convention_of(program: &Program, addr: u64) -> vlk_types::types::Conventi
             vlk_types::types::Convention::GoAbi0
         };
     }
+    if image.go_code(addr)
+        && image
+            .functions
+            .get(&addr)
+            .and_then(|function| function.name.as_deref())
+            .is_some_and(|name| name.starts_with("runtime.gcWriteBarrier"))
+    {
+        match image.isa {
+            Isa::X86_64 => return vlk_types::types::Convention::GoWriteBarrier,
+            Isa::AArch64 => return vlk_types::types::Convention::GoWriteBarrierArm64,
+            _ => {}
+        }
+    }
     language_convention(image, addr)
 }
 
@@ -32,6 +45,31 @@ pub fn convention_of(program: &Program, addr: u64) -> vlk_types::types::Conventi
 /// the platform's from code of any other language.
 pub fn language_convention(image: &Image, addr: u64) -> vlk_types::types::Convention {
     vlk_types::types::Convention::of(image.isa, image.format, image.go_code(addr))
+}
+
+/// The convention of the calls the function at `addr` makes through pointers: that of
+/// its own language, but the platform's where a Go function rounds its stack pointer to
+/// 16 bytes, which C asks for and Go does not.
+pub fn pointer_convention(image: &Image, addr: u64) -> vlk_types::types::Convention {
+    const ROUND_STACK: [u8; 4] = [0x48, 0x83, 0xe4, 0xf0]; // and rsp, -16
+    let go = image.go_code(addr);
+    let rounds = || {
+        let bytes = image
+            .functions
+            .get(&addr)
+            .and_then(|function| image.read_vaddr(addr, function.size?))
+            .filter(|bytes| bytes.windows(4).any(|window| window == ROUND_STACK));
+        bytes.is_some_and(|bytes| {
+            iced_x86::Decoder::with_ip(64, bytes, addr, iced_x86::DecoderOptions::NONE)
+                .into_iter()
+                .any(|instruction| {
+                    let at = (instruction.ip() - addr) as usize;
+                    bytes[at..].starts_with(&ROUND_STACK)
+                })
+        })
+    };
+    let go = go && !(image.isa == Isa::X86_64 && rounds());
+    vlk_types::types::Convention::of(image.isa, image.format, go)
 }
 
 pub fn callee_cleanup(program: &Program, addr: u64) -> Option<u16> {
@@ -91,7 +129,7 @@ fn assembly_callees(image: &Image) -> rustc_hash::FxHashSet<u64> {
         }
     }
     for section in image.sections.iter().filter(|section| section.executable) {
-        let Some(bytes) = image.read_vaddr(section.vaddr, section.size) else {
+        let Some(bytes) = image.bytes_from(section.vaddr, section.size) else {
             continue;
         };
         for at in 0..bytes.len().saturating_sub(8) {

@@ -10,11 +10,11 @@ pub mod text;
 use decode::{Alu, Atomic, Branch, FloatBinary, FloatCompare, Fused, Instruction, Op, Width, Xlen};
 
 use super::calls::{self, bare, links_only};
+use super::float_bits;
 use super::machine::exclusive;
-use super::registers::{self, WORD, is_frame_address, low, offset_by, sign_extend};
+use super::registers::{self, WORD, low, offset_by, sign_extend};
 use super::{Decoded, Machine};
 use vlk_arch::arch::riscv64::{F0, GP, RA, S0, SP, slot};
-use vlk_base::target::Isa;
 use vlk_ir::ir::{
     AtomicOp, BinOp, Cond, Expr, MachineInstruction, Operation, Ordering, RegRef, Rounding, Stmt,
     StmtKind,
@@ -40,16 +40,6 @@ pub(super) struct Lifter<'a> {
 
 fn sign_extend_word(value: Expr) -> Expr {
     sign_extend(value, 4)
-}
-
-/// What an RV32 register keeps of `value`: its low 32 bits, or the whole
-/// of a frame address that sp gives s0, or sp or s0 give sp.
-fn narrowed(index: u16, value: Expr) -> Expr {
-    if is_frame_address(Isa::RiscV32, index, &value) {
-        value
-    } else {
-        low(value)
-    }
 }
 
 fn destination(xlen: Xlen, pc: u64, offset: i64) -> u64 {
@@ -90,88 +80,10 @@ fn narrow_alu(op: Alu, a: Expr, b: Expr) -> Expr {
     }
 }
 
-fn choose(test: Expr, then: Expr, els: Expr) -> Expr {
-    Expr::choice(Cond::Ne, test, Expr::number(0), then, els)
-}
-
-/// The smaller or the larger of two floats as the processor picks it: a
-/// NaN loses to a number, two NaNs give the canonical one, and of the two
-/// zeros the negative one is the smaller.
+/// The smaller or the larger of two floats as the processor picks it.
 fn float_extreme(p: Precision, larger: bool, a: Expr, b: Expr) -> Expr {
-    let nan = |value: &Expr| {
-        Expr::apply(
-            Operation::FloatUnordered(p),
-            vec![value.clone(), value.clone()],
-        )
-    };
-    let less =
-        |x: &Expr, y: &Expr| Expr::apply(Operation::FloatLess(p), vec![x.clone(), y.clone()]);
-    let canonical = Expr::number(match p {
-        Precision::Single => 0x7fc0_0000,
-        Precision::Double => 0x7ff8_0000_0000_0000,
-    });
-    // Equal operands differ at most in the sign of a zero.
-    let equal = Expr::bin(
-        if larger { BinOp::And } else { BinOp::Or },
-        a.clone(),
-        b.clone(),
-    );
-    let (first, second) = if larger { (&b, &a) } else { (&a, &b) };
-    let ordered = choose(
-        less(&a, &b),
-        first.clone(),
-        choose(less(&b, &a), second.clone(), equal),
-    );
-    choose(
-        nan(&a),
-        choose(nan(&b), canonical, b.clone()),
-        choose(nan(&b), a.clone(), ordered),
-    )
-}
-
-/// The class of a float as `fclass` reports it: one bit of ten, from
-/// negative infinity up to positive infinity, then the two kinds of NaN.
-fn float_class(p: Precision, value: Expr) -> Expr {
-    let (fraction_bits, exponent_ones) = match p {
-        Precision::Single => (23, 0xff),
-        Precision::Double => (52, 0x7ff),
-    };
-    let field = |shift: u64, mask: u64| {
-        Expr::bin(
-            BinOp::And,
-            Expr::bin(BinOp::Shr, value.clone(), Expr::number(shift)),
-            Expr::number(mask),
-        )
-    };
-    let sign = field(
-        fraction_bits + if p == Precision::Single { 8 } else { 11 },
-        1,
-    );
-    let exponent = field(fraction_bits, exponent_ones);
-    let fraction = field(0, (1 << fraction_bits) - 1);
-    let quiet = field(fraction_bits - 1, 1);
-    let is =
-        |field: &Expr, constant: u64| Expr::truth(Cond::Eq, field.clone(), Expr::number(constant));
-    let signed = |negative: u64, positive: u64| {
-        choose(
-            sign.clone(),
-            Expr::number(1 << negative),
-            Expr::number(1 << positive),
-        )
-    };
-    choose(
-        is(&exponent, exponent_ones),
-        choose(
-            is(&fraction, 0),
-            signed(0, 7),
-            choose(quiet, Expr::number(1 << 9), Expr::number(1 << 8)),
-        ),
-        choose(
-            is(&exponent, 0),
-            choose(is(&fraction, 0), signed(3, 4), signed(2, 5)),
-            signed(1, 6),
-        ),
-    )
+    let ordered = float_bits::extreme(p, larger, &a, &b);
+    float_bits::unless_nan(p, a, b, ordered)
 }
 
 fn precision(precision: decode::Precision) -> Precision {
@@ -181,16 +93,17 @@ fn precision(precision: decode::Precision) -> Precision {
     }
 }
 
-/// The rounding a mode field asks for; the dynamic mode is taken to be the
-/// default, to the nearest.
-fn rounding(mode: u8) -> Rounding {
-    match mode {
+/// The rounding a mode field asks for: none for the dynamic mode, that of the
+/// control register.
+fn rounding(mode: u8) -> Option<Rounding> {
+    Some(match mode {
+        0 => Rounding::NearestEven,
         1 => Rounding::TowardZero,
         2 => Rounding::Down,
         3 => Rounding::Up,
         4 => Rounding::NearestAway,
-        _ => Rounding::NearestEven,
-    }
+        _ => return None,
+    })
 }
 
 impl<'a> Lifter<'a> {
@@ -220,21 +133,14 @@ impl<'a> Lifter<'a> {
     /// A register's value as an operand of an operation that is not an
     /// addition: on RV32 its 32 bits, sp and s0 included.
     fn operand(&self, register: u8) -> Expr {
-        match self.read(register) {
-            Expr::Reg { index, .. } if self.narrow() => Expr::reg(index, 32),
-            value => value,
-        }
+        registers::operand(self.image.isa, self.read(register))
     }
 
     fn write(&mut self, register: u8, value: Expr) {
         let Some(index) = slot(register) else {
             return;
         };
-        let value = if self.narrow() {
-            narrowed(index, value)
-        } else {
-            value
-        };
+        let value = registers::kept(self.image.isa, index, value);
         self.out
             .stmts
             .push(Stmt::assign(RegRef { index, width: 64 }, value));
@@ -377,7 +283,13 @@ impl<'a> Lifter<'a> {
             rounding: mode,
             ..
         } = *instruction;
-        let apply = |op: Operation, args| Expr::apply(op.rounded(rounding(mode)), args);
+        let apply = |op: Operation, args| {
+            let op = match rounding(mode) {
+                Some(rounding) => op.rounded(rounding),
+                None => self.out.rounded(op),
+            };
+            Expr::apply(op, args)
+        };
         match op {
             Op::FloatLoad(p) => {
                 let p = precision(p);
@@ -410,7 +322,8 @@ impl<'a> Lifter<'a> {
                     Fused::NegatedMultiplySub => (negate(a), c),
                     Fused::NegatedMultiplyAdd => (negate(a), negate(c)),
                 };
-                self.write_float(rd, p, apply(Operation::FloatMulAdd(p), vec![a, b, c]));
+                let value = apply(Operation::FloatMulAdd(p), vec![a, b, c]);
+                self.write_float(rd, p, value);
             }
             Op::FloatBinary { op, precision: p } => {
                 let p = precision(p);
@@ -492,7 +405,7 @@ impl<'a> Lifter<'a> {
                         invalid: vlk_ir::ir::Unrepresentable::saturating(
                             vlk_ir::ir::Limit::Greatest,
                         ),
-                        rounding: rounding(mode),
+                        rounding: rounding(mode).unwrap_or_else(|| self.out.current_rounding()),
                     },
                     vec![Self::read_float(rs1, from)],
                 );
@@ -541,7 +454,8 @@ impl<'a> Lifter<'a> {
             }
             Op::FloatClass(p) => {
                 let p = precision(p);
-                let value = float_class(p, Self::read_float(rs1, p));
+                let value =
+                    float_bits::class(p, &Self::read_float(rs1, p), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
                 self.write(rd, value);
             }
             _ => self.unsupported(instruction, pc, vec![F0 + u16::from(rd)]),
@@ -629,7 +543,7 @@ impl<'a> Lifter<'a> {
                     extend(width, Expr::reg(output.index, width.bytes() * 8)),
                 );
             }
-            _ => {}
+            _ => unreachable!("an atomic operation"),
         }
     }
 
@@ -650,9 +564,9 @@ impl<'a> Lifter<'a> {
                 None => self.destination(pc, imm),
             };
             if rd == 0 {
-                // In an object a jump to itself is an unresolved
-                // reference to another function.
-                if target == pc && self.image.relocatable {
+                // A jump the linker has yet to fill in encodes its own address, and is a
+                // tail call; any other to itself is an endless loop.
+                if target == pc && self.image.awaits_target(pc) {
                     self.out.stmts.extend([
                         bare(CallKind::Tail, self.program, None),
                         Stmt::ret(Expr::reg(
@@ -881,7 +795,13 @@ impl<'a> Lifter<'a> {
             | Op::IntToFloat { .. }
             | Op::FloatBits(_)
             | Op::BitsToFloat(_)
-            | Op::FloatClass(_) => self.float(instruction, pc),
+            | Op::FloatClass(_) => {
+                let from = self.out.stmts.len();
+                self.float(instruction, pc);
+                if let Some(writes) = self.out.take_unrounded(from) {
+                    self.unsupported(instruction, pc, writes);
+                }
+            }
         }
         false
     }
@@ -963,11 +883,8 @@ impl Machine for Lifter<'_> {
     type Instruction = Step;
 
     fn finish(&self, blocks: &mut Vec<vlk_ir::ir::Block>) {
-        super::exclusive_loops::recover(
-            blocks,
-            vlk_ir::ir::temporaries::EXCLUSIVE_OBSERVED,
-            vlk_arch::arch::pointer_bytes(self.image.isa),
-        );
+        let observed = vlk_ir::ir::temporaries::EXCLUSIVE_OBSERVED;
+        super::exclusive_loops::recover(blocks, observed, self.image.isa);
     }
 
     fn out(&mut self) -> &mut super::Emitter {

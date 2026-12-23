@@ -125,7 +125,8 @@ fn value_at(value: &Expr, ctx: &Ctx<'_>, bits: u32, integer: bool) -> Printed {
         }
         Expr::Const(..)
             if let Some(address) = value.place()
-                && (ctx.symbols.data.contains_key(&address)
+                && (value.is_address()
+                    || ctx.symbols.data.contains_key(&address)
                     || ctx.symbols.import_slots.contains_key(&address)
                     || ctx.globals.target(address).is_some())
                 && let Some(name) = global_pointer(value, View::Unsigned(1), ctx) =>
@@ -160,7 +161,7 @@ fn value_at(value: &Expr, ctx: &Ctx<'_>, bits: u32, integer: bool) -> Printed {
             els,
         } if matches!(then.as_ref(), Expr::Const(..))
             && matches!(els.as_ref(), Expr::Const(..))
-            && logic(value, false, ctx).is_none() =>
+            && !condition::is_logic(value) =>
         {
             selected(
                 (*cond, *width, lhs, rhs),
@@ -322,6 +323,11 @@ pub(super) fn print_address(value: &Expr, ctx: &Ctx<'_>) -> Printed {
     print_in(value, ctx, 64, ConstantUse::Hex)
 }
 
+/// `value` as the address an instruction accesses, by the name of the local there.
+pub(super) fn print_accessed(value: &Expr, ctx: &Ctx<'_>) -> Printed {
+    local_address(value, ctx, 64, false).unwrap_or_else(|| print_address(value, ctx))
+}
+
 /// `value` as the operand of a cast to a pointer. An integer of at most 64
 /// bits converts to a pointer as to a 64-bit integer, keeping its low bits
 /// and extending as its type says, so outer casts to 64 bits are left out.
@@ -342,6 +348,9 @@ pub(crate) fn pointer_cast(ty: impl std::fmt::Display, value: &Expr, ctx: &Ctx<'
 }
 
 fn cast_operand(value: &Expr, ctx: &Ctx<'_>) -> String {
+    if let Some(address) = local_address(value, ctx, 64, false) {
+        return address.within(12, false).text;
+    }
     match member_bytes(value, ctx) {
         Some(address) => format!("({address})"),
         None => pointer_operand(value, ctx).within(12, false).text,
@@ -436,6 +445,7 @@ fn print_in(expr: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Printe
 
 fn print_anew(expr: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Printed {
     if !ctx.frame_addresses.is_empty()
+        && ctx.end(expr).is_none()
         && let Some(offset) = frame_slot(expr, 0, vlk_arch::arch::stack_pointer(ctx.isa))
         && let Some(text) = ctx.frame_addresses.get(&offset)
     {
@@ -479,7 +489,16 @@ fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Print
                 10,
             )
         }
-        // An address in the image's data stays hexadecimal: it names a place.
+        Expr::Const(..)
+            if value.is_address()
+                && let Some(name) = value
+                    .place()
+                    .and_then(|address| ctx.globals.object_pointer(address))
+                    .or_else(|| global_pointer(value, View::Unsigned(1), ctx)) =>
+        {
+            pointer(value, name, 13, ctx).address_integer()
+        }
+        // What may be an address in the image's data stays hexadecimal.
         Expr::Const(..) if let Some(place) = value.place().filter(|at| ctx.is_data(*at, 1)) => {
             constant(place, ConstantUse::Hex)
         }
@@ -684,6 +703,12 @@ fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Print
                 // A bitwise operation reads a constant as its bits.
                 Expr::Const(value, _) if matches!(op, BinOp::And | BinOp::Or | BinOp::Xor) => {
                     constant(*value, ConstantUse::Bits)
+                }
+                // An address with a tag in its low bits.
+                _ if *op == BinOp::Or
+                    && let Some(address) = local_address(side, ctx, 64, false) =>
+                {
+                    address.address_integer()
                 }
                 _ => integral_in(side, ctx, read, usage),
             };
@@ -1011,7 +1036,8 @@ fn binary(
             }
         };
         let (a, b) = (signed_bits(&lhs, zero_left), signed_bits(&rhs, zero_right));
-        if super::int::overflows(operator(op), a, b, ty) {
+        // A result right in more bits than the type has did not leave it.
+        if keeps(&lhs, &rhs) <= ty.bits && super::int::overflows(operator(op), a, b, ty) {
             // A mask on the result does not make signed overflow defined in C.
             let unsigned = Int {
                 bits: ty.bits,
@@ -1109,7 +1135,7 @@ fn register(index: u16, width: u8, ctx: &Ctx<'_>) -> Printed {
             call.unwrap_or_else(|| Printed::pointer(text, 13, Some(target.as_ref().clone())));
         // A pointer holds no more bits than the target's addresses have; the
         // printed one, on a 64-bit host, agrees with them only in those bits.
-        return if read < u32::from(vlk_arch::arch::pointer_bytes(ctx.isa)) * 8 {
+        return if read < u32::from(vlk_arch::arch::pointer_bits(ctx.isa)) {
             pointer.address_integer().cast(read, false, ALL)
         } else if read < 64 {
             Printed {

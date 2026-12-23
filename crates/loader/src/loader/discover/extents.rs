@@ -69,7 +69,7 @@ fn reachable_end(image: &Image, decode: &dyn Decode, start: u64, limit: u64) -> 
     let mut end = start;
     while let Some(mut address) = pending.pop() {
         while (start..limit).contains(&address) && seen.insert(address) {
-            let Some(bytes) = image.read_vaddr(address, (limit - address).min(15)) else {
+            let Some(bytes) = image.bytes_from(address, (limit - address).min(15)) else {
                 return limit;
             };
             let Some(step) = decode.step(bytes, address) else {

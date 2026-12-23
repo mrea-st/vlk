@@ -1,30 +1,51 @@
 use std::fs;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use sha2::Sha256;
 
 use super::{Project, error, io};
 use crate::error::Result;
 
-static NEXT_TEMPORARY_FILE_ID: AtomicU64 = AtomicU64::new(0);
-
 #[must_use]
 pub fn path(binary: &Path) -> PathBuf {
-    member_path(binary, None)
+    member_path(binary, None, None)
 }
 
-/// The default project file of `binary`, or of one member of it when it is an archive.
+/// The default project file of `binary`, of one member of it when it is an archive, and of
+/// one slice when that is a universal Mach-O file.
 #[must_use]
-pub fn member_path(binary: &Path, member: Option<&str>) -> PathBuf {
+pub fn member_path(binary: &Path, member: Option<&str>, slice: Option<&str>) -> PathBuf {
+    let mut name = binary.as_os_str().to_owned();
+    if let Some(member) = member {
+        name.push(".");
+        name.push(
+            member
+                .replace('%', "%25")
+                .replace('/', "%2F")
+                .replace('\\', "%5C"),
+        );
+    }
+    name.push(".vlk");
+    if let Some(slice) = slice {
+        name.push(".");
+        name.push(slice);
+    }
+    name.push(".json");
+    PathBuf::from(name)
+}
+
+/// The file earlier versions kept for a member and for every slice alike, where it exists
+/// and `current`, the default of today, does not.
+pub(crate) fn passed_over(binary: &Path, member: Option<&str>, current: &Path) -> Option<PathBuf> {
     let mut name = binary.as_os_str().to_owned();
     if let Some(member) = member {
         name.push(".");
         name.push(member.replace(['/', '\\'], "_"));
     }
     name.push(".vlk.json");
-    PathBuf::from(name)
+    let former = PathBuf::from(name);
+    (former != current && !current.exists() && former.exists()).then_some(former)
 }
 
 fn hash(binary: &Path) -> Result<String> {
@@ -121,44 +142,27 @@ pub(crate) fn update_cached<T>(
     project.validate()?;
     let bytes = serde_json::to_vec_pretty(&project)
         .map_err(|cause| error("project_json", cause.to_string()))?;
-    let mut temporary = destination.as_os_str().to_owned();
-    temporary.push(format!(
-        ".{}.{}.tmp",
-        std::process::id(),
-        NEXT_TEMPORARY_FILE_ID.fetch_add(1, Ordering::Relaxed)
-    ));
-    let temporary = PathBuf::from(temporary);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)
-        .map_err(|cause| io(&temporary, cause))?;
-    use std::io::Write;
-    let result = file
-        .write_all(&bytes)
-        .and_then(|()| file.sync_all())
-        .and_then(|()| fs::rename(&temporary, destination));
-    if let Err(cause) = result {
-        let _ = fs::remove_file(&temporary);
-        return Err(io(destination, cause));
-    }
-    if let Some(parent) = destination.parent() {
-        let parent = if parent.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            parent
-        };
-        match File::open(parent).and_then(|directory| directory.sync_all()) {
-            Ok(()) => {}
-            Err(cause) => return Err(io(parent, cause)),
-        }
-    }
+    crate::replace::file(destination, &bytes, true).map_err(|cause| io(destination, cause))?;
     Ok(value)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn members_and_slices_have_files_of_their_own() {
+        let name = |member, slice| {
+            let path = member_path(Path::new("lib.a"), member, slice);
+            path.into_os_string().into_string().unwrap()
+        };
+        assert_eq!(name(None, None), "lib.a.vlk.json");
+        assert_eq!(name(Some("foo.o"), None), "lib.a.foo.o.vlk.json");
+        assert_eq!(name(Some("x/foo.o"), None), "lib.a.x%2Ffoo.o.vlk.json");
+        assert_eq!(name(Some("x%2Ffoo.o"), None), "lib.a.x%252Ffoo.o.vlk.json");
+        assert_eq!(name(Some("x_foo.o"), None), "lib.a.x_foo.o.vlk.json");
+        assert_eq!(name(None, Some("arm64")), "lib.a.vlk.arm64.json");
+    }
 
     #[test]
     fn absent_project_does_not_open_the_binary() {

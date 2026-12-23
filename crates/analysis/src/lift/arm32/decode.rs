@@ -96,6 +96,24 @@ fn guard(decoded: Vec<Decoded<Step>>) -> Vec<Decoded<Step>> {
     guarded
 }
 
+/// Whether an IT block may hold the instruction: not another IT, nor a branch under a
+/// condition of its own.
+fn takes_condition(instruction: &Instruction) -> bool {
+    instruction.condition.is_none()
+        && !matches!(instruction.op, Op::IfThen { .. } | Op::BranchZero { .. })
+}
+
+/// The function's steps as they are lifted: none where not one of them decodes.
+pub(in crate::lift) fn decode_known(
+    image: &Image,
+    bytes: &[u8],
+    addr: u64,
+) -> (Vec<Decoded<Step>>, Option<String>) {
+    let (decoded, stop) = decode(image, bytes, addr);
+    let (decoded, _) = crate::lift::known(decoded, |step| matches!(step, Step::Undecodable));
+    (decoded, stop)
+}
+
 fn instructions(image: &Image, bytes: &[u8], addr: u64) -> (Vec<Decoded<Step>>, Option<String>) {
     let mut decoded = Vec::new();
     let mut offset = 0;
@@ -119,31 +137,23 @@ fn instructions(image: &Image, bytes: &[u8], addr: u64) -> (Vec<Decoded<Step>>, 
                 Some(format!("ARM instruction address overflow at 0x{pc:x}")),
             );
         };
-        let Some(instruction) = instruction::decode(rest, mode, block != 0) else {
-            if block != 0 || rest.len() < len {
-                return (
-                    decoded,
-                    Some(format!("undecodable instruction at 0x{pc:x}")),
-                );
-            }
-            decoded.push(Decoded {
-                pc,
-                next,
-                instruction: Step::Undecodable,
-            });
-            offset += len;
-            continue;
-        };
-        let mut condition = instruction.condition;
-        if let Op::IfThen {
-            condition: first,
-            mask,
-        } = instruction.op
+        if rest.len() < len {
+            return (
+                decoded,
+                Some(format!("undecodable instruction at 0x{pc:x}")),
+            );
+        }
+        let instruction = instruction::decode(rest, mode, block != 0)
+            .filter(|instruction| block == 0 || takes_condition(instruction));
+        let mut condition = instruction
+            .as_ref()
+            .and_then(|instruction| instruction.condition);
+        if let Some(Instruction {
+            op: Op::IfThen { condition, mask },
+            ..
+        }) = instruction
         {
-            if block != 0 {
-                return (decoded, Some(format!("nested IT at 0x{pc:x}")));
-            }
-            block = first << 4 | mask;
+            block = condition << 4 | mask;
         } else if block != 0 {
             condition = Cond::from_code(block >> 4);
             block = if block & 7 == 0 {
@@ -152,6 +162,15 @@ fn instructions(image: &Image, bytes: &[u8], addr: u64) -> (Vec<Decoded<Step>>, 
                 block & 0xe0 | block << 1 & 0x1f
             };
         }
+        offset += len;
+        let Some(instruction) = instruction else {
+            decoded.push(Decoded {
+                pc,
+                next,
+                instruction: Step::Undecodable,
+            });
+            continue;
+        };
         decoded.push(Decoded {
             pc,
             next,
@@ -168,7 +187,6 @@ fn instructions(image: &Image, bytes: &[u8], addr: u64) -> (Vec<Decoded<Step>>, 
                 next,
             },
         });
-        offset += len;
     }
     let stop = (block != 0).then(|| "truncated ARM IT block".into());
     (decoded, stop)

@@ -564,7 +564,7 @@ impl Translation {
                 width,
             )),
             "bvnot" if terms.len() == 1 => Some(Self::bits(
-                format!("(- {} {})", mask(width), texts[0]),
+                format!("(- {} 1 {})", power(width), texts[0]),
                 width,
             )),
             "bvmul" if terms.len() >= 2 => {

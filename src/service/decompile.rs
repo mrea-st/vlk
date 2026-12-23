@@ -2,8 +2,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use super::{Binary, cached};
+use super::Binary;
 use crate::analysis::Analysis;
+use crate::analysis::sharing::{defined_callees, definition};
 use crate::api_hashes::ApiHash;
 use crate::deadline::passed;
 use crate::error::{Error, Result};
@@ -41,31 +42,26 @@ impl Binary {
         if !self.program.image().functions.contains_key(&addr) {
             return Err(Error::NoFunctionAt(addr));
         }
-        let decoded_strings = if self.string_decoding {
+        let decoded_strings = if self.printing.string_decoding {
             self.decoded_strings_at(addr, deadline)?.to_vec()
         } else {
             Vec::new()
         };
         let overrides = self.declared_signatures(deadline)?;
-        self.prepare_structures(addr, deadline)?;
-        let Some(function) = self.program.image().functions.get(&addr) else {
-            return Err(Error::NoFunctionAt(addr));
-        };
-        if let Err(source) = cached(
-            &mut self.derived.shared_analyses,
-            &self.program,
-            function,
-            deadline,
-        )? {
-            return Err(Error::Lift {
-                addr,
-                source: source.clone(),
-            });
-        }
-        let Some(Ok(analysis)) = self.derived.shared_analyses.get(&addr) else {
-            unreachable!("successful analysis is cached");
-        };
-        self.render_analysis(analysis, &overrides, &decoded_strings, deadline)
+        let mut analysis = self.analysis(addr, deadline)?.clone();
+        let callees: Vec<u64> = defined_callees(self.program.image(), &analysis.ir)
+            .into_iter()
+            .collect();
+        self.prepare_analyses(&callees, deadline)?;
+        let parameters = callees
+            .into_iter()
+            .filter_map(|callee| {
+                let analysis = self.derived.shared_analyses.get(&callee)?.as_ref().ok()?;
+                Some((callee, definition(&self.program, &analysis.ir)?))
+            })
+            .collect();
+        crate::analysis::sharing::apply(&mut analysis, &parameters);
+        self.render_analysis(&analysis, &overrides, &decoded_strings, deadline)
     }
 
     pub(super) fn render_analysis(
@@ -82,8 +78,8 @@ impl Binary {
             annotations.map_or(&self.symbols, |(_, prepared)| &prepared.symbols),
         );
         let callee_results = crate::analysis::results::multiple_results(&self.program, &ir);
-        for (target, count) in callee_results {
-            ir.to_mut().callee_mut(target).results = Some(count);
+        for (target, results) in callee_results {
+            ir.to_mut().callee_mut(target).results = Some(results);
         }
         if let Some((project, prepared)) = annotations {
             project.apply(prepared, ir.to_mut(), &mut symbols)?;
@@ -91,7 +87,7 @@ impl Binary {
         }
         let api_hashes = crate::api_hashes::recover(&self.program, &ir, deadline)?;
         let mut function_symbols = render::FunctionSymbols::new(&symbols);
-        function_symbols.addresses = self.instruction_addresses;
+        function_symbols.addresses = self.printing.instruction_addresses;
         let decoded = decoded_strings
             .iter()
             .map(|string| (string.site, crate::string_decoding::comment(string)));
@@ -144,7 +140,7 @@ impl Binary {
         unit.comment(&render::seh::comments(&image.exception_handlers, addr));
         unit.comment(&render::seh::cpp_comments(&image.exception_regions, addr));
         unit.comment(&render::classes::comments(ir, image));
-        unit.comment(&self.unresolved_comments(addr));
+        unit.comment(&self.unresolved_comments(ir));
         if let Some(evidence) = self.identified(addr) {
             unit.comment(&identified_comment(evidence));
         }
@@ -158,20 +154,22 @@ impl Binary {
 
     /// The relocations in the function that were not applied, so that what it
     /// takes from their fields is not taken for what the program computes.
-    fn unresolved_comments(&self, addr: u64) -> String {
+    fn unresolved_comments(&self, ir: &crate::ir::FunctionIr) -> String {
         let image = self.program.image();
-        let size = image
-            .functions
-            .get(&addr)
-            .and_then(|function| function.size)
-            .unwrap_or(1);
+        let mut end = ir.addr.saturating_add(ir.size);
+        let known = image.functions.get(&ir.addr);
+        if known.is_none_or(|function| function.size.is_none())
+            && let Some((next, _)) = image.functions.range(ir.addr.saturating_add(1)..).next()
+        {
+            end = end.min(*next);
+        }
         image
             .unresolved_relocations
-            .range(addr..addr.saturating_add(size))
+            .range(ir.addr..end)
             .map(|(at, relocation)| {
                 format!(
                     "/* relocation not applied at 0x{at:x}: {} */\n",
-                    relocation.replace("*/", "* /")
+                    vlk_base::text::in_comment(relocation)
                 )
             })
             .collect()
@@ -255,11 +253,11 @@ fn identified_comment(evidence: &crate::loader::library::Evidence) -> String {
     let sets: Vec<_> = evidence
         .candidates
         .iter()
-        .map(|candidate| candidate.set.replace("*/", "* /"))
+        .map(|candidate| vlk_base::text::in_comment(&candidate.set))
         .collect();
     format!(
         "/* identified: {}; {}; exact */\n",
-        evidence.candidates[0].name.replace("*/", "* /"),
+        vlk_base::text::in_comment(&evidence.candidates[0].name),
         sets.join(", ")
     )
 }

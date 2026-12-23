@@ -15,6 +15,7 @@ mod exclusive_loops;
 pub mod execution;
 mod exits;
 mod flags;
+mod float_bits;
 mod formats;
 mod global_pointer;
 #[cfg(test)]
@@ -27,6 +28,7 @@ pub mod pairs32;
 pub mod powerpc;
 mod registers;
 pub mod riscv64;
+mod rounding;
 mod scan;
 pub(crate) mod soft_float;
 #[cfg(test)]
@@ -35,44 +37,56 @@ pub mod wasm;
 pub(crate) use global_pointer::drop_global_pointer_saves;
 pub use scan::scan;
 pub(crate) use scan::{arm32_direct_transfers, direct_transfers};
+mod stack_probes;
 mod stack_results;
 mod transfers;
 pub(crate) use transfers::transfers;
 mod windows;
 mod x86_64;
 pub(crate) use x86_64::{
-    float_result as x87_float_result, long_double_result as x87_long_double_result, offset_table,
-    unknown_result as x87_unknown_result,
+    float_result as x87_float_result, leaves_extended,
+    long_double_result as x87_long_double_result, offset_table,
 };
 
 use build::{Request, lift_continuing};
 use calls::tail_call;
 pub(crate) use calls::{
     arguments, call, call_through, call_through_as, count_further_arguments, format_call_arguments,
-    format_string, import_called, pointer_target, result_address, returned, take_result_address,
-    variadic_arguments,
+    format_string, import_called, pointer_target, result_address, returned, stack_argument,
+    take_result_address, variadic_arguments,
 };
 #[cfg(test)]
 use carry::{Carried, Exit, condition_values};
 pub(crate) use exits::stack_heights;
 #[cfg(test)]
 use machine::recover_operand;
-use machine::{Decoded, Emitter, Machine, Write, known, undecodable};
+use machine::{Decoded, Emitter, Machine, Write, arm_hint, known, undecodable};
+use stack_probes::drop_stack_probes;
 use stack_results::take_stack_results;
 pub(crate) use stack_results::{stack_result_places, stored_stack_results};
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 use std::sync::Arc;
 
+use crate::analysis::x87_result::EXTENDED_BYTES;
 use vlk_base::error::LiftError;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Block, Call, Expr, RegRef, Stmt, StmtKind};
+use vlk_ir::ir::{Block, Call, Expr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::{Program, Returned, Summary};
 
 pub use convention::callee_cleanup;
 pub(crate) use convention::only_stored;
-pub use convention::{convention_of, language_convention};
+pub use convention::{convention_of, language_convention, pointer_convention};
+
+/// A signed operand in the text of an instruction.
+fn hex(value: i64) -> String {
+    if value < 0 {
+        format!("-0x{:x}", value.unsigned_abs())
+    } else {
+        format!("0x{value:x}")
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub enum ReferenceKind {
@@ -194,11 +208,11 @@ pub(crate) fn call_summary(isa: Isa, summary: Summary) -> Summary {
         narrow_return: false,
         returned: Returned::default(),
         writes_only_frame: false,
-        // On i386 a float comes back on the x87 stack, widened.
-        float_return: if isa == Isa::I386 {
-            summary.float_return
-        } else {
-            0
+        // Of what comes back on the x87 stack: every float on i386, a `long double` on
+        // x86-64.
+        float_return: match (isa, summary.float_return) {
+            (Isa::I386, bytes) | (Isa::X86_64, bytes @ EXTENDED_BYTES) => bytes,
+            _ => 0,
         },
         ..summary
     }
@@ -231,7 +245,7 @@ pub fn lift_with(
         }
         drop_stack_probes(&mut blocks, image);
         if image.isa == Isa::X86_64 {
-            clobber_wide_registers(&mut blocks);
+            x86_64::clobber_wide_registers(&mut blocks);
         }
         blocks
     })
@@ -251,45 +265,6 @@ pub(crate) fn called(image: &vlk_loader::loader::Image, stmt: &Stmt) -> Option<u
         },
         StmtKind::Call(Call { target, .. }) => *target,
         _ => None,
-    }
-}
-
-/// Every convention lets a call change the zmm bits above ymm, zmm16 to zmm31 and the
-/// mask registers; only functions that name them get the change made explicit. A
-/// clearing alone, as each VEX write does, is dropped: no caller relies on it.
-fn clobber_wide_registers(blocks: &mut [Block]) {
-    let wide = vlk_arch::arch::x86::ZMM_UPPER..vlk_arch::arch::x86::ST0;
-    let clears = |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Assign { dest, value: Expr::Const(0, _), .. } if wide.contains(&dest.index));
-    let named = vlk_ir::ir::visit::named_wide_x86_registers(
-        blocks
-            .iter()
-            .flat_map(|block| &block.stmts)
-            .filter(|stmt| !clears(stmt)),
-    );
-    if named.is_empty() {
-        for block in blocks {
-            block.stmts.retain(|stmt| !clears(stmt));
-        }
-        return;
-    }
-    for block in blocks {
-        let mut statements = Vec::with_capacity(block.stmts.len());
-        for stmt in std::mem::take(&mut block.stmts) {
-            let call = matches!(&stmt.kind, StmtKind::Call(_));
-            statements.push(stmt);
-            if call {
-                statements.extend(named.iter().map(|index| {
-                    Stmt::assign(
-                        vlk_ir::ir::RegRef {
-                            index: *index,
-                            width: 64,
-                        },
-                        Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new()),
-                    )
-                }));
-            }
-        }
-        block.stmts = statements;
     }
 }
 
@@ -382,7 +357,7 @@ fn lift_bytes(
             || arm32::Lifter::new(program),
             addr,
             bytes,
-            &|bytes, at| arm32::decode(image, bytes, at),
+            &|bytes, at| arm32::decode_known(image, bytes, at),
         ),
         Isa::AArch64 => lift_continuing(
             request,
@@ -452,184 +427,6 @@ pub fn word(bytes: [u8; 4], big: bool) -> u32 {
         u32::from_be_bytes(bytes)
     } else {
         u32::from_le_bytes(bytes)
-    }
-}
-
-/// The functions that probe the stack for a large frame, by platform.
-const STACK_PROBES: [(vlk_base::target::Format, Isa, &str); 3] = [
-    (
-        vlk_base::target::Format::MachO,
-        Isa::X86_64,
-        "____chkstk_darwin",
-    ),
-    (
-        vlk_base::target::Format::MachO,
-        Isa::AArch64,
-        "___chkstk_darwin",
-    ),
-    (vlk_base::target::Format::Pe, Isa::X86_64, "__chkstk"),
-];
-
-/// The stack probe touches each page the frame will cover and keeps the registers around
-/// it, the arguments included, which a call would leave unknown.
-fn drop_stack_probes(blocks: &mut [Block], image: &Image) {
-    if !matches!(
-        image.format,
-        vlk_base::target::Format::MachO | vlk_base::target::Format::Pe
-    ) {
-        return;
-    }
-    let sp = vlk_arch::arch::stack_pointer(image.isa);
-    for block in blocks {
-        let mut slots: FxHashMap<u16, u64> = FxHashMap::default();
-        let mut addresses: FxHashMap<u16, u64> = FxHashMap::default();
-        let mut probes = Vec::new();
-        for (position, stmt) in block.stmts.iter().enumerate() {
-            let name = match &stmt.kind {
-                StmtKind::Call(Call {
-                    through: Some(Expr::Reg { index, width: 64 }),
-                    ..
-                }) => slots
-                    .get(index)
-                    .filter(|slot| {
-                        image
-                            .import_addends
-                            .get(slot)
-                            .is_none_or(|addend| *addend == 0)
-                    })
-                    .and_then(|slot| image.imports.get(slot))
-                    .map(String::as_str),
-                StmtKind::Call(Call {
-                    through: Some(through),
-                    ..
-                }) => vlk_prototypes::prototypes::import_name(image, through),
-                StmtKind::Call(Call {
-                    target: Some(target),
-                    through: None,
-                    ..
-                }) => image
-                    .functions
-                    .get(target)
-                    .filter(|function| function.is_import_stub())
-                    .and_then(|function| function.name.as_deref()),
-                _ => None,
-            };
-            let probe = STACK_PROBES.iter().any(|probe| {
-                (image.format, image.isa) == (probe.0, probe.1) && name == Some(probe.2)
-            });
-            if probe {
-                probes.push(position);
-            }
-            let mut slot = None;
-            let mut address = None;
-            if let StmtKind::Assign { dest, value, .. } = &stmt.kind
-                && dest.width == 64
-            {
-                match value {
-                    Expr::Load { addr, width: 8, .. } => {
-                        slot = known_address(addr, &addresses)
-                            .filter(|slot| image.imports.contains_key(slot))
-                            .map(|slot| (dest.index, slot));
-                    }
-                    value => {
-                        address = known_address(value, &addresses).map(|value| (dest.index, value));
-                    }
-                }
-            }
-            vlk_ir::ir::visit::for_each_write(stmt, |register| {
-                slots.remove(&register);
-                addresses.remove(&register);
-            });
-            if let Some((register, slot)) = slot {
-                slots.insert(register, slot);
-            }
-            if let Some((register, value)) = address {
-                addresses.insert(register, value);
-            }
-        }
-        let mut dropped = Vec::new();
-        for position in probes {
-            dropped.push(position);
-            // AArch64 code saves the link register on the stack around the
-            // call; the save would read as a store into the frame.
-            if image.isa == Isa::AArch64
-                && let Some(restore) = link_restore(&block.stmts, position, sp)
-                && let Some(save) = link_save(&block.stmts, position, sp)
-            {
-                dropped.push(restore);
-                dropped.push(save);
-            }
-        }
-        dropped.sort_unstable();
-        dropped.dedup();
-        for position in dropped.into_iter().rev() {
-            if image.format == vlk_base::target::Format::Pe {
-                // The Windows helper may clobber these scratch registers.
-                block.stmts.splice(
-                    position..=position,
-                    [10, 11].map(|index| {
-                        Stmt::assign(
-                            vlk_ir::ir::RegRef { index, width: 64 },
-                            Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new()),
-                        )
-                    }),
-                );
-            } else {
-                block.stmts.remove(position);
-            }
-        }
-    }
-}
-
-fn link_restore(stmts: &[Stmt], call: usize, sp: u16) -> Option<usize> {
-    let position = call.checked_add(1)?;
-    match &stmts.get(position)?.kind {
-        StmtKind::Assign {
-            dest,
-            value: Expr::Load { addr, width: 8, .. },
-            ..
-        } if dest.index == vlk_arch::arch::aarch64::LR
-            && matches!(addr.as_ref(), Expr::Reg { index, width: 64 } if *index == sp) =>
-        {
-            Some(position)
-        }
-        _ => None,
-    }
-}
-
-fn link_save(stmts: &[Stmt], call: usize, sp: u16) -> Option<usize> {
-    let position = stmts[..call].iter().rposition(|stmt| {
-        matches!(&stmt.kind, StmtKind::Store { value: Expr::Reg { index, width: 64 }, width: 8, .. }
-            if *index == vlk_arch::arch::aarch64::LR)
-    })?;
-    let StmtKind::Store { addr, .. } = &stmts[position].kind else {
-        return None;
-    };
-    let from_sp = match addr {
-        Expr::Reg { index, width: 64 } => *index == sp,
-        Expr::Bin { lhs, rhs, .. } => {
-            matches!(lhs.as_ref(), Expr::Reg { index, width: 64 } if *index == sp)
-                && matches!(rhs.as_ref(), Expr::Const(..))
-        }
-        _ => false,
-    };
-    from_sp.then_some(position)
-}
-
-fn known_address(expr: &Expr, addresses: &FxHashMap<u16, u64>) -> Option<u64> {
-    match expr {
-        Expr::Const(value, _) => Some(*value),
-        Expr::Reg { index, width: 64 } => addresses.get(index).copied(),
-        Expr::Bin {
-            op: vlk_ir::ir::BinOp::Add,
-            lhs,
-            rhs,
-            ..
-        } => match (known_address(lhs, addresses), known_address(rhs, addresses)) {
-            (Some(lhs), Some(rhs)) => Some(lhs.wrapping_add(rhs)),
-            _ => None,
-        },
-        _ => None,
     }
 }
 

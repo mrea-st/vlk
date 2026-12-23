@@ -2,13 +2,13 @@
 //! patterns in it, and what a test of the word gives for each says which relations
 //! of the two values it asks for.
 
-use super::sources::{Place, Sources};
-use vlk_ir::ir::semantics::evaluate;
-use vlk_ir::ir::visit::children_mut;
-use vlk_ir::ir::{BinOp, Cond, Expr, ExtendedOp, FunctionIr, Operation, RELATIONS, StmtKind};
+use rustc_hash::FxHashMap;
 
-/// How far a tested value is followed through the variables it was computed in.
-const DEPTH: usize = 6;
+use super::sources::{Place, Sources};
+use crate::passes::copies::DEEPEST;
+use vlk_ir::ir::semantics::{evaluate, holds, mask};
+use vlk_ir::ir::visit::{children, children_mut};
+use vlk_ir::ir::{BinOp, Cond, Expr, ExtendedOp, FunctionIr, Operation, RELATIONS, StmtKind};
 
 pub fn settle_comparisons(ir: &mut FunctionIr) {
     if vlk_arch::arch::x87_registers(ir.isa).is_empty() || !compares(ir) {
@@ -84,6 +84,24 @@ fn selects(expr: &mut Expr, test: &mut impl FnMut(&mut Cond, &mut u8, &mut Expr,
     }
 }
 
+/// What a value is for each of [`RELATIONS`] the comparison may give, and whether it
+/// reads the comparison.
+#[derive(Clone, Copy)]
+struct Given {
+    bits: [Bits; 4],
+    reads: bool,
+}
+
+/// The values a test depends on.
+struct Followed<'a> {
+    sources: &'a Sources,
+    ir: &'a FunctionIr,
+    /// The operands of the one comparison.
+    compared: Option<Vec<Expr>>,
+    /// The variables, each with the bits of it asked for, and none for one still followed.
+    known: FxHashMap<(u16, u64), Option<Given>>,
+}
+
 impl Sources {
     /// The operands of the one comparison the test at `place` depends on alone, and
     /// for each relation what the test gives.
@@ -93,104 +111,125 @@ impl Sources {
         place: Place,
         (cond, width, lhs, rhs): (Cond, u8, &Expr, &Expr),
     ) -> Option<(Vec<Expr>, [bool; 4])> {
-        let mut compared = None;
-        let mut sides = [lhs.clone(), rhs.clone()];
-        for side in &mut sides {
-            self.expand(ir, side, u64::MAX, place, 0, &mut compared)?;
-        }
-        let compared = compared?;
-        let [lhs, rhs] = sides;
-        let test = Expr::holds(cond, width, lhs, rhs);
+        let mut followed = Followed {
+            sources: self,
+            ir,
+            compared: None,
+            known: FxHashMap::default(),
+        };
+        let tested = mask(u32::from(width));
+        let left = followed.given(lhs, tested, place, 0)?.bits;
+        let right = followed.given(rhs, tested, place, 0)?.bits;
         let mut truths = [false; 4];
-        for (truth, relation) in truths.iter_mut().zip(RELATIONS) {
-            let given = Bits::of(&test, relation)?;
-            if given.unknown != 0 {
+        for ((truth, left), right) in truths.iter_mut().zip(left).zip(right) {
+            if (left.unknown | right.unknown) & tested != 0 {
                 return None;
             }
-            *truth = given.value != 0;
+            *truth = holds(cond, left.value, right.value, u32::from(width));
         }
-        Some((compared, truths))
+        Some((followed.compared?, truths))
+    }
+}
+
+impl Followed<'_> {
+    /// What `expr`, read at `place`, is; none when it reads anything but the comparison and
+    /// words of the unit's own, or when the operands of the comparison have changed since.
+    /// The bits outside `asked` may come out otherwise.
+    fn given(&mut self, expr: &Expr, asked: u64, place: Place, depth: usize) -> Option<Given> {
+        let alike = |bits| {
+            Some(Given {
+                bits: [bits; 4],
+                reads: false,
+            })
+        };
+        if asked == 0 {
+            return alike(Bits::known(0));
+        }
+        if let Some(args) = relation(expr) {
+            if self.compared.as_ref().is_some_and(|known| known != args) {
+                return None;
+            }
+            self.compared = Some(args.clone());
+            return Some(Given {
+                bits: RELATIONS.map(Bits::known),
+                reads: true,
+            });
+        }
+        match expr {
+            Expr::Const(value, _) => alike(Bits::known(*value)),
+            Expr::Reg { index, .. } if self.sources.words.contains(index) => alike(Bits {
+                value: 0,
+                unknown: u64::MAX,
+            }),
+            Expr::Reg { index, width } => self.variable(*index, *width, asked, place, depth),
+            Expr::Load { .. } => None,
+            _ => {
+                let first = match expr {
+                    Expr::Bin { op, rhs, .. } => asked_of_first(*op, asked, rhs),
+                    _ => None,
+                };
+                let each = match expr {
+                    Expr::Bin {
+                        op: BinOp::And | BinOp::Or | BinOp::Xor,
+                        ..
+                    } => asked,
+                    _ => u64::MAX,
+                };
+                let parts: Vec<Given> = children(expr)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(number, part)| {
+                        let asked = first.filter(|_| number == 0).unwrap_or(each);
+                        self.given(part, asked, place, depth)
+                    })
+                    .collect::<Option<_>>()?;
+                let mut bits = [Bits::known(0); 4];
+                for (relation, bits) in bits.iter_mut().enumerate() {
+                    let parts: Vec<Bits> = parts.iter().map(|part| part.bits[relation]).collect();
+                    *bits = Bits::of(expr, &parts)?;
+                }
+                Some(Given {
+                    bits,
+                    reads: parts.iter().any(|part| part.reads),
+                })
+            }
+        }
     }
 
-    /// Replaces the variables in `expr`, read at `place`, by what they hold, the
-    /// comparison by [`RELATION`] and a word of the unit's by [`WORD`]; nothing when it
-    /// reads anything else, or when the operands of the comparison have changed
-    /// since. The bits outside `asked` may come out otherwise. Tells whether it reads
-    /// the comparison.
-    fn expand(
-        &self,
-        ir: &FunctionIr,
-        expr: &mut Expr,
+    fn variable(
+        &mut self,
+        index: u16,
+        width: u8,
         asked: u64,
         place: Place,
         depth: usize,
-        compared: &mut Option<Vec<Expr>>,
-    ) -> Option<bool> {
-        if asked == 0 {
-            *expr = Expr::number(0);
-            return Some(false);
+    ) -> Option<Given> {
+        let kept = mask(u32::from(width));
+        let definition = self.sources.single.get(&index)?;
+        if depth == DEEPEST || definition.dest.width < width {
+            return None;
         }
-        if let Some(args) = relation(expr) {
-            if compared.as_ref().is_some_and(|known| known != args) {
-                return None;
+        let key = (index, asked & kept);
+        let mut given = match self.known.get(&key).copied() {
+            Some(known) => known?,
+            None => {
+                self.known.insert(key, None);
+                let given = self.given(&definition.value, key.1, definition.at, depth + 1)?;
+                self.known.insert(key, Some(given));
+                given
             }
-            *compared = Some(args.clone());
-            *expr = Expr::reg(RELATION, 64);
-            return Some(true);
+        };
+        if let Some(args) = &self.compared
+            && given.reads
+            && !self.sources.unchanged(self.ir, args, definition.at, place)
+        {
+            return None;
         }
-        match expr {
-            Expr::Reg { index, .. } if self.words.contains(index) => {
-                *expr = Expr::reg(WORD, 64);
-                Some(false)
-            }
-            Expr::Reg { index, width } => {
-                let kept = vlk_ir::ir::semantics::mask(u32::from(*width));
-                let definition = self.single.get(index)?;
-                if depth == DEPTH || definition.dest.width < *width {
-                    return None;
-                }
-                let mut value = definition.value.clone();
-                let reads = self.expand(
-                    ir,
-                    &mut value,
-                    asked & kept,
-                    definition.at,
-                    depth + 1,
-                    compared,
-                )?;
-                if let Some(args) = compared
-                    && reads
-                    && !self.unchanged(ir, args, definition.at, place)
-                {
-                    return None;
-                }
-                if kept != u64::MAX {
-                    value = Expr::bin(BinOp::And, value, Expr::number(kept));
-                }
-                *expr = value;
-                Some(reads)
-            }
-            Expr::Load { .. } => None,
-            Expr::Bin { op, lhs, rhs, .. } if let Some(asked) = asked_of_first(*op, asked, rhs) => {
-                self.expand(ir, lhs, asked, place, depth, compared)
-            }
-            Expr::Bin {
-                op: BinOp::And | BinOp::Or | BinOp::Xor,
-                lhs,
-                rhs,
-                ..
-            } => {
-                let first = self.expand(ir, lhs, asked, place, depth, compared)?;
-                Some(first | self.expand(ir, rhs, asked, place, depth, compared)?)
-            }
-            _ => {
-                let mut reads = false;
-                for child in children_mut(expr) {
-                    reads |= self.expand(ir, child, u64::MAX, place, depth, compared)?;
-                }
-                Some(reads)
-            }
+        for bits in &mut given.bits {
+            bits.value &= kept;
+            bits.unknown &= kept;
         }
+        Some(given)
     }
 }
 
@@ -208,11 +247,7 @@ fn asked_of_first(op: BinOp, asked: u64, second: &Expr) -> Option<u64> {
     }
 }
 
-/// Stand for the comparison and a word whose bits are not known in an expanded test.
-const RELATION: u16 = u16::MAX;
-const WORD: u16 = u16::MAX - 1;
-
-/// The bits of a value that do not depend on such a word, and which do.
+/// The bits of a value that do not depend on a word of the unit's own, and which do.
 #[derive(Clone, Copy)]
 struct Bits {
     value: u64,
@@ -224,62 +259,47 @@ impl Bits {
         Self { value, unknown: 0 }
     }
 
-    /// What `expr` gives where the comparison gave `relation`.
-    fn of(expr: &Expr, relation: u64) -> Option<Self> {
-        match expr {
-            Expr::Const(value, _) => return Some(Self::known(*value)),
-            Expr::Reg {
-                index: RELATION, ..
-            } => return Some(Self::known(relation)),
-            Expr::Reg { index: WORD, .. } => {
-                return Some(Self {
-                    value: 0,
-                    unknown: u64::MAX,
-                });
-            }
-            Expr::Bin { op, lhs, rhs, .. } => {
-                let (a, b) = (Self::of(lhs, relation)?, Self::of(rhs, relation)?);
-                match op {
-                    BinOp::And => {
-                        let zeros = !(a.value | a.unknown) | !(b.value | b.unknown);
-                        let unknown = (a.unknown | b.unknown) & !zeros;
-                        return Some(Self {
-                            value: a.value & b.value & !unknown,
-                            unknown,
-                        });
-                    }
-                    BinOp::Or => {
-                        let ones = a.value | b.value;
-                        return Some(Self {
-                            value: ones,
-                            unknown: (a.unknown | b.unknown) & !ones,
-                        });
-                    }
-                    BinOp::Shl | BinOp::Shr if b.unknown == 0 && b.value < 64 => {
-                        let moved = |bits: u64| {
-                            if *op == BinOp::Shl {
-                                bits << b.value
-                            } else {
-                                bits >> b.value
-                            }
-                        };
-                        return Some(Self {
-                            value: moved(a.value),
-                            unknown: moved(a.unknown),
-                        });
-                    }
-                    _ => {}
+    /// What `expr` gives where its operands are `parts`.
+    fn of(expr: &Expr, parts: &[Self]) -> Option<Self> {
+        if let (Expr::Bin { op, .. }, [a, b]) = (expr, parts) {
+            match op {
+                BinOp::And => {
+                    let zeros = !(a.value | a.unknown) | !(b.value | b.unknown);
+                    let unknown = (a.unknown | b.unknown) & !zeros;
+                    return Some(Self {
+                        value: a.value & b.value & !unknown,
+                        unknown,
+                    });
                 }
+                BinOp::Or => {
+                    let ones = a.value | b.value;
+                    return Some(Self {
+                        value: ones,
+                        unknown: (a.unknown | b.unknown) & !ones,
+                    });
+                }
+                BinOp::Shl | BinOp::Shr if b.unknown == 0 && b.value < 64 => {
+                    let moved = |bits: u64| {
+                        if *op == BinOp::Shl {
+                            bits << b.value
+                        } else {
+                            bits >> b.value
+                        }
+                    };
+                    return Some(Self {
+                        value: moved(a.value),
+                        unknown: moved(a.unknown),
+                    });
+                }
+                _ => {}
             }
-            _ => {}
+        }
+        if parts.iter().any(|part| part.unknown != 0) {
+            return None;
         }
         let mut constant = expr.clone();
-        for child in children_mut(&mut constant) {
-            let bits = Self::of(child, relation)?;
-            if bits.unknown != 0 {
-                return None;
-            }
-            *child = Expr::number(bits.value);
+        for (child, part) in children_mut(&mut constant).into_iter().zip(parts) {
+            *child = Expr::number(part.value);
         }
         evaluate(&constant, &|_| None).map(Self::known)
     }

@@ -8,7 +8,7 @@ use vlk_program::program::{Program, Summary};
 
 pub fn blocks(program: &Program, function: &Function) -> Result<Vec<Block>, LiftError> {
     let image = program.image();
-    let size = function.size.unwrap_or(super::UNKNOWN_SIZE);
+    let size = super::size_of(image, function);
     let extent = function.addr..function.addr.saturating_add(size);
     let pads = image.landing_pads_of(extent.clone());
     let targets = super::exceptions::exception_starts(&pads, extent.clone());

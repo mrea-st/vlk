@@ -20,6 +20,14 @@ impl Plan {
         vlk_ir::ir::memory::address(self.register(), offset as i64)
     }
 
+    /// The bytes from `offset` on, as the pointer C takes them by.
+    pub fn bytes(&self, offset: usize) -> String {
+        match offset {
+            0 => self.name.clone(),
+            _ => format!("{} + 0x{offset:x}", self.name),
+        }
+    }
+
     pub fn declarations(&self, params: &[StackParam]) -> Vec<String> {
         let mut lines = vec![format!(
             "unsigned char {}[0x{:x}];",

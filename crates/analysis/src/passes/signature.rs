@@ -2,6 +2,8 @@
 //! types: the parameters of `main`, float parameters the function reads as
 //! whole registers, and values used only as pointers a callee takes.
 
+use std::collections::BTreeMap;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, StmtKind};
 use vlk_types::types::{CType, Precision};
@@ -137,9 +139,51 @@ pub(super) fn keep_unrounded_values(ir: &mut FunctionIr) {
 /// the function reads past their float bits, and gives the ones it reads
 /// only as floats.
 pub fn physical_float_parameters(ir: &mut FunctionIr, prototypes: &Prototypes) -> FxHashSet<u16> {
-    super::checked("passes::signature::physical_float_parameters", ir, |ir| {
-        float_parameters(ir, prototypes)
-    })
+    let callees = super::Callees {
+        single_arguments: single_arguments(ir, prototypes),
+        ..Default::default()
+    };
+    super::checked_assuming(
+        "passes::signature::physical_float_parameters",
+        ir,
+        &callees,
+        |ir| float_parameters(ir, &callees.single_arguments),
+    )
+}
+
+/// The positions at which each callee takes a single-precision float, if it is passed
+/// in a vector register. A callee some call passes another number of arguments than it
+/// has parameters is left out.
+fn single_arguments(ir: &FunctionIr, prototypes: &Prototypes) -> BTreeMap<u64, Vec<usize>> {
+    let mut found: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        let StmtKind::Call(Call {
+            target: Some(target),
+            through: None,
+            args: Some(args),
+            ..
+        }) = &stmt.kind
+        else {
+            continue;
+        };
+        let Some(parameters) = prototypes
+            .recovered
+            .get(target)
+            .or_else(|| prototypes.parameters.get(target))
+        else {
+            continue;
+        };
+        let singles = found.entry(*target).or_insert_with(|| {
+            (0..parameters.len())
+                .filter(|position| single_argument(parameters, *position))
+                .collect()
+        });
+        if parameters.len() != args.len() {
+            singles.clear();
+        }
+    }
+    found.retain(|_, singles| !singles.is_empty());
+    found
 }
 
 /// Whether the argument at `position` of a call taking `parameters` holds a
@@ -161,7 +205,7 @@ fn single_argument(parameters: &[CType], position: usize) -> bool {
 
 /// Passes only the low half of a register to a callee that takes a
 /// single-precision float in it.
-fn narrow_single_arguments(ir: &mut FunctionIr, prototypes: &Prototypes) {
+fn narrow_single_arguments(ir: &mut FunctionIr, singles: &BTreeMap<u64, Vec<usize>>) {
     let isa = ir.isa;
     let floats: FxHashSet<u16> = ir
         .params
@@ -180,18 +224,10 @@ fn narrow_single_arguments(ir: &mut FunctionIr, prototypes: &Prototypes) {
         else {
             continue;
         };
-        let Some(parameters) = prototypes
-            .recovered
-            .get(target)
-            .or_else(|| prototypes.parameters.get(target))
-            .filter(|parameters| parameters.len() == args.len())
-        else {
-            continue;
-        };
-        for (position, arg) in args.iter_mut().enumerate() {
-            if let Expr::Reg { index, width: 64 } = arg
+        for position in singles.get(target).into_iter().flatten() {
+            if let Some(arg) = args.get_mut(*position)
+                && let Expr::Reg { index, width: 64 } = arg
                 && floats.contains(index)
-                && single_argument(parameters, position)
             {
                 *arg = Expr::bin(BinOp::And, arg.clone(), Expr::number(0xffff_ffff));
             }
@@ -199,14 +235,14 @@ fn narrow_single_arguments(ir: &mut FunctionIr, prototypes: &Prototypes) {
     }
 }
 
-fn float_parameters(ir: &mut FunctionIr, prototypes: &Prototypes) -> FxHashSet<u16> {
+fn float_parameters(ir: &mut FunctionIr, singles: &BTreeMap<u64, Vec<usize>>) -> FxHashSet<u16> {
     let mut captured = FxHashSet::default();
     if !ir.params.iter().any(|param| {
         param.ty.is_sse_float() && vlk_arch::arch::vector_half(ir.isa, param.index).is_some()
     }) {
         return captured;
     }
-    narrow_single_arguments(ir, prototypes);
+    narrow_single_arguments(ir, singles);
     // A float register the convention may pass to a call that names no float
     // argument is not printed, so the body does not read it.
     let mut printed = ir.clone();

@@ -3,7 +3,10 @@
 //! read of the results of their calls.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 
+use crate::product::walk::{self, Graph, Way};
+use vlk_ir::ir::cfg::{Cfg, backward};
 use vlk_ir::ir::{
     BinOp, Block, Call, EXCEPTION, Expr, FunctionIr, Operation, SELECTOR, Stmt, StmtKind, TEMP_BASE,
 };
@@ -24,6 +27,9 @@ enum Base {
     Register(u16),
     /// The stack pointer on entry plus an offset, rounded down by a mask.
     Aligned(i64, u64),
+    /// What the statement at a place of a block set the stack pointer to, from memory or
+    /// a register a call wrote.
+    Set(usize, usize),
 }
 
 /// The low `bits` of `base` plus `offset`.
@@ -38,6 +44,8 @@ struct Entry {
 enum Held {
     Entry(Entry),
     Other,
+    /// Made from an address in the frame, or one of several there.
+    Moved(Return),
     Unknown,
 }
 
@@ -45,6 +53,9 @@ impl Held {
     /// What holds where one path leaves `self` and another `other`.
     fn join(self, other: Self) -> Self {
         match (self, other) {
+            (Self::Moved(a), Self::Moved(b)) => Self::Moved(a.max(b)),
+            (Self::Moved(_), _) => self,
+            (_, Self::Moved(_)) => other,
             (Self::Unknown, _) | (_, Self::Unknown) => Self::Unknown,
             (Self::Entry(a), Self::Entry(b)) if (a.base, a.offset) == (b.base, b.offset) => {
                 Self::Entry(Entry {
@@ -52,6 +63,7 @@ impl Held {
                     ..a
                 })
             }
+            (Self::Entry(_), Self::Entry(_)) => Self::Moved(Return::Changed),
             _ => Self::Other,
         }
     }
@@ -111,6 +123,8 @@ pub struct Returned {
     /// Whether a store through an address the walk does not follow, or a call, comes while
     /// a slot of the frame holds what a register entered with.
     pub addressed_saves: bool,
+    /// Whether the stack pointer is taken to come back where it was set from memory.
+    pub own_return: bool,
 }
 
 struct Walk<'a> {
@@ -119,6 +133,10 @@ struct Walk<'a> {
     pointer: u32,
     clobbered: BTreeSet<u16>,
     addressed_saves: std::cell::Cell<bool>,
+    /// How far from the stack pointer on entry each place sets it that a return follows.
+    placed: BTreeMap<(usize, usize), i64>,
+    /// The state each block that returns does so with.
+    returns: BTreeMap<usize, State>,
 }
 
 impl Walk<'_> {
@@ -224,20 +242,45 @@ impl Walk<'_> {
     /// one the function keeps.
     fn computed(&self, expr: &Expr, state: &State) -> Held {
         let loaded = matches!(expr, Expr::Load { .. });
-        let unsure = vlk_ir::ir::visit::children(expr).into_iter().any(|child| {
-            match self.value(child, state) {
-                Held::Unknown => true,
-                Held::Other => false,
-                Held::Entry(entry) => match entry.base {
-                    Base::Register(register) => !loaded && !self.clobbered.contains(&register),
-                    Base::Aligned(..) => !loaded,
+        vlk_ir::ir::visit::children(expr)
+            .into_iter()
+            .map(|child| match self.value(child, state) {
+                Held::Moved(_) if loaded => Held::Unknown,
+                Held::Entry(_) if loaded => Held::Other,
+                Held::Entry(Entry { base, .. }) => match base {
+                    Base::Register(register) if register != self.sp => {
+                        if self.clobbered.contains(&register) {
+                            Held::Other
+                        } else {
+                            Held::Unknown
+                        }
+                    }
+                    _ => Held::Moved(Return::Unfollowed),
                 },
-            }
-        });
-        if unsure { Held::Unknown } else { Held::Other }
+                held => held,
+            })
+            .fold(Held::Other, Held::join)
     }
 
-    fn step(&self, stmt: &Stmt, state: &mut State) {
+    /// What the stack pointer holds after the statement at `place` sets it to `held`: a
+    /// value from memory, or from a register a call wrote, is where a return finds the
+    /// address it goes back to.
+    fn stack(&self, held: Held, place: (usize, usize)) -> Held {
+        if !matches!(held, Held::Other | Held::Unknown) {
+            return held;
+        }
+        let (base, offset) = match self.placed.get(&place) {
+            Some(offset) => (Base::Register(self.sp), *offset),
+            None => (Base::Set(place.0, place.1), 0),
+        };
+        Held::Entry(Entry {
+            base,
+            offset,
+            bits: 64,
+        })
+    }
+
+    fn apply(&self, stmt: &Stmt, place: (usize, usize), state: &mut State) {
         match stmt {
             Stmt {
                 kind: StmtKind::Assign { dest, value, .. },
@@ -249,6 +292,11 @@ impl Walk<'_> {
                         ..entry
                     }),
                     other => other,
+                };
+                let held = if dest.index == self.sp {
+                    self.stack(held, place)
+                } else {
+                    held
                 };
                 state.registers.insert(dest.index, held);
             }
@@ -305,60 +353,46 @@ impl Walk<'_> {
     }
 }
 
-/// The states `block` leaves with, by the blocks it goes on to, with its state at a return.
-fn leave(
-    walk: &Walk,
-    block: usize,
-    mut state: State,
-    index: &rustc_hash::FxHashMap<u64, usize>,
-) -> (Vec<(usize, State)>, Option<State>) {
-    let blocks = &walk.ir.blocks;
-    let mut ways = Vec::new();
-    let mut go = |target: &u64, state: &State| {
-        ways.extend(index.get(target).map(|&target| (target, state.clone())));
-    };
-    for stmt in &blocks[block].stmts {
-        if let Stmt {
-            at,
-            kind: StmtKind::Call(Call { pushed_args, .. }),
-        } = stmt
-        {
-            let mut thrown = state.clone();
-            for register in stmt
-                .call_clobbers()
-                .into_iter()
-                .chain([EXCEPTION, SELECTOR])
-            {
-                thrown.registers.insert(register, Held::Other);
-            }
-            if let Held::Entry(entry) = &mut thrown
-                .registers
-                .entry(walk.sp)
-                .or_insert(state.register(walk.sp))
-            {
-                entry.offset = entry.offset.wrapping_add(*pushed_args as i64);
-            }
-            for (pad, sites) in &walk.ir.landing_pads {
-                if vlk_ir::ir::cfg::unwinds_into(blocks, block, *at, sites) {
-                    go(pad, &thrown);
-                }
-            }
-        }
+impl walk::Walk for Walk<'_> {
+    type State = State;
+    type Stop = Infallible;
+
+    fn step(
+        &mut self,
+        state: &mut State,
+        at: (usize, usize),
+        stmt: &Stmt,
+    ) -> Result<Way, Infallible> {
         if matches!(&stmt.kind, StmtKind::Ret { .. }) {
-            return (ways, Some(state));
+            self.returns.insert(at.0, state.clone());
         }
-        for target in stmt.targets() {
-            go(target, &state);
-        }
-        if !vlk_ir::ir::cfg::runs_on(Some(stmt)) {
-            return (ways, None);
-        }
-        walk.step(stmt, &mut state);
+        self.apply(stmt, at, state);
+        Ok(Way::On)
     }
-    if let Some(next) = blocks.get(block + 1) {
-        go(&next.start, &state);
+
+    fn join(&self, known: &State, other: &State) -> Result<State, Infallible> {
+        Ok(known.joined(other))
     }
-    (ways, None)
+
+    fn unwind(&self, before: &State, _: &State, call: &Stmt) -> State {
+        let mut thrown = before.clone();
+        for register in call
+            .call_clobbers()
+            .into_iter()
+            .chain([EXCEPTION, SELECTOR])
+        {
+            thrown.registers.insert(register, Held::Other);
+        }
+        if let Some(call) = call.call()
+            && let Held::Entry(entry) = thrown
+                .registers
+                .entry(self.sp)
+                .or_insert(before.register(self.sp))
+        {
+            entry.offset = entry.offset.wrapping_add(call.pushed_args as i64);
+        }
+        thrown
+    }
 }
 
 /// The registers besides the stack pointer that `convention` has a function keep for its
@@ -388,7 +422,7 @@ pub fn preserved(convention: Convention) -> Vec<u16> {
         // Every general register but r11.
         Convention::GoWriteBarrier => &[0..=3, 5..=10, 12..=15],
         // x19 to x29, and the low halves of v8 to v15.
-        Convention::Aapcs64 | Convention::AppleArm64 => &[
+        Convention::Aapcs64 | Convention::AppleArm64 | Convention::WindowsArm64 => &[
             19..=29,
             48..=48,
             50..=50,
@@ -429,6 +463,20 @@ pub fn preserved(convention: Convention) -> Vec<u16> {
     parts.iter().cloned().flatten().collect()
 }
 
+/// The state each block that returns does so with.
+fn returning(walk: &mut Walk) -> BTreeMap<usize, State> {
+    walk.returns.clear();
+    let ir = walk.ir;
+    let index = vlk_ir::ir::cfg::index(&ir.blocks);
+    let graph = Graph {
+        blocks: &ir.blocks,
+        landing_pads: &ir.landing_pads,
+        index: &index,
+    };
+    let Ok(_) = walk::walk(walk, graph, (0, 0), State::default());
+    std::mem::take(&mut walk.returns)
+}
+
 /// The registers of [`preserved`], and the stack pointer, that some return of `ir` leaves
 /// with another value than they entered with, or with one not followed. No store through an
 /// address the frame does not give is taken to reach the slots it keeps them in, and no
@@ -437,37 +485,43 @@ pub fn changed(ir: &FunctionIr) -> Returned {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let mut kept = preserved(ir.convention);
     kept.push(sp);
-    let walk = Walk {
+    let mut walk = Walk {
         ir,
         sp,
-        pointer: u32::from(vlk_arch::arch::pointer_bytes(ir.isa)) * 8,
+        pointer: u32::from(vlk_arch::arch::pointer_bits(ir.isa)),
         clobbered: ir.convention.clobbered().iter().copied().collect(),
         addressed_saves: std::cell::Cell::new(false),
+        placed: BTreeMap::new(),
+        returns: BTreeMap::new(),
     };
     let mut found = BTreeMap::new();
     if ir.blocks.is_empty() {
         return Returned::default();
     }
-    let index = vlk_ir::ir::cfg::index(&ir.blocks);
-    let mut entries: Vec<Option<State>> = vec![None; ir.blocks.len()];
-    entries[0] = Some(State::default());
-    let mut pending = BTreeSet::from([0]);
-    let mut returns = BTreeMap::new();
-    while let Some(block) = pending.pop_first() {
-        let entry = entries[block].clone().expect("a block reached");
-        let (ways, returned) = leave(&walk, block, entry, &index);
-        returns.extend(returned.map(|state| (block, state)));
-        for (target, state) in ways {
-            let joined = match &entries[target] {
-                Some(known) => known.joined(&state),
-                None => state,
-            };
-            if entries[target].as_ref() != Some(&joined) {
-                entries[target] = Some(joined);
-                pending.insert(target);
+    let returns = loop {
+        let returns = returning(&mut walk);
+        let mut placed: BTreeMap<(usize, usize), BTreeSet<i64>> = BTreeMap::new();
+        for state in returns.values() {
+            if let Held::Entry(entry) = state.register(sp)
+                && let Base::Set(block, position) = entry.base
+            {
+                placed
+                    .entry((block, position))
+                    .or_default()
+                    .insert(entry.offset.wrapping_neg());
             }
         }
-    }
+        let known = walk.placed.len();
+        walk.placed.extend(
+            placed
+                .into_iter()
+                .filter(|(_, offsets)| offsets.len() == 1)
+                .filter_map(|(place, offsets)| Some((place, offsets.into_iter().next()?))),
+        );
+        if walk.placed.len() == known {
+            break returns;
+        }
+    };
     for state in returns.values() {
         for (&register, held) in &state.registers {
             if !kept.contains(&register) {
@@ -488,6 +542,7 @@ pub fn changed(ir: &FunctionIr) -> Returned {
                     }
                     Return::Unfollowed
                 }
+                Held::Moved(left) => *left,
                 Held::Unknown => Return::Unfollowed,
                 Held::Entry(_) | Held::Other => Return::Changed,
             };
@@ -498,13 +553,15 @@ pub fn changed(ir: &FunctionIr) -> Returned {
     Returned {
         left: found,
         addressed_saves: walk.addressed_saves.get(),
+        own_return: !walk.placed.is_empty(),
     }
 }
 
 /// Adds to `places` the register each place of the returns' values stands for, from returns
 /// that still name the convention's result registers.
 pub fn result_places(ir: &FunctionIr, places: &mut Vec<Option<u16>>) {
-    let results = ir.convention.results();
+    let integers = ir.convention.integer_results();
+    let floats = ir.convention.float_results();
     for stmt in ir.blocks.iter().filter_map(|block| block.stmts.last()) {
         let StmtKind::Ret { value, .. } = &stmt.kind else {
             continue;
@@ -515,7 +572,7 @@ pub fn result_places(ir: &FunctionIr, places: &mut Vec<Option<u16>>) {
         }
         for (place, value) in places.iter_mut().zip(values) {
             if let Expr::Reg { index, .. } = value
-                && results.contains(index)
+                && integers.iter().chain(floats).any(|result| result == index)
             {
                 place.get_or_insert(*index);
             }
@@ -565,6 +622,13 @@ fn operands(expr: &Expr, bits: u32, pointer: u32, wanted: &mut Wanted) {
                     let kept = mask & vlk_ir::ir::semantics::mask(bits);
                     read(lhs, 64 - kept.leading_zeros())
                 }
+                (BinOp::Or, Expr::Const(mask, _)) => {
+                    let kept = !mask & vlk_ir::ir::semantics::mask(bits);
+                    read(lhs, 64 - kept.leading_zeros())
+                }
+                (BinOp::Mul, Expr::Const(by, _)) => {
+                    read(lhs, bits.saturating_sub(by.trailing_zeros()));
+                }
                 (BinOp::Shl, Expr::Const(by, _)) => read(lhs, bits.saturating_sub(*by as u32 & 63)),
                 (BinOp::Shr | BinOp::Sar, Expr::Const(by, _)) => {
                     read(lhs, whole.min(bits.saturating_add(*by as u32 & 63)));
@@ -584,7 +648,7 @@ fn operands(expr: &Expr, bits: u32, pointer: u32, wanted: &mut Wanted) {
             }
         }
         Expr::Load { addr, .. } => read(addr, pointer),
-        Expr::SignExtend { value, width } => read(value, bits.min(u32::from(*width))),
+        Expr::SignExtend { value, width } => read(value, bits.min(u32::from(*width) * 8)),
         Expr::Select {
             width,
             lhs,
@@ -611,34 +675,98 @@ fn operands(expr: &Expr, bits: u32, pointer: u32, wanted: &mut Wanted) {
     }
 }
 
+/// `blocks` with each select on what the only branch into its block tells by the value it
+/// then gives: `bsf` keeps its destination where the source is zero, which code that
+/// tested the source does not read.
+fn decided(blocks: &[Block], predecessors: &[Vec<usize>]) -> Vec<Block> {
+    let mut decided = blocks.to_vec();
+    for (index, block) in decided.iter_mut().enumerate().skip(1) {
+        let &[from] = &predecessors[index][..] else {
+            continue;
+        };
+        let Some(StmtKind::Brif {
+            cond,
+            width,
+            lhs,
+            rhs,
+            target,
+        }) = blocks[from].stmts.last().map(|stmt| &stmt.kind)
+        else {
+            continue;
+        };
+        let cond = if *target == block.start {
+            *cond
+        } else if from + 1 == index {
+            cond.invert()
+        } else {
+            continue;
+        };
+        if [lhs, rhs].into_iter().any(vlk_ir::ir::visit::reads_memory) {
+            continue;
+        }
+        let mut compared = BTreeSet::new();
+        crate::registers_read(lhs, &mut compared);
+        crate::registers_read(rhs, &mut compared);
+        for stmt in &mut block.stmts {
+            for operand in stmt.operands_mut() {
+                choose(operand, (cond, *width, lhs, rhs));
+            }
+            let mut written = false;
+            vlk_ir::ir::visit::for_each_write(stmt, |register| {
+                written |= compared.contains(&register);
+            });
+            if written {
+                break;
+            }
+        }
+    }
+    decided
+}
+
+/// Replaces each select in `expr` that `known`, a comparison that holds, decides.
+fn choose(expr: &mut Expr, known: (vlk_ir::ir::Cond, u8, &Expr, &Expr)) {
+    for child in vlk_ir::ir::visit::children_mut(expr) {
+        choose(child, known);
+    }
+    if let Expr::Select {
+        cond,
+        width,
+        lhs,
+        rhs,
+        then,
+        els,
+    } = expr
+        && (*width, &**lhs, &**rhs) == (known.1, known.2, known.3)
+    {
+        let chosen = if *cond == known.0 {
+            then
+        } else if *cond == known.0.invert() {
+            els
+        } else {
+            return;
+        };
+        *expr = (**chosen).clone();
+    }
+}
+
 /// The low bits that the code after each direct call in `ir` surely reads of the registers
 /// its convention returns results in, by callee and register. What another call, a machine
 /// instruction or the function's own caller reads of them is not counted.
 pub fn results_read(ir: &FunctionIr) -> BTreeMap<u64, Wanted> {
-    let pointer = u32::from(vlk_arch::arch::pointer_bytes(ir.isa)) * 8;
-    let blocks: &[Block] = &ir.blocks;
-    let successors = vlk_ir::ir::cfg::Cfg::new(blocks, &ir.landing_pads).successors;
-    let mut entries = vec![Wanted::new(); blocks.len()];
+    let pointer = u32::from(vlk_arch::arch::pointer_bits(ir.isa));
+    let cfg = Cfg::of(ir);
+    let blocks = decided(&ir.blocks, &cfg.predecessors);
     let mut found: BTreeMap<u64, Wanted> = BTreeMap::new();
-    let mut changing = true;
-    while changing {
-        changing = false;
-        for block in (0..blocks.len()).rev() {
-            let mut wanted = Wanted::new();
-            for &next in &successors[block] {
-                for (&register, &bits) in &entries[next] {
-                    want(&mut wanted, register, bits);
-                }
-            }
-            for stmt in blocks[block].stmts.iter().rev() {
-                before(stmt, pointer, &mut wanted, &mut found);
-            }
-            if entries[block] != wanted {
-                entries[block] = wanted;
-                changing = true;
+    backward(&cfg, &Wanted::new(), |block, entries, wanted| {
+        for &next in &cfg.successors[block] {
+            for (&register, &bits) in &entries[next] {
+                want(wanted, register, bits);
             }
         }
-    }
+        for stmt in blocks[block].stmts.iter().rev() {
+            before(stmt, pointer, wanted, &mut found);
+        }
+    });
     found
 }
 
@@ -694,7 +822,11 @@ fn before(stmt: &Stmt, pointer: u32, wanted: &mut Wanted, found: &mut BTreeMap<u
                 .map(|output| (output.register, output.dest.index))
                 .collect();
             let clobbers = stmt.call_clobbers();
-            for &register in convention.results() {
+            for &register in convention
+                .integer_results()
+                .iter()
+                .chain(convention.float_results())
+            {
                 let holding = match outputs.iter().find(|(source, _)| *source == register) {
                     Some((_, dest)) => *dest,
                     None if clobbers.contains(&register) => register,

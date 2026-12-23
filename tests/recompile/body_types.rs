@@ -129,16 +129,10 @@ fn library_format_and_distant_integer_parameters_compile() {
         let code = program
             .joined(&definitions.join("\n"))
             .replace("main(", "entry_body(");
-        if matches!(arch, "x86_64" | "aarch64") {
-            assert!(
-                code.contains("pointer_bits((uintptr_t)(envp))"),
-                "{arch}: {code}"
-            );
-        }
         syntax::run_printed(
             &code,
             "",
-            "char *args[2]={0}; for(int i=-128;i<128;++i) if((uint32_t)entry_body(i,args,args)!=(uint32_t)(9*i+45+(uintptr_t)args+1)) return 1; return 0;",
+            "char *args[2]={0}, *environment[2]={0}; for(int i=-128;i<128;++i) if((uint32_t)entry_body(i,args,environment)!=(uint32_t)(9*i+45+(uintptr_t)environment+1)) return 1; return 0;",
         );
     }
 }
@@ -462,8 +456,8 @@ fn selected_function_addresses_keep_the_explicit_void_pointer_conversion() {
                 Cond::Ne,
                 Expr::reg(7, 64),
                 Expr::number(0),
-                Expr::number(0x1000),
-                Expr::number(0x2000),
+                Expr::address(0x1000),
+                Expr::address(0x2000),
             ))],
         );
         ir.isa = isa;

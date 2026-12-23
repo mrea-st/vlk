@@ -47,7 +47,7 @@ pub(super) fn keep_registers_read_after_calls(blocks: &mut [vlk_ir::ir::Block]) 
     };
     let cfg = vlk_ir::ir::cfg::Cfg::normal(blocks);
     // A call that keeps a register lets a read after it reach the calls
-    // before it: once more for each call found to keep one.
+    // before it, in other blocks too.
     while {
         // What each block reads before writing it, and what it writes.
         let (reading, writing): (Vec<Registers>, Vec<Registers>) = blocks
@@ -77,8 +77,6 @@ pub(super) fn keep_registers_read_after_calls(blocks: &mut [vlk_ir::ir::Block]) 
         for (index, block) in blocks.iter_mut().enumerate() {
             let mut live = leaving(index, &entering);
             for stmt in block.stmts.iter_mut().rev() {
-                // What the statement does as it was, before a change here.
-                let (written, read) = (writes(stmt), reads(stmt));
                 if unknown(stmt)
                     && !live.is_empty()
                     && let StmtKind::Call(Call {
@@ -94,7 +92,7 @@ pub(super) fn keep_registers_read_after_calls(blocks: &mut [vlk_ir::ir::Block]) 
                         found = true;
                     }
                 }
-                live = live.difference(written).union(read);
+                live = live.difference(writes(stmt)).union(reads(stmt));
             }
         }
         found

@@ -60,6 +60,9 @@ struct Shape {
     leaves: Vec<Leaf>,
     defined: Vec<(u64, u64)>,
     unaligned: bool,
+    /// It and each member at every depth have the size of a register or two, or of part
+    /// of one.
+    register_sized: bool,
 }
 
 const MOST_NODES: usize = 65536;
@@ -87,6 +90,7 @@ impl Shape {
             leaves: Vec::new(),
             defined: Vec::new(),
             unaligned: false,
+            register_sized: true,
         };
         let place = Leaf {
             offset: 0,
@@ -125,6 +129,7 @@ impl Shape {
             return Err(AbiIssue::UnknownLayout);
         }
         self.unaligned |= !at.offset.is_multiple_of(alignment.saturating_mul(8));
+        self.register_sized &= matches!(layout.size, 1 | 2 | 4 | 8);
         let kind = match &layout.kind {
             LayoutKind::Array { element, count } => {
                 if *count == 0 || element.size.checked_mul(*count) != Some(layout.size) {
@@ -454,6 +459,7 @@ impl Abi {
 
     fn windows(self) -> bool {
         matches!(self.format, Format::Pe | Format::Coff)
+            || self.convention == Convention::WindowsArm64
     }
 
     fn apple(self) -> bool {
@@ -567,6 +573,7 @@ impl Abi {
             leaves: Vec::new(),
             defined: Vec::new(),
             unaligned: false,
+            register_sized: true,
         };
         Ok(self.on_stack(cursor, &address, 0, self.word())?.location)
     }
@@ -582,7 +589,9 @@ impl Abi {
         match self.convention {
             Convention::SysV => self.system_v(shape, cursor),
             Convention::Win64 => self.win64(shape, role, cursor),
-            Convention::Aapcs64 | Convention::AppleArm64 => self.aapcs64(shape, role, cursor),
+            Convention::Aapcs64 | Convention::AppleArm64 | Convention::WindowsArm64 => {
+                self.aapcs64(shape, role, cursor)
+            }
             Convention::Aapcs32 => self.aapcs32(shape, role, cursor),
             Convention::Lp64 | Convention::Ilp32 => self.riscv(shape, role, cursor),
             Convention::O32 => self.o32(shape, role, cursor),
@@ -638,14 +647,16 @@ impl Abi {
                 _ if matches!(shape.size, 1 | 2 | 4 | 8) => general(1),
                 _ => None,
             },
-            Convention::Aapcs64 | Convention::AppleArm64 => match shape.homogeneous(4) {
-                Some((kind, count)) => Some(Passing::Direct(self.members(
-                    kind,
-                    count,
-                    &self.convention.float_arguments()[..4],
-                ))),
-                None => general(2),
-            },
+            Convention::Aapcs64 | Convention::AppleArm64 | Convention::WindowsArm64 => {
+                match shape.homogeneous(4) {
+                    Some((kind, count)) => Some(Passing::Direct(self.members(
+                        kind,
+                        count,
+                        &self.convention.float_arguments()[..4],
+                    ))),
+                    None => general(2),
+                }
+            }
             Convention::Aapcs32 => {
                 // A variadic function follows the base standard.
                 let homogeneous = shape.homogeneous_floats(self.floats).filter(|_| !variadic);
@@ -1341,8 +1352,9 @@ impl Abi {
             Some(LeafKind::Integer) if shape.size > 8 => return None,
             Some(LeafKind::Integer) => {}
             // System V returns every composite in memory. Windows and Apple
-            // return in registers one that is as large as a register or two.
-            None if !(self.windows() || self.format == Format::MachO)
+            // return in registers one that is as large as a register or two, Apple only
+            // where its members are too.
+            None if !(self.windows() || self.format == Format::MachO && shape.register_sized)
                 || !matches!(shape.size, 1 | 2 | 4 | 8) =>
             {
                 return None;

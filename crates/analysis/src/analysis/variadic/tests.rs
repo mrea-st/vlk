@@ -577,6 +577,7 @@ fn pointer_lists_start_in_an_area_the_stack_arguments_follow() {
     use vlk_types::types::Convention;
     for (isa, convention, area) in [
         (Isa::X86_64, Convention::Win64, (8, 8)),
+        (Isa::AArch64, Convention::WindowsArm64, (-64, 8)),
         (Isa::Mips64, Convention::N64, (-64, 8)),
         (Isa::RiscV64, Convention::Lp64, (-64, 8)),
         (Isa::RiscV32, Convention::Ilp32, (-32, 4)),
@@ -584,7 +585,7 @@ fn pointer_lists_start_in_an_area_the_stack_arguments_follow() {
         (Isa::Arm32, Convention::Aapcs32, (-16, 4)),
     ] {
         let target = match convention {
-            Convention::Win64 => (isa, Format::Pe),
+            Convention::Win64 | Convention::WindowsArm64 => (isa, Format::Pe),
             _ => (isa, Format::Elf),
         };
         let ir = pointer_entry(target, |_| {});
@@ -933,6 +934,30 @@ fn a_list_whose_count_of_a_kind_is_unread_takes_none_from_registers() {
         assert_eq!(skips(field(-0xe8, 8), held), (false, false));
         assert_eq!(skips(slot(-0x100), held), (false, false));
     }
+}
+
+#[test]
+fn a_function_that_saves_no_floats_takes_none_among_its_further_arguments() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
+    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
+    let mut stmts: Vec<Stmt> = (1..8u16)
+        .map(|register| {
+            let place = slot(-0x40 + 8 * i64::from(register));
+            Stmt::store(place, Expr::reg(register, 64), 8)
+        })
+        .collect();
+    // The end of the saved registers, and how far before it the first is.
+    stmts.push(Stmt::store(slot(-0x58), slot(0), 8));
+    stmts.push(Stmt::store(
+        slot(-0x48),
+        Expr::number(u64::from(-0x38i32 as u32)),
+        4,
+    ));
+    stmts.push(Stmt::ret(Expr::reg(0, 64)));
+    let ir = FunctionIr::single_block(Isa::AArch64, stmts);
+    let found = super::further_arguments(ir.isa, None, ir.convention, &ir.blocks, &ir.landing_pads);
+    assert_eq!(found.from, 1);
+    assert!(found.skips_floats && !found.skips_integers);
 }
 
 #[test]

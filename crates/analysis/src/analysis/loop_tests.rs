@@ -3,7 +3,7 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::counters::compared;
+use super::counters::{compared, loop_body};
 use crate::ssa::ranges::{Ranges, decide};
 use crate::ssa::{ENTRY, Ssa};
 use vlk_ir::ir::semantics::mask;
@@ -109,7 +109,7 @@ impl<'a> Values<'a> {
         };
         let taken = self.starts.get(target) == Some(&to);
         (taken != (to == from + 1)).then(|| Test {
-            at: stmt.origin(),
+            at: stmt.at,
             cond: if taken { *cond } else { cond.invert() },
             width: *width,
             lhs: lhs.clone(),
@@ -121,7 +121,7 @@ impl<'a> Values<'a> {
     /// `None` where the test may fail as the loop is entered.
     fn guards(&self, latch: usize, header: usize) -> Option<Vec<Test>> {
         let test = self.branch(&self.ssa.ir, latch, header)?;
-        let body = self.natural_loop(latch, header);
+        let body = loop_body(&self.ssa.cfg, header, vec![latch]);
         let mut common: Option<Vec<Test>> = None;
         for (slot, &from) in self.ssa.predecessors[header].iter().enumerate() {
             if from == ENTRY {
@@ -142,17 +142,6 @@ impl<'a> Values<'a> {
             }
         }
         common
-    }
-
-    fn natural_loop(&self, latch: usize, header: usize) -> FxHashSet<usize> {
-        let mut body = FxHashSet::from_iter([header]);
-        let mut pending = vec![latch];
-        while let Some(block) = pending.pop() {
-            if body.insert(block) {
-                pending.extend(self.ssa.cfg.predecessors[block].iter().copied());
-            }
-        }
-        body
     }
 
     /// `expr`, read at the end of a pass, with the values it would read where predecessor

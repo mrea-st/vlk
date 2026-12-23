@@ -38,10 +38,15 @@ fn addresses<S: serde::Serializer>(
 }
 
 pub(crate) fn detect(binary: &mut Binary, deadline: Option<Instant>) -> Result<DetectedConstants> {
-    let data = crate::tables::data(binary.image(), deadline)?;
-    let index = binary.navigation(deadline)?;
+    binary.navigation(deadline)?;
+    let (index, _) = binary.built_navigation();
+    let image = binary.image();
+    let data = crate::tables::data(image, deadline)?;
     let mut matches = Vec::new();
-    for matched in data {
+    for matched in data
+        .into_iter()
+        .filter(|matched| image.in_scope(matched.address))
+    {
         let range = matched.address..matched.address.saturating_add(matched.size);
         matches.push(DetectedConstant {
             addr: matched.address,
@@ -54,7 +59,8 @@ pub(crate) fn detect(binary: &mut Binary, deadline: Option<Instant>) -> Result<D
         });
     }
     let mut by_function = BTreeMap::<u64, BTreeMap<u64, u64>>::new();
-    for constant in &index.constants {
+    let constants = index.constants.iter();
+    for constant in constants.filter(|constant| image.in_scope(constant.function)) {
         by_function
             .entry(constant.function)
             .or_default()

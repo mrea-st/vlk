@@ -247,7 +247,7 @@ fn a_landing_pad_starts_in_the_frame_of_the_call_that_unwinds_into_it() {
             Stmt {
                 at: Some(0xc),
                 kind: StmtKind::Ret {
-                    released: None,
+                    instruction: None,
                     value: Expr::number(0),
                 },
             },
@@ -258,7 +258,7 @@ fn a_landing_pad_starts_in_the_frame_of_the_call_that_unwinds_into_it() {
         stmts: vec![Stmt {
             at: Some(0x40),
             kind: StmtKind::Ret {
-                released: None,
+                instruction: None,
                 value: Expr::number(1),
             },
         }],
@@ -313,7 +313,7 @@ fn a_landing_pad_takes_the_frame_of_every_call_less_the_arguments_pushed_for_it(
                 Stmt {
                     at: Some(0x14),
                     kind: StmtKind::Ret {
-                        released: None,
+                        instruction: None,
                         value: Expr::number(0),
                     },
                 },
@@ -324,7 +324,7 @@ fn a_landing_pad_takes_the_frame_of_every_call_less_the_arguments_pushed_for_it(
             stmts: vec![Stmt {
                 at: Some(0x40),
                 kind: StmtKind::Ret {
-                    released: None,
+                    instruction: None,
                     value: Expr::number(1),
                 },
             }],

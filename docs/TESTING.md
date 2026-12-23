@@ -54,7 +54,8 @@ cargo clippy --workspace --all-targets --features validate -- -D warnings
   function and its callees take and return comes from their declarations, in debug information, a
   library prototype or a mangled name, and otherwise from what the machine code is seen to read and
   what callers are seen to use: printed code that leaves out a parameter, an argument or a result
-  disagrees. Each function either agrees, disagrees, or is not comparable for one stated reason. On
+  disagrees. Each function either agrees, disagrees, or is not comparable for one stated reason;
+  printed C that does not compile fails the test. On
   x86-64 Linux each fixture has at least as many functions compared as
   `tests/execution_compared.tsv` records. The functions known to disagree are listed with their
   reasons, and a listed one that agrees fails the test until its line is removed. The fixtures run

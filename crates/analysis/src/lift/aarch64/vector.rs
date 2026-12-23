@@ -1,10 +1,10 @@
 use super::{
-    BinOp, Expr, Halving, Instruction, LaneOp, LaneParity, Lifter, Operand, Operation, Vector, a64,
-    absolute, absolute_difference, by_halves, complement, doubling_multiply_high, halved,
-    held_narrow, high_half, immediate, immediate_lane, inserted, interleaved, lane_shift, lanewise,
-    leading_signs, looked_up, narrowed, negated, neighbours_added, replicated, reverse_lanes,
-    selected, shifted_right, simd, source_halves, transposed, unzip, vector, widened, window,
-    write_narrow,
+    BinOp, Cond, Expr, Halving, Instruction, LaneOp, LaneParity, Lifter, Operand, Operation,
+    Vector, a64, absolute, absolute_difference, by_halves, complement, doubling_multiply_high,
+    halved, held_narrow, high_half, immediate, immediate_lane, inserted, interleaved, lane_shift,
+    lanewise, leading_signs, looked_up, narrowed, negated, neighbours_added, replicated,
+    reverse_lanes, selected, shifted_right, simd, source_halves, transposed, unzip, vector,
+    widened, window, write_narrow,
 };
 use vlk_ir::ir::AesRound;
 use vlk_ir::ir::semantics::mask;
@@ -20,6 +20,7 @@ fn lane_operation(opcode: a64::Opcode, bits: u8) -> Option<LaneOp> {
         O::ADD => Some(LaneOp::Add),
         O::SUB => Some(LaneOp::Sub),
         O::MUL => below_64(LaneOp::Mul),
+        O::PMUL => (bits == 8).then_some(LaneOp::MulCarryless),
         O::CMEQ => Some(LaneOp::Equal),
         O::CMGT => Some(LaneOp::GreaterSigned),
         O::CMHI => Some(LaneOp::GreaterUnsigned),
@@ -90,6 +91,7 @@ enum Widening {
     AddWide,
     SubWide,
     Mul,
+    MulCarryless,
     /// The product added to the destination, or taken from it.
     MulAdd,
     MulSub,
@@ -121,6 +123,8 @@ fn widening(opcode: a64::Opcode) -> Option<(Widening, bool, bool)> {
         O::SMULL2 => (W::Mul, true, true),
         O::UMULL => (W::Mul, false, false),
         O::UMULL2 => (W::Mul, false, true),
+        O::PMULL => (W::MulCarryless, false, false),
+        O::PMULL2 => (W::MulCarryless, false, true),
         O::SMLAL => (W::MulAdd, true, false),
         O::SMLAL2 => (W::MulAdd, true, true),
         O::UMLAL => (W::MulAdd, false, false),
@@ -218,8 +222,21 @@ fn narrowing(opcode: a64::Opcode) -> Option<(Before, Narrowing, bool)> {
 
 pub(super) fn lift_vector(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
     let ops = ins.operands;
-    if let Some((slot, bits, value)) = across(ins) {
+    if let Some((slot, bits, value)) = across(ins).or_else(|| scalar_multiply_high(ins)) {
         lifter.write_simd(slot, bits, (value, Expr::number(0)));
+        return Some(());
+    }
+    if let Some((slot, low, high)) = whole_product(ins) {
+        let bits = 64;
+        lifter.write_vector(
+            Vector {
+                slot,
+                full: true,
+                bits,
+            },
+            low,
+            high,
+        );
         return Some(());
     }
     let dest = vector(ops[0])?;
@@ -235,6 +252,63 @@ pub(super) fn lift_vector(lifter: &mut Lifter, ins: &Instruction) -> Option<()> 
         .or_else(|| cipher(ins, dest))?;
     lifter.write_vector(dest, low, high);
     Some(())
+}
+
+/// The product without carries of two 64-bit lanes, which fills a register, and the slot
+/// it goes to.
+fn whole_product(ins: &Instruction) -> Option<(u16, Expr, Expr)> {
+    use a64::Opcode as O;
+    let ops = ins.operands;
+    let upper = match ins.opcode {
+        O::PMULL => false,
+        O::PMULL2 => true,
+        _ => return None,
+    };
+    let Operand::SIMDRegisterElements(_, number, a64::SIMDSizeCode::Q) = ops[0] else {
+        return None;
+    };
+    let source = |operand| {
+        let (low, high) = vector(operand)?.halves();
+        Some(if upper { high } else { low })
+    };
+    let (x, y) = (source(ops[1])?, source(ops[2])?);
+    Some((
+        vlk_arch::arch::aarch64::V0 + 2 * number,
+        lanewise(LaneOp::MulCarryless, 64, x.clone(), y.clone()),
+        lanewise(LaneOp::MulHighCarryless, 64, x, y),
+    ))
+}
+
+/// The high half of twice the product of two signed scalars, rounded where asked and held
+/// at the largest number: its slot, its width and its value.
+fn scalar_multiply_high(ins: &Instruction) -> Option<(u16, u16, Expr)> {
+    use a64::Opcode as O;
+    let ops = ins.operands;
+    let rounded = match ins.opcode {
+        O::SQDMULH => false,
+        O::SQRDMULH => true,
+        _ => return None,
+    };
+    let (slot, bits) = simd(ops[0]).filter(|(_, bits)| matches!(bits, 16 | 32))?;
+    let source = |operand| {
+        let value = match operand {
+            Operand::SIMDRegister(..) => Expr::reg(simd(operand)?.0, 64),
+            lane => source_halves(lane)?.0,
+        };
+        Some(Expr::SignExtend {
+            value: Box::new(value),
+            width: (bits / 8) as u8,
+        })
+    };
+    let lost = u32::from(bits) - 1;
+    let mut product = Expr::op(BinOp::Mul, 64, source(ops[1])?, source(ops[2])?);
+    if rounded {
+        product = Expr::op(BinOp::Add, 64, product, Expr::number(1 << (lost - 1)));
+    }
+    let high = Expr::op(BinOp::Sar, 64, product, Expr::number(lost.into()));
+    let largest = Expr::number(mask(lost));
+    let held = Expr::select(Cond::Gt, 64, high.clone(), largest.clone(), largest, high);
+    Some((slot, bits, held))
 }
 
 fn both(low_high: Halves, f: impl Fn(Expr) -> Expr) -> Halves {
@@ -523,6 +597,8 @@ fn wide(ins: &Instruction, dest: Vector) -> Option<Halves> {
                 absolute_difference(wide, signed, x, y)
             }
             W::Mul | W::MulAdd | W::MulSub => lanewise(LaneOp::Mul, wide, x, y),
+            // The low half of the wide product is all of the narrow one.
+            W::MulCarryless => lanewise(LaneOp::MulCarryless, wide, x, y),
         });
         return Some(match form {
             W::MulAdd | W::AbsoluteDifferenceAdd => accumulate(LaneOp::Add, value),

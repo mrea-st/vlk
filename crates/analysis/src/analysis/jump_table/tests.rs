@@ -19,12 +19,25 @@ fn absolute32_entries_are_unsigned_and_checked() {
             signed: false,
         })],
     };
-    let recovered = recover(&[block(start + 16)], &program, start..start + 40);
+    let recovered = recover(
+        &[block(start + 16)],
+        &program,
+        start..start + 40,
+        &FxHashSet::default(),
+    );
     assert_eq!(recovered.len(), 1);
     assert_eq!(recovered[0].cases, [(0, start + 32)]);
     assert_eq!(recovered[0].table, (start + 16, 4));
     for table in [start + 20, start + 38, u64::MAX - 1] {
-        assert!(recover(&[block(table)], &program, start..start + 40).is_empty());
+        assert!(
+            recover(
+                &[block(table)],
+                &program,
+                start..start + 40,
+                &FxHashSet::default()
+            )
+            .is_empty()
+        );
     }
     // Only an index times four reads whole entries.
     for (stride, found) in [(1, 0), (2, 0), (4, 1), (8, 0)] {
@@ -54,7 +67,7 @@ fn absolute32_entries_are_unsigned_and_checked() {
             start,
             stmts: vec![Stmt::jump(target)],
         };
-        let recovered = recover(&[block], &program, start..start + 40);
+        let recovered = recover(&[block], &program, start..start + 40, &FxHashSet::default());
         assert_eq!(recovered.len(), found, "{stride}");
         for table in recovered {
             assert_eq!(table.index, Expr::reg(0, 32));
@@ -107,7 +120,7 @@ fn offsets_added_in_32_bits_reach_cases_on_either_side_of_the_table() {
         start: START,
         stmts: vec![Stmt::jump(target)],
     };
-    let recovered = recover(&[block], &program, START..START + 64);
+    let recovered = recover(&[block], &program, START..START + 64, &FxHashSet::default());
     assert_eq!(recovered.len(), 1);
     assert_eq!(
         recovered[0].cases,
@@ -160,7 +173,12 @@ fn an_index_scaled_by_a_shift_up_and_a_shorter_shift_down_counts_entries() {
             Expr::number(table),
         ))],
     };
-    let recovered = recover(&[check, dispatch], &program, start..start + 64);
+    let recovered = recover(
+        &[check, dispatch],
+        &program,
+        start..start + 64,
+        &FxHashSet::default(),
+    );
     assert_eq!(recovered.len(), 1);
     assert_eq!(
         recovered[0].cases,
@@ -180,11 +198,12 @@ fn a_byte_table_ends_at_its_first_case_and_at_a_case_inside_itself() {
     let byte_table = |entries: &[u8]| {
         let mut bytes = vec![0xff; 64];
         bytes[4..4 + entries.len()].copy_from_slice(entries);
-        let program = vlk_program::program::Program::new(Image::from_code(
+        let mut program = vlk_program::program::Program::new(Image::from_code(
             vlk_base::target::Isa::Arm32,
             start,
             bytes,
         ));
+        program.image_mut().arm_modes.insert(start, ArmMode::Thumb);
         let low = |value| Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff));
         let entry = Expr::Load {
             addr: Box::new(low(Expr::bin(
@@ -199,11 +218,11 @@ fn a_byte_table_ends_at_its_first_case_and_at_a_case_inside_itself() {
             start,
             stmts: vec![Stmt::jump(low(Expr::bin(
                 BinOp::Add,
-                Expr::number(table),
+                Expr::number(table | 1),
                 Expr::bin(BinOp::Shl, entry, Expr::number(1)),
             )))],
         };
-        recover(&[block], &program, start..start + 64)
+        recover(&[block], &program, start..start + 64, &FxHashSet::default())
             .into_iter()
             .map(|table| table.cases)
             .collect::<Vec<_>>()
@@ -226,17 +245,53 @@ fn a_byte_table_ends_at_its_first_case_and_at_a_case_inside_itself() {
     );
 }
 
+/// The lowest bit of an ARM jump's target selects the instruction set, which is that of
+/// the code there or the jump leaves the function.
+#[test]
+fn an_entry_that_selects_the_other_instruction_set_is_no_case() {
+    let start = 0x2_0000u64;
+    for (mode, word, cases) in [
+        (ArmMode::Arm, start + 16, vec![(0, start + 16)]),
+        (ArmMode::Arm, start + 17, vec![]),
+        // No A32 instruction lies there.
+        (ArmMode::Arm, start + 18, vec![]),
+        (ArmMode::Thumb, start + 17, vec![(0, start + 16)]),
+        (ArmMode::Thumb, start + 16, vec![]),
+    ] {
+        let mut bytes = vec![0; 32];
+        bytes[8..12].copy_from_slice(&(word as u32).to_le_bytes());
+        let mut program =
+            vlk_program::program::Program::new(Image::from_code(Isa::Arm32, start, bytes));
+        program.image_mut().arm_modes.insert(start, mode);
+        let block = Block {
+            start,
+            stmts: vec![Stmt::jump(Expr::Load {
+                addr: Box::new(Expr::number(start + 8)),
+                width: 4,
+                signed: false,
+            })],
+        };
+        let recovered = recover(&[block], &program, start..start + 32, &FxHashSet::default());
+        let found: Vec<_> = recovered
+            .into_iter()
+            .flat_map(|table| table.cases)
+            .collect();
+        assert_eq!(found, cases, "{mode:?} {word:#x}");
+    }
+}
+
 #[test]
 fn a_table_is_estimated_only_where_its_end_and_not_its_index_limits_it() {
     let start = 0x2_0000u64;
     let table = start + 4;
     let mut bytes = vec![0xff; 64];
     bytes[4..9].copy_from_slice(&[2, 5, 9, 12, 6]);
-    let program = vlk_program::program::Program::new(Image::from_code(
+    let mut program = vlk_program::program::Program::new(Image::from_code(
         vlk_base::target::Isa::Arm32,
         start,
         bytes,
     ));
+    program.image_mut().arm_modes.insert(start, ArmMode::Thumb);
     let low = |value| Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff));
     let recovered = |index: Expr| {
         let entry = Expr::Load {
@@ -248,11 +303,11 @@ fn a_table_is_estimated_only_where_its_end_and_not_its_index_limits_it() {
             start,
             stmts: vec![Stmt::jump(low(Expr::bin(
                 BinOp::Add,
-                Expr::number(table),
+                Expr::number(table | 1),
                 Expr::bin(BinOp::Shl, entry, Expr::number(1)),
             )))],
         };
-        recover(&[block], &program, start..start + 64)
+        recover(&[block], &program, start..start + 64, &FxHashSet::default())
             .into_iter()
             .map(|table| (table.cases.len(), table.estimated))
             .collect::<Vec<_>>()
@@ -289,7 +344,7 @@ fn direct_control_flow_does_not_scan_table_addresses() {
             stmts: vec![Stmt::ret(Expr::number(2))],
         },
     ];
-    assert!(recover(&blocks, &program, 0..12).is_empty());
+    assert!(recover(&blocks, &program, 0..12, &FxHashSet::default()).is_empty());
     assert!(program.facts().addressed.get().is_none());
 }
 
@@ -381,7 +436,7 @@ fn registers_doubled_in_place_are_not_resolved_for_the_table() {
         stmts: doubled().chain([Stmt::jump(target)]).collect(),
     };
     let mut blocks = [check, dispatch];
-    let recovered = recover(&blocks, &program, START..START + 64);
+    let recovered = recover(&blocks, &program, START..START + 64, &FxHashSet::default());
     assert_eq!(recovered.len(), 1);
     assert_eq!(
         recovered[0].cases,
@@ -468,7 +523,12 @@ fn blocks_of(bodies: Vec<Vec<Stmt>>) -> Vec<Block> {
 }
 
 fn only(program: &vlk_program::program::Program, bodies: Vec<Vec<Stmt>>) -> Recovered {
-    let recovered = recover(&blocks_of(bodies), program, START..TABLE);
+    let recovered = recover(
+        &blocks_of(bodies),
+        program,
+        START..TABLE,
+        &FxHashSet::default(),
+    );
     let [table] = &recovered[..] else {
         panic!("{recovered:?}");
     };
@@ -570,6 +630,40 @@ fn a_bounded_table_has_as_many_entries_as_its_bound() {
 }
 
 #[test]
+fn an_index_that_comes_round_to_an_entry_again_counts_none() {
+    // if (x < 5000) goto *table[x << 31], where addresses have 32 bits.
+    let (start, table) = (0x1000u64, 0x1020u64);
+    let mut bytes = vec![0; 0x40];
+    bytes[0x20..0x24].copy_from_slice(&0x1010u32.to_le_bytes());
+    let mut image = Image::from_code(vlk_base::target::Isa::I386, start, bytes);
+    let mut other = image.sections[0].clone();
+    other.vaddr += 1 << 31;
+    image.sections.push(other);
+    let program = vlk_program::program::Program::new(image);
+    let index = Expr::bin(BinOp::Shl, Expr::reg(0, 32), Expr::number(31));
+    let entry = Expr::bin(
+        BinOp::And,
+        Expr::bin(BinOp::Add, index, Expr::address(table)),
+        Expr::number(0xffff_ffff),
+    );
+    let block = |start, stmts| Block { start, stmts };
+    let blocks = [
+        block(
+            start,
+            vec![Stmt::brif(
+                Cond::Cs,
+                Expr::reg(0, 32),
+                Expr::number(5000),
+                start + 8,
+            )],
+        ),
+        block(start + 4, vec![Stmt::jump(Expr::load(entry, 4))]),
+        block(start + 8, vec![Stmt::ret(Expr::number(0))]),
+    ];
+    assert!(recover(&blocks, &program, start..table, &FxHashSet::default()).is_empty());
+}
+
+#[test]
 fn an_index_moves_through_the_table_by_what_it_is_scaled_by() {
     // Every other entry.
     let bodies = |bound: Vec<Stmt>| {
@@ -587,7 +681,15 @@ fn an_index_moves_through_the_table_by_what_it_is_scaled_by() {
     let table = only(&table_of(6), bodies(check));
     assert_eq!(table.cases, [(0, case(0)), (1, case(2)), (2, case(4))]);
     let unbounded = blocks_of(bodies(vec![set(1, Expr::number(0))]));
-    assert!(recover(&unbounded, &table_of(6), START..TABLE).is_empty());
+    assert!(
+        recover(
+            &unbounded,
+            &table_of(6),
+            START..TABLE,
+            &FxHashSet::default()
+        )
+        .is_empty()
+    );
 }
 
 #[test]
@@ -664,7 +766,12 @@ fn tables_reached_only_through_others_are_found() {
         .collect();
     bodies[0].insert(0, set(1, Expr::number(TABLE - 8)));
     bodies.push(returned());
-    let recovered = recover(&blocks_of(bodies), &program, START..TABLE);
+    let recovered = recover(
+        &blocks_of(bodies),
+        &program,
+        START..TABLE,
+        &FxHashSet::default(),
+    );
     let targets: Vec<u64> = recovered.iter().flat_map(Recovered::targets).collect();
     assert_eq!(targets, (0..count).map(next).collect::<Vec<_>>());
 }
@@ -721,7 +828,7 @@ fn an_index_overwritten_on_the_way_to_the_jump_is_read_before() {
         ),
         Stmt::jump(Expr::reg(2, 64)),
     ]]);
-    let recovered = recover(&blocks, &table_of(6), START..TABLE);
+    let recovered = recover(&blocks, &table_of(6), START..TABLE, &FxHashSet::default());
     assert_eq!(recovered[0].cases.len(), 4);
     assert!(!recovered[0].estimated);
     assert_eq!(recovered[0].read_at, Some(2));
@@ -770,6 +877,14 @@ fn a_table_address_kept_in_a_frame_slot_is_read_only_where_every_path_stores_it(
             jump(),
         ]
     };
+    let given = |offset: u64| {
+        let mut bodies = on_entry(set(7, slot(offset)));
+        bodies[1].push(Stmt::from(Call::to(
+            START + 0x80,
+            vlk_types::types::Convention::SysV,
+        )));
+        bodies
+    };
     for (name, bodies, found) in [
         ("stored on entry", on_entry(set(5, Expr::number(1))), true),
         (
@@ -793,6 +908,9 @@ fn a_table_address_kept_in_a_frame_slot_is_read_only_where_every_path_stores_it(
             },
             true,
         ),
+        ("a call given the slot", given(0x20), false),
+        ("a call given what lies below it", given(0x10), false),
+        ("a call given what lies above it", given(0x28), true),
         (
             "another word stored on one path",
             on_entry(store(0x20, Expr::reg(5, 64), 8)),
@@ -813,7 +931,12 @@ fn a_table_address_kept_in_a_frame_slot_is_read_only_where_every_path_stores_it(
             false,
         ),
     ] {
-        let recovered = recover(&blocks_of(bodies), &table_of(6), START..TABLE);
+        let recovered = recover(
+            &blocks_of(bodies),
+            &table_of(6),
+            START..TABLE,
+            &FxHashSet::default(),
+        );
         assert_eq!(recovered.len(), usize::from(found), "{name}");
     }
 }
@@ -975,4 +1098,142 @@ fn an_index_from_other_memory_is_read_once() {
     );
     assert_eq!(labels(&table), [0, 1, 2, 3]);
     assert_eq!((table.index, table.read_at), (Expr::reg(0, 64), Some(0)));
+}
+
+/// `lea rcx, [rip + d]` that computes `address`, in the code of `table_of`.
+fn compute(program: &mut vlk_program::program::Program, address: u64) {
+    let site = START + 0x200;
+    let mut lea = vec![0x48, 0x8d, 0x0d];
+    lea.extend_from_slice(&(address.wrapping_sub(site + 7) as u32).to_le_bytes());
+    let mut bytes = program
+        .image()
+        .read_vaddr(START, program.image().sections[0].size)
+        .expect("the code")
+        .to_vec();
+    bytes[0x200..0x207].copy_from_slice(&lea);
+    *program = vlk_program::program::Program::new(Image::from_code(Isa::X86_64, START, bytes));
+}
+
+fn byte_at(register: u16) -> Expr {
+    Expr::Load {
+        addr: Box::new(Expr::reg(register, 64)),
+        width: 1,
+        signed: false,
+    }
+}
+
+#[test]
+fn a_table_ends_where_the_next_begins_when_nothing_checks_its_index() {
+    // r0 = x == 0 ? [r5] : [r6], each a byte; the jump on r0
+    let bodies = || {
+        vec![
+            vec![branch(Cond::Eq, Expr::reg(1, 64), Expr::number(0), 2)],
+            vec![set(0, byte_at(5)), Stmt::branch(START + 24)],
+            vec![set(0, byte_at(6))],
+            vec![through(Expr::reg(0, 64))],
+        ]
+    };
+    let mut program = table_of(300);
+    compute(&mut program, TABLE + 28);
+    let table = only(&program, bodies());
+    assert_eq!(labels(&table), [0, 1, 2, 3, 4, 5, 6]);
+    assert_eq!((table.table, table.estimated), ((TABLE, 28), true));
+}
+
+#[test]
+fn no_entry_is_read_before_the_address_of_the_table() {
+    // r0 = 31, 46 or 59; the jump on r0 - 46
+    let table = only(
+        &table_of(14),
+        vec![
+            vec![
+                set(0, Expr::number(31)),
+                branch(Cond::Eq, Expr::reg(1, 64), Expr::number(0), 3),
+            ],
+            vec![
+                set(0, Expr::number(46)),
+                branch(Cond::Eq, Expr::reg(1, 64), Expr::number(1), 3),
+            ],
+            vec![set(0, Expr::number(59))],
+            vec![through(Expr::bin(
+                BinOp::Sub,
+                Expr::reg(0, 64),
+                Expr::number(46),
+            ))],
+        ],
+    );
+    assert_eq!(
+        table.cases,
+        [(46, case(0)), (47, case(1)), (58, case(12)), (59, case(13))]
+    );
+    assert_eq!(table.index, Expr::reg(0, 64));
+}
+
+/// r3 = the table; loop: goto *(r3 + r3[a byte]), whose cases go on with the loop.
+fn loop_through_a_table() -> Vec<Block> {
+    let mut blocks = blocks_of(vec![
+        vec![set(3, Expr::number(TABLE))],
+        vec![
+            set(0, byte_at(5)),
+            Stmt::jump(Expr::bin(
+                BinOp::Add,
+                Expr::Load {
+                    addr: Box::new(Expr::bin(
+                        BinOp::Add,
+                        Expr::reg(3, 64),
+                        Expr::bin(BinOp::Shl, Expr::reg(0, 64), Expr::number(2)),
+                    )),
+                    width: 4,
+                    signed: true,
+                },
+                Expr::reg(3, 64),
+            )),
+        ],
+    ]);
+    blocks.extend((0..6).map(|position| Block {
+        start: case(position),
+        stmts: vec![Stmt::branch(START + 8)],
+    }));
+    blocks
+}
+
+#[test]
+fn a_table_whose_cases_lead_back_to_its_jump_keeps_its_address() {
+    let mut blocks = loop_through_a_table();
+    // One case computes the address again.
+    blocks[4].stmts.insert(0, set(3, Expr::number(TABLE)));
+    let cases = |blocks: &[Block]| {
+        recover(blocks, &table_of(6), START..TABLE, &FxHashSet::default())
+            .iter()
+            .map(labels)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(cases(&blocks), [[0, 1, 2, 3, 4, 5]]);
+    blocks[4].stmts[0] = set(3, Expr::reg(7, 64));
+    assert!(cases(&blocks).is_empty());
+}
+
+#[test]
+fn a_table_ends_at_an_entry_that_leads_between_two_instructions() {
+    let mut starts = FxHashSet::default();
+    let lift = |starts: &FxHashSet<u64>| {
+        let mut blocks = blocks_of(vec![vec![set(0, byte_at(5)), through(Expr::reg(0, 64))]]);
+        let mut begun: Vec<u64> = starts.iter().copied().collect();
+        begun.retain(|start| *start != case(3));
+        begun.sort_unstable();
+        blocks.extend(begun.into_iter().map(|start| Block {
+            start,
+            stmts: returned(),
+        }));
+        Ok::<_, ()>(blocks)
+    };
+    let blocks = lift(&starts).expect("it lifts");
+    let (_, tables) =
+        super::super::lifted::tables_of(&table_of(6), START..TABLE, &mut starts, blocks, lift)
+            .expect("it lifts");
+    let [table] = &tables[..] else {
+        panic!("{tables:?}");
+    };
+    assert_eq!((labels(table), table.estimated), (vec![0, 1, 2], true));
+    assert_eq!(starts, (0..3).map(case).collect());
 }

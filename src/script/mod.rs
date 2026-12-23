@@ -31,7 +31,7 @@ pub struct Engine {
     unopened: Rc<Cell<Option<Error>>>,
     /// What the script running now has printed.
     log: Rc<RefCell<Log>>,
-    /// The functions given to scripts as code.
+    /// The functions given to the script running now as code.
     printed: Rc<RefCell<crate::render::Printed>>,
 }
 
@@ -147,6 +147,7 @@ impl Engine {
     ) -> Outcome {
         self.log.take();
         self.unopened.take();
+        self.printed.take();
         let deadline = timeout.map(|timeout| Instant::now() + timeout);
         self.deadline.set(deadline);
         let mut outcome = context.with(|ctx| self.evaluate(&ctx, code, structured));

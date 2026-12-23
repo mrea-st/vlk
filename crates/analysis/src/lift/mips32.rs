@@ -22,7 +22,7 @@ use super::Machine;
 use super::calls::{self, links_only};
 use super::constants::{Known, Rules};
 use super::machine::exclusive;
-use super::registers::{self, WORD, is_frame_address, low, offset_by};
+use super::registers::{self, WORD, low, offset_by};
 use steps::written_register;
 use vlk_arch::arch::mips32::{F0, F1, FLAG0, FP, GP, HI, LO, RA, SP, THREAD, slot};
 use vlk_arch::arch::mips64;
@@ -42,8 +42,8 @@ pub(super) struct Step {
     instruction: Instruction,
     /// The delay slot of a transfer, lifted before the transfer leaves.
     slot: Option<Instruction>,
-    /// For the delay slot of a branch that skips it when not taken: where
-    /// the branch goes once the slot has run.
+    /// For a delay slot that is a step of its own, as that of a branch that
+    /// skips it when not taken: where the code goes on once it has run.
     then: Option<u64>,
     unaligned: bool,
     /// The pairs of float registers, a bit each, that the code uses for
@@ -66,22 +66,12 @@ pub(super) struct Lifter<'a> {
     /// each holds 32 bits.
     paired: bool,
     shared_pairs: u16,
-    /// What the block has left in the low two bits of the float control
-    /// register, which say how a conversion rounds.
-    control: Control,
-    /// The low two bits a register is known to hold where its whole value
-    /// is not, as after `ori` with 3.
-    ends: [Option<u8>; 32],
     /// The registers this block set to the stack or frame pointer plus an
     /// offset, so that a sum taken from one is that pointer's too.
     frame: [Option<(u8, i64)>; 32],
     /// The register that held the divisor of the last division, while it
     /// still does.
     divisor: Option<u8>,
-}
-
-fn apply(op: Operation, args: Vec<Expr>) -> Expr {
-    Expr::Apply { op, args }
 }
 
 fn sign_extend(value: Expr) -> Expr {
@@ -96,15 +86,6 @@ fn precision(double: bool) -> Precision {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Control {
-    Unwritten,
-    /// Written with these two bits: 0 to the nearest, 1 toward zero, 2 up,
-    /// 3 down.
-    Rounds(u8),
-    Unknown,
-}
-
 impl<'a> Lifter<'a> {
     pub(super) fn new(program: &'a vlk_program::program::Program, start: u64) -> Self {
         let image = program.image();
@@ -117,8 +98,6 @@ impl<'a> Lifter<'a> {
             wide: image.isa == vlk_base::target::Isa::Mips64,
             paired: image.isa == vlk_base::target::Isa::Mips32 && !image.mips.wide_floats,
             shared_pairs: u16::MAX,
-            control: Control::Unwritten,
-            ends: [None; 32],
             frame: [None; 32],
             divisor: None,
         }
@@ -133,6 +112,12 @@ impl<'a> Lifter<'a> {
         }
     }
 
+    /// A register's value as an operand of a comparison, a right shift or a
+    /// division: on MIPS32 its 32 bits, sp and fp included.
+    fn operand(&self, register: u8) -> Expr {
+        registers::operand(self.image.isa, self.read(register))
+    }
+
     /// What a word instruction leaves of a 32-bit result: on MIPS64 its
     /// sign extension.
     fn word(&self, value: Expr) -> Expr {
@@ -144,7 +129,7 @@ impl<'a> Lifter<'a> {
         if self.wide {
             low(self.read(register))
         } else {
-            self.read(register)
+            self.operand(register)
         }
     }
 
@@ -196,7 +181,6 @@ impl<'a> Lifter<'a> {
     /// 32 bits unless it is a frame address: one the stack or frame pointer
     /// gives itself or the other, or `frame` says.
     fn write_value(&mut self, register: u8, value: Expr, frame: bool) {
-        self.ends[usize::from(register & 31)] = None;
         self.frame[usize::from(register & 31)] = None;
         self.divisor.take_if(|divisor| *divisor == register);
         if matches!(slot(register), Some(SP | FP)) {
@@ -209,12 +193,11 @@ impl<'a> Lifter<'a> {
         let Some(index) = slot(register) else {
             return;
         };
-        if self.wide {
-            self.assign_slot(index, value);
-            return;
-        }
-        let frame = frame || is_frame_address(self.image.isa, index, &value);
-        let value = if frame { value } else { low(value) };
+        let value = if frame {
+            value
+        } else {
+            registers::kept(self.image.isa, index, value)
+        };
         self.assign_slot(index, value);
     }
 
@@ -242,16 +225,7 @@ impl<'a> Lifter<'a> {
         });
     }
 
-    fn ends(&self, register: u8) -> Option<u8> {
-        if register == 0 {
-            return Some(0);
-        }
-        self.ends[usize::from(register)]
-    }
-
     fn forget(&mut self) {
-        self.control = Control::Unwritten;
-        self.ends = [None; 32];
         self.frame = [None; 32];
         self.divisor = None;
     }
@@ -290,6 +264,7 @@ impl<'a> Lifter<'a> {
 
     fn alu(&self, op: Alu, a: Expr, b: Expr) -> Expr {
         let ones = if self.wide { u64::MAX } else { WORD };
+        let operand = |value| registers::operand(self.image.isa, value);
         match op {
             Alu::Add => Expr::bin(BinOp::Add, a, b),
             Alu::Sub => Expr::bin(BinOp::Sub, a, b),
@@ -297,15 +272,15 @@ impl<'a> Lifter<'a> {
             Alu::Or => Expr::bin(BinOp::Or, a, b),
             Alu::Xor => Expr::bin(BinOp::Xor, a, b),
             Alu::Nor => Expr::bin(BinOp::Xor, Expr::bin(BinOp::Or, a, b), Expr::number(ones)),
-            Alu::Less => Expr::truth(Cond::Lt, a, b),
+            Alu::Less => Expr::truth(Cond::Lt, operand(a), operand(b)),
             // Below zero's other side, or below one: a test for zero.
             Alu::LessUnsigned if a == Expr::number(0) => Expr::truth(Cond::Ne, b, a),
             Alu::LessUnsigned if b == Expr::number(1) => Expr::truth(Cond::Eq, a, Expr::number(0)),
-            Alu::LessUnsigned => Expr::truth(Cond::Cc, a, b),
+            Alu::LessUnsigned => Expr::truth(Cond::Cc, operand(a), operand(b)),
             Alu::ShiftLeft => Expr::bin(BinOp::Shl, a, b),
-            Alu::ShiftRight => Expr::bin(BinOp::Shr, a, b),
-            Alu::ShiftRightArithmetic => Expr::bin(BinOp::Sar, a, b),
-            Alu::Rotate => super::rotate(a, b, 32, true),
+            Alu::ShiftRight => Expr::bin(BinOp::Shr, operand(a), b),
+            Alu::ShiftRightArithmetic => Expr::bin(BinOp::Sar, operand(a), b),
+            Alu::Rotate => super::rotate(operand(a), b, 32, true),
         }
     }
 
@@ -479,29 +454,13 @@ impl<'a> Lifter<'a> {
                     self.alu(alu, self.read(rs), self.read(rt))
                 };
                 self.write(rd, value);
-                if matches!(alu, Alu::Add | Alu::Or) && rt == 0 {
-                    self.ends[usize::from(rd)] = self.ends(rs).filter(|_| rd != 0);
-                }
             }
             Op::Immediate(alu) => {
-                let ends = self.ends(rs);
-                let set = (imm & 3) as u8;
-                let ends = match alu {
-                    Alu::Or if set == 3 => Some(3),
-                    Alu::And if set == 0 => Some(0),
-                    Alu::Or => ends.map(|ends| ends | set),
-                    Alu::And => ends.map(|ends| ends & set),
-                    Alu::Xor => ends.map(|ends| ends ^ set),
-                    Alu::Add => ends.map(|ends| (ends + set) & 3),
-                    _ => None,
-                }
-                .filter(|_| rt != 0);
                 if !self.wide
                     && alu == Alu::Add
                     && let Some((base, offset)) = self.stack_address(rt, rs)
                 {
                     self.write_frame(rt, (base, offset.wrapping_add(imm)));
-                    self.ends[usize::from(rt)] = ends;
                     return;
                 }
                 let value = if self.wide {
@@ -526,7 +485,6 @@ impl<'a> Lifter<'a> {
                     }
                 };
                 self.write(rt, value);
-                self.ends[usize::from(rt)] = ends;
             }
             Op::Shift(alu) => {
                 let value = self.word_shift(alu, rt, Expr::number(imm as u64));
@@ -549,24 +507,14 @@ impl<'a> Lifter<'a> {
                     }
                 };
                 self.write(rd, value);
-                if alu == Alu::Add && rt == 0 {
-                    self.ends[usize::from(rd)] = self.ends(rs).filter(|_| rd != 0);
-                }
             }
-            Op::DoubleImmediate => {
-                let ends = self
-                    .ends(rs)
-                    .map(|ends| (ends + (imm & 3) as u8) & 3)
-                    .filter(|_| rt != 0);
-                match (slot(rs), self.frame_offset(rs)) {
-                    (_, Some((base, offset))) => {
-                        self.write_frame(rt, (base, offset.wrapping_add(imm)));
-                    }
-                    (None, _) => self.write(rt, Expr::number(imm as u64)),
-                    (Some(_), None) => self.write(rt, offset_by(self.read(rs), imm)),
+            Op::DoubleImmediate => match (slot(rs), self.frame_offset(rs)) {
+                (_, Some((base, offset))) => {
+                    self.write_frame(rt, (base, offset.wrapping_add(imm)));
                 }
-                self.ends[usize::from(rt)] = ends;
-            }
+                (None, _) => self.write(rt, Expr::number(imm as u64)),
+                (Some(_), None) => self.write(rt, offset_by(self.read(rs), imm)),
+            },
             Op::DoubleShift(alu) => {
                 let value = match alu {
                     Alu::Rotate => super::rotate(self.read(rt), Expr::number(imm as u64), 64, true),
@@ -576,7 +524,6 @@ impl<'a> Lifter<'a> {
             }
             Op::Lui => {
                 self.write(rt, self.word(Expr::number(imm as u64)));
-                self.ends[usize::from(rt)] = (rt != 0).then_some(0);
             }
             Op::Multiply { .. }
             | Op::MultiplyAdd { .. }
@@ -643,7 +590,8 @@ impl<'a> Lifter<'a> {
                 _ => Ordering::SeqCst,
             }),
             Op::Hint(_) => {}
-            // Only a trap in a delay slot is lifted here, where no block can end.
+            // A trap or a transfer comes here only from a delay slot, where no block
+            // can end.
             Op::Trap { .. } => {
                 if !self.guards_division(instruction) {
                     self.unsupported(instruction, pc, Some(Vec::new()));
@@ -661,7 +609,7 @@ impl<'a> Lifter<'a> {
             | Op::FloatBitBranch { .. }
             | Op::CompactBranch { .. }
             | Op::CompactJump { .. }
-            | Op::JumpIndexed { .. } => {}
+            | Op::JumpIndexed { .. } => self.unsupported(instruction, pc, Some(Vec::new())),
             Op::AddPc { .. }
             | Op::LoadPc { .. }
             | Op::AddUpper { .. }
@@ -671,7 +619,13 @@ impl<'a> Lifter<'a> {
             | Op::Quotient { .. }
             | Op::Align { .. }
             | Op::BitSwap { .. } => self.release6(instruction, pc),
-            _ => self.float(instruction, pc),
+            _ => {
+                let from = self.out.stmts.len();
+                self.float(instruction, pc);
+                if let Some(writes) = self.out.take_unrounded(from) {
+                    self.unsupported(instruction, pc, Some(writes));
+                }
+            }
         }
     }
 
@@ -874,15 +828,9 @@ impl<'a> Lifter<'a> {
                 );
             }
             Op::Store { bytes } => {
-                let value = self.read(rt);
-                self.out.stmts.push(Stmt::store(
-                    self.address(rs, imm),
-                    match slot(rt) {
-                        Some(index @ (SP | FP)) if !self.wide => Expr::reg(index, 32),
-                        _ => value,
-                    },
-                    bytes,
-                ));
+                self.out
+                    .stmts
+                    .push(Stmt::store(self.address(rs, imm), self.operand(rt), bytes));
             }
             // The two halves of an unaligned access, matched as a pair by
             // the decoder: the right half names the address.
@@ -897,7 +845,7 @@ impl<'a> Lifter<'a> {
             Op::StoreRight { double } if unaligned => {
                 self.out.stmts.push(Stmt::store(
                     self.address(rs, imm),
-                    self.read(rt),
+                    self.operand(rt),
                     if double { 8 } else { 4 },
                 ));
             }
@@ -911,7 +859,7 @@ impl<'a> Lifter<'a> {
                 let output = vlk_ir::ir::temporaries::MIPS_OUTPUT;
                 let load = matches!(op, Op::LoadLinked { .. });
                 let address = self.address(rs, imm);
-                let stored = (!load).then(|| self.read(rt));
+                let stored = (!load).then(|| self.operand(rt));
                 let width = if double { 8 } else { 4 };
                 self.out
                     .stmts
@@ -988,6 +936,7 @@ impl<'a> Lifter<'a> {
             ..
         } = *instruction;
         let (ft, fs, fd) = (i64::from(rt), i64::from(rd), imm);
+        let apply = |op, args| Expr::apply(self.out.rounded(op), args);
         match op {
             Op::FloatArithmetic { op, double } => {
                 let p = precision(double);
@@ -1068,18 +1017,6 @@ impl<'a> Lifter<'a> {
                     }
                 };
                 self.write_float(fd, to, value);
-            }
-            // After a write of the control register whose low bits are
-            // not known the rounding is not known here.
-            Op::FloatToWord {
-                rounding: Rounding::Current,
-                ..
-            }
-            | Op::FloatToLong {
-                rounding: Rounding::Current,
-                ..
-            } if self.control == Control::Unknown => {
-                self.unsupported(instruction, pc, Some(vec![self.float_slot(fd)]));
             }
             Op::FloatToWord { rounding, double } | Op::FloatToLong { rounding, double } => {
                 let long = matches!(op, Op::FloatToLong { .. });
@@ -1205,12 +1142,6 @@ impl<'a> Lifter<'a> {
                     width: 64,
                 };
                 let (inputs, outputs) = if write {
-                    // Register 31 holds the rounding in its low two bits.
-                    // Others share those bits or hold none of them.
-                    self.control = match self.ends(rt) {
-                        Some(ends) if rd == 31 => Control::Rounds(ends),
-                        _ => Control::Unknown,
-                    };
                     (vec![self.read(rt)], Vec::new())
                 } else {
                     (Vec::new(), vec![output])
@@ -1269,14 +1200,14 @@ impl<'a> Lifter<'a> {
         let operands = || vec![self.read_float(fs, p), self.read_float(ft, p)];
         let mut terms = Vec::new();
         if condition & 6 == 6 {
-            terms.push(apply(Operation::FloatLessEqual(p), operands()));
+            terms.push(Expr::apply(Operation::FloatLessEqual(p), operands()));
         } else if condition & 4 != 0 {
-            terms.push(apply(Operation::FloatLess(p), operands()));
+            terms.push(Expr::apply(Operation::FloatLess(p), operands()));
         } else if condition & 2 != 0 {
-            terms.push(apply(Operation::FloatEqual(p), operands()));
+            terms.push(Expr::apply(Operation::FloatEqual(p), operands()));
         }
         if condition & 1 != 0 {
-            terms.push(apply(Operation::FloatUnordered(p), operands()));
+            terms.push(Expr::apply(Operation::FloatUnordered(p), operands()));
         }
         terms
             .into_iter()
@@ -1284,18 +1215,14 @@ impl<'a> Lifter<'a> {
             .unwrap_or(Expr::number(0))
     }
 
-    /// How a conversion that names `rounding` rounds. A control register
-    /// the block has not written is taken to hold its default.
+    /// How a conversion that names `rounding` rounds.
     fn rounding(&self, rounding: Rounding) -> vlk_ir::ir::Rounding {
-        match (rounding, self.control) {
-            (Rounding::Zero, _) | (Rounding::Current, Control::Rounds(1)) => {
-                vlk_ir::ir::Rounding::TowardZero
-            }
-            (Rounding::Up, _) | (Rounding::Current, Control::Rounds(2)) => vlk_ir::ir::Rounding::Up,
-            (Rounding::Down, _) | (Rounding::Current, Control::Rounds(3)) => {
-                vlk_ir::ir::Rounding::Down
-            }
-            (Rounding::Nearest | Rounding::Current, _) => vlk_ir::ir::Rounding::NearestEven,
+        match rounding {
+            Rounding::Zero => vlk_ir::ir::Rounding::TowardZero,
+            Rounding::Up => vlk_ir::ir::Rounding::Up,
+            Rounding::Down => vlk_ir::ir::Rounding::Down,
+            Rounding::Nearest => vlk_ir::ir::Rounding::NearestEven,
+            Rounding::Current => self.out.current_rounding(),
         }
     }
 
@@ -1359,7 +1286,8 @@ impl<'a> Lifter<'a> {
     }
 
     /// Returns whether it ends the block.
-    fn trap(&mut self, instruction: &Instruction, pc: u64) -> bool {
+    fn trap(&mut self, step: &Step, pc: u64) -> bool {
+        let instruction = &step.instruction;
         let Op::Trap { test, immediate } = instruction.op else {
             unreachable!("a trap")
         };
@@ -1382,11 +1310,11 @@ impl<'a> Lifter<'a> {
             let mask = if self.wide { u64::MAX } else { WORD };
             Expr::number(instruction.imm as u64 & mask)
         } else {
-            self.read(instruction.rt)
+            self.operand(instruction.rt)
         };
-        let test = (cond, self.read(instruction.rs), compared);
-        self.out
-            .when(pc, pc.wrapping_add(4), test, vec![Stmt::trap()]);
+        let test = (cond, self.operand(instruction.rs), compared);
+        let next = step.then.unwrap_or(pc.wrapping_add(4));
+        self.out.when(pc, next, test, vec![Stmt::trap()]);
         true
     }
 
@@ -1423,8 +1351,8 @@ impl<'a> Lifter<'a> {
             return true;
         };
         let (cond, rhs) = match test {
-            Branch::Equal => (Cond::Eq, self.read(rt)),
-            Branch::NotEqual => (Cond::Ne, self.read(rt)),
+            Branch::Equal => (Cond::Eq, self.operand(rt)),
+            Branch::NotEqual => (Cond::Ne, self.operand(rt)),
             Branch::LessEqualZero => (Cond::Le, Expr::number(0)),
             Branch::GreaterZero => (Cond::Gt, Expr::number(0)),
             Branch::LessZero => (Cond::Lt, Expr::number(0)),
@@ -1441,21 +1369,29 @@ impl<'a> Lifter<'a> {
             self.write(31, Expr::address(next));
         }
         if likely && link && !always {
-            let test = (cond, self.read(rs), rhs);
+            let test = (cond, self.operand(rs), rhs);
             let from = self.out.stmts.len();
             self.delay_slot(step, pc);
             return self.call_when(pc, next, test, from, target);
         }
-        if likely && !link {
+        if likely && step.slot.is_some() && !always {
+            let test = (cond, self.operand(rs), rhs);
+            self.branch_when(step, pc, test, target);
+            return true;
+        }
+        if likely && step.slot.is_none() {
             // The slot runs only when the branch is taken: leave
             // for the instruction past it otherwise. The slot is
             // the next step, which then goes to the target.
             self.out
                 .stmts
-                .push(Stmt::brif(cond.invert(), self.read(rs), rhs, next));
+                .push(Stmt::brif(cond.invert(), self.operand(rs), rhs, next));
             return true;
         }
-        let [lhs, rhs] = self.held([(rs, self.read(rs)), (compared, rhs)], step.slot.as_ref());
+        let [lhs, rhs] = self.held(
+            [(rs, self.operand(rs)), (compared, rhs)],
+            step.slot.as_ref(),
+        );
         self.delay_slot(step, pc);
         if link && !always {
             let from = self.out.stmts.len();
@@ -1475,6 +1411,15 @@ impl<'a> Lifter<'a> {
         true
     }
 
+    /// Runs the delay slot and goes to `target`, both only when `test` holds.
+    fn branch_when(&mut self, step: &Step, pc: u64, test: (Cond, Expr, Expr), target: u64) {
+        let from = self.out.stmts.len();
+        self.delay_slot(step, pc);
+        let mut stmts = self.out.stmts.split_off(from);
+        stmts.push(Stmt::branch(target));
+        self.out.when(pc, pc.wrapping_add(8), test, stmts);
+    }
+
     fn float_branch(&mut self, step: &Step, pc: u64) {
         let Op::FloatBranch { set, likely, flag } = step.instruction.op else {
             unreachable!("a float branch")
@@ -1482,6 +1427,12 @@ impl<'a> Lifter<'a> {
         let Some(target) = text::target(&step.instruction, pc) else {
             return;
         };
+        if likely && step.slot.is_some() {
+            let cond = if set { Cond::Ne } else { Cond::Eq };
+            let test = (cond, self.flag(flag), Expr::number(0));
+            self.branch_when(step, pc, test, target);
+            return;
+        }
         if likely {
             self.out.stmts.push(Stmt::brif(
                 if set { Cond::Eq } else { Cond::Ne },
@@ -1515,11 +1466,17 @@ impl<'a> Lifter<'a> {
     /// A jump or call to the address the instruction names. Returns
     /// whether it ends the block.
     fn jump(&mut self, step: &Step, pc: u64, link: bool) -> bool {
-        let target = text::target(&step.instruction, pc);
         if link {
-            self.write(31, Expr::number(pc.wrapping_add(8)));
+            self.write(31, Expr::address(pc.wrapping_add(8)));
         }
         self.delay_slot(step, pc);
+        self.direct_jump(&step.instruction, pc, link, pc.wrapping_add(8))
+    }
+
+    /// Goes to the address the instruction names, or calls it to return to `next`.
+    /// Returns whether it ends the block.
+    fn direct_jump(&mut self, instruction: &Instruction, pc: u64, link: bool, next: u64) -> bool {
+        let target = text::target(instruction, pc);
         // In an object file, a symbol another module defines is
         // reached through the entry that stands for it.
         let outside = self.image.outside_calls.get(&pc).map(|slot| Expr::Load {
@@ -1533,7 +1490,7 @@ impl<'a> Lifter<'a> {
                 false
             }
             (true, None) => {
-                if !target.is_some_and(|to| links_only(self.image, to, pc.wrapping_add(8))) {
+                if !target.is_some_and(|to| links_only(self.image, to, next)) {
                     self.call(target, None);
                 }
                 false
@@ -1545,7 +1502,7 @@ impl<'a> Lifter<'a> {
             (false, None) => {
                 match target {
                     Some(target) => self.out.stmts.push(Stmt::branch(target)),
-                    None => self.unsupported(&step.instruction, pc, None),
+                    None => self.unsupported(instruction, pc, None),
                 }
                 true
             }
@@ -1598,7 +1555,7 @@ impl<'a> Lifter<'a> {
                 self.out.stmts.push(Stmt::trap());
                 true
             }
-            Op::Trap { .. } => self.trap(&step.instruction, pc),
+            Op::Trap { .. } => self.trap(step, pc),
             _ => {
                 self.plain(&step.instruction, pc, step.unaligned);
                 false
@@ -1631,7 +1588,11 @@ impl Machine for Lifter<'_> {
                 link: false,
                 ..
             }
-            | Op::FloatBranch { likely: true, .. } => Some(pc.wrapping_add(8)),
+            | Op::FloatBranch { likely: true, .. }
+                if step.slot.is_none() =>
+            {
+                Some(pc.wrapping_add(8))
+            }
             Op::Branch { link: false, .. }
             | Op::FloatBranch { .. }
             | Op::FloatBitBranch { .. }
@@ -1647,11 +1608,8 @@ impl Machine for Lifter<'_> {
     }
 
     fn finish(&self, blocks: &mut Vec<vlk_ir::ir::Block>) {
-        super::exclusive_loops::recover(
-            blocks,
-            vlk_ir::ir::temporaries::EXCLUSIVE_OBSERVED,
-            vlk_arch::arch::pointer_bytes(self.image.isa),
-        );
+        let observed = vlk_ir::ir::temporaries::EXCLUSIVE_OBSERVED;
+        super::exclusive_loops::recover(blocks, observed, self.image.isa);
     }
 
     fn rules(&self) -> Rules {
@@ -1679,6 +1637,7 @@ impl Machine for Lifter<'_> {
             fixed: &[GP],
             frame: &[SP, FP],
             saved: &[],
+            stored_by_calls: None,
             folds: true,
             calls_through_registers: true,
         }

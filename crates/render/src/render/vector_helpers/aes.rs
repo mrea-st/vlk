@@ -1,7 +1,8 @@
 use vlk_ir::ir::{AesRound, Operation};
 
 pub(super) fn definition(round: AesRound, high: bool) -> String {
-    let name = super::name(Operation::Aes { round, high });
+    let op = Operation::Aes { round, high };
+    let (name, result) = (super::name(op), super::result(op));
     let guard = name.to_uppercase();
     let decrypt = matches!(
         round,
@@ -44,7 +45,7 @@ static inline uint8_t vlk_aes_inverse(uint8_t x) {{
 #define {guard}
 static inline uint8_t vlk_aes_multiply(uint8_t a, uint8_t b);
 static inline uint8_t vlk_aes_inverse(uint8_t x);
-static inline uint64_t {name}(uint64_t a, uint64_t b, uint64_t c, uint64_t d) {{
+static inline {result} {name}(uint64_t a, uint64_t b, uint64_t c, uint64_t d) {{
     uint8_t bytes[16], shifted[16], result[16];
     const uint8_t matrix[4][4] = {{{matrix}}};
     for (unsigned i = 0; i < 16; ++i) bytes[i] = (uint8_t)((i < 8 ? a : b) >> ((i % 8) * 8));

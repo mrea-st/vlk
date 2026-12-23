@@ -2,7 +2,7 @@
 //! values that take each way through them are known exactly, and make the switch again.
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use vlk_ir::ir::cfg::{Cfg, end_of_jumps};
+use vlk_ir::ir::cfg::{Cfg, JumpEnds};
 use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Stmt, StmtKind};
 
@@ -186,7 +186,15 @@ fn arriving(ir: &FunctionIr, graph: &Cfg, head: usize, first: &Test) -> Values {
     }
 }
 
-fn chain(ir: &FunctionIr, graph: &Cfg, head: usize) -> Option<ChainSwitch> {
+/// The switch for the compares from `head` on. The blocks no switch can begin at, because
+/// their compares lead to no more than two places, are added to `plain`.
+fn chain(
+    ir: &FunctionIr,
+    graph: &Cfg,
+    ends: &JumpEnds,
+    head: usize,
+    plain: &mut [bool],
+) -> Option<ChainSwitch> {
     let first = test(ir, head)?;
     let known = arriving(ir, graph, head, &first);
     let mut tests = Vec::new();
@@ -219,12 +227,18 @@ fn chain(ir: &FunctionIr, graph: &Cfg, head: usize) -> Option<ChainSwitch> {
             pending.push((next.otherwise, intersection(&values, &next.failing)));
             continue;
         }
-        let start = end_of_jumps(&ir.blocks, &graph.index, start);
+        let start = ends.of(start);
         let leaf = *leaf_of.entry(start).or_insert_with(|| {
             leaves.push((start, Vec::new()));
             leaves.len() - 1
         });
         leaves[leaf].1.extend(values);
+    }
+    if leaves.len() <= 2 && tests.len() < CASES {
+        for test in tests {
+            plain[test] = true;
+        }
+        return None;
     }
     let default = leaves
         .iter()
@@ -381,14 +395,16 @@ pub(super) fn chains(ir: &FunctionIr) -> Vec<ChainSwitch> {
             });
         arms.len() == 3 && places.count() > 1
     };
+    let ends = JumpEnds::new(&ir.blocks, &graph.index);
     let mut taken = vec![false; ir.blocks.len()];
+    let mut plain = vec![false; ir.blocks.len()];
     let mut found = Vec::new();
     // A compare comes before those it leads to.
     for head in graph.order().iter().copied() {
-        if taken[head] {
+        if taken[head] || plain[head] {
             continue;
         }
-        if let Some(chain) = chain(ir, &graph, head)
+        if let Some(chain) = chain(ir, &graph, &ends, head, &mut plain)
             .filter(|chain| !leaves_loop(chain) && !runs_on(chain) && !parts(chain))
         {
             for test in &chain.tests {

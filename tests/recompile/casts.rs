@@ -668,7 +668,7 @@ fn address_integer_spills_keep_pointer_offsets_and_integer_reads() {
                     .any(|line| line.trim_start().starts_with("uint64_t *")),
                 "{code}"
             );
-            assert!(!code.contains("(uint64_t *)"), "{code}");
+            assert!(!code.contains("*(uint64_t *)"), "{code}");
             candidates.push(candidate);
         }
     }

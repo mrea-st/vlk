@@ -184,6 +184,48 @@ fn the_addresses_relocations_put_into_code_are_known() {
 }
 
 #[test]
+fn the_table_made_for_an_object_holds_addresses() {
+    use object::write::{Object, Relocation, StandardSection};
+    let mut object = Object::new(
+        object::BinaryFormat::Elf,
+        object::Architecture::X86_64,
+        Endianness::Little,
+    );
+    let text = object.section_id(StandardSection::Text);
+    // mov rdi, [rip + text@GOTPCREL]; ret
+    object.append_section_data(text, &[0x48, 0x8b, 0x3d, 0, 0, 0, 0, 0xc3], 4);
+    let symbol = object.section_symbol(text);
+    let flags = object::RelocationFlags::Elf {
+        r_type: object::elf::R_X86_64_REX_GOTPCRELX,
+    };
+    object
+        .add_relocation(
+            text,
+            Relocation {
+                offset: 3,
+                symbol,
+                addend: -4,
+                flags,
+            },
+        )
+        .expect("relocation");
+    let path = std::env::temp_dir().join(format!("vlk-entries-{}.o", std::process::id()));
+    std::fs::write(&path, object.write().expect("ELF object")).expect("scratch object");
+    let image = crate::loader::load_file(&path);
+    std::fs::remove_file(&path).expect("remove scratch object");
+    let image = image.expect("parsed ELF object");
+    let [text, table] = [".text", ".got"].map(|name| {
+        image
+            .sections
+            .iter()
+            .find(|section| section.name == name)
+            .expect(name)
+            .vaddr
+    });
+    assert_eq!(image.relocated.addresses, [(table, text)].into());
+}
+
+#[test]
 fn an_address_held_as_a_distance_from_the_table_is_known() {
     use object::write::{Object, Relocation, StandardSection};
     let mut object = Object::new(

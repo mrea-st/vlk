@@ -50,6 +50,41 @@ fn a_wrong_result_and_a_missing_store_are_reported() {
 }
 
 #[test]
+fn a_missing_store_before_a_trap_or_outside_the_region_is_reported() {
+    let scratch = scratch_dir("missing-stores");
+    let fixture = Fixture {
+        name: "missing-stores".into(),
+        convention: Default::default(),
+        entry_registers: Vec::new(),
+        initial_memory: Vec::new(),
+        functions: 1,
+        excluded: BTreeMap::new(),
+        candidates: Vec::new(),
+    };
+    let check = |candidate: &Candidate| {
+        check_batch(&fixture, &[candidate], &scratch, Mode::Memory, &[]).differing
+    };
+    let outside = 0x3200_0000_0000;
+    for (address, last) in [
+        (REGION, Stmt::trap()),
+        (outside, Stmt::trap()),
+        (outside, Stmt::ret(Expr::number(7))),
+    ] {
+        let printed = |stmts: Vec<Stmt>| {
+            printed_candidate(
+                synthetic_ir("stores", Vec::new(), CType::U64, stmts),
+                vec![Vec::new()],
+            )
+        };
+        let mut candidate = printed(vec![sc_store(address, Expr::number(99)), last.clone()]);
+        assert_eq!(check(&candidate), 0, "{}", candidate.code);
+        candidate.code = printed(vec![last]).code;
+        assert_eq!(check(&candidate), 1, "{}", candidate.code);
+    }
+    std::fs::remove_dir_all(scratch).unwrap();
+}
+
+#[test]
 fn timed_out_programs_retry_once() {
     use std::os::unix::fs::PermissionsExt;
     let root = scratch_dir("timeout-retry");

@@ -639,7 +639,7 @@ fn a_word_less_its_quotient_times_the_divisor_is_its_remainder() {
     }
     // The constant of a product whose high bits are a quotient, on either side.
     let (value, magic) = (word(x), Expr::number(0xcccc_cccd));
-    let tenth = raw_bin(BinOp::DivU, value.clone(), Expr::number(10));
+    let tenth = raw_bin(BinOp::DivU, Expr::reg(0, 32), Expr::number(10));
     for product in [
         raw_bin(BinOp::Mul, magic.clone(), value.clone()),
         raw_bin(BinOp::Mul, value, magic),
@@ -1099,8 +1099,7 @@ fn caller_frame_stores_preserve_memory() {
     for isa in [Isa::X86_64, Isa::I386, Isa::AArch64, Isa::Arm32] {
         let sp = vlk_arch::arch::stack_pointer(isa);
         let input = if sp == 0 { 1 } else { 0 };
-        let address =
-            vlk_ir::ir::semantics::mask(u32::from(vlk_arch::arch::pointer_bytes(isa)) * 8);
+        let address = vlk_ir::ir::semantics::mask(u32::from(vlk_arch::arch::pointer_bits(isa)));
         for width in [1, 2, 4, 8] {
             for offset in [0_u64, 8, 32, i64::MAX as u64, u64::MAX] {
                 // The byte right below the stack pointer is the function's own.

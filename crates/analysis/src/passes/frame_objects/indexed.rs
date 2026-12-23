@@ -114,29 +114,34 @@ pub(super) fn extend(
         }
     }
     starts.retain(|index, _| advanced.contains(index) && !invalid.contains(index));
-    for (index, start) in starts {
-        let mut lowest = start;
-        let mut inspect = |addr: &Expr| {
-            if let Some(delta) = frame_slot(addr, 0, index)
-                && let Some(slot) = start.checked_add(delta)
+    if starts.is_empty() {
+        return;
+    }
+    let mut lowest = starts.clone();
+    let mut inspect = |addr: &Expr| {
+        vlk_ir::ir::visit::for_each_expr_read(addr, &mut |index| {
+            if let Some(lowest) = lowest.get_mut(&index)
+                && let Some(delta) = frame_slot(addr, 0, index)
+                && let Some(slot) = starts[&index].checked_add(delta)
             {
-                lowest = lowest.min(slot);
+                *lowest = slot.min(*lowest);
             }
-        };
-        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-            if let StmtKind::Store { addr, .. } = &stmt.kind {
+        });
+    };
+    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        if let StmtKind::Store { addr, .. } = &stmt.kind {
+            inspect(addr);
+        }
+        let mut pending = super::frame_operands(stmt);
+        while let Some(expr) = pending.pop() {
+            if let Expr::Load { addr, .. } = expr {
                 inspect(addr);
             }
-            for operand in super::frame_operands(stmt) {
-                let mut pending = vec![operand];
-                while let Some(expr) = pending.pop() {
-                    if let Expr::Load { addr, .. } = expr {
-                        inspect(addr);
-                    }
-                    pending.extend(vlk_ir::ir::visit::children(expr));
-                }
-            }
+            pending.extend(vlk_ir::ir::visit::children(expr));
         }
+    }
+    for (index, start) in starts {
+        let lowest = lowest[&index];
         if lowest < start {
             for slot in [lowest, start] {
                 accesses.push((

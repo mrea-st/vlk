@@ -49,18 +49,18 @@ pub fn load(
         }
         return input::load_raw(path, raw, scan, restore);
     }
-    load_input(path, read_input(path, member)?, arch, scan, restore)
+    load_input(path, Input::read(path, member)?, arch, scan, restore)
 }
 
-/// Loads what was taken out of the file at `path`.
-fn load_input(
+/// Loads what was taken out of the file at `path`, as [`load`] does.
+pub fn load_input(
     path: &Path,
-    file: InputFile,
+    file: Input,
     arch: Option<Architecture>,
     scan: &dyn Fn(Isa) -> Option<&'static dyn Scan>,
     restore: impl FnOnce(&mut Image) -> bool,
 ) -> Result<Image> {
-    let InputFile {
+    let Input {
         input,
         digest: input_digest,
         packing,
@@ -126,6 +126,7 @@ fn load_input(
         |section, offset, relocation| branch_or_table(&file, bytes, section, offset, relocation),
         &mut relocated,
     );
+    relocated_addresses.extend(&got.places);
     // A MIPS object: its table follows the file's bytes.
     let mips_table = relocate::apply_mips(
         &file,
@@ -245,15 +246,10 @@ fn load_input(
     retain_code_functions(&sections, &mut functions);
     estimate_sizes(&sections, &mut functions);
 
-    let codeview = codeview::read(path, &file, &bases);
-    let in_code = |address: u64| {
-        sections.iter().any(|section| {
-            section.executable && section.vaddr <= address && address - section.vaddr < section.size
-        })
-    };
+    let codeview = codeview::read(path, &file, &bases, &mut unread);
     // A public symbol in code that is no function is a label.
     for symbol in codeview.symbols() {
-        if !symbol.function && !in_code(symbol.address) {
+        if !symbol.function && !in_code(&sections, symbol.address) {
             data_symbols
                 .entry(symbol.address)
                 .or_insert_with(|| symbol.name.clone());
@@ -354,9 +350,7 @@ fn load_input(
     };
 
     for field in loader_relocations(&file) {
-        if image
-            .section_at(field)
-            .is_some_and(|section| section.executable)
+        if image.is_code(field)
             && let Some(bytes) =
                 image.read_vaddr(field, u64::from(vlk_arch::arch::pointer_bytes(image.isa)))
         {
@@ -411,7 +405,8 @@ fn load_input(
     Ok(image)
 }
 
-struct InputFile {
+/// What was taken out of a file to load.
+pub struct Input {
     input: bytes::Bytes,
     digest: [u8; 32],
     packing: Option<packed::Report>,
@@ -429,27 +424,40 @@ struct Fileset {
     scope: Option<usize>,
 }
 
-/// Reads the file at `path`, takes the member out of an archive or a dyld
-/// shared cache and, when it is packed, unpacks it. The digest is of the
-/// file's bytes as read, or for a cache of the image taken out of it.
-fn read_input(path: &Path, member: Option<&str>) -> Result<InputFile> {
-    if dyld_cache::is_cache(path) {
-        let rebuilt = dyld_cache::open(path, member)?;
-        return Ok(InputFile {
-            input: bytes::Bytes::Owned(rebuilt.bytes),
-            digest: rebuilt.digest,
-            packing: None,
-            recovered: None,
-            container: Some(rebuilt.container),
-            outside: rebuilt.outside,
-            fileset: None,
-        });
+impl Input {
+    /// Reads the file at `path`, takes the member out of an archive or a dyld
+    /// shared cache and, when it is packed, unpacks it. The digest is of the
+    /// file's bytes as read, or for a cache of the image taken out of it.
+    pub fn read(path: &Path, member: Option<&str>) -> Result<Self> {
+        if dyld_cache::is_cache(path) {
+            let rebuilt = dyld_cache::open(path, member)?;
+            return Ok(Self {
+                input: bytes::Bytes::Owned(rebuilt.bytes),
+                digest: rebuilt.digest,
+                packing: None,
+                recovered: None,
+                container: Some(rebuilt.container),
+                outside: rebuilt.outside,
+                fileset: None,
+            });
+        }
+        select_input(bytes::Bytes::read(path)?, member)
     }
-    select_input(bytes::Bytes::read(path)?, member)
+
+    /// The name of the slice loading takes for `arch`, when this is a universal
+    /// Mach-O file.
+    #[must_use]
+    pub fn slice_name(&self, arch: Option<Architecture>) -> Option<String> {
+        let (_, slices, offset) = universal::select(&self.input, arch).ok()?;
+        slices
+            .into_iter()
+            .find(|slice| slice.offset == offset)
+            .map(|slice| slice.arch)
+    }
 }
 
 /// Takes the member out of an archive in memory, and unpacks it.
-fn select_input(input: bytes::Bytes, member: Option<&str>) -> Result<InputFile> {
+fn select_input(input: bytes::Bytes, member: Option<&str>) -> Result<Input> {
     let input_digest = input.digest();
     let (input, image4) = match img4::payload(&input)? {
         Some((bytes, container)) => (bytes::Bytes::Owned(bytes), Some(container)),
@@ -474,7 +482,7 @@ fn select_input(input: bytes::Bytes, member: Option<&str>) -> Result<InputFile> 
     } else {
         (input, None, None)
     };
-    Ok(InputFile {
+    Ok(Input {
         input,
         digest: input_digest,
         packing,
@@ -487,7 +495,7 @@ fn select_input(input: bytes::Bytes, member: Option<&str>) -> Result<InputFile> 
 
 /// A kernel collection rebuilt as one image. `member`, the id of one of
 /// its entries, limits listings to that entry.
-fn read_fileset(input: &[u8], digest: [u8; 32], member: Option<&str>) -> Result<InputFile> {
+fn read_fileset(input: &[u8], digest: [u8; 32], member: Option<&str>) -> Result<Input> {
     let rebuilt = macho::fileset::rebuild(input).map_err(Error::KernelCollection)?;
     let modules: Vec<super::Module> = rebuilt
         .entries
@@ -518,7 +526,7 @@ fn read_fileset(input: &[u8], digest: [u8; 32], member: Option<&str>) -> Result<
             (Some(scope), Some(container))
         }
     };
-    Ok(InputFile {
+    Ok(Input {
         input: bytes::Bytes::Owned(rebuilt.bytes),
         digest,
         packing: None,
@@ -533,8 +541,9 @@ fn read_fileset(input: &[u8], digest: [u8; 32], member: Option<&str>) -> Result<
     })
 }
 
-/// Makes a section for each loadable segment of an ELF file, rounded out to
-/// whole pages. Other formats have none.
+/// Makes a section for each loadable segment of an ELF file. A loader maps whole pages, so
+/// it is rounded out to them unless the segment has another place in its page than in that
+/// of the file: then only a copy can put it there. Other formats have none.
 fn elf_load_segments(file: &ObjFile, bytes: &[u8], slice_offset: u64) -> Vec<Section> {
     let mut load_segments = Vec::new();
     if file.format() == object::BinaryFormat::Elf {
@@ -556,10 +565,13 @@ fn elf_load_segments(file: &ObjFile, bytes: &[u8], slice_offset: u64) -> Vec<Sec
             if size > segment.size() {
                 continue;
             }
-            let prefix = start & 4095;
-            let Some(offset) = offset.checked_sub(prefix) else {
-                continue;
+            let paged = offset & 4095 == start & 4095;
+            let (prefix, page_end) = if paged {
+                (start & 4095, page_end)
+            } else {
+                (0, end)
             };
+            let offset = offset - prefix;
             let Some(file_size) = size.checked_add(prefix) else {
                 continue;
             };
@@ -569,7 +581,7 @@ fn elf_load_segments(file: &ObjFile, bytes: &[u8], slice_offset: u64) -> Vec<Sec
             let page_start = start - prefix;
             // BSS clears the file tail; without BSS the remaining file-page bytes
             // are still visible, up to the end of the file.
-            let file_size = if size == segment.size() {
+            let file_size = if paged && size == segment.size() {
                 (bytes.len() as u64)
                     .saturating_sub(offset)
                     .min(page_end - page_start)
@@ -601,10 +613,7 @@ fn file_sections(
     let relocated = read_only_once_relocated(file);
     let mut sections = Vec::new();
     for section in file.sections() {
-        let vaddr = bases
-            .get(&section.index())
-            .copied()
-            .unwrap_or(section.address());
+        let vaddr = relocate::section_base(bases, &section);
         // A damaged header can place a section past the end of the address
         // space; nothing in it is reachable.
         if vaddr.checked_add(section.size()).is_none() {
@@ -663,10 +672,7 @@ fn branch_relocations(
         if !is_executable(section.kind()) {
             continue;
         }
-        let base = bases
-            .get(&section.index())
-            .copied()
-            .unwrap_or(section.address());
+        let base = relocate::section_base(bases, &section);
         for (offset, relocation) in section.relocations() {
             fields.insert(base.wrapping_add(offset));
             if let object::RelocationTarget::Symbol(index) = relocation.target()
@@ -697,7 +703,7 @@ fn branch_relocations(
             // Whether the relocation is of a call or a jump: on x86 the
             // opcode before the field says so below.
             let branch = typed_branch || x86;
-            if symbol.is_undefined() && !branch {
+            if relocate::placed_at_load(&symbol) && !branch {
                 continue;
             }
             let address = if x86 {
@@ -708,7 +714,7 @@ fn branch_relocations(
             } else {
                 base.wrapping_add(offset)
             };
-            let target = if symbol.is_undefined() {
+            let target = if relocate::placed_at_load(&symbol) {
                 let (Some(base), Some(name)) = (outside_base, symbol_name(&symbol)) else {
                     continue;
                 };
@@ -774,7 +780,7 @@ fn externals(
             end.checked_add(0x4000).map(|start| (start, Some(0x3ff0)))
         }
         _ => {
-            let undefined = file.symbols().filter(ObjectSymbol::is_undefined).count() as u64;
+            let undefined = file.symbols().filter(relocate::placed_at_load).count() as u64;
             relocate::end_of_sections(file, bases, 0x1000)
                 .and_then(|end| end.checked_add((undefined * 16).next_multiple_of(0x1000)))
                 .map(|start| (start, None))
@@ -818,7 +824,8 @@ fn branch_or_table(
         return true;
     }
     if matches!(isa, Isa::I386 | Isa::X86_64) {
-        return x86_branch_address(section, 0, offset, bytes).is_some();
+        return relocation.kind() == object::RelocationKind::Relative
+            && x86_branch_address(section, 0, offset, bytes).is_some();
     }
     let object::RelocationFlags::Elf { r_type } = relocation.flags() else {
         return false;
@@ -870,7 +877,7 @@ fn has_branch_type(isa: Isa, file: &ObjFile, relocation: &object::Relocation) ->
             // symbol the object defines; otherwise the first gets the symbol's place.
             object::elf::R_RISCV_CALL | object::elf::R_RISCV_CALL_PLT => {
                 matches!(relocation.target(), object::RelocationTarget::Symbol(index)
-                    if file.symbol_by_index(index).is_ok_and(|symbol| symbol.is_undefined()))
+                    if file.symbol_by_index(index).is_ok_and(|symbol| relocate::placed_at_load(&symbol)))
             }
             _ => false,
         },
@@ -972,13 +979,7 @@ fn arm_modes(
     }
     for sym in file.symbols() {
         let address = relocate::symbol_address(file, &sym, bases);
-        let mode = match sym.name().unwrap_or("").split('.').next().unwrap_or("") {
-            "$a" => Some(ArmMode::Arm),
-            "$t" => Some(ArmMode::Thumb),
-            "$d" => Some(ArmMode::Data),
-            _ => None,
-        };
-        if let Some(mode) = mode {
+        if let Some(mode) = relocate::mapping_mode(&sym) {
             arm_modes.insert(address & !1, mode);
         }
     }
@@ -1007,6 +1008,17 @@ fn global_functions(
         })
         .map(|sym| physical(relocate::symbol_address(file, &sym, bases), arm))
         .collect()
+}
+
+/// The name of the function at a symbol's address. An indirect function's symbol is at the
+/// function that picks it, which compilers name so where they write it themselves.
+fn function_name<'data>(symbol: &impl ObjectSymbol<'data>) -> Option<String> {
+    let name = symbol_name(symbol)?;
+    Some(if relocate::indirect(symbol) {
+        format!("{name}.resolver")
+    } else {
+        name
+    })
 }
 
 fn symbol_functions(
@@ -1038,7 +1050,7 @@ fn symbol_functions(
         add(
             &mut functions,
             physical(relocate::symbol_address(file, &sym, bases), arm),
-            symbol_name(&sym),
+            function_name(&sym),
             (sym.size() > 0).then_some(sym.size()),
             NameSource::Symtab,
         );
@@ -1053,18 +1065,24 @@ fn symbol_functions(
         add(
             &mut functions,
             physical(sym.address(), arm),
-            symbol_name(&sym),
+            function_name(&sym),
             (sym.size() > 0).then_some(sym.size()),
             NameSource::Dynamic,
         );
     }
 
+    let indirect: FxHashSet<&[u8]> = file
+        .dynamic_symbols()
+        .filter(relocate::indirect)
+        .filter_map(|symbol| symbol.name_bytes().ok())
+        .collect();
     if let Ok(exports) = file.exports() {
         for export in limited_exports(exports.into_iter()).flatten() {
             let object::read::ExportTarget::Address { address } = export.target() else {
                 continue;
             };
             let name = match export.name() {
+                object::read::NameOrOrdinal::Name(bytes) if indirect.contains(bytes) => continue,
                 object::read::NameOrOrdinal::Name(bytes) => {
                     Some(String::from_utf8_lossy(bytes).into_owned())
                 }
@@ -1286,10 +1304,7 @@ fn constant_regions(
         let Some((_, file_size)) = section.file_range() else {
             continue;
         };
-        let start = bases
-            .get(&section.index())
-            .copied()
-            .unwrap_or(section.address());
+        let start = relocate::section_base(bases, &section);
         let Some(end) = start.checked_add(file_size.min(section.size())) else {
             continue;
         };
@@ -1485,7 +1500,7 @@ impl Image {
             if !section.executable || plt::is_stub_section(&section.name) {
                 continue;
             }
-            let Some(bytes) = self.read_vaddr(section.vaddr, section.size) else {
+            let Some(bytes) = self.bytes_from(section.vaddr, section.size) else {
                 continue;
             };
             let mut starts = scan.function_starts(self, bytes, section.vaddr);
@@ -1590,6 +1605,14 @@ impl Image {
                 NameSource::Pclntab,
             );
         }
+        if self.go {
+            self.functions.retain(|_, function| {
+                !function
+                    .name
+                    .as_deref()
+                    .is_some_and(crate::loader::go::is_linker_mark)
+            });
+        }
     }
 
     fn add_unwind_functions(&mut self, frames: &[unwind::Frame]) {
@@ -1637,16 +1660,8 @@ impl Image {
         else {
             return;
         };
-        let Some(bytes) = self.read_vaddr(index.vaddr, index.size) else {
+        let Some(bytes) = self.bytes_from(index.vaddr, index.size) else {
             return;
-        };
-        let big = self.byte_order == Some(object::Endianness::Big);
-        let word = |bytes: [u8; 4], big: bool| {
-            if big {
-                u32::from_be_bytes(bytes)
-            } else {
-                u32::from_le_bytes(bytes)
-            }
         };
         let mut starts: Vec<u64> = bytes
             .as_chunks::<8>()
@@ -1654,8 +1669,8 @@ impl Image {
             .iter()
             .enumerate()
             .map(|(entry, bytes)| {
-                let first = [bytes[0], bytes[1], bytes[2], bytes[3]];
-                let offset = i64::from(((word(first, big) << 1) as i32) >> 1);
+                let first = self.value(&bytes[..4]) as u32;
+                let offset = i64::from(((first << 1) as i32) >> 1);
                 (index.vaddr.wrapping_add(entry as u64 * 8)).wrapping_add_signed(offset) & !1
             })
             .filter(|start| {
@@ -1675,7 +1690,7 @@ impl Image {
                         self.section_at(start)
                             .map_or(start, |section| section.vaddr.saturating_add(section.size))
                     });
-                    let code = self.read_vaddr(start, end - start).unwrap_or_default();
+                    let code = self.bytes_from(start, end - start).unwrap_or_default();
                     let (always, _) = discover::arm_instructions(self, code);
                     (always, code.len() / 4)
                 })
@@ -1719,13 +1734,13 @@ impl Image {
 }
 
 fn retain_code_functions(sections: &[Section], functions: &mut BTreeMap<u64, Function>) {
-    functions.retain(|address, _| {
-        sections.iter().any(|section| {
-            section.executable
-                && *address >= section.vaddr
-                && *address < section.vaddr.saturating_add(section.size)
-        })
-    });
+    functions.retain(|address, _| in_code(sections, *address));
+}
+
+fn in_code(sections: &[Section], address: u64) -> bool {
+    sections.iter().any(|section| {
+        section.executable && section.vaddr <= address && address - section.vaddr < section.size
+    })
 }
 
 /// The instruction set of an object-file architecture; `Isa::Unsupported`

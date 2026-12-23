@@ -55,7 +55,7 @@ pub struct Webs {
 
 pub fn webs(ir: &FunctionIr) -> Webs {
     let ssa = vlk::ssa::build(ir).expect("fixture fits SSA value indices");
-    let pointer_bits = vlk::arch::pointer_bytes(ir.isa) * 8;
+    let pointer_bits = vlk::arch::pointer_bits(ir.isa);
     let mut parent: Vec<usize> = (0..ssa.origin.len()).collect();
     let mut needed = FxHashSet::default();
     for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {

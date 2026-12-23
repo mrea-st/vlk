@@ -1,6 +1,6 @@
 use super::{
-    AesRound, BinOp, Call, CallOutput, Expr, ExtendedArithmetic, ExtendedOp, FunctionIr, LaneOp,
-    Limit, Operation, Rounding, Stmt, StmtKind, StringFunction, Unrepresentable, reg_name,
+    AesRound, BinOp, Call, CallOutput, Estimated, Expr, ExtendedArithmetic, ExtendedOp, FunctionIr,
+    LaneOp, Limit, Operation, Rounding, Stmt, StmtKind, StringFunction, Unrepresentable, reg_name,
 };
 use vlk_base::target::Isa;
 use vlk_types::types::{Param, Precision};
@@ -31,19 +31,26 @@ pub(crate) fn lane_op_name(op: LaneOp) -> &'static str {
         LaneOp::Average => "average_lanes_u",
         LaneOp::MulHighSigned => "mul_high_lanes",
         LaneOp::MulHighUnsigned => "mul_high_lanes_u",
+        LaneOp::MulCarryless => "mul_carryless_lanes",
+        LaneOp::MulHighCarryless => "mul_high_carryless_lanes",
         LaneOp::PopCount => "popcount_lanes",
         LaneOp::CountLeadingZeros => "clz_lanes",
     }
 }
 
-fn arithmetic_name(op: ExtendedArithmetic) -> &'static str {
-    match op {
+fn arithmetic_name(op: ExtendedArithmetic) -> String {
+    let name = match op {
         ExtendedArithmetic::Add => "add",
         ExtendedArithmetic::Sub => "sub",
         ExtendedArithmetic::Mul => "mul",
         ExtendedArithmetic::Div => "div",
         ExtendedArithmetic::Sqrt => "sqrt",
-    }
+        ExtendedArithmetic::Round(rounding) => return format!("round{}", rounding_name(rounding)),
+        ExtendedArithmetic::Scale => "scale",
+        ExtendedArithmetic::PartialRemainder { nearest: false } => "partial_remainder",
+        ExtendedArithmetic::PartialRemainder { nearest: true } => "partial_remainder.even",
+    };
+    name.to_owned()
 }
 
 fn rounding_name(rounding: Rounding) -> &'static str {
@@ -180,11 +187,28 @@ pub fn operation_name(op: Operation) -> String {
             ExtendedOp::LessEqual => "extended_less_equal".to_owned(),
             ExtendedOp::Unordered => "extended_unordered".to_owned(),
             ExtendedOp::Relation => "extended_relation".to_owned(),
+            ExtendedOp::RemainderStatus { nearest } => format!(
+                "extended_{}_status",
+                arithmetic_name(ExtendedArithmetic::PartialRemainder { nearest })
+            ),
         },
-        Operation::ReciprocalEstimate { square_root, float } => format!(
+        Operation::FloatScale(precision) => format!("{}_scale", precision_name(precision)),
+        Operation::ReciprocalStep {
+            precision,
+            square_root,
+        } => format!(
+            "{}_reciprocal{}_step",
+            precision_name(precision),
+            if square_root { "_sqrt" } else { "" }
+        ),
+        Operation::ReciprocalEstimate { square_root, of } => format!(
             "reciprocal{}_estimate_{}32",
             if square_root { "_sqrt" } else { "" },
-            if float { "f" } else { "u" }
+            match of {
+                Estimated::Fraction => "u",
+                Estimated::Single { flushed: true } => "f",
+                Estimated::Single { flushed: false } => "gradual_f",
+            }
         ),
         Operation::Lanes(op, bits) => format!("{}{bits}", lane_op_name(op)),
         Operation::InterleaveLow(bits) => format!("interleave_low{bits}"),
@@ -526,19 +550,4 @@ impl FunctionIr {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ir::Cond;
-
-    #[test]
-    fn the_text_shows_the_sign_and_the_width_of_an_operation() {
-        let text = |value: Expr| value.render(Isa::X86_64);
-        let operand = |register| Expr::reg(register, 64);
-        let divided = |op, width| text(Expr::op(op, width, operand(1), operand(2)));
-        assert_ne!(divided(BinOp::DivS, 64), divided(BinOp::DivU, 64));
-        assert_ne!(divided(BinOp::ModS, 64), divided(BinOp::ModU, 64));
-        assert_ne!(divided(BinOp::Sar, 64), divided(BinOp::Sar, 32));
-        let chosen = |width| text(Expr::holds(Cond::Lt, width, operand(1), operand(2)));
-        assert_ne!(chosen(64), chosen(32));
-    }
-}
+mod tests;

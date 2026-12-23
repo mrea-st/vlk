@@ -193,7 +193,7 @@ fn compared(cond: Cond, bits: u32, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>) -> [Pr
         {
             super::signed_constant(*value, bits)
         }
-        _ if bits == u32::from(vlk_arch::arch::pointer_bytes(ctx.isa)) * 8
+        _ if bits == u32::from(vlk_arch::arch::pointer_bits(ctx.isa))
             && vlk_analysis::passes::frame_slots::frame_slot(
                 side,
                 0,
@@ -354,6 +354,27 @@ pub(super) enum Joined {
     Or,
 }
 
+/// The truth value a constant is.
+fn truth(value: &Expr) -> Option<bool> {
+    match value {
+        Expr::Const(value @ (0 | 1), _) => Some(*value == 1),
+        _ => None,
+    }
+}
+
+/// Whether `expr` is a choice [`logic`] prints.
+pub(super) fn is_logic(expr: &Expr) -> bool {
+    let Expr::Select { then, els, .. } = expr else {
+        return false;
+    };
+    match (truth(then), truth(els)) {
+        (Some(then), Some(els)) => then != els,
+        (None, Some(_)) => is_logic(then),
+        (Some(_), None) => is_logic(els),
+        (None, None) => false,
+    }
+}
+
 /// A choice between truth values (one or zero) as `&&` and `||` of its
 /// conditions, negated when `negate` is set; None for any other expression.
 pub(super) fn logic(expr: &Expr, negate: bool, ctx: &Ctx<'_>) -> Option<(String, Joined)> {
@@ -369,10 +390,11 @@ pub(super) fn logic(expr: &Expr, negate: bool, ctx: &Ctx<'_>) -> Option<(String,
     else {
         return None;
     };
-    let truth = |value: &Expr| match value {
-        Expr::Const(value @ (0 | 1), _) => Some((*value == 1) != negate),
-        _ => None,
-    };
+    // Decided before anything is printed: whoever gets nothing prints the condition itself.
+    if !is_logic(expr) {
+        return None;
+    }
+    let truth = |value: &Expr| truth(value).map(|holds| holds != negate);
     // The select's own condition, itself perhaps a truth value against zero.
     let test = |holds: bool| -> (String, Joined) {
         let cond = if holds { *cond } else { cond.invert() };

@@ -981,7 +981,7 @@ fn shared_tail_cases() -> Vec<(&'static str, Vec<Node>)> {
         Node::Stmt(Stmt {
             at: Some(0x40),
             kind: StmtKind::Ret {
-                released: None,
+                instruction: None,
                 value: Expr::Load {
                     addr: Box::new(Expr::reg(3, 64)),
                     width: 8,
@@ -1066,7 +1066,7 @@ fn shared_tails_stay_apart_where_they_differ_or_hold_a_label() {
         Node::Stmt(Stmt {
             at: Some(at),
             kind: StmtKind::Ret {
-                released: None,
+                instruction: None,
                 value: Expr::number(value),
             },
         })
@@ -1176,6 +1176,35 @@ fn a_loop_tested_at_its_end_after_a_guard_is_a_while() {
     super::undo_loop_inversion(&mut after);
     assert!(matches!(after[2], Node::While { .. }), "{after:?}");
     assert_equivalent("guarded", &before, &after, &[(0, &[0, 1, 2, 7, u64::MAX])]);
+}
+
+#[test]
+fn a_loop_a_jump_enters_past_its_start_keeps_its_test() {
+    let labelled = |jump: bool| {
+        let mut nodes = inverted_loop(Expr::reg(0, 64), Expr::reg(0, 64), Vec::new());
+        let looped = nodes.iter_mut().find_map(|node| match node {
+            Node::DoWhile { body, .. } => Some(body),
+            _ => None,
+        });
+        looped.expect("a loop").insert(0, Node::Label(0x40));
+        if jump {
+            nodes.insert(
+                0,
+                Node::If {
+                    cond: Cond::Eq,
+                    width: 64,
+                    lhs: Expr::reg(4, 64),
+                    rhs: Expr::number(0),
+                    then: vec![Node::Stmt(Stmt::branch(0x40))],
+                    els: Vec::new(),
+                    at: None,
+                },
+            );
+        }
+        nodes
+    };
+    assert!(loops_while(labelled(false)));
+    assert!(!loops_while(labelled(true)));
 }
 
 #[test]

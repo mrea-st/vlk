@@ -91,6 +91,15 @@ fn pair(mnemonic: Mnemonic, a: Pair, b: Pair, immediate: u8) -> Option<(Pair, u3
         Aesenclast | Vaesenclast => (aes(AesRound::EncryptLast), 64),
         Aesdec | Vaesdec => (aes(AesRound::Decrypt), 64),
         Aesdeclast | Vaesdeclast => (aes(AesRound::DecryptLast), 64),
+        Pclmulqdq | Vpclmulqdq => {
+            let [x, y] =
+                [(a, 0), (b, 4)].map(|(from, bit)| from[usize::from(immediate >> bit & 1)].clone());
+            let half = |op| lanewise(op, 64, x.clone(), y.clone());
+            (
+                [LaneOp::MulCarryless, LaneOp::MulHighCarryless].map(half),
+                64,
+            )
+        }
         // The bytes of both sources as one, the second's lowest, from the one the
         // immediate names on.
         Palignr | Vpalignr => {

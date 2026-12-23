@@ -44,6 +44,20 @@ fn similarity_index_reuses_analyses_and_discards_interrupted_builds() {
 }
 
 #[test]
+fn a_function_outside_the_chosen_module_is_not_called_missing() {
+    let mut binary = fixture("arm64.o");
+    let all = binary.code_functions();
+    let image = binary.program.image_mut();
+    image.modules = vec![crate::loader::Module {
+        name: "chosen".to_owned(),
+        ranges: std::iter::once(all[1]..all[1] + 1).collect(),
+    }];
+    image.scope = Some(0);
+    let found = binary.similar(all[0], 3, None);
+    assert!(matches!(found, Err(Error::NotCompared(addr)) if addr == all[0]));
+}
+
+#[test]
 fn similarity_index_keeps_candidates_after_one_analysis_fails() {
     let mut binary = fixture("arm64.o");
     let failed = binary.find("pair_sum").unwrap().addr;
@@ -93,6 +107,51 @@ fn exact_names_prefer_definitions_over_linkage_stubs() {
         .functions
         .remove(&definition.addr);
     assert_eq!(binary.find("pair_sum").unwrap().addr, stub.addr);
+}
+
+#[test]
+fn a_name_held_twice_is_listed_and_not_chosen() {
+    let mut binary = fixture("arm64.o");
+    let first = binary.find("pair_sum").unwrap().clone();
+    let second = binary.find("sum3").unwrap().addr;
+    let image = binary.program.image_mut();
+    image.functions.get_mut(&second).unwrap().name = first.name.clone();
+    let name = first.name.as_deref().unwrap();
+    for found in [
+        binary.find(name).map(|function| function.addr),
+        binary.find_address(name),
+        binary.find_code(name),
+    ] {
+        let Err(Error::AmbiguousName { shown, total, .. }) = found else {
+            panic!("{found:?}");
+        };
+        assert_eq!(total, 2);
+        for addr in [first.addr, second] {
+            let addr = format!("({})", crate::addr::format(addr));
+            assert!(shown.iter().any(|text| text.ends_with(&addr)), "{shown:?}");
+        }
+    }
+}
+
+#[test]
+fn code_is_asked_for_by_a_name_that_data_has_too() {
+    let mut binary = fixture("arm64.o");
+    let function = binary.find("pair_sum").unwrap().clone();
+    let name = function.name.as_deref().unwrap();
+    let image = binary.program.image_mut();
+    image.data_symbols.insert(0x10_0000, name.to_owned());
+    assert_eq!(binary.find_code(name).unwrap(), function.addr);
+    assert!(matches!(
+        binary.find_address(name),
+        Err(Error::AmbiguousName { total: 2, .. })
+    ));
+
+    // The slot of an import does not hide the definition of the same name.
+    let image = binary.program.image_mut();
+    image.data_symbols.clear();
+    image.imports.insert(0x10_0000, name.to_owned());
+    assert_eq!(binary.find_code(name).unwrap(), function.addr);
+    assert_eq!(binary.find_address(name).unwrap(), function.addr);
 }
 
 #[test]
@@ -222,15 +281,22 @@ fn single_function_analysis_is_bounded_and_reused() {
 }
 
 #[test]
-fn rust_single_function_skips_unprinted_callee_optimization() {
-    for name in ["rust_probe", "rust_probe_arm64"] {
-        let mut binary = fixture(name);
-        let addr = binary.find("rust_probe::main").unwrap().addr;
-        let code = binary.decompile(addr, None).unwrap();
-        assert!(code.contains("stdio___print("), "{code}");
-        assert_eq!(binary.derived.analyses.len(), 1, "{name}");
-        assert_eq!(binary.decompile(addr, None).unwrap(), code);
+fn a_session_closes_the_binary_unused_longest() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/arm64.o");
+    let options = |number: usize| OpenOptions {
+        project: Some(format!("no-project-{number}.json").into()),
+        ..OpenOptions::default()
+    };
+    let mut session = Session::default();
+    for number in (0..open::KEPT_BINARIES).chain([0, open::KEPT_BINARIES]) {
+        session.open_with(&path, &options(number)).unwrap();
     }
+    assert_eq!(session.binaries.len(), open::KEPT_BINARIES);
+    let kept = |number| {
+        let mut keys = session.binaries.keys();
+        keys.any(|(_, kept)| kept.project == options(number).project)
+    };
+    assert!(kept(0) && !kept(1) && kept(open::KEPT_BINARIES));
 }
 
 #[test]
@@ -245,7 +311,7 @@ fn a_file_whose_opening_ran_out_of_time_is_opened_further_the_next_time() {
     };
     let mut loaded = Binary::load(&path, None, &options).unwrap();
     // Tells this binary from one loaded again.
-    loaded.string_decoding = false;
+    loaded.printing.string_decoding = false;
     let mut session = Session::default();
     let key = (path.clone(), options.clone());
     session.binaries.insert(key.clone(), loaded);
@@ -257,7 +323,7 @@ fn a_file_whose_opening_ran_out_of_time_is_opened_further_the_next_time() {
 
     let opened = session.open_with(&path, &options).unwrap();
     assert!(opened.opening.is_none());
-    assert!(!opened.string_decoding);
+    assert!(!opened.printing.string_decoding);
     let whole = Binary::open_with(&path, &options).unwrap();
     let listed = |binary: &Binary| serde_json::to_string(&binary.functions()).unwrap();
     assert_eq!(listed(opened), listed(&whole));
@@ -388,6 +454,69 @@ fn an_interrupted_sharing_pass_keeps_no_structures_and_a_retry_goes_on_from_it()
 }
 
 #[test]
+fn a_batch_goes_on_from_the_analyses_of_one_that_ran_out_of_time() {
+    let mut binary = fixture("arm64.o");
+    let addresses = binary.code_functions();
+    let late = Some(Instant::now());
+    assert!(binary.decompile_many(&addresses, late).is_err());
+    let spill = spill::Spill::new().unwrap();
+    // No analysis made now would fail so.
+    let known = Err(LiftError::Unreadable);
+    spill.store(addresses[0], &known).unwrap();
+    binary.derived.spill = Some(spill);
+    let results = binary.decompile_many(&addresses, None).unwrap();
+    assert!(matches!(
+        results[0],
+        Err(Error::Lift {
+            source: LiftError::Unreadable,
+            ..
+        })
+    ));
+    assert!(results[1..].iter().all(Result::is_ok));
+    assert!(binary.derived.spill.is_none());
+}
+
+#[test]
+fn a_function_of_unknown_size_is_read_to_the_end_of_its_section() {
+    let mut binary = fixture("arm64.o");
+    let first = binary.find("pair_sum").unwrap().addr;
+    let image = binary.program.image_mut();
+    let section = image.section_at(first).unwrap();
+    let addr = section.vaddr + section.size - 8;
+    crate::loader::upsert(
+        &mut image.functions,
+        addr,
+        None,
+        None,
+        crate::loader::NameSource::Entry,
+    );
+    image.functions.get_mut(&addr).unwrap().size = None;
+    let lines = binary.disasm(addr, usize::MAX).unwrap();
+    let listed: Vec<u64> = lines.iter().map(|line| line.addr).collect();
+    assert_eq!(listed, [addr, addr + 4]);
+    let card = binary.card(addr, 2000, None).unwrap();
+    assert_eq!(card.disasm_preview.len(), 2);
+    binary.decompile(addr, None).unwrap();
+}
+
+#[test]
+fn relocations_not_applied_are_told_of_a_function_of_unknown_size() {
+    let mut binary = fixture("arm64.o");
+    let addr = binary.find("pair_sum").unwrap().addr;
+    let image = binary.program.image_mut();
+    let next = *image.functions.range(addr + 1..).next().unwrap().0;
+    image.functions.get_mut(&addr).unwrap().size = None;
+    for (at, name) in [(addr + 4, "inside"), (next, "beyond")] {
+        image.unresolved_relocations.insert(at, name.to_owned());
+    }
+    let code = binary.decompile(addr, None).unwrap();
+    assert!(
+        code.contains("inside") && !code.contains("beyond"),
+        "{code}"
+    );
+}
+
+#[test]
 fn identification_replaces_what_was_derived_from_the_old_names() {
     let database = crate::sigs::build(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/arm64_loops.o"),
@@ -461,6 +590,75 @@ fn whole_binary_requests_keep_to_the_chosen_module() {
         .collect();
     assert_eq!(listed, [chosen]);
     assert_eq!(binary.code_functions(), [chosen]);
+
+    assert!(binary.sections().count() < binary.image().sections.len());
+    let index = binary.navigation(None).unwrap();
+    let elsewhere = index
+        .constants
+        .iter()
+        .find(|constant| constant.function != chosen)
+        .expect("a constant of another function");
+    let constants = crate::operations::Operation::Constants {
+        value: crate::addr::format(elsewhere.value),
+    };
+    let answer = constants.run(&mut binary, None).unwrap().value;
+    let function = crate::addr::format(chosen);
+    for constant in answer["matches"].as_array().unwrap() {
+        assert_eq!(constant["function"], function, "{answer}");
+    }
+
+    // A name is looked up there too, an address in the whole image.
+    let outside = all[0];
+    let name = binary.function(outside).unwrap().name.clone().unwrap();
+    assert!(!matches!(binary.find(&name), Ok(found) if found.addr == outside));
+    let find = crate::operations::Operation::Find {
+        target: crate::addr::format(outside),
+    };
+    let answer = find.run(&mut binary, None).unwrap().value;
+    assert_eq!(answer["addr"], crate::addr::format(outside));
+}
+
+#[test]
+fn signatures_are_built_of_the_chosen_member_and_module() {
+    let mut binary = fixture("arm64.o");
+    let names = |database: Database| -> std::collections::BTreeSet<String> {
+        let entries = database.entries.into_iter();
+        entries.map(|entry| entry.name).collect()
+    };
+    let all = names(binary.build_signatures(None).unwrap());
+    assert!(all.len() > 1, "{all:?}");
+    let chosen = binary.find("pair_sum").unwrap().clone();
+    let image = binary.program.image_mut();
+    image.modules = vec![crate::loader::Module {
+        name: "chosen".to_owned(),
+        ranges: std::iter::once(chosen.addr..chosen.addr + 1).collect(),
+    }];
+    image.scope = Some(0);
+    binary.options.member = Some("chosen".to_owned());
+    let kept = names(binary.build_signatures(None).unwrap());
+    assert_eq!(kept.into_iter().collect::<Vec<_>>(), [chosen.name.unwrap()]);
+}
+
+#[test]
+fn a_request_prints_the_same_after_one_with_other_options() {
+    let mut binary = fixture("arm64.o");
+    let addr = binary.find("pair_sum").unwrap().addr;
+    let before = binary.decompile(addr, None).unwrap();
+    for operation in [
+        crate::operations::Operation::Decompile {
+            target: crate::addr::format(addr),
+            decode_strings: false,
+            addresses: true,
+        },
+        crate::operations::Operation::DecompileMany {
+            targets: Some(vec![crate::addr::format(addr)]),
+            addresses: true,
+        },
+    ] {
+        operation.run(&mut binary, None).unwrap();
+        assert!(binary.printing.string_decoding);
+        assert_eq!(binary.decompile(addr, None).unwrap(), before);
+    }
 }
 
 #[test]

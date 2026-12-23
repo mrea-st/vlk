@@ -18,6 +18,14 @@ use super::lifted::Lifted;
 use super::stack_protector::drop_stack_protector;
 use super::{Analysis, constant_spills, go_types, refs, structures, summary, typing, variadic};
 
+fn apply_partial_return(ir: &mut FunctionIr, program: &Program) {
+    use super::results::{callers, read_past};
+    let addr = ir.addr;
+    typing::apply_partial_return(ir, &|low, unknown| {
+        !(unknown && callers(program, addr).is_empty()) && !read_past(program, addr, low, unknown)
+    });
+}
+
 pub(super) fn optimize(
     program: &Program,
     lifted: Lifted,
@@ -218,11 +226,9 @@ fn split_into_variables(
     if let Err(error) = passed(deadline) {
         return Err(error);
     }
-    passes::checked(
-        "analysis::typing::apply_partial_return",
-        ir,
-        typing::apply_partial_return,
-    );
+    passes::checked("analysis::typing::apply_partial_return", ir, |ir| {
+        apply_partial_return(ir, program)
+    });
     if let Err(error) = passed(deadline) {
         return Err(error);
     }
@@ -428,11 +434,9 @@ fn apply_types(
     if let Err(error) = passed(deadline) {
         return Err(error);
     }
-    passes::checked(
-        "analysis::typing::apply_partial_return",
-        ir,
-        typing::apply_partial_return,
-    );
+    passes::checked("analysis::typing::apply_partial_return", ir, |ir| {
+        apply_partial_return(ir, program)
+    });
     if let Err(error) = passed(deadline) {
         return Err(error);
     }

@@ -345,8 +345,8 @@ fn length_modifiers_give_the_c_types_scanf_stores_through() {
 #[test]
 fn widths_and_precisions_take_ints_and_some_conversions_take_nothing() {
     assert_eq!(
-        names("100%% %*.*ld %-+ #08.3d %1$d %m", false),
-        ["int", "int", "long", "int", "int"]
+        names("100%% %*.*ld %-+ #08.3d %m", false),
+        ["int", "int", "long", "int"]
     );
     assert_eq!(names("no conversions, %%", false), Vec::<String>::new());
     // A conversion no library defines leaves the arguments unknown.
@@ -354,6 +354,32 @@ fn widths_and_precisions_take_ints_and_some_conversions_take_nothing() {
     assert!(super::conversions("%hf", false, super::Dialect::Posix).is_none());
     assert!(super::conversions("50%\n", false, super::Dialect::Posix).is_none());
     assert!(super::conversions("%Ls", true, super::Dialect::Posix).is_none());
+}
+
+/// POSIX: `%n$` takes the nth argument, which more than one conversion may
+/// take, and a format numbers all arguments or none.
+#[test]
+fn numbered_conversions_take_the_arguments_they_name() {
+    assert_eq!(
+        names("%2$s: %1$d%%", false),
+        names("%d %s", false),
+        "in the order of the call"
+    );
+    assert_eq!(names("%1$s %1$s", false), names("%s", false));
+    assert_eq!(names("%3$*1$.*2$ld", false), ["int", "int", "long"]);
+    assert_eq!(names("%2$d %1$s", true), names("%s %d", true));
+    for format in [
+        "%1$d %d",
+        "%2$d",
+        "%0$d",
+        "%1$d %1$s",
+        "%99999999999999999999$d",
+    ] {
+        assert!(
+            super::conversions(format, false, super::Dialect::Posix).is_none(),
+            "{format}"
+        );
+    }
 }
 
 #[test]
@@ -459,4 +485,27 @@ fn a_register_holds_an_address_for_an_argument_list() {
         .collect();
     assert_eq!(passed, ["char *", "size_t", "const char *", "void *"]);
     assert_eq!(vsnprintf.pointers(), 0b1101);
+}
+
+#[test]
+fn functions_on_long_double_are_declared_like_those_on_double() {
+    let declared = |name| {
+        let prototype = super::quad_library(name)?;
+        let params: Vec<_> = prototype.params.iter().map(ToString::to_string).collect();
+        Some(format!("{} ({})", prototype.ret, params.join(", ")))
+    };
+    for (name, expected) in [
+        ("sinl", "_Float128 (_Float128)"),
+        ("frexpl@GLIBC_2.27", "_Float128 (_Float128, int *)"),
+        ("modfl", "_Float128 (_Float128, _Float128 *)"),
+        ("lrintl", "long (_Float128)"),
+        ("strtold", "_Float128 (const char *, char **)"),
+    ] {
+        assert_eq!(declared(name).as_deref(), Some(expected), "{name}");
+    }
+    for name in ["sin", "ceil", "l", "total", "nexttowardl"] {
+        assert_eq!(declared(name), None, "{name}");
+    }
+    let add = super::quad_runtime("__addtf3").expect("known");
+    assert_eq!(add.params, [CType::quad(), CType::quad()]);
 }

@@ -18,11 +18,15 @@ const MAX_DEPTH: usize = 64;
 struct Sum {
     terms: Vec<(Expr, u64)>,
     constant: u64,
+    /// The part of the constant that is not scaled as an index is.
+    unscaled: u64,
 }
 
 /// An address as `base` plus `scale` times `index`.
 pub(super) struct Indexed {
     pub base: u64,
+    /// `base` without the constants added to the index before it was scaled.
+    pub table: u64,
     pub scale: u64,
     pub index: Expr,
 }
@@ -39,7 +43,7 @@ pub(super) struct Jump<'a> {
 
 impl Jump<'_> {
     fn bits(&self) -> u32 {
-        u32::from(vlk_arch::arch::pointer_bytes(self.image.isa)) * 8
+        u32::from(vlk_arch::arch::pointer_bits(self.image.isa))
     }
 
     pub fn wrap(&self, address: u64) -> u64 {
@@ -77,18 +81,26 @@ impl Jump<'_> {
     }
 
     /// What `value` is assigned and how many bits of it, an address the image keeps fixed
-    /// for a load of one.
+    /// for a load of one, and the constant every path to it brings.
     fn assigned(&self, value: u16) -> Option<(Expr, u8)> {
         if let Some((expr, width)) = self.graph.assigned(value) {
             return Some((expr.clone(), width));
+        }
+        if let Some(constant) = self.ranges.constant(value) {
+            return Some((Expr::number(constant), 64));
         }
         let read = self.graph.memory.read_of(value)?;
         if read.width != vlk_arch::arch::pointer_bytes(self.image.isa) {
             return None;
         }
         let address = self.wrap(self.fact(&read.address, false).singleton()?);
-        let entry = crate::analysis::constant_data::table_entry(self.image, address)?;
-        Some((entry, 64))
+        let fixed = crate::analysis::constant_data::fixed_load(
+            self.image,
+            &Expr::address(address),
+            read.width,
+            false,
+        )?;
+        Some((fixed, 64))
     }
 
     /// The values `expr` comes from that nothing assigns.
@@ -129,7 +141,7 @@ impl Jump<'_> {
     }
 
     fn spilled(&self, value: u16) -> Option<u64> {
-        self.graph.memory.spilled(&self.graph.ssa, value)
+        self.graph.spilled(value)
     }
 
     /// The load the target is computed from and constants, when it is one.
@@ -188,6 +200,7 @@ impl Jump<'_> {
         let Some(((first, factor), rest)) = sum.terms.split_first() else {
             return Some(Indexed {
                 base: sum.constant,
+                table: sum.unscaled,
                 scale: 1,
                 index: Expr::number(0),
             });
@@ -217,6 +230,7 @@ impl Jump<'_> {
             });
         Some(Indexed {
             base: sum.constant,
+            table: sum.unscaled,
             scale,
             index,
         })
@@ -287,6 +301,9 @@ impl Jump<'_> {
         match expr {
             Expr::Const(value, _) => {
                 sum.constant = self.wrap(sum.constant.wrapping_add(value.wrapping_mul(factor)));
+                if factor == 1 {
+                    sum.unscaled = self.wrap(sum.unscaled.wrapping_add(*value));
+                }
             }
             Expr::SignExtend { value, width }
                 if self.fact(value, true).hi <= mask(u32::from(*width) * 8 - 1) =>
@@ -341,7 +358,7 @@ impl Jump<'_> {
             return false;
         };
         sum.terms.remove(at);
-        sum.constant = self.wrap(sum.constant.wrapping_add(constant));
+        self.add(&Expr::address(constant), 1, sum);
         true
     }
 

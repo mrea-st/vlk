@@ -243,7 +243,7 @@ pub(super) const O32: &[Row] = &[
     (4244, "io_submit", 3),
     (4245, "io_cancel", 3),
     (4246, "exit_group", 1),
-    (4247, "lookup_dcookie", 3),
+    (4247, "lookup_dcookie", 4),
     (4248, "epoll_create", 1),
     (4249, "epoll_ctl", 4),
     (4250, "epoll_wait", 4),

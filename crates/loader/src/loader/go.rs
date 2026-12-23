@@ -11,9 +11,9 @@ pub(crate) struct Facts {
     pub module: std::sync::OnceLock<Option<Module>>,
     pub stack_spills: std::sync::OnceLock<rustc_hash::FxHashMap<u64, (i64, i64)>>,
     pub argument_registers: std::sync::OnceLock<rustc_hash::FxHashMap<u64, usize>>,
-    /// The integer registers the results of each Go function its debug
-    /// information describes fill. Built on first use.
-    pub results: std::sync::OnceLock<rustc_hash::FxHashMap<u64, usize>>,
+    /// The registers the results of each Go function its debug information describes fill.
+    /// Built on first use.
+    pub results: std::sync::OnceLock<rustc_hash::FxHashMap<u64, super::dwarf::go_results::Filled>>,
 }
 
 pub fn stack_spills(image: &Image, addr: u64) -> Option<(i64, i64)> {
@@ -40,6 +40,23 @@ pub fn argument_registers(image: &Image, addr: u64) -> Option<usize> {
         .get_or_init(|| stack::argument_registers(image))
         .get(&addr)
         .copied()
+}
+
+/// The version of Go the build information names, such as `go1.24.3`, with the
+/// experiments that changed it. Go before 1.18 keeps only pointers to it there.
+fn version(image: &Image) -> Option<&str> {
+    const MARK: &[u8] = b"\xff Go buildinf:";
+    // On Windows it starts the data, aligned like everywhere to 16 bytes.
+    let (length, rest) = [".go.buildinfo", "__go_buildinfo", ".data"]
+        .into_iter()
+        .filter_map(|name| image.section_data(name))
+        .find_map(|data| {
+            let at = data.chunks(16).position(|chunk| chunk.starts_with(MARK))?;
+            data[at * 16..].get(32..)?.split_first()
+        })?;
+    // A length below 128 is one byte.
+    let text = rest.get(..usize::from(*length))?;
+    std::str::from_utf8(text).ok()
 }
 
 const MODULE_NAMES: u64 = 8;
@@ -170,9 +187,7 @@ fn is_table(header: &[u8]) -> bool {
 /// The table is a section of its own, or lies among other constants where the
 /// format has no such section; the module data names it either way.
 fn find_module(image: &Image) -> Option<Module> {
-    let readable = |section: &super::Section| {
-        super::image_reads::bounded_bytes(image, section.vaddr, section.size)
-    };
+    let readable = |section: &super::Section| image.read_vaddr(section.vaddr, section.size);
     let named = image.sections.iter().find(|section| {
         section
             .name
@@ -181,7 +196,7 @@ fn find_module(image: &Image) -> Option<Module> {
     });
     let mut tables = FxHashSet::default();
     if let Some(section) = named {
-        if super::image_reads::bounded_bytes(image, section.vaddr, 8).is_some_and(is_table) {
+        if image.read_vaddr(section.vaddr, 8).is_some_and(is_table) {
             tables.insert(section.vaddr);
         }
     } else {
@@ -216,14 +231,10 @@ fn module_at(image: &Image, address: u64, table: u64) -> Option<Module> {
     let functions = slice_at(image, address + MODULE_FUNCTION_TABLE)?;
     let names = slice_at(image, address + MODULE_NAMES)?;
     let text = u64_at(image, address + MODULE_TEXT)?;
-    super::image_reads::bounded_bytes(image, data.0, data.1)?;
-    super::image_reads::bounded_bytes(image, functions.0, functions.1.checked_mul(8)?)?;
-    super::image_reads::bounded_bytes(image, names.0, names.1)?;
-    let found = functions.1 > 1
-        && names.1 > 0
-        && image
-            .section_at(text)
-            .is_some_and(|section| section.executable);
+    image.read_vaddr(data.0, data.1)?;
+    image.read_vaddr(functions.0, functions.1.checked_mul(8)?)?;
+    image.read_vaddr(names.0, names.1)?;
+    let found = functions.1 > 1 && names.1 > 0 && image.is_code(text);
     found.then(|| Module {
         address,
         current: image
@@ -245,7 +256,7 @@ struct Tables<'a> {
 
 impl Module {
     fn tables<'a>(&self, image: &'a Image) -> Option<Tables<'a>> {
-        let bytes = |(at, length)| super::image_reads::bounded_bytes(image, at, length);
+        let bytes = |(at, length)| image.read_vaddr(at, length);
         let entries = bytes((self.functions.0, self.functions.1.checked_mul(8)?))?;
         Some(Tables {
             entries: entries.as_chunks().0,
@@ -253,6 +264,12 @@ impl Module {
             names: bytes(self.names)?,
         })
     }
+}
+
+/// Whether `name` is one the linker gives to bytes it places among the code itself, the
+/// build ID or the marks around a part of the code, which nothing runs.
+pub(super) fn is_linker_mark(name: &str) -> bool {
+    name.starts_with("go:") || name == "go.buildid"
 }
 
 /// The functions Go's table lists, by address.
@@ -270,10 +287,7 @@ pub fn functions(image: &Image) -> Vec<GoFunction> {
     };
     let mut functions = Vec::new();
     walk_table(entries, data, names, module.text, |addr, name, args| {
-        if image
-            .section_at(addr)
-            .is_some_and(|section| section.executable)
-        {
+        if image.is_code(addr) {
             functions.push(GoFunction {
                 addr,
                 name: name.map(str::to_owned),
@@ -308,23 +322,31 @@ const FUNC_FLAG_ASM: u8 = 4;
 pub fn assembly_functions(image: &Image) -> Option<FxHashSet<u64>> {
     let module = module(image).filter(|module| module.current)?;
     let Tables { entries, data, .. } = module.tables(image)?;
-    let (_, entries) = entries.split_last()?;
     let mut functions = FxHashSet::default();
-    for entry in entries {
-        let entry_off = u32::from_le_bytes(entry[..4].try_into().expect("four bytes"));
-        let func_off = i32::from_le_bytes(entry[4..].try_into().expect("four bytes"));
+    for (address, function) in table_functions(entries, module.text) {
         // entryOff, nameOff, args, deferreturn, pcsp, pcfile, pcln,
         // npcdata, cuOffset and startLine take four bytes each, then
         // funcID one: the flags follow.
-        let flags = usize::try_from(func_off)
-            .ok()
-            .and_then(|function| function.checked_add(41))
-            .and_then(|at| data.get(at));
+        let flags = function.checked_add(41).and_then(|at| data.get(at));
         if flags.is_some_and(|flags| flags & FUNC_FLAG_ASM != 0) {
-            functions.insert(module.text.wrapping_add(u64::from(entry_off)));
+            functions.insert(address);
         }
     }
     (!functions.is_empty()).then_some(functions)
+}
+
+/// The address of each function of the table, and where its data is. The last entry
+/// only ends the function before it.
+fn table_functions(entries: &[[u8; 8]], text: u64) -> impl Iterator<Item = (u64, usize)> {
+    let entries = entries.split_last().map_or(&[][..], |(_, entries)| entries);
+    entries.iter().filter_map(move |entry| {
+        let [entry, function] = entry.as_chunks::<4>().0 else {
+            return None;
+        };
+        let address = text.checked_add(u64::from(u32::from_le_bytes(*entry)))?;
+        let function = usize::try_from(i32::from_le_bytes(*function)).ok()?;
+        Some((address, function))
+    })
 }
 
 fn walk_table<'a>(
@@ -334,15 +356,7 @@ fn walk_table<'a>(
     text: u64,
     mut emit: impl FnMut(u64, Option<&'a str>, Option<u32>),
 ) {
-    let Some((_, entries)) = entries.split_last() else {
-        return;
-    };
-    for entry in entries {
-        let entry_off = u32::from_le_bytes(entry[..4].try_into().expect("four bytes"));
-        let func_off = i32::from_le_bytes(entry[4..].try_into().expect("four bytes"));
-        let Ok(function) = usize::try_from(func_off) else {
-            continue;
-        };
+    for (addr, function) in table_functions(entries, text) {
         let Some(name) = function
             .checked_add(4)
             .and_then(|field| super::discover::read_word(data, field))
@@ -360,9 +374,6 @@ fn walk_table<'a>(
             .and_then(|offset| super::discover::read_word(data, offset))
             .and_then(|args| i32::try_from(args).ok())
             .and_then(|args| u32::try_from(args).ok());
-        let Some(addr) = text.checked_add(u64::from(entry_off)) else {
-            continue;
-        };
         emit(addr, name, args);
     }
 }

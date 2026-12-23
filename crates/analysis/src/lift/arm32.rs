@@ -2,6 +2,7 @@ mod decode;
 mod disassembly;
 mod execute;
 mod float;
+mod float_control;
 mod instruction;
 mod literals;
 mod media;
@@ -9,7 +10,7 @@ mod simd;
 
 pub use disassembly::disassembly;
 pub(in crate::lift) use instruction::{
-    Alu, Amount, Index, Offset, Op as InstructionKind, Operand, Shift, length,
+    Alu, Amount, Offset, Op as InstructionKind, Operand, Shift, length,
 };
 pub use instruction::{Instruction, decode as instruction};
 pub use literals::literal_address;
@@ -17,14 +18,14 @@ pub use literals::literal_address;
 use rustc_hash::FxHashSet;
 
 use decode::Step;
-pub(super) use decode::decode;
+pub(super) use decode::decode_known;
 use execute::Place;
 use instruction::Op;
 
 use super::flags::{Flags, Test};
-use super::{Decoded, Machine};
+use super::{Decoded, Machine, Write};
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Block, Cond, Expr, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Block, Cond, Expr, ReturnInstruction, Stmt, StmtKind};
 #[cfg(test)]
 use vlk_loader::loader::ArmMode;
 use vlk_loader::loader::Image;
@@ -45,7 +46,7 @@ pub(super) struct Lifter<'a> {
     /// Whether the floating-point flags are those of the block's last
     /// comparison, whose operands are still at hand.
     float_compared: bool,
-    float_control: FloatControl,
+    float_controls: float_control::FloatControls,
     /// Whether the block came here past the branch of the run of
     /// conditional instructions it is in.
     guarded: bool,
@@ -61,23 +62,22 @@ impl<'a> Lifter<'a> {
             image: program.image(),
             out: super::Emitter::default(),
             float_compared: false,
-            float_control: FloatControl::Unwritten,
+            float_controls: Default::default(),
             guarded: false,
             frames: 0,
         }
     }
 }
 
-/// What the block has written to the floating-point status register.
-#[derive(Clone, Copy, PartialEq)]
-enum FloatControl {
-    Unwritten,
-    Written(u32),
-    Unknown,
-}
-
 pub(super) fn low(value: Expr) -> Expr {
     Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff))
+}
+
+fn signed_word(value: Expr) -> Expr {
+    Expr::SignExtend {
+        value: Box::new(value),
+        width: 4,
+    }
 }
 
 fn extend(value: Expr, width: u8, signed: bool, rotation: u8) -> Expr {
@@ -100,10 +100,7 @@ fn extend(value: Expr, width: u8, signed: bool, rotation: u8) -> Expr {
 fn divide(left: Expr, right: Expr, signed: bool) -> Expr {
     let operand = |value| {
         if signed {
-            Expr::SignExtend {
-                value: Box::new(value),
-                width: 4,
-            }
+            signed_word(value)
         } else {
             low(value)
         }
@@ -175,10 +172,7 @@ fn shifted_carry(value: Expr, shift: Shift, amount: &Expr, old: Option<Expr>) ->
 /// carry is not one of these.
 fn shift_value(value: Expr, shift: Shift, amount: Expr) -> Expr {
     let value = if shift == Shift::ArithmeticRight {
-        Expr::SignExtend {
-            value: Box::new(value),
-            width: 4,
-        }
+        signed_word(value)
     } else {
         value
     };
@@ -239,6 +233,16 @@ impl Machine for Lifter<'_> {
         self.step_instruction(instruction, pc)
     }
 
+    fn returned(&self, instruction: &Step) -> Option<ReturnInstruction> {
+        let Step::Execute { instruction, .. } = instruction else {
+            return None;
+        };
+        instruction.returns().then(|| ReturnInstruction {
+            target: execute::return_target(&instruction.op),
+            released: 0,
+        })
+    }
+
     fn origin(&self, instruction: &Step, pc: u64) -> u64 {
         match instruction {
             Step::Execute { pc, .. } => *pc,
@@ -246,8 +250,14 @@ impl Machine for Lifter<'_> {
         }
     }
 
-    fn prepare(&mut self, decoded: &[Decoded<Step>], _: &FxHashSet<u64>, _: &dyn Fn(u64) -> bool) {
+    fn prepare(
+        &mut self,
+        decoded: &[Decoded<Step>],
+        extra_targets: &FxHashSet<u64>,
+        _: &dyn Fn(u64) -> bool,
+    ) {
         self.frames = frame_registers(decoded);
+        self.float_controls = float_control::FloatControls::of(decoded, extra_targets);
     }
 
     fn resolve_jumps(
@@ -269,7 +279,6 @@ impl Machine for Lifter<'_> {
 
     fn enter_block(&mut self) {
         self.float_compared = false;
-        self.float_control = FloatControl::Unwritten;
         self.guarded = false;
     }
 }
@@ -317,10 +326,10 @@ impl Lifter<'_> {
                 }
             }
             Step::Undecodable => {
-                self.out
-                    .stmts
-                    .extend([super::undecodable(at), Stmt::trap()]);
-                true
+                self.out.stmts.push(super::undecodable(at));
+                self.out.set_flags(None);
+                self.float_compared = false;
+                false
             }
         }
     }
@@ -347,7 +356,7 @@ impl Lifter<'_> {
     fn conditional(&mut self, condition: Cond, instruction: &Instruction, place: Place) -> bool {
         let Place { pc, next, .. } = place;
         let before = self.out.flags.pending.clone();
-        let float = (self.float_compared, self.float_control);
+        let compared = self.float_compared;
         let touched = std::mem::take(&mut self.out.flags.touched);
         let first = self.out.stmts.len();
         self.out.conditional = true;
@@ -357,7 +366,7 @@ impl Lifter<'_> {
         self.out.flags.touched = touched;
         if !ended
             && !changed
-            && float == (self.float_compared, self.float_control)
+            && compared == self.float_compared
             && let Test::Compare(cond, width, lhs, rhs) = self.out.test(condition, Isa::Arm32)
             && select_writes(
                 &mut self.out.stmts[first..],
@@ -372,7 +381,7 @@ impl Lifter<'_> {
             if !matches!(&mut stmt.kind, StmtKind::Assign { dest, .. }
                 if vlk_ir::ir::is_temp(dest.index))
             {
-                stmt.set_origin(Some(pc));
+                stmt.at = Some(pc);
             }
         }
         if !ended {

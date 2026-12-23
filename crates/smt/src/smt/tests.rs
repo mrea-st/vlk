@@ -1,6 +1,6 @@
 use super::*;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{FunctionIr, RegRef, Stmt, StmtKind};
+use vlk_ir::ir::{Estimated, FunctionIr, RegRef, Stmt, StmtKind};
 
 fn select(cond: Cond, lhs: Expr, rhs: Expr, then: Expr, els: Expr) -> Expr {
     Expr::choice(cond, lhs, rhs, then, els)
@@ -568,13 +568,17 @@ fn a_reciprocal_estimate_reads_its_operand_a_few_times() {
     // each of its branches, the operand was read some thousand times, and a
     // Newton-Raphson step on the estimate repeated the whole of it again.
     for square_root in [false, true] {
-        for float in [false, true] {
+        for of in [
+            Estimated::Fraction,
+            Estimated::Single { flushed: true },
+            Estimated::Single { flushed: false },
+        ] {
             let estimate = Expr::Apply {
-                op: Operation::ReciprocalEstimate { square_root, float },
+                op: Operation::ReciprocalEstimate { square_root, of },
                 args: vec![Expr::reg(7, 64)],
             };
             let reads = term(&estimate).matches("r7").count();
-            assert!(reads <= 16, "{square_root} {float}: {reads}");
+            assert!(reads <= 16, "{square_root} {of:?}: {reads}");
         }
     }
 }

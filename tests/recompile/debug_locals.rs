@@ -421,7 +421,7 @@ fn debug_structure_fields_preserve_signed_values() {
     });
     for (offset, name) in [(0, "left"), (4, "right")] {
         ir.members.push(vlk::types::Member {
-            structure: "struct pair".into(),
+            structure: "pair".into(),
             offset,
             name: name.into(),
             ty: CType::I32,
@@ -884,4 +884,36 @@ fn mutable_parameter_copies_keep_partial_writes_and_entry_reinitialization() {
         Mode::Registers,
         &[],
     );
+}
+
+/// Each access to a volatile local stays: the store nothing else needs, and both reads.
+#[test]
+fn a_volatile_local_is_stored_and_read_as_often_as_the_program_does() {
+    let source = "long f(long);
+long local(long a) { volatile long x = a; f(1); long y = x; long z = x; return y - z; }
+void kept(void) { volatile int x = 7; }
+int part(int a) { volatile int x = a; f(1); return ((volatile unsigned char *)&x)[1]; }
+int returned(void) { volatile int x = 7; return x; }
+";
+    for optimization in ["-O0", "-O1"] {
+        let flags = ["--target=x86_64-linux-gnu", "-g", optimization];
+        let Some(mut binary) = common::compiler::object("volatile-local", &flags, source) else {
+            return;
+        };
+        let mut body = |name: &str| {
+            let address = binary.find(name).unwrap().addr;
+            let code = binary.decompile(address, None).unwrap();
+            let (_, body) = code.split_once(") {").expect("a printed function");
+            body.to_owned()
+        };
+        let accesses = |code: &str| {
+            let words = code.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+            words.filter(|word| *word == "x").count() - 1
+        };
+        for (name, count) in [("local", 3), ("kept", 1), ("part", 2), ("returned", 2)] {
+            let code = body(name);
+            assert!(code.contains("volatile"), "{optimization} {name}: {code}");
+            assert_eq!(accesses(&code), count, "{optimization} {name}: {code}");
+        }
+    }
 }

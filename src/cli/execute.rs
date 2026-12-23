@@ -10,22 +10,29 @@ use vlk::{mcp, script};
 
 use super::Command;
 use crate::terminal::{Language, Terminal};
-use crate::{Opened, cli_output, decompile_functions, write_json};
+use crate::{Opened, cli_output, decompile_functions, outliving_pipes, write_json};
 
 pub(crate) fn run(
     command: Command,
     options: &OpenOptions,
     decode_strings: bool,
+    opened: Option<Opened>,
 ) -> Result<ExitCode> {
+    // The input, which every command opens once, may be open already.
+    let opened = std::cell::Cell::new(opened);
     let open = |path: &Path| -> Result<Opened> {
-        let mut binary = crate::open_binary(path, options)?;
+        let mut binary = match opened.take() {
+            Some(binary) => binary,
+            None => crate::open_binary(path, options)?,
+        };
         binary.set_string_decoding(decode_strings);
         Ok(binary)
     };
     match command {
         Command::Operation { path, operation } => {
             use std::io::Write;
-            let answer = operation.run(&mut *open(&path)?, None)?;
+            let mut binary = open(&path)?;
+            let answer = outliving_pipes(|| operation.run(&mut binary, None))?;
             // A listing has millions of lines, and standard output
             // writes each line on its own.
             let mut out = std::io::BufWriter::new(std::io::stdout().lock());
@@ -77,6 +84,7 @@ pub(crate) fn run(
                 let mut first = open(&path)?;
                 let mut second =
                     crate::open_binary(&other, &options_of_second(options, other_project))?;
+                second.set_string_decoding(decode_strings);
                 vlk::compare::compare(&mut first, &mut second, carry_annotations, None)
             };
             match compare() {
@@ -97,11 +105,13 @@ pub(crate) fn run(
             json,
         } => {
             let binary = open(&path)?;
-            let report = if options.returns.is_some() {
-                vlk::symbolic::solve(&*binary, &start, &options, None)?
-            } else {
-                vlk::symbolic::explore(&*binary, &start, &options, None)?
-            };
+            let report = outliving_pipes(|| {
+                if options.returns.is_some() {
+                    vlk::symbolic::solve(&*binary, &start, &options, None)
+                } else {
+                    vlk::symbolic::explore(&*binary, &start, &options, None)
+                }
+            })?;
             if json {
                 println!("{:#}", json!(report));
             } else {
@@ -207,11 +217,11 @@ pub(crate) fn run(
         }
         Command::Run { script } => return run_script(script),
         Command::Mcp => {
-            mcp::serve()?;
+            outliving_pipes(mcp::serve)?;
         }
         Command::McpInstall { config } => println!("{}", mcp::install(&config)?),
         Command::Serve => {
-            vlk::serve::serve()?;
+            outliving_pipes(vlk::serve::serve)?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -231,7 +241,7 @@ fn print_similar(report: &vlk::similar::Report) {
             "{:.6}  0x{:x}  {}",
             candidate.score,
             candidate.function.addr,
-            candidate.function.name.as_deref().unwrap_or("<unnamed>")
+            vlk_base::text::visible(candidate.function.name.as_deref().unwrap_or("<unnamed>"))
         );
         for evidence in &candidate.evidence {
             println!(
@@ -386,8 +396,7 @@ fn run_script(script: std::path::PathBuf) -> Result<ExitCode> {
         path: script,
         source,
     })?;
-    let engine = script::Engine::new()?;
-    let outcome = engine.run(&code, None);
+    let outcome = outliving_pipes(|| Ok::<_, Error>(script::Engine::new()?.run(&code, None)))?;
     if !outcome.output.is_empty() {
         println!("{}", outcome.output);
     }

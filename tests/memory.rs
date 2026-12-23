@@ -139,7 +139,7 @@ fn detected_names_compile_and_preserve_every_table_element() {
     let code = binary.decompile(address, None).unwrap();
     // The table is defined with the function, as far as the index reaches.
     assert!(
-        code.contains("static const uint8_t aes_sbox[256] = {"),
+        code.contains("static const unsigned char aes_sbox[256] = {"),
         "{code}"
     );
     let directory = common::scratch("memory");

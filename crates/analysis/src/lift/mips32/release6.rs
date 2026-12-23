@@ -4,33 +4,13 @@
 
 use super::decode::{Compare, Extreme, FloatChoice, Instruction, Op};
 use super::steps::written_float;
-use super::{
-    HELD, Lifter, SWAPPED, Step, WORD, apply, links_only, low, precision, sign_extend, text,
-};
+use super::{HELD, Lifter, SWAPPED, Step, WORD, low, precision, sign_extend, text};
+use crate::lift::float_bits::{self, by_key, choose, default_nan, layout, nan, unless_nan};
 use vlk_ir::ir::{BinOp, Cond, Expr, Operation, Stmt};
 use vlk_types::types::Precision;
 
-fn choose(test: Expr, then: Expr, els: Expr) -> Expr {
-    Expr::choice(Cond::Ne, test, Expr::number(0), then, els)
-}
-
 fn bit0(value: Expr) -> Expr {
     Expr::bin(BinOp::And, value, Expr::number(1))
-}
-
-/// The fraction bits of a precision, and the ones of its exponent.
-fn layout(p: Precision) -> (u64, u64) {
-    match p {
-        Precision::Single => (23, 0xff),
-        Precision::Double => (52, 0x7ff),
-    }
-}
-
-fn nan(p: Precision, value: &Expr) -> Expr {
-    Expr::apply(
-        Operation::FloatUnordered(p),
-        vec![value.clone(), value.clone()],
-    )
 }
 
 /// A NaN whose quiet bit is clear, as the 2008 NaN mode reads it.
@@ -48,97 +28,26 @@ fn signaling(p: Precision, value: &Expr) -> Expr {
     )
 }
 
-fn default_nan(p: Precision) -> Expr {
-    Expr::number(match p {
-        Precision::Single => 0x7fc0_0000,
-        Precision::Double => 0x7ff8_0000_0000_0000,
-    })
-}
-
 /// The smaller or larger of two floats as IEEE 754-2008 has them: a quiet
 /// NaN loses to a number, a signaling one gives a NaN, and of the two zeros
 /// the negative one is the smaller. By magnitude, the one of smaller or
 /// larger absolute value, and of two of the same the smaller or larger.
 fn extreme(p: Precision, extreme: Extreme, a: Expr, b: Expr) -> Expr {
-    let less =
-        |x: &Expr, y: &Expr| Expr::apply(Operation::FloatLess(p), vec![x.clone(), y.clone()]);
     let larger = matches!(extreme, Extreme::Max | Extreme::MaxMagnitude);
-    // Equal operands differ at most in the sign of a zero.
-    let equal = Expr::bin(
-        if larger { BinOp::And } else { BinOp::Or },
-        a.clone(),
-        b.clone(),
-    );
-    let (first, second) = if larger { (&b, &a) } else { (&a, &b) };
-    let ordered = choose(
-        less(&a, &b),
-        first.clone(),
-        choose(less(&b, &a), second.clone(), equal),
-    );
+    let ordered = float_bits::extreme(p, larger, &a, &b);
     let ordered = match extreme {
         Extreme::Min | Extreme::Max => ordered,
         Extreme::MinMagnitude | Extreme::MaxMagnitude => {
             let magnitude = |value: &Expr| Expr::apply(Operation::FloatAbs(p), vec![value.clone()]);
-            let (small, large) = if larger { (&b, &a) } else { (&a, &b) };
-            choose(
-                less(&magnitude(&a), &magnitude(&b)),
-                small.clone(),
-                choose(less(&magnitude(&b), &magnitude(&a)), large.clone(), ordered),
-            )
+            let keys = [&magnitude(&a), &magnitude(&b)];
+            by_key(p, larger, keys, [&a, &b], ordered)
         }
     };
     let either_signaling = Expr::bin(BinOp::Or, signaling(p, &a), signaling(p, &b));
     choose(
         either_signaling,
         default_nan(p),
-        choose(
-            nan(p, &a),
-            choose(nan(p, &b), default_nan(p), b.clone()),
-            choose(nan(p, &b), a.clone(), ordered),
-        ),
-    )
-}
-
-/// The class of a float as `class.fmt` gives it: bit 0 for a signaling
-/// NaN, 1 for a quiet one, then 2 to 5 for a negative infinity, normal,
-/// subnormal and zero, and 6 to 9 for the positive ones.
-fn class(p: Precision, value: &Expr) -> Expr {
-    let (fraction_bits, exponent_ones) = layout(p);
-    let field = |shift: u64, mask: u64| {
-        Expr::bin(
-            BinOp::And,
-            Expr::bin(BinOp::Shr, value.clone(), Expr::number(shift)),
-            Expr::number(mask),
-        )
-    };
-    let sign = field(
-        fraction_bits + if p == Precision::Single { 8 } else { 11 },
-        1,
-    );
-    let exponent = field(fraction_bits, exponent_ones);
-    let fraction = field(0, (1 << fraction_bits) - 1);
-    let quiet = field(fraction_bits - 1, 1);
-    let is =
-        |field: &Expr, constant: u64| Expr::truth(Cond::Eq, field.clone(), Expr::number(constant));
-    let signed = |negative: u64| {
-        choose(
-            sign.clone(),
-            Expr::number(1 << negative),
-            Expr::number(1 << (negative + 4)),
-        )
-    };
-    choose(
-        is(&exponent, exponent_ones),
-        choose(
-            is(&fraction, 0),
-            signed(2),
-            choose(quiet, Expr::number(2), Expr::number(1)),
-        ),
-        choose(
-            is(&exponent, 0),
-            choose(is(&fraction, 0), signed(5), signed(4)),
-            signed(3),
-        ),
+        unless_nan(p, a, b, ordered),
     )
 }
 
@@ -180,7 +89,6 @@ impl Lifter<'_> {
                 let address = pc.wrapping_add(imm as u64) & self.addresses();
                 let address = if aligned { address & !0xffff } else { address };
                 self.write(rt, Expr::address(address));
-                self.ends[usize::from(rt)] = (rt != 0).then_some((address & 3) as u8);
             }
             Op::LoadPc { bytes, signed } => {
                 let base = if bytes == 8 { pc & !7 } else { pc };
@@ -334,7 +242,7 @@ impl Lifter<'_> {
                 let value = if double { value } else { self.word(value) };
                 self.write(rd, value);
             }
-            _ => {}
+            _ => self.unsupported(instruction, pc, None),
         }
     }
 
@@ -382,12 +290,12 @@ impl Lifter<'_> {
                 let p = precision(double);
                 let factor = self.read_float(fs, p);
                 let factor = if subtract {
-                    apply(Operation::FloatNegate(p), vec![factor])
+                    Expr::apply(Operation::FloatNegate(p), vec![factor])
                 } else {
                     factor
                 };
-                let value = apply(
-                    Operation::FloatMulAdd(p),
+                let value = Expr::apply(
+                    self.out.rounded(Operation::FloatMulAdd(p)),
                     vec![factor, self.read_float(ft, p), self.read_float(fd, p)],
                 );
                 self.write_float(fd, p, value);
@@ -400,13 +308,10 @@ impl Lifter<'_> {
                 let value = extreme(p, which, self.read_float(fs, p), self.read_float(ft, p));
                 self.write_float(fd, p, value);
             }
-            Op::FloatRound { .. } if self.control == super::Control::Unknown => {
-                self.unsupported(instruction, pc, Some(vec![self.float_slot(fd)]));
-            }
             Op::FloatRound { double } => {
                 let p = precision(double);
-                let rounding = self.rounding(super::decode::Rounding::Current);
-                let value = apply(
+                let rounding = self.out.current_rounding();
+                let value = Expr::apply(
                     Operation::FloatRound(p, rounding),
                     vec![self.read_float(fs, p)],
                 );
@@ -414,15 +319,16 @@ impl Lifter<'_> {
             }
             Op::FloatClass { double } => {
                 let p = precision(double);
-                let value = class(p, &self.read_float(fs, p));
+                let value =
+                    float_bits::class(p, &self.read_float(fs, p), [2, 3, 4, 5, 9, 8, 7, 6, 0, 1]);
                 self.write_float(fd, p, value);
             }
-            _ => {}
+            _ => self.unsupported(instruction, pc, None),
         }
     }
 
     fn compare(&self, compare: Compare, rs: u8, rt: u8) -> (Cond, Expr, Expr) {
-        let (a, b) = (self.read(rs), self.read(rt));
+        let (a, b) = (self.operand(rs), self.operand(rt));
         match compare {
             Compare::Equal => (Cond::Eq, a, b),
             Compare::NotEqual => (Cond::Ne, a, b),
@@ -458,38 +364,11 @@ impl Lifter<'_> {
 
     /// `bc` and `balc`. Returns whether it ends the block.
     pub(super) fn compact_jump(&mut self, instruction: &Instruction, pc: u64, link: bool) -> bool {
-        let target = text::target(instruction, pc);
+        let next = pc.wrapping_add(4);
         if link {
-            self.write(31, Expr::number(pc.wrapping_add(4)));
+            self.write(31, Expr::address(next));
         }
-        let outside = self.image.outside_calls.get(&pc).map(|slot| Expr::Load {
-            addr: Box::new(Expr::address(*slot)),
-            width: if self.wide { 8 } else { 4 },
-            signed: false,
-        });
-        match (link, outside) {
-            (true, Some(through)) => {
-                self.call(None, Some(through));
-                false
-            }
-            (true, None) => {
-                if !target.is_some_and(|to| links_only(self.image, to, pc.wrapping_add(4))) {
-                    self.call(target, None);
-                }
-                false
-            }
-            (false, Some(through)) => {
-                self.tail_call(through);
-                true
-            }
-            (false, None) => {
-                match target {
-                    Some(target) => self.out.stmts.push(Stmt::branch(target)),
-                    None => self.unsupported(instruction, pc, None),
-                }
-                true
-            }
-        }
+        self.direct_jump(instruction, pc, link, next)
     }
 
     /// `jic` and `jialc`, which `jrc` and `jalrc` are with no offset.
@@ -512,7 +391,7 @@ impl Lifter<'_> {
             } else {
                 through
             };
-            self.write(31, Expr::number(pc.wrapping_add(4)));
+            self.write(31, Expr::address(pc.wrapping_add(4)));
             self.call(None, Some(through));
             return false;
         }

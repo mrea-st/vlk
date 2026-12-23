@@ -106,7 +106,7 @@ fn assert_indicator_data(value: &Value) {
         ("windowsPath", "C:\\Windows\\Temp\\bad.exe"),
         ("posixPath", "/usr/local/bin/bad"),
         ("registryKey", "HKLM\\Software\\Bad"),
-        ("userAgent", "Mozilla/5.0 (X11; Linux x86_64"),
+        ("userAgent", "Mozilla/5.0 (X11; Linux x86_64)"),
     ] {
         assert!(
             indicators.iter().any(|item| {
@@ -156,4 +156,14 @@ fn crypto_constant_names_come_from_the_existing_detector() {
             }),
         "crypto constant was not retained: {result}"
     );
+    let script = format!(
+        r#"const b = vlk.open({path:?});
+        b.iocs().indicators.filter(i => i.kind === "cryptoConstant").flatMap(i => i.references)
+            .filter(r => {{
+                const f = b.getFunction(r.function), at = Number(r.address) - Number(f.addr);
+                return at < 0 || at >= f.size;
+            }})"#
+    );
+    let outside: Value = serde_json::from_str(&common::script(&script)).expect("the references");
+    assert_eq!(outside, json!([]), "a reference is a place in its function");
 }

@@ -340,6 +340,38 @@ fn a_bool_argument_takes_only_the_low_byte() {
     }
 }
 
+/// RISC-V and MIPS n64 sign-extend an unsigned word, where C extends the variable with zeros:
+/// what the code does with the whole register is not what C does with the variable at 64 bits.
+#[test]
+fn an_unsigned_word_is_not_read_as_a_register_that_holds_its_sign_extension() {
+    for target in ["riscv64-linux-gnu", "mips64el-linux-gnuabi64"] {
+        let mut binary = functions(
+            target,
+            "words",
+            &["-g"],
+            "unsigned getuid(void);\n\
+             unsigned quotient(unsigned x) { return x / 4294967294u; }\n\
+             int below(unsigned x) { return x < 3000000000u; }\n\
+             int less(unsigned x, unsigned y) { return x < y; }\n\
+             int high(void) { return getuid() > 0xfffffff0u; }\n\
+             int same(unsigned id) { return getuid() == id; }\n\
+             unsigned who(void) { return getuid(); }\n",
+        );
+        for name in ["quotient", "below", "less", "high", "same", "who"] {
+            let code = printed(&mut binary, name);
+            assert!(
+                !code.contains("uint64_t") && !code.contains("long"),
+                "{target}\n{code}"
+            );
+        }
+        assert!(printed(&mut binary, "less").contains("x < y"), "{target}");
+        assert!(
+            printed(&mut binary, "who").contains("return getuid();"),
+            "{target}"
+        );
+    }
+}
+
 /// Where the result comes back in the register of the first argument, a caller that ignores it
 /// shows that a function which leaves the register alone returns nothing.
 #[test]
@@ -595,9 +627,14 @@ fn an_undeclared_function_returns_both_words_its_callers_read() {
         let code = printed(&mut binary, "narrow");
         // The word it returns, whatever else its declaration says it does.
         assert!(
-            ["(uint32_t)(narrow_out(", "(uint32_t)narrow_out("]
-                .iter()
-                .any(|call| code.contains(call)),
+            code.replace("/* unknown call arguments */ ", "")
+                .lines()
+                .map(str::trim)
+                .any(|line| {
+                    line.contains("(uint32_t)(narrow_out(")
+                        || line.contains("(uint32_t)narrow_out(")
+                        || line.starts_with("uint32_t ") && line.contains(" = narrow_out(")
+                }),
             "{target}\n{code}"
         );
     }
@@ -690,6 +727,29 @@ fn a_bool_parameter_is_read_without_a_mask() {
         outcomes.push((target.to_owned(), if right { Ok(()) } else { Err(code) }));
     }
     common::only_known_gaps(&[], &outcomes);
+}
+
+/// A function that returns the structure a callee builds in the memory it was given
+/// itself takes no address, however many calls lie between.
+#[test]
+fn a_structure_a_callee_returns_is_returned_whole() {
+    let source = "struct s { long a, b, c; };
+__attribute__((noinline)) struct s pick(long x) {
+    struct s r = { x, x * 3, x + 5 };
+    return r;
+}
+__attribute__((noinline)) struct s tail(long x) { return pick(x + 1); }
+__attribute__((noinline)) struct s far(long x) { return tail(x * 7); }
+";
+    let Some(mut binary) = compiled_imports("tail", source, "aarch64-linux-gnu", &[]) else {
+        return;
+    };
+    for name in ["pick", "tail", "far"] {
+        let address = binary.find(name).unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        assert!(code.contains("return result;"), "{code}");
+        assert!(!code.contains("a1) {"), "{code}");
+    }
 }
 
 /// A function that only hands its argument on to an undeclared import shows none of its
@@ -911,7 +971,8 @@ fn library_calls_pass_every_declared_argument() {
             ) else {
                 return;
             };
-            let code = printed(&mut binary, "call");
+            // A null pointer may be spelled either way.
+            let code = printed(&mut binary, "call").replace(" 0x0,", " 0,");
             for text in expected {
                 assert!(code.contains(text), "{target} {level}: {code}");
             }
@@ -1005,11 +1066,11 @@ fn a_library_call_passes_a_float_before_an_integer() {
 fn a_register_every_caller_leaves_unset_is_no_parameter() {
     let body = "movq (%rsi), %rdx; movq %rdx, (%rdi); movb %r9b, 8(%rdi); \
                 movups %xmm0, 16(%rdi); ret";
-    let mut source = "void other(void);\n\
+    let mut source = "void tzset(void);\n\
          void unset(long *, long *);\n\
          void set(long *, long *, long, long, long, long, double);\n\
          void calls(long *p, long *q, double x) {\n\
-             other(); unset(p, q); other(); set(p, q, 1, 2, 3, 4, x);\n\
+             tzset(); unset(p, q); tzset(); set(p, q, 1, 2, 3, 4, x);\n\
          }\n"
     .to_owned();
     for name in ["unset", "set"] {

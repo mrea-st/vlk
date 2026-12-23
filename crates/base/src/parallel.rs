@@ -3,7 +3,7 @@ use std::sync::OnceLock;
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
 /// Statements and expressions are walked by recursion.
-const STACK_BYTES: usize = 64 << 20;
+pub const STACK_BYTES: usize = 64 << 20;
 
 /// The most threads `VLK_THREADS` allows, or what is wrong with its value.
 pub fn limit() -> Result<Option<std::num::NonZeroUsize>, String> {

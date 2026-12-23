@@ -1,22 +1,35 @@
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_ir::ir::FunctionIr;
+use vlk_types::types::Member;
 
 use super::naming::Layout;
 
 pub(super) fn add_debug(ir: &FunctionIr, arrays: &mut FxHashMap<String, Layout>) {
+    let mut defined: FxHashMap<&str, usize> = FxHashMap::default();
+    for definition in &ir.definitions {
+        *defined.entry(&definition.name).or_default() += 1;
+    }
+    let mut members: FxHashMap<&str, Vec<&Member>> = FxHashMap::default();
+    for member in &ir.members {
+        members.entry(&member.structure).or_default().push(member);
+    }
+    let recovered: FxHashSet<&str> = ir
+        .structures
+        .iter()
+        .map(|structure| structure.name.as_str())
+        .collect();
     for definition in &ir.definitions {
         let Some(name) = definition.name.strip_prefix("struct ") else {
             continue;
         };
-        if ir
-            .definitions
-            .iter()
-            .filter(|other| other.name == definition.name)
-            .count()
-            != 1
-            || ir.structures.iter().any(|other| other.name == name)
-            || !vlk_analysis::analysis::layouts::usable(ir, definition, name)
+        if defined[definition.name.as_str()] != 1
+            || recovered.contains(name)
+            || !vlk_analysis::analysis::layouts::holds(
+                ir.isa,
+                definition,
+                members.remove(name).unwrap_or_default(),
+            )
         {
             arrays.remove(name);
             continue;

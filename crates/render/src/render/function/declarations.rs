@@ -198,12 +198,9 @@ fn declare_call_values(input: Input<'_>, out: &mut Vec<Declaration>) {
             out.push(Declaration::Fixed(format!("uint64_t {name};")));
         }
     }
-    for (count, name) in &ctx.call_outputs.results {
+    for ((_, structure), name) in &ctx.call_outputs.results {
         if mentions.contains(name) {
-            out.push(Declaration::Fixed(format!(
-                "{} {name};",
-                crate::render::results::type_name(*count)
-            )));
+            out.push(Declaration::Fixed(format!("{structure} {name};")));
         }
     }
 }

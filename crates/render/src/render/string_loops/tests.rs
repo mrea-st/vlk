@@ -551,3 +551,16 @@ fn allocation_ranges_and_pointer_age_limit_copy_folding() {
         );
     }
 }
+
+/// A program's own `memset` or `memcpy` keeps its loop: a call would be one of itself.
+#[test]
+fn a_function_is_not_printed_as_a_call_of_itself() {
+    for (name, other, fill) in [("memset", "fill", Some(0xab)), ("memcpy", "copy", None)] {
+        let code = |name| {
+            let ir = example_ir(name, 32, 1, fill, 8);
+            crate::render::render(&ir, &[], &Default::default(), &[])
+        };
+        assert!(code(other).contains("__builtin_mem"), "{}", code(other));
+        assert!(!code(name).contains("__builtin_mem"), "{}", code(name));
+    }
+}

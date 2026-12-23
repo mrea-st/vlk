@@ -1,12 +1,9 @@
 use rustc_hash::FxHashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::analysis::Analysis;
 use crate::error::{Error, LiftError, Result};
-
-static NEXT: AtomicU64 = AtomicU64::new(0);
 
 /// The analyses of one request kept out of memory until it renders them, each in a
 /// file of a directory that goes when the request does.
@@ -22,15 +19,9 @@ enum Stored {
 
 impl Spill {
     pub(super) fn new() -> Result<Self> {
-        let dir = std::env::temp_dir().join(format!(
-            "vlk-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&dir).map_err(|source| Error::Io {
-            path: dir.clone(),
-            source,
-        })?;
+        let stem = std::env::temp_dir().join("vlk");
+        let (dir, ()) = crate::replace::unused(stem.as_os_str(), |path| std::fs::create_dir(path))
+            .map_err(|source| Error::Io { path: stem, source })?;
         Ok(Self {
             dir,
             stored: Mutex::new(FxHashMap::default()),

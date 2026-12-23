@@ -4,12 +4,16 @@ use super::instruction::{
     Accumulate, Address, Alu, Amount, Index, Instruction, Offset, Op, Operand, Reversal, Shift,
 };
 use super::{
-    BinOp, CallKind, Cond, Expr, Flags, FxHashSet, Isa, Lifter, Stmt, StmtKind, divide, extend,
-    low, shift_value, shifted_carry,
+    BinOp, CallKind, Cond, Expr, Flags, FxHashSet, Isa, Lifter, Stmt, StmtKind, Write, divide,
+    extend, low, shift_value, shifted_carry, signed_word,
 };
 use crate::analysis::constant_data::fixed_load;
+use vlk_ir::ir::{MachineInstruction, RegRef};
 
 const WORD: u64 = 0xffff_ffff;
+/// The number of the T32 breakpoint that calls the host of the program, which M-profile
+/// processors have for it.
+const SEMIHOST: u16 = 0xab;
 
 /// Where the instruction is and where it may go.
 #[derive(Clone, Copy)]
@@ -35,10 +39,43 @@ fn sum(left: Expr, right: Expr) -> Expr {
     Expr::bin(BinOp::Add, left, right)
 }
 
-fn signed_word(value: Expr) -> Expr {
-    Expr::SignExtend {
-        value: Box::new(value),
+/// Where the return `op` goes back to, once it has moved its base; none where it loads the
+/// base or moves it by a register.
+pub(super) fn return_target(op: &Op) -> Option<Expr> {
+    let word = |base: u8, offset: i64| Expr::Load {
+        addr: Box::new(low(sum(
+            Expr::reg(u16::from(base), 32),
+            Expr::number(offset as u64),
+        ))),
         width: 4,
+        signed: false,
+    };
+    match *op {
+        Op::Transfer { address, .. } => {
+            let Offset::Immediate(offset) = address.offset else {
+                return None;
+            };
+            let moved = i64::from(offset);
+            Some(word(address.base, if address.add { -moved } else { moved }))
+        }
+        Op::TransferMultiple {
+            n,
+            list,
+            direction,
+            writeback,
+            ..
+        } => {
+            let bytes = i64::from(list.count_ones()) * 4;
+            // The program counter is the last word of the list.
+            let slot = direction.first(bytes) + bytes - 4;
+            let moved = match (writeback, direction.up) {
+                (false, _) => 0,
+                (true, true) => bytes,
+                (true, false) => -bytes,
+            };
+            (list >> n & 1 == 0).then(|| word(n, slot - moved))
+        }
+        _ => Some(Expr::reg(14, 32)),
     }
 }
 
@@ -272,7 +309,7 @@ impl Lifter<'_> {
                     self.set_result_flags(value.clone(), carry);
                 }
                 if d == 15 {
-                    return (!flags).then(|| self.branch_to(value, place));
+                    return (!flags).then(|| self.write_counter(value, place));
                 }
                 self.assign(d, value);
             }
@@ -296,7 +333,7 @@ impl Lifter<'_> {
                 let address = (place.counter() & !3).wrapping_add_signed(offset);
                 let address = Expr::address(u64::from(address));
                 if d == 15 {
-                    return Some(self.branch_to(address, place));
+                    return Some(self.write_counter(address, place));
                 }
                 self.assign(d, address);
             }
@@ -524,6 +561,11 @@ impl Lifter<'_> {
             } => {
                 let (location, back) = self.address(address, place)?;
                 if load && t == 15 {
+                    if instruction.returns() {
+                        self.write_back(back);
+                        self.return_result();
+                        return Some(true);
+                    }
                     return Some(self.load_program_counter(location, back, place));
                 }
                 if load {
@@ -614,8 +656,9 @@ impl Lifter<'_> {
                     signed: false,
                 };
                 let distance = Expr::bin(BinOp::Shl, entry, Expr::number(1));
+                // The code there is T32 again.
                 self.out.stmts.push(Stmt::jump(low(sum(
-                    Expr::address(u64::from(place.counter())),
+                    Expr::address(u64::from(place.counter()) | 1),
                     distance,
                 ))));
                 return Some(true);
@@ -645,9 +688,28 @@ impl Lifter<'_> {
                     through,
                 ));
             }
-            // The next instruction may run once more or later for these, and
-            // memory may be fetched early, none of which a program sees.
-            Op::Hint(_) | Op::IfThen { .. } | Op::Preload { .. } => {}
+            Op::Hint(number) => {
+                if let Some(hint) = crate::lift::arm_hint(number) {
+                    self.out.preserve(Write::Memory);
+                    self.out.stmts.push(hint);
+                }
+            }
+            Op::IfThen { .. } | Op::Preload { .. } => {}
+            Op::Breakpoint(number) if place.thumb && number == SEMIHOST => {
+                self.out.preserve(Write::Memory);
+                let outputs = [0, 1].map(|offset| RegRef {
+                    index: vlk_ir::ir::temporaries::ARM32_HELD + offset,
+                    width: 64,
+                });
+                self.out.stmts.push(Stmt::machine(
+                    MachineInstruction::ArmSemihost { wide: false },
+                    vec![self.read(0, place), self.read(1, place)],
+                    outputs.to_vec(),
+                ));
+                for (register, output) in (0..).zip(outputs) {
+                    self.assign(register, Expr::reg(output.index, 32));
+                }
+            }
             Op::Breakpoint(_) | Op::Undefined(_) => {
                 self.out.stmts.push(Stmt::trap());
                 return Some(true);
@@ -774,14 +836,29 @@ impl Lifter<'_> {
         match d {
             // One that sets the flags returns from an exception.
             Some(15) if flags => return None,
-            Some(15) => return Some(self.branch_to(value, place)),
+            Some(15) => return Some(self.write_counter(value, place)),
             Some(d) => self.assign(d, value),
             None => {}
         }
         Some(false)
     }
 
-    /// Writes the program counter, as `ALUWritePC` and `BXWritePC` do: a
+    /// Writes the program counter with the result of an operation, as `ALUWritePC`
+    /// does: T32 code goes on as T32 whatever the lowest bit is.
+    fn write_counter(&mut self, value: Expr, place: Place) -> bool {
+        let ends = self.branch_to(value, place);
+        if place.thumb
+            && let Some(Stmt {
+                kind: StmtKind::BrIndirect { target },
+                ..
+            }) = self.out.stmts.last_mut()
+        {
+            *target = Expr::bin(BinOp::Or, target.clone(), Expr::number(1));
+        }
+        ends
+    }
+
+    /// Writes the program counter, as `BXWritePC` does: a
     /// return where the value is the link register, a call where that holds
     /// the address of the next instruction, and otherwise a jump. Whether
     /// the block ends.
@@ -790,7 +867,12 @@ impl Lifter<'_> {
             self.return_result();
             return true;
         }
-        let target = low(value);
+        // What a load put in the temporary is a word already.
+        let target = if value == Expr::reg(vlk_ir::ir::EXCHANGE, 64) {
+            value
+        } else {
+            low(value)
+        };
         if self
             .constant_in(14)
             .is_some_and(|link| u64::from(link & !1) == place.next)
@@ -817,8 +899,7 @@ impl Lifter<'_> {
         self.out.set_flags(None);
     }
 
-    /// A load into the program counter: a return where it pops the stack, as
-    /// `ldr pc, [sp], #imm` does, and otherwise a jump through the loaded
+    /// A load into the program counter that is no return: a jump through the loaded
     /// word, which `LoadWritePC` takes to Thumb code when its bit 0 is set.
     fn load_program_counter(
         &mut self,
@@ -826,11 +907,6 @@ impl Lifter<'_> {
         back: Option<(u8, Expr)>,
         place: Place,
     ) -> bool {
-        if address == Expr::reg(13, 64) && matches!(back, Some((13, _))) {
-            self.write_back(back);
-            self.return_result();
-            return true;
-        }
         let target = self.load(address, 4, false);
         let target = self.out.hold(target);
         self.write_back(back);
@@ -850,18 +926,13 @@ impl Lifter<'_> {
             return None;
         };
         let count = i64::from(list.count_ones()) * 4;
-        let first = match (direction.up, direction.before) {
-            (true, before) => i64::from(before) * 4,
-            (false, before) => i64::from(!before) * 4 - count,
-        };
+        let first = direction.first(count);
         let base = self.read(n, place);
         let at = |lifter: &Self, offset: i64| {
             lifter.displaced(n, base.clone(), BinOp::Add, Expr::number(offset as u64))
         };
-        // A load that brings back the stack pointer with the program
-        // counter, or pops it, returns.
         let branches = load && list >> 15 != 0;
-        let returns = branches && (n == 13 || list >> 13 & 1 != 0);
+        let returns = instruction.returns();
         let mut slots: Vec<(u8, i64)> = (0..16)
             .filter(|index| list >> index & 1 != 0)
             .zip((0..).map(|position| first + position * 4))

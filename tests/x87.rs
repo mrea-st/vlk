@@ -235,12 +235,67 @@ fn a_long_double_passed_and_returned_prints_as_itself() {
 }
 
 #[test]
-fn a_float_from_an_unknown_callee_is_marked() {
+fn a_float_from_an_unknown_callee_is_a_long_double() {
     let printed = returned("i386-linux-gnu", "-O2")("unknown");
-    assert!(
-        printed.contains("unsupported: x87 result of the call"),
-        "{printed}"
-    );
+    let printed = body(&printed);
+    assert!(printed.contains("long double "), "{printed}");
+    assert!(!printed.contains("unsupported"), "{printed}");
+}
+
+#[test]
+fn a_long_double_a_call_returns_is_taken_whole() {
+    let source = "\
+        extern long double outside(long double);\n\
+        long double passed(long double x) { return outside(x); }\n\
+        long double added(long double x) { return outside(x) + 1; }\n\
+        long double chosen(int c, long double x) { if (c) return outside(x); return x; }\n\
+        long double through(long double (*f)(void)) { return f() + 1; }\n\
+        void rounded(double *to, long double x) { *to = passed(x); }\n";
+    for target in ["i386-linux-gnu", "x86_64-linux-gnu"] {
+        for level in ["-O1", "-O2"] {
+            let Some(mut binary) = common::compiler::object(
+                "x87-call-result",
+                &[&format!("--target={target}"), "-fno-inline", level],
+                source,
+            ) else {
+                continue;
+            };
+            for (name, expected) in [
+                ("passed", "long double passed("),
+                ("added", "long double added("),
+                ("chosen", "long double chosen("),
+                ("through", "(long double (*)())"),
+                ("rounded", "(double)"),
+            ] {
+                let address = binary.find(name).expect("the function").addr;
+                let code = binary
+                    .decompile(address, None)
+                    .expect("the function decompiles");
+                let printed = body(&code);
+                assert!(printed.contains(expected), "{target} {level}\n{printed}");
+                for fault in ["unsupported", "undefined", "vlk_extended"] {
+                    assert!(!printed.contains(fault), "{target} {level}\n{printed}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_long_double_of_eight_bytes_is_a_double() {
+    let Some(mut binary) = common::compiler::object(
+        "eight-byte-long-double",
+        &["--target=armv7-linux-gnueabihf", "-O2", "-g"],
+        "long double twice(long double x) { return x + x; }\n",
+    ) else {
+        return;
+    };
+    let address = binary.find("twice").expect("the function").addr;
+    let code = binary
+        .decompile(address, None)
+        .expect("the function decompiles");
+    assert!(code.contains("double twice(double x)"), "{code}");
+    assert!(!code.contains("long double"), "{code}");
 }
 
 #[test]

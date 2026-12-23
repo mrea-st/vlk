@@ -8,12 +8,14 @@ use object::read::{
 };
 use object::{RelocationTarget, SymbolIndex};
 
+use super::relocate::{indirect, placed_at_load};
+
 /// Whether a section holds linkage stubs, whose code no prologue scan
 /// should split.
 pub(super) fn is_stub_section(name: &str) -> bool {
     matches!(
         name,
-        ".plt" | ".plt.sec" | ".plt.got" | "__stubs" | ".glink"
+        ".plt" | ".plt.sec" | ".plt.got" | ".iplt" | "__stubs" | ".glink"
     )
 }
 
@@ -37,22 +39,45 @@ pub(super) fn imports(file: &ObjFile) -> FxHashMap<u64, String> {
 }
 
 /// The slots dynamic relocations fill with the address of a symbol, by its name:
-/// of any, or only of those another module defines.
+/// of any, or only of those whose place loading the program tells.
 fn named_slots(file: &ObjFile, outside: bool) -> Option<FxHashMap<u64, String>> {
-    let symbols = file.dynamic_symbol_table()?;
-    let slots = file
-        .dynamic_relocations()?
-        .filter_map(|(slot, relocation)| {
-            let RelocationTarget::Symbol(index) = relocation.target() else {
-                return None;
-            };
-            let symbol = symbols.symbol_by_index(index).ok()?;
-            let name = symbol.name().ok()?;
-            (!name.is_empty() && (symbol.is_undefined() || !outside))
-                .then(|| (slot, name.to_owned()))
-        })
-        .collect();
+    let relocations = file.dynamic_relocations()?;
+    let mut slots = indirect_slots(file);
+    let Some(symbols) = file.dynamic_symbol_table() else {
+        return Some(slots);
+    };
+    slots.extend(relocations.filter_map(|(slot, relocation)| {
+        let RelocationTarget::Symbol(index) = relocation.target() else {
+            return None;
+        };
+        let symbol = symbols.symbol_by_index(index).ok()?;
+        let name = symbol.name().ok()?;
+        (!name.is_empty() && (placed_at_load(&symbol) || !outside)).then(|| (slot, name.to_owned()))
+    }));
     Some(slots)
+}
+
+/// The slots of the indirect functions the file calls itself, whose relocations give the
+/// resolver's address alone, by the name of the symbol there.
+fn indirect_slots(file: &ObjFile) -> FxHashMap<u64, String> {
+    let mut names: BTreeMap<u64, String> = BTreeMap::new();
+    for symbol in file.symbols().chain(file.dynamic_symbols()) {
+        if indirect(&symbol)
+            && let Ok(name) = symbol.name()
+            && !name.is_empty()
+        {
+            names
+                .entry(symbol.address())
+                .or_insert_with(|| name.to_owned());
+        }
+    }
+    if names.is_empty() {
+        return FxHashMap::default();
+    }
+    super::relocate::resolvers(file)
+        .into_iter()
+        .filter_map(|(slot, resolver)| Some((slot, names.get(&resolver)?.clone())))
+        .collect()
 }
 
 /// The MIPS global offset table's address, its number of local entries, the
@@ -67,16 +92,7 @@ fn mips_table(file: &ObjFile) -> Option<(u64, u64, u64, usize)> {
         .and_then(|section| section.data().ok())?;
     // A 64-bit file's tags and values are doublewords, as are the entries.
     let size: usize = if file.is_64() { 8 } else { 4 };
-    let number = |bytes: &[u8]| {
-        bytes.iter().enumerate().fold(0u64, |value, (index, byte)| {
-            let shift = if file.is_little_endian() {
-                index
-            } else {
-                bytes.len() - 1 - index
-            };
-            value | u64::from(*byte) << (8 * shift)
-        })
-    };
+    let number = |bytes: &[u8]| super::image_reads::unsigned(bytes, file.is_little_endian());
     let tag = |wanted: u32| {
         dynamic.chunks_exact(2 * size).find_map(|entry| {
             let (tag, value) = entry.split_at(size);
@@ -111,7 +127,7 @@ fn mips_imports(file: &ObjFile) -> FxHashMap<u64, String> {
         let Ok(name) = symbol.name() else {
             continue;
         };
-        if name.is_empty() || !symbol.is_undefined() {
+        if name.is_empty() || !placed_at_load(&symbol) {
             continue;
         }
         let Some(slot) = local
@@ -580,7 +596,7 @@ fn aarch64_slots(bytes: &[u8], base: u64) -> Vec<(u64, u64)> {
 pub(super) fn local_stubs(file: &ObjFile) -> FxHashMap<u64, u64> {
     let definitions = |symbols: object::SymbolIterator<'_, '_>| -> FxHashMap<String, u64> {
         symbols
-            .filter(|symbol| !symbol.is_undefined() && symbol.kind() == object::SymbolKind::Text)
+            .filter(|symbol| !placed_at_load(symbol) && symbol.kind() == object::SymbolKind::Text)
             .filter_map(|symbol| Some((symbol.name().ok()?.to_owned(), symbol.address())))
             .collect()
     };

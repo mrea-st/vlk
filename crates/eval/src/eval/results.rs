@@ -22,7 +22,7 @@ impl Place {
 /// How the library function `name` returns its value, or `None` when it
 /// returns none. A function without a known declaration fills a register.
 pub(super) fn place(name: &str, image: &Image, convention: Convention) -> Option<Place> {
-    let pointer = u32::from(vlk_arch::arch::pointer_bytes(image.isa)) * 8;
+    let pointer = u32::from(vlk_arch::arch::pointer_bits(image.isa));
     let prototype = vlk_prototypes::prototypes::for_image(name, image);
     let ty = prototype.map(|prototype| &prototype.ret);
     if ty == Some(&CType::Void) {

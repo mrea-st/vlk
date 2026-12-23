@@ -329,6 +329,9 @@ fn operation(op: Operation, args: &[Value]) -> String {
                             bits + 63
                         )
                     }
+                    LaneOp::MulCarryless | LaneOp::MulHighCarryless => {
+                        integer::carryless(&a, &b, bits, lane == LaneOp::MulHighCarryless)
+                    }
                     LaneOp::CountLeadingZeros => integer::zero_count(&a, bits, true),
                     LaneOp::PopCount if bits == 8 => {
                         format!("((_ zero_extend 60) (count8 ((_ extract 7 0) {a})))")

@@ -1,7 +1,7 @@
 //! The standard streams, whose objects hold their format and state as the
 //! library that the program is built for lays them out.
 
-use super::strings::{self, assign, string};
+use super::strings::{assign, string};
 use super::{Call, Layout, Library, address, character, character_result, int_result};
 use crate::eval::domain::{Domain, digits, exceeds};
 use vlk_ir::ir::{BinOp, Cond};
@@ -618,7 +618,7 @@ pub(super) fn execute<D: Domain>(
     match operation {
         Operation::Text => {
             let pointer = domain.argument(1)?;
-            let text = strings::text(domain, pointer)?;
+            let text = crate::eval::library::strings::string(domain, pointer, None)?;
             stream.insert(domain, text, 0)?;
         }
         Operation::String(layout) => {
@@ -646,7 +646,9 @@ pub(super) fn execute<D: Domain>(
         Operation::Truth => {
             let value = domain.parameter(1, 8)?;
             if stream.flags(domain)? & BOOLALPHA == 0 {
-                stream.insert_integer(domain, false, 8)?;
+                // GNU's facet inserts a `long`, the other one an unsigned number.
+                let signed = matches!(stream.layout, Layout::Gnu | Layout::GnuCow);
+                stream.insert_integer(domain, signed, 8)?;
             } else {
                 let name = if domain.holds(&value, true)? {
                     "true"

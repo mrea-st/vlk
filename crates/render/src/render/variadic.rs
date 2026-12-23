@@ -19,9 +19,9 @@ impl Plan {
     pub fn start(&self, ctx: &Ctx<'_>) -> String {
         let last = ctx
             .interface
-            .params
+            .parameters()
             .last()
-            .map_or(&self.last, |param| &param.name);
+            .map_or(self.last.as_str(), |(name, _)| name);
         format!("va_start({}, {last});", self.name)
     }
 }
@@ -98,7 +98,7 @@ pub(super) fn list_name(ctx: &Ctx<'_>) -> String {
 /// The address a call that takes the list gets, which a list that is a
 /// pointer holds.
 pub(super) fn address(ctx: &Ctx<'_>) -> String {
-    let bits = u32::from(vlk_arch::arch::pointer_bytes(ctx.isa)) * 8;
+    let bits = u32::from(vlk_arch::arch::pointer_bits(ctx.isa));
     let name = list_name(ctx);
     if is_structure(ctx.ir) {
         format!("*(uint{bits}_t *)&{name}")

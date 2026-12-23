@@ -43,6 +43,7 @@ pub(super) fn record(ir: &mut FunctionIr, program: &Program) {
         }
         if let Some(called) = crate::lift::called(image, stmt) {
             let callee = callees.entry(called).or_default();
+            callee.noreturn = summary(program, called).noreturn;
             if callee.float_return.is_none() {
                 callee.float_return = float_return(program, called);
             }

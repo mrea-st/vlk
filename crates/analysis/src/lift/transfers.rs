@@ -18,7 +18,7 @@ pub(crate) fn transfers(image: &Image) -> FxHashMap<u64, Vec<u64>> {
             || image.local_stubs.contains_key(target)
     };
     for section in image.sections.iter().filter(|section| section.executable) {
-        let Some(bytes) = image.read_vaddr(section.vaddr, section.size) else {
+        let Some(bytes) = image.bytes_from(section.vaddr, section.size) else {
             continue;
         };
         let found = match image.isa {

@@ -22,6 +22,7 @@ use vlk::service::Binary;
 use vlk::target::{Format, Isa};
 use vlk::types::abi::{LayoutKind, TypeLayout};
 use vlk::types::{AbiLocation, AbiPiece, CType, Convention, Passing, RegisterClass, ValueAbi};
+use vlk_arch::arch::DataModel;
 
 mod interface;
 
@@ -206,7 +207,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    fn of(ty: &CType) -> Option<Self> {
+    fn of(ty: &CType, model: DataModel) -> Option<Self> {
         if ty.is_pointer() || matches!(ty, CType::Array(_)) {
             return Some(Self::Pointer);
         }
@@ -222,7 +223,7 @@ impl Kind {
         }
         let (bits, signed) = match ty {
             CType::Int { bytes, signed } => (u32::from(*bytes) * 8, *signed),
-            _ => ty.integer()?,
+            _ => ty.integer_in(model)?,
         };
         Some(Self::Integer { bits, signed })
     }
@@ -362,8 +363,8 @@ pub struct Widths {
 
 /// How much of the register a function returning `ty` leaves its result
 /// in it defines: nothing where it returns nothing.
-fn returned_bits(ty: &CType) -> Option<u32> {
-    match Kind::of(ty) {
+fn returned_bits(ty: &CType, model: DataModel) -> Option<u32> {
+    match Kind::of(ty, model) {
         _ if *ty == CType::Void => Some(0),
         Some(Kind::Integer { bits, .. }) => Some(bits),
         _ => None,
@@ -372,7 +373,8 @@ fn returned_bits(ty: &CType) -> Option<u32> {
 
 /// What the debug information or the mangled name of a function declares.
 fn declared_widths(image: &vlk::loader::Image, address: u64, name: &str) -> Widths {
-    let bits = |ty: &CType| match Kind::of(ty) {
+    let model = DataModel::of(image.isa, image.format);
+    let bits = |ty: &CType| match Kind::of(ty, model) {
         Some(Kind::Integer { bits, .. }) => bits,
         _ => 64,
     };
@@ -381,7 +383,7 @@ fn declared_widths(image: &vlk::loader::Image, address: u64, name: &str) -> Widt
         && types.ret_aggregate_size.is_none()
         && !types.params.iter().any(|(_, ty)| {
             ty.as_ref()
-                .is_none_or(|ty| matches!(Kind::of(ty), None | Some(Kind::Float { .. })))
+                .is_none_or(|ty| matches!(Kind::of(ty, model), None | Some(Kind::Float { .. })))
         })
     {
         return Widths {
@@ -534,6 +536,9 @@ pub struct Case {
 }
 
 /// Why a function is not compared, or how it compared.
+/// Begins the reason of a function whose printed C the compiler rejects.
+pub const UNCOMPILED: &str = "the printed C does not compile";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     Agree { trials: usize },
@@ -696,6 +701,7 @@ fn string_arguments(binary: &Binary, address: Option<u64>, name: &str) -> u32 {
         vlk::analysis::summary::parameter_kinds(binary.program(), address).strings
     });
     if let Some(prototype) = vlk::prototypes::for_image(name, binary.image()) {
+        let model = DataModel::of(binary.image().isa, binary.image().format);
         let mut position = 0;
         for ty in &prototype.params {
             let on_stack = binary.image().isa == Isa::I386;
@@ -703,7 +709,7 @@ fn string_arguments(binary: &Binary, address: Option<u64>, name: &str) -> u32 {
             if !float && position < 32 && ty.to_string() == "const char *" {
                 strings |= 1 << position;
             }
-            position += match Kind::of(ty) {
+            position += match Kind::of(ty, model) {
                 Some(kind) if on_stack => kind.width(Convention::Cdecl).div_ceil(32),
                 _ if float && !on_stack => 0,
                 _ => 1,
@@ -720,6 +726,7 @@ pub fn prepare(path: &Path, label_path: &Path, only: Option<&BTreeSet<String>>) 
     let mut binary = Binary::open(path).unwrap_or_else(|error| panic!("{error}"));
     let image = binary.image();
     let isa = image.isa;
+    let model = DataModel::of(isa, image.format);
     let convention = Convention::of(isa, image.format, image.go);
     let further_on_stack = convention == Convention::AppleArm64;
     let group = crate::common::fixture_group(label_path, image);
@@ -836,9 +843,9 @@ pub fn prepare(path: &Path, label_path: &Path, only: Option<&BTreeSet<String>>) 
             Widths {
                 params: prototype
                     .integer_params()
-                    .map(|ty| Kind::of(ty).map_or(64, Kind::bits))
+                    .map(|ty| Kind::of(ty, model).map_or(64, Kind::bits))
                     .collect(),
-                ret: returned_bits(&prototype.ret),
+                ret: returned_bits(&prototype.ret, model),
             },
         )
     };
@@ -899,7 +906,7 @@ pub fn prepare(path: &Path, label_path: &Path, only: Option<&BTreeSet<String>>) 
                 .map(|(_, prototype)| prototype)
                 .or_else(|| vlk::prototypes::for_image(name, binary.image()))
         {
-            *declared = Declaration::of_prototype(prototype);
+            *declared = Declaration::of_prototype(prototype, model);
         }
     }
     let data = image_data(&binary, &bound);
@@ -999,6 +1006,7 @@ fn case(
     data: &Data,
 ) -> Result<Case, Verdict> {
     const UNPRINTED: &str = "does not lift or print";
+    let model = DataModel::of(binary.image().isa, binary.image().format);
     let Some(lifted) = lifted else {
         return Err(UNPRINTED.to_owned().into());
     };
@@ -1063,9 +1071,9 @@ fn case(
                 .lines()
                 .any(|line| line.starts_with("int vlk_function(")) =>
         {
-            Kind::of(&CType::I32)
+            Kind::of(&CType::I32, model)
         }
-        ty => match Kind::of(ty) {
+        ty => match Kind::of(ty, model) {
             Some(kind) => Some(kind),
             None => return Err("returns a type the harness cannot read".to_owned().into()),
         },
@@ -1106,7 +1114,8 @@ fn case(
                 }));
                 continue;
             }
-            let (Some(kind), Passing::Direct(pieces)) = (Kind::of(ty), &value.passing) else {
+            let (Some(kind), Passing::Direct(pieces)) = (Kind::of(ty, model), &value.passing)
+            else {
                 return Err(UNPASSABLE.to_owned().into());
             };
             match pieces.as_slice() {
@@ -1183,7 +1192,7 @@ fn case(
         }
     } else {
         for param in &optimized.params {
-            let kind = Kind::of(&param.ty).ok_or_else(|| UNPASSABLE.to_owned())?;
+            let kind = Kind::of(&param.ty, model).ok_or_else(|| UNPASSABLE.to_owned())?;
             params.push((param.index, kind));
             param_types.push(param.ty.to_string());
         }
@@ -1197,7 +1206,7 @@ fn case(
             match stacked {
                 Some(param) => arguments.push(Argument::Stack {
                     offset: param.offset,
-                    kind: Kind::of(&param.ty)
+                    kind: Kind::of(&param.ty, model)
                         .filter(|kind| kind.bits() <= 64)
                         .ok_or_else(|| UNPASSABLE.to_owned())?,
                     ty: param.ty.to_string(),
@@ -1286,7 +1295,15 @@ fn case(
     }
     let used: BTreeMap<String, u64> = names
         .iter()
-        .filter_map(|name| Some((name.clone(), callees.get(name)?.address)))
+        .filter_map(|name| {
+            // A callee the image has no function for, as where the linker left
+            // a symbol undefined, goes by its address alone.
+            let address = callees.get(name).map(|callee| callee.address).or_else(|| {
+                let address = name.strip_prefix("sub_")?;
+                u64::from_str_radix(address, 16).ok()
+            })?;
+            Some((name.clone(), address))
+        })
         .collect();
     let objects: BTreeMap<String, u64> = binary
         .image()
@@ -1518,7 +1535,7 @@ fn case(
                 let bits = match declaration(&code, name) {
                     Some(declared) => declared.ret?,
                     None => vlk::prototypes::for_image(name, binary.image())
-                        .and_then(|prototype| returned_bits(&prototype.ret))?,
+                        .and_then(|prototype| returned_bits(&prototype.ret, model))?,
                 };
                 (bits < 64).then_some((*address, (bits, proved == Some(bits))))
             })
@@ -1991,7 +2008,7 @@ fn rename_definition(code: &str, name: &str) -> Option<String> {
     renamed.then_some(out)
 }
 
-/// The identifiers of the code outside comments and literals.
+/// The identifiers of the code outside comments, literals and the names of headers.
 pub fn identifiers(code: &str) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     let bytes = code.as_bytes();
@@ -2002,7 +2019,7 @@ pub fn identifiers(code: &str) -> BTreeSet<String> {
         let rest = &code[index..];
         if rest.starts_with("/*") {
             index += rest.find("*/").map_or(rest.len(), |end| end + 2);
-        } else if rest.starts_with("//") {
+        } else if rest.starts_with("//") || rest.starts_with("#include") {
             index += rest.find('\n').unwrap_or(rest.len());
         } else if bytes[index] == b'"' || bytes[index] == b'\'' {
             let quote = bytes[index];
@@ -2190,6 +2207,16 @@ pub fn callee_unit(unit: &Unit, entries: &[usize], cases: &[(usize, &Case)]) -> 
         let strings = addresses.entry(callee.address).or_insert(0u32);
         *strings |= callee.strings;
     }
+    for (_, case) in cases {
+        for address in case.callees.values() {
+            addresses.entry(*address).or_default();
+        }
+    }
+    // No callee throws, so no run comes to a landing pad.
+    text.insert_str(
+        0,
+        "unsigned long long vlk_exception_value(void) { __builtin_trap(); }\n",
+    );
     for (address, strings) in &addresses {
         let used = || cases.iter().filter(|(index, _)| entries.contains(index));
         let further = used().any(|(_, case)| case.result_addresses.contains(address));
@@ -2988,7 +3015,7 @@ impl Context<'_> {
         if ir == c {
             return true;
         }
-        let address = mask(8 * u32::from(vlk::arch::pointer_bytes(self.case.lifted.isa)));
+        let address = mask(u32::from(vlk::arch::pointer_bits(self.case.lifted.isa)));
         if (ir ^ c) & !address != 0 {
             return false;
         }
@@ -3047,7 +3074,7 @@ impl Context<'_> {
 
     fn same_value(&mut self, ir: u64, c: u64, bits: u32, pointee: Option<&[u8]>) -> bool {
         // Even a part of an address in the frame depends on where the frame is.
-        let whole = bits >= 8 * u32::from(vlk::arch::pointer_bytes(self.case.lifted.isa))
+        let whole = bits >= u32::from(vlk::arch::pointer_bits(self.case.lifted.isa))
             || self.ir_stack(ir) && self.host_stack(c);
         (ir ^ c) & mask(bits) == 0 || (whole && self.same_pointer(ir, c, pointee))
     }
@@ -3097,7 +3124,7 @@ fn compare_run(unit: &Unit, case: &Case, trial: &Trial, ir: &IrRun, c: &CRun) ->
             return Compared::Skip(TAKEN.to_owned());
         }
         "unreachable" => return Compared::Skip(UNMAPPED.to_owned()),
-        "timeout" => return Compared::Skip("ran past its limit".to_owned()),
+        "killed" => return Compared::Skip("ran past its limit".to_owned()),
         "calls" if ir.calls.len() > 1000 => {
             return Compared::Skip("makes more than 1000 calls".to_owned());
         }
@@ -3123,6 +3150,7 @@ fn compare_run(unit: &Unit, case: &Case, trial: &Trial, ir: &IrRun, c: &CRun) ->
             match &c.end.0[..] {
                 "v" => format!("returns {}", shown(c.end.1)),
                 "trap" => format!("traps at {}", shown(c.end.1)),
+                "timeout" => "does not end".to_owned(),
                 other => other.to_owned(),
             }
         ));
@@ -3714,14 +3742,61 @@ fn unset_word(
         .clone()
         .zip(value.to_le_bytes())
         .all(|(address, byte)| memory.get(&address) == Some(&byte));
-    let without = |run: &IrRun| {
+    (kept && same_run_without(unit, case, [run, other], std::slice::from_ref(&place)))
+        .then_some(place)
+}
+
+/// The further words of the result that differ where the frame held other
+/// bytes, and are all that tells the two runs apart: the machine code makes
+/// them of memory nothing wrote, and they are undefined.
+fn unwritten_words(unit: &Unit, case: &Case, runs: [&IrRun; 2]) -> Vec<Range<u64>> {
+    let (
+        Some(Object {
+            abi:
+                ValueAbi {
+                    passing: Passing::Direct(pieces),
+                    ..
+                },
+            ..
+        }),
+        [
+            Outcome::Return { memory: a, .. },
+            Outcome::Return { memory: b, .. },
+        ],
+    ) = (&case.result, runs.map(|run| &run.outcome))
+    else {
+        return Vec::new();
+    };
+    let words: Vec<Range<u64>> = pieces
+        .iter()
+        .skip(1)
+        .map(|piece| {
+            let at = result_place(unit.isa) + piece.object_offset;
+            at..at + piece.bytes
+        })
+        .filter(|word| {
+            word.clone()
+                .any(|address| a.get(&address) != b.get(&address))
+        })
+        .collect();
+    if same_run_without(unit, case, runs, &words) {
+        words
+    } else {
+        Vec::new()
+    }
+}
+
+/// Whether two runs agree on what the comparison reads but for the bytes in
+/// `places`.
+fn same_run_without(unit: &Unit, case: &Case, runs: [&IrRun; 2], places: &[Range<u64>]) -> bool {
+    let [a, b] = runs.map(|run| {
         let mut run = run.clone();
         if let Outcome::Return { memory, .. } = &mut run.outcome {
-            memory.retain(|address, _| !place.contains(address));
+            memory.retain(|address, _| !places.iter().any(|place| place.contains(address)));
         }
         run
-    };
-    (kept && same_run(unit, case, &without(run), &without(other))).then_some(place)
+    });
+    same_run(unit, case, &a, &b)
 }
 
 /// What the checks of one function found.
@@ -3898,7 +3973,7 @@ fn build(
                         .lines()
                         .find_map(|line| line.split_once("error: "))
                         .map_or(&*stderr, |(_, message)| message);
-                    failures.insert(*index, format!("the printed C does not compile: {message}"));
+                    failures.insert(*index, format!("{UNCOMPILED}: {message}"));
                 }
                 compiled.status.success()
             });
@@ -4134,19 +4209,20 @@ fn check_batch(
                 &run,
                 &interpret(unit, &unit.data, case, trial, &others, Flip::None),
             );
-            let unwritten = !same_run(
+            let framed = interpret(
                 unit,
+                &unit.framed,
                 case,
-                &run,
-                &interpret(
-                    unit,
-                    &unit.framed,
-                    case,
-                    trial,
-                    &trial.registers,
-                    Flip::None,
-                ),
+                trial,
+                &trial.registers,
+                Flip::None,
             );
+            let mut unwritten = !same_run(unit, case, &run, &framed);
+            if unwritten {
+                let words = unwritten_words(unit, case, [&run, &framed]);
+                unwritten = words.is_empty();
+                run.unset.extend(words);
+            }
             if foreign || unwritten {
                 runs.push((run, foreign, unwritten, false));
                 continue;
@@ -4185,13 +4261,13 @@ fn check_batch(
             run_program(program, image, &requests)
         };
         let c_runs = match parse(&output, sent) {
-            // The runs a program killed for its time did not send ran past
-            // their limit too.
+            // A program killed for its time says nothing of the runs it did
+            // not send.
             Ok(runs) if killed => runs
                 .into_iter()
                 .map(|run| match run.end.0.as_str() {
                     "stopped" => CRun {
-                        end: ("timeout".to_owned(), 0),
+                        end: ("killed".to_owned(), 0),
                         ..run
                     },
                     _ => run,
@@ -4365,7 +4441,7 @@ pub fn report(results: &[UnitResults<'_>]) -> (Counts, String) {
                 Verdict::Disagree { detail } => disagreements.push(format!("{label}: {detail}")),
                 Verdict::NotComparable(text) => {
                     *reasons.entry(reason(text).to_owned()).or_default() += 1;
-                    if text.starts_with("the printed C does not compile") {
+                    if text.starts_with(UNCOMPILED) {
                         uncompiled.push(format!("{label}: {text}"));
                     } else if text.starts_with(UNKNOWN) {
                         unknown.push(format!("{label}: {text}"));

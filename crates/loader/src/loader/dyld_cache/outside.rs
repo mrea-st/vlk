@@ -406,6 +406,12 @@ fn add_exports(index: &mut Index, endian: Endianness, trie: &[u8], base: u64) {
     }
 }
 
+/// What an `add` (immediate, 64-bit) adds.
+fn added(word: u32) -> Option<u64> {
+    let shift = if word & (1 << 22) != 0 { 12 } else { 0 };
+    (word & 0xff80_0000 == 0x9100_0000).then(|| u64::from((word >> 10) & 0xfff) << shift)
+}
+
 /// The address the instruction `word` at `pc` forms from a page an
 /// `adrp` put in its base register: `add` with an immediate, or a load or
 /// store at an unsigned offset. `pages` holds the page each register holds
@@ -417,10 +423,8 @@ fn addressed(word: u32, pc: u64, pages: &mut [Option<u64>; 32]) -> Option<u64> {
         pages[rd] = Some(page);
         return None;
     }
-    let address = if word & 0xff80_0000 == 0x9100_0000 {
-        // add (immediate, 64-bit)
-        let shift = if word & (1 << 22) != 0 { 12 } else { 0 };
-        pages[rn].map(|page| page.wrapping_add(u64::from((word >> 10) & 0xfff) << shift))
+    let address = if let Some(immediate) = added(word) {
+        pages[rn].map(|page| page.wrapping_add(immediate))
     } else if word & 0x3b00_0000 == 0x3900_0000 {
         // ldr, str and their narrower and float forms, unsigned offset
         let scale = (word >> 30)
@@ -504,10 +508,7 @@ pub(super) fn follow_stub<'data, R: ReadRef<'data>>(
         let rn = ((word >> 5) & 31) as usize;
         if let Some(page) = vlk_arch::arch::aarch64::page(word, pc) {
             registers[rd] = Some(page);
-        } else if word & 0xff80_0000 == 0x9100_0000 {
-            // add (immediate, 64-bit)
-            let shift = if word & (1 << 22) != 0 { 12 } else { 0 };
-            let immediate = u64::from((word >> 10) & 0xfff) << shift;
+        } else if let Some(immediate) = added(word) {
             registers[rd] = registers[rn].map(|base| base.wrapping_add(immediate));
         } else if word & 0xffc0_0000 == 0xf940_0000 {
             // ldr (unsigned offset, 64-bit)

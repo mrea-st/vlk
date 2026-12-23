@@ -409,8 +409,9 @@ fn a_word_holds_the_first_member_low_on_little_endian_and_high_on_big_endian() {
                         && vlk_ir::ir::visit::statement_reads_register(stmt, capture.register)
                 })
             })
-            .and_then(|capture| capture.field.as_ref());
-        assert_eq!(read.map(|member| member.name.as_str()), Some(upper));
+            .map(|capture| capture.name.as_str());
+        assert_eq!(read, Some(format!("h.{upper}").as_str()));
+        assert_eq!(plan.declarations(), Vec::<String>::new());
         let mut ir = halves(big_endian, Add);
         let plan = prepare(&mut ir).unwrap();
         let declarations = plan.declarations();

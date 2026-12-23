@@ -2,15 +2,10 @@
 //! expression it was computed as: written alike, they are seen to be one value.
 
 use super::sources::{Place, Sources};
+use crate::passes::copies::{DEEPEST, expr_size, nodes};
 use rustc_hash::FxHashMap;
-use vlk_ir::ir::visit::{children, children_mut};
+use vlk_ir::ir::visit::{self, children, children_mut};
 use vlk_ir::ir::{BinOp, Expr, ExtendedOp, FunctionIr, Operation, Stmt, StmtKind};
-
-/// The nodes an expression may grow to: each half repeats the operands.
-const LARGEST: usize = 64;
-
-/// The changes made to one function at most.
-const ROUNDS: usize = 1000;
 
 pub fn join_halves(ir: &mut FunctionIr) {
     if vlk_arch::arch::x87_registers(ir.isa).is_empty()
@@ -23,7 +18,9 @@ pub fn join_halves(ir: &mut FunctionIr) {
         return;
     }
     crate::passes::checked("passes::x87::join_halves", ir, |ir| {
-        let _ = (0..ROUNDS).all(|_| step(ir));
+        // A variable gives way to what it was computed from before, which ends.
+        let mut growth = nodes(ir);
+        while sweep(ir, &mut growth) {}
     });
 }
 
@@ -84,8 +81,11 @@ fn other(half: &Expr) -> Option<Expr> {
     }
 }
 
-fn step(ir: &mut FunctionIr) -> bool {
-    let sources = Sources::of(ir);
+/// Joins what it can from the first statement to the last, and tells whether it did.
+/// `growth` is the number of nodes it may add: each half repeats the operands.
+fn sweep(ir: &mut FunctionIr, growth: &mut usize) -> bool {
+    let mut swept = false;
+    let mut sources = Sources::of(ir);
     let mut totals = FxHashMap::default();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         count(stmt, &mut totals);
@@ -118,20 +118,31 @@ fn step(ir: &mut FunctionIr) -> bool {
             for (offset, stmt) in changed.iter_mut().enumerate() {
                 let at = (block, position + offset);
                 for operand in stmt.operands_mut() {
-                    any |= join(operand, &sources, &whole, at, ir);
+                    any |= join(operand, &sources, &whole, growth, at, ir);
                 }
             }
             if any {
-                // What was counted no longer holds.
+                for (register, count) in here {
+                    *totals.entry(register).or_default() -= count;
+                }
+                for stmt in &changed {
+                    count(stmt, &mut totals);
+                    if let StmtKind::Assign { dest, value } = &stmt.kind
+                        && let Some(definition) = sources.single.get_mut(&dest.index)
+                    {
+                        definition.value = value.clone();
+                    }
+                }
                 ir.blocks[block]
                     .stmts
                     .splice(position..position + length, changed);
-                return true;
+                swept = true;
+                continue;
             }
             position += length;
         }
     }
-    false
+    swept
 }
 
 fn count(stmt: &Stmt, counts: &mut FxHashMap<u16, usize>) {
@@ -152,6 +163,7 @@ fn join(
     expr: &mut Expr,
     sources: &Sources,
     whole: &dyn Fn(u16) -> bool,
+    growth: &mut usize,
     at: Place,
     ir: &FunctionIr,
 ) -> bool {
@@ -170,9 +182,19 @@ fn join(
             else {
                 continue;
             };
-            let size: usize = args.iter().map(crate::passes::copies::expr_size).sum();
-            let more: usize = joined.iter().map(crate::passes::copies::expr_size).sum();
-            if size + more <= LARGEST {
+            let before = &args[index..index + 2];
+            // What nothing else reads moves here.
+            let moved = before
+                .iter()
+                .all(|half| !visit::reads_any(half, |register| !whole(register)));
+            let added = if moved {
+                0
+            } else {
+                let size = |halves: &[Expr]| halves.iter().map(expr_size).sum::<usize>();
+                size(&joined).saturating_sub(size(before))
+            };
+            if added <= *growth && !joined.iter().any(|half| visit::deeper_than(half, DEEPEST)) {
+                *growth -= added;
                 let [low, high] = joined;
                 args[index] = low;
                 args[index + 1] = high;
@@ -181,7 +203,7 @@ fn join(
         }
     }
     for child in children_mut(expr) {
-        changed |= join(child, sources, whole, at, ir);
+        changed |= join(child, sources, whole, growth, at, ir);
     }
     changed
 }

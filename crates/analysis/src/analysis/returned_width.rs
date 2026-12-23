@@ -25,6 +25,13 @@ pub struct Returned {
     /// The registers whose whole value on entry may be returned: the result
     /// is also as wide as each of them.
     pub entered: Vec<u16>,
+    /// Whether it is wide only for what a callee may leave in the whole register.
+    pub passed: bool,
+    /// Whether some return gives the constant of a negative word, as code for a
+    /// result of that width does.
+    negative: bool,
+    /// The calls, by block and position, whose results may be returned.
+    calls: Vec<(usize, usize)>,
 }
 
 /// What a value may hold above its low 31 bits, as a set of cases; none of
@@ -39,14 +46,16 @@ impl Upper {
     /// A word with copies of its top bit above it.
     const SIGN: Upper = Upper(2);
     const OTHER: Upper = Upper(4);
-    /// Whatever a callee left in a whole register, or a count of unknown end.
+    /// Whatever a callee left in a whole register.
     const PASSED: Upper = Upper(8);
     /// The constant of a negative word, written as a word.
     const NEGATIVE: Upper = Upper(16);
     /// Something besides constants below 2³¹.
     const COMPUTED: Upper = Upper(32);
+    /// A count of unknown end.
+    const COUNTED: Upper = Upper(64);
     /// The first of the bits that name the registers held since entry.
-    const ENTERED: u32 = 6;
+    const ENTERED: u32 = 7;
 
     /// The value the `number`th such register had on entry.
     fn entered(number: usize) -> Upper {
@@ -67,7 +76,11 @@ impl Upper {
     }
 
     fn fact(self) -> Fact {
-        if self.enters() || self.has(Upper(Self::SIGN.0 | Self::OTHER.0 | Self::PASSED.0)) {
+        if self.enters()
+            || self.has(Upper(
+                Self::SIGN.0 | Self::OTHER.0 | Self::PASSED.0 | Self::COUNTED.0,
+            ))
+        {
             Fact::TOP
         } else if self.has(Self::ZERO) {
             Fact::width(32)
@@ -89,7 +102,10 @@ impl Upper {
 
     /// The values from -2³¹ to 2³¹ - 1.
     fn is_int(self) -> bool {
-        !self.enters() && !self.has(Upper(Self::ZERO.0 | Self::OTHER.0 | Self::PASSED.0))
+        !self.enters()
+            && !self.has(Upper(
+                Self::ZERO.0 | Self::OTHER.0 | Self::PASSED.0 | Self::COUNTED.0,
+            ))
     }
 }
 
@@ -142,8 +158,18 @@ fn upper(expr: &Expr, of: &dyn Fn(u16) -> Upper) -> Upper {
             }
             (BinOp::Sub, lhs, rhs) if fact(lhs) <= mask(31) && fact(rhs) <= mask(31) => Upper::SIGN,
             (BinOp::Sar, _, Expr::Const(32..=63, _)) => Upper::SIGN,
-            (BinOp::Sar | BinOp::DivS | BinOp::ModS, lhs, rhs)
-                if upper(lhs, of).is_int() && (*op == BinOp::Sar || upper(rhs, of).is_int()) =>
+            (BinOp::Sar, lhs, _) if upper(lhs, of).is_int() => Upper::SIGN,
+            (BinOp::ModS, lhs, rhs) if upper(lhs, of).is_int() && upper(rhs, of).is_int() => {
+                Upper::SIGN
+            }
+            // The quotient of -2³¹ and -1 is no word.
+            (BinOp::DivS, lhs, rhs)
+                if upper(lhs, of).is_int()
+                    && upper(rhs, of).is_int()
+                    && match rhs {
+                        Expr::Const(divisor, _) => *divisor != u64::MAX,
+                        rhs => !upper(rhs, of).has(Upper::SIGN),
+                    } =>
             {
                 Upper::SIGN
             }
@@ -159,6 +185,8 @@ enum Definition<'a> {
     Joined(&'a [u16]),
     /// A result a callee returns as a word.
     Word,
+    /// What the call at this block and position leaves in the whole register.
+    Left(usize, usize),
 }
 
 /// The definitions of the values that reach a return, through copies, sums
@@ -180,7 +208,7 @@ fn reaching<'a>(ssa: &'a Ssa, narrow_return: &dyn Fn(u64) -> bool) -> Reaching<'
                 StmtKind::Assign { dest, value, .. } => {
                     all.insert(dest.index, Definition::Assigned(value, dest.width));
                 }
-                StmtKind::Call(Call { target, .. }) if target.is_some_and(narrow_return) => {
+                StmtKind::Call(Call { target, .. }) => {
                     let result = stmt.primary_call_output().map(|output| output.dest.index);
                     let left = ssa
                         .implicit_writes
@@ -190,7 +218,12 @@ fn reaching<'a>(ssa: &'a Ssa, narrow_return: &dyn Fn(u64) -> bool) -> Reaching<'
                         .find(|(register, _)| *register == vlk_arch::arch::RETURN)
                         .map(|(_, value)| *value);
                     if let Some(result) = result.or(left) {
-                        all.insert(result, Definition::Word);
+                        let definition = if target.is_some_and(narrow_return) {
+                            Definition::Word
+                        } else {
+                            Definition::Left(block, position)
+                        };
+                        all.insert(result, definition);
                     }
                 }
                 StmtKind::Ret { value, .. } => values.push(value),
@@ -212,7 +245,7 @@ fn reaching<'a>(ssa: &'a Ssa, narrow_return: &dyn Fn(u64) -> bool) -> Reaching<'
                 vlk_ir::ir::visit::for_each_expr_read(value, &mut |read| pending.push(read));
             }
             Definition::Joined(args) => pending.extend(args),
-            Definition::Word => {}
+            Definition::Word | Definition::Left(..) => {}
         }
         definitions.insert(value, definition);
     }
@@ -254,37 +287,47 @@ pub fn returned_width(ir: &FunctionIr, narrow_return: &dyn Fn(u64) -> bool) -> O
             .map_or(Upper::PASSED, Upper::entered)
             .join(Upper::COMPUTED),
     };
-    loop {
-        let mut changed = false;
-        for (index, definition) in &definitions {
-            let read = |value: u16| of(&known, value);
-            let upper = match definition {
-                Definition::Assigned(value, _) if steps(*index, value, &definitions) => {
-                    Upper::PASSED.join(Upper::COMPUTED)
-                }
-                Definition::Assigned(value, bits) if *bits <= 32 => {
-                    let upper = upper(value, &read);
-                    if upper.fact().hi <= mask(32) {
-                        upper
-                    } else {
-                        Upper::ZERO.join(Upper::COMPUTED)
-                    }
-                }
-                Definition::Assigned(value, _) => upper(value, &read),
-                Definition::Joined(args) => args
-                    .iter()
-                    .filter(|arg| *arg != index)
-                    .fold(Upper::NONE, |upper, arg| upper.join(read(*arg))),
-                Definition::Word => Upper::COMPUTED,
-            };
-            let before = known.get(index).copied().unwrap_or_default();
-            if before.join(upper) != before {
-                known.insert(*index, before.join(upper));
-                changed = true;
+    let mut readers: FxHashMap<u16, Vec<u16>> = FxHashMap::default();
+    for (index, definition) in &definitions {
+        let mut read = |value: u16| readers.entry(value).or_default().push(*index);
+        match definition {
+            Definition::Assigned(value, _) => {
+                vlk_ir::ir::visit::for_each_expr_read(value, &mut read);
             }
+            Definition::Joined(args) => args.iter().copied().for_each(read),
+            Definition::Word | Definition::Left(..) => {}
         }
-        if !changed {
-            break;
+    }
+    // Values are numbered as they are met from the entry on, so most are
+    // settled the first time.
+    let mut pending: std::collections::BTreeSet<u16> = definitions.keys().copied().collect();
+    while let Some(index) = pending.pop_first() {
+        let definition = &definitions[&index];
+        let read = |value: u16| of(&known, value);
+        let upper = match definition {
+            Definition::Assigned(value, _) if steps(index, value, &definitions) => {
+                Upper::COUNTED.join(Upper::COMPUTED)
+            }
+            Definition::Assigned(value, bits) if *bits <= 32 => {
+                let upper = upper(value, &read);
+                if upper.fact().hi <= mask(32) {
+                    upper
+                } else {
+                    Upper::ZERO.join(Upper::COMPUTED)
+                }
+            }
+            Definition::Assigned(value, _) => upper(value, &read),
+            Definition::Joined(args) => args
+                .iter()
+                .filter(|arg| **arg != index)
+                .fold(Upper::NONE, |upper, arg| upper.join(read(*arg))),
+            Definition::Word => Upper::COMPUTED,
+            Definition::Left(..) => Upper::PASSED.join(Upper::COMPUTED),
+        };
+        let before = known.get(&index).copied().unwrap_or_default();
+        if before.join(upper) != before {
+            known.insert(index, before.join(upper));
+            pending.extend(readers.get(&index).into_iter().flatten());
         }
     }
     let upper = values.iter().fold(Upper::NONE, |all, value| {
@@ -292,11 +335,14 @@ pub fn returned_width(ir: &FunctionIr, narrow_return: &dyn Fn(u64) -> bool) -> O
     });
     let sign_extended = vlk_arch::arch::extends_words(ir.isa);
     let negative = upper.has(Upper::NEGATIVE);
-    let width = if upper.has(Upper::OTHER)
-        || upper.has(Upper::SIGN) && !sign_extended && ir.isa != Isa::PowerPc64
+    // A word is extended one way by its type, on PowerPC by either.
+    let by_type = ir.isa == Isa::PowerPc64;
+    let wide = upper.has(Upper::OTHER)
+        || upper.has(Upper::SIGN) && !sign_extended && (!by_type || upper.has(Upper::ZERO))
         || upper.has(Upper::ZERO) && sign_extended
-        || upper.has(Upper::PASSED) && !negative
-    {
+        || upper.has(Upper::COUNTED) && !negative;
+    let passed = !wide && upper.has(Upper::PASSED);
+    let width = if wide || passed {
         Width::Wide
     } else if upper.has(Upper::COMPUTED) {
         Width::Word
@@ -306,46 +352,83 @@ pub fn returned_width(ir: &FunctionIr, narrow_return: &dyn Fn(u64) -> bool) -> O
     let entered = entry
         .iter()
         .enumerate()
-        .filter(|(number, _)| !negative && upper.0 & Upper::entered(*number).0 & !63 != 0)
+        .filter(|(number, _)| upper.0 & Upper::entered(*number).0 & !(Upper::entered(0).0 - 1) != 0)
         .map(|(_, (register, _))| *register)
         .collect();
-    Some(Returned { width, entered })
+    let mut calls: Vec<_> = definitions
+        .values()
+        .filter_map(|definition| match definition {
+            Definition::Left(block, position) => Some((*block, *position)),
+            _ => None,
+        })
+        .collect();
+    calls.sort_unstable();
+    Some(Returned {
+        width,
+        entered,
+        passed,
+        negative,
+        calls,
+    })
 }
 
-/// `returned` as a word where it may be a register as it came in, the function tests that
-/// register or has a caller, and neither reads more than the low word. Only for an ABI that
-/// leaves the upper half of a word's register unspecified.
+/// `returned` as a word where it may be a register as it came in or as a callee left it, the
+/// function tests that register, returns a negative word elsewhere or has a caller, and none
+/// reads more than the low word. A callee declared to return more makes the constant of such a
+/// word a wide one. Only for an ABI that leaves the upper half of a word's register unspecified.
 pub fn with_words(program: &Program, ir: &FunctionIr, addr: u64, returned: Returned) -> Returned {
-    let extended = vlk_arch::arch::extends_words(ir.isa) || ir.isa == Isa::PowerPc64;
-    if returned.width == Width::Wide
-        || returned.entered.is_empty()
-        || extended
-        || vlk_arch::arch::pointer_bytes(ir.isa) != 8
-    {
+    let open = !returned.entered.is_empty() && returned.width != Width::Wide || returned.passed;
+    if !open || !vlk_arch::arch::leaves_upper_half(ir.isa) {
         return returned;
     }
-    let read = |returned: u64| crate::ssa::entry_demands(ir, &[returned]);
-    let (Some(tested), Some(read)) = (read(0), read(mask(32))) else {
-        return returned;
-    };
-    let of = |demands: &FxHashMap<u16, u64>, register| demands.get(register).copied().unwrap_or(0);
-    let called = !super::results::callers(program, addr).is_empty();
-    let words = returned
-        .entered
-        .iter()
-        .all(|register| (of(&tested, register) != 0 || called) && of(&read, register) <= mask(32));
-    // A test of the low word alone tells of a word whoever reads the result.
-    let untested = returned
-        .entered
-        .iter()
-        .any(|register| of(&tested, register) == 0);
-    if words && !super::results::upper_half_read(program, addr, untested) {
+    let negative = returned.negative
+        && !returned
+            .calls
+            .iter()
+            .any(|(block, position)| declared_wide(program, &ir.blocks[*block].stmts[*position]));
+    let shown = negative || !super::results::callers(program, addr).is_empty();
+    // A test of the low word alone, or a negative word returned elsewhere, tells of a word
+    // whoever reads the result.
+    let mut untested = returned.passed && !negative;
+    let mut words = shown || !returned.passed;
+    if words && !returned.entered.is_empty() {
+        let read = |returned: u64| crate::ssa::entry_demands(ir, &[returned]);
+        let (Some(tested), Some(read)) = (read(0), read(mask(32))) else {
+            return returned;
+        };
+        let of =
+            |demands: &FxHashMap<u16, u64>, register| demands.get(register).copied().unwrap_or(0);
+        for register in &returned.entered {
+            let test = of(&tested, register) != 0;
+            untested |= !test && !negative;
+            words &= (test || shown) && of(&read, register) <= mask(32);
+        }
+    }
+    if words && !super::results::read_past(program, addr, mask(32), untested) {
         Returned {
             width: Width::Word,
             entered: Vec::new(),
+            passed: false,
+            ..returned
         }
     } else {
         returned
+    }
+}
+
+/// Whether the callee of `call` is declared to return more than a word.
+fn declared_wide(program: &Program, call: &vlk_ir::ir::Stmt) -> bool {
+    let image = program.image();
+    let model = vlk_arch::arch::DataModel::of(image.isa, image.format);
+    let wide = |ty: &vlk_types::types::CType| {
+        ty.is_pointer() || ty.integer_in(model).is_some_and(|(bits, _)| bits > 32)
+    };
+    match vlk_prototypes::prototypes::called(image, call) {
+        Some(prototype) => wide(&prototype.ret),
+        None => call
+            .call()
+            .and_then(|call| super::declared_result::declared_result(program, call.target?))
+            .is_some_and(|ty| wide(&ty)),
     }
 }
 
@@ -380,7 +463,7 @@ pub fn returns_address(ir: &FunctionIr) -> bool {
                 pending.extend(register(value));
             }
             Some(Definition::Joined(args)) => pending.extend(*args),
-            Some(Definition::Word) | None => {}
+            Some(Definition::Word | Definition::Left(..)) | None => {}
         }
     }
     false

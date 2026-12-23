@@ -23,6 +23,9 @@ fn before(bytes: &[u8], mode: ArmMode) -> Option<String> {
     let mut reader = ReaderBuilder::<u32, u8>::read_at(bytes, 0);
     let instruction = decoder.decode(&mut reader).ok()?;
     let text = instruction.to_string();
+    if text == "invalid" {
+        return None;
+    }
     let (rest, distance) = match text.split_once('$') {
         Some((rest, distance)) => (rest, Some(distance)),
         None => (text.as_str(), None),
@@ -70,7 +73,7 @@ fn spelled(text: &str) -> String {
         name => name,
     }
     .to_owned();
-    let operands = operands.replace("- r", "-r");
+    let operands = operands.replace("- ", "-").replace("cpsr", "apsr");
     let mut operands: Vec<String> = operands
         .split(", ")
         .filter(|operand| !operand.is_empty())
@@ -199,6 +202,11 @@ const WRONG: &[Settled] = &[
         "MRS, MSR: M and SYSm name the banked register",
     ),
     a32(0xfe50_0000, 0xf840_0000, "SRS: the mode has five bits"),
+    a32(
+        0x0fb0_f000,
+        0x0320_f000,
+        "MSR: the immediate is rotated by twice bits 11 to 8",
+    ),
     t32(0xffef_f0e0, 0xea4f_0020, "LSR, ASR: a count of 0 is 32"),
     t32(0xffef_f0f0, 0xea4f_0010, "LSR: a count of 0 is 32"),
     t32(
@@ -256,6 +264,207 @@ const MISSING: &[Settled] = &[
     t32(0xfff0_f000, 0xf7f0_a000, "UDF"),
 ];
 
+/// Encodings that only the third-party decoder takes, though the manual leaves
+/// them undefined or unpredictable: those that also meet `when`.
+struct Refused {
+    encoding: Settled,
+    when: fn(u32) -> bool,
+}
+
+const fn refused(encoding: Settled, when: fn(u32) -> bool) -> Refused {
+    Refused { encoding, when }
+}
+
+const fn field(word: u32, shift: u32) -> u32 {
+    word >> shift & 15
+}
+
+/// The number that `imm3:imm2` of a T32 encoding makes.
+const fn split_amount(word: u32) -> u32 {
+    word >> 10 & 0x1c | word >> 6 & 3
+}
+
+const REFUSED: &[Refused] = &[
+    refused(
+        a32(
+            0xfc00_0e00,
+            0xfc00_0a00,
+            "coprocessors 10 and 11 are the float and vector registers",
+        ),
+        |_| true,
+    ),
+    refused(
+        a32(
+            0x0c00_0e00,
+            0x0c00_0800,
+            "coprocessors 8 and 9 are the half-precision instructions",
+        ),
+        |word| word >> 24 & 15 != 15,
+    ),
+    refused(
+        a32(
+            0x0c00_0f00,
+            0x0c00_0d00,
+            "coprocessor 13 is the dot products",
+        ),
+        |word| word >> 24 & 15 != 15,
+    ),
+    refused(
+        a32(
+            0x0e60_0000,
+            0x0860_0000,
+            "LDM, STM of the user registers write no base back",
+        ),
+        |word| word & 0x0010_8000 != 0x0010_8000,
+    ),
+    refused(
+        a32(0x0fff_0000, 0x0360_0000, "MSR: some field is written"),
+        |_| true,
+    ),
+    refused(
+        a32(0x0fbf_00f0, 0x0120_0000, "MSR: some field is written"),
+        |_| true,
+    ),
+    refused(
+        a32(0x0da0_0000, 0x01a0_0000, "MOV, MVN: bits 19 to 16 are zero"),
+        |word| field(word, 16) != 0,
+    ),
+    refused(
+        a32(0x0ff0_00f0, 0x0160_0070, "SMC: bits 19 to 8 are zero"),
+        |word| word & 0xf_ff00 != 0,
+    ),
+    refused(
+        a32(0x0ff0_00b0, 0x0120_00a0, "SMULW: bits 15 to 12 are zero"),
+        |word| field(word, 12) != 0,
+    ),
+    refused(
+        a32(0x0ff0_0090, 0x0160_0080, "SMUL: bits 15 to 12 are zero"),
+        |word| field(word, 12) != 0,
+    ),
+    refused(
+        t32(
+            0xfbf0_8000,
+            0xf360_0000,
+            "BFI, BFC: msb is not below lsb, bits 26 and 5 are zero",
+        ),
+        |word| word & 0x0400_0020 != 0 || word & 31 < split_amount(word),
+    ),
+    refused(
+        t32(
+            0xfb70_8000,
+            0xf340_0000,
+            "SBFX, UBFX: the field ends in the register, bits 26 and 5 are zero",
+        ),
+        |word| word & 0x0400_0020 != 0 || split_amount(word) + (word & 31) > 31,
+    ),
+    refused(
+        t32(
+            0xfb50_8000,
+            0xf300_0000,
+            "SSAT, USAT: bits 26 and 5 are zero, and bit 4 for halfwords",
+        ),
+        |word| {
+            let halfwords = word & 1 << 21 != 0 && split_amount(word) == 0;
+            word & 0x0400_0020 != 0 || (halfwords && word & 0x10 != 0)
+        },
+    ),
+    refused(
+        t32(
+            0xfff0_d000,
+            0xf3a0_8000,
+            "CPS: it changes something, and names what it enables",
+        ),
+        |word| {
+            let (enable, mask, mode) = (word >> 9 & 3, word >> 5 & 7, word & 31);
+            let changes = word & 0x100 != 0;
+            word & 0xf_2800 != 0xf_0000
+                || enable == 1
+                || (enable >= 2) != (mask != 0)
+                || (!changes && (enable == 0 || mode != 0))
+        },
+    ),
+    refused(
+        t32(
+            0xfff0_d000,
+            0xf3b0_8000,
+            "CLREX and the barriers have fixed bits, and ThumbEE is gone",
+        ),
+        |word| {
+            word & 0xf_2f00 != 0xf_0f00
+                || !matches!(field(word, 4), 2 | 4..=6)
+                || (field(word, 4) == 2 && field(word, 0) != 15)
+        },
+    ),
+    refused(
+        t32(
+            0xff80_d000,
+            0xf380_8000,
+            "MRS, MSR of a banked register: bits 13, 7, 6 and 3 to 0 are zero",
+        ),
+        |word| word & 0x20 != 0 && word & 0x20cf != 0,
+    ),
+    refused(
+        t32(0xffe0_0000, 0xeac0_0000, "PKH: S, T and bit 15 are zero"),
+        |word| word & 0x0010_8010 != 0,
+    ),
+    refused(
+        t32(
+            0xfe40_0000,
+            0xe800_0000,
+            "RFE, SRS: the other bits are fixed",
+        ),
+        |word| {
+            word >> 23 & 1 == word >> 24 & 1
+                && if word & 1 << 20 != 0 {
+                    word & 0xffff != 0xc000
+                } else {
+                    word & 0xf_ffe0 != 0xd_c000
+                }
+        },
+    ),
+    refused(
+        t32(
+            0xffe0_0080,
+            0xe8c0_0080,
+            "LDA, STL and their exclusives: a field without a register is all ones",
+        ),
+        |word| {
+            let (load, exclusive) = (word & 1 << 20 != 0, word & 1 << 6 != 0);
+            let pair = word >> 4 & 3 == 3;
+            let status = !load && exclusive;
+            let (n, t, t2, low) = (
+                field(word, 16),
+                field(word, 12),
+                field(word, 8),
+                field(word, 0),
+            );
+            (pair && !exclusive)
+                || (pair == (t2 == 15))
+                || (status == (low == 15))
+                || n == 15
+                || t == 15
+                || (load && pair && t == t2)
+                || (status && (low == n || low == t || (pair && low == t2)))
+        },
+    ),
+    refused(
+        t32(
+            0xfe80_0800,
+            0xf800_0000,
+            "a register offset has bits 10 to 6 zero",
+        ),
+        |word| word & 0x7c0 != 0,
+    ),
+    refused(
+        t32(
+            0xfff0_0000,
+            0xfb70_0000,
+            "USAD8, USADA8: bits 7 to 4 are zero",
+        ),
+        |word| word & 0xf0 != 0,
+    ),
+];
+
 /// Whether `word`, of which the third-party decoder makes `old` and this one
 /// nothing, is one the manual calls unpredictable: a register where it may not
 /// stand, or a bit against its fixed value, which that decoder does not see.
@@ -307,9 +516,11 @@ fn unpredictable(word: u32, old: &str, mode: ArmMode, bytes: &dyn Fn(u32) -> Vec
 /// differ over `words` and no entry above settles it.
 fn compare(words: impl Iterator<Item = u32>, mode: ArmMode, bytes: &dyn Fn(u32) -> Vec<u8>) {
     let mut open = std::collections::BTreeMap::new();
-    let settled = |list: &[Settled], word| {
-        list.iter()
-            .any(|entry| entry.mode == mode && word & entry.mask == entry.value)
+    let covers = |entry: &Settled, word| entry.mode == mode && word & entry.mask == entry.value;
+    let settled = |list: &[Settled], word| list.iter().any(|entry| covers(entry, word));
+    let refused = |word| {
+        let mut entries = REFUSED.iter();
+        entries.any(|entry| covers(&entry.encoding, word) && (entry.when)(word))
     };
     for word in words {
         let encoding = bytes(word);
@@ -328,7 +539,7 @@ fn compare(words: impl Iterator<Item = u32>, mode: ArmMode, bytes: &dyn Fn(u32) 
             (None, None) => true,
             (Some(old), Some(new)) => spelled(old) == spelled(new) || settled(WRONG, word),
             (None, Some(_)) => settled(MISSING, word),
-            (Some(old), None) => unpredictable(word, old, mode, bytes),
+            (Some(old), None) => refused(word) || unpredictable(word, old, mode, bytes),
         };
         if !right {
             let mnemonic = |text: &Option<String>| {
@@ -375,7 +586,8 @@ fn t32_encodings_decode_as_the_manual_defines_them() {
 
 #[test]
 fn every_settled_difference_says_why_and_can_match() {
-    for entry in WRONG.iter().chain(MISSING) {
+    let refused = REFUSED.iter().map(|entry| &entry.encoding);
+    for entry in WRONG.iter().chain(MISSING).chain(refused) {
         assert_eq!(entry.value & !entry.mask, 0, "{}", entry.reason);
     }
 }
@@ -477,6 +689,9 @@ fn the_stack_pointer_is_an_operand_like_another() {
     for (halves, text) in [
         ([0xf140, 0x0d07], "adc sp, r0, 0x7"),
         ([0xeb40, 0x000d], "adc.w r0, r0, sp"),
+        ([0xfa9d, 0xf103], "sadd16 r1, sp, r3"),
+        ([0xfb54, 0xd305], "smmla r3, r4, r5, sp"),
+        ([0xfb54, 0x6d05], "smmla sp, r4, r5, r6"),
     ] {
         assert_eq!(thumb(&halves, false).unwrap().text(0), text);
     }

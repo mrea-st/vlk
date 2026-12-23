@@ -90,7 +90,7 @@ impl Start {
                 Layout::SysV => (offset(&areas[0], 8 * position), 8),
                 Layout::Aapcs64 => (offset(&areas[0], -8 * (8 - position)), 8),
                 Layout::PowerPc => (offset(&areas[0], 4 * position), 4),
-                Layout::Pointer { word } => {
+                Layout::Pointer { word, .. } => {
                     (offset(overflow, i64::from(word) * (position - named)), word)
                 }
             };

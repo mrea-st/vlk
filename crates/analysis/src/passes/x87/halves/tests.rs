@@ -123,3 +123,62 @@ fn a_half_read_through_a_copy_is_read_where_it_was_copied_from() {
     let stmts = [&start[..], &again, &[pair(LOW, copy)]].concat();
     assert_eq!(after(stmts), pair(LOW, copy));
 }
+
+#[test]
+fn a_half_computed_from_what_its_variable_held_stays() {
+    let [low, high] = [
+        Operation::ExtendSignificand {
+            from: Precision::Double,
+            quiet: true,
+        },
+        Operation::ExtendTop(Precision::Double),
+    ]
+    .map(|op| Expr::apply(op, vec![Expr::reg(HIGH, 64)]));
+    let read = returned(rounded(low, Expr::reg(HIGH, 64)));
+    assert_eq!(after(vec![assign(HIGH, high), read.clone()]), read);
+}
+
+#[test]
+fn a_half_is_joined_however_large_it_is() {
+    let halves = |args: [Expr; 2]| {
+        let args = [args.clone(), args].concat();
+        [
+            ExtendedOp::Significand(ExtendedArithmetic::Add),
+            ExtendedOp::Top(ExtendedArithmetic::Add),
+        ]
+        .map(|op| Expr::apply(Operation::Extended(op), args.clone()))
+    };
+    let [low, high] = halves(halves(doubled()));
+    assert_eq!(
+        after(vec![
+            assign(X, Expr::number(7)),
+            assign(HIGH, high.clone()),
+            returned(rounded(low.clone(), Expr::reg(HIGH, 64))),
+        ]),
+        returned(rounded(low, high))
+    );
+}
+
+#[test]
+fn a_store_elsewhere_leaves_a_half_read_from_memory() {
+    let slot = |offset| {
+        let sp = Expr::reg(vlk_arch::arch::stack_pointer(Isa::I386), 64);
+        Expr::bin(BinOp::Add, sp, Expr::number(offset))
+    };
+    let half = |op| Expr::apply(op, vec![Expr::load(slot(8), 8)]);
+    let low = half(Operation::ExtendSignificand {
+        from: Precision::Double,
+        quiet: true,
+    });
+    let high = half(Operation::ExtendTop(Precision::Double));
+    let beside = returned(rounded(low.clone(), Expr::reg(HIGH, 64)));
+    let stored = |offset| {
+        after(vec![
+            assign(HIGH, high.clone()),
+            Stmt::store(slot(offset), Expr::number(1), 4),
+            beside.clone(),
+        ])
+    };
+    assert_eq!(stored(16), returned(rounded(low, high.clone())));
+    assert_eq!(stored(12), beside);
+}

@@ -183,11 +183,16 @@ impl Runner<'_> {
         }
         self.check_memory_range(args[3], 4, /* write */ true)?;
         let section = self.program.image().section_at(args[0]);
+        // A writable page of a file is copied when it is first written.
+        let written = (start..start + 0x1000).any(|at| self.machine.memory.contains_key(&at));
         let initial = section.map_or(0x04, |section| {
-            match (section.executable, section.read_only) {
-                (true, _) => 0x20,
-                (false, true) => 0x02,
-                (false, false) => 0x04,
+            match (section.executable, section.read_only, written) {
+                (true, true, _) => 0x20,
+                (true, false, true) => 0x40,
+                (true, false, false) => 0x80,
+                (false, true, _) => 0x02,
+                (false, false, true) => 0x04,
+                (false, false, false) => 0x08,
             }
         });
         let protections = &self.windows_state().protections;

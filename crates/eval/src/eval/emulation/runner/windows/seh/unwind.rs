@@ -32,7 +32,7 @@ fn epilogue(image: &Image, frame: &Frame, frame_register: usize, mut pc: u64) ->
         let Ok(instruction) = crate::eval::emulation::runner::x86_instruction_at(image, pc) else {
             return false;
         };
-        let Some(bytes) = image_reads::bounded_bytes(image, pc, instruction.len() as u64) else {
+        let Some(bytes) = image.read_vaddr(pc, instruction.len() as u64) else {
             return false;
         };
         let opcode = if bytes[0] & 0xf0 == 0x40 {
@@ -196,8 +196,7 @@ impl Runner<'_> {
                 registers[4] = stack;
                 continue;
             };
-            let Some(header) = image_reads::bounded_bytes(self.program.image(), frame.unwind, 4)
-            else {
+            let Some(header) = self.program.image().read_vaddr(frame.unwind, 4) else {
                 return Err(invalid("missing UNWIND_INFO", frame.unwind));
             };
             let flags = header[0] >> 3;
@@ -211,8 +210,10 @@ impl Runner<'_> {
             let Some(codes_address) = frame.unwind.checked_add(4) else {
                 return Err(invalid("unwind codes overflow", frame.unwind));
             };
-            let Some(codes) =
-                image_reads::bounded_bytes(self.program.image(), codes_address, count as u64 * 2)
+            let Some(codes) = self
+                .program
+                .image()
+                .read_vaddr(codes_address, count as u64 * 2)
             else {
                 return Err(invalid("truncated unwind codes", frame.unwind));
             };

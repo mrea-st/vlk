@@ -18,7 +18,7 @@ use iced_x86::{ConditionCode, CpuidFeature, FlowControl, MemorySize, OpAccess};
 use rustc_hash::FxHashSet;
 use vlk_arch::arch::x86::{X87_RESULT, X87_STATUS, st};
 use vlk_ir::ir::temporaries::X86_HELD;
-use vlk_ir::ir::{BinOp, ExtendedArithmetic, ExtendedOp, Operation, RegRef, Rounding};
+use vlk_ir::ir::{BinOp, CallOutput, ExtendedArithmetic, ExtendedOp, Operation, RegRef, Rounding};
 use vlk_loader::loader::X87Precision;
 use vlk_types::types::Precision;
 
@@ -28,13 +28,58 @@ type Extended = (Expr, Expr);
 /// What the whole function tells of its x87 instructions.
 #[derive(Default)]
 pub(super) struct Stack {
-    depths: Option<Depths>,
+    depths: Depths,
     modes: Modes,
     /// Whether the function may hold values on the stack that a double does not.
     extended: bool,
     /// Whether the stack holds one value at every return: the function's
     /// result, as the ABIs leave it empty otherwise.
     returns_value: bool,
+    remainders: Remainders,
+}
+
+/// Where the status word tells of a remainder.
+#[derive(Default)]
+struct Remainders {
+    /// Whether the function computes any.
+    any: bool,
+    /// The instructions with nothing but a wait between them and the remainder on the
+    /// only way there: C1, which most x87 instructions clear, is still of its quotient.
+    after: FxHashSet<u64>,
+}
+
+impl Remainders {
+    fn find(
+        decoded: &[Decoded<Instruction>],
+        extra_targets: &FxHashSet<u64>,
+        target: &dyn Fn(&Instruction) -> Option<u64>,
+    ) -> Self {
+        let computes = |decoded: &Decoded<Instruction>| {
+            matches!(
+                decoded.instruction.mnemonic(),
+                Mnemonic::Fprem | Mnemonic::Fprem1
+            )
+        };
+        if !decoded.iter().any(computes) {
+            return Self::default();
+        }
+        let targets: FxHashSet<u64> = decoded
+            .iter()
+            .filter_map(|decoded| target(&decoded.instruction))
+            .chain(extra_targets.iter().copied())
+            .collect();
+        let mut after = FxHashSet::default();
+        let mut next = None;
+        for decoded in decoded {
+            let follows = next == Some(decoded.pc) && !targets.contains(&decoded.pc);
+            if follows {
+                after.insert(decoded.pc);
+            }
+            let waits = follows && decoded.instruction.mnemonic() == Mnemonic::Wait;
+            next = (computes(decoded) || waits).then_some(decoded.next);
+        }
+        Self { any: true, after }
+    }
 }
 
 impl Stack {
@@ -55,7 +100,7 @@ impl Stack {
         let mut held = decoded
             .iter()
             .filter(|decoded| decoded.instruction.flow_control() == FlowControl::Return)
-            .map(|decoded| depths.as_ref()?.before(decoded.pc))
+            .map(|decoded| depths.before(decoded.pc))
             .peekable();
         let returns_value = held.peek().is_some() && held.all(|held| held == Some(1));
         Self {
@@ -65,6 +110,7 @@ impl Stack {
                 .iter()
                 .any(|decoded| loads_extended(&decoded.instruction)),
             modes: Modes::find(decoded, extra_targets, target, keeps_stack),
+            remainders: Remainders::find(decoded, extra_targets, target),
         }
     }
 
@@ -80,10 +126,7 @@ impl Stack {
     /// How many registers from the top may hold a value before the
     /// instruction at `address`: all, where the depth is not known.
     fn live(&self, address: u64) -> u16 {
-        self.depths
-            .as_ref()
-            .and_then(|depths| depths.before(address))
-            .map_or(8, u16::from)
+        self.depths.before(address).map_or(8, u16::from)
     }
 }
 
@@ -137,8 +180,8 @@ impl Lifter<'_> {
     /// The slot of the multimedia register `register` where `instruction` works on it.
     /// None where a value on the stack leaves open which register is its top.
     pub(super) fn multimedia(&self, instruction: &Instruction, register: Register) -> Option<u16> {
-        let depths = self.x87.depths.as_ref()?;
-        depths
+        self.x87
+            .depths
             .at_first(instruction.ip())
             .then(|| st(register.number() as u16, false))
     }
@@ -161,11 +204,7 @@ impl Lifter<'_> {
 
 /// The registers an instruction on multimedia registers may write that is not modeled.
 pub(super) fn multimedia_writes(lifter: &mut Lifter, instruction: &Instruction) -> Vec<u16> {
-    let first = lifter
-        .x87
-        .depths
-        .as_ref()
-        .is_some_and(|depths| depths.at_first(instruction.ip()));
+    let first = lifter.x87.depths.at_first(instruction.ip());
     let written = lifter
         .info
         .info(instruction)
@@ -238,6 +277,26 @@ pub(super) fn lift_x87(lifter: &mut Lifter, instruction: &Instruction) -> Option
             Some(())
         }
         Mnemonic::Fsqrt => calculated(lifter, instruction, live),
+        // The precision the control word asks for says nothing of these.
+        Mnemonic::Frndint => lifter.x87.rounding(instruction).map(|rounding| {
+            let op = ExtendedArithmetic::Round(rounding);
+            replace_top(&mut lifter.out.stmts, op);
+        }),
+        Mnemonic::Fscale => (lifter.x87.rounding(instruction) == Some(Rounding::NearestEven))
+            .then(|| replace_top(&mut lifter.out.stmts, ExtendedArithmetic::Scale)),
+        Mnemonic::Fprem | Mnemonic::Fprem1 => {
+            let nearest = instruction.mnemonic() == Mnemonic::Fprem1;
+            let ((a, a_top), (b, b_top)) = (slot(0), slot(1));
+            let status = Expr::apply(
+                Operation::Extended(ExtendedOp::RemainderStatus { nearest }),
+                vec![a, a_top, b, b_top],
+            );
+            lifter.out.preserve(Write::Register(X87_STATUS, None));
+            let out = &mut lifter.out.stmts;
+            assign(out, X87_STATUS, status);
+            replace_top(out, ExtendedArithmetic::PartialRemainder { nearest });
+            Some(())
+        }
         mnemonic if operation(mnemonic).is_some() => calculated(lifter, instruction, live),
         mnemonic if comparison(mnemonic).is_some() => compared(lifter, instruction, live),
         Mnemonic::Fnstcw => stored_control(lifter, instruction),
@@ -268,6 +327,18 @@ pub(super) fn lift_x87(lifter: &mut Lifter, instruction: &Instruction) -> Option
         unmodeled(lifter, instruction, live);
     }
     Some(())
+}
+
+/// Sets the top to what `op` makes of it and, where it takes two values, of the next.
+fn replace_top(out: &mut Vec<Stmt>, op: ExtendedArithmetic) {
+    let args: Vec<Expr> = (0..op.values() as u16)
+        .flat_map(|position| <[Expr; 2]>::from(slot(position)))
+        .collect();
+    let of = |half| Expr::apply(Operation::Extended(half), args.clone());
+    let (low, high) = held_registers(0);
+    assign(out, low, of(ExtendedOp::Significand(op)));
+    assign(out, high, of(ExtendedOp::Top(op)));
+    set(out, 0, held(0));
 }
 
 /// When `fcmov` moves the other register to the top.
@@ -424,6 +495,11 @@ fn calculated(lifter: &mut Lifter, instruction: &Instruction, live: u16) -> Opti
                 ExtendedArithmetic::Mul => Operation::FloatMul(Precision::Double),
                 ExtendedArithmetic::Div => Operation::FloatDiv(Precision::Double),
                 ExtendedArithmetic::Sqrt => Operation::FloatSqrt(Precision::Double),
+                ExtendedArithmetic::Round(_)
+                | ExtendedArithmetic::Scale
+                | ExtendedArithmetic::PartialRemainder { .. } => {
+                    unreachable!("no instruction the precision is told of")
+                }
             };
             assign(out, low, Expr::apply(op, doubles));
             set(
@@ -516,12 +592,22 @@ fn stored_control(lifter: &mut Lifter, instruction: &Instruction) -> Option<()> 
     Some(())
 }
 
-/// Stores the status word: the last comparison, and what else the unit holds.
+/// Stores the status word: the condition bits known, and what else the unit holds.
 fn stored_status(lifter: &mut Lifter, instruction: &Instruction) -> Option<()> {
     let compared = vlk_ir::ir::RELATIONS[3];
-    let others = Expr::number(0xffff & !compared);
+    let remainders = &lifter.x87.remainders;
+    let status = Expr::reg(X87_STATUS, 64);
+    let (known, status) = if remainders.after.contains(&instruction.ip()) {
+        (vlk_ir::ir::CONDITION_BITS, status)
+    } else if remainders.any {
+        let status = Expr::bin(BinOp::And, status, Expr::number(compared));
+        (compared, status)
+    } else {
+        (compared, status)
+    };
+    let others = Expr::number(0xffff & !known);
     let word = Expr::bin(BinOp::And, read_word(lifter, true), others);
-    let value = Expr::bin(BinOp::Or, Expr::reg(X87_STATUS, 64), word);
+    let value = Expr::bin(BinOp::Or, status, word);
     if instruction.op0_kind() == OpKind::Memory {
         let address = memory_address(instruction)?;
         lifter.out.store(address, value, 2);
@@ -747,14 +833,13 @@ fn unmodeled(lifter: &mut Lifter, instruction: &Instruction, live: u16) {
             .filter_map(|used| position(used.register()))
             .collect()
     };
-    lifter.out.preserve(Write::Register(X87_STATUS, None));
     writes.push(X87_STATUS);
     writes.extend(
         positions
             .into_iter()
             .flat_map(|position| [st(position, false), st(position, true)]),
     );
-    lifter.out.stmts.push(Stmt {
+    lifter.out.push_writing(Stmt {
         at: None,
         kind: StmtKind::Unsupported {
             text: format!("{:?} at 0x{:x}", instruction.mnemonic(), instruction.ip()),
@@ -763,17 +848,15 @@ fn unmodeled(lifter: &mut Lifter, instruction: &Instruction, live: u16) {
     });
 }
 
-/// Adds `call`, and after it a note where the code takes a value off the
-/// register stack that the call left there: nothing says yet which.
-pub(super) fn call_leaving_results(lifter: &mut Lifter, instruction: &Instruction, call: Stmt) {
+/// Adds `call`, which leaves the value the code takes off the register stack after it.
+/// Several are only noted.
+pub(super) fn call_leaving_results(lifter: &mut Lifter, instruction: &Instruction, mut call: Stmt) {
+    let results = lifter.x87.depths.before(instruction.next_ip()).unwrap_or(0);
+    if results == 1 {
+        leave_extended(&mut call);
+    }
     lifter.out.stmts.push(call);
-    let results = lifter
-        .x87
-        .depths
-        .as_ref()
-        .and_then(|depths| depths.before(instruction.next_ip()))
-        .unwrap_or(0);
-    if results != 0 {
+    if results > 1 {
         lifter.out.stmts.push(Stmt {
             at: None,
             kind: StmtKind::Unsupported {
@@ -797,10 +880,39 @@ pub(crate) fn unknown_results(stmt: &Stmt) -> bool {
                 .eq(writes.iter().copied()))
 }
 
-/// Whether `stmt` is the note of a call that left one value.
-pub(crate) fn unknown_result(stmt: &Stmt) -> bool {
-    matches!(&stmt.kind, StmtKind::Unsupported { writes: Some(writes), .. }
-        if *writes == [st(0, false), st(0, true)])
+/// Makes the two words of st(0) results of `call`, unless it returns a float whose
+/// precision is known.
+pub(crate) fn leave_extended(call: &mut Stmt) {
+    let StmtKind::Call(call) = &mut call.kind else {
+        return;
+    };
+    let known = [X87_RESULT, st(0, false)];
+    if call
+        .outputs
+        .iter()
+        .any(|output| known.contains(&output.register))
+    {
+        return;
+    }
+    for register in [st(0, false), st(0, true)] {
+        if let Some(clobbers) = &mut call.clobbers {
+            clobbers.insert(register);
+        }
+        call.outputs.push(CallOutput {
+            register,
+            dest: RegRef {
+                index: register,
+                width: 64,
+            },
+        });
+    }
+}
+
+/// Whether `stmt` is a call that returns both words of st(0).
+pub(crate) fn leaves_extended(stmt: &Stmt) -> bool {
+    stmt.call_outputs()
+        .iter()
+        .any(|output| output.register == st(0, false))
 }
 
 /// The statements that leave the float a call returned on the register stack,

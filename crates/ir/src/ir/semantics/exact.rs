@@ -110,6 +110,22 @@ impl Exact {
         }
     }
 
+    /// The same times a power of two.
+    pub(super) fn scaled(self, by: i32) -> Self {
+        match self {
+            Self::Finite {
+                negative,
+                wide,
+                power,
+            } => Self::Finite {
+                negative,
+                wide,
+                power: power + by,
+            },
+            other => other,
+        }
+    }
+
     pub(super) fn sum(self, other: Self) -> Self {
         let (x, y) = match (self, other) {
             (Self::Invalid, _) | (_, Self::Invalid) => return Self::Invalid,

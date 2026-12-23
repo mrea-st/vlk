@@ -51,6 +51,7 @@ pub struct Variant {
 
 #[must_use]
 pub fn prepare(ir: &FunctionIr, inputs: &Inputs<'_>) -> Prepared {
+    let saves = crate::analysis::variadic::ends_of_saves(ir);
     let (folded, folding) = super::steps(|| {
         let mut folded = ir.clone();
         super::dce::drop_self_copies(&mut folded);
@@ -80,22 +81,27 @@ pub fn prepare(ir: &FunctionIr, inputs: &Inputs<'_>) -> Prepared {
         candidate.map(|candidate| {
             let mut steps = folding.clone();
             steps.extend(made);
-            variant(candidate, inputs, steps)
+            variant(candidate, inputs, &saves, steps)
         })
     });
     Prepared {
-        baseline: variant(folded, inputs, folding),
+        baseline: variant(folded, inputs, &saves, folding),
         candidate,
     }
 }
 
-fn variant(ir: FunctionIr, inputs: &Inputs<'_>, mut steps: Vec<super::Step>) -> Variant {
-    let (variant, made) = super::steps(|| prepared(ir, inputs));
+fn variant(
+    ir: FunctionIr,
+    inputs: &Inputs<'_>,
+    saves: &FxHashSet<i64>,
+    mut steps: Vec<super::Step>,
+) -> Variant {
+    let (variant, made) = super::steps(|| prepared(ir, inputs, saves));
     steps.extend(made);
     Variant { steps, ..variant }
 }
 
-fn prepared(mut ir: FunctionIr, inputs: &Inputs<'_>) -> Variant {
+fn prepared(mut ir: FunctionIr, inputs: &Inputs<'_>, saves: &FxHashSet<i64>) -> Variant {
     // A saved parameter returned reads as the parameter now.
     crate::analysis::typing::apply_pointer_return(&mut ir);
     super::signature::keep_unrounded_values(&mut ir);
@@ -127,8 +133,9 @@ fn prepared(mut ir: FunctionIr, inputs: &Inputs<'_>) -> Variant {
     types.extend(inputs.variable_types.iter().cloned());
     crate::analysis::variables::pointer_fields(&mut ir, &types);
     let frames = super::frame_slots::displacements(&ir);
-    let frame = super::frame_objects::layout(&ir, frames, inputs.call_names);
+    let mut frame = super::frame_objects::layout(&ir, frames, inputs.call_names);
     super::frame_objects::place(&ir, &frame);
+    frame.ends = super::frame_objects::write_ends(&mut ir, &frame, saves);
     Variant {
         ir,
         float_entries,

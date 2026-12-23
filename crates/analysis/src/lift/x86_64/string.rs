@@ -37,16 +37,10 @@ fn stored_flags() -> Flags {
 }
 
 fn save_flags(flags: Option<&Flags>, isa: vlk_base::target::Isa) -> Vec<Stmt> {
-    let mut byte = Expr::number(2);
     let unknown = || Expr::reg(STRING_UNKNOWN, 64);
-    if let Some(flags) = flags {
-        for (test, bit) in flags.byte_tests(isa) {
-            let value = test.select(Expr::number(1 << bit), Expr::number(0));
-            byte = Expr::bin(BinOp::Or, byte, value.unwrap_or_else(unknown));
-        }
-    } else {
-        byte = unknown();
-    }
+    let byte = flags
+        .and_then(|flags| flags.byte(isa, 2, |_| Some(unknown())))
+        .unwrap_or_else(unknown);
     let overflow = flags
         .and_then(|flags| {
             flags

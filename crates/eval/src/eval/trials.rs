@@ -35,7 +35,7 @@ pub fn initial_memory(image: &Image) -> Vec<(u64, u64)> {
     // the passes read its fixed entries as constants.
     if image.isa.mips()
         && let Some(table) = image.sections.iter().find(|section| section.name == ".got")
-        && let Some(bytes) = image.read_vaddr(table.vaddr, table.size)
+        && let Some(bytes) = image.bytes_from(table.vaddr, table.size)
     {
         return bytes
             .chunks(8)

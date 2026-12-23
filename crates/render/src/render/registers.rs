@@ -30,6 +30,9 @@ pub(crate) struct Register {
     pub(super) low: bool,
     /// Whether it is declared `uintptr_t` though it holds a 32-bit address.
     pub(super) address: bool,
+    /// Whether an update leaves above its low 32 bits what C computes there, as nothing
+    /// reads those bits.
+    pub(super) wraps: bool,
     /// What it is a multiple of, where it is added to an address.
     pub(super) offset_scale: Option<u64>,
     /// The constant it adds, as an index, to the rest of its value.

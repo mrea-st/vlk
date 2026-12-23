@@ -3,7 +3,7 @@
 
 use super::super::{BinOp, Expr, LaneOp, Lifter, Mnemonic, OpKind, Operation};
 use super::form::{Form, low_bits};
-use crate::lift::lanes::{complement, lane_shift, lanewise, replicated};
+use crate::lift::lanes::{complement, doubled_high, lane_shift, lanewise, replicated};
 
 #[derive(Clone, Copy)]
 enum Slot {
@@ -171,22 +171,7 @@ impl Slot {
                     sixteen(LaneOp::Mul, high, signed(y)),
                 )
             }
-            // The product shifted right by 14 and, rounding, once more.
-            Slot::RoundedHigh => {
-                let high = sixteen(LaneOp::MulHighSigned, x.clone(), y.clone());
-                let low = sixteen(LaneOp::Mul, x, y);
-                let last = Expr::bin(
-                    BinOp::And,
-                    lane_shift(LaneOp::ShiftRight, 16, low.clone(), 14),
-                    Expr::number(replicated(1, 16)),
-                );
-                let shifted = Expr::bin(
-                    BinOp::Or,
-                    lane_shift(LaneOp::ShiftLeft, 16, high, 1),
-                    lane_shift(LaneOp::ShiftRight, 16, low, 15),
-                );
-                sixteen(LaneOp::Add, shifted, last)
-            }
+            Slot::RoundedHigh => doubled_high(16, x, y, true),
             // The operation shifts right by a negative count.
             Slot::Variable { op, left } => {
                 let width = Expr::number(replicated(bits.into(), bits));

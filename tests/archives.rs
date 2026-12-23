@@ -98,7 +98,8 @@ fn members_keep_separate_project_files() {
         String::from_utf8_lossy(&set.stderr)
     );
     assert!(
-        vlk::project::member_path(&archive.canonicalize().unwrap(), Some("tail_calls.o")).is_file()
+        vlk::project::member_path(&archive.canonicalize().unwrap(), Some("tail_calls.o"), None)
+            .is_file()
     );
     assert!(!vlk::project::path(&archive.canonicalize().unwrap()).exists());
     let listed = output("again.o", "--annotations", &[]);

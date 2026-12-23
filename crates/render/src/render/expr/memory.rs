@@ -17,15 +17,17 @@ pub(in crate::render) fn byte_pointer(expr: &Expr, ctx: &Ctx<'_>) -> Option<Stri
         {
             Some(format!("(uint8_t *){name}"))
         }
-        Expr::Load { addr, width: 8, .. }
-            if let Some(variable) = ctx.variable_at(addr)
+        Expr::Load { addr, width, .. }
+            if ctx.whole_address(width.saturating_mul(8))
+                && let Some(variable) = ctx.variable_at(addr)
                 && crate::render::function::scales(&variable.ty) =>
         {
             Some(format!("(uint8_t *){}", variable.name))
         }
-        Expr::Load { width: 8, .. }
-            if let Some(target) = crate::render::naming::pointer_target(expr, ctx)
-                && CType::pointer_to(target).pointee_size() != Some(1) =>
+        Expr::Load { width, .. }
+            if ctx.whole_address(width.saturating_mul(8))
+                && let Some(target) = crate::render::naming::pointer_target(expr, ctx)
+                && target.size(8) != Some(1) =>
         {
             Some(format!(
                 "(uint8_t *){}",

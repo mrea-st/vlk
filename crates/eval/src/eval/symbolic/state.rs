@@ -18,7 +18,7 @@ use crate::symbolic::{Inputs, Options, Report, Solver, invalid};
 use vlk_base::error::{Error, Result};
 use vlk_base::target::Isa;
 use vlk_ir::ir::semantics;
-use vlk_ir::ir::{Block, Call, CallOutput, Cond, Expr, Stmt, StmtKind};
+use vlk_ir::ir::{Block, Call, CallOutput, Cond, Expr, ReturnInstruction, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 use vlk_smt::smt;
@@ -257,7 +257,7 @@ impl State {
             uninitialized: BTreeMap::new(),
             unwritten: RefCell::default(),
             process: crate::eval::library::process::Process::new(Term::constant(0)),
-            random: runtime::Random::default(),
+            random: runtime::Random::of(image.format),
             cxx: Rc::default(),
             argv: Vec::new(),
             arguments: BTreeMap::new(),
@@ -1387,11 +1387,10 @@ impl State {
                 };
                 self.call(binary, target, *convention, (*kind, *next), outputs, until)?;
             }
-            StmtKind::Ret { value, released } => {
+            StmtKind::Ret { value, instruction } => {
                 let value = self.eval(binary, value)?;
                 self.registers.insert(vlk_arch::arch::RETURN, value);
-                let released = released.unwrap_or(0);
-                return self.return_from_call(binary, released, /* machine_return */ true);
+                return self.return_from_call(binary, instruction.as_deref());
             }
             StmtKind::Machine {
                 instruction:
@@ -1833,7 +1832,7 @@ impl State {
             let extended = smt::signed(&held.text, u32::from(extension.bits));
             held = self.bind(smt::low(&extended, u32::from(extension.width)))?;
         }
-        let width = u32::from(vlk_arch::arch::pointer_bytes(self.isa)) * 8;
+        let width = u32::from(vlk_arch::arch::pointer_bits(self.isa));
         for (index, &register) in place.registers.iter().enumerate() {
             let shift = index as u32 * width;
             let word = match held.concrete {
@@ -1903,7 +1902,7 @@ impl State {
             }
         }
         if kind == CallKind::Tail {
-            let step = self.return_from_call(binary, 0, /* machine_return */ false)?;
+            let step = self.return_from_call(binary, None)?;
             if let Some(Step::Stopped(reason)) = step {
                 self.stop = Some(reason);
             }
@@ -1916,8 +1915,7 @@ impl State {
     fn return_from_call(
         &mut self,
         binary: &dyn crate::emulation::Executable,
-        released: u16,
-        machine_return: bool,
+        instruction: Option<&ReturnInstruction>,
     ) -> Evaluation<Option<Step>> {
         let Some(frame) = self.returns.pop() else {
             return Ok(Some(Step::Stopped(Stop::Return)));
@@ -1940,26 +1938,22 @@ impl State {
             }
             let stack = stack
                 .checked_add(frame.pushed)
-                .and_then(|value| value.checked_add(u64::from(released)))
+                .and_then(|value| {
+                    value.checked_add(instruction.map_or(0, |by| u64::from(by.released)))
+                })
                 .ok_or_else(|| invalid("return stack overflows"))?;
             self.registers.insert(sp, Term::constant(stack));
         }
         if binary.image().isa == Isa::AArch64 {
-            let bytes = binary
-                .image()
-                .read_vaddr(self.address, 4)
-                .ok_or_else(|| invalid("missing return instruction"))?;
-            let word = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-            if machine_return && word & 0xffff_fc1f != 0xd65f_0000 {
-                return Err(invalid("unsupported authenticated return").into());
-            }
-            let register = if machine_return {
-                ((word >> 5) & 31) as u16
-            } else {
-                30
+            let place = match instruction {
+                Some(instruction) => instruction
+                    .target
+                    .clone()
+                    .ok_or_else(|| invalid("unsupported authenticated return"))?,
+                None => Expr::reg(vlk_arch::arch::aarch64::LR, 64),
             };
-            let return_register = self.read_register(register)?;
-            let target = self.resolve(return_register)?;
+            let target = self.eval(binary, &place)?;
+            let target = self.resolve(target)?;
             if target != frame.return_address {
                 return Err(invalid("unsupported changed return address").into());
             }

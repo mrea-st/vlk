@@ -73,6 +73,36 @@ fn a_line_that_is_not_utf_8_is_a_parse_error_and_the_next_is_answered() {
     assert_eq!(responses[1]["result"], json!({}));
 }
 
+/// JSON-RPC 2.0, section 6: a batch is answered by one array, without its notifications.
+#[test]
+fn a_batch_and_a_message_of_no_form_are_answered() {
+    let responses = common::mcp_lines(&[
+        r#"[{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","method":"notifications/initialized"},{"jsonrpc":"2.0","id":2,"method":"ping"}]"#,
+        r#"[{"jsonrpc":"2.0","method":"notifications/initialized"}]"#,
+        "[]",
+        r#"{"jsonrpc":"2.0"}"#,
+        "7",
+    ]);
+    let answer = |id| json!({"jsonrpc": "2.0", "id": id, "result": {}});
+    assert_eq!(responses[0], json!([answer(1), answer(2)]));
+    assert_eq!(responses.len(), 4, "{responses:?}");
+    for response in &responses[1..] {
+        assert_eq!(response["error"]["code"], -32600, "{response}");
+        assert_eq!(response["id"], Value::Null, "{response}");
+    }
+}
+
+#[test]
+fn an_unknown_protocol_version_is_answered_with_a_known_one() {
+    let version = |asked: &str| {
+        let request = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": asked}});
+        mcp(&[request])[0]["result"]["protocolVersion"].clone()
+    };
+    assert_eq!(version("2025-06-18"), "2025-06-18");
+    assert_eq!(version("1999-01-01"), "2025-11-25");
+}
+
 #[test]
 fn script_calls_have_separate_globals() {
     let responses = mcp(&[

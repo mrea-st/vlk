@@ -85,7 +85,7 @@ fn signal<D: Domain>(domain: &mut D) -> Result<D::Value, D::Error> {
     if !(1..=64).contains(&signal) || matches!(signal, 9 | 19 | 32 | 33) {
         return Err(domain.error(&format!("unsupported signal number {signal}")));
     }
-    let bits = u32::from(vlk_arch::arch::pointer_bytes(domain.image().isa)) * 8;
+    let bits = u32::from(vlk_arch::arch::pointer_bits(domain.image().isa));
     let handler = domain.parameter(1, bits)?;
     let failure = domain.constant(semantics::mask(bits));
     if domain.decide((Cond::Eq, &handler, &failure), true)? {

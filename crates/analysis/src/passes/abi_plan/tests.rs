@@ -1,6 +1,6 @@
 use super::*;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Expr, Operation, Stmt};
+use vlk_ir::ir::{BinOp, Expr, Operation, Stmt};
 use vlk_types::types::{DeclaredSignature, Definition, SignatureAbi};
 
 fn value(size: u64, register: u16, aggregate: bool) -> ValueAbi {
@@ -134,4 +134,64 @@ fn wide_scalar_types_require_a_known_spelling_and_matching_layout() {
     }]);
     assert_eq!(logical_type(&ty, &stack, false), Some(ty.clone()));
     assert!(logical_type(&ty, &stack, true).is_none());
+}
+
+#[test]
+fn a_wide_scalar_may_be_split_between_a_register_and_the_stack() {
+    let mut value = wide_result();
+    for returned in [false, true] {
+        let ty = CType::Named("const _Float128".to_owned());
+        assert_eq!(logical_type(&ty, &value, returned), Some(CType::quad()));
+    }
+    let Passing::Direct(pieces) = &mut value.passing else {
+        unreachable!("a value in registers");
+    };
+    pieces[1].location = AbiLocation::Stack(0);
+    pieces[1].class = None;
+    for ty in [CType::quad(), CType::Named("__int128".to_owned())] {
+        assert_eq!(logical_type(&ty, &value, false), Some(ty.clone()));
+        assert!(logical_type(&ty, &value, true).is_none());
+    }
+}
+
+#[test]
+fn a_parameter_the_body_never_writes_is_read_itself() {
+    use vlk_ir::ir::RegRef;
+    let short = CType::int(2, true);
+    let volatile = CType::Named("volatile short".to_owned());
+    let low = |register| Expr::bin(BinOp::And, Expr::reg(register, 64), Expr::number(0xffff));
+    let write = Stmt::assign(
+        RegRef {
+            index: 6,
+            width: 64,
+        },
+        Expr::number(1),
+    );
+    for (ty, written, direct) in [
+        (&short, false, true),
+        (&short, true, false),
+        (&volatile, false, false),
+    ] {
+        let mut ir = function(8, Expr::bin(BinOp::Add, Expr::reg(7, 64), low(6)));
+        ir.params.push(Param {
+            index: 6,
+            name: "a1".to_owned(),
+            ty: CType::U64,
+        });
+        if written {
+            ir.blocks[0].stmts.insert(0, write.clone());
+        }
+        let signature = ir.declared_signature.as_mut().unwrap();
+        signature.params.push(("by".to_owned(), ty.clone()));
+        let abi = signature.abi.as_mut().unwrap();
+        abi.arguments.push(value(2, 6, false));
+        let plan = prepare(&mut ir).unwrap();
+        let capture = plan
+            .captures
+            .iter()
+            .find(|capture| capture.register == 6)
+            .unwrap();
+        assert_eq!(capture.direct, direct, "{ty} {written}");
+        assert_eq!(capture.ty, if direct { short.clone() } else { CType::U64 });
+    }
 }

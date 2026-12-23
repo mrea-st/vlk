@@ -289,10 +289,7 @@ fn check_request(image: &Image, regions: &[Section], options: &Options) -> Resul
         Ok(range) => range,
         Err(error) => return Err(Error::Emulation(error)),
     };
-    if !image
-        .section_at(entry)
-        .is_some_and(|section| section.executable)
-    {
+    if !image.is_code(entry) {
         return Err(Error::Emulation(
             "entry point is not in an executable region".to_owned(),
         ));

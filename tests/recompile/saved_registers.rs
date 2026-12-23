@@ -25,7 +25,7 @@ fn spilled_arguments_written_through_their_address_are_results() {
 
 #[test]
 fn saved_registers_survive_partial_pointer_bits_and_register_frame_offsets() {
-    for (target, source, name, expected) in [
+    for (target, source, name, callee) in [
         (
             "x86_64-unknown-linux-gnu",
             ".text
@@ -55,7 +55,7 @@ ret
 .size mask_caller, .-mask_caller
 ",
             "mask_caller",
-            "static uint64_t mask_callee(uint64_t *p) { *p = 1; return 0; }",
+            "mask_callee",
         ),
         (
             "aarch64-unknown-linux-gnu",
@@ -86,12 +86,13 @@ ret
 .size offset_caller, .-offset_caller
 ",
             "offset_caller",
-            "static void offset_callee(void) {}",
+            "offset_callee",
         ),
     ] {
         let mut binary = common::compiler::assembled(name, target, source);
         let address = binary.find(name).unwrap().addr;
-        let code = binary.decompile(address, None).unwrap();
+        let program = common::Program::default();
+        let code = program.decompile(&mut binary, address, None).unwrap();
         assert!(code.contains("a0"), "{code}");
         assert!(!code.contains("undefined"), "{code}");
         let driver = if name == "mask_caller" {
@@ -104,7 +105,9 @@ ret
                  if ((uint32_t)offset_caller(inputs[i]) != (uint32_t)inputs[i]) __builtin_trap();
              }"
         };
-        syntax::run_printed(&format!("{expected}\n{code}"), "", driver);
+        let callee = binary.find(callee).unwrap().addr;
+        let callee = program.decompile(&mut binary, callee, None).unwrap();
+        syntax::run_printed(&program.joined(&format!("{callee}\n{code}")), "", driver);
     }
 }
 

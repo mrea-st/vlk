@@ -3,8 +3,8 @@ use crate::testing::assign;
 use vlk_base::target::Isa;
 use vlk_eval::eval::{self, Outcome, Setup};
 use vlk_ir::ir::{
-    BinOp, Block, Call, Cond, Expr, FunctionIr, Operation, RegRef, Rounding, Stmt, StmtKind,
-    TEMP_BASE, VARIABLE_BASE,
+    BinOp, Block, Call, Cond, Expr, FunctionIr, Operation, Origin, RegRef, Rounding, Stmt,
+    StmtKind, TEMP_BASE, VARIABLE_BASE,
 };
 use vlk_types::types::{CType, Param, Precision};
 
@@ -648,4 +648,24 @@ fn temporary_slots_exclude_function_annotations_and_call_registers() {
         assert!(!pool.contains(&register), "named index: {register}");
     }
     assert_eq!(pool.first(), Some(&temporary_register(12)));
+}
+
+#[test]
+fn a_value_shared_by_an_address_and_a_number_has_no_known_origin() {
+    let sum = |constant| Expr::bin(BinOp::Add, Expr::reg(0, 64), constant);
+    let mut ir = function(Expr::bin(
+        BinOp::Mul,
+        sum(Expr::address(0x4000)),
+        sum(Expr::number(0x4000)),
+    ));
+
+    cse(&mut ir);
+
+    let StmtKind::Assign { value, .. } = &ir.blocks[0].stmts[0].kind else {
+        panic!("{}", ir.render());
+    };
+    assert!(
+        value.same_origins(&sum(Expr::literal(0x4000, Origin::Unknown))),
+        "{value:?}"
+    );
 }

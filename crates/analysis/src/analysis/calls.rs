@@ -10,7 +10,7 @@ use vlk_program::program::{Program, Summary};
 use vlk_types::types::calls::{
     CallDeclaration, CallMember, CallSource, FunctionSource, TypeSource,
 };
-use vlk_types::types::{AbiIssue, CType, Convention, DeclaredSignature, Definition};
+use vlk_types::types::{AbiIssue, CType, Convention, DeclaredSignature, Definition, Param};
 
 pub fn declaration(image: &Image, address: u64) -> Answer {
     let cell = {
@@ -155,22 +155,59 @@ pub(crate) fn wide_parameters(
 /// before the further arguments it takes, from the registers or words it takes them
 /// in. None for another function.
 pub(super) fn named_parameters(program: &Program, target: u64) -> Option<Vec<CType>> {
+    program
+        .facts()
+        .named_parameters
+        .get_or(target, || recover_named_parameters(program, target))
+}
+
+fn recover_named_parameters(program: &Program, target: u64) -> Option<Vec<CType>> {
     if !super::variadic::of_program(program, target) {
         return None;
     }
     let kinds = super::summary::parameter_kinds(program, target);
     let named = super::summary::counted(program, target);
     let has = |kind: u32, position: usize| position < 32 && kind >> position & 1 != 0;
-    let types = (0..named).map(|position| {
-        if has(kinds.pointers, position) {
-            CType::pointer_to(CType::Void)
-        } else if has(kinds.wide, position) {
-            CType::I64
-        } else {
-            CType::I32
+    let mut types: Vec<CType> = (0..named)
+        .map(|position| {
+            if has(kinds.strings, position) {
+                CType::pointer_to(CType::Named("char".to_owned()))
+            } else if has(kinds.pointers, position) {
+                CType::pointer_to(CType::Void)
+            } else if has(kinds.wide, position) {
+                CType::I64
+            } else {
+                CType::I32
+            }
+        })
+        .collect();
+    // What it hands on to a function that takes a pointer is one.
+    let isa = program.image().isa;
+    let lookup = |callee| super::summary::summary(program, callee);
+    if let Some(blocks) = super::summary::body(program, target, &lookup) {
+        let registers = crate::lift::convention_of(program, target).arguments();
+        let mut params: Vec<Param> = registers
+            .iter()
+            .zip(&types)
+            .map(|(register, ty)| {
+                let whole = CType::int(vlk_arch::arch::pointer_bytes(isa), true);
+                let ty = if ty.is_pointer() { ty.clone() } else { whole };
+                Param::new(*register, "", ty)
+            })
+            .collect();
+        super::signature::hand_on_pointers(&blocks, isa, &mut params, &|callee| {
+            super::summary::parameter_kinds(program, callee).pointers
+        });
+        super::signature::hand_on_strings(&blocks, isa, &mut params, &|callee| {
+            super::summary::parameter_kinds(program, callee).strings
+        });
+        for (ty, param) in types.iter_mut().zip(params) {
+            if param.ty.is_pointer() {
+                *ty = param.ty;
+            }
         }
-    });
-    Some(types.collect())
+    }
+    Some(types)
 }
 
 pub fn virtual_signature(program: &Program, address: u64) -> Option<DeclaredSignature> {
@@ -202,6 +239,7 @@ fn scalars_as_declared(convention: vlk_types::types::Convention) -> bool {
             | Convention::Win64
             | Convention::Aapcs64
             | Convention::AppleArm64
+            | Convention::WindowsArm64
             | Convention::Aapcs32
     )
 }

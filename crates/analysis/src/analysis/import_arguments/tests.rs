@@ -511,7 +511,7 @@ fn calls_that_show_no_argument_do_not_say_that_the_import_takes_none() {
     let sets = site([Set, Set, Held, Held], [Held; 3]);
     let untouched = site([Entered; 4], [Held; 3]);
     // The two words of a result handed on, of which only the first is known to be one.
-    let result = site([Given, Lost, Lost, Lost], [Held; 3]);
+    let result = site([Given, Lost, Lost, Lost], [Lost; 3]);
     for convention in [Convention::Aapcs32, Convention::SysV, Convention::Win64] {
         assert!(shown(std::slice::from_ref(&untouched), convention).is_none());
         assert!(shown(&[sets.clone(), result.clone()], convention).is_none());
@@ -527,18 +527,23 @@ fn a_call_that_shows_no_argument_is_open_while_the_first_register_is_untouched()
     for convention in [Convention::SysV, Convention::Win64] {
         let open = |others: &[Site]| {
             let sites = [std::slice::from_ref(&call), others].concat();
-            unshown(&call, &sites, convention).is_some()
+            let shown = super::arguments(&sites, convention, convention.float_arguments());
+            unshown(&call, &sites, shown.as_ref(), convention).is_some()
         };
         assert!(open(&[]), "{convention:?}");
         // Another call shows what the import takes, or that it takes nothing.
         assert!(!open(&[site([Set, Held, Held, Held], [Held; 3])]));
         assert!(!open(&[site([Lost; 4], [Lost; 3])]));
+        // Where a third passes fewer, each tells its own.
+        let sets = site([Set, Set, Held, Held], [Held; 3]);
+        let fewer = site([Register::Given, Lost, Lost, Lost], [Lost; 3]);
+        assert!(open(&[sets, fewer]), "{convention:?}");
         // What the last call returned may be what this one takes.
         let result = site([Register::Given, Held, Held, Held], [Held; 3]);
-        assert!(unshown(&result, std::slice::from_ref(&result), convention).is_some());
+        assert!(unshown(&result, std::slice::from_ref(&result), None, convention).is_some());
         let held = site([Held; 4], [Held; 3]);
         assert_eq!(
-            unshown(&held, std::slice::from_ref(&held), convention),
+            unshown(&held, std::slice::from_ref(&held), None, convention),
             None
         );
     }

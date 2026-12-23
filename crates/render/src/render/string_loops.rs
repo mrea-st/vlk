@@ -151,7 +151,14 @@ pub(super) fn render(
         }
         _ => return None,
     };
-    let copies = matches!(value, Expr::Load { .. });
+    let function = if matches!(value, Expr::Load { .. }) {
+        "memcpy"
+    } else {
+        "memset"
+    };
+    if super::string_functions::is_current_function(function, ctx) {
+        return None;
+    }
     Some(print_replacement(
         Replacement {
             init,
@@ -159,7 +166,7 @@ pub(super) fn render(
             constant_count: n,
             bytes,
             call,
-            copies,
+            function,
             pointers,
             at: *at,
         },
@@ -196,7 +203,7 @@ struct Replacement<'a> {
     constant_count: Option<u64>,
     bytes: Expr,
     call: String,
-    copies: bool,
+    function: &'static str,
     pointers: Vec<vlk_ir::ir::RegRef>,
     at: Option<u64>,
 }
@@ -211,7 +218,7 @@ fn print_replacement(replacement: Replacement<'_>, depth: usize, ctx: &Ctx<'_>) 
         constant_count: n,
         bytes,
         call,
-        copies,
+        function,
         pointers,
         at,
     } = replacement;
@@ -220,11 +227,7 @@ fn print_replacement(replacement: Replacement<'_>, depth: usize, ctx: &Ctx<'_>) 
         ctx.inline_functions
             .borrow_mut()
             .push(super::InlineFunction {
-                function: if copies {
-                    "memcpy".to_owned()
-                } else {
-                    "memset".to_owned()
-                },
+                function: function.to_owned(),
                 bytes: match bytes {
                     Expr::Const(bytes, _) => Some(bytes),
                     _ => None,
@@ -232,7 +235,7 @@ fn print_replacement(replacement: Replacement<'_>, depth: usize, ctx: &Ctx<'_>) 
             });
     }
     if n.is_none() {
-        out.statement(depth, render_stmt(init, ctx), init.origin());
+        out.statement(depth, render_stmt(init, ctx), init.at);
     }
     let inner = if n.is_none() {
         let count = render_expr(&Expr::reg(count.index, 64), ctx);

@@ -15,7 +15,7 @@ use crate::error::Result;
 use crate::ir::Expr;
 use crate::loader::Function;
 use crate::project::Target;
-use crate::service::Binary;
+use crate::service::{Binary, Printing};
 use crate::target::Isa;
 use crate::types::{CType, Convention};
 use crate::xrefs::Xref;
@@ -77,7 +77,8 @@ pub(crate) struct Snapshot {
     project_path: PathBuf,
     entries: Vec<Entry>,
     references: Vec<Xref>,
-    failures: Vec<String>,
+    /// Why the functions that have no analysis or no C have none, by address.
+    failures: BTreeMap<u64, String>,
     isa: Isa,
     data_targets: BTreeSet<u64>,
 }
@@ -127,14 +128,12 @@ impl Entry {
 impl Snapshot {
     pub(crate) fn read(binary: &mut Binary, deadline: Option<Instant>) -> Result<Self> {
         binary.refresh_project(deadline)?;
-        binary.set_string_decoding(true);
-        binary.set_instruction_addresses(false);
         let mut snapshot = Self {
             path: binary.path().to_owned(),
             project_path: binary.project_path().to_owned(),
             entries: Vec::new(),
             references: Vec::new(),
-            failures: Vec::new(),
+            failures: BTreeMap::new(),
             isa: binary.image().isa,
             data_targets: BTreeSet::new(),
         };
@@ -143,7 +142,7 @@ impl Snapshot {
         for failure in &index.failures {
             snapshot
                 .failures
-                .push(format!("0x{:x}: {}", failure.function, failure.error));
+                .insert(failure.function, failure.error.clone());
         }
         let mut strings = BTreeMap::<u64, BTreeSet<String>>::new();
         for literal in index.strings() {
@@ -176,7 +175,14 @@ impl Snapshot {
             .iter()
             .map(|addr| binary.image().functions[addr].clone())
             .collect();
-        let rendered = binary.decompile_many(&addresses, deadline)?;
+        let decodes_strings = binary.decodes_strings();
+        let printing = Printing {
+            string_decoding: decodes_strings,
+            instruction_addresses: false,
+        };
+        let rendered = binary.print_with(printing, |binary| {
+            binary.decompile_many(&addresses, deadline)
+        })?;
         binary.prepare_analyses(&addresses, deadline)?;
         for (function, code) in std::iter::zip(functions, rendered) {
             passed(deadline)?;
@@ -201,18 +207,20 @@ impl Snapshot {
             };
             match binary.analysis(entry.function.addr, deadline) {
                 Ok(analysis) => entry.record_analysis(&analysis.ir),
-                Err(error) => snapshot
-                    .failures
-                    .push(format!("0x{:x}: {error}", entry.function.addr)),
+                Err(error) => {
+                    let failure = snapshot.failures.entry(entry.function.addr);
+                    failure.or_insert_with(|| error.to_string());
+                }
             }
             entry
                 .constants
                 .retain(|value| binary.image().section_at(*value).is_none());
             match code {
                 Ok(unit) => entry.code = Some(unit.code()),
-                Err(error) => snapshot
-                    .failures
-                    .push(format!("0x{:x}: {error}", entry.function.addr)),
+                Err(error) => {
+                    let failure = snapshot.failures.entry(entry.function.addr);
+                    failure.or_insert_with(|| error.to_string());
+                }
             }
             snapshot.entries.push(entry);
         }
@@ -297,28 +305,87 @@ fn unique_pairs(
     Ok(())
 }
 
-fn features(snapshot: &Snapshot, at: usize, pairs: &[Pair], first: bool) -> BTreeSet<String> {
-    let entry = &snapshot.entries[at];
-    let mut features = BTreeSet::new();
-    for text in &entry.strings {
-        features.insert(format!("string:{text}"));
-    }
-    for value in &entry.constants {
-        if *value > 16 && *value != u64::MAX {
-            features.insert(format!("constant:{value}"));
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Feature<'a> {
+    String(&'a str),
+    Constant(u64),
+    /// A pair by its position.
+    Callee(usize),
+    Caller(usize),
+}
+
+/// What the functions of a snapshot have that those of another may have too.
+struct Evidence<'a> {
+    features: Vec<BTreeSet<Feature<'a>>>,
+    /// The functions each function calls and is called by.
+    callees: Vec<Vec<usize>>,
+    callers: Vec<Vec<usize>>,
+}
+
+impl<'a> Evidence<'a> {
+    fn of(snapshot: &'a Snapshot) -> Self {
+        let at: BTreeMap<u64, usize> = snapshot
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(at, entry)| (entry.function.addr, at))
+            .collect();
+        let mut callers = vec![Vec::new(); snapshot.entries.len()];
+        let mut callees = Vec::with_capacity(snapshot.entries.len());
+        let mut features = Vec::with_capacity(snapshot.entries.len());
+        for (caller, entry) in snapshot.entries.iter().enumerate() {
+            let called: Vec<usize> = entry
+                .calls
+                .iter()
+                .filter_map(|target| at.get(target).copied())
+                .collect();
+            for callee in &called {
+                callers[*callee].push(caller);
+            }
+            callees.push(called);
+            let strings = entry.strings.iter().map(|text| Feature::String(text));
+            let constants = entry.constants.iter().copied();
+            let constants = constants.filter(|value| *value > 16 && *value != u64::MAX);
+            features.push(strings.chain(constants.map(Feature::Constant)).collect());
+        }
+        Self {
+            features,
+            callees,
+            callers,
         }
     }
-    for (index, pair) in pairs.iter().enumerate() {
-        let matched = if first { pair.first } else { pair.second };
-        let neighbour = &snapshot.entries[matched];
-        if entry.calls.contains(&neighbour.function.addr) {
-            features.insert(format!("callee:{index}"));
+
+    /// Adds that `function` is that of the pair at `pair`.
+    fn pair(&mut self, function: usize, pair: usize) {
+        for caller in &self.callers[function] {
+            self.features[*caller].insert(Feature::Callee(pair));
         }
-        if neighbour.calls.contains(&entry.function.addr) {
-            features.insert(format!("caller:{index}"));
+        for callee in &self.callees[function] {
+            self.features[*callee].insert(Feature::Caller(pair));
         }
     }
-    features
+}
+
+/// The two best scores of each function.
+#[derive(Default)]
+struct Best(BTreeMap<usize, [f64; 2]>);
+
+impl Best {
+    fn add(&mut self, function: usize, score: f64) {
+        let [first, second] = self.0.entry(function).or_insert([f64::NEG_INFINITY; 2]);
+        if score > *first {
+            *second = std::mem::replace(first, score);
+        } else if score > *second {
+            *second = score;
+        }
+    }
+
+    /// Whether another score of `function` comes near `score`, one of its own.
+    fn rivals(&self, function: usize, score: f64) -> bool {
+        let [first, second] = self.0[&function];
+        let other = if score >= first { second } else { first };
+        other + 0.15 > score
+    }
 }
 
 fn context_pairs(
@@ -327,57 +394,73 @@ fn context_pairs(
     pairs: &mut Vec<Pair>,
     deadline: Option<Instant>,
 ) -> Result<()> {
+    let (mut left, mut right) = (Evidence::of(first), Evidence::of(second));
+    let unpaired = |snapshot: &Snapshot| -> Vec<bool> {
+        let entries = snapshot.entries.iter();
+        entries.map(|entry| entry.hash.is_some()).collect()
+    };
+    let (mut open_first, mut open_second) = (unpaired(first), unpaired(second));
+    let mut seen = 0;
     loop {
         passed(deadline)?;
-        let left: Vec<_> = (0..first.entries.len())
-            .map(|at| features(first, at, pairs, true))
-            .collect();
-        let right: Vec<_> = (0..second.entries.len())
-            .map(|at| features(second, at, pairs, false))
-            .collect();
+        for (index, pair) in pairs.iter().enumerate().skip(seen) {
+            left.pair(pair.first, index);
+            right.pair(pair.second, index);
+            open_first[pair.first] = false;
+            open_second[pair.second] = false;
+        }
+        seen = pairs.len();
+        // A constant alone never makes a pair.
+        let mut holders = BTreeMap::<Feature, Vec<usize>>::new();
+        for (at, features) in right.features.iter().enumerate() {
+            if open_second[at] {
+                for feature in features {
+                    if !matches!(feature, Feature::Constant(_)) {
+                        holders.entry(*feature).or_default().push(at);
+                    }
+                }
+            }
+        }
         let mut scores = Vec::new();
-        for (first_index, lhs) in left.iter().enumerate() {
+        for (first_index, lhs) in left.features.iter().enumerate() {
             passed(deadline)?;
-            if pairs.iter().any(|pair| pair.first == first_index)
-                || first.entries[first_index].hash.is_none()
-            {
+            if !open_first[first_index] {
                 continue;
             }
-            for (second_index, rhs) in right.iter().enumerate() {
-                if pairs.iter().any(|pair| pair.second == second_index)
-                    || second.entries[second_index].hash.is_none()
-                {
-                    continue;
-                }
+            let candidates: BTreeSet<usize> = lhs
+                .iter()
+                .filter_map(|feature| holders.get(feature))
+                .flatten()
+                .copied()
+                .collect();
+            for second_index in candidates {
+                let rhs = &right.features[second_index];
                 let common: Vec<_> = lhs.intersection(rhs).collect();
-                let shared_string = common.iter().any(|value| value.starts_with("string:"));
+                let shared_string = common
+                    .iter()
+                    .any(|feature| matches!(feature, Feature::String(_)));
                 let shared_neighbours = common
                     .iter()
-                    .filter(|value| value.starts_with("caller:") || value.starts_with("callee:"))
+                    .filter(|feature| matches!(feature, Feature::Caller(_) | Feature::Callee(_)))
                     .count();
                 if common.len() < 2 || (!shared_string && shared_neighbours < 2) {
                     continue;
                 }
-                let union = lhs.union(rhs).count();
-                let score = common.len() as f64 / union.max(1) as f64;
+                let union = lhs.len() + rhs.len() - common.len();
+                let score = common.len() as f64 / union as f64;
                 if score >= 0.55 {
                     scores.push((first_index, second_index, score));
                 }
             }
         }
-        let mut added = Vec::new();
+        let (mut best_first, mut best_second) = (Best::default(), Best::default());
         for &(first_index, second_index, score) in &scores {
-            let ambiguous =
-                scores
-                    .iter()
-                    .any(|&(other_first_index, other_second_index, other_score)| {
-                        (other_first_index == first_index || other_second_index == second_index)
-                            && (other_first_index, other_second_index)
-                                != (first_index, second_index)
-                            && other_score + 0.15 > score
-                    });
-            if !ambiguous {
-                added.push(Pair {
+            best_first.add(first_index, score);
+            best_second.add(second_index, score);
+        }
+        for (first_index, second_index, score) in scores {
+            if !best_first.rivals(first_index, score) && !best_second.rivals(second_index, score) {
+                pairs.push(Pair {
                     first: first_index,
                     second: second_index,
                     rule: "references",
@@ -385,10 +468,9 @@ fn context_pairs(
                 });
             }
         }
-        if added.is_empty() {
+        if pairs.len() == seen {
             return Ok(());
         }
-        pairs.extend(added);
     }
 }
 
@@ -491,21 +573,22 @@ pub(crate) fn finish(
     }
     report.changed.sort_by_key(|matched| matched.first.addr);
     report.identical.sort_by_key(|matched| matched.first.addr);
+    let paired: BTreeSet<usize> = pairs.iter().map(|pair| pair.first).collect();
     for (at, entry) in left.entries.iter().enumerate() {
-        if !pairs.iter().any(|pair| pair.first == at) {
+        if !paired.contains(&at) {
             report.only_first.push(entry.function.clone());
         }
     }
+    let paired: BTreeSet<usize> = pairs.iter().map(|pair| pair.second).collect();
     for (at, entry) in right.entries.iter().enumerate() {
-        if !pairs.iter().any(|pair| pair.second == at) {
+        if !paired.contains(&at) {
             report.only_second.push(entry.function.clone());
         }
     }
-    for failure in &left.failures {
-        report.failures.push(format!("first: {failure}"));
-    }
-    for failure in &right.failures {
-        report.failures.push(format!("second: {failure}"));
+    for (side, snapshot) in [("first", left), ("second", right)] {
+        for (addr, error) in &snapshot.failures {
+            report.failures.push(format!("{side}: 0x{addr:x}: {error}"));
+        }
     }
     passed(deadline)?;
     if carry {

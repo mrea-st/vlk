@@ -3,7 +3,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::lift::pairs32::Declared;
 use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::abi::LayoutKind;
-use vlk_types::types::{CType, CallKind, Convention};
+use vlk_types::types::{CType, CallKind, Convention, Registers};
 
 use super::abi;
 
@@ -11,8 +11,42 @@ mod stacked;
 
 pub(crate) use stacked::place_stacked;
 
-/// `operation` is the second argument when the block set it to a constant: some
-/// calls take fewer arguments for some operations.
+/// Whether how many arguments the call of `number` takes depends on the second.
+fn asks_operation(isa: vlk_base::target::Isa, convention: Convention, number: u64) -> bool {
+    vlk_prototypes::prototypes::syscalls::called(isa, convention, number)
+        .is_some_and(|call| call.name == "futex")
+}
+
+/// How many arguments, in registers or on the stack, the call of `number` takes.
+/// `operation` is the second when it is a known constant: some calls take fewer
+/// arguments for some operations.
+fn system_call_arity(
+    isa: vlk_base::target::Isa,
+    convention: Convention,
+    number: u64,
+    operation: Option<u64>,
+) -> Option<usize> {
+    let call = vlk_prototypes::prototypes::syscalls::called(isa, convention, number);
+    Some(match call {
+        // futex(address, operation, value): waking takes no more, and
+        // waiting takes a timeout. The operation's low bits say which.
+        Some(call) if call.name == "futex" && operation.map(|op| op & 0x7f) == Some(1) => 3,
+        Some(call) if call.name == "futex" && operation.map(|op| op & 0x7f) == Some(0) => 4,
+        Some(call) => call.arguments,
+        // A MIPS system call that is not known is given every register,
+        // so that a function that only makes the call keeps its parameters.
+        None if matches!(
+            convention,
+            Convention::SyscallMips | Convention::SyscallMips64
+        ) =>
+        {
+            convention.arguments().len() - 1
+        }
+        None => return None,
+    })
+}
+
+/// The registers with the arguments of the call of `number`.
 pub(crate) fn system_call_arguments(
     isa: vlk_base::target::Isa,
     convention: Convention,
@@ -20,26 +54,47 @@ pub(crate) fn system_call_arguments(
     operation: Option<u64>,
 ) -> Option<&'static [u16]> {
     let registers = convention.arguments();
-    let call = vlk_prototypes::prototypes::syscalls::called(isa, convention, number);
-    let arity = match call {
-        // futex(address, operation, value): waking takes no more, and
-        // waiting takes a timeout. The operation's low bits say which.
-        Some(call) if call.name == "futex" && operation.map(|op| op & 0x7f) == Some(1) => 3,
-        Some(call) if call.name == "futex" && operation.map(|op| op & 0x7f) == Some(0) => 4,
-        Some(call) => call.arguments,
-        // A MIPS system call takes its arguments in a few registers at
-        // most: one that is not known is given them all, so that a
-        // function that only makes the call keeps its parameters.
-        None if matches!(
-            convention,
-            Convention::SyscallMips | Convention::SyscallMips64
-        ) =>
-        {
-            registers.len() - 1
-        }
-        None => return None,
-    };
+    let arity = system_call_arity(isa, convention, number, operation)?;
     registers.get(1..(arity + 1).min(registers.len()))
+}
+
+/// As [`system_call`], where the constants `known` before it tell the number and how
+/// many arguments the call takes.
+pub(crate) fn system_call_with(
+    isa: vlk_base::target::Isa,
+    convention: Convention,
+    known: impl Fn(u16) -> Option<u64>,
+) -> Option<Vec<Expr>> {
+    let registers = convention.arguments();
+    let number = known(*registers.first()?)?;
+    let operation = registers.get(2).and_then(|second| known(*second));
+    if operation.is_none() && asks_operation(isa, convention, number) {
+        return None;
+    }
+    system_call(isa, convention, number, operation)
+}
+
+/// The number of a system call and its arguments, as it reads them.
+pub(crate) fn system_call(
+    isa: vlk_base::target::Isa,
+    convention: Convention,
+    number: u64,
+    operation: Option<u64>,
+) -> Option<Vec<Expr>> {
+    let registers = convention.arguments();
+    let arity = system_call_arity(isa, convention, number, operation)?;
+    let named = &registers[..(arity + 1).min(registers.len())];
+    let words = (registers.len()..=arity).filter_map(|place| {
+        let at = i64::try_from(place - registers.len()).ok()? * convention.stack_slot_bytes();
+        crate::lift::stack_argument(CallKind::Syscall, convention, isa, at)
+    });
+    Some(
+        named
+            .iter()
+            .map(|register| Expr::reg(*register, vlk_arch::arch::register_bits(isa, *register)))
+            .chain(words)
+            .collect(),
+    )
 }
 
 /// The registers `expr` uses other than as the address of a load.
@@ -166,6 +221,8 @@ pub(super) struct Consumed {
     /// The address each call that does not tell its arguments passes for a result in
     /// memory, by the address of the call.
     result_addresses: FxHashMap<u64, Expr>,
+    /// The registers of the parameters the function is declared with, read or not.
+    declared: Registers,
 }
 
 pub(super) fn consumed_writes(
@@ -214,7 +271,7 @@ pub(super) fn consumed_writes(
             }
             for register in vlk_ir::ir::visit::statement_writes(stmt) {
                 read_since.insert(register, false);
-                match stmt.origin() {
+                match stmt.at {
                     Some(at) => last.insert(register, at),
                     None => last.remove(&register),
                 };
@@ -230,6 +287,9 @@ pub(super) fn consumed_writes(
         }),
         result_addresses: program
             .map_or_else(FxHashMap::default, |program| result_addresses(program, ir)),
+        declared: program
+            .and_then(|program| super::summary::declared_registers(program, ir.addr))
+            .unwrap_or_default(),
     }
 }
 
@@ -277,7 +337,7 @@ pub(super) fn set_up_arguments(
 ) {
     let incoming = incoming_arguments(ir, declared.map(|declared| &*declared.types));
     let isa = ir.isa;
-    let word = u32::from(vlk_arch::arch::pointer_bytes(isa)) * 8;
+    let word = u32::from(vlk_arch::arch::pointer_bits(isa));
     let own = ir.convention;
     // Only the operation of a system call is looked up in the blocks
     // before its own.
@@ -286,7 +346,12 @@ pub(super) fn set_up_arguments(
     let untouched = image.map_or_else(FxHashMap::default, |image| {
         super::import_arguments::untouched_at_pointer_calls(image, ir)
     });
-    let parameters: FxHashSet<u16> = ir.params.iter().map(|param| param.index).collect();
+    let parameters: FxHashSet<u16> = ir
+        .params
+        .iter()
+        .map(|param| param.index)
+        .chain(consumed.declared.iter())
+        .collect();
     // What each block leaves written, for the blocks it jumps to: a call
     // can follow, as in an epilogue shared by tail calls.
     let mut exits: Vec<FxHashSet<u16>> = vec![FxHashSet::default(); ir.blocks.len()];
@@ -388,7 +453,7 @@ pub(super) fn set_up_arguments(
                 for read in reads {
                     written.remove(&read);
                 }
-                let at = stmt.origin();
+                let at = stmt.at;
                 for register in vlk_ir::ir::visit::statement_writes(stmt) {
                     if at.is_some_and(|at| consumed.writes.contains(&(at, register))) {
                         used = true;
@@ -409,7 +474,7 @@ pub(super) fn set_up_arguments(
             if *kind == CallKind::Syscall
                 && args.is_none()
                 && let Some(number) = registers.first().and_then(|first| constants.get(first))
-                && let Some(read) = system_call_arguments(
+                && let Some(read) = system_call(
                     isa,
                     *convention,
                     *number,
@@ -422,15 +487,7 @@ pub(super) fn set_up_arguments(
                     }),
                 )
             {
-                *args = Some(
-                    registers[..1]
-                        .iter()
-                        .chain(read)
-                        .map(|register| {
-                            Expr::reg(*register, vlk_arch::arch::register_bits(isa, *register))
-                        })
-                        .collect(),
-                );
+                *args = Some(read);
             }
             constants.clear();
             let through = through
@@ -479,18 +536,12 @@ pub(super) fn set_up_arguments(
                 }
             {
                 *undecided |= !sure;
-                let width = if matches!(
-                    convention,
-                    Convention::Aapcs32 | Convention::O32 | Convention::Ilp32 | Convention::PowerPc
-                ) {
-                    32
-                } else {
-                    64
-                };
                 *args = Some(
                     registers[..count]
                         .iter()
-                        .map(|register| Expr::reg(*register, width))
+                        .map(|register| {
+                            Expr::reg(*register, vlk_arch::arch::register_bits(isa, *register))
+                        })
                         .chain(stacked)
                         .collect(),
                 );

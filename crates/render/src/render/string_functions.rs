@@ -15,6 +15,7 @@ const STATEMENTS: usize = 256;
 /// The longest chain of byte comparisons read as one.
 const CHAIN: usize = 32;
 
+/// Whether the function printed is the one called `function`, which would call itself.
 pub(super) fn is_current_function(function: &str, ctx: &Ctx<'_>) -> bool {
     let name = ctx
         .symbols
@@ -261,6 +262,22 @@ impl Test {
     fn holding(self, holds: bool) -> Self {
         Self { holds, ..self }
     }
+
+    /// The sides of the condition and of those by which its sides choose a value.
+    fn comparisons(&self) -> Vec<[&Expr; 2]> {
+        fn choices<'e>(value: &'e Expr, found: &mut Vec<[&'e Expr; 2]>) {
+            if let Expr::Select { lhs, rhs, .. } = value {
+                found.push([lhs, rhs]);
+            }
+            for child in vlk_ir::ir::visit::children(value) {
+                choices(child, found);
+            }
+        }
+        let mut found = vec![[&self.lhs, &self.rhs]];
+        choices(&self.lhs, &mut found);
+        choices(&self.rhs, &mut found);
+        found
+    }
 }
 
 /// The values, conditions and accesses of one path since the register values it starts from.
@@ -348,9 +365,31 @@ struct Path {
     branch: Option<Test>,
 }
 
+/// Statements and what runs after them.
+#[derive(Clone, Copy)]
+struct Following<'n> {
+    nodes: &'n [Node],
+    after: Option<&'n Following<'n>>,
+}
+
+impl<'n> Following<'n> {
+    fn only(nodes: &'n [Node]) -> Self {
+        Self { nodes, after: None }
+    }
+
+    fn split_first(mut self) -> Option<(&'n Node, Self)> {
+        loop {
+            if let Some((node, nodes)) = self.nodes.split_first() {
+                return Some((node, Self { nodes, ..self }));
+            }
+            self = *self.after?;
+        }
+    }
+}
+
 /// Follows every path of `nodes`, which only assigns and branches.
 fn execute(
-    nodes: &[Node],
+    nodes: Following<'_>,
     mut state: State,
     paths: &mut Vec<Path>,
     budget: &mut usize,
@@ -385,7 +424,11 @@ fn execute(
             for (body, holds) in [(then, true), (els, false)] {
                 let mut state = state.clone();
                 state.tests.push(test.clone().holding(holds));
-                execute(&[body, rest].concat(), state, paths, budget)?;
+                let nodes = Following {
+                    nodes: body,
+                    after: Some(&rest),
+                };
+                execute(nodes, state, paths, budget)?;
             }
             return Some(());
         }
@@ -465,7 +508,9 @@ fn step(node: &Node, values: &Values) -> Option<Vec<Path>> {
         ..State::default()
     };
     let mut paths = Vec::new();
-    execute(&nodes, state, &mut paths, &mut { STATEMENTS })?;
+    execute(Following::only(&nodes), state, &mut paths, &mut {
+        STATEMENTS
+    })?;
     Some(paths)
 }
 
@@ -828,55 +873,70 @@ impl Search<'_> {
             .count
             .as_ref()
             .map(|count| subtract(count.clone(), iteration));
-        let mut exits = Exits::new();
         let counts: &[u64] = if model.count.is_some() {
             &[0, 1, 2, 3]
         } else {
             &[3]
         };
-        for remaining in counts {
-            for pair in model.pairs() {
-                let bounded = |remaining: u64| model.count.is_some() && remaining == 0;
-                let known = |pair: [u64; 2], remaining: u64| {
-                    Case {
-                        model,
-                        sources: &model.sources,
-                        bytes: &[pair],
-                        remaining: model.count.as_ref().map(|count| (count, remaining)),
-                    }
-                    .holds(&self.known)
-                };
-                if !known(*pair, *remaining)? {
-                    continue;
-                }
-                let class = model.class(*pair, bounded(*remaining));
-                for next in model.pairs() {
-                    if model.target.is_some() && (pair[1] == 0) != (next[1] == 0) {
+        let bounded = |remaining: u64| model.count.is_some() && remaining == 0;
+        let holds = |test: &Test, pair: [u64; 2], remaining: u64| {
+            Case {
+                model,
+                sources: &model.sources,
+                bytes: &[pair],
+                remaining: model.count.as_ref().map(|count| (count, remaining)),
+            }
+            .holds(std::slice::from_ref(test))
+        };
+        let mut known = self.known.clone();
+        known.retain(|test| {
+            counts.iter().all(|remaining| {
+                (model.pairs().iter()).all(|pair| holds(test, *pair, *remaining).is_some())
+            })
+        });
+        'known: loop {
+            let mut exits = Exits::new();
+            for remaining in counts {
+                for pair in model.pairs() {
+                    if (known.iter()).any(|test| holds(test, *pair, *remaining) == Some(false)) {
                         continue;
                     }
-                    let following = remaining.saturating_sub(1);
-                    let case = Case {
-                        model,
-                        sources: &sources,
-                        bytes: &[*pair, *next],
-                        remaining: left.as_ref().map(|left| (left, *remaining)),
-                    };
-                    let path = case.only(&self.paths)?;
-                    if path.flow == Flow::Continue {
-                        if class.is_some() || !known(*next, following)? {
-                            return None;
+                    let class = model.class(*pair, bounded(*remaining));
+                    for next in model.pairs() {
+                        if model.target.is_some() && (pair[1] == 0) != (next[1] == 0) {
+                            continue;
                         }
-                        continue;
+                        let following = remaining.saturating_sub(1);
+                        let case = Case {
+                            model,
+                            sources: &sources,
+                            bytes: &[*pair, *next],
+                            remaining: left.as_ref().map(|left| (left, *remaining)),
+                        };
+                        let path = case.only(&self.paths)?;
+                        if path.flow == Flow::Continue {
+                            if class.is_some() {
+                                return None;
+                            }
+                            // What the next iteration may start without says nothing of
+                            // the loop.
+                            let kept = known.len();
+                            known.retain(|test| holds(test, *next, following) == Some(true));
+                            if known.len() < kept {
+                                continue 'known;
+                            }
+                            continue;
+                        }
+                        let (class, position) = match class {
+                            Some(class) => (class, 0),
+                            None => (model.class(*next, bounded(following))?, 1),
+                        };
+                        agree(&mut exits, class, self.exit(&case, path, position)?)?;
                     }
-                    let (class, position) = match class {
-                        Some(class) => (class, 0),
-                        None => (model.class(*next, bounded(following))?, 1),
-                    };
-                    agree(&mut exits, class, self.exit(&case, path, position)?)?;
                 }
             }
+            return Some(exits);
         }
-        Some(exits)
     }
 
     /// The exit of each class, if the paths compare `bytes` bytes one after the other.
@@ -905,9 +965,9 @@ impl Search<'_> {
         Some(exits)
     }
 
-    /// The addresses of the bytes read, each as the first of a run and the offsets from it.
-    fn sources(&self) -> Option<Vec<(Expr, BTreeSet<u64>)>> {
-        let passed = Expr::reg(self.iteration, 64);
+    /// The addresses of the bytes read once `passed` bytes are, each as the first of a run
+    /// and the offsets from it.
+    fn sources(&self, passed: &Expr) -> Option<Vec<(Expr, BTreeSet<u64>)>> {
         let mut addresses: Vec<&Expr> = Vec::new();
         let mut looked_at: Vec<&Expr> = Vec::new();
         for path in &self.paths {
@@ -917,7 +977,8 @@ impl Search<'_> {
                     .tests
                     .iter()
                     .chain(&path.branch)
-                    .flat_map(|test| [&test.lhs, &test.rhs]),
+                    .flat_map(Test::comparisons)
+                    .flatten(),
             );
         }
         for value in looked_at {
@@ -978,14 +1039,12 @@ impl Search<'_> {
     fn counts(&self) -> Vec<Expr> {
         let passed = Expr::reg(self.iteration, 64);
         let mut counts = Vec::new();
-        for test in self.paths.iter().flat_map(|path| &path.state.tests) {
-            if [&test.lhs, &test.rhs]
-                .iter()
-                .any(|side| vlk_ir::ir::visit::reads_memory(side))
-            {
+        let tests = self.paths.iter().flat_map(|path| &path.state.tests);
+        for [lhs, rhs] in tests.flat_map(Test::comparisons) {
+            if [lhs, rhs].into_iter().any(vlk_ir::ir::visit::reads_memory) {
                 continue;
             }
-            for (a, b) in [(&test.lhs, &test.rhs), (&test.rhs, &test.lhs)] {
+            for (a, b) in [(lhs, rhs), (rhs, lhs)] {
                 let count = add(subtract(a.clone(), b.clone()), passed.clone());
                 for count in [count.clone(), add(count, Expr::number(1))] {
                     if self.free(&count)
@@ -1003,8 +1062,9 @@ impl Search<'_> {
     /// The bytes the loop compares with the one it reads.
     fn targets(&self) -> Vec<Expr> {
         let mut targets = Vec::new();
-        for test in self.paths.iter().flat_map(|path| &path.state.tests) {
-            for (a, b) in [(&test.lhs, &test.rhs), (&test.rhs, &test.lhs)] {
+        let tests = self.paths.iter().flat_map(|path| &path.state.tests);
+        for [lhs, rhs] in tests.flat_map(Test::comparisons) {
+            for (a, b) in [(lhs, rhs), (rhs, lhs)] {
                 if matches!(a, Expr::Load { .. })
                     && *b != Expr::number(0)
                     && byte(b)
@@ -1019,7 +1079,7 @@ impl Search<'_> {
     }
 
     fn recognized(&self) -> Option<(Model, Exits)> {
-        let runs = self.sources()?;
+        let runs = self.sources(&Expr::reg(self.iteration, 64))?;
         if runs
             .iter()
             .any(|(_, offsets)| offsets.iter().any(|offset| *offset > 1))
@@ -1054,7 +1114,7 @@ impl Search<'_> {
     }
 
     fn recognized_chain(&self) -> Option<(Model, Exits)> {
-        let runs = self.sources()?;
+        let runs = self.sources(&Expr::number(0))?;
         let [(first, offsets), (second, others)] = &runs[..] else {
             return None;
         };
@@ -1249,7 +1309,7 @@ fn replacement(
         last.push(Node::Stmt(Stmt {
             at,
             kind: StmtKind::Ret {
-                released: None,
+                instruction: None,
                 value: chosen(model, &values, iteration)?,
             },
         }));
@@ -1267,7 +1327,7 @@ fn replacement(
                     vec![Node::Stmt(Stmt {
                         at,
                         kind: StmtKind::Ret {
-                            released: None,
+                            instruction: None,
                             value: value.clone(),
                         },
                     })]
@@ -1474,7 +1534,9 @@ impl Rewrite<'_, '_> {
                 values: start.values,
                 ..State::default()
             };
-            execute(nodes, before, &mut paths, &mut { STATEMENTS })?;
+            execute(Following::only(nodes), before, &mut paths, &mut {
+                STATEMENTS
+            })?;
             if paths
                 .iter()
                 .any(|path| !matches!(path.flow, Flow::Return(_)))
@@ -1488,7 +1550,9 @@ impl Rewrite<'_, '_> {
         let rest = &nodes[1..];
         let first = paths()?;
         if let Some(returning) = followed(first, |path, paths| {
-            execute(rest, path.state, paths, &mut { STATEMENTS })
+            execute(Following::only(rest), path.state, paths, &mut {
+                STATEMENTS
+            })
         })
         .filter(|paths| {
             paths

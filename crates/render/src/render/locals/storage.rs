@@ -9,9 +9,10 @@ pub(super) fn declaration_order(
     slot_names: &FxHashMap<i64, Local>,
 ) -> Vec<i64> {
     let mut order: Vec<i64> = Vec::new();
+    let mut placed = rustc_hash::FxHashSet::default();
     for slot in accesses.iter().filter_map(|(slot, ..)| *slot) {
         let slot = within.get(&slot).copied().unwrap_or(slot);
-        if slot_names.contains_key(&slot) && !order.contains(&slot) {
+        if slot_names.contains_key(&slot) && placed.insert(slot) {
             order.push(slot);
         }
     }
@@ -45,6 +46,7 @@ pub(super) fn type_storage(
         signs,
         points_to,
     } = slot_types(ir, frame, variables, symbols);
+    let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
     // A local holding another's address points at what that one holds.
     for (slot, target) in points_to {
         let Some(target) = slot_names.get(&target) else {
@@ -58,7 +60,7 @@ pub(super) fn type_storage(
     }
     for (slot, ty) in types {
         if let Some(local) = slot_names.get_mut(&slot)
-            && vlk_analysis::analysis::slot_types::slot_width(&ty) == Some(local.width)
+            && vlk_analysis::analysis::slot_types::slot_width(&ty, pointer) == Some(local.width)
         {
             local.ty = Some(ty);
         }

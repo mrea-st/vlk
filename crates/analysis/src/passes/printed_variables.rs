@@ -39,7 +39,7 @@ pub fn split(
         .flat_map(Stmt::call_outputs)
         .map(|output| output.register)
         .collect();
-    let general: Vec<u16> = vlk_arch::arch::integer_registers(original.isa)
+    let general: Vec<u16> = vlk_arch::arch::machine_registers()
         .filter(|register| {
             original.declared_signature.is_none()
                 && *register != vlk_arch::arch::stack_pointer(original.isa)
@@ -172,7 +172,7 @@ pub fn exception_edges(original: &FunctionIr, lowered: &mut FunctionIr) {
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .flat_map(|stmt| stmt.origin().into_iter().chain(stmt.targets().copied()))
+        .flat_map(|stmt| stmt.at.into_iter().chain(stmt.targets().copied()))
         .filter(|address| !starts.contains(address));
     let protected = original.landing_pads.iter().flat_map(|(_, sites)| sites);
     let first = named
@@ -188,7 +188,7 @@ pub fn exception_edges(original: &FunctionIr, lowered: &mut FunctionIr) {
     let mut shared: rustc_hash::FxHashMap<String, Vec<u64>> = rustc_hash::FxHashMap::default();
     for block in &lowered.blocks {
         for stmt in block.stmts.iter().filter(|stmt| throws(stmt)) {
-            if stmt.origin().is_none() {
+            if stmt.at.is_none() {
                 shared
                     .entry(format!("{:?}", stmt.kind))
                     .or_default()
@@ -204,7 +204,7 @@ pub fn exception_edges(original: &FunctionIr, lowered: &mut FunctionIr) {
         let mut from: std::collections::BTreeSet<(u64, u64)> = sites.iter().copied().collect();
         for (index, block) in original.blocks.iter().enumerate() {
             for stmt in block.stmts.iter().filter(|stmt| throws(stmt)) {
-                if cfg::unwinds_into(&original.blocks, index, stmt.origin(), sites)
+                if cfg::unwinds_into(&original.blocks, index, stmt.at, sites)
                     && let Some(blocks) = shared.get(&format!("{:?}", stmt.kind))
                 {
                     from.extend(blocks.iter().map(|block| (*block, block + 1)));

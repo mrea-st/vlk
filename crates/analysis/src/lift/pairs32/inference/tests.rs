@@ -1,4 +1,5 @@
 use super::*;
+use vlk_base::target::FloatAbi;
 
 /// What s0 to s7 hold after writes of the singles in `writes`, one
 /// write each, and reads of those in `reads`.
@@ -381,6 +382,109 @@ fn a_bitwise_operation_on_the_words_of_two_values_makes_one() {
 }
 
 #[test]
+fn the_words_of_a_shifted_value_belong_together() {
+    let register = |index| word(Expr::reg(index, 64));
+    let shift = |op, index, by| word(Expr::bin(op, register(index), Expr::number(by)));
+    let or = |lhs, rhs| Expr::bin(BinOp::Or, lhs, rhs);
+    let apart = |statements: &[(u16, Expr)]| {
+        let (mut evidence, mut state) = (evidence(), State::default());
+        values(&mut evidence, &mut state, statements);
+        shifted_apart(&state.registers[&0], &state.registers[&2])
+    };
+    // A word made wide and shifted, and both words of a value shifted each way.
+    assert!(apart(&[
+        (2, register(0)),
+        (2, shift(BinOp::Shr, 2, 12)),
+        (0, shift(BinOp::Shl, 0, 20)),
+    ]));
+    assert!(apart(&[
+        (2, or(shift(BinOp::Shl, 5, 20), shift(BinOp::Shr, 4, 12))),
+        (0, shift(BinOp::Shl, 4, 20)),
+    ]));
+    assert!(apart(&[
+        (0, or(shift(BinOp::Shr, 4, 12), shift(BinOp::Shl, 5, 20))),
+        (2, shift(BinOp::Shr, 5, 12)),
+    ]));
+    // Other amounts, another word, and one word shifted around.
+    assert!(!apart(&[
+        (2, shift(BinOp::Shr, 4, 11)),
+        (0, shift(BinOp::Shl, 4, 20)),
+    ]));
+    assert!(!apart(&[
+        (2, shift(BinOp::Shr, 5, 12)),
+        (0, shift(BinOp::Shl, 4, 20)),
+    ]));
+    assert!(!apart(&[
+        (2, shift(BinOp::Shr, 4, 12)),
+        (0, or(register(2), shift(BinOp::Shl, 4, 20))),
+    ]));
+    // A word turned around, of which another is put in the place of one part.
+    let masked = |index, mask| Expr::bin(BinOp::And, register(index), Expr::number(mask));
+    let turned = |index, up| {
+        or(
+            shift(BinOp::Shl, index, up),
+            shift(BinOp::Shr, index, 32 - up),
+        )
+    };
+    let inserted = |mask| {
+        let upper = Expr::bin(
+            BinOp::And,
+            shift(BinOp::Shl, 5, 20),
+            Expr::number(0xfff0_0000),
+        );
+        [
+            (2, turned(4, 20)),
+            (2, or(upper, masked(2, mask))),
+            (0, shift(BinOp::Shl, 4, 20)),
+        ]
+    };
+    assert!(apart(&inserted(0xf_ffff)));
+    assert!(!apart(&inserted(0xff_ffff)));
+    assert!(!apart(
+        &[(2, turned(4, 20)), (0, shift(BinOp::Shl, 4, 20)),]
+    ));
+}
+
+/// ARM adds a pair of words to the 64 bits of a product.
+#[test]
+fn a_product_with_more_added_keeps_its_two_words() {
+    let register = |index| word(Expr::reg(index, 64));
+    let (mut evidence, mut state) = (evidence(), State::default());
+    let product = Expr::bin(BinOp::Mul, register(4), register(5));
+    let long = Expr::bin(BinOp::Add, product, register(6));
+    values(
+        &mut evidence,
+        &mut state,
+        &[
+            (7, long),
+            (0, word(Expr::reg(7, 64))),
+            (1, Expr::bin(BinOp::Shr, Expr::reg(7, 64), Expr::number(32))),
+        ],
+    );
+    assert!(state.registers[&0].low_of.is_some());
+    assert_eq!(state.registers[&0].low_of, state.registers[&1].high_of);
+}
+
+#[test]
+fn words_mixed_over_and_over_still_belong_together() {
+    let register = |index| word(Expr::reg(index, 64));
+    let (mut evidence, mut state) = (evidence(), State::default());
+    for index in 0..4u16 {
+        state
+            .registers
+            .insert(10 + index, Value::input(u32::from(index)));
+    }
+    let round = [(10, 12), (11, 13), (12, 10), (13, 11)].map(|(to, from)| {
+        let mixed = Expr::bin(BinOp::Xor, register(to), register(from));
+        (to, word(mixed))
+    });
+    for _ in 0..1000 {
+        values(&mut evidence, &mut state, &round);
+    }
+    assert!(evidence.halves(&state.registers[&10], &state.registers[&11]));
+}
+
+#[test]
 fn a_carry_from_the_operands_joins_words_once_their_sum_is_computed() {
     // The words of two 64-bit values, the high word of each first.
     let words = |evidence: &mut Evidence, summed: bool| {
@@ -513,5 +617,127 @@ fn an_i386_function_without_debug_information_takes_its_floats_on_the_stack() {
             Some(expected),
             "{name}"
         );
+    }
+}
+
+/// It returns a structure of one double in memory, and takes only the address of that off
+/// the stack.
+#[test]
+fn an_i386_function_that_removes_its_result_address_takes_what_follows_it() {
+    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .join("tests/fixtures/i386/aggregate_abi.O2.nodebug.elf");
+    let program = Program::new(crate::lift::load(&path).unwrap());
+    let mut functions = program.image().functions.values();
+    let function = functions
+        .find(|function| function.name.as_deref() == Some("abi_hfa1_adjust"))
+        .unwrap();
+    let double = || CType::Named("double".to_owned());
+    assert_eq!(
+        parameters(&program, function.addr),
+        Some(vec![CType::U32, double(), double()])
+    );
+}
+
+#[test]
+fn a_borrow_taken_away_with_the_high_word_joins_the_words_of_the_difference() {
+    let register = |index| word(Expr::reg(index, 64));
+    let product = Expr::bin(BinOp::Mul, register(4), register(5));
+    let high = Expr::bin(BinOp::Shr, Expr::reg(50, 64), Expr::number(32));
+    let (mut evidence, mut state) = (evidence(), State::default());
+    let values = values(
+        &mut evidence,
+        &mut state,
+        &[
+            (50, product),
+            (0, word(Expr::reg(50, 64))),
+            (1, word(high)),
+            (51, Expr::truth(Cond::Cc, register(0), register(6))),
+            (7, word(Expr::bin(BinOp::Add, register(7), register(51)))),
+            (1, word(Expr::bin(BinOp::Sub, register(1), register(7)))),
+            (0, word(Expr::bin(BinOp::Sub, register(0), register(6)))),
+        ],
+    );
+    let [.., high, low] = values.as_slice() else {
+        unreachable!("seven statements")
+    };
+    assert!(low.low_of.is_some());
+    assert_eq!(high.high_of, low.low_of);
+}
+
+/// The program of `words`, each named function from its start to the next.
+fn program_of(isa: Isa, abi: FloatAbi, words: &[u32], names: &[(u64, &str)]) -> Program {
+    let big_endian = isa == Isa::PowerPc;
+    let code: Vec<u8> = words
+        .iter()
+        .flat_map(|word| {
+            if big_endian {
+                word.to_be_bytes()
+            } else {
+                word.to_le_bytes()
+            }
+        })
+        .collect();
+    let mut image = vlk_loader::loader::Image::from_code(isa, 0, code);
+    image.float_abi = abi;
+    let ends = names.iter().skip(1).map(|(start, _)| *start);
+    for ((addr, name), end) in names.iter().zip(ends.chain([words.len() as u64 * 4])) {
+        let function = vlk_loader::loader::Function {
+            addr: *addr,
+            size: Some(end - addr),
+            size_estimated: false,
+            name: Some((*name).to_owned()),
+            aliases: Vec::new(),
+            library: None,
+            sources: Vec::new(),
+        };
+        image.functions.insert(*addr, function);
+    }
+    Program::new(image)
+}
+
+#[test]
+fn a_float_parameter_one_path_leaves_in_place_is_a_result_another_computes() {
+    let double = after(&[3], 0);
+    let passed = |doubles| Results::entered().of_parameters(0, doubles);
+    let result = Some((Precision::Double, 1));
+    assert_eq!(float_result(&[passed(3), double], (0, 0)), result);
+    let met = Results::entered().meet(double).of_parameters(0, 3);
+    assert_eq!(float_result(&[met], (0, 0)), result);
+    // No parameter is there, or no path gives the register a value.
+    assert_eq!(float_result(&[passed(0), double], (0, 0)), None);
+    assert_eq!(float_result(&[passed(3)], (0, 3)), None);
+
+    // cmp r0, #0; bxeq lr; b f; bx lr; f: vadd.f64 d0, d0, d0; bx lr
+    let words = [
+        0xe350_0000,
+        0x012f_ff1e,
+        0xea00_0000,
+        0xe12f_ff1e,
+        0xee30_0b00,
+        0xe12f_ff1e,
+    ];
+    let names = [(0, "left"), (16, "doubled")];
+    let program = program_of(Isa::Arm32, FloatAbi::Double, &words, &names);
+    let ret = declaration(&program, 0, 2).and_then(|declaration| declaration.ret);
+    assert_eq!(ret, Some(CType::Named("double".to_owned())));
+}
+
+#[test]
+fn a_double_in_general_registers_is_returned_in_both_words() {
+    // A jump to the helper, whose code is a return; the last is
+    // vmov d17, r0, r1; vadd.f64 d16, d17, d17; vmov r0, r1, d16; bx lr
+    let arm = [0xea00_0000, 0xe12f_ff1e, 0xe12f_ff1e];
+    let risc_v = [0x0080_006f, 0x0000_8067, 0x0000_8067];
+    let powerpc = [0x4800_0008, 0x4e80_0020, 0x4e80_0020];
+    let moved = [0xec41_0b31, 0xee71_0ba1, 0xec51_0b30, 0xe12f_ff1e];
+    for (isa, words, names) in [
+        (Isa::Arm32, &arm[..], &[(0, "f"), (8, "__aeabi_dmul")][..]),
+        (Isa::RiscV32, &risc_v[..], &[(0, "f"), (8, "__muldf3")][..]),
+        (Isa::PowerPc, &powerpc[..], &[(0, "f"), (8, "__muldf3")][..]),
+        (Isa::Arm32, &moved[..], &[(0, "f")][..]),
+    ] {
+        let program = program_of(isa, FloatAbi::Soft, words, names);
+        let ret = declaration(&program, 0, 2).and_then(|declaration| declaration.ret);
+        assert_eq!(ret, Some(CType::U64), "{isa:?} {words:x?}");
     }
 }

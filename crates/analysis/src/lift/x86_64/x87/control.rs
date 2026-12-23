@@ -3,6 +3,8 @@
 //! stores the word, sets two bits in a copy, loads the copy around the one
 //! instruction and then loads the word it stored.
 
+use std::collections::BTreeSet;
+
 use iced_x86::{
     FlowControl, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register,
 };
@@ -194,7 +196,7 @@ impl Modes {
             keeps_stack,
         };
         let mut states: Vec<Option<State>> = vec![None; decoded.len()];
-        let mut work = Vec::new();
+        let mut work = BTreeSet::new();
         if !decoded.is_empty() {
             states[0] = Some(State {
                 control: Word::ENTRY,
@@ -203,7 +205,7 @@ impl Modes {
                 slots: FxHashMap::default(),
                 aligned_at: None,
             });
-            work.push(0);
+            work.insert(0);
         }
         // Jump tables and the unwinder enter the code with nothing known.
         for at in extra_targets.iter().filter_map(|target| index.get(target)) {
@@ -215,25 +217,29 @@ impl Modes {
                     slots: FxHashMap::default(),
                     aligned_at: None,
                 });
-                work.push(*at);
+                work.insert(*at);
             }
         }
-        while let Some(at) = work.pop() {
+        let mut taken = 0;
+        loop {
+            let Some(at) = work.pop_first() else {
+                if step.taken.len() == taken {
+                    break;
+                }
+                // A slot whose address is taken may change at any call or store:
+                // what was found of it before this was known goes.
+                taken = step.taken.len();
+                for state in states.iter_mut().flatten() {
+                    state.slots.retain(|slot, _| !step.taken.contains(slot));
+                }
+                work.extend((0..decoded.len()).filter(|at| states[*at].is_some()));
+                continue;
+            };
             let mut state = states[at].clone().expect("a state reached");
             let Decoded {
                 next, instruction, ..
             } = &decoded[at];
-            let taken = step.taken.len();
             step.run(instruction, &mut state);
-            if step.taken.len() != taken {
-                // A slot whose address is taken may change at any call or store:
-                // what was found of it before this was known goes.
-                for state in states.iter_mut().flatten() {
-                    state.slots.retain(|slot, _| !step.taken.contains(slot));
-                }
-                state.slots.retain(|slot, _| !step.taken.contains(slot));
-                work.extend((0..decoded.len()).filter(|at| states[*at].is_some()));
-            }
             let branch = target(instruction);
             let successors: Vec<u64> = match instruction.flow_control() {
                 FlowControl::Return | FlowControl::Exception => Vec::new(),
@@ -256,7 +262,7 @@ impl Modes {
                 };
                 if states[successor].as_ref() != Some(&joined) {
                     states[successor] = Some(joined);
-                    work.push(successor);
+                    work.insert(successor);
                 }
             }
         }

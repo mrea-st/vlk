@@ -1,5 +1,5 @@
 use crate::analysis::Analysis;
-use crate::analysis::declarations::{import_argument_type, merge, recover};
+use crate::analysis::declarations::{import_argument_type, merge, recover, register_writes};
 use crate::analysis::sharing::{dependencies, share_parameters};
 use crate::ir::{Call, Expr, FunctionIr, Passed, Stmt, StmtKind, Unread};
 use crate::loader::Image;
@@ -362,7 +362,7 @@ fn unused_function_addresses_compile_without_integer_casts() {
                 0x2000,
                 "invoke_callback",
                 vec![
-                    call(isa, 0x1000, vec![Expr::number(0x5000)]),
+                    call(isa, 0x1000, vec![Expr::address(0x5000)]),
                     Stmt::ret(Expr::number(37)),
                 ],
             ),
@@ -593,13 +593,25 @@ fn unknown_imports_reject_arguments_whose_conversion_is_uncertain() {
             ty,
         }];
         assert_eq!(
-            import_argument_type(&image, &function, &Expr::reg(7, 64), None),
+            import_argument_type(
+                &image,
+                &function,
+                &Expr::reg(7, 64),
+                &register_writes(&function.ir),
+                None
+            ),
             None
         );
     }
     function.ir.params[0].ty = CType::Named("_Bool".into());
     assert_eq!(
-        import_argument_type(&image, &function, &Expr::reg(7, 64), None),
+        import_argument_type(
+            &image,
+            &function,
+            &Expr::reg(7, 64),
+            &register_writes(&function.ir),
+            None
+        ),
         Some(CType::I32)
     );
     function.ir.params[0].ty = CType::U64;
@@ -611,9 +623,40 @@ fn unknown_imports_reject_arguments_whose_conversion_is_uncertain() {
         Expr::number(1),
     ));
     assert_eq!(
-        import_argument_type(&image, &function, &Expr::reg(7, 64), None),
+        import_argument_type(
+            &image,
+            &function,
+            &Expr::reg(7, 64),
+            &register_writes(&function.ir),
+            None
+        ),
         None
     );
+}
+
+#[test]
+fn a_negative_number_that_fills_the_register_is_as_wide_to_an_unknown_import() {
+    for (isa, expected) in [
+        (Isa::X86_64, CType::I64),
+        (Isa::AArch64, CType::I64),
+        // There an `int` is extended with its sign.
+        (Isa::RiscV64, CType::I32),
+        (Isa::PowerPc64, CType::I32),
+    ] {
+        let image = Image::from_code(isa, 0, Vec::new());
+        let function = analysis(isa, 0x2000, "caller", Vec::new());
+        assert_eq!(
+            import_argument_type(
+                &image,
+                &function,
+                &Expr::number(-1i64 as u64),
+                &register_writes(&function.ir),
+                None
+            ),
+            Some(expected),
+            "{isa:?}"
+        );
+    }
 }
 
 #[test]
@@ -781,7 +824,7 @@ fn unknown_import_string_literals_keep_their_pointer_value() {
             0x2000,
             "call_text",
             vec![
-                call(isa, 0x5000, vec![Expr::number(0x9000)]),
+                call(isa, 0x5000, vec![Expr::address(0x9000)]),
                 Stmt::ret(Expr::reg(crate::arch::RETURN, 64)),
             ],
         );

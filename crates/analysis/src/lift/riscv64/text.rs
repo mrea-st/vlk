@@ -1,6 +1,7 @@
 use super::decode::{
     Alu, Atomic, Branch, Csr, FloatBinary, FloatCompare, Fused, Instruction, Op, Precision, Width,
 };
+use crate::lift::hex;
 use vlk_arch::arch::riscv64;
 
 pub(crate) fn integer_name(register: u8) -> &'static str {
@@ -9,14 +10,6 @@ pub(crate) fn integer_name(register: u8) -> &'static str {
 
 pub(crate) fn float_name(register: u8) -> &'static str {
     riscv64::FLOAT_NAMES[usize::from(register & 31)]
-}
-
-fn hex(value: i64) -> String {
-    if value < 0 {
-        format!("-0x{:x}", value.unsigned_abs())
-    } else {
-        format!("0x{value:x}")
-    }
 }
 
 fn width_suffix(width: Width) -> &'static str {

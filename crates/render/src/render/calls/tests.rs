@@ -602,7 +602,7 @@ fn copies_of_one_call_share_the_results_that_are_read() {
         if let StmtKind::Call(Call { outputs, .. }) = &mut first.kind {
             *outputs = vec![output(2, 2, 64)];
         }
-        first.set_origin(Some(0x10));
+        first.at = Some(0x10);
         let mut second = first.clone().with_origin(Some(at));
         if let StmtKind::Call(Call { args, .. }) = &mut second.kind {
             *args = Some(vec![Expr::number(argument)]);
@@ -905,7 +905,7 @@ fn a_value_a_format_reads_is_passed_as_the_type_of_its_conversion() {
 
 #[test]
 fn an_unsigned_argument_a_callee_reads_whole_is_passed_whole() {
-    let render = |wide: bool, arg: Expr| {
+    let render_param = |ty: CType, wide: bool, arg: Expr| {
         let mut ir = FunctionIr::single_block(
             Isa::AArch64,
             vec![call(0x1000, vec![arg]), Stmt::ret(Expr::number(0))],
@@ -913,13 +913,14 @@ fn an_unsigned_argument_a_callee_reads_whole_is_passed_whole() {
         ir.params = vec![Param {
             index: 0,
             name: "a0".to_owned(),
-            ty: CType::U32,
+            ty,
         }];
         if wide {
             ir.callee_mut(0x1000).wide.insert(0);
         }
         crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[])
     };
+    let render = |wide, arg| render_param(CType::U32, wide, arg);
     let low = || {
         Expr::bin(
             vlk_ir::ir::BinOp::And,
@@ -929,10 +930,39 @@ fn an_unsigned_argument_a_callee_reads_whole_is_passed_whole() {
     };
     let text = render(true, low());
     assert!(text.contains("sub_1000((uint64_t)a0);"), "{text}");
-    let text = render(false, low());
-    assert!(text.contains("sub_1000(a0);"), "{text}");
+    for (ty, arg, expected) in [
+        (CType::U32, low(), "sub_1000(a0);"),
+        (CType::I32, low(), "sub_1000(a0);"),
+        (CType::I32, Expr::reg(0, 32), "sub_1000(a0);"),
+        (CType::I64, low(), "sub_1000((uint32_t)a0);"),
+    ] {
+        let text = render_param(ty, false, arg);
+        assert!(text.contains(expected), "{text}");
+    }
     let text = render(true, Expr::number(7));
     assert!(text.contains("sub_1000(7);"), "{text}");
+}
+
+#[test]
+fn an_argument_is_computed_in_the_width_its_recovered_parameter_holds() {
+    let less = Expr::bin(vlk_ir::ir::BinOp::Sub, Expr::reg(0, 32), Expr::number(1));
+    for (ty, expected) in [
+        (CType::I32, "sub_1000((uint32_t)a0 - 1);"),
+        (CType::I64, "sub_1000((uint64_t)(uint32_t)a0 - 1);"),
+    ] {
+        let mut ir = FunctionIr::single_block(
+            Isa::AArch64,
+            vec![call(0x1000, vec![less.clone()]), Stmt::ret(Expr::number(0))],
+        );
+        ir.params = vec![Param {
+            index: 0,
+            name: "a0".to_owned(),
+            ty: CType::I32,
+        }];
+        ir.callee_mut(0x1000).arguments = Some(vec![ty]);
+        let text = crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[]);
+        assert!(text.contains(expected), "{text}");
+    }
 }
 
 #[test]
@@ -961,4 +991,43 @@ fn an_undeclared_callee_returns_one_register_unless_a_call_takes_two_as_one_valu
         let text = crate::render::render(&ir, &[], &Default::default(), &[]);
         assert!(text.contains(expected), "{isa} {width}: {text}");
     }
+}
+
+#[test]
+fn a_selector_is_noted_only_where_the_register_holds_no_parameter() {
+    let send = || call(0x1000, vec![Expr::reg(0, 64), Expr::reg(1, 64)]);
+    let selector = Expr::Load {
+        addr: Box::new(Expr::number(0x4000)),
+        width: 8,
+        signed: false,
+    };
+    let mut ir = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![
+            send(),
+            Stmt::assign(
+                RegRef {
+                    index: 1,
+                    width: 64,
+                },
+                selector,
+            ),
+            send(),
+            Stmt::ret(Expr::number(0)),
+        ],
+    );
+    ir.params = [0, 1]
+        .map(|index| Param {
+            index,
+            name: format!("a{index}"),
+            ty: CType::U64,
+        })
+        .to_vec();
+    let symbols = crate::render::Symbols {
+        functions: FxHashMap::from_iter([(0x1000, "objc_msgSend".to_owned())]),
+        objc_selectors: FxHashMap::from_iter([(0x4000, "count".to_owned())]),
+        ..Default::default()
+    };
+    let text = crate::render::render(&ir, &[], &symbols, &[]);
+    assert!(!text.contains("@selector"), "{text}");
 }

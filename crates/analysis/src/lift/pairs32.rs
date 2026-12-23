@@ -10,6 +10,7 @@ use vlk_ir::ir::{BinOp, Call, Expr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_loader::loader::dwarf::{self, FunctionTypes, UnitTypes};
 use vlk_program::program::Program;
+use vlk_types::types::abi::TypeLayout;
 use vlk_types::types::{
     Abi, AbiIssue, AbiLocation, AbiPiece, CType, Convention, Passing, Precision, RegisterClass,
     SignatureAbi, ValueAbi,
@@ -51,12 +52,19 @@ pub(crate) struct Declared {
 /// What the debug information declares of the function at `address`, or
 /// else, for an ARM function its code shows to return two to four floats
 /// or doubles in VFP registers, a declaration that returns a structure of
-/// them, as the standard returns such a homogeneous aggregate.
+/// them, as the standard returns such a homogeneous aggregate. One that
+/// takes or returns quads is declared as its name tells.
 pub(crate) fn declared(program: &Program, address: u64) -> Option<Declared> {
     let image = program.image();
     if let Some(types) = dwarf::function_types(image, address) {
         let unit = dwarf::unit_types(image, &types);
         return Some(Declared { types, unit });
+    }
+    if let Some(types) = quad_function(image, address) {
+        return Some(Declared {
+            types: Arc::new(types),
+            unit: Arc::new(UnitTypes::default()),
+        });
     }
     homogeneous_result(program, address)
 }
@@ -64,7 +72,83 @@ pub(crate) fn declared(program: &Program, address: u64) -> Option<Declared> {
 /// The declaration alone of what [`declared`] finds.
 pub(crate) fn function_types(program: &Program, address: u64) -> Option<Arc<FunctionTypes>> {
     dwarf::function_types(program.image(), address)
+        .or_else(|| quad_function(program.image(), address).map(Arc::new))
         .or_else(|| homogeneous_result(program, address).map(|declared| declared.types))
+}
+
+/// The declaration of the function at `address` where its name is that of a runtime or
+/// library function that takes or returns IEEE quads, for which no code tells that the
+/// registers of one belong together.
+pub(crate) fn quad_function(image: &Image, address: u64) -> Option<FunctionTypes> {
+    use vlk_prototypes::prototypes::{quad_library, quad_runtime};
+    use vlk_types::types::abi::LayoutKind;
+    if !vlk_arch::arch::quad_long_double(image.isa, image.format)
+        || !image.functions.contains_key(&address)
+    {
+        return None;
+    }
+    let abi = image.platform_abi().ok()?;
+    let (name, outside) = callee_name(image, address)?;
+    let prototype = quad_runtime(name)
+        .cloned()
+        .or_else(|| quad_library(name).filter(|_| outside))?;
+    let layout = |ty: &CType| {
+        let (size, kind) = if ty.is_quad() {
+            (16, LayoutKind::LongDouble)
+        } else if ty.to_string().ends_with("__int128") {
+            (16, LayoutKind::Integer)
+        } else if let Some((bits, _)) = ty.integer() {
+            (u64::from(bits / 8), LayoutKind::Integer)
+        } else {
+            return scalar_layout(ty, vlk_arch::arch::pointer_bytes(image.isa));
+        };
+        Some(TypeLayout {
+            size,
+            alignment: Some(size),
+            kind,
+            trivial: true,
+        })
+    };
+    let params = prototype.params.into_iter();
+    let params = params.map(|ty| {
+        let layout = layout(&ty).ok_or(AbiIssue::UnsupportedType);
+        (ty, layout)
+    });
+    let returned = layout(&prototype.ret)?;
+    Some(undescribed(
+        params.collect(),
+        (prototype.ret, returned),
+        abi,
+    ))
+}
+
+/// The declaration of a function that no entry of debug information describes.
+fn undescribed(
+    params: Vec<(CType, Result<TypeLayout, AbiIssue>)>,
+    (ret, ret_layout): (CType, TypeLayout),
+    abi: Abi,
+) -> FunctionTypes {
+    use vlk_types::types::calls::{FunctionSource, TypeSource};
+    let count = params.len();
+    let (types, param_layouts): (Vec<_>, Vec<_>) = params.into_iter().unzip();
+    FunctionTypes {
+        locals: Vec::new(),
+        registers: Vec::new(),
+        param_layouts,
+        param_aggregate_sizes: vec![None; count],
+        param_function_results: Vec::new(),
+        params: types.into_iter().map(|ty| (None, Some(ty))).collect(),
+        ret: Some(ret),
+        ret_aggregate_size: ret_layout.is_composite().then_some(ret_layout.size),
+        variadic: false,
+        ret_layout: Ok(Some(ret_layout)),
+        abi: Ok(abi),
+        source: FunctionSource {
+            function: TypeSource { unit: 0, die: 0 },
+            parameters: vec![None; count],
+            result: None,
+        },
+    }
 }
 
 fn homogeneous_result(program: &Program, address: u64) -> Option<Declared> {
@@ -78,8 +162,8 @@ fn homogeneous_result(program: &Program, address: u64) -> Option<Declared> {
 
 /// The layout of a scalar as a call passes it. An integer fills its slot of
 /// `word` bytes.
-pub(crate) fn scalar_layout(ty: &CType, word: u8) -> Option<vlk_types::types::abi::TypeLayout> {
-    use vlk_types::types::abi::{LayoutKind, TypeLayout};
+pub(crate) fn scalar_layout(ty: &CType, word: u8) -> Option<TypeLayout> {
+    use vlk_types::types::abi::LayoutKind;
     if *ty == CType::Void || !supported(ty) && ty.precision().is_none() {
         return None;
     }
@@ -102,7 +186,7 @@ pub(crate) fn scalar_layout(ty: &CType, word: u8) -> Option<vlk_types::types::ab
 /// A declaration with `params` that returns a structure of `count` members
 /// of `precision`, which the structure's definition declares.
 fn homogeneous_types(params: Vec<CType>, precision: Precision, count: u8) -> Declared {
-    use vlk_types::types::abi::{LayoutField, LayoutKind, TypeLayout};
+    use vlk_types::types::abi::{LayoutField, LayoutKind};
     let element = vfp::float(precision);
     let bytes = u64::from(precision.bits() / 8);
     let CType::Named(element_name) = &element else {
@@ -111,7 +195,6 @@ fn homogeneous_types(params: Vec<CType>, precision: Precision, count: u8) -> Dec
     let structure = format!("vlk_{element_name}s{count}");
     let fields: Vec<String> = (0..count).map(|member| format!("f{member}")).collect();
     let size = bytes * u64::from(count);
-    let count_params = params.len();
     let member_layout = scalar_layout(&element, 4).expect("a float");
     let ret_layout = TypeLayout {
         size,
@@ -154,28 +237,15 @@ fn homogeneous_types(params: Vec<CType>, precision: Precision, count: u8) -> Dec
         }],
         ..UnitTypes::default()
     };
-    let types = FunctionTypes {
-        locals: Vec::new(),
-        registers: Vec::new(),
-        param_layouts: params
-            .iter()
-            .map(|ty| scalar_layout(ty, 4).ok_or(AbiIssue::UnsupportedType))
-            .collect(),
-        param_aggregate_sizes: vec![None; params.len()],
-        param_function_results: Vec::new(),
-        params: params.into_iter().map(|ty| (None, Some(ty))).collect(),
-        ret: Some(CType::Named(format!("struct {structure}"))),
-        ret_aggregate_size: Some(size),
-        variadic: false,
-        ret_layout: Ok(Some(ret_layout)),
-        abi: Ok(Abi::new(Convention::Aapcs32, Format::Elf)),
-        // No entry of debug information stands for it.
-        source: vlk_types::types::calls::FunctionSource {
-            function: vlk_types::types::calls::TypeSource { unit: 0, die: 0 },
-            parameters: vec![None; count_params],
-            result: None,
-        },
-    };
+    let params = params.into_iter().map(|ty| {
+        let layout = scalar_layout(&ty, 4).ok_or(AbiIssue::UnsupportedType);
+        (ty, layout)
+    });
+    let types = undescribed(
+        params.collect(),
+        (CType::Named(format!("struct {structure}")), ret_layout),
+        Abi::new(Convention::Aapcs32, Format::Elf),
+    );
     Declared {
         types: Arc::new(types),
         unit: Arc::new(unit),
@@ -384,17 +454,30 @@ fn call_locations(
     let removed = target.and_then(|target| super::callee_cleanup(program, target));
     let locations = locations(image.isa, convention, abi, params, removed)?;
     let caller_may_remove = match convention {
-        Convention::Stdcall | Convention::Fastcall | Convention::Thiscall => false,
+        Convention::Stdcall => false,
         Convention::Regparm => true,
+        // So does the caller of a local function that takes its words as `fastcall` does,
+        // but it may give a wider value other places.
+        Convention::Fastcall | Convention::Thiscall => params
+            .iter()
+            .take(usize::from(register_words(convention)))
+            .all(|ty| !wide(ty) && ty.precision().is_none()),
         _ => return Some(locations),
     };
     if let Some(removed) = removed
         && stack_bytes(&locations) != removed
         && !(caller_may_remove && removed == 0)
+        && !removes_result_address(convention, removed)
     {
         return None;
     }
     Some(locations)
+}
+
+/// Whether an i386 function may take only the address of its result off the stack, as
+/// System V has it: it reads no register, and the caller removes the arguments.
+fn removes_result_address(convention: Convention, removed: u16) -> bool {
+    convention == Convention::Stdcall && removed == 4
 }
 
 /// Whether a call of the function at `address` lists its arguments in the
@@ -901,9 +984,14 @@ fn passed_conversions(
     image: &Image,
     unnamed: &[vlk_prototypes::prototypes::Conversion],
 ) -> impl Iterator<Item = CType> {
+    // It is placed like an integer of its size, which on i386 does not hide what it is.
+    let floats = image.isa == Isa::I386;
     let model = vlk_arch::arch::DataModel::of(image.isa, image.format);
     unnamed.iter().map(move |conversion| {
-        if conversion.ty.is_pointer() || conversion.width.bytes(model) > 8 {
+        if conversion.ty.is_pointer()
+            || conversion.width.bytes(model) > 8
+            || floats && conversion.floating()
+        {
             conversion.ty.clone()
         } else {
             let signed = conversion.ty.integer().is_none_or(|(_, signed)| signed);
@@ -913,16 +1001,19 @@ fn passed_conversions(
 }
 
 /// The types a call to a function that reads a format passes, where the
-/// format's register holds the address of a constant one: the named
-/// parameters, then a value for each conversion that takes general
-/// registers or the stack.
+/// format's register or stack word holds the address of a constant one, which `held` tells:
+/// the named parameters, then a value for each conversion that takes general registers or
+/// the stack.
 pub(crate) fn format_types(
     image: &Image,
     stmt: &vlk_ir::ir::Stmt,
-    held: impl Fn(u16) -> Option<u64>,
+    held: impl FnOnce(&Expr) -> Option<u64>,
 ) -> Option<(Vec<CType>, CType)> {
     let vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call {
-        target, convention, ..
+        target,
+        kind,
+        convention,
+        ..
     }) = &stmt.kind
     else {
         return None;
@@ -933,8 +1024,22 @@ pub(crate) fn format_types(
             .and_then(|(name, _)| vlk_prototypes::prototypes::for_image(name, image)),
         None => vlk_prototypes::prototypes::called(image, stmt),
     }?;
-    let register = convention.arguments().get(prototype.format?).copied()?;
-    let format = crate::lift::format_string(image, held(register)?)?;
+    let places = locations(
+        image.isa,
+        *convention,
+        image.float_abi,
+        &prototype.params,
+        None,
+    )?;
+    let place = match places.get(prototype.format?)?.0 {
+        Location::Register(register) => Expr::reg(register, 64),
+        Location::Stack(offset) => stack_word(
+            image.isa,
+            kind.stack_offset(image.isa, *convention, offset)?,
+        ),
+        _ => return None,
+    };
+    let format = crate::lift::format_string(image, held(&place)?)?;
     let unnamed = vlk_prototypes::prototypes::placed_conversions(
         &format,
         prototype.scans,

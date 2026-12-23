@@ -2,6 +2,7 @@
 
 use super::structure::node;
 use super::{Call, Ctx, Expr, Node, Stmt, StmtKind};
+use vlk_analysis::passes::copies::truncated;
 use vlk_ir::ir::{BinOp, VARIABLE_BASE};
 
 pub(super) fn apply(nodes: &mut Vec<Node>, ctx: &Ctx<'_>) {
@@ -26,7 +27,7 @@ fn drop_marks_after_calls(nodes: &mut Vec<Node>) {
                     kind: StmtKind::Call(_),
                     ..
                 },
-            ) => Some(stmt.origin()),
+            ) => Some(stmt.at),
             _ => None,
         };
         !mark
@@ -115,7 +116,7 @@ fn return_values(nodes: &mut Vec<Node>) {
             if !whole {
                 return;
             }
-            value.clone()
+            truncated(value, dest.width)
         }
         (
             Expr::Bin {
@@ -124,12 +125,12 @@ fn return_values(nodes: &mut Vec<Node>) {
                 rhs,
                 ..
             },
-            Expr::Const(value, _),
+            Expr::Const(..),
         ) if matches!(lhs.as_ref(), Expr::Reg { index, .. } if *index == dest.index) => {
-            let Expr::Const(mask, _) = rhs.as_ref() else {
+            if !matches!(rhs.as_ref(), Expr::Const(..)) {
                 return;
-            };
-            Expr::number(value & mask)
+            }
+            Expr::bin(BinOp::And, value.clone(), rhs.as_ref().clone())
         }
         _ => return,
     };
@@ -145,3 +146,6 @@ fn return_values(nodes: &mut Vec<Node>) {
         *returned = value;
     }
 }
+
+#[cfg(test)]
+mod tests;

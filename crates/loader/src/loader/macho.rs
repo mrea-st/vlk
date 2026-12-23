@@ -1,10 +1,9 @@
 use object::read::macho::{LoadCommandVariant, MachHeader, MachOFile};
-use vlk_base::target::Isa;
 
 pub(super) mod fileset;
 pub(super) mod fixups;
 
-use super::{ArmMode, Image, NameSource, upsert};
+use super::{Image, NameSource, upsert};
 
 /// The linker records leaf functions too, including ones without unwind rows.
 pub(super) fn add_functions(file: &object::File<'_>, image: &mut Image) {
@@ -71,29 +70,10 @@ fn add_functions_of<'data, Mach: MachHeader<Endian = object::Endianness>>(
     let Some((base, file_offset)) = text else {
         return;
     };
-    // The lowest bit of a 32-bit ARM address marks Thumb code.
-    let code_at = |image: &mut Image, address: u64| {
-        let start = if image.isa == Isa::Arm32 {
-            address & !1
-        } else {
-            address
-        };
-        let code = image
-            .section_at(start)
-            .is_some_and(|section| section.executable);
-        if code && image.isa == Isa::Arm32 {
-            image.arm_modes.entry(start).or_insert(if address & 1 != 0 {
-                ArmMode::Thumb
-            } else {
-                ArmMode::Arm
-            });
-        }
-        code.then_some(start)
-    };
     if let Some(address) = entry
         .and_then(|entry| entry.checked_sub(file_offset))
         .and_then(|offset| base.checked_add(offset))
-        .and_then(|address| code_at(image, address))
+        .and_then(|address| image.code_start(address))
     {
         image.entry = Some(address);
         upsert(&mut image.functions, address, None, None, NameSource::Entry);
@@ -113,8 +93,9 @@ fn add_functions_of<'data, Mach: MachHeader<Endian = object::Endianness>>(
         while let Some(address) = addresses.next().map_err(|error| error.to_string())? {
             // Each start depends on those before it, so none after a wrong
             // one is right.
-            let start =
-                code_at(image, address).ok_or_else(|| format!("{address:#x} is not in code"))?;
+            let start = image
+                .code_start(address)
+                .ok_or_else(|| format!("{address:#x} is not in code"))?;
             starts.push(start);
         }
         Ok(())

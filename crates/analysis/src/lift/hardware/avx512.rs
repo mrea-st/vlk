@@ -71,6 +71,7 @@ fn has(feature: CpuidFeature) -> bool {
             CpuidFeature::AVX512BW => std::arch::is_x86_feature_detected!("avx512bw"),
             CpuidFeature::AVX512DQ => std::arch::is_x86_feature_detected!("avx512dq"),
             CpuidFeature::AVX512VL => std::arch::is_x86_feature_detected!("avx512vl"),
+            CpuidFeature::AVX512_FP16 => std::arch::is_x86_feature_detected!("avx512fp16"),
             CpuidFeature::AVX512_VBMI => std::arch::is_x86_feature_detected!("avx512vbmi"),
             CpuidFeature::AVX512_VBMI2 => std::arch::is_x86_feature_detected!("avx512vbmi2"),
             CpuidFeature::AVX512_BITALG => std::arch::is_x86_feature_detected!("avx512bitalg"),
@@ -82,6 +83,8 @@ fn has(feature: CpuidFeature) -> bool {
             CpuidFeature::FMA => std::arch::is_x86_feature_detected!("fma"),
             CpuidFeature::F16C => std::arch::is_x86_feature_detected!("f16c"),
             CpuidFeature::AES => std::arch::is_x86_feature_detected!("aes"),
+            CpuidFeature::PCLMULQDQ => std::arch::is_x86_feature_detected!("pclmulqdq"),
+            CpuidFeature::VPCLMULQDQ => std::arch::is_x86_feature_detected!("vpclmulqdq"),
             CpuidFeature::VAES => std::arch::is_x86_feature_detected!("vaes"),
             CpuidFeature::GFNI => std::arch::is_x86_feature_detected!("gfni"),
             _ => false,
@@ -753,6 +756,34 @@ fn avx512_forms_give_the_documented_results() {
     assert_eq!(slots(&after, 6), bytes(|i| u64::from(i.count_ones())));
 }
 
+/// The immediate chooses the same half of every 128-bit lane.
+#[test]
+fn products_without_carries_give_the_documented_results() {
+    use Register::{ZMM0, ZMM1, ZMM2};
+    let a = [0x6374_6f72_5d53_475d, 0x7b5b_5465_7374_5665];
+    let b = [0x5b47_7565_726f_6e5d, 0x4869_2853_6861_7929];
+    let mut registers = zmm(1, std::array::from_fn(|part| a[part % 2]));
+    registers.extend(zmm(2, std::array::from_fn(|part| b[part % 2])));
+    for (immediate, expected) in [
+        (0x00u32, 0x1d4d_84c8_5c34_40c0_9296_33d5_d36f_0451u128),
+        (0x01, 0x1a2b_f6db_3a30_862f_babf_262d_f4b7_d5c9),
+        (0x10, 0x1bd1_7c8d_556a_b5a1_7fa5_40ac_2a28_1315),
+        (0xff, 0x1d1e_1f2c_592e_7c45_d66e_e03e_410f_d4ed),
+    ] {
+        let instruction = Instruction::with4(
+            Code::EVEX_Vpclmulqdq_zmm_zmm_zmmm512_imm8,
+            ZMM0,
+            ZMM1,
+            ZMM2,
+            immediate,
+        )
+        .expect("an instruction");
+        let after = run_lifted(&[instruction], &registers);
+        let expected = std::array::from_fn(|part| (expected >> (64 * (part % 2))) as u64);
+        assert_eq!(slots(&after, 0), expected, "{instruction}");
+    }
+}
+
 /// Each class of floats has a bit in the immediate, and several name their union.
 #[test]
 fn floats_are_classified_as_documented() {
@@ -925,6 +956,201 @@ fn unsigned_conversions_give_the_documented_results() {
     let expected =
         u64::from(18_446_744_073_709_551_616f32.to_bits()) | u64::from(3f32.to_bits()) << 32;
     assert_eq!(slots(&after, 2), [expected, 0, 0, 0, 0, 0, 0, 0]);
+}
+
+/// The top half of the immediate says how many bits after the point stay.
+#[test]
+fn floats_are_rounded_to_a_fraction_and_scaled_as_documented() {
+    use Register::{XMM0, XMM1, XMM2, ZMM0, ZMM1, ZMM2};
+    let floats = [
+        1.3,
+        -1.3,
+        f64::MAX,
+        f64::NEG_INFINITY,
+        0.125,
+        -0.0625,
+        0.0,
+        2.5,
+    ];
+    let source = zmm(1, floats.map(f64::to_bits));
+    for (immediate, expected) in [
+        (
+            0x20,
+            [
+                1.25,
+                -1.25,
+                f64::MAX,
+                f64::NEG_INFINITY,
+                0.0,
+                -0.0,
+                0.0,
+                2.5,
+            ],
+        ),
+        (
+            0x21,
+            [
+                1.25,
+                -1.5,
+                f64::MAX,
+                f64::NEG_INFINITY,
+                0.0,
+                -0.25,
+                0.0,
+                2.5,
+            ],
+        ),
+        (
+            0x22,
+            [
+                1.5,
+                -1.25,
+                f64::MAX,
+                f64::NEG_INFINITY,
+                0.25,
+                -0.0,
+                0.0,
+                2.5,
+            ],
+        ),
+        (
+            0x03,
+            [1.0, -1.0, f64::MAX, f64::NEG_INFINITY, 0.0, -0.0, 0.0, 2.0],
+        ),
+    ] {
+        let instruction = Instruction::with3(
+            Code::EVEX_Vrndscalepd_zmm_k1z_zmmm512b64_imm8_sae,
+            ZMM0,
+            ZMM1,
+            immediate,
+        )
+        .expect("an instruction");
+        let after = run_lifted(&[instruction], &source);
+        assert_eq!(
+            slots(&after, 0),
+            expected.map(f64::to_bits),
+            "{instruction}"
+        );
+    }
+    let single = |value: f32| u64::from(value.to_bits());
+    let mut singles = zmm(1, [7 << 32 | 7, 7, 0, 0, 0, 0, 0, 0]);
+    singles.extend(zmm(2, [single(-1.3), 0, 0, 0, 0, 0, 0, 0]));
+    let instruction = Instruction::with4(
+        Code::EVEX_Vrndscaless_xmm_k1z_xmm_xmmm32_imm8_sae,
+        XMM0,
+        XMM1,
+        XMM2,
+        0x11,
+    )
+    .expect("an instruction");
+    let after = run_lifted(&[instruction], &singles);
+    let expected = [7 << 32 | single(-1.5), 7, 0, 0, 0, 0, 0, 0];
+    assert_eq!(slots(&after, 0), expected, "{instruction}");
+
+    let mut registers = zmm(
+        1,
+        [1.5, -3.0, 1.0, 1.0, f64::NAN, 0.0, 5.0, -1.0].map(f64::to_bits),
+    );
+    let powers = [
+        2.9,
+        -0.1,
+        -5000.0,
+        5000.0,
+        f64::INFINITY,
+        1e300,
+        f64::NEG_INFINITY,
+        -5000.0,
+    ];
+    registers.extend(zmm(2, powers.map(f64::to_bits)));
+    let least = f64::from_bits(1);
+    for (rounding, small, large, negative) in [
+        (RoundingControl::RoundToNearest, 0.0, f64::INFINITY, -0.0),
+        (RoundingControl::RoundDown, 0.0, f64::MAX, -least),
+        (RoundingControl::RoundUp, least, f64::INFINITY, -0.0),
+        (RoundingControl::RoundTowardZero, 0.0, f64::MAX, -0.0),
+    ] {
+        let mut instruction = Instruction::with3(
+            Code::EVEX_Vscalefpd_zmm_k1z_zmm_zmmm512b64_er,
+            ZMM0,
+            ZMM1,
+            ZMM2,
+        )
+        .expect("an instruction");
+        instruction.set_rounding_control(rounding);
+        let after = run_lifted(&[instruction], &registers);
+        let expected = [6.0, -1.5, small, large, f64::INFINITY, 0.0, 0.0, negative];
+        assert_eq!(
+            slots(&after, 0),
+            expected.map(f64::to_bits),
+            "{instruction}"
+        );
+    }
+}
+
+/// Halves are rounded as the immediate or the instruction names, and what is left of the
+/// slot they do not fill is cleared.
+#[test]
+fn halves_are_converted_as_documented() {
+    use Register::{EAX, K1, XMM0, XMM1, XMM2, YMM0, ZMM1};
+    // Between one and the next half, past the largest half, and the largest.
+    let floats = [
+        1.0f32 + f32::EPSILON,
+        -1.0 - f32::EPSILON,
+        65520.0,
+        -65504.0,
+    ];
+    let source = |pair: usize| {
+        u64::from(floats[pair].to_bits()) | u64::from(floats[pair + 1].to_bits()) << 32
+    };
+    let singles = zmm(1, std::array::from_fn(|part| source(part % 2 * 2)));
+    for (immediate, expected) in [
+        (0, 0xfbff_7c00_bc00_3c00u64),
+        (1, 0xfbff_7bff_bc01_3c00),
+        (2, 0xfbff_7c00_bc00_3c01),
+        (3, 0xfbff_7bff_bc00_3c00),
+    ] {
+        let instruction = Instruction::with3(
+            Code::EVEX_Vcvtps2ph_ymmm256_k1z_zmm_imm8_sae,
+            YMM0,
+            ZMM1,
+            immediate,
+        )
+        .expect("an instruction");
+        let after = run_lifted(&[instruction], &singles);
+        let expected = std::array::from_fn(|part| if part < 4 { expected } else { 0 });
+        assert_eq!(slots(&after, 0), expected, "{instruction}");
+    }
+    let one = |code, to, from| Instruction::with2(code, to, from).expect("an instruction");
+    let mut registers = zmm(0, [0x1111_2222_3333_4444; 8]);
+    let doubles = [1.5f64.to_bits(), (-2f64).to_bits(), 0, 0, 0, 0, 0, 0];
+    registers.extend(zmm(1, doubles));
+    registers.extend(zmm(2, [0x7e00_c000_fbff_3e00, 9, 9, 9, 9, 9, 9, 9]));
+    registers.push((K0 + 1, 2));
+    let narrow = one(Code::EVEX_Vcvtpd2ph_xmm_k1z_xmmm128b64, XMM0, XMM1);
+    let merged = with_mask(narrow, K1, false);
+    for (instruction, expected) in [
+        (narrow, [0xc000_3e00, 0]),
+        (merged, [0xc000_4444, 0]),
+        (
+            one(Code::EVEX_Vcvtph2pd_xmm_k1z_xmmm32b16, XMM0, XMM2),
+            [1.5f64.to_bits(), (-65504f64).to_bits()],
+        ),
+        (
+            one(Code::EVEX_Vcvtph2uw_xmm_k1z_xmmm128b16, XMM0, XMM2),
+            // No unsigned word holds a negative number, or none at all.
+            [0xffff_ffff_ffff_0002, 0],
+        ),
+    ] {
+        let after = run_lifted(&[instruction], &registers);
+        let [low, high] = expected;
+        assert_eq!(
+            slots(&after, 0),
+            [low, high, 0, 0, 0, 0, 0, 0],
+            "{instruction}"
+        );
+    }
+    let truncated = one(Code::EVEX_Vcvttsh2si_r32_xmmm16_sae, EAX, XMM2);
+    assert_eq!(run_lifted(&[truncated], &registers)[&0], 1);
 }
 
 /// The rounding an instruction names holds for each of its lanes and for a scalar.

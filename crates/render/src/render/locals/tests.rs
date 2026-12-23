@@ -489,3 +489,93 @@ fn a_slot_is_no_variable_where_its_undefined_bytes_are_read() {
         assert_eq!(!locals.argument_slots.is_empty(), bound);
     }
 }
+
+#[test]
+fn an_import_called_through_a_slot_has_its_name_on_every_target() {
+    let symbols = crate::render::Symbols {
+        import_slots: rustc_hash::FxHashMap::from_iter([(0x80, "read".to_owned())]),
+        ..Default::default()
+    };
+    for (isa, width) in [(Isa::I386, 4), (Isa::X86_64, 8)] {
+        let call = Stmt::from(StmtKind::Call(Call {
+            through: Some(Expr::Load {
+                addr: Box::new(Expr::number(0x80)),
+                width,
+                signed: false,
+            }),
+            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
+        }));
+        let name = super::call_names(isa, &symbols)(&call);
+        assert_eq!(name.as_deref(), Some("read"), "{isa:?}");
+    }
+}
+
+#[test]
+fn the_address_of_a_go_parameter_the_body_reads_is_that_of_the_parameter() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::X86_64);
+    let slot = || Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(8));
+    let call = Stmt {
+        at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x1000),
+            args: Some(vec![slot()]),
+            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::GoAbi0)
+        }),
+    };
+    let load = Expr::Load {
+        addr: Box::new(slot()),
+        width: 8,
+        signed: false,
+    };
+    let mut ir = FunctionIr::single_block(Isa::X86_64, vec![call, Stmt::ret(load)]);
+    ir.convention = Convention::GoAbi0;
+    ir.stack_params = vec![StackParam {
+        offset: 8,
+        size: 8,
+        name: "a0".to_owned(),
+        ty: CType::U64,
+        position: 0,
+    }];
+    let text = crate::render::render(&ir, &[], &Default::default(), &[]);
+    assert!(text.contains("&a0"), "{text}");
+    assert!(!text.contains("vlk_return_address_slot"), "{text}");
+}
+
+#[test]
+fn a_local_after_the_saved_registers_keeps_its_own_address() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
+    let at = |slot: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(slot as u64));
+    let mut stmts: Vec<Stmt> = (1..8)
+        .map(|index| {
+            let slot = -128 + 8 * i64::from(index);
+            Stmt::store(at(slot), Expr::reg(index, 64), 8)
+        })
+        .collect();
+    stmts.push(Stmt::store(Expr::reg(0, 64), at(-64), 8));
+    stmts.push(Stmt::store(at(-64), Expr::number(5), 8));
+    stmts.push(Stmt {
+        at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x1000),
+            args: Some(vec![at(-64), at(-120)]),
+            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::Aapcs64)
+        }),
+    });
+    stmts.push(Stmt::ret(Expr::Load {
+        addr: Box::new(at(-64)),
+        width: 8,
+        signed: false,
+    }));
+    let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
+    ir.variadic = true;
+    ir.params = vec![Param {
+        index: 0,
+        name: "a0".to_owned(),
+        ty: CType::U64,
+    }];
+    let text = crate::render::render(&ir, &[], &Default::default(), &[]);
+    // Only what the list keeps is the end of the saves.
+    let (stored, rest) = text.split_once("+ 0x38").expect("the end of the saves");
+    assert!(stored.contains("*(uint64_t *)a0 = "), "{text}");
+    assert!(!rest.contains("+ 0x38"), "{text}");
+}

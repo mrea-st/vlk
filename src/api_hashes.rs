@@ -1004,7 +1004,7 @@ pub(crate) fn comment(hash: &ApiHash, ir: &FunctionIr) -> Option<(u64, String)> 
         .iter()
         .find(|block| block.start == hash.block)
         .and_then(|block| block.stmts.get(hash.statement))
-        .and_then(Stmt::origin)
+        .and_then(|stmt| stmt.at)
         .unwrap_or(hash.block);
     let text = format!(
         "API hash {} at block 0x{:x}, statement {}: candidates {}{}",

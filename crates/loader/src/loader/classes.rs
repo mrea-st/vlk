@@ -113,10 +113,7 @@ fn methods(image: &Image, address: u64) -> Vec<Method> {
             break;
         };
         let target = image.code_address(target);
-        if !image
-            .section_at(target)
-            .is_some_and(|section| section.executable)
-        {
+        if !image.is_code(target) {
             // Undefined pure virtual entries may still have dynamic relocations.
             if image
                 .import_addends
@@ -170,11 +167,7 @@ pub(super) fn discover(image: &mut Image) {
                 {
                     thumb_addresses.insert(method.address);
                 }
-                if !image.functions.contains_key(&method.address)
-                    && image
-                        .section_at(method.address)
-                        .is_some_and(|section| section.executable)
-                {
+                if !image.functions.contains_key(&method.address) && image.is_code(method.address) {
                     addresses.insert(method.address);
                 }
             }

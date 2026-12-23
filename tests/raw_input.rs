@@ -287,6 +287,37 @@ b.getFunction('answer').decompile()
 }
 
 #[test]
+fn a_session_follows_a_mapping_corrected_in_the_project_file() {
+    let directory = common::scratch("raw-corrected");
+    let path = directory.join("code.bin");
+    fs::write(&path, b"\xb8\x2a\x00\x00\x00\xc3").unwrap();
+    let options = at_0x7000(RawArchitecture::X86_64, ByteOrder::Little);
+    let mut binary = Binary::open_with(&path, &options).unwrap();
+    binary
+        .annotate(
+            serde_json::from_value(
+                json!({"target":{"kind":"comment","address":"0x7000"},"text":"start"}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let mut session = Session::default();
+    let base = |session: &mut Session| {
+        let opened = session
+            .open(&path)
+            .map(|binary| binary.sections().next().unwrap().vaddr);
+        opened.map_err(|error| error.to_string())
+    };
+    assert_eq!(base(&mut session), Ok(0x7000));
+    let project = vlk::project::path(&path);
+    let mut document: Value = serde_json::from_slice(&fs::read(&project).unwrap()).unwrap();
+    document["raw"]["base"] = json!("0x8000");
+    document["annotations"] = json!([]);
+    fs::write(&project, document.to_string()).unwrap();
+    assert_eq!(base(&mut session), Ok(0x8000));
+}
+
+#[test]
 fn the_documented_big_endian_architectures_are_the_accepted_ones() {
     let directory = common::scratch("raw-byte-order");
     let path = directory.join("empty.bin");

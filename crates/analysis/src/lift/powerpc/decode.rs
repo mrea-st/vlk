@@ -497,6 +497,12 @@ impl Instruction {
         self.field(23, 3)
     }
 
+    /// The fields of the float status register mtfsf writes, the lowest bit for
+    /// the last.
+    pub fn float_status_mask(&self) -> u8 {
+        self.field(17, 8)
+    }
+
     /// The condition register field mcrf reads.
     #[must_use]
     pub fn field_read(&self) -> u8 {

@@ -11,9 +11,9 @@ mod vector;
 
 use super::lanes::{
     Halving, absolute, absolute_difference, complement, doubling_multiply_high, every_other,
-    halved, held_narrow, high_half, inserted, interleaved, lane_shift, lanewise, leading_signs,
-    looked_up, narrowed, negated, neighbours_added, replicate, replicated, reverse_lanes, selected,
-    shifted_right, transposed, widened, window,
+    halved, held_narrow, high_half, inserted, interleaved, lane_shift, lanes_in_memory, lanewise,
+    leading_signs, looked_up, narrowed, negated, neighbours_added, replicate, replicated,
+    reverse_lanes, selected, shifted_right, transposed, widened, window,
 };
 use integer::{
     Factors, destination, extend_shift, immediate, lift_alu, lift_bitfield, lift_bitfield_insert,
@@ -34,7 +34,10 @@ use super::calls::bare;
 use super::flags::{Flags, Test};
 use super::{Decoded, Machine, Write, flags, reverse_bytes, rotate};
 use vlk_arch::arch::aarch64::LR;
-use vlk_ir::ir::{BinOp, Cond, Expr, LaneOp, Operation, RegRef, Rounding, Stmt, StmtKind};
+use vlk_ir::ir::{
+    BinOp, Cond, Expr, LaneOp, Operation, RegRef, ReturnInstruction, Rounding, Stmt, StmtKind,
+};
+use vlk_program::program::Outlined;
 use vlk_types::types::{CallKind, Precision};
 
 #[derive(Clone, Copy)]
@@ -81,12 +84,11 @@ impl<'a> Lifter<'a> {
         }
     }
 
-    /// A pending relocation overrides the encoded branch offset.
-    fn target_of(&self, operand: Operand, pc: u64) -> Option<u64> {
-        if let Some(target) = self.image.relocations.get(&pc) {
-            return Some(*target);
-        }
-        relative_target(operand, pc)
+    /// In an object file a branch whose target the linker fills in encodes its own
+    /// address: its relocation says where it goes.
+    fn target_of(&self, instruction: &Instruction, pc: u64) -> Option<u64> {
+        let encoded = branch_target(instruction, pc)?;
+        Some(self.image.relocations.get(&pc).copied().unwrap_or(encoded))
     }
 
     /// `cond` under the flags; flags set in another block are unknown.
@@ -155,11 +157,21 @@ impl<'a> Lifter<'a> {
         self.write_simd(slot, 128, (low, high));
     }
 
+    /// The addresses of the low and the high half of the 128 bits at `address`.
+    fn half_addresses(&self, address: &Expr) -> [Expr; 2] {
+        let after = Expr::bin(BinOp::Add, address.clone(), Expr::number(8));
+        if self.image.byte_order() == Some(object::Endianness::Big) {
+            [after, address.clone()]
+        } else {
+            [address.clone(), after]
+        }
+    }
+
     fn simd_store(&mut self, slot: u16, bits: u16, address: &Expr) {
         if bits == 128 {
-            let high = Expr::bin(BinOp::Add, address.clone(), Expr::number(8));
-            self.out.store(address.clone(), Expr::reg(slot, 64), 8);
-            self.out.store(high, Expr::reg(slot + 1, 64), 8);
+            for (half, address) in (slot..).zip(self.half_addresses(address)) {
+                self.out.store(address, Expr::reg(half, 64), 8);
+            }
         } else {
             let value = self.read_simd(slot, bits);
             self.out.store(address.clone(), value, (bits / 8) as u8);
@@ -219,19 +231,12 @@ impl<'a> Lifter<'a> {
     }
 
     fn assign(&mut self, dest: RegRef, value: Expr) {
-        self.out.preserve(Write::Register(dest.index, Some(&value)));
         let value = if dest.width == 32 {
             Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff))
         } else {
             value
         };
-        self.out.stmts.push(Stmt::assign(
-            RegRef {
-                index: dest.index,
-                width: 64,
-            },
-            value,
-        ));
+        self.out.assign(dest.index, value);
     }
 
     /// Writes a general register, or nothing for the zero register; none for an
@@ -291,11 +296,11 @@ impl<'a> Lifter<'a> {
 }
 
 /// Whether an instruction writes NZCV; `msr` stands for the writes to PSTATE
-/// (`cfinv`, `axflag`) the decoder shows as one.
-fn sets_flags(opcode: a64::Opcode) -> bool {
+/// (`cfinv`, `axflag`) the decoder shows as one. A word that does not decode may.
+fn sets_flags(instruction: &Instruction) -> bool {
     use a64::Opcode as O;
     matches!(
-        opcode,
+        instruction.opcode,
         O::ADDS
             | O::SUBS
             | O::ANDS
@@ -313,7 +318,8 @@ fn sets_flags(opcode: a64::Opcode) -> bool {
             | O::SETF8
             | O::SETF16
             | O::SUBPS
-    )
+            | O::Invalid
+    ) || system::reads_random(instruction)
 }
 
 fn possibly_written_registers(instruction: &Instruction) -> Vec<u16> {
@@ -355,13 +361,6 @@ fn link(lifter: &mut Lifter, pc: u64) {
         width: 64,
     };
     lifter.assign(dest, Expr::number(pc.wrapping_add(4)));
-}
-
-fn relative_target(operand: Operand, pc: u64) -> Option<u64> {
-    match operand {
-        Operand::PCOffset(offset) => Some(pc.wrapping_add(offset as u64)),
-        _ => None,
-    }
 }
 
 /// A branch to `target` where `value` is, or is not, zero.
@@ -477,10 +476,10 @@ fn lift_instruction(lifter: &mut Lifter, instruction: &Instruction, pc: u64) -> 
         O::LDPSW => lift_pair(lifter, operands, MemoryAccess::Load, Some(4))?,
         O::STP | O::STNP => lift_pair(lifter, operands, MemoryAccess::Store, None)?,
         O::B => {
-            let target = lifter.target_of(operands[0], pc)?;
-            // In an object a branch to itself is an unresolved reference to another
-            // function, so a tail call; in a linked image it is an endless loop.
-            if target == pc && lifter.image.relocatable {
+            let target = lifter.target_of(instruction, pc)?;
+            // A branch the linker has yet to fill in encodes its own address, and is a tail
+            // call; any other to itself is an endless loop.
+            if target == pc && lifter.image.awaits_target(pc) {
                 lifter.out.stmts.extend([
                     bare(CallKind::Tail, lifter.program, None),
                     Stmt::ret(Expr::reg(vlk_arch::arch::RETURN, 64)),
@@ -492,8 +491,8 @@ fn lift_instruction(lifter: &mut Lifter, instruction: &Instruction, pc: u64) -> 
             lifter.out.stmts.push(Stmt::branch(target));
             return Some(true);
         }
-        O::Bcc(code) => {
-            let target = lifter.target_of(operands[0], pc)?;
+        O::Bcc(code) | O::BCcc(code) => {
+            let target = lifter.target_of(instruction, pc)?;
             let test = lifter.test_code(code);
             // Only a condition the flags here leave open names itself in the branch.
             let cond = Cond::from_code(code).unwrap_or(Cond::Eq);
@@ -503,14 +502,14 @@ fn lift_instruction(lifter: &mut Lifter, instruction: &Instruction, pc: u64) -> 
         O::CBZ | O::CBNZ => {
             // `cbz w0` tests only the low half.
             let value = lifter.operand(operands[0], register_width(operands[0])?)?;
-            let target = relative_target(operands[1], pc)?;
+            let target = lifter.target_of(instruction, pc)?;
             branch_on_zero(lifter, value, target, instruction.opcode == O::CBNZ);
             return Some(true);
         }
         O::TBZ | O::TBNZ => {
             let bit = Expr::number(1 << (immediate(operands[1])? & 63));
             let value = Expr::bin(BinOp::And, lifter.operand(operands[0], 64)?, bit);
-            let target = relative_target(operands[2], pc)?;
+            let target = lifter.target_of(instruction, pc)?;
             branch_on_zero(lifter, value, target, instruction.opcode == O::TBNZ);
             return Some(true);
         }
@@ -536,17 +535,17 @@ fn lift_instruction(lifter: &mut Lifter, instruction: &Instruction, pc: u64) -> 
             ));
         }
         O::BL => {
-            let target = lifter.target_of(operands[0], pc);
+            let target = lifter.target_of(instruction, pc);
             // An outlined sequence runs as part of its caller: it reads and
             // leaves flags and registers no call would.
-            if let Some(body) = target.and_then(|target| {
-                let body = returning_body(lifter.image, target)?;
-                (named_outlined(lifter.image, target)
-                    || body.iter().any(|step| sets_flags(step.instruction.opcode))
-                        && flags_read_from(lifter.image, pc + 4)
-                    || leaves_preserved(lifter.program, target, &body))
-                .then_some(body)
-            }) {
+            if let Some(body) = target
+                .filter(|target| match outlined(lifter.program, *target) {
+                    Outlined::Never => false,
+                    Outlined::WhereFlagsAreRead => flags_read_from(lifter.image, pc + 4),
+                    Outlined::Always => true,
+                })
+                .and_then(|target| returning_body(lifter.image, target))
+            {
                 link(lifter, pc);
                 for step in &body {
                     Machine::step(lifter, &step.instruction, step.pc);
@@ -639,8 +638,8 @@ fn lift_instruction(lifter: &mut Lifter, instruction: &Instruction, pc: u64) -> 
         | O::PACM
         | O::XPACI
         | O::XPACD
-        | O::XPACLRI
-        | O::HINT => {}
+        | O::XPACLRI => {}
+        O::HINT => system::hint(lifter, operands)?,
         // The next exclusive store follows an exclusive load of its own.
         O::CLREX => {}
         opcode if let Some((castagnoli, bits)) = checksum(opcode) => {
@@ -657,7 +656,7 @@ fn lift_instruction(lifter: &mut Lifter, instruction: &Instruction, pc: u64) -> 
                 lifter.image.isa,
                 None,
             );
-            lifter.out.stmts.push(call);
+            lifter.out.push_writing(call);
         }
         _ => system::lift(lifter, instruction)?,
     }
@@ -679,6 +678,22 @@ fn checksum(opcode: a64::Opcode) -> Option<(bool, u8)> {
         O::CRC32CW => (true, 32),
         O::CRC32CX => (true, 64),
         _ => return None,
+    })
+}
+
+fn outlined(program: &vlk_program::program::Program, address: u64) -> Outlined {
+    program.facts().outlined.get_or(address, || {
+        let image = program.image();
+        let Some(body) = returning_body(image, address) else {
+            return Outlined::Never;
+        };
+        if named_outlined(image, address) || leaves_preserved(program, address, &body) {
+            Outlined::Always
+        } else if body.iter().any(|step| sets_flags(&step.instruction)) {
+            Outlined::WhereFlagsAreRead
+        } else {
+            Outlined::Never
+        }
     })
 }
 
@@ -711,7 +726,7 @@ fn flags_read_from(image: &vlk_loader::loader::Image, address: u64) -> bool {
             if uses_flags(opcode) {
                 Some(true)
             } else {
-                (sets_flags(opcode) || leaves(opcode)).then_some(false)
+                (sets_flags(&step.instruction) || leaves(opcode)).then_some(false)
             }
         })
         .unwrap_or(false)
@@ -751,7 +766,10 @@ fn leaves_preserved(
 ) -> bool {
     use vlk_types::types::Convention;
     let convention = crate::lift::convention_of(program, address);
-    if !matches!(convention, Convention::Aapcs64 | Convention::AppleArm64) {
+    if !matches!(
+        convention,
+        Convention::Aapcs64 | Convention::AppleArm64 | Convention::WindowsArm64
+    ) {
         return false;
     }
     let mut lifter = Lifter::new(program, address);
@@ -782,6 +800,7 @@ fn uses_flags(opcode: a64::Opcode) -> bool {
     matches!(
         opcode,
         O::Bcc(0..14)
+            | O::BCcc(0..14)
             | O::CSEL
             | O::CSINC
             | O::CSINV
@@ -804,6 +823,7 @@ fn leaves(opcode: a64::Opcode) -> bool {
     matches!(
         opcode,
         O::B | O::Bcc(_)
+            | O::BCcc(_)
             | O::BL
             | O::BLR
             | O::BLRAA
@@ -838,12 +858,17 @@ fn leaves(opcode: a64::Opcode) -> bool {
     )
 }
 
-fn branch_target(instruction: &Instruction, pc: u64) -> Option<u64> {
+/// The target that a direct branch or call encodes.
+pub(super) fn branch_target(instruction: &Instruction, pc: u64) -> Option<u64> {
     use a64::Opcode as O;
-    match instruction.opcode {
-        O::B | O::Bcc(_) | O::BL => relative_target(instruction.operands[0], pc),
-        O::CBZ | O::CBNZ => relative_target(instruction.operands[1], pc),
-        O::TBZ | O::TBNZ => relative_target(instruction.operands[2], pc),
+    let operand = match instruction.opcode {
+        O::B | O::Bcc(_) | O::BCcc(_) | O::BL => 0,
+        O::CBZ | O::CBNZ => 1,
+        O::TBZ | O::TBNZ => 2,
+        _ => return None,
+    };
+    match instruction.operands[operand] {
+        Operand::PCOffset(offset) => Some(pc.wrapping_add(offset as u64)),
         _ => None,
     }
 }
@@ -862,6 +887,60 @@ pub fn written_register(word: &[u8], instruction: &mut Instruction) {
 
 /// The undefined instruction Go writes where control never arrives.
 const GO_UNDEFINED: u32 = 0xbea7_1700;
+
+/// Encodings the manual reserves although the decoder names an instruction for them, as
+/// the bits of a word they fix and the values of those.
+const RESERVED: [(u32, u32); 33] = [
+    // Shifts of a W register by 32 or more, and an addition of one rotated.
+    (0x9f00_8000, 0x0a00_8000),
+    (0x9f20_8000, 0x0b00_8000),
+    (0x1fe0_0000, 0x0bc0_0000),
+    // Additions of an extended register shifted by more than 4, or with bits 23:22 set.
+    (0x1f20_1400, 0x0b20_1400),
+    (0x1f20_1800, 0x0b20_1800),
+    (0x1f60_0000, 0x0b60_0000),
+    (0x1fa0_0000, 0x0ba0_0000),
+    // An immediate moved to the upper half of a W register.
+    (0x9fc0_0000, 0x12c0_0000),
+    // An index extended from a byte or a halfword.
+    (0x3b20_4c00, 0x3820_0800),
+    // Fixed-point conversions of a W register with more than 32 fraction bits.
+    (0xff20_8000, 0x1e00_0000),
+    // Structures of two or more elements in vectors of one.
+    (0xff20_fc00, 0x0c00_0c00),
+    (0xff20_fc00, 0x0c00_4c00),
+    (0xff20_fc00, 0x0c00_8c00),
+    // Narrowing and widening shifts whose narrow lanes have 64 bits.
+    (0x9fc0_fc00, 0x0f40_8400),
+    (0x9fc0_fc00, 0x0f40_8c00),
+    (0x9fc0_fc00, 0x0f40_9400),
+    (0x9fc0_fc00, 0x0f40_9c00),
+    (0x9fc0_fc00, 0x0f40_a400),
+    // Halving, minimum, maximum, difference and product of 64-bit lanes.
+    (0x9fe0_fc00, 0x0ee0_0400),
+    (0x9fe0_fc00, 0x0ee0_1400),
+    (0x9fe0_fc00, 0x0ee0_2400),
+    (0x9fe0_fc00, 0x0ee0_6400),
+    (0x9fe0_fc00, 0x0ee0_6c00),
+    (0x9fe0_fc00, 0x0ee0_7400),
+    (0x9fe0_fc00, 0x0ee0_7c00),
+    (0x9fe0_fc00, 0x0ee0_9400),
+    (0x9fe0_fc00, 0x0ee0_9c00),
+    (0x9fe0_fc00, 0x0ee0_a400),
+    (0x9fe0_fc00, 0x0ee0_ac00),
+    (0x9fe0_fc00, 0x0ee0_b400),
+    // Doubling products of bytes, and polynomial ones of wider lanes.
+    (0x9fe0_fc00, 0x0e20_b400),
+    (0xbfe0_fc00, 0x2e60_9c00),
+    (0xbfe0_fc00, 0x2ea0_9c00),
+];
+
+fn reserved(word: [u8; 4]) -> bool {
+    let word = u32::from_le_bytes(word);
+    RESERVED
+        .iter()
+        .any(|(fixed, values)| word & fixed == *values)
+}
 
 /// Whether `instruction` takes two or more vectors, each of one 64-bit
 /// lane. The Advanced SIMD instructions whose vectors share a shape reserve
@@ -893,62 +972,47 @@ fn same_single_doubles(instruction: &Instruction) -> bool {
         })
 }
 
+/// The instruction of a word, `Invalid` for one the manual leaves unallocated.
+fn decode_word(word: [u8; 4]) -> Instruction {
+    // Go's assembler marks code that is never reached with a word no processor decodes: it
+    // traps like `udf`.
+    let word = if u32::from_le_bytes(word) == GO_UNDEFINED {
+        [0; 4]
+    } else {
+        word
+    };
+    let mut reader = ReaderBuilder::<u64, u8>::read_at(&word[..], 0);
+    match a64::InstDecoder::default().decode(&mut reader) {
+        Ok(mut instruction) if !reserved(word) && !same_single_doubles(&instruction) => {
+            written_register(&word, &mut instruction);
+            instruction
+        }
+        _ => Instruction::default(),
+    }
+}
+
+fn undecodable(instruction: &Instruction) -> bool {
+    instruction.opcode == a64::Opcode::Invalid
+}
+
 pub(super) fn decode(bytes: &[u8], addr: u64) -> (Vec<Decoded<Instruction>>, Option<String>) {
-    let mut reader = ReaderBuilder::<u64, u8>::read_at(bytes, 0);
-    let decoder = a64::InstDecoder::default();
-    let count = bytes.len() / 4;
     let mut decoded = Vec::new();
     let mut pc = addr;
-    for _ in 0..count {
+    for word in bytes.as_chunks().0 {
         let Some(next) = pc.checked_add(4) else {
             return (
                 decoded,
                 Some(format!("instruction address overflows at 0x{pc:x}")),
             );
         };
-        match decoder.decode(&mut reader) {
-            Ok(instruction) if same_single_doubles(&instruction) => {
-                return (
-                    decoded,
-                    Some(format!(
-                        "undecodable instruction at 0x{pc:x}: the 1D arrangement is reserved"
-                    )),
-                );
-            }
-            Ok(mut instruction) => {
-                if let Some(word) = bytes.get((pc - addr) as usize..(next - addr) as usize) {
-                    written_register(word, &mut instruction);
-                }
-                decoded.push(Decoded {
-                    pc,
-                    next,
-                    instruction,
-                });
-            }
-            // Go's assembler marks code that is never reached with this
-            // word, which no processor decodes: it traps like `udf`.
-            Err(_)
-                if bytes.get((pc - addr) as usize..(next - addr) as usize)
-                    == Some(&GO_UNDEFINED.to_le_bytes()[..])
-                    && let Ok(instruction) = decoder
-                        .decode(&mut ReaderBuilder::<u64, u8>::read_at(&[0u8; 4][..], 0)) =>
-            {
-                decoded.push(Decoded {
-                    pc,
-                    next,
-                    instruction,
-                });
-            }
-            Err(error) => {
-                return (
-                    decoded,
-                    Some(format!("undecodable instruction at 0x{pc:x}: {error}")),
-                );
-            }
-        }
+        decoded.push(Decoded {
+            pc,
+            next,
+            instruction: decode_word(*word),
+        });
         pc = next;
     }
-    (decoded, None)
+    super::known(decoded, undecodable)
 }
 
 impl Machine for Lifter<'_> {
@@ -959,17 +1023,14 @@ impl Machine for Lifter<'_> {
     }
 
     fn branch_target(&self, instruction: &Instruction, pc: u64) -> Option<u64> {
-        // In an object file a call or jump whose target the linker fills
-        // in encodes its own address: its relocation says where it goes.
-        if matches!(instruction.opcode, a64::Opcode::B | a64::Opcode::BL)
-            && let Some(target) = self.image.relocations.get(&pc)
-        {
-            return Some(*target);
-        }
-        branch_target(instruction, pc)
+        self.target_of(instruction, pc)
     }
 
     fn step(&mut self, instruction: &Instruction, pc: u64) -> bool {
+        if undecodable(instruction) {
+            self.out.stmts.push(super::undecodable(pc));
+            return false;
+        }
         let from = self.out.stmts.len();
         lift_instruction(self, instruction, pc).unwrap_or_else(|| {
             let note = format!("{:?} at 0x{pc:x}", instruction.opcode);
@@ -978,12 +1039,27 @@ impl Machine for Lifter<'_> {
         })
     }
 
+    fn returned(&self, instruction: &Instruction) -> Option<ReturnInstruction> {
+        use a64::Opcode as O;
+        let target = match instruction.opcode {
+            O::RET => self.operand(instruction.operands[0], 64),
+            O::RETAA | O::RETAB | O::RETAASPPC | O::RETABSPPC | O::RETAASPPCR | O::RETABSPPCR => {
+                None
+            }
+            _ => return None,
+        };
+        Some(ReturnInstruction {
+            target,
+            released: 0,
+        })
+    }
+
     fn written(&mut self, instruction: &Instruction) -> Option<Vec<u16>> {
-        Some(possibly_written_registers(instruction))
+        (!undecodable(instruction)).then(|| possibly_written_registers(instruction))
     }
 
     fn sets_flags(&self, instruction: &Instruction) -> bool {
-        sets_flags(instruction.opcode)
+        sets_flags(instruction)
     }
 
     fn reads_flags(&self, instruction: &Instruction) -> bool {
@@ -991,11 +1067,8 @@ impl Machine for Lifter<'_> {
     }
 
     fn finish(&self, blocks: &mut Vec<vlk_ir::ir::Block>) {
-        super::exclusive_loops::recover(
-            blocks,
-            vlk_ir::ir::temporaries::AARCH64_ATOMIC,
-            vlk_arch::arch::pointer_bytes(self.image.isa),
-        );
+        let observed = vlk_ir::ir::temporaries::AARCH64_ATOMIC;
+        super::exclusive_loops::recover(blocks, observed, self.image.isa);
     }
 }
 

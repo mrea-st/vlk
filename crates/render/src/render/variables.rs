@@ -28,7 +28,9 @@ pub(super) fn prototypes(
         let parameters = symbols
             .original_or_printed_function_name(*target)
             .and_then(|name| symbols.library_prototype(name))
-            .map(|prototype| prototype.params.clone());
+            .map(|prototype| &prototype.params)
+            .or_else(|| symbols.runtime_parameters.get(target))
+            .cloned();
         if let Some(parameters) = parameters {
             prototypes.parameters.insert(*target, parameters);
         }

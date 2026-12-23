@@ -59,7 +59,7 @@ pub(super) fn conformed(
         && ctx.known(*index).pointer.is_some()
     {
         printed = expr::print_value_at(&Expr::reg(*index, 64), ctx, 64, false);
-        if u32::from(vlk_arch::arch::pointer_bytes(ctx.isa)) * 8 > u32::from(*width) {
+        if u32::from(vlk_arch::arch::pointer_bits(ctx.isa)) > u32::from(*width) {
             let mask = vlk_ir::ir::semantics::mask(u32::from(*width));
             let address = printed.address_integer().within(6, false).text;
             return Printed::opaque(format!("({address} & 0x{mask:x})"), 13).pointing(target);
@@ -109,8 +109,8 @@ pub(super) fn value_precision(value: &Expr, ctx: &Ctx<'_>) -> Option<vlk_types::
 }
 
 pub(super) fn stored_value(value: &Expr, bits: u32, ctx: &Ctx<'_>) -> int::Printed {
-    if let Expr::Const(value, _) = value {
-        let value = Expr::number(value & vlk_ir::ir::semantics::mask(bits));
+    if matches!(value, Expr::Const(..)) {
+        let value = value.clone().low(bits.min(64) as u8);
         return expr::print_value_at(&value, ctx, bits, false);
     }
     let Some(precision) = value_precision(value, ctx) else {
@@ -395,7 +395,7 @@ pub(super) fn assignment(stmt: &Stmt, ctx: &Ctx<'_>) -> Option<Assignment> {
     if let Some((_, bits)) = vlk_analysis::analysis::counters::step(stmt)
         && declared.is_some_and(|declared| declared.signed && declared.bits == bits)
         && stmt
-            .origin()
+            .at
             .is_some_and(|at| ctx.exact_steps.contains(&(at, dest.index)))
     {
         return Some(Assignment::increment(target));
@@ -417,6 +417,15 @@ pub(super) fn assignment(stmt: &Stmt, ctx: &Ctx<'_>) -> Option<Assignment> {
         }
         value => value,
     };
+    let updates = vlk_ir::ir::visit::reads_register(value, dest.index);
+    let declared = declared.map(|declared| expr::Declared {
+        bits: if updates && ctx.known(dest.index).wraps {
+            32
+        } else {
+            declared.bits
+        },
+        ..declared
+    });
     let printed = expr::print_declared_value(value, ctx, declared);
     let bits = declared.map_or(64, |declared| declared.bits);
     Some(Assignment::of(
@@ -548,14 +557,18 @@ pub(super) fn render_stmt(stmt: &Stmt, ctx: &Ctx<'_>) -> Body {
                     args,
                 },
             ..
-        } if ctx.results > 0 && ctx.results == args.len() => {
+        } if !ctx.results.is_empty() && ctx.results.len() == args.len() => {
             let values: Vec<String> = args
                 .iter()
-                .map(|arg| conformed(arg, stored_value(arg, 64, ctx), None, ctx).text)
+                .zip(&ctx.results)
+                .map(|(arg, result)| match result.ty.precision() {
+                    Some(precision) => expr::float_assignment(arg, precision, ctx).text,
+                    None => conformed(arg, stored_value(arg, 64, ctx), None, ctx).text,
+                })
                 .collect();
             format!(
                 "return ({}){{ {} }};",
-                super::results::type_name(ctx.results),
+                super::results::type_name(&ctx.results),
                 values.join(", ")
             )
         }

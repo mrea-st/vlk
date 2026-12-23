@@ -17,6 +17,9 @@ const PARSE_ERROR: RpcError = (-32700, "parse error");
 const INVALID_REQUEST: RpcError = (-32600, "invalid request");
 const METHOD_NOT_FOUND: RpcError = (-32601, "method not found");
 
+/// The versions of the protocol whose tools are used alike, the newest first.
+const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
 const MIN_OUTPUT_CHARS: usize = 256;
 const DEFAULT_OUTPUT_CHARS: usize = 4_000;
 const MAX_OUTPUT_CHARS: usize = 20_000;
@@ -112,7 +115,7 @@ Each call has fresh JS variables; binaries and analysis remain cached. \
 Return console output, then the final value, limited to 4000 characters by default. \
 Longer output ends with a cursor; pass it to vlk_next_page for the rest, or filter inside the script. \
 Select one function with b.getFunction(nameOrAddr); '*' is not supported. \
-First navigation queries build a whole-binary index, and the first decompilation shares structures over every function of the binary; either may need a larger timeout_ms, and a retry goes on from where an interrupted structure pass stopped.";
+First navigation queries build a whole-binary index, and the first decompilation shares structures over every function of the binary; either may need a larger timeout_ms, and a retry goes on from the functions an interrupted structure pass or batch analyzed.";
 
 const READ_DESCRIPTION: &str = "Read this first: omit topic for API overview and worked examples. \
 Use binary for opening, listing, navigation and annotations; func for per-function \
@@ -136,6 +139,13 @@ pub fn serve() -> Result<()> {
             return Ok(None);
         }
         let response = match serde_json::from_slice::<Value>(line) {
+            Ok(Value::Array(requests)) if !requests.is_empty() => {
+                let responses = requests
+                    .iter()
+                    .filter_map(|request| dispatch_request(&engine, request));
+                let responses: Vec<Value> = responses.collect();
+                (!responses.is_empty()).then_some(Value::Array(responses))
+            }
             Ok(request) => dispatch_request(&engine, &request),
             Err(_) => Some(reply(Value::Null, Err(PARSE_ERROR))),
         };
@@ -143,16 +153,17 @@ pub fn serve() -> Result<()> {
     })
 }
 
-/// Answers a request; notifications, which carry no id, get no reply.
+/// Answers a request; notifications, which have a method but no id, get no reply.
 fn dispatch_request(engine: &Engine, request: &Value) -> Option<Value> {
-    let value = request.get("id")?;
-    let id = value.clone();
-    let result = match request.get("method").and_then(Value::as_str) {
+    let method = request.get("method").and_then(Value::as_str);
+    let id = match request.get("id") {
+        Some(id) => id.clone(),
+        None if method.is_some() => return None,
+        None => Value::Null,
+    };
+    let result = match method {
         Some("initialize") => Ok(json!({
-            "protocolVersion": request
-                .pointer("/params/protocolVersion")
-                .and_then(Value::as_str)
-                .unwrap_or("2024-11-05"),
+            "protocolVersion": protocol_version(request),
             "capabilities": { "tools": {} },
             "serverInfo": { "name": "vlk", "version": env!("CARGO_PKG_VERSION") }
         })),
@@ -163,6 +174,17 @@ fn dispatch_request(engine: &Engine, request: &Value) -> Option<Value> {
         None => Err(INVALID_REQUEST),
     };
     Some(reply(id, result))
+}
+
+/// The version the client asks for, or the newest one where this server does not know it.
+fn protocol_version(request: &Value) -> &'static str {
+    let asked = request
+        .pointer("/params/protocolVersion")
+        .and_then(Value::as_str);
+    PROTOCOL_VERSIONS
+        .into_iter()
+        .find(|version| Some(*version) == asked)
+        .unwrap_or(PROTOCOL_VERSIONS[0])
 }
 
 /// Exercises request dispatch without executing supplied scripts or opening files.
@@ -522,11 +544,7 @@ pub fn install(config: &std::path::Path) -> Result<String> {
     let mut text =
         serde_json::to_string_pretty(&top).map_err(|error| failure(error.to_string()))?;
     text.push('\n');
-    let mut partial = config.as_os_str().to_owned();
-    partial.push(".vlk-partial");
-    let partial = std::path::PathBuf::from(partial);
-    std::fs::write(&partial, text).map_err(io)?;
-    std::fs::rename(&partial, config).map_err(io)?;
+    crate::replace::file(config, text.as_bytes(), true).map_err(io)?;
     Ok(format!(
         "{}: registered vlk as {} --mcp",
         config.display(),

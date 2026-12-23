@@ -61,7 +61,7 @@ fn wrong_layouts(path: &Path, scratch: &Path) -> (String, usize) {
     let mut binary = Binary::open(path).unwrap_or_else(|error| panic!("{error}"));
     let addresses: Vec<u64> = binary.image().functions.keys().copied().collect();
     let units: Vec<_> = binary
-        .decompile_program(&addresses, None)
+        .decompile_many(&addresses, None)
         .expect("the program is printed")
         .into_iter()
         .flatten()

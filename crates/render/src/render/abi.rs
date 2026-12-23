@@ -8,6 +8,7 @@ use vlk_analysis::passes::abi_plan;
 #[derive(Clone)]
 pub(super) struct Capture {
     pub register: u16,
+    /// Its variable, or the parameter or member itself where it reads as that.
     pub name: String,
     pub object: String,
     pub piece: AbiPiece,
@@ -17,7 +18,7 @@ pub(super) struct Capture {
     parameter: usize,
     field: Option<vlk_types::types::Member>,
     parts: Vec<vlk_types::types::Member>,
-    pub direct: Option<String>,
+    pub direct: bool,
     extension: Option<vlk_types::types::Extension>,
     float: Option<(String, vlk_types::types::Precision)>,
 }
@@ -108,6 +109,14 @@ pub(super) fn name_parameters(plan: &mut abi_plan::Plan, ir: &FunctionIr, taken:
     }
 }
 
+impl Capture {
+    /// Whether the register holds the parameter extended to all its bits, as a parameter
+    /// is said to arrive.
+    pub fn extended(&self) -> bool {
+        self.direct && self.extension.is_some()
+    }
+}
+
 impl Plan {
     /// The plan the analysis recorded for `ir`, its parameters named by
     /// [`name_parameters`], with names for the variables the body reads the entry
@@ -131,6 +140,13 @@ impl Plan {
         let mut captured: Vec<Option<String>> = captures
             .iter()
             .map(|capture| match &capture.field {
+                Some(member) if capture.direct => {
+                    Some(format!("{}.{}", object(capture.parameter), member.name))
+                }
+                None if capture.direct => Some(match capture.parts.as_slice() {
+                    [member] => format!("{}.{}", object(capture.parameter), member.name),
+                    _ => object(capture.parameter),
+                }),
                 None if words => Some(physical(ir, capture.register).name),
                 None => Some(vacant_name(
                     &format!("{}_bits", object(capture.parameter)),
@@ -184,10 +200,7 @@ impl Plan {
                 Capture {
                     register: capture.register,
                     name: name.expect("every capture is named"),
-                    direct: capture.direct.then(|| match capture.parts.as_slice() {
-                        [member] => format!("{object}.{}", member.name),
-                        _ => object.clone(),
-                    }),
+                    direct: capture.direct,
                     object,
                     piece: capture.piece,
                     ty: capture.ty,
@@ -318,7 +331,7 @@ impl Plan {
             }
         }
         for capture in &self.captures {
-            if capture.direct.is_some() {
+            if capture.direct {
                 continue;
             }
             if let Some(field) = &capture.field {

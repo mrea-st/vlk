@@ -1,8 +1,10 @@
 //! Constant frame values kept across calls that cannot write the caller's memory.
 
+use super::indirect::{Edges, closed_normal_flow};
 use crate::passes::frame_slots::{apart, frame_slot};
+use vlk_ir::ir::frame::{Address, VolatileSlots};
 use vlk_ir::ir::memory::call_reach;
-use vlk_ir::ir::{Block, Call, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::{Block, Call, Expr, FunctionIr, StmtKind};
 use vlk_program::program::Program;
 
 struct StoredConstant {
@@ -13,7 +15,7 @@ struct StoredConstant {
 }
 
 pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
-    if forward_unshared(ir) {
+    if forward_unshared(ir, crate::lift::offset_table(program.image())) {
         crate::passes::simplify::simplify(ir);
     }
     if !ir
@@ -65,6 +67,7 @@ pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
     {
         return;
     }
+    let volatile = VolatileSlots::of(ir);
     let mut changed = false;
     for (block, frames) in normalized.blocks.iter_mut().zip(call_frames) {
         let mut frames = frames.into_iter();
@@ -103,7 +106,10 @@ pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
                                 .checked_add(i64::from(stored.width))
                                 .is_some_and(|end| end <= offset)
                     });
-                    if matches!(width, 1 | 2 | 4 | 8) && matches!(value, Expr::Const(..)) {
+                    if matches!(width, 1 | 2 | 4 | 8)
+                        && matches!(value, Expr::Const(..))
+                        && !volatile.hold(Address::stack(offset), *width)
+                    {
                         pending.push(StoredConstant {
                             offset,
                             width: *width,
@@ -141,12 +147,14 @@ pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
 /// reach, such as the address of the global offset table that
 /// position-independent i386 code keeps in an ordinary register, and so in the
 /// frame across a call.
-/// The slot is stored to once and lies below every frame address the
-/// function gives away: a callee may write what it was given from its
-/// address on and the slots of its own arguments, and nothing else.
-fn forward_unshared(ir: &mut FunctionIr) -> bool {
+/// The slot is stored to once, and the function gives no frame address away: a
+/// callee given one may write all of the object it lies in, below it too. The
+/// address of the `offset_table` is of the compiler's own making and lies in no
+/// object, so that its slot only has to be below what is given away.
+fn forward_unshared(ir: &mut FunctionIr, offset_table: Option<u64>) -> bool {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let bytes = vlk_arch::arch::pointer_bytes(ir.isa);
+    let volatile = VolatileSlots::of(ir);
     let mut uses = FrameUses::default();
     let mut stores: Vec<(i64, u8)> = Vec::new();
     let mut constants: Vec<(i64, Expr)> = Vec::new();
@@ -176,6 +184,7 @@ fn forward_unshared(ir: &mut FunctionIr) -> bool {
                 if matches!(value, Expr::Const(..))
                     && index == 0
                     && *width == bytes
+                    && !volatile.hold(Address::stack(offset), bytes)
                     && !uses.loads.iter().any(|load| !apart(*load, (offset, bytes)))
                 {
                     constants.push((offset, value.clone()));
@@ -193,9 +202,13 @@ fn forward_unshared(ir: &mut FunctionIr) -> bool {
             }
         }
     }
-    constants.retain(|(offset, _)| {
+    constants.retain(|(offset, value)| {
         let slot = (*offset, bytes);
+        let spilled = value
+            .place()
+            .is_some_and(|place| Some(place) == offset_table);
         offset + i64::from(bytes) <= uses.given.min(0)
+            && (spilled || uses.given == i64::MAX)
             && stores.iter().filter(|store| !apart(**store, slot)).count() == 1
             && calls.iter().all(|(call, reach)| match reach {
                 Some(reach) => reach.keeps(*offset, offset + i64::from(bytes)) == Some(true),
@@ -346,7 +359,7 @@ pub(super) fn writes_only_frame(program: &Program, address: u64, blocks: &[Block
             | StmtKind::Ret { .. } => true,
             _ => false,
         });
-    if !plain || !closed_control_flow(blocks) {
+    if !plain || !closed_normal_flow(blocks, Edges::Any) {
         return false;
     }
     let convention = crate::lift::convention_of(program, address);
@@ -354,7 +367,7 @@ pub(super) fn writes_only_frame(program: &Program, address: u64, blocks: &[Block
     ir.entry_alignment = super::lifted::entry_alignment(program, address);
     let sp = vlk_arch::arch::stack_pointer(image.isa);
     crate::passes::frame_slots::settle(&mut ir);
-    if !closed_control_flow(&ir.blocks) {
+    if !closed_normal_flow(&ir.blocks, Edges::Any) {
         return false;
     }
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
@@ -376,52 +389,10 @@ pub(super) fn writes_only_frame(program: &Program, address: u64, blocks: &[Block
     true
 }
 
-fn closed_control_flow(blocks: &[Block]) -> bool {
-    if blocks.is_empty() {
-        return false;
-    }
-    for (index, block) in blocks.iter().enumerate() {
-        let target_exists = |target| blocks.iter().any(|block| block.start == target);
-        let closed_control_flow = match block.stmts.last() {
-            Some(Stmt {
-                kind: StmtKind::Ret { .. },
-                ..
-            }) => true,
-            Some(
-                Stmt {
-                    kind: StmtKind::BrIndirect { .. },
-                    ..
-                }
-                | Stmt {
-                    kind: StmtKind::Switch { .. },
-                    ..
-                }
-                | Stmt {
-                    kind: StmtKind::BrifFlags { .. },
-                    ..
-                },
-            ) => false,
-            Some(Stmt {
-                kind: StmtKind::Br { target, .. },
-                ..
-            }) => target_exists(*target),
-            Some(Stmt {
-                kind: StmtKind::Brif { target, .. },
-                ..
-            }) => target_exists(*target) && index + 1 < blocks.len(),
-            _ => index + 1 < blocks.len(),
-        };
-        if !closed_control_flow {
-            return false;
-        }
-    }
-    true
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vlk_ir::ir::BinOp;
+    use vlk_ir::ir::{BinOp, Stmt};
 
     /// A caller that keeps 5 at a slot of its frame, passes the slot's
     /// address to the function at 0x100 and returns the slot.
@@ -545,29 +516,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn frame_only_callees_require_closed_control_flow() {
-        let mut blocks = vec![Block {
-            start: 16,
-            stmts: Vec::new(),
-        }];
-        assert!(!closed_control_flow(&blocks));
-        blocks[0].stmts.push(Stmt::branch(32));
-        assert!(!closed_control_flow(&blocks));
-        blocks.push(Block {
-            start: 32,
-            stmts: vec![Stmt::ret(Expr::number(0))],
-        });
-        assert!(closed_control_flow(&blocks));
-        blocks[1].stmts = vec![Stmt::brif(
-            vlk_ir::ir::Cond::Eq,
-            Expr::number(0),
-            Expr::number(0),
-            16,
-        )];
-        assert!(!closed_control_flow(&blocks));
-    }
-
     /// A table address kept below a local whose address a call takes.
     #[test]
     fn a_constant_below_every_address_given_away_is_read_after_a_call() {
@@ -583,7 +531,7 @@ mod tests {
         };
         let masked = Expr::bin(BinOp::And, at(-8), Expr::number(0xffff_ffff));
         let indexed = Expr::bin(BinOp::Add, at(-8), Expr::reg(1, 64));
-        let table = || Expr::number(0x2000);
+        let table = || Expr::address(0x2000);
         let passed = || Some(vec![load(-28)]);
         for (name, before, args, depth, after, read) in [
             (
@@ -659,7 +607,11 @@ mod tests {
             stmts.extend(after);
             stmts.push(Stmt::ret(load(-16)));
             let mut ir = FunctionIr::single_block(Isa::I386, stmts);
-            assert_eq!(forward_unshared(&mut ir), read, "{name}");
+            // Any other constant may be a member of the object the address lies in.
+            let given = name == "a local above";
+            let mut other = ir.clone();
+            assert_eq!(forward_unshared(&mut other, None), read && !given, "{name}");
+            assert_eq!(forward_unshared(&mut ir, Some(0x2000)), read, "{name}");
             let Some(Stmt {
                 kind: StmtKind::Ret { value, .. },
                 ..

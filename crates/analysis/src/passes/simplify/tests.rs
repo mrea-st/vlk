@@ -28,6 +28,22 @@ fn result_groups_keep_every_value_when_their_children_fold() {
 }
 
 #[test]
+fn a_shift_that_drops_what_an_extension_adds_shifts_the_value() {
+    for (count, kept) in [(32, false), (31, true)] {
+        let extended = Expr::SignExtend {
+            value: Box::new(Expr::reg(0, 32)),
+            width: 4,
+        };
+        let up = Expr::unfolded(BinOp::Shl, extended, Expr::number(count));
+        let back = Expr::unfolded(BinOp::Shr, up, Expr::number(count));
+        let mut ir = FunctionIr::single_block(Isa::RiscV64, vec![Stmt::ret(back.clone())]);
+        simplify(&mut ir);
+        let expected = if kept { back } else { Expr::reg(0, 32) };
+        assert_eq!(ir.blocks[0].stmts[0], Stmt::ret(expected), "{count}");
+    }
+}
+
+#[test]
 fn stores_discard_preserved_register_bits_outside_the_access() {
     for width in [1, 2, 4, 8] {
         let low = vlk_ir::ir::semantics::mask(u32::from(width) * 8);
@@ -212,6 +228,53 @@ fn folds_an_offset_from_a_subtracted_base() {
         Expr::number(0x18u64.wrapping_neg()),
     );
     assert_eq!(*value, expected, "{}", ir.render());
+}
+
+/// `lea eax, [ebx + eax * 4]; sub eax, 0x10`, where ebx holds an address.
+#[test]
+fn folds_an_offset_from_a_table_with_the_address_of_the_table() {
+    let element = Expr::bin(BinOp::Mul, Expr::reg(0, 64), Expr::number(4));
+    let table = Expr::bin(BinOp::Add, Expr::address(0x345c), element.clone());
+    let mut ir = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![Stmt::ret(Expr::bin(BinOp::Sub, table, Expr::number(0x10)))],
+    );
+
+    simplify(&mut ir);
+
+    let StmtKind::Ret { value, .. } = &ir.blocks[0].stmts[0].kind else {
+        panic!("the return stays");
+    };
+    let expected = Expr::bin(BinOp::Add, Expr::address(0x344c), element);
+    assert!(
+        *value == expected && value.same_origins(&expected),
+        "{}",
+        ir.render()
+    );
+}
+
+/// The same with `add eax, 0xfffffff0`, which leaves the low 32 bits.
+#[test]
+fn an_offset_that_wraps_in_a_word_moves_into_a_32_bit_address() {
+    let element = Expr::bin(BinOp::Mul, Expr::reg(0, 64), Expr::number(4));
+    let table = Expr::bin(BinOp::Add, Expr::address(0x345c), element.clone());
+    let sum = Expr::bin(BinOp::Add, table, Expr::number(0xffff_fff0));
+    let word = |expr| Expr::bin(BinOp::And, expr, Expr::number(super::WORD));
+    let moved = word(Expr::bin(BinOp::Add, Expr::address(0x344c), element));
+    for (value, expected) in [(word(sum.clone()), moved), (sum.clone(), sum)] {
+        let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(value)]);
+
+        simplify(&mut ir);
+
+        let StmtKind::Ret { value, .. } = &ir.blocks[0].stmts[0].kind else {
+            panic!("the return stays");
+        };
+        assert!(
+            *value == expected && value.same_origins(&expected),
+            "{}",
+            ir.render()
+        );
+    }
 }
 
 /// `sub $-0x80, %rax` adds 0x80.
@@ -759,6 +822,57 @@ fn a_branch_on_the_sign_of_a_left_shift_tests_one_bit() {
 }
 
 #[test]
+fn a_difference_compared_with_zero_compares_its_sides() {
+    use vlk_ir::ir::Cond;
+    let less = || {
+        Expr::unfolded(
+            BinOp::And,
+            Expr::unfolded(BinOp::Sub, Expr::reg(1, 32), Expr::number(3)),
+            Expr::number(0xffff_ffff),
+        )
+    };
+    let truth = Expr::holds(Cond::Eq, 32, less(), Expr::number(0));
+    let branch = Stmt {
+        at: None,
+        kind: StmtKind::Brif {
+            cond: Cond::Ne,
+            width: 32,
+            lhs: less(),
+            rhs: Expr::number(0),
+            target: 0x100,
+        },
+    };
+    let mut ir = FunctionIr::single_block(Isa::AArch64, vec![branch, Stmt::ret(truth)]);
+    simplify(&mut ir);
+    let [
+        Stmt {
+            kind: StmtKind::Brif { lhs, rhs, .. },
+            ..
+        },
+        Stmt {
+            kind:
+                StmtKind::Ret {
+                    value:
+                        Expr::Select {
+                            lhs: chosen,
+                            rhs: by,
+                            ..
+                        },
+                    ..
+                },
+            ..
+        },
+    ] = &ir.blocks[0].stmts[..]
+    else {
+        panic!("{}", ir.render());
+    };
+    for (lhs, rhs) in [(lhs, rhs), (&**chosen, &**by)] {
+        assert_eq!(*lhs, Expr::reg(1, 32), "{}", ir.render());
+        assert_eq!(*rhs, Expr::number(3), "{}", ir.render());
+    }
+}
+
+#[test]
 fn a_select_on_a_shifted_bit_tests_it_in_place() {
     // `(x >> 9 & 1) != 0 ? 3 : 5` tests bit 9 of x.
     let select = Expr::choice(
@@ -1266,7 +1380,7 @@ fn the_distance_between_two_places_counted_from_one_is_a_number() {
         value
     };
     assert_eq!(halved(12), Expr::number(2));
-    assert!(!matches!(halved(4), Expr::Const(..)));
+    assert_eq!(halved(4), Expr::number(0xffff_fffe));
     let apart = Expr::bin(BinOp::Sub, at(4, -17), at(5, -20));
     assert_eq!(super::algebraic(apart.clone()), apart);
 }
@@ -1393,4 +1507,76 @@ fn a_constant_keeps_where_it_comes_from() {
     ] {
         assert_eq!(last(stmts), [expected]);
     }
+}
+
+#[test]
+fn a_compare_keeps_the_reads_of_memory_it_adds_and_takes_away() {
+    let compared = |offset: Expr| {
+        let sum = Expr::bin(BinOp::Add, Expr::reg(1, 64), offset.clone());
+        let mut ir = FunctionIr::single_block(
+            Isa::X86_64,
+            vec![Stmt::brif(
+                vlk_ir::ir::Cond::Cc,
+                Expr::bin(BinOp::Sub, sum, offset),
+                Expr::reg(3, 64),
+                0,
+            )],
+        );
+        simplify(&mut ir);
+        ir.blocks[0].stmts[0].operands().into_iter().next().cloned()
+    };
+    assert_eq!(compared(Expr::reg(2, 64)), Some(Expr::reg(1, 64)));
+    let kept = compared(Expr::load(Expr::reg(2, 64), 8)).expect("a compared value");
+    assert!(vlk_ir::ir::visit::reads_memory(&kept), "{kept:?}");
+}
+
+/// `return a == b;` compares the difference it has added `b` to again.
+#[test]
+fn a_term_added_and_taken_away_leaves_any_comparison() {
+    use vlk_ir::ir::Cond;
+    let [a, b, c] = [1, 2, 3].map(|register| Expr::reg(register, 64));
+    let sum = |lhs: &Expr, rhs: &Expr| Expr::bin(BinOp::Add, lhs.clone(), rhs.clone());
+    let less = |lhs: &Expr, rhs: &Expr| Expr::bin(BinOp::Sub, lhs.clone(), rhs.clone());
+    let word = |value: Expr| Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff));
+    let compared = |side: Expr, width| {
+        let choice = Expr::select(
+            Cond::Cc,
+            width,
+            side.clone(),
+            c.clone(),
+            Expr::number(1),
+            Expr::number(0),
+        );
+        let last = |stmt| {
+            let mut ir = FunctionIr::single_block(Isa::AArch64, vec![stmt]);
+            simplify(&mut ir);
+            ir.blocks[0].stmts.remove(0)
+        };
+        let StmtKind::Brif { lhs, .. } =
+            last(Stmt::branch_if(Cond::Cc, width, side, c.clone(), 0)).kind
+        else {
+            panic!("a branch");
+        };
+        let StmtKind::Ret {
+            value: Expr::Select { lhs: chosen, .. },
+            ..
+        } = last(Stmt::ret(choice)).kind
+        else {
+            panic!("a choice");
+        };
+        assert_eq!(*chosen, lhs);
+        lhs
+    };
+    for side in [
+        sum(&less(&a, &b), &b),
+        sum(&b, &less(&a, &b)),
+        less(&sum(&a, &b), &b),
+        less(&sum(&b, &a), &b),
+        less(&b, &less(&b, &a)),
+    ] {
+        assert_eq!(compared(side, 64), a);
+    }
+    assert_eq!(compared(sum(&word(less(&a, &b)), &b), 32), a);
+    // The mask takes away what the wider comparison reads.
+    assert_ne!(compared(sum(&word(less(&a, &b)), &b), 64), a);
 }

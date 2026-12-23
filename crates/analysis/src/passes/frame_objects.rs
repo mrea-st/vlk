@@ -6,6 +6,7 @@
 mod accesses;
 mod buffers;
 mod debug;
+mod ends;
 mod indexed;
 mod kept;
 #[cfg(test)]
@@ -15,6 +16,7 @@ use crate::passes::frame_slots::Displacements;
 pub use accesses::{FrameAccess, frame_accesses, frame_operands, offset_local, stack_arguments};
 use buffers::{Slots, buffer_extents, lowest_frame};
 pub use debug::candidates;
+pub use ends::{End, end_parts, write_ends};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::stack_pointer;
@@ -73,6 +75,8 @@ pub struct Layout {
     /// The bytes calls reach through arguments, as their callees'
     /// declarations say.
     pub reaches: Vec<ArgumentReach>,
+    /// The addresses written as the end of an object rather than as the start of the next.
+    pub ends: Vec<End>,
 }
 
 impl Layout {
@@ -317,6 +321,7 @@ pub fn layout(
         frame_pointer_indexed,
         frame_end,
         reaches,
+        ends: Vec::new(),
     }
 }
 

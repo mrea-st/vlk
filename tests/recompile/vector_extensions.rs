@@ -98,14 +98,14 @@ fn unsigned_dword_packing_saturates_each_lane_and_preserves_the_callers_frame() 
                  expected[i] = lane < 0 ? 0 : lane > 65535 ? 65535 : lane;
              }
              memset(output, 0xa5, sizeof output);
-             if (pack_register((uintptr_t)input, (uintptr_t)output) != 7 || memcmp(output, expected, 16)) return 1;
+             if (pack_register((void *)input, (void *)output) != 7 || memcmp(output, expected, 16)) return 1;
              memset(output, 0xa5, sizeof output);
-             if ((uint32_t)packing_caller((uintptr_t)input, (uintptr_t)output, UINT64_C(0xfedcba9876543210)) != UINT32_C(0x76543210) || memcmp(output, expected, 16)) return 2;
+             if ((uint32_t)packing_caller((void *)input, (void *)output, UINT64_C(0xfedcba9876543210)) != UINT32_C(0x76543210) || memcmp(output, expected, 16)) return 2;
              for (unsigned i = 0; i < 8; ++i) {
                  int32_t lane = input[i];
                  expected[i] = lane < 0 ? 0 : lane > 65535 ? 65535 : lane;
              }
-             if (pack_memory((void *)input, (uintptr_t)output) != 7 || memcmp(output, expected, 16)) return 3;
+             if (pack_memory((void *)input, (void *)output) != 7 || memcmp(output, expected, 16)) return 3;
              int32_t first = input[0];
              memmove(input, input + 1, 7 * sizeof *input);
              input[7] = first;

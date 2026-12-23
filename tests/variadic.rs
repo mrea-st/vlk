@@ -304,11 +304,10 @@ fn uncertain_integer_layouts_keep_the_original_accesses() {
                 let mut changed = false;
                 for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
                     if let StmtKind::Brif {
-                        lhs: Expr::Bin { lhs, .. },
+                        lhs: Expr::Reg { width, .. },
                         rhs: Expr::Const(40, _),
                         ..
                     } = &mut stmt.kind
-                        && let Expr::Reg { width, .. } = lhs.as_mut()
                     {
                         *width = 16;
                         changed = true;
@@ -1136,7 +1135,6 @@ const UNRECOVERED: &[&str] = &[
     // Vectorized: one load takes several arguments.
     "elfv2-O2-sum_ll",
     "elfv2-O2-sum_i",
-    "elfv2-O2-sum_pairs",
     "elfv2-O2-keep_all",
 ];
 

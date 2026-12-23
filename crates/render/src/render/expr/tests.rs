@@ -931,6 +931,49 @@ fn a_32_bit_address_local_computes_in_the_width_it_is_declared_with() {
 }
 
 #[test]
+fn an_update_of_an_address_keeps_only_the_word_that_is_read() {
+    let counter = vlk_ir::ir::VARIABLE_BASE;
+    let assign = |value| {
+        Stmt::assign(
+            vlk_ir::ir::RegRef {
+                index: counter,
+                width: 64,
+            },
+            value,
+        )
+    };
+    let next = Expr::bin(BinOp::Add, Expr::reg(counter, 32), Expr::number(4));
+    let render = |returned| {
+        let mut ir = function(vec![], &[CType::U32]);
+        let block = |start, stmts| vlk_ir::ir::Block { start, stmts };
+        ir.blocks = vec![
+            block(0, vec![assign(Expr::reg(7, 32))]),
+            block(
+                10,
+                vec![
+                    Stmt::store(Expr::reg(counter, 32), Expr::number(1), 4),
+                    assign(next.clone()),
+                    Stmt::brif(
+                        Cond::Ne,
+                        Expr::load(Expr::reg(counter, 32), 4),
+                        Expr::number(0),
+                        10,
+                    ),
+                ],
+            ),
+            block(20, vec![Stmt::ret(returned)]),
+        ];
+        ir.isa = Isa::Arm32;
+        ir.ret_type = CType::U64;
+        crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[])
+    };
+    let word = render(Expr::number(0));
+    assert!(word.contains(" += 4;"), "{word}");
+    let whole = render(Expr::reg(counter, 64));
+    assert!(!whole.contains(" += 4;"), "{whole}");
+}
+
+#[test]
 fn a_32_bit_addition_of_a_word_with_its_sign_bit_set_is_a_subtraction() {
     let value = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(0xffff_fff0));
     let mut ir = function(vec![Stmt::ret(value)], &[CType::U32]);
@@ -1015,7 +1058,8 @@ fn an_address_in_the_frame_of_a_32_bit_target_is_compared_by_its_name() {
     let slot = || Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(-20_i64 as u64));
     let mut ir = function(
         vec![
-            Stmt::store(slot(), Expr::reg(6, 32), 4),
+            // A parameter kept there would be read by its own name.
+            Stmt::store(slot(), Expr::load(Expr::reg(7, 64), 4), 4),
             Stmt::ret(Expr::select(
                 Cond::Cc,
                 32,
@@ -1111,5 +1155,179 @@ fn an_integer_operation_takes_the_bits_of_a_float() {
             text.contains("(union { float value; uint32_t bits; }){ .value = a0 + a1 }).bits"),
             "{text}"
         );
+    }
+}
+
+/// Operands of 31 bits have a difference, and operands of 31 bits together a product,
+/// that `int` holds, so neither is computed as an unsigned number.
+#[test]
+fn a_result_that_fits_the_signed_type_stays_signed() {
+    let below = |index, mask| Expr::bin(BinOp::And, Expr::reg(index, 64), Expr::number(mask));
+    let params = [CType::I32, CType::I32];
+    let low = 0x7fff_ffff;
+    for (value, expected) in [
+        (
+            Expr::bin(BinOp::Sub, below(7, low), below(6, low)),
+            "return (a0 & 0x7fffffff) - (a1 & 0x7fffffff);",
+        ),
+        (
+            Expr::bin(BinOp::Sub, Expr::number(5), below(7, low)),
+            "return 5 - (a0 & 0x7fffffff);",
+        ),
+        (
+            Expr::bin(BinOp::Mul, below(7, 0xffff), below(6, 0x7fff)),
+            "return (a0 & 0xffff) * (a1 & 0x7fff);",
+        ),
+    ] {
+        let text = returned(value, &params);
+        assert!(text.contains(expected), "{text}");
+    }
+}
+
+/// A function of the output that returns 32 bits is computed on at the width and the sign
+/// of the IR's value.
+#[test]
+fn a_helper_is_read_as_the_type_it_returns() {
+    let args = || vec![Expr::reg(7, 64), Expr::reg(6, 64)];
+    let checksum = Operation::Crc32 {
+        castagnoli: true,
+        bits: 32,
+    };
+    let integer = Operation::Extended(vlk_ir::ir::ExtendedOp::ToInteger {
+        bits: 32,
+        rounding: vlk_ir::ir::Rounding::TowardZero,
+    });
+    for (op, by, value, expected) in [
+        (checksum, BinOp::Shl, 32, "return (uint64_t)vlk_crc32c_32("),
+        (
+            integer,
+            BinOp::Shr,
+            4,
+            "return (uint32_t)vlk_extended_to_int32",
+        ),
+    ] {
+        let shifted = Expr::bin(by, Expr::apply(op, args()), Expr::number(value));
+        let text = returned(shifted, &[CType::U64, CType::U64]);
+        assert!(text.contains(expected), "{text}");
+    }
+}
+
+/// The condition of a choice is printed once, however deep its operand nests.
+#[test]
+fn nested_choices_take_no_more_work_than_their_text() {
+    let mut value = Expr::reg(7, 64);
+    for _ in 0..24 {
+        value = Expr::choice(
+            Cond::Ne,
+            value,
+            Expr::number(0),
+            Expr::reg(6, 64),
+            Expr::number(0),
+        );
+    }
+    let text = returned(value, &[CType::U64, CType::U64]);
+    assert_eq!(text.matches(" ? a1 : 0").count(), 24, "{text}");
+}
+
+/// A signalling NaN made quiet leaves no trace in C, so the sign it stands under would
+/// meet the sign of its operand.
+#[test]
+fn two_signs_in_a_row_are_no_decrement() {
+    let negated = |value| Expr::apply(Operation::FloatNegate(Precision::Double), vec![value]);
+    let quiet = Expr::apply(
+        Operation::FloatQuiet(Precision::Double),
+        vec![negated(Expr::reg(7, 64))],
+    );
+    let text = returned(negated(quiet), &[CType::Named("double".to_owned())]);
+    assert!(text.contains("-(-a0)"), "{text}");
+}
+
+#[test]
+fn a_long_double_loaded_with_a_mask_on_its_top_is_read_whole() {
+    let load = |offset, width| Expr::Load {
+        addr: Box::new(Expr::bin(
+            BinOp::Add,
+            Expr::reg(7, 64),
+            Expr::number(offset),
+        )),
+        width,
+        signed: false,
+    };
+    let top = Expr::bin(BinOp::And, load(24, 2), Expr::number(0xffff));
+    let value = Expr::apply(
+        Operation::RoundExtended(Precision::Double),
+        vec![load(16, 8), top],
+    );
+    let text = returned(value, &[CType::U64]);
+    assert!(text.contains("(double)*(long double *)("), "{text}");
+    assert!(!text.contains("vlk_extended"), "{text}");
+}
+
+#[test]
+fn an_extended_value_rounds_to_an_integer_by_the_function_of_its_type() {
+    use vlk_ir::ir::{ExtendedArithmetic, ExtendedOp, Rounding};
+    for (from, rounding, expected) in [
+        (
+            Precision::Double,
+            Rounding::NearestEven,
+            "(double)__builtin_rintl(",
+        ),
+        (
+            Precision::Double,
+            Rounding::TowardZero,
+            "(double)__builtin_truncl(",
+        ),
+        (Precision::Single, Rounding::Down, "__builtin_floorf("),
+    ] {
+        let value = Expr::reg(7, from.bits());
+        let quiet = true;
+        let halves = vec![
+            Expr::apply(
+                Operation::ExtendSignificand { from, quiet },
+                vec![value.clone()],
+            ),
+            Expr::apply(Operation::ExtendTop(from), vec![value]),
+        ];
+        let op = ExtendedArithmetic::Round(rounding);
+        let rounded = [ExtendedOp::Significand(op), ExtendedOp::Top(op)]
+            .map(|half| Expr::apply(Operation::Extended(half), halves.clone()));
+        let value = Expr::apply(Operation::RoundExtended(from), rounded.to_vec());
+        let text = returned(value, &[CType::Named(from.name().to_owned())]);
+        assert!(text.contains(expected), "{text}");
+    }
+}
+
+#[test]
+fn what_no_c_function_computes_runs_its_x87_instruction() {
+    use vlk_ir::ir::{ExtendedArithmetic, ExtendedOp};
+    let halves = |register| {
+        let value = Expr::reg(register, 64);
+        let (from, quiet) = (Precision::Double, true);
+        [
+            Operation::ExtendSignificand { from, quiet },
+            Operation::ExtendTop(from),
+        ]
+        .map(|op| Expr::apply(op, vec![value.clone()]))
+    };
+    let args = [halves(7), halves(6)].concat();
+    for (op, expected) in [
+        (ExtendedArithmetic::Scale, "vlk_extended_scale("),
+        (
+            ExtendedArithmetic::PartialRemainder { nearest: false },
+            "vlk_partial_remainder(",
+        ),
+        (
+            ExtendedArithmetic::PartialRemainder { nearest: true },
+            "vlk_partial_remainder_nearest(",
+        ),
+    ] {
+        for to in [Precision::Single, Precision::Double] {
+            let both = [ExtendedOp::Significand(op), ExtendedOp::Top(op)]
+                .map(|half| Expr::apply(Operation::Extended(half), args.clone()));
+            let value = Expr::apply(Operation::RoundExtended(to), both.to_vec());
+            let double = CType::Named("double".to_owned());
+            let text = returned(value, &[double.clone(), double]);
+            assert!(text.contains(expected), "{text}");
+        }
     }
 }

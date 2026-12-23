@@ -346,12 +346,27 @@ impl<'a> Form<'a> {
     /// zeroed where the opmask is clear, and but in the legacy encodings clears the
     /// slots past them.
     pub(super) fn write(&self, lifter: &mut Lifter, values: Vec<Expr>, bits: u32) -> Option<()> {
+        let lanes = values.len() * (64 / bits) as usize;
+        self.write_lanes(lifter, values, (lanes, bits))
+    }
+
+    /// The same for the first `lanes` lanes of `bits`, which may not fill a slot.
+    pub(super) fn write_lanes(
+        &self,
+        lifter: &mut Lifter,
+        values: Vec<Expr>,
+        (lanes, bits): (usize, u32),
+    ) -> Option<()> {
         let number = self.destination()?;
-        let values = values
+        let mut values: Vec<Expr> = values
             .into_iter()
             .enumerate()
             .map(|(part, value)| self.masked(slot(number, part), part, value, bits))
             .collect();
+        let written = lanes as u32 * bits;
+        if written < 64 {
+            values = vec![low_bits(values.pop()?, written)];
+        }
         self.write_whole(lifter, values)
     }
 

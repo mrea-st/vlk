@@ -1,6 +1,6 @@
 use super::*;
 use vlk_base::target::Isa;
-use vlk_ir::ir::RegRef;
+use vlk_ir::ir::{Cond, RegRef};
 use vlk_types::types::{CallKind, Convention};
 
 fn r(index: u16) -> Expr {
@@ -151,6 +151,35 @@ fn a_caller_reads_of_a_result_what_the_code_after_the_call_depends_on() {
     };
     assert_eq!(written(1), BTreeMap::new());
     assert_eq!(written(2), BTreeMap::from([(2, 16)]));
+    // The upper half set whatever the register holds there.
+    let set = Expr::bin(BinOp::Or, r(0), Expr::number(0xffff_ffff << 32));
+    assert_eq!(
+        read(vec![store(r(3), set), ret()]),
+        BTreeMap::from([(0, 32)])
+    );
+    let extended = Expr::SignExtend {
+        value: Box::new(r(0)),
+        width: 4,
+    };
+    assert_eq!(
+        read(vec![store(r(3), extended), ret()]),
+        BTreeMap::from([(0, 32)])
+    );
+    // A factor that shifts bits out, and a value taken on one way alone.
+    let stored = |value| read(vec![store(r(3), value), ret()]);
+    assert_eq!(
+        stored(Expr::bin(BinOp::Mul, r(0), Expr::number(24))),
+        BTreeMap::from([(0, 61)])
+    );
+    let either = Expr::Select {
+        cond: vlk_ir::ir::Cond::Eq,
+        width: 64,
+        lhs: Box::new(r(7)),
+        rhs: Box::new(Expr::number(0)),
+        then: Box::new(r(0)),
+        els: Box::new(Expr::number(1)),
+    };
+    assert_eq!(stored(either), BTreeMap::from([(0, 64)]));
     // A second result, and a register another call leaves.
     assert_eq!(
         read(vec![store(r(3), r(2)), ret()]),
@@ -230,4 +259,66 @@ fn a_caller_sees_no_local_of_webassembly_and_no_register_that_holds_a_constant()
         left(Isa::X86_64, Convention::GoAmd64, 14),
         BTreeMap::from([(14, Return::Changed)])
     );
+}
+
+#[test]
+fn a_return_from_another_stack_goes_back_to_the_caller() {
+    let push = |register| vec![assign(4, 64, plus(4, -8)), store(r(4), r(register))];
+    let pop = |register| {
+        vec![
+            assign(register, 64, load(r(4))),
+            assign(4, 64, plus(4, 8)),
+            ret(),
+        ]
+    };
+    let switched = |to: Vec<Stmt>, back: Vec<Stmt>| {
+        let ir = FunctionIr::single_block(
+            Isa::X86_64,
+            [push(5), to, vec![call(0x40)], back, pop(5)].concat(),
+        );
+        let returned = changed(&ir);
+        (
+            returned.left.into_iter().collect::<Vec<_>>(),
+            returned.own_return,
+        )
+    };
+    let other = || vec![assign(4, 64, load(plus(7, 0x38)))];
+    // Back to the first stack, whose place the function keeps in memory.
+    let back = || vec![assign(0, 64, load(plus(7, 8))), assign(4, 64, r(0))];
+    assert_eq!(switched(other(), back()), (vec![], true));
+    assert_eq!(switched(vec![], vec![]), (vec![], false));
+    // Moved in the frame by an amount the walk does not know, or by one that is wrong.
+    let moved = vec![assign(4, 64, Expr::bin(BinOp::Sub, r(4), r(0)))];
+    assert_eq!(
+        switched(vec![], moved),
+        (
+            vec![(4, Return::Unfollowed), (5, Return::Unfollowed)],
+            false
+        )
+    );
+    assert_eq!(
+        switched(vec![], vec![assign(4, 64, plus(4, 16))]).0[0],
+        (4, Return::Changed)
+    );
+}
+
+#[test]
+fn a_caller_that_tested_the_source_of_a_bit_scan_reads_no_old_destination() {
+    let read = |tested: u16, extra: Vec<Stmt>| {
+        let kept = Expr::choice(Cond::Eq, r(1), Expr::number(0), r(2), plus(1, 1));
+        let scan = vec![assign(2, 64, kept), store(r(3), r(2)), ret()];
+        let block = |start, stmts| Block { start, stmts };
+        let branch = Stmt::brif(Cond::Ne, r(tested), Expr::number(0), 0x30);
+        let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
+        ir.blocks = vec![
+            block(0x10, vec![call(0x40), branch]),
+            block(0x20, vec![ret()]),
+            block(0x30, [extra, scan].concat()),
+        ];
+        results_read(&ir).remove(&0x40).unwrap_or_default()
+    };
+    assert_eq!(read(1, vec![]).get(&2), None);
+    // Another register tested, and the source written again after the test.
+    assert_eq!(read(6, vec![]).get(&2), Some(&64));
+    assert_eq!(read(1, vec![assign(1, 64, r(6))]).get(&2), Some(&64));
 }

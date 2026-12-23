@@ -233,7 +233,7 @@ impl Index {
                     })
                 };
                 add_call_references(stmt, image, import_slots, &values, &mut add);
-                let at = stmt.origin().unwrap_or(block.start);
+                let at = stmt.at.unwrap_or(block.start);
                 constants::of_statement(stmt, &values, &mut |value| {
                     // A 32-bit machine extends its negative numbers only here.
                     let value = if crate::arch::pointer_bytes(image.isa) == 4
@@ -480,7 +480,7 @@ fn add_call_references(
         }
     } else if let Some(through) = through {
         match &crate::analysis::navigation::resolve(through, values) {
-            Expr::Const(target, _) => add(*target, resolved),
+            Expr::Const(target, _) => add(image.code_address(*target), resolved),
             Expr::Load { addr, .. } => {
                 if let Expr::Const(slot, _) = addr.as_ref()
                     && image.imports.contains_key(slot)
@@ -511,7 +511,10 @@ fn add_expression_references(
         Expr::Const(addr, _)
             if image.section_at(*addr).is_some() || image.imports.contains_key(addr) =>
         {
-            add(*addr, kind)
+            // A pointer to a function also holds the mode its code runs in.
+            let code = image.code_address(*addr);
+            let function = kind == Kind::Address && image.functions.contains_key(&code);
+            add(if function { code } else { *addr }, kind)
         }
         Expr::Load { addr, .. } => add_expression_references(addr, Kind::Read, image, add),
         _ => {

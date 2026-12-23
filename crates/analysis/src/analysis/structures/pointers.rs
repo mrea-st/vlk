@@ -45,7 +45,7 @@ pub(super) fn movable(ir: &FunctionIr, phases: &[(u16, u64)]) -> Vec<(u16, u64)>
     let Some(demanded) = crate::ssa::entry_demands(ir, &[]) else {
         return Vec::new();
     };
-    let bits = super::pointer_bits(ir);
+    let bits = vlk_arch::arch::pointer_bits(ir.isa);
     phases
         .iter()
         .copied()
@@ -70,7 +70,7 @@ pub(super) fn normalize(ir: &mut FunctionIr, phases: &[(u16, u64)]) -> Vec<u16> 
     if phases.is_empty() {
         return Vec::new();
     }
-    let bits = super::pointer_bits(ir);
+    let bits = vlk_arch::arch::pointer_bits(ir.isa);
     for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         for value in stmt.operands_mut() {
             replace(value, &phases, bits);

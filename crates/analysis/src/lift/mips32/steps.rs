@@ -273,6 +273,9 @@ pub(in crate::lift) fn decode_ordered(
         .iter()
         .fold(0, |pairs, instruction| pairs | shared_pairs(instruction));
     let mut index = 0;
+    // The delay slots that a branch leads to as well: what runs from there is
+    // the slot and the code after its transfer.
+    let mut entered = Vec::new();
     // Where the delay slot of a branch that may skip it goes on to.
     let mut then = None;
     while let Some(&instruction) = instructions.get(index) {
@@ -286,19 +289,36 @@ pub(in crate::lift) fn decode_ordered(
                 ..
             } | Op::FloatBranch { likely: true, .. }
         );
-        let (step, length) = if instruction.has_delay_slot() && !likely && after.is_none() {
+        let shared = targets.contains(&(index + 1));
+        let with_slot = instruction.has_delay_slot() && (!likely || shared);
+        let (step, length) = if with_slot && after.is_none() {
             match instructions.get(index + 1).copied() {
                 // A transfer in a delay slot is not defined.
-                Some(slot) if !slot.has_delay_slot() => (
-                    Step {
-                        instruction,
-                        slot: Some(slot),
-                        then: None,
-                        unaligned: false,
-                        shared_pairs,
-                    },
-                    2,
-                ),
+                Some(slot) if !slot.has_delay_slot() => {
+                    if shared && let Some(next) = pc.checked_add(8) {
+                        entered.push(Decoded {
+                            pc: pc + 4,
+                            next,
+                            instruction: Step {
+                                instruction: slot,
+                                slot: None,
+                                then: Some(next),
+                                unaligned: false,
+                                shared_pairs,
+                            },
+                        });
+                    }
+                    (
+                        Step {
+                            instruction,
+                            slot: Some(slot),
+                            then: None,
+                            unaligned: false,
+                            shared_pairs,
+                        },
+                        2,
+                    )
+                }
                 Some(_) => (
                     Step {
                         instruction: Instruction::unknown(instruction.word, variant.wide),
@@ -375,7 +395,24 @@ pub(in crate::lift) fn decode_ordered(
         });
         index += length as usize;
     }
+    decoded.extend(entered);
     known(decoded, |step| step.instruction.op == Op::Unknown)
+}
+
+/// Whether a branch is taken for no value of its registers: one on $zero being
+/// less or greater than zero, or unequal to itself. `bltzal $zero` only sets $ra.
+pub(super) fn never_taken(instruction: &Instruction) -> bool {
+    match instruction.op {
+        Op::Branch {
+            test: Branch::NotEqual,
+            ..
+        } => instruction.rs == 0 && instruction.rt == 0,
+        Op::Branch {
+            test: Branch::LessZero | Branch::GreaterZero,
+            ..
+        } => instruction.rs == 0,
+        _ => false,
+    }
 }
 
 /// Whether a branch is taken whatever its registers hold: `b` and `bal`,

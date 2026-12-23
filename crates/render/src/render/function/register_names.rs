@@ -1,6 +1,4 @@
-use super::{
-    CType, FunctionIr, FunctionSymbols, FxHashMap, Locals, abi, declared, naming, stack_bytes,
-};
+use super::{CType, FunctionIr, FunctionSymbols, FxHashMap, Locals, declared, naming, stack_bytes};
 use crate::render::interface::Interface;
 use crate::render::names::{Names, vacant_name, variable_name};
 use crate::render::{SegmentBase, SegmentBaseRead};
@@ -114,7 +112,6 @@ pub(super) fn entry_names<'a>(
     ir: &'a FunctionIr,
     interface: &'a Interface,
     incoming: Option<&'a stack_bytes::Plan>,
-    logical: Option<&'a abi::Plan>,
 ) -> FxHashMap<u16, &'a str> {
     let mut names: FxHashMap<u16, &str> = interface
         .params
@@ -126,13 +123,6 @@ pub(super) fn entry_names<'a>(
         .collect();
     if let Some(incoming) = incoming {
         names.insert(incoming.register(), &incoming.name);
-    }
-    if let Some(logical) = logical {
-        for capture in &logical.captures {
-            if let Some(direct) = &capture.direct {
-                names.insert(capture.register, direct);
-            }
-        }
     }
     names
 }

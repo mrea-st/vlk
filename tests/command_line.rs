@@ -96,6 +96,23 @@ fn lists_have_a_line_for_each_entry() {
     assert!(code.ends_with('x') && code.contains("232"), "{code}");
 }
 
+#[test]
+fn a_list_gives_long_names_whole() {
+    let path = common::fixtures_dir().join("go_probe");
+    let binary = vlk::service::Binary::open(&path).expect("the program");
+    let functions = binary.functions();
+    let limit = functions.len().to_string();
+    let listed = text(&["--functions", "go_probe", "--limit", &limit]);
+    let names = functions
+        .iter()
+        .filter_map(|function| function.name.as_deref());
+    let long: Vec<&str> = names.filter(|name| name.len() > 26).collect();
+    assert!(!long.is_empty());
+    for name in long {
+        assert!(listed.contains(name), "{name}");
+    }
+}
+
 /// The comments of a listing stand in one column.
 #[test]
 fn a_listing_aligns_its_comments() {

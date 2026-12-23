@@ -736,6 +736,38 @@ fn a_call_changes_what_its_callee_does_and_a_save_survives_it() {
     assert_eq!(changed.iter().collect::<Vec<_>>(), vec![RBX]);
 }
 
+/// A Go function links a frame of its own to its caller's where it calls into the middle
+/// of the routine that fills memory: it stores its frame pointer below the stack pointer.
+#[test]
+fn a_frame_pointer_stored_in_the_frame_leaves_its_save_alone() {
+    let below = |depth: u64| Expr::bin(BinOp::Sub, reg(RSP), Expr::number(depth));
+    let body = |stored: Vec<Stmt>, args: Vec<Expr>| {
+        let mut stmts: Vec<Stmt> = push(RBP).into();
+        stmts.push(assign(RBP, reg(RSP)));
+        stmts.push(assign(RSP, below(0x20)));
+        stmts.extend(stored);
+        let mut called = call();
+        if let StmtKind::Call(Call { args: passed, .. }) = &mut called.kind {
+            *passed = Some(args);
+        }
+        stmts.push(called);
+        stmts.push(assign(
+            RSP,
+            Expr::bin(BinOp::Add, reg(RSP), Expr::number(0x20)),
+        ));
+        stmts.extend(pop(RBP));
+        stmts.push(ret());
+        clobbers(&[block(0x1000, stmts)], Convention::SysV, RSP).unwrap()
+    };
+    let linked = vec![
+        Stmt::store(below(0x10), reg(RBP), 8),
+        assign(RBP, below(0x10)),
+    ];
+    assert!(!body(linked, vec![]).contains(RBP));
+    // The callee gets the address of the slot itself.
+    assert!(body(vec![], vec![reg(RBP)]).contains(RBP));
+}
+
 #[test]
 fn precise_callee_effects_override_stale_fallback_outputs() {
     let blocks = [block(0x1000, vec![call(), ret()])];
@@ -892,4 +924,46 @@ fn an_address_stepping_down_from_below_a_save_never_reaches_it() {
     assert!(!body(0).contains(RBP));
     // From the return address down, the first byte is the save's.
     assert!(body(8).contains(RBP));
+}
+
+#[test]
+fn a_vector_register_past_the_first_ones_is_changed_where_a_way_writes_it() {
+    use vlk_arch::arch::powerpc::{SP, V0};
+    // v2, where the ELF v2 ABI returns a vector.
+    let (first, second) = (V0 + 4, V0 + 5);
+    let changed = |stmts: Vec<Stmt>| {
+        let blocks = [
+            block(
+                0x1000,
+                vec![Stmt::brif(
+                    vlk_ir::ir::Cond::Eq,
+                    reg(0),
+                    Expr::number(0),
+                    0x1020,
+                )],
+            ),
+            block(0x1010, stmts),
+            block(0x1020, vec![ret()]),
+        ];
+        clobbers(&blocks, Convention::Elfv2, SP)
+            .unwrap()
+            .iter()
+            .collect::<Vec<_>>()
+    };
+    let swapped = vec![assign(first, reg(second)), assign(second, Expr::number(0))];
+    assert_eq!(changed(swapped), [first, second]);
+    // v20, saved in the frame, is what it was once loaded back.
+    let kept = V0 + 40;
+    let slot = Expr::bin(BinOp::Add, reg(SP), Expr::number((-16i64) as u64));
+    let load = Expr::Load {
+        addr: Box::new(slot.clone()),
+        width: 8,
+        signed: false,
+    };
+    let restored = vec![
+        Stmt::store(slot, reg(kept), 8),
+        assign(kept, Expr::number(0)),
+        assign(kept, load),
+    ];
+    assert_eq!(changed(restored), Vec::<u16>::new());
 }

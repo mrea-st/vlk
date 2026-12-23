@@ -17,6 +17,9 @@ pub enum Assumption {
     StackPlace,
     /// The frame shares no byte with the loaded sections of the binary.
     StackOutsideSections,
+    /// The area of a function's stack arguments is its own: no address it takes from
+    /// elsewhere reaches it.
+    OwnArguments,
     /// The caller extends a narrow argument as the convention has it.
     ExtendedArgument,
     /// The declaration takes every argument the function reads.
@@ -37,6 +40,9 @@ pub enum Assumption {
     KeptFrame,
     /// No address computed from the frame or handed out reaches a callee-save slot.
     UnaddressedSaves,
+    /// A return goes back to the function's own caller, so that the stack pointer is there
+    /// where it was on entry, also where the function took it from memory.
+    OwnReturn,
     /// A callee of unknown arguments takes no saved register as a stack argument.
     UnpassedSaves,
     /// The same of the frame pointer Go saves.
@@ -53,16 +59,24 @@ pub enum Assumption {
     FaultingDivision,
     /// The binary's constant data is never written.
     ConstantData,
+    /// Each place that reads an undefined value may find another one.
+    UndefinedApart,
+    /// A callee reads no more of an argument than a call that names it does.
+    NarrowArgument,
+    /// The code an exception return goes back to finds its registers as the original leaves
+    /// them.
+    ResumedRegisters,
 }
 
 impl Assumption {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 29] = [
         Self::UnreadResult,
         Self::UnseenCallers,
         Self::AlignedStack,
         Self::AnyAlignment,
         Self::StackPlace,
         Self::StackOutsideSections,
+        Self::OwnArguments,
         Self::ExtendedArgument,
         Self::DeclaredArguments,
         Self::MeaninglessScratch,
@@ -73,6 +87,7 @@ impl Assumption {
         Self::VectorScratch,
         Self::KeptFrame,
         Self::UnaddressedSaves,
+        Self::OwnReturn,
         Self::UnpassedSaves,
         Self::UnpassedFramePointer,
         Self::UnpassedReturnAddress,
@@ -81,6 +96,9 @@ impl Assumption {
         Self::UnseenStores,
         Self::FaultingDivision,
         Self::ConstantData,
+        Self::UndefinedApart,
+        Self::NarrowArgument,
+        Self::ResumedRegisters,
     ];
 
     /// The assumption [`fmt::Display`] writes as `text`.
@@ -101,6 +119,9 @@ impl Assumption {
             }
             Self::StackPlace => "the stack lies clear of both ends of a 32-bit address space",
             Self::StackOutsideSections => "the frame lies outside the binary's loaded sections",
+            Self::OwnArguments => {
+                "no address from outside reaches the function's own stack arguments"
+            }
             Self::ExtendedArgument => "the caller extends a narrow argument",
             Self::DeclaredArguments => "the declaration takes every argument the function reads",
             Self::MeaninglessScratch => {
@@ -117,6 +138,7 @@ impl Assumption {
             Self::UnaddressedSaves => {
                 "no address computed from the frame or handed out reaches a callee-save slot"
             }
+            Self::OwnReturn => "a return goes back to the function's own caller",
             Self::UnpassedSaves => {
                 "a callee of unknown arguments takes no saved register as a stack argument"
             }
@@ -133,6 +155,11 @@ impl Assumption {
             }
             Self::FaultingDivision => "a division by zero faults",
             Self::ConstantData => "constant data is never written",
+            Self::NarrowArgument => "a callee reads no more of an argument than the call names",
+            Self::ResumedRegisters => {
+                "the code an exception return goes back to finds its registers as the original leaves them"
+            }
+            Self::UndefinedApart => "each place that reads an undefined value may find another one",
         }
     }
 }

@@ -4,7 +4,7 @@ use vlk::ir::VARIABLE_BASE;
 /// `assign` as the lifter makes it, from the instruction at `at`.
 fn step(at: u64, index: u16, value: Expr) -> Stmt {
     let mut stmt = assign(index, 64, value);
-    stmt.set_origin(Some(at));
+    stmt.at = Some(at);
     stmt
 }
 

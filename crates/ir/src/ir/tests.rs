@@ -40,7 +40,7 @@ fn fallback_outputs_use_precise_clobbers_and_primary_provenance() {
             .iter()
             .map(|output| output.register)
             .collect::<Vec<_>>(),
-        [0, 1, 32, 34]
+        [0, 1, 32, 34, 36, 38]
     );
     assert!(
         outputs

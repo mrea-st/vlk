@@ -55,7 +55,7 @@ pub fn exact_steps(ir: &FunctionIr) -> FxHashSet<(u64, u16)> {
     let mut verdicts: FxHashMap<(u64, u16), bool> = FxHashMap::default();
     for (block, contents) in ir.blocks.iter().enumerate() {
         for (position, stmt) in contents.stmts.iter().enumerate() {
-            let (Some(at), Some((register, bits))) = (stmt.origin(), step(stmt)) else {
+            let (Some(at), Some((register, bits))) = (stmt.at, step(stmt)) else {
                 continue;
             };
             let counter = Counter {
@@ -93,16 +93,21 @@ pub(crate) fn natural_loops(cfg: &Cfg) -> Vec<(usize, FxHashSet<usize>)> {
             if latches.is_empty() {
                 return None;
             }
-            let mut body: FxHashSet<usize> = std::iter::once(header).collect();
-            let mut pending = latches;
-            while let Some(block) = pending.pop() {
-                if body.insert(block) {
-                    pending.extend(cfg.predecessors[block].iter().copied());
-                }
-            }
-            Some((header, body))
+            Some((header, loop_body(cfg, header, latches)))
         })
         .collect()
+}
+
+/// The blocks of the loop that `latches` close at `header`.
+pub(crate) fn loop_body(cfg: &Cfg, header: usize, latches: Vec<usize>) -> FxHashSet<usize> {
+    let mut body = FxHashSet::from_iter([header]);
+    let mut pending = latches;
+    while let Some(block) = pending.pop() {
+        if body.insert(block) {
+            pending.extend(cfg.predecessors[block].iter().copied());
+        }
+    }
+    body
 }
 
 /// The test that ends a block, and the blocks it goes to: `taken` where the condition

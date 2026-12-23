@@ -5,8 +5,8 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use vlk_ir::ir::cfg::{self, Cfg, Dominators, UnusedStarts};
-use vlk_ir::ir::{BinOp, Block, Cond, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::cfg::{self, Cfg, Dominators, JumpEnds, UnusedStarts};
+use vlk_ir::ir::{BinOp, Block, Cond, Expr, FunctionIr, Stmt, StmtKind, semantics};
 
 /// The function with every rewrite made that reads better.
 pub(super) fn settled(ir: &FunctionIr) -> Cow<'_, FunctionIr> {
@@ -41,12 +41,19 @@ pub(super) fn settled(ir: &FunctionIr) -> Cow<'_, FunctionIr> {
     ir
 }
 
-/// Drops the blocks the rewrites left unreached, which are those not `unreached` before.
+/// Drops the blocks the rewrites left unreached: those that neither the entry leads to nor
+/// what was `unreached` before, such as the handlers of exceptions.
 fn drop_left_behind(ir: &mut FunctionIr, unreached: &FxHashSet<u64>) {
     let graph = Cfg::normal(&ir.blocks);
-    let mut reached = graph.reached().iter();
-    ir.blocks
-        .retain(|block| reached.next() == Some(&true) || unreached.contains(&block.start));
+    let kept = |block: usize| block == 0 || unreached.contains(&ir.blocks[block].start);
+    let after = graph.after((0..ir.blocks.len()).filter(|block| kept(*block)));
+    let keeps: Vec<bool> = after
+        .into_iter()
+        .enumerate()
+        .map(|(block, after)| after || kept(block))
+        .collect();
+    let mut keeps = keeps.into_iter();
+    ir.blocks.retain(|_| keeps.next() == Some(true));
 }
 
 /// The function with each branch on the outcome of a compare made on the compare.
@@ -123,14 +130,14 @@ fn compared(ir: &FunctionIr) -> Option<FunctionIr> {
 /// and such blocks nothing reaches any more dropped.
 pub(super) fn threaded(ir: &FunctionIr) -> Option<FunctionIr> {
     let index = cfg::index(&ir.blocks);
-    let end = |target: u64| cfg::end_of_jumps(&ir.blocks, &index, target);
+    let ends = JumpEnds::new(&ir.blocks, &index);
     let targets = || {
         ir.blocks
             .iter()
             .filter_map(|block| block.stmts.last())
             .flat_map(Stmt::targets)
     };
-    if targets().all(|target| end(*target) == *target) {
+    if targets().all(|target| ends.of(*target) == *target) {
         return None;
     }
     let mut threaded = ir.clone();
@@ -140,7 +147,7 @@ pub(super) fn threaded(ir: &FunctionIr) -> Option<FunctionIr> {
         .filter_map(|block| block.stmts.last_mut())
     {
         for target in last.targets_mut() {
-            *target = end(*target);
+            *target = ends.of(*target);
         }
     }
     // A block that only jumps stays while anything still falls into it or exceptions
@@ -181,8 +188,7 @@ impl Exit {
     }
 }
 
-fn exits_of(ir: &FunctionIr, index: &FxHashMap<u64, usize>) -> Vec<Exit> {
-    let end = |target: u64| cfg::end_of_jumps(&ir.blocks, index, target);
+fn exits_of(ir: &FunctionIr, ends: &JumpEnds) -> Vec<Exit> {
     ir.blocks
         .windows(2)
         .enumerate()
@@ -204,8 +210,8 @@ fn exits_of(ir: &FunctionIr, index: &FxHashMap<u64, usize>) -> Vec<Exit> {
                 width: *width,
                 lhs: lhs.clone(),
                 rhs: rhs.clone(),
-                taken: end(*target),
-                otherwise: end(pair[1].start),
+                taken: ends.of(*target),
+                otherwise: ends.of(pair[1].start),
             }),
             _ => None,
         })
@@ -220,8 +226,8 @@ fn loops(graph: &Cfg) -> super::dominance::Loops {
 
 /// The function without each test that only leads to one with the same outcome.
 fn without_repeated_tests(ir: &FunctionIr) -> Option<FunctionIr> {
-    let index = cfg::index(&ir.blocks);
-    let exits = exits_of(ir, &index);
+    let ends = JumpEnds::new(&ir.blocks, &cfg::index(&ir.blocks));
+    let exits = exits_of(ir, &ends);
     let tests: FxHashMap<u64, &Exit> = exits
         .iter()
         .filter(|exit| ir.blocks[exit.block].stmts.len() == 1)
@@ -283,7 +289,7 @@ fn merged_checks(ir: &FunctionIr) -> Option<FunctionIr> {
     let mut groups: FxHashMap<Check, Vec<usize>> = FxHashMap::default();
     let mut order = Vec::new();
     let mut going_back = FxHashSet::default();
-    for exit in exits_of(ir, &graph.index) {
+    for exit in exits_of(ir, &JumpEnds::new(&ir.blocks, &graph.index)) {
         let goes_back = [exit.taken, exit.otherwise].iter().any(|target| {
             graph
                 .index
@@ -461,7 +467,11 @@ fn stored_operand(stmts: &[Stmt], operand: &Expr) -> Expr {
         else {
             continue;
         };
-        if **mask != Expr::number(low_bytes(*width)) || stored != value.as_ref() {
+        if **mask != Expr::number(semantics::mask(u32::from(*width) * 8))
+            || stored != value.as_ref()
+            || !loads_avoid(value, addr, *width)
+            || !loads_avoid(addr, addr, *width)
+        {
             continue;
         }
         let mut read = FxHashSet::default();
@@ -495,20 +505,13 @@ fn stored_operand(stmts: &[Stmt], operand: &Expr) -> Expr {
     operand.clone()
 }
 
-fn low_bytes(width: u8) -> u64 {
-    match width {
-        8.. => u64::MAX,
-        _ => (1 << (u32::from(width) * 8)) - 1,
-    }
-}
-
 /// A compiler that knows `i == n` where a loop ends sends the exit straight to where a
 /// later `if (i != n)` would go, making that place a join only a goto reaches. Through the
 /// test again, the exit meets the other paths before it.
 fn unthreaded(ir: &FunctionIr) -> Option<FunctionIr> {
     let graph = Cfg::normal(&ir.blocks);
-    let index = &graph.index;
-    let exits = exits_of(ir, index);
+    let ends = JumpEnds::new(&ir.blocks, &graph.index);
+    let exits = exits_of(ir, &ends);
     let (tests, sources): (Vec<&Exit>, Vec<&Exit>) = exits
         .iter()
         .partition(|exit| ir.blocks[exit.block].stmts.len() == 1);
@@ -519,11 +522,11 @@ fn unthreaded(ir: &FunctionIr) -> Option<FunctionIr> {
     let mut entering: FxHashMap<u64, Vec<usize>> = FxHashMap::default();
     for (block, next) in graph.successors.iter().enumerate() {
         let start = ir.blocks[block].start;
-        if cfg::end_of_jumps(&ir.blocks, index, start) != start {
+        if ends.of(start) != start {
             continue;
         }
         for next in next {
-            let end = cfg::end_of_jumps(&ir.blocks, index, ir.blocks[*next].start);
+            let end = ends.of(ir.blocks[*next].start);
             entering.entry(end).or_default().push(block);
         }
     }
@@ -610,14 +613,6 @@ struct Shifted {
     bits: u32,
 }
 
-fn low_bits(bits: u32) -> u64 {
-    if bits >= 64 {
-        u64::MAX
-    } else {
-        (1 << bits) - 1
-    }
-}
-
 /// `expr` as a sum with a constant, where `stmts` run before it.
 fn shifted(expr: &Expr, stmts: &[Stmt], bits: u32) -> Shifted {
     let opaque = || Shifted {
@@ -629,7 +624,7 @@ fn shifted(expr: &Expr, stmts: &[Stmt], bits: u32) -> Shifted {
         let inner = shifted(lhs, stmts, bits);
         if inner.bits == bits {
             Shifted {
-                offset: inner.offset.wrapping_add(constant) & low_bits(bits),
+                offset: inner.offset.wrapping_add(constant) & semantics::mask(bits),
                 ..inner
             }
         } else {
@@ -638,7 +633,9 @@ fn shifted(expr: &Expr, stmts: &[Stmt], bits: u32) -> Shifted {
     };
     match expr {
         Expr::Bin { op, lhs, rhs, .. } => match (op, rhs.as_ref()) {
-            (BinOp::And, Expr::Const(mask, _)) if *mask & low_bits(bits) == low_bits(bits) => {
+            (BinOp::And, Expr::Const(mask, _))
+                if *mask & semantics::mask(bits) == semantics::mask(bits) =>
+            {
                 shifted(lhs, stmts, bits)
             }
             (BinOp::And, Expr::Const(mask @ (0xff | 0xffff | 0xffff_ffff), _)) => {
@@ -863,6 +860,7 @@ fn with_shared_lines_made_again(ir: &FunctionIr, done: &mut FxHashSet<u64>) -> O
             highest[above] = highest[above].min(highest[*block]);
         }
     }
+    let ends = JumpEnds::new(&ir.blocks, &graph.index);
     let mut copied: Vec<(Vec<usize>, Vec<usize>)> = Vec::new();
     // What the lines made again go on to waits until all ways there are known.
     let mut later = FxHashSet::default();
@@ -889,7 +887,7 @@ fn with_shared_lines_made_again(ir: &FunctionIr, done: &mut FxHashSet<u64>) -> O
         let mut goes_on = None;
         let lines = match (leaving, graph.successors[shared].as_slice()) {
             (None, [next]) => {
-                let next = cfg::end_of_jumps(&ir.blocks, &graph.index, ir.blocks[*next].start);
+                let next = ends.of(ir.blocks[*next].start);
                 let Some(next) = graph.index.get(&next) else {
                     continue;
                 };
@@ -1029,6 +1027,7 @@ fn made_again(ir: &FunctionIr, copied: Vec<(Vec<usize>, Vec<usize>)>) -> Option<
 fn without_range_checks(ir: &FunctionIr) -> Option<FunctionIr> {
     let graph = Cfg::of(ir);
     let index = &graph.index;
+    let ends = JumpEnds::new(&ir.blocks, index);
     let mut rewritten: Option<FunctionIr> = None;
     let mut dropped = FxHashSet::default();
     for (block, pair) in ir.blocks.windows(2).enumerate() {
@@ -1051,7 +1050,7 @@ fn without_range_checks(ir: &FunctionIr) -> Option<FunctionIr> {
             continue;
         };
         let following = pair[1].start;
-        let bound = bound & low_bits(u32::from(*tested));
+        let bound = bound & semantics::mask(u32::from(*tested));
         let (last, inside, outside) = match cond {
             Cond::Hi => (Some(bound), following, *target),
             Cond::Ls => (Some(bound), *target, following),
@@ -1086,17 +1085,16 @@ fn without_range_checks(ir: &FunctionIr) -> Option<FunctionIr> {
         if tested.base != switched.base || tested.bits != switched.bits {
             continue;
         }
-        let low = low_bits(tested.bits);
+        let low = semantics::mask(tested.bits);
         let first = switched.offset.wrapping_sub(tested.offset);
         let cases: Vec<(i64, u64)> = cases
             .iter()
             .copied()
             .filter(|(value, _)| (*value as u64).wrapping_sub(first) & low <= last)
             .collect();
-        let end = |target: u64| cfg::end_of_jumps(&ir.blocks, index, target);
         let listed: FxHashSet<u64> = cases.iter().map(|(value, _)| *value as u64 & low).collect();
         let complete = last.checked_add(1) == Some(listed.len() as u64);
-        if !complete && default.map(end) != Some(end(outside)) {
+        if !complete && default.map(|default| ends.of(default)) != Some(ends.of(outside)) {
             continue;
         }
         let rewritten = rewritten.get_or_insert_with(|| ir.clone());

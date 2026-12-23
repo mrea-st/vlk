@@ -268,13 +268,16 @@ static int vlk_image_page(uintptr_t page, int *read_only) {
 static void vlk_pointee(const char *tag, uint64_t place, uint64_t value) {
     Dl_info info;
     if (value == 0 || !dladdr((const void *)(uintptr_t)value, &info) ||
-        info.dli_fbase != vlk_program_base) {
+        info.dli_fbase != vlk_program_base || !vlk_readable((uintptr_t)value)) {
         return;
     }
     vlk_text(tag);
     vlk_hex(place);
     vlk_text(" ");
     for (int at = 0; at < 64; at++) {
+        if ((value + at) % vlk_page_size == 0 && !vlk_readable((uintptr_t)value + at)) {
+            break;
+        }
         uint8_t byte = ((const volatile uint8_t *)(uintptr_t)value)[at];
         vlk_byte(byte);
         if (byte == 0) {

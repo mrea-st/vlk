@@ -127,63 +127,63 @@ fn mask(value: &ValueAbi, piece: &AbiPiece, from_top: bool) -> u64 {
     mask
 }
 
+/// Whether `value` is a scalar of 16 bytes passed in memory, or as its two halves in
+/// registers of one kind, of which a parameter may have those no register is left for on
+/// the stack.
+fn wide_scalar(value: &ValueAbi, returned: bool) -> bool {
+    if value.size != 16
+        || value.alignment != 16
+        || !matches!(value.defined_bits.as_slice(), [(0, 128)])
+    {
+        return false;
+    }
+    let Passing::Direct(pieces) = &value.passing else {
+        return true;
+    };
+    let mut end = 0;
+    for piece in pieces {
+        let placed = match piece.location {
+            AbiLocation::Register(_) => {
+                piece.bytes == 8
+                    && matches!(
+                        piece.class,
+                        Some(RegisterClass::Integer | RegisterClass::Simd)
+                    )
+                    && piece.class == pieces[0].class
+            }
+            AbiLocation::Stack(_) => !returned && piece.class.is_none() && piece.copy.is_none(),
+        };
+        if !placed || piece.low != 0 || piece.object_offset != end {
+            return false;
+        }
+        end += piece.bytes;
+    }
+    end == 16 && (pieces.len() == 1 || pieces[0].location != pieces[1].location)
+}
+
 fn logical_type(ty: &CType, value: &ValueAbi, returned: bool) -> Option<CType> {
     if value.aggregate {
         return Some(ty.clone());
     }
-    let wide_signed = match ty {
-        CType::Int { bytes: 16, signed } => Some(*signed),
+    let integer = |signed| {
+        let name = if signed {
+            "__int128"
+        } else {
+            "unsigned __int128"
+        };
+        CType::Named(name.to_owned())
+    };
+    let wide = match ty {
+        CType::Int { bytes: 16, signed } => Some(integer(*signed)),
         CType::Named(name) => match name.split_whitespace().collect::<Vec<_>>().as_slice() {
-            ["__int128"] | ["signed", "__int128"] | ["__int128", "signed"] => Some(true),
-            ["unsigned", "__int128"] | ["__int128", "unsigned"] => Some(false),
-            _ => None,
+            ["__int128"] | ["signed", "__int128"] | ["__int128", "signed"] => Some(integer(true)),
+            ["unsigned", "__int128"] | ["__int128", "unsigned"] => Some(integer(false)),
+            _ => ty.is_quad().then(CType::quad),
         },
         _ => None,
     };
-    if value.size > 8 || wide_signed.is_some() {
-        let Some(signed) = wide_signed else {
-            return None;
-        };
-        if value.size != 16
-            || value.alignment != 16
-            || !matches!(value.defined_bits.as_slice(), [(0, 128)])
-        {
-            return None;
-        }
-        let Passing::Direct(pieces) = &value.passing else {
-            return None;
-        };
-        let registers = pieces.len() == 2
-            && pieces[0].location != pieces[1].location
-            && pieces.iter().enumerate().all(|(index, piece)| {
-                matches!(piece.location, AbiLocation::Register(_))
-                    && piece.class == Some(RegisterClass::Integer)
-                    && piece.object_offset == index as u64 * 8
-                    && piece.bytes == 8
-            });
-        let stack = !returned
-            && matches!(
-                pieces.as_slice(),
-                [AbiPiece {
-                    low: 0,
-                    copy: None,
-                    location: AbiLocation::Stack(_),
-                    object_offset: 0,
-                    bytes: 16,
-                    class: None,
-                }]
-            );
-        if !registers && !stack {
-            return None;
-        }
-        return Some(CType::Named(
-            if signed {
-                "__int128"
-            } else {
-                "unsigned __int128"
-            }
-            .to_owned(),
-        ));
+    if value.size > 8 || wide.is_some() {
+        return wide.filter(|_| wide_scalar(value, returned));
     }
     if ty
         .integer()
@@ -340,7 +340,7 @@ fn held_float(
     }
     let (path, precision) = if value.aggregate {
         let leaf = crate::analysis::layouts::leaves(&ir.members, ty, &value.defined_bits)?
-            .into_iter()
+            .take_while(|leaf| leaf.offset <= piece.object_offset)
             .find(|leaf| leaf.offset == piece.object_offset)?;
         (format!(".{}", leaf.path), leaf.ty.precision()?)
     } else {
@@ -493,19 +493,12 @@ fn returned_object(ir: &mut FunctionIr) -> Option<Plan> {
         .iter()
         .find(|structure| structure.name == tag)
         .and_then(|structure| {
-            let pointer = u64::from(vlk_arch::arch::pointer_bytes(ir.isa));
+            let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
             structure.size.or_else(|| {
                 let ends: Option<Vec<u64>> = structure
                     .fields
                     .iter()
-                    .map(|(offset, ty)| {
-                        let size = if ty.is_pointer() {
-                            pointer
-                        } else {
-                            u64::from(CType::pointer_to(ty.clone()).pointee_size()?)
-                        };
-                        offset.checked_add(size)
-                    })
+                    .map(|(offset, ty)| offset.checked_add(u64::from(ty.size(pointer)?)))
                     .collect();
                 ends?.into_iter().max()
             })
@@ -698,9 +691,8 @@ fn result_object(
     Some(result)
 }
 
-/// Lets a capture read as its parameter directly where it holds the whole
-/// 64-bit value, the body never writes its register, and the parameter is
-/// not volatile.
+/// Lets a capture read as its parameter or the member it holds where the body never writes
+/// its register: neither changes, so that is what the register holds at every read.
 fn mark_direct_captures(ir: &FunctionIr, plan: &mut Plan) {
     let writes: FxHashSet<_> = ir
         .blocks
@@ -708,20 +700,49 @@ fn mark_direct_captures(ir: &FunctionIr, plan: &mut Plan) {
         .flat_map(|block| &block.stmts)
         .flat_map(vlk_ir::ir::visit::statement_writes)
         .collect();
+    let word = if plan.words { 4 } else { 8 };
     for capture in &mut plan.captures {
-        if writes.contains(&capture.register)
-            || capture.field.is_some()
-            || capture.piece.bytes != 8
-            || capture.ty != CType::U64
-        {
+        let parameter = &plan.params[capture.parameter].1;
+        let Some(ty) = held_type(capture, parameter, word, plan.big_endian) else {
+            continue;
+        };
+        // The entry alone sets a member's variable.
+        let written = capture.field.is_none() && writes.contains(&capture.register);
+        if written || parameter.is_volatile() || ty.is_volatile() {
             continue;
         }
-        let ty = &plan.params[capture.parameter].1;
-        if ty.is_volatile() || capture.parts.iter().any(|member| member.ty.is_volatile()) {
-            continue;
+        capture.ty = ty.unqualified();
+        capture.direct = true;
+    }
+}
+
+/// The type of the parameter, or of the one member of it, that the lowest bits of the
+/// register are.
+fn held_type(capture: &Capture, parameter: &CType, word: u64, big_endian: bool) -> Option<CType> {
+    if let Some(member) = &capture.field {
+        return Some(member.ty.clone());
+    }
+    let piece = &capture.piece;
+    match capture.parts.as_slice() {
+        [member] => {
+            let lowest = !big_endian || piece.start(word, true) + member.width == word;
+            let integer = member.ty.integer().is_some() && lowest;
+            (member.width == piece.bytes && (integer || member.ty == capture.ty))
+                .then(|| member.ty.clone())
         }
-        capture.direct = (capture.piece.object_offset == 0 && ty.integer() == Some((64, false)))
-            || matches!(capture.parts.as_slice(), [member] if member.ty.integer() == Some((64, false)));
+        [] if capture.float.is_none() => {
+            let (bits, signed) = parameter.integer()?;
+            let extended = capture
+                .extension
+                .is_none_or(|by| (u32::from(by.bits), by.signed) == (bits, signed));
+            (matches!(bits, 8 | 16 | 32 | 64)
+                && !parameter.is_bool()
+                && piece.object_offset == 0
+                && piece.bytes == u64::from(bits / 8)
+                && extended)
+                .then(|| parameter.clone())
+        }
+        _ => None,
     }
 }
 

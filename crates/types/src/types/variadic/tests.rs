@@ -3,12 +3,13 @@ use crate::types::abi::{LayoutKind, TypeLayout};
 use crate::types::{Abi, AbiLocation, Convention, Passing, Precision};
 use vlk_base::target::Format;
 
-const CONVENTIONS: [Convention; 13] = [
+const CONVENTIONS: [Convention; 14] = [
     Convention::SysV,
     Convention::Win64,
     Convention::Cdecl,
     Convention::Aapcs64,
     Convention::AppleArm64,
+    Convention::WindowsArm64,
     Convention::Aapcs32,
     Convention::Lp64,
     Convention::Ilp32,

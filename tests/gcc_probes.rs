@@ -175,7 +175,7 @@ fn compare(target: &Target, object: &Path) -> Vec<String> {
     functions.sort_unstable();
     let addresses: Vec<u64> = functions.iter().map(|(address, _)| *address).collect();
     let printed = binary
-        .decompile_program(&addresses, None)
+        .decompile_many(&addresses, None)
         .expect("the functions are printed");
     let mut wrong = Vec::new();
     let mut left_out = Vec::new();

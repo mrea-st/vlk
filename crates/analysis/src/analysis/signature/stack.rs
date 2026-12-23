@@ -19,8 +19,11 @@ pub(super) struct StackFrame {
     /// The arguments an x87 load reads as an extended value, by the offset
     /// of their significand.
     pub(super) extended: Vec<i64>,
+    /// The body reads past the slots that are followed, so its arguments are not known.
+    pub(super) unknown: bool,
 }
 
+/// The slots followed: an offset in the code would else decide how many there are.
 const STACK_SLOTS: usize = 64;
 
 type Written = [u8; STACK_SLOTS];
@@ -43,6 +46,7 @@ struct FrameUses {
     handed: Vec<i64>,
     pointees: FxHashMap<i64, u8>,
     extended: std::collections::BTreeSet<i64>,
+    beyond: bool,
 }
 
 /// Arguments are loads from the caller's frame up to the last one read. Under Go's
@@ -70,6 +74,7 @@ pub(super) fn stack_arguments(
             Convention::Aapcs32
                 | Convention::Aapcs64
                 | Convention::AppleArm64
+                | Convention::WindowsArm64
                 | Convention::Lp64
                 | Convention::Ilp32
                 | Convention::O32
@@ -81,7 +86,7 @@ pub(super) fn stack_arguments(
         ),
     };
     let cfg = Cfg::open(blocks, landing_pads);
-    let rules = Rules::new(isa, convention, None);
+    let rules = Rules::new(isa, convention, convention.entry_alignment());
     let frame = Frame::new(blocks, &cfg, rules);
     let mut stores: FxHashMap<Place, std::ops::Range<i64>> = FxHashMap::default();
     frame.visit(blocks, |state, at, stmt| {
@@ -197,6 +202,10 @@ impl CallerFrame {
                 _ => None,
             };
             for &(addr, width) in &loads {
+                uses.beyond |= state
+                    .stack(addr)
+                    .and_then(|at| at.checked_add(i64::from(width)))
+                    .is_some_and(|end| end > self.start + 8 * STACK_SLOTS as i64);
                 let Some(at) = self.located(addr, &state) else {
                     continue;
                 };
@@ -292,6 +301,12 @@ impl CallerFrame {
     }
 
     fn arguments_and_results(&self, uses: &FrameUses, result_limit: usize) -> StackFrame {
+        if uses.beyond {
+            return StackFrame {
+                unknown: true,
+                ..StackFrame::default()
+            };
+        }
         let last = uses.last;
         // A result follows every argument read. An address handed on may be
         // that of the arguments, unless some argument is read before it.
@@ -339,6 +354,7 @@ impl CallerFrame {
             widths,
             pointees,
             results,
+            unknown: false,
         }
     }
 }

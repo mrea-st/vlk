@@ -319,6 +319,12 @@ impl Memory {
                 MayWrite::Bytes(addr, width) => {
                     let place = self.place(addr, width, &mut site);
                     held.retain(|other, _| self.apart(*other, place));
+                    return Some(Write {
+                        block,
+                        position,
+                        place,
+                        constant: None,
+                    });
                 }
                 MayWrite::Anything => held.clear(),
                 MayWrite::Nothing => {}
@@ -471,13 +477,14 @@ impl Memory {
     }
 
     /// The constant that `value` was read from a frame slot as: the only write to the slot,
-    /// on every path to the read. A register's spill is such a slot, and no address of it
-    /// is handed out though those of other slots are.
-    pub fn spilled(&self, ssa: &Ssa, value: u16) -> Option<u64> {
+    /// on every path to the read, where the slot ends below `given`, the lowest address in
+    /// the frame that anything else may write from.
+    pub fn spilled(&self, ssa: &Ssa, value: u16, given: impl Fn() -> i64) -> Option<u64> {
         let read = self.reads.get(&value)?;
         if !self.framed(read.place) {
             return None;
         }
+        let start = sign_extend(read.place.offset, self.bits);
         let mut writes = self.writes.iter().filter(|write| {
             write.place.base == read.place.base && !self.apart(write.place, read.place)
         });
@@ -492,6 +499,7 @@ impl Memory {
         write
             .constant
             .filter(|_| before && write.place == read.place)
+            .filter(|_| start.saturating_add(i64::from(read.place.width)) <= given())
     }
 }
 
@@ -499,7 +507,7 @@ impl Memory {
 fn low(value: &Expr, width: u8) -> Option<Expr> {
     let bits = u32::from(width) * 8;
     match value {
-        Expr::Const(value, _) => Some(Expr::number(value & mask(bits.min(64)))),
+        Expr::Const(..) => Some(value.clone().low(bits.min(64) as u8)),
         Expr::Reg { index, width } => Some(Expr::reg(*index, (*width).min(bits.min(64) as u8))),
         Expr::Bin {
             op: BinOp::And,

@@ -78,7 +78,7 @@ fn crackme_fixture_functions_compile(name: &str, flags: &[&str]) {
             .map(|function| function.addr)
             .collect();
         let units: Vec<_> = binary
-            .decompile_program(&defined, None)
+            .decompile_many(&defined, None)
             .expect("program decompiles")
             .into_iter()
             .map(|unit| unit.expect("function decompiles"))

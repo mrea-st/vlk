@@ -2,6 +2,7 @@ use super::decode::{
     Alu, Branch, Compare, Extreme, FloatChoice, FloatFormat, FloatOp, FloatTest, Hint, Instruction,
     Op, Rounding, Trap,
 };
+use crate::lift::hex;
 use vlk_arch::arch::{mips32, mips64};
 
 pub(crate) fn register_name(register: u8, wide: bool) -> &'static str {
@@ -15,14 +16,6 @@ fn precision(double: bool) -> char {
 
 fn f(register: i64) -> String {
     format!("$f{}", register & 31)
-}
-
-fn hex(value: i64) -> String {
-    if value < 0 {
-        format!("-0x{:x}", value.unsigned_abs())
-    } else {
-        format!("0x{value:x}")
-    }
 }
 
 pub fn target(instruction: &Instruction, pc: u64) -> Option<u64> {
@@ -365,7 +358,7 @@ pub fn text(instruction: &Instruction, pc: u64) -> String {
                 _ => format!("{name} {}, {}", f(imm), f(rd.into())),
             }
         }
-        Op::FloatToWord { rounding, double } => {
+        Op::FloatToWord { rounding, double } | Op::FloatToLong { rounding, double } => {
             let name = match rounding {
                 Rounding::Nearest => "round",
                 Rounding::Zero => "trunc",
@@ -373,23 +366,13 @@ pub fn text(instruction: &Instruction, pc: u64) -> String {
                 Rounding::Down => "floor",
                 Rounding::Current => "cvt",
             };
-            format!(
-                "{name}.w.{} {}, {}",
-                precision(double),
-                f(imm),
-                f(rd.into())
-            )
-        }
-        Op::FloatToLong { rounding, double } => {
-            let name = match rounding {
-                Rounding::Nearest => "round",
-                Rounding::Zero => "trunc",
-                Rounding::Up => "ceil",
-                Rounding::Down => "floor",
-                Rounding::Current => "cvt",
+            let to = if matches!(op, Op::FloatToLong { .. }) {
+                'l'
+            } else {
+                'w'
             };
             format!(
-                "{name}.l.{} {}, {}",
+                "{name}.{to}.{} {}, {}",
                 precision(double),
                 f(imm),
                 f(rd.into())

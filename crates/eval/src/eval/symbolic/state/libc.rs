@@ -143,24 +143,7 @@ impl State {
             }
         }
         for (index, name) in ["stdin", "stdout", "stderr"].into_iter().enumerate() {
-            let imports: Vec<u64> = binary
-                .image()
-                .imports
-                .iter()
-                .filter(|(_, symbol)| {
-                    symbol.trim_start_matches('_').split('@').next() == Some(name)
-                })
-                .map(|(&slot, _)| slot)
-                .collect();
-            let objects: Vec<u64> = binary
-                .image()
-                .data_symbols
-                .iter()
-                .filter(|(_, symbol)| {
-                    symbol.trim_start_matches('_').split('@').next() == Some(name)
-                })
-                .map(|(&slot, _)| slot)
-                .collect();
+            let (imports, objects) = crate::eval::stdio::places(binary.image(), name);
             if imports.is_empty() && objects.is_empty() {
                 continue;
             }

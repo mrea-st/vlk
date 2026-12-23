@@ -172,17 +172,18 @@ fn indirect_jumps(
     }) {
         return None;
     }
-    let size = function.size.unwrap_or(super::UNKNOWN_SIZE);
+    let size = super::size_of(program.image(), function);
     let targets: rustc_hash::FxHashSet<u64> =
         lifted.blocks.iter().map(|block| block.start).collect();
     let Ok(raw) = crate::lift::lift(program, function.addr, size, &targets) else {
         return None;
     };
     let extent = function.addr..function.addr.saturating_add(size);
-    let tables = super::jump_table::recover(&raw, program, extent)
-        .into_iter()
-        .map(|table| table.table)
-        .collect();
+    let tables =
+        super::jump_table::recover(&raw, program, extent, &rustc_hash::FxHashSet::default())
+            .into_iter()
+            .map(|table| table.table)
+            .collect();
     let mut indirect = lifted.clone();
     for block in &mut indirect.blocks {
         if !matches!(
@@ -336,64 +337,52 @@ fn check(fixture: &Path, program: &vlk_program::program::Program, function: &Fun
     result
 }
 
-/// The bytes of constant data that `ir` reads at fixed addresses once its
-/// constants propagate, as words: the passes fold such reads to the values
-/// the image holds, and the runs before them read the same bytes.
+/// The fixed memory that `ir` reads at fixed addresses once its constants propagate, through
+/// the frame too, as words: the passes fold such reads to the values the image holds, and
+/// the runs before them read the same bytes. An address may itself come from fixed memory.
 fn constant_reads(
     program: &vlk_program::program::Program,
     ir: &vlk_ir::ir::FunctionIr,
 ) -> Vec<(u64, u64)> {
     use vlk_ir::ir::Expr;
-    fn loads(expr: &Expr, found: &mut Vec<(u64, u8)>) {
+    fn loads(expr: &Expr, image: &vlk_loader::loader::Image, found: &mut Vec<(u64, u8)>) {
         if let Expr::Load { addr, width, .. } = expr
             && let Expr::Const(address, _) = addr.as_ref()
+            && super::constant_data::fixed_load(image, addr, *width, false).is_some()
         {
             found.push((*address, *width));
         }
         for child in vlk_ir::ir::visit::children(expr) {
-            loads(child, found);
+            loads(child, image, found);
         }
     }
     let image = program.image();
-    if image.constant_sections.is_empty() && image.literal_sections.is_empty() {
-        return Vec::new();
-    }
     let mut propagated = ir.clone();
-    crate::ssa::ranges::simplify(&mut propagated);
-    let mut found = Vec::new();
-    for stmt in propagated.blocks.iter().flat_map(|block| &block.stmts) {
-        for operand in stmt.operands() {
-            loads(operand, &mut found);
-        }
-    }
-    let big_endian = image.byte_order() == Some(object::Endianness::Big);
     let mut words = Vec::new();
-    for (address, width) in found {
-        if super::constant_data::constant(image, address, width).is_none() {
-            continue;
+    loop {
+        // i386 code pushes and pops the address it finds its table from.
+        crate::passes::memory::forward_stored_values(&mut propagated);
+        crate::ssa::ranges::simplify(&mut propagated);
+        let mut found = Vec::new();
+        for stmt in propagated.blocks.iter().flat_map(|block| &block.stmts) {
+            for operand in stmt.operands() {
+                loads(operand, image, &mut found);
+            }
         }
-        let end = address.saturating_add(u64::from(width));
-        // The word ends with the read when the data ends before eight bytes.
-        let start = [address, end.saturating_sub(8)]
-            .into_iter()
-            .find(|start| image.read_vaddr(*start, 8).is_some());
-        let Some(start) = start else {
-            continue;
-        };
-        let Some(bytes) = image.read_vaddr(start, 8) else {
-            continue;
-        };
-        let word: [u8; 8] = bytes.try_into().expect("8 bytes");
-        words.push((
-            start,
-            if big_endian {
-                u64::from_be_bytes(word)
-            } else {
-                u64::from_le_bytes(word)
-            },
-        ));
+        if found.is_empty() {
+            return words;
+        }
+        for (address, width) in found {
+            let end = address.saturating_add(u64::from(width));
+            // The word ends with the read when the data ends before eight bytes.
+            words.extend(
+                [address, end.saturating_sub(8)]
+                    .into_iter()
+                    .find_map(|start| Some((start, image.value(image.read_vaddr(start, 8)?)))),
+            );
+        }
+        super::fold_constant_data(&mut propagated, image);
     }
-    words
 }
 
 fn collect(dir: &Path, relative: &Path, found: &mut Vec<PathBuf>) {

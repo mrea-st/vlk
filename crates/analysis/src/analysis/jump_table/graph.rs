@@ -1,7 +1,9 @@
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::cell::OnceCell;
 use std::collections::BTreeSet;
 
 use vlk_ir::ir::cfg::Cfg;
+use vlk_ir::ir::frame::{Base, Frame, Rules, State};
 use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::{BinOp, Block, Expr, FunctionIr, MachineInstruction, RegRef, Stmt, StmtKind};
 use vlk_loader::loader::Image;
@@ -19,8 +21,8 @@ const OWN: usize = 2;
 const WAY_IN_START: u64 = u64::MAX;
 pub(super) const ANYWHERE_START: u64 = u64::MAX - 1;
 
-/// Where the jumps found to go through tables go, by the start of their blocks;
-/// `ANYWHERE_START` among them where the table may have more entries.
+/// Where jumps go as far as is known, by the start of their blocks; `ANYWHERE_START` among
+/// them where they may go elsewhere too.
 pub(super) type Known = FxHashMap<u64, BTreeSet<u64>>;
 
 /// A function's blocks with every jump through a register going where it may, and the SSA
@@ -32,6 +34,8 @@ pub(super) struct Graph {
     /// The statements kept of each block, by where they are in it.
     kept: Vec<Vec<usize>>,
     definitions: FxHashMap<u16, Definition>,
+    /// The lowest address in the frame given away, once asked for.
+    given: OnceCell<i64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -54,7 +58,11 @@ fn anywhere_known() -> Expr {
     }
 }
 
+/// A jump to one of `targets`, or anywhere where that is among them.
 fn leading_to(index: Expr, targets: impl IntoIterator<Item = u64>) -> Stmt {
+    let (anywhere, targets): (Vec<u64>, Vec<u64>) = targets
+        .into_iter()
+        .partition(|target| *target == ANYWHERE_START);
     Stmt {
         at: None,
         kind: StmtKind::Switch {
@@ -64,7 +72,7 @@ fn leading_to(index: Expr, targets: impl IntoIterator<Item = u64>) -> Stmt {
                 .into_iter()
                 .map(|target| (target as i64, target))
                 .collect(),
-            default: None,
+            default: anywhere.first().copied(),
             open: false,
         },
     }
@@ -92,25 +100,9 @@ fn connected(image: &Image, blocks: &[Block], known: &Known, bits: u32) -> Vec<B
             continue;
         };
         let index = Expr::bin(BinOp::And, target.clone(), Expr::number(mask(bits)));
-        let jump = match known.get(&block.start) {
-            Some(targets) => {
-                open |= targets.contains(&ANYWHERE_START);
-                leading_to(index, targets.iter().copied())
-            }
-            None => {
-                open = true;
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Switch {
-                        width: 64,
-                        index,
-                        cases: Vec::new(),
-                        default: Some(ANYWHERE_START),
-                        open: false,
-                    },
-                }
-            }
-        };
+        let targets = known.get(&block.start).into_iter().flatten().copied();
+        open |= targets.clone().any(|target| target == ANYWHERE_START);
+        let jump = leading_to(index, targets);
         block.stmts.pop();
         block.stmts.push(jump);
     }
@@ -199,6 +191,61 @@ fn slice(blocks: &[Block], jumps: &[usize]) -> (Vec<Block>, Vec<Vec<usize>>) {
         .unzip()
 }
 
+/// The lowest address in the frame of the function `blocks` are of that a register holds,
+/// besides those that count its frame, or that is stored or given to a callee. A callee may
+/// write from the address of an object on, whose end nothing tells.
+fn lowest_given(ir: &FunctionIr, blocks: &[Block]) -> i64 {
+    /// The lowest address in the frame that `expr` is or is computed from.
+    fn lowest(state: &State, expr: &Expr) -> i64 {
+        match state.value(expr).in_frame() {
+            Some(at) if at.base == Base::Stack => at.offset,
+            Some(_) => i64::MIN,
+            None if matches!(expr, Expr::Load { .. }) => i64::MAX,
+            None => vlk_ir::ir::visit::children(expr)
+                .into_iter()
+                .map(|child| lowest(state, child))
+                .min()
+                .unwrap_or(i64::MAX),
+        }
+    }
+    let counts = [
+        vlk_arch::arch::stack_pointer(ir.isa),
+        vlk_arch::arch::frame_pointer(ir.isa),
+    ];
+    let mut given = i64::MAX;
+    let frame = Frame::new(blocks, &Cfg::normal(blocks), Rules::of(ir));
+    frame.visit(blocks, |state, _, stmt| {
+        let held = |register: u16| lowest(state, &Expr::reg(register, 64));
+        let mut give = |address: i64| given = given.min(address);
+        match &stmt.kind {
+            StmtKind::Assign { dest, value } => {
+                if counts.contains(&dest.index) {
+                    // A frame counted from an unknown place holds addresses not known here.
+                    if state.value(value).in_frame().is_none() && dest.index == counts[0] {
+                        give(i64::MIN);
+                    }
+                } else {
+                    give(lowest(state, value));
+                }
+            }
+            StmtKind::Store { value, .. } => give(lowest(state, value)),
+            StmtKind::Call(_) | StmtKind::Machine { .. } | StmtKind::Unsupported { .. } => {
+                let through = usize::from(stmt.plain_machine_memory().is_some());
+                for operand in stmt.operands().into_iter().skip(through) {
+                    give(lowest(state, operand));
+                }
+                for register in stmt.unnamed_call_reads() {
+                    if register != counts[0] {
+                        give(held(register));
+                    }
+                }
+            }
+            _ => {}
+        }
+    });
+    given
+}
+
 /// What of `stmt` is needed where the registers in `live` are read after it; `live`
 /// becomes those read before it.
 fn needed(stmt: &Stmt, live: &mut FxHashSet<u16>) -> Option<Stmt> {
@@ -241,7 +288,7 @@ fn needed(stmt: &Stmt, live: &mut FxHashSet<u16>) -> Option<Stmt> {
 impl Graph {
     /// None when the function has more values than SSA form can name.
     pub fn new(image: &Image, blocks: &[Block], known: &Known) -> Option<Self> {
-        let bits = u32::from(vlk_arch::arch::pointer_bytes(image.isa)) * 8;
+        let bits = u32::from(vlk_arch::arch::pointer_bits(image.isa));
         let blocks = connected(image, blocks, known, bits);
         let jumps: Vec<usize> = (OWN..blocks.len())
             .filter(|block| {
@@ -284,7 +331,19 @@ impl Graph {
             memory,
             kept,
             definitions,
+            given: OnceCell::new(),
         })
+    }
+
+    /// The constant a frame slot held where `value` was read from it, when nothing but the
+    /// store of it may have written there.
+    pub fn spilled(&self, value: u16) -> Option<u64> {
+        let given = || {
+            *self
+                .given
+                .get_or_init(|| lowest_given(&self.ssa.ir, &self.blocks))
+        };
+        self.memory.spilled(&self.ssa, value, given)
     }
 
     /// The jumps through a register: each by its block here and in the function, with the

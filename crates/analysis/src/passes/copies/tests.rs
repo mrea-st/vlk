@@ -59,8 +59,6 @@ enum Folds {
     Yes,
     /// The same, and the consumer then reads exactly this.
     To(Expr),
-    /// The substitution would change the consumer, which stays as it was.
-    No,
     /// Either way, as long as the result is the same.
     Either,
 }
@@ -143,7 +141,11 @@ fn a_folded_copy_reads_as_the_assigned_register_did() {
             all,
             stack,
             vec![0],
-            Folds::No,
+            Folds::To(Expr::bin(
+                BinOp::Add,
+                Expr::reg(7, 32),
+                Expr::bin(BinOp::And, Expr::reg(7, 32), Expr::number(0xffff)),
+            )),
         ),
         (
             "the sum of two words".into(),
@@ -183,7 +185,7 @@ fn a_folded_copy_reads_as_the_assigned_register_did() {
             &[inline_local_copies as Pass],
             stack,
             vec![0x1234],
-            Folds::No,
+            Folds::Yes,
         ),
     ];
     for op in [BinOp::Sar, BinOp::DivS, BinOp::ModS] {
@@ -318,7 +320,6 @@ fn a_folded_copy_reads_as_the_assigned_register_did() {
                     "{name}: {}",
                     after.render()
                 ),
-                Folds::No => assert_eq!(after.render(), before.render(), "{name}"),
                 Folds::Either => {}
             }
             for word in &words {
@@ -904,5 +905,48 @@ fn an_offset_moves_into_each_address_it_starts() {
         );
         copy_propagate(&mut ir);
         assert_eq!(ir.blocks[0].stmts.len() == 1, moves, "{}", ir.render());
+    }
+}
+
+#[test]
+fn a_division_that_may_fault_stays_before_what_is_seen_outside() {
+    let (x, y, quotient) = (VARIABLE_BASE, VARIABLE_BASE + 1, VARIABLE_BASE + 2);
+    let store = |addr| Stmt::store(addr, Expr::number(1), 8);
+    let outside = || store(Expr::reg(7, 64));
+    let read = Stmt::assign(
+        RegRef::new(VARIABLE_BASE + 3, 64),
+        Expr::load(Expr::reg(7, 64), 8),
+    );
+    let call = Stmt {
+        at: None,
+        kind: StmtKind::Call(Call {
+            args: Some(Vec::new()),
+            ..Call::to(0x1000, Convention::SysV)
+        }),
+    };
+    let frame = store(vlk_ir::ir::memory::address(4, -8));
+    for (isa, divisor, between, moves) in [
+        (Isa::X86_64, Expr::reg(y, 64), outside(), false),
+        (Isa::X86_64, Expr::reg(y, 64), call, false),
+        (Isa::X86_64, Expr::reg(y, 64), read, false),
+        (Isa::X86_64, Expr::reg(y, 64), frame, true),
+        (Isa::X86_64, Expr::number(10), outside(), true),
+        // The processor gives a quotient for every divisor.
+        (Isa::AArch64, Expr::reg(y, 64), outside(), true),
+    ] {
+        let mut ir = FunctionIr::single_block(
+            isa,
+            vec![
+                Stmt::assign(
+                    RegRef::new(quotient, 64),
+                    Expr::bin(BinOp::DivU, Expr::reg(x, 64), divisor),
+                ),
+                between.clone(),
+                returns(Expr::reg(quotient, 64)),
+            ],
+        );
+        inline_local_copies(&mut ir);
+        let first = &ir.blocks[0].stmts[0];
+        assert_eq!(*first == between, moves, "{}", ir.render());
     }
 }

@@ -1,7 +1,8 @@
 //! Calls under the 64-bit conventions of functions declared to return a
-//! structure, a union or a 16-byte integer: the call passes the words of
-//! each argument in the order of the declaration, after the address of a
-//! result returned in memory, and leaves the registers of the result.
+//! structure or a union, or to take or return a scalar of 16 bytes: the call
+//! passes the words of each argument in the order of the declaration, after
+//! the address of a result returned in memory, and leaves the registers of
+//! the result.
 
 use vlk_ir::ir::{BinOp, Call, CallOutput, Expr, RegRef, Stmt, StmtKind};
 use vlk_loader::loader::Image;
@@ -29,7 +30,6 @@ pub(super) fn call(program: &Program, stmt: &mut Stmt) {
         return;
     };
     let Ok(abi) = &signature.abi else { return };
-    let Some(result) = &abi.result else { return };
     let mut values = Vec::new();
     for argument in &abi.arguments {
         let passed: Option<Vec<Expr>> = match &argument.passing {
@@ -44,18 +44,19 @@ pub(super) fn call(program: &Program, stmt: &mut Stmt) {
         let Some(passed) = passed else { return };
         values.extend(passed);
     }
-    let returned: Vec<u16> = match &result.passing {
-        Passing::Direct(pieces) => pieces
+    let returned: Vec<u16> = match abi.result.as_ref().map(|result| &result.passing) {
+        None => Vec::new(),
+        Some(Passing::Direct(pieces)) => pieces
             .iter()
             .filter_map(|piece| match piece.location {
                 AbiLocation::Register(register) => Some(register),
                 AbiLocation::Stack(_) => None,
             })
             .collect(),
-        Passing::Indirect {
+        Some(Passing::Indirect {
             pointer,
             returned_pointer,
-        } => {
+        }) => {
             let Some(address) = word(program.image(), *kind, *convention, *pointer) else {
                 return;
             };

@@ -162,28 +162,33 @@ pub(super) fn halved(of: Halving, bits: u8, signed: bool, a: Expr, b: Expr) -> E
     }
 }
 
-/// The high half of twice the signed product of each pair of lanes, rounded where asked,
-/// and all ones in the lanes where it overflows: only the smallest number squared does,
-/// and gives the largest.
-pub(super) fn doubling_multiply_high(bits: u8, a: Expr, b: Expr, rounded: bool) -> (Expr, Expr) {
+/// The high half of twice the signed product of each pair of lanes, rounded where asked.
+/// The smallest number squared overflows to itself.
+pub(super) fn doubled_high(bits: u8, a: Expr, b: Expr, rounded: bool) -> Expr {
     let lane = u64::from(bits);
     let low = lanewise(LaneOp::Mul, bits, a.clone(), b.clone());
-    let high = lanewise(LaneOp::MulHighSigned, bits, a.clone(), b.clone());
-    let mut doubled = Expr::bin(
+    let high = lanewise(LaneOp::MulHighSigned, bits, a, b);
+    let doubled = Expr::bin(
         BinOp::Or,
         lane_shift(LaneOp::ShiftLeft, bits, high, 1),
         lane_shift(LaneOp::ShiftRight, bits, low.clone(), lane - 1),
     );
-    if rounded {
-        let last = Expr::bin(
-            BinOp::And,
-            lane_shift(LaneOp::ShiftRight, bits, low, lane - 2),
-            Expr::number(replicated(1, bits)),
-        );
-        doubled = lanewise(LaneOp::Add, bits, doubled, last);
+    if !rounded {
+        return doubled;
     }
+    let last = Expr::bin(
+        BinOp::And,
+        lane_shift(LaneOp::ShiftRight, bits, low, lane - 2),
+        Expr::number(replicated(1, bits)),
+    );
+    lanewise(LaneOp::Add, bits, doubled, last)
+}
+
+/// The same, and all ones in the lanes where it overflows, which give the largest number.
+pub(super) fn doubling_multiply_high(bits: u8, a: Expr, b: Expr, rounded: bool) -> (Expr, Expr) {
+    let doubled = doubled_high(bits, a.clone(), b.clone(), rounded);
     let smallest = |value| {
-        let smallest = Expr::number(replicated(1 << (lane - 1), bits));
+        let smallest = Expr::number(replicated(1 << (bits - 1), bits));
         lanewise(LaneOp::Equal, bits, value, smallest)
     };
     let overflow = Expr::bin(BinOp::And, smallest(a), smallest(b));
@@ -293,6 +298,17 @@ pub(super) fn reverse_lanes(half: Expr, bits: u8, part: u8) -> Expr {
         })
         .reduce(|all, lane| Expr::bin(BinOp::Or, all, lane))
         .unwrap_or(half)
+}
+
+/// The doubleword that memory holds for `value`, whose lanes of `bits` lie one after the
+/// other from the lowest up: in a big-endian image, where the load or store of a doubleword
+/// has its last lane lowest, they come in reverse order.
+pub(super) fn lanes_in_memory(value: Expr, bits: u8, image: &vlk_loader::loader::Image) -> Expr {
+    if bits < 64 && image.byte_order() == Some(object::Endianness::Big) {
+        reverse_lanes(value, bits, 64)
+    } else {
+        value
+    }
 }
 
 /// For each byte of `indices` the byte of `table` it numbers, or where it lies past the

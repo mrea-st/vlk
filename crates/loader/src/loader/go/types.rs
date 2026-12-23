@@ -33,6 +33,22 @@ struct Reader<'a> {
     image: &'a Image,
     start: u64,
     end: u64,
+    /// The size of a map's descriptor, which the record of its methods follows.
+    map: Option<u64>,
+}
+
+/// The size of a map's descriptor in the release of Go `version` names: Go 1.24 brought
+/// another kind of map, unless the experiment for it was off, and Go 1.27 describes
+/// where its keys and elements are.
+fn map_descriptor(version: &str) -> Option<u64> {
+    let (_, release) = version.split_once("go1.")?;
+    let digits = release.bytes().take_while(u8::is_ascii_digit).count();
+    Some(match release[..digits].parse::<u32>().ok()? {
+        _ if version.contains("noswissmap") => 88,
+        ..24 => 88,
+        24..27 => 112,
+        _ => 136,
+    })
 }
 
 impl Reader<'_> {
@@ -192,7 +208,10 @@ impl Reader<'_> {
             18 => 64,
             19 | 22 | 23 => 56,
             20 | 25 => 80,
-            21 => 136,
+            21 => match self.map {
+                Some(size) => size,
+                None => return found,
+            },
             _ => 48,
         };
         let Some(record) = self.bytes(addr + base, 16) else {
@@ -323,7 +342,7 @@ impl Reader<'_> {
                 let methods = count(64, 8)?;
                 (80, methods.saturating_mul(8))
             }
-            21 => (136, 0),
+            21 => (self.map?, 0),
             22 | 23 => (56, 0),
             25 => {
                 let fields = count(64, 8)?;
@@ -529,6 +548,7 @@ pub fn read(image: &Image) -> Types {
         image,
         start: word(super::MODULE_TYPES),
         end: word(layout.types_end),
+        map: super::version(image).and_then(map_descriptor),
     };
     if reader.start >= reader.end {
         return types;
@@ -630,6 +650,7 @@ impl Types {
                 image,
                 start: self.start,
                 end: self.end,
+                map: None,
             };
             if let Some(layout) = reader.structure(addr) {
                 return Some(layout);

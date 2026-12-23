@@ -1,6 +1,6 @@
 use std::fmt::Write;
 
-use vlk_loader::loader::seh::Handler;
+use vlk_loader::loader::seh::{Handler, has_scope_table};
 
 /// The entries of `function` among `entries`, which the loader sorts by function.
 fn entries_of<T>(entries: &[T], function: u64, owner: impl Fn(&T) -> u64) -> &[T] {
@@ -13,7 +13,7 @@ pub fn comments(handlers: &[Handler], function: u64) -> String {
     let mut output = String::new();
     for handler in entries_of(handlers, function, |handler| handler.function) {
         let name = match handler.name.as_deref() {
-            Some("__C_specific_handler") => "__C_specific_handler",
+            Some(name) if has_scope_table(name) => name,
             Some("__CxxFrameHandler3") => "__CxxFrameHandler3",
             Some("__CxxFrameHandler4") => "__CxxFrameHandler4 (compressed tables not decoded)",
             _ => "unknown (tables not decoded)",
@@ -69,7 +69,7 @@ pub fn cpp_comments(regions: &[vlk_loader::loader::unwind::Region], function: u6
         let _ = writeln!(output, "/* try {{ protected code [{start:#x}, {end:#x}) }}");
         for region in regions {
             for name in &region.catches {
-                let name = name.replace("*/", "* /");
+                let name = vlk_base::text::in_comment(name);
                 let _ = writeln!(
                     output,
                     "   catch ({name}) {{ handler L_{:x}; }}",

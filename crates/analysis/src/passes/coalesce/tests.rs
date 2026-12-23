@@ -379,6 +379,7 @@ fn a_loaded_definition_stays_before_what_may_write_memory() {
         } => Some((dest.index, *index)),
         _ => None,
     };
+    let moves = super::Moves::of(&FunctionIr::single_block(Isa::AArch64, Vec::new()));
     let writers = [
         Stmt::machine(
             vlk_ir::ir::MachineInstruction::ArmCacheZero,
@@ -400,7 +401,7 @@ fn a_loaded_definition_stays_before_what_may_write_memory() {
             assign(v1, Expr::reg(v4, 64)),
         ];
         let before = stmts.clone();
-        super::sink_copied_definitions(&mut stmts, &same_value);
+        super::sink_copied_definitions(&mut stmts, &same_value, &moves, &|_| false);
         assert_eq!(stmts, before, "{writer:?}");
     }
     let mut stmts = vec![
@@ -408,7 +409,7 @@ fn a_loaded_definition_stays_before_what_may_write_memory() {
         writers[0].clone(),
         assign(v1, Expr::reg(v4, 64)),
     ];
-    super::sink_copied_definitions(&mut stmts, &same_value);
+    super::sink_copied_definitions(&mut stmts, &same_value, &moves, &|_| false);
     assert_eq!(stmts[0], writers[0]);
 }
 
@@ -492,4 +493,67 @@ fn a_variable_a_landing_pad_reads_is_not_joined_with_a_changed_copy() {
     coalesce_copies(&mut ir);
 
     assert_eq!(ir.render(), before);
+}
+
+#[test]
+fn a_definition_a_landing_pad_reads_stays_before_the_call() {
+    // v2 = v1 + 1; f(); v1 = v2; return v1; the pad returns v2.
+    let (v1, v2) = (VARIABLE_BASE, VARIABLE_BASE + 1);
+    let mut ir = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![
+            assign(v1, Expr::reg(7, 64)),
+            assign(
+                v2,
+                Expr::bin(BinOp::Add, Expr::reg(v1, 64), Expr::number(1)),
+            ),
+            Stmt {
+                at: None,
+                kind: StmtKind::Call(Call {
+                    args: Some(vec![Expr::reg(v1, 64)]),
+                    ..Call::to(0x1000, vlk_types::types::Convention::SysV)
+                }),
+            },
+            assign(v1, Expr::reg(v2, 64)),
+            Stmt::ret(Expr::reg(v1, 64)),
+        ],
+    );
+    ir.blocks.push(Block {
+        start: 0x40,
+        stmts: vec![Stmt::ret(Expr::reg(v2, 64))],
+    });
+    ir.landing_pads = vec![(0x40, vec![(0, 0x10)])];
+
+    coalesce_copies(&mut ir);
+
+    let stmts = &ir.blocks[0].stmts;
+    assert!(
+        matches!(&stmts[1].kind, StmtKind::Assign { .. }) && stmts[2].call().is_some(),
+        "{}",
+        ir.render()
+    );
+}
+
+#[test]
+fn a_division_that_may_fault_is_not_sunk_past_a_store() {
+    let (v1, v2, v3) = (VARIABLE_BASE, VARIABLE_BASE + 1, VARIABLE_BASE + 2);
+    let same_value = |stmt: &Stmt| match &stmt.kind {
+        StmtKind::Assign {
+            dest,
+            value: Expr::Reg { index, .. },
+            ..
+        } => Some((dest.index, *index)),
+        _ => None,
+    };
+    let moves = super::Moves::of(&FunctionIr::single_block(Isa::X86_64, Vec::new()));
+    for (divisor, sinks) in [(Expr::reg(v3, 64), false), (Expr::number(10), true)] {
+        let store = Stmt::store(Expr::reg(7, 64), Expr::number(1), 8);
+        let mut stmts = vec![
+            assign(v2, Expr::bin(BinOp::DivU, Expr::reg(v3, 64), divisor)),
+            store.clone(),
+            assign(v1, Expr::reg(v2, 64)),
+        ];
+        super::sink_copied_definitions(&mut stmts, &same_value, &moves, &|_| false);
+        assert_eq!(stmts[0] == store, sinks, "{stmts:?}");
+    }
 }

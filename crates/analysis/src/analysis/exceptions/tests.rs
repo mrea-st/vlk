@@ -46,7 +46,7 @@ fn returns(register: u16, at: u64) -> Stmt {
     Stmt {
         at: Some(at),
         kind: StmtKind::Ret {
-            released: None,
+            instruction: None,
             value: Expr::reg(register, 64),
         },
     }

@@ -7,14 +7,15 @@
 //! the floating-point status register has it by default. Of that register
 //! the condition flags and the saturation flag have register slots; reads
 //! and writes of the rest are kept as machine statements. After a write in
-//! the same block, VCVTR rounds as the written value says, and an
+//! the function, VCVTR rounds as the written value says, and an
 //! instruction whose result the written rounding, flushing or NaN handling
 //! would change is unsupported unless the value keeps the defaults.
 
 use std::fmt;
 
+use super::Lifter;
+use super::float_control::FloatControl;
 use super::instruction::Name;
-use super::{FloatControl, Lifter};
 use vlk_arch::arch::arm32::{D0, FPSCR_FLAGS, QC};
 use vlk_ir::ir::{BinOp, Cond, Expr, MachineInstruction, Operation, RegRef, Rounding, Stmt};
 use vlk_types::types::Precision;
@@ -203,6 +204,13 @@ pub(in crate::lift) enum Instruction {
     WriteStatus {
         core: u8,
     },
+    /// VMRS and VMSR of another system register, by its number: one that identifies the
+    /// unit, turns it on, or holds an instruction that failed.
+    SystemRegister {
+        register: u8,
+        core: u8,
+        write: bool,
+    },
     /// Between half precision, in the bottom or the top half of an S
     /// register, and a single or a double: the other half is kept.
     Half {
@@ -227,6 +235,8 @@ pub(in crate::lift) enum Instruction {
         down: bool,
         writeback: bool,
         load: bool,
+        /// Whether the size counts one more word, as FLDMX and FSTMX have it.
+        spare: bool,
     },
     /// An S register and a general register.
     CoreSingle {
@@ -276,7 +286,20 @@ pub(super) fn decode(word: u32, thumb: bool) -> Option<Instruction> {
             match word & 0x0fff_0fff {
                 0x0ef1_0a10 => Some(Instruction::ReadStatus { core: core(12)? }),
                 0x0ee1_0a10 => Some(Instruction::WriteStatus { core: core(12)? }),
-                _ => None,
+                fixed => {
+                    let register = (word >> 16 & 15) as u8;
+                    let write = word & 1 << 20 == 0;
+                    let exists =
+                        matches!(register, 0 | 8..=10) || !write && matches!(register, 5..=7);
+                    if fixed & 0x0fe0_0fff != 0x0ee0_0a10 || !exists {
+                        return None;
+                    }
+                    Some(Instruction::SystemRegister {
+                        register,
+                        core: core(12)?,
+                        write,
+                    })
+                }
             }
         }
         0b1100 | 0b1101 => memory(word, precision, thumb),
@@ -331,12 +354,15 @@ fn memory(word: u32, precision: Precision, thumb: bool) -> Option<Instruction> {
     if pre == up || (base == 15 && (writeback || thumb)) {
         return None;
     }
-    let count = match precision {
-        Precision::Single => imm8,
-        Precision::Double if imm8.is_multiple_of(2) => imm8 / 2,
-        Precision::Double => return None,
+    let (count, spare) = match precision {
+        Precision::Single => (imm8, false),
+        Precision::Double => (imm8 / 2, !imm8.is_multiple_of(2)),
     };
-    if count == 0 || (precision == Precision::Double && count > 16) || count > 32 - d.number {
+    let registers = if spare { 16 } else { 32 };
+    if count == 0
+        || (precision == Precision::Double && count > 16)
+        || count > u8::saturating_sub(registers, d.number)
+    {
         return None;
     }
     Some(Instruction::Multiple {
@@ -346,6 +372,7 @@ fn memory(word: u32, precision: Precision, thumb: bool) -> Option<Instruction> {
         down: pre,
         writeback,
         load,
+        spare,
     })
 }
 
@@ -533,11 +560,20 @@ pub(super) fn status_on_entry(blocks: &mut [vlk_ir::ir::Block]) {
     }
 }
 
+/// The bytes that `count` registers from `first` up take in memory, and the word that is
+/// `spare`.
+pub(super) fn transferred(first: Register, count: u8, spare: bool) -> i64 {
+    i64::from(count) * i64::from(first.bytes()) + if spare { 4 } else { 0 }
+}
+
 impl Instruction {
     /// The general registers the instruction writes, each a bit.
     pub(super) fn written(&self) -> u16 {
         match *self {
             Self::ReadStatus { core }
+            | Self::SystemRegister {
+                core, write: false, ..
+            }
             | Self::CoreSingle {
                 core,
                 to_core: true,
@@ -609,6 +645,7 @@ impl Instruction {
             | Self::ReadFlags
             | Self::ReadStatus { .. }
             | Self::WriteStatus { .. }
+            | Self::SystemRegister { .. }
             | Self::Transfer { .. }
             | Self::Multiple { .. }
             | Self::CoreSingle { .. }
@@ -617,7 +654,7 @@ impl Instruction {
     }
 
     pub(super) fn execute(self, lifter: &mut Lifter<'_>, pc: u64, thumb: bool) {
-        let mode = match lifter.float_control {
+        let mode = match lifter.float_controls.at(pc) {
             FloatControl::Unwritten => Some(0),
             FloatControl::Written(value) => Some(value),
             FloatControl::Unknown => None,
@@ -889,8 +926,9 @@ impl Instruction {
                 down,
                 writeback,
                 load: loading,
+                spare,
             } => {
-                let bytes = i64::from(count) * i64::from(first.bytes());
+                let bytes = transferred(first, count, spare);
                 let start = if down { -bytes } else { 0 };
                 if loading {
                     for index in 0..count {
@@ -946,11 +984,35 @@ impl Instruction {
                 );
                 lifter.assign(core, value);
             }
+            Self::SystemRegister {
+                register,
+                core,
+                write,
+            } => {
+                let instruction = MachineInstruction::ArmFloatSystem { register, write };
+                let mut inputs = Vec::new();
+                let mut outputs = Vec::new();
+                if write {
+                    inputs.push(Expr::reg(u16::from(core), 32));
+                } else {
+                    lifter
+                        .out
+                        .preserve(super::super::Write::Register(STATUS, None));
+                    outputs.push(RegRef {
+                        index: STATUS,
+                        width: 64,
+                    });
+                }
+                lifter
+                    .out
+                    .stmts
+                    .push(Stmt::machine(instruction, inputs, outputs));
+                if !write {
+                    lifter.assign(core, Expr::reg(STATUS, 32));
+                }
+            }
             Self::WriteStatus { core } => {
                 let value = Expr::reg(u16::from(core), 32);
-                lifter.float_control = lifter
-                    .constant_in(core)
-                    .map_or(FloatControl::Unknown, FloatControl::Written);
                 lifter.out.stmts.push(Stmt::machine(
                     MachineInstruction::ArmFloatStatus { write: true },
                     vec![value.clone()],
@@ -1158,6 +1220,18 @@ impl fmt::Display for Instruction {
             Self::ReadFlags => write!(f, "vmrs APSR_nzcv, fpscr"),
             Self::ReadStatus { core } => write!(f, "vmrs {core}, fpscr", core = Name(*core)),
             Self::WriteStatus { core } => write!(f, "vmsr fpscr, {core}", core = Name(*core)),
+            Self::SystemRegister {
+                register,
+                core,
+                write,
+            } => {
+                let (name, core) = (vlk_ir::ir::arm_float_register(*register), Name(*core));
+                if *write {
+                    write!(f, "vmsr {name}, {core}")
+                } else {
+                    write!(f, "vmrs {core}, {name}")
+                }
+            }
             Self::Half { d, m, top, to_half } => {
                 let (to, from) = if *to_half {
                     ("f16".to_owned(), suffix(m))
@@ -1190,20 +1264,23 @@ impl fmt::Display for Instruction {
                 down,
                 writeback,
                 load,
+                spare,
             } => {
                 let list = (0..*count)
                     .map(|index| first.offset(index).to_string())
                     .collect::<Vec<_>>()
                     .join(", ");
-                if *base == 13 && *writeback && *down != *load {
+                if *base == 13 && *writeback && *down != *load && !*spare {
                     let name = if *load { "vpop" } else { "vpush" };
                     return write!(f, "{name} {{{list}}}");
                 }
                 write!(
                     f,
-                    "v{}{} {}{}, {{{list}}}",
+                    "{}{}{}{} {}{}, {{{list}}}",
+                    if *spare { "f" } else { "v" },
                     if *load { "ldm" } else { "stm" },
                     if *down { "db" } else { "ia" },
+                    if *spare { "x" } else { "" },
                     Name(*base),
                     if *writeback { "!" } else { "" },
                 )

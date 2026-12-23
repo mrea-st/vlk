@@ -53,7 +53,7 @@ pub mod value_width;
 pub mod variables;
 pub mod variadic;
 pub mod widths;
-mod x87_result;
+pub(crate) mod x87_result;
 
 use std::time::Instant;
 use vlk_program::program::Program;
@@ -68,9 +68,19 @@ pub use summary::summary;
 use vlk_base::deadline::passed;
 use vlk_base::error::Error;
 use vlk_ir::ir::FunctionIr;
-use vlk_loader::loader::Function;
+use vlk_loader::loader::{Function, Image};
 
-pub const UNKNOWN_SIZE: u64 = 256;
+const UNKNOWN_SIZE: u64 = 256;
+
+/// The bytes of the code of `function`: where its size is not known, what its section still
+/// holds, at most `UNKNOWN_SIZE`.
+#[must_use]
+pub fn size_of(image: &Image, function: &Function) -> u64 {
+    function.size.unwrap_or_else(|| {
+        let left = image.bytes_from(image.code_address(function.addr), UNKNOWN_SIZE);
+        left.map_or(UNKNOWN_SIZE, |bytes| bytes.len() as u64)
+    })
+}
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Analysis {

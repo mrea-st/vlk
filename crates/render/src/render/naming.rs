@@ -24,9 +24,9 @@ pub(crate) fn array_access(addr: &Expr, view: View, ctx: &Ctx<'_>) -> Option<Pri
                 rhs,
                 ..
             } => work.extend([lhs.as_ref(), rhs.as_ref()]),
-            Expr::Const(..)
+            constant @ Expr::Const(..)
                 if base.is_none()
-                    && let Some(place) = expr.place().filter(|at| ctx.is_data(*at, 1)) =>
+                    && let Some(place) = constant.place().filter(|at| ctx.is_data(*at, 1)) =>
             {
                 base = Some(place)
             }
@@ -159,7 +159,7 @@ fn member_address(addr: &Expr, ctx: &Ctx<'_>) -> Option<(u16, i64)> {
 }
 
 /// A pointer a frame slot holds, loaded whole, plus a constant.
-fn held_member_address(addr: &Expr) -> Option<(&Expr, i64)> {
+fn held_member_address<'e>(addr: &'e Expr, ctx: &Ctx<'_>) -> Option<(&'e Expr, i64)> {
     let (base, offset) = match addr {
         Expr::Bin {
             op: BinOp::Add,
@@ -172,7 +172,8 @@ fn held_member_address(addr: &Expr) -> Option<(&Expr, i64)> {
         },
         base => (base, 0),
     };
-    matches!(base, Expr::Load { width: 8, .. }).then_some((base, offset))
+    matches!(base, Expr::Load { width, .. } if ctx.whole_address(width.saturating_mul(8)))
+        .then_some((base, offset))
 }
 
 pub struct Layout {
@@ -356,7 +357,7 @@ fn member_access_anew(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
         )
         .scalar(u64::from(width));
     }
-    if let Some((base, offset)) = held_member_address(addr)
+    if let Some((base, offset)) = held_member_address(addr, ctx)
         && let Expr::Load { addr: slot, .. } = base
         && let Some(name) = ctx.named_at(slot)
         && let Some(pointee) = pointee_of(base, ctx)
@@ -577,7 +578,7 @@ pub(crate) fn member_pointer(addr: &Expr, ctx: &Ctx<'_>) -> Option<(Place, u64)>
     let (pointer, base, offset) = if let Some((base, offset)) = member_address(addr, ctx) {
         (ctx.register(base, 64), Expr::reg(base, 64), offset)
     } else {
-        let (base, offset) = held_member_address(addr)?;
+        let (base, offset) = held_member_address(addr, ctx)?;
         let Expr::Load { addr: slot, .. } = base else {
             return None;
         };
@@ -675,6 +676,9 @@ fn pointer_target_anew(expr: &Expr, ctx: &Ctx<'_>) -> Option<CType> {
             op: BinOp::Add | BinOp::Sub,
             ..
         } => {
+            if let Some(target) = ctx.place(expr).and_then(|place| place.target.as_ref()) {
+                return Some(target.clone());
+            }
             if ctx
                 .address_in_object(expr)
                 .is_some_and(|part| !part.contains('&') || part.starts_with("(uint8_t *)&"))
@@ -708,8 +712,7 @@ fn pointer_target_anew(expr: &Expr, ctx: &Ctx<'_>) -> Option<CType> {
                 return Some(field.ty);
             }
             let byte_target = |pointer: &Expr| {
-                pointer_target(pointer, ctx)
-                    .filter(|target| CType::pointer_to(target.clone()).pointee_size() == Some(1))
+                pointer_target(pointer, ctx).filter(|target| target.size(8) == Some(1))
             };
             if let Expr::Bin {
                 op: BinOp::Sub,
@@ -755,12 +758,15 @@ fn pointer_target_anew(expr: &Expr, ctx: &Ctx<'_>) -> Option<CType> {
 }
 
 fn size_of(ty: &CType, ctx: &Ctx<'_>) -> Option<u64> {
+    let pointer = vlk_arch::arch::pointer_bytes(ctx.isa);
     if ty.is_pointer() {
-        return Some(8);
+        return (pointer == 8).then_some(8);
     }
     match ty.structure() {
         Some(name) => ctx.arrays.get(name).map(|layout| layout.size),
-        None => CType::pointer_to(ty.clone()).pointee_size().map(u64::from),
+        None => CType::pointer_to(ty.clone())
+            .pointee_size(pointer)
+            .map(u64::from),
     }
 }
 
@@ -781,13 +787,13 @@ pub(crate) fn element_pointer(expr: &Expr, ctx: &Ctx<'_>) -> Option<(String, u64
             let size = size_of(&target, ctx)?;
             Some((name, size))
         }
-        Expr::Load { addr, width: 8, .. } => {
+        Expr::Load { addr, width, .. } if ctx.whole_address(width.saturating_mul(8)) => {
             let target = pointer_target(expr, ctx)?;
             let size = size_of(&target, ctx)?;
             if let Some(name) = ctx.named_at(addr) {
                 return Some((name.clone(), size));
             }
-            let place = member_access(addr, 8, ctx)?;
+            let place = member_access(addr, *width, ctx)?;
             Some((place.operand(), size))
         }
         _ => None,
@@ -815,10 +821,20 @@ pub(crate) fn plain_char_access(addr: &Expr, ctx: &Ctx<'_>) -> bool {
 
 /// An address through a pointer to elements, `p + i * size + c`, as the
 /// pointer, the size of its elements, the element index `i + c / size`,
-/// the byte offset `c % size` within that element, and the pointer's term.
+/// the byte offset `c % size` within that element, and the pointer's term. Where a
+/// pointer has 32 bits, C wraps the index as the masks to them do.
 fn element_terms<'e>(addr: &'e Expr, ctx: &Ctx<'_>) -> Option<(String, u64, Expr, u64, &'e Expr)> {
     let mut found = Vec::new();
-    sum_terms(addr, false, &mut found);
+    let mut work = vec![(addr, false)];
+    while let Some((term, negative)) = work.pop() {
+        let sum = crate::render::expr::as_pointer(term, ctx);
+        let mut terms = Vec::new();
+        sum_terms(sum, negative, &mut terms);
+        match terms.as_slice() {
+            [_] => found.push((sum, negative)),
+            _ => work.extend(terms.into_iter().rev()),
+        }
+    }
     let mut bases = found
         .iter()
         .enumerate()

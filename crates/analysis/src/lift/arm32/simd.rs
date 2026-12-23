@@ -18,16 +18,17 @@ use std::fmt;
 use rustc_hash::FxHashSet;
 
 use super::Lifter;
+use super::float_control::FloatControl;
 use super::instruction::Name;
 use crate::lift::lanes::{
     Halving, absolute, absolute_difference, complement, doubling_multiply_high, every_other,
-    halved, held_narrow, high_half, inserted, interleaved, lane_shift, lanewise, leading_signs,
-    looked_up, narrowed, negated, neighbours_added, replicate, replicated, reverse_lanes, selected,
-    shifted_right, transposed, widened, window,
+    halved, held_narrow, high_half, inserted, interleaved, lane_shift, lanes_in_memory, lanewise,
+    leading_signs, looked_up, narrowed, negated, neighbours_added, replicate, replicated,
+    reverse_lanes, selected, shifted_right, transposed, widened, window,
 };
 use vlk_arch::arch::arm32::{D0, QC};
 use vlk_ir::ir::semantics::mask;
-use vlk_ir::ir::{BinOp, Cond, Expr, LaneOp, Operation, Rounding, Stmt};
+use vlk_ir::ir::{BinOp, Cond, Estimated, Expr, LaneOp, Operation, Rounding, Stmt};
 use vlk_types::types::Precision;
 
 pub(super) use decode::decode;
@@ -962,7 +963,12 @@ fn unary(op: Unary, bits: u8, value: Expr, accumulator: Expr) -> Expr {
             }
         }),
         Unary::Estimate { square_root, float } => singles(&[value], |lane| {
-            single(Operation::ReciprocalEstimate { square_root, float }, lane)
+            let of = if float {
+                Estimated::Single { flushed: true }
+            } else {
+                Estimated::Fraction
+            };
+            single(Operation::ReciprocalEstimate { square_root, of }, lane)
         }),
         Unary::ToInteger { signed, fraction } => singles(&[value], |mut lane| {
             let value = lane.remove(0);
@@ -1312,7 +1318,7 @@ impl Structures {
     }
 
     fn execute(self, lifter: &mut Lifter<'_>, pc: u64, thumb: bool) {
-        let big = lifter.image.byte_order() == Some(object::Endianness::Big);
+        let image = lifter.image;
         let bytes = self.bytes();
         let at =
             |lifter: &Lifter<'_>, offset: u64| lifter.located(self.base, offset as i64, pc, thumb);
@@ -1323,16 +1329,9 @@ impl Structures {
         let mut stores = Vec::new();
         match self.access {
             // With one element per structure a register's lanes are a
-            // doubleword in memory, its first lane lowest; in a big-endian
-            // image the lanes of the doubleword come in reverse order.
+            // doubleword in memory.
             Access::Multiple if self.structures == 1 => {
-                let order = |value| {
-                    if big && self.bits < 64 {
-                        reverse_lanes(value, self.bits, 64)
-                    } else {
-                        value
-                    }
-                };
+                let order = |value| lanes_in_memory(value, self.bits, image);
                 for offset in 0..self.registers {
                     let register = self.register(0, offset);
                     if self.load {
@@ -1546,11 +1545,9 @@ impl Instruction {
             Self::Narrow { op, bits, d, n, m } => vec![(d, value(narrow(op, bits, n, m)))],
             // The standard status value takes the half-precision format
             // from the status register.
-            Self::HalfConvert { to_half, d, m } => match lifter.float_control {
-                super::FloatControl::Unwritten => half_convert(to_half, d, m),
-                super::FloatControl::Written(value) if value & 1 << 26 == 0 => {
-                    half_convert(to_half, d, m)
-                }
+            Self::HalfConvert { to_half, d, m } => match lifter.float_controls.at(pc) {
+                FloatControl::Unwritten => half_convert(to_half, d, m),
+                FloatControl::Written(value) if value & 1 << 26 == 0 => half_convert(to_half, d, m),
                 _ => {
                     lifter.out.stmts.push(Stmt::unsupported(format!(
                         "ARM {self} after a write of the floating-point status register's half-precision format"

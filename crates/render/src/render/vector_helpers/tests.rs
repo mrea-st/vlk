@@ -1,6 +1,6 @@
 use super::{called, definition};
 use crate::render::helpers::Helpers;
-use vlk_ir::ir::{LaneOp, Operation, semantics};
+use vlk_ir::ir::{Estimated, LaneOp, Operation, semantics};
 
 #[test]
 fn a_checksum_step_is_defined_where_it_is_called() {
@@ -50,6 +50,8 @@ fn lane_helpers_need_no_128_bit_integers_below_64_bit_lanes() {
         Average,
         MulHighSigned,
         MulHighUnsigned,
+        MulCarryless,
+        MulHighCarryless,
         PopCount,
         CountLeadingZeros,
     ] {
@@ -66,6 +68,10 @@ fn lane_moves_compute_what_their_operations_do() {
     let mut operations = vec![Operation::GatherBits, Operation::ScatterBits];
     for bits in [8, 16, 32, 64] {
         operations.push(Operation::LaneMask(bits));
+        operations.extend(
+            [LaneOp::MulCarryless, LaneOp::MulHighCarryless]
+                .map(|half| Operation::Lanes(half, bits)),
+        );
         for parts in [2, 4, 8] {
             for position in 0..parts {
                 operations.push(Operation::Compress {
@@ -142,8 +148,6 @@ fn rounded_operations_compute_what_the_interpreter_does() {
     for op in operations {
         for rounding in [Rounding::TowardZero, Rounding::Down, Rounding::Up] {
             let op = op.rounded(rounding);
-            let name = called(op, &helpers);
-            let to = op.result_precision().expect("a float");
             for case in 0..values.len() * values.len() {
                 let numbers = [case % values.len(), case / values.len(), case % 4];
                 let numbers = numbers.map(|index| values[index]);
@@ -156,37 +160,219 @@ fn rounded_operations_compute_what_the_interpreter_does() {
                         .map(|x| u64::from((*x as f32).to_bits()))
                         .collect(),
                 };
-                let texts: Vec<String> = args
-                    .iter()
-                    .map(|bits| match op.argument_precision() {
-                        None => format!("{bits:#x}u"),
-                        Some(Double) => format!("f64({bits:#x}u)"),
-                        Some(Single) => format!("f32({bits:#x}u)"),
-                    })
-                    .collect();
-                let expected = semantics::apply(op, &args);
-                let expected = match to {
-                    Double if f64::from_bits(expected).is_nan() => continue,
-                    Single if f32::from_bits(expected as u32).is_nan() => continue,
-                    Double => format!("f64({expected:#x}u)"),
-                    Single => format!("f32({expected:#x}u)"),
+                checks.push_str(&float_check(op, &args, &helpers));
+            }
+        }
+    }
+    run_floats("rounded-operations", &helpers, &checks);
+}
+
+#[test]
+fn reciprocal_steps_compute_what_the_interpreter_does() {
+    use vlk_types::types::Precision::{Double, Single};
+    let helpers = Helpers::default();
+    let mut checks = String::new();
+    let values = [0.0, -0.0, f64::INFINITY, f64::NAN, -1.5, 0.999_999_9];
+    for precision in [Single, Double] {
+        let values = values.map(|value| match precision {
+            Single => u64::from((value as f32).to_bits()),
+            Double => value.to_bits(),
+        });
+        let largest = match precision {
+            Single => u64::from(f32::MAX.to_bits()),
+            Double => f64::MAX.to_bits(),
+        };
+        for square_root in [false, true] {
+            let op = Operation::ReciprocalStep {
+                precision,
+                square_root,
+            };
+            for a in values.into_iter().chain([largest]) {
+                for b in values.into_iter().chain([largest]) {
+                    checks.push_str(&float_check(op, &[a, b], &helpers));
+                }
+            }
+        }
+    }
+    run_floats("reciprocal-steps", &helpers, &checks);
+}
+
+#[test]
+fn estimates_compute_what_the_interpreter_does() {
+    let helpers = Helpers::default();
+    let mut checks = String::new();
+    for square_root in [false, true] {
+        for of in [
+            Estimated::Fraction,
+            Estimated::Single { flushed: true },
+            Estimated::Single { flushed: false },
+        ] {
+            let op = Operation::ReciprocalEstimate { square_root, of };
+            let name = called(op, &helpers);
+            for sign in [0, 1 << 31] {
+                for value in [
+                    0,
+                    1,
+                    0x1f_ffff,
+                    0x20_0000,
+                    0x40_0000,
+                    0x7f_ffff,
+                    0x80_0000,
+                    0x3f80_0000,
+                    0x4049_0fdb,
+                    0x7e7f_ffff,
+                    0x7e80_0000,
+                    0x7f12_3456,
+                    0x7f80_0000,
+                    0x7f80_0001,
+                    0x7fc0_0001,
+                ] {
+                    let value: u64 = sign | value;
+                    let expected = semantics::apply(op, &[value]);
+                    checks.push_str(&format!(
+                        "    if ({name}({value:#x}u) != {expected:#x}u) return puts(\"{name} {value:#x}\"), 1;\n"
+                    ));
+                }
+            }
+        }
+    }
+    run("estimates", &helpers, &["stdint.h", "stdio.h"], "", &checks);
+}
+
+#[test]
+fn conversions_to_halves_compute_what_the_interpreter_does() {
+    use vlk_ir::ir::Rounding;
+    use vlk_types::types::Precision::{Double, Single};
+    let helpers = Helpers::default();
+    let mut checks = String::new();
+    // Zero, the least float, halfway to the least half and to the least normal one, halves
+    // and what lies between them, the largest half and past it, and no numbers.
+    let values = [
+        0.0,
+        f64::MIN_POSITIVE,
+        2f64.powi(-25),
+        2f64.powi(-14) * (1.0 - 2f64.powi(-11)),
+        1.0,
+        1.0 + 2f64.powi(-11),
+        1.0 + 3.0 * 2f64.powi(-11),
+        0.1,
+        65504.0,
+        65519.0,
+        65520.0,
+        f64::MAX,
+        f64::INFINITY,
+        f64::NAN,
+    ];
+    for precision in [Single, Double] {
+        for rounding in [
+            Rounding::NearestEven,
+            Rounding::NearestAway,
+            Rounding::TowardZero,
+            Rounding::Down,
+            Rounding::Up,
+        ] {
+            let op = Operation::FloatToHalf(precision).rounded(rounding);
+            let name = called(op, &helpers);
+            for value in values.into_iter().flat_map(|value| [value, -value]) {
+                let bits = match precision {
+                    Single => u64::from((value as f32).to_bits()),
+                    Double => value.to_bits(),
                 };
-                let texts = texts.join(", ");
+                let expected = semantics::apply(op, &[bits]);
                 checks.push_str(&format!(
-                    "    {{ {0} got = {name}({texts}), expected = {expected}; if (memcmp(&got, &expected, sizeof got)) return puts(\"{name}({texts})\"), 1; }}\n",
-                    to.name()
+                    "    if ({name}({bits:#x}u) != {expected:#x}u) return puts(\"{name}({bits:#x})\"), 1;\n"
                 ));
             }
         }
     }
+    let headers = ["stdint.h", "stdio.h"];
+    run("halves", &helpers, &headers, "", &checks);
+}
+
+#[test]
+fn scaling_computes_what_the_interpreter_does() {
+    use vlk_ir::ir::Rounding;
+    use vlk_types::types::Precision::{Double, Single};
+    let helpers = Helpers::default();
+    let mut checks = String::new();
+    let values = [
+        0.0,
+        -0.1,
+        1.5,
+        f64::INFINITY,
+        f64::MAX,
+        f64::MIN_POSITIVE,
+        f64::NAN,
+    ];
+    let powers = [
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::MAX,
+        -1e30,
+        -0.1,
+        2.9,
+        -148.5,
+        -1074.0,
+        1023.0,
+    ];
+    for precision in [Single, Double] {
+        let bits = |value: f64| match precision {
+            Single => u64::from((value as f32).to_bits()),
+            Double => value.to_bits(),
+        };
+        for rounding in [
+            Rounding::NearestEven,
+            Rounding::TowardZero,
+            Rounding::Down,
+            Rounding::Up,
+        ] {
+            let op = Operation::FloatScale(precision).rounded(rounding);
+            for a in values {
+                for b in powers {
+                    checks.push_str(&float_check(op, &[bits(a), bits(b)], &helpers));
+                }
+            }
+        }
+    }
+    run_floats("scaling", &helpers, &checks);
+}
+
+/// A check that the function for `op` gives what the interpreter does; none for a NaN,
+/// which the processor chooses.
+fn float_check(op: Operation, args: &[u64], helpers: &Helpers) -> String {
+    use vlk_types::types::Precision::{Double, Single};
+    let name = called(op, helpers);
+    let float = |precision, bits: u64| match precision {
+        Double => format!("f64({bits:#x}u)"),
+        Single => format!("f32({bits:#x}u)"),
+    };
+    let args_text: Vec<String> = args
+        .iter()
+        .map(|bits| match op.argument_precision() {
+            None => format!("{bits:#x}u"),
+            Some(precision) => float(precision, *bits),
+        })
+        .collect();
+    let to = op.result_precision().expect("a float");
+    let expected = semantics::apply(op, args);
+    let nan = match to {
+        Double => f64::from_bits(expected).is_nan(),
+        Single => f32::from_bits(expected as u32).is_nan(),
+    };
+    if nan {
+        return String::new();
+    }
+    let (call, expected) = (args_text.join(", "), float(to, expected));
+    format!(
+        "    {{ {0} got = {name}({call}), expected = {expected}; if (memcmp(&got, &expected, sizeof got)) return puts(\"{name}({call})\"), 1; }}\n",
+        to.name()
+    )
+}
+
+fn run_floats(name: &str, helpers: &Helpers, checks: &str) {
     let reads = "static double f64(uint64_t bits) { double value; memcpy(&value, &bits, 8); return value; }\nstatic float f32(uint32_t bits) { float value; memcpy(&value, &bits, 4); return value; }\n";
-    run(
-        "rounded-operations",
-        &helpers,
-        &["fenv.h", "math.h", "stdint.h", "stdio.h", "string.h"],
-        reads,
-        &checks,
-    );
+    let headers = ["fenv.h", "math.h", "stdint.h", "stdio.h", "string.h"];
+    run(name, helpers, &headers, reads, checks);
 }
 
 fn run(name: &str, helpers: &Helpers, headers: &[&str], reads: &str, checks: &str) {

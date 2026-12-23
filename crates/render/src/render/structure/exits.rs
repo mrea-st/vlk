@@ -549,20 +549,7 @@ pub(super) fn leaving_lines(
 }
 
 fn lines_of(code: &[&Stmt]) -> usize {
-    let fused = matches!(
-        code,
-        [
-            ..,
-            Stmt {
-                kind: StmtKind::Call(_),
-                ..
-            },
-            Stmt {
-                kind: StmtKind::Ret { .. },
-                ..
-            }
-        ]
-    );
+    let fused = matches!(code, [.., call, last] if node::returns_call(call, last));
     code.len() - usize::from(fused)
 }
 

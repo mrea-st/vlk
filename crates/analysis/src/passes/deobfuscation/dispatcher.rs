@@ -2,7 +2,7 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use vlk_ir::ir::cfg::{Closure, closed};
+use vlk_ir::ir::cfg::{Closure, UnusedStarts, closed};
 use vlk_ir::ir::{Block, Expr, FunctionIr, Stmt, StmtKind};
 
 pub(super) fn remove(ir: &mut FunctionIr) -> usize {
@@ -353,9 +353,7 @@ fn prove_transitions(
 
 fn edit_blocks(ir: &FunctionIr, edits: &FxHashMap<usize, Transition>) -> Option<Vec<Block>> {
     let mut blocks = Vec::new();
-    // Branches use addresses for identity only; reserve an unused address for a
-    // conditional transition's explicit false edge.
-    let mut address = ir.blocks.iter().map(|block| block.start).max().unwrap_or(0);
+    let mut starts = UnusedStarts::of(ir);
     for (at, original) in ir.blocks.iter().enumerate() {
         let mut block = original.clone();
         if let Some(Transition { value, targets }) = edits.get(&at) {
@@ -385,9 +383,8 @@ fn edit_blocks(ir: &FunctionIr, edits: &FxHashMap<usize, Transition>) -> Option<
                     resolved[0],
                 ));
                 blocks.push(block);
-                address = address.checked_add(1)?;
                 blocks.push(Block {
-                    start: address,
+                    start: starts.take(),
                     stmts: vec![Stmt::branch(resolved[1])],
                 });
                 continue;
@@ -424,9 +421,8 @@ fn edit_blocks(ir: &FunctionIr, edits: &FxHashMap<usize, Transition>) -> Option<
                     })
                 ) {
                     blocks.push(block);
-                    address = address.checked_add(1)?;
                     blocks.push(Block {
-                        start: address,
+                        start: starts.take(),
                         stmts: vec![Stmt::branch(resolved[0])],
                     });
                     continue;

@@ -164,7 +164,8 @@ Internal calls run lifted code. Library calls use these models:
   `memcpy` is rejected, and comparisons return a byte difference with the C library's sign.
 - `atoi`, `atol`, `strtol`, `strtoll`, `strtoul` and `strtoull` support bases 0 to 36, write
   the end pointer when asked and set `errno` to `ERANGE` only on overflow. `long` is 32 bits
-  on PE and COFF.
+  on PE and COFF. The forms that C23 headers name, as `__isoc23_strtol`, also read the prefix
+  `0b`.
 - `malloc`, `calloc`, `realloc` and `free` use aligned heap space; exhaustion returns zero,
   `realloc` copies the smaller size, and `free` validates the pointer without reusing space.
 - `qsort` and `bsearch` call their comparator in emulated code.
@@ -207,7 +208,8 @@ with a diagnostic.
 
 ## Time, randomness and anti-analysis
 
-`rand` and `srand` follow glibc's default sequence seeded with 1, per run. `time` returns a
+`rand` and `srand` follow glibc's default sequence seeded with 1, per run, and the one of
+Apple's C library in a Mach-O program. `time` returns a
 fixed Unix time (0, or the `time` option). `signal` records Linux handlers and returns the
 previous one; `alarm` replaces a pending timer and returns its duration. On x86-64 ELF, `int3`
 calls a `SIGTRAP` handler and resumes after the breakpoint. `exit` flushes virtual files and

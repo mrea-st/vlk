@@ -25,7 +25,7 @@ impl Binary {
     /// Signatures of the named functions; Err once `deadline` passes.
     pub fn build_signatures(&mut self, deadline: Option<Instant>) -> Result<Database> {
         passed(deadline)?;
-        if self.options.arch.is_some() || self.options.raw.is_some() {
+        if self.options.select_image() {
             let entries = sigs::image_entries(self.program.image(), deadline)?;
             let mut database = Database::new(entries);
             database.sources.push(
@@ -103,7 +103,10 @@ impl Binary {
                 combined.sources.push(name.clone());
             }
         }
-        let result = self.apply_signatures(&combined, deadline, MatchScope::All)?;
+        let mut result = self.apply_signatures(&combined, deadline, MatchScope::All)?;
+        let image = self.program.image();
+        result.matches.retain(|found| image.in_scope(found.addr));
+        result.candidates.retain(|(addr, _)| image.in_scope(*addr));
         self.signature_database = Cow::Owned(combined);
         Ok(result)
     }

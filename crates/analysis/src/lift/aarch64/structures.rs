@@ -1,6 +1,6 @@
 use super::{
     BinOp, Expr, Instruction, Lifter, MemoryAccess, Operand, RegRef, Vector, a64, element_bits,
-    lane_value, memory,
+    lane_value, lanes_in_memory, memory,
 };
 use vlk_ir::ir::semantics::mask;
 
@@ -86,13 +86,18 @@ pub(super) fn lift(
                 );
             }
         } else if structures == 1 && !replicate {
-            let width = if full { 128 } else { 64 };
-            let address = at(u64::from(register_index) * u64::from(width / 8));
+            let image = lifter.image;
+            let parts = if full { 2 } else { 1 };
+            let part_at = |part: u16| at(8 * u64::from(u16::from(register_index) * parts + part));
             if store {
-                lifter.simd_store(slot, width, &address);
+                for part in 0..parts {
+                    let value = lanes_in_memory(Expr::reg(slot + part, 64), bits, image);
+                    lifter.out.store(part_at(part), value, 8);
+                }
             } else {
-                let halves = memory::simd_load(&address, width);
-                lifter.write_simd(slot, width, halves);
+                let half =
+                    |part| lanes_in_memory(memory::load(part_at(part), 8, false), bits, image);
+                lifter.write_vector(Vector { slot, full, bits }, half(0), half(1));
             }
         } else if replicate {
             let value = lifter.hold(load(offset));

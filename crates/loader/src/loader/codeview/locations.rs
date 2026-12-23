@@ -8,6 +8,7 @@ use object::{Object, ObjectSection, ObjectSymbol, SectionIndex};
 use rustc_hash::FxHashMap;
 
 use crate::loader::discover::read_word;
+use crate::loader::seh::{self, UnwindInfo};
 
 /// The frame a prologue sets up, counted from the stack pointer on entry.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -33,28 +34,22 @@ impl Frame {
 
     /// `record` starts with an `UNWIND_INFO`.
     pub(super) fn read(record: &[u8]) -> Option<Self> {
-        let &[header, prologue, count, register, ref codes @ ..] = record else {
-            return None;
-        };
-        let (version, chained) = (header & 7, header >> 5 & 1 != 0);
-        if !matches!(version, 1 | 2) || chained {
-            return None;
-        }
-        let mut codes = codes.get(..usize::from(count) * 2)?.as_chunks::<2>().0;
+        let info = UnwindInfo::read(record).filter(|info| !info.chained())?;
+        let mut codes = info.codes;
         let mut operations = Vec::new();
         while let Some(&[at, code]) = codes.first() {
             let word = |slot: usize| Some(i64::from(u16::from_le_bytes(*codes.get(slot)?)));
-            let (operation, info) = (code & 15, code >> 4);
-            let (slots, bytes) = match (operation, info) {
+            let (operation, operand) = (code & 15, code >> 4);
+            let (slots, bytes) = match (operation, operand) {
                 (0, _) => (1, 8),
                 (1, 0) => (2, word(1)? * 8),
                 (1, 1) => (3, word(1)? | word(2)? << 16),
-                (2, _) => (1, i64::from(info) * 8 + 8),
+                (2, _) => (1, i64::from(operand) * 8 + 8),
                 (3, _) => (1, 0),
                 (4 | 8, _) => (2, 0),
                 (5 | 9, _) => (3, 0),
                 // Where an epilogue starts, which version 1 does not record.
-                (6, _) if version == 2 => (1, 0),
+                (6, _) if info.version == 2 => (1, 0),
                 _ => return None,
             };
             if operation != 6 {
@@ -63,15 +58,15 @@ impl Frame {
             codes = codes.get(slots..)?;
         }
         let mut frame = Self {
-            prologue,
+            prologue: info.prologue,
             ..Self::default()
         };
         // The last operation of the prologue is recorded first.
         for (at, bytes, sets_register) in operations.into_iter().rev() {
             frame.sp -= bytes;
             frame.steps.push((at, frame.sp));
-            if sets_register && register & 15 == 5 {
-                frame.bp = Some(frame.sp + i64::from(register >> 4) * 16);
+            if sets_register && info.register == 5 {
+                frame.bp = Some(frame.sp + i64::from(info.distance) * 16);
             }
         }
         Some(frame)
@@ -134,19 +129,11 @@ pub(super) fn frames(
     bases: &FxHashMap<SectionIndex, u64>,
 ) -> FxHashMap<u64, Option<Frame>> {
     let mut frames = FxHashMap::default();
-    if let object::File::Pe64(file) = file {
-        let sections = file.section_table();
-        let table = file
-            .data_directory(object::pe::IMAGE_DIRECTORY_ENTRY_EXCEPTION)
-            .and_then(|directory| directory.data(file.data(), &sections).ok());
-        for entry in table.unwrap_or_default().as_chunks::<12>().0 {
-            let (Some(start), Some(record)) = (read_word(entry, 0), read_word(entry, 8)) else {
-                continue;
-            };
-            let record = sections.pe_data_at(file.data(), record);
-            let start = file
-                .relative_address_base()
-                .saturating_add(u64::from(start));
+    if let object::File::Pe64(pe) = file {
+        let table = seh::directory(file).and_then(|table| pe.data().get(table));
+        for [start, _, record] in seh::entries(table.unwrap_or_default()) {
+            let record = pe.section_table().pe_data_at(pe.data(), record);
+            let start = pe.relative_address_base().saturating_add(u64::from(start));
             frames.entry(start).or_insert_with(|| Frame::read(record?));
         }
         return frames;

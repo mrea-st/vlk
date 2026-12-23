@@ -1,6 +1,5 @@
 use super::machine::{Decoded, Machine};
-use super::{Block, Expr, RegRef, Stmt};
-use vlk_ir::ir::{StmtKind, Trap};
+use vlk_ir::ir::{Block, Expr, RegRef, ReturnInstruction, Stmt, StmtKind, Trap};
 use vlk_types::types::CallKind;
 
 pub const DIRECTION: u16 = super::x86_64::DIRECTION;
@@ -27,7 +26,7 @@ pub(super) fn marker(address: u64) -> Stmt {
 /// What only a run needs to know of an instruction.
 pub(super) struct Facts {
     next: u64,
-    released: Option<u16>,
+    returned: Option<ReturnInstruction>,
     breakpoint: bool,
 }
 
@@ -35,7 +34,7 @@ impl Facts {
     pub(super) fn of<M: Machine>(machine: &M, decoded: &Decoded<M::Instruction>) -> Self {
         Self {
             next: decoded.next,
-            released: machine.released(&decoded.instruction),
+            returned: machine.returned(&decoded.instruction),
             breakpoint: machine.is_breakpoint(&decoded.instruction),
         }
     }
@@ -45,7 +44,9 @@ impl Facts {
         for stmt in stmts {
             match &mut stmt.kind {
                 StmtKind::Call(call) if call.kind != CallKind::Tail => call.next = Some(self.next),
-                StmtKind::Ret { released, .. } => *released = self.released,
+                StmtKind::Ret { instruction, .. } => {
+                    *instruction = self.returned.clone().map(Box::new);
+                }
                 StmtKind::Trap(trap) if self.breakpoint => *trap = Trap::Breakpoint,
                 _ => {}
             }

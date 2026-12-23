@@ -18,6 +18,9 @@ pub struct Signature {
     pub inputs: Option<vlk_types::types::Registers>,
     /// Argument registers actually read, excluding unchanged implicit results.
     pub(super) arguments: vlk_types::types::Registers,
+    /// Those of them that only a return reads: the function may return an argument as it
+    /// got it, or nothing.
+    pub(super) only_returned: vlk_types::types::Registers,
     pub ret: CType,
     pub accesses: Vec<Access>,
     /// Argument registers a signed comparison reads: the parameter is signed.
@@ -39,29 +42,14 @@ pub struct Signature {
     pub stack_extended: Vec<i64>,
     /// The first two stack words are one argument of 16 bytes.
     pub stack_pair: bool,
+    /// The body reads arguments further up the stack than `stack` could list.
+    pub stack_unknown: bool,
 }
 
 /// The new bits of `r = (r & keep) | value`, a write of part of a register
 /// that keeps the rest: the kept bits are no input.
 fn partial_write_source(value: &Expr, dest: u16) -> &Expr {
-    if let Expr::Bin {
-        op: vlk_ir::ir::BinOp::Or,
-        lhs,
-        rhs,
-        ..
-    } = value
-        && let Expr::Bin {
-            op: vlk_ir::ir::BinOp::And,
-            lhs: kept,
-            rhs: mask,
-            ..
-        } = lhs.as_ref()
-        && matches!(kept.as_ref(), Expr::Reg { index, .. } if *index == dest)
-        && matches!(mask.as_ref(), Expr::Const(..))
-    {
-        return rhs;
-    }
-    value
+    super::results::partial_write(value, dest).map_or(value, |(_, written)| written)
 }
 
 /// What a scan for the lowest or highest set bit of `x` computes, when
@@ -168,7 +156,7 @@ fn signed_in_expr(expr: &Expr, signed: &mut FxHashSet<u16>) {
 }
 
 /// The register Go's x86-64 ABI passes a closure's context in.
-const GO_CLOSURE_REGISTER: u16 = 2;
+pub(super) const GO_CLOSURE_REGISTER: u16 = 2;
 
 pub type CalleePrototypeLookup<'a> = &'a dyn Fn(&Stmt) -> Option<&'static Prototype>;
 
@@ -189,6 +177,7 @@ fn needed_assignments(
                 | Convention::Win64
                 | Convention::Aapcs64
                 | Convention::AppleArm64
+                | Convention::WindowsArm64
                 | Convention::Lp64
                 | Convention::Ilp32
                 | Convention::N64
@@ -402,6 +391,7 @@ pub(super) fn declare_registers_before_stack(
         Convention::Aapcs32
         | Convention::Aapcs64
         | Convention::AppleArm64
+        | Convention::WindowsArm64
         | Convention::PowerPc => !every_float,
         _ => false,
     };
@@ -415,8 +405,10 @@ pub(super) fn declare_registers_before_stack(
     // Under AAPCS64 an argument of two doublewords, a structure or a
     // 128-bit integer, that finds only x7 left goes to the stack whole and
     // leaves x7 unused: the stack's first argument is that one.
-    if matches!(convention, Convention::Aapcs64 | Convention::AppleArm64)
-        && count + 1 == arguments.len()
+    if matches!(
+        convention,
+        Convention::Aapcs64 | Convention::AppleArm64 | Convention::WindowsArm64
+    ) && count + 1 == arguments.len()
         && signature.stack.starts_with(&[0, 8])
     {
         signature.stack_pair = true;
@@ -772,25 +764,26 @@ fn recover_in(
             _ => None,
         })
         .collect();
-    let saved_only = |register: u16| {
-        blocks.iter().flat_map(|block| &block.stmts).all(|stmt| {
-            let operands = match &stmt.kind {
-                StmtKind::Store {
-                    addr,
-                    value: Expr::Reg { index, .. },
-                    ..
-                } if *index == register && !passed.contains(&addr) => vec![addr],
-                _ => stmt.operands().into_iter().collect(),
-            };
-            operands.into_iter().all(|value| {
-                let mut read = FxHashSet::default();
-                vlk_ir::ir::visit::collect_reads(value, &mut read);
-                !read.contains(&register)
-            })
-        })
-    };
+    // What is read other than to be saved.
+    let mut taken = FxHashSet::default();
+    for stmt in blocks.iter().flat_map(|block| &block.stmts) {
+        match &stmt.kind {
+            StmtKind::Store {
+                addr,
+                value: Expr::Reg { .. },
+                ..
+            } if !passed.contains(&addr) => vlk_ir::ir::visit::collect_reads(addr, &mut taken),
+            _ => {
+                for operand in stmt.operands() {
+                    vlk_ir::ir::visit::collect_reads(operand, &mut taken);
+                }
+            }
+        }
+    }
     let float_count = if float_count == float_arguments.len()
-        && float_arguments.iter().all(|register| saved_only(*register))
+        && float_arguments
+            .iter()
+            .all(|register| !taken.contains(register))
     {
         0
     } else {
@@ -845,7 +838,11 @@ fn recover_in(
         }
     }
     // A Go function value's code reads its closure's context.
-    if go && isa == Isa::X86_64 && inputs.contains(&GO_CLOSURE_REGISTER) {
+    if go
+        && isa == Isa::X86_64
+        && !convention.go_write_barrier()
+        && inputs.contains(&GO_CLOSURE_REGISTER)
+    {
         params.push(Param {
             index: GO_CLOSURE_REGISTER,
             name: "closure".to_owned(),
@@ -884,6 +881,7 @@ fn recover_in(
                 convention,
                 Convention::Aapcs64
                     | Convention::AppleArm64
+                    | Convention::WindowsArm64
                     | Convention::Aapcs32
                     | Convention::GoArm64
                     | Convention::GoAbi0Arm64
@@ -915,9 +913,17 @@ fn recover_in(
     let stack = frame.offsets;
     let aggregate = convention == Convention::SysV && !registers_full && !stack.is_empty();
 
+    let returns = |(block, position): &(usize, usize)| {
+        matches!(&blocks[*block].stmts[*position].kind, StmtKind::Ret { .. })
+    };
     Signature {
         params,
         inputs: known_inputs.then_some(incoming),
+        only_returned: read_at
+            .iter()
+            .filter(|(_, places)| places.iter().all(returns))
+            .map(|(register, _)| *register)
+            .collect(),
         arguments: arguments
             .iter()
             .chain(float_arguments)
@@ -940,6 +946,7 @@ fn recover_in(
         stack_results: frame.results,
         stack_extended: frame.extended,
         stack_pair: false,
+        stack_unknown: frame.unknown,
         indirect_result: convention
             .indirect_result()
             .is_some_and(|register| inputs.contains(&register)),
@@ -1248,19 +1255,11 @@ fn signed_parameters(
             StmtKind::Brif { cond, lhs, rhs, .. } => {
                 note_signed_cond(*cond, &[lhs, rhs], &mut signed);
             }
-            StmtKind::Assign { value, .. } => signed_in_expr(value, &mut signed),
-            StmtKind::Store { addr, value, .. } => {
-                signed_in_expr(addr, &mut signed);
-                signed_in_expr(value, &mut signed);
-            }
-            StmtKind::Ret { value, .. } => signed_in_expr(value, &mut signed),
-            StmtKind::Switch { index, .. } => signed_in_expr(index, &mut signed),
-            StmtKind::Call(_) => {
+            _ => {
                 for value in stmt.operands() {
                     signed_in_expr(value, &mut signed);
                 }
             }
-            _ => {}
         }
         signed_args.extend(
             signed
@@ -1406,14 +1405,9 @@ fn register_inputs(
         .chain(indirect)
         .collect();
 
-    let returns_argument = !matches!(
-        convention,
-        Convention::Aapcs64
-            | Convention::AppleArm64
-            | Convention::Aapcs32
-            | Convention::Lp64
-            | Convention::Ilp32
-    ) && arguments.contains(&vlk_arch::arch::RETURN);
+    let returns_argument = !results_take_first_arguments(convention)
+        && convention != Convention::Aapcs32
+        && arguments.contains(&vlk_arch::arch::RETURN);
     let effects = blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
         matches!(&stmt.kind, StmtKind::Store { .. } | StmtKind::Call(_))
             || stmt.machine_access() != vlk_ir::ir::MachineAccess::None
@@ -1422,9 +1416,8 @@ fn register_inputs(
     let mut read_at: FxHashMap<u16, Vec<(usize, usize)>> = FxHashMap::default();
     let mut incoming = vlk_types::types::Registers::default();
     let mut wide_inputs: FxHashSet<u16> = FxHashSet::default();
-    // Go runtime entry points can use registers beyond the source ABI.
     let known_inputs =
-        !go && vlk_ir::ir::cfg::closed(blocks, landing_pads, vlk_ir::ir::cfg::Closure::Branches);
+        vlk_ir::ir::cfg::closed(blocks, landing_pads, vlk_ir::ir::cfg::Closure::Branches);
     let cfg = if known_inputs {
         Cfg::new(blocks, landing_pads)
     } else {
@@ -1492,9 +1485,12 @@ fn register_inputs(
             }
             used.clear();
             match &stmt.kind {
-                StmtKind::Machine { inputs, .. } => {
-                    for input in inputs {
-                        vlk_ir::ir::visit::collect_reads(input, &mut used);
+                StmtKind::Machine { .. }
+                | StmtKind::Brif { .. }
+                | StmtKind::BrIndirect { .. }
+                | StmtKind::Switch { .. } => {
+                    for value in stmt.operands() {
+                        vlk_ir::ir::visit::collect_reads(value, &mut used);
                     }
                 }
                 StmtKind::Assign { dest, value, .. } => {
@@ -1511,10 +1507,6 @@ fn register_inputs(
                         vlk_ir::ir::visit::collect_reads(value, &mut used);
                     }
                 }
-                StmtKind::Brif { lhs, rhs, .. } => {
-                    vlk_ir::ir::visit::collect_reads(lhs, &mut used);
-                    vlk_ir::ir::visit::collect_reads(rhs, &mut used);
-                }
                 // AAPCS64 can return an unchanged first argument even when
                 // the function has effects. Other conventions keep the
                 // void-return heuristic for such functions.
@@ -1529,26 +1521,16 @@ fn register_inputs(
                         },
                     ..
                 } if !convention.go_registers()
-                    && (matches!(
-                        convention,
-                        Convention::Aapcs64
-                            | Convention::AppleArm64
-                            | Convention::Lp64
-                            | Convention::Ilp32
-                    ) || !(returns_argument && effects)) =>
+                    && (results_take_first_arguments(convention)
+                        || !(returns_argument && effects)) =>
                 {
                     if let Some(first) = args.first() {
                         vlk_ir::ir::visit::collect_reads(first, &mut used);
                     }
                 }
                 StmtKind::Ret { value, .. }
-                    if matches!(
-                        convention,
-                        Convention::Aapcs64
-                            | Convention::AppleArm64
-                            | Convention::Lp64
-                            | Convention::Ilp32
-                    ) || !(returns_argument && effects) =>
+                    if results_take_first_arguments(convention)
+                        || !(returns_argument && effects) =>
                 {
                     vlk_ir::ir::visit::collect_reads(value, &mut used)
                 }
@@ -1568,12 +1550,6 @@ fn register_inputs(
                     }
                 }
                 StmtKind::Ret { .. } => {}
-                StmtKind::BrIndirect { target, .. } => {
-                    vlk_ir::ir::visit::collect_reads(target, &mut used)
-                }
-                StmtKind::Switch { index, .. } => {
-                    vlk_ir::ir::visit::collect_reads(index, &mut used)
-                }
                 StmtKind::Call(Call {
                     kind,
                     convention: called,
@@ -1647,21 +1623,7 @@ fn register_inputs(
                     }
                 }
             }
-            match &stmt.kind {
-                StmtKind::Assign { dest, .. } => written.insert(dest.index),
-                StmtKind::Machine { outputs, .. } => {
-                    for output in outputs {
-                        written.insert(output.index);
-                    }
-                }
-                StmtKind::Call(_) => written = written.union(call_writes(stmt, go)),
-                StmtKind::Unsupported { .. } => {
-                    for &register in float_arguments {
-                        written.insert(register);
-                    }
-                }
-                _ => {}
-            }
+            written = written.union(written_by(stmt, float_arguments, go));
         }
     }
 
@@ -1674,6 +1636,19 @@ fn register_inputs(
     }
 }
 
+/// Whether the convention is one of 64-bit Arm or RISC-V, whose results come back in the
+/// registers of the first arguments.
+pub(super) fn results_take_first_arguments(convention: Convention) -> bool {
+    matches!(
+        convention,
+        Convention::Aapcs64
+            | Convention::AppleArm64
+            | Convention::WindowsArm64
+            | Convention::Lp64
+            | Convention::Ilp32
+    )
+}
+
 fn call_writes(stmt: &Stmt, go: bool) -> Registers {
     // Internal calls can preserve argument registers the ABI permits them
     // to change. Their summaries determine which entry values survive.
@@ -1682,12 +1657,7 @@ fn call_writes(stmt: &Stmt, go: bool) -> Registers {
         return written;
     };
     vlk_ir::ir::visit::for_each_write(stmt, |register| written.insert(register));
-    if go
-        || matches!(
-            convention,
-            Convention::Aapcs64 | Convention::AppleArm64 | Convention::Lp64 | Convention::Ilp32
-        )
-    {
+    if go || results_take_first_arguments(*convention) {
         // Save/restore reads can otherwise introduce extra arguments.
         let mut clobbered: Registers = convention.clobbered().iter().copied().collect();
         for output in stmt.call_outputs() {
@@ -1704,6 +1674,21 @@ fn call_writes(stmt: &Stmt, go: bool) -> Registers {
     written
 }
 
+/// The registers that hold no argument once `stmt` has run.
+fn written_by(stmt: &Stmt, float_arguments: &[u16], go: bool) -> Registers {
+    match &stmt.kind {
+        StmtKind::Call(_) => call_writes(stmt, go),
+        // Unsupported instructions are mostly vector ones, which
+        // may write any floating-point register.
+        StmtKind::Unsupported { .. } => float_arguments.iter().copied().collect(),
+        _ => {
+            let mut written = Registers::default();
+            vlk_ir::ir::visit::for_each_write(stmt, |register| written.insert(register));
+            written
+        }
+    }
+}
+
 /// The registers written on every path to a statement.
 struct Writes<'a> {
     float_arguments: &'a [u16],
@@ -1716,23 +1701,7 @@ impl Forward for Writes<'_> {
     type State = Registers;
 
     fn step(&mut self, written: &mut Registers, _: Place, stmt: &Stmt) {
-        match &stmt.kind {
-            StmtKind::Assign { dest, .. } => written.insert(dest.index),
-            StmtKind::Machine { outputs, .. } => {
-                for output in outputs {
-                    written.insert(output.index);
-                }
-            }
-            StmtKind::Call(_) => *written = written.union(call_writes(stmt, self.go)),
-            // Unsupported instructions are mostly vector ones, which
-            // may write any floating-point register.
-            StmtKind::Unsupported { .. } => {
-                for &register in self.float_arguments {
-                    written.insert(register);
-                }
-            }
-            _ => {}
-        }
+        *written = written.union(written_by(stmt, self.float_arguments, self.go));
     }
 
     fn join(&self, known: &mut Registers, other: &Registers, _: usize) -> bool {
@@ -1756,17 +1725,7 @@ fn definite_path_writes(
             block
                 .stmts
                 .iter()
-                .map(|stmt| match &stmt.kind {
-                    StmtKind::Call(_) => call_writes(stmt, go),
-                    StmtKind::Unsupported { .. } => float_arguments.iter().copied().collect(),
-                    _ => {
-                        let mut written = Registers::default();
-                        vlk_ir::ir::visit::for_each_write(stmt, |register| {
-                            written.insert(register);
-                        });
-                        written
-                    }
-                })
+                .map(|stmt| written_by(stmt, float_arguments, go))
                 .collect()
         })
         .collect();
@@ -1818,54 +1777,29 @@ fn system_call_reads(
     used: &mut FxHashSet<u16>,
 ) {
     let registers = called.arguments();
-    let set = |register: Option<&u16>| {
-        register.and_then(|register| {
-            block.stmts[..position]
-                .iter()
-                .rev()
-                .find_map(|earlier| match &earlier.kind {
-                    StmtKind::Assign { dest, value, .. } if dest.index == *register => {
-                        Some(match value {
-                            Expr::Const(number, _) => Some(*number),
-                            _ => None,
-                        })
-                    }
-                    _ => None,
-                })
+    // What the last of `stmts` that sets the register puts there, where that is a number.
+    let last = |stmts: &[Stmt], register: u16| {
+        stmts.iter().rev().find_map(|earlier| match &earlier.kind {
+            StmtKind::Assign { dest, value, .. } if dest.index == register => Some(match value {
+                Expr::Const(number, _) => Some(*number),
+                _ => None,
+            }),
+            _ => None,
         })
     };
-    let number = set(registers.first());
-    // The operation may be set in the blocks before:
-    // then all of them set it alike.
-    let operation = match set(registers.get(2)) {
-        Some(operation) => operation,
-        None => registers.get(2).and_then(|register| {
-            let Some((first, rest)) = predecessors.split_first() else {
-                return None;
-            };
-            let last = |block: &Block| {
-                block
-                    .stmts
-                    .iter()
-                    .rev()
-                    .find_map(|earlier| match &earlier.kind {
-                        StmtKind::Assign { dest, value, .. } if dest.index == *register => {
-                            Some(match value {
-                                Expr::Const(number, _) => Some(*number),
-                                _ => None,
-                            })
-                        }
-                        _ => None,
-                    })
-            };
-            let Some(Some(value)) = last(&blocks[*first]) else {
-                return None;
-            };
-            rest.iter()
-                .all(|other| last(&blocks[*other]) == Some(Some(value)))
-                .then_some(value)
-        }),
-    };
+    let before = &block.stmts[..position];
+    let number = registers.first().and_then(|first| last(before, *first));
+    let operation = registers.get(2).and_then(|register| {
+        last(before, *register).unwrap_or_else(|| {
+            // The operation may be set in the blocks before:
+            // then all of them set it alike.
+            let mut set = predecessors
+                .iter()
+                .map(|other| last(&blocks[*other].stmts, *register).flatten());
+            let first = set.next()??;
+            set.all(|other| other == Some(first)).then_some(first)
+        })
+    });
     match number {
         Some(Some(number)) => used.extend(
             super::call_arguments::system_call_arguments(isa, called, number, operation)
@@ -1892,7 +1826,7 @@ pub fn hand_on_pointers(
     pointers: &dyn Fn(u64) -> u32,
 ) {
     let handed = handed_on(blocks, isa, params, pointers);
-    let pointer_bits = 8 * u32::from(vlk_arch::arch::pointer_bytes(isa));
+    let pointer_bits = u32::from(vlk_arch::arch::pointer_bits(isa));
     for param in params {
         if handed.contains(&param.index)
             && param

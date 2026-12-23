@@ -263,7 +263,7 @@ pub fn search(
         {
             continue;
         }
-        if !section.loaded {
+        if !section.loaded || !image.in_scope(section.vaddr) {
             continue;
         }
         let Some(section_end) = section.vaddr.checked_add(section.size) else {

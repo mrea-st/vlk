@@ -16,7 +16,7 @@ pub fn function_types(image: &Image, address: u64) -> Option<Arc<FunctionTypes>>
     };
     let dwarf = super::load(image);
     let &(unit, entry) = super::Subprograms::of(image, &dwarf).at(address).first()?;
-    let unit = super::Types::of_function(super::unit_at(&dwarf, unit)?);
+    let unit = super::Types::of_function(super::unit_at(&dwarf, unit)?).on(image);
     let Ok(origins) = super::calls::call_origins(&unit, entry) else {
         return None;
     };

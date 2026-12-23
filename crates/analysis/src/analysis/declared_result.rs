@@ -1,6 +1,7 @@
 //! What a function returns where something outside its registers tells: a
 //! declaration, or else the x87 stack or a float register.
 
+use vlk_base::target::Isa;
 use vlk_ir::ir::Block;
 use vlk_program::program::Program;
 use vlk_types::types::CType;
@@ -32,6 +33,12 @@ pub(crate) fn declared_result(program: &Program, addr: u64) -> Option<CType> {
         .or_else(|| super::runtime::declaration(program, addr).map(|known| known.ret.clone()))
 }
 
+/// Whether a `long double` is returned on the x87 stack.
+fn returns_on_x87(image: &vlk_loader::loader::Image) -> bool {
+    matches!(image.isa, Isa::I386 | Isa::X86_64)
+        && vlk_arch::arch::DataModel::of(image.isa, image.format).long_double > 8
+}
+
 /// The float the function at `addr` returns in a float register or on the
 /// x87 stack. One the convention returns as its bits is none.
 pub(super) fn float_result(
@@ -43,6 +50,9 @@ pub(super) fn float_result(
     callee_float: &dyn Fn(u64) -> u8,
 ) -> Option<X87Result> {
     match declared {
+        Some(ty) if ty.is_long_double() => {
+            returns_on_x87(program.image()).then_some(X87Result::Extended)
+        }
         Some(ty) => pairs32::passed_as(ty, abi)
             .precision()
             .map(X87Result::Float),

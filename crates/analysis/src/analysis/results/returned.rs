@@ -160,7 +160,7 @@ pub(crate) fn in_memory(
     else {
         return false;
     };
-    let width = vlk_arch::arch::pointer_bytes(isa) * 8;
+    let width = vlk_arch::arch::pointer_bits(isa);
     let step = |held: &mut Held, _, stmt: &Stmt| {
         let mut copied = None;
         let mut whole = true;
@@ -173,7 +173,7 @@ pub(crate) fn in_memory(
                     op: Operation::Undefined,
                     ..
                 } => false,
-                value => held.second || super::kept_part_of(value, second).is_none(),
+                value => held.second || super::partial_write(value, second).is_none(),
             };
         }
         vlk_ir::ir::visit::for_each_write(stmt, |register| {
@@ -235,7 +235,7 @@ pub(crate) fn in_memory(
 pub(crate) fn table_distance(program: &Program, addr: u64) -> Option<u64> {
     let image = program.image();
     let global_pointer = image.global_pointer.filter(|_| image.isa.mips())?;
-    let bits = 8 * u32::from(vlk_arch::arch::pointer_bytes(image.isa));
+    let bits = u32::from(vlk_arch::arch::pointer_bits(image.isa));
     Some(global_pointer.wrapping_sub(addr) & vlk_ir::ir::semantics::mask(bits))
 }
 
@@ -300,6 +300,9 @@ pub(crate) fn integer_results_of(
     let Some(function) = image.functions.get(&target) else {
         return (None, false);
     };
+    if let Some(registers) = wide_scalar_results(program, target) {
+        return (Some(registers), false);
+    }
     let declared = if function.is_import_stub() {
         function
             .name
@@ -326,6 +329,20 @@ pub(crate) fn integer_results_of(
         }
         None => own_results(program, target, active),
     }
+}
+
+/// The integer result registers of a function declared to pass a scalar in two registers.
+fn wide_scalar_results(program: &Program, target: u64) -> Option<usize> {
+    use vlk_types::types::{AbiPiece, Passing, RegisterClass};
+    let signature = crate::analysis::abi::composite_result(program, target)?;
+    let Some(result) = &signature.abi.as_ref().ok()?.result else {
+        return Some(0);
+    };
+    let Passing::Direct(pieces) = &result.passing else {
+        return None;
+    };
+    let integers = |piece: &&AbiPiece| piece.class == Some(RegisterClass::Integer);
+    (!result.aggregate).then(|| pieces.iter().filter(integers).count())
 }
 
 /// The integer result registers a value of `ty` fills, where it is a

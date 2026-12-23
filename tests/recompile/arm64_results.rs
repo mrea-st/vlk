@@ -58,15 +58,16 @@ if ((uint32_t){name}(&input, &output) != (uint{bits}_t)expected || (uint64_t)out
         syntax::run_printed(&printed, "", &assertions);
     }
     let address = binary.find("preserved_maximum").unwrap().addr;
-    let printed = binary.decompile(address, None).unwrap();
+    let program = common::Program::default();
+    let printed = program.decompile(&mut binary, address, None).unwrap();
     assert!(!printed.contains("undefined"), "{printed}");
-    let code = format!(
-        "static uint64_t maximum_0(void *a, void *b) {{ (void)a; (void)b; return 0; }}\n{printed}"
-    );
+    let callee = binary.find("maximum_0").unwrap().addr;
+    let callee = program.decompile(&mut binary, callee, None).unwrap();
     syntax::run_printed(
-        &code,
+        &program.joined(&format!("{callee}\n{printed}")),
         "",
-        "if ((uint32_t)preserved_maximum(0, 0, 0xabcdef12U) != 0xabcdef12U) __builtin_trap();",
+        "uint64_t input[2] = {0}, output[2];
+        if ((uint32_t)preserved_maximum((void *)input, (void *)output, 0xabcdef12U) != 0xabcdef12U) __builtin_trap();",
     );
 }
 
@@ -204,22 +205,22 @@ ret
 .size replaced_address, .-replaced_address
 ",
     );
-    let address = binary.find("spilled_address").unwrap().addr;
-    let code = binary.decompile(address, None).unwrap();
+    let program = common::Program::default();
+    let mut decompile = |name: &str| {
+        let address = binary.find(name).unwrap().addr;
+        program.decompile(&mut binary, address, None).unwrap()
+    };
+    let code = decompile("spilled_address");
     assert!(!code.contains("0x400000000"), "{code}");
     assert!(code.contains("0x400000010"), "{code}");
-    let changed = binary.find("changed_address").unwrap().addr;
-    let changed_code = binary.decompile(changed, None).unwrap();
+    let changed_code = decompile("changed_address");
     assert!(!changed_code.contains("0x400000010"), "{changed_code}");
-    let replaced = binary.find("replaced_address").unwrap().addr;
-    let replaced_code = binary.decompile(replaced, None).unwrap();
+    let replaced_code = decompile("replaced_address");
     assert!(replaced_code.contains("0x400000010"), "{replaced_code}");
-    let text = format!(
-        "#include <sys/mman.h>\nstatic uint64_t spill_helper(uint64_t x) {{ (void)x; return 0; }}\nstatic uint64_t write_spill(uint64_t *p) {{ *p = 0x500000000ULL; return 0; }}\n{code}\n{changed_code}\n{replaced_code}"
-    );
+    let helpers = ["spill_helper", "write_spill"].map(decompile).concat();
     syntax::run_printed(
-        &text,
-        "",
+        &program.joined(&format!("{helpers}{code}{changed_code}{replaced_code}")),
+        "#include <sys/mman.h>\n",
         "void *page = mmap((void *)0x400000000ULL, 16384,
         PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
         if (page == MAP_FAILED) __builtin_trap();

@@ -41,8 +41,7 @@ pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> Option<()>
                 _ => (Expr::bin(BinOp::And, below, source.clone()), Cond::Eq),
             };
             let carry = Expr::truth(carry, source, zero());
-            result(lifter, instruction, value, carry);
-            return Some(());
+            return result(lifter, instruction, value, carry);
         }
         // Bytes 0 and 1 of the control give the field's start and length; bits past
         // the source are zero.
@@ -64,8 +63,7 @@ pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> Option<()>
             let (source, index) = (operand(instruction, 1)?, operand(instruction, 2)?);
             let index = Expr::bin(BinOp::And, index, Expr::number(0xff));
             let carry = Expr::truth(Cond::Cs, index.clone(), Expr::number(bits));
-            result(lifter, instruction, low_bits(source, &index, bits), carry);
-            return Some(());
+            return result(lifter, instruction, low_bits(source, &index, bits), carry);
         }
         Mnemonic::Pext | Mnemonic::Pdep => {
             let op = if instruction.mnemonic() == Mnemonic::Pext {
@@ -101,7 +99,7 @@ pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> Option<()>
                 (product, high)
             };
             let high = hold(lifter, high);
-            write_operand(lifter, instruction, 1, low);
+            write_operand(lifter, instruction, 1, low)?;
             high
         }
         Mnemonic::Movbe => {
@@ -110,19 +108,18 @@ pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> Option<()>
         }
         _ => return None,
     };
-    write_operand(lifter, instruction, 0, value);
-    Some(())
+    write_operand(lifter, instruction, 0, value)
 }
 
 /// Writes `value` with the zero and sign flags of it, the carry given and the overflow
 /// clear.
-fn result(lifter: &mut Lifter, instruction: &Instruction, value: Expr, carry: Expr) {
-    let width = operand_width(instruction, 0).unwrap_or(64);
+fn result(lifter: &mut Lifter, instruction: &Instruction, value: Expr, carry: Expr) -> Option<()> {
+    let width = operand_width(instruction, 0)?;
     let value = value.low(width);
     let clear = Flags::overflow(Expr::number(0));
     let flags = Flags::shift(width, value.clone(), carry).without(PARITY | ADJUST);
     lifter.set_flags(flags.keeping(OVERFLOW, Some(&clear)));
-    write_operand(lifter, instruction, 0, value);
+    write_operand(lifter, instruction, 0, value)
 }
 
 /// `then` where the byte `index` is below `bits`, and `els` elsewhere.

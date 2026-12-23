@@ -1,4 +1,5 @@
 use super::*;
+use vlk_base::target::Isa;
 
 const LEAF: u64 = 0x1000;
 const CALLER: u64 = 0x1100;
@@ -25,7 +26,12 @@ fn found(functions: &[(u64, Vec<u8>)], declared: &[(u64, u32)]) -> Vec<u64> {
 fn solved(functions: &[(u64, Vec<u8>)], declared: &[(u64, u32)]) -> FxHashMap<u64, I386Inputs> {
     let flows = functions
         .iter()
-        .map(|(addr, code)| (*addr, flow_in(code, *addr, |_| None, |_| Callee::default())))
+        .map(|(addr, code)| {
+            (
+                *addr,
+                flow_in(code, *addr, |_| None, |_| Callee::default(), |_| Vec::new()),
+            )
+        })
         .collect();
     let last = functions.last().unwrap().0;
     solve(
@@ -106,7 +112,7 @@ fn a_constant_made_from_a_register_does_not_read_it() {
         vec![0x83, 0xc8, 0xff, 0xc3], // or eax, -1
     ] {
         assert_eq!(
-            flow_in(&code, LEAF, |_| None, |_| Callee::default()).reads,
+            flow_in(&code, LEAF, |_| None, |_| Callee::default(), |_| Vec::new()).reads,
             0,
             "{code:x?}"
         );
@@ -117,7 +123,8 @@ fn a_constant_made_from_a_register_does_not_read_it() {
             &[0x83, 0xe0, 0x01, 0xc3],
             LEAF,
             |_| None,
-            |_| Callee::default()
+            |_| Callee::default(),
+            |_| Vec::new()
         )
         .reads,
         EAX
@@ -252,4 +259,32 @@ fn a_function_calling_itself_takes_the_registers_it_uses() {
     let inputs = solved(&[(LEAF, code), sets], &[])[&LEAF];
     assert!(inputs.first_in_eax);
     assert_eq!((inputs.read, inputs.stored), (EAX | EDX, ECX));
+}
+
+#[test]
+fn a_register_read_in_a_case_of_a_jump_table_is_read() {
+    // mov eax, [esp + 4]; jmp [eax*4 + 14]; mov eax, [ecx]; ret; the table: 11
+    let mut code = vec![
+        0x8b, 0x44, 0x24, 0x04, 0xff, 0x24, 0x85, 14, 0, 0, 0, 0x8b, 0x01, 0xc3,
+    ];
+    let size = code.len() as u64;
+    code.extend([11, 0, 0, 0, 0xff, 0xff, 0xff, 0xff]);
+    let program = Program::new(Image::from_code(Isa::I386, 0, code));
+    assert_eq!(flow(&program, 0, size).unwrap().reads, ECX);
+}
+
+#[test]
+fn a_branch_goes_where_its_relocation_says() {
+    // jmp, to the next instruction but for its relocation; ret; mov eax, [ecx]; ret
+    let code = [0xe9, 0, 0, 0, 0, 0xc3, 0x8b, 0x01, 0xc3];
+    let relocated = |site| (site == LEAF).then_some(LEAF + 6);
+    let flow = flow_in(
+        &code,
+        LEAF,
+        relocated,
+        |_| Callee::default(),
+        |_| Vec::new(),
+    );
+    assert_eq!(flow.reads, ECX);
+    assert!(flow.calls.is_empty());
 }

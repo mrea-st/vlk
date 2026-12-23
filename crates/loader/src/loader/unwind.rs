@@ -8,8 +8,8 @@ mod pe;
 pub use lsda::Region;
 
 use gimli::{
-    BaseAddresses, CfaRule, CieOrFde, EhFrame, Register, RunTimeEndian, UnwindContext,
-    UnwindSection,
+    BaseAddresses, CfaRule, CieOrFde, EhFrame, FrameDescriptionEntry, Register, RunTimeEndian,
+    UnwindContext, UnwindSection,
 };
 
 use crate::loader::Image;
@@ -57,12 +57,9 @@ pub(super) fn architecture(isa: Isa) -> Option<Architecture> {
     })
 }
 
-fn eh_frame_and_bases(
-    image: &Image,
-) -> Option<(
-    EhFrame<gimli::EndianSlice<'_, RunTimeEndian>>,
-    BaseAddresses,
-)> {
+type Slice<'data> = gimli::EndianSlice<'data, RunTimeEndian>;
+
+fn eh_frame_and_bases(image: &Image) -> Option<(EhFrame<Slice<'_>>, BaseAddresses)> {
     let section = image
         .sections
         .iter()
@@ -72,6 +69,23 @@ fn eh_frame_and_bases(
     eh_frame.set_address_size(vlk_arch::arch::pointer_bytes(image.isa));
     let bases = BaseAddresses::default().set_eh_frame(section.vaddr);
     Some((eh_frame, bases))
+}
+
+/// The frame descriptions of a table, as far as it can be read.
+fn descriptions<'table>(
+    eh_frame: &'table EhFrame<Slice<'table>>,
+    bases: &'table BaseAddresses,
+) -> impl Iterator<Item = FrameDescriptionEntry<Slice<'table>>> {
+    let mut entries = eh_frame.entries(bases);
+    std::iter::from_fn(move || {
+        loop {
+            if let CieOrFde::Fde(partial) = entries.next().ok()??
+                && let Ok(fde) = partial.parse(EhFrame::cie_from_offset)
+            {
+                return Some(fde);
+            }
+        }
+    })
 }
 
 pub fn frames(image: &Image) -> Vec<Frame> {
@@ -91,14 +105,7 @@ pub fn frames(image: &Image) -> Vec<Frame> {
     };
     let mut context = Box::new(UnwindContext::new());
     let mut frames = Vec::new();
-    let mut entries = eh_frame.entries(&bases);
-    while let Ok(Some(entry)) = entries.next() {
-        let CieOrFde::Fde(partial) = entry else {
-            continue;
-        };
-        let Ok(fde) = partial.parse(EhFrame::cie_from_offset) else {
-            continue;
-        };
+    for fde in descriptions(&eh_frame, &bases) {
         if fde.len() == 0 {
             continue;
         }
@@ -163,14 +170,7 @@ pub(crate) fn stack_rows(image: &Image) -> Vec<StackRow> {
     };
     let mut context = Box::new(UnwindContext::new());
     let mut rows = Vec::new();
-    let mut entries = eh_frame.entries(&bases);
-    while let Ok(Some(entry)) = entries.next() {
-        let CieOrFde::Fde(partial) = entry else {
-            continue;
-        };
-        let Ok(fde) = partial.parse(EhFrame::cie_from_offset) else {
-            continue;
-        };
+    for fde in descriptions(&eh_frame, &bases) {
         let Ok(mut unwind_rows) = fde.rows(&eh_frame, &bases, &mut context) else {
             continue;
         };
@@ -196,14 +196,7 @@ pub(crate) fn exception_regions(image: &Image, rows: &mut lsda::Rows) -> Vec<Reg
     let Some((eh_frame, bases)) = eh_frame_and_bases(image) else {
         return regions;
     };
-    let mut entries = eh_frame.entries(&bases);
-    while let Ok(Some(entry)) = entries.next() {
-        let CieOrFde::Fde(partial) = entry else {
-            continue;
-        };
-        let Ok(fde) = partial.parse(EhFrame::cie_from_offset) else {
-            continue;
-        };
+    for fde in descriptions(&eh_frame, &bases) {
         let Some(gimli::Pointer::Direct(lsda)) = fde.lsda() else {
             continue;
         };

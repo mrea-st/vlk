@@ -273,14 +273,15 @@ pub fn bound(candidate: &Candidate, code: String, index: usize) -> String {
             None if ty.ends_with('*') => (format!("({ty})(uintptr_t)"), 0),
             None => (format!("({ty})"), 0),
         };
-        let end = if never_returns(&candidate.ir, *address) {
-            "__builtin_trap(), "
+        // The run ends at the call once it is recorded.
+        let (begin, end) = if never_returns(&candidate.ir, *address) {
+            ("({ __auto_type vlk_r = ", "; __builtin_trap(); vlk_r; })")
         } else {
-            ""
+            ("", "")
         };
         writeln!(
             stubs,
-            "#define {stub}(...) ({convert}({end}vlk_called(0x{address:x}ULL, 0x{:x}ULL, {bits}, 0x{:x}ULL, (struct vlk_argument[]){{VLK_ARGUMENTS(__VA_ARGS__) {{0, 0}}}})))",
+            "#define {stub}(...) ({convert}({begin}vlk_called(0x{address:x}ULL, 0x{:x}ULL, {bits}, 0x{:x}ULL, (struct vlk_argument[]){{VLK_ARGUMENTS(__VA_ARGS__) {{0, 0}}}}){end}))",
             answer.key(),
             answer.mask
         )

@@ -1,8 +1,9 @@
 //! Values in the x87 80-bit format, each two expressions in the IR, as the
 //! `long double` expressions they are in C.
 
-use super::operation::{float, float_operand, whole_load, widened};
+use super::operation::{float, float_operand, negated, whole_load, widened};
 use super::{Ctx, integral, print};
+use crate::render::float_conversions::rounding_function;
 use crate::render::int::{ALL, Int, Printed};
 use crate::render::locals::part_of;
 use crate::render::stmt::Assignment;
@@ -46,9 +47,65 @@ const TOP: Helper = (
 ",
 );
 
+/// The values the instructions `fscale`, `fprem` and `fprem1` leave: no function of C
+/// takes a fractional power of two, or stops where the remainder instructions do.
+const SCALE: Helper = (
+    "vlk_extended_scale",
+    "static inline long double vlk_extended_scale(long double value, long double power) {
+    __asm__ (\"fscale\" : \"+t\"(value) : \"u\"(power));
+    return value;
+}
+",
+);
+
+const PARTIAL_REMAINDER: Helper = (
+    "vlk_partial_remainder",
+    "static inline long double vlk_partial_remainder(long double value, long double by) {
+    __asm__ (\"fprem\" : \"+t\"(value) : \"u\"(by) : \"cc\");
+    return value;
+}
+",
+);
+
+const PARTIAL_REMAINDER_NEAREST: Helper = (
+    "vlk_partial_remainder_nearest",
+    "static inline long double vlk_partial_remainder_nearest(long double value, long double by) {
+    __asm__ (\"fprem1\" : \"+t\"(value) : \"u\"(by) : \"cc\");
+    return value;
+}
+",
+);
+
+/// The condition bits those two leave.
+const REMAINDER_STATUS: Helper = (
+    "vlk_partial_remainder_status",
+    "static inline uint64_t vlk_partial_remainder_status(long double value, long double by) {
+    uint16_t status;
+    __asm__ (\"fprem\\n\\tfnstsw %1\" : \"+t\"(value), \"=a\"(status) : \"u\"(by) : \"cc\");
+    return status & 0x4700;
+}
+",
+);
+
+const REMAINDER_NEAREST_STATUS: Helper = (
+    "vlk_partial_remainder_nearest_status",
+    "static inline uint64_t vlk_partial_remainder_nearest_status(long double value, long double by) {
+    uint16_t status;
+    __asm__ (\"fprem1\\n\\tfnstsw %1\" : \"+t\"(value), \"=a\"(status) : \"u\"(by) : \"cc\");
+    return status & 0x4700;
+}
+",
+);
+
 fn call((name, body): Helper, arguments: &str, ctx: &Ctx<'_>) -> String {
     ctx.helpers.called(name, || guarded(name, body));
     format!("{name}({arguments})")
+}
+
+/// The sign and exponent of the `long double` that `value` prints where `high` is set, or
+/// else its significand.
+pub(in crate::render) fn word(value: &str, high: bool, ctx: &Ctx<'_>) -> Printed {
+    Printed::word(call(if high { TOP } else { SIGNIFICAND }, value, ctx))
 }
 
 /// The value of `significand` and `top` where they are one: nothing tells what
@@ -125,15 +182,14 @@ pub(super) fn known(significand: &Expr, top: &Expr, ctx: &Ctx<'_>) -> Option<Pri
         (_, Expr::Bin { op, lhs, rhs, .. }) => {
             let value = || any(significand, lhs, ctx);
             match (op, rhs.as_ref()) {
-                (BinOp::Xor, Expr::Const(0x8000, _)) => Some(Printed::opaque(
-                    format!("-{}", value().within(12, true).text),
-                    12,
-                )),
+                (BinOp::Xor, Expr::Const(0x8000, _)) => {
+                    Some(Printed::opaque(negated(&value().within(12, true).text), 12))
+                }
                 (BinOp::And, Expr::Const(0x7fff, _)) => Some(Printed::opaque(
                     format!("__builtin_fabsl({})", value().text),
                     13,
                 )),
-                _ => None,
+                _ => loaded(significand, top, ctx),
             }
         }
         _ => loaded(significand, top, ctx),
@@ -161,7 +217,7 @@ pub(super) fn extended_parameter(significand: &Expr, top: &Expr, ctx: &Ctx<'_>) 
 
 fn loaded(significand: &Expr, top: &Expr, ctx: &Ctx<'_>) -> Option<Printed> {
     let low = whole_address(significand, top)?;
-    let bits = u32::from(vlk_arch::arch::pointer_bytes(ctx.isa)) * 8;
+    let bits = u32::from(vlk_arch::arch::pointer_bits(ctx.isa));
     Some(Printed::opaque(
         format!("*(long double *)({})", print(low, ctx, bits).text),
         12,
@@ -255,7 +311,21 @@ fn operands(args: &[Expr], ctx: &Ctx<'_>, precedence: u8) -> [String; 2] {
 
 fn arithmetic(op: ExtendedArithmetic, args: &[Expr], ctx: &Ctx<'_>) -> Printed {
     let Some((sign, precedence)) = operator(op) else {
-        let text = format!("__builtin_sqrtl({})", any(&args[0], &args[1], ctx).text);
+        let values: Vec<String> = args
+            .chunks(2)
+            .map(|pair| any(&pair[0], &pair[1], ctx).text)
+            .collect();
+        let values = values.join(", ");
+        let text = match (function(op), op) {
+            (Some(name), _) => format!("__builtin_{name}l({values})"),
+            (None, ExtendedArithmetic::PartialRemainder { nearest: false }) => {
+                call(PARTIAL_REMAINDER, &values, ctx)
+            }
+            (None, ExtendedArithmetic::PartialRemainder { nearest: true }) => {
+                call(PARTIAL_REMAINDER_NEAREST, &values, ctx)
+            }
+            (None, _) => call(SCALE, &values, ctx),
+        };
         return Printed::opaque(text, 13);
     };
     let [first, second] = operands(args, ctx, precedence);
@@ -323,7 +393,8 @@ fn single(to: Precision, args: &[Expr]) -> Option<(ExtendedArithmetic, Vec<Cow<'
     else {
         return None;
     };
-    if to != Precision::Single || op != other || args != same {
+    let in_c = operator(*op).is_some() || function(*op).is_some();
+    if to != Precision::Single || !in_c || op != other || args != same {
         return None;
     }
     let values = args
@@ -352,7 +423,7 @@ pub(super) fn rounded(to: Precision, args: &[Expr], ctx: &Ctx<'_>) -> Option<Pri
             float_operand(&values[at], Precision::Single, ctx, parent, right)
         };
         let Some((sign, precedence)) = operator(op) else {
-            let text = format!("__builtin_sqrtf({})", operand(0, 0, false));
+            let text = format!("__builtin_{}f({})", function(op)?, operand(0, 0, false));
             return Some(Printed::float(text, to, 13));
         };
         let text = format!(
@@ -375,7 +446,9 @@ pub(super) fn operation(op: ExtendedOp, args: &[Expr], ctx: &Ctx<'_>) -> Printed
             precedence,
         )
     };
-    let helper = || super::super::vector_helpers::called(Operation::Extended(op), &ctx.helpers);
+    let helper = |arguments: &str| {
+        crate::render::vector_helpers::call(Operation::Extended(op), arguments, &ctx.helpers)
+    };
     let value = |at: usize| any(&args[at], &args[at + 1], ctx).text;
     match op {
         ExtendedOp::Equal => compare("==", 7),
@@ -387,18 +460,20 @@ pub(super) fn operation(op: ExtendedOp, args: &[Expr], ctx: &Ctx<'_>) -> Printed
             ALL,
             13,
         ),
-        ExtendedOp::Relation => {
-            Printed::opaque(format!("{}({}, {})", helper(), value(0), value(2)), 13)
+        ExtendedOp::Relation => helper(&format!("{}, {}", value(0), value(2))),
+        ExtendedOp::RemainderStatus { nearest } => {
+            let status = if nearest {
+                REMAINDER_NEAREST_STATUS
+            } else {
+                REMAINDER_STATUS
+            };
+            Printed::word(call(status, &format!("{}, {}", value(0), value(2)), ctx))
         }
-        ExtendedOp::ToInteger { .. } => Printed::opaque(format!("{}({})", helper(), value(0)), 13),
-        ExtendedOp::Significand(of) => {
-            Printed::word(call(SIGNIFICAND, &arithmetic(of, args, ctx).text, ctx))
-        }
-        ExtendedOp::Top(of) => Printed::word(call(TOP, &arithmetic(of, args, ctx).text, ctx)),
-        ExtendedOp::IntegerSignificand => {
-            Printed::word(call(SIGNIFICAND, &from_integer(&args[0], ctx).text, ctx))
-        }
-        ExtendedOp::IntegerTop => Printed::word(call(TOP, &from_integer(&args[0], ctx).text, ctx)),
+        ExtendedOp::ToInteger { .. } => helper(&value(0)),
+        ExtendedOp::Significand(of) => word(&arithmetic(of, args, ctx).text, false, ctx),
+        ExtendedOp::Top(of) => word(&arithmetic(of, args, ctx).text, true, ctx),
+        ExtendedOp::IntegerSignificand => word(&from_integer(&args[0], ctx).text, false, ctx),
+        ExtendedOp::IntegerTop => word(&from_integer(&args[0], ctx).text, true, ctx),
     }
 }
 
@@ -418,6 +493,18 @@ fn operator(op: ExtendedArithmetic) -> Option<(&'static str, u8)> {
         ExtendedArithmetic::Sub => Some(("-", 10)),
         ExtendedArithmetic::Mul => Some(("*", 11)),
         ExtendedArithmetic::Div => Some(("/", 11)),
-        ExtendedArithmetic::Sqrt => None,
+        ExtendedArithmetic::Sqrt
+        | ExtendedArithmetic::Round(_)
+        | ExtendedArithmetic::Scale
+        | ExtendedArithmetic::PartialRemainder { .. } => None,
+    }
+}
+
+/// The C function of an operation without an operator, but for the letter of its type.
+fn function(op: ExtendedArithmetic) -> Option<&'static str> {
+    match op {
+        ExtendedArithmetic::Round(rounding) => Some(rounding_function(rounding).unwrap_or("trunc")),
+        ExtendedArithmetic::Sqrt => Some("sqrt"),
+        _ => None,
     }
 }

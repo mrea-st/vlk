@@ -6,9 +6,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
-use super::UNKNOWN_SIZE;
 use super::results::left::{Left, left, of_type};
 use super::signature::{self, Typing};
+use super::size_of;
 use crate::lift::lift_shared;
 use vlk_base::deadline::passed;
 use vlk_base::error::{Error, Result};
@@ -128,8 +128,9 @@ pub fn parameter_kinds(program: &Program, addr: u64) -> ParameterKinds {
                     facts.summaries.get(target).unwrap_or_default()
                 }
             };
-            body(program, addr, &lookup).map_or(by_name, |blocks| {
-                let extent = addr..addr.saturating_add(function.size.unwrap_or(UNKNOWN_SIZE));
+            body(program, addr, &lookup).map_or(by_name, |mut blocks| {
+                name_calls(program, addr, &lookup, &mut blocks);
+                let extent = addr..addr.saturating_add(size_of(image, function));
                 let signature = recover_signature(
                     program,
                     function,
@@ -504,7 +505,7 @@ pub(super) fn lifted_as(image: &Image, addr: u64) -> Option<(u64, FxHashSet<u64>
     let Some(function) = image.functions.get(&addr) else {
         return None;
     };
-    let size = function.size.unwrap_or(UNKNOWN_SIZE);
+    let size = size_of(image, function);
     let extent = addr..addr.saturating_add(size);
     let landing_pads = image.landing_pads_of(extent.clone());
     Some((
@@ -1288,9 +1289,17 @@ fn stacked(
 }
 
 struct CachedSignature {
+    /// The body as it was lifted and the registers its calls pass on, which decide all
+    /// that follows.
     #[allow(
         clippy::rc_buffer,
         reason = "The cache retains the body allocation for pointer identity checks."
+    )]
+    lifted: Arc<Vec<Block>>,
+    unseen: super::import_arguments::Handed,
+    #[allow(
+        clippy::rc_buffer,
+        reason = "The body shares its allocation with the lift where nothing changed it."
     )]
     blocks: Arc<Vec<Block>>,
     signature: Arc<signature::Signature>,
@@ -1303,7 +1312,7 @@ impl CachedSignature {
         let typed = || match self.typing {
             Typing::Typed => self.signature.params.clone(),
             Typing::Untyped => {
-                let extent = addr..addr.saturating_add(function.size.unwrap_or(UNKNOWN_SIZE));
+                let extent = addr..addr.saturating_add(size_of(program.image(), function));
                 let pads = program.image().landing_pads_of(extent);
                 recover_signature(program, function, &self.blocks, &pads, Typing::Typed).params
             }
@@ -1333,6 +1342,7 @@ fn recover_signature(
         crate::lift::convention_of(program, function.addr),
         vlk_types::types::Convention::Aapcs64
             | vlk_types::types::Convention::AppleArm64
+            | vlk_types::types::Convention::WindowsArm64
             | vlk_types::types::Convention::Lp64
             | vlk_types::types::Convention::Ilp32
             | vlk_types::types::Convention::PowerPc
@@ -1409,6 +1419,38 @@ pub(crate) fn declared_registers(program: &Program, addr: u64) -> Option<Registe
     declared_places(program, addr).map(|(registers, _)| registers)
 }
 
+/// Makes the jumps of `blocks` through pointers calls and lists the parameters the
+/// function at `addr` hands on in calls that name none. Returns the calls that show
+/// nothing themselves.
+#[expect(
+    clippy::rc_buffer,
+    reason = "Only a body with jumps to name is cloned out of the shared lift."
+)]
+fn name_calls(
+    program: &Program,
+    addr: u64,
+    summaries: crate::lift::Summaries<'_>,
+    blocks: &mut Arc<Vec<Block>>,
+) -> super::import_arguments::Handed {
+    let jumps = |stmt: &Stmt| matches!(&stmt.kind, StmtKind::BrIndirect { .. });
+    if blocks.iter().flat_map(|block| &block.stmts).any(jumps) {
+        super::lifted::tail_calls_through_pointers(
+            Arc::make_mut(blocks).as_mut_slice(),
+            program.image(),
+            addr,
+        );
+    }
+    let unseen = super::import_arguments::handed_unseen(program, summaries, blocks);
+    if !unseen.is_empty() || super::import_arguments::hands_on(program, blocks) {
+        super::import_arguments::hand_on(
+            program,
+            unseen.clone(),
+            Arc::make_mut(blocks).as_mut_slice(),
+        );
+    }
+    unseen
+}
+
 fn compute(
     program: &Program,
     addr: u64,
@@ -1422,10 +1464,12 @@ fn compute(
     let named_kinds = Some(kinds_by_name(image, addr));
     // Without a prototype, only its callers tell what an import returns.
     let outside = || Summary {
-        float_return: match super::x87_result::taken_by_callers(program, addr) {
-            Some(precision) if named.arguments.is_none() => precision.bits() / 8,
-            _ => named.float_return,
-        },
+        float_return: named
+            .arguments
+            .is_none()
+            .then(|| super::x87_result::taken_by_callers(program, addr))
+            .flatten()
+            .map_or(named.float_return, super::x87_result::X87Result::bytes),
         ..named.clone()
     };
     let Some(function) = image.functions.get(&addr) else {
@@ -1439,27 +1483,15 @@ fn compute(
     let Some(mut blocks) = body(program, addr, summaries) else {
         return (named, named_kinds, None);
     };
-    let jumps = |stmt: &Stmt| matches!(&stmt.kind, StmtKind::BrIndirect { .. });
-    if blocks.iter().flat_map(|block| &block.stmts).any(jumps) {
-        super::lifted::tail_calls_through_pointers(
-            Arc::make_mut(&mut blocks).as_mut_slice(),
-            image,
-            addr,
-        );
-    }
-    let unseen = super::import_arguments::handed_unseen(program, summaries, &blocks);
-    if !unseen.is_empty() || super::import_arguments::hands_on(program, &blocks) {
-        super::import_arguments::hand_on(
-            program,
-            unseen,
-            Arc::make_mut(&mut blocks).as_mut_slice(),
-        );
-    }
+    let lifted = blocks.clone();
+    let unseen = name_calls(program, addr, summaries, &mut blocks);
     let convention = crate::lift::convention_of(program, addr);
-    let extent = addr..addr.saturating_add(function.size.unwrap_or(UNKNOWN_SIZE));
+    let extent = addr..addr.saturating_add(size_of(image, function));
     let landing_pads = image.landing_pads_of(extent);
     let signature = match seen {
-        Some(before) if Arc::ptr_eq(&before.blocks, &blocks) => before.signature.clone(),
+        Some(before) if Arc::ptr_eq(&before.lifted, &lifted) && before.unseen == unseen => {
+            before.signature.clone()
+        }
         _ => Arc::new(recover_signature(
             program,
             function,
@@ -1488,7 +1520,9 @@ fn compute(
         };
         match declared {
             Some(declared) if runtime.is_some() => through(declared),
-            Some(declared) if complete => through(declared.union(signature.arguments)),
+            Some(declared) if complete => {
+                through(declared.union(signature.arguments.difference(signature.only_returned)))
+            }
             _ => through(declared.unwrap_or_default())
                 .max(argument_count(&signature, convention, registers)),
         }
@@ -1521,6 +1555,7 @@ fn compute(
     } else {
         Default::default()
     };
+    let unknown = signature.stack_unknown && declared.is_none() && further.from == 0;
     let arguments = {
         let integers = count(convention.arguments());
         let floats = count(convention.float_arguments()).min(argument_bytes);
@@ -1548,7 +1583,7 @@ fn compute(
         )
     };
     let summary = Summary {
-        arguments: Some(Arc::new(arguments)),
+        arguments: (!unknown).then(|| Arc::new(arguments)),
         noreturn: named.noreturn
             || (!can_return(&blocks)
                 && !function
@@ -1572,18 +1607,18 @@ fn compute(
                     && !vlk_arch::arch::narrow_registers(image.isa)
                         .contains(&vlk_arch::arch::RETURN)
                     && signature.stack_results.is_empty()
-                    && super::returned_width::returned_width(
-                        &whole(image, addr, &blocks),
-                        &|target| summaries(target).narrow_return,
-                    )
-                    .map(|returned| {
+                    && {
                         let ir = whole(image, addr, &blocks);
-                        super::returned_width::with_words(program, &ir, addr, returned)
-                    })
-                    .is_some_and(|returned| {
-                        returned.width == super::returned_width::Width::Word
-                            && returned.entered.is_empty()
-                    })
+                        let narrow_return = |target| summaries(target).narrow_return;
+                        super::returned_width::returned_width(&ir, &narrow_return)
+                            .map(|returned| {
+                                super::returned_width::with_words(program, &ir, addr, returned)
+                            })
+                            .is_some_and(|returned| {
+                                returned.width == super::returned_width::Width::Word
+                                    && returned.entered.is_empty()
+                            })
+                    }
             },
             vlk_prototypes::prototypes::Prototype::narrow_return,
         ),
@@ -1611,6 +1646,8 @@ fn compute(
         summary,
         kinds,
         Some(CachedSignature {
+            lifted,
+            unseen,
             blocks,
             signature,
             typing,
@@ -1696,6 +1733,20 @@ fn taken(
             }));
         }
     }
+    // The assembly of Go's runtime takes an argument where a closure has its variables.
+    if image.go_code(addr)
+        && let Some(closure) = signature
+            .params
+            .iter()
+            .find(|param| param.index == signature::GO_CLOSURE_REGISTER)
+        && image.isa == vlk_base::target::Isa::X86_64
+    {
+        arguments.values.push(ValueAbi::scalar(
+            AbiLocation::Register(closure.index),
+            convention.stack_slot_bytes() as u64,
+            Some(RegisterClass::Integer),
+        ));
+    }
     if let Some((registers, stack)) = places.declared
         && places.stack <= stack
         && arguments
@@ -1736,6 +1787,7 @@ fn kinds_of(
                 .arguments()
                 .iter()
                 .enumerate()
+                .take(32)
                 .filter(|(_, register)| {
                     signature
                         .params
@@ -1754,6 +1806,7 @@ fn kinds_of(
                 .arguments()
                 .iter()
                 .enumerate()
+                .take(32)
                 .filter(|(_, register)| {
                     signature.params.iter().any(|param| {
                         param.index == **register && signature::reads_string(&param.ty)
@@ -1765,7 +1818,7 @@ fn kinds_of(
     }
 }
 
-/// The integer arguments whose upper halves the code observes, one bit for each.
+/// The first 32 integer arguments whose upper halves the code observes, one bit for each.
 fn wide_arguments(
     program: &Program,
     addr: u64,
@@ -1778,6 +1831,7 @@ fn wide_arguments(
         .iter()
         .copied()
         .enumerate()
+        .take(32)
         .filter(|(_, register)| {
             signature.params.iter().any(|param| {
                 param.index == *register

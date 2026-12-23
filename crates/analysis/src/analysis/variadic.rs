@@ -20,6 +20,27 @@ pub struct RegisterSaves {
     pub guard: bool,
 }
 
+/// Where the registers that `ir` saves for its variable arguments end, past the stack
+/// pointer's value on entry: a list may point there and count down.
+pub fn ends_of_saves(ir: &FunctionIr) -> FxHashSet<i64> {
+    let Some(saves) = register_saves(ir) else {
+        return FxHashSet::default();
+    };
+    let (mut starts, mut ends) = (FxHashSet::default(), FxHashSet::default());
+    vlk_ir::ir::frame::Frame::of(ir).visit(&ir.blocks, |state, at, stmt| {
+        if saves.stores.contains(&(at.block, at.position))
+            && let StmtKind::Store { addr, width, .. } = &stmt.kind
+            && let Some(start) = state.stack(addr)
+            && let Some(end) = start.checked_add(i64::from(*width))
+        {
+            starts.insert(start);
+            ends.insert(end);
+        }
+    });
+    ends.retain(|end| !starts.contains(end));
+    ends
+}
+
 pub fn register_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
     if ir.blocks.is_empty() {
         return None;
@@ -53,14 +74,8 @@ fn sysv_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
                 },
             ..
         }) if ir.convention == Convention::SysV
-            && matches!(
-                lhs.as_ref(),
-                Expr::Reg {
-                    index: vlk_arch::arch::RETURN,
-                    ..
-                }
-            )
-            && matches!(rhs.as_ref(), Expr::Const(0xff, _)) =>
+            && matches!(rhs.as_ref(), Expr::Const(0xff, _))
+            && low_byte_on_entry(&ir.blocks[0].stmts, lhs) == Some(vlk_arch::arch::RETURN) =>
         {
             let Some(slot) = index(*target) else {
                 return None;
@@ -201,6 +216,32 @@ fn sysv_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
         floats: saves_floats,
         guard: guard.is_some(),
     })
+}
+
+/// The register whose low byte on entry `expr` has after `stmts`, the first of
+/// the function.
+fn low_byte_on_entry(stmts: &[Stmt], expr: &Expr) -> Option<u16> {
+    match expr {
+        Expr::Bin {
+            op: BinOp::And,
+            lhs,
+            rhs,
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(mask, _) if mask & 0xff == 0xff) => {
+            low_byte_on_entry(stmts, lhs)
+        }
+        Expr::Reg { index, .. } => {
+            let set = stmts
+                .iter()
+                .rposition(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, *index));
+            match set.map(|set| (&stmts[..set], &stmts[set].kind)) {
+                None => Some(*index),
+                Some((before, StmtKind::Assign { value, .. })) => low_byte_on_entry(before, value),
+                Some(_) => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 /// The named integer arguments of a `va_start` in the code, by the register
@@ -560,13 +601,7 @@ pub(crate) fn further_arguments(
             skips_floats: true,
         };
     }
-    let found = register_saves(&ir).or_else(|| {
-        let direct = with_direct_saves(&ir)?;
-        let saves = register_saves(&direct)?;
-        ir = direct;
-        Some(saves)
-    });
-    let Some(saves) = found else {
+    let Some(saves) = saves_made_direct(&mut ir) else {
         return Further::default();
     };
     let (skips_integers, skips_floats) = skipped(&ir, &saves);
@@ -630,6 +665,8 @@ fn skipped(ir: &FunctionIr, saves: &RegisterSaves) -> (bool, bool) {
         ),
         _ => return (false, false),
     };
+    // What is not saved cannot be taken from the list.
+    let unsaved = !saves.floats;
     let stmts = || ir.blocks.iter().flat_map(|block| &block.stmts);
     let mut lists = stmts().filter_map(|stmt| match &stmt.kind {
         StmtKind::Store { addr, value, .. } if kept.is_some() && slot(value, sp) == kept => {
@@ -638,9 +675,23 @@ fn skipped(ir: &FunctionIr, saves: &RegisterSaves) -> (bool, bool) {
         _ => None,
     });
     let (Some(Some(list)), None) = (lists.next(), lists.next()) else {
-        return (false, false);
+        return (false, unsaved && !read_elsewhere(ir, &saves.stores, floats));
     };
-    let mut found = Vec::new();
+    // A count set again has moved past an argument, whether the code reads it
+    // from the list or knows it.
+    let mut found: Vec<(i64, i64)> = counts
+        .into_iter()
+        .filter(|(start, end)| {
+            let sets = stmts().filter(|stmt| {
+                matches!(&stmt.kind, StmtKind::Store { addr, width, .. }
+                if slot(addr, sp).is_some_and(|at| {
+                    let at = (at as i64).wrapping_sub(list);
+                    at < *end && at.saturating_add(i64::from(*width)) > *start
+                }))
+            });
+            sets.count() > 1
+        })
+        .collect();
     // What such a call reads is not known.
     let calls = stmts().any(|stmt| matches!(&stmt.kind, StmtKind::Call(Call { args: None, .. })));
     for stmt in stmts() {
@@ -671,12 +722,65 @@ fn skipped(ir: &FunctionIr, saves: &RegisterSaves) -> (bool, bool) {
             }
         }
     }
-    let [integers, passed] =
+    let mut skipped =
         counts.map(|(start, end)| !found.iter().any(|(from, to)| *from < end && *to > start));
+    // Code that knows the count of the arguments taken reads their place without it.
+    let uncounted = skipped == [true, true];
+    if ir.convention == Convention::Aapcs64 {
+        for (skipped, top) in skipped.iter_mut().zip([8, 16]) {
+            *skipped &= !found.iter().any(|(from, _)| *from == top);
+        }
+    } else {
+        let area = list.wrapping_add(at) as u64;
+        let mut places = Vec::new();
+        for operand in stmts().flat_map(Stmt::operands) {
+            places_past(operand, area, sp, &mut places);
+        }
+        let floats_from = match ir.convention {
+            Convention::PowerPc => 32,
+            _ => 48,
+        };
+        for place in places {
+            match place {
+                Some(offset) => skipped[usize::from(offset >= floats_from)] = false,
+                None if uncounted => skipped = [false, false],
+                None => {}
+            }
+        }
+    }
+    let [integers, passed] = skipped;
     (
         integers,
-        passed && !read_elsewhere(ir, &saves.stores, floats),
+        (unsaved || passed) && !read_elsewhere(ir, &saves.stores, floats),
     )
+}
+
+/// How far past the address in the slot `area` each place is that `expr` computes from it,
+/// where that is a constant.
+fn places_past(expr: &Expr, area: u64, sp: u16, places: &mut Vec<Option<u64>>) {
+    let kept =
+        |expr: &Expr| matches!(expr, Expr::Load { addr, .. } if slot(addr, sp) == Some(area));
+    match expr {
+        Expr::Bin {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+            ..
+        } if kept(lhs) || kept(rhs) => {
+            let ((Expr::Const(offset, _), _) | (_, Expr::Const(offset, _))) =
+                (lhs.as_ref(), rhs.as_ref())
+            else {
+                return places.push(None);
+            };
+            places.push(Some(*offset));
+        }
+        expr if kept(expr) => places.push(None),
+        expr => {
+            for child in vlk_ir::ir::visit::children(expr) {
+                places_past(child, area, sp, places);
+            }
+        }
+    }
 }
 
 /// Where every argument is on the stack, the list is the address of the word
@@ -823,20 +927,20 @@ pub fn argument_words(
     Some((words, skipped))
 }
 
+/// Where in the frame, which is settled, `addr` points: past the stack pointer on entry.
 fn slot(addr: &Expr, sp: u16) -> Option<u64> {
-    match addr {
-        Expr::Reg { index, .. } if *index == sp => Some(0),
-        Expr::Bin {
-            op: BinOp::Add,
-            lhs,
-            rhs,
-            ..
-        } => match (lhs.as_ref(), rhs.as_ref()) {
-            (Expr::Reg { index, .. }, Expr::Const(offset, _)) if *index == sp => Some(*offset),
-            _ => None,
-        },
-        _ => None,
-    }
+    crate::passes::frame_slots::frame_slot(addr, 0, sp).map(|at| at as u64)
+}
+
+/// The register saves of `ir`, which stores the registers themselves from then on
+/// where it saves some from copies.
+fn saves_made_direct(ir: &mut FunctionIr) -> Option<RegisterSaves> {
+    register_saves(ir).or_else(|| {
+        let direct = with_direct_saves(ir)?;
+        let saves = register_saves(&direct)?;
+        *ir = direct;
+        Some(saves)
+    })
 }
 
 /// The function with each entry store of a copy of an argument register
@@ -933,13 +1037,7 @@ pub(crate) fn mark_variadic(ir: &mut FunctionIr) {
     if layout.is_some_and(|layout| layout.joined_saves().is_some()) {
         return;
     }
-    if register_saves(ir).is_none()
-        && let Some(direct) = with_direct_saves(ir)
-        && register_saves(&direct).is_some()
-    {
-        *ir = direct;
-    }
-    let Some(saves) = register_saves(ir) else {
+    let Some(saves) = saves_made_direct(ir) else {
         return;
     };
     let unnamed = |register: &u16| {

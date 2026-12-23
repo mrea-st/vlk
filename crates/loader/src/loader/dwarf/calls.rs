@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use gimli::{AttributeValue, Dwarf, EndianSlice, RunTimeEndian, Unit};
 
 use super::{
-    FunctionTypes, Types, Value, attribute, attribute_offset, byte_count, definitions_with_sources,
-    layout, name_of, plausible_type, source_id, type_name,
+    FunctionTypes, Types, Value, aggregate_keyword, attribute, attribute_offset, byte_count,
+    definitions_with_sources, is_alias, layout, name_of, plausible_type, source_id, type_name,
 };
 use crate::loader::Image;
 use vlk_types::types::abi::TypeLayout;
@@ -380,7 +380,7 @@ fn dwarf_call_unit(image: &Image, source: u64) -> Result<CallUnit, AbiIssue> {
     let dwarf = super::load(image);
     let unit = usize::try_from(source).ok();
     let unit = unit.and_then(|unit| super::unit_at(&dwarf, unit));
-    let unit = Types::of_unit(unit.ok_or(AbiIssue::UnknownLayout)?);
+    let unit = Types::of_unit(unit.ok_or(AbiIssue::UnknownLayout)?).on(image);
     let mut found = CallUnit::default();
     if unit_functions(image, &dwarf, &unit, &mut found.functions)? {
         found.graph = Arc::new(type_graph(image, &dwarf, &unit)?);
@@ -445,13 +445,11 @@ fn type_graph(
                 | gimli::DW_TAG_pointer_type
                 | gimli::DW_TAG_array_type
                 | gimli::DW_TAG_structure_type
+                | gimli::DW_TAG_class_type
                 | gimli::DW_TAG_union_type
                 | gimli::DW_TAG_enumeration_type
-                | gimli::DW_TAG_typedef
-                | gimli::DW_TAG_const_type
-                | gimli::DW_TAG_volatile_type
-                | gimli::DW_TAG_restrict_type
-        ) {
+        ) && !is_alias(entry.tag())
+        {
             continue;
         }
         let Some(id) = source_id(unit, entry.offset()) else {
@@ -470,10 +468,7 @@ fn call_type(
     unit: &Types<'_>,
     entry: &gimli::DebuggingInformationEntry<EndianSlice<'_, RunTimeEndian>>,
 ) -> Result<CallType, AbiIssue> {
-    let aggregate = matches!(
-        entry.tag(),
-        gimli::DW_TAG_structure_type | gimli::DW_TAG_union_type
-    );
+    let aggregate = aggregate_keyword(entry.tag()).is_some();
     let mut references = Vec::new();
     let mut members = Vec::new();
     let mut complete = attribute(entry, gimli::DW_AT_abstract_origin).is_none()

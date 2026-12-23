@@ -141,7 +141,6 @@ impl SignEvidence {
                 StmtKind::Assign { dest, value, .. } if constant_offset(value).is_some() => {
                     offsets.push((dest.index, value));
                 }
-                StmtKind::Assign { value, .. } | StmtKind::Ret { value, .. } => self.walk(value),
                 StmtKind::Store {
                     addr, value, width, ..
                 } => {
@@ -149,13 +148,11 @@ impl SignEvidence {
                     self.walk_demanded(value, mask(u32::from(*width) * 8));
                 }
                 StmtKind::Brif { cond, lhs, rhs, .. } => self.compare(*cond, lhs, rhs),
-                StmtKind::Switch { index, .. } => self.walk(index),
-                StmtKind::Call(_) => {
+                _ => {
                     for value in stmt.operands() {
                         self.walk(value);
                     }
                 }
-                _ => {}
             }
         }
         // `x - low <=u high - low` tests `low <= x <= high` for either sign of `x`,
@@ -598,7 +595,7 @@ fn narrow_only(
             collect_uses(stmt, register, output_live, &mut uses);
         }
     }
-    if !uses.seen {
+    if !uses.seen || uses.unknown_write && !uses.reads_narrow {
         return false;
     }
     if uses.writes
@@ -657,97 +654,45 @@ pub(super) fn reads_wide(blocks: &[vlk_ir::ir::Block], register: u16) -> bool {
 struct WidthUses {
     writes: bool,
     wide_write: bool,
+    /// Whether code that is not modeled may leave it changed.
+    unknown_write: bool,
     reads_narrow: bool,
     seen: bool,
 }
 
 fn collect_uses(stmt: &vlk_ir::ir::Stmt, register: u16, output_live: bool, uses: &mut WidthUses) {
-    use vlk_ir::ir::StmtKind;
-    match &stmt.kind {
-        StmtKind::Assign { dest, value, .. } => {
-            if dest.index == register {
-                uses.writes = true;
-                uses.seen = true;
-                if dest.width > 32
-                    && super::value_width::value_width_in(value, &Default::default()) > 32
-                {
-                    uses.wide_write = true;
-                }
-            }
-            // A 64-bit read feeding a 32-bit result uses only its low half.
-            scan_reads(
-                value,
-                register,
-                dest.width <= 32,
-                &mut uses.reads_narrow,
-                &mut uses.seen,
-            );
+    use vlk_ir::ir::{Expr, StmtKind};
+    uses.unknown_write |= matches!(&stmt.kind, StmtKind::Unsupported { .. })
+        && vlk_ir::ir::visit::statement_writes_register(stmt, register);
+    let call = matches!(&stmt.kind, StmtKind::Call(_));
+    for dest in vlk_ir::ir::visit::statement_destinations(stmt) {
+        if dest.index != register || call && !output_live {
+            continue;
         }
-        StmtKind::Store {
-            addr, value, width, ..
-        } => {
-            scan_reads(
-                addr,
-                register,
-                false,
-                &mut uses.reads_narrow,
-                &mut uses.seen,
-            );
-            scan_reads(
-                value,
-                register,
-                *width <= 4,
-                &mut uses.reads_narrow,
-                &mut uses.seen,
-            );
+        uses.writes = true;
+        uses.seen = true;
+        let narrow = matches!(&stmt.kind, StmtKind::Assign { value, .. }
+            if super::value_width::value_width_in(value, &Default::default()) <= 32);
+        uses.wide_write |= dest.width > 32 && !narrow;
+    }
+    for (position, value) in stmt.operands().into_iter().enumerate() {
+        // A register passed whole takes the width the callee gives it.
+        if call && matches!(value, Expr::Reg { width, .. } if *width > 32) {
+            continue;
         }
-        StmtKind::Brif { lhs, rhs, .. } => {
-            scan_reads(lhs, register, false, &mut uses.reads_narrow, &mut uses.seen);
-            scan_reads(rhs, register, false, &mut uses.reads_narrow, &mut uses.seen);
-        }
-        StmtKind::Ret { value, .. } => scan_reads(
+        // A 64-bit read feeding a 32-bit result uses only its low half.
+        let narrow = match &stmt.kind {
+            StmtKind::Assign { dest, .. } => dest.width <= 32,
+            StmtKind::Store { width, .. } => position == 1 && *width <= 4,
+            _ => false,
+        };
+        scan_reads(
             value,
             register,
-            false,
+            narrow,
             &mut uses.reads_narrow,
             &mut uses.seen,
-        ),
-        StmtKind::BrIndirect { target, .. } => scan_reads(
-            target,
-            register,
-            false,
-            &mut uses.reads_narrow,
-            &mut uses.seen,
-        ),
-        StmtKind::Switch { index, .. } => scan_reads(
-            index,
-            register,
-            false,
-            &mut uses.reads_narrow,
-            &mut uses.seen,
-        ),
-        // A register passed whole takes the width the callee gives it.
-        StmtKind::Call(_) => {
-            for output in stmt.call_outputs() {
-                if output.dest.index == register && output_live {
-                    uses.writes = true;
-                    uses.seen = true;
-                    uses.wide_write |= output.dest.width > 32;
-                }
-            }
-            for value in stmt.operands() {
-                if !matches!(value, vlk_ir::ir::Expr::Reg { width, .. } if *width > 32) {
-                    scan_reads(
-                        value,
-                        register,
-                        false,
-                        &mut uses.reads_narrow,
-                        &mut uses.seen,
-                    );
-                }
-            }
-        }
-        _ => {}
+        );
     }
 }
 
@@ -968,23 +913,6 @@ pub(crate) fn apply_void_return(ir: &mut FunctionIr) {
     for block in &ir.blocks {
         for stmt in &block.stmts {
             match &stmt.kind {
-                StmtKind::Assign { dest, value, .. } => {
-                    if dest.index == arch::RETURN {
-                        written = true;
-                    }
-                    used_elsewhere |= vlk_ir::ir::visit::reads_register(value, arch::RETURN);
-                }
-                StmtKind::Store { addr, value, .. } => {
-                    side_effect = true;
-                    used_elsewhere |= vlk_ir::ir::visit::reads_register(addr, arch::RETURN);
-                    used_elsewhere |= vlk_ir::ir::visit::reads_register(value, arch::RETURN);
-                }
-                StmtKind::Call(_) | StmtKind::Machine { .. } => {
-                    side_effect = true;
-                    let (definitions, reads) = vlk_ir::ir::visit::statement_registers(stmt);
-                    written |= definitions.contains(&arch::RETURN);
-                    used_elsewhere |= reads.contains(&arch::RETURN);
-                }
                 StmtKind::Ret { value, .. } => {
                     saw_ret = true;
                     // Only a bare return of the register is allowed; returning
@@ -993,22 +921,17 @@ pub(crate) fn apply_void_return(ir: &mut FunctionIr) {
                     used_elsewhere |=
                         !matches!(value, Expr::Reg { index, .. } if *index == arch::RETURN);
                 }
-                StmtKind::Brif { lhs, rhs, .. } => {
-                    used_elsewhere |= vlk_ir::ir::visit::reads_register(lhs, arch::RETURN);
-                    used_elsewhere |= vlk_ir::ir::visit::reads_register(rhs, arch::RETURN);
-                }
-                StmtKind::BrifFlags { .. }
-                | StmtKind::Br { .. }
-                | StmtKind::Trap(_)
-                | StmtKind::ExceptionReturn => {}
-                StmtKind::BrIndirect { target, .. } => {
-                    used_elsewhere |= vlk_ir::ir::visit::reads_register(target, arch::RETURN)
-                }
-                StmtKind::Switch { index, .. } => {
-                    used_elsewhere |= vlk_ir::ir::visit::reads_register(index, arch::RETURN)
-                }
                 // An unsupported instruction may write the return register.
                 StmtKind::Unsupported { .. } => return,
+                _ => {
+                    side_effect |= matches!(
+                        &stmt.kind,
+                        StmtKind::Store { .. } | StmtKind::Call(_) | StmtKind::Machine { .. }
+                    );
+                    let (definitions, reads) = vlk_ir::ir::visit::statement_registers(stmt);
+                    written |= definitions.contains(&arch::RETURN);
+                    used_elsewhere |= reads.contains(&arch::RETURN);
+                }
             }
         }
     }
@@ -1016,13 +939,7 @@ pub(crate) fn apply_void_return(ir: &mut FunctionIr) {
     if !saw_ret
         || written
         || (carries_argument
-            && (matches!(
-                ir.convention,
-                vlk_types::types::Convention::Aapcs64
-                    | vlk_types::types::Convention::AppleArm64
-                    | vlk_types::types::Convention::Lp64
-                    | vlk_types::types::Convention::Ilp32
-            ) || !side_effect))
+            && (super::signature::results_take_first_arguments(ir.convention) || !side_effect))
         || used_elsewhere
     {
         return;
@@ -1031,10 +948,28 @@ pub(crate) fn apply_void_return(ir: &mut FunctionIr) {
     ir.params.retain(|param| param.index != arch::RETURN);
 }
 
+/// What the bits around a returned byte or half-word show of the result's width.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Kept {
+    /// Nothing.
+    Unknown,
+    /// What a register that is no argument held on entry, which is no result.
+    Entered,
+    /// An address in the frame, which no function returns part of.
+    Frame,
+}
+
 /// A function whose every return writes only the low byte or half-word of its return
-/// register (`sete al; ret`) returns that narrow value: the rest is undefined.
-pub(crate) fn apply_partial_return(ir: &mut FunctionIr) {
+/// register (`sete al; ret`) returns that narrow value: the rest is what other code
+/// left there. Only x86 writes part of a register; elsewhere the merge is computed.
+/// `read_alone` tells whether every caller reads no more than some bits of the result, and
+/// takes whether callers that are not known count as reading more.
+pub(crate) fn apply_partial_return(ir: &mut FunctionIr, read_alone: &dyn Fn(u64, bool) -> bool) {
+    use vlk_base::target::Isa;
     use vlk_ir::ir::{BinOp, Expr, Stmt, StmtKind};
+    if !matches!(ir.isa, Isa::I386 | Isa::X86_64) {
+        return;
+    }
     if !ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
         matches!(
             &stmt.kind,
@@ -1049,9 +984,9 @@ pub(crate) fn apply_partial_return(ir: &mut FunctionIr) {
     }) {
         return;
     }
-    // The new bits and their width in bytes, for `(r & keep) | value`, the
-    // rest being the register's earlier value.
-    let partial = |value: &Expr| -> Option<(Expr, u8)> {
+    // The register, the new bits and their width in bytes, for `(r & keep) | value`,
+    // the rest being the register's earlier value.
+    let partial = |value: &Expr| -> Option<(u16, Expr, u8)> {
         let Expr::Bin {
             op: BinOp::Or,
             lhs,
@@ -1070,15 +1005,25 @@ pub(crate) fn apply_partial_return(ir: &mut FunctionIr) {
         else {
             return None;
         };
-        if !matches!(kept.as_ref(), Expr::Reg { .. }) {
+        let Expr::Reg { index: kept, .. } = kept.as_ref() else {
             return None;
-        }
+        };
         let bytes = match keep.as_ref() {
             Expr::Const(0xffff_ffff_ffff_ff00, _) => 1,
             Expr::Const(0xffff_ffff_ffff_0000, _) => 2,
             _ => return None,
         };
-        Some((rhs.as_ref().clone(), bytes))
+        Some((*kept, rhs.as_ref().clone(), bytes))
+    };
+    // The same where a copy of the register's low half, as `mov eax, ebx` makes, holds it.
+    let merged = |value: &Expr| match value {
+        Expr::Bin {
+            op: BinOp::And,
+            lhs,
+            rhs,
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(mask, _) if *mask >= 0xffff) => partial(lhs),
+        value => partial(value),
     };
     let returned = |value: &Expr| -> Option<(u16, u64)> {
         match value {
@@ -1116,7 +1061,96 @@ pub(crate) fn apply_partial_return(ir: &mut FunctionIr) {
         .flatten()
         .map(|phi| (phi.value, phi.args.as_slice()))
         .collect();
+    let mut used = rustc_hash::FxHashSet::default();
+    for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
+        for operand in stmt.operands() {
+            let new = merged(operand).map(|(_, new, _)| new);
+            vlk_ir::ir::visit::collect_reads(new.as_ref().unwrap_or(operand), &mut used);
+        }
+    }
+    let arguments = ir.convention.arguments();
+    let pointer = ssa.entry.get(&vlk_arch::arch::stack_pointer(ir.isa));
+    // The address may go through the frame pointer, or a stack pointer that was aligned.
+    let in_frame = |address: &Expr| {
+        let mut value = address;
+        let mut seen = rustc_hash::FxHashSet::default();
+        loop {
+            value = match value {
+                Expr::Bin {
+                    op: BinOp::Add | BinOp::Sub,
+                    lhs,
+                    rhs,
+                    ..
+                } if matches!(rhs.as_ref(), Expr::Const(..)) => lhs,
+                Expr::Bin {
+                    op: BinOp::And,
+                    lhs,
+                    rhs,
+                    ..
+                } if matches!(rhs.as_ref(), Expr::Const(mask, _) if *mask as i64 <= -16) => lhs,
+                Expr::Reg { index, .. } if Some(index) == pointer => return true,
+                Expr::Reg { index, .. } if seen.insert(*index) => match definitions.get(index) {
+                    Some(definition) => definition,
+                    None => return false,
+                },
+                _ => return false,
+            };
+        }
+    };
+    // Whether a kept value was in the register for another reason than to be returned:
+    // it is used elsewhere, or no assignment made it. No compiler computes what nothing
+    // reads, so one that only the merge reads is part of the result. If so, what it is,
+    // and whether only its other uses speak against a result.
+    let left_over = |kept: u16| -> Option<(Kept, bool)> {
+        let (mut sure, mut guessed) = (Kept::Unknown, false);
+        let mut pending = vec![(kept, false)];
+        let mut seen = rustc_hash::FxHashSet::default();
+        while let Some((value, read)) = pending.pop() {
+            if !seen.insert((value, read)) {
+                continue;
+            }
+            if definitions.get(&value).is_some_and(|value| in_frame(value)) {
+                sure = Kept::Frame;
+                continue;
+            }
+            let register = ssa.register_of(value);
+            let entered = ssa.entry.get(&register) == Some(&value);
+            if entered
+                && !arguments.contains(&register)
+                && !ir.params.iter().any(|param| param.index == register)
+            {
+                sure = sure.max(Kept::Entered);
+                continue;
+            }
+            let read = read || used.contains(&value);
+            if let Some(args) = phis.get(&value) {
+                pending.extend(args.iter().map(|arg| (*arg, read)));
+                continue;
+            }
+            let computed = match definitions.get(&value) {
+                Some(Expr::Const(0..=0xff, _)) if read => false,
+                Some(definition) => match merged(definition) {
+                    Some((kept, ..)) => {
+                        pending.push((kept, read));
+                        false
+                    }
+                    None => true,
+                },
+                None => entered,
+            };
+            if computed && !read {
+                return None;
+            }
+            guessed |= computed;
+        }
+        Some((sure, guessed))
+    };
+    let result = ir.convention.results().first().copied();
     let mut width = None;
+    // What the merges keep that is sure to be no result, and whether something else
+    // returned may be wider, as the result of a callee.
+    let (mut unset, mut passed) = (Kept::Unknown, false);
+    let mut computed_whole = false;
     for block in &ssa.ir.blocks {
         if tail_call(&block.stmts) {
             continue;
@@ -1148,27 +1182,38 @@ pub(crate) fn apply_partial_return(ir: &mut FunctionIr) {
                             {
                                 pending.push(copied)
                             }
-                            _ => values.push(*definition),
+                            _ => values.push((Some(ssa.register_of(value)), *definition)),
                         }
-                    } else {
+                    } else if ssa.entry.get(&ssa.register_of(value)) == Some(&value) {
                         return;
+                    } else {
+                        passed = true;
                     }
                 }
             }
-            _ => values.push(value),
+            _ => values.push((result, value)),
         }
-        for value in values {
+        for (written, value) in values {
             // A small constant, as `xor eax, eax` makes, fits whatever
             // width the other returns show.
             if matches!(value, Expr::Const(constant, _) if *constant <= 0xff) {
                 continue;
             }
-            let Some((_, bytes)) = partial(value) else {
+            let Some((kept, _, bytes)) = merged(value) else {
                 return;
             };
-            if width.is_some_and(|width| width != bytes) {
+            if !crate::ssa::Ssa::is_value(kept) || width.is_some_and(|width| width != bytes) {
                 return;
             }
+            let Some((sure, guessed)) = left_over(kept) else {
+                return;
+            };
+            // A merge in another register may be computed as a whole.
+            if written != Some(ssa.register_of(kept)) {
+                computed_whole |= guessed;
+                passed = true;
+            }
+            unset = unset.max(sure);
             width = Some(bytes);
         }
     }
@@ -1176,6 +1221,15 @@ pub(crate) fn apply_partial_return(ir: &mut FunctionIr) {
         return;
     };
     let mask = (1u64 << (u32::from(bytes) * 8)) - 1;
+    let alone = || match unset {
+        Kept::Unknown => false,
+        Kept::Entered => read_alone(mask, true),
+        Kept::Frame => read_alone(mask, false),
+    };
+    // Part of a frame address on one path shows the width of the result on all.
+    if computed_whole && unset != Kept::Frame || passed && !alone() {
+        return;
+    }
     for block in &mut ir.blocks {
         if tail_call(&block.stmts) {
             continue;
@@ -1185,7 +1239,7 @@ pub(crate) fn apply_partial_return(ir: &mut FunctionIr) {
             ..
         }) = block.stmts.last_mut()
         {
-            if let Some((low, _)) = partial(value) {
+            if let Some((_, low, _)) = merged(value) {
                 *value = Expr::bin(BinOp::And, low, Expr::number(mask));
             } else if let Some((register, _)) = returned(value) {
                 *value = Expr::bin(BinOp::And, Expr::reg(register, 64), Expr::number(mask));
@@ -1570,6 +1624,7 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
     use vlk_ir::ir::{Call, Expr, Stmt, StmtKind};
     use vlk_prototypes::prototypes::{called, conversion_types, preferred};
     let held = super::variables::copied;
+    let stack_parameters = std::cell::OnceCell::new();
     fn offer<K: Ord + Copy>(types: &mut std::collections::BTreeMap<K, CType>, key: K, ty: &CType) {
         let ty = match types.remove(&key) {
             Some(first) => preferred(first, ty),
@@ -1612,7 +1667,14 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
         }
         let typed_arguments = args.iter().zip(&types).enumerate();
         for (position, (arg, ty)) in typed_arguments {
-            if let Some(slot) = stack_parameter(ir, arg) {
+            if let Some((offset, width)) = stack_load(ir, arg) {
+                let slots = stack_parameters.get_or_init(|| kept_stack_parameters(ir));
+                let Some(slot) = slots.iter().copied().find(|slot| {
+                    let param = &ir.stack_params[*slot];
+                    param.offset == offset && param.size == u64::from(width)
+                }) else {
+                    continue;
+                };
                 if position >= fixed {
                     offer(&mut variadic_stack, slot, ty);
                 } else {
@@ -1693,36 +1755,43 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
     }
 }
 
-/// The stack parameter `arg` reads whole, where the body never writes its
-/// slot, so that the value is the one the caller passed.
-fn stack_parameter(ir: &FunctionIr, arg: &vlk_ir::ir::Expr) -> Option<usize> {
-    use vlk_ir::ir::{Expr, StmtKind};
-    let Expr::Load { addr, width, .. } = arg else {
+/// The offset and width of the stack slot `arg` reads.
+fn stack_load(ir: &FunctionIr, arg: &vlk_ir::ir::Expr) -> Option<(i64, u8)> {
+    let vlk_ir::ir::Expr::Load { addr, width, .. } = arg else {
         return None;
     };
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let offset = vlk_ir::ir::memory::sp_offset(addr, sp)?;
-    let slot = ir
-        .stack_params
-        .iter()
-        .position(|param| param.offset == offset && param.size == u64::from(*width))?;
+    Some((vlk_ir::ir::memory::sp_offset(addr, sp)?, *width))
+}
+
+/// The stack parameters whose slots the body never writes, so that they hold what the
+/// caller passed.
+fn kept_stack_parameters(ir: &FunctionIr) -> Vec<usize> {
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
     if vlk_ir::ir::memory::frame_addresses_escape(&ir.blocks, sp) {
-        return None;
+        return Vec::new();
     }
-    let end = offset.saturating_add(i64::from(*width));
-    let written = ir
+    let stores: Vec<(i64, i64)> = ir
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .any(|stmt| match &stmt.kind {
-            StmtKind::Store {
-                addr, width: bytes, ..
-            } => vlk_ir::ir::memory::sp_offset(addr, sp).is_some_and(|start| {
-                start < end && offset < start.saturating_add(i64::from(*bytes))
-            }),
-            _ => false,
-        });
-    (!written).then_some(slot)
+        .filter_map(|stmt| match &stmt.kind {
+            vlk_ir::ir::StmtKind::Store { addr, width, .. } => {
+                let start = vlk_ir::ir::memory::sp_offset(addr, sp)?;
+                Some((start, start.saturating_add(i64::from(*width))))
+            }
+            _ => None,
+        })
+        .collect();
+    (0..ir.stack_params.len())
+        .filter(|slot| {
+            let param = &ir.stack_params[*slot];
+            let end = param.offset.saturating_add_unsigned(param.size);
+            stores
+                .iter()
+                .all(|(from, to)| *from >= end || param.offset >= *to)
+        })
+        .collect()
 }
 
 /// How many loads in `expr` read the stack slot at `offset`.

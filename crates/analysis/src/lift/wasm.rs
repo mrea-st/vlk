@@ -8,6 +8,7 @@ pub mod decode;
 mod opcodes;
 pub mod text;
 
+use rustc_hash::FxHashMap;
 use vlk_arch::arch::wasm::{LOCAL0, SP};
 use vlk_ir::ir::{
     AtomicOp, BinOp, Block, Call, CallOutput, Cond, Expr, Limit, MachineInstruction, Operation,
@@ -229,25 +230,25 @@ impl<'a> Lifter<'a> {
 
     /// The statements that take a branch to `target` from a stack `height`
     /// high, the values it carries on top.
-    fn branch(&self, target: &Target, height: u32) -> Vec<Stmt> {
+    fn branch(&self, target: &Target<'_>, height: u32) -> Vec<Stmt> {
         let Some(address) = target.address else {
             return self.return_from(height);
         };
-        let moves = target.moves.iter().map(|(from, to, width)| {
+        let moves = target.moves().map(|(from, to, width)| {
             let dest = RegRef {
-                index: self.slot(*to),
-                width: *width,
+                index: self.slot(to),
+                width,
             };
-            Stmt::assign(dest, self.read(*from, *width))
+            Stmt::assign(dest, self.read(from, width))
         });
         moves.chain([Stmt::branch(address)]).collect()
     }
 
     /// Where a branch to `target` goes at once, or the block at `at` that
     /// first moves the values it carries.
-    fn landing(&mut self, target: &Target, height: u32, at: u64) -> u64 {
+    fn landing(&mut self, target: &Target<'_>, height: u32, at: u64) -> u64 {
         match target.address {
-            Some(address) if target.moves.is_empty() => address,
+            Some(address) if target.in_place() => address,
             _ => {
                 let stmts = self.branch(target, height);
                 self.extra_block(at, stmts);
@@ -326,7 +327,7 @@ impl<'a> Lifter<'a> {
     }
 
     /// Lifts `instruction` at `pc`; whether it ends the block.
-    fn instruction(&mut self, instruction: &Instruction, pc: u64) -> bool {
+    fn instruction(&mut self, instruction: &Instruction<'_>, pc: u64) -> bool {
         if !instruction.live {
             return false;
         }
@@ -395,19 +396,15 @@ impl<'a> Lifter<'a> {
                 }
                 true
             }
-            Op::BrTable(..) => {
-                let mut landings: Vec<(&Target, u64)> = Vec::new();
+            Op::BrTable(cases, default) => {
+                let mut landings = FxHashMap::default();
                 let mut addresses = Vec::new();
-                for target in &instruction.targets {
-                    let known = landings.iter().find(|(seen, _)| *seen == target);
-                    let address = if let Some((_, address)) = known {
-                        *address
-                    } else {
-                        let at = inside(pc, landings.len() as u64);
-                        let address = self.landing(target, h - 1, at);
-                        landings.push((target, address));
-                        address
-                    };
+                let mut targets = (0..).zip(&instruction.targets);
+                for label in cases.iter().chain([default]) {
+                    let address = *landings.entry(*label).or_insert_with(|| {
+                        let (number, target) = targets.next().expect("a target for each label");
+                        self.landing(target, h - 1, inside(pc, number))
+                    });
                     addresses.push(address);
                 }
                 let default = addresses.pop();
@@ -552,7 +549,13 @@ impl<'a> Lifter<'a> {
     }
 
     /// An instruction of the table; whether it ends the block.
-    fn plain(&mut self, row: &Row, immediates: &[u32], instruction: &Instruction, pc: u64) -> bool {
+    fn plain(
+        &mut self,
+        row: &Row,
+        immediates: &[u32],
+        instruction: &Instruction<'_>,
+        pc: u64,
+    ) -> bool {
         let first = instruction.height - row.takes.len() as u32;
         let operand = |position: usize| {
             Expr::reg(
@@ -718,7 +721,6 @@ impl<'a> Lifter<'a> {
                 self.fill(first, pc, instruction.next);
                 return true;
             }
-            Meaning::DropSegment => return false,
             Meaning::Unmodelled => {
                 let writes = row.gives.map(|_| self.slot(first));
                 self.unsupported(&instruction.op, writes.into_iter().collect());
@@ -785,8 +787,8 @@ impl<'a> Lifter<'a> {
     }
 }
 
-impl super::Machine for Lifter<'_> {
-    type Instruction = Instruction;
+impl<'a> super::Machine for Lifter<'a> {
+    type Instruction = Instruction<'a>;
 
     fn out(&mut self) -> &mut super::Emitter {
         &mut self.out
@@ -794,11 +796,11 @@ impl super::Machine for Lifter<'_> {
 
     /// The labels are the block starts: the instructions report themselves
     /// as targets, which a `br_table` with many cases could not.
-    fn branch_target(&self, instruction: &Instruction, pc: u64) -> Option<u64> {
+    fn branch_target(&self, instruction: &Instruction<'a>, pc: u64) -> Option<u64> {
         instruction.label.then_some(pc)
     }
 
-    fn step(&mut self, instruction: &Instruction, pc: u64) -> bool {
+    fn step(&mut self, instruction: &Instruction<'a>, pc: u64) -> bool {
         self.instruction(instruction, pc)
     }
 }

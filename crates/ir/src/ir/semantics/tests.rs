@@ -1,5 +1,5 @@
 use super::{apply, fold};
-use crate::ir::{AesRound, BinOp, Expr, Operation};
+use crate::ir::{AesRound, BinOp, Estimated, Expr, Operation};
 
 #[test]
 fn undefined_values_are_not_evaluated_as_constants() {
@@ -35,6 +35,25 @@ fn wide_lanes_keep_the_carry_of_an_average_and_the_high_product() {
     assert_eq!(
         pair(MulHighUnsigned, 32, u64::MAX, u64::MAX),
         0xffff_fffe_ffff_fffe
+    );
+}
+
+#[test]
+fn products_without_carries_give_the_published_value_and_split_at_every_width() {
+    use crate::ir::LaneOp::{MulCarryless, MulHighCarryless};
+    let product = |bits, a, b| {
+        [MulCarryless, MulHighCarryless].map(|half| apply(Operation::Lanes(half, bits), &[a, b]))
+    };
+    let (a, b) = (0x6374_6f72_5d53_475d, 0x5b47_7565_726f_6e5d);
+    assert_eq!(
+        product(64, a, b),
+        [0x9296_33d5_d36f_0451, 0x1d4d_84c8_5c34_40c0]
+    );
+    // (x + 1)^2 is x^2 + 1, and the highest powers multiply to the highest but one.
+    assert_eq!(product(8, 0x8003, 0x8003), [0x0005, 0x4000]);
+    assert_eq!(
+        product(32, u64::MAX, 1 << 63 | 1),
+        [0x8000_0000_ffff_ffff, 0x7fff_ffff_0000_0000]
     );
 }
 
@@ -151,11 +170,19 @@ fn estimates_match_the_manuals_real_arithmetic() {
         };
         assert_eq!(super::estimate(a, true), (256.0 * r + 0.5).floor() as u32);
     }
-    let estimate = |square_root, float, value: u32| {
+    let apply_to = |square_root, of, value: u32| {
         apply(
-            Operation::ReciprocalEstimate { square_root, float },
+            Operation::ReciprocalEstimate { square_root, of },
             &[u64::from(value)],
         ) as u32
+    };
+    let estimate = |square_root, float, value| {
+        let of = if float {
+            Estimated::Single { flushed: true }
+        } else {
+            Estimated::Fraction
+        };
+        apply_to(square_root, of, value)
     };
     let single = |value: f32| value.to_bits();
     assert_eq!(estimate(false, true, single(1.0)), single(0.998_046_9));
@@ -179,6 +206,34 @@ fn estimates_match_the_manuals_real_arithmetic() {
     assert_eq!(estimate(false, false, 0x8000_0000), 511 << 23);
     assert_eq!(estimate(true, false, 0x3fff_ffff), u32::MAX);
     assert_eq!(estimate(true, false, 0x4000_0000), 511 << 23);
+
+    // Without flushing, a subnormal is the number it is, as an operand and as a result.
+    let gradual = |square_root, value| {
+        let of = Estimated::Single { flushed: false };
+        apply_to(square_root, of, value)
+    };
+    for (square_root, value, result) in [
+        (false, single(1.0), single(0.998_046_9)),
+        (false, 0x0000_0000, 0x7f80_0000),
+        (false, 0x801f_ffff, 0xff80_0000),
+        // 2^-128 and 2^-127, whose reciprocals are in range.
+        (false, 0x0020_0000, 254 << 23 | 255 << 15),
+        (false, 0x8040_0000, 0x8000_0000 | 253 << 23 | 255 << 15),
+        // 2^126 and 2^127, whose reciprocals are subnormal.
+        (false, 0x7e80_0000, 511 << 14),
+        (false, 0xff00_0000, 0x8000_0000 | 511 << 13),
+        (false, 0xff80_0000, 0x8000_0000),
+        (false, 0xff80_0001, 0xffc0_0001),
+        (true, 0x8000_0000, 0xff80_0000),
+        (true, 0x8000_0001, 0x7fc0_0000),
+        (true, 0x7f80_0001, 0x7fc0_0001),
+        // 2^-126, 2^-128 and 2^-149.
+        (true, 0x0080_0000, 189 << 23 | 255 << 15),
+        (true, 0x0020_0000, 190 << 23 | 255 << 15),
+        (true, 0x0000_0001, 201 << 23 | (361 - 256) << 15),
+    ] {
+        assert_eq!(gradual(square_root, value), result, "{value:#x}");
+    }
 }
 
 #[test]

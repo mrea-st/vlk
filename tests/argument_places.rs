@@ -982,6 +982,35 @@ const DISAGREEMENTS: &[Disagreement] = &[
                  `long double`, which goes on the stack, and this one counts three",
     },
     Disagreement {
+        targets: &["i386-regparm"],
+        concerns: |signature| {
+            signature.arguments.iter().any(|ty| {
+                matches!(&ty.layout.kind, LayoutKind::Union(fields)
+                    if matches!(fields.as_slice(), [field]
+                        if matches!(field.layout.kind, LayoutKind::Float(_))))
+            })
+        },
+        reason: "the compiler that defines `regparm` passes a union as an integer of its \
+                 size (`compute_record_mode` in its stor-layout.cc keeps the kind of a \
+                 member of a union only where that is an integer), and this one passes a \
+                 union of one float as the float",
+    },
+    Disagreement {
+        targets: &["i386-fastcall-linux"],
+        concerns: |signature| {
+            signature.arguments.iter().any(|ty| {
+                let one_word = matches!(&ty.layout.kind, LayoutKind::Struct(fields)
+                    if matches!(fields.as_slice(), [field]
+                        if field.layout.size == 4 && !field.layout.is_composite()));
+                ty.layout.is_composite() && ty.layout.size <= 4 && !one_word
+            })
+        },
+        reason: "the compiler that defines `fastcall` on this system lets a structure on \
+                 the stack use up the registers of its words (`function_arg_advance_32` in \
+                 its config/i386/i386.cc), and this one gives them to the arguments after \
+                 it unless the structure is one word",
+    },
+    Disagreement {
         targets: &["powerpc"],
         concerns: |signature| {
             signature.named.is_some_and(|named| {

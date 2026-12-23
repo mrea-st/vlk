@@ -58,26 +58,45 @@ pub enum Op {
     Stop,
 }
 
-/// Where a branch goes, and the values it carries there: from each stack
-/// slot to another, with the value's width.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Target {
+/// Where a branch goes, and the values it carries there.
+#[derive(Debug, Clone, Copy)]
+pub struct Target<'a> {
     /// None for a branch out of the function.
     pub address: Option<u64>,
-    pub moves: Vec<(u32, u32, u8)>,
+    /// The types of the values, and the stack slots of the first of them
+    /// before and after.
+    carried: &'a [ValType],
+    from: u32,
+    to: u32,
 }
 
-impl Target {
-    fn to(address: u64) -> Self {
+impl Target<'_> {
+    fn to(address: Option<u64>) -> Self {
         Self {
-            address: Some(address),
-            moves: Vec::new(),
+            address,
+            carried: &[],
+            from: 0,
+            to: 0,
         }
+    }
+
+    /// Whether the values are where the target expects them.
+    pub fn in_place(&self) -> bool {
+        self.from == self.to || self.carried.is_empty()
+    }
+
+    /// The stack slot each value leaves, the one it goes to, and its width.
+    pub fn moves(&self) -> impl Iterator<Item = (u32, u32, u8)> {
+        let Self { from, to, .. } = *self;
+        let carried: &[ValType] = if self.in_place() { &[] } else { self.carried };
+        (0..)
+            .zip(carried)
+            .map(move |(position, ty)| (from + position, to + position, ty.bits()))
     }
 }
 
 #[derive(Debug)]
-pub struct Instruction {
+pub struct Instruction<'a> {
     pub op: Op,
     /// The operand stack height before the instruction.
     pub height: u32,
@@ -88,9 +107,10 @@ pub struct Instruction {
     pub label: bool,
     /// The width of the value a local, global or select moves.
     pub width: u8,
-    /// Where `br`, `br_if`, `if` and `else` go; for `br_table`, each case
-    /// and then the default. The `end` of the body leaves the function.
-    pub targets: Vec<Target>,
+    /// Where `br`, `br_if`, `if` and `else` go; for `br_table`, one for each
+    /// label in the order the cases and then the default first name them. The
+    /// `end` of the body leaves the function.
+    pub targets: Vec<Target<'a>>,
     /// The address of the next instruction.
     pub next: u64,
     /// How the instruction handles an address in the stack.
@@ -273,10 +293,10 @@ enum Kind {
     If,
 }
 
-struct Frame {
+struct Frame<'a> {
     kind: Kind,
-    params: Vec<ValType>,
-    results: Vec<ValType>,
+    params: &'a [ValType],
+    results: &'a [ValType],
     /// The stack height below the block's parameters.
     height: usize,
     /// Where a branch to the block goes: its `end`, or for a loop its start;
@@ -290,12 +310,12 @@ struct Frame {
     open_if: bool,
 }
 
-impl Frame {
-    fn label_types(&self) -> &[ValType] {
+impl<'a> Frame<'a> {
+    fn label_types(&self) -> &'a [ValType] {
         if self.kind == Kind::Loop {
-            &self.params
+            self.params
         } else {
-            &self.results
+            self.results
         }
     }
 }
@@ -337,16 +357,16 @@ const LOCAL_LIMIT: usize =
 
 /// The types on the operand stack and the blocks open at an instruction, as
 /// the specification's validation algorithm follows them.
-struct Validator<'a> {
+struct Validator<'a, 'l> {
     module: &'a Module,
-    locals: &'a [ValType],
+    locals: &'l [ValType],
     stack: Vec<ValType>,
-    frames: Vec<Frame>,
+    frames: Vec<Frame<'a>>,
     live: bool,
     labels: FxHashSet<u64>,
 }
 
-impl Validator<'_> {
+impl<'a> Validator<'a, '_> {
     /// Where the top `count` values begin; those below the innermost block
     /// are not its own.
     fn top(&self, count: usize) -> Result<usize, String> {
@@ -365,7 +385,7 @@ impl Validator<'_> {
     }
 
     /// A block ends with its results on the stack and nothing else.
-    fn closed(&self, frame: &Frame) -> Result<(), String> {
+    fn closed(&self, frame: &Frame<'_>) -> Result<(), String> {
         if self.stack.len() == frame.height + frame.results.len() {
             Ok(())
         } else {
@@ -375,7 +395,7 @@ impl Validator<'_> {
 
     /// Where a branch out of `depth` blocks goes, with the values on top of
     /// the stack.
-    fn branch(&mut self, depth: u32) -> Result<Target, String> {
+    fn branch(&mut self, depth: u32) -> Result<Target<'a>, String> {
         let index = self
             .frames
             .len()
@@ -383,39 +403,30 @@ impl Validator<'_> {
             .ok_or("a branch out of range")?;
         let frame = &self.frames[index];
         let carried = frame.label_types();
-        let from = self.top(carried.len())?;
-        let mut moves = Vec::new();
-        if from != frame.height {
-            for (position, ty) in carried.iter().enumerate() {
-                if *ty == ValType::V128 {
-                    return Err("a vector that a branch carries".to_owned());
-                }
-                moves.push((
-                    (from + position) as u32,
-                    (frame.height + position) as u32,
-                    ty.bits(),
-                ));
-            }
+        let target = Target {
+            address: frame.target,
+            carried,
+            from: self.top(carried.len())? as u32,
+            to: frame.height as u32,
+        };
+        if !target.in_place() && carried.contains(&ValType::V128) {
+            return Err("a vector that a branch carries".to_owned());
         }
-        let address = frame.target;
-        self.labels.extend(address);
+        self.labels.extend(target.address);
         self.frames[index].live |= self.frames[index].kind != Kind::Loop;
-        Ok(Target { address, moves })
+        Ok(target)
     }
 
-    fn signature(&self, ty: BlockType) -> Result<FuncType, String> {
+    /// The parameters and results of a block.
+    fn signature(&self, ty: BlockType) -> Result<(&'a [ValType], &'a [ValType]), String> {
         Ok(match ty {
-            BlockType::Empty => FuncType::default(),
-            BlockType::Value(ty) => FuncType {
-                params: Vec::new(),
-                results: vec![ty],
-            },
-            BlockType::Type(index) => self
-                .module
-                .types
-                .get(index as usize)
-                .cloned()
-                .ok_or("an unknown block type")?,
+            BlockType::Empty => (&[], &[]),
+            BlockType::Value(ty) => (&[], opcodes::alike(ty, 1)),
+            BlockType::Type(index) => {
+                let types = &self.module.types;
+                let ty = types.get(index as usize).ok_or("an unknown block type")?;
+                (&ty.params, &ty.results)
+            }
         })
     }
 
@@ -426,8 +437,8 @@ impl Validator<'_> {
         kind: Kind,
         ty: BlockType,
         (at, end, skip): (u64, u64, u64),
-    ) -> Result<Vec<Target>, String> {
-        let FuncType { params, results } = self.signature(ty)?;
+    ) -> Result<Vec<Target<'a>>, String> {
+        let (params, results) = self.signature(ty)?;
         let conditional = kind == Kind::If && self.live;
         if conditional {
             self.apply(1, &[])?;
@@ -448,10 +459,13 @@ impl Validator<'_> {
             outer_live: self.live,
             open_if: kind == Kind::If,
         });
-        Ok(conditional.then(|| Target::to(skip)).into_iter().collect())
+        Ok(conditional
+            .then(|| Target::to(Some(skip)))
+            .into_iter()
+            .collect())
     }
 
-    fn alternative(&mut self) -> Result<Vec<Target>, String> {
+    fn alternative(&mut self) -> Result<Vec<Target<'a>>, String> {
         let live = self.live;
         let mut frame = self.frames.pop().ok_or("an else outside a block")?;
         if !std::mem::take(&mut frame.open_if) {
@@ -463,17 +477,14 @@ impl Validator<'_> {
             self.labels.extend(frame.target);
         }
         self.stack.truncate(frame.height);
-        self.stack.extend(&frame.params);
+        self.stack.extend(frame.params);
         self.live = frame.outer_live;
-        let target = Target {
-            address: frame.target,
-            moves: Vec::new(),
-        };
+        let target = Target::to(frame.target);
         self.frames.push(frame);
         Ok(live.then_some(target).into_iter().collect())
     }
 
-    fn close(&mut self) -> Result<Vec<Target>, String> {
+    fn close(&mut self) -> Result<Vec<Target<'a>>, String> {
         let frame = self.frames.pop().ok_or("an end outside a block")?;
         if self.live {
             self.closed(&frame)?;
@@ -485,20 +496,14 @@ impl Validator<'_> {
         }
         self.live |= frame.live || skipped;
         self.stack.truncate(frame.height);
-        self.stack.extend(&frame.results);
+        self.stack.extend(frame.results);
         let leaves = frame.kind == Kind::Function && self.live;
-        Ok(leaves
-            .then_some(Target {
-                address: None,
-                moves: Vec::new(),
-            })
-            .into_iter()
-            .collect())
+        Ok(leaves.then(|| Target::to(None)).into_iter().collect())
     }
 
     /// What `op`, which opens and closes no block, does where it can run: the
     /// width of the value it moves, and where it goes.
-    fn step(&mut self, op: &Op) -> Result<(u8, Vec<Target>), String> {
+    fn step(&mut self, op: &Op) -> Result<(u8, Vec<Target<'a>>), String> {
         use ValType::{F32, F64, I32, I64, Ref};
         let mut width = 0;
         let mut targets = Vec::new();
@@ -513,8 +518,11 @@ impl Validator<'_> {
             }
             Op::BrTable(cases, default) => {
                 self.apply(1, &[])?;
+                let mut named = FxHashSet::default();
                 for depth in cases.iter().chain([default]) {
-                    targets.push(self.branch(*depth)?);
+                    if named.insert(*depth) {
+                        targets.push(self.branch(*depth)?);
+                    }
                 }
                 self.live = false;
             }
@@ -595,11 +603,11 @@ impl Validator<'_> {
 /// The instructions of the function whose entry in the code section is at
 /// `addr`, with the reason decoding stopped early, if it did: none of those
 /// from there on is taken to run.
-pub(in crate::lift) fn decode(
-    module: &Module,
+pub(in crate::lift) fn decode<'a>(
+    module: &'a Module,
     bytes: &[u8],
     addr: u64,
-) -> (Vec<Decoded<Instruction>>, Option<String>) {
+) -> (Vec<Decoded<Instruction<'a>>>, Option<String>) {
     let Some(ty) = module.type_at(addr) else {
         return (Vec::new(), Some("no function type".to_owned()));
     };
@@ -654,8 +662,8 @@ pub(in crate::lift) fn decode(
         stack: Vec::new(),
         frames: vec![Frame {
             kind: Kind::Function,
-            params: Vec::new(),
-            results: ty.results.clone(),
+            params: &[],
+            results: &ty.results,
             height: 0,
             target: None,
             live: false,
@@ -728,7 +736,8 @@ pub(in crate::lift) fn decode(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Value {
     Other,
-    Stack,
+    /// An address in the stack, if the local it was read from holds one.
+    Stack(Option<u32>),
     Constant(i64),
 }
 
@@ -748,10 +757,9 @@ impl Slots {
 }
 
 /// Finds the values that are addresses in the stack: the stack pointer,
-/// a constant away from one, and the locals that only ever hold one. Each
-/// slot's value is followed only within straight-line code.
+/// a constant away from one, and the locals that only ever hold one.
 fn stack_addresses(
-    decoded: &mut [Decoded<Instruction>],
+    decoded: &mut [Decoded<Instruction<'_>>],
     global: u32,
     locals: &[ValType],
     params: usize,
@@ -760,90 +768,115 @@ fn stack_addresses(
         .filter(|local| locals[*local] == ValType::I32)
         .map(|local| local as u32)
         .collect();
-    loop {
-        let known = held.len();
-        let mut slots = Slots::default();
-        for d in &mut *decoded {
-            let instruction = &mut d.instruction;
-            instruction.whole = Whole::No;
-            let height = instruction.height as usize;
-            if !instruction.live {
-                slots.0.clear();
-                continue;
-            }
-            match &instruction.op {
-                Op::GlobalGet(read) if *read == global => {
-                    instruction.whole = Whole::Yes;
-                    slots.set(height, Value::Stack);
-                }
-                Op::LocalGet(local) if held.contains(local) => {
-                    instruction.whole = Whole::Yes;
-                    slots.set(height, Value::Stack);
-                }
-                Op::GlobalSet(written) => {
-                    if *written == global && slots.at(height - 1) == Value::Stack {
-                        instruction.whole = Whole::Yes;
-                    }
-                    slots.0.truncate(height - 1);
-                }
-                Op::LocalSet(local) | Op::LocalTee(local) => {
-                    if slots.at(height - 1) != Value::Stack {
-                        held.remove(local);
-                    } else if held.contains(local) {
-                        instruction.whole = Whole::Yes;
-                    }
-                    if matches!(instruction.op, Op::LocalSet(_)) {
-                        slots.0.truncate(height - 1);
-                    }
-                }
-                Op::I32Const(value) => slots.set(height, Value::Constant(i64::from(*value))),
-                Op::Plain(row, _) => {
-                    let first = height - row.takes.len();
-                    if row.meaning.accesses() && slots.at(first) == Value::Stack {
-                        instruction.whole = Whole::Yes;
-                    }
-                    let moved = |base: usize, offset| Whole::Offset {
-                        base: base as u32,
-                        offset,
-                    };
-                    let sum = match row.meaning {
-                        Meaning::Integer(op) if row.gives == Some(ValType::I32) => {
-                            match (op, slots.at(first), slots.at(first + 1)) {
-                                (BinOp::Add, Value::Stack, Value::Constant(offset)) => {
-                                    Some(moved(first, offset))
-                                }
-                                (BinOp::Add, Value::Constant(offset), Value::Stack) => {
-                                    Some(moved(first + 1, offset))
-                                }
-                                (BinOp::Sub, Value::Stack, Value::Constant(offset)) => {
-                                    Some(moved(first, -offset))
-                                }
-                                _ => None,
-                            }
-                        }
-                        _ => None,
-                    };
-                    slots.0.truncate(first);
-                    if let Some(sum) = sum {
-                        instruction.whole = sum;
-                        slots.set(first, Value::Stack);
-                    }
-                }
-                Op::Drop => slots.0.truncate(height - 1),
-                Op::Select => slots.0.truncate(height - 3),
-                Op::Nop
-                | Op::LocalGet(_)
-                | Op::GlobalGet(_)
-                | Op::I64Const(_)
-                | Op::F32Const(_)
-                | Op::F64Const(_)
-                | Op::RefNull
-                | Op::RefFunc(_) => {}
-                _ => slots.0.clear(),
-            }
-        }
-        if held.len() == known {
-            return;
+    // Which locals are written from each, and those written with anything else.
+    let mut copies: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+    let mut lost = Vec::new();
+    for (local, value) in follow_addresses(decoded, global, &held) {
+        match value {
+            Value::Stack(None) => {}
+            Value::Stack(Some(source)) => copies.entry(source).or_default().push(local),
+            Value::Other | Value::Constant(_) => lost.push(local),
         }
     }
+    let known = held.len();
+    while let Some(local) = lost.pop() {
+        if held.remove(&local) {
+            lost.extend(copies.remove(&local).unwrap_or_default());
+        }
+    }
+    if held.len() != known {
+        follow_addresses(decoded, global, &held);
+    }
+}
+
+/// Marks how each instruction handles an address in the stack, where the
+/// locals `held` hold one, and gives what is written to each local. Each
+/// slot's value is followed only within straight-line code.
+fn follow_addresses(
+    decoded: &mut [Decoded<Instruction<'_>>],
+    global: u32,
+    held: &FxHashSet<u32>,
+) -> Vec<(u32, Value)> {
+    let mut written = Vec::new();
+    let mut slots = Slots::default();
+    for d in decoded {
+        let instruction = &mut d.instruction;
+        instruction.whole = Whole::No;
+        let height = instruction.height as usize;
+        if !instruction.live {
+            slots.0.clear();
+            continue;
+        }
+        match &instruction.op {
+            Op::GlobalGet(read) if *read == global => {
+                instruction.whole = Whole::Yes;
+                slots.set(height, Value::Stack(None));
+            }
+            Op::LocalGet(local) if held.contains(local) => {
+                instruction.whole = Whole::Yes;
+                slots.set(height, Value::Stack(Some(*local)));
+            }
+            Op::GlobalSet(set) => {
+                if *set == global && matches!(slots.at(height - 1), Value::Stack(_)) {
+                    instruction.whole = Whole::Yes;
+                }
+                slots.0.truncate(height - 1);
+            }
+            Op::LocalSet(local) | Op::LocalTee(local) => {
+                let value = slots.at(height - 1);
+                if held.contains(local) && matches!(value, Value::Stack(_)) {
+                    instruction.whole = Whole::Yes;
+                }
+                written.push((*local, value));
+                if matches!(instruction.op, Op::LocalSet(_)) {
+                    slots.0.truncate(height - 1);
+                }
+            }
+            Op::I32Const(value) => slots.set(height, Value::Constant(i64::from(*value))),
+            Op::Plain(row, _) => {
+                let first = height - row.takes.len();
+                if row.meaning.accesses() && matches!(slots.at(first), Value::Stack(_)) {
+                    instruction.whole = Whole::Yes;
+                }
+                let moved = |base: usize, address, offset| {
+                    let base = base as u32;
+                    Some((Whole::Offset { base, offset }, address))
+                };
+                let sum = match row.meaning {
+                    Meaning::Integer(op) if row.gives == Some(ValType::I32) => {
+                        match (op, slots.at(first), slots.at(first + 1)) {
+                            (BinOp::Add, address @ Value::Stack(_), Value::Constant(offset)) => {
+                                moved(first, address, offset)
+                            }
+                            (BinOp::Add, Value::Constant(offset), address @ Value::Stack(_)) => {
+                                moved(first + 1, address, offset)
+                            }
+                            (BinOp::Sub, address @ Value::Stack(_), Value::Constant(offset)) => {
+                                moved(first, address, -offset)
+                            }
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
+                slots.0.truncate(first);
+                if let Some((whole, address)) = sum {
+                    instruction.whole = whole;
+                    slots.set(first, address);
+                }
+            }
+            Op::Drop => slots.0.truncate(height - 1),
+            Op::Select => slots.0.truncate(height - 3),
+            Op::Nop
+            | Op::LocalGet(_)
+            | Op::GlobalGet(_)
+            | Op::I64Const(_)
+            | Op::F32Const(_)
+            | Op::F64Const(_)
+            | Op::RefNull
+            | Op::RefFunc(_) => {}
+            _ => slots.0.clear(),
+        }
+    }
+    written
 }

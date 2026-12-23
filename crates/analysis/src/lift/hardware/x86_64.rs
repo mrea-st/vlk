@@ -988,7 +988,7 @@ fn vector_instruction(code: iced_x86::Code, seed: u64) -> Option<(Vec<u8>, Instr
 #[test]
 fn vector_instructions_match_the_processor() {
     let Some(runner) = runner() else {
-        eprintln!("no compiler for x86-64 here; the comparison did not run");
+        vlk_base::skip_test("the x86-64 hardware check: no compiler");
         return;
     };
     let mut info = InstructionInfoFactory::new();
@@ -1411,6 +1411,115 @@ fn explicit_breakpoint_interrupt_matches_the_processor() {
             eval::Outcome::Trap { .. }
         ));
     }
+}
+
+/// Halves between integers, numbers around the largest with a fraction, and values that
+/// are none.
+#[test]
+fn frndint_matches_the_processor() {
+    let Some(runner) = runner() else {
+        vlk_base::skip_test("the x86-64 hardware check: no compiler");
+        return;
+    };
+    // fld tbyte [rbx]; frndint; fstp tbyte [rbx + 32]
+    let code = vec![0xdb, 0x2b, 0xd9, 0xfc, 0xdb, 0x7b, 0x20];
+    let decoded = decode(&code[2..4]).expect("an instruction");
+    let ir = lifted(Isa::X86_64, [code.as_slice(), &[0xc3]].concat()).expect("lifted");
+    assert!(unsupported(&ir).is_none(), "{}", ir.render());
+    let mut cases = Vec::new();
+    let mut prepared = Vec::new();
+    for exponent in [
+        0, 1, 0x3ffd, 0x3ffe, 0x3fff, 0x4000, 0x4001, 0x403c, 0x403d, 0x403e, 0x7ffe, 0x7fff,
+    ] {
+        for significand in [
+            0,
+            1,
+            1 << 63,
+            (1 << 63) + 1,
+            5 << 61,
+            3 << 62,
+            7 << 61,
+            u64::MAX,
+        ] {
+            for sign in [0, 0x8000] {
+                let mut memory = vec![0; BUFFER_SIZE];
+                memory[..8].copy_from_slice(&u64::to_le_bytes(significand));
+                memory[8..16].copy_from_slice(&u64::to_le_bytes(sign | exponent));
+                let mut registers = [0; 16];
+                registers[3] = BUFFER;
+                cases.push(Case {
+                    code: code.clone(),
+                    registers,
+                    flags: 0x2,
+                    vectors: [0; 32],
+                    memory: Some(memory),
+                });
+                prepared.push((code.clone(), decoded, ir.clone()));
+            }
+        }
+    }
+    let mut findings = Findings::default();
+    compare_with_memory(runner, &prepared, &cases, &mut findings);
+    findings.assert_agreement(0);
+    assert_eq!(findings.tried, cases.len());
+}
+
+/// The remainders whose exponents lie closer than a processor takes in one step, and the
+/// scale by a power with a fraction.
+#[test]
+fn x87_remainders_and_scale_match_the_processor() {
+    let Some(runner) = runner() else {
+        vlk_base::skip_test("the x86-64 hardware check: no compiler");
+        return;
+    };
+    let mut cases = Vec::new();
+    let mut prepared = Vec::new();
+    for instruction in [[0xd9, 0xf8], [0xd9, 0xf5], [0xd9, 0xfd]] {
+        // fld tbyte [rbx + 16]; fld tbyte [rbx]; the instruction; fstp tbyte [rbx + 32];
+        // fstp st(0)
+        let code = [
+            &[0xdb, 0x6b, 0x10, 0xdb, 0x2b][..],
+            &instruction,
+            &[0xdb, 0x7b, 0x20, 0xdd, 0xd8],
+        ]
+        .concat();
+        let decoded = decode(&instruction).expect("an instruction");
+        let ir = lifted(Isa::X86_64, [code.as_slice(), &[0xc3]].concat()).expect("lifted");
+        assert!(unsupported(&ir).is_none(), "{}", ir.render());
+        let values = [0x3ffd, 0x3ffe, 0x3fff, 0x4000, 0x4005, 0x401e, 0x7fff]
+            .into_iter()
+            .flat_map(|exponent| {
+                let significands = [1 << 63, (1 << 63) + 1, 5 << 61, 3 << 62, u64::MAX];
+                let fields = significands.map(|significand| (significand, exponent));
+                fields.into_iter().chain([(0, 0)])
+            })
+            .flat_map(|(significand, top): (u64, u64)| {
+                [0, 0x8000].map(|sign| (significand, sign | top))
+            })
+            .collect::<Vec<_>>();
+        for a in &values {
+            for b in &values {
+                let mut memory = vec![0; BUFFER_SIZE];
+                for (at, word) in [(0, a.0), (8, a.1), (16, b.0), (24, b.1)] {
+                    memory[at..at + 8].copy_from_slice(&word.to_le_bytes());
+                }
+                let mut registers = [0; 16];
+                registers[3] = BUFFER;
+                cases.push(Case {
+                    code: code.clone(),
+                    registers,
+                    flags: 0x2,
+                    vectors: [0; 32],
+                    memory: Some(memory),
+                });
+                prepared.push((code.clone(), decoded, ir.clone()));
+            }
+        }
+    }
+    let mut findings = Findings::default();
+    compare_with_memory(runner, &prepared, &cases, &mut findings);
+    findings.assert_agreement(0);
+    assert_eq!(findings.tried, cases.len());
 }
 
 /// The x87 arithmetic with an operand in memory chooses between two NaNs before it

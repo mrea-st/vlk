@@ -206,6 +206,18 @@ impl Printed {
         }
     }
 
+    /// The value of a cast or a call to the integer type of `bits` bits, where the IR
+    /// holds the same bits with zeros above them and C extends a signed one with its sign.
+    pub(crate) fn typed(text: String, bits: u8, signed: bool, precedence: u8) -> Printed {
+        let bits = u32::from(bits);
+        let exact = if signed && bits < 64 { bits } else { ALL };
+        Printed::new(text, Int::promoted(bits, signed), exact, precedence).ranging(if signed {
+            Range::Signed(bits)
+        } else {
+            Range::Unsigned(bits)
+        })
+    }
+
     /// An unsigned 64-bit word.
     pub(crate) fn word(text: String) -> Printed {
         Printed::new(text, Int::U64, ALL, 13)

@@ -12,6 +12,7 @@ use inputs::type_stream;
 use crate::loader::Image;
 use crate::loader::aggregates::is_aggregate;
 use crate::loader::dwarf::{FunctionTypes, UnitTypes};
+use crate::loader::unread::Unread;
 use object::{Object, ObjectSection, SectionIndex};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
@@ -150,28 +151,36 @@ pub fn read(
     path: &Path,
     file: &object::File<'_>,
     bases: &FxHashMap<SectionIndex, u64>,
+    unread: &mut Unread,
 ) -> CodeViewData {
     if file.format() != object::BinaryFormat::Coff && file.format() != object::BinaryFormat::Pe {
-        return CodeViewData::default();
-    }
-    if file.architecture() != object::Architecture::X86_64 {
         return CodeViewData::default();
     }
     let sections: Vec<_> = file
         .sections()
         .map(|section| {
             (
-                bases
-                    .get(&section.index())
-                    .copied()
-                    .unwrap_or(section.address()),
+                crate::loader::relocate::section_base(bases, &section),
                 section.size(),
             )
         })
         .collect();
     let mut data = match file.pdb_info() {
-        Ok(Some(pdb)) => inputs::pdb(path, pdb.path(), pdb.age(), pdb.guid(), &sections),
-        _ => inputs::coff(file, &sections),
+        Ok(Some(pdb)) => {
+            let read = match inputs::sidecar(path, pdb.path()) {
+                Some(Ok(bytes)) => {
+                    inputs::pdb(&bytes, pdb.age(), pdb.guid(), &sections).map_err(str::to_owned)
+                }
+                Some(Err(error)) => Err(error.to_string()),
+                None => Ok(CodeViewData::default()),
+            };
+            read.unwrap_or_else(|cause| {
+                unread.note("PDB", cause);
+                CodeViewData::default()
+            })
+        }
+        _ if file.architecture() == object::Architecture::X86_64 => inputs::coff(file, &sections),
+        _ => return CodeViewData::default(),
     };
     let frames = locations::frames(file, bases);
     for procedure in &mut data.procedures {

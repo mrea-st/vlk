@@ -221,3 +221,27 @@ fn c_linked_into_go_takes_the_platform_convention() {
         }
     }
 }
+
+#[test]
+fn a_call_through_a_pointer_with_the_stack_rounded_is_to_c() {
+    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .join("tests/fixtures/go_probe");
+    let image = crate::lift::load(&path).unwrap();
+    for (name, convention) in [
+        ("runtime.sigfwd", Convention::SysV),
+        ("runtime.nanotime1", Convention::SysV),
+        ("runtime.systemstack", Convention::GoAmd64),
+        ("main.main", Convention::GoAmd64),
+    ] {
+        let function = image
+            .functions
+            .values()
+            .find(|function| function.name.as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("{name}"));
+        assert_eq!(
+            pointer_convention(&image, function.addr),
+            convention,
+            "{name}"
+        );
+    }
+}

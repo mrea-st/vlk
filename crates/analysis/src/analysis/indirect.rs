@@ -47,6 +47,8 @@ struct State {
     regs: BTreeMap<u16, Value>,
     rest: Rest,
     memory: BTreeMap<(Value, u8), Value>,
+    /// Whether a value no longer known as one may be an address in the frame.
+    exposed: bool,
 }
 
 impl State {
@@ -55,6 +57,17 @@ impl State {
             regs: BTreeMap::new(),
             rest: Rest::Entry,
             memory: BTreeMap::new(),
+            exposed: false,
+        }
+    }
+
+    /// Before code that anything may have run ahead of.
+    fn unknown(rest: Rest) -> Self {
+        State {
+            regs: BTreeMap::new(),
+            rest,
+            memory: BTreeMap::new(),
+            exposed: true,
         }
     }
 
@@ -69,7 +82,7 @@ impl State {
         }
     }
 
-    fn meet(&self, other: &State, block: u32) -> State {
+    fn meet(&self, other: &State, block: u32, on_stack: impl Fn(Value) -> bool) -> State {
         let rest = match (self.rest, other.rest) {
             (a, b) if a == b && a != Rest::Unknown => a,
             _ => Rest::Join(block),
@@ -78,10 +91,13 @@ impl State {
             regs: BTreeMap::new(),
             rest,
             memory: BTreeMap::new(),
+            exposed: self.exposed || other.exposed,
         };
         let indices: BTreeSet<u16> = self.regs.keys().chain(other.regs.keys()).copied().collect();
         for index in indices {
-            let value = match (self.reg(index), other.reg(index)) {
+            let values = (self.reg(index), other.reg(index));
+            merged.exposed |= values.0 != values.1 && (on_stack(values.0) || on_stack(values.1));
+            let value = match values {
                 (Value::Const(a, from_a), Value::Const(b, from_b)) if a == b => {
                     Value::Const(a, if from_a == from_b { from_a } else { None })
                 }
@@ -144,20 +160,70 @@ impl Tracker<'_> {
         found
     }
 
-    /// Whether a value is the address of a table of code, which the C++
+    /// Whether a value is the address of a C++ virtual table, which the
     /// object model lets no call or store through another pointer change
-    /// once the object holds it.
+    /// once the object holds it. A table only guessed to be one may be a
+    /// structure of functions, which any code may replace by another.
     fn durable(&self, value: &Value) -> bool {
         matches!(value, Value::Const(table, _)
-            if read_only_word(self.program.image(), *table)
-                .is_some_and(|word| self.program.image().functions.contains_key(&word)))
+            if named_vtables(self.program).contains(table))
     }
 
     fn on_stack(&self, value: Value) -> bool {
         matches!(value, Value::Sym(Base::Entry(index), _) if index == self.sp)
     }
 
-    fn may_alias(&self, stored: Value, stored_width: u8, addr: Value, width: u8) -> bool {
+    /// Whether `expr` computes with an address in the frame, other than to load from it.
+    fn names_frame(&self, state: &State, expr: &Expr) -> bool {
+        match expr {
+            Expr::Reg { index, .. } => self.on_stack(state.reg(*index)),
+            Expr::Load { .. } => false,
+            Expr::Select { then, els, .. } => {
+                self.names_frame(state, then) || self.names_frame(state, els)
+            }
+            other => vlk_ir::ir::visit::children(other)
+                .into_iter()
+                .any(|child| self.names_frame(state, child)),
+        }
+    }
+
+    /// Whether `stmt` leaves an address in the frame where [`State`] no longer knows it
+    /// for one: in memory, with other code, or in a value computed in some other way than
+    /// by adding a constant.
+    fn exposes(&self, state: &State, stmt: &Stmt, assigned: Option<Value>) -> bool {
+        match &stmt.kind {
+            StmtKind::Assign { value, .. } => {
+                assigned.is_some_and(|assigned| !self.on_stack(assigned))
+                    && self.names_frame(state, value)
+            }
+            StmtKind::Store { value, .. } => self.names_frame(state, value),
+            StmtKind::Call(Call {
+                args, convention, ..
+            }) => match args {
+                Some(args) => args.iter().any(|arg| self.names_frame(state, arg)),
+                None => convention
+                    .arguments()
+                    .iter()
+                    .any(|register| self.on_stack(state.reg(*register))),
+            },
+            StmtKind::Machine { .. } => stmt
+                .operands()
+                .into_iter()
+                .skip(usize::from(stmt.plain_machine_memory().is_some()))
+                .any(|value| self.names_frame(state, value)),
+            StmtKind::Unsupported { .. } => true,
+            _ => false,
+        }
+    }
+
+    /// Whether the `width` bytes at `addr` may be among those stored at `stored`, where an
+    /// address in the frame may be in values of unknown origin when `exposed`.
+    fn may_alias(
+        &self,
+        (stored, stored_width): (Value, u8),
+        (addr, width): (Value, u8),
+        exposed: bool,
+    ) -> bool {
         let overlap = |a: u64, b: u64| {
             let distance = if vlk_arch::arch::pointer_bytes(self.program.image().isa) == 4 {
                 i64::from((a as u32).wrapping_sub(b as u32) as i32)
@@ -172,7 +238,11 @@ impl Tracker<'_> {
             (_, Value::Unknown) => true,
             // The frame is the function's own: no pointer it was given
             // reaches it.
-            (a, b) => self.on_stack(a) == self.on_stack(b),
+            (a, b) if self.on_stack(a) == self.on_stack(b) => true,
+            (a, b) => {
+                let own = if self.on_stack(a) { b } else { a };
+                exposed && matches!(own, Value::Sym(Base::Join(..) | Base::Def(..), _))
+            }
         }
     }
 
@@ -300,6 +370,7 @@ impl Tracker<'_> {
     }
 
     fn forget(&self, state: &mut State, addr: Option<(Value, u8)>) {
+        let exposed = state.exposed;
         state
             .memory
             .retain(|(stored, stored_width), value| match addr {
@@ -309,7 +380,7 @@ impl Tracker<'_> {
                         (Value::Const(..), Value::Const(..)) => true,
                         _ => false,
                     };
-                    !self.may_alias(*stored, *stored_width, addr, width)
+                    !self.may_alias((*stored, *stored_width), (addr, width), exposed)
                         || (!same_object && self.durable(value))
                 }
                 None => !self.on_stack(*stored) && self.durable(value),
@@ -318,6 +389,9 @@ impl Tracker<'_> {
 
     fn step(&self, state: &mut State, stmt: &Stmt, site: (u32, u32)) {
         let mut loads = 0;
+        if !matches!(&stmt.kind, StmtKind::Assign { .. }) {
+            state.exposed |= self.exposes(state, stmt, None);
+        }
         match &stmt.kind {
             StmtKind::Machine {
                 instruction,
@@ -343,6 +417,7 @@ impl Tracker<'_> {
                 } else {
                     value
                 };
+                state.exposed |= self.exposes(state, stmt, Some(value));
                 state.regs.insert(dest.index, value);
             }
             StmtKind::Store {
@@ -449,14 +524,7 @@ impl Tracker<'_> {
         }
         for block in (1..blocks.len()).rev() {
             if !std::mem::replace(&mut reached[block], true) {
-                starts.push((
-                    block,
-                    State {
-                        regs: BTreeMap::new(),
-                        rest: Rest::Join(block as u32),
-                        memory: BTreeMap::new(),
-                    },
-                ));
+                starts.push((block, State::unknown(Rest::Join(block as u32))));
                 for (seen, after) in reached.iter_mut().zip(graph.after([block])) {
                     *seen |= after;
                 }
@@ -474,7 +542,8 @@ impl cfg::Forward for &Tracker<'_> {
     }
 
     fn join(&self, known: &mut State, other: &State, block: usize) -> bool {
-        cfg::replace(known, known.meet(other, block as u32))
+        let met = known.meet(other, block as u32, |value| self.on_stack(value));
+        cfg::replace(known, met)
     }
 }
 
@@ -491,11 +560,7 @@ pub(crate) fn constant_branch_targets(blocks: &[Block], program: &Program) -> Fx
     };
     let mut targets = FxHashMap::default();
     for (index, block) in blocks.iter().enumerate() {
-        let mut state = State {
-            regs: BTreeMap::new(),
-            rest: Rest::Unknown,
-            memory: BTreeMap::new(),
-        };
+        let mut state = State::unknown(Rest::Unknown);
         for (position, stmt) in block.stmts.iter().enumerate() {
             let site = (index as u32, position as u32);
             if let StmtKind::BrIndirect { target, .. } = &stmt.kind
@@ -531,12 +596,11 @@ fn is_code(image: &Image, word: Option<u64>) -> bool {
     word.is_some_and(|word| image.functions.contains_key(&word))
 }
 
-/// The address points of the C++ virtual tables: where the symbols say
-/// they are, else where code takes the address of words of code after
-/// the offset to the object's top and the type information.
-fn vtables(program: &Program) -> &BTreeSet<u64> {
+/// The address points of the C++ virtual tables that symbols or type
+/// information name.
+fn named_vtables(program: &Program) -> &BTreeSet<u64> {
     let image = program.image();
-    program.facts().virtual_tables.points.get_or_init(|| {
+    program.facts().virtual_tables.named.get_or_init(|| {
         let w = pointer_bytes(image);
         let mut found: BTreeSet<u64> = image
             .data_symbols
@@ -550,6 +614,18 @@ fn vtables(program: &Program) -> &BTreeSet<u64> {
                 found.insert(table.address);
             }
         }
+        found
+    })
+}
+
+/// The address points of the C++ virtual tables: those named, else where
+/// code takes the address of words of code after the offset to the
+/// object's top and the type information.
+fn vtables(program: &Program) -> &BTreeSet<u64> {
+    let image = program.image();
+    program.facts().virtual_tables.points.get_or_init(|| {
+        let w = pointer_bytes(image);
+        let mut found = named_vtables(program).clone();
         if found.is_empty() && !image.go {
             let addressed = program
                 .facts()
@@ -699,9 +775,7 @@ fn find_installed_table(program: &Program, addr: u64) -> Option<u64> {
                     vlk_arch::arch::pointer_bytes(image.isa),
                 ));
                 match (left, table) {
-                    (Some(Value::Const(left, _)), None)
-                        if tracker.durable(&Value::Const(*left, None)) =>
-                    {
+                    (Some(Value::Const(left, _)), None) if vtables(program).contains(left) => {
                         table = Some(*left)
                     }
                     (Some(Value::Const(left, _)), Some(table)) if *left == table => {}
@@ -738,6 +812,7 @@ fn returned_by(program: &Program, addr: u64) -> Option<u64> {
             | Convention::Win64
             | Convention::Aapcs64
             | Convention::AppleArm64
+            | Convention::WindowsArm64
             | Convention::Lp64
             | Convention::N64
             | Convention::GoAmd64
@@ -820,19 +895,20 @@ fn returned_from(
 }
 
 #[derive(PartialEq)]
-enum Edges {
+pub(super) enum Edges {
     Forward,
     Any,
 }
 
-fn closed_normal_flow(blocks: &[Block], edges: Edges) -> bool {
+/// Whether every way through `blocks`, which ascend, stays in them until it returns or
+/// traps, by no more than `edges`.
+pub(super) fn closed_normal_flow(blocks: &[Block], edges: Edges) -> bool {
     !blocks.is_empty()
+        && blocks.is_sorted_by(|one, next| one.start < next.start)
         && blocks.iter().enumerate().all(|(index, block)| {
-            if index != 0 && blocks[index - 1].start >= block.start {
-                return false;
-            }
+            let runs_on = index + 1 < blocks.len();
             let Some((last, prefix)) = block.stmts.split_last() else {
-                return false;
+                return runs_on;
             };
             if prefix.iter().any(|stmt| {
                 matches!(
@@ -850,15 +926,15 @@ fn closed_normal_flow(blocks: &[Block], edges: Edges) -> bool {
                 return false;
             }
             let known = |target| {
-                blocks.iter().enumerate().any(|(next, block)| {
-                    (edges == Edges::Any || next > index) && block.start == target
-                })
+                blocks
+                    .binary_search_by_key(&target, |block| block.start)
+                    .is_ok_and(|next| edges == Edges::Any || next > index)
             };
             match &last.kind {
                 StmtKind::Ret { .. } | StmtKind::Trap(_) | StmtKind::ExceptionReturn => true,
                 StmtKind::Br { target, .. } => known(*target),
                 StmtKind::Brif { target, .. } | StmtKind::BrifFlags { target, .. } => {
-                    known(*target) && index + 1 < blocks.len()
+                    known(*target) && runs_on
                 }
                 StmtKind::Switch {
                     cases,
@@ -869,7 +945,7 @@ fn closed_normal_flow(blocks: &[Block], edges: Edges) -> bool {
                 | StmtKind::Store { .. }
                 | StmtKind::Call(_)
                 | StmtKind::Machine { .. }
-                | StmtKind::Unsupported { .. } => index + 1 < blocks.len(),
+                | StmtKind::Unsupported { .. } => runs_on,
                 _ => false,
             }
         })

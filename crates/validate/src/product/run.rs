@@ -2,13 +2,17 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use rustc_hash::FxHashMap;
+
 use super::dead_stores::Reread;
 use super::side::{Kept, Layer, Place, Side, Writes, undefined_count};
+use super::walk::{Graph, Walk, Way, walk};
 use super::{Application, Assumption, Candidate, Compared, Shared};
 use super::{entry, poison};
 use crate::{BITS, MEMORY, Script, registers_read, shape};
 use vlk_ir::ir::memory::{CallReach, MayWrite, call_reach, may_write, sp_offset};
-use vlk_ir::ir::{Call, Cond, Expr, RegRef, Stmt, StmtKind};
+use vlk_ir::ir::semantics::{case, case_taken};
+use vlk_ir::ir::{Call, Cond, Expr, MachineInstruction, RegRef, Stmt, StmtKind};
 use vlk_smt::smt::{Value, condition, constant, low};
 
 pub(super) struct Edge {
@@ -41,6 +45,9 @@ pub(super) const FREE_VALUE: &str = "with a value an unmodeled operation may not
 
 /// Ends what an obligation compares of a register that the function may well give back.
 pub(super) const UNFOLLOWED_RETURN: &str = "which the function may give back";
+/// How the claim about a call ends where the walk relates the two sides' stack pointers in no
+/// way.
+pub(super) const UNRELATED_STACK: &str = "from stack pointers not known to be related";
 
 /// Two assignments of one place, one on each side, whose values are other terms.
 pub(super) struct Meeting {
@@ -465,6 +472,30 @@ fn frame_outside(
     Some(outside_loaded(address, width, loaded, side.pointer_bits))
 }
 
+/// That a store of the original at `place`, the address `addr` of `side`, reaches none of
+/// the bytes `own` past the stack pointer on entry, where the address is not of the frame.
+fn arguments_apart(
+    script: &mut Script,
+    side: &Side,
+    addr: &Expr,
+    place: &Place,
+    (start, end): (i64, i64),
+) -> Option<String> {
+    if !side.frame.as_ref()?.outside(addr) {
+        return None;
+    }
+    let (_, (entered, _)) = side.stacks.as_ref()?;
+    let (address, width) = place.span();
+    script.trust(Assumption::OwnArguments);
+    let distance = format!("(bvsub {address} {entered})");
+    Some(outside_loaded(
+        &distance,
+        width,
+        &[(start as u64, end as u64)],
+        side.pointer_bits,
+    ))
+}
+
 /// That none of the `width` bytes from `address` lies in a range of `loaded`: the first
 /// byte is not among the addresses, which wrap at `pointer_bits`, from `width - 1` before a range's
 /// start up to its end.
@@ -489,10 +520,7 @@ fn outside_loaded(address: &str, width: u8, loaded: &[(u64, u64)], pointer_bits:
 pub(super) fn run(
     application: &Application,
     index: usize,
-    (blocks, reread): (
-        &rustc_hash::FxHashMap<u64, usize>,
-        &OnceCell<Option<Reread>>,
-    ),
+    (blocks, reread): (&FxHashMap<u64, usize>, &OnceCell<Option<Reread>>),
     (candidates, kept): (&[Candidate], &[BTreeSet<usize>]),
     registers: &[u16],
     shared: &Shared,
@@ -618,8 +646,8 @@ pub(super) fn run(
             &mut after,
             &old[next_old..at_old],
             &new[next_new..at_new],
-            (&left_by_calls, &path, &mut meetings),
-            (masked, *sp, &application.loaded),
+            (&mut left_by_calls, &path, &mut meetings),
+            (masked, *sp, &application.loaded, application.own_arguments),
         )?;
         if alone {
             let stores: Vec<(usize, usize, &Stmt)> =
@@ -681,8 +709,11 @@ pub(super) fn run(
                        obligations: &mut Vec<(String, String)>|
          -> (Value, Value) {
             let undefined = handed_on
-                .then(|| poison::mask(script, before, old, masked))
+                .then(|| poison::mask(script, before, (old, bits), masked, &[]))
                 .flatten();
+            if undefined.is_some() {
+                script.trust(Assumption::UndefinedApart);
+            }
             let old = before.evaluate(script, old, &[]);
             let new = after.evaluate(script, new, &[]);
             if !same(before, after, &old, &new) {
@@ -754,6 +785,13 @@ pub(super) fn run(
                 {
                     before.assume(&mut script, &outside);
                     after.assume(&mut script, &outside);
+                }
+                if let Some(apart) = application
+                    .own_arguments
+                    .and_then(|own| arguments_apart(&mut script, &before, addr, &places[0], own))
+                {
+                    before.assume(&mut script, &apart);
+                    after.assume(&mut script, &apart);
                 }
                 // The obligations above make the rewritten store write the original's bytes,
                 // so both sides go on with one memory, as they enter each block with one.
@@ -857,25 +895,60 @@ pub(super) fn run(
                     ..
                 },
             ) => {
-                let (old, new) = compare(
-                    &mut script,
-                    &mut before,
-                    &mut after,
-                    &index.clone().low(*width),
-                    &new_index.clone().low(*width),
-                    64,
-                    false,
-                    &mut obligations,
-                );
+                let tests = |script: &mut Script, before: &mut Side, chosen: &Expr| {
+                    let Expr::Const(number, _) = chosen else {
+                        return None;
+                    };
+                    let way = case_taken(*number, *width, cases, *default)?;
+                    let old = before.evaluate(script, &index.clone().low(*width), &[]);
+                    let is =
+                        |number| format!("(= {} {})", old.term, constant(case(number, *width)));
+                    let mut goes = vec!["false".to_owned()];
+                    goes.extend(
+                        cases
+                            .iter()
+                            .filter(|(_, target)| *target == way)
+                            .map(|(number, _)| is(*number)),
+                    );
+                    if *default == Some(way) {
+                        let others = cases.iter().map(|(number, _)| is(*number));
+                        let others: Vec<String> = others.collect();
+                        goes.push(format!("(not (or false {}))", others.join(" ")));
+                    }
+                    Some((old, goes))
+                };
+                let [old_index, new_index] = [index, new_index].map(|it| it.clone().low(*width));
+                let old = if let Some((old, goes)) = tests(&mut script, &mut before, &new_index) {
+                    // A rewritten side that goes one way needs no more than that the original
+                    // goes there.
+                    obligations.push((
+                        what.clone(),
+                        format!(
+                            "(and {path} {} {} (not (or {})))",
+                            before.defined,
+                            old.defined,
+                            goes.join(" ")
+                        ),
+                    ));
+                    old
+                } else {
+                    let (old, new) = compare(
+                        &mut script,
+                        &mut before,
+                        &mut after,
+                        &old_index,
+                        &new_index,
+                        64,
+                        false,
+                        &mut obligations,
+                    );
+                    after.assume(&mut script, &new.defined);
+                    old
+                };
                 before.assume(&mut script, &old.defined);
-                after.assume(&mut script, &new.defined);
                 let mut others = Vec::new();
                 for (number, address) in cases {
-                    let test = format!(
-                        "(= {} {})",
-                        old.term,
-                        constant(vlk_ir::ir::semantics::case(*number, *width))
-                    );
+                    let test = format!("(= {} {})", old.term, constant(case(*number, *width)));
                     let taken = script.define("Bool", format!("(and {path} {test})"));
                     edges.push((target(*address)?, taken, before.clone(), after.clone()));
                     others.push(format!("(not {test})"));
@@ -923,6 +996,9 @@ pub(super) fn run(
                 if application.addressed_saves {
                     script.trust(Assumption::UnaddressedSaves);
                 }
+                if application.own_return {
+                    script.trust(Assumption::OwnReturn);
+                }
                 for (&register, &(bits, compared)) in &application.compared {
                     let held = Expr::reg(register, 64);
                     let first = obligations.len();
@@ -960,6 +1036,7 @@ pub(super) fn run(
                 if let Some(undefined) = undefined_after(&path, &before, &after) {
                     obligations.push((what.clone(), undefined));
                 }
+                script.trust(Assumption::ResumedRegisters);
                 ended = true;
             }
             (
@@ -997,6 +1074,11 @@ pub(super) fn run(
                         application.big_endian,
                     ),
                 )?;
+                // Where one side names the arguments, the other hands on whole registers.
+                if !paired.is_empty() && inputs.iter().any(|(.., bits)| *bits < pointer_bits.into())
+                {
+                    script.trust(Assumption::NarrowArgument);
+                }
                 for (old, new, bits) in &inputs {
                     let (a, b) = compare(
                         &mut script,
@@ -1013,8 +1095,7 @@ pub(super) fn run(
                 }
                 // Both sides enter the callee with one stack pointer: where it stands,
                 // less how much lower the call records it was made, as settling the
-                // frame records it. Where the block's entries do not relate the two
-                // sides' stack pointers, only the depths the calls record compare.
+                // frame records it.
                 let depth = (stack_depth(old_stmt), stack_depth(new_stmt));
                 let stack = application.stack_entries.0;
                 let entering = |side: &mut Side, script: &mut Script, depth: i64| {
@@ -1026,9 +1107,14 @@ pub(super) fn run(
                 };
                 let old = entering(&mut before, &mut script, depth.0);
                 let new = entering(&mut after, &mut script, depth.1);
-                if (related || depth.0 != depth.1) && old != new {
+                if old != new {
+                    let mut entered =
+                        format!("{what}: the stack pointer the callee is entered with");
+                    if !related && depth.0 == depth.1 {
+                        entered = format!("{entered}, {UNRELATED_STACK}");
+                    }
                     obligations.push((
-                        format!("{what}: the stack pointer the callee is entered with"),
+                        entered,
                         format!("(and {path} {} (not (= {old} {new})))", before.defined),
                     ));
                 }
@@ -1039,6 +1125,13 @@ pub(super) fn run(
                 // An argument one side names is compared with the register the other
                 // side's call reads it from, above.
                 read.retain(|register| !paired.contains(register));
+                let more = [old_stmt, new_stmt]
+                    .into_iter()
+                    .filter_map(Stmt::call)
+                    .any(|call| call.args.is_some() && call.may_pass_more());
+                if more {
+                    script.trust(Assumption::PassedByScratch);
+                }
                 // A callee whose summary takes no result address does not
                 // read the register that would carry one.
                 if let StmtKind::Call(Call {
@@ -1079,20 +1172,21 @@ pub(super) fn run(
                     let undefined = poison::mask(
                         &mut script,
                         &mut before,
-                        &Expr::Reg {
-                            index: register,
-                            width: 64,
-                        },
+                        (&Expr::reg(register, 64), 64),
                         masked,
+                        &[],
                     );
                     let old = before.term(&mut script, register);
                     let new = after.term(&mut script, register);
                     if old != new {
                         let (old, new) = match undefined {
-                            Some(undefined) => (
-                                format!("(bvand {old} (bvnot {undefined}))"),
-                                format!("(bvand {new} (bvnot {undefined}))"),
-                            ),
+                            Some(undefined) => {
+                                script.trust(Assumption::UndefinedApart);
+                                (
+                                    format!("(bvand {old} (bvnot {undefined}))"),
+                                    format!("(bvand {new} (bvnot {undefined}))"),
+                                )
+                            }
                             None => (old, new),
                         };
                         obligations.push((
@@ -1145,27 +1239,19 @@ pub(super) fn run(
                 // start with what it changed, the exception and its selector, and the
                 // stack pointer as it was at the call, less the arguments pushed for it.
                 let Stmt {
-                    at: call_at,
-                    kind:
-                        StmtKind::Call(Call {
-                            kind, convention, ..
-                        }),
+                    kind: StmtKind::Call(Call { convention, .. }),
+                    ..
                 } = old_stmt
                 else {
                     unreachable!("a call");
                 };
-                // A tail call's callee returns to the caller, and so unwinds there.
-                let pads = if *kind == vlk_types::types::CallKind::Tail {
-                    Vec::new()
-                } else {
-                    super::facts::unwinds(
-                        &application.before,
-                        &application.landing_pads,
-                        index,
-                        *call_at,
-                    )
-                    .collect()
-                };
+                let pads: Vec<u64> = super::walk::unwinds(
+                    &application.before,
+                    &application.landing_pads,
+                    index,
+                    old_stmt,
+                )
+                .collect();
                 let unwound =
                     (!pads.is_empty()).then(|| [before.registers.clone(), after.registers.clone()]);
                 for (side, stmt) in [(&mut before, old_stmt), (&mut after, new_stmt)] {
@@ -1213,8 +1299,16 @@ pub(super) fn run(
                     };
                     let reaches = [reach(0, at_old)?, reach(1, at_new)?];
                     let entire = reaches.contains(&CallReach::Entry);
-                    if entire {
-                        for slot in &separated.slots {
+                    // Both sides make one call, from where the original has its stack
+                    // pointer: a pass describes the frame anew, as settling it does, but
+                    // does not move where the callee runs. The callee writes the same
+                    // slots alike on both sides.
+                    let at = separated.calls_at.get(&(index, at_old)).copied();
+                    let written = super::slots::written(&separated.slots, reaches[0], at);
+                    if entire || more {
+                        // Up to where its listed arguments end, the callee reads those alone.
+                        let listed = |slot| !entire && at.is_some() && written.contains(&slot);
+                        for slot in separated.slots.iter().filter(|slot| !listed(*slot)) {
                             let old = before.term(&mut script, slot.register);
                             let new = after.term(&mut script, slot.register);
                             if old != new {
@@ -1230,12 +1324,7 @@ pub(super) fn run(
                             }
                         }
                     }
-                    // Both sides make one call, from where the original has its stack
-                    // pointer: a pass describes the frame anew, as settling it does, but
-                    // does not move where the callee runs. The callee writes the same
-                    // slots alike on both sides.
-                    let at = separated.calls_at.get(&(index, at_old)).copied();
-                    for slot in super::slots::written(&separated.slots, reaches[0], at) {
+                    for slot in written {
                         let term = script.havoc(BITS);
                         let dest = RegRef {
                             index: slot.register,
@@ -1603,21 +1692,26 @@ fn stated(
         .collect()
 }
 
+/// The registers left out of the comparison, the stack pointer, the memory the program loads,
+/// and where the function's own arguments lie.
+type Known<'a> = (&'a BTreeSet<u16>, u16, &'a [(u64, u64)], Option<(i64, i64)>);
+
 /// Runs each side's stretch alone: assignments, reads of processor state and stores, whose
 /// places it returns. An undefined value both stretches make alike gets one value on both
 /// sides: the original may hold any value there, so the rewritten one is among them. The
-/// n-th read of the state by one instruction gives both sides the same.
+/// n-th read of the same state at one address gives both sides the same.
 fn run_stretch<'a>(
     script: &mut Script,
     before: &mut Side,
     after: &mut Side,
     old: &'a [Stmt],
     new: &'a [Stmt],
-    (left_by_calls, path, meetings): (&BTreeSet<String>, &str, &mut Meetings),
-    (masked, sp, loaded): (&BTreeSet<u16>, u16, &[(u64, u64)]),
+    (left_by_calls, path, meetings): (&mut BTreeSet<String>, &str, &mut Meetings),
+    (masked, sp, loaded, own): Known<'_>,
 ) -> Result<Vec<Place>, &'static str> {
     let mut stored = Vec::new();
-    let mut read: BTreeMap<(Option<u64>, usize), Vec<Vec<String>>> = BTreeMap::new();
+    let mut read: FxHashMap<(Option<u64>, MachineInstruction), Vec<Vec<String>>> =
+        FxHashMap::default();
     type Key<'a> = (Option<u64>, RegRef, &'a Expr);
     fn key(stmt: &Stmt) -> Option<Key<'_>> {
         match stmt {
@@ -1729,7 +1823,12 @@ fn run_stretch<'a>(
     // What the original's undefined values took, which the rewritten side may take too.
     let mut undefined_terms: BTreeSet<String> = BTreeSet::new();
     for (position, stmt) in old.iter().enumerate() {
-        if let StmtKind::Machine { outputs, .. } = &stmt.kind {
+        if let StmtKind::Machine {
+            instruction,
+            outputs,
+            ..
+        } = &stmt.kind
+        {
             let terms: Vec<String> = outputs.iter().map(|_| script.havoc(BITS)).collect();
             for (output, term) in outputs.iter().zip(&terms) {
                 before.set(*output, term);
@@ -1738,12 +1837,12 @@ fn run_stretch<'a>(
                 }
             }
             before.follow_frame(stmt, sp);
-            let place = (stmt.origin(), outputs.len());
+            let place = (stmt.at, *instruction);
             read.entry(place).or_default().push(terms);
             continue;
         }
         if matches!(&stmt.kind, StmtKind::Store { .. }) {
-            let (place, outside) = store_alone(script, before, stmt, loaded)?;
+            let (place, outside) = store_alone(script, before, stmt, loaded, own)?;
             if let Some(outside) = outside {
                 after.assume(script, &outside);
             }
@@ -1765,11 +1864,7 @@ fn run_stretch<'a>(
                     .map(|hole| match hole {
                         Expr::Reg { index, width: 64 } => {
                             let term = before.term(script, *index);
-                            if left_by_calls.contains(&term) || undefined_terms.contains(&term) {
-                                term
-                            } else {
-                                script.havoc(BITS)
-                            }
+                            take(script, term, [&mut *left_by_calls, &mut undefined_terms])
                         }
                         Expr::Apply {
                             op: vlk_ir::ir::Operation::Undefined,
@@ -1788,27 +1883,27 @@ fn run_stretch<'a>(
                     .into_iter()
                     .map(|index| {
                         let term = before.term(script, index);
-                        if left_by_calls.contains(&term) || undefined_terms.contains(&term) {
-                            term
-                        } else {
-                            script.havoc(BITS)
-                        }
+                        take(script, term, [&mut *left_by_calls, &mut undefined_terms])
                     })
                     .collect();
                 chosen.push((other, terms));
             }
         }
         if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
-            let names = if !own.is_empty() {
+            let mut names = if !own.is_empty() {
                 own
             } else if !shared_old[position].is_empty() {
                 shared_old[position].clone()
             } else {
                 names(stmt)
             };
-            let undefined = masked
-                .contains(&dest.index)
-                .then(|| poison::mask(script, before, value, masked));
+            let undefined = masked.contains(&dest.index).then(|| {
+                for _ in names.len()..undefined_count(value) {
+                    names.push(script.havoc(BITS));
+                }
+                let width = u32::from(dest.width);
+                poison::mask(script, before, (value, width), masked, &names)
+            });
             before.assign(script, *dest, value, &names);
             if dest.width == 64
                 && matches!(
@@ -1822,15 +1917,12 @@ fn run_stretch<'a>(
                 undefined_terms.insert(before.term(script, dest.index));
             }
             if let Some(undefined) = undefined {
-                let term = undefined.map_or_else(
-                    || constant(0),
-                    |undefined| low(&undefined, u32::from(dest.width)),
-                );
+                let term = undefined.unwrap_or_else(|| constant(0));
                 poison::set(before, after, dest.index, &term);
             }
             if !masked.contains(&dest.index) {
                 let term = before.term(script, dest.index);
-                let place = (stmt.origin(), dest.index, dest.width);
+                let place = (stmt.at, dest.index, dest.width);
                 assigned.entry(place).or_default().push(term);
             }
         }
@@ -1839,11 +1931,16 @@ fn run_stretch<'a>(
     let mut read = read
         .into_iter()
         .map(|(place, terms)| (place, terms.into_iter()))
-        .collect::<BTreeMap<_, _>>();
+        .collect::<FxHashMap<_, _>>();
     for (position, stmt) in new.iter().enumerate() {
-        if let StmtKind::Machine { outputs, .. } = &stmt.kind {
+        if let StmtKind::Machine {
+            instruction,
+            outputs,
+            ..
+        } = &stmt.kind
+        {
             let terms = read
-                .get_mut(&(stmt.origin(), outputs.len()))
+                .get_mut(&(stmt.at, *instruction))
                 .and_then(Iterator::next)
                 .unwrap_or_else(|| outputs.iter().map(|_| script.havoc(BITS)).collect());
             for (output, term) in outputs.iter().zip(&terms) {
@@ -1853,7 +1950,7 @@ fn run_stretch<'a>(
             continue;
         }
         if matches!(&stmt.kind, StmtKind::Store { .. }) {
-            let (place, outside) = store_alone(script, after, stmt, loaded)?;
+            let (place, outside) = store_alone(script, after, stmt, loaded, None)?;
             if let Some(outside) = outside {
                 before.assume(script, &outside);
             }
@@ -1882,7 +1979,7 @@ fn run_stretch<'a>(
                 after.assume(script, &apart);
             }
             after.assign(script, *dest, value, &terms);
-            let place = (stmt.origin(), dest.index, dest.width);
+            let place = (stmt.at, dest.index, dest.width);
             let nth = seen.entry(place).or_default();
             if let Some(old) = assigned.get(&place).and_then(|terms| terms.get(*nth)) {
                 let number = meetings.count;
@@ -1904,13 +2001,26 @@ fn run_stretch<'a>(
     Ok(stored)
 }
 
+/// What an undefined value of the rewritten side is where the original has `term`: that one,
+/// where nothing says what it is. A second undefined value in its place need not be the same.
+fn take(script: &mut Script, term: String, unknown: [&mut BTreeSet<String>; 2]) -> String {
+    if unknown.into_iter().any(|terms| terms.remove(&term)) {
+        script.trust(Assumption::UndefinedApart);
+        term
+    } else {
+        script.havoc(BITS)
+    }
+}
+
 /// Makes the store `stmt` on `side` alone: its place, and that it reaches no loaded section
-/// where it is to the frame.
+/// where it is to the frame. It misses the function's own stack arguments, `own`, as
+/// [`arguments_apart`] has it.
 fn store_alone(
     script: &mut Script,
     side: &mut Side,
     stmt: &Stmt,
     loaded: &[(u64, u64)],
+    own: Option<(i64, i64)>,
 ) -> Result<(Place, Option<String>), &'static str> {
     let StmtKind::Store {
         addr, value, width, ..
@@ -1930,6 +2040,9 @@ fn store_alone(
     let outside = frame_outside(script, side, addr, &place, loaded);
     if let Some(outside) = &outside {
         side.assume(script, outside);
+    }
+    if let Some(apart) = own.and_then(|own| arguments_apart(script, side, addr, &place, own)) {
+        side.assume(script, &apart);
     }
     side.store(script, &place, &value);
     Ok((place, outside))
@@ -2080,7 +2193,7 @@ fn same_node(a: &Expr, b: &Expr) -> bool {
 /// How many undefined values `expr` applies before `part`, one of its
 /// subexpressions, in the order `opaque` meets them: children first, so
 /// those `part` applies come next, one after another.
-fn undefined_before(expr: &Expr, part: &Expr) -> Option<usize> {
+pub(super) fn undefined_before(expr: &Expr, part: &Expr) -> Option<usize> {
     fn walk(expr: &Expr, part: &Expr, count: &mut usize) -> Option<usize> {
         if std::ptr::eq(expr, part) {
             return Some(*count);
@@ -2204,56 +2317,50 @@ pub(super) fn left_on_entry(
     unset: &BTreeSet<u16>,
 ) -> Vec<BTreeSet<u16>> {
     let index = vlk_ir::ir::cfg::index(blocks);
-    let mut entries: Vec<Option<BTreeSet<u16>>> = vec![None; blocks.len()];
-    if blocks.is_empty() {
-        return Vec::new();
-    }
-    entries[0] = Some(unset.clone());
-    let mut pending = vec![0];
-    while let Some(position) = pending.pop() {
-        let mut left = entries[position].clone().expect("a block reached");
-        let mut ways: Vec<(u64, BTreeSet<u16>)> = Vec::new();
-        let mut ended = false;
-        for stmt in &blocks[position].stmts {
-            if let Stmt {
-                at,
-                kind: StmtKind::Call(call),
-            } = stmt
-            {
-                let mut thrown = left.clone();
-                thrown.extend(stmt.call_clobbers());
-                thrown.extend(call.convention.clobbered());
-                thrown.remove(&vlk_ir::ir::EXCEPTION);
-                thrown.remove(&vlk_ir::ir::SELECTOR);
-                let pads = super::facts::unwinds(blocks, landing_pads, position, *at);
-                ways.extend(pads.map(|pad| (pad, thrown.clone())));
-            }
-            leave(stmt, &mut left);
-            ways.extend(stmt.targets().map(|&target| (target, left.clone())));
-            ended = !vlk_ir::ir::cfg::runs_on(Some(stmt));
-            if ended {
-                break;
-            }
-        }
-        let mut next: Vec<(usize, BTreeSet<u16>)> = ways
-            .into_iter()
-            .filter_map(|(target, left)| Some((*index.get(&target)?, left)))
-            .collect();
-        if !ended && position + 1 < blocks.len() {
-            next.push((position + 1, left));
-        }
-        for (target, left) in next {
-            let joined = match &entries[target] {
-                None => left.clone(),
-                Some(known) => known.intersection(&left).copied().collect(),
-            };
-            if entries[target].as_ref() != Some(&joined) {
-                entries[target] = Some(joined);
-                pending.push(target);
-            }
-        }
-    }
+    let graph = Graph {
+        blocks,
+        landing_pads,
+        index: &index,
+    };
+    let Ok(entries) = walk(&mut Left, graph, (0, 0), unset.clone());
     entries.into_iter().map(Option::unwrap_or_default).collect()
+}
+
+/// The state is the registers holding nothing to rely on.
+struct Left;
+
+impl Walk for Left {
+    type State = BTreeSet<u16>;
+    type Stop = std::convert::Infallible;
+
+    fn step(
+        &mut self,
+        left: &mut BTreeSet<u16>,
+        _: (usize, usize),
+        stmt: &Stmt,
+    ) -> Result<Way, Self::Stop> {
+        leave(stmt, left);
+        Ok(Way::On)
+    }
+
+    fn join(
+        &self,
+        known: &BTreeSet<u16>,
+        other: &BTreeSet<u16>,
+    ) -> Result<BTreeSet<u16>, Self::Stop> {
+        Ok(known & other)
+    }
+
+    fn unwind(&self, before: &BTreeSet<u16>, _: &BTreeSet<u16>, call: &Stmt) -> BTreeSet<u16> {
+        let mut thrown = before.clone();
+        thrown.extend(call.call_clobbers());
+        if let Some(call) = call.call() {
+            thrown.extend(call.convention.clobbered());
+        }
+        thrown.remove(&vlk_ir::ir::EXCEPTION);
+        thrown.remove(&vlk_ir::ir::SELECTOR);
+        thrown
+    }
 }
 
 /// How far past where the stack pointer was on entry a side places the stack pointer less

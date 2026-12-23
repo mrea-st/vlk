@@ -7,9 +7,7 @@ use crate::lift::scan::starts::{Flow, Unit};
 /// sum of the `auipc gp` and `addi gp, gp` it begins with.
 pub(crate) fn global_pointer_at_entry(image: &vlk_loader::loader::Image) -> Option<u64> {
     let entry = image.entry?;
-    let section = image.section_at(entry)?;
-    let available = section.vaddr.saturating_add(section.size) - entry;
-    let bytes = image.read_vaddr(entry, available.min(64))?;
+    let bytes = image.bytes_from(entry, 64)?;
     let mut upper = None;
     for step in decode_steps(bytes, entry, Xlen::of(image.isa)).0 {
         let Instruction {

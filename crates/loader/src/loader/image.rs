@@ -165,8 +165,8 @@ pub struct Mips {
 /// What relocations put into the code.
 #[derive(Debug, Default)]
 pub struct Relocated {
-    /// The addresses, but for those of branches, that relocations put into the code, keyed
-    /// by the relocated field.
+    /// The addresses, but for those of branches, that relocations put into the code and into
+    /// the table of addresses made for an object, keyed by the relocated field.
     pub addresses: BTreeMap<u64, u64>,
     /// Whether the code may lie anywhere, so that what it holds of an address without a
     /// relocation is a distance.
@@ -424,6 +424,11 @@ impl Image {
         self.byte_order
     }
 
+    #[cfg(any(test, feature = "testing"))]
+    pub fn set_byte_order(&mut self, order: object::Endianness) {
+        self.byte_order = Some(order);
+    }
+
     /// `convention` as the image's code follows it.
     #[must_use]
     pub fn abi(&self, convention: vlk_types::types::Convention) -> vlk_types::types::Abi {
@@ -474,7 +479,9 @@ impl Image {
         Some(self.value(bytes)).filter(|value| *value != 0 || self.local_entry(address))
     }
 
-    fn local_entry(&self, address: u64) -> bool {
+    /// Whether the word at `address` is an entry of the MIPS global offset table that the
+    /// loader adds the load address to, a page that holds no section included.
+    pub fn local_entry(&self, address: u64) -> bool {
         self.local_table
             .as_ref()
             .is_some_and(|entries| entries.contains(&address))
@@ -637,14 +644,35 @@ impl Image {
         self.load_segments.at(vaddr)
     }
 
+    /// Whether the section at `address` holds instructions.
+    pub fn is_code(&self, address: u64) -> bool {
+        self.section_at(address)
+            .is_some_and(|section| section.executable)
+    }
+
+    /// The function that starts in code at `address`, whose lowest bit marks Thumb code of
+    /// 32-bit ARM.
+    pub(super) fn code_start(&mut self, address: u64) -> Option<u64> {
+        let arm = self.isa == Isa::Arm32;
+        let start = super::load::physical(address, arm);
+        if !self.is_code(start) {
+            return None;
+        }
+        if arm {
+            self.arm_modes.entry(start).or_insert(if address & 1 != 0 {
+                ArmMode::Thumb
+            } else {
+                ArmMode::Arm
+            });
+        }
+        Some(start)
+    }
+
     /// The bytes from `address` to the zero byte after them, at most `longest`, in memory
     /// the program does not write.
     pub fn c_string(&self, address: u64, longest: u64) -> Option<&[u8]> {
-        let section = self.section_at(address).filter(|section| section.fixed())?;
-        let available = section
-            .size
-            .checked_sub(address.checked_sub(section.vaddr)?)?;
-        let bytes = self.read_vaddr(address, available.min(longest.saturating_add(1)))?;
+        self.section_at(address).filter(|section| section.fixed())?;
+        let bytes = self.bytes_from(address, longest.saturating_add(1))?;
         let end = bytes.iter().position(|byte| *byte == 0)?;
         Some(&bytes[..end])
     }
@@ -657,12 +685,24 @@ impl Image {
             .is_some_and(|section| section.file_offset.is_some())
     }
 
-    pub fn virtual_offset(&self, vaddr: u64) -> Option<u64> {
+    /// Where in the file the byte at `vaddr` is, and how many bytes of the section the file
+    /// has from there on. The rest of a section is zero when the program starts.
+    fn file_place(&self, vaddr: u64) -> Option<(u64, u64)> {
         let section = self.section_at(vaddr)?;
-        let start = section.file_offset?;
-        let offset = start.checked_add(vaddr - section.vaddr)?;
+        let within = vaddr - section.vaddr;
+        let left = self.section_file_size(section).checked_sub(within)?;
+        Some((section.file_offset?.checked_add(within)?, left))
+    }
+
+    pub fn virtual_offset(&self, vaddr: u64) -> Option<u64> {
+        let (offset, left) = self.file_place(vaddr)?;
         let relative = offset.checked_sub(self.slice_offset)?;
-        (relative < self.bytes.len() as u64).then_some(offset)
+        (left > 0 && relative < self.bytes.len() as u64).then_some(offset)
+    }
+
+    /// Whether the linker fills the branch at `pc` with a target the object does not tell.
+    pub fn awaits_target(&self, pc: u64) -> bool {
+        self.relocated.fields.contains(&pc) && !self.relocations.contains_key(&pc)
     }
 
     /// The addresses of branch instructions the linker has not bound yet.
@@ -673,18 +713,13 @@ impl Image {
     /// The addresses of code that read-only data holds, as a table of a
     /// switch holds those of its cases.
     pub fn code_addresses_in_data(&self) -> rustc_hash::FxHashSet<u64> {
-        let code = |address: u64| {
-            address.is_multiple_of(4)
-                && self
-                    .section_at(address)
-                    .is_some_and(|section| section.executable)
-        };
+        let code = |address: u64| address.is_multiple_of(4) && self.is_code(address);
         let mut found = rustc_hash::FxHashSet::default();
         for section in &self.sections {
             if section.executable || !section.loaded || !section.read_only {
                 continue;
             }
-            let Some(bytes) = self.read_vaddr(section.vaddr, section.file_size) else {
+            let Some(bytes) = self.bytes_from(section.vaddr, section.size) else {
                 continue;
             };
             found.extend(
@@ -704,9 +739,7 @@ impl Image {
             return section.data(&self.bytes);
         }
         let section = self.sections.iter().find(|section| section.name == name)?;
-        let start = section.file_offset?;
-        let end = start.checked_add(section.size)?;
-        self.read(start, end - start)
+        self.read(section.file_offset?, self.section_file_size(section))
     }
 
     pub fn input(&self) -> &[u8] {
@@ -761,7 +794,7 @@ impl Image {
                 .copied();
             for end in slots.chain([section.end]) {
                 for known in self.unread.known(start..end) {
-                    if let Some(bytes) = self.read_vaddr(known.start, known.end - known.start) {
+                    if let Some(bytes) = self.bytes_from(known.start, known.end - known.start) {
                         ranges.push((known.start, bytes));
                     }
                 }
@@ -771,16 +804,22 @@ impl Image {
         ranges
     }
 
-    /// Relocated image bytes at a virtual address; absent for unbacked data,
-    /// and for data whose relocated contents are unknown.
+    /// Relocated image bytes at a virtual address; absent where the file has not all of them
+    /// in one section, and for data whose relocated contents are unknown.
     /// Chained rebases contain addresses. Unresolved chained imports contain zero;
     /// use `read_pointer` to retain their symbol names and byte addends.
     pub fn read_vaddr(&self, vaddr: u64, len: u64) -> Option<&[u8]> {
         if self.unread.hides(&(vaddr..vaddr.saturating_add(len))) {
             return None;
         }
-        self.virtual_offset(vaddr)
-            .and_then(|offset| self.read(offset, len))
+        let (offset, left) = self.file_place(vaddr)?;
+        (len <= left).then(|| self.read(offset, len)).flatten()
+    }
+
+    /// The bytes at `vaddr`, at most `longest`, as far as the file has any for the section.
+    pub fn bytes_from(&self, vaddr: u64, longest: u64) -> Option<&[u8]> {
+        let (_, left) = self.file_place(vaddr).filter(|(_, left)| *left > 0)?;
+        self.read_vaddr(vaddr, longest.min(left))
     }
 
     /// Reads an image-sized pointer, retaining unresolved imports and their addends.
@@ -792,23 +831,9 @@ impl Image {
             });
         }
         let width = u64::from(vlk_arch::arch::pointer_bytes(self.isa));
-        let section = self.section_at(address)?;
-        let (Some(end), Some(section_end)) = (
-            address.checked_add(width),
-            section.vaddr.checked_add(section.size),
-        ) else {
-            return None;
-        };
-        if end > section_end {
-            return None;
-        }
         let bytes = self.read_vaddr(address, width)?;
-        let little = match self.byte_order {
-            Some(object::Endianness::Little) => true,
-            Some(object::Endianness::Big) => false,
-            None => return None,
-        };
-        Some(Pointer::Address(image_reads::unsigned(bytes, little)))
+        self.byte_order?;
+        Some(Pointer::Address(self.value(bytes)))
     }
 
     /// The landing pads inside `extent` or reached from calls in it, in

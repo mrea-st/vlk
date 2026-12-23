@@ -238,13 +238,14 @@ pub(super) fn definitions(groups: &[Group]) -> Vec<super::unit::Definition> {
         .iter()
         .filter(|definition| groups.iter().any(|group| group.ty == definition.name))
         .map(|definition| {
-            super::unit::Definition::shared_record(
+            super::unit::Definition::record(
                 &definition.name,
                 format!(
                     "{} {{ {} }};",
                     definition.name,
                     definition.members.join(" ")
                 ),
+                [],
             )
         })
         .collect()

@@ -2,6 +2,7 @@
 //! returns what is there where the stack holds one value at every return; this
 //! finds the float it was widened from, or that its callers make of it.
 
+use rustc_hash::FxHashSet;
 use vlk_arch::arch::x86::{X87_RESULT, st};
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Block, Call, Expr, Operation, Stmt, StmtKind};
@@ -19,7 +20,7 @@ pub(super) enum X87Result {
 
 /// The bytes of a `long double` that hold its value, as a summary counts the
 /// float a function returns.
-pub(super) const EXTENDED_BYTES: u8 = 10;
+pub(crate) const EXTENDED_BYTES: u8 = 10;
 
 impl X87Result {
     pub(super) fn bytes(self) -> u8 {
@@ -75,11 +76,15 @@ pub(super) fn x87_result(program: &Program, addr: u64, blocks: &[Block]) -> Opti
                     })
                 )
             })?;
-            let output = call
+            let float = call
                 .call_outputs()
                 .iter()
-                .find(|output| output.register == X87_RESULT)?;
-            [output.dest.width == 32, output.dest.width == 64]
+                .find(|output| output.register == X87_RESULT);
+            match float {
+                Some(output) => [output.dest.width == 32, output.dest.width == 64],
+                None if lift::leaves_extended(call) => [false; 2],
+                None => return None,
+            }
         };
         returned = Some(match returned {
             None => precisions,
@@ -92,9 +97,7 @@ pub(super) fn x87_result(program: &Program, addr: u64, blocks: &[Block]) -> Opti
         _ if isa == Isa::X86_64 => X87Result::Extended,
         [_, true] => X87Result::Float(Precision::Double),
         [true, false] => X87Result::Float(Precision::Single),
-        [false, false] => {
-            taken_by_callers(program, addr).map_or(X87Result::Extended, X87Result::Float)
-        }
+        [false, false] => taken_by_callers(program, addr).unwrap_or(X87Result::Extended),
     })
 }
 
@@ -105,16 +108,20 @@ pub(super) fn left_by_calls(blocks: &[Block]) -> Vec<bool> {
     // Whether the float is there, and how many statements still put it there.
     let mut analysis = cfg::analysis(
         |(left, putting): &mut (bool, usize), _, stmt| {
-            if !matches!(
+            let returns = !matches!(
                 &stmt.kind,
                 StmtKind::Call(Call {
                     kind: CallKind::Tail,
                     ..
                 })
-            ) && stmt
-                .call_outputs()
-                .iter()
-                .any(|output| output.register == X87_RESULT)
+            );
+            if returns && lift::leaves_extended(stmt) {
+                (*left, *putting) = (true, 0);
+            } else if returns
+                && stmt
+                    .call_outputs()
+                    .iter()
+                    .any(|output| output.register == X87_RESULT)
             {
                 (*left, *putting) = (true, 2);
             } else if *putting > 0 {
@@ -136,32 +143,66 @@ pub(super) fn left_by_calls(blocks: &[Block]) -> Vec<bool> {
         .collect()
 }
 
-/// The precision every caller that takes the result of `addr` off the x87 stack
-/// rounds it to at once. The parts of the value past it are then no one's.
-pub(super) fn taken_by_callers(program: &Program, addr: u64) -> Option<Precision> {
-    if program.image().isa != Isa::I386 {
+/// What the callers of `addr` show it to return on the x87 stack: a float where every one
+/// of them on i386 rounds it to that precision at once, since the parts of the value past
+/// it are then no one's.
+pub(super) fn taken_by_callers(program: &Program, addr: u64) -> Option<X87Result> {
+    let isa = program.image().isa;
+    if !matches!(isa, Isa::I386 | Isa::X86_64) {
         return None;
     }
-    let mut found = None;
-    for &caller in super::results::callers(program, addr).iter() {
-        let blocks = super::results::body(program, caller)?;
-        for block in blocks.iter() {
-            for (position, stmt) in block.stmts.iter().enumerate() {
-                if !matches!(&stmt.kind, StmtKind::Call(Call { target: Some(target), .. }) if *target == addr)
-                {
-                    continue;
-                }
-                match taken(&block.stmts[position + 1..]) {
-                    Taken::Dropped => {}
-                    Taken::Rounded(precision) if found.is_none_or(|known| known == precision) => {
-                        found = Some(precision);
+    let uses = Uses::by_callers(program, addr).filter(|uses| uses.left)?;
+    let rounded = uses.rounded.filter(|_| isa == Isa::I386 && !uses.whole);
+    Some(rounded.map_or(X87Result::Extended, X87Result::Float))
+}
+
+#[derive(Default)]
+struct Uses {
+    /// Whether some caller finds a value on the stack.
+    left: bool,
+    rounded: Option<Precision>,
+    /// Whether one may take more of it than a float holds.
+    whole: bool,
+}
+
+impl Uses {
+    /// What the callers of `addr` make of its result, one that ends in a jump to it leaving
+    /// that to its own callers; none where the code of one is not known.
+    fn by_callers(program: &Program, addr: u64) -> Option<Self> {
+        let mut uses = Self::default();
+        let mut seen = FxHashSet::from_iter([addr]);
+        let mut pending = vec![addr];
+        while let Some(callee) = pending.pop() {
+            for &caller in super::results::callers(program, callee).iter() {
+                for block in super::results::body(program, caller)?.iter() {
+                    for (position, stmt) in block.stmts.iter().enumerate() {
+                        if lift::called(program.image(), stmt) != Some(callee) {
+                            continue;
+                        }
+                        if !matches!(&stmt.kind, StmtKind::Call(call) if call.kind == CallKind::Tail)
+                        {
+                            uses.add(stmt, &block.stmts[position + 1..]);
+                        } else if seen.insert(caller) {
+                            pending.push(caller);
+                        }
                     }
-                    Taken::Rounded(_) | Taken::Otherwise => return None,
                 }
             }
         }
+        Some(uses)
     }
-    found
+
+    fn add(&mut self, call: &Stmt, after: &[Stmt]) {
+        let left = lift::leaves_extended(call);
+        self.left |= left;
+        match taken(after, left) {
+            Taken::Dropped => {}
+            Taken::Rounded(precision) if self.rounded.is_none_or(|known| known == precision) => {
+                self.rounded = Some(precision);
+            }
+            Taken::Rounded(_) | Taken::Otherwise => self.whole = true,
+        }
+    }
 }
 
 enum Taken {
@@ -170,17 +211,12 @@ enum Taken {
     Otherwise,
 }
 
-/// What the statements after a call make of the value it left on the stack.
-fn taken(after: &[Stmt]) -> Taken {
+/// What the statements after a call make of the value on the stack, which it `left` there.
+fn taken(after: &[Stmt], left: bool) -> Taken {
     let top = [st(0, false), st(0, true)];
-    let mut left = false;
     let mut rounded = None;
     for stmt in after {
-        if lift::x87_unknown_result(stmt) && !left {
-            left = true;
-            continue;
-        }
-        let mut reads = rustc_hash::FxHashSet::default();
+        let mut reads = FxHashSet::default();
         vlk_ir::ir::visit::collect_statement_reads(stmt, &mut reads);
         if top.iter().any(|register| reads.contains(register)) {
             let StmtKind::Store {

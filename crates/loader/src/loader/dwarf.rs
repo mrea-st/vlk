@@ -29,6 +29,8 @@ type Entry = gimli::UnitOffset<usize>;
 struct Types<'a> {
     unit: Unit<Reader<'a>>,
     left: std::cell::Cell<usize>,
+    /// Whether `long double` is the 128-bit format of IEEE 754.
+    quad: bool,
 }
 
 impl<'a> std::ops::Deref for Types<'a> {
@@ -45,6 +47,7 @@ impl<'a> Types<'a> {
         Self {
             unit,
             left: (1 << 16).into(),
+            quad: false,
         }
     }
 
@@ -54,6 +57,15 @@ impl<'a> Types<'a> {
         Self {
             unit,
             left: left.into(),
+            quad: false,
+        }
+    }
+
+    /// With the formats of the target of `image`.
+    fn on(self, image: &Image) -> Self {
+        Self {
+            quad: vlk_arch::arch::quad_long_double(image.isa, image.format),
+            ..self
         }
     }
 
@@ -207,6 +219,29 @@ pub(super) fn unit_ranges<'a>(
     die_ranges(dwarf, unit, &root)
 }
 
+/// The keyword C defines the type with: a C++ class is a structure whose members have
+/// other rules of access.
+fn aggregate_keyword(tag: gimli::DwTag) -> Option<&'static str> {
+    match tag {
+        gimli::DW_TAG_structure_type | gimli::DW_TAG_class_type => Some("struct"),
+        gimli::DW_TAG_union_type => Some("union"),
+        _ => None,
+    }
+}
+
+/// Whether the entry is another name of the type it refers to, or that type with a
+/// qualifier.
+fn is_alias(tag: gimli::DwTag) -> bool {
+    matches!(
+        tag,
+        gimli::DW_TAG_typedef
+            | gimli::DW_TAG_const_type
+            | gimli::DW_TAG_volatile_type
+            | gimli::DW_TAG_restrict_type
+            | gimli::DW_TAG_atomic_type
+    )
+}
+
 fn type_name(
     dwarf: &Dwarf<EndianSlice<'_, RunTimeEndian>>,
     unit: &Types<'_>,
@@ -248,11 +283,10 @@ fn type_name(
             let constant = tag == gimli::DW_TAG_const_type;
             Some(qualified(ty, if constant { "const" } else { "volatile" }))
         }
-        gimli::DW_TAG_restrict_type | gimli::DW_TAG_typedef => {
-            outer.and_then(|offset| type_name(dwarf, unit, offset, depth - 1))
+        tag if is_alias(tag) => outer.and_then(|offset| type_name(dwarf, unit, offset, depth - 1)),
+        tag if let Some(keyword) = aggregate_keyword(tag) => {
+            name.map(|name| CType::Named(format!("{keyword} {name}")))
         }
-        gimli::DW_TAG_structure_type => name.map(|name| CType::Named(format!("struct {name}"))),
-        gimli::DW_TAG_union_type => name.map(|name| CType::Named(format!("union {name}"))),
         gimli::DW_TAG_enumeration_type => {
             outer.and_then(|offset| type_name(dwarf, unit, offset, depth - 1))
         }
@@ -263,6 +297,17 @@ fn type_name(
         gimli::DW_TAG_base_type => {
             let ty = CType::Named(name?);
             let size = attribute(&entry, gimli::DW_AT_byte_size).and_then(byte_count);
+            if ty.is_long_double() && size == Some(8) {
+                return Some(CType::Named("double".to_owned()));
+            }
+            let float = matches!(
+                attribute(&entry, gimli::DW_AT_encoding),
+                Some(AttributeValue::Encoding(gimli::DW_ATE_float))
+            );
+            let quad = matches!(&ty, CType::Named(name) if matches!(name.as_str(), "_Float128" | "__float128"));
+            if quad || float && unit.quad && size == Some(16) {
+                return Some(CType::quad());
+            }
             if let (Some((bits, _)), Some(bytes)) = (ty.integer(), size)
                 && u64::from(bits) != bytes.saturating_mul(8)
             {
@@ -339,11 +384,7 @@ fn untagged_aggregate(
     offset: gimli::UnitOffset<usize>,
 ) -> Option<&'static str> {
     let entry = unit.entry(offset).ok()?;
-    let keyword = match entry.tag() {
-        gimli::DW_TAG_structure_type => "struct",
-        gimli::DW_TAG_union_type => "union",
-        _ => return None,
-    };
+    let keyword = aggregate_keyword(entry.tag())?;
     attribute(&entry, gimli::DW_AT_name)
         .is_none()
         .then_some(keyword)
@@ -379,30 +420,16 @@ fn pointed_function_result(
     offset: gimli::UnitOffset<usize>,
     depth: usize,
 ) -> Option<CType> {
-    // The type `offset` names, past its qualifiers and typedefs, and the
-    // type that one refers to.
-    let unqualified = |mut offset, mut depth: usize| loop {
-        let entry = unit.entry(offset).ok()?;
-        let outer = type_of(&entry);
-        match entry.tag() {
-            gimli::DW_TAG_const_type
-            | gimli::DW_TAG_volatile_type
-            | gimli::DW_TAG_restrict_type
-            | gimli::DW_TAG_typedef
-                if depth > 0 =>
-            {
-                offset = outer?;
-                depth -= 1;
-            }
-            tag => return Some((tag, outer)),
-        }
-    };
-    let (gimli::DW_TAG_pointer_type, Some(target)) = unqualified(offset, depth)? else {
+    let entry = |offset| unit.entry(resolved(unit, offset, depth)?).ok();
+    let pointer = entry(offset)?;
+    if pointer.tag() != gimli::DW_TAG_pointer_type {
         return None;
-    };
-    let (gimli::DW_TAG_subroutine_type, result) = unqualified(target, depth)? else {
+    }
+    let function = entry(type_of(&pointer)?)?;
+    if function.tag() != gimli::DW_TAG_subroutine_type {
         return None;
-    };
+    }
+    let result = type_of(&function);
     match result {
         Some(result) => type_name(dwarf, unit, result, depth)
             .map(|ty| ty.unqualified())
@@ -411,24 +438,26 @@ fn pointed_function_result(
     }
 }
 
+/// The type at `offset` past its other names and its qualifiers.
+fn resolved(
+    unit: &Types<'_>,
+    mut offset: gimli::UnitOffset<usize>,
+    depth: usize,
+) -> Option<gimli::UnitOffset<usize>> {
+    for _ in 0..depth {
+        let entry = unit.entry(offset).ok()?;
+        if !is_alias(entry.tag()) {
+            return Some(offset);
+        }
+        offset = type_of(&entry)?;
+    }
+    None
+}
+
 fn aggregate_size(unit: &Types<'_>, offset: gimli::UnitOffset<usize>, depth: usize) -> Option<u64> {
-    if depth == 0 {
-        return None;
-    }
-    let entry = unit.entry(offset).ok()?;
-    match entry.tag() {
-        gimli::DW_TAG_structure_type | gimli::DW_TAG_union_type => {
-            let byte_size = attribute(&entry, gimli::DW_AT_byte_size)?;
-            match byte_size {
-                AttributeValue::Data8(_) => None,
-                value => byte_count(value),
-            }
-        }
-        gimli::DW_TAG_typedef | gimli::DW_TAG_const_type | gimli::DW_TAG_volatile_type => {
-            aggregate_size(unit, type_of(&entry)?, depth - 1)
-        }
-        _ => None,
-    }
+    let entry = unit.entry(resolved(unit, offset, depth)?).ok()?;
+    aggregate_keyword(entry.tag())?;
+    attribute(&entry, gimli::DW_AT_byte_size).and_then(byte_count)
 }
 
 fn describes_types(unit: &Unit<EndianSlice<'_, RunTimeEndian>>) -> bool {
@@ -686,7 +715,7 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
         let Some(unit) = unit_at(&dwarf, unit) else {
             continue;
         };
-        let unit = Types::of_function(unit);
+        let unit = Types::of_function(unit).on(image);
         let Ok(entry) = unit.entry(entry_offset) else {
             continue;
         };
@@ -831,7 +860,7 @@ pub struct UnitTypes {
 impl UnitTypes {
     fn read(image: &Image, unit: u64, abi: Option<Abi>) -> Option<Self> {
         let dwarf = load(image);
-        let unit = Types::of_unit(unit_at(&dwarf, usize::try_from(unit).ok()?)?);
+        let unit = Types::of_unit(unit_at(&dwarf, usize::try_from(unit).ok()?)?).on(image);
         let definitions = definitions(&dwarf, &unit, abi);
         let members = structure_members(&dwarf, &unit, &definitions);
         Some(Self {
@@ -918,26 +947,14 @@ fn byte_count(value: AttributeValue<EndianSlice<'_, RunTimeEndian>>) -> Option<u
 }
 
 fn type_size(unit: &Types<'_>, offset: gimli::UnitOffset<usize>, depth: usize) -> Option<u64> {
-    if depth == 0 {
-        return None;
-    }
+    let offset = resolved(unit, offset, depth)?;
     let entry = unit.entry(offset).ok()?;
-    let inner = || type_size(unit, type_of(&entry)?, depth - 1);
+    let size = attribute(&entry, gimli::DW_AT_byte_size).and_then(byte_count);
     match entry.tag() {
-        gimli::DW_TAG_typedef
-        | gimli::DW_TAG_const_type
-        | gimli::DW_TAG_volatile_type
-        | gimli::DW_TAG_restrict_type => inner(),
-        gimli::DW_TAG_pointer_type => Some(
-            attribute(&entry, gimli::DW_AT_byte_size)
-                .and_then(byte_count)
-                .unwrap_or(u64::from(unit.encoding().address_size)),
-        ),
-        gimli::DW_TAG_array_type => {
-            let element = inner()?;
-            element.checked_mul(layout::array_count(unit, offset).ok()?)
-        }
-        _ => attribute(&entry, gimli::DW_AT_byte_size).and_then(byte_count),
+        gimli::DW_TAG_pointer_type => Some(size.unwrap_or(u64::from(unit.encoding().address_size))),
+        gimli::DW_TAG_array_type => type_size(unit, type_of(&entry)?, depth - 1)?
+            .checked_mul(layout::array_count(unit, offset).ok()?),
+        _ => size,
     }
 }
 
@@ -956,7 +973,9 @@ pub(crate) fn section(image: &Image, id: SectionId) -> &[u8] {
         let name = format!("__{}", name.trim_start_matches('.'));
         image.section_data(&name[..name.len().min(16)])
     } else {
-        image.section_data(name)
+        // The name of a compressed one before ELF had a flag for it.
+        let old = || image.section_data(&name.replacen(".debug_", ".zdebug_", 1));
+        image.section_data(name).or_else(old)
     };
     data.unwrap_or(&[])
 }
@@ -1009,12 +1028,7 @@ fn attribute_offset(
     match value {
         AttributeValue::DebugAddrIndex(index) => dwarf.address(unit, index).ok(),
         AttributeValue::Addr(value) => Some(value),
-        AttributeValue::Udata(value) => Some(value),
-        AttributeValue::Data1(value) => Some(u64::from(value)),
-        AttributeValue::Data2(value) => Some(u64::from(value)),
-        AttributeValue::Data4(value) => Some(u64::from(value)),
-        AttributeValue::Data8(value) => Some(value),
-        _ => None,
+        value => byte_count(value),
     }
 }
 

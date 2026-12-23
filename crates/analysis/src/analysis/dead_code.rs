@@ -29,9 +29,10 @@ pub(super) fn drop_folded_away(ir: &mut FunctionIr, before: &Cfg) {
 }
 
 /// Removes assignments nothing reads whose loads only read memory the program does not
-/// write or the function's own frame; other loads may touch a device.
+/// write or what the function's own frame holds that is not volatile; other loads may
+/// touch a device.
 pub(super) fn drop_dead_constant_reads(ir: &mut FunctionIr, image: &Image) {
-    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let volatile = crate::passes::frame::MayBeVolatile::of(ir);
     let fixed = |address: u64| {
         image
             .section_at(address)
@@ -40,7 +41,7 @@ pub(super) fn drop_dead_constant_reads(ir: &mut FunctionIr, image: &Image) {
     drop_dead(ir, &mut |_, value| {
         loads(value)
             .iter()
-            .all(|(addr, _)| in_frame(addr, sp) || based_at(addr).is_some_and(fixed))
+            .all(|(addr, width)| !volatile.holds(addr, *width) || based_at(addr).is_some_and(fixed))
     });
     let mut unknown = Vec::new();
     drop_dead(ir, &mut |at, value| {
@@ -78,7 +79,7 @@ pub(super) fn drop_dead_constant_reads(ir: &mut FunctionIr, image: &Image) {
             .into_iter()
             .zip(loads(named))
             .all(|((addr, _), (named, width))| {
-                in_frame(addr, sp)
+                !volatile.holds(addr, width)
                     || ranges
                         .eval(named, *block, MAX_GUARD_DEPTH)
                         .is_some_and(|fact| {
@@ -90,11 +91,15 @@ pub(super) fn drop_dead_constant_reads(ir: &mut FunctionIr, image: &Image) {
                         })
             })
     });
-    drop_dead(ir, &mut |at, _| unknown.contains(&at));
+    let unread: rustc_hash::FxHashSet<_> = unknown.into_iter().collect();
+    drop_dead(ir, &mut |at, _| unread.contains(&at));
 }
 
 /// Removes the assignments nothing reads that `may_go` allows, by block and position.
-fn drop_dead(ir: &mut FunctionIr, may_go: &mut dyn FnMut((usize, usize), &Expr) -> bool) {
+pub(super) fn drop_dead(
+    ir: &mut FunctionIr,
+    may_go: &mut dyn FnMut((usize, usize), &Expr) -> bool,
+) {
     let liveness = Liveness::of(ir);
     for (index, block) in ir.blocks.iter_mut().enumerate() {
         let mut live = liveness.at_end(index);
@@ -114,35 +119,46 @@ fn drop_dead(ir: &mut FunctionIr, may_go: &mut dyn FnMut((usize, usize), &Expr) 
     }
 }
 
-fn in_frame(addr: &Expr, sp: u16) -> bool {
-    crate::passes::frame_slots::frame_slot(vlk_ir::ir::visit::low_word(addr), 0, sp)
-        .is_some_and(|slot| slot.abs() < 0x1_0000)
-}
-
-/// The constant that a sum of a constant and indexes counts from.
+/// The place in the image that `addr` counts from. A constant whose origin is unknown is
+/// one where nothing else in the sum can be a pointer: the rest is constant or scaled.
 fn based_at(addr: &Expr) -> Option<u64> {
-    match addr {
-        Expr::Const(address, _) => Some(*address),
-        Expr::Bin {
-            op: BinOp::Add,
-            lhs,
-            rhs,
-            ..
-        } => match (based_at(lhs), based_at(rhs)) {
-            (Some(one), Some(other)) => Some(one.wrapping_add(other)),
-            (one, other) => one.or(other),
-        },
-        // A 32-bit target cuts the sum to an address.
-        Expr::Bin {
-            op: BinOp::And,
-            lhs,
-            rhs,
-            ..
-        } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) => {
-            Some(based_at(lhs)? & 0xffff_ffff)
+    let sum = vlk_ir::ir::visit::low_word(addr);
+    let mut terms = vec![sum];
+    let mut constants = Vec::new();
+    let mut scaled = true;
+    while let Some(term) = terms.pop() {
+        match term {
+            Expr::Bin {
+                op: BinOp::Add,
+                lhs,
+                rhs,
+                ..
+            } => terms.extend([lhs.as_ref(), rhs.as_ref()]),
+            Expr::Const(value, _) => constants.push((term, *value)),
+            other => {
+                scaled &= matches!(
+                    other,
+                    Expr::Bin {
+                        op: BinOp::Mul | BinOp::Shl,
+                        ..
+                    }
+                );
+            }
         }
-        _ => None,
     }
+    constants
+        .iter()
+        .any(|(term, _)| term.is_address() || scaled && term.place().is_some())
+        .then(|| {
+            let base = constants
+                .iter()
+                .fold(0u64, |sum, (_, value)| sum.wrapping_add(*value));
+            if std::ptr::eq(sum, addr) {
+                base
+            } else {
+                base & 0xffff_ffff
+            }
+        })
 }
 
 #[cfg(test)]

@@ -66,7 +66,7 @@ impl Named {
         let objects = objects(function, name.ends_with(" const"));
         let results = usize::from(!matches!(
             convention,
-            Convention::Aapcs64 | Convention::AppleArm64
+            Convention::Aapcs64 | Convention::AppleArm64 | Convention::WindowsArm64
         ));
         Some(Self {
             params,

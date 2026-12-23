@@ -15,16 +15,19 @@ use vlk_types::types::variadic::{ListLayout, Variadic};
 use vlk_types::types::{CType, Convention};
 
 mod addressed;
+mod counts;
 mod kept;
 mod passed;
 mod region;
+mod registers;
+mod ways;
 
 pub(crate) use kept::{is_kept, keep, release};
 pub(crate) use passed::with_frame_addresses;
 
 const TOP: u16 = u16::MAX;
 const STACK: u16 = u16::MAX - 1;
-/// A value the entry blocks compute from memory outside the frame.
+/// A value the entry blocks compute from memory outside the frame, or one too large to follow.
 const UNKNOWN: u16 = u16::MAX - 2;
 /// The argument an access reads.
 const ARGUMENT: u16 = u16::MAX - 3;
@@ -205,24 +208,60 @@ fn address(sp: u16, offset: i64) -> Expr {
 }
 
 fn slot(expr: &Expr, sp: u16) -> Option<i64> {
-    match expr {
-        Expr::Reg { index, width: 64 } if *index == sp => Some(0),
-        Expr::Bin {
-            op: BinOp::Add,
-            lhs,
-            rhs,
-            ..
-        } => {
-            let Expr::Const(offset, _) = rhs.as_ref() else {
-                return None;
-            };
-            let Some(base) = slot(lhs, sp) else {
-                return None;
-            };
-            base.checked_add(*offset as i64)
+    super::frame_slots::frame_slot(expr, 0, sp)
+}
+
+/// What `slots`, of which no two overlap, hold in the `width` bytes at `offset`: none
+/// where they hold none of them, and [`UNKNOWN`] where that is no one value.
+fn stored<'a>(
+    slots: impl Iterator<Item = ((i64, u8), &'a Expr)>,
+    (offset, width): (i64, u8),
+    big_endian: bool,
+) -> Option<Expr> {
+    let end = offset.saturating_add(i64::from(width));
+    let held: Vec<((i64, u8), &Expr)> = slots
+        .filter(|((start, size), _)| {
+            *start < end && offset < start.saturating_add(i64::from(*size))
+        })
+        .collect();
+    // How far up in `size` bytes the `width` of them that start at `byte` lie.
+    let shift = |byte: i64, width: u8, size: u8| {
+        8 * if big_endian {
+            i64::from(size) - i64::from(width) - byte
+        } else {
+            byte
         }
-        _ => None,
+    };
+    let bits = width.saturating_mul(8);
+    match held.as_slice() {
+        [] => return None,
+        [(slot, value)] if *slot == (offset, width) => return Some((*value).clone()),
+        [((start, size), value)]
+            if !matches!(value, Expr::Const(..))
+                && *start <= offset
+                && end <= start.saturating_add(i64::from(*size)) =>
+        {
+            return Some(match shift(offset - start, width, *size) {
+                0 => (*value).clone().low(bits),
+                shift => {
+                    Expr::bin(BinOp::Shr, (*value).clone(), Expr::number(shift as u64)).low(bits)
+                }
+            });
+        }
+        _ => {}
     }
+    let constant = (0..width).try_fold(0, |found, byte| {
+        let at = offset.checked_add(i64::from(byte))?;
+        let ((start, size), value) = held.iter().find(|((start, size), _)| {
+            *start <= at && at < start.saturating_add(i64::from(*size))
+        })?;
+        let Expr::Const(value, _) = value else {
+            return None;
+        };
+        let taken = value >> shift(at - start, 1, *size) & 0xff;
+        Some(found | taken << shift(byte.into(), 1, width))
+    });
+    Some(constant.map_or(Expr::reg(UNKNOWN, 64), Expr::number))
 }
 
 /// Whether `expr` is a constant distance from the frame, the register save
@@ -284,42 +323,36 @@ struct State {
     /// The arguments loaded, by address and width.
     loaded: FxHashSet<(Expr, u8)>,
     big_endian: bool,
+    /// The nodes of all expressions of the function.
+    largest: usize,
 }
 
 impl State {
     fn new(ir: &FunctionIr) -> Self {
         Self {
             big_endian: ir.big_endian,
+            largest: super::copies::nodes(ir),
             ..Self::default()
         }
     }
 
+    /// `value`, unknown where it is too large to follow: a value that takes in the last one
+    /// twice doubles with each statement, and soon has more nodes than the function.
+    fn kept(&self, value: Expr) -> Expr {
+        if vlk_ir::ir::visit::larger_than(&value, self.largest)
+            || vlk_ir::ir::visit::deeper_than(&value, super::copies::DEEPEST)
+        {
+            Expr::reg(UNKNOWN, 64)
+        } else {
+            value
+        }
+    }
+
+    /// What the run has stored in the `width` bytes at `offset`; none where it has stored
+    /// none of them.
     fn read(&self, offset: i64, width: u8) -> Option<Expr> {
-        if let Some(value) = self.memory.get(&(offset, width)) {
-            return Some(value.clone());
-        }
-        for (&(start, size), value) in &self.memory {
-            let Some(end) = start.checked_add(i64::from(size)) else {
-                continue;
-            };
-            let Some(read_end) = offset.checked_add(i64::from(width)) else {
-                continue;
-            };
-            if offset >= start
-                && read_end <= end
-                && let Expr::Const(value, _) = value
-            {
-                let shift = if self.big_endian {
-                    (end - read_end) * 8
-                } else {
-                    (offset - start) * 8
-                };
-                return Some(Expr::number(
-                    (value >> shift) & vlk_ir::ir::semantics::mask(u32::from(width) * 8),
-                ));
-            }
-        }
-        None
+        let slots = self.memory.iter().map(|(slot, value)| (*slot, value));
+        stored(slots, (offset, width), self.big_endian)
     }
 
     fn store(&mut self, offset: i64, width: u8, value: Expr) -> Option<()> {
@@ -334,6 +367,10 @@ impl State {
                 .checked_add(i64::from(size))
                 .is_some_and(|stop| stop <= offset || start >= end)
         });
+        let value = match value {
+            Expr::Const(..) => value.low(width * 8),
+            value => value,
+        };
         self.memory.insert((offset, width), value);
         self.writes.insert((offset, width));
         Some(())
@@ -446,18 +483,27 @@ impl State {
                     return None;
                 };
                 if let Some(offset) = slot(&addr, list.sp) {
-                    let value = self.read(offset, *width).unwrap_or(Expr::Load {
-                        addr: Box::new(addr),
-                        width: *width,
-                        signed: *signed,
+                    let word = |value: &Expr| {
+                        *width == 4
+                            && list.layout.list.descriptor().pointer == 4
+                            && address_like(value, list.sp)
+                    };
+                    return Some(match self.read(offset, *width) {
+                        None => Expr::Load {
+                            addr: Box::new(addr),
+                            width: *width,
+                            signed: *signed,
+                        },
+                        Some(Expr::Const(value, _)) if *signed => Expr::number(
+                            vlk_ir::ir::semantics::sign_extend(value, u32::from(*width) * 8) as u64,
+                        ),
+                        Some(value) if *width == 8 || word(&value) => value,
+                        Some(value) if *signed => Expr::SignExtend {
+                            value: Box::new(value),
+                            width: *width,
+                        },
+                        Some(value) => value.low(width * 8),
                     });
-                    if *signed && let Expr::Const(value, _) = value {
-                        return Some(Expr::number(vlk_ir::ir::semantics::sign_extend(
-                            value,
-                            u32::from(*width) * 8,
-                        ) as u64));
-                    }
-                    return Some(value);
                 }
                 if address_like(&addr, list.sp) {
                     self.loaded.insert((addr.clone(), *width));
@@ -523,7 +569,9 @@ fn recover_unchecked(ir: &mut FunctionIr, facts: &Facts<'_>) -> Option<()> {
             facts.format,
             Some(Format::Elf | Format::MachO | Format::Raw)
         ),
-        Convention::Win64 => matches!(facts.format, Some(Format::Pe | Format::Coff | Format::Raw)),
+        Convention::Win64 | Convention::WindowsArm64 => {
+            matches!(facts.format, Some(Format::Pe | Format::Coff | Format::Raw))
+        }
         _ => matches!(facts.format, Some(Format::Elf | Format::Raw)),
     };
     let ordered = match ir.isa {
@@ -602,7 +650,15 @@ fn recover_reads(ir: &mut FunctionIr, layout: Variadic, facts: &Facts<'_>) -> Op
         let split = split_setups(whole, layout, facts, declared, sp, &mut used);
         candidates.extend(split);
     }
-    for (way, candidate) in candidates.iter().enumerate() {
+    let setup = init_blocks - 1;
+    // The block that goes on where the setup ends, in place of the one that
+    // sets the list up.
+    let mut rests: Vec<Option<u64>> = candidates
+        .iter()
+        .map(|split| Some(split.blocks.get(1)?.start))
+        .collect();
+    rests[0] = split_after_setup(&mut candidates[0], layout, setup, sp);
+    for (candidate, rest) in candidates.iter().zip(rests) {
         let saves = crate::analysis::variadic::register_saves(candidate);
         if layout.saves.is_some() && saves.is_none() {
             continue;
@@ -643,6 +699,7 @@ fn recover_reads(ir: &mut FunctionIr, layout: Variadic, facts: &Facts<'_>) -> Op
                 continue;
             };
             let mut rewritten = candidate.clone();
+            registers::keep_in_list(&mut rewritten, &list);
             read_from_list(&mut rewritten, &list);
             let Some(copies) = passed::hand_on(&mut rewritten, &list, facts) else {
                 continue;
@@ -663,6 +720,7 @@ fn recover_reads(ir: &mut FunctionIr, layout: Variadic, facts: &Facts<'_>) -> Op
                 continue;
             }
             let mut fresh = used.clone();
+            read_arguments_first(&mut rewritten, &list, &mut fresh);
             let mut count = 0;
             while region::recover(&mut rewritten, &classes, &mut fresh) {
                 count += 1;
@@ -670,6 +728,7 @@ fn recover_reads(ir: &mut FunctionIr, layout: Variadic, facts: &Facts<'_>) -> Op
             if count == 0 {
                 continue;
             }
+            ways::join(&mut rewritten, &list);
             super::dce::dce(&mut rewritten);
             let Some(saved_ranges) = saved_places(candidate, saves.as_ref(), sp) else {
                 continue;
@@ -703,13 +762,20 @@ fn recover_reads(ir: &mut FunctionIr, layout: Variadic, facts: &Facts<'_>) -> Op
             // Nothing but the list's own statements may still observe the
             // saved registers, the list or its address.
             if observed(&rewritten, |expr| {
-                references_ranges(expr, sp, &own) || mentions_list(expr, &list)
+                references_ranges(expr, sp, &own)
+                    || mentions_list(expr, &list)
+                    || mentions_arguments(expr, incoming, sp)
             }) {
                 continue;
             }
-            if way > 0 {
-                let rest = rewritten.blocks.remove(1);
-                rewritten.blocks[0].stmts.extend(rest.stmts);
+            if rest.is_some_and(|rest| {
+                rewritten
+                    .blocks
+                    .get(setup + 1)
+                    .is_some_and(|block| block.start == rest)
+            }) {
+                let rest = rewritten.blocks.remove(setup + 1);
+                rewritten.blocks[setup].stmts.extend(rest.stmts);
             }
             sign_unextended_arguments(&mut rewritten);
             *ir = rewritten;
@@ -717,6 +783,127 @@ fn recover_reads(ir: &mut FunctionIr, layout: Variadic, facts: &Facts<'_>) -> Op
         }
     }
     None
+}
+
+/// Ends the block that sets a list up before it first reads one or does what
+/// a setup does not, and gives where the rest starts: a function without a
+/// branch has all in one block.
+fn split_after_setup(ir: &mut FunctionIr, layout: Variadic, block: usize, sp: u16) -> Option<u64> {
+    let descriptor = layout.list.descriptor();
+    let incoming = layout.incoming(0);
+    let mut lists: Vec<(i64, u8)> = Vec::new();
+    let end = ir.blocks[block].stmts.iter().position(|stmt| {
+        if stmt
+            .operands()
+            .into_iter()
+            .any(|expr| reads_slots(expr, sp, &lists))
+        {
+            return true;
+        }
+        match &stmt.kind {
+            StmtKind::Assign { .. } | StmtKind::Br { .. } | StmtKind::Brif { .. } => false,
+            StmtKind::Store {
+                addr, value, width, ..
+            } => {
+                let Some(at) = slot(addr, sp) else {
+                    return true;
+                };
+                if *width == descriptor.pointer
+                    && slot(value, sp).is_some_and(|value| value >= incoming)
+                    && let Ok(size) = u8::try_from(descriptor.size)
+                {
+                    lists.push((at - descriptor.stack, size));
+                }
+                false
+            }
+            _ => true,
+        }
+    })?;
+    let start = vlk_ir::ir::cfg::UnusedStarts::of(ir).take();
+    let stmts = ir.blocks[block].stmts.split_off(end);
+    ir.blocks
+        .insert(block + 1, vlk_ir::ir::Block { start, stmts });
+    Some(start)
+}
+
+/// Reads what a statement loads through a pointer that comes from `list` into
+/// a register of its own first, so that the argument is there before a call, a
+/// return or a store elsewhere uses it.
+fn read_arguments_first(ir: &mut FunctionIr, list: &List, used: &mut FxHashSet<u16>) {
+    fn comes_from(expr: &Expr, sp: u16, slots: &[(i64, u8)], registers: &FxHashSet<u16>) -> bool {
+        reads_slots(expr, sp, slots)
+            || registers
+                .iter()
+                .any(|register| vlk_ir::ir::visit::reads_register(expr, *register))
+    }
+    fn take(
+        expr: &mut Expr,
+        list: &dyn Fn(&Expr) -> bool,
+        found: &mut dyn FnMut(&Expr) -> Option<Expr>,
+    ) {
+        if let Expr::Load { addr, .. } = expr
+            && list(addr)
+        {
+            if let Some(value) = found(expr) {
+                *expr = value;
+            }
+            return;
+        }
+        for child in vlk_ir::ir::visit::children_mut(expr) {
+            take(child, list, found);
+        }
+    }
+    let mut slots = list.fields();
+    let mut registers = FxHashSet::default();
+    loop {
+        let before = slots.len() + registers.len();
+        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+            match &stmt.kind {
+                StmtKind::Assign { dest, value, .. }
+                    if comes_from(value, list.sp, &slots, &registers) =>
+                {
+                    registers.insert(dest.index);
+                }
+                StmtKind::Store {
+                    addr, value, width, ..
+                } if comes_from(value, list.sp, &slots, &registers) => {
+                    slots.extend(
+                        slot(addr, list.sp)
+                            .map(|at| (at, *width))
+                            .filter(|place| !slots.contains(place)),
+                    );
+                }
+                _ => {}
+            }
+        }
+        if slots.len() + registers.len() == before {
+            break;
+        }
+    }
+    let argument = |addr: &Expr| {
+        slot(addr, list.sp).is_none() && comes_from(addr, list.sp, &slots, &registers)
+    };
+    for block in &mut ir.blocks {
+        for mut stmt in std::mem::take(&mut block.stmts) {
+            let stays = match &stmt.kind {
+                StmtKind::Assign { .. } => true,
+                StmtKind::Store { addr, .. } => slot(addr, list.sp).is_some(),
+                _ => false,
+            };
+            if !stays {
+                let mut reads = Vec::new();
+                for operand in stmt.operands_mut() {
+                    take(operand, &argument, &mut |load| {
+                        let index = fresh_register(used)?;
+                        reads.push(Stmt::assign(RegRef { index, width: 64 }, load.clone()));
+                        Some(Expr::reg(index, 64))
+                    });
+                }
+                block.stmts.extend(reads);
+            }
+            block.stmts.push(stmt);
+        }
+    }
 }
 
 /// The registers `ir` reads or writes.
@@ -1406,18 +1593,7 @@ fn start(
             stores.push((slot(addr, list.sp)?, *width, value.clone()));
         }
         if saves.guard {
-            let Some(Stmt {
-                kind:
-                    StmtKind::Brif {
-                        lhs: Expr::Bin { lhs, .. },
-                        ..
-                    },
-                ..
-            }) = ir.blocks[0].stmts.last()
-            else {
-                return None;
-            };
-            guard = Some(lhs.as_ref().clone());
+            guard = Some(Expr::reg(vlk_arch::arch::RETURN, 64));
         }
     }
     let saved = |register: u16| {
@@ -1581,7 +1757,7 @@ fn place_start(
                 .any(|register| saved.contains(register));
     }
     let place = if early { first } else { last };
-    let at = ir.blocks[place.0].stmts[place.1].origin();
+    let at = ir.blocks[place.0].stmts[place.1].at;
     ir.blocks[place.0].stmts[place.1] = start.clone().with_origin(at);
     for &(block, position) in removed.iter().rev() {
         if (block, position) != place {
@@ -1627,50 +1803,41 @@ fn recoverable(ir: &FunctionIr, sp: u16) -> bool {
 /// every frame address in one form.
 fn propagate_frame_addresses(candidate: &mut FunctionIr, layout: Variadic, sp: u16) {
     normalize_addresses(candidate, sp);
-    if layout.joined_saves().is_some() {
-        let address = vlk_arch::arch::pointer_bytes(candidate.isa) * 8;
-        let arguments = candidate.convention.arguments();
-        forward(&mut candidate.blocks[0].stmts, arguments, (sp, address));
-    }
+    let address = vlk_arch::arch::pointer_bits(candidate.isa);
+    let arguments = candidate.convention.arguments();
+    forward(&mut candidate.blocks[0].stmts, arguments, (sp, address));
     // Propagate frame addresses only when their definition is unique.
-    let ir = candidate.clone();
-    let mut aliases = Vec::new();
-    let entry_blocks = if layout.list == ListLayout::SysV {
-        3
-    } else {
-        1
-    };
-    let entry_contents = ir.blocks.iter().enumerate().take(entry_blocks);
-    for (block, contents) in entry_contents {
-        if block == 1 && layout.list == ListLayout::SysV {
-            continue;
+    let mut writes: FxHashMap<u16, usize> = FxHashMap::default();
+    let mut first_reads = FxHashMap::default();
+    for (block, contents) in candidate.blocks.iter().enumerate() {
+        for (position, stmt) in contents.stmts.iter().enumerate() {
+            for register in vlk_ir::ir::visit::statement_writes(stmt) {
+                *writes.entry(register).or_default() += 1;
+            }
+            for register in vlk_ir::ir::visit::statement_reads(stmt) {
+                first_reads.entry(register).or_insert((block, position));
+            }
         }
+    }
+    let mut aliases = Vec::new();
+    let entry_blocks: &[usize] = if layout.list == ListLayout::SysV {
+        &[0, 2]
+    } else {
+        &[0]
+    };
+    for &block in entry_blocks {
+        let Some(contents) = candidate.blocks.get(block) else {
+            continue;
+        };
         for (position, stmt) in contents.stmts.iter().enumerate() {
             if let StmtKind::Assign { dest, value, .. } = &stmt.kind
                 && dest.width == 64
                 && slot(value, sp).is_some()
-                && ir
-                    .blocks
-                    .iter()
-                    .flat_map(|block| &block.stmts)
-                    .filter(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, dest.index))
-                    .count()
-                    == 1
+                && writes.get(&dest.index) == Some(&1)
+                && first_reads
+                    .get(&dest.index)
+                    .is_none_or(|read| *read >= (block, position))
             {
-                if ir
-                    .blocks
-                    .iter()
-                    .enumerate()
-                    .take(block + 1)
-                    .any(|(b, contents)| {
-                        contents.stmts.iter().enumerate().any(|(p, stmt)| {
-                            (b < block || p < position)
-                                && vlk_ir::ir::visit::statement_reads(stmt).contains(&dest.index)
-                        })
-                    })
-                {
-                    continue;
-                }
                 aliases.push((dest.index, value.clone()));
             }
         }
@@ -1759,6 +1926,7 @@ fn initial_state(
                         64 => value,
                         _ => return None,
                     };
+                    let value = initial.kept(value);
                     initial.regs.insert(dest.index, value);
                 }
                 StmtKind::Store {
@@ -1773,6 +1941,7 @@ fn initial_state(
                     let value = initial
                         .eval(value, &dummy)
                         .unwrap_or(Expr::reg(UNKNOWN, 64));
+                    let value = initial.kept(value);
                     if initial.store(offset, *width, value).is_none() {
                         return None;
                     }
@@ -2629,7 +2798,7 @@ fn join_word_pair(
                     replace_expr(operand, &word(low.clone()), &low_word);
                 }
             }
-            let at = stmts[position].origin();
+            let at = stmts[position].at;
             stmts.insert(
                 position,
                 Stmt {

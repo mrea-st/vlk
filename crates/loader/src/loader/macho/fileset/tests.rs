@@ -80,6 +80,8 @@ fn linkedit(cmd: u32, offset: usize, size: usize) -> Vec<u8> {
 
 const CODE: u32 = macho::S_ATTR_PURE_INSTRUCTIONS.0 | macho::S_ATTR_SOME_INSTRUCTIONS.0;
 
+const SIGNATURE: &[u8] = b"signature";
+
 /// Two entries, each with code, data, a symbol table and function starts:
 /// both name a function `_start`, and the second has a datum.
 fn collection() -> Vec<u8> {
@@ -185,6 +187,12 @@ fn collection() -> Vec<u8> {
         body.extend_from_slice(&name);
         commands.push(command(macho::LC_FILESET_ENTRY.0, &body));
     }
+    put(&mut bytes, 0xf000, SIGNATURE);
+    commands.push(linkedit(
+        macho::LC_CODE_SIGNATURE.0,
+        0xf000,
+        SIGNATURE.len(),
+    ));
     let top = header(macho::MH_FILESET.0, &commands);
     put(&mut bytes, 0, &top);
     bytes
@@ -308,4 +316,19 @@ fn damaged_bytes_in_the_headers_end_no_process() {
             }
         }
     }
+}
+
+#[test]
+fn a_kept_command_still_points_to_its_data() {
+    use object::read::macho::MachHeader as _;
+    let rebuilt = rebuild(&collection()).unwrap().bytes;
+    let header = macho::MachHeader64::<object::Endianness>::parse(&*rebuilt, 0).unwrap();
+    let endian = object::Endianness::Little;
+    let mut commands = header.load_commands(endian, &*rebuilt, 0).unwrap();
+    let signature = std::iter::from_fn(|| commands.next().unwrap())
+        .find(|command| command.cmd() == macho::LC_CODE_SIGNATURE)
+        .unwrap();
+    let data: &macho::LinkeditDataCommand<object::Endianness> = signature.data().unwrap();
+    let at = data.dataoff.get(endian) as usize;
+    assert_eq!(&rebuilt[at..][..SIGNATURE.len()], SIGNATURE);
 }

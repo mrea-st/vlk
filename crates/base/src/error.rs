@@ -51,6 +51,11 @@ pub enum Error {
     BadAddress(String),
     #[error("no function at 0x{0:x}")]
     NoFunctionAt(u64),
+    #[error(
+        "the function at 0x{0:x} is not compared: it has no code in the file or is outside the \
+         module chosen"
+    )]
+    NotCompared(u64),
     #[error("no function matches \"{0}\"")]
     NoFunctionNamed(String),
     #[error("no function matches \"{name}\"; binary is stripped; entry {}; use --functions to list addresses", entry.map_or("unavailable".to_owned(), |address| format!("0x{address:x}")))]

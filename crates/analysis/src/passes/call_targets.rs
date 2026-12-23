@@ -73,7 +73,7 @@ pub fn receiver_type<'ir>(
             ..
         } if **rhs == Expr::number(0xffff_ffff) => receiver_type(ir, lhs, depth - 1),
         Expr::Reg { index, width }
-            if *width == 64 || *width == vlk_arch::arch::pointer_bytes(ir.isa) * 8 =>
+            if *width == 64 || *width == vlk_arch::arch::pointer_bits(ir.isa) =>
         {
             if let Some(ty) = ir
                 .params

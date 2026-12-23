@@ -172,6 +172,21 @@ EXPORT void entry(void) {
     printf("%u %u\n", virtual_boundaries(), dynamic_heap());
     ExitProcess(37);
 }
+#if defined(__i386__)
+#define WRITABLE_CODE "_writable_code"
+#else
+#define WRITABLE_CODE "writable_code"
+#endif
+__asm__(".section .both,\"xw\"\n.balign 4096\n.globl " WRITABLE_CODE "\n" WRITABLE_CODE ":\n.byte 0xc3\n.text\n");
+extern unsigned char writable_code[];
+__attribute__((aligned(4096))) volatile unsigned char image_pages[2 * 4096] = { 1 };
+// The protection that a page of the program's own file has before a change.
+EXPORT u32 first_protection(u32 page) {
+    u32 previous = 0;
+    void *address = page == 2 ? (void *)writable_code : (void *)(image_pages + page * 4096);
+    if (page == 1) image_pages[4096] = 1;
+    return VirtualProtect(address, 1, 0x40, &previous) ? previous : 0;
+}
 // A library the program does not import and functions of it, by name, and
 // the protection of the program's own code.
 EXPORT unsigned load_by_name(void) {

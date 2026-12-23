@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use super::library::streams::Operation;
 use vlk_base::target::{Format, Isa};
+use vlk_loader::loader::Image;
 
 pub(super) fn valid_buffering_mode(mode: u32, format: Format) -> bool {
     if matches!(format, Format::Pe | Format::Coff) {
@@ -17,6 +18,24 @@ pub(super) fn default_buffering_mode(format: Format) -> u32 {
     } else {
         2
     }
+}
+
+/// The import slots and the variables of the program that hold the standard
+/// stream `name`.
+pub(super) fn places(image: &Image, name: &str) -> (Vec<u64>, Vec<u64>) {
+    let named = |symbol: &str| symbol.trim_start_matches('_').split('@').next() == Some(name);
+    let imports = image.imports.iter();
+    let objects = image.data_symbols.iter();
+    (
+        imports
+            .filter(|(_, symbol)| named(symbol))
+            .map(|(&slot, _)| slot)
+            .collect(),
+        objects
+            .filter(|(_, symbol)| named(symbol))
+            .map(|(&slot, _)| slot)
+            .collect(),
+    )
 }
 
 pub(super) const CRT_BUFFER_SIZE: usize = 512;

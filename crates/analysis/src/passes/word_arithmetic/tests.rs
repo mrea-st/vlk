@@ -451,7 +451,7 @@ fn stored_stack_sum() -> Vec<Stmt> {
     else {
         panic!("the sum is returned");
     };
-    let Some((low, high)) = super::joined_words(&value) else {
+    let Some((low, high)) = vlk_ir::ir::visit::halves(&value) else {
         panic!("the sum is returned as words");
     };
     let (low, high) = (low.clone(), high.clone());

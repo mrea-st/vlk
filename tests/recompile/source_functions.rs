@@ -53,10 +53,7 @@ const FUNCTIONS: [(&str, u8, &str); 42] = [
 type Case = (&'static str, u8, &'static str);
 
 /// Builds whose function does not do what the source does, and the reason.
-const KNOWN: &[(&str, &str)] = &[(
-    "powerpc.O0 collatz_steps",
-    "the low byte of a local prints as its fourth byte, which it is only on a big-endian host",
-)];
+const KNOWN: &[(&str, &str)] = &[];
 
 /// Compiles the printed functions beside the source and the driver, and runs them.
 fn compare(

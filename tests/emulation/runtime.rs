@@ -131,7 +131,12 @@ fn anti_analysis_defaults_and_overrides() {
                     .unwrap()
                     .contains(&json!("clock_gettime"))
             );
-            for name in ["sleep_clock", "usleep_clock", "nanosleep_clock"] {
+            for name in [
+                "sleep_clock",
+                "usleep_clock",
+                "long_usleep_clock",
+                "nanosleep_clock",
+            ] {
                 let report = matrix::run(&binary, name, json!({}));
                 assert_eq!(matrix::value(&report), 1, "{architecture} {name}");
             }

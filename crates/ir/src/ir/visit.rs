@@ -70,6 +70,16 @@ pub fn deeper_than(expr: &Expr, levels: usize) -> bool {
             .any(|child| deeper_than(child, levels - 1))
 }
 
+/// Whether `expr` has more than `nodes` nodes.
+pub fn larger_than(expr: &Expr, nodes: usize) -> bool {
+    fn left(expr: &Expr, nodes: usize) -> Option<usize> {
+        children(expr)
+            .into_iter()
+            .try_fold(nodes.checked_sub(1)?, |nodes, child| left(child, nodes))
+    }
+    left(expr, nodes).is_none()
+}
+
 /// The address and the width in bytes of each load in `expr`, a load before
 /// those in its own address.
 pub fn loads(expr: &Expr) -> Vec<(&Expr, u8)> {
@@ -131,6 +141,35 @@ pub fn unmasked(expr: &Expr, bits: u32) -> &Expr {
     }
 }
 
+/// The low and high word of `low | high << 32`, whichever stands first.
+pub fn halves(expr: &Expr) -> Option<(&Expr, &Expr)> {
+    let Expr::Bin {
+        op: super::BinOp::Or,
+        lhs,
+        rhs,
+        ..
+    } = expr
+    else {
+        return None;
+    };
+    fn high(expr: &Expr) -> Option<&Expr> {
+        match expr {
+            Expr::Bin {
+                op: super::BinOp::Shl,
+                lhs,
+                rhs,
+                ..
+            } if matches!(rhs.as_ref(), Expr::Const(32, _)) => Some(lhs),
+            _ => None,
+        }
+    }
+    match (high(rhs), high(lhs)) {
+        (Some(high), _) => Some((lhs, high)),
+        (None, Some(high)) => Some((rhs, high)),
+        _ => None,
+    }
+}
+
 pub fn count_register(expr: &Expr, register: u16) -> usize {
     match expr {
         Expr::Reg { index, .. } => usize::from(*index == register),
@@ -172,33 +211,6 @@ pub fn children_mut(expr: &mut Expr) -> impl IntoIterator<Item = &mut Expr> {
     operands.into_iter().flatten().chain(args)
 }
 
-/// The width an expression computes at. `None` for a constant, a sign
-/// extension or mixed operand widths.
-pub fn expr_width(expr: &Expr) -> Option<u8> {
-    match expr {
-        Expr::Reg { width, .. } => Some(*width),
-        Expr::Const(..) => None,
-        Expr::SignExtend { .. } => None,
-        Expr::Load { width, .. } => Some(width.saturating_mul(8)),
-        Expr::Bin {
-            op: crate::ir::BinOp::And,
-            rhs,
-            ..
-        } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) => Some(32),
-        Expr::Bin { lhs, rhs, .. } => match (expr_width(lhs), expr_width(rhs)) {
-            (Some(left), Some(right)) if left == right => Some(left),
-            (Some(width), None) | (None, Some(width)) => Some(width),
-            _ => None,
-        },
-        Expr::Select { then, els, .. } => match (expr_width(then), expr_width(els)) {
-            (Some(left), Some(right)) if left == right => Some(left),
-            (Some(width), None) | (None, Some(width)) => Some(width),
-            _ => None,
-        },
-        Expr::Apply { .. } => Some(crate::ir::semantics::width(expr) as u8),
-    }
-}
-
 pub fn collect_reads(expr: &Expr, out: &mut rustc_hash::FxHashSet<u16>) {
     for_each_expr_read(expr, &mut |register| {
         out.insert(register);
@@ -236,12 +248,9 @@ pub fn replace_reads(stmt: &mut Stmt, values: &[(u16, Expr)]) {
 
 /// The low `width` bits of `value`, as a register that holds it is read.
 fn read_at(value: &Expr, width: u8) -> Expr {
-    let mask = crate::ir::semantics::mask(u32::from(width));
     match value {
         Expr::Reg { index, width: held } => Expr::reg(*index, width.min(*held)),
-        Expr::Const(value, _) => Expr::number(value & mask),
-        _ if crate::ir::semantics::width(value) <= u32::from(width) => value.clone(),
-        _ => Expr::bin(crate::ir::BinOp::And, value.clone(), Expr::number(mask)),
+        _ => value.clone().low(width),
     }
 }
 
@@ -567,17 +576,29 @@ pub fn reads_memory(expr: &Expr) -> bool {
     ) || children(expr).into_iter().any(reads_memory)
 }
 
+/// Whether a division in `expr` may fault: its divisor is not known to be other than zero,
+/// or its quotient may not fit.
 pub fn faults(expr: &Expr) -> bool {
-    matches!(
-        expr,
+    let divides = match expr {
         Expr::Bin {
-            op: BinOp::DivS | BinOp::DivU | BinOp::ModS | BinOp::ModU,
+            op: op @ (BinOp::DivS | BinOp::DivU | BinOp::ModS | BinOp::ModU),
+            width,
+            rhs,
             ..
-        } | Expr::Apply {
+        } => match rhs.as_ref() {
+            Expr::Const(divisor, _) => {
+                let mask = crate::ir::semantics::mask(u32::from(*width));
+                divisor & mask == 0 || op.reads_sign() && divisor & mask == mask
+            }
+            _ => true,
+        },
+        Expr::Apply {
             op: crate::ir::Operation::WideDivide { .. },
             ..
-        }
-    ) || children(expr).into_iter().any(faults)
+        } => true,
+        _ => false,
+    };
+    divides || children(expr).into_iter().any(faults)
 }
 
 #[cfg(test)]

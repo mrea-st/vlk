@@ -1,3 +1,4 @@
+use super::decode::decode;
 use super::instruction::{Accumulate, Alu, Amount, Operand, decode as decode_one};
 use super::*;
 use vlk_smt::smt::{self, Proofs};

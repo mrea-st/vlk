@@ -1,27 +1,21 @@
 use rustc_hash::FxHashMap;
 
-use vlk_ir::ir::{Block, Call, Expr, FunctionIr, Stmt, StmtKind};
+use crate::analysis::value_width::{address, value_width_in};
+use vlk_ir::ir::visit::children_mut;
+use vlk_ir::ir::{Call, Expr, FunctionIr, StmtKind};
 
 pub type NarrowReturn<'a> = &'a dyn Fn(u64) -> bool;
 
-/// Whether every write of each register is 32-bit: one the lifter wrapped in a
-/// zero-extension mask, or a call to a function returning 32 bits.
-fn narrow_writes(blocks: &[Block], narrow_return: NarrowReturn<'_>) -> FxHashMap<u16, bool> {
-    use vlk_ir::ir::BinOp;
-
+/// Whether no write of each register sets a bit above its low word: a value that has
+/// none there, or the result of a function returning 32 bits.
+fn narrow_writes(ir: &FunctionIr, narrow_return: NarrowReturn<'_>) -> FxHashMap<u16, bool> {
+    let fits = |value: &Expr| {
+        !address(value, &ir.addresses) && value_width_in(value, &FxHashMap::default()) <= 32
+    };
     let mut narrow: FxHashMap<u16, bool> = FxHashMap::default();
-    for stmt in blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         let result = match &stmt.kind {
-            StmtKind::Assign {
-                dest,
-                value:
-                    Expr::Bin {
-                        op: BinOp::And,
-                        rhs,
-                        ..
-                    },
-                ..
-            } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) => Some(dest.index),
+            StmtKind::Assign { dest, value } if dest.width <= 32 || fits(value) => Some(dest.index),
             StmtKind::Call(Call {
                 target: Some(target),
                 ..
@@ -67,20 +61,41 @@ fn returned_unwritten(ir: &FunctionIr) -> rustc_hash::FxHashSet<u16> {
     unwritten
 }
 
+/// The registers a call leaves a word in that its convention has it extend by its sign,
+/// which a caller that reads all 64 bits finds there.
+fn sign_extended_results(ir: &FunctionIr) -> rustc_hash::FxHashSet<u16> {
+    let signed = |extension: vlk_types::types::Extension| extension.signed && extension.width == 64;
+    ir.blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .filter_map(|stmt| {
+            let call = stmt.call()?;
+            ir.result_extensions
+                .of(stmt)
+                .or_else(|| {
+                    call.convention
+                        .result_extension(&vlk_types::types::CType::I32)
+                })
+                .filter(|extension| signed(*extension))?;
+            Some(stmt.primary_call_output()?.dest.index)
+        })
+        .collect()
+}
+
 /// Registers read and written only as 32-bit values become 32-bit variables
 /// without the lifter's zero-extension masks; returns those registers.
 pub fn specialize_widths(
     ir: &mut FunctionIr,
     narrow_return: NarrowReturn<'_>,
 ) -> rustc_hash::FxHashSet<u16> {
-    use rustc_hash::FxHashSet;
     use vlk_ir::ir::BinOp;
 
-    let writes = narrow_writes(&ir.blocks, narrow_return);
+    let writes = narrow_writes(ir, narrow_return);
 
     // A returned register that every path writes, and only at 32 bits, returns
-    // its 32-bit view.
-    let unwritten = returned_unwritten(ir);
+    // its 32-bit view. The type of the result tells how a call extends its own.
+    let mut whole = returned_unwritten(ir);
+    whole.extend(sign_extended_results(ir));
     for block in &mut ir.blocks {
         for stmt in &mut block.stmts {
             let StmtKind::Ret { value, .. } = &mut stmt.kind else {
@@ -89,7 +104,7 @@ pub fn specialize_widths(
             let Expr::Reg { index, width: 64 } = value else {
                 continue;
             };
-            if writes.get(index) == Some(&true) && !unwritten.contains(index) {
+            if writes.get(index) == Some(&true) && !whole.contains(index) {
                 *value = Expr::Reg {
                     index: *index,
                     width: 32,
@@ -98,102 +113,44 @@ pub fn specialize_widths(
         }
     }
 
-    // A register under a `& 0xffffffff` mask is a 32-bit read; any other
-    // reference reads at its own width.
-    let mut reads: FxHashMap<u16, Vec<u8>> = FxHashMap::default();
-    for block in &mut ir.blocks {
-        for stmt in &mut block.stmts {
-            map_stmt(stmt, &mut |expr| {
-                let expr = expr.clone();
-                fn visit(expr: &Expr, reads: &mut FxHashMap<u16, Vec<u8>>) {
-                    match expr {
-                        Expr::Const(..) => {}
-                        Expr::Reg { index, width } => {
-                            reads.entry(*index).or_default().push(*width);
-                        }
-                        Expr::Bin {
-                            op: BinOp::And,
-                            lhs,
-                            rhs,
-                            ..
-                        } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) => {
-                            match lhs.as_ref() {
-                                Expr::Reg { index, .. } => {
-                                    reads.entry(*index).or_default().push(32);
-                                }
-                                other => visit(other, reads),
-                            }
-                        }
-                        Expr::Bin { lhs, rhs, .. } => {
-                            visit(lhs, reads);
-                            visit(rhs, reads);
-                        }
-                        Expr::Load { addr, .. } => visit(addr, reads),
-                        Expr::SignExtend { value, .. } => visit(value, reads),
-                        Expr::Select {
-                            lhs,
-                            rhs,
-                            then,
-                            els,
-                            ..
-                        } => {
-                            visit(lhs, reads);
-                            visit(rhs, reads);
-                            visit(then, reads);
-                            visit(els, reads);
-                        }
-                        Expr::Apply { args, .. } => {
-                            for arg in args {
-                                visit(arg, reads);
-                            }
-                        }
-                    }
-                }
-                visit(&expr, &mut reads);
-                expr
-            });
-        }
-    }
-
-    let registers_used_only_at_32_bits: FxHashSet<u16> = reads
+    let needed = crate::ssa::needed(ir.blocks.iter().flat_map(|block| &block.stmts));
+    let words: rustc_hash::FxHashSet<u16> = needed
         .keys()
         .chain(writes.keys())
         .copied()
         .filter(|index| {
-            let read_all_32 = reads
-                .get(index)
-                .is_none_or(|widths| widths.iter().all(|width| *width == 32));
-            let write_all_32 = writes.get(index).is_none_or(|narrow| *narrow);
-            *index != u16::MAX && read_all_32 && write_all_32
+            *index != u16::MAX
+                && needed.get(index).is_none_or(|bits| bits >> 32 == 0)
+                && writes.get(index) != Some(&false)
         })
         .collect();
 
-    for block in &mut ir.blocks {
-        for stmt in &mut block.stmts {
-            map_stmt(stmt, &mut |expr| {
-                rewrite_read_masks(expr, &registers_used_only_at_32_bits)
-            });
-            for dest in vlk_ir::ir::visit::statement_destinations_mut(stmt) {
-                if registers_used_only_at_32_bits.contains(&dest.index) {
-                    dest.width = 32;
-                }
+    for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        for operand in stmt.operands_mut() {
+            drop_read_masks(operand, &words);
+            read_at_words(operand, &words);
+        }
+        for dest in vlk_ir::ir::visit::statement_destinations_mut(stmt) {
+            if words.contains(&dest.index) {
+                dest.width = dest.width.min(32);
             }
-            if let StmtKind::Assign { dest, value, .. } = &mut stmt.kind
-                && registers_used_only_at_32_bits.contains(&dest.index)
-                && let Expr::Bin {
-                    op: BinOp::And,
-                    lhs,
-                    rhs,
-                    ..
-                } = value
-                && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _))
-            {
-                *value = (**lhs).clone();
-            }
+        }
+        if let StmtKind::Assign { dest, value } = &mut stmt.kind
+            && dest.width == 32
+            && words.contains(&dest.index)
+            && let Expr::Bin {
+                op: BinOp::And,
+                lhs,
+                rhs,
+                ..
+            } = value
+            && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _))
+        {
+            *value = taken(lhs);
         }
     }
 
-    registers_used_only_at_32_bits
+    words
 }
 
 /// Reads a variable of a 32-bit target that never holds more than a word as
@@ -202,20 +159,15 @@ pub fn read_words(ir: &mut FunctionIr) {
     if vlk_arch::arch::pointer_bytes(ir.isa) != 4 {
         return;
     }
-    let mut words: rustc_hash::FxHashSet<u16> = crate::analysis::value_width::value_bits(ir)
+    let words: rustc_hash::FxHashSet<u16> = crate::analysis::value_width::value_bits(ir)
         .into_iter()
         .filter(|(variable, bits)| *variable >= vlk_ir::ir::VARIABLE_BASE && *bits <= 32)
         .map(|(variable, _)| variable)
         .collect();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if !matches!(&stmt.kind, StmtKind::Assign { .. } | StmtKind::Call(_)) {
-            vlk_ir::ir::visit::for_each_write(stmt, |variable| {
-                words.remove(&variable);
-            });
-        }
-    }
     for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-        map_stmt(stmt, &mut |expr| rewrite_read_masks(expr, &words));
+        for operand in stmt.operands_mut() {
+            drop_read_masks(operand, &words);
+        }
     }
 }
 
@@ -233,7 +185,13 @@ fn extended_word(value: &Expr, words: &rustc_hash::FxHashSet<u16>) -> bool {
             op: BinOp::And,
             rhs,
             ..
-        } => matches!(rhs.as_ref(), Expr::Const(mask, _) if *mask <= 0x7fff_ffff),
+        } if matches!(rhs.as_ref(), Expr::Const(mask, _) if *mask <= 0x7fff_ffff) => true,
+        Expr::Bin {
+            op: BinOp::And | BinOp::Or | BinOp::Xor,
+            lhs,
+            rhs,
+            ..
+        } => extended_word(lhs, words) && extended_word(rhs, words),
         Expr::Apply { op, .. } => matches!(
             op,
             Operation::FloatEqual(_)
@@ -245,56 +203,51 @@ fn extended_word(value: &Expr, words: &rustc_hash::FxHashSet<u16>) -> bool {
     }
 }
 
-/// `value` with the sign extensions from 32 bits dropped that its low 32
-/// bits do not depend on: under sums, products, bitwise operations and the
-/// shifted operand of a left shift.
-fn without_extensions(value: Expr) -> Expr {
+fn taken(expr: &mut Expr) -> Expr {
+    std::mem::replace(expr, Expr::number(0))
+}
+
+/// Drops the sign extensions from 32 bits that the low 32 bits of `value` do not depend
+/// on: under sums, products, bitwise operations and the shifted operand of a left shift.
+fn drop_extensions(value: &mut Expr) {
     use vlk_ir::ir::BinOp;
     match value {
-        Expr::SignExtend { value, width: 4 } => without_extensions(*value),
+        Expr::SignExtend {
+            value: word,
+            width: 4,
+        } => {
+            *value = taken(word);
+            drop_extensions(value);
+        }
         Expr::Bin {
-            op,
-            width,
+            op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor,
             lhs,
             rhs,
             ..
-        } if matches!(
-            op,
-            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor
-        ) =>
-        {
-            Expr::op(
-                op,
-                width,
-                without_extensions(*lhs),
-                without_extensions(*rhs),
-            )
+        } => {
+            drop_extensions(lhs);
+            drop_extensions(rhs);
         }
         Expr::Bin {
             op: BinOp::Shl,
             lhs,
             rhs,
             ..
-        } if matches!(rhs.as_ref(), Expr::Const(count, _) if *count < 32) => {
-            Expr::bin(BinOp::Shl, without_extensions(*lhs), *rhs)
+        } if matches!(rhs.as_ref(), Expr::Const(count, _) if *count < 32) => drop_extensions(lhs),
+        Expr::Select { then, els, .. } => {
+            drop_extensions(then);
+            drop_extensions(els);
         }
-        Expr::Select {
-            cond,
-            width,
-            lhs,
-            rhs,
-            then,
-            els,
-            ..
-        } => Expr::select(
-            cond,
-            width,
-            *lhs,
-            *rhs,
-            without_extensions(*then),
-            without_extensions(*els),
-        ),
-        other => other,
+        _ => {}
+    }
+}
+
+/// Leaves of `value` what its low 32 bits need.
+fn cut_to_word(value: &mut Expr) {
+    if matches!(value, Expr::Const(..)) {
+        *value = taken(value).low(32);
+    } else {
+        drop_extensions(value);
     }
 }
 
@@ -303,6 +256,12 @@ fn extends_word(value: &Expr) -> bool {
     match value {
         Expr::SignExtend { width: 4, .. } => true,
         Expr::Const(value, _) => *value as i64 == i64::from(*value as i32),
+        Expr::Bin {
+            op: vlk_ir::ir::BinOp::And | vlk_ir::ir::BinOp::Or | vlk_ir::ir::BinOp::Xor,
+            lhs,
+            rhs,
+            ..
+        } => extends_word(lhs) && extends_word(rhs),
         _ => false,
     }
 }
@@ -316,76 +275,38 @@ fn compare_words(cond: vlk_ir::ir::Cond, width: &mut u8, lhs: &mut Expr, rhs: &m
         *width = 32;
     }
     if *width == 32 {
-        for side in [lhs, rhs] {
-            *side = match std::mem::replace(side, Expr::number(0)) {
-                constant @ Expr::Const(..) => constant.low(32),
-                other => without_extensions(other),
-            };
-        }
+        cut_to_word(lhs);
+        cut_to_word(rhs);
     }
 }
 
-fn rewrite_words(expr: &Expr, words: &rustc_hash::FxHashSet<u16>) -> Expr {
-    let again = |expr: &Expr| rewrite_words(expr, words);
+fn rewrite_words(expr: &mut Expr, words: &rustc_hash::FxHashSet<u16>) {
+    for child in children_mut(expr) {
+        rewrite_words(child, words);
+    }
     match expr {
-        Expr::Reg { index, width: 64 } if words.contains(index) => Expr::SignExtend {
-            value: Box::new(Expr::Reg {
-                index: *index,
-                width: 32,
-            }),
-            width: 4,
-        },
-        Expr::Reg { .. } | Expr::Const(..) => expr.clone(),
-        Expr::Bin {
-            op,
-            width,
-            lhs,
-            rhs,
-            ..
-        } => Expr::op(*op, *width, again(lhs), again(rhs)),
-        Expr::Load {
-            addr,
-            width,
-            signed,
-        } => Expr::Load {
-            addr: Box::new(again(addr)),
-            width: *width,
-            signed: *signed,
-        },
-        Expr::SignExtend { value, width } => {
-            let value = again(value);
-            Expr::SignExtend {
-                value: Box::new(if *width == 4 {
-                    without_extensions(value)
-                } else {
-                    value
-                }),
-                width: *width,
-            }
+        Expr::Reg { index, width: 64 } if words.contains(index) => {
+            *expr = Expr::SignExtend {
+                value: Box::new(Expr::reg(*index, 32)),
+                width: 4,
+            };
         }
+        Expr::SignExtend { value, width: 4 } => drop_extensions(value),
         Expr::Select {
             cond,
             width,
             lhs,
             rhs,
-            then,
-            els,
             ..
-        } => {
-            let (mut width, mut lhs, mut rhs) = (*width, again(lhs), again(rhs));
-            compare_words(*cond, &mut width, &mut lhs, &mut rhs);
-            Expr::select(*cond, width, lhs, rhs, again(then), again(els))
-        }
-        Expr::Apply { op, args } => Expr::Apply {
-            op: *op,
-            args: args.iter().map(again).collect(),
-        },
+        } => compare_words(*cond, width, lhs, rhs),
+        _ => {}
     }
 }
 
 /// Where a processor keeps a 32-bit value sign-extended in its 64-bit register, the
 /// variables only ever given such a value become 32-bit: assignments lose the
-/// extension, reads gain it.
+/// extension, reads gain it. An address low enough to be one stays whole: the image may
+/// be loaded elsewhere.
 pub fn narrow_extended_words(ir: &mut FunctionIr) -> rustc_hash::FxHashSet<u16> {
     use rustc_hash::FxHashSet;
 
@@ -394,87 +315,46 @@ pub fn narrow_extended_words(ir: &mut FunctionIr) -> rustc_hash::FxHashSet<u16> 
     let mut excluded: FxHashSet<u16> = FxHashSet::default();
     let mut words: FxHashSet<u16> = FxHashSet::default();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        match stmt {
-            Stmt {
-                kind: StmtKind::Assign { dest, .. },
-                ..
-            } if dest.width == 64 && vlk_ir::ir::is_temp(dest.index) => {
+        match &stmt.kind {
+            StmtKind::Assign { dest, .. }
+                if dest.width == 64 && vlk_ir::ir::is_temp(dest.index) =>
+            {
                 words.insert(dest.index);
             }
-            Stmt {
-                kind: StmtKind::Assign { dest, .. },
-                ..
-            } => {
-                excluded.insert(dest.index);
-            }
-            Stmt {
-                kind: StmtKind::Store { .. },
-                ..
-            }
-            | Stmt {
-                kind: StmtKind::Brif { .. },
-                ..
-            }
-            | Stmt {
-                kind: StmtKind::Ret { .. },
-                ..
-            }
-            | Stmt {
-                kind: StmtKind::BrIndirect { .. },
-                ..
-            }
-            | Stmt {
-                kind: StmtKind::Switch { .. },
-                ..
-            } => {}
-            Stmt {
-                kind: StmtKind::Call(_),
-                ..
-            } => {
-                excluded.extend(vlk_ir::ir::visit::statement_writes(stmt));
-            }
-            other => {
-                excluded.extend(vlk_ir::ir::visit::statement_writes(other));
-                for value in other.operands() {
-                    vlk_ir::ir::visit::collect_reads(value, &mut excluded);
-                }
+            _ => excluded.extend(vlk_ir::ir::visit::statement_writes(stmt)),
+        }
+        if let StmtKind::Machine { inputs, .. } = &stmt.kind {
+            for value in inputs {
+                vlk_ir::ir::visit::collect_reads(value, &mut excluded);
             }
         }
     }
     words.retain(|index| !excluded.contains(index));
     loop {
-        let unfit: Vec<u16> = ir
-            .blocks
-            .iter()
-            .flat_map(|block| &block.stmts)
-            .filter_map(|stmt| match &stmt.kind {
-                StmtKind::Assign { dest, value, .. }
-                    if words.contains(&dest.index) && !extended_word(value, &words) =>
-                {
-                    Some(dest.index)
-                }
-                _ => None,
-            })
-            .collect();
-        if unfit.is_empty() {
-            break;
+        let before = words.len();
+        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+            if let StmtKind::Assign { dest, value } = &stmt.kind
+                && words.contains(&dest.index)
+                && (address(value, &ir.addresses) || !extended_word(value, &words))
+            {
+                words.remove(&dest.index);
+            }
         }
-        for index in unfit {
-            words.remove(&index);
+        if words.len() == before {
+            break;
         }
     }
     for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-        map_stmt(stmt, &mut |expr| rewrite_words(expr, &words));
+        for operand in stmt.operands_mut() {
+            rewrite_words(operand, &words);
+        }
         match &mut stmt.kind {
             StmtKind::Assign { dest, value, .. } if words.contains(&dest.index) => {
                 dest.width = 32;
-                *value = match without_extensions(std::mem::replace(value, Expr::number(0))) {
-                    constant @ Expr::Const(..) => constant.low(32),
-                    other => other,
-                };
+                cut_to_word(value);
             }
             StmtKind::Store { value, width, .. } if *width <= 4 => {
-                *value = without_extensions(std::mem::replace(value, Expr::number(0)));
+                drop_extensions(value);
             }
             StmtKind::Brif {
                 cond,
@@ -489,83 +369,34 @@ pub fn narrow_extended_words(ir: &mut FunctionIr) -> rustc_hash::FxHashSet<u16> 
     words
 }
 
-fn rewrite_read_masks(
-    expr: &Expr,
-    registers_used_only_at_32_bits: &rustc_hash::FxHashSet<u16>,
-) -> Expr {
-    use vlk_ir::ir::BinOp;
-
+/// Reads each of `words` without the mask that keeps its low word.
+fn drop_read_masks(expr: &mut Expr, words: &rustc_hash::FxHashSet<u16>) {
     if let Expr::Bin {
-        op: BinOp::And,
+        op: vlk_ir::ir::BinOp::And,
         lhs,
         rhs,
         ..
     } = expr
         && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _))
-        && let Expr::Reg { index, .. } = lhs.as_ref()
-        && registers_used_only_at_32_bits.contains(index)
+        && let Expr::Reg { index, width } = lhs.as_ref()
+        && words.contains(index)
     {
-        return Expr::Reg {
-            index: *index,
-            width: 32,
-        };
+        *expr = Expr::reg(*index, (*width).min(32));
+        return;
     }
-    match expr {
-        Expr::Bin {
-            op,
-            width,
-            lhs,
-            rhs,
-            ..
-        } => Expr::op(
-            *op,
-            *width,
-            rewrite_read_masks(lhs, registers_used_only_at_32_bits),
-            rewrite_read_masks(rhs, registers_used_only_at_32_bits),
-        ),
-        Expr::Load {
-            addr,
-            width,
-            signed,
-        } => Expr::Load {
-            addr: Box::new(rewrite_read_masks(addr, registers_used_only_at_32_bits)),
-            width: *width,
-            signed: *signed,
-        },
-        Expr::SignExtend { value, width } => Expr::SignExtend {
-            value: Box::new(rewrite_read_masks(value, registers_used_only_at_32_bits)),
-            width: *width,
-        },
-        Expr::Select {
-            cond,
-            width,
-            lhs,
-            rhs,
-            then,
-            els,
-            ..
-        } => Expr::select(
-            *cond,
-            *width,
-            rewrite_read_masks(lhs, registers_used_only_at_32_bits),
-            rewrite_read_masks(rhs, registers_used_only_at_32_bits),
-            rewrite_read_masks(then, registers_used_only_at_32_bits),
-            rewrite_read_masks(els, registers_used_only_at_32_bits),
-        ),
-        Expr::Apply { op, args } => Expr::Apply {
-            op: *op,
-            args: args
-                .iter()
-                .map(|arg| rewrite_read_masks(arg, registers_used_only_at_32_bits))
-                .collect(),
-        },
-        other => other.clone(),
+    for child in children_mut(expr) {
+        drop_read_masks(child, words);
     }
 }
 
-fn map_stmt(stmt: &mut Stmt, map: &mut dyn FnMut(&Expr) -> Expr) {
-    for operand in stmt.operands_mut() {
-        *operand = map(operand);
+fn read_at_words(expr: &mut Expr, words: &rustc_hash::FxHashSet<u16>) {
+    if let Expr::Reg { index, width } = expr
+        && words.contains(index)
+    {
+        *width = (*width).min(32);
+    }
+    for child in children_mut(expr) {
+        read_at_words(child, words);
     }
 }
 

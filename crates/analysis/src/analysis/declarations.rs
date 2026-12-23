@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use rustc_hash::FxHashMap;
+
 use crate::analysis::Analysis;
 use vlk_ir::ir::{Call, Expr, Stmt, StmtKind, Unread};
 use vlk_loader::loader::Image;
@@ -107,6 +109,8 @@ fn import_arguments(
     let mut found: BTreeMap<u64, Option<Vec<CType>>> = BTreeMap::new();
     let mut seen: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
     for analysis in functions {
+        // How many statements write each register, counted where a call of an import asks.
+        let writes = std::cell::OnceCell::new();
         for stmt in analysis.ir.blocks.iter().flat_map(|block| &block.stmts) {
             let Stmt {
                 kind:
@@ -134,9 +138,10 @@ fn import_arguments(
                 continue;
             }
             seen.entry(*target).or_default().insert(analysis.ir.addr);
+            let writes = writes.get_or_init(|| register_writes(&analysis.ir));
             let types = args.as_ref().filter(|_| !undecided).and_then(|args| {
                 args.iter()
-                    .map(|arg| import_argument_type(image, analysis, arg, Some(stmt)))
+                    .map(|arg| import_argument_type(image, analysis, arg, writes, Some(stmt)))
                     .collect()
             });
             found
@@ -164,12 +169,32 @@ fn import_arguments(
         .collect()
 }
 
+/// How many statements of the function write each register.
+pub fn register_writes(ir: &vlk_ir::ir::FunctionIr) -> FxHashMap<u16, usize> {
+    let mut writes = FxHashMap::default();
+    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        let written: BTreeSet<u16> = vlk_ir::ir::visit::statement_writes(stmt)
+            .into_iter()
+            .collect();
+        for register in written {
+            *writes.entry(register).or_default() += 1;
+        }
+    }
+    writes
+}
+
 pub fn import_argument_type(
     image: &Image,
     analysis: &Analysis,
     arg: &Expr,
+    writes: &FxHashMap<u16, usize>,
     call: Option<&Stmt>,
 ) -> Option<CType> {
+    let set = |register: u16| {
+        let own =
+            call.is_some_and(|call| vlk_ir::ir::visit::statement_writes_register(call, register));
+        writes.get(&register).copied().unwrap_or(0) > usize::from(own)
+    };
     match arg {
         Expr::Const(..)
             if analysis.references.iter().any(|reference| {
@@ -188,8 +213,16 @@ pub fn import_argument_type(
                     && !image.imports.contains_key(&place)
             }) =>
         {
-            if *value <= i32::MAX as u64 || (*value >= 1 << 63 && value.wrapping_neg() < 1 << 31) {
+            let negative = *value >= 1 << 63 && value.wrapping_neg() <= 1 << 31;
+            if *value <= i32::MAX as u64 {
                 Some(CType::I32)
+            } else if negative {
+                // An `int` would leave the upper half unset.
+                Some(if vlk_arch::arch::leaves_upper_half(image.isa) {
+                    CType::I64
+                } else {
+                    CType::I32
+                })
             } else if *value <= u32::MAX as u64 {
                 Some(CType::U32)
             } else if *value <= i64::MAX as u64 {
@@ -198,41 +231,28 @@ pub fn import_argument_type(
                 Some(CType::U64)
             }
         }
-        Expr::Reg { index, width: 64 }
-            if !analysis
-                .ir
-                .blocks
-                .iter()
-                .flat_map(|block| &block.stmts)
-                .any(|stmt| {
-                    !call.is_some_and(|call| std::ptr::eq(call, stmt))
-                        && vlk_ir::ir::visit::statement_writes_register(stmt, *index)
-                }) =>
-        {
-            analysis
-                .ir
-                .params
-                .iter()
-                .find(|param| param.index == *index)
-                .and_then(|param| match &param.ty {
-                    CType::Int { bytes: 1 | 2, .. } => Some(CType::I32),
-                    CType::Int { bytes: 4 | 8, .. } => Some(param.ty.clone()),
-                    ty if ty.is_bool() => Some(CType::I32),
-                    CType::Pointer(inner)
-                        if match inner.as_ref() {
-                            CType::Void | CType::Int { .. } => true,
-                            CType::Named(name) => matches!(
-                                name.as_str(),
-                                "char" | "const char" | "void" | "const void"
-                            ),
-                            _ => false,
-                        } =>
-                    {
-                        Some(param.ty.clone())
-                    }
-                    _ => None,
-                })
-        }
+        Expr::Reg { index, width: 64 } if !set(*index) => analysis
+            .ir
+            .params
+            .iter()
+            .find(|param| param.index == *index)
+            .and_then(|param| match &param.ty {
+                CType::Int { bytes: 1 | 2, .. } => Some(CType::I32),
+                CType::Int { bytes: 4 | 8, .. } => Some(param.ty.clone()),
+                ty if ty.is_bool() => Some(CType::I32),
+                CType::Pointer(inner)
+                    if match inner.as_ref() {
+                        CType::Void | CType::Int { .. } => true,
+                        CType::Named(name) => {
+                            matches!(name.as_str(), "char" | "const char" | "void" | "const void")
+                        }
+                        _ => false,
+                    } =>
+                {
+                    Some(param.ty.clone())
+                }
+                _ => None,
+            }),
         _ => None,
     }
 }

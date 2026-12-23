@@ -344,7 +344,7 @@ pub(super) const RISCV32: &[Row] = &[
     (15, "lremovexattr", 2),
     (16, "fremovexattr", 2),
     (17, "getcwd", 2),
-    (18, "lookup_dcookie", 3),
+    (18, "lookup_dcookie", 4),
     (19, "eventfd2", 2),
     (20, "epoll_create1", 1),
     (21, "epoll_ctl", 4),

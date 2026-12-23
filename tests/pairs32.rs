@@ -342,7 +342,7 @@ fn arm_carry_flags_and_vfp_stack_saves_match_printed_c() {
             codes,
             &[keep_r4],
         );
-        let prelude = "void keep_r4(uint32_t ignored) {\n}\n";
+        let prelude = "uint32_t keep_r4() {\n    return 0;\n}\n";
         for (case, printed) in CASES.iter().zip(arm_instructions::run_printed(
             &mut binary,
             label,

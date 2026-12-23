@@ -171,7 +171,10 @@ fn internal_pc_targets() {
     let mut binary = Binary::open(&out.join("arm32.elf")).unwrap();
     let ip = binary.find("pc_load_ip").unwrap().addr;
     let ip_code = program.decompile(&mut binary, ip, None).unwrap();
-    assert!(ip_code.contains("unsupported:"), "{ip_code}");
+    // The procedure call standard lets ip change between a caller and its callee, so the
+    // jump is a tail call.
+    assert!(!ip_code.contains("unsupported:"), "{ip_code}");
+    assert!(ip_code.contains("a1[1]"), "{ip_code}");
     for name in [
         "arm",
         "thumb",

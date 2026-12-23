@@ -97,15 +97,14 @@ fn smt_linear_and_polynomial_mba() {
     let mut proofs = Proofs::default();
     for bits in [8, 16, 32, 64] {
         for (index, (before, expected)) in identity_examples(bits).into_iter().enumerate() {
-            let after =
-                replacement(&before, /* preserve_width */ false).expect("the identity simplifies");
+            let after = replacement(&before).expect("the identity simplifies");
             let registers = [Expr::reg(0, bits), Expr::reg(1, bits)];
             assert_eq!(
                 normalize(&after, &registers),
                 normalize(&expected, &registers)
             );
             assert!(
-                size(&after) <= size(&expected),
+                expr_size(&after) <= expr_size(&expected),
                 "{after:?} expected {expected:?}"
             );
             if index >= 6 {
@@ -216,25 +215,20 @@ fn rejects_effects_limits_and_incorrect_coefficients() {
                 bin(BinOp::Or, unsafe_value.clone(), y.clone()),
                 bin(BinOp::And, unsafe_value, y.clone()),
             );
-            assert!(replacement(&before, /* preserve_width */ false).is_none());
+            assert!(replacement(&before).is_none());
         }
-        let (constant, _) = identity_examples(bits).remove(5);
-        assert!(
-            replacement(&constant, /* preserve_width */ true).is_none(),
-            "width-changing constant must remain"
-        );
         let masked = bin(
             BinOp::And,
             identity_examples(bits).remove(0).0,
             Expr::number(0xff),
         );
-        assert!(replacement(&masked, /* preserve_width */ false).is_none());
+        assert!(replacement(&masked).is_none());
     }
     let mut large = identity_examples(64).remove(0).0;
     for _ in 0..40 {
         large = bin(BinOp::Add, large, Expr::number(1));
     }
-    assert!(replacement(&large, /* preserve_width */ false).is_none());
+    assert!(replacement(&large).is_none());
 }
 
 #[test]
@@ -252,7 +246,7 @@ fn smt_coefficients_shifts_complements_and_width_contexts() {
                 bin(BinOp::Shl, sum.clone(), Expr::number(shift)),
                 bin(BinOp::Shl, registers[0].clone(), Expr::number(shift)),
             );
-            let after = replacement(&before, /* preserve_width */ false).unwrap();
+            let after = replacement(&before).unwrap();
             proofs.expression(format!("mba/shift/{bits}/{shift}"), &before, &after, 64);
         }
         for coefficient in [0, 1, 2, 3, 7, 0x8000000000000000, u64::MAX] {
@@ -261,7 +255,7 @@ fn smt_coefficients_shifts_complements_and_width_contexts() {
                 bin(BinOp::Mul, Expr::number(coefficient), sum.clone()),
                 bin(BinOp::Mul, Expr::number(coefficient), registers[0].clone()),
             );
-            let after = replacement(&before, /* preserve_width */ false).unwrap();
+            let after = replacement(&before).unwrap();
             proofs.expression(
                 format!("mba/coefficient/{bits}/{coefficient}"),
                 &before,
@@ -274,7 +268,7 @@ fn smt_coefficients_shifts_complements_and_width_contexts() {
             bin(BinOp::Xor, registers[0].clone(), Expr::number(u64::MAX)),
             bin(BinOp::Add, sum.clone(), Expr::number(1)),
         );
-        let after = replacement(&before, /* preserve_width */ false).unwrap();
+        let after = replacement(&before).unwrap();
         proofs.expression(format!("mba/complement/{bits}"), &before, &after, 64);
         let before = bin(
             BinOp::Add,
@@ -285,7 +279,7 @@ fn smt_coefficients_shifts_complements_and_width_contexts() {
             ),
             Expr::number(1),
         );
-        let after = replacement(&before, /* preserve_width */ false).unwrap();
+        let after = replacement(&before).unwrap();
         assert_eq!(after, Expr::number(0));
         proofs.expression(
             format!("mba/complement-constant/{bits}"),
@@ -296,11 +290,7 @@ fn smt_coefficients_shifts_complements_and_width_contexts() {
         for op in [BinOp::Sar, BinOp::DivS, BinOp::ModS] {
             let before = bin(op, identity_examples(bits).remove(5).0, Expr::number(3));
             let mut after = before.clone();
-            rewrite(&mut after, /* preserve_width */ false);
-            assert_eq!(
-                vlk_ir::ir::semantics::width(&before),
-                vlk_ir::ir::semantics::width(&after)
-            );
+            rewrite(&mut after);
             proofs.expression(format!("mba/context/{bits}/{op:?}"), &before, &after, 64);
         }
         let before = bin(
@@ -308,7 +298,7 @@ fn smt_coefficients_shifts_complements_and_width_contexts() {
             bin(BinOp::Add, sum.clone(), registers[2].clone()),
             bin(BinOp::Add, registers[0].clone(), registers[2].clone()),
         );
-        let after = replacement(&before, /* preserve_width */ false).unwrap();
+        let after = replacement(&before).unwrap();
         assert_eq!(after, registers[1]);
         proofs.expression(format!("mba/three/{bits}"), &before, &after, 64);
     }
@@ -357,7 +347,7 @@ fn smt_rewrites_of_near_identities_keep_their_value() {
                 ),
             );
             let mut after = before.clone();
-            rewrite(&mut after, /* preserve_width */ false);
+            rewrite(&mut after);
             proofs.expression(
                 format!("mba/near/{bits}/{coefficient}"),
                 &before,
@@ -373,11 +363,7 @@ fn smt_rewrites_of_near_identities_keep_their_value() {
             );
             let before = bin(BinOp::Sar, constant, Expr::number(1));
             let mut after = before.clone();
-            rewrite(&mut after, /* preserve_width */ false);
-            assert_eq!(
-                vlk_ir::ir::semantics::width(&before),
-                vlk_ir::ir::semantics::width(&after)
-            );
+            rewrite(&mut after);
             proofs.expression(format!("mba/width/{bits}"), &before, &after, 64);
         }
     }
@@ -398,7 +384,7 @@ fn scaled_complements_keep_array_index_structure() {
             Expr::number(8),
         );
         let mut after = address.clone();
-        assert_eq!(rewrite(&mut after, /* preserve_width */ false), 0);
+        assert_eq!(rewrite(&mut after), 0);
         assert_eq!(after, address);
     }
     let x = Expr::reg(0, 64);
@@ -411,8 +397,5 @@ fn scaled_complements_keep_array_index_structure() {
         ),
         Expr::number(1),
     );
-    assert_eq!(
-        replacement(&constant, /* preserve_width */ false),
-        Some(Expr::number(0))
-    );
+    assert_eq!(replacement(&constant), Some(Expr::number(0)));
 }

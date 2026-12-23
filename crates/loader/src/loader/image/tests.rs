@@ -1,8 +1,10 @@
 use super::super::Unread;
 use super::compressed_sections;
+use crate::loader::Image;
 use object::elf;
 use object::write::{Object, StandardSection};
 use std::io::Write as _;
+use vlk_base::target::Isa;
 
 /// An ELF object whose `.debug_info` holds `data` as zlib.
 fn compressed_debug_info(data: &[u8]) -> Vec<u8> {
@@ -108,4 +110,51 @@ fn a_function_without_a_size_reaches_to_the_next_one_or_the_end_of_its_section()
             "{address:#x}"
         );
     }
+}
+
+#[test]
+fn a_section_has_no_bytes_past_those_of_its_file() {
+    let mut image = Image::from_code(Isa::X86_64, 0x1000, (0..16).collect());
+    image.sections[0].file_size = 6;
+    assert_eq!(image.read_vaddr(0x1004, 2), Some(&[4, 5][..]));
+    assert_eq!(image.read_vaddr(0x1004, 3), None);
+    assert_eq!(image.read_vaddr(0x1008, 4), None);
+    assert_eq!(image.virtual_offset(0x1006), None);
+    assert_eq!(image.bytes_from(0x1004, 8), Some(&[4, 5][..]));
+    assert_eq!(image.bytes_from(0x1006, 8), None);
+}
+
+#[test]
+fn a_segment_with_another_place_in_its_page_than_in_the_file_is_read() {
+    let mut bytes = vec![0; 0x94];
+    bytes[..7].copy_from_slice(b"\x7fELF\x01\x01\x01");
+    for (at, value) in [
+        (16, 0x0028_0002u32),
+        (20, 1),
+        (24, 0x0800_0401),
+        (28, 52),
+        (36, 0x0500_0000),
+        (40, 0x0020_0034),
+        (44, 1),
+        (52, 1),
+        (56, 0x94),
+        (60, 0x0800_0400),
+        (64, 0x0800_0400),
+        (68, 4),
+        (72, 4),
+        (76, 5),
+        (80, 4),
+    ] {
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    // movs r0, #0; bx lr
+    let code = [0x00, 0x20, 0x70, 0x47];
+    bytes.extend(code);
+    let path = std::env::temp_dir().join(format!("vlk-firmware-{}", std::process::id()));
+    std::fs::write(&path, &bytes).unwrap();
+    let image = crate::loader::load_file(&path);
+    std::fs::remove_file(&path).unwrap();
+    let image = image.unwrap();
+    assert_eq!(image.read_vaddr(0x0800_0400, 4), Some(&code[..]));
+    assert_eq!(image.read_vaddr(0x0800_03fc, 4), None);
 }

@@ -21,15 +21,15 @@ fn printed_global_views_preserve_addresses_and_memory() {
         (
             "unsigned_read".to_owned(),
             Vec::new(),
-            vec![Stmt::ret(load(Expr::number(address), 8, false))],
+            vec![Stmt::ret(load(Expr::address(address), 8, false))],
             CType::U64,
         ),
         (
             "shared_symbol".to_owned(),
             Vec::new(),
             vec![
-                store(Expr::number(address), 8, Expr::number(0x1234)),
-                Stmt::ret(load(Expr::number(address), 8, false)),
+                store(Expr::address(address), 8, Expr::number(0x1234)),
+                Stmt::ret(load(Expr::address(address), 8, false)),
             ],
             CType::U64,
         ),
@@ -40,11 +40,11 @@ fn printed_global_views_preserve_addresses_and_memory() {
             Vec::new(),
             vec![
                 store(
-                    Expr::number(address),
+                    Expr::address(address),
                     width,
                     Expr::number((1 << (width * 8 - 1)) | 5),
                 ),
-                Stmt::ret(load(Expr::number(address), width, true)),
+                Stmt::ret(load(Expr::address(address), width, true)),
             ],
             CType::U64,
         ));
@@ -61,20 +61,20 @@ fn printed_global_views_preserve_addresses_and_memory() {
             Vec::new(),
             vec![
                 store(
-                    Expr::number(address),
+                    Expr::address(address),
                     8,
                     Expr::number(0xfedc_ba98_8765_4385),
                 ),
                 store(
-                    Expr::number(address),
+                    Expr::address(address),
                     write_width,
                     Expr::bin(
                         op,
-                        load(Expr::number(address), read_width, signed),
+                        load(Expr::address(address), read_width, signed),
                         Expr::number(rhs),
                     ),
                 ),
-                Stmt::ret(load(Expr::number(address), 8, false)),
+                Stmt::ret(load(Expr::address(address), 8, false)),
             ],
             CType::U64,
         ));
@@ -117,19 +117,19 @@ fn printed_global_views_preserve_addresses_and_memory() {
             name.to_owned(),
             Vec::new(),
             vec![
-                store(Expr::number(address), width, Expr::number(initial)),
+                store(Expr::address(address), width, Expr::number(initial)),
                 store(
-                    Expr::number(address),
+                    Expr::address(address),
                     store_width,
                     Expr::apply(
                         Operation::FloatAdd(precision),
                         vec![
-                            load(Expr::number(address), width, false),
+                            load(Expr::address(address), width, false),
                             Expr::number(increment),
                         ],
                     ),
                 ),
-                Stmt::ret(load(Expr::number(address), 8, false)),
+                Stmt::ret(load(Expr::address(address), 8, false)),
             ],
             CType::U64,
         ));
@@ -137,7 +137,7 @@ fn printed_global_views_preserve_addresses_and_memory() {
     let parameter = |name: &str| Param::new(7, name, CType::U64);
     let indexed = Expr::bin(
         BinOp::Add,
-        Expr::number(address),
+        Expr::address(address),
         Expr::bin(BinOp::Shl, Expr::reg(7, 64), Expr::number(2)),
     );
     cases.extend([
@@ -161,13 +161,13 @@ fn printed_global_views_preserve_addresses_and_memory() {
             Vec::new(),
             vec![
                 store(
-                    Expr::number(address),
+                    Expr::address(address),
                     8,
                     Expr::number(0x0123_4567_89ab_cdef),
                 ),
-                store(Expr::number(address), 1, Expr::number(0x80)),
-                store(Expr::number(address + 2), 2, Expr::number(0xdead)),
-                Stmt::ret(load(Expr::number(address), 8, false)),
+                store(Expr::address(address), 1, Expr::number(0x80)),
+                store(Expr::address(address + 2), 2, Expr::number(0xdead)),
+                Stmt::ret(load(Expr::address(address), 8, false)),
             ],
             CType::U64,
         ),
@@ -176,7 +176,7 @@ fn printed_global_views_preserve_addresses_and_memory() {
             vec![parameter("counter")],
             vec![Stmt::ret(Expr::bin(
                 BinOp::Xor,
-                load(Expr::number(address), 8, false),
+                load(Expr::address(address), 8, false),
                 Expr::reg(7, 64),
             ))],
             CType::U64,
@@ -184,13 +184,13 @@ fn printed_global_views_preserve_addresses_and_memory() {
         (
             "integer_address".to_owned(),
             Vec::new(),
-            vec![Stmt::ret(Expr::number(address))],
+            vec![Stmt::ret(Expr::address(address))],
             CType::U64,
         ),
         (
             "pointer_address".to_owned(),
             Vec::new(),
-            vec![Stmt::ret(Expr::number(address))],
+            vec![Stmt::ret(Expr::address(address))],
             CType::Pointer(Box::new(CType::Int {
                 bytes: 1,
                 signed: false,
@@ -199,7 +199,7 @@ fn printed_global_views_preserve_addresses_and_memory() {
         (
             "word_pointer_address".to_owned(),
             Vec::new(),
-            vec![Stmt::ret(Expr::number(address))],
+            vec![Stmt::ret(Expr::address(address))],
             CType::Pointer(Box::new(CType::Int {
                 bytes: 4,
                 signed: false,
@@ -209,9 +209,9 @@ fn printed_global_views_preserve_addresses_and_memory() {
             "pointer_slot".to_owned(),
             Vec::new(),
             vec![
-                store(Expr::number(address), 8, Expr::number(address + 0x100)),
-                store(Expr::number(address + 0x100), 1, Expr::number(0xa5)),
-                Stmt::ret(load(load(Expr::number(address), 8, false), 1, false)),
+                store(Expr::address(address), 8, Expr::address(address + 0x100)),
+                store(Expr::address(address + 0x100), 1, Expr::number(0xa5)),
+                Stmt::ret(load(load(Expr::address(address), 8, false), 1, false)),
             ],
             CType::U64,
         ),
@@ -253,7 +253,7 @@ fn printed_address_literals_preserve_all_bits() {
             "address_literal",
             Vec::new(),
             CType::U64,
-            vec![Stmt::ret(Expr::load(Expr::number(address), 8))],
+            vec![Stmt::ret(Expr::load(Expr::address(address), 8))],
         );
         let printed =
             vlk::render::render_with_dependencies(&ir, &[], &Default::default(), &[(address, 1)]);

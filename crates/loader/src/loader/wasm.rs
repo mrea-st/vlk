@@ -205,6 +205,11 @@ fn constant(
                 reader.byte()?;
                 Some(0)
             }
+            // v128.const, the only vector instruction a constant may have.
+            0xfd if reader.u32()? == 12 => {
+                reader.take(16)?;
+                None
+            }
             0xd2 => Some(functions.get(reader.u32()? as usize)?.1),
             0x6a..=0x6c | 0x7c..=0x7e => {
                 let rhs = stack.pop()?;
@@ -754,6 +759,26 @@ mod tests {
         // 65537 pages do not fit in 32 bits.
         assert!(module(&[5, 5, 1, 0, 0x81, 0x80, 4]).is_err());
         assert!(module(&[1, 9, 1]).is_err());
+    }
+
+    #[test]
+    fn a_vector_constant_does_not_refuse_the_module() {
+        let vector = |last: u8| {
+            let mut body = vec![1, 0x7b, 0, 0xfd, 12];
+            body.extend([last; 16]);
+            body.push(0x0b);
+            let mut bytes = b"\0asm\x01\0\0\0".to_vec();
+            bytes.extend([6, body.len() as u8]);
+            bytes.extend(&body);
+            bytes
+        };
+        let parsed = super::parse(&vector(7)).unwrap();
+        assert_eq!(parsed.module.globals.len(), 1);
+        assert_eq!(parsed.module.globals[0].value, None);
+        // Any other vector instruction is no constant.
+        let mut other = vector(7);
+        other[14] = 13;
+        assert!(super::parse(&other).is_err());
     }
 
     #[test]

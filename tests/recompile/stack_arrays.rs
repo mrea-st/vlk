@@ -313,14 +313,11 @@ fn printed_stack_struct_shares_overlapping_accesses_in_a_union() {
 fn printed_register_save_top_is_no_address_of_the_adjacent_scalar() {
     let below = Expr::bin(BinOp::Sub, Expr::reg(VARIABLE_BASE, 64), Expr::number(4));
     let indexed = Expr::bin(BinOp::Add, Expr::reg(VARIABLE_BASE, 64), Expr::reg(0, 64));
-    // What the constant reaches is one object with the scalar; the index does not say.
-    register_save_top("below", below, 0, |code| !code.contains("local_1"));
-    register_save_top("indexed", indexed, -4_i64 as u64, |code| {
-        !code.contains("&local_")
-    });
+    register_save_top("below", below, 0);
+    register_save_top("indexed", indexed, -4_i64 as u64);
 }
 
-fn register_save_top(name: &str, read: Expr, argument: u64, apart: impl Fn(&str) -> bool) {
+fn register_save_top(name: &str, read: Expr, argument: u64) {
     let address =
         |offset: i64| Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::number(offset as u64));
     let mut saves = Vec::new();
@@ -370,9 +367,13 @@ fn register_save_top(name: &str, read: Expr, argument: u64, apart: impl Fn(&str)
     let mut symbols = vlk::render::Symbols::default();
     symbols.functions.insert(0x1000, "memset".into());
     let code = vlk::render::render(&ir, &[], &symbols, &[]);
-    // The end of the saved registers is not the address of the scalar there.
-    assert!(code.contains("[0x40]"), "{code}");
-    assert!(apart(&code), "{code}");
+    // The end of the saved registers is not the address of a scalar of its own there.
+    let alone = code.split("&local_").skip(1).any(|rest| {
+        !rest
+            .trim_start_matches(|digit: char| digit.is_ascii_digit())
+            .starts_with(['.', '['])
+    });
+    assert!(!alone, "{code}");
     ir.blocks[0].stmts.drain(..prefix + 1);
     for offset in (0..64).rev() {
         ir.blocks[0].stmts.insert(

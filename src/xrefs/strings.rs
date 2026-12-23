@@ -9,7 +9,7 @@ pub(super) fn strings(image: &Image) -> Vec<StringLiteral> {
         .iter()
         .filter(|s| s.loaded && (!s.executable || image.format == crate::target::Format::Raw))
     {
-        let Some(bytes) = image.read_vaddr(section.vaddr, section.size) else {
+        let Some(bytes) = image.bytes_from(section.vaddr, section.size) else {
             continue;
         };
         extract(
@@ -31,7 +31,7 @@ pub(super) fn at(image: &Image, address: u64) -> Option<String> {
             && address >= section.vaddr
             && address < section.vaddr.saturating_add(section.size)
     })?;
-    let bytes = image.read_vaddr(section.vaddr, section.size)?;
+    let bytes = image.bytes_from(section.vaddr, section.size)?;
     at_bytes(
         bytes,
         section.vaddr,

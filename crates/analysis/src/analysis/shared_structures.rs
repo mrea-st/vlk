@@ -895,6 +895,24 @@ struct Shared {
     nodes: Vec<(Node, Option<String>)>,
 }
 
+impl Shared {
+    fn named(
+        name: &str,
+        layout: &Layout,
+        size: Option<u64>,
+        nodes: Vec<(Node, Option<String>)>,
+    ) -> Self {
+        let (declared, inner) = layout.declare(name, size, Vec::new());
+        Self {
+            ty: CType::pointer_to(CType::Named(format!("struct {name}"))),
+            name: name.to_owned(),
+            declared,
+            inner,
+            nodes,
+        }
+    }
+}
+
 /// The structures a set of functions share along the pointer flow between them.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Sharing {
@@ -925,9 +943,8 @@ impl Sharing {
                     .push((*size, layout.as_ref()));
             }
         }
-        let mut names: Vec<(String, Layout, Option<u64>)> = Vec::new();
-        let mut serial = 1;
-        let mut shared = Vec::new();
+        let mut layouts: Vec<(Layout, Option<u64>)> = Vec::new();
+        let mut shared: Vec<Shared> = Vec::new();
         let mut by_function: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for class in classes {
             if (!class.seeded
@@ -942,57 +959,72 @@ impl Sharing {
             {
                 continue;
             }
-            let (layout, size, nodes) = (class.layout, class.size, class.nodes);
-            let name = if let Some((known, _, _)) = names
-                .iter()
-                .find(|(_, known, known_size)| known.declares_as(&layout) && *known_size == size)
-            {
-                known.clone()
-            } else {
-                let name = loop {
-                    let name = format!("S{serial}");
-                    serial += 1;
-                    let conflicts = defined.contains(name.as_str())
-                        || declared.get(name.as_str()).is_some_and(|known| {
-                            known.iter().any(|(known_size, known)| {
-                                *known_size != size
-                                    || !known.is_some_and(|known| known.declares_as(&layout))
-                            })
-                        })
-                        || layout.arrays.iter().any(|array| {
-                            declared.contains_key(element_name(&name, array.offset).as_str())
-                        });
-                    if !conflicts {
-                        break name;
-                    }
-                };
-                names.push((name.clone(), layout.clone(), size));
-                name
-            };
-            let (structure, inner) = layout.declare(&name, size, Vec::new());
             let at = shared.len();
-            let mut functions: BTreeSet<usize> = BTreeSet::new();
-            let nodes = nodes
-                .into_iter()
-                .map(|node| {
-                    if let Some(i) = node.function() {
-                        functions.insert(i);
-                    }
-                    (node, flow.seeds.get(&node).map(|seed| seed.name.clone()))
-                })
+            let functions: BTreeSet<usize> = class
+                .nodes
+                .iter()
+                .filter_map(|node| node.function())
                 .collect();
             for i in functions {
                 by_function.entry(i).or_default().push(at);
             }
-            shared.push(Shared {
-                ty: CType::pointer_to(CType::Named(format!("struct {name}"))),
-                name,
-                declared: structure,
-                inner,
-                nodes,
+            let nodes = (class.nodes.into_iter())
+                .map(|node| (node, flow.seeds.get(&node).map(|seed| seed.name.clone())))
+                .collect();
+            shared.push(Shared::named("", &class.layout, class.size, nodes));
+            layouts.push((class.layout, class.size));
+        }
+        let declare = |shared: &mut [Shared], name: &dyn Fn(usize) -> String| {
+            for (at, (one, (layout, size))) in shared.iter_mut().zip(&layouts).enumerate() {
+                *one = Shared::named(&name(at), layout, *size, std::mem::take(&mut one.nodes));
+            }
+            settle_fields(shared, &summaries, pointer);
+        };
+        // Structures have one name only where they are declared alike, down to what their
+        // fields point to: each round takes those apart that the names of the round
+        // before, in the types of their fields, still tell from one another.
+        let mut groups = vec![0; shared.len()];
+        let mut count = 0;
+        loop {
+            declare(&mut shared, &|at| format!("?{}", groups[at]));
+            let mut known: BTreeMap<String, usize> = BTreeMap::new();
+            groups = (shared.iter().zip(&groups))
+                .map(|(one, group)| {
+                    let next = known.len();
+                    let declared = format!("{group} {:?} {:?}", one.declared, one.inner);
+                    *known.entry(declared).or_insert(next)
+                })
+                .collect();
+            if known.len() == count {
+                break;
+            }
+            count = known.len();
+        }
+        let mut names: Vec<String> = Vec::new();
+        let mut serial = 1;
+        for (group, (layout, size)) in groups.iter().zip(&layouts) {
+            if *group < names.len() {
+                continue;
+            }
+            names.push(loop {
+                let name = format!("S{serial}");
+                serial += 1;
+                let conflicts = defined.contains(name.as_str())
+                    || declared.get(name.as_str()).is_some_and(|known| {
+                        known.iter().any(|(known_size, known)| {
+                            known_size != size
+                                || !known.is_some_and(|known| known.declares_as(layout))
+                        })
+                    })
+                    || layout.arrays.iter().any(|array| {
+                        declared.contains_key(element_name(&name, array.offset).as_str())
+                    });
+                if !conflicts {
+                    break name;
+                }
             });
         }
-        settle_fields(&mut shared, &summaries, pointer);
+        declare(&mut shared, &|at| names[groups[at]].clone());
         Sharing {
             addresses: summaries.iter().map(|summary| summary.addr).collect(),
             shared,
@@ -1005,8 +1037,8 @@ impl Sharing {
         let Ok(i) = self.addresses.binary_search(&ir.addr) else {
             return;
         };
-        for &at in self.by_function.get(&i).into_iter().flatten() {
-            let shared = &self.shared[at];
+        let shared = self.by_function.get(&i).into_iter().flatten();
+        for shared in shared.filter_map(|&at| self.shared.get(at)) {
             let nodes = shared
                 .nodes
                 .iter()
@@ -1101,6 +1133,23 @@ fn settle_fields(shared: &mut [Shared], summaries: &[&Summary], pointer: u8) {
     }
 }
 
+/// Gives everything in `ir` typed as a pointer to a structure `of` accepts the type `ty`.
+pub(super) fn point_to(ir: &mut FunctionIr, of: impl Fn(&str) -> bool, ty: &CType) {
+    for current in ir
+        .params
+        .iter_mut()
+        .map(|param| &mut param.ty)
+        .chain(ir.stack_params.iter_mut().map(|param| &mut param.ty))
+        .chain(ir.value_types.values_mut())
+        .chain(ir.slot_types.values_mut())
+        .chain(std::iter::once(&mut ir.ret_type))
+    {
+        if current.pointee_struct().is_some_and(&of) {
+            *current = ty.clone();
+        }
+    }
+}
+
 /// Gives the nodes of `ir` the structure `shared`, in place of the layouts they were
 /// recovered with.
 fn share_one<'n>(
@@ -1174,22 +1223,7 @@ fn share_one<'n>(
             }
         });
         // Return types and aliases can name the same local definition.
-        for current in ir
-            .params
-            .iter_mut()
-            .map(|param| &mut param.ty)
-            .chain(ir.stack_params.iter_mut().map(|param| &mut param.ty))
-            .chain(ir.value_types.values_mut())
-            .chain(ir.slot_types.values_mut())
-            .chain(std::iter::once(&mut ir.ret_type))
-        {
-            if current
-                .pointee_struct()
-                .is_some_and(|name| old.contains(name))
-            {
-                *current = ty.clone();
-            }
-        }
+        point_to(ir, |name| old.contains(name), ty);
         elements.sort_unstable();
         elements.dedup();
         if let Some(known) = ir.structures.iter_mut().find(|layout| layout.name == *name) {

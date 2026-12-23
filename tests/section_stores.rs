@@ -213,6 +213,7 @@ fn abi_spills_and_stack_outputs_compile_and_match_memory() {
             for read in [false, true] {
                 let name = format!("stack_output_{width}_{read}");
                 let mut ir = template.clone();
+                ir.addr = 0;
                 ir.convention = convention;
                 ir.stack_spills = spills;
                 ir.stack_params.clear();
@@ -221,7 +222,7 @@ fn abi_spills_and_stack_outputs_compile_and_match_memory() {
                 ir.name = Some(name.clone());
                 ir.ret_type = CType::U64;
                 ir.blocks = vec![Block {
-                    start: address,
+                    start: 0,
                     stmts: vec![
                         Stmt::store(at(spill), Expr::reg(register, 64), width),
                         Stmt::store(at(output), Expr::reg(register, 64), width),
@@ -232,9 +233,7 @@ fn abi_spills_and_stack_outputs_compile_and_match_memory() {
                         }),
                     ],
                 }];
-                ir = vlk::analysis::optimized_ir(binary.program(), ir)
-                    .expect("the passes finish")
-                    .ir;
+                ir = common::optimized(ir);
                 let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
                 assert!(
                     !code.contains("vlk_entry_stack_pointer"),
@@ -252,15 +251,17 @@ fn abi_spills_and_stack_outputs_compile_and_match_memory() {
                 );
                 source.push_str(&code);
                 source.push_str(&format!(
-                    "\nuint8_t *{name}_{address:x}_arg_{output:x} = memory + {output};\n"
+                    "\nuint8_t *{name}_0_arg_{output:x} = memory + {output};\n"
                 ));
                 let mask = u64::MAX >> (64 - 8 * width);
+                // The upper half of the register is no part of a result of 32 bits.
+                let bits = if width == 8 { 64 } else { 32 };
                 let expected = if read {
                     format!("(value & UINT64_C({mask}))")
                 } else {
                     "0".into()
                 };
-                checks.push_str(&format!("memset(memory,0xa5,64); memset(expected,0xa5,64); memcpy(expected+{output},&value,{width}); if ({name}(value) != {expected} || memcmp(memory,expected,64)) return 1;\n"));
+                checks.push_str(&format!("memset(memory,0xa5,64); memset(expected,0xa5,64); memcpy(expected+{output},&value,{width}); if ((uint{bits}_t){name}(value) != {expected} || memcmp(memory,expected,64)) return 1;\n"));
             }
         }
         source.push_str(&format!("\nint main(void) {{ uint8_t expected[64]; for (uint64_t i=0;i<1024;++i) {{ uint64_t value = i<4 ? (uint64_t[]){{0,1,UINT64_C(0x8000000000000000),UINT64_MAX}}[i] : i*UINT64_C(0x9e3779b97f4a7c15); {checks} }} return 0; }}\n"));
@@ -371,10 +372,11 @@ fn stores_crossing_the_frame_boundary_keep_caller_bytes() {
         for width in [1, 2, 4, 8] {
             let name = format!("crossing_{architecture}_{width}");
             let mut ir = template.clone();
+            ir.addr = 0;
             ir.params = vec![Param::new(0, "value", CType::int(width, false))];
             let offset = if width == 1 { 0 } else { u64::MAX };
             ir.blocks = vec![Block {
-                start: address,
+                start: 0,
                 stmts: vec![
                     Stmt::store(
                         Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset)),
@@ -388,10 +390,10 @@ fn stores_crossing_the_frame_boundary_keep_caller_bytes() {
             ir = common::optimized(ir);
             let rendered = program.render(&ir, &[], &Default::default(), &[]);
             assert!(!rendered.contains("vlk_entry_stack_pointer"), "{rendered}");
-            code.push_str(&format!("\nuint8_t *{name}_{address:x}_arg_0;\n"));
+            code.push_str(&format!("\nuint8_t *{name}_0_arg_0;\n"));
             code.push_str(&rendered);
             let destination = if width == 1 { 16 } else { 15 };
-            checks.push_str(&format!("memset(memory,0xa5,64); memset(expected,0xa5,64); memcpy(expected+{destination},&value,{width}); {name}_{address:x}_arg_0 = (uint8_t *)memory + 16; {name}(value); if (memcmp(memory,expected,64)) return 1;\n"));
+            checks.push_str(&format!("memset(memory,0xa5,64); memset(expected,0xa5,64); memcpy(expected+{destination},&value,{width}); {name}_0_arg_0 = (uint8_t *)memory + 16; {name}(value); if (memcmp(memory,expected,64)) return 1;\n"));
         }
     }
     code = program.joined(&code);

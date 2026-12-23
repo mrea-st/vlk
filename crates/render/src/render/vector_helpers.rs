@@ -1,6 +1,8 @@
 use super::helpers::Helpers;
+use super::int::Printed;
 use super::support::guarded;
-use vlk_ir::ir::{LaneOp, Operation};
+use vlk_ir::ir::{ExtendedOp, LaneOp, Operation, RoundedOperation, Rounding};
+use vlk_types::types::{Precision, type_of};
 mod aes;
 mod float_bits;
 mod rounded;
@@ -13,8 +15,8 @@ fn name(op: Operation) -> String {
     format!("vlk_{}", vlk_ir::ir::operation_name(op))
 }
 
-/// The name of the function for `op`, for a call of it.
-pub(super) fn called(op: Operation, helpers: &Helpers) -> String {
+/// The name of the function for `op`, which the output then defines.
+fn called(op: Operation, helpers: &Helpers) -> String {
     let name = name(op);
     if let Some(body) = definition(op) {
         helpers.called(&name, || body);
@@ -22,10 +24,63 @@ pub(super) fn called(op: Operation, helpers: &Helpers) -> String {
     name
 }
 
+/// What the function for an operation returns.
+enum Returned {
+    Float(Precision),
+    Integer { bits: u8, signed: bool },
+}
+
+impl Returned {
+    fn of(op: Operation) -> Self {
+        match op {
+            Operation::RoundExtended(precision)
+            | Operation::FloatExtreme { precision, .. }
+            | Operation::FloatScale(precision)
+            | Operation::ReciprocalStep { precision, .. } => Self::Float(precision),
+            Operation::Rounded { operation, .. } if let Some(precision) = operation.result() => {
+                Self::Float(precision)
+            }
+            Operation::Extended(ExtendedOp::ToInteger { bits, .. }) => {
+                Self::Integer { bits, signed: true }
+            }
+            Operation::Crc32 { .. } => Self::Integer {
+                bits: 32,
+                signed: false,
+            },
+            _ => Self::Integer {
+                bits: 64,
+                signed: false,
+            },
+        }
+    }
+}
+
+/// The name of the type the function for `op` returns.
+fn result(op: Operation) -> &'static str {
+    match Returned::of(op) {
+        Returned::Float(precision) => precision.name(),
+        Returned::Integer { bits, signed } => type_of(bits / 8, signed),
+    }
+}
+
+/// A call of the function for `op`.
+pub(super) fn call(op: Operation, arguments: &str, helpers: &Helpers) -> Printed {
+    let text = format!("{}({arguments})", called(op, helpers));
+    match Returned::of(op) {
+        Returned::Float(precision) => Printed::float(text, precision, 13),
+        Returned::Integer { bits, signed } => Printed::typed(text, bits, signed, 13),
+    }
+}
+
 fn definition(op: Operation) -> Option<String> {
     match op {
         Operation::Aes { round, high } => return Some(aes::definition(round, high)),
-        Operation::HalfToFloat(_) | Operation::FloatToHalf(_) => return float_bits::half(op),
+        Operation::HalfToFloat(_)
+        | Operation::FloatToHalf(_)
+        | Operation::Rounded {
+            operation: RoundedOperation::ToHalf(_),
+            ..
+        } => return float_bits::half(op),
         Operation::ExtendSignificand { .. }
         | Operation::ExtendTop(_)
         | Operation::RoundExtended(_) => {
@@ -36,16 +91,28 @@ fn definition(op: Operation) -> Option<String> {
         Operation::Rounded {
             operation,
             rounding,
-        } => return Some(rounded::definition(&name(op), operation, rounding)),
+        } => return Some(rounded::definition(op, operation, rounding)),
+        Operation::ReciprocalStep { .. } => return float_bits::step(op),
+        Operation::FloatScale(precision) => {
+            return Some(rounded::scale(&name(op), precision, Rounding::NearestEven));
+        }
         Operation::ReciprocalEstimate { .. } => return float_bits::estimate(op),
         _ => {}
     }
     if let Some(body) = table_definition(op) {
         return Some(guarded(&name(op), &body));
     }
-    let name = name(op);
+    let (name, result) = (name(op), result(op));
     let (bits, body) = match op {
         Operation::Lanes(LaneOp::Add, 64) => return None,
+        Operation::Lanes(lane @ (LaneOp::MulCarryless | LaneOp::MulHighCarryless), bits) => {
+            let (first, part) = if lane == LaneOp::MulCarryless {
+                (0, "x << j")
+            } else {
+                (1, "x >> (BITS - j)")
+            };
+            (bits, format!("    for (unsigned i = 0; i < 64; i += BITS) {{\n        uint64_t x = (a >> i) & mask, y = (b >> i) & mask, product = 0;\n        for (unsigned j = {first}; j < BITS; ++j) if ((y >> j) & 1) product ^= {part};\n        out |= (product & mask) << i;\n    }}\n"))
+        }
         Operation::Lanes(lane, bits) => {
             let value = lane_expression(lane, bits);
             (bits, format!("    for (unsigned i = 0; i < 64; i += BITS) {{\n        uint64_t x = (a >> i) & mask, y = (b >> i) & mask;\n        int64_t sx = (int{bits}_t)x, sy = (int{bits}_t)y;\n        int64_t high = (int64_t)(mask >> 1), low = -high - 1;\n        out |= (({value}) & mask) << i;\n    }}\n"))
@@ -85,7 +152,7 @@ fn definition(op: Operation) -> Option<String> {
     };
     let body = body.replace("BITS", &bits.to_string());
     let body = format!(
-        "static inline uint64_t {name}({parameters}) {{\n    const uint64_t mask = UINT64_MAX >> {};\n    uint64_t out = 0;\n{body}    return out;\n}}\n",
+        "static inline {result} {name}({parameters}) {{\n    const uint64_t mask = UINT64_MAX >> {};\n    uint64_t out = 0;\n{body}    return out;\n}}\n",
         64 - bits
     );
     Some(guarded(&name, &body))
@@ -94,7 +161,7 @@ fn definition(op: Operation) -> Option<String> {
 /// The definitions of the operations on more than two halves, or on a
 /// constant: permutes, lookups, GF(2) affine maps, compression and lane masks.
 fn table_definition(op: Operation) -> Option<String> {
-    let name = name(op);
+    let (name, result) = (name(op), result(op));
     let list = |prefix: &str, count: u8| {
         (0..count)
             .map(|index| format!("{prefix}{index}"))
@@ -111,7 +178,7 @@ fn table_definition(op: Operation) -> Option<String> {
         Operation::Permute { bits, tables } => {
             let count = u32::from(tables) * 64 / u32::from(bits);
             format!(
-                "static inline uint64_t {name}(uint64_t a, {}) {{\n    const uint64_t table[{tables}] = {{{}}};\n    uint64_t out = 0;\n    for (unsigned i = 0; i < 64; i += {bits}) {{\n        unsigned chosen = (unsigned)((a >> i) & {}) * {bits};\n        out |= ((table[chosen / 64] >> (chosen % 64)) & (UINT64_MAX >> {})) << i;\n    }}\n    return out;\n}}\n",
+                "static inline {result} {name}(uint64_t a, {}) {{\n    const uint64_t table[{tables}] = {{{}}};\n    uint64_t out = 0;\n    for (unsigned i = 0; i < 64; i += {bits}) {{\n        unsigned chosen = (unsigned)((a >> i) & {}) * {bits};\n        out |= ((table[chosen / 64] >> (chosen % 64)) & (UINT64_MAX >> {})) << i;\n    }}\n    return out;\n}}\n",
                 parameters("t", tables),
                 list("t", tables),
                 count - 1,
@@ -119,13 +186,13 @@ fn table_definition(op: Operation) -> Option<String> {
             )
         }
         Operation::Lookup { tables } => format!(
-            "static inline uint64_t {name}(uint64_t a, uint64_t outside, {}) {{\n    const uint64_t table[{tables}] = {{{}}};\n    uint64_t out = 0;\n    for (unsigned i = 0; i < 64; i += 8) {{\n        unsigned index = (a >> i) & 255;\n        uint64_t byte = index < {} ? table[index / 8] >> (index % 8 * 8) : outside >> i;\n        out |= (byte & 255) << i;\n    }}\n    return out;\n}}\n",
+            "static inline {result} {name}(uint64_t a, uint64_t outside, {}) {{\n    const uint64_t table[{tables}] = {{{}}};\n    uint64_t out = 0;\n    for (unsigned i = 0; i < 64; i += 8) {{\n        unsigned index = (a >> i) & 255;\n        uint64_t byte = index < {} ? table[index / 8] >> (index % 8 * 8) : outside >> i;\n        out |= (byte & 255) << i;\n    }}\n    return out;\n}}\n",
             parameters("t", tables),
             list("t", tables),
             8 * u32::from(tables)
         ),
         Operation::Gf2Affine(constant) => format!(
-            "static inline uint64_t {name}(uint64_t a, uint64_t m) {{\n    uint64_t out = 0;\n    for (unsigned i = 0; i < 64; i += 8) {{\n        uint64_t x = (a >> i) & 255, y = 0;\n        for (unsigned bit = 0; bit < 8; ++bit) y |= (uint64_t)(__builtin_popcountll((m >> (8 * (7 - bit))) & x) & 1) << bit;\n        out |= (y ^ {constant}) << i;\n    }}\n    return out;\n}}\n"
+            "static inline {result} {name}(uint64_t a, uint64_t m) {{\n    uint64_t out = 0;\n    for (unsigned i = 0; i < 64; i += 8) {{\n        uint64_t x = (a >> i) & 255, y = 0;\n        for (unsigned bit = 0; bit < 8; ++bit) y |= (uint64_t)(__builtin_popcountll((m >> (8 * (7 - bit))) & x) & 1) << bit;\n        out |= (y ^ {constant}) << i;\n    }}\n    return out;\n}}\n"
         ),
         Operation::Compress {
             bits,
@@ -144,7 +211,7 @@ fn table_definition(op: Operation) -> Option<String> {
                 ("count", "lane")
             };
             format!(
-                "static inline uint64_t {name}(uint64_t k, {}, uint64_t out) {{\n    const uint64_t source[{parts}] = {{{}}};\n    const uint64_t mask = UINT64_MAX >> {};\n    unsigned count = 0;\n    for (unsigned lane = 0; lane < {}; ++lane) {{\n        if (!((k >> lane) & 1)) continue;\n        if ({to} / {per_part} == {position}) {{\n            uint64_t value = (source[{from} / {per_part}] >> ({from} % {per_part} * {bits})) & mask;\n            unsigned place = {to} % {per_part} * {bits};\n            out = (out & ~(mask << place)) | (value << place);\n        }}\n        ++count;\n    }}\n    return out;\n}}\n",
+                "static inline {result} {name}(uint64_t k, {}, uint64_t out) {{\n    const uint64_t source[{parts}] = {{{}}};\n    const uint64_t mask = UINT64_MAX >> {};\n    unsigned count = 0;\n    for (unsigned lane = 0; lane < {}; ++lane) {{\n        if (!((k >> lane) & 1)) continue;\n        if ({to} / {per_part} == {position}) {{\n            uint64_t value = (source[{from} / {per_part}] >> ({from} % {per_part} * {bits})) & mask;\n            unsigned place = {to} % {per_part} * {bits};\n            out = (out & ~(mask << place)) | (value << place);\n        }}\n        ++count;\n    }}\n    return out;\n}}\n",
                 parameters("s", parts),
                 list("s", parts),
                 64 - bits,
@@ -158,7 +225,7 @@ fn table_definition(op: Operation) -> Option<String> {
                 ("low", "at")
             };
             format!(
-                "static inline uint64_t {name}(uint64_t a, uint64_t mask) {{\n    uint64_t out = 0;\n    unsigned low = 0;\n    for (unsigned at = 0; at < 64; ++at) {{\n        if ((mask >> at) & 1) {{\n            out |= ((a >> {from}) & 1) << {to};\n            ++low;\n        }}\n    }}\n    return out;\n}}\n"
+                "static inline {result} {name}(uint64_t a, uint64_t mask) {{\n    uint64_t out = 0;\n    unsigned low = 0;\n    for (unsigned at = 0; at < 64; ++at) {{\n        if ((mask >> at) & 1) {{\n            out |= ((a >> {from}) & 1) << {to};\n            ++low;\n        }}\n    }}\n    return out;\n}}\n"
             )
         }
         Operation::Crc32 { castagnoli, bits } => {
@@ -168,11 +235,11 @@ fn table_definition(op: Operation) -> Option<String> {
                 "0xedb88320"
             };
             format!(
-                "static inline uint32_t {name}(uint32_t crc, uint64_t value) {{\n    for (unsigned i = 0; i < {bits}; ++i) {{\n        uint32_t bit = (crc ^ (uint32_t)(value >> i)) & 1;\n        crc = crc >> 1 ^ (bit ? {polynomial} : 0);\n    }}\n    return crc;\n}}\n"
+                "static inline {result} {name}(uint32_t crc, uint64_t value) {{\n    for (unsigned i = 0; i < {bits}; ++i) {{\n        uint32_t bit = (crc ^ (uint32_t)(value >> i)) & 1;\n        crc = crc >> 1 ^ (bit ? {polynomial} : 0);\n    }}\n    return crc;\n}}\n"
             )
         }
         Operation::LaneMask(bits) => format!(
-            "static inline uint64_t {name}(uint64_t a) {{\n    uint64_t out = 0;\n    for (unsigned i = 0; i < {}; ++i) {{\n        if ((a >> i) & 1) out |= (UINT64_MAX >> {}) << (i * {bits});\n    }}\n    return out;\n}}\n",
+            "static inline {result} {name}(uint64_t a) {{\n    uint64_t out = 0;\n    for (unsigned i = 0; i < {}; ++i) {{\n        if ((a >> i) & 1) out |= (UINT64_MAX >> {}) << (i * {bits});\n    }}\n    return out;\n}}\n",
             64 / u32::from(bits),
             64 - bits
         ),
@@ -218,6 +285,9 @@ fn lane_expression(lane: LaneOp, bits: u8) -> &'static str {
         LaneOp::MulHighUnsigned if bits == 64 => "((unsigned __int128)x * y) >> BITS",
         LaneOp::MulHighSigned => "(sx * sy) >> BITS",
         LaneOp::MulHighUnsigned => "(x * y) >> BITS",
+        LaneOp::MulCarryless | LaneOp::MulHighCarryless => {
+            unreachable!("a product without carries takes a loop")
+        }
         LaneOp::PopCount => "__builtin_popcountll(x)",
         LaneOp::CountLeadingZeros => "x ? __builtin_clzll(x) - (64 - BITS) : BITS",
     }

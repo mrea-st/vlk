@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -40,7 +41,7 @@ pub(super) fn properties(program: &Program, addr: u64) -> (Convention, Option<u1
     };
     let scanned = facts
         .scans
-        .get_or((addr, size), || Some(flow(image, addr, size)?.scan()));
+        .get_or((addr, size), || Some(flow(program, addr, size)?.scan()));
     let Some(I386Scan { inputs, cleanup }) = scanned else {
         return (named.unwrap_or(Convention::Cdecl), None);
     };
@@ -582,18 +583,52 @@ fn sets_constant(instruction: &Instruction) -> bool {
     }
 }
 
-fn flow(image: &Image, addr: u64, size: u64) -> Option<Flow> {
+fn flow(program: &Program, addr: u64, size: u64) -> Option<Flow> {
+    let image = program.image();
     let bytes = image.read_vaddr(addr, size)?;
     Some(flow_in(
         bytes,
         addr,
         |site| image.relocations.get(&site).copied(),
-        |target| callee(image, target),
+        |target| callee(program, target),
+        |instructions| cases(image, instructions, &(addr..addr + size)),
     ))
 }
 
+/// The places in `code` that the jump tables `instructions` read from hold: as addresses,
+/// or as distances from the address position-independent code counts from.
+fn cases(image: &Image, instructions: &[Instruction], code: &Range<u64>) -> Vec<u64> {
+    let mut found = Vec::new();
+    let mut read = FxHashSet::default();
+    for instruction in instructions {
+        if instruction.memory_index() == Register::None || instruction.memory_index_scale() != 4 {
+            continue;
+        }
+        let counted_from = match instruction.memory_base() {
+            Register::None => Some(0),
+            _ => crate::lift::offset_table(image),
+        };
+        let Some(counted_from) = counted_from else {
+            continue;
+        };
+        let mut at = (counted_from as u32).wrapping_add(instruction.memory_displacement32());
+        // The rest of a table read before is known.
+        while read.insert((counted_from, at))
+            && let Some(bytes) = image.read_vaddr(u64::from(at), 4)
+            && let Ok(bytes) = bytes.try_into()
+            && let target = (counted_from as u32).wrapping_add(u32::from_le_bytes(bytes))
+            && code.contains(&u64::from(target))
+        {
+            found.push(u64::from(target));
+            at = at.wrapping_add(4);
+        }
+    }
+    found
+}
+
 /// What the code or the prototype of the function at `target` tells of a call of it.
-fn callee(image: &Image, target: u64) -> Callee {
+fn callee(program: &Program, target: u64) -> Callee {
+    let image = program.image();
     let Some(function) = image.functions.get(&target) else {
         return Callee::default();
     };
@@ -611,39 +646,33 @@ fn callee(image: &Image, target: u64) -> Callee {
                 .map(|removed| (1u64 << (removed / 4).min(63)) - 1),
         };
     }
-    let removed = function
-        .size
-        .and_then(|size| image.read_vaddr(target, size))
-        .and_then(|bytes| {
-            let mut removed = Decoder::with_ip(32, bytes, target, DecoderOptions::NONE)
-                .into_iter()
-                .filter(|instruction| instruction.flow_control() == FlowControl::Return)
-                .map(|instruction| popped(&instruction));
-            let first = removed.next()?;
-            removed.all(|next| next == first).then_some(first)
-        });
+    let removed = program.facts().i386.removed.get_or(target, || {
+        let bytes = image.read_vaddr(target, function.size?)?;
+        let code = Decoder::with_ip(32, bytes, target, DecoderOptions::NONE);
+        cleanup(code.into_iter())
+    });
     Callee {
         removed,
         words: None,
     }
 }
 
-/// The bytes of arguments a return removes.
-fn popped(instruction: &Instruction) -> u16 {
-    if instruction.op_count() == 0 {
-        0
-    } else {
-        instruction.immediate16()
-    }
+/// The bytes of arguments the returns among `code` remove, when they all agree.
+fn cleanup(code: impl Iterator<Item = Instruction>) -> Option<u16> {
+    let mut removed = code.filter_map(|instruction| crate::lift::x86_64::released(&instruction));
+    let first = removed.next()?;
+    removed.all(|next| next == first).then_some(first)
 }
 
 /// `relocated` gives the target a relocation tells for the branch at an
-/// address, `callee` what is known of a call of a function.
+/// address, `callee` what is known of a call of a function, `cases` where the indirect
+/// jumps among the instructions go.
 fn flow_in(
     bytes: &[u8],
     addr: u64,
     relocated: impl Fn(u64) -> Option<u64>,
     callee: impl Fn(u64) -> Callee,
+    cases: impl Fn(&[Instruction]) -> Vec<u64>,
 ) -> Flow {
     let instructions: Vec<_> = Decoder::with_ip(32, bytes, addr, DecoderOptions::NONE)
         .into_iter()
@@ -658,20 +687,16 @@ fn flow_in(
             .ok()
     };
     let mut factory = InstructionInfoFactory::new();
-    let mut accesses = Vec::with_capacity(instructions.len());
-    let mut conflicting = false;
-    for instruction in &instructions {
-        accesses.push(Access::of(instruction, &mut factory));
-        if instruction.flow_control() == FlowControl::Return {
-            let value = popped(instruction);
-            conflicting |= flow.cleanup.is_some_and(|previous| previous != value);
-            flow.cleanup = Some(value);
-        }
-    }
-    if conflicting {
-        flow.cleanup = None;
-    }
+    let accesses: Vec<Access> = instructions
+        .iter()
+        .map(|instruction| Access::of(instruction, &mut factory))
+        .collect();
+    flow.cleanup = cleanup(instructions.iter().copied());
 
+    let cases: BTreeSet<usize> = cases(&instructions)
+        .into_iter()
+        .filter_map(index_of)
+        .collect();
     let target = |instruction: &Instruction| {
         relocated(instruction.ip()).unwrap_or_else(|| instruction.near_branch_target())
     };
@@ -740,9 +765,7 @@ fn flow_in(
             instruction.flow_control(),
             FlowControl::UnconditionalBranch | FlowControl::ConditionalBranch
         );
-        let taken = branches
-            .then(|| index_of(instruction.near_branch_target()))
-            .flatten();
+        let taken = branches.then(|| index_of(target(instruction))).flatten();
         let falls_through = !matches!(
             instruction.flow_control(),
             FlowControl::Return
@@ -753,7 +776,11 @@ fn flow_in(
         let next = falls_through
             .then_some(index + 1)
             .filter(|next| *next < instructions.len());
-        for successor in taken.into_iter().chain(next) {
+        let chosen = (instruction.flow_control() == FlowControl::IndirectBranch)
+            .then(|| cases.iter().copied())
+            .into_iter()
+            .flatten();
+        for successor in taken.into_iter().chain(next).chain(chosen) {
             let merged = states[successor]
                 .as_ref()
                 .map_or_else(|| state.clone(), |known| known.merge(&state));
@@ -774,7 +801,7 @@ fn flow_in(
             || matches!(
                 instruction.flow_control(),
                 FlowControl::UnconditionalBranch | FlowControl::ConditionalBranch
-            ) && index_of(instruction.near_branch_target()).is_none();
+            ) && index_of(target(instruction)).is_none();
         if leaves {
             flow.calls.push(Site {
                 target: target(instruction),
@@ -808,7 +835,7 @@ fn register_inputs(program: &Program) -> FxHashMap<u64, I386Inputs> {
         .filter(|function| {
             !function.is_import_stub() && !image.fragments.contains_key(&function.addr)
         })
-        .filter_map(|function| Some((function.addr, flow(image, function.addr, function.size?)?)))
+        .filter_map(|function| Some((function.addr, flow(program, function.addr, function.size?)?)))
         .collect();
     let undecided = |addr| {
         image.entry != Some(addr)
@@ -829,7 +856,7 @@ fn register_inputs(program: &Program) -> FxHashMap<u64, I386Inputs> {
                     && !image.global_functions.contains(&addr)
             })
         },
-        |target| callee(image, target).words,
+        |target| callee(program, target).words,
         declared_registers(program),
     )
 }

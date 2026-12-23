@@ -109,7 +109,7 @@ impl Abi {
             // Wasm values are i32 or i64, each a value of its own.
             _ => 64,
         };
-        let pointer = u32::from(vlk::arch::pointer_bytes(isa)) * 8;
+        let pointer = u32::from(vlk::arch::pointer_bits(isa));
         let (stack, slot) = match isa {
             // The return address, and on Windows the four registers' home.
             Isa::X86_64 if windows => (8 + 32, 8),
@@ -703,7 +703,7 @@ fn defined_name(code: &str) -> &str {
         .expect("a name")
 }
 
-const HEADER: &str = "#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdio.h>\n#include <math.h>\n#include <string.h>\n#include <stdlib.h>\n";
+const HEADER: &str = "#include <stdint.h>\n#include <stddef.h>\n#include <stdio.h>\n#include <math.h>\n#include <string.h>\n#include <stdlib.h>\n";
 
 /// Every function of the table on every build of its source gives what the
 /// source says, for arguments placed as each target's calling convention
@@ -1146,32 +1146,18 @@ struct Program {
 /// Builds whose program does not do what the source does: its first function,
 /// the builds and the reason. One that comes right fails the test until it is
 /// taken out.
-const KNOWN: &[(&str, &[&str], &str)] = &[
-    (
-        "sum_varargs",
-        &[
-            "compilers/calls.gcc12.elf",
-            "compilers/calls.gcc14.elf",
-            "compilers/calls.gcc15.elf",
-            "metrics/calls.win64.O0.debug.dll",
-            "metrics/calls.win64.O2.debug.dll",
-            "powerpc64/calls.O2.elf",
-        ],
-        "the arguments are read through the machine's stack, not by va_arg",
-    ),
-    (
-        "sum_varargs",
-        &[
-            "mips64/calls.O2.nodebug.elf",
-            "mips64be/calls.O2.nodebug.elf",
-            "mips64r6/calls.O2.nodebug.elf",
-            "mips64r6be/calls.O2.nodebug.elf",
-            "powerpc64/calls.O2.nodebug.elf",
-            "riscv64/calls.O2.nodebug.elf",
-        ],
-        "without debug information the function is printed without `...`",
-    ),
-];
+const KNOWN: &[(&str, &[&str], &str)] = &[(
+    "sum_varargs",
+    &[
+        "mips64/calls.O2.nodebug.elf",
+        "mips64be/calls.O2.nodebug.elf",
+        "mips64r6/calls.O2.nodebug.elf",
+        "mips64r6be/calls.O2.nodebug.elf",
+        "powerpc64/calls.O2.nodebug.elf",
+        "riscv64/calls.O2.nodebug.elf",
+    ],
+    "without debug information the function is printed without `...`",
+)];
 
 const PROGRAMS: &[Program] = &[
     Program {
@@ -1281,7 +1267,7 @@ fn every_target_calls_as_the_source_does() {
             })
             .collect();
         let units: Vec<vlk::render::Unit> = binary
-            .decompile_program(&addresses, None)
+            .decompile_many(&addresses, None)
             .and_then(|results| results.into_iter().collect())
             .unwrap_or_else(|error| panic!("{}: {error}", fixture.display()));
         let mut text = String::from(HEADER);

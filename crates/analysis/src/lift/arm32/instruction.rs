@@ -16,6 +16,7 @@ pub(super) use text::Name;
 mod tests;
 
 const SP: u8 = 13;
+const LR: u8 = 14;
 const PC: u8 = 15;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -168,6 +169,16 @@ pub(in crate::lift) enum Barrier {
 pub(in crate::lift) struct Direction {
     pub up: bool,
     pub before: bool,
+}
+
+impl Direction {
+    /// How far from the base the first of the `bytes` transferred lies.
+    pub fn first(self, bytes: i64) -> i64 {
+        match (self.up, self.before) {
+            (true, before) => i64::from(before) * 4,
+            (false, before) => i64::from(!before) * 4 - bytes,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -608,8 +619,8 @@ fn change_state(enable: u32, mask: u8, mode: u8, changes: bool) -> Option<Op> {
 /// floating-point and vector registers, which A32 and T32 encode alike.
 fn coprocessor(word: u32, second: bool) -> Option<Op> {
     let number = register(word, 8);
-    // These two are the floating-point and vector registers.
-    if matches!(number, 10 | 11) {
+    // These are the floating-point and vector registers, and the extensions of both.
+    if matches!(number, 8..=11 | 13) {
         return None;
     }
     let load = bit(word, 20);

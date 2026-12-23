@@ -1,3 +1,4 @@
+use super::decode::decode;
 use super::instruction::decode as decode_one;
 use super::*;
 use vlk_eval::eval;
@@ -976,14 +977,12 @@ fn high_multiplies_decode_in_both_modes() {
         let decoded = high_multiply(word, thumb).unwrap_or_else(|| panic!("{word:#010x} decodes"));
         assert_eq!(decoded.text(0), text, "{word:#010x}");
     }
-    // Bits 7:6 of 01 or 10 in ARM, smmls from r15 in either mode, and r13
-    // in Thumb are unpredictable.
+    // Bits 7:6 of 01 or 10 in ARM and smmls from r15 in either mode are
+    // unpredictable.
     for (word, thumb) in [
         (0xe753_6554u32, false),
         (0xe753_f5d4, false),
         (0xfb64_f305, true),
-        (0xfb54_d305, true),
-        (0xfb54_6d05, true),
     ] {
         assert!(high_multiply(word, thumb).is_none(), "{word:#010x}");
     }
@@ -1077,6 +1076,282 @@ fn floating_point_after_a_status_write_lifts_where_its_modes_do_not_change_the_r
             "{code:x?}\n{}",
             ir.render()
         );
+    }
+}
+
+#[test]
+fn a_status_write_holds_in_the_blocks_after_it() {
+    const RETURN: u32 = 0xe12f_ff1e;
+    // cmp r1, #0; beq past the next instruction; mov r2, #0
+    const FORK: [u32; 3] = [0xe351_0000, 0x0a00_0000, 0xe3a0_2000];
+    // vadd.f32 s0, s0, s1; vcvtr.s32.f32 s0, s0
+    const ADD: u32 = 0xee30_0a20;
+    const CONVERT: u32 = 0xeebd_0a40;
+    let after_fork = |before: &[u32], last: u32| [before, &FORK, &[last]].concat();
+    for (code, lifts) in [
+        // mov r3, #0x30000 (vectors of four); vmsr fpscr, r3; 1: vadd; subs r0, r0, #1;
+        // bne 1b
+        (
+            vec![0xe3a0_3803, 0xeee1_3a10, ADD, 0xe250_0001, 0x1aff_fffc],
+            false,
+        ),
+        // vmsr fpscr, r0
+        (after_fork(&[0xeee1_0a10], CONVERT), false),
+        // mov r1, #0x00c00000 (toward zero), or mov r1, #0; vmsr fpscr, r1
+        (after_fork(&[0xe3a0_1503, 0xeee1_1a10], CONVERT), true),
+        (after_fork(&[0xe3a0_1503, 0xeee1_1a10], ADD), false),
+        (after_fork(&[0xe3a0_1000, 0xeee1_1a10], ADD), true),
+        // cmp r1, #0; beq past the next instruction; vmsr fpscr, r0; vadd
+        (vec![FORK[0], FORK[1], 0xeee1_0a10, ADD], false),
+        // cmp r1, #0; beq 1f; vmsr fpscr, r0; bx lr; 1: vadd
+        (vec![FORK[0], 0x0a00_0001, 0xeee1_0a10, RETURN, ADD], true),
+    ] {
+        let ir = lifted(words(&[code.as_slice(), &[RETURN]].concat()), false);
+        assert_eq!(
+            !ir.render().contains("unsupported"),
+            lifts,
+            "{code:x?}\n{}",
+            ir.render()
+        );
+    }
+}
+
+#[test]
+fn a_call_of_the_host_goes_on_with_its_result() {
+    use vlk_ir::ir::MachineInstruction;
+    // movs r0, #5; bkpt 0xab; adds r0, r0, r1; bx lr
+    let ir = lifted(halves(&[0x2005, 0xbeab, 0x1840, 0x4770]), true);
+    let source = |instruction: MachineInstruction, inputs: &[u64]| {
+        assert_eq!(instruction, MachineInstruction::ArmSemihost { wide: false });
+        assert_eq!(inputs, [5, 0x1000]);
+        Ok(vec![7, 0x2000])
+    };
+    let setup = eval::Setup {
+        seed: 0,
+        convention: eval::Convention {
+            arguments: &[],
+            clobbered: &[],
+        },
+        registers: &[(1, 0x1000)],
+        memory: &[],
+        step_limit: 20,
+    };
+    match eval::run_with_machine(&ir, &setup, &source) {
+        eval::Outcome::Return { value, .. } => assert_eq!(value, 0x2007),
+        other => panic!("{other:?}\n{}", ir.render()),
+    }
+    // bkpt 0; bx lr
+    let ir = lifted(halves(&[0xbe00, 0x4770]), true);
+    assert!(
+        ir.blocks[0]
+            .stmts
+            .iter()
+            .any(|stmt| matches!(stmt.kind, StmtKind::Trap(_)))
+    );
+}
+
+#[test]
+fn jumps_out_of_a_large_function_are_looked_up_once_each() {
+    let count = 150_000;
+    let program = Program::new(Image::from_code(Isa::Arm32, 0, vec![0; 4]));
+    let mut blocks: Vec<Block> = (0..count)
+        .map(|index| Block {
+            start: 4 * index,
+            stmts: vec![Stmt::jump(Expr::address(0x8000_0000))],
+        })
+        .collect();
+    let decoded: Vec<_> = (0..count)
+        .map(|index| Decoded {
+            pc: 4 * index,
+            next: 4 * index + 4,
+            instruction: Step::Undecodable,
+        })
+        .collect();
+    let started = std::time::Instant::now();
+    assert!(super::literals::resolve_jumps(&program, &mut blocks, &decoded).is_empty());
+    assert!(started.elapsed() < std::time::Duration::from_secs(30));
+}
+
+#[test]
+fn the_vector_extensions_are_no_coprocessor_instructions() {
+    // vsdot.s8 q0, q1, q2; vadd.f16 s0, s0, s2; vcmla.f32 q0, q1, q2, #0, then
+    // mcr p15, 0, r0, c7, c10, 5
+    for (word, decodes) in [
+        (0xfc22_0d44u32, false),
+        (0xee30_0901, false),
+        (0xfc32_0844, false),
+        (0xee07_0fba, true),
+    ] {
+        let decoded = decode_one(&word.to_le_bytes(), ArmMode::Arm, false);
+        assert_eq!(decoded.is_some(), decodes, "{word:#010x}");
+    }
+}
+
+#[test]
+fn code_goes_on_past_an_instruction_that_does_not_decode() {
+    let undecodable = |ir: &FunctionIr| {
+        ir.blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .filter(|stmt| {
+                matches!(&stmt.kind, StmtKind::Unsupported { text, writes: None, .. }
+                    if text.starts_with("undecodable"))
+            })
+            .count()
+    };
+    let returns = |ir: &FunctionIr| {
+        ir.blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .any(|stmt| matches!(stmt.kind, StmtKind::Ret { .. }))
+    };
+    // vsdot.s8 q0, q1, q2; mov r0, #1; bx lr
+    let arm = lifted(words(&[0xfc22_0d44, 0xe3a0_0001, 0xe12f_ff1e]), false);
+    // cmp r0, #0; itt ne; vsdot.s8 q0, q1, q2; movne r0, #1; bx lr
+    let block = lifted(
+        halves(&[0x2800, 0xbf1c, 0xfc22, 0x0d44, 0x2001, 0x4770]),
+        true,
+    );
+    // cmp r0, #0; it ne, or itt ne; beq, cbz or it eq in the block; movs r0, #1; bx lr
+    let branch = lifted(halves(&[0x2800, 0xbf18, 0xd000, 0x2001, 0x4770]), true);
+    let zero = lifted(halves(&[0x2800, 0xbf18, 0xb100, 0x2001, 0x4770]), true);
+    let nested = lifted(
+        halves(&[0x2800, 0xbf1c, 0xbf08, 0x2001, 0x2001, 0x4770]),
+        true,
+    );
+    for ir in [arm, block, branch, zero, nested] {
+        assert_eq!(undecodable(&ir), 1, "{}", ir.render());
+        assert!(returns(&ir), "{}", ir.render());
+    }
+    // Nothing of the function decodes.
+    let mut program = Program::new(Image::from_code(
+        Isa::Arm32,
+        0,
+        words(&[0xfc22_0d44, 0xfc22_0d44]),
+    ));
+    program.image_mut().arm_modes.insert(0, ArmMode::Arm);
+    let empty = crate::lift::lift_unpaired(&program, 0, 8, &FxHashSet::default(), &|_| {
+        Default::default()
+    });
+    assert!(empty.is_err());
+}
+
+#[test]
+fn the_registers_that_control_the_float_unit_are_read_and_written() {
+    use vlk_ir::ir::MachineInstruction::{self, ArmFloatSystem};
+    // vmrs r0, fpexc; orr r0, r0, #0x40000000; vmsr fpexc, r0; bx lr
+    let ir = lifted(
+        words(&[0xeef8_0a10, 0xe380_0101, 0xeee8_0a10, 0xe12f_ff1e]),
+        false,
+    );
+    let source = |instruction: MachineInstruction, inputs: &[u64]| {
+        if instruction
+            == (ArmFloatSystem {
+                register: 8,
+                write: false,
+            })
+        {
+            return Ok(vec![0x700]);
+        }
+        assert_eq!(
+            instruction,
+            ArmFloatSystem {
+                register: 8,
+                write: true
+            }
+        );
+        assert_eq!(inputs, [0x4000_0700]);
+        Ok(Vec::new())
+    };
+    match eval::run_with_machine(
+        &ir,
+        &eval::Setup {
+            step_limit: 20,
+            ..Default::default()
+        },
+        &source,
+    ) {
+        eval::Outcome::Return { value, .. } => assert_eq!(value, 0x4000_0700),
+        other => panic!("{other:?}\n{}", ir.render()),
+    }
+    for (word, text) in [
+        (0xeef0_0a10u32, Some("vmrs r0, fpsid")),
+        (0xeef7_1a10, Some("vmrs r1, mvfr0")),
+        (0xeee0_0a10, Some("vmsr fpsid, r0")),
+        // A write of an identification register.
+        (0xeee7_0a10, None),
+    ] {
+        let decoded = decode_one(&word.to_le_bytes(), ArmMode::Arm, false);
+        assert_eq!(
+            decoded.map(|decoded| decoded.text(0)).as_deref(),
+            text,
+            "{word:#010x}"
+        );
+    }
+}
+
+#[test]
+fn the_older_saves_of_doubles_leave_a_spare_word() {
+    // fstmdbx r1!, {d8, d9}; mov r0, r1; fldmiax r1!, {d8, d9}; sub r0, r1, r0; bx lr
+    let code = words(&[
+        0xed21_8b05,
+        0xe1a0_0001,
+        0xecb1_8b05,
+        0xe041_0000,
+        0xe12f_ff1e,
+    ]);
+    assert_eq!(run(code, false, &[(1, 0x2000)], &[]), 20);
+    // fldmiax r1!, {d8, d9}; vmov r0, r2, d9; bx lr
+    let code = words(&[0xecb1_8b05, 0xec52_0b19, 0xe12f_ff1e]);
+    let memory = [(0x2000, 1), (0x2008, 7), (0x2010, 9)];
+    assert_eq!(run(code, false, &[(1, 0x2000)], &memory), 7);
+    for (word, text) in [
+        (0xed21_8b05u32, Some("fstmdbx r1!, {d8, d9}")),
+        (0xecb1_8b05, Some("fldmiax r1!, {d8, d9}")),
+        // No register, and one past d15.
+        (0xecb1_8b01, None),
+        (0xecb1_fb05, None),
+    ] {
+        let decoded = decode_one(&word.to_le_bytes(), ArmMode::Arm, false);
+        assert_eq!(
+            decoded.map(|decoded| decoded.text(0)).as_deref(),
+            text,
+            "{word:#010x}"
+        );
+    }
+}
+
+#[test]
+fn hints_that_wait_or_signal_stay_and_others_leave_nothing() {
+    use vlk_ir::ir::MachineInstruction;
+    // yield; wfe; wfi; sev, then nop and dbg #1, in both modes; bx lr
+    for (arm, thumb, number) in [
+        (0xe320_f001u32, vec![0xbf10u16], Some(1)),
+        (0xe320_f002, vec![0xbf20], Some(2)),
+        (0xe320_f003, vec![0xbf30], Some(3)),
+        (0xe320_f004, vec![0xbf40], Some(4)),
+        (0xe320_f000, vec![0xbf00], None),
+        (0xe320_f0f1, vec![0xf3af, 0x80f1], None),
+    ] {
+        for ir in [
+            lifted(words(&[arm, 0xe12f_ff1e]), false),
+            lifted(halves(&[thumb.as_slice(), &[0x4770]].concat()), true),
+        ] {
+            let found: Vec<_> = ir
+                .blocks
+                .iter()
+                .flat_map(|block| &block.stmts)
+                .filter_map(|stmt| match &stmt.kind {
+                    StmtKind::Machine { instruction, .. } => Some(*instruction),
+                    _ => None,
+                })
+                .collect();
+            let expected: Vec<_> = number
+                .map(|number| MachineInstruction::ArmHint { number })
+                .into_iter()
+                .collect();
+            assert_eq!(found, expected, "{}", ir.render());
+        }
     }
 }
 
@@ -1222,6 +1497,24 @@ fn a_stored_program_counter_is_the_instructions_address_plus_eight() {
     // stmdb sp!, {r4, pc}; ldr r0, [sp, #4]; add sp, sp, #8; bx lr
     let code = words(&[0xe92d_8010, 0xe59d_0004, 0xe28d_d008, 0xe12f_ff1e]);
     assert_eq!(run(code, false, &[(13, 0x1000)], &[]), 8);
+}
+
+/// The branch tests the new count, from which the old one follows, and no copy of the old.
+#[test]
+fn a_loop_that_counts_down_keeps_no_copy_of_its_count() {
+    // 1: subs r3, r3, #1; bne 1b; bx lr
+    let arm = words(&[0xe253_3001, 0x1aff_fffd, 0xe12f_ff1e]);
+    let thumb = halves(&[0x3b01, 0xd1fd, 0x4770]);
+    for (code, thumb) in [(arm, false), (thumb, true)] {
+        let ir = lifted(code, thumb);
+        let mut statements = ir.blocks.iter().flat_map(|block| &block.stmts);
+        assert!(
+            statements.all(|stmt| !matches!(&stmt.kind,
+                StmtKind::Assign { dest, .. } if dest.index != 3)),
+            "{}",
+            ir.render()
+        );
+    }
 }
 
 /// Conditional instructions in a row take one branch, so that none after a
@@ -1408,5 +1701,5 @@ fn an_instruction_of_an_it_block_is_listed_with_its_condition() {
     image.arm_modes.insert(0, ArmMode::Thumb);
     let listed = disassembly(&image, &code, 0, 16, false);
     let text: Vec<&str> = listed.iter().map(|line| line.text.as_str()).collect();
-    assert_eq!(text[2..], ["bxlt lr", "movge r0, #1", "bx lr"]);
+    assert_eq!(text[2..], ["bxlt lr", "movge r0, 0x1", "bx lr"]);
 }

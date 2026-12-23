@@ -37,21 +37,12 @@ pub(super) fn split_shared_calls(
     while index < blocks.len() {
         let shared = &blocks[index];
         let ends = matches!(
-            shared.stmts.last(),
+            shared.stmts.last().map(|stmt| &stmt.kind),
             Some(
-                Stmt {
-                    kind: StmtKind::Br { .. },
-                    ..
-                } | Stmt {
-                    kind: StmtKind::Ret { .. },
-                    ..
-                } | Stmt {
-                    kind: StmtKind::Trap(_),
-                    ..
-                } | Stmt {
-                    kind: StmtKind::ExceptionReturn,
-                    ..
-                }
+                StmtKind::Br { .. }
+                    | StmtKind::Ret { .. }
+                    | StmtKind::Trap(_)
+                    | StmtKind::ExceptionReturn
             )
         );
         // The first call of the block whose format the block does not set.
@@ -95,30 +86,7 @@ pub(super) fn split_shared_calls(
             stmts.pop();
             stmts.extend(copied.iter().cloned());
         }
-        let falls_in = !matches!(
-            blocks[index - 1].stmts.last(),
-            Some(
-                Stmt {
-                    kind: StmtKind::Br { .. },
-                    ..
-                } | Stmt {
-                    kind: StmtKind::Ret { .. },
-                    ..
-                } | Stmt {
-                    kind: StmtKind::Trap(_),
-                    ..
-                } | Stmt {
-                    kind: StmtKind::ExceptionReturn,
-                    ..
-                } | Stmt {
-                    kind: StmtKind::BrIndirect { .. },
-                    ..
-                } | Stmt {
-                    kind: StmtKind::Switch { .. },
-                    ..
-                }
-            )
-        );
+        let falls_in = vlk_ir::ir::cfg::runs_on(blocks[index - 1].stmts.last());
         let reached = falls_in
             || kept.contains(&start)
             || blocks.iter().any(|block| {

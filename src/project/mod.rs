@@ -11,10 +11,10 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, ProjectError, Result};
 
 pub use storage::{load, member_path, path, update};
-pub(crate) use storage::{load_at, update_cached};
+pub(crate) use storage::{load_at, passed_over, update_cached};
 pub(crate) use types::Layout;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 /// A stable annotation selector independent of printed names.
 pub enum Target {
@@ -53,7 +53,7 @@ pub enum Target {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Storage {
     Register {
@@ -157,11 +157,9 @@ impl Project {
                 format!("unsupported project version {}", self.version),
             ));
         }
-        for (index, entry) in self.annotations.iter().enumerate() {
-            if self.annotations[..index]
-                .iter()
-                .any(|other| other.target == entry.target)
-            {
+        let mut targets = rustc_hash::FxHashSet::default();
+        for entry in &self.annotations {
+            if !targets.insert(&entry.target) {
                 return Err(error(
                     "duplicate_target",
                     format!("duplicate target {:?}", entry.target),

@@ -1,5 +1,5 @@
-//! The integer registers Go's register ABI assigns a function's results, from
-//! the results its debug information lists.
+//! The registers Go's register ABI assigns a function's results, from the results its
+//! debug information lists.
 
 use gimli::{AttributeValue, EndianSlice, RunTimeEndian, UnitOffset};
 use rustc_hash::FxHashMap;
@@ -7,15 +7,15 @@ use rustc_hash::FxHashMap;
 use super::Types;
 use crate::loader::Image;
 use vlk_base::target::Isa;
+use vlk_types::types::Precision;
 
 type Reader<'a> = EndianSlice<'a, RunTimeEndian>;
 
-/// How many integer registers the results of the Go function at `addr`
-/// fill, where its debug information describes the function, which lists
+/// The registers the results of the Go function at `addr` fill, where its debug information describes the function, which lists
 /// every parameter and result, and the type of each result is known. A
 /// result that does not fit the registers left goes on the stack whole, and
 /// the later ones may still take registers.
-pub fn result_registers(image: &Image, addr: u64) -> Option<usize> {
+pub fn result_registers(image: &Image, addr: u64) -> Option<&Filled> {
     if !image.go_code(addr) {
         return None;
     }
@@ -24,20 +24,13 @@ pub fn result_registers(image: &Image, addr: u64) -> Option<usize> {
         .results
         .get_or_init(|| read(image))
         .get(&addr)
-        .copied()
 }
 
-fn read(image: &Image) -> FxHashMap<u64, usize> {
+fn read(image: &Image) -> FxHashMap<u64, Filled> {
     let mut found = FxHashMap::default();
     let limits = match image.isa {
-        Isa::X86_64 => Words {
-            integers: 9,
-            floats: 15,
-        },
-        Isa::AArch64 => Words {
-            integers: 16,
-            floats: 16,
-        },
+        Isa::X86_64 => (9, 15),
+        Isa::AArch64 => (16, 16),
         _ => return found,
     };
     let dwarf = super::load(image);
@@ -73,11 +66,16 @@ fn read(image: &Image) -> FxHashMap<u64, usize> {
     found
 }
 
-/// The integer registers the results the subprogram at `listing` lists fill.
-fn results(units: &[Types<'_>], index: usize, listing: UnitOffset, limits: Words) -> Option<usize> {
+/// The registers the results the subprogram at `listing` lists fill, no more than the
+/// integer and the float ones of `limits`.
+fn results(
+    units: &[Types<'_>],
+    index: usize,
+    listing: UnitOffset,
+    limits: (usize, usize),
+) -> Option<Filled> {
     let unit = &units[index];
-    let mut left = limits;
-    let mut used = 0;
+    let mut used = Filled::default();
     for entry in &unit.children(listing).ok()? {
         if entry.tag() != gimli::DW_TAG_formal_parameter
             || entry.attr_value(gimli::DW_AT_variable_parameter) != Some(AttributeValue::Flag(true))
@@ -88,10 +86,10 @@ fn results(units: &[Types<'_>], index: usize, listing: UnitOffset, limits: Words
         let Some(words) = words(units, at, ty, 0)? else {
             continue;
         };
-        if words.integers <= left.integers && words.floats <= left.floats {
-            left.integers -= words.integers;
-            left.floats -= words.floats;
-            used += words.integers;
+        if used.integers + words.integers <= limits.0
+            && used.floats.len() + words.floats.len() <= limits.1
+        {
+            used.add(words);
         }
     }
     Some(used)
@@ -116,11 +114,23 @@ fn referenced(
     }
 }
 
-/// The registers a value fills.
-#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
-struct Words {
-    integers: usize,
-    floats: usize,
+/// The registers values fill: so many integer ones, and a float one for each precision.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct Filled {
+    pub integers: usize,
+    pub floats: Vec<Precision>,
+}
+
+impl Filled {
+    const INTEGER: Self = Self {
+        integers: 1,
+        floats: Vec::new(),
+    };
+
+    fn add(&mut self, other: Self) {
+        self.integers += other.integers;
+        self.floats.extend(other.floats);
+    }
 }
 
 /// The registers a value of the type at `offset` fills: nothing inside
@@ -131,7 +141,7 @@ fn words(
     index: usize,
     offset: UnitOffset,
     depth: u8,
-) -> Option<Option<Words>> {
+) -> Option<Option<Filled>> {
     if depth > 16 {
         return None;
     }
@@ -147,40 +157,39 @@ fn words(
             let (at, inner) = inner()?;
             words(units, at, inner, depth + 1)
         }
-        gimli::DW_TAG_pointer_type => Some(Some(Words {
-            integers: 1,
-            floats: 0,
-        })),
+        gimli::DW_TAG_pointer_type => Some(Some(Filled::INTEGER)),
         gimli::DW_TAG_base_type => {
             let size = entry.attr_value(gimli::DW_AT_byte_size)?.udata_value()?;
             let Some(AttributeValue::Encoding(encoding)) = entry.attr_value(gimli::DW_AT_encoding)
             else {
                 return None;
             };
+            let floats = |count: usize| {
+                let precision = match size / count as u64 {
+                    4 => Precision::Single,
+                    8 => Precision::Double,
+                    _ => return None,
+                };
+                Some(Filled {
+                    integers: 0,
+                    floats: vec![precision; count],
+                })
+            };
             Some(Some(match encoding {
-                _ if size == 0 => Words::default(),
-                gimli::DW_ATE_float => Words {
-                    integers: 0,
-                    floats: 1,
-                },
-                gimli::DW_ATE_complex_float => Words {
-                    integers: 0,
-                    floats: 2,
-                },
+                _ if size == 0 => Filled::default(),
+                gimli::DW_ATE_float => floats(1)?,
+                gimli::DW_ATE_complex_float => floats(2)?,
                 gimli::DW_ATE_boolean
                 | gimli::DW_ATE_signed
                 | gimli::DW_ATE_unsigned
                 | gimli::DW_ATE_signed_char
                 | gimli::DW_ATE_unsigned_char
-                | gimli::DW_ATE_address => Words {
-                    integers: 1,
-                    floats: 0,
-                },
+                | gimli::DW_ATE_address => Filled::INTEGER,
                 _ => return None,
             }))
         }
         gimli::DW_TAG_structure_type => {
-            let mut total = Words::default();
+            let mut total = Filled::default();
             for member in &unit.children(offset).ok()? {
                 if member.tag() != gimli::DW_TAG_member {
                     continue;
@@ -189,8 +198,7 @@ fn words(
                 let Some(words) = words(units, at, ty, depth + 1)? else {
                     return Some(None);
                 };
-                total.integers += words.integers;
-                total.floats += words.floats;
+                total.add(words);
             }
             Some(Some(total))
         }
@@ -206,7 +214,7 @@ fn words(
                 _ => return None,
             };
             match count {
-                0 => Some(Some(Words::default())),
+                0 => Some(Some(Filled::default())),
                 1 => {
                     let (at, inner) = inner()?;
                     words(units, at, inner, depth + 1)

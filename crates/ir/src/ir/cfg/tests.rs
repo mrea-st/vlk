@@ -390,6 +390,23 @@ fn live_registers_flow_back_through_writes_calls_and_opaque_blocks() {
 }
 
 #[test]
+fn an_unmodeled_instruction_reads_what_the_statements_before_it_left() {
+    let set = |value| Stmt::assign(crate::ir::RegRef::new(1, 64), Expr::number(value));
+    let ir = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![set(1), Stmt::unsupported("opaque"), set(2), ret()],
+    );
+    let liveness = super::Liveness::of(&ir);
+    let stmts = &ir.blocks[0].stmts;
+    let mut live = liveness.at_end(0);
+    for (position, stmt) in stmts.iter().enumerate().skip(1).rev() {
+        live.before(position, stmt);
+    }
+    assert!(live.contains(1));
+    assert!(liveness.read_after(0, stmts, 1, 1));
+}
+
+#[test]
 fn a_landing_pad_reads_what_the_call_found() {
     let assign = |value: u64| {
         Stmt::assign(
@@ -433,7 +450,13 @@ fn jumps_are_followed_to_their_end_and_a_circle_of_them_stays() {
         stmts: vec![Stmt::branch(target)],
     };
     let mut blocks: Vec<Block> = (0..20).map(|start| jump(start, start + 1)).collect();
-    blocks.extend([jump(20, 40), jump(30, 31), jump(31, 32), jump(32, 30)]);
+    blocks.extend([
+        jump(20, 40),
+        jump(29, 31),
+        jump(30, 31),
+        jump(31, 32),
+        jump(32, 30),
+    ]);
     blocks.push(Block {
         start: 40,
         stmts: Vec::new(),
@@ -442,23 +465,24 @@ fn jumps_are_followed_to_their_end_and_a_circle_of_them_stays() {
         start: 50,
         stmts: vec![Stmt::jump(Expr::reg(0, 64))],
     });
-    let index = super::index(&blocks);
+    let ends = super::JumpEnds::new(&blocks, &super::index(&blocks));
     for (start, end) in [
         (0, 50),
         (19, 50),
         (40, 50),
         (50, 50),
+        (29, 31),
         (30, 30),
         (31, 31),
         (32, 32),
         (99, 99),
     ] {
-        assert_eq!(super::end_of_jumps(&blocks, &index, start), end);
+        assert_eq!(ends.of(start), end);
     }
 }
 
 #[test]
-fn an_open_graph_leads_from_a_jump_to_anywhere_to_every_block() {
+fn an_open_graph_leads_from_a_jump_through_one_block_to_every_other() {
     let blocks = vec![
         Block {
             start: 0,
@@ -474,8 +498,9 @@ fn an_open_graph_leads_from_a_jump_to_anywhere_to_every_block() {
         },
     ];
     let cfg = Cfg::open(&blocks, &[]);
-    assert_eq!(cfg.successors, [vec![2], vec![], vec![0, 1, 2]]);
-    assert_eq!(cfg.predecessors, [vec![2], vec![2], vec![0, 2]]);
+    assert_eq!(cfg.anywhere, Some(3));
+    assert_eq!(cfg.successors, [vec![2], vec![], vec![3], vec![0, 1, 2]]);
+    assert_eq!(cfg.predecessors, [vec![3], vec![3], vec![0, 3], vec![2]]);
 
     // An unwinding call leaves before what follows it has run.
     let call = Stmt::unsupported("may unwind").with_origin(Some(0));
@@ -486,10 +511,27 @@ fn an_open_graph_leads_from_a_jump_to_anywhere_to_every_block() {
     let cfg = Cfg::open(&blocks, &[(0x100, vec![(0, 4)])]);
     assert_eq!(
         cfg.unwinds,
-        [[super::Unwind {
-            position: 0,
-            pad: 0
-        }]]
+        [
+            vec![super::Unwind {
+                position: 0,
+                pad: 1
+            }],
+            Vec::new()
+        ]
     );
     assert!(cfg.branches(0).is_empty());
+}
+
+#[test]
+fn an_open_graph_grows_with_the_jumps_and_not_with_their_square() {
+    let blocks: Vec<Block> = (0..100)
+        .map(|start| Block {
+            start,
+            stmts: vec![Stmt::jump(Expr::reg(1, 64))],
+        })
+        .collect();
+    let cfg = Cfg::open(&blocks, &[]);
+    let edges: usize = cfg.successors.iter().map(Vec::len).sum();
+    assert_eq!(edges, 200);
+    assert!(cfg.reached().iter().all(|reached| *reached));
 }

@@ -4,6 +4,7 @@ use super::{
     Layout, address, character, field, indirect_result_argument_offset, int_result, set_field,
 };
 use crate::eval::domain::Domain;
+use crate::eval::library;
 use vlk_ir::ir::{BinOp, Cond};
 
 /// How parameters give characters.
@@ -116,19 +117,6 @@ fn compare<D: Domain>(
         difference.signum()
     };
     Ok(domain.constant(u64::from(difference as u32)))
-}
-
-pub(super) fn text<D: Domain>(domain: &mut D, pointer: u64) -> Result<Vec<D::Value>, D::Error> {
-    let mut bytes = Vec::new();
-    for offset in 0..domain.bound() {
-        let location = address(domain, pointer, offset as u64)?;
-        let byte = domain.load(location, 1)?;
-        if domain.equal(&byte, 0)? {
-            return Ok(bytes);
-        }
-        bytes.push(byte);
-    }
-    Err(domain.error("C++ string exceeds model bound"))
 }
 
 fn object_layout<D: Domain>(domain: &D, layout: Layout) -> Layout {
@@ -409,7 +397,7 @@ fn characters<D: Domain>(
     }
     let first = domain.argument(index)?;
     match kind {
-        Characters::Text => text(domain, first),
+        Characters::Text => library::strings::string(domain, first, None),
         Characters::Counted => {
             let count = domain.argument(index + 1)?;
             let count = bounded(domain, count)?;

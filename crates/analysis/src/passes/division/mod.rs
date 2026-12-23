@@ -16,6 +16,7 @@ use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::visit::{children, children_mut};
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 
+use crate::passes::copies::expr_size;
 use crate::passes::frame::MayBeVolatile;
 use crate::ssa::Ssa;
 use form::Found;
@@ -431,7 +432,7 @@ impl<'a> Rewrite<'a> {
             && !self.found_within(expr, node)
         {
             divisions.push((place, at, *division, written));
-            *part += size(expr);
+            *part += expr_size(expr);
             return;
         }
         *part += 1;
@@ -627,10 +628,6 @@ fn numbered<'e>(expr: &'e Expr, part: &mut usize) -> Option<&'e Expr> {
         .find_map(|child| numbered(child, part))
 }
 
-fn size(expr: &Expr) -> usize {
-    1 + children(expr).into_iter().map(size).sum::<usize>()
-}
-
 /// What `written` says of the dividend, for a reader of its low `read` bits.
 fn expression(dividend: &Expr, division: &Division, written: &Written, read: u32) -> Expr {
     let divisor = i128::from(division.divisor);
@@ -756,7 +753,7 @@ fn replace_parts(
 ) {
     let at = *part;
     if let Some(replacement) = replace(at) {
-        *part += size(expr);
+        *part += expr_size(expr);
         *expr = replacement;
         return;
     }

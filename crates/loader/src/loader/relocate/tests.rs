@@ -450,7 +450,7 @@ fn dynamic_relocations_fill_words_in_the_byte_order_of_the_file() {
         let mut relocated = std::borrow::Cow::Borrowed(bytes.as_slice());
         super::apply_dynamic(&file, &mut relocated);
         let word = if wide { 8 } else { 4 };
-        let read = |at| super::read_field(&relocated, at, word, big).unwrap();
+        let read = |at| super::field(&relocated, at, word, !big).unwrap();
         [read(0x200), read(0x200 + word)]
     };
     // PowerPC64: an address and a slot, then a relative word.
@@ -708,6 +708,27 @@ fn the_parts_of_an_address_are_listed_and_those_of_a_distance_are_not() {
         &[(0, elf::R_MIPS_HI16, true), (4, elf::R_MIPS_LO16, true)],
     );
     assert_eq!(mips, [0, 4]);
+    // lui v0, %highest(own); daddiu v0, v0, %higher(own); lui v1, %hi(own);
+    // daddiu v1, v1, %lo(own); jr ra; nop
+    let mips64 = addresses(
+        Architecture::Mips64,
+        Endianness::Big,
+        &[
+            0x3c02_0000,
+            0x6442_0000,
+            0x3c03_0000,
+            0x6463_0000,
+            0x03e0_0008,
+            0,
+        ],
+        &[
+            (0, elf::R_MIPS_HIGHEST, true),
+            (4, elf::R_MIPS_HIGHER, true),
+            (8, elf::R_MIPS_HI16, true),
+            (12, elf::R_MIPS_LO16, true),
+        ],
+    );
+    assert_eq!(mips64, [0, 4, 8, 12]);
     // lui a0, %hi(own); lui a1, %tprel_hi(own); ret
     let riscv = addresses(
         Architecture::Riscv64,
@@ -719,4 +740,101 @@ fn the_parts_of_an_address_are_listed_and_those_of_a_distance_are_not() {
         ],
     );
     assert_eq!(riscv, [0]);
+}
+
+#[test]
+fn an_operand_after_a_byte_like_the_opcode_of_a_call_holds_an_address() {
+    // sub ecx, offset other; ret
+    let bytes = object_file(
+        object::BinaryFormat::Elf,
+        object::Architecture::I386,
+        object::Endianness::Little,
+        &[0x0000_e981, 0x90c3_0000],
+        &[(
+            2,
+            object::RelocationFlags::Elf {
+                r_type: elf::R_386_32,
+            },
+            false,
+        )],
+    );
+    let image = loaded(&bytes, "operand");
+    let field = crate::loader::named(&image, "own").addr + 2;
+    let place = image.relocated.addresses[&field];
+    assert_ne!(place, 0);
+    assert_eq!(
+        crate::loader::image_reads::word(&image, field, 4),
+        Some(place)
+    );
+    assert!(image.relocations.is_empty());
+}
+
+#[test]
+fn a_call_of_an_indirect_function_does_not_reach_its_resolver() {
+    use object::write::{Object, Relocation, StandardSection, Symbol, SymbolSection};
+    let mut object = Object::new(
+        object::BinaryFormat::Elf,
+        object::Architecture::X86_64,
+        object::Endianness::Little,
+    );
+    let text = object.section_id(StandardSection::Text);
+    // call chosen; ret; and at 8 the resolver: xor eax, eax; ret
+    let code = [0xe8, 0, 0, 0, 0, 0xc3, 0xcc, 0xcc, 0x31, 0xc0, 0xc3];
+    object.append_section_data(text, &code, 16);
+    let mut symbol = |name: &str, value, size, kind: elf::SymbolType| {
+        object.add_symbol(Symbol {
+            name: name.into(),
+            value,
+            size,
+            kind: object::SymbolKind::Text,
+            scope: object::SymbolScope::Linkage,
+            weak: false,
+            section: SymbolSection::Section(text),
+            flags: object::SymbolFlags::Elf {
+                st_info: elf::SymbolInfo::new(elf::STB_GLOBAL, kind),
+                st_other: elf::SymbolOther(0),
+            },
+        })
+    };
+    symbol("caller", 0, 6, elf::STT_FUNC);
+    let chosen = symbol("chosen", 8, 3, elf::STT_GNU_IFUNC);
+    let relocation = Relocation {
+        offset: 1,
+        symbol: chosen,
+        addend: -4,
+        flags: object::RelocationFlags::Elf {
+            r_type: elf::R_X86_64_PLT32,
+        },
+    };
+    object.add_relocation(text, relocation).unwrap();
+    let image = loaded(&object.write().unwrap(), "indirect");
+    let caller = crate::loader::named(&image, "caller").addr;
+    let resolver = crate::loader::named(&image, "chosen.resolver").addr;
+    assert_eq!(resolver, caller + 8);
+    let target = image.relocations[&caller];
+    assert_eq!(target, crate::loader::named(&image, "chosen").addr);
+    assert_ne!(target, resolver);
+}
+
+#[test]
+fn the_slots_of_an_indirect_function_have_its_name_and_no_known_value() {
+    let types = [elf::R_X86_64_IRELATIVE.0, elf::R_X86_64_JUMP_SLOT.0];
+    let mut bytes = shared_object(62, 8, object::Endianness::Little, &types, true);
+    bytes[0x501..0x503].copy_from_slice(b"f\0");
+    bytes[0x600 + 64 + 32] = 3;
+    let symbol = 0x300 + 24;
+    bytes[symbol] = 1;
+    bytes[symbol + 4] = 0x1a;
+    // The relative one names no symbol.
+    bytes[0x40c] = 0;
+    bytes[0x410..0x418].copy_from_slice(&0x11230u64.to_le_bytes());
+    let file = object::File::parse(bytes.as_slice()).unwrap();
+    let mut slots: Vec<_> = crate::loader::plt::imports(&file).into_iter().collect();
+    slots.sort();
+    assert_eq!(slots, [0x10200, 0x10208].map(|slot| (slot, "f".to_owned())));
+    let mut filled = std::borrow::Cow::Borrowed(bytes.as_slice());
+    let unknown: Vec<u64> = super::apply_dynamic(&file, &mut filled)
+        .into_iter()
+        .collect();
+    assert_eq!(unknown, [0x10200, 0x10208]);
 }

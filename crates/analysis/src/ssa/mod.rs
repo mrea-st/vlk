@@ -7,8 +7,8 @@ pub(crate) mod memory;
 pub mod split;
 
 pub use demand::narrow_partial_writes;
-pub(crate) use demand::{demanded_bits, needed_by, operand_demand, statement_demand};
-pub use demand::{entry_demands, result_demands, unobserved_on_entry};
+pub(crate) use demand::{demanded_bits, needed, needed_by, operand_demand, statement_demand};
+pub use demand::{entry_demands, needed_as_words, result_demands, unobserved_on_entry};
 pub use split::split_render_variables;
 pub use split::split_variables;
 
@@ -162,6 +162,8 @@ pub fn extended_values(ssa: &Ssa) -> FxHashMap<u16, vlk_types::types::Extension>
         for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
             if let Some(extension) = ir.result_extensions.of(stmt)
                 && let Some(output) = stmt.primary_call_output()
+                // A register read in part says nothing of the bits above.
+                && output.dest.width >= extension.width
             {
                 extended.insert(output.dest.index, extension);
             }

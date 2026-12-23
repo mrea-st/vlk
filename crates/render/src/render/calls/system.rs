@@ -3,12 +3,11 @@
 
 use crate::render::support::guarded;
 use crate::render::unit::Definition;
-use vlk_analysis::analysis::pointer_results;
-use vlk_ir::ir::{Call, CallOutput, Stmt, StmtKind};
+use vlk_ir::ir::{Call, ResultRegister, Stmt, StmtKind};
 use vlk_types::types::Convention;
 
 const RESULT: &str = "vlk_syscall_result";
-const RESULTS: &str = "vlk_syscall_results";
+pub(in crate::render) const RESULTS: &str = "vlk_syscall_results";
 
 fn convention(call: &Stmt) -> Option<Convention> {
     match &call.kind {
@@ -37,21 +36,12 @@ pub(super) fn helper(call: &Stmt) -> Option<&'static str> {
     Some(if flags_failure(call) { RESULTS } else { RESULT })
 }
 
-/// The member that holds `output` in the structure the call returns.
-pub(super) fn position(call: &Stmt, output: &CallOutput) -> Option<usize> {
-    if !flags_failure(call) {
-        return pointer_results::position(call, output);
-    }
-    match convention(call)?.results() {
-        [value, ..] if *value == output.register => Some(0),
-        [.., failed] if *failed == output.register => Some(1),
+/// The value and whether the call failed, where it says that in a register of its own.
+pub(super) fn flagged_results(call: &Stmt) -> Option<Vec<ResultRegister>> {
+    match convention(call).filter(|_| flags_failure(call))?.results() {
+        [value, .., failed] => Some(ResultRegister::integers(&[*value, *failed])),
         _ => None,
     }
-}
-
-/// The number of values in the structure that function `name` returns.
-pub(in crate::render) fn structure(named: impl Fn(&str) -> bool) -> Option<usize> {
-    named(RESULTS).then_some(2)
 }
 
 /// The definitions of the functions among these that the output has `named`.

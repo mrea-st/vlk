@@ -586,7 +586,6 @@ mod declarations {
 
     #[test]
     fn compiled_aggregate_declarations_match_the_definitions_debug_information() {
-        let (mut accepted, mut rejected) = (0, 0);
         for isa in ["x86_64", "aarch64"] {
             for optimization in ["O0", "O2"] {
                 let program = Program::new(aggregate_fixture(isa, optimization));
@@ -600,24 +599,14 @@ mod declarations {
                         crate::lift::soft_float::declared_float_abi(image, address, false),
                     )
                     .expect("an aggregate signature");
-                    match declaration(image, address) {
-                        Ok(Some(found)) => {
-                            assert_eq!(found.signature, defined, "{isa} {optimization} {name}");
-                            assert!(defined.abi.is_ok(), "{isa} {optimization} {name}");
-                            accepted += 1;
-                        }
-                        Err(issue) => {
-                            assert_eq!(defined.abi, Err(issue), "{isa} {optimization} {name}");
-                            rejected += 1;
-                        }
-                        Ok(None) => panic!("{isa} {optimization} {name}: no declaration"),
-                    }
+                    let found = declaration(image, address)
+                        .unwrap_or_else(|issue| panic!("{isa} {optimization} {name}: {issue}"))
+                        .unwrap_or_else(|| panic!("{isa} {optimization} {name}: no declaration"));
+                    assert_eq!(found.signature, defined, "{isa} {optimization} {name}");
+                    assert!(defined.abi.is_ok(), "{isa} {optimization} {name}");
                 }
             }
         }
-        // x86-64 `abi_exhaust_seven` passes an aggregate whose stack
-        // alignment the debug information leaves unknown.
-        assert_eq!((accepted, rejected), (42, 2));
     }
 }
 

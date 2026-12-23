@@ -147,7 +147,7 @@ fn join_updates(ssa: &Ssa, needed: &FxHashSet<u16>, scope: UpdateScope, classes:
                 ..
             }
         );
-        let whole = dest.width >= vlk_arch::arch::pointer_bytes(ssa.ir.isa) * 8;
+        let whole = dest.width >= vlk_arch::arch::pointer_bits(ssa.ir.isa);
         let updated = whole
             && match value {
                 Expr::Bin { op, lhs, rhs, .. } if pointer => {
@@ -463,6 +463,11 @@ fn split(ir: &mut FunctionIr, registers: &[u16], scope: UpdateScope) {
     join_updates(&ssa, &needed, scope, &mut classes);
     let webs = classes.webs();
     let mut kept = webs.kept(&ssa, &needed, &implicit, scope);
+    kept.extend(
+        values_unreachable_code_hands_on(ir, &ssa)
+            .into_iter()
+            .map(|value| webs.of(value)),
+    );
     // The printed code does not unwind into the middle of a block, so its names are left free.
     if matches!(scope, UpdateScope::Locals) {
         kept.extend(
@@ -557,8 +562,8 @@ impl Webs {
         self.0[usize::from(value - VALUE_BASE)]
     }
 
-    /// The webs that stay in their register: what the function enters with, what a
-    /// statement reads or writes there without naming it, and code no path reaches.
+    /// The webs that stay in their register: what the function enters with and what a
+    /// statement reads or writes there without naming it.
     fn kept(
         &self,
         ssa: &Ssa,
@@ -599,15 +604,6 @@ impl Webs {
                 || (matches!(scope, UpdateScope::Parameters) && ssa.origin[root] < VARIABLE_BASE)
             {
                 kept.insert(root);
-            }
-        }
-        for (block, contents) in ssa.ir.blocks.iter().enumerate() {
-            if !ssa.cfg.dominators().reachable(block) {
-                kept.extend(
-                    (0..contents.stmts.len())
-                        .flat_map(|position| ssa.defined((block, position)))
-                        .map(|value| self.of(value)),
-                );
             }
         }
         kept
@@ -691,6 +687,36 @@ impl Webs {
                 .collect()
         })
     }
+}
+
+/// The values blocks no path reaches leave in registers another block may read. The blocks
+/// are renamed one by one, so such a read finds the value only under the register's name.
+fn values_unreachable_code_hands_on(ir: &FunctionIr, ssa: &Ssa) -> Vec<u16> {
+    let unreachable: Vec<usize> = (0..ir.blocks.len())
+        .filter(|block| !ssa.cfg.dominators().reachable(*block))
+        .collect();
+    if unreachable.is_empty() {
+        return Vec::new();
+    }
+    let cfg = Cfg::of(ir);
+    let live = live_in(ir);
+    unreachable
+        .into_iter()
+        .flat_map(|block| {
+            let next: Vec<usize> = cfg.successors[block]
+                .iter()
+                .chain(cfg.landing_pads(block))
+                .copied()
+                .collect();
+            let live = &live;
+            (0..ir.blocks[block].stmts.len())
+                .flat_map(move |position| ssa.defined((block, position)))
+                .filter(move |value| {
+                    let register = ssa.register_of(*value);
+                    next.iter().any(|next| live[*next].contains(&register))
+                })
+        })
+        .collect()
 }
 
 /// The values that have to stay in their registers for landing pads. Unwinding leaves a

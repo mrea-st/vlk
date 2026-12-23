@@ -126,6 +126,24 @@ impl Flags {
         ]
     }
 
+    /// The flags as `lahf` gives them, beside the bits `others`. `unknown` gives the
+    /// value of the bit of a flag that is not known.
+    pub(super) fn byte(
+        &self,
+        isa: Isa,
+        others: u64,
+        mut unknown: impl FnMut(u32) -> Option<Expr>,
+    ) -> Option<Expr> {
+        self.byte_tests(isa)
+            .into_iter()
+            .try_fold(Expr::number(others), |byte, (test, bit)| {
+                let value = test
+                    .select(Expr::number(1 << bit), Expr::number(0))
+                    .or_else(|| unknown(bit))?;
+                Some(Expr::bin(BinOp::Or, byte, value))
+            })
+    }
+
     pub fn difference(width: u8, lhs: Expr, rhs: Expr) -> Self {
         Self::new(Source::Difference, width, lhs, rhs)
     }
@@ -406,13 +424,12 @@ impl Flags {
 
     /// The same flags as a stored byte and overflow.
     pub fn settled(&self, isa: Isa) -> Self {
-        let (mut byte, mut unknown) = (Expr::number(0), 0);
-        for (test, bit) in self.byte_tests(isa) {
-            match test.select(Expr::number(1 << bit), Expr::number(0)) {
-                Some(value) => byte = Expr::bin(BinOp::Or, byte, value),
-                None => unknown |= 1 << bit,
-            }
-        }
+        let mut unknown = 0;
+        let byte = self.byte(isa, 0, |bit| {
+            unknown |= 1 << bit;
+            Some(Expr::number(0))
+        });
+        let byte = byte.expect("every flag has a value");
         let overflow = self
             .test(Cond::Vs, isa)
             .select(Expr::number(1), Expr::number(0));

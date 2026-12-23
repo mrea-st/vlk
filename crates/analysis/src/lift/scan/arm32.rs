@@ -3,11 +3,12 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_ir::ir::Cond;
 use vlk_loader::loader::discover::{arm_instructions, mostly_arm};
 use vlk_loader::loader::{ArmMode, Image, NameSource};
 
 use crate::lift::arm32::{
-    self, Alu, Amount, Index, Instruction, InstructionKind as Op, Offset, Operand, Shift,
+    self, Alu, Amount, Instruction, InstructionKind as Op, Offset, Operand, Shift,
 };
 
 const SP: u8 = 13;
@@ -54,9 +55,7 @@ pub(crate) fn direct_transfers(image: &Image, bytes: &[u8], base: u64) -> Vec<(u
 }
 
 fn executable(image: &Image, target: u64) -> bool {
-    image
-        .section_at(target & !1)
-        .is_some_and(|section| section.executable)
+    image.is_code(target & !1)
 }
 
 /// Sweeps a section in the mode its words suggest, and says whether it read
@@ -105,13 +104,7 @@ fn vector_table(image: &Image, code: &dyn Fn(u64) -> bool) -> Option<(u64, u64, 
         .iter()
         .filter(|section| section.loaded && section.file_size > 0)
         .min_by_key(|section| section.vaddr)?;
-    let bytes = image.read_vaddr(
-        section.vaddr,
-        section
-            .file_size
-            .min(section.size)
-            .min(4 * (MOST as u64 + 1)),
-    )?;
+    let bytes = image.bytes_from(section.vaddr, 4 * (MOST as u64 + 1))?;
     let mut words = bytes
         .as_chunks::<4>()
         .0
@@ -256,60 +249,86 @@ impl Sweep {
     /// data often reads as one. Linkers place read-only data in the section
     /// of the code.
     fn data_regions(&self, base: u64, end: u64, code: &dyn Fn(u64) -> bool) -> Vec<(u64, u64)> {
-        let mut labels: Vec<u64> = self
+        let labels: BTreeSet<u64> = self
             .constants
             .iter()
             .copied()
             .filter(|value| value & 1 == 0 && (base..end).contains(value))
             .collect();
-        labels.sort_unstable();
-        labels.dedup();
         if labels.is_empty() {
             return Vec::new();
         }
-        let mut regions: Vec<(u64, u64)> = Vec::new();
-        loop {
-            let inside = |at: u64| within(&regions, at);
-            let named: BTreeSet<u64> = self
-                .handlers
-                .iter()
-                .copied()
-                .chain(
-                    self.calls
-                        .iter()
-                        .filter(|(site, _)| code(*site) && !inside(*site))
-                        .map(|(_, target)| *target),
-                )
-                .map(|start| start & !1)
-                .collect();
-            let reached: FxHashSet<u64> = self
-                .jumps
-                .iter()
-                .filter(|(site, _)| code(*site) && !inside(*site))
-                .map(|(_, target)| *target)
-                .chain(
-                    self.calls
-                        .iter()
-                        .filter(|(site, _)| code(*site) && !inside(*site))
-                        .map(|(site, _)| site + 4),
-                )
-                .collect();
-            let mut found: Vec<(u64, u64)> = Vec::new();
-            for &label in &labels {
-                if named.contains(&label) || reached.contains(&label) {
-                    continue;
-                }
-                let until = named.range(label + 1..).next().copied().unwrap_or(end);
-                match found.last_mut() {
-                    Some(last) if last.1 >= label => last.1 = last.1.max(until),
-                    _ => found.push((label, until)),
-                }
-            }
-            if found == regions {
-                return regions;
-            }
-            regions = found;
+        // The sites outside the data found so far, with the function a call names and
+        // the address each reaches.
+        let calls = self
+            .calls
+            .iter()
+            .map(|(site, target)| (*site, Some(target & !1), site + 4));
+        let jumps = self
+            .jumps
+            .iter()
+            .map(|(site, target)| (*site, None, *target));
+        let mut outside: BTreeSet<(u64, Option<u64>, u64)> = calls
+            .chain(jumps)
+            .filter(|(site, ..)| code(*site))
+            .collect();
+        // How many of them name a function, and reach an address.
+        let mut named: BTreeMap<u64, usize> = BTreeMap::new();
+        let mut reached: BTreeMap<u64, usize> = BTreeMap::new();
+        for start in &self.handlers {
+            *named.entry(start & !1).or_default() += 1;
         }
+        for (_, function, address) in &outside {
+            if let Some(function) = function {
+                *named.entry(*function).or_default() += 1;
+            }
+            *reached.entry(*address).or_default() += 1;
+        }
+        // Whether the one of `counts` at `address` was the last.
+        let last = |counts: &mut BTreeMap<u64, usize>, address: u64| {
+            let count = counts.get_mut(&address).expect("a site counted");
+            *count -= 1;
+            *count == 0 && counts.remove(&address).is_some()
+        };
+        let mut regions: BTreeMap<u64, u64> = BTreeMap::new();
+        let mut open: Vec<u64> = labels
+            .iter()
+            .copied()
+            .filter(|label| !named.contains_key(label) && !reached.contains_key(label))
+            .collect();
+        while let Some(from) = open.pop() {
+            let until = named.range(from + 1..end).next().map_or(end, |(at, _)| *at);
+            let (mut first, mut past) = (from, until);
+            while let Some((&start, &stop)) = regions.range(..=past).next_back()
+                && stop >= first
+            {
+                regions.remove(&start);
+                (first, past) = (first.min(start), past.max(stop));
+            }
+            regions.insert(first, past);
+            while let Some(&site) = outside.range((from, None, 0)..(until, None, 0)).next() {
+                outside.remove(&site);
+                let (_, function, address) = site;
+                if let Some(function) = function
+                    && last(&mut named, function)
+                    && function < end
+                {
+                    let before = regions.range(..function).next_back();
+                    if before.is_some_and(|(_, stop)| *stop == function)
+                        || labels.contains(&function) && !reached.contains_key(&function)
+                    {
+                        open.push(function);
+                    }
+                }
+                if last(&mut reached, address)
+                    && labels.contains(&address)
+                    && !named.contains_key(&address)
+                {
+                    open.push(address);
+                }
+            }
+        }
+        regions.into_iter().collect()
     }
 
     /// The depth of the stack at `site` from the start of the function at
@@ -628,24 +647,8 @@ fn stack_move(instruction: &Instruction) -> Option<Stack> {
 }
 
 /// Whether the instruction returns, jumps to a register or traps.
-fn returns(instruction: &Instruction) -> bool {
-    match instruction.op {
-        Op::BranchRegister { .. } | Op::Undefined(_) => true,
-        Op::TransferMultiple {
-            load: true,
-            n: SP,
-            list,
-            writeback: true,
-            ..
-        } => list >> PC != 0,
-        Op::Transfer {
-            load: true,
-            t: PC,
-            address,
-            ..
-        } => address.base == SP && address.index == Index::Post,
-        _ => false,
-    }
+fn leaves(instruction: &Instruction) -> bool {
+    matches!(instruction.op, Op::BranchRegister { .. } | Op::Undefined(_)) || instruction.returns()
 }
 
 fn pads(instruction: &Instruction) -> bool {
@@ -666,20 +669,26 @@ fn pads(instruction: &Instruction) -> bool {
     }
 }
 
-/// What the registers hold as far as the code before tells: the address an
-/// `adr` gave them, or the most that a comparison lets them be.
+/// What the registers hold as far as the code before tells.
 #[derive(Default)]
 struct Known {
+    /// The address an `adr` gave one.
     address: Option<(u8, u64)>,
-    last: Option<(u8, u32)>,
+    /// The constant that the flags compare one with.
+    compared: Option<(u8, u32)>,
+    /// How many values a branch lets one have, from zero.
+    count: Option<(u8, u64)>,
 }
 
 impl Known {
-    fn follow(&mut self, instruction: &Instruction, pc: u64) {
+    fn follow(&mut self, instruction: &Instruction, pc: u64, always: bool) {
         let written = instruction.written();
         let kept = |register: u8| written >> register & 1 == 0;
         self.address = self.address.filter(|(register, _)| kept(*register));
-        self.last = self.last.filter(|(register, _)| kept(*register));
+        self.compared = self
+            .compared
+            .filter(|(register, _)| kept(*register) && !instruction.changes_flags());
+        self.count = self.count.filter(|(register, _)| kept(*register));
         match instruction.op {
             Op::ProgramAddress { d, .. } => {
                 self.address = instruction.relative_address(pc).map(|to| (d, to));
@@ -690,7 +699,11 @@ impl Known {
                 n,
                 operand: Operand::Immediate { value, .. },
                 ..
-            } => self.last = Some((n, value)),
+            } if always => self.compared = Some((n, value)),
+            Op::Branch { .. } => {
+                let stays = instruction.condition.map(Cond::invert);
+                self.count = self.bound(stays).or(self.count);
+            }
             _ => {}
         }
     }
@@ -700,10 +713,22 @@ impl Known {
         (held == register).then_some(address)
     }
 
-    /// How many entries a table indexed by the register has.
-    fn entries(&self, register: u8) -> Option<u64> {
-        let (compared, last) = self.last?;
-        (compared == register).then_some(u64::from(last) + 1)
+    /// How many values the register compared has where the condition holds.
+    fn bound(&self, condition: Option<Cond>) -> Option<(u8, u64)> {
+        let (register, value) = self.compared?;
+        match condition? {
+            Cond::Ls => Some((register, u64::from(value) + 1)),
+            Cond::Cc => Some((register, u64::from(value))),
+            _ => None,
+        }
+    }
+
+    /// How many entries a table has that the instruction indexes by the register.
+    fn entries(&self, instruction: &Instruction, register: u8) -> Option<u64> {
+        self.bound(instruction.condition)
+            .or(self.count)
+            .filter(|(bounded, _)| *bounded == register)
+            .map(|(_, count)| count)
     }
 }
 
@@ -807,7 +832,7 @@ fn sweep_code(sweep: &mut Sweep, image: &Image, bytes: &[u8], base: u64, mode: A
             } => {
                 let table = pc + size;
                 let width = if halfwords { 2 } else { 1 };
-                let end = sweep.table(pc, table, width, known.entries(m), |at| {
+                let end = sweep.table(pc, table, width, known.entries(&instruction, m), |at| {
                     data(at, width as usize).map(|entry| table + entry * 2)
                 });
                 sweep.tables.push(table);
@@ -826,17 +851,17 @@ fn sweep_code(sweep: &mut Sweep, image: &Image, bytes: &[u8], base: u64, mode: A
             } = address.offset
                 && let Some(table) = known.address(address.base) =>
             {
-                sweep.table(pc, table, 4, known.entries(register), |at| {
+                sweep.table(pc, table, 4, known.entries(&instruction, register), |at| {
                     data(at, 4)
                         .filter(|target| !thumb || target & 1 != 0)
                         .map(|target| target & !1)
                 });
                 sweep.tables.push(pc + size);
             }
-            _ if always && returns(&instruction) => sweep.end(pc, size),
+            _ if always && leaves(&instruction) => sweep.end(pc, size),
             _ => {}
         }
-        known.follow(&instruction, pc);
+        known.follow(&instruction, pc, always);
     }
 }
 
@@ -1051,6 +1076,74 @@ mod tests {
         // push {r4, lr}; ldr pc, [sp], #8 | mov r0, #2; bx lr
         let mut sweep = arm(&[0xe92d_4010, 0xe49d_f008, 0xe3a0_0002, 0xe12f_ff1e]);
         assert_eq!(sweep.starts(0x1000, 0x1010, 4, false), [0x1000, 0x1008]);
+    }
+
+    #[test]
+    fn a_table_has_the_entries_the_branch_before_it_leaves() {
+        // cmp r0, #3; b<c> 0x1018; tbb [pc, r0]; the offsets 4, 5, 6 and, where 3 is
+        // left, 7
+        let cases = |branch: u16| {
+            let sweep = thumb(&[0x2803, branch, 0xe8df, 0xf000, 0x0504, 0x0706]);
+            let table: Vec<u64> = sweep.branches[1..].iter().map(|(_, to)| *to).collect();
+            table
+        };
+        // bhi, bhs
+        assert_eq!(cases(0xd809), [0x1010, 0x1012, 0x1014, 0x1016]);
+        assert_eq!(cases(0xd209), [0x1010, 0x1012, 0x1014]);
+    }
+
+    #[test]
+    fn data_that_only_data_names_is_found_however_long_the_chain() {
+        // Each of the labels but the first is named by a word that reads as a call,
+        // behind the label before it.
+        let labels = 1 << 16;
+        let (base, end) = (0x1000, 0x1000 + labels * 16);
+        let label = |index| base + index * 16;
+        let mut sweep = Sweep {
+            constants: (0..labels).map(label).collect(),
+            calls: (1..labels)
+                .map(|index| (label(index - 1) + 8, label(index) | 1))
+                .collect(),
+            ..Sweep::default()
+        };
+        assert_eq!(sweep.data_regions(base, end, &|_| true), [(base, end)]);
+        // A handler ends the first of two parts, and code reaches the second.
+        sweep.handlers = vec![label(8) | 1];
+        assert_eq!(sweep.data_regions(base, end, &|_| true), [(base, label(8))]);
+    }
+
+    #[test]
+    fn data_that_reads_as_a_call_past_the_code_ends_with_the_code() {
+        let (base, end) = (0x1000, 0x1010);
+        let sweep = Sweep {
+            constants: vec![base],
+            calls: vec![(base + 8, end + 0x20)],
+            ..Sweep::default()
+        };
+        assert_eq!(sweep.data_regions(base, end, &|_| true), [(base, end)]);
+    }
+
+    #[test]
+    fn a_function_may_start_after_any_return() {
+        for end in [
+            // mov pc, lr; ldm fp, {fp, sp, pc}; ldm sp, {fp, sp, pc}
+            0xe1a0_f00e,
+            0xe89b_a800,
+            0xe89d_a800,
+        ] {
+            // mov r0, #1; the return | mov r0, #2; bx lr
+            let mut sweep = arm(&[0xe3a0_0001, end, 0xe3a0_0002, 0xe12f_ff1e]);
+            assert_eq!(
+                sweep.starts(0x1000, 0x1010, 4, false),
+                [0x1000, 0x1008],
+                "{end:#x}"
+            );
+        }
+        // movs pc, lr leaves an exception, and mov pc, r3 may be a call.
+        for other in [0xe1b0_f00e, 0xe1a0_f003] {
+            let mut sweep = arm(&[0xe3a0_0001, other, 0xe3a0_0002, 0xe12f_ff1e]);
+            assert_eq!(sweep.starts(0x1000, 0x1010, 4, false), [0x1000]);
+        }
     }
 
     #[test]

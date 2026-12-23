@@ -17,9 +17,8 @@ pub struct Callee {
     pub untyped: BTreeSet<usize>,
     /// The parameters it takes as 64-bit integers.
     pub wide: BTreeSet<usize>,
-    /// How many values a Go function returns in the integer result registers, where its
-    /// callers read more than one.
-    pub results: Option<usize>,
+    /// The values a function returns, where its callers read more than one.
+    pub results: Option<Vec<ResultRegister>>,
     /// How many arguments it names before the ones it reads as its last named argument, a
     /// format, asks for.
     pub named_arguments: Option<u8>,
@@ -47,7 +46,34 @@ pub struct Callee {
     pub returns: Option<CType>,
     /// The types all calls of an import that nothing declares pass it.
     pub import_arguments: Option<Vec<CType>>,
+    /// No call to it returns.
+    pub noreturn: bool,
     pub unread: Option<Unread>,
+}
+
+/// A register a function returns a value of the type `ty` in.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ResultRegister {
+    pub register: u16,
+    pub ty: CType,
+}
+
+impl ResultRegister {
+    #[must_use]
+    pub fn integers(registers: &[u16]) -> Vec<Self> {
+        let integer = |&register| Self {
+            register,
+            ty: CType::I64,
+        };
+        registers.iter().map(integer).collect()
+    }
+
+    /// The register as the function returns it.
+    #[must_use]
+    pub fn value(&self) -> super::Expr {
+        let bits = self.ty.precision().map_or(64, |precision| precision.bits());
+        super::Expr::reg(self.register, bits)
+    }
 }
 
 /// The precision of the arguments and of the result that are floats passed as their bits,

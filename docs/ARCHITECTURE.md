@@ -292,9 +292,9 @@ Some facts come from the whole program and are computed once per binary:
   from the index of direct calls, so the callers cannot be taken from it.
 
 A function printed alone is printed as it is among all the functions of the binary, which
-[tests/single_request.rs](../tests/single_request.rs) checks. The exception is a whole binary
-printed as one program, where each call passes its arguments as the callee's printed definition
-declares its parameters.
+[tests/single_request.rs](../tests/single_request.rs) checks. Each call passes its arguments as
+the callee's definition declares its parameters, so the callees are analyzed too, whether they
+are printed or not.
 
 ## Optimization passes ([crates/analysis/src/passes/](../crates/analysis/src/passes/), [crates/analysis/src/ssa/](../crates/analysis/src/ssa/))
 

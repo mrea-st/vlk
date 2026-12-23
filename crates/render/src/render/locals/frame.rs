@@ -74,6 +74,18 @@ pub(super) fn places(
             *places.at(*key) = place.clone();
         }
     }
+    for end in &layout.ends {
+        let Some(local) = objects.get(&end.slot) else {
+            continue;
+        };
+        let (address, target) = local.end(ir.isa);
+        *places.end_at(end.start, end.size) = Place {
+            address: Some(address.clone()),
+            bound: Some(address),
+            target,
+            ..Place::default()
+        };
+    }
     places
 }
 

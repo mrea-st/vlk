@@ -540,7 +540,7 @@ fn an_access_across_two_words_of_a_32_bit_stack_reads_the_array() {
             vec![Stmt {
                 at: None,
                 kind: StmtKind::Ret {
-                    released: None,
+                    instruction: None,
                     value: read,
                 },
             }],
@@ -578,7 +578,7 @@ fn an_access_across_two_words_of_a_32_bit_stack_reads_the_array() {
         assert_eq!(
             ir.blocks[0].stmts[0].kind,
             StmtKind::Ret {
-                released: None,
+                instruction: None,
                 value: read
             },
             "{sizes:?}"
@@ -612,4 +612,26 @@ fn a_store_past_the_parameters_that_nothing_reads_stays_in_the_callers_memory() 
         assert!(prepare(&mut ir).is_none());
         assert_eq!(format!("{ir:?}"), before);
     }
+}
+
+#[test]
+fn a_read_across_two_of_many_parameters_makes_an_array_of_all() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::I386);
+    let mut ir = FunctionIr::single_block(
+        Isa::I386,
+        vec![Stmt::ret(Expr::load(at(sp, 4 + 4 * 190 + 2), 4))],
+    );
+    ir.convention = Convention::Cdecl;
+    ir.stack_params = (0..200)
+        .map(|position| StackParam {
+            offset: 4 + 4 * position as i64,
+            size: 4,
+            name: format!("a{position}"),
+            ty: CType::U32,
+            position,
+        })
+        .collect();
+    let plan = prepare(&mut ir).expect("an array");
+    assert_eq!(plan.size, 800);
+    assert_eq!(plan.accesses, BTreeSet::from([(762, 4)]));
 }

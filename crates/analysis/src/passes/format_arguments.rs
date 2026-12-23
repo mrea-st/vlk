@@ -84,7 +84,7 @@ pub fn count_variadic_arguments(ir: &mut FunctionIr, image: &Image) {
             // registers; a placement anywhere else, on the stack or in vector
             // registers, is the lifter's to make, where the call is first
             // written.
-            let word = vlk_arch::arch::pointer_bytes(ir.isa) * 8;
+            let word = vlk_arch::arch::pointer_bits(ir.isa);
             *args =
                 crate::lift::format_call_arguments(image, *kind, *convention, prototype, &format)
                     .filter(|placed| {

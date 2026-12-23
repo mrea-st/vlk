@@ -209,7 +209,7 @@ pub(super) const ARM: &[Row] = &[
     (246, "io_submit", 3),
     (247, "io_cancel", 3),
     (248, "exit_group", 1),
-    (249, "lookup_dcookie", 3),
+    (249, "lookup_dcookie", 4),
     (250, "epoll_create", 1),
     (251, "epoll_ctl", 4),
     (252, "epoll_wait", 4),

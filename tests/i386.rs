@@ -134,13 +134,10 @@ fn unknown_call_arguments_remain_visible_and_compile() {
 /// A caller that passes its arguments on to printf reads them where the
 /// caller left them, at -O2 too, where vector moves copy them two words at
 /// a time to the outgoing arguments, and the string among them takes the
-/// format's type.
+/// format's type. The two words `%lld` reads are one parameter.
 #[test]
 fn arguments_passed_on_to_a_format_function_are_read_where_they_arrive() {
-    const STACK_READ: &str =
-        "the wide argument is read from the target's stack, not as two parameters";
     let directory = common::scratch("i386-format-arguments");
-    let mut outcomes = Vec::new();
     for level in ["-O0", "-O2"] {
         let Some(mut binary) = common::compiler::object(
             "arguments-passed-format",
@@ -152,21 +149,14 @@ fn arguments_passed_on_to_a_format_function_are_read_where_they_arrive() {
         };
         let address = binary.find("show").expect("show").addr;
         let code = binary.decompile(address, None).expect("decompiled");
-        let signature = code
-            .lines()
-            .find(|line| line.contains("show("))
-            .unwrap_or_else(|| panic!("{level}\n{code}"));
-        assert!(signature.ends_with("const char *a3) {"), "{level}\n{code}");
-        let call = code
-            .lines()
-            .find(|line| line.contains("printf("))
-            .unwrap_or_else(|| panic!("{level}\n{code}"));
         assert!(
-            call.contains(r#"printf("%d %lld %s\n", a0, "#),
+            code.contains("int show(int a0, long long a1, const char *a2) {"),
             "{level}\n{code}"
         );
-        assert!(call.ends_with(", a3);"), "{level}\n{code}");
-        assert!(!code.contains("local_"), "{level}\n{code}");
+        assert!(
+            code.contains(r#"return printf("%d %lld %s\n", a0, a1, a2);"#),
+            "{level}\n{code}"
+        );
         let program = directory.join(format!("shown{level}.c"));
         std::fs::write(
             &program,
@@ -174,17 +164,14 @@ fn arguments_passed_on_to_a_format_function_are_read_where_they_arrive() {
                 "#include <stdio.h>\n#include <string.h>\nstatic char text[80];\n\
                  #define printf(...) snprintf(text, sizeof text, __VA_ARGS__)\n{code}\n\
                  #undef printf\nint main(void) {{\n    \
-                 show(-7, 0x12345678, 0x9abcdef0, \"end\");\n    puts(text);\n    \
+                 show(-7, -7296712173568108936, \"end\");\n    puts(text);\n    \
                  return strcmp(text, \"-7 -7296712173568108936 end\\n\");\n}}\n"
             ),
         )
         .expect("the program");
-        outcomes.push((
-            level.to_owned(),
-            common::compiler::compile_and_run(&program).map_err(|error| format!("{error}\n{code}")),
-        ));
+        common::compiler::compile_and_run(&program)
+            .unwrap_or_else(|error| panic!("{level}: {error}\n{code}"));
     }
-    common::only_known_gaps(&[("-O0", STACK_READ), ("-O2", STACK_READ)], &outcomes);
 }
 
 /// A parameter copied from the stack into a variable keeps its declared structure, and one

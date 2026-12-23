@@ -194,6 +194,15 @@ fn decompile_continues_after_an_undecodable_function() {
             format!("#include <stdint.h>\n{code}\nint main(void) {{ return last() != 42; }}\n");
         common::compiler::run_c("decompile-continues-after", &source);
     }
+    let open = || vlk::service::Binary::open(&path).unwrap();
+    let report = vlk::compare::compare(&mut open(), &mut open(), false, None).unwrap();
+    let failures = report.failures;
+    assert!(
+        failures.len() == 2
+            && failures[0].starts_with("first: 0x0: ")
+            && failures[1].starts_with("second: 0x0: "),
+        "{failures:?}"
+    );
     std::fs::remove_file(path).unwrap();
 }
 

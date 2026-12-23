@@ -10,7 +10,7 @@ fn go_results_fill_the_registers_their_types_take() {
             .find(|function| function.name.as_deref() == Some(name))
             .unwrap_or_else(|| panic!("{name}"))
             .addr;
-        super::result_registers(&image, address)
+        super::result_registers(&image, address).unwrap_or_else(|| panic!("{name}"))
     };
     for (name, expected) in [
         ("main.add", 1),
@@ -23,8 +23,15 @@ fn go_results_fill_the_registers_their_types_take() {
         ("runtime.printunlock", 0),
         ("main.main", 0),
     ] {
-        assert_eq!(registers(name), Some(expected), "{name}");
+        assert_eq!(registers(name).integers, expected, "{name}");
+        assert_eq!(registers(name).floats, [], "{name}");
     }
+    use vlk_types::types::Precision::Double;
+    let next = registers("runtime.(*piController).next");
+    assert_eq!(
+        (next.integers, next.floats.as_slice()),
+        (1, [Double].as_slice())
+    );
     // A function of C, which cgo links in, keeps the platform's convention.
     let c = image
         .functions

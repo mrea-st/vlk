@@ -17,7 +17,7 @@ struct Returned {
 fn execute(ir: &FunctionIr, block: usize, mut state: State, mut path: Vec<usize>) -> Returned {
     assert!(!path.contains(&block), "SMT CFG templates must be acyclic");
     path.push(block);
-    let pointer_bits = u32::from(vlk_arch::arch::pointer_bytes(ir.isa)) * 8;
+    let pointer_bits = u32::from(vlk_arch::arch::pointer_bits(ir.isa));
     let target = |address| {
         ir.blocks
             .iter()

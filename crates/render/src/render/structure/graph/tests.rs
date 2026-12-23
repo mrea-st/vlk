@@ -110,6 +110,61 @@ fn a_branch_past_a_three_way_compare_it_decided_goes_through_it_again() {
 }
 
 #[test]
+fn a_handler_goes_on_through_the_jump_it_falls_to() {
+    // while (r0 != 0) { try { store 1; } catch (...) { store 2; } } store 3;
+    let store = |value| Stmt::store(Expr::reg(7, 64), Expr::number(value), 8);
+    let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
+    ir.blocks = [
+        (
+            0,
+            vec![Stmt::brif(Cond::Eq, Expr::reg(0, 64), Expr::number(0), 40)],
+        ),
+        (10, vec![store(1), Stmt::branch(30)]),
+        (20, vec![store(2)]),
+        (30, vec![Stmt::branch(0)]),
+        (40, vec![store(3), Stmt::ret(Expr::number(0))]),
+    ]
+    .into_iter()
+    .map(|(start, stmts)| Block { start, stmts })
+    .collect();
+    ir.landing_pads = vec![(20, vec![(10, 20)])];
+    let settled = super::settled(&ir);
+    let graph = vlk_ir::ir::cfg::Cfg::normal(&settled.blocks);
+    let handler = graph.index[&20];
+    let ends = super::JumpEnds::new(&settled.blocks, &graph.index);
+    let next: Vec<u64> = graph.successors[handler]
+        .iter()
+        .map(|next| ends.of(settled.blocks[*next].start))
+        .collect();
+    assert_eq!(next, [0]);
+}
+
+#[test]
+fn a_store_that_changes_what_its_value_is_read_from_leaves_the_test() {
+    let byte = |value: Expr| Expr::bin(BinOp::And, value, Expr::number(0xff));
+    let next = |place: u16| {
+        let read = Expr::Load {
+            addr: Box::new(Expr::reg(place, 64)),
+            width: 1,
+            signed: false,
+        };
+        Expr::bin(BinOp::Add, read, Expr::number(1))
+    };
+    let ends = |value: &Expr| {
+        [
+            Stmt::store(Expr::reg(7, 64), value.clone(), 1),
+            Stmt::ret(Expr::number(0)),
+        ]
+    };
+    let value = next(7);
+    let test = byte(value.clone());
+    assert_eq!(super::stored_operand(&ends(&value), &test), test);
+    let value = Expr::reg(1, 64);
+    let test = byte(value.clone());
+    assert_ne!(super::stored_operand(&ends(&value), &test), test);
+}
+
+#[test]
 fn landing_pads_stay_where_exceptions_arrive() {
     let branch = |target| Stmt::branch(target);
     let store = |value| Stmt::store(Expr::reg(7, 64), Expr::number(value), 8);

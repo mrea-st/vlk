@@ -6,7 +6,7 @@ mod proofs;
 mod registers;
 
 pub use build::Origin;
-pub use callee::{Callee, FloatBits, Passed, Unread};
+pub use callee::{Callee, FloatBits, Passed, ResultRegister, Unread};
 pub use print::*;
 pub use registers::{
     EXCEPTION, EXCHANGE, FLAG_CARRIED, FLAG_OPERANDS, PARAMETER_BASE, SELECTOR,
@@ -245,6 +245,16 @@ pub enum Rounding {
     Up,
 }
 
+/// What a reciprocal is estimated of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum Estimated {
+    /// An unsigned fraction below one.
+    Fraction,
+    /// A single. With `flushed`, subnormals count as zeros and a NaN gives the default NaN,
+    /// as always in 32-bit Advanced SIMD; without, a NaN gives itself made quiet.
+    Single { flushed: bool },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum ExtendedArithmetic {
     Add,
@@ -253,6 +263,32 @@ pub enum ExtendedArithmetic {
     Div,
     /// Of the first value alone.
     Sqrt,
+    /// The first value alone to an integer.
+    Round(Rounding),
+    /// The first value times two to the power of the second, which loses its fraction.
+    Scale,
+    /// What one `fprem`, or with `nearest` one `fprem1`, leaves of the first value: its
+    /// remainder by the second with the quotient rounded toward zero or to nearest, or,
+    /// where their exponents lie 64 or more apart, a value with the same remainder.
+    PartialRemainder {
+        nearest: bool,
+    },
+}
+
+impl ExtendedArithmetic {
+    /// How many values it takes.
+    #[must_use]
+    pub const fn values(self) -> usize {
+        match self {
+            Self::Add
+            | Self::Sub
+            | Self::Mul
+            | Self::Div
+            | Self::Scale
+            | Self::PartialRemainder { .. } => 2,
+            Self::Sqrt | Self::Round(_) => 1,
+        }
+    }
 }
 
 /// An operation on values in the x87 80-bit format, each given as its
@@ -281,10 +317,18 @@ pub enum ExtendedOp {
     /// x87 status word: 0 for greater, C0 for less, C3 for equal, and those
     /// with C2 for unordered.
     Relation,
+    /// The condition bits [`ExtendedArithmetic::PartialRemainder`] leaves: C2 where the
+    /// remainder is not reached, or else the low bits of the quotient in C0, C3 and C1.
+    RemainderStatus {
+        nearest: bool,
+    },
 }
 
 /// The values of [`ExtendedOp::Relation`]: greater, less, equal, unordered.
 pub const RELATIONS: [u64; 4] = [0, 0x100, 0x4000, 0x4500];
+
+/// The condition bits C0 to C3 of the x87 status word.
+pub const CONDITION_BITS: u64 = 0x4700;
 
 /// Which AES round: encryption or decryption, and whether it is the last,
 /// which leaves out mixing the columns.
@@ -336,6 +380,10 @@ pub enum LaneOp {
     /// The high half of the full product.
     MulHighSigned,
     MulHighUnsigned,
+    /// The low and the high half of the product of two polynomials over GF(2), whose
+    /// partial products are added without a carry.
+    MulCarryless,
+    MulHighCarryless,
     /// The set bits of each lane of the first argument; the second is unused.
     PopCount,
     /// The leading zeros of each lane of the first argument; the second is
@@ -369,6 +417,9 @@ pub enum Operation {
     FloatAbs(Precision),
     /// `a * b + c`, rounded once.
     FloatMulAdd(Precision),
+    /// The first operand times two to the power of the largest integer not above the second.
+    /// An infinite power gives an infinity or zero for a quiet NaN too.
+    FloatScale(Precision),
     /// The smaller of two floats, or the `larger`; of two zeros the negative one is
     /// the smaller. A NaN gives the NaN a sum of the two does, but with `numbers` a
     /// quiet one gives the other operand.
@@ -559,12 +610,17 @@ pub enum Operation {
     FloatQuiet(Precision),
     Extended(ExtendedOp),
     /// The estimate Advanced SIMD gives, to 8 bits, of the reciprocal or,
-    /// with `square_root`, of the reciprocal square root of a 32-bit value:
-    /// an unsigned fraction below one, or with `float` a single whose
-    /// subnormals count as zeros and whose NaN results are the default NaN.
+    /// with `square_root`, of the reciprocal square root of a 32-bit value.
     ReciprocalEstimate {
         square_root: bool,
-        float: bool,
+        of: Estimated,
+    },
+    /// The factor by which a Newton step corrects an estimate of a reciprocal, `2 - a * b`,
+    /// or with `square_root` of a reciprocal square root, `(3 - a * b) / 2`, rounded once.
+    /// An infinity times zero counts as zero.
+    ReciprocalStep {
+        precision: Precision,
+        square_root: bool,
     },
 }
 
@@ -582,10 +638,12 @@ impl Operation {
             Operation::FloatDiv(p) => RoundedOperation::Divide(p),
             Operation::FloatSqrt(p) => RoundedOperation::SquareRoot(p),
             Operation::FloatMulAdd(p) => RoundedOperation::MultiplyAdd(p),
+            Operation::FloatScale(p) => RoundedOperation::Scale(p),
             Operation::FloatConvert {
                 from: Precision::Double,
                 to: Precision::Single,
             } => RoundedOperation::Narrow,
+            Operation::FloatToHalf(from) => RoundedOperation::ToHalf(from),
             Operation::IntToFloat { signed, bits, to } if bits > 32 || to == Precision::Single => {
                 RoundedOperation::FromInteger { signed, bits, to }
             }
@@ -600,7 +658,7 @@ impl Operation {
     #[must_use]
     pub fn result_precision(self) -> Option<Precision> {
         match self {
-            Operation::Rounded { operation, .. } => Some(operation.result()),
+            Operation::Rounded { operation, .. } => operation.result(),
             Operation::FloatAdd(p)
             | Operation::FloatSub(p)
             | Operation::FloatMul(p)
@@ -610,7 +668,9 @@ impl Operation {
             | Operation::FloatAbs(p)
             | Operation::FloatRound(p, _)
             | Operation::FloatMulAdd(p)
+            | Operation::FloatScale(p)
             | Operation::FloatExtreme { precision: p, .. }
+            | Operation::ReciprocalStep { precision: p, .. }
             | Operation::IntToFloat { to: p, .. }
             | Operation::FloatConvert { to: p, .. }
             | Operation::RoundExtended(p)
@@ -632,7 +692,9 @@ impl Operation {
             | Operation::FloatAbs(p)
             | Operation::FloatRound(p, _)
             | Operation::FloatMulAdd(p)
+            | Operation::FloatScale(p)
             | Operation::FloatExtreme { precision: p, .. }
+            | Operation::ReciprocalStep { precision: p, .. }
             | Operation::FloatEqual(p)
             | Operation::FloatLess(p)
             | Operation::FloatLessEqual(p)
@@ -653,7 +715,10 @@ impl Operation {
             || self.argument_precision().is_some()
             || matches!(
                 self,
-                Operation::Extended(_) | Operation::HalfToFloat(_) | Operation::FloatToHalf(_)
+                Operation::Extended(_)
+                    | Operation::HalfToFloat(_)
+                    | Operation::FloatToHalf(_)
+                    | Operation::Rounded { .. }
             )
     }
 
@@ -722,9 +787,8 @@ impl Operation {
             Operation::WideDivide { .. } => 3,
             Operation::Extended(op) => match op {
                 ExtendedOp::IntegerSignificand | ExtendedOp::IntegerTop => 1,
-                ExtendedOp::ToInteger { .. }
-                | ExtendedOp::Significand(ExtendedArithmetic::Sqrt)
-                | ExtendedOp::Top(ExtendedArithmetic::Sqrt) => 2,
+                ExtendedOp::ToInteger { .. } => 2,
+                ExtendedOp::Significand(op) | ExtendedOp::Top(op) => 2 * op.values(),
                 _ => 4,
             },
             _ => 2,
@@ -797,7 +861,7 @@ impl std::hash::Hash for Expr {
 
 /// An expression without its operands and the origin of a constant.
 #[derive(PartialEq, Eq, Hash)]
-enum Parts {
+pub enum Parts {
     Reg(u16, u8),
     Const(u64),
     Bin(BinOp, u8),
@@ -808,7 +872,8 @@ enum Parts {
 }
 
 impl Expr {
-    fn parts(&self) -> Parts {
+    #[must_use]
+    pub fn parts(&self) -> Parts {
         match *self {
             Expr::Reg { index, width } => Parts::Reg(index, width),
             Expr::Const(value, _) => Parts::Const(value),
@@ -830,6 +895,22 @@ impl Expr {
                 .zip(visit::children(other))
                 .all(|(child, other)| child.same_origins(other)),
         }
+    }
+
+    /// Keeps the origins an equal expression agrees on, now that this one stands for both.
+    /// Tells whether that changed any.
+    pub fn join_origins(&mut self, other: &Self) -> bool {
+        if let (Expr::Const(_, origin), Expr::Const(_, other)) = (&mut *self, other) {
+            return cfg::replace(origin, origin.either(*other));
+        }
+        let mut changed = false;
+        for (child, other) in visit::children_mut(self)
+            .into_iter()
+            .zip(visit::children(other))
+        {
+            changed |= child.join_origins(other);
+        }
+        changed
     }
 
     #[must_use]
@@ -987,8 +1068,9 @@ pub fn fallback_call_outputs(
     clobbers: Option<Registers>,
 ) -> Vec<CallOutput> {
     convention
-        .results()
+        .integer_results()
         .iter()
+        .chain(convention.float_results())
         .copied()
         .filter(|register| convention.clobbers_register(clobbers, *register))
         .map(|register| CallOutput {
@@ -1011,8 +1093,11 @@ pub enum RoundedOperation {
     SquareRoot(Precision),
     /// `a * b + c`.
     MultiplyAdd(Precision),
+    Scale(Precision),
     /// A double to a single.
     Narrow,
+    /// To half precision.
+    ToHalf(Precision),
     FromInteger {
         signed: bool,
         bits: u8,
@@ -1031,58 +1116,114 @@ impl RoundedOperation {
             Self::Divide(p) => Operation::FloatDiv(p),
             Self::SquareRoot(p) => Operation::FloatSqrt(p),
             Self::MultiplyAdd(p) => Operation::FloatMulAdd(p),
+            Self::Scale(p) => Operation::FloatScale(p),
             Self::Narrow => Operation::FloatConvert {
                 from: Precision::Double,
                 to: Precision::Single,
             },
+            Self::ToHalf(from) => Operation::FloatToHalf(from),
             Self::FromInteger { signed, bits, to } => Operation::IntToFloat { signed, bits, to },
         }
     }
 
+    /// The precision of the result; none for a half.
     #[must_use]
-    pub fn result(self) -> Precision {
-        match self {
+    pub fn result(self) -> Option<Precision> {
+        Some(match self {
             Self::Add(p)
             | Self::Subtract(p)
             | Self::Multiply(p)
             | Self::Divide(p)
             | Self::SquareRoot(p)
             | Self::MultiplyAdd(p)
+            | Self::Scale(p)
             | Self::FromInteger { to: p, .. } => p,
             Self::Narrow => Precision::Single,
-        }
+            Self::ToHalf(_) => return None,
+        })
     }
+}
+
+/// An access of the PowerPC floating-point status and control register.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum FloatStatus {
+    /// Into the output (`mffs`).
+    Read,
+    /// The four-bit fields set here, the lowest bit for the last, from the
+    /// low word of the input (`mtfsf`).
+    Fields(u8),
+    /// One bit, numbered from the most significant (`mtfsb0`, `mtfsb1`).
+    Bit { bit: u8, set: bool },
 }
 
 /// A machine operation the IR keeps whole, with inputs and outputs,
 /// instead of expressing it in assignments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum MachineInstruction {
-    /// `AArch64` system register encoded as o0:op1:CRn:CRm:op2.
-    ArmSystem { register: u16, write: bool },
+    /// `AArch64` system register encoded as o0:op1:CRn:CRm:op2. A read that sets the
+    /// zero flag gives it as a second output, one or zero.
+    ArmSystem {
+        register: u16,
+        write: bool,
+    },
     /// A RISC-V control and status register read into the output and then
     /// written (`change` 1), or with the input's bits set (2) or cleared
     /// (3). There is no input when the instruction only reads, and no
     /// output when it discards the old value.
-    RiscvCsr { register: u16, change: u8 },
+    RiscvCsr {
+        register: u16,
+        change: u8,
+    },
     /// A MIPS float control register read into the output (`cfc1`), or
     /// written with the input (`ctc1`).
-    MipsFloatControl { register: u8, write: bool },
+    MipsFloatControl {
+        register: u8,
+        write: bool,
+    },
     /// The 32-bit ARM floating-point status and control register read into
     /// the output (`vmrs`), or written with the input (`vmsr`).
-    ArmFloatStatus { write: bool },
+    ArmFloatStatus {
+        write: bool,
+    },
+    /// Another system register of the 32-bit ARM floating-point unit, by its number, read
+    /// into the output or written with the input. [`arm_float_register`] names it.
+    ArmFloatSystem {
+        register: u8,
+        write: bool,
+    },
+    PowerPcFloatStatus(FloatStatus),
     /// The x87 status or control word read into the output. The status word's
     /// condition bits are not the IR's, which holds them apart.
-    X87Word { status: bool },
+    X87Word {
+        status: bool,
+    },
     /// `AArch64` DMB (0), DSB (1), or ISB (2), with its domain/type option.
-    ArmBarrier { kind: u8, option: u8 },
+    ArmBarrier {
+        kind: u8,
+        option: u8,
+    },
+    /// An Arm hint by its number: one that waits for an event or an interrupt, sends an
+    /// event, or holds back what follows it. CHKFEAT (40) clears those bits of its input
+    /// whose features are on, and gives what is left.
+    ArmHint {
+        number: u8,
+    },
     /// Orders the memory accesses before it and after it for other threads.
     Fence(Ordering),
     /// `sfence`, which orders stores that bypass the caches, or `lfence`, which
     /// holds back later instructions until earlier ones are done.
-    X86Fence { stores: bool },
+    X86Fence {
+        stores: bool,
+    },
     /// DC ZVA: zero the cache block containing the input address.
     ArmCacheZero,
+    /// A call of the debugger or simulator that hosts the program, by `hlt #0xf000` of
+    /// `AArch64` where `wide`, else by `bkpt 0xab` of T32. The inputs are the operation and
+    /// its parameter, often the address of a block of them; the outputs are what the two
+    /// registers hold afterwards, the first the result.
+    ArmSemihost {
+        wide: bool,
+    },
     /// PACGA: the generic authentication code of the first input under the
     /// second as modifier, in the output's upper 32 bits. The key is
     /// processor state the IR does not hold.
@@ -1098,7 +1239,8 @@ pub enum MachineInstruction {
     /// Atomic memory access, with width in bytes. Inputs are address, operand
     /// (except for loads), and expected value (for compare-exchange). The
     /// output is the observed value; stores have no output. A wide comparison
-    /// appends the operand and expected high halves and returns both halves.
+    /// takes the operand and expected value of the half at the lower address, then
+    /// those of the other, and returns both halves in that order.
     Atomic {
         op: AtomicOp,
         width: u8,
@@ -1107,10 +1249,16 @@ pub enum MachineInstruction {
     /// A load of `lanes` lanes of `bits`, side by side. The inputs are the address and a
     /// mask, the outputs the 64-bit slots the lanes fill, the lowest first. Lane i is
     /// read only where bit i of the mask is set, and is zero elsewhere.
-    LoadLanes { lanes: u8, bits: u8 },
+    LoadLanes {
+        lanes: u8,
+        bits: u8,
+    },
     /// The store of such lanes. The inputs are the address, the mask and the slots; lane
     /// i is written only where bit i of the mask is set.
-    StoreLanes { lanes: u8, bits: u8 },
+    StoreLanes {
+        lanes: u8,
+        bits: u8,
+    },
     /// EAX and ECX inputs; EAX, EBX, ECX and EDX outputs, in that order.
     Cpuid,
     /// ECX input; one 64-bit extended-control-register output.
@@ -1125,7 +1273,9 @@ pub enum MachineInstruction {
     WriteFlags,
     /// The size of a WebAssembly memory in pages of 64 KiB, before it grows by
     /// the input, if it does: the largest unsigned number where it cannot.
-    WasmMemory { grow: bool },
+    WasmMemory {
+        grow: bool,
+    },
     /// `va_start`, as [`va_list::Start`] describes its inputs.
     VaStart(va_list::Start),
     /// `va_arg`, as [`va_list::Arg`] describes its input and output.
@@ -1133,7 +1283,24 @@ pub enum MachineInstruction {
     /// No instruction of the code: so many bytes at the address that is its input stay as
     /// they are, but count as read and as written. What was stored there before is needed,
     /// and what is loaded there after is not known, though the same.
-    Kept { bytes: u8 },
+    Kept {
+        bytes: u8,
+    },
+}
+
+/// The name of a system register of the 32-bit ARM floating-point unit.
+#[must_use]
+pub fn arm_float_register(number: u8) -> &'static str {
+    match number {
+        0 => "fpsid",
+        1 => "fpscr",
+        5 => "mvfr2",
+        6 => "mvfr1",
+        7 => "mvfr0",
+        8 => "fpexc",
+        9 => "fpinst",
+        _ => "fpinst2",
+    }
 }
 
 /// The memory a machine instruction accesses.
@@ -1193,6 +1360,7 @@ impl MachineInstruction {
             }),
             // Growing makes addresses valid that were not.
             Self::ArmCacheZero
+            | Self::ArmSemihost { .. }
             | Self::VaStart(_)
             | Self::VaArg(_)
             | Self::WasmMemory { grow: true } => MachineAccess::Unknown,
@@ -1200,8 +1368,11 @@ impl MachineInstruction {
             | Self::RiscvCsr { .. }
             | Self::MipsFloatControl { .. }
             | Self::ArmFloatStatus { .. }
+            | Self::ArmFloatSystem { .. }
+            | Self::PowerPcFloatStatus(_)
             | Self::X87Word { .. }
             | Self::ArmBarrier { .. }
+            | Self::ArmHint { .. }
             | Self::Fence(_)
             | Self::X86Fence { .. }
             | Self::ArmPacGeneric
@@ -1225,6 +1396,8 @@ impl MachineInstruction {
                 | Self::RiscvCsr { .. }
                 | Self::MipsFloatControl { .. }
                 | Self::ArmFloatStatus { .. }
+                | Self::ArmFloatSystem { .. }
+                | Self::PowerPcFloatStatus(_)
         )
     }
 
@@ -1235,14 +1408,18 @@ impl MachineInstruction {
             Self::Atomic { .. }
             | Self::ArmExclusive { .. }
             | Self::ArmBarrier { .. }
+            | Self::ArmHint { .. }
             | Self::Fence(_)
             | Self::X86Fence { .. } => true,
             Self::ArmSystem { .. }
             | Self::RiscvCsr { .. }
             | Self::MipsFloatControl { .. }
             | Self::ArmFloatStatus { .. }
+            | Self::ArmFloatSystem { .. }
+            | Self::PowerPcFloatStatus(_)
             | Self::X87Word { .. }
             | Self::ArmCacheZero
+            | Self::ArmSemihost { .. }
             | Self::LoadLanes { .. }
             | Self::StoreLanes { .. }
             | Self::ArmPacGeneric
@@ -1357,9 +1534,9 @@ pub enum StmtKind {
     Call(Call),
     Ret {
         value: Expr,
-        /// The bytes of stack arguments the instruction takes off beyond the return
-        /// address; none where no return instruction stands behind the statement.
-        released: Option<u16>,
+        /// Noted in the lift for a run alone; none there too where nothing but the link
+        /// register, or the top of the stack, says where the function goes back to.
+        instruction: Option<Box<ReturnInstruction>>,
     },
     /// An instruction the lifter does not model.
     Unsupported {
@@ -1374,6 +1551,16 @@ pub enum StmtKind {
     /// exception was taken, from the state it saved, and never comes back
     /// to the code after it or reaches the function's caller.
     ExceptionReturn,
+}
+
+/// What only a run needs to know of a return instruction.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct ReturnInstruction {
+    /// Where it goes back to, in terms of what the registers hold after the rest of the
+    /// instruction; none where they no longer tell, or where the address is signed.
+    pub target: Option<Expr>,
+    /// The bytes of stack arguments it takes off beyond the return address.
+    pub released: u16,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -1447,6 +1634,12 @@ impl Call {
             })
             .map(|(index, output)| (index, output.register))
             .collect()
+    }
+
+    /// Whether the call may pass arguments that `args` does not list.
+    #[must_use]
+    pub fn may_pass_more(&self) -> bool {
+        self.args.is_none() || self.undecided
     }
 
     /// The registers the call reads that `args` does not name.
@@ -1524,13 +1717,15 @@ impl Stmt {
         Self { at, ..self }
     }
 
-    #[must_use]
-    pub fn origin(&self) -> Option<u64> {
-        self.at
-    }
-
-    pub fn set_origin(&mut self, at: Option<u64>) {
-        self.at = at;
+    /// Keeps what an equal statement agrees on, now that this one stands for both: the
+    /// instruction and where the constants come from.
+    pub fn join_origins(&mut self, other: &Self) {
+        if self.at != other.at {
+            self.at = None;
+        }
+        for (operand, other) in self.operands_mut().into_iter().zip(other.operands()) {
+            operand.join_origins(other);
+        }
     }
 
     #[must_use]
@@ -1743,11 +1938,12 @@ pub struct FunctionIr {
     pub pointed_ranges: Vec<(i64, i64)>,
     pub entry_alignment: Option<EntryAlignment>,
     /// The argument registers the function's declaration gives integers
-    /// narrower than them, and how the convention has the caller extend each.
+    /// narrower than them, and how the convention has the caller extend each,
+    /// where C extends a value of the declared type in the same way.
     pub entry_extensions: std::collections::BTreeMap<u16, Extension>,
     /// The calls whose callees are declared to return integers narrower
     /// than the result register, and how the convention has them extend
-    /// the result.
+    /// the result, where C extends it in the same way.
     pub result_extensions: ResultExtensions,
     pub callees: std::collections::BTreeMap<u64, Callee>,
     pub big_endian: bool,

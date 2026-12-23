@@ -163,12 +163,12 @@ pub(crate) fn comment(string: &DecodedString) -> String {
     let mut escaped = String::new();
     for character in string.text.chars() {
         match character {
-            '\n' => escaped.push_str("\\n"),
-            '\r' => escaped.push_str("\\r"),
-            '\t' => escaped.push_str("\\t"),
             '\\' => escaped.push_str("\\\\"),
             '"' => escaped.push_str("\\\""),
             '/' => escaped.push_str("\\057"),
+            _ if character.is_control() => {
+                escaped.push_str(&vlk_base::text::visible(&character.to_string()));
+            }
             _ => escaped.push(character),
         }
     }

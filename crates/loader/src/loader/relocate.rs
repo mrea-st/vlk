@@ -2,6 +2,8 @@ use rustc_hash::FxHashMap;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::ArmMode;
+use super::image_reads::{field, unsigned};
 use object::read::{
     File as ObjFile, Object, ObjectSection, ObjectSegment, ObjectSymbol, ObjectSymbolTable,
 };
@@ -137,6 +139,19 @@ fn instruction_addend(word: u32, r_type: object::elf::RelocationType) -> i64 {
         elf::R_AARCH64_LDST128_ABS_LO12_NC => i64::from(word >> 10 & 0xfff) << 4,
         _ => 0,
     }
+}
+
+/// Whether `symbol` is of an indirect function: at its address is a function that picks it
+/// when the program is loaded.
+pub(super) fn indirect<'data>(symbol: &impl ObjectSymbol<'data>) -> bool {
+    matches!(symbol.flags(), object::SymbolFlags::Elf { st_info, .. }
+        if st_info.st_type() == object::elf::STT_GNU_IFUNC)
+}
+
+/// Whether only loading the program tells where what `symbol` names is: in another module,
+/// or where the resolver of an indirect function says.
+pub(super) fn placed_at_load<'data>(symbol: &impl ObjectSymbol<'data>) -> bool {
+    symbol.is_undefined() || indirect(symbol)
 }
 
 /// Marks the code at a function's start that sets up the TOC pointer.
@@ -344,7 +359,7 @@ pub(super) fn externals(
             let Ok(symbol) = file.symbol_by_index(index) else {
                 continue;
             };
-            if !symbol.is_undefined()
+            if !placed_at_load(&symbol)
                 || symbol
                     .name()
                     .is_ok_and(|name| name.is_empty() || linker_defined(name))
@@ -418,7 +433,7 @@ fn riscv_high_parts(
             let Ok(symbol) = file.symbol_by_index(index) else {
                 continue;
             };
-            let address = if symbol.is_undefined() {
+            let address = if placed_at_load(&symbol) {
                 let Some(place) = externals.places.get(&index) else {
                     continue;
                 };
@@ -524,7 +539,7 @@ pub(super) fn apply(
                 }
                 let target = match relocation.target() {
                     RelocationTarget::Symbol(index) => match file.symbol_by_index(index) {
-                        Ok(symbol) if !symbol.is_undefined() => {
+                        Ok(symbol) if !placed_at_load(&symbol) => {
                             symbol_address(file, &symbol, bases)
                                 .wrapping_add(local_entry(&symbol, &relocation))
                         }
@@ -567,7 +582,7 @@ pub(super) fn apply(
                 let target = match relocation.subtractor() {
                     None => target,
                     Some(index) => match file.symbol_by_index(index) {
-                        Ok(symbol) if !symbol.is_undefined() => {
+                        Ok(symbol) if !placed_at_load(&symbol) => {
                             target.wrapping_sub(symbol_address(file, &symbol, bases))
                         }
                         _ => break 'applied false,
@@ -909,7 +924,7 @@ pub(super) fn apply_mips(
             };
             let pc = base.wrapping_add(offset);
             let displaced = symbol.name() == Ok("_gp_disp");
-            let defined = (!symbol.is_undefined()).then(|| symbol_address(file, &symbol, bases));
+            let defined = (!placed_at_load(&symbol)).then(|| symbol_address(file, &symbol, bases));
             // What the instruction holds the address of itself, rather than
             // through the table, may be another module's.
             let placed = defined.or_else(|| externals.places.get(&index).copied());
@@ -1165,7 +1180,7 @@ pub(super) fn apply_dynamic(file: &ObjFile, bytes: &mut Cow<'_, [u8]>) -> BTreeS
         };
         let kind = dynamic_kind(file.architecture(), r_type.0)?;
         let place = place(address)?;
-        let held = read_field(bytes, place, size, big)?;
+        let held = field(bytes, place, size, !big)?;
         let addend = if !relocation.has_implicit_addend() {
             relocation.addend() as u64
         } else if kind == Pointer::Slot {
@@ -1177,7 +1192,7 @@ pub(super) fn apply_dynamic(file: &ObjFile, bytes: &mut Cow<'_, [u8]>) -> BTreeS
             _ if kind == Pointer::Relative => addend,
             RelocationTarget::Symbol(index) => {
                 let symbol = symbols.as_ref()?.symbol_by_index(index).ok()?;
-                if symbol.is_undefined() || symbol.address() == 0 {
+                if placed_at_load(&symbol) || symbol.address() == 0 {
                     return None;
                 }
                 symbol.address().wrapping_add(addend)
@@ -1199,6 +1214,54 @@ pub(super) fn apply_dynamic(file: &ObjFile, bytes: &mut Cow<'_, [u8]>) -> BTreeS
     unknown
 }
 
+/// Where `section` is, which an object leaves to the layout.
+pub(super) fn section_base(
+    bases: &FxHashMap<SectionIndex, u64>,
+    section: &object::Section<'_, '_>,
+) -> u64 {
+    bases
+        .get(&section.index())
+        .copied()
+        .unwrap_or(section.address())
+}
+
+/// The slots the loader fills with what a function of the file returns, and that function.
+pub(super) fn resolvers(file: &ObjFile) -> Vec<(u64, u64)> {
+    use object::{Architecture, elf};
+    let resolved = match file.architecture() {
+        Architecture::I386 => elf::R_386_IRELATIVE,
+        Architecture::X86_64 => elf::R_X86_64_IRELATIVE,
+        Architecture::Aarch64 => elf::R_AARCH64_IRELATIVE,
+        Architecture::Arm => elf::R_ARM_IRELATIVE,
+        Architecture::Riscv32 | Architecture::Riscv64 => elf::R_RISCV_IRELATIVE,
+        Architecture::PowerPc => elf::R_PPC_IRELATIVE,
+        Architecture::PowerPc64 => elf::R_PPC64_IRELATIVE,
+        _ => return Vec::new(),
+    };
+    let size = if file.is_64() { 8 } else { 4 };
+    let held = |place: u64| {
+        let bytes = file
+            .segments()
+            .find_map(|segment| segment.data_range(place, size).ok().flatten())?;
+        Some(unsigned(bytes, file.is_little_endian()))
+    };
+    file.dynamic_relocations()
+        .into_iter()
+        .flatten()
+        .filter(|(_, relocation)| {
+            matches!(relocation.flags(), RelocationFlags::Elf { r_type } if r_type == resolved)
+        })
+        .filter_map(|(place, relocation)| {
+            let resolver = if relocation.has_implicit_addend() {
+                held(place)?
+            } else {
+                relocation.addend() as u64
+            };
+            Some((place, resolver))
+        })
+        .collect()
+}
+
 /// Puts `symbol` and its addend into the field at `place`, and returns their sum;
 /// leaves the field where the relocation is of a kind this does not model.
 fn patch(
@@ -1214,7 +1277,7 @@ fn patch(
     let size = usize::from(relocation.size() / 8);
     let implicit = if field_holds_addend(architecture, relocation) {
         let unused = 64 - u32::from(relocation.size());
-        let held = read_field(bytes, place, size.min(8), false)?;
+        let held = field(bytes, place, size.min(8), true)?;
         (held.checked_shl(unused).unwrap_or(0) as i64) >> unused.min(63)
     } else if let (RelocationFlags::Coff { .. }, Some(r_type)) = (relocation.flags(), r_type) {
         instruction_addend(instruction?, r_type)
@@ -1327,9 +1390,6 @@ fn patch_riscv(
 ) -> Option<()> {
     use object::elf;
     let relative = value.wrapping_sub(pc);
-    let upper = |instruction: u32, value: u64| {
-        instruction & 0xfff | (value.wrapping_add(0x800) as u32 & 0xffff_f000)
-    };
     let immediate =
         |instruction: u32, value: u64| instruction & 0x000f_ffff | (value as u32 & 0xfff) << 20;
     let store = |instruction: u32, value: u64| {
@@ -1352,9 +1412,7 @@ fn patch_riscv(
         let Some(slice) = bytes.get_mut(place..place.saturating_add(size)) else {
             return;
         };
-        let mut held = [0u8; 8];
-        held[..size].copy_from_slice(slice);
-        let changed = change(u64::from_le_bytes(held)).to_le_bytes();
+        let changed = change(unsigned(slice, true)).to_le_bytes();
         slice.copy_from_slice(&changed[..size]);
     };
     let bit = |value: u64, from: u32, to: u32| ((value >> from & 1) as u32) << to;
@@ -1377,12 +1435,12 @@ fn patch_riscv(
                 | bits(relative, 12, 8, 12)
         }),
         elf::R_RISCV_CALL | elf::R_RISCV_CALL_PLT => {
-            word(bytes, &|instruction| upper(instruction, relative));
+            word(bytes, &|instruction| riscv_upper(instruction, relative));
             if let Some(next) = read_u32(bytes, place.saturating_add(4)) {
                 write_u32(bytes, place.saturating_add(4), immediate(next, relative));
             }
         }
-        elf::R_RISCV_PCREL_HI20 => word(bytes, &|instruction| upper(instruction, relative)),
+        elf::R_RISCV_PCREL_HI20 => word(bytes, &|instruction| riscv_upper(instruction, relative)),
         elf::R_RISCV_PCREL_LO12_I | elf::R_RISCV_PCREL_LO12_S => {
             // `value` is the address of the instruction with the high part.
             let target = high_parts.get(&value)?;
@@ -1393,7 +1451,7 @@ fn patch_riscv(
                 word(bytes, &|instruction| store(instruction, low));
             }
         }
-        elf::R_RISCV_HI20 => word(bytes, &|instruction| upper(instruction, value)),
+        elf::R_RISCV_HI20 => word(bytes, &|instruction| riscv_upper(instruction, value)),
         elf::R_RISCV_LO12_I => word(bytes, &|instruction| immediate(instruction, value)),
         elf::R_RISCV_LO12_S => word(bytes, &|instruction| store(instruction, value)),
         elf::R_RISCV_RVC_BRANCH => half(bytes, &|instruction| {
@@ -1466,13 +1524,12 @@ pub(super) fn arm_be32(file: &ObjFile) -> bool {
         && file.symbols().any(|symbol| mapping_mode(&symbol).is_some())
 }
 
-/// The mode a mapping symbol starts: Some(true) for Thumb code, Some(false)
-/// for ARM code, None for data or another symbol.
-fn mapping_mode(symbol: &object::Symbol<'_, '_>) -> Option<Option<bool>> {
+/// What a mapping symbol says follows it.
+pub(super) fn mapping_mode(symbol: &object::Symbol<'_, '_>) -> Option<ArmMode> {
     match symbol.name().ok()?.split('.').next()? {
-        "$a" => Some(Some(false)),
-        "$t" => Some(Some(true)),
-        "$d" => Some(None),
+        "$a" => Some(ArmMode::Arm),
+        "$t" => Some(ArmMode::Thumb),
+        "$d" => Some(ArmMode::Data),
         _ => None,
     }
 }
@@ -1481,7 +1538,7 @@ fn mapping_mode(symbol: &object::Symbol<'_, '_>) -> Option<Option<bool>> {
 /// `BE8`: each ARM word and each Thumb halfword from a mapping symbol of its
 /// mode to the next, data left as it is.
 pub(super) fn arm_be32_to_be8(file: &ObjFile, bytes: &mut Cow<'_, [u8]>) {
-    let mut modes: FxHashMap<SectionIndex, Vec<(u64, Option<bool>)>> = FxHashMap::default();
+    let mut modes: FxHashMap<SectionIndex, Vec<(u64, ArmMode)>> = FxHashMap::default();
     for symbol in file.symbols() {
         if let (Some(section), Some(mode)) = (symbol.section_index(), mapping_mode(&symbol)) {
             modes
@@ -1497,7 +1554,7 @@ pub(super) fn arm_be32_to_be8(file: &ObjFile, bytes: &mut Cow<'_, [u8]>) {
         let Some((start, size)) = section.file_range() else {
             continue;
         };
-        let mut marks: Vec<(u64, Option<bool>)> = modes
+        let mut marks: Vec<(u64, ArmMode)> = modes
             .remove(&section.index())
             .unwrap_or_default()
             .into_iter()
@@ -1505,12 +1562,15 @@ pub(super) fn arm_be32_to_be8(file: &ObjFile, bytes: &mut Cow<'_, [u8]>) {
             .collect();
         marks.sort_by_key(|&(offset, _)| offset);
         for (position, &(from, mode)) in marks.iter().enumerate() {
-            let Some(thumb) = mode else { continue };
+            let unit = match mode {
+                ArmMode::Arm => 4,
+                ArmMode::Thumb => 2,
+                ArmMode::Data => continue,
+            };
             let to = marks
                 .get(position + 1)
                 .map_or(size, |&(next, _)| next)
                 .min(size);
-            let unit = if thumb { 2 } else { 4 };
             let place = |offset: u64| usize::try_from(start.checked_add(offset)?).ok();
             let (Some(from), Some(to)) = (place(from), place(to)) else {
                 continue;
@@ -1724,7 +1784,7 @@ fn patch_powerpc64(
     };
     if let Some((half, ds)) = half {
         let half = if ds {
-            read_field(bytes, place, 2, big)? & 0x3 | half & 0xfffc
+            field(bytes, place, 2, !big)? & 0x3 | half & 0xfffc
         } else {
             half
         };
@@ -1744,19 +1804,6 @@ fn patch_powerpc64(
     Some(())
 }
 
-/// The `size` bytes at `place`, no more than eight, as a number.
-fn read_field(bytes: &[u8], place: usize, size: usize, big: bool) -> Option<u64> {
-    let field = bytes.get(place..place.checked_add(size)?)?;
-    let mut wide = [0; 8];
-    if big {
-        wide[8 - size..].copy_from_slice(field);
-        Some(u64::from_be_bytes(wide))
-    } else {
-        wide[..size].copy_from_slice(field);
-        Some(u64::from_le_bytes(wide))
-    }
-}
-
 fn write_field(bytes: &mut [u8], place: usize, size: usize, big: bool, value: u64) -> Option<()> {
     let field = bytes.get_mut(place..place.checked_add(size)?)?;
     if big {
@@ -1767,11 +1814,15 @@ fn write_field(bytes: &mut [u8], place: usize, size: usize, big: bool, value: u6
     Some(())
 }
 
+/// A RISC-V `lui` or `auipc` with the upper part of `value`, to which the instruction after
+/// it adds the signed lower one.
+fn riscv_upper(instruction: u32, value: u64) -> u32 {
+    instruction & 0xfff | value.wrapping_add(0x800) as u32 & 0xffff_f000
+}
+
+/// The little-endian word at `place`.
 fn read_u32(bytes: &[u8], place: usize) -> Option<u32> {
-    let end = place.checked_add(4)?;
-    let field = bytes.get(place..end)?;
-    let value = field.try_into().ok()?;
-    Some(u32::from_le_bytes(value))
+    field(bytes, place, 4, true).map(|word| word as u32)
 }
 
 fn write_u32(bytes: &mut [u8], place: usize, value: u32) {
@@ -1811,14 +1862,14 @@ mod proofs {
         let value: u64 = kani::any();
         super::write_u64(&mut bytes[..len], place, value);
         if place <= len && len - place >= 8 {
-            assert_eq!(super::read_u64(&bytes[..len], place), Some(value));
+            assert_eq!(super::field(&bytes[..len], place, 8, true), Some(value));
             for index in 0..bytes.len() {
                 if index < place || index >= place + 8 {
                     assert_eq!(bytes[index], original[index]);
                 }
             }
         } else {
-            assert_eq!(super::read_u64(&bytes[..len], place), None);
+            assert_eq!(super::field(&bytes[..len], place, 8, true), None);
             assert_eq!(bytes, original);
         }
         let value: u32 = kani::any();

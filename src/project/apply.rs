@@ -3,7 +3,7 @@ mod signatures;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::error::Result;
 use crate::ir::FunctionIr;
@@ -75,14 +75,9 @@ impl Project {
         let types = Types::new(self, layout)?;
         let mut symbols = symbols.clone();
         let mut globals = Vec::new();
+        let mut names = SymbolNames::of(&symbols);
         for name in &types.ordinary_names {
-            if symbols
-                .functions
-                .values()
-                .chain(symbols.data.values())
-                .chain(symbols.import_slots.values())
-                .any(|symbol| crate::types::sanitize(symbol) == *name)
-            {
+            if names.0.contains_key(name) {
                 return Err(error(
                     "name_collision",
                     format!("declaration name is already used by a symbol: {name}"),
@@ -92,16 +87,26 @@ impl Project {
         for definition in &types.definitions {
             symbols.user_definitions.insert(definition.name.clone());
         }
+        for entry in self.annotations.iter().filter(|entry| entry.name.is_some()) {
+            match entry.target {
+                Target::Function { address } => names.release(Named::Function(address), &symbols),
+                Target::Global { address } => names.release(Named::Data(address), &symbols),
+                _ => {}
+            }
+        }
         for entry in &self.annotations {
             match entry.target {
                 Target::Function { address } => {
                     if let Some(name) = &entry.name {
-                        rename_function(name, address, &types, &mut symbols)?;
+                        let name = names.give(name, Named::Function(address), &types, &symbols);
+                        rename_function(name, address, &mut symbols);
                     }
                 }
                 Target::Global { address } => {
                     if let Some(name) = &entry.name {
-                        name_global(name, address, &types, &mut symbols)?;
+                        let name = names.give(name, Named::Data(address), &types, &symbols);
+                        symbols.constant_names.remove(&address);
+                        symbols.data.insert(address, name);
                     }
                     if let Some(ty) = &entry.c_type {
                         let ty = types.parse(ty)?;
@@ -112,6 +117,7 @@ impl Project {
                 _ => {}
             }
         }
+        symbols.renamed();
         Ok(Prepared {
             types,
             symbols,
@@ -151,11 +157,11 @@ impl Project {
             ir.debug_globals.retain(|(old, _, _)| old != address);
             ir.debug_globals.push((*address, ty.clone(), *size));
         }
-        if let Some(name) = self
+        if self
             .get(&Target::Function { address: ir.addr })
-            .and_then(|entry| entry.name.clone())
+            .is_some_and(|entry| entry.name.is_some())
         {
-            ir.name = Some(name);
+            ir.name = prepared.symbols.functions.get(&ir.addr).cloned();
         }
         let signatures = self
             .annotations
@@ -195,14 +201,10 @@ impl Project {
                 _ => {}
             }
         }
-        let mut parameter_names = FxHashSet::default();
-        if self.annotations.iter().any(|entry| matches!(entry.target, Target::Parameter { function, .. } | Target::Signature { function } if function == ir.addr)) {
-            let names = ir.params.iter().map(|parameter| &parameter.name).chain(ir.stack_params.iter().map(|parameter| &parameter.name));
-            for name in names {
-                if !parameter_names.insert(name) || symbols.functions.values().chain(symbols.data.values()).chain(symbols.import_slots.values()).any(|symbol| symbol == name) {
-                    return Err(error("name_collision", format!("parameter name is already used: {name}")));
-                }
-            }
+        if self.annotations.iter().any(|entry| {
+            matches!(entry.target, Target::Parameter { function, .. } | Target::Signature { function } if function == ir.addr)
+        }) {
+            name_parameters_apart(ir, symbols);
         }
         Ok(())
     }
@@ -239,7 +241,10 @@ impl Project {
                     .unwrap_or_default()
                     .replace("*/", "* /")
                     .replace('?', "? ")
-                    .replace(['\r', '\0', '\\'], " ");
+                    .replace(
+                        |c: char| c == '\\' || c.is_control() && c != '\n' && c != '\t',
+                        " ",
+                    );
                 text.push_str(&format!("/* 0x{address:x}: {comment} */\n"));
             }
         }
@@ -271,6 +276,7 @@ fn scalar_convention(convention: Convention) -> bool {
             | Convention::Win64
             | Convention::Aapcs64
             | Convention::AppleArm64
+            | Convention::WindowsArm64
             | Convention::Lp64
             | Convention::N64
     )
@@ -407,78 +413,122 @@ pub(crate) fn scalar_parameters(ir: &FunctionIr) -> Result<Vec<(String, CType)>>
     Ok(parameters)
 }
 
-/// Names the function at `address`. A name of a known library function, of
-/// a declaration or of another symbol is refused.
-fn rename_function(name: &str, address: u64, types: &Types, symbols: &mut Symbols) -> Result<()> {
-    let existing = symbols.functions.get(&address).map(String::as_str);
-    if (crate::prototypes::of(name, false).is_some() || crate::prototypes::runtime(name).is_some())
-        && existing != Some(name)
-    {
-        return Err(error(
-            "name_collision",
-            format!("name is reserved for a known library function: {name}"),
-        ));
+/// What a symbol names.
+#[derive(Clone, Copy, PartialEq)]
+enum Named {
+    Function(u64),
+    Data(u64),
+    Import(u64),
+}
+
+/// The names of symbols as identifiers of C, and what has each.
+struct SymbolNames(FxHashMap<String, Vec<Named>>);
+
+impl SymbolNames {
+    fn of(symbols: &Symbols) -> Self {
+        let functions = symbols.functions.iter();
+        let functions = functions.map(|(at, name)| (Named::Function(*at), name));
+        let data = symbols.data.iter();
+        let data = data.map(|(at, name)| (Named::Data(*at), name));
+        let imports = symbols.import_slots.iter();
+        let imports = imports.map(|(at, name)| (Named::Import(*at), name));
+        let mut names = FxHashMap::<String, Vec<Named>>::default();
+        for (named, name) in functions.chain(data).chain(imports) {
+            let holders = names.entry(crate::types::sanitize(name)).or_default();
+            holders.push(named);
+        }
+        Self(names)
     }
-    if types.ordinary_names.contains(name)
-        || (existing != Some(name)
-            && symbols
-                .import_slots
-                .values()
-                .any(|symbol| crate::types::sanitize(symbol) == *name))
-        || symbols
-            .functions
-            .iter()
-            .any(|(other, existing)| *other != address && crate::types::sanitize(existing) == *name)
-        || symbols
-            .data
-            .values()
-            .any(|existing| crate::types::sanitize(existing) == *name)
-    {
-        return Err(error(
-            "name_collision",
-            format!("symbol name is already used: {name}"),
-        ));
+
+    fn symbol(named: Named, symbols: &Symbols) -> Option<&String> {
+        match named {
+            Named::Function(at) => symbols.functions.get(&at),
+            Named::Data(at) => symbols.data.get(&at),
+            Named::Import(at) => symbols.import_slots.get(&at),
+        }
     }
+
+    /// Takes the name of the file from what an annotation names.
+    fn release(&mut self, named: Named, symbols: &Symbols) {
+        if let Some(name) = Self::symbol(named, symbols)
+            && let Some(holders) = self.0.get_mut(&crate::types::sanitize(name))
+        {
+            holders.retain(|holder| *holder != named);
+        }
+    }
+
+    /// `name` for what an annotation names, with a suffix where a symbol, a declaration or
+    /// a known library function has it: the library's rules hold for its own function alone.
+    fn give(&mut self, name: &str, named: Named, types: &Types, symbols: &Symbols) -> String {
+        let kept = Self::symbol(named, symbols).is_some_and(|symbol| symbol == name);
+        let taken = |name: &str| {
+            types.ordinary_names.contains(name)
+                || self.0.get(name).is_some_and(|holders| !holders.is_empty())
+                || crate::prototypes::of(name, false).is_some()
+                || crate::prototypes::runtime(name).is_some()
+        };
+        let given = if kept && !types.ordinary_names.contains(name) {
+            name.to_owned()
+        } else {
+            vacant(name, taken)
+        };
+        self.0.entry(given.clone()).or_default().push(named);
+        given
+    }
+}
+
+/// `name`, or `name` with the first numeric suffix that is not `taken`.
+fn vacant(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let suffixed = (2u64..).map(|suffix| format!("{name}_{suffix}"));
+    std::iter::once(name.to_owned())
+        .chain(suffixed)
+        .find(|name| !taken(name))
+        .expect("a suffix is free")
+}
+
+fn rename_function(name: String, address: u64, symbols: &mut Symbols) {
     if !symbols.functions.contains_key(&address) {
         symbols.unnamed_functions.insert(address);
     }
     let original = symbols
         .functions
-        .get(&address)
-        .cloned()
+        .insert(address, name)
         .unwrap_or_else(|| format!("sub_{address:x}"));
     symbols.original_functions.insert(address, original);
-    symbols.functions.insert(address, name.to_owned());
-    symbols.renamed();
-    Ok(())
 }
 
-/// Names the data at `address`. A name of a declaration or of another symbol is
-/// refused.
-fn name_global(name: &str, address: u64, types: &Types, symbols: &mut Symbols) -> Result<()> {
-    if types.ordinary_names.contains(name)
-        || symbols
-            .import_slots
-            .values()
-            .any(|symbol| crate::types::sanitize(symbol) == *name)
-        || symbols
-            .data
-            .iter()
-            .any(|(other, existing)| *other != address && crate::types::sanitize(existing) == *name)
-        || symbols
-            .functions
-            .values()
-            .any(|existing| crate::types::sanitize(existing) == *name)
-    {
-        return Err(error(
-            "name_collision",
-            format!("symbol name is already used: {name}"),
-        ));
+/// Gives a suffix to each parameter of `ir` whose name another parameter or a symbol has.
+fn name_parameters_apart(ir: &mut FunctionIr, symbols: &mut Cow<'_, Symbols>) {
+    let mut names = FxHashSet::default();
+    let symbol = |name: &str, symbols: &Symbols| {
+        let functions = symbols.functions.values();
+        functions
+            .chain(symbols.data.values())
+            .chain(symbols.import_slots.values())
+            .any(|symbol| symbol == name)
+    };
+    let registers = ir
+        .params
+        .iter_mut()
+        .map(|param| (&mut param.name, Some(param.index)));
+    let stack = ir
+        .stack_params
+        .iter_mut()
+        .map(|param| (&mut param.name, None));
+    for (name, register) in registers.chain(stack) {
+        let given = vacant(name, |name| names.contains(name) || symbol(name, symbols));
+        names.insert(given.clone());
+        if given == *name {
+            continue;
+        }
+        if let Some(register) = register {
+            symbols
+                .to_mut()
+                .variable_names
+                .insert((ir.addr, register), given.clone());
+        }
+        *name = given;
     }
-    symbols.constant_names.remove(&address);
-    symbols.data.insert(address, name.to_owned());
-    symbols.renamed();
-    Ok(())
 }
 
 /// Gives the parameter of `ir` at `storage` the name and the type of the

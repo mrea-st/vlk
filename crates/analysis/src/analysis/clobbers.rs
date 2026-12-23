@@ -53,9 +53,8 @@ struct State {
     /// where registers are 64 bits wide.
     narrow: u16,
     machine: [Value; MACHINE_REGISTER_COUNT],
-    /// What the lifter's other registers, as those it keeps flag operands
-    /// in, hold where it is known; one not listed holds nothing known,
-    /// which is never any machine register's entry value either.
+    /// What the registers past those hold: a machine register not listed holds
+    /// what it did on entry, one of the lifter's own nothing known.
     other_registers: BTreeMap<u16, Value>,
     /// What each saved frame slot holds, by its offset from the stack
     /// pointer on entry; a slot not listed holds nothing known.
@@ -107,6 +106,15 @@ impl State {
         })
     }
 
+    /// What a register past the first machine registers holds where it is not listed.
+    fn unlisted(&self, index: u16) -> Value {
+        if index < Registers::LIMIT {
+            Self::entry_value(self.rules.sp, usize::from(index))
+        } else {
+            Value::Other
+        }
+    }
+
     fn register(&self, index: u16) -> Value {
         match self.machine.get(usize::from(index)) {
             Some(value) => *value,
@@ -114,14 +122,15 @@ impl State {
                 .other_registers
                 .get(&index)
                 .copied()
-                .unwrap_or(Value::Other),
+                .unwrap_or_else(|| self.unlisted(index)),
         }
     }
 
     fn set(&mut self, index: u16, value: Value) {
+        let unlisted = self.unlisted(index);
         match self.machine.get_mut(usize::from(index)) {
             Some(held) => *held = value,
-            None if value == Value::Other => {
+            None if value == unlisted => {
                 self.other_registers.remove(&index);
             }
             None => {
@@ -524,12 +533,23 @@ impl State {
             self.lost = true;
             changed = true;
         }
-        let before = (self.other_registers.len(), self.slots.len());
-        self.other_registers
-            .retain(|index, value| other.other_registers.get(index) == Some(value));
+        let listed: BTreeSet<u16> = self
+            .other_registers
+            .keys()
+            .chain(other.other_registers.keys())
+            .copied()
+            .collect();
+        for index in listed {
+            let held = self.register(index);
+            if held != other.register(index) && held != Value::Other {
+                self.set(index, Value::Other);
+                changed = true;
+            }
+        }
+        let before = self.slots.len();
         self.slots
             .retain(|at, value| other.slots.get(at) == Some(value));
-        changed || before != (self.other_registers.len(), self.slots.len())
+        changed || before != self.slots.len()
     }
 
     fn forget_slots(&mut self, at: i64, width: u8) {
@@ -565,6 +585,20 @@ impl State {
                 self.expose_value(value);
             }
         }
+    }
+
+    /// Whether `value` is a frame pointer that holds the address of the slot its register
+    /// is saved in. A stored one links the frames, and nothing writes the save through it.
+    fn links_frames(&self, value: &Expr) -> bool {
+        let Expr::Reg { index, .. } = value else {
+            return false;
+        };
+        let Value::Frame(at) = self.register(*index) else {
+            return false;
+        };
+        self.slots
+            .get(&at)
+            .is_some_and(|(_, saved)| *saved == Value::Entry(*index))
     }
 
     /// Whether the frame offsets a frame address no longer followed may
@@ -863,8 +897,11 @@ pub(crate) fn clobbers_knowing(
                 StmtKind::Store {
                     addr, value, width, ..
                 } => {
-                    state.expose(value);
-                    match state.value(addr) {
+                    let to = state.value(addr);
+                    if !matches!(to, Value::Frame(_)) || !state.links_frames(value) {
+                        state.expose(value);
+                    }
+                    match to {
                         Value::Frame(at) => {
                             state.forget_slots(at, *width);
                             if *width == 8 || (state.narrow != 0 && *width == 4) {
@@ -930,12 +967,17 @@ pub(crate) fn clobbers_knowing(
                     if state.register(sp) != Value::Frame(0) || (state.narrow != 0 && state.lost) {
                         return None;
                     }
-                    for (index, held) in state.machine.iter().enumerate() {
-                        if *held != State::entry_value(sp, index) {
-                            if state.lost && !clobbered.contains(&(index as u16)) {
+                    let first = (0u16..).zip(state.machine.iter());
+                    let others = state
+                        .other_registers
+                        .range(..Registers::LIMIT)
+                        .map(|(index, held)| (*index, held));
+                    for (index, held) in first.chain(others) {
+                        if *held != State::entry_value(sp, usize::from(index)) {
+                            if state.lost && !clobbered.contains(&index) {
                                 return None;
                             }
-                            changed.insert(index as u16);
+                            changed.insert(index);
                         }
                     }
                     block_terminated = true;

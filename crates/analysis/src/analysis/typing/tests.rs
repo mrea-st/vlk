@@ -380,6 +380,25 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
             Some(CType::I64),
         ),
         (
+            "x1 stored whole by an atomic instruction",
+            call_width_case(|ir| {
+                ir.blocks[0].stmts.insert(
+                    1,
+                    Stmt::machine(
+                        vlk_ir::ir::MachineInstruction::Atomic {
+                            op: vlk_ir::ir::AtomicOp::Store,
+                            width: 8,
+                            ordering: vlk_ir::ir::Ordering::SeqCst,
+                        },
+                        vec![Expr::reg(2, 64), Expr::reg(1, 64)],
+                        Vec::new(),
+                    ),
+                );
+            }),
+            CType::I64,
+            None,
+        ),
+        (
             "x1 narrowed before it is returned",
             call_width_case(|ir| {
                 ir.blocks[0].stmts[1] = returns_x1();
@@ -460,6 +479,47 @@ fn a_register_that_holds_a_sign_extended_load_is_not_a_word() {
         ir.params = vec![vlk_types::types::Param::new(6, "a1", CType::U64)];
         apply_width_types(&mut ir, &rustc_hash::FxHashSet::default(), &|_| false);
         assert_eq!(ir.params[0].ty, ty, "signed: {signed}");
+    }
+}
+
+#[test]
+fn a_parameter_an_instruction_reads_or_writes_whole_is_64_bits() {
+    use vlk_ir::ir::{AtomicOp, MachineInstruction, Ordering, RegRef};
+    let machine = |instruction, inputs, outputs| Stmt {
+        at: None,
+        kind: StmtKind::Machine {
+            instruction,
+            inputs,
+            outputs,
+        },
+    };
+    let add = MachineInstruction::Atomic {
+        op: AtomicOp::Add,
+        width: 8,
+        ordering: Ordering::SeqCst,
+    };
+    let store = |width| Stmt::store(Expr::reg(2, 64), Expr::reg(6, width * 8), width);
+    for stmts in [
+        // mov [rdx], esi; lock add [rdi], rsi
+        vec![
+            store(4),
+            machine(add, vec![Expr::reg(7, 64), Expr::reg(6, 64)], Vec::new()),
+        ],
+        // The low half is stored, then the register takes a whole one.
+        vec![
+            store(4),
+            machine(
+                MachineInstruction::Xgetbv,
+                vec![Expr::number(0)],
+                vec![RegRef::new(6, 64)],
+            ),
+            store(8),
+        ],
+    ] {
+        let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
+        ir.params = vec![vlk_types::types::Param::new(6, "a1", CType::U64)];
+        apply_width_types(&mut ir, &Default::default(), &|_| false);
+        assert_eq!(ir.params[0].ty.integer().map(|(bits, _)| bits), Some(64));
     }
 }
 
@@ -905,7 +965,7 @@ fn a_return_of_only_the_low_byte_is_a_byte() {
             flag.clone(),
         ))],
     );
-    apply_partial_return(&mut ir);
+    apply_partial_return(&mut ir, &|_, _| false);
     assert_eq!(ir.ret_type, CType::int(1, false));
     assert!(matches!(
         &ir.blocks[0].stmts[0].kind,
@@ -945,7 +1005,7 @@ fn returns_r15(whole: bool) -> FunctionIr {
         ],
     );
     ir.ret_type = CType::U32;
-    apply_partial_return(&mut ir);
+    apply_partial_return(&mut ir, &|_, _| false);
     ir
 }
 
@@ -958,6 +1018,162 @@ fn a_return_copied_from_a_byte_of_another_register_is_a_byte() {
         StmtKind::Ret { value, .. } if *value == Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::number(0xff))
     ));
     assert_eq!(returns_r15(true).ret_type, CType::U32);
+}
+
+#[test]
+fn a_byte_put_into_a_value_that_is_returned_leaves_the_return_whole() {
+    let set = |index, value| Stmt::assign(vlk_ir::ir::RegRef::new(index, 64), value);
+    let low_byte_set = || {
+        Expr::bin(
+            BinOp::Or,
+            Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::number(!0xff)),
+            Expr::number(5),
+        )
+    };
+    let returned = |isa, start: Vec<Stmt>| {
+        let mut stmts = start;
+        stmts.push(set(0, low_byte_set()));
+        stmts.push(Stmt::ret(Expr::reg(0, 64)));
+        let mut ir = FunctionIr::single_block(isa, stmts);
+        ir.ret_type = CType::U64;
+        apply_partial_return(&mut ir, &|_, _| false);
+        ir.ret_type
+    };
+    let byte = CType::int(1, false);
+    // mov rax, rdi; mov al, 5; ret
+    let copied = || set(0, Expr::reg(7, 64));
+    assert_eq!(returned(Isa::X86_64, vec![copied()]), CType::U64);
+    // and x0, x0, #~0xff; orr x0, x0, #5; ret
+    assert_eq!(returned(Isa::AArch64, Vec::new()), CType::U64);
+    // mov rax, [rdi]; mov [rsi], rax; mov al, 5; ret
+    let loaded = vec![
+        set(0, Expr::load(Expr::reg(7, 64), 8)),
+        Stmt::store(Expr::reg(6, 64), Expr::reg(0, 64), 8),
+    ];
+    assert_eq!(returned(Isa::X86_64, loaded), byte);
+}
+
+/// `lea r14, [rsp-0x58]; ...; mov r14b, 1; mov eax, r14d; ret` beside a call
+/// whose result is returned: no function returns an address of its own frame.
+#[test]
+fn a_byte_put_over_a_frame_address_is_all_that_is_returned() {
+    use vlk_types::types::Convention;
+    const R14: u16 = 14;
+    const RSP: u16 = 4;
+    const RBP: u16 = 5;
+    let set = |index, value| Stmt::assign(vlk_ir::ir::RegRef::new(index, 64), value);
+    let returned = |kept: Expr, read_alone: &dyn Fn(bool) -> bool| {
+        let merge = Expr::bin(
+            BinOp::Or,
+            Expr::bin(BinOp::And, Expr::reg(R14, 64), Expr::number(!0xff)),
+            Expr::number(1),
+        );
+        let call = Stmt {
+            at: None,
+            kind: StmtKind::Call(Call {
+                outputs: vlk_ir::ir::fallback_call_outputs(Convention::SysV, Isa::X86_64, None),
+                ..Call::to(0x1000, Convention::SysV)
+            }),
+        };
+        let mut ir = FunctionIr::single_block(
+            Isa::X86_64,
+            vec![
+                set(
+                    RBP,
+                    Expr::bin(BinOp::Sub, Expr::reg(RSP, 64), Expr::number(8)),
+                ),
+                set(R14, kept),
+                Stmt::brif(vlk_ir::ir::Cond::Eq, Expr::reg(7, 64), Expr::number(0), 2),
+            ],
+        );
+        let ret = || Stmt::ret(Expr::reg(0, 64));
+        for (start, stmts) in [
+            (1, vec![call, ret()]),
+            (2, vec![set(R14, merge), set(0, Expr::reg(R14, 64)), ret()]),
+        ] {
+            ir.blocks.push(vlk_ir::ir::Block { start, stmts });
+        }
+        ir.ret_type = CType::U64;
+        apply_partial_return(&mut ir, &|bits, unknown| {
+            bits == 0xff && read_alone(unknown)
+        });
+        ir.ret_type
+    };
+    let address = |base| Expr::bin(BinOp::Sub, Expr::reg(base, 64), Expr::number(0x58));
+    for base in [RSP, RBP] {
+        assert_eq!(returned(address(base), &|_| true), CType::int(1, false));
+        // Callers that are not known do not speak for a wider result.
+        assert_eq!(
+            returned(address(base), &|unknown| !unknown),
+            CType::int(1, false)
+        );
+        // A caller that reads more of the callee's result needs all of it.
+        assert_eq!(returned(address(base), &|_| false), CType::U64);
+    }
+    assert_eq!(
+        returned(Expr::load(Expr::reg(7, 64), 8), &|_| true),
+        CType::U64
+    );
+}
+
+/// `and ebx, ~0xff | 1; mov eax, ebx; ret` with the copy folded into the return: the
+/// other bits are those of a frame address, or of a value computed as a whole.
+#[test]
+fn a_byte_cleared_over_a_frame_address_is_returned_through_a_copy() {
+    const RBX: u16 = 3;
+    let set = |index, value| Stmt::assign(vlk_ir::ir::RegRef::new(index, 64), value);
+    let returned = |kept: Expr| {
+        let masked = |mask| Expr::bin(BinOp::And, Expr::reg(RBX, 64), Expr::number(mask));
+        let merge = Expr::bin(BinOp::Or, masked(!0xff), masked(1));
+        let mut ir = FunctionIr::single_block(
+            Isa::X86_64,
+            vec![
+                set(RBX, kept),
+                Stmt::store(Expr::reg(7, 64), Expr::reg(RBX, 64), 8),
+                Stmt::ret(Expr::bin(BinOp::And, merge, Expr::number(0xffff_ffff))),
+            ],
+        );
+        ir.ret_type = CType::U64;
+        apply_partial_return(&mut ir, &|bits, _| bits == 0xff);
+        ir.ret_type
+    };
+    let address = Expr::bin(BinOp::Sub, Expr::reg(4, 64), Expr::number(0x40));
+    assert_eq!(returned(address), CType::int(1, false));
+    assert_eq!(returned(Expr::load(Expr::reg(7, 64), 8)), CType::U64);
+}
+
+/// As above on two paths, of which one alone has the frame address.
+#[test]
+fn a_frame_address_on_one_path_shows_the_width_on_the_others() {
+    const RBX: u16 = 3;
+    let set = |value| Stmt::assign(vlk_ir::ir::RegRef::new(RBX, 64), value);
+    let ret = || {
+        let masked = |mask| Expr::bin(BinOp::And, Expr::reg(RBX, 64), Expr::number(mask));
+        let merge = Expr::bin(BinOp::Or, masked(!0xff), masked(1));
+        Stmt::ret(Expr::bin(BinOp::And, merge, Expr::number(0xffff_ffff)))
+    };
+    let returned = |other: Expr| {
+        let mut ir = FunctionIr::single_block(
+            Isa::X86_64,
+            vec![Stmt::brif(
+                vlk_ir::ir::Cond::Eq,
+                Expr::reg(7, 64),
+                Expr::number(0),
+                2,
+            )],
+        );
+        let loaded = Expr::load(Expr::reg(7, 64), 8);
+        for (start, value) in [(1, loaded), (2, other)] {
+            let stmts = vec![set(value), ret()];
+            ir.blocks.push(vlk_ir::ir::Block { start, stmts });
+        }
+        ir.ret_type = CType::U64;
+        apply_partial_return(&mut ir, &|bits, _| bits == 0xff);
+        ir.ret_type
+    };
+    let address = Expr::bin(BinOp::Sub, Expr::reg(4, 64), Expr::number(0x40));
+    assert_eq!(returned(address), CType::int(1, false));
+    assert_eq!(returned(Expr::load(Expr::reg(6, 64), 8)), CType::U64);
 }
 
 #[test]

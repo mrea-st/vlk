@@ -9,12 +9,14 @@ use object::{Object, ObjectSection, ObjectSymbol, RelocationFlags, RelocationTar
 use object::{SectionIndex, SymbolIndex};
 use rustc_hash::FxHashMap;
 
-use super::{Externals, read_u32, symbol_address, write_u32};
+use super::{Externals, placed_at_load, read_u32, symbol_address, write_u32};
 
 pub(in crate::loader) struct Got {
     pub address: u64,
     pub slots: FxHashMap<SymbolIndex, u64>,
     pub bytes: Vec<u8>,
+    /// The entries that hold the place of a symbol, each with the place.
+    pub places: BTreeMap<u64, u64>,
     /// The entries of symbols other modules define, which their loader fills
     /// as it does an executable's.
     pub imports: Vec<(u64, String)>,
@@ -165,6 +167,7 @@ pub(in crate::loader) fn build(
         address,
         slots: FxHashMap::default(),
         bytes: Vec::new(),
+        places: BTreeMap::new(),
         imports: Vec::new(),
         outside: BTreeMap::new(),
     };
@@ -178,12 +181,15 @@ pub(in crate::loader) fn build(
         let Some(entry) = address.checked_add(got.bytes.len() as u64) else {
             break;
         };
-        let place = if !symbol.is_undefined() {
-            symbol_address(file, &symbol, bases)
+        let place = if !placed_at_load(&symbol) {
+            let place = symbol_address(file, &symbol, bases);
+            got.places.insert(entry, place);
+            place
         } else if let Some(place) = externals.places.get(&index) {
             if let Ok(name) = symbol.name() {
                 got.outside.insert(entry, name.to_owned());
             }
+            got.places.insert(entry, *place);
             *place
         } else {
             let Ok(name) = symbol.name() else {
@@ -223,7 +229,7 @@ fn place(
     index: SymbolIndex,
 ) -> Option<u64> {
     let symbol = file.symbol_by_index(index).ok()?;
-    if symbol.is_undefined() {
+    if placed_at_load(&symbol) {
         externals.places.get(&index).copied()
     } else {
         Some(symbol_address(file, &symbol, bases))
@@ -308,11 +314,7 @@ pub(in crate::loader) fn patch(
                 && let Some(instruction) = read_u32(bytes, at.place)
             {
                 let relative = entry.wrapping_add_signed(addend).wrapping_sub(at.pc);
-                write_u32(
-                    bytes,
-                    at.place,
-                    instruction & 0xfff | (relative.wrapping_add(0x800) as u32 & 0xffff_f000),
-                );
+                write_u32(bytes, at.place, super::riscv_upper(instruction, relative));
             }
             return entry.is_some();
         }

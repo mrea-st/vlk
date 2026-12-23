@@ -72,7 +72,8 @@ fn count_nodes<'a>(expr: &'a Expr, counts: &mut FxHashMap<&'a Expr, usize>) -> b
 
 struct Sharing<'a, I> {
     counts: FxHashMap<&'a Expr, usize>,
-    bound: FxHashMap<Expr, u16>,
+    /// The place in `pending` of what each value is bound by.
+    bound: FxHashMap<Expr, usize>,
     pending: Vec<Stmt>,
     available: I,
 }
@@ -108,13 +109,19 @@ impl<I: Iterator<Item = u16>> Sharing<'_, I> {
             return;
         };
         let index = match self.bound.get(expr) {
-            Some(index) => *index,
+            Some(place) => {
+                let StmtKind::Assign { dest, value } = &mut self.pending[*place].kind else {
+                    unreachable!("a value is bound by an assignment");
+                };
+                value.join_origins(expr);
+                dest.index
+            }
             None if !binds => return,
             None => {
                 let Some(index) = self.available.next() else {
                     return;
                 };
-                self.bound.insert(expr.clone(), index);
+                self.bound.insert(expr.clone(), self.pending.len());
                 self.pending
                     .push(Stmt::assign(RegRef { index, width }, expr.clone()));
                 index

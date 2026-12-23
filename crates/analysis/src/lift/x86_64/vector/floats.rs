@@ -1,6 +1,6 @@
 //! Packed floating-point operations and conversions.
 
-use iced_x86::OpCodeTableKind;
+use iced_x86::{Instruction, MandatoryPrefix, MemorySize, OpCodeTableKind, OpKind};
 
 use super::super::{BinOp, Cond, Expr, Lifter, Mnemonic, Operation, Precision};
 use super::form::{Form, lane, length, packed};
@@ -12,18 +12,53 @@ fn bits_of(precision: Precision) -> u32 {
     precision.bits().into()
 }
 
-fn arithmetic(mnemonic: Mnemonic) -> Option<Operation> {
+/// The floats an instruction works on: those its last source holds where it is in memory.
+#[derive(Clone, Copy)]
+pub(in super::super) struct Floats {
+    /// The width of each.
+    bits: u32,
+    /// Whether it works on the lowest one alone.
+    scalar: bool,
+}
+
+impl Floats {
+    pub(in super::super) fn of(ins: &Instruction) -> Option<Self> {
+        let size = ins.code().op_code().memory_size();
+        let bits = match size.element_type() {
+            MemorySize::Float16 => 16,
+            MemorySize::Float32 => 32,
+            MemorySize::Float64 => 64,
+            _ => return None,
+        };
+        Some(Self {
+            bits,
+            scalar: !size.is_packed(),
+        })
+    }
+
+    /// None for halves, which are computed in a wider format.
+    fn precision(self) -> Option<Precision> {
+        match self.bits {
+            32 => Some(Precision::Single),
+            64 => Some(Precision::Double),
+            _ => None,
+        }
+    }
+
+    /// The precision of the one float a scalar instruction works on.
+    pub(in super::super) fn scalar(ins: &Instruction) -> Option<Precision> {
+        Self::of(ins).filter(|floats| floats.scalar)?.precision()
+    }
+}
+
+fn arithmetic(mnemonic: Mnemonic, precision: Precision) -> Option<Operation> {
     use Mnemonic::*;
-    use Precision::{Double, Single};
     Some(match mnemonic {
-        Addpd | Vaddpd => Operation::FloatAdd(Double),
-        Addps | Vaddps => Operation::FloatAdd(Single),
-        Subpd | Vsubpd => Operation::FloatSub(Double),
-        Subps | Vsubps => Operation::FloatSub(Single),
-        Mulpd | Vmulpd => Operation::FloatMul(Double),
-        Mulps | Vmulps => Operation::FloatMul(Single),
-        Divpd | Vdivpd => Operation::FloatDiv(Double),
-        Divps | Vdivps => Operation::FloatDiv(Single),
+        Addpd | Vaddpd | Addps | Vaddps => Operation::FloatAdd(precision),
+        Subpd | Vsubpd | Subps | Vsubps => Operation::FloatSub(precision),
+        Mulpd | Vmulpd | Mulps | Vmulps => Operation::FloatMul(precision),
+        Divpd | Vdivpd | Divps | Vdivps => Operation::FloatDiv(precision),
+        Vscalefpd | Vscalefps => Operation::FloatScale(precision),
         _ => return None,
     })
 }
@@ -102,22 +137,19 @@ impl FusedMultiply {
         let code = ins.code().op_code();
         let (opcode, kind) = (code.op_code(), code.op_code() & 15);
         if code.table() != OpCodeTableKind::T0F38
+            || code.mandatory_prefix() != MandatoryPrefix::P66
             || ins.op_count() != 3
             || !matches!(opcode, 0x96..=0xbf)
             || kind < 6
-            || !format!("{:?}", ins.mnemonic()).starts_with("Vf")
         {
             return None;
         }
-        let precision = if code.w() == 1 {
-            Precision::Double
-        } else {
-            Precision::Single
-        };
+        let floats = Floats::of(ins)?;
+        let precision = floats.precision()?;
         Some(Self {
             precision,
             operation: Operation::FloatMulAdd(precision).rounded(form.rounding),
-            scalar: kind >= 8 && kind & 1 == 1,
+            scalar: floats.scalar,
             negated_product: kind >= 12,
             subtracted: match kind {
                 6 => [true, false],
@@ -179,11 +211,13 @@ fn each<const N: usize>(
 
 pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
     use Mnemonic::*;
-    use Precision::{Double, Single};
     let ins = form.ins;
     let mnemonic = ins.mnemonic();
-    if let Some(op) = arithmetic(mnemonic) {
-        let bits = bits_of(op.result_precision()?);
+    let precision = Floats::of(ins).and_then(Floats::precision);
+    if let Some(precision) = precision
+        && let Some(op) = arithmetic(mnemonic, precision)
+    {
+        let bits = bits_of(precision);
         let op = op.rounded(form.rounding);
         let (a, b) = form.lane_sources(lifter, bits)?;
         let values = each([a, b], bits, |_, args| Expr::apply(op, args.to_vec()));
@@ -197,11 +231,7 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
     }
     let (values, bits) = match mnemonic {
         Sqrtpd | Vsqrtpd | Sqrtps | Vsqrtps => {
-            let precision = if matches!(mnemonic, Sqrtps | Vsqrtps) {
-                Single
-            } else {
-                Double
-            };
+            let precision = precision?;
             let bits = bits_of(precision);
             let op = Operation::FloatSqrt(precision).rounded(form.rounding);
             let values = each([form.read_each(lifter, 1, bits)?], bits, |_, args| {
@@ -210,11 +240,7 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
             (values, bits)
         }
         Maxpd | Vmaxpd | Minpd | Vminpd | Maxps | Vmaxps | Minps | Vminps => {
-            let precision = if matches!(mnemonic, Maxps | Vmaxps | Minps | Vminps) {
-                Single
-            } else {
-                Double
-            };
+            let precision = precision?;
             let larger = matches!(mnemonic, Maxpd | Vmaxpd | Maxps | Vmaxps);
             let bits = bits_of(precision);
             let (a, b) = form.lane_sources(lifter, bits)?;
@@ -222,11 +248,7 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
             (values, bits)
         }
         Cmppd | Vcmppd | Cmpps | Vcmpps => {
-            let precision = if matches!(mnemonic, Cmpps | Vcmpps) {
-                Single
-            } else {
-                Double
-            };
+            let precision = precision?;
             let bits = bits_of(precision);
             let (a, b) = form.lane_sources(lifter, bits)?;
             let lanes = form.parts * (64 / bits) as usize;
@@ -243,11 +265,7 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
             (packed(holds?.into_iter().map(ones).collect(), bits), bits)
         }
         Vfpclasspd | Vfpclassps | Vfpclasssd | Vfpclassss => {
-            let precision = if matches!(mnemonic, Vfpclassps | Vfpclassss) {
-                Single
-            } else {
-                Double
-            };
+            let precision = precision?;
             let bits = bits_of(precision);
             let lanes = if matches!(mnemonic, Vfpclasssd | Vfpclassss) {
                 1
@@ -261,11 +279,7 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
             return form.write_bits(lifter, packed(holds, 1).pop()?, lanes as u32);
         }
         Roundpd | Vroundpd | Roundps | Vroundps => {
-            let precision = if matches!(mnemonic, Roundps | Vroundps) {
-                Single
-            } else {
-                Double
-            };
+            let precision = precision?;
             let bits = bits_of(precision);
             let op = Operation::FloatRound(precision, rounding(ins.immediate8()));
             let values = each([form.read_each(lifter, 1, bits)?], bits, |_, args| {
@@ -273,12 +287,16 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
             });
             (values, bits)
         }
+        Vrndscalepd | Vrndscaleps => {
+            let precision = precision?;
+            let bits = bits_of(precision);
+            let values = each([form.read_each(lifter, 1, bits)?], bits, |_, [value]| {
+                round_scaled(precision, ins.immediate8(), value)
+            });
+            (values, bits)
+        }
         Addsubpd | Vaddsubpd | Addsubps | Vaddsubps => {
-            let precision = if matches!(mnemonic, Addsubps | Vaddsubps) {
-                Single
-            } else {
-                Double
-            };
+            let precision = precision?;
             let bits = bits_of(precision);
             let (a, b) = form.sources()?;
             let values = each([a, b], bits, |index, args| {
@@ -293,11 +311,7 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
         }
         // Neighbours of each 128-bit lane combined, the first source's results low.
         Haddpd | Vhaddpd | Hsubpd | Vhsubpd | Haddps | Vhaddps | Hsubps | Vhsubps => {
-            let precision = if matches!(mnemonic, Haddps | Vhaddps | Hsubps | Vhsubps) {
-                Single
-            } else {
-                Double
-            };
+            let precision = precision?;
             let bits = bits_of(precision);
             let op = if matches!(mnemonic, Haddpd | Vhaddpd | Haddps | Vhaddps) {
                 Operation::FloatAdd(precision)
@@ -448,6 +462,41 @@ pub(in super::super) fn rounding(immediate: u8) -> Rounding {
     }
 }
 
+/// A float rounded to as many bits after the point as the top half of the immediate says.
+pub(in super::super) fn round_scaled(precision: Precision, immediate: u8, value: Expr) -> Expr {
+    let round = Operation::FloatRound(precision, rounding(immediate));
+    let digits = i32::from(immediate >> 4);
+    if digits == 0 {
+        return Expr::apply(round, vec![value]);
+    }
+    let times = |value, power| {
+        let factor = match precision {
+            Precision::Double => 2f64.powi(power).to_bits(),
+            Precision::Single => 2f32.powi(power).to_bits().into(),
+        };
+        Expr::apply(
+            Operation::FloatMul(precision),
+            vec![value, Expr::number(factor)],
+        )
+    };
+    let rounded = times(
+        Expr::apply(round, vec![times(value.clone(), digits)]),
+        -digits,
+    );
+    let infinity = match precision {
+        Precision::Double => f64::INFINITY.to_bits(),
+        Precision::Single => f32::INFINITY.to_bits().into(),
+    };
+    // A number whose multiple passes the range has no bits after the point.
+    Expr::choice(
+        Cond::Eq,
+        Expr::apply(Operation::FloatAbs(precision), vec![rounded.clone()]),
+        Expr::number(infinity),
+        value,
+        rounded,
+    )
+}
+
 pub(in super::super) fn to_integer(
     from: Precision,
     signed: bool,
@@ -467,12 +516,71 @@ pub(in super::super) fn to_integer(
     }
 }
 
+/// The conversions between halves and integers, by way of doubles, which hold every half:
+/// an integer that one does not hold is past the range of the halves whichever way it is
+/// rounded. The operations and the widths of the lanes read and of those written.
+fn half_by_double(form: &Form) -> Option<([Operation; 2], u32, u32)> {
+    use Mnemonic::*;
+    use Precision::Double;
+    let to_half = |signed, bits: u8| {
+        let to = Double;
+        let half = Operation::FloatToHalf(Double).rounded(form.rounding);
+        ([Operation::IntToFloat { signed, bits, to }, half], bits, 16)
+    };
+    let from_half = |signed, bits: u8, rounding| {
+        let integer = to_integer(Double, signed, bits, rounding);
+        ([Operation::HalfToFloat(Double), integer], 16, bits)
+    };
+    let rounded = |signed, bits| from_half(signed, bits, form.rounding);
+    let truncated = |signed, bits| from_half(signed, bits, Rounding::TowardZero);
+    let (operations, from, to) = match form.ins.mnemonic() {
+        Vcvtw2ph => to_half(true, 16),
+        Vcvtuw2ph => to_half(false, 16),
+        Vcvtdq2ph => to_half(true, 32),
+        Vcvtudq2ph => to_half(false, 32),
+        Vcvtqq2ph => to_half(true, 64),
+        Vcvtuqq2ph => to_half(false, 64),
+        Vcvtph2w => rounded(true, 16),
+        Vcvttph2w => truncated(true, 16),
+        Vcvtph2uw => rounded(false, 16),
+        Vcvttph2uw => truncated(false, 16),
+        Vcvtph2dq => rounded(true, 32),
+        Vcvttph2dq => truncated(true, 32),
+        Vcvtph2udq => rounded(false, 32),
+        Vcvttph2udq => truncated(false, 32),
+        Vcvtph2qq => rounded(true, 64),
+        Vcvttph2qq => truncated(true, 64),
+        Vcvtph2uqq => rounded(false, 64),
+        Vcvttph2uqq => truncated(false, 64),
+        _ => return None,
+    };
+    Some((operations, from.into(), to.into()))
+}
+
+/// Singles as halves, rounded as the immediate names, in a register or in memory.
+fn to_halves(form: &Form, lifter: &mut Lifter) -> Option<()> {
+    let op = Operation::FloatToHalf(Precision::Single).rounded(rounding(form.ins.immediate8()));
+    let lanes = 2 * form.parts;
+    let values = each_lane(&form.read(1)?, lanes, &[op], 32, 16);
+    if form.ins.op0_kind() == OpKind::Memory {
+        form.store_lanes(lifter, values, (lanes, 16))
+    } else {
+        form.write(lifter, values, 16)
+    }
+}
+
 fn convert(form: &Form, lifter: &mut Lifter) -> Option<()> {
     use Mnemonic::*;
     use Precision::{Double, Single};
     let to_float = |signed, bits, to| Operation::IntToFloat { signed, bits, to };
     let rounded = |from, signed, bits| to_integer(from, signed, bits, form.rounding);
     let truncated = |from, signed, bits| to_integer(from, signed, bits, Rounding::TowardZero);
+    if form.ins.mnemonic() == Vcvtps2ph {
+        return to_halves(form, lifter);
+    }
+    if let Some((operations, from, to)) = half_by_double(form) {
+        return converted(form, lifter, &operations, from, to);
+    }
     // The width of the lanes read and of those written.
     let (op, from, to) = match form.ins.mnemonic() {
         Cvtdq2ps | Vcvtdq2ps => (to_float(true, 32, Single), 32, 32),
@@ -507,30 +615,60 @@ fn convert(form: &Form, lifter: &mut Lifter) -> Option<()> {
             let (from, to) = (Double, Single);
             (Operation::FloatConvert { from, to }, 64, 32)
         }
+        Vcvtph2ps | Vcvtph2psx => (Operation::HalfToFloat(Single), 16, 32),
+        Vcvtph2pd => (Operation::HalfToFloat(Double), 16, 64),
+        Vcvtps2phx => (Operation::FloatToHalf(Single), 32, 16),
+        Vcvtpd2ph => (Operation::FloatToHalf(Double), 64, 16),
         _ => return None,
     };
-    let op = op.rounded(form.rounding);
-    if form.ins.op0_register().is_mm() {
-        let source = form.read_lanes(lifter, 1, 2, from)?;
-        return lifter.write_multimedia(form.ins, each_lane(source, op, from, to).pop()?);
-    }
-    if from <= to {
-        let source = form.read_lanes(lifter, 1, form.parts * (64 / to) as usize, from)?;
-        let values = each_lane(source, op, from, to);
-        return form.write(lifter, values, to);
-    }
-    // Half as many bits; the legacy encodings too clear what is left of the register.
-    let source = form.read_lanes(lifter, 1, length(form.ins, 1)? * (64 / from) as usize, from)?;
-    let mut values = each_lane(source, op, from, to);
-    if form.legacy() {
-        values.push(Expr::number(0));
-    }
-    form.write(lifter, values, to)
+    converted(form, lifter, &[op.rounded(form.rounding)], from, to)
 }
 
-fn each_lane(source: Vec<Expr>, op: Operation, from: u32, to: u32) -> Vec<Expr> {
-    let lanes = (0..source.len() * (64 / from) as usize)
-        .map(|index| Expr::apply(op, vec![lane(&source, index, from)]))
+/// Writes the lanes of `from` bits of the only source, as `operations` make them, in as many
+/// of `to` bits.
+fn converted(
+    form: &Form,
+    lifter: &mut Lifter,
+    operations: &[Operation],
+    from: u32,
+    to: u32,
+) -> Option<()> {
+    if form.ins.op0_register().is_mm() {
+        let source = form.read_lanes(lifter, 1, 2, from)?;
+        let value = each_lane(&source, 2, operations, from, to).pop()?;
+        return lifter.write_multimedia(form.ins, value);
+    }
+    // The longer of the two vectors is full.
+    let lanes = if from <= to {
+        form.parts * (64 / to) as usize
+    } else {
+        length(form.ins, 1)? * (64 / from) as usize
+    };
+    let source = form.read_lanes(lifter, 1, lanes, from)?;
+    let mut values = each_lane(&source, lanes, operations, from, to);
+    // The legacy encodings too clear what is left of the register.
+    if from > to && form.legacy() {
+        values.push(Expr::number(0));
+    }
+    form.write_lanes(lifter, values, (lanes, to))
+}
+
+/// The first `lanes` lanes of `from` bits, each as `operations` one after the other make it.
+fn each_lane(
+    source: &[Expr],
+    lanes: usize,
+    operations: &[Operation],
+    from: u32,
+    to: u32,
+) -> Vec<Expr> {
+    let lanes = (0..lanes)
+        .map(|index| {
+            operations
+                .iter()
+                .fold(lane(source, index, from), |value, op| {
+                    Expr::apply(*op, vec![value])
+                })
+        })
         .collect();
     packed(lanes, to)
 }

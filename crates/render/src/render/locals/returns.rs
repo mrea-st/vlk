@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::render::structure::Node;
+use vlk_analysis::passes::frame::MayBeVolatile;
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::CType;
 
@@ -16,7 +17,7 @@ pub(in crate::render) fn fold(ir: &FunctionIr, nodes: &mut Vec<Node>) {
             .map(|precision| u32::from(precision.bits()))
     });
     let Some(bits) = bits else { return };
-    walk(nodes, sp, bits);
+    walk(nodes, sp, bits, &MayBeVolatile::of(ir));
 }
 
 fn fold_register_returns(ir: &FunctionIr, nodes: &mut Vec<Node>) {
@@ -41,7 +42,7 @@ fn fold_copies(ir: &FunctionIr, nodes: &mut Vec<Node>, bits: u32, types: &BTreeM
         return;
     }
     let mut index = nodes.len();
-    while index > 0 {
+    while index > 0 && nodes.get(index).is_none_or(only_returns) {
         index -= 1;
         let Node::Stmt(Stmt {
             kind: StmtKind::Assign { dest, value, .. },
@@ -75,6 +76,15 @@ fn fold_copies(ir: &FunctionIr, nodes: &mut Vec<Node>, bits: u32, types: &BTreeM
             nodes.truncate(index);
             nodes.extend(replacement);
         }
+    }
+}
+
+/// Whether all paths through `node` only test and return.
+fn only_returns(node: &Node) -> bool {
+    match node {
+        Node::Stmt(stmt) => matches!(stmt.kind, StmtKind::Ret { .. }),
+        Node::If { then, els, .. } => then.iter().chain(els).all(only_returns),
+        _ => false,
     }
 }
 
@@ -155,9 +165,9 @@ fn replace_returns(nodes: &mut [Node], register: u16, bits: u32, value: &Expr) -
     Some(replaced)
 }
 
-fn walk(nodes: &mut Vec<Node>, sp: u16, bits: u32) {
+fn walk(nodes: &mut Vec<Node>, sp: u16, bits: u32, volatile: &MayBeVolatile) {
     for body in nodes.iter_mut().flat_map(Node::bodies_mut) {
-        walk(body, sp, bits);
+        walk(body, sp, bits, volatile);
     }
     let mut index = 0;
     while index + 1 < nodes.len() {
@@ -172,7 +182,7 @@ fn walk(nodes: &mut Vec<Node>, sp: u16, bits: u32) {
                 kind:
                     StmtKind::Ret {
                         value:
-                            Expr::Load {
+                            load @ Expr::Load {
                                 addr: read,
                                 width: loaded,
                                 ..
@@ -187,15 +197,16 @@ fn walk(nodes: &mut Vec<Node>, sp: u16, bits: u32) {
             && matches!(width, 1 | 2 | 4 | 8)
             && u32::from(*width) * 8 == bits
             && vlk_analysis::passes::memory::private_address(addr, *width, sp)
+            && !volatile.reads(load)
         {
             // The return type performs the same truncation as the private store.
             nodes[index + 1] = Node::Stmt(Stmt {
                 at: match &nodes[index + 1] {
-                    Node::Stmt(stmt) => stmt.origin(),
+                    Node::Stmt(stmt) => stmt.at,
                     _ => None,
                 },
                 kind: StmtKind::Ret {
-                    released: None,
+                    instruction: None,
                     value: value.clone(),
                 },
             });

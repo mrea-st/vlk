@@ -7,7 +7,7 @@ use rustc_hash::FxHashSet;
 use std::path::Path;
 
 use vlk::ir::visit;
-use vlk::ir::{Call, FunctionIr, Stmt, StmtKind};
+use vlk::ir::{Call, FunctionIr, MachineInstruction, Stmt, StmtKind};
 use vlk::loader::Function;
 use vlk::render::structure::{Node, structure_best};
 use vlk::service::Binary;
@@ -356,11 +356,27 @@ fn unassigned_reads(ir: &FunctionIr, isa: Isa) -> FxHashSet<u16> {
     let mut written: FxHashSet<u16> = ir.params.iter().map(|param| param.index).collect();
     // A landing pad receives the exception and its selector.
     written.extend([vlk::ir::EXCEPTION, vlk::ir::SELECTOR]);
+    // Without a declaration, the setup kept for the list tells of them.
+    let keeps_list = stmts().any(|stmt| {
+        matches!(
+            &stmt.kind,
+            StmtKind::Machine {
+                instruction: MachineInstruction::Kept { .. },
+                ..
+            }
+        )
+    });
     // A variadic function's further arguments arrive in the argument
-    // registers its declaration leaves unnamed.
-    if ir.variadic {
+    // registers its declaration leaves unnamed, one of 128 bits in both halves
+    // of a vector register.
+    if ir.variadic || keeps_list {
         written.extend(ir.convention.arguments());
-        written.extend(ir.convention.float_arguments());
+        for low in ir.convention.float_arguments() {
+            written.insert(*low);
+            if vlk::arch::vector_half(isa, low + 1) == Some(true) {
+                written.insert(low + 1);
+            }
+        }
     }
     let mut read = FxHashSet::default();
     for stmt in stmts() {

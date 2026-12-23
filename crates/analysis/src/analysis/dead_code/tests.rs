@@ -72,11 +72,32 @@ fn an_unused_read_of_a_constant_table_goes_through_a_32_bit_address_too() {
         )
     };
     let used = Stmt::ret(Expr::reg(VARIABLE_BASE, 64));
+    let unknown = |value| Expr::literal(value, vlk_ir::ir::Origin::Unknown);
+    let beside = |offset| Expr::bin(BinOp::Add, Expr::reg(5, 64), offset);
     for (name, base, last, kept) in [
-        ("an unused table entry", Expr::number(0x2000), ret(), 1),
-        ("a used table entry", Expr::number(0x2000), used, 2),
-        ("data the program writes", Expr::number(0x3000), ret(), 2),
+        ("an unused table entry", Expr::address(0x2000), ret(), 1),
+        ("a used table entry", Expr::address(0x2000), used, 2),
+        ("data the program writes", Expr::address(0x3000), ret(), 2),
         ("an unknown address", Expr::reg(5, 64), ret(), 2),
+        ("a scaled index into a table", unknown(0x2000), ret(), 1),
+        (
+            "a table entry past an offset",
+            beside(Expr::address(0x2000)),
+            ret(),
+            1,
+        ),
+        (
+            "a register of a device",
+            beside(Expr::number(0x2000)),
+            ret(),
+            2,
+        ),
+        (
+            "perhaps a register of a device",
+            beside(unknown(0x2000)),
+            ret(),
+            2,
+        ),
     ] {
         let mut ir = FunctionIr::single_block(Isa::Mips32, vec![read(base), last]);
         drop_dead_constant_reads(&mut ir, &image);
@@ -189,4 +210,31 @@ fn a_constant_a_landing_pad_reads_stays() {
     drop_dead_constant_reads(&mut ir, &image);
 
     assert_eq!(ir.blocks[0].stmts.len(), 4, "{}", ir.render());
+}
+
+#[test]
+fn an_unused_read_of_a_volatile_variable_stays() {
+    use super::drop_dead_constant_reads;
+    use vlk_base::target::Isa;
+    use vlk_ir::ir::{BinOp, FunctionIr, VARIABLE_BASE};
+    use vlk_types::types::{CType, DebugLocal};
+    let image = vlk_loader::loader::Image::from_code(Isa::X86_64, 0x1000, vec![0; 0x20]);
+    for (ty, kept) in [("volatile int", 2), ("int", 1)] {
+        let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(-8i64 as u64));
+        let mut ir = FunctionIr::single_block(
+            Isa::X86_64,
+            vec![
+                crate::testing::assign(VARIABLE_BASE, Expr::load(slot, 4)),
+                ret(),
+            ],
+        );
+        ir.debug_locals = vec![DebugLocal {
+            name: "polled".to_owned(),
+            ty: CType::Named(ty.into()),
+            slot: -8,
+            size: 4,
+        }];
+        drop_dead_constant_reads(&mut ir, &image);
+        assert_eq!(ir.blocks[0].stmts.len(), kept, "{ty}");
+    }
 }

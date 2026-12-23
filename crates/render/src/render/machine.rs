@@ -2,7 +2,7 @@ use super::expr::{Ctx, render_expr, render_word};
 use super::int::Printed;
 use super::lines::{Body, Code, Line};
 use super::stmt::Assignment;
-use vlk_ir::ir::{AtomicOp, Expr, MachineInstruction, Ordering, RegRef};
+use vlk_ir::ir::{AtomicOp, Expr, FloatStatus, MachineInstruction, Ordering, RegRef};
 
 /// A generic authentication code, made with a key only the machine the
 /// code runs on holds: the instruction on `AArch64`, and elsewhere a
@@ -180,6 +180,33 @@ pub(super) fn render(
             "__asm__ volatile (\"vmrs %0, fpscr\" : \"=r\"({}));",
             output(0)
         ),
+        MachineInstruction::ArmFloatSystem { register, write } => {
+            let name = vlk_ir::ir::arm_float_register(register);
+            if write {
+                format!(
+                    "__asm__ volatile (\"vmsr {name}, %0\" : : \"r\"((uint32_t)({})));",
+                    input(0)
+                )
+            } else {
+                format!(
+                    "__asm__ volatile (\"vmrs %0, {name}\" : \"=r\"({}));",
+                    output(0)
+                )
+            }
+        }
+        MachineInstruction::PowerPcFloatStatus(status) => match status {
+            FloatStatus::Read => {
+                format!("__asm__ volatile (\"mffs %0\" : \"=d\"({}));", output(0))
+            }
+            FloatStatus::Fields(fields) => format!(
+                "__asm__ volatile (\"mtfsf {fields}, %0\" : : \"d\"((uint64_t)({})));",
+                word(0)
+            ),
+            FloatStatus::Bit { bit, set } => format!(
+                "__asm__ volatile (\"mtfsb{} {bit}\");",
+                if set { 1 } else { 0 }
+            ),
+        },
         MachineInstruction::RiscvCsr { register, change } => {
             let name = match change {
                 1 => "w",
@@ -216,6 +243,12 @@ pub(super) fn render(
                     "__asm__ volatile (\"msr {name}, %0\" : : \"r\"({}) : \"memory\");",
                     word(0)
                 )
+            } else if outputs.len() == 2 {
+                format!(
+                    "__asm__ volatile (\"mrs %x0, {name}\\n\\tcset %w1, eq\" : \"=r\"({}), \"=r\"({}) : : \"cc\", \"memory\");",
+                    output(0),
+                    output(1)
+                )
             } else {
                 format!(
                     "__asm__ volatile (\"mrs %x0, {name}\" : \"=r\"({}) : : \"memory\");",
@@ -231,6 +264,25 @@ pub(super) fn render(
             };
             format!("__asm__ volatile (\"{name} #{option}\" : : : \"memory\");")
         }
+        MachineInstruction::ArmHint { number } => {
+            let hint = match number {
+                1 => "yield".to_owned(),
+                2 => "wfe".to_owned(),
+                3 => "wfi".to_owned(),
+                4 => "sev".to_owned(),
+                5 => "sevl".to_owned(),
+                _ => format!("hint #{number}"),
+            };
+            if outputs.is_empty() {
+                format!("__asm__ volatile (\"{hint}\" : : : \"memory\");")
+            } else {
+                format!(
+                    "__asm__ volatile (\"mov x16, %x1\\n\\t{hint}\\n\\tmov %x0, x16\" : \"=r\"({}) : \"r\"({}) : \"x16\");",
+                    output(0),
+                    word(0)
+                )
+            }
+        }
         MachineInstruction::Fence(ordering) => {
             format!("__atomic_thread_fence({});", ordering.builtin())
         }
@@ -240,6 +292,21 @@ pub(super) fn render(
             "__asm__ volatile (\"dc zva, %0\" : : \"r\"((uint64_t)({})) : \"memory\");",
             address()
         ),
+        MachineInstruction::ArmSemihost { wide } => {
+            let (instruction, register, size) = if wide {
+                ("hlt #0xf000", 'x', 64)
+            } else {
+                ("bkpt 0xab", 'r', 32)
+            };
+            let operand = if wide { "%x" } else { "%" };
+            format!(
+                "__asm__ volatile (\"mov {register}0, {operand}2\\n\\tmov {register}1, {operand}3\\n\\t{instruction}\\n\\tmov {operand}0, {register}0\\n\\tmov {operand}1, {register}1\" : \"=r\"({}), \"=r\"({}) : \"r\"((uint{size}_t)({})), \"r\"((uint{size}_t)({})) : \"{register}0\", \"{register}1\", \"memory\");",
+                output(0),
+                output(1),
+                word(0),
+                word(1)
+            )
+        }
         MachineInstruction::ArmPacGeneric => {
             return assign(0, format!("vlk_pacga({}, {})", word(0), word(1)));
         }
@@ -449,11 +516,12 @@ fn atomic_address(address: &Expr, width: u8, ctx: &Ctx<'_>) -> String {
     let ty = atomic_type(width);
     // Types are compared as C spells them: an integer type may also be held by name.
     let spelled = |target: &vlk_types::types::CType| target.unqualified().to_string() == ty;
-    if super::expr::print(address, ctx, 64).is_pointer()
+    let pointer = super::expr::print_accessed(address, ctx);
+    if pointer.is_pointer()
         && crate::render::naming::pointer_target(address, ctx)
             .is_some_and(|target| spelled(&target))
     {
-        render_expr(address, ctx)
+        pointer.text
     } else if let Some(member) = crate::render::naming::member_access(address, width, ctx)
         && member
             .ty
@@ -540,14 +608,15 @@ fn render_atomic(
         let expected = super::vacant_name("expected", reserved);
         let half = u32::from(width) * 4;
         let lo_ty = if width == 16 { "uint64_t" } else { "uint32_t" };
+        let (low, high) = if ctx.ir.big_endian { (1, 0) } else { (0, 1) };
         return Body::of(format!(
             "{{ {ty} {expected} = ({ty})({lo_ty})({}) | (({ty})({lo_ty})({}) << {half}); __atomic_compare_exchange_n({ptr}, &{expected}, ({ty})({lo_ty})({}) | (({ty})({lo_ty})({}) << {half}), 0, {order}, {failure}); {} = ({lo_ty}){expected}; {} = ({lo_ty})({expected} >> {half}); }}",
-            input(2),
-            input(4),
-            input(1),
-            input(3),
-            output(0),
-            output(1)
+            input(2 + 2 * low),
+            input(2 + 2 * high),
+            input(1 + 2 * low),
+            input(1 + 2 * high),
+            output(low),
+            output(high)
         ));
     }
     let assign = |value: String| Body::of(Assignment::plain(output(0), Printed::opaque(value, 0)));

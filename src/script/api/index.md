@@ -18,7 +18,7 @@ An undefined completion value is returned as null. Values must be JSON-serializa
 Scripts are plain synchronous JavaScript: no `await`, no imports, no file system.
 The output is everything passed to `console.log`, followed by the value of the last expression.
 When several decompiled functions are logged as C text, their support definitions and declarations are collected into one marked prelude at the top of the output. Each `decompile()` result includes its own prelude for standalone use. Only functions logged exactly as `decompile()` returned them are collected: code a script changed is printed as it is, with its own prelude.
-Opened binaries and per-function analysis stay cached between runs.
+The 16 binaries used last and their analysis stay cached between runs.
 Derived whole-image results also persist in `<binary>.vlk-cache`.
 Use `vlk.open(path, {cache: "analysis.json"})` to choose a file or
 `vlk.open(path, {cache: false})` to disable persistence. Omission uses
@@ -34,14 +34,14 @@ UPX ELF/PE recovery uses the built-in decoder, with UPX on PATH as a fallback fo
 decoding and `b.saveUnpacked("recovered.exe")` saves its complete output.
 For bounded unpacking of a Linux ELF or a Windows PE, pass `unpack` options to `vlk.open()` and inspect
 the JSON report in `b.unpacking`. See the emulation topic for stop conditions and limits.
-See [input formats and limits](../../../docs/INPUT.md).
+See [input formats and limits](https://github.com/mrea-st/vlk/blob/main/docs/INPUT.md).
 
 `card().structureLayouts` contains inferred structure tags, hexadecimal field
 offsets, C access types, access widths, minimum observed sizes and known array
 strides. `elementSize` is null when the stride is unknown.
 An access width, C storage type or stride alone does not prove a source
 declaration. Overlapping entries describe access views and do not establish a source union. `structures` retains
-the generated C declarations. See `docs/STRUCTURES.md` for measurement scope.
+the generated C declarations. See [STRUCTURES.md](https://github.com/mrea-st/vlk/blob/main/docs/STRUCTURES.md) for measurement scope.
 
 Open ELF, PE/COFF, Mach-O or WebAssembly files. A universal Mach-O file opens the slice for this
 machine; pass `{arch: "x86_64"}` (or `"arm64"`, `"arm64e"`) to `vlk.open` for another.
@@ -239,7 +239,7 @@ result.candidates.map(candidate => candidate.evidence);
 `buildSignatures` accepts a named binary, object, static `.a` archive or Rust
 `.rlib`. `binary.buildSignatures()` uses the opened binary. `identify` accepts a
 database or JSON file path and adds it to the enabled databases. It returns
-`matches`, unresolved `candidates` and `failures`, and refreshes inferred names
+`matches` and unresolved `candidates`, and refreshes inferred names
 and analysis caches. An added alias can withdraw a previously recovered name.
 Existing symbol names are preserved. Input files and archive members appear in
 `database.sources`; each embedded entry also has a `set` identifier.
@@ -251,8 +251,9 @@ Unsupported address references, relocations, indirect control flow and ambiguous
 names remain unnamed. Bodies need at least 32 bytes after alignment padding is
 removed and 24 non-padding bytes outside encoded destinations. Different
 compilers or flags can prevent matches; exact means agreement within the enabled
-sets, not a proof of source-code origin. `shapeHash()` remains informational.
-See `docs/LIBRARY_SIGNATURES.md` for licenses, coverage and measurements.
+sets, not a proof of source-code origin. `shapeHash()`, over all
+operations of the function, remains informational.
+See [LIBRARY_SIGNATURES.md](https://github.com/mrea-st/vlk/blob/main/docs/LIBRARY_SIGNATURES.md) for licenses, coverage and measurements.
 
 ## Comparing program versions
 
@@ -275,7 +276,8 @@ and return only the relevant slice of the report.
 
 ## Persistent annotations
 
-The default project file is `<binary>.vlk.json` beside the canonical binary.
+The default project file is `<binary>.vlk.json` beside the canonical binary,
+`<binary>.vlk.<slice>.json` for one slice of a universal Mach-O file.
 Use `--project PATH` or `vlk.open(path, {project: "analysis.json"})` to store it
 in a writable directory. Ordinary analysis creates no project and reads no binary
 bytes for project hashing unless the project exists. A session hashes once.
@@ -336,7 +338,9 @@ Declarations are processed in order; structure pointers may refer forward.
 Signature text uses a return type and parameter list, e.g. `int32_t (int32_t value)`.
 Signatures require the existing nonvariadic scalar argument count and known
 storage; parameter edits propagate to direct callers. Stack types must fit an
-existing object exactly. Ambiguous storage and name collisions fail during rendering.
+existing object exactly. Ambiguous storage and declarations whose name
+is taken fail during rendering; the name of a function, a global or a parameter that is
+taken, or that a known library function has, is printed with a suffix, as in `name_2`.
 Names and comments preserve computation. **Declared types can change computation**
 through width, signedness, pointer arithmetic, layouts and return conversions;
 they are user assertions. Classification changes available entries. Comments
@@ -390,9 +394,9 @@ Slice `matches` or `values` before returning large results.
 Function summaries include `apiHashes`: name candidates from emulated export hash
 comparisons connected to indirect calls. Entries include block/statement positions,
 resolver and routine addresses, the constant hash, all candidates and a completion
-flag. Names do not prove which module is loaded. See `docs/API_HASHES.md` for limits.
+flag. Names do not prove which module is loaded. See [API_HASHES.md](https://github.com/mrea-st/vlk/blob/main/docs/API_HASHES.md) for limits.
 
 Run code with `b.emulate(nameOrAddress, options)` or `b.getFunction(name).emulate(options)`.
 The dedicated `vlk_emulate` MCP tool takes `{path, start, options}` and the options for opening a binary, and returns
 an execution report. Read the `emulation` topic for its options; see
-[Running loaded code](../../../docs/EMULATION.md) for a string-decoding example.
+[Running loaded code](https://github.com/mrea-st/vlk/blob/main/docs/EMULATION.md) for a string-decoding example.

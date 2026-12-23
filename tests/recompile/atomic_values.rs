@@ -201,6 +201,56 @@ fn incoming_and_atomic_frame_slots_are_not_forwarded() {
     }
 }
 
+/// A flag that only an atomic load reads, and a counter an atomic addition changes between
+/// plain accesses.
+#[test]
+fn atomic_operations_reach_the_locals_of_the_frame() {
+    let mut add = atomic_add(Ordering::SeqCst);
+    let StmtKind::Machine { inputs, .. } = &mut add.kind else {
+        unreachable!()
+    };
+    inputs[0] = slot(-24);
+    let flag = RegRef::new(VARIABLE_BASE + 2, 8);
+    let ir = synthetic_ir(
+        "frame_atomics",
+        atomic_parameters(),
+        CType::U64,
+        vec![
+            Stmt::store(slot(-8), Expr::number(5), 1),
+            Stmt::store(slot(-24), Expr::reg(6, 64), 8),
+            add,
+            Stmt::machine(
+                MachineInstruction::Atomic {
+                    op: AtomicOp::Load,
+                    width: 1,
+                    ordering: Ordering::Acquire,
+                },
+                vec![slot(-8)],
+                vec![flag],
+            ),
+            Stmt::ret(Expr::bin(
+                BinOp::Add,
+                Expr::load(slot(-24), 8),
+                Expr::reg(flag.index, flag.width),
+            )),
+        ],
+    );
+    let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
+    assert!(!code.contains("rsp"), "{code}");
+    let source = Program {
+        text: format!(
+            "{HEADER}{code}int main(void) {{ uint64_t x = 0; return frame_atomics(&x, 41) != 47 || frame_atomics(&x, UINT64_MAX) != 5; }}\n"
+        ),
+        ranges: Vec::new(),
+    };
+    let scratch = scratch_dir("frame-atomics");
+    for level in LEVELS {
+        let program = build(&source, &scratch, level, &[]);
+        assert_eq!(run(&program, ""), "");
+    }
+    std::fs::remove_dir_all(scratch).ok();
+}
+
 #[test]
 fn printed_compare_exchange_uses_implicit_integer_conversions() {
     let scratch = scratch_dir("atomic-conversions");

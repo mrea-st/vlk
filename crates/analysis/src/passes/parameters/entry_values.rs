@@ -3,7 +3,7 @@
 use rustc_hash::FxHashMap;
 
 use vlk_ir::ir::cfg::{Cfg, Forward, Place, agree, forward};
-use vlk_ir::ir::frame::{Address, Base, Frame, Rules, State as FrameState};
+use vlk_ir::ir::frame::{Address, Base, Frame, Rules, State as FrameState, VolatileSlots};
 use vlk_ir::ir::visit::for_each_write;
 use vlk_ir::ir::{BinOp, Block, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::Convention;
@@ -64,8 +64,9 @@ impl State {
         self.held.value(expr, &self.frame)
     }
 
-    fn step(&mut self, at: Place, stmt: &Stmt, convention: Convention) {
-        self.held.step(at, stmt, &self.frame, convention);
+    fn step(&mut self, at: Place, stmt: &Stmt, values: &EntryValues) {
+        let (convention, volatile) = (values.convention, &values.volatile);
+        self.held.step(at, stmt, &self.frame, convention, volatile);
         self.frame.step(at, stmt);
     }
 }
@@ -106,7 +107,14 @@ impl Known {
         }
     }
 
-    fn step(&mut self, at: Place, stmt: &Stmt, frame: &FrameState, convention: Convention) {
+    fn step(
+        &mut self,
+        at: Place,
+        stmt: &Stmt,
+        frame: &FrameState,
+        convention: Convention,
+        volatile: &VolatileSlots,
+    ) {
         let assigned = match &stmt.kind {
             StmtKind::Assign { dest, value } => self
                 .value(value, frame)
@@ -117,6 +125,7 @@ impl Known {
             StmtKind::Store { addr, value, width } => frame
                 .value(addr)
                 .in_frame()
+                .filter(|slot| !volatile.hold(*slot, *width))
                 .zip(self.value(value, frame))
                 .map(|(slot, held)| (slot, (*width, held.low(width.saturating_mul(8))))),
             _ => None,
@@ -139,12 +148,14 @@ impl Known {
 /// What holds as each block is entered.
 pub(super) struct EntryValues {
     frame: Frame,
+    volatile: VolatileSlots,
     convention: Convention,
     entries: Vec<Option<Known>>,
 }
 
 struct Follow<'a> {
     frame: &'a Frame,
+    volatile: &'a VolatileSlots,
     convention: Convention,
     /// What is known of the frame where the walk is.
     state: Option<FrameState>,
@@ -161,7 +172,7 @@ impl Forward for Follow<'_> {
             .state
             .as_mut()
             .expect("a block that is entered has a frame");
-        known.step(at, stmt, state, self.convention);
+        known.step(at, stmt, state, self.convention, self.volatile);
         state.step(at, stmt);
     }
 
@@ -178,14 +189,15 @@ impl Forward for Follow<'_> {
             .state
             .as_ref()
             .expect("a block that is entered has a frame");
-        known.step(at, call, state, self.convention);
+        known.step(at, call, state, self.convention, self.volatile);
     }
 }
 
 impl EntryValues {
     pub fn of(ir: &FunctionIr) -> Self {
-        let cfg = Cfg::with_unknown_cases(ir);
+        let cfg = Cfg::of(ir);
         let frame = Frame::new(&ir.blocks, &cfg, Rules::of(ir));
+        let volatile = VolatileSlots::of(ir);
         let known = Known {
             registers: ir
                 .params
@@ -199,12 +211,14 @@ impl EntryValues {
         };
         let mut follow = Follow {
             frame: &frame,
+            volatile: &volatile,
             convention: ir.convention,
             state: None,
         };
         let entries = forward(&mut follow, &ir.blocks, &cfg, [(0, known)]);
         Self {
             frame,
+            volatile,
             convention: ir.convention,
             entries,
         }
@@ -226,7 +240,7 @@ impl EntryValues {
             };
             for (position, stmt) in body.stmts.iter().enumerate() {
                 see(&state, stmt);
-                state.step(Place { block, position }, stmt, self.convention);
+                state.step(Place { block, position }, stmt, self);
             }
         }
     }
@@ -240,7 +254,7 @@ impl EntryValues {
             for (position, stmt) in body.stmts.iter_mut().enumerate() {
                 let before = stmt.clone();
                 edit(&state, stmt);
-                state.step(Place { block, position }, &before, self.convention);
+                state.step(Place { block, position }, &before, self);
             }
         }
     }

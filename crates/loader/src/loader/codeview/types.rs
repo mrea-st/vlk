@@ -559,11 +559,13 @@ impl Types {
             let arg = data.u32()?;
             args.push(arg);
         }
+        // An entry without a type stands for the others; the count may leave it out.
         let variadic = args.last() == Some(&0);
         if variadic {
             args.pop();
         }
-        if args.len() != usize::from(count) || args.iter().any(|ty| matches!(ty, 0 | 3)) {
+        let count = usize::from(count);
+        if (count != length && count != args.len()) || args.iter().any(|ty| matches!(ty, 0 | 3)) {
             return None;
         }
         Some((ret, args, variadic))

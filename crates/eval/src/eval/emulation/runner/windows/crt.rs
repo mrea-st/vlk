@@ -102,12 +102,7 @@ impl Runner<'_> {
                     u64::from(u32::MAX)
                 }));
             }
-            if !self
-                .program
-                .image()
-                .section_at(callback)
-                .is_some_and(|section| section.executable)
-            {
+            if !self.program.image().is_code(callback) {
                 return Some(Err(Stop::Error(format!(
                     "{name} callback at 0x{callback:x} is not executable"
                 ))));

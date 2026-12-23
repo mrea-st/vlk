@@ -97,7 +97,8 @@ fn interfaces_recover_without_the_packer_on_the_path() {
         .arg(&input)
         .arg("add3"));
     assert!(String::from_utf8_lossy(&printed.stdout).contains("add3("));
-    assert!(String::from_utf8_lossy(&printed.stderr).contains("direct decoder"));
+    let notes = String::from_utf8_lossy(&printed.stderr);
+    assert_eq!(notes.matches("direct decoder").count(), 1, "{notes}");
     let method = run(common::command_line().arg("--run").arg(&script));
     assert!(method.stdout.starts_with(b"built-in"), "{method:?}");
     for saved in saved {

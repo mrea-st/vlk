@@ -469,6 +469,20 @@ fn recover_aapcs_stack(stmts: Vec<Stmt>) -> super::Signature {
 }
 
 #[test]
+fn a_read_past_the_slots_followed_leaves_the_arguments_unknown() {
+    let read = |offset| {
+        let signature = recover_aapcs_stack(vec![
+            stack_assign(9, stack_load(31, 8, 8)),
+            stack_assign(10, stack_load(31, offset, 8)),
+            Stmt::ret(Expr::bin(BinOp::Add, Expr::reg(9, 64), Expr::reg(10, 64))),
+        ]);
+        (signature.stack.len(), signature.stack_unknown)
+    };
+    assert_eq!(read(0x1f8), (64, false));
+    assert_eq!(read(0x200), (0, true));
+}
+
+#[test]
 fn go_stack_arguments_exclude_register_spills() {
     let signature = recover(
         &[Block {
@@ -674,6 +688,23 @@ fn test_call() -> Stmt {
 
 fn stack_argument_offsets(blocks: &[Block], pads: &[(u64, Vec<(u64, u64)>)]) -> Vec<i64> {
     super::stack_arguments(blocks, pads, Isa::AArch64, Convention::Aapcs64).offsets
+}
+
+#[test]
+fn a_bit_the_stack_alignment_leaves_clear_adds_to_the_place_of_an_argument() {
+    // ldr x9, [sp]; add x8, sp, #0; orr x8, x8, #8; ldr x10, [x8]
+    let place = Expr::bin(BinOp::Or, Expr::reg(8, 64), Expr::number(8));
+    let blocks = [Block {
+        start: 0,
+        stmts: vec![
+            stack_assign(9, stack_load(31, 0, 8)),
+            stack_assign(8, Expr::reg(31, 64)),
+            stack_assign(8, place),
+            stack_assign(10, stack_load(8, 0, 8)),
+            Stmt::ret(Expr::reg(10, 64)),
+        ],
+    }];
+    assert_eq!(stack_argument_offsets(&blocks, &[]), [0, 8]);
 }
 
 #[test]

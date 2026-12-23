@@ -162,9 +162,7 @@ pub fn read(image: &Image, lsda: u64, function: u64, rows: &mut Rows) -> Vec<Reg
         let Some(end) = start.checked_add(size) else {
             continue;
         };
-        if !image
-            .section_at(landing_pad)
-            .is_some_and(|section| section.executable)
+        if !image.is_code(landing_pad)
             || !image.section_at(start).is_some_and(|section| {
                 section.executable && end <= section.vaddr.saturating_add(section.size)
             })

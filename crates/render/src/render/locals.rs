@@ -55,6 +55,22 @@ impl Local {
             .chain(self.fields.iter().flat_map(|field| &field.views))
     }
 
+    /// Its end, with what that points at where it is no byte.
+    fn end(&self, isa: vlk_base::target::Isa) -> (String, Option<CType>) {
+        if let Some(CType::Array(element)) = &self.ty
+            && let Some(width) = scalar_storage_size(element, isa)
+            && self.size % i64::from(width) == 0
+        {
+            let count = self.size / i64::from(width);
+            return (
+                format!("{} + 0x{count:x}", self.name),
+                Some(*element.clone()),
+            );
+        }
+        let size = self.size.max(i64::from(self.width));
+        (self.byte_address(self.slot.saturating_add(size)), None)
+    }
+
     fn byte_address(&self, slot: i64) -> String {
         let offset = slot.saturating_sub(self.slot);
         if self.size > 0 && self.ty.is_some() {
@@ -99,49 +115,6 @@ pub(crate) struct Locals {
 }
 
 impl Locals {
-    pub(super) fn bind_register_tops(&mut self, ir: &FunctionIr) {
-        let Some(saves) = vlk_analysis::analysis::variadic::register_saves(ir) else {
-            return;
-        };
-        let mut starts = rustc_hash::FxHashSet::default();
-        let mut ends = rustc_hash::FxHashSet::default();
-        Frame::of(ir).visit(&ir.blocks, |state, at, stmt| {
-            if saves.stores.contains(&(at.block, at.position))
-                && let StmtKind::Store { addr, width, .. } = &stmt.kind
-                && let Some(slot) = state.stack(addr)
-                && let Some(end) = slot.checked_add(i64::from(*width))
-            {
-                starts.insert(slot);
-                ends.insert(end);
-            }
-        });
-        ends.retain(|end| !starts.contains(end));
-        for local in &self.declarations {
-            if local.size == 0 {
-                continue;
-            }
-            let Some(end) = local.slot.checked_add(local.size) else {
-                continue;
-            };
-            if !ends.contains(&end) {
-                continue;
-            }
-            for next in self.declarations.iter().filter(|next| next.slot == end) {
-                for place in self.places.values_mut() {
-                    if place
-                        .variable
-                        .as_ref()
-                        .is_some_and(|variable| variable.name == next.name)
-                    {
-                        place.address = Some(local.byte_address(end));
-                    }
-                }
-            }
-        }
-    }
-}
-
-impl Locals {
     /// A byte pointer reloaded from a local that holds a char pointer is
     /// that char pointer.
     pub(super) fn type_char_reloads(
@@ -181,30 +154,30 @@ pub(crate) fn stack_locals(
     symbols: &super::Symbols,
 ) -> Locals {
     let roles = super::naming::roles::infer(ir, symbols);
-    let layout =
-        vlk_analysis::passes::frame_objects::layout(ir, frames.clone(), &call_names(symbols));
+    let layout = vlk_analysis::passes::frame_objects::layout(
+        ir,
+        frames.clone(),
+        &call_names(ir.isa, symbols),
+    );
     let mut names = super::naming::roles::reserved(ir, symbols);
     stack_locals_with_roles(ir, &layout, variables, symbols, &roles, &mut names)
 }
 
 /// The name the program gives the function a call reaches.
-pub(super) fn call_names(symbols: &super::Symbols) -> impl Fn(&Stmt) -> Option<String> + '_ {
-    |stmt| {
-        let StmtKind::Call(Call {
-            target, through, ..
-        }) = &stmt.kind
-        else {
+pub(super) fn call_names(
+    isa: vlk_base::target::Isa,
+    symbols: &super::Symbols,
+) -> impl Fn(&Stmt) -> Option<String> + '_ {
+    move |stmt| {
+        let StmtKind::Call(Call { through, .. }) = &stmt.kind else {
             return None;
         };
-        match through {
-            Some(Expr::Load { addr, width: 8, .. }) if let Expr::Const(slot, _) = addr.as_ref() => {
-                symbols.import_name(slot).cloned()
-            }
-            None => target
-                .and_then(|target| symbols.original_or_printed_function_name(target))
-                .cloned(),
-            _ => None,
-        }
+        let address = super::calls::named_address(stmt, isa)?;
+        let name = match through {
+            Some(_) => symbols.import_name(&address),
+            None => symbols.original_or_printed_function_name(address),
+        };
+        name.cloned()
     }
 }
 
@@ -341,7 +314,7 @@ pub(super) fn bind_return_slot(ir: &FunctionIr, provider: &str, ctx: &mut Ctx<'_
             (0, 0) if ir.convention == vlk_types::types::Convention::Win64 => {
                 ctx.frame_addresses.insert(key.1, format!("{provider}()"));
             }
-            (8, 0) => {
+            (8, 0) if ctx.places.at(key).address.is_none() => {
                 ctx.frame_addresses
                     .insert(key.1, format!("({provider}() + 1)"));
             }

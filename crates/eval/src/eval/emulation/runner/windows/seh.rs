@@ -180,12 +180,7 @@ impl Runner<'_> {
             width,
         );
         self.memory_error()?;
-        if !self
-            .program
-            .image()
-            .section_at(target)
-            .is_some_and(|section| section.executable)
-        {
+        if !self.program.image().is_code(target) {
             return Err(Stop::Error(format!(
                 "SEH continuation at 0x{target:x} is not executable"
             )));

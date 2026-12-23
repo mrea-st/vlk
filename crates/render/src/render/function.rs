@@ -30,8 +30,7 @@ pub(super) use super::names::vacant_name;
 use super::{
     CType, Ctx, EntryRead, EntryState, Expr, FunctionIr, FunctionSymbols, FxHashMap, Locals, Node,
     Reference, Rendered, Stmt, StmtKind, Symbols, abi, calls, expr, globals, naming,
-    registers_read_narrow, render_expr, render_nodes, stack_bytes, stack_pointer, type_of,
-    variables,
+    registers_read_narrow, render_nodes, stack_bytes, stack_pointer, type_of, variables,
 };
 use std::time::Instant;
 use vlk_base::deadline::passed;
@@ -148,7 +147,7 @@ fn prepare_function<'a>(
         super::virtual_calls::keeps_target(ir, call, symbols)
     };
     let prototypes = |ir: &FunctionIr| variables::prototypes(ir, symbols);
-    let call_names = super::locals::call_names(symbols);
+    let call_names = super::locals::call_names(ir.isa, symbols);
     let takes_list = |call: &vlk_ir::ir::Stmt| super::variadic::takes_list(call, symbols);
     let inputs = vlk_analysis::passes::printing::Inputs {
         format: symbols.target_format,
@@ -168,10 +167,10 @@ fn prepare_function<'a>(
     };
     let prepared = vlk_analysis::passes::printing::prepare(ir, &inputs);
     Ok(PreparedFunction {
-        baseline: prepare(ir, prepared.baseline, references, symbols, deadline)?,
+        baseline: prepare(prepared.baseline, references, symbols, deadline)?,
         candidate: prepared
             .candidate
-            .map(|candidate| prepare(ir, candidate, references, symbols, deadline))
+            .map(|candidate| prepare(candidate, references, symbols, deadline))
             .transpose()?,
         merged: None,
     })
@@ -223,7 +222,6 @@ struct Prepared<'a> {
 }
 
 fn prepare<'a>(
-    original: &FunctionIr,
     variant: vlk_analysis::passes::printing::Variant,
     references: &[Reference],
     symbols: &'a FunctionSymbols<'_>,
@@ -293,7 +291,7 @@ fn prepare<'a>(
         names.extend(plan.params.iter().map(|(name, _)| name.clone()));
     }
     let roles = naming::roles::infer_with_nodes(ir, symbols, &nodes);
-    let mut locals = super::locals::stack_locals_with_roles(
+    let locals = super::locals::stack_locals_with_roles(
         ir,
         &frame,
         &variable_types,
@@ -301,7 +299,6 @@ fn prepare<'a>(
         &roles,
         &mut names,
     );
-    locals.bind_register_tops(original);
     let logical = plan.map(|plan| abi::Plan::named(plan, ir, &mut names));
     let variadic = super::variadic::plan(ir, &mut names);
     let incoming = incoming.map(|incoming| stack_bytes::Plan::new(incoming, &mut names));
@@ -363,6 +360,12 @@ impl Prepared<'_> {
                 &locations,
                 &variable_types,
             );
+            // A variable may be read where only another part of it was set.
+            super::structure::drop_unread_constants(&mut nodes, |variable| {
+                variable_types
+                    .get(&variable)
+                    .is_some_and(CType::is_volatile)
+            });
         }
         let ir = &split;
         let printed = (!split_from_nodes).then(|| super::structure::lower::printed(ir, &nodes));
@@ -435,7 +438,7 @@ fn render_with(
         interface,
         float_entries,
     } = entry;
-    let mut names = entry_names(ir, interface, incoming, logical);
+    let mut names = entry_names(ir, interface, incoming);
     let parameter_variables = vlk_analysis::passes::parameters::parameter_variables(ir);
     for (variable, parameter) in &parameter_variables {
         if let Some(name) = names.get(parameter).copied() {
@@ -620,7 +623,8 @@ fn render_with(
     }
     if let Some(logical) = logical {
         for capture in &logical.captures {
-            if let Some(declared) = capture_declaration(interface, capture.register) {
+            if let Some(mut declared) = capture_declaration(interface, capture.register) {
+                declared.param = capture.extended();
                 registers.at(capture.register).declared = Some(declared);
                 value_bits.remove(&capture.register);
             }
@@ -628,9 +632,10 @@ fn render_with(
     }
     let argument_slots = locals.argument_slots;
     let caller_argument = locals.caller_argument;
-    let results = super::results::count(ir, interface);
+    let results = super::results::own(ir, interface);
     let frame_origins = super::provenance::frame_origins(ir);
     // Declared `uintptr_t`, they compute in the host's address width.
+    let mut wrapping = rustc_hash::FxHashSet::default();
     for index in super::provenance::address_locals(ir, &frame_origins) {
         let known = registers.at(index);
         known.address = true;
@@ -640,7 +645,14 @@ fn render_with(
         {
             declared.bits = 64;
             declared.signed = false;
+            if value_bits.get(&index).is_none_or(|bits| *bits > 32) {
+                wrapping.insert(index);
+            }
         }
+    }
+    for index in vlk_analysis::ssa::needed_as_words(ir, wrapping) {
+        registers.at(index).wraps = true;
+        value_bits.remove(&index);
     }
     let mut ctx = Ctx {
         inline_functions: Default::default(),
@@ -655,7 +667,7 @@ fn render_with(
         jump_provider: vacant_name("vlk_jump_target", &mut taken),
         condition_provider: vacant_name("vlk_unknown_condition", &mut taken),
         isa: ir.isa,
-        results,
+        results: results.clone(),
         void_return: interface.ret_type == CType::Void,
         float_return,
         names,
@@ -679,13 +691,13 @@ fn render_with(
         member_views,
         array_members,
         arrays,
-        returned: if results > 0 {
+        returned: if !results.is_empty() {
             declared(&CType::I64, false)
         } else {
             declared(&interface.ret_type, false)
         },
         registers,
-        return_pointer_type: (results == 0 && interface.ret_type.is_pointer())
+        return_pointer_type: (results.is_empty() && interface.ret_type.is_pointer())
             .then(|| interface.ret_type.clone()),
         return_type: interface.ret_type.to_string().trim_end().to_owned(),
         value_bits,
@@ -752,9 +764,12 @@ fn render_with(
     }) {
         output.attribute = "__attribute__((target(\"xsave\")))\n".to_owned();
     }
-    output.heading = definition_heading(ir, interface, &name, results, logical, &mut taken);
+    output.heading = definition_heading(ir, interface, &name, &results, logical, &mut taken);
     let decls = locals.declarations;
-    ctx.extended_values = super::extended_values::join(ir, &mut nodes);
+    ctx.extended_values = super::extended_values::join(ir, &mut nodes, &|call| {
+        super::calls::extended_outputs(call, &ctx)
+            .map(|words| words.map(|output| output.dest.index))
+    });
     for high in ctx.extended_values.values() {
         variable_types.insert(*high, CType::Named("long double".to_owned()));
     }
@@ -829,17 +844,23 @@ fn render_with(
         .extend(ctx.virtual_tables.declarations(&body));
     output.definitions.extend(super::results::definitions(
         ir,
-        results,
+        &results,
         |address| {
-            let name = symbols.function_name(address);
+            let import = symbols.import_name(&address);
+            let name = import.map_or_else(
+                || symbols.function_name(address),
+                |name| vlk_types::types::sanitize(name),
+            );
             code_names.contains(name.as_str())
         },
         ctx.call_outputs
             .site_results()
-            .filter(|count| body.contains(&super::results::type_name(*count)))
-            .chain(super::calls::system::structure(|name| {
-                code_names.contains(name)
-            })),
+            .filter(|results| body.contains(&super::results::type_name(results)))
+            .chain(
+                code_names
+                    .contains(super::calls::system::RESULTS)
+                    .then(|| ctx.call_outputs.flagged_results()),
+            ),
     ));
     output
         .definitions
@@ -881,10 +902,8 @@ fn render_with(
     let text = output.text();
     let kept = self::code_names(&text).collect();
     output.definitions.extend(ctx.helpers.definitions(&kept));
-    if names_x87_type(ir.isa, &output.code()) {
-        output
-            .definitions
-            .add(Definition::helper(X87_TYPE_CHECK.trim_end()));
+    if let Some(check) = long_double_check(ir.isa, symbols.target_format, &output.code()) {
+        output.definitions.add(Definition::helper(check));
     }
     if vector_groups
         .iter()
@@ -943,11 +962,18 @@ fn render_with(
     );
     unit.globals = uses;
     unit.open = ctx.opened.borrow_mut().take();
-    let returned = match results {
-        0 => interface.ret_type.clone(),
-        _ => CType::Named(super::results::type_name(results)),
+    let returned = if results.is_empty() {
+        interface.ret_type.clone()
+    } else {
+        CType::Named(super::results::type_name(&results))
     };
-    unit.declared_by(own, &output.heading, &returned, parameters);
+    unit.declared_by(
+        own,
+        &output.heading,
+        &returned,
+        parameters,
+        variadic.is_some(),
+    );
     unit.before = output.comments;
     unit.jumps = lines.jumps();
     unit.origins = symbols.addresses.then(|| lines.origins());
@@ -986,13 +1012,12 @@ fn bind_incoming_bytes(incoming: &stack_bytes::Plan, ctx: &mut Ctx<'_>) {
         Some(CType::pointer_to(CType::Named("unsigned char".to_owned())));
     for &(offset, width) in &incoming.incoming.accesses {
         let address = incoming.address(offset);
-        let text = render_expr(&address, ctx);
         let Some(key) = super::places::key(&address, stack_pointer(ctx.isa)) else {
             continue;
         };
         ctx.places.at(key).parts.push(super::places::Part {
             width,
-            address: text,
+            address: incoming.bytes(offset),
             read: None,
         });
     }
@@ -1010,7 +1035,7 @@ fn leading_comments(
     for reference in references {
         out.push_str(&format!(
             "/* ref: {} */\n",
-            reference.describe().replace("*/", "* /")
+            vlk_base::text::in_comment(&reference.describe())
         ));
     }
     // A pointer read as one scalar is no structure, and one to a structure
@@ -1152,6 +1177,7 @@ fn render_body(
         decls
             .iter()
             .filter(|local| local.size == 0 && local.fields.is_empty() && local.views.is_empty())
+            .filter(|local| !local.ty.as_ref().is_some_and(CType::is_volatile))
             .map(|local| local.name.clone())
             .chain(variable_types.iter().filter_map(|(index, ty)| {
                 if ty.integer().is_none() && !ty.is_pointer() || ty.is_volatile() {
@@ -1253,20 +1279,35 @@ fn identifiers(text: &str) -> impl Iterator<Item = (Place, &str)> {
     })
 }
 
-/// Elsewhere `long double` is another type, and the code would compute
-/// something else without a word.
-const X87_TYPE_CHECK: &str = "#if __LDBL_MANT_DIG__ != 64\n#error \"this code needs the 80-bit long double of x86: compile it for x86, not for Microsoft's compiler\"\n#endif\n\n";
-
-/// Whether `code`, printed for a target whose `long double` is the x87 format,
-/// uses that type.
-pub(super) fn names_x87_type(isa: vlk_base::target::Isa, code: &str) -> bool {
+/// Stops a compiler whose `long double` is another type than the target's, with which
+/// `code` would compute something else without a word, where it uses that type or the
+/// library's functions on it.
+pub(super) fn long_double_check(
+    isa: vlk_base::target::Isa,
+    format: Option<vlk_base::target::Format>,
+    code: &str,
+) -> Option<&'static str> {
     use vlk_base::target::Isa;
-    matches!(isa, Isa::I386 | Isa::X86_64)
-        && code_names(code)
+    let named = || {
+        code_names(code)
             .zip(code_names(code).skip(1))
             .any(|(first, second)| {
                 // `(long)(double)x` has both words too.
                 let apart = second.as_ptr() as usize - first.as_ptr() as usize;
                 (first, second) == ("long", "double") && apart == "long ".len()
             })
+    };
+    let passed =
+        || code_names(code).any(|name| vlk_prototypes::prototypes::quad_library(name).is_some());
+    if matches!(isa, Isa::I386 | Isa::X86_64) {
+        named().then_some(
+            "#if __LDBL_MANT_DIG__ != 64\n#error \"this code needs the 80-bit long double of x86: compile it for x86, not for Microsoft's compiler\"\n#endif",
+        )
+    } else if format.is_some_and(|format| vlk_arch::arch::quad_long_double(isa, format)) {
+        (named() || passed()).then_some(
+            "#if __LDBL_MANT_DIG__ != 113\n#error \"this code needs a long double of 128 bits: compile it for a target that has one\"\n#endif",
+        )
+    } else {
+        None
+    }
 }

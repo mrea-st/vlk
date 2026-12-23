@@ -52,9 +52,11 @@ pub(crate) fn has_aggregate(types: &FunctionTypes) -> bool {
             .is_ok_and(|layout| layout.as_ref().is_some_and(TypeLayout::is_composite))
 }
 
-/// Whether a 16-byte integer is among the parameters or the result.
-fn has_wide_integer(types: &FunctionTypes) -> bool {
-    let wide = |layout: &TypeLayout| layout.kind == LayoutKind::Integer && layout.size == 16;
+/// Whether a scalar of 16 bytes is among the parameters or the result.
+fn has_wide_scalar(types: &FunctionTypes) -> bool {
+    let wide = |layout: &TypeLayout| {
+        matches!(layout.kind, LayoutKind::Integer | LayoutKind::LongDouble) && layout.size == 16
+    };
     types.param_layouts.iter().flatten().any(wide)
         || matches!(&types.ret_layout, Ok(Some(layout)) if wide(layout))
 }
@@ -63,7 +65,7 @@ pub(crate) fn declaration(
     types: &FunctionTypes,
     float_abi: vlk_base::target::FloatAbi,
 ) -> Option<DeclaredSignature> {
-    if !has_aggregate(types) && !has_wide_integer(types) {
+    if !has_aggregate(types) && !has_wide_scalar(types) {
         return None;
     }
     Some(declared_with(types, float_abi))
@@ -206,9 +208,9 @@ fn word_pieces(signature: &mut SignatureAbi) {
 const STACK_WORDS: u64 = 8;
 
 /// The declaration of the function at `target` where it returns a
-/// structure, a union or a 16-byte integer under a 64-bit convention, with
-/// an entry for each word a call passes on the stack. None where a call
-/// cannot be printed with the declared types.
+/// structure or a union, or takes or returns a scalar of 16 bytes, under a
+/// 64-bit convention, with an entry for each word a call passes on the stack.
+/// None where a call cannot be printed with the declared types.
 pub(crate) fn composite_result(
     program: &vlk_program::program::Program,
     target: u64,
@@ -222,7 +224,7 @@ pub(crate) fn composite_result(
         return None;
     }
     program.facts().composite_results.get_or(target, || {
-        vlk_loader::loader::dwarf::function_types(image, target)
+        crate::lift::pairs32::function_types(program, target)
             .and_then(|types| read_composite_result(image, &types))
             .map(std::sync::Arc::new)
     })
@@ -234,8 +236,8 @@ fn read_composite_result(
 ) -> Option<DeclaredSignature> {
     let mut signature = callee_declaration(types);
     let abi = signature.abi.as_mut().ok()?;
-    let result = abi.result.as_ref()?;
-    if !result.aggregate && result.size <= 8 {
+    let result = abi.result.as_ref();
+    if !result.is_some_and(|result| result.aggregate) && !has_wide_scalar(types) {
         return None;
     }
     let unit = std::cell::LazyCell::new(|| vlk_loader::loader::dwarf::unit_types(image, types));
@@ -247,7 +249,7 @@ fn read_composite_result(
                     && definition.compatible_with.contains(&abi.convention)
             })
     };
-    if !printable(&signature.ret, result)
+    if !result.is_none_or(|result| printable(&signature.ret, result))
         || !signature
             .params
             .iter()
@@ -296,9 +298,9 @@ fn passed_words(abi: &SignatureAbi) -> usize {
     abi.arguments.iter().map(value).sum::<usize>() + usize::from(address)
 }
 
-/// The declaration of the function at `target` where it returns a structure or union,
-/// and where words have 32 bits also where it takes one, whose words a call passing
-/// `args` passes.
+/// The declaration of the function at `target` where it returns a structure or union or
+/// passes a scalar of 16 bytes, and where words have 32 bits also where it takes a
+/// structure or union, whose words a call passing `args` passes.
 pub(crate) fn callee_composite(
     program: &vlk_program::program::Program,
     target: u64,

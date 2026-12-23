@@ -507,6 +507,27 @@ fn equal_layouts_share_one_declaration_within_a_function() {
 }
 
 #[test]
+fn equal_layouts_whose_fields_point_to_other_types_have_names_of_their_own() {
+    let reader = |addr, width| {
+        let mut ir = function(addr, &[(8, 8)]);
+        let pointer = RegRef::new(VARIABLE_BASE, 64);
+        ir.blocks[0].stmts.extend([
+            Stmt::assign(pointer, Expr::load(Expr::reg(7, 64), 8)),
+            Stmt::ret(Expr::load(Expr::reg(VARIABLE_BASE, 64), width)),
+        ]);
+        ir.ret_type = CType::U64;
+        recover(&mut ir);
+        ir
+    };
+    let (mut bytes, mut words, mut others) = (reader(1, 1), reader(2, 4), reader(3, 1));
+    share(&mut [&mut bytes, &mut words, &mut others], &[]);
+    let [bytes, words, others] = [bytes, words, others].map(|ir| ir.structures[0].clone());
+    assert_ne!(bytes.name, words.name);
+    assert_eq!(bytes.name, others.name);
+    assert_eq!(bytes.fields, others.fields);
+}
+
+#[test]
 fn adding_fields_keeps_the_tag() {
     let mut first = function(1, &[(0, 4), (8, 4)]);
     let mut middle = function(2, &[(16, 4)]);

@@ -3,6 +3,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use super::int::{ALL, Int, Printed, Range};
+use super::lines::WIDTH;
 use vlk_types::types::{CType, Precision};
 
 mod shared;
@@ -394,9 +395,9 @@ impl<'shared> Globals<'shared> {
                 ty if let Some(name) = ty.structure() => {
                     layouts.get(name).map(|layout| layout.size)
                 }
-                ty if ty.integer().is_some() || ty.is_sse_float() => {
-                    CType::pointer_to(ty.clone()).pointee_size().map(u64::from)
-                }
+                ty if ty.integer().is_some() || ty.is_sse_float() => CType::pointer_to(ty.clone())
+                    .pointee_size(vlk_arch::arch::pointer_bytes(ir.isa))
+                    .map(u64::from),
                 CType::Pointer(target) if matches!(**target, CType::Function { .. }) => {
                     Some(u64::from(vlk_arch::arch::pointer_bytes(ir.isa)))
                 }
@@ -552,19 +553,40 @@ pub(super) fn identifier(name: &str) -> String {
     }
 }
 
-/// The elements on one line where they fit, and on lines of their own otherwise.
-fn table_definition(ty: &str, name: &str, values: &[String], address: u64) -> String {
-    const COLUMNS: usize = 100;
+/// `table` as an array of `ty`, its elements on one line where they fit, and on lines of
+/// their own otherwise.
+fn table_definition(
+    ty: &str,
+    name: &str,
+    table: &vlk_ir::ir::ConstantTable,
+    signed: bool,
+) -> String {
+    let bits = u32::from(table.width) * 8;
+    let values: Vec<String> = table
+        .values
+        .iter()
+        .map(|&value| {
+            let number = vlk_ir::ir::semantics::sign_extend(value, bits);
+            if signed && bits < 64 && number < 0 {
+                number.to_string()
+            } else if value < 256 {
+                value.to_string()
+            } else {
+                format!("0x{value:x}")
+            }
+        })
+        .collect();
+    let address = table.address;
     let start = format!("static const {ty} {name}[{}] = {{", values.len());
     let end = format!("}}; /* address: 0x{address:x} */");
     let line = values.join(", ");
-    if start.len() + line.len() + end.len() <= COLUMNS {
+    if start.len() + line.len() + end.len() <= WIDTH {
         return format!("{start}{line}{end}");
     }
     let mut definition = start;
-    let mut column = COLUMNS;
-    for value in values {
-        if column + value.len() + 2 > COLUMNS {
+    let mut column = WIDTH;
+    for value in &values {
+        if column + value.len() + 2 > WIDTH {
             definition.push_str("\n   ");
             column = 3;
         }

@@ -31,24 +31,31 @@ struct Uses {
     others: BTreeSet<i64>,
 }
 
-/// The float at each offset from the stack pointer on entry.
+/// The float at each offset from the stack pointer on entry. `handed` are those passed on
+/// as they are to a callee that declares a float.
 pub(super) fn arguments(
     isa: Isa,
     convention: Convention,
     blocks: &[Block],
+    handed: &[(i64, Precision)],
 ) -> BTreeMap<i64, Precision> {
     if isa != Isa::I386
-        || !blocks
-            .iter()
-            .flat_map(|block| &block.stmts)
-            .flat_map(|stmt| stmt.operands())
-            .any(computes_with_floats)
+        || handed.is_empty()
+            && !blocks
+                .iter()
+                .flat_map(|block| &block.stmts)
+                .flat_map(|stmt| stmt.operands())
+                .any(computes_with_floats)
     {
         return BTreeMap::new();
     }
     let mut ir = FunctionIr::new(isa, convention, blocks.to_vec());
     crate::passes::memory::promote_frame_slots(&mut ir);
     let mut uses = Uses::default();
+    for (offset, precision) in handed {
+        let bytes = precision.bits() / 8;
+        uses.floats.entry(*offset).or_default().insert(bytes);
+    }
     let loaded = name_loads(&mut ir, super::stack_first(isa), &mut uses.others);
     let mut copies = analysis(
         |held: &mut Copies, _, stmt| {
@@ -258,7 +265,7 @@ impl Uses {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vlk_arch::arch::x86::{RAX, RSP};
+    use vlk_arch::arch::x86::RSP;
     use vlk_ir::ir::{Operation, RegRef, Stmt};
 
     fn load(offset: u64, width: u8) -> Expr {
@@ -277,9 +284,14 @@ mod tests {
         Stmt::assign(RegRef { index, width: 64 }, value)
     }
 
+    /// A result the function leaves in memory.
+    fn result(value: Expr) -> Stmt {
+        Stmt::store(Expr::number(0x2000), value, 8)
+    }
+
     fn found(stmts: Vec<Stmt>) -> Vec<(i64, Precision)> {
         let blocks = [Block { start: 0, stmts }];
-        arguments(Isa::I386, Convention::Cdecl, &blocks)
+        arguments(Isa::I386, Convention::Cdecl, &blocks, &[])
             .into_iter()
             .collect()
     }
@@ -291,7 +303,7 @@ mod tests {
             op: Operation::FloatSqrt(precision),
             args: vec![value],
         };
-        let whole = assign(RAX, root(Precision::Double, Expr::reg(held, 64)));
+        let whole = result(root(Precision::Double, Expr::reg(held, 64)));
         assert_eq!(
             found(vec![assign(held, load(4, 8)), whole.clone()]),
             [(4, Precision::Double)]
@@ -302,14 +314,26 @@ mod tests {
             found(vec![kept.clone(), assign(held, load(4, 8)), whole.clone()]),
             [(4, Precision::Double)]
         );
-        assert_eq!(found(vec![kept]), []);
+        assert_eq!(found(vec![kept.clone()]), []);
+        // A callee declares it.
+        let handed = |handed: &[(i64, Precision)]| {
+            let blocks = [Block {
+                start: 0,
+                stmts: vec![kept.clone()],
+            }];
+            arguments(Isa::I386, Convention::Cdecl, &blocks, handed)
+        };
+        assert_eq!(
+            handed(&[(4, Precision::Double)]),
+            BTreeMap::from([(4, Precision::Double)])
+        );
         let sum = Expr::bin(BinOp::Add, load(8, 4), Expr::number(1));
         assert_eq!(
-            found(vec![assign(held, load(4, 8)), whole, assign(RAX, sum)]),
+            found(vec![assign(held, load(4, 8)), whole, result(sum)]),
             []
         );
         assert_eq!(
-            found(vec![assign(RAX, root(Precision::Single, load(12, 4)))]),
+            found(vec![result(root(Precision::Single, load(12, 4)))]),
             [(12, Precision::Single)]
         );
     }

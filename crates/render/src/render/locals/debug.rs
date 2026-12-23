@@ -44,11 +44,18 @@ pub(super) fn apply(
                 // Debug names such as Rust's i32 need C storage types.
                 local.ty = Some(
                     if local.signed == signed
-                        && CType::pointer_to(var.ty.clone()).pointee_size() == Some(local.width)
+                        && CType::pointer_to(var.ty.clone())
+                            .pointee_size(vlk_arch::arch::pointer_bytes(ir.isa))
+                            == Some(local.width)
                     {
                         var.ty.clone()
                     } else {
-                        CType::int(local.width, local.signed)
+                        let ty = CType::int(local.width, local.signed);
+                        if var.ty.is_volatile() {
+                            CType::Named(format!("volatile {ty}"))
+                        } else {
+                            ty
+                        }
                     },
                 );
             }

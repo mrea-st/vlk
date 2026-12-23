@@ -17,7 +17,7 @@ use crate::ssa::ranges::{self, Fact, MAX_GUARD_DEPTH, Ranges};
 use rustc_hash::FxHashSet;
 use vlk_ir::ir::cfg::{Cfg, Dominators, live_in, opaque};
 use vlk_ir::ir::def_use::{Definitions, Reads};
-use vlk_ir::ir::semantics::{self, Constant, difference, mask, sum};
+use vlk_ir::ir::semantics::{Constant, difference, mask, sum};
 use vlk_ir::ir::visit::{children_mut, reads_memory, statement_reads_register};
 use vlk_ir::ir::{
     BinOp, Cond, Expr, FunctionIr, Origin, RegRef, Stmt, StmtKind, VALUE_BASE, VARIABLE_BASE,
@@ -822,7 +822,7 @@ impl Rewrite {
                 let at = (block, position);
                 let stmt = if at == self.increment {
                     Stmt {
-                        at: stmt.origin(),
+                        at: stmt.at,
                         kind: StmtKind::Assign {
                             dest: counter,
                             value: Expr::bin(BinOp::Add, counted.clone(), Expr::number(1)),
@@ -948,10 +948,7 @@ impl Rewrite {
                 // it was assigned.
                 let start = self.origin.as_ref().map_or(64, |(_, width)| *width);
                 let held = self.modulus.min(start);
-                // A wider value would change the width a signed operation
-                // or a comparison takes.
-                let wider = semantics::width(&value) > read;
-                *expr = if demanded & !mask(held.min(read)) == 0 && !wider {
+                *expr = if demanded & !mask(held.min(read)) == 0 {
                     value
                 } else if read <= held {
                     Expr::bin(BinOp::And, value, Expr::number(mask(read)))

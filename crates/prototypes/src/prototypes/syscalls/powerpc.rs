@@ -237,7 +237,7 @@ pub(super) const PPC32: &[Row] = &[
     (232, "set_tid_address", 1),
     (233, "fadvise64", 6),
     (234, "exit_group", 1),
-    (235, "lookup_dcookie", 3),
+    (235, "lookup_dcookie", 4),
     (236, "epoll_create", 1),
     (237, "epoll_ctl", 4),
     (238, "epoll_wait", 4),

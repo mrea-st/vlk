@@ -655,10 +655,25 @@ fn unknown_nested_alignment_cannot_hide_a_sysv_memory_class() {
         .collect::<Vec<_>>();
     assert!(classes.contains(&Class::Memory));
     assert!(classes.contains(&Class::Registers(vec![(0, 8, Integer), (8, 8, Integer)])));
-    assert_eq!(
-        compatible(abi(Convention::SysV), &original, &generated),
-        Err(AbiIssue::IncompatibleDefinition)
-    );
+    let compare = |original: &TypeLayout| compatible(abi(Convention::SysV), original, &generated);
+    // One left out is that of the members, where it explains the size.
+    assert_eq!(compare(&original), Ok(()));
+    let refused = Err(AbiIssue::IncompatibleDefinition);
+    let mut stated = original.clone();
+    let mut padded = original;
+    for (layout, alignment, members) in [(&mut stated, Some(8), 2), (&mut padded, None, 1)] {
+        let LayoutKind::Struct(fields) = &mut layout.kind else {
+            panic!("expected structure")
+        };
+        let inner = &mut fields[1].layout;
+        inner.alignment = alignment;
+        let LayoutKind::Struct(fields) = &mut inner.kind else {
+            panic!("expected structure")
+        };
+        fields.truncate(members);
+    }
+    assert_eq!(compare(&stated), refused);
+    assert_eq!(compare(&padded), refused);
 }
 
 #[test]

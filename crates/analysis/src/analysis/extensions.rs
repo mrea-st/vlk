@@ -13,6 +13,12 @@
 //! the same way, and [`narrow_stack_reads`] has the code read the declared
 //! type's bytes of it.
 //!
+//! C extends a value as its type says. RISC-V and MIPS n64 sign-extend an
+//! unsigned word too, and no C that reads the variable shows that: there the
+//! register is given the sign extension of its low half where the function
+//! begins and where the call returns, so that what is read past the word is
+//! in the code itself.
+//!
 //! A type inferred from what the code does with a value gives nothing: it
 //! describes the value, and no caller extended a register because of it.
 
@@ -20,13 +26,99 @@ use std::collections::BTreeMap;
 
 use rustc_hash::FxHashMap;
 use vlk_ir::ir::frame::{Address, Frame, State, Value};
-use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, ResultExtensions, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, ResultExtensions, Stmt, StmtKind};
 use vlk_loader::loader::Image;
-use vlk_types::types::{CType, Convention, Extension};
+use vlk_types::types::{CType, CallKind, Convention, Extension};
+
+/// Gives `ir` what the ABI says of the bits above the narrow integers it is
+/// passed and its calls return.
+pub(super) fn apply(image: &Image, ir: &mut FunctionIr) {
+    let (unlike, entry): (BTreeMap<_, _>, BTreeMap<_, _>) = entry(image, ir)
+        .into_iter()
+        .partition(|(_, extended)| !extended.as_declared);
+    ir.entry_extensions = entry
+        .into_iter()
+        .map(|(register, extended)| (register, extended.extension))
+        .collect();
+    let (results, unlike_results) = results(image, ir);
+    ir.result_extensions = results;
+    for block in &mut ir.blocks {
+        let extended = |stmt: &Stmt| {
+            let extension = unlike_results.of(stmt)?;
+            // The caller gets what the callee of a tail call leaves.
+            if stmt.call()?.kind == CallKind::Tail {
+                return None;
+            }
+            let dest = stmt.primary_call_output()?.dest;
+            let mut stated = (dest.width == 64).then(|| extend(dest.index, extension))?;
+            stated.at = stmt.at;
+            Some(stated)
+        };
+        if block.stmts.iter().all(|stmt| extended(stmt).is_none()) {
+            continue;
+        }
+        block.stmts = std::mem::take(&mut block.stmts)
+            .into_iter()
+            .flat_map(|stmt| {
+                let stated = extended(&stmt);
+                std::iter::once(stmt).chain(stated)
+            })
+            .collect();
+    }
+    if !unlike.is_empty() {
+        let stated = unlike
+            .into_iter()
+            .map(|(register, extended)| extend(register, extended.extension));
+        drop(ir.entry_statements().splice(0..0, stated));
+    }
+}
+
+/// Gives `register` the sign extension of its low bits.
+fn extend(register: u16, extension: Extension) -> Stmt {
+    let value = Expr::SignExtend {
+        value: Box::new(Expr::reg(register, extension.bits)),
+        width: extension.bits / 8,
+    };
+    let dest = RegRef {
+        index: register,
+        width: 64,
+    };
+    Stmt::assign(dest, value)
+}
+
+#[derive(Clone, Copy)]
+struct Extended {
+    extension: Extension,
+    /// Whether C extends a value of the declared type so.
+    as_declared: bool,
+}
+
+impl Extended {
+    fn of(extension: Extension, ty: &CType) -> Self {
+        let unsigned_word =
+            extension.bits == 32 && matches!(ty.integer(), Some((_, signed)) if !signed);
+        Self {
+            extension,
+            as_declared: !(unsigned_word && extension.signed),
+        }
+    }
+
+    fn choose<'a>(
+        self,
+        as_declared: &'a mut ResultExtensions,
+        unlike: &'a mut ResultExtensions,
+    ) -> &'a mut ResultExtensions {
+        if self.as_declared {
+            as_declared
+        } else {
+            unlike
+        }
+    }
+}
 
 /// The argument registers the debug information's declaration of the
 /// function in `ir` gives integer types it takes extended.
-pub(super) fn entry(image: &Image, ir: &FunctionIr) -> BTreeMap<u16, Extension> {
+fn entry(image: &Image, ir: &FunctionIr) -> BTreeMap<u16, Extended> {
     if taken(ir.convention, &SHORT).is_none() {
         return BTreeMap::new();
     }
@@ -38,7 +130,7 @@ pub(super) fn entry(image: &Image, ir: &FunctionIr) -> BTreeMap<u16, Extension> 
         .filter(|(_, param)| ir.convention.arguments().contains(&param.index))
         .filter_map(|(_, param)| {
             let extension = taken(ir.convention, &param.ty)?;
-            Some((param.index, extension))
+            Some((param.index, Extended::of(extension, &param.ty)))
         })
         .collect()
 }
@@ -191,9 +283,11 @@ fn narrow_reads(expr: &mut Expr, state: &State, slots: &[Slot], big_endian: bool
 /// information or else a library prototype; a library function called
 /// through the slot that holds its address, by its prototype; and a
 /// function called through a parameter the debug information declares a
-/// pointer to a function, by that declaration.
-pub(super) fn results(image: &Image, ir: &FunctionIr) -> ResultExtensions {
+/// pointer to a function, by that declaration. Those C does not extend as
+/// the convention does come second.
+fn results(image: &Image, ir: &FunctionIr) -> (ResultExtensions, ResultExtensions) {
     let mut found = ResultExtensions::default();
+    let mut unlike = ResultExtensions::default();
     let mut seen = rustc_hash::FxHashSet::default();
     let mut through_registers = Vec::new();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
@@ -220,14 +314,19 @@ pub(super) fn results(image: &Image, ir: &FunctionIr) -> ResultExtensions {
                     None => vlk_prototypes::prototypes::called(image, stmt)
                         .map(|prototype| prototype.ret.clone()),
                 };
-                if let Some(extension) = declared.and_then(|ret| convention.result_extension(&ret))
+                if let Some(ret) = declared
+                    && let Some(extension) = convention.result_extension(&ret)
                 {
+                    let extended = Extended::of(extension, &ret);
+                    let found = extended.choose(&mut found, &mut unlike);
                     found.callees.insert(*target, extension);
                 }
             }
             (None, Some(through), Some(at)) => {
                 if let Some(prototype) = vlk_prototypes::prototypes::called(image, stmt) {
                     if let Some(extension) = convention.result_extension(&prototype.ret) {
+                        let extended = Extended::of(extension, &prototype.ret);
+                        let found = extended.choose(&mut found, &mut unlike);
                         found.sites.insert(*at, extension);
                     }
                 } else if matches!(through, Expr::Reg { .. }) {
@@ -238,17 +337,18 @@ pub(super) fn results(image: &Image, ir: &FunctionIr) -> ResultExtensions {
         }
     }
     if !through_registers.is_empty() {
-        found
-            .sites
-            .extend(through_parameters(image, ir, &through_registers));
+        for (at, extended) in through_parameters(image, ir, &through_registers) {
+            let found = extended.choose(&mut found, &mut unlike);
+            found.sites.insert(at, extended.extension);
+        }
     }
-    found
+    (found, unlike)
 }
 
 /// The calls of `ir` at `sites` made through a parameter, unchanged since
 /// the function was entered, that the debug information declares a pointer
 /// to a function returning an integer the call's convention extends.
-fn through_parameters(image: &Image, ir: &FunctionIr, sites: &[u64]) -> BTreeMap<u64, Extension> {
+fn through_parameters(image: &Image, ir: &FunctionIr, sites: &[u64]) -> BTreeMap<u64, Extended> {
     let Some(types) = vlk_loader::loader::dwarf::function_types(image, ir.addr) else {
         return BTreeMap::new();
     };
@@ -280,7 +380,9 @@ fn through_parameters(image: &Image, ir: &FunctionIr, sites: &[u64]) -> BTreeMap
                 dest,
                 value: Expr::Reg { index, width },
                 ..
-            } if dest.width >= *width && *width >= pointer_bits(ir) => Some((dest.index, *index)),
+            } if dest.width >= *width && *width >= vlk_arch::arch::pointer_bits(ir.isa) => {
+                Some((dest.index, *index))
+            }
             _ => None,
         })
         .collect();
@@ -298,7 +400,7 @@ fn through_parameters(image: &Image, ir: &FunctionIr, sites: &[u64]) -> BTreeMap
         else {
             continue;
         };
-        if !sites.contains(at) || *width < pointer_bits(ir) {
+        if !sites.contains(at) || *width < vlk_arch::arch::pointer_bits(ir.isa) {
             continue;
         }
         let mut value = *index;
@@ -308,18 +410,13 @@ fn through_parameters(image: &Image, ir: &FunctionIr, sites: &[u64]) -> BTreeMap
                 None => break,
             }
         }
-        if let Some(extension) = entered
-            .get(&value)
-            .and_then(|result| convention.result_extension(result))
+        if let Some(result) = entered.get(&value)
+            && let Some(extension) = convention.result_extension(result)
         {
-            found.insert(*at, extension);
+            found.insert(*at, Extended::of(extension, result));
         }
     }
     found
-}
-
-fn pointer_bits(ir: &FunctionIr) -> u8 {
-    vlk_arch::arch::pointer_bytes(ir.isa) * 8
 }
 
 /// A type each convention that extends any narrow integer extends.

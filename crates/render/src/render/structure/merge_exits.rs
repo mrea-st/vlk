@@ -24,60 +24,28 @@ pub(super) fn comparable_statement(stmt: &Stmt) -> Option<Statement> {
 }
 
 pub(super) fn same_statement(left: &Stmt, right: &Stmt) -> bool {
-    match (left, right) {
+    match (&left.kind, &right.kind) {
         (
-            Stmt {
-                kind: StmtKind::Assign { dest, value, .. },
-                ..
-            },
-            Stmt {
-                kind:
-                    StmtKind::Assign {
-                        dest: other_dest,
-                        value: other_value,
-                        ..
-                    },
+            StmtKind::Assign { dest, value, .. },
+            StmtKind::Assign {
+                dest: other_dest,
+                value: other_value,
                 ..
             },
         ) => dest == other_dest && value == other_value,
         (
-            Stmt {
-                kind: StmtKind::Store {
-                    addr, value, width, ..
-                },
-                ..
+            StmtKind::Store {
+                addr, value, width, ..
             },
-            Stmt {
-                kind:
-                    StmtKind::Store {
-                        addr: other_addr,
-                        value: other_value,
-                        width: other_width,
-                        ..
-                    },
+            StmtKind::Store {
+                addr: other_addr,
+                value: other_value,
+                width: other_width,
                 ..
             },
         ) => width == other_width && addr == other_addr && value == other_value,
-        (
-            Stmt {
-                kind: StmtKind::Ret { value, .. },
-                ..
-            },
-            Stmt {
-                kind: StmtKind::Ret { value: other, .. },
-                ..
-            },
-        ) => value == other,
-        (
-            Stmt {
-                kind: StmtKind::Br { target, .. },
-                ..
-            },
-            Stmt {
-                kind: StmtKind::Br { target: other, .. },
-                ..
-            },
-        ) => target == other,
+        (StmtKind::Ret { value, .. }, StmtKind::Ret { value: other, .. }) => value == other,
+        (StmtKind::Br { target, .. }, StmtKind::Br { target: other, .. }) => target == other,
         _ => false,
     }
 }
@@ -236,10 +204,8 @@ pub(in crate::render) fn merged(ir: &FunctionIr) -> Option<FunctionIr> {
         let address = starts.take();
         let mut stmts = ir.blocks[first].stmts[position..].to_vec();
         for (offset, stmt) in stmts.iter_mut().enumerate() {
-            if members.iter().any(|(block, position)| {
-                ir.blocks[*block].stmts[*position + offset].origin() != stmt.origin()
-            }) {
-                stmt.set_origin(None);
+            for (block, position) in &members {
+                stmt.join_origins(&ir.blocks[*block].stmts[*position + offset]);
             }
         }
         for (block, position) in members {

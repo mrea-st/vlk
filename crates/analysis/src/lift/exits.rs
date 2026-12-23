@@ -97,7 +97,7 @@ pub(super) fn resolve_exits(
         } else {
             exits
                 .entry(target)
-                .or_insert_with(|| block.stmts.last().and_then(Stmt::origin));
+                .or_insert_with(|| block.stmts.last().and_then(|stmt| stmt.at));
         }
     }
     for index in jumps {
@@ -109,9 +109,7 @@ pub(super) fn resolve_exits(
         else {
             unreachable!("a jump ends the block")
         };
-        let [call, result] = tail_call(program, summaries, Some(target), function);
-        stmts.push(call.with_origin(at));
-        stmts.push(result);
+        stmts.extend(tail_call(program, summaries, target, function, at));
     }
     if exits.is_empty() {
         return continued_code;
@@ -119,38 +117,14 @@ pub(super) fn resolve_exits(
     // The last block must not fall through into the exits; past its end
     // is code that a call which does not return never reaches.
     if let Some(last) = blocks.last_mut()
-        && !matches!(
-            last.stmts.last(),
-            Some(
-                Stmt {
-                    kind: StmtKind::Ret { .. },
-                    ..
-                } | Stmt {
-                    kind: StmtKind::Br { .. },
-                    ..
-                } | Stmt {
-                    kind: StmtKind::BrIndirect { .. },
-                    ..
-                } | Stmt {
-                    kind: StmtKind::Switch { .. },
-                    ..
-                } | Stmt {
-                    kind: StmtKind::Trap(_),
-                    ..
-                } | Stmt {
-                    kind: StmtKind::ExceptionReturn,
-                    ..
-                }
-            )
-        )
+        && vlk_ir::ir::cfg::runs_on(last.stmts.last())
     {
         last.stmts.push(Stmt::trap());
     }
     for (target, at) in exits {
-        let [call, result] = tail_call(program, summaries, Some(target), function);
         blocks.push(Block {
             start: target,
-            stmts: vec![call.with_origin(at), result],
+            stmts: tail_call(program, summaries, target, function, at),
         });
     }
     continued_code

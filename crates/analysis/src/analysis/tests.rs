@@ -245,8 +245,9 @@ fn a_system_call_takes_its_operation_from_the_blocks_before() {
     // Both ways in wake: the number, the address, the operation and
     // the count.
     assert_eq!(arguments(129), 4);
-    // One way in sets another operation: all four argument registers.
-    assert_eq!(arguments(7), 5);
+    // One way in sets another operation: the number, the four argument registers
+    // and the two words on the stack.
+    assert_eq!(arguments(7), 7);
 }
 
 #[test]
@@ -364,7 +365,7 @@ fn mips_system_calls_take_the_registers_their_number_asks_for() {
     let arguments = Convention::SyscallMips.arguments();
     // stat64(path, buffer), by its number under O32.
     assert_eq!(registers(4213), Some(arguments[1..3].to_vec()));
-    // getpid takes none, and mmap no more than the four registers.
+    // getpid takes none, and mmap all four registers before the stack.
     assert_eq!(registers(4020), Some(Vec::new()));
     assert_eq!(registers(4090), Some(arguments[1..5].to_vec()));
     // The kernel returns the two ends of a pipe in registers.
@@ -468,24 +469,29 @@ fn a_mips_function_whose_float_register_a_caller_reads_returns_a_float() {
     );
 }
 
+/// The bytes of the float that the first function of `code` returns; the functions start
+/// at `starts`.
+fn float_returned(isa: Isa, code: &[u8], starts: &[u64]) -> u8 {
+    let mut image = Image::from_code(isa, 0, code.to_vec());
+    let ends = starts.iter().skip(1).copied().chain([code.len() as u64]);
+    for (&addr, end) in starts.iter().zip(ends) {
+        let function = vlk_loader::loader::Function {
+            addr,
+            size: Some(end - addr),
+            size_estimated: false,
+            name: None,
+            aliases: Vec::new(),
+            library: None,
+            sources: Vec::new(),
+        };
+        image.functions.insert(addr, function);
+    }
+    super::summary(&vlk_program::program::Program::new(image), starts[0]).float_return
+}
+
 #[test]
 fn a_float_parameter_left_in_place_is_returned_with_the_value_of_another_path() {
-    let returned = |code: &[u8]| {
-        let mut image = Image::from_code(Isa::X86_64, 0, code.to_vec());
-        image.functions.insert(
-            0,
-            vlk_loader::loader::Function {
-                addr: 0,
-                size: Some(code.len() as u64),
-                size_estimated: false,
-                name: None,
-                aliases: Vec::new(),
-                library: None,
-                sources: Vec::new(),
-            },
-        );
-        super::summary(&vlk_program::program::Program::new(image), 0).float_return
-    };
+    let returned = |code: &[u8]| float_returned(Isa::X86_64, code, &[0]);
     // test edi, edi; jle 1f; mulss xmm0, xmm1; 1: ret
     assert_eq!(
         returned(&[0x85, 0xff, 0x7e, 0x04, 0xf3, 0x0f, 0x59, 0xc1, 0xc3]),
@@ -500,12 +506,42 @@ fn a_float_parameter_left_in_place_is_returned_with_the_value_of_another_path() 
     );
 }
 
+#[test]
+fn a_float_parameter_left_in_place_is_returned_with_what_a_call_leaves() {
+    // test edi, edi; jne f; ret; f: mulsd xmm0, xmm0; ret
+    let called = [0x85, 0xff, 0x75, 0x01, 0xc3, 0xf2, 0x0f, 0x59, 0xc0, 0xc3];
+    assert_eq!(float_returned(Isa::X86_64, &called, &[0, 5]), 8);
+    // cbz w0, 1f; b f; 1: ret; f: fmul d0, d0, d0; ret
+    let words = [
+        0x3400_0040u32,
+        0x1400_0002,
+        0xd65f_03c0,
+        0x1e60_0800,
+        0xd65f_03c0,
+    ];
+    let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    assert_eq!(float_returned(Isa::AArch64, &code, &[0, 12]), 8);
+    // test edi, edi; jne 1f; xor eax, eax; ret; 1: addsd xmm0, xmm0; cvttsd2si eax, xmm0; ret
+    let integer = [
+        0x85, 0xff, 0x75, 0x03, 0x31, 0xc0, 0xc3, 0xf2, 0x0f, 0x58, 0xc0, 0xf2, 0x0f, 0x2c, 0xc0,
+        0xc3,
+    ];
+    assert_eq!(float_returned(Isa::X86_64, &integer, &[0]), 0);
+}
+
 fn float_result(
     blocks: &[vlk_ir::ir::Block],
     image: &Image,
     callee_float: &dyn Fn(u64) -> u8,
 ) -> Option<vlk_types::types::Precision> {
-    super::float_result::float_result_read(blocks, image, callee_float, false, || false, || None)
+    super::float_result::float_result_read(
+        blocks,
+        image,
+        callee_float,
+        || false,
+        || false,
+        |_| None,
+    )
 }
 
 fn ends_through_pointer(isa: Isa, code: Vec<u8>) -> Option<Stmt> {
@@ -574,6 +610,25 @@ fn a_jump_through_a_register_is_a_tail_call_only_with_the_stack_as_on_entry() {
             ..
         })
     ));
+}
+
+#[test]
+fn a_jump_through_a_table_of_places_in_the_function_is_no_tail_call() {
+    // jmp [rax*8 + 0x10], where the word at 0x10 is the address of a case or of
+    // another function.
+    for (case, tail) in [(0x8u64, false), (0x1000, true)] {
+        let mut code = vec![0xff, 0x24, 0xc5, 0x10, 0, 0, 0];
+        code.resize(0x10, 0xc3);
+        code.extend_from_slice(&case.to_le_bytes());
+        let program = vlk_program::program::Program::new(Image::from_code(Isa::X86_64, 0, code));
+        let mut blocks = crate::lift::lift(&program, 0, 7, &FxHashSet::default()).expect("lifts");
+        super::lifted::tail_calls_through_pointers(&mut blocks, program.image(), 0);
+        let called = blocks[0]
+            .stmts
+            .iter()
+            .any(|stmt| matches!(&stmt.kind, StmtKind::Call(_)));
+        assert_eq!(called, tail, "{case:#x}");
+    }
 }
 
 #[test]
@@ -1035,6 +1090,41 @@ fn a_callee_result_returned_from_another_block_gives_its_width() {
     assert_eq!(used.ret_type, CType::I64);
 }
 
+/// `(long)atoi(s) + 1` differs from the `int` where that is the largest.
+#[test]
+fn a_sum_wider_than_the_result_of_its_callee_keeps_its_width() {
+    use vlk_ir::ir::{BinOp, Expr, FunctionIr, VARIABLE_BASE};
+    use vlk_types::types::{CType, Convention};
+    let isa = vlk_base::target::Isa::RiscV64;
+    let mut program = vlk_program::program::Program::new(Image::from_code(isa, 0, Vec::new()));
+    program
+        .image_mut()
+        .imports
+        .insert(0x1000, "atoi".to_owned());
+    let mut outputs = vlk_ir::ir::fallback_call_outputs(Convention::Lp64, isa, None);
+    for output in &mut outputs {
+        output.dest.index = VARIABLE_BASE + output.register;
+    }
+    let result = outputs[0].dest.index;
+    let call = Stmt {
+        at: None,
+        kind: StmtKind::Call(Call {
+            through: Some(Expr::load(Expr::number(0x1000), 8)),
+            args: Some(Vec::new()),
+            floats_named: true,
+            outputs,
+            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::Lp64)
+        }),
+    };
+    let sum = Expr::op(BinOp::Add, 64, Expr::reg(result, 64), Expr::number(1));
+    let mut ir = FunctionIr::single_block(isa, vec![call, Stmt::ret(sum)]);
+    for (own, expected) in [(CType::I64, "int64_t"), (CType::I32, "int")] {
+        ir.ret_type = own;
+        super::call_return::apply_call_return(&mut ir, &program);
+        assert_eq!(ir.ret_type.to_string(), expected);
+    }
+}
+
 /// A function that only passes on what its callees return keeps a pointer
 /// whole, also where another of them returns an integer as wide.
 #[test]
@@ -1085,6 +1175,55 @@ fn a_pointer_a_callee_returns_is_passed_on_whole() {
     assert!(returned(0).is_pointer());
     assert_eq!(returned(0x1c), CType::pointer_to(CType::Void));
     assert_eq!(returned(0x20).integer().map(|(bits, _)| bits), Some(64));
+}
+
+#[test]
+fn callees_that_tell_nothing_take_no_place_among_the_neighbors() {
+    let pointed = 0x100;
+    let caller = 0x110;
+    // Functions that only return, and `mov eax, [rdi]; ret`.
+    let mut code = vec![0xc3; pointed as usize];
+    code.extend_from_slice(&[0x8b, 0x07, 0xc3]);
+    code.resize(caller as usize, 0xc3);
+    // push rbx; mov rbx, rdi; a call of each; mov rdi, rbx; call; pop rbx; ret
+    code.extend_from_slice(&[0x53, 0x48, 0x89, 0xfb]);
+    let call = |code: &mut Vec<u8>, target: u64| {
+        let next = code.len() as i64 + 5;
+        code.push(0xe8);
+        code.extend_from_slice(&((target as i64 - next) as i32).to_le_bytes());
+    };
+    let empty: Vec<u64> = (1..=super::sharing::NEIGHBORS as u64 + 1)
+        .map(|index| index * 0x10)
+        .collect();
+    for target in &empty {
+        call(&mut code, *target);
+    }
+    code.extend_from_slice(&[0x48, 0x89, 0xdf]);
+    call(&mut code, pointed);
+    code.extend_from_slice(&[0x5b, 0xc3]);
+    let size = code.len() as u64 - caller;
+    let mut program = vlk_program::program::Program::new(Image::from_code(Isa::X86_64, 0, code));
+    let sizes = empty.iter().map(|addr| (*addr, 1));
+    for (addr, size) in sizes.chain([(pointed, 3), (caller, size)]) {
+        program.image_mut().functions.insert(
+            addr,
+            vlk_loader::loader::Function {
+                addr,
+                size: Some(size),
+                size_estimated: false,
+                name: Some(format!("f_{addr:x}")),
+                aliases: Vec::new(),
+                library: None,
+                sources: Vec::new(),
+            },
+        );
+    }
+    let analysis = super::analyze(&program, &program.image().functions[&caller], None)
+        .expect("the code lifts");
+    assert_eq!(
+        super::sharing::neighbors(&program, &analysis),
+        vec![pointed]
+    );
 }
 
 /// The code sets the low byte of a register alone and returns it as a
@@ -1218,8 +1357,20 @@ fn a_float_every_known_case_leaves_is_the_result() {
             float_result(&blocks(cases.clone(), float.clone()), &image, &|_| 0),
             set.then_some(Precision::Double)
         );
-        let left = super::x87_result::left_by_calls(&blocks(cases, call.clone()));
-        assert_eq!(left[2], set);
+        let whole = Stmt::from(Call {
+            outputs: vec![CallOutput {
+                register: st(0, false),
+                dest: RegRef {
+                    index: st(0, false),
+                    width: 64,
+                },
+            }],
+            ..Call::new(CallKind::Invoke, Convention::SysV)
+        });
+        for call in [&call, &whole] {
+            let left = super::x87_result::left_by_calls(&blocks(cases.clone(), call.clone()));
+            assert_eq!(left[2], set);
+        }
     }
 }
 
@@ -1258,4 +1409,68 @@ fn the_direction_flag_is_clear_on_entry_alone() {
         "{outcome:?}\n{}",
         ir.render()
     );
+}
+
+/// The callee leaves a double where the convention returns one.
+#[test]
+fn a_jump_to_a_function_returns_the_float_it_left() {
+    use vlk_ir::ir::visit::{collect_reads, statement_writes};
+    use vlk_types::types::CType;
+    let cases: [(Isa, &[u8], &[u8]); 3] = [
+        // jmp 0x10; fld qword [esp + 4]; ret
+        (
+            Isa::I386,
+            &[0xe9, 0x0b, 0, 0, 0],
+            &[0xdd, 0x44, 0x24, 0x04, 0xc3],
+        ),
+        // jmp 0x10; addsd xmm0, xmm0; ret
+        (
+            Isa::X86_64,
+            &[0xe9, 0x0b, 0, 0, 0],
+            &[0xf2, 0x0f, 0x58, 0xc0, 0xc3],
+        ),
+        // b 0x10; fadd d0, d0, d0; ret
+        (
+            Isa::AArch64,
+            &[0x04, 0, 0, 0x14],
+            &[0x00, 0x28, 0x60, 0x1e, 0xc0, 0x03, 0x5f, 0xd6],
+        ),
+    ];
+    for (isa, jump, callee) in cases {
+        let mut code = jump.to_vec();
+        code.resize(0x10, 0);
+        code.extend(callee);
+        let mut image = Image::from_code(isa, 0, code);
+        let function = |addr, size: usize| vlk_loader::loader::Function {
+            addr,
+            size: Some(size as u64),
+            size_estimated: false,
+            name: None,
+            aliases: Vec::new(),
+            library: None,
+            sources: Vec::new(),
+        };
+        let jumping = function(0, jump.len());
+        image.functions.insert(0, jumping.clone());
+        image.functions.insert(0x10, function(0x10, callee.len()));
+        let program = vlk_program::program::Program::new(image);
+        let ir = super::lift_function(&program, &jumping)
+            .expect("the code lifts")
+            .ir;
+        assert_eq!(ir.ret_type, CType::Named("double".into()), "{isa:?}");
+        let [before @ .., last] = ir.blocks[0].stmts.as_slice() else {
+            panic!("{isa:?}: an empty block");
+        };
+        let StmtKind::Ret { value, .. } = &last.kind else {
+            panic!("{isa:?}: {last:?}");
+        };
+        let mut read = FxHashSet::default();
+        collect_reads(value, &mut read);
+        let written: FxHashSet<u16> = before.iter().flat_map(statement_writes).collect();
+        assert!(
+            !read.is_empty() && read.is_subset(&written),
+            "{isa:?}\n{}",
+            ir.render()
+        );
+    }
 }

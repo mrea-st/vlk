@@ -74,8 +74,7 @@ fn asked(image: &Image) -> Asked {
     let mask = [&[0x68][..], &PRECISION_MASK.to_le_bytes()].concat();
     let mut asked = Asked::Nothing;
     for section in image.sections.iter().filter(|section| section.executable) {
-        let Some(code) = image.read_vaddr(section.vaddr, section.file_size.min(section.size))
-        else {
+        let Some(code) = image.bytes_from(section.vaddr, section.size) else {
             continue;
         };
         for at in memchr::memmem::find_iter(code, &mask) {

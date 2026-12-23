@@ -44,8 +44,8 @@ pub mod x86 {
     /// The `float` or `double` a call on i386 returned, as its bits. The
     /// convention returns it in st(0), widened; no instruction names this one.
     pub const X87_RESULT: u16 = 318;
-    /// The relation the last x87 comparison found, as the condition bits C0, C2
-    /// and C3 of the status word.
+    /// The condition bits C0 to C3 of the status word, as the last x87 comparison or
+    /// remainder left them.
     pub const X87_STATUS: u16 = 319;
     pub const SLOTS: u16 = 320;
 
@@ -503,6 +503,13 @@ pub fn extends_words(isa: Isa) -> bool {
     matches!(isa, Isa::RiscV64 | Isa::Mips64)
 }
 
+/// Whether the ABI leaves the upper half of a 64-bit register that holds an
+/// `int` unspecified.
+#[must_use]
+pub fn leaves_upper_half(isa: Isa) -> bool {
+    matches!(isa, Isa::X86_64 | Isa::AArch64)
+}
+
 /// The general registers that the IR keeps to 32 bits: reading one gives
 /// no more than its low 32 bits.
 #[must_use]
@@ -582,6 +589,12 @@ pub fn register_pairs(isa: Isa) -> bool {
     pointer_bytes(isa) == 4 && isa != Isa::Wasm32
 }
 
+/// Whether the division instructions fault where the divisor is zero.
+#[must_use]
+pub fn division_faults(isa: Isa) -> bool {
+    matches!(isa, Isa::X86_64 | Isa::I386 | Isa::Wasm32)
+}
+
 /// The size of a pointer and an integer stack slot, in bytes.
 #[must_use]
 pub fn pointer_bytes(isa: Isa) -> u8 {
@@ -594,6 +607,12 @@ pub fn pointer_bytes(isa: Isa) -> u8 {
         | Isa::PowerPc64
         | Isa::Unsupported => 8,
     }
+}
+
+/// The width of a pointer, and of a register that holds one, in bits.
+#[must_use]
+pub fn pointer_bits(isa: Isa) -> u8 {
+    pointer_bytes(isa) * 8
 }
 
 /// The sizes, in bytes, of the C types whose size differs between targets.
@@ -650,6 +669,12 @@ impl DataModel {
             long_double,
         }
     }
+}
+
+/// Whether C's `long double` is the 128-bit format of IEEE 754 on the target.
+#[must_use]
+pub fn quad_long_double(isa: Isa, _format: vlk_base::target::Format) -> bool {
+    isa == Isa::RiscV64
 }
 
 #[cfg(test)]

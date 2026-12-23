@@ -12,6 +12,11 @@ separate from the `<binary>.vlk.json` annotation project. You can delete the
 cache at any time. Annotations stay in the project file. A member of an archive has a
 project file of its own.
 
+vlk trusts the file as its own output: the checksums in it find damage, not a change made
+on purpose. Someone who writes a cache for a binary can make vlk show wrong names, functions
+and C for it. Delete a cache that came with a binary you did not analyze yourself, or open
+the binary with `--cache off`.
+
 Choose a different file or disable both reading and writing:
 
 ```sh
@@ -41,7 +46,8 @@ format, host, archive member, architecture and raw mapping, signature options an
 database contents, external PDB contents, and the project's classifications of
 addresses as code or data match. Other annotations are applied to what the cache
 holds and leave it valid. A damaged, incomplete, or mismatched
-cache is ignored and rebuilt without a diagnostic. Cache reads are limited to
+cache is ignored and rebuilt without a diagnostic. A file that is not empty and does not
+begin as a saved analysis is never overwritten: opening the binary fails and names it. Cache reads are limited to
 256 MiB. Writes use a separate file and an atomic rename, so simultaneous
 processes see complete files. A failed write leaves analysis available; the
 command line reports it once per opened binary, and `Binary::save_cache` returns it. Cache paths cannot replace the binary,

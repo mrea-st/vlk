@@ -5,10 +5,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_ir::ir::cfg::{Cfg, Place, backward};
 use vlk_ir::ir::frame::{Address, Base, Frame, Rules, State, VolatileSlots};
 use vlk_ir::ir::va_list::is_list_access;
-use vlk_ir::ir::visit::statement_loads;
-use vlk_ir::ir::{Call, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::visit::{for_each_write, statement_loads};
+use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 
-use crate::passes::memory::{private_slot, spill_range};
+use crate::passes::memory::{private_place, spill_range};
 
 /// Removes the stores to the function's own part of the stack whose bytes no path reads
 /// before they are stored again or the function returns.
@@ -39,15 +39,16 @@ fn unchecked(ir: &mut FunctionIr) {
     let frame = Frame::new(&ir.blocks, &cfg, Rules::of(ir));
     let spills = spill_range(ir);
     let volatile = VolatileSlots::of(ir);
-    let private = |at: Address, bytes: u8| {
-        (at.below_entry(bytes) || at.base == Base::Stack && private_slot(at.offset, bytes, spills))
-            && !volatile.hold(at, bytes)
+    let pushed = pushes_of_nothing(ir, &cfg);
+    let droppable = |at: Address, bytes: u8, place: Place| {
+        !volatile.hold(at, bytes) || place.block == 0 && pushed.contains(&place.position)
     };
     let mut numbers: FxHashMap<Address, usize> = FxHashMap::default();
-    frame.visit(&ir.blocks, |state, _, stmt| {
+    frame.visit(&ir.blocks, |state, place, stmt| {
         if let StmtKind::Store { addr, width, .. } = &stmt.kind
             && let Some(at) = state.value(addr).in_frame()
-            && private(at, *width)
+            && private_place(at, *width, spills)
+            && droppable(at, *width, place)
         {
             for byte in bytes(at, *width) {
                 let next = numbers.len();
@@ -62,7 +63,13 @@ fn unchecked(ir: &mut FunctionIr) {
     let mixed = numbers.keys().any(|byte| byte.base != Base::Stack);
     let mut effects: Vec<Vec<Effect>> = ir.blocks.iter().map(|_| Vec::new()).collect();
     frame.visit(&ir.blocks, |state, place, stmt| {
-        effects[place.block].push(Effect::of(state, place, stmt, &numbers, mixed));
+        let mut effect = Effect::of(state, place, stmt, &numbers, mixed);
+        if let StmtKind::Store { addr, width, .. } = &stmt.kind
+            && let Some(at) = state.value(addr).in_frame()
+        {
+            effect.droppable &= droppable(at, *width, place);
+        }
+        effects[place.block].push(effect);
     });
     let words = numbers.len().div_ceil(64);
     // Goes from the end of `block` to its start and gives `see` the places of the stores
@@ -99,6 +106,30 @@ fn unchecked(ir: &mut FunctionIr) {
     if !dead.is_empty() {
         crate::passes::dce::remove(ir, |place| dead.contains(&place));
     }
+}
+
+/// The stores of the first block, by position, of registers that hold nothing of the
+/// function's: a compiler makes room for a local by pushing one.
+fn pushes_of_nothing(ir: &FunctionIr, cfg: &Cfg) -> Vec<usize> {
+    let mut written: FxHashSet<u16> = ir.params.iter().map(|param| param.index).collect();
+    let mut found = Vec::new();
+    if ir.blocks.is_empty() || !cfg.predecessors[0].is_empty() {
+        return found;
+    }
+    for (position, stmt) in ir.blocks[0].stmts.iter().enumerate() {
+        if let StmtKind::Store {
+            value: Expr::Reg { index, .. },
+            ..
+        } = &stmt.kind
+            && !written.contains(index)
+        {
+            found.push(position);
+        }
+        for_each_write(stmt, |register| {
+            written.insert(register);
+        });
+    }
+    found
 }
 
 fn add(live: &mut Bytes, other: &Bytes) {

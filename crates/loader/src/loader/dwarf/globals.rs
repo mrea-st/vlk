@@ -1,5 +1,6 @@
-use super::{Types, attribute, plausible_type, type_name, type_of, type_size};
+use super::{Types, aggregate_keyword, attribute, plausible_type, type_name, type_of, type_size};
 use crate::loader::Image;
+use crate::loader::language::Language;
 use gimli::{AttributeValue, Dwarf, EndianSlice, Operation, RunTimeEndian};
 use vlk_types::types::CType;
 
@@ -13,22 +14,10 @@ pub fn read(
     let Ok(Some(root)) = entries.next_dfs() else {
         return globals;
     };
-    if !matches!(
-        attribute(root, gimli::DW_AT_language),
-        Some(AttributeValue::Language(
-            gimli::DW_LANG_C
-                | gimli::DW_LANG_C89
-                | gimli::DW_LANG_C99
-                | gimli::DW_LANG_C11
-                | gimli::DW_LANG_C17
-                | gimli::DW_LANG_C_plus_plus
-                | gimli::DW_LANG_C_plus_plus_03
-                | gimli::DW_LANG_C_plus_plus_11
-                | gimli::DW_LANG_C_plus_plus_14
-                | gimli::DW_LANG_C_plus_plus_17
-                | gimli::DW_LANG_C_plus_plus_20
-        ))
-    ) {
+    let Some(AttributeValue::Language(language)) = attribute(root, gimli::DW_AT_language) else {
+        return globals;
+    };
+    if !matches!(Language::from_dwarf(language), Language::C | Language::Cpp) {
         return globals;
     }
     while let Ok(Some(entry)) = entries.next_dfs() {
@@ -86,7 +75,7 @@ fn faithful(
         |volatile| type_of(&entry).is_some_and(|inner| faithful(unit, inner, volatile, depth - 1));
     match entry.tag() {
         gimli::DW_TAG_base_type | gimli::DW_TAG_enumeration_type => true,
-        gimli::DW_TAG_structure_type | gimli::DW_TAG_union_type => !volatile,
+        tag if aggregate_keyword(tag).is_some() => !volatile,
         gimli::DW_TAG_subroutine_type => true,
         gimli::DW_TAG_pointer_type => !volatile && (type_of(&entry).is_none() || inner(false)),
         gimli::DW_TAG_volatile_type => type_of(&entry).is_none() || inner(true),

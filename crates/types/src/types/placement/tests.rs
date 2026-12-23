@@ -358,9 +358,19 @@ fn sysv_stack_alignment_is_relative_to_the_entry_argument_area() {
             [AbiLocation::Stack(40)]
         ]
     );
-    // Without the alignment the placement of what follows is unknown.
+    // Left out, the alignment is that of the members.
     assert_eq!(
         allocate(Convention::SysV, &arguments(None), None),
+        allocate(Convention::SysV, &arguments(Some(1)), None)
+    );
+    // Where that does not explain the size, the placement of what follows is unknown.
+    let mut padded = arguments(None);
+    let LayoutKind::Struct(fields) = &mut padded[7].kind else {
+        panic!("expected structure")
+    };
+    fields[0].layout = integer();
+    assert_eq!(
+        allocate(Convention::SysV, &padded, None),
         Err(AbiIssue::UnknownLayout)
     );
 }

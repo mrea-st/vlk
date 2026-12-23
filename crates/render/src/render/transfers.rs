@@ -266,6 +266,9 @@ pub(super) fn render(nodes: &[Node], ctx: &Ctx<'_>) -> Option<(usize, String)> {
         .or_else(|| string_copy(nodes, ctx))
         .or_else(|| copy(nodes, ctx))?;
     if let Some(function) = transfer.function {
+        if super::string_functions::is_current_function(&function.function, ctx) {
+            return None;
+        }
         ctx.inline_functions.borrow_mut().push(function);
     }
     Some((transfer.consumed, transfer.text))
@@ -277,9 +280,6 @@ struct FillRange<'a> {
 }
 
 fn string_copy(nodes: &[Node], ctx: &Ctx<'_>) -> Option<Transfer> {
-    if super::string_functions::is_current_function("strcpy", ctx) {
-        return None;
-    }
     let mut start = None;
     let mut bytes = 0;
     let mut stored = std::collections::BTreeMap::new();
@@ -511,7 +511,31 @@ fn copied_words<'a>(nodes: &'a [Node], ctx: &Ctx<'_>) -> Vec<(Option<u16>, &'a E
 /// Words read from one range and written to another, in any order as long as every one is
 /// read before the first is written and keeps its place.
 fn copy(nodes: &[Node], ctx: &Ctx<'_>) -> Option<Transfer> {
-    let words = copied_words(nodes, ctx);
+    let mut words = copied_words(nodes, ctx);
+    let stored: FxHashSet<u16> = nodes[words.len()..]
+        .iter()
+        .skip_while(
+            |node| matches!(node, Node::Stmt(stmt) if matches!(stmt.kind, StmtKind::Assign { .. })),
+        )
+        .map_while(|node| match node {
+            Node::Stmt(Stmt {
+                kind: StmtKind::Store { value, .. },
+                ..
+            }) => Some(value),
+            _ => None,
+        })
+        .filter_map(|value| match value {
+            Expr::Reg { index, .. } => Some(*index),
+            _ => None,
+        })
+        .collect();
+    // What is read next to the words for another use runs between them and the stores.
+    if let Some(end) = words
+        .iter()
+        .position(|(word, _)| word.is_some_and(|word| !stored.contains(&word)))
+    {
+        words.truncate(end);
+    }
     let direct = words.iter().filter(|(word, _)| word.is_none()).count();
     let mut between = Vec::new();
     if direct == 0 {
@@ -640,6 +664,14 @@ fn print_copy(
     ctx: &Ctx<'_>,
 ) -> Option<Transfer> {
     let record = copyable_record_type(source, destination, bytes, ctx);
+    // Statements for each member name them, and the bytes of several name none.
+    if record.is_none()
+        && [source, destination].into_iter().any(|address| {
+            naming::member_pointer(address, ctx).is_some_and(|(_, width)| width < bytes)
+        })
+    {
+        return None;
+    }
     let direct =
         disjoint(source, destination, bytes) || whole_elements(source, destination, bytes, ctx);
     let source_value = source;
@@ -647,6 +679,9 @@ fn print_copy(
     let source = copy_address(source, bytes, View::Unsigned(1), ctx)?;
     let destination = copy_address(destination, bytes, View::Unsigned(1), ctx)?;
     if !intervening_statements.is_empty() {
+        if super::string_functions::is_current_function("memcpy", ctx) {
+            return None;
+        }
         let statements = intervening_statements
             .iter()
             .map(|stmt| super::render_stmt(stmt, ctx).text())

@@ -357,6 +357,43 @@ fn an_index_scaled_in_a_register_of_its_own_is_put_back() {
 }
 
 #[test]
+fn an_index_scaled_before_its_register_takes_the_next_one_stays() {
+    // v = a1 << 4; a1 = *a2; then, in the next block, a0[v].0 = 0; a0[v].8 = 0
+    let scaled = VARIABLE_BASE;
+    let at = |offset: u64| {
+        Expr::bin(
+            BinOp::Add,
+            Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::reg(scaled, 64)),
+            Expr::number(offset),
+        )
+    };
+    let mut ir = crate::testing::function(
+        Isa::X86_64,
+        vec![
+            vec![
+                assign(
+                    scaled,
+                    Expr::bin(BinOp::Shl, Expr::reg(6, 64), Expr::number(4)),
+                ),
+                assign(6, load(Expr::reg(2, 64), 8, false)),
+            ],
+            vec![
+                Stmt::store(at(0), Expr::number(0), 8),
+                Stmt::store(at(8), Expr::reg(6, 32), 4),
+                Stmt::ret(Expr::number(0)),
+            ],
+        ],
+    );
+    ir.params = pointer_function(Vec::new()).params;
+    recover(&mut ir);
+    assert_eq!(ir.blocks[0].stmts.len(), 2);
+    let StmtKind::Store { addr, .. } = &ir.blocks[1].stmts[0].kind else {
+        panic!("a store");
+    };
+    assert!(vlk_ir::ir::visit::reads_register(addr, scaled), "{addr:?}");
+}
+
+#[test]
 fn an_integer_only_offset_points_into_an_array() {
     let element = VARIABLE_BASE;
     let mut ir = pointer_function(vec![

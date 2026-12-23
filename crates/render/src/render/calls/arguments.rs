@@ -54,6 +54,8 @@ pub(super) enum Parameters<'a> {
         prototype: &'a Prototype,
         /// The prototype of the standard function of that name.
         standard: Option<&'a Prototype>,
+        /// It is what the code of a variadic function of the program shows.
+        recovered: bool,
     },
     Unknown,
     /// Of a callee that reads none of them, whose declaration leaves them open.
@@ -110,10 +112,18 @@ pub(super) fn arguments<'a>(
                     Parameters::Library {
                         prototype,
                         standard,
+                        recovered,
                     } => match (prototype.params.get(position), conversions.get(&position)) {
                         (_, Some((conversion, model))) => {
                             Kind::Converted(conversion.clone(), *model)
                         }
+                        (Some(ty), None) if *recovered => Kind::Declared(
+                            ty,
+                            ParameterTypes {
+                                recovered: true,
+                                unread: false,
+                            },
+                        ),
                         (Some(ty), None) => Kind::Library {
                             ty,
                             retyped: standard.and_then(|prototype| prototype.params.get(position))
@@ -145,6 +155,23 @@ fn in_float_register(value: &Expr) -> bool {
     !matches!(value, Expr::Load { width: 4, .. })
 }
 
+/// The precision of the float whose bits `value` is, as far as its width tells: a constant
+/// of 32 bits may be of either.
+fn precision_of_bits(value: &Expr, ctx: &Ctx<'_>) -> Option<Precision> {
+    let bits = match value {
+        Expr::Reg { index, .. } => ctx
+            .known(*index)
+            .declared
+            .map_or(64, |declared| declared.bits),
+        Expr::Load { width, .. } => u32::from(*width) * 8,
+        Expr::Const(value, _) if *value == 0 || *value > u64::from(u32::MAX) => 64,
+        _ => return None,
+    };
+    [Precision::Single, Precision::Double]
+        .into_iter()
+        .find(|precision| u32::from(precision.bits()) == bits)
+}
+
 /// For each value of a call, the precision of the number whose bits it passes.
 fn numbers(call: &Stmt, values: &[Expr], ctx: &Ctx<'_>) -> Vec<Option<Precision>> {
     let mut numbers = vec![None; values.len()];
@@ -164,11 +191,11 @@ fn numbers(call: &Stmt, values: &[Expr], ctx: &Ctx<'_>) -> Vec<Option<Precision>
         && let Some(first) = values.len().checked_sub(floats)
     {
         for (number, value) in numbers.iter_mut().zip(values).skip(first) {
-            *number = value_precision(value, ctx);
+            *number = value_precision(value, ctx).or_else(|| precision_of_bits(value, ctx));
         }
     }
     // A float passed as raw bits, in an integer or a float register, goes as them.
-    if let Some(floats) = super::expression::callee_address(call, ctx)
+    if let Some(floats) = super::named_address(call, ctx.isa)
         .and_then(|callee| ctx.ir.callee(callee)?.float_bits.as_ref())
     {
         for (number, precision) in numbers.iter_mut().zip(&floats.arguments) {
@@ -227,11 +254,15 @@ impl Argument<'_> {
     pub(super) fn open_text(&self, callee: &str, position: usize, ctx: &Ctx<'_>) -> String {
         let printed = self.converted(ctx);
         let text = whole(self.noted_text(&printed));
-        match self.kind {
-            Kind::Value | Kind::Undeclared { .. } if self.value.is_some() => {
-                super::open::argument(callee, position, &printed, text, &ctx.opened)
-            }
-            _ => text,
+        let open = match self.kind {
+            Kind::Value | Kind::Memory | Kind::Undeclared { .. } => self.value.is_some(),
+            Kind::Declared(_, known) => known.recovered,
+            _ => false,
+        };
+        if open {
+            super::open::argument(callee, position, &printed, text, &ctx.opened)
+        } else {
+            text
         }
     }
 
@@ -371,13 +402,12 @@ pub(super) fn declared_argument(
         return printed;
     }
     if keeps_own_text(value, ty, known, ctx) {
-        let word = u32::from(vlk_arch::arch::pointer_bytes(ctx.isa)) * 8;
-        // A parameter of two words reads the bits above the first.
-        return if ty.integer().is_some_and(|(bits, _)| bits > word) {
-            print_value_at(value, ctx, 64, false)
-        } else {
-            argument(value, ctx)
+        // C keeps what the parameter holds, except that a `_Bool` tests the whole value.
+        let bits = match ty.integer() {
+            Some((bits, _)) if !ty.is_bool() => bits.max(32),
+            _ => 64,
         };
+        return print_value_at(value, ctx, bits, false);
     }
     if let Some((bits, signed)) = ty.integer()
         && !ty.is_pointer()
@@ -391,10 +421,8 @@ pub(super) fn declared_argument(
         };
         return print_declared_value(value, ctx, Some(declared));
     }
-    // A recovered parameter pointing to a structure is declared untyped, as
-    // the function's own output names the structure apart; a pointer typed
-    // otherwise is converted to it explicitly, as the definition beside it
-    // takes its own structure.
+    // A recovered parameter pointing to a structure is declared untyped: which structure
+    // only the definition beside it tells.
     let void = CType::pointer_to(CType::Void);
     let printed = print_value_at(value, ctx, 64, false);
     let recovered_structure = ty.pointee_struct().is_some_and(|name| {
@@ -404,14 +432,8 @@ pub(super) fn declared_argument(
             .any(|structure| structure.name == name)
     });
     let pointer = if known.recovered && ty.pointee_struct().is_some() {
-        if let ValueKind::Pointer(Some(target)) = &printed.kind
-            && target.unqualified() != CType::Void
-        {
-            return if target.structure() == ty.pointee_struct() {
-                printed
-            } else {
-                printed.pointing(&CType::Void)
-            };
+        if matches!(printed.kind, ValueKind::Pointer(Some(_))) {
+            return printed;
         }
         &void
     } else if recovered_structure && !printed.is_pointer() {
@@ -463,6 +485,18 @@ fn extended_argument(
     if vlk_arch::arch::pointer_bytes(ctx.isa) != 8 || printed.kind != ValueKind::Integer {
         return printed;
     }
+    let extends = |ty| extension(ty).is_some_and(|extension| extension.width == 64);
+    // Bits an `int` leaves undefined need no conversion that clears them.
+    if !whole
+        && !extends(&CType::U32)
+        && !matches!(value, Expr::Const(..))
+        && crate::render::int::value_width(value, ctx) <= 32
+    {
+        let word = print_value_at(value, ctx, 32, false);
+        if word.kind == ValueKind::Integer && word.ty.bits <= 32 {
+            return word;
+        }
+    }
     // A parameter handed on whole brings what its caller left above it.
     let handed_on = matches!(value, Expr::Reg { .. }
         if ctx.ir.params.iter().any(|param| param.name == printed.text));
@@ -470,7 +504,7 @@ fn extended_argument(
         && printed.exact == 64
         && printed.unsigned_bits() == ALL
         && !handed_on
-        && extension(&CType::I32).is_none_or(|extension| extension.width != 64);
+        && !extends(&CType::I32);
     let unsigned = whole
         && printed.ty == Int::U32
         && printed.exact >= 64

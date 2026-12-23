@@ -10,18 +10,26 @@ use vlk_ir::ir::{BinOp, Expr, ExtendedOp, FunctionIr, Operation, Stmt, StmtKind,
 /// Joins the two assignments of each such pair into one, and returns the variable
 /// of the sign and exponent by that of the significand. Several of the latter may
 /// go with one of the former, whose last writer then tells which.
-pub(super) fn join(ir: &FunctionIr, nodes: &mut Vec<Node>) -> FxHashMap<u16, u16> {
+/// `returned` gives the variables of the words of a `long double` that a call returns.
+pub(super) fn join(
+    ir: &FunctionIr,
+    nodes: &mut Vec<Node>,
+    returned: &dyn Fn(&Stmt) -> Option<[u16; 2]>,
+) -> FxHashMap<u16, u16> {
     if vlk_arch::arch::x87_registers(ir.isa).is_empty() {
         return FxHashMap::default();
     }
     gather(nodes);
+    let returned = |stmt: &Stmt| {
+        returned(stmt).filter(|[low, high]| low != high && *low.min(high) >= VARIABLE_BASE)
+    };
     let mut pairs = Pairs::default();
-    shown(nodes, &mut pairs.tops);
-    pairs.collect(nodes);
+    shown(nodes, &returned, &mut pairs.tops);
+    pairs.collect(nodes, &returned);
     let parameters = ir.params.iter().map(|param| param.index);
     pairs.separate.extend(parameters);
     let mut joined = std::mem::take(&mut pairs.found);
-    let wrong = mismatched(ir, &joined);
+    let wrong = mismatched(ir, &joined, &returned);
     joined.retain(|_, high| !wrong.contains(high));
     // What a pair that is none reads is read as halves.
     loop {
@@ -206,19 +214,30 @@ fn extended(significand: &Expr, top: &Expr) -> bool {
 }
 
 /// The variables written as the sign and exponent of what shows itself as an
-/// extended value.
-fn shown(nodes: &[Node], tops: &mut FxHashSet<u16>) {
+/// extended value, or read as those of one.
+fn shown(nodes: &[Node], returned: Returned<'_>, tops: &mut FxHashSet<u16>) {
     for (at, node) in nodes.iter().enumerate() {
+        if let Node::Stmt(stmt) = node {
+            tops.extend(returned(stmt).map(|[_, high]| high));
+        }
         if let Some(([_, high], [significand, top])) = written_at(nodes, at)
             && extended(significand, top)
         {
             tops.insert(high);
         }
+        let mut read = Vec::new();
+        for operand in node.operands() {
+            read_together(operand, &mut read);
+        }
+        tops.extend(read.into_iter().map(|[_, high]| high));
         for body in node.bodies() {
-            shown(body, tops);
+            shown(body, returned, tops);
         }
     }
 }
+
+/// The variables a call leaves the words of a `long double` in.
+type Returned<'a> = &'a dyn Fn(&Stmt) -> Option<[u16; 2]>;
 
 #[derive(Default)]
 struct Pairs {
@@ -230,7 +249,17 @@ struct Pairs {
 }
 
 impl Pairs {
-    fn collect(&mut self, nodes: &[Node]) {
+    fn joins(&mut self, low: u16, high: u16) -> bool {
+        let joins = self.tops.contains(&high)
+            && !self.tops.contains(&low)
+            && self.found.get(&low).is_none_or(|other| *other == high);
+        if joins {
+            self.found.insert(low, high);
+        }
+        joins
+    }
+
+    fn collect(&mut self, nodes: &[Node], returned: Returned<'_>) {
         let mut at = 0;
         while let Some(node) = nodes.get(at) {
             // The next assignment may belong to the one after it.
@@ -238,21 +267,21 @@ impl Pairs {
                 .is_some_and(|(_, [significand, top])| extended(significand, top));
             if let Some(([low, high], [significand, top])) = written_at(nodes, at)
                 && (!next_shown || extended(significand, top))
-                && self.tops.contains(&high)
-                && !self.tops.contains(&low)
-                && self.found.get(&low).is_none_or(|other| *other == high)
+                && self.joins(low, high)
             {
-                self.found.insert(low, high);
                 at += 2;
                 continue;
             }
             if let Node::Stmt(stmt) = node {
+                let words = returned(stmt).filter(|[low, high]| self.joins(*low, *high));
                 for_each_write(stmt, |register| {
-                    self.separate.insert(register);
+                    if !words.is_some_and(|words| words.contains(&register)) {
+                        self.separate.insert(register);
+                    }
                 });
             }
             for body in node.bodies() {
-                self.collect(body);
+                self.collect(body, returned);
             }
             at += 1;
         }
@@ -261,7 +290,11 @@ impl Pairs {
 
 /// The variables of the sign and exponent that some read takes with another
 /// significand than was last written with them.
-fn mismatched(ir: &FunctionIr, joined: &FxHashMap<u16, u16>) -> FxHashSet<u16> {
+fn mismatched(
+    ir: &FunctionIr,
+    joined: &FxHashMap<u16, u16>,
+    returned: Returned<'_>,
+) -> FxHashSet<u16> {
     let mut lows: FxHashMap<u16, usize> = FxHashMap::default();
     for high in joined.values() {
         *lows.entry(*high).or_default() += 1;
@@ -298,7 +331,10 @@ fn mismatched(ir: &FunctionIr, joined: &FxHashMap<u16, u16>) -> FxHashSet<u16> {
                     wrong.insert(high);
                 }
             }
-            if let Some(([low, high], _)) = pair {
+            let written = pair
+                .map(|(words, _)| words)
+                .or_else(|| returned(stmt).filter(|[low, high]| joined.get(low) == Some(high)));
+            if let Some([low, high]) = written {
                 last.insert(high, Some(low));
             }
             at += length;

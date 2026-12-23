@@ -300,3 +300,32 @@ fn vector_constants_read_from_read_only_data_are_printed_as_values() {
     }
     std::fs::remove_dir_all(scratch).ok();
 }
+
+#[test]
+fn a_loop_over_an_array_ends_where_the_array_does() {
+    let mut binary = common::fixture("powerpc64/frame_bounds.O0.elf");
+    let address = binary.find("frame_bounds").expect("the function").addr;
+    let mut ir = binary
+        .analysis(address, None)
+        .expect("an analysis")
+        .ir
+        .clone();
+    ir.name = Some("printed_frame_bounds".to_owned());
+    let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
+    // Another local lies after the array in the frame the program was built with.
+    assert_eq!(code.matches("values + 0x40").count(), 2, "{code}");
+    let source = include_str!("../cases/c/frame_bounds.c");
+    common::compiler::run_c(
+        "frame-bounds",
+        &format!(
+            "{HEADER}{source}{code}
+int main(void) {{
+    for (uint64_t seed = 0; seed < 5; ++seed)
+        if (printed_frame_bounds(seed * UINT64_C(0x9e3779b97f4a7c15))
+            != frame_bounds(seed * UINT64_C(0x9e3779b97f4a7c15))) return 1;
+    return 0;
+}}
+"
+        ),
+    );
+}

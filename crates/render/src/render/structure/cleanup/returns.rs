@@ -1,5 +1,5 @@
 use crate::render::structure::Node;
-use crate::render::structure::node::{for_each, has_label, writes};
+use crate::render::structure::node::{ends, has_label, read_counts, writes};
 use vlk_ir::ir::{Stmt, StmtKind};
 
 /// Returns the constant a variable holds on each path to a return, where
@@ -58,12 +58,13 @@ pub(crate) fn return_known_constants(nodes: &mut Vec<Node>) {
                     }
                 }
                 Node::If { then, els, .. } => {
-                    walk(then, &mut known.clone());
-                    walk(els, &mut known.clone());
-                    if !known.is_empty() {
-                        let mut written = writes(then);
-                        written.extend(writes(els));
-                        known.retain(|variable, _| !written.contains(variable));
+                    let mut other = known.clone();
+                    walk(then, known);
+                    walk(els, &mut other);
+                    if ends(then) {
+                        *known = other;
+                    } else if !ends(els) {
+                        known.retain(|variable, value| other.get(variable) == Some(value));
                     }
                 }
                 // A loop's body may run after its own later writes; a
@@ -84,24 +85,24 @@ pub(crate) fn return_known_constants(nodes: &mut Vec<Node>) {
         }
     }
     walk(nodes, &mut Known::default());
-    let mut read = rustc_hash::FxHashSet::default();
-    for_each(nodes, &mut |node| match node {
-        Node::Stmt(stmt) => vlk_ir::ir::visit::collect_statement_reads(stmt, &mut read),
-        _ => {
-            for operand in node.operands() {
-                vlk_ir::ir::visit::collect_reads(operand, &mut read);
-            }
-        }
-    });
-    drop_unread(nodes, &read);
+    drop_unread_constants(nodes, |_| false);
 }
 
-/// Drops the assignments of constants to variables `read` does not hold,
-/// and those right before a return that does not read them.
-fn drop_unread(nodes: &mut Vec<Node>, read: &rustc_hash::FxHashSet<u16>) {
+/// Drops the assignments of constants to variables nothing reads that are not
+/// to be `kept`, and those right before a return that does not read them.
+pub(crate) fn drop_unread_constants(nodes: &mut Vec<Node>, kept: impl Fn(u16) -> bool) {
+    let read = read_counts(nodes);
+    drop_unread(
+        nodes,
+        &|variable| kept(variable) || read.contains_key(&variable),
+        &kept,
+    );
+}
+
+fn drop_unread(nodes: &mut Vec<Node>, read: &impl Fn(u16) -> bool, kept: &impl Fn(u16) -> bool) {
     nodes.retain(|node| {
         !matches!(node, Node::Stmt(Stmt { kind: StmtKind::Assign { dest, value: vlk_ir::ir::Expr::Const(..), .. }, .. })
-            if dest.index >= vlk_ir::ir::VARIABLE_BASE && !read.contains(&dest.index))
+            if dest.index >= vlk_ir::ir::VARIABLE_BASE && !read(dest.index))
     });
     let mut index = 0;
     while index + 1 < nodes.len() {
@@ -123,6 +124,7 @@ fn drop_unread(nodes: &mut Vec<Node>, read: &rustc_hash::FxHashSet<u16>) {
             ),
         ) = (&nodes[index], &nodes[index + 1])
             && dest.index >= vlk_ir::ir::VARIABLE_BASE
+            && !kept(dest.index)
             && !vlk_ir::ir::visit::statement_reads_register(ret, dest.index)
         {
             nodes.remove(index);
@@ -132,7 +134,7 @@ fn drop_unread(nodes: &mut Vec<Node>, read: &rustc_hash::FxHashSet<u16>) {
     }
     for node in nodes.iter_mut() {
         for child in node.bodies_mut() {
-            drop_unread(child, read);
+            drop_unread(child, read, kept);
         }
     }
 }

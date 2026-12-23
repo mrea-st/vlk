@@ -6,16 +6,17 @@ use std::collections::BTreeMap;
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::pointer_bytes;
 use vlk_ir::ir::frame::{Frame, State};
-use vlk_ir::ir::visit::children;
+use vlk_ir::ir::visit::{children, low_word, sum_terms};
 use vlk_ir::ir::{BinOp, Call, Cond, Expr, FunctionIr, MachineInstruction, StmtKind};
 use vlk_types::types::{CType, Precision};
 
 use crate::passes::frame_objects::frame_operands;
 
-/// The bytes a slot of the type takes, for the types told apart here.
-pub fn slot_width(ty: &CType) -> Option<u8> {
+/// The bytes a slot of the type takes, for the types told apart here, where a pointer
+/// takes `pointer` of them.
+pub fn slot_width(ty: &CType, pointer: u8) -> Option<u8> {
     match ty {
-        CType::Pointer(_) => Some(8),
+        CType::Pointer(_) => Some(pointer),
         CType::Named(name) if name == "double" => Some(8),
         CType::Named(name) if name == "float" => Some(4),
         _ => None,
@@ -47,10 +48,11 @@ pub fn slot_types<'p>(
     variables: &BTreeMap<u16, CType>,
     parameters: &dyn Fn(u64) -> Option<&'p [CType]>,
 ) -> SlotTypes {
+    let pointer = pointer_bytes(ir.isa);
     let typed = |index: u16| -> Option<CType> {
         let param = || ir.params.iter().find(|param| param.index == index);
         let ty = variables.get(&index).or_else(|| Some(&param()?.ty))?;
-        slot_width(ty).map(|_| ty.clone())
+        slot_width(ty, pointer).map(|_| ty.clone())
     };
     let mut evidence = Evidence::default();
     let mut points_to: FxHashMap<i64, Option<i64>> = FxHashMap::default();
@@ -60,13 +62,14 @@ pub fn slot_types<'p>(
         let mut walk = Walk {
             state,
             found: &mut evidence,
+            pointer,
         };
             match &stmt.kind {
                 StmtKind::Store {
                     addr, value, width, ..
                 } => {
                     if let Some(slot) = walk.local(addr) {
-                        if *width == 8
+                        if *width == pointer
                             && (matches!(value, Expr::Const(..))
                                 || matches!(value, Expr::Reg { index, .. } if literal_offsets.contains(index)))
                         {
@@ -93,7 +96,7 @@ pub fn slot_types<'p>(
                             Expr::Apply { op, .. } => op.result_precision().map(float_type),
                             _ => None,
                         };
-                        if let Some(ty) = ty.filter(|ty| slot_width(ty) == Some(*width)) {
+                        if let Some(ty) = ty.filter(|ty| slot_width(ty, pointer) == Some(*width)) {
                             walk.found.strong.push((slot, ty));
                         }
                         if let Some(target) = walk.local(value) {
@@ -116,8 +119,8 @@ pub fn slot_types<'p>(
                             Some(ty) => walk.found.strong.push((slot, ty)),
                             // A value loaded into a variable no type is known
                             // for is used as an integer.
-                            None if *width == 8 && dest.width == 64 => {
-                                walk.found.strong.push((slot, CType::int(8, false)))
+                            None if *width == pointer && dest.width >= 8 * pointer => {
+                                walk.found.strong.push((slot, CType::int(pointer, false)))
                             }
                             None => {}
                         }
@@ -143,9 +146,9 @@ pub fn slot_types<'p>(
                     {
                         let fixed = parameters.len();
                         for (arg, ty) in args.iter().zip(parameters) {
-                            if pointer_bytes(ir.isa) == 8
-                                && ty.is_pointer()
-                                && let Expr::Load { addr, width: 8, .. } = arg
+                            if ty.is_pointer()
+                                && let Expr::Load { addr, width, .. } = arg
+                                && *width == pointer
                                 && let Some(slot) = walk.local(addr)
                             {
                                 walk.found.weak.push((slot, ty.clone()));
@@ -230,7 +233,9 @@ pub fn slot_types<'p>(
     for (slot, ty) in strong {
         match ty {
             Some(ty)
-                if ty.integer().is_some_and(|(bits, _)| bits == 64)
+                if ty
+                    .integer()
+                    .is_some_and(|(bits, _)| bits == 8 * u32::from(pointer))
                     && types.get(&slot).is_some_and(CType::is_pointer)
                     && !evidence.integer_uses.contains(&slot)
                     && !evidence.offsets.contains(&slot)
@@ -347,6 +352,8 @@ struct Evidence {
 struct Walk<'w> {
     state: &'w State,
     found: &'w mut Evidence,
+    /// The bytes of a pointer.
+    pointer: u8,
 }
 
 impl Walk<'_> {
@@ -355,7 +362,7 @@ impl Walk<'_> {
     }
 
     fn loaded(&self, expr: &Expr) -> Option<i64> {
-        match vlk_ir::ir::visit::low_word(expr) {
+        match low_word(expr) {
             Expr::Load { addr, .. } => self.local(addr),
             Expr::SignExtend { value, .. } => self.loaded(value),
             _ => None,
@@ -478,23 +485,15 @@ impl Walk<'_> {
     /// A slot is the base only when every other term is an offset. Another
     /// register or load could be the base, leaving the slot an index.
     fn address(&mut self, addr: &Expr, element: CType) {
-        let mut terms = vec![addr];
+        let mut terms = Vec::new();
+        sum_terms(low_word(addr), false, &mut terms);
         let mut bases = Vec::new();
-        while let Some(term) = terms.pop() {
+        for (term, _) in terms {
             match term {
-                Expr::Bin {
-                    op: BinOp::Add,
-                    lhs,
-                    rhs,
-                    ..
-                } => terms.extend([lhs.as_ref(), rhs.as_ref()]),
-                Expr::Bin {
-                    op: BinOp::Sub,
-                    lhs,
-                    rhs,
-                    ..
-                } if matches!(rhs.as_ref(), Expr::Const(..)) => terms.push(lhs),
-                Expr::Load { width: 8, .. } if let Some(slot) = self.loaded(term) => {
+                Expr::Load { width, .. }
+                    if *width == self.pointer
+                        && let Some(slot) = self.loaded(term) =>
+                {
                     bases.push(slot);
                 }
                 Expr::Const(..)

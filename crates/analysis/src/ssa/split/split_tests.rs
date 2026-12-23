@@ -97,6 +97,35 @@ fn disconnected_reads_keep_the_first_defined_local_name() {
 }
 
 #[test]
+fn a_value_only_its_unreachable_block_reads_is_a_variable_of_its_own() {
+    let read = |value: Expr| Stmt::store(Expr::reg(RSI, 64), value, 8);
+    // Nothing leads to the blocks behind the return; the second of them goes on to the third.
+    let mut ir = function(vec![
+        vec![
+            assign(0, Expr::number(1)),
+            read(Expr::reg(0, 64)),
+            Stmt::ret(Expr::number(0)),
+        ],
+        vec![
+            assign(0, Expr::number(2)),
+            read(Expr::reg(0, 64)),
+            assign(1, Expr::number(3)),
+        ],
+        vec![Stmt::ret(Expr::reg(1, 64))],
+    ]);
+    super::split_render_variables(&mut ir, &[0, 1]);
+    let written = |block: usize, position: usize| {
+        let StmtKind::Assign { dest, .. } = &ir.blocks[block].stmts[position].kind else {
+            panic!("{}", ir.render());
+        };
+        dest.index
+    };
+    assert!(written(1, 0) >= VARIABLE_BASE, "{}", ir.render());
+    assert_ne!(written(0, 0), written(1, 0), "{}", ir.render());
+    assert_eq!(written(1, 2), 1, "{}", ir.render());
+}
+
+#[test]
 fn a_parameter_the_loop_updates_keeps_its_register() {
     // The loop starts from the parameter itself.
     let mut ir = counting_loop(assign(1, Expr::number(0)));

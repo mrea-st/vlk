@@ -6,7 +6,9 @@ use crate::render::lines::{Body, WIDTH};
 use crate::render::structure::Node;
 use vlk_analysis::analysis::pointer_results;
 use vlk_ir::ir::visit::reads_memory;
-use vlk_ir::ir::{BinOp, Call, CallOutput, Cond, Expr, FunctionIr, Stmt, StmtKind, VARIABLE_BASE};
+use vlk_ir::ir::{
+    BinOp, Call, CallOutput, Cond, Expr, FunctionIr, ResultRegister, Stmt, StmtKind, VARIABLE_BASE,
+};
 use vlk_types::types::CType;
 
 /// The longest call written into a condition, which has other operands to hold.
@@ -35,12 +37,15 @@ pub(super) struct Outputs {
     /// values a call puts there.
     pub(super) temporary: String,
     most_held: std::cell::Cell<usize>,
-    /// The variable that holds what a call returns in a structure of each
-    /// number of values.
-    pub(super) results: std::collections::BTreeMap<usize, String>,
-    /// How many values each call through a pointer returns, where what follows it uses
-    /// more than one.
-    sites: pointer_results::Counts,
+    /// The variable that holds what a call returns in each structure, by the number of
+    /// its values and its type.
+    pub(super) results: std::collections::BTreeMap<(usize, String), String>,
+    /// The values each call through a pointer returns, where what follows it uses more
+    /// than one or a float.
+    sites: pointer_results::Results,
+    /// The two values a system call leaves that says in a register of its own that it
+    /// failed.
+    flagged: Vec<ResultRegister>,
     pub(super) dynamic_target: String,
 }
 
@@ -68,16 +73,12 @@ impl Outputs {
         }
         outputs.temporary = super::vacant_name("call_values", reserved);
         for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-            if let StmtKind::Call(Call {
-                target: Some(target),
-                through: None,
-                ..
-            }) = &stmt.kind
-                && let Some(count) = ir.callee(*target).and_then(|callee| callee.results)
-                && !outputs.results.contains_key(&count)
+            if let Some(address) = named_address(stmt, ir.isa)
+                && let Some(results) = ir
+                    .callee(address)
+                    .and_then(|callee| callee.results.as_ref())
             {
-                let name = super::vacant_name("results", reserved);
-                outputs.results.insert(count, name);
+                outputs.hold(results, reserved);
             }
         }
         if ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
@@ -98,7 +99,7 @@ impl Outputs {
             let mut live = liveness.at_end(index);
             for (position, stmt) in block.stmts.iter().enumerate().rev() {
                 for output in stmt.call_outputs() {
-                    let result = (stmt.origin(), output.dest.index);
+                    let result = (stmt.at, output.dest.index);
                     if live.contains(output.dest.index) {
                         read.insert(result);
                     } else {
@@ -109,18 +110,22 @@ impl Outputs {
             }
         }
         outputs.unread.retain(|result| !read.contains(result));
-        outputs.sites = pointer_results::counts(ir);
-        let flagged = ir
+        outputs.sites = pointer_results::read(ir);
+        outputs.flagged = ir
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .any(system::flags_failure)
-            .then_some(2);
-        for count in outputs.sites.values().copied().chain(flagged) {
-            outputs
-                .results
-                .entry(count)
-                .or_insert_with(|| super::vacant_name("results", reserved));
+            .find_map(system::flagged_results)
+            .unwrap_or_default();
+        let further: Vec<Vec<ResultRegister>> = outputs
+            .sites
+            .values()
+            .chain([&outputs.flagged])
+            .filter(|results| !results.is_empty())
+            .cloned()
+            .collect();
+        for results in further {
+            outputs.hold(&results, reserved);
         }
         for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
             for output in stmt.call_outputs() {
@@ -145,7 +150,9 @@ impl Outputs {
     }
 
     pub(super) fn find_selector_slots(&mut self, ir: &FunctionIr) {
-        let mut writes = FxHashMap::<u16, usize>::default();
+        // A parameter is set once by the caller.
+        let mut writes: FxHashMap<u16, usize> =
+            ir.params.iter().map(|param| (param.index, 1)).collect();
         for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
             for register in vlk_ir::ir::visit::statement_writes(stmt) {
                 *writes.entry(register).or_default() += 1;
@@ -165,18 +172,35 @@ impl Outputs {
             .retain(|register, _| writes.get(register) == Some(&1));
     }
 
-    pub(super) fn site_results(&self) -> impl Iterator<Item = usize> + '_ {
-        self.sites.values().copied()
+    fn hold(&mut self, results: &[ResultRegister], reserved: &mut super::names::Names<'_>) {
+        if results.len() < 2 {
+            return;
+        }
+        self.results
+            .entry((results.len(), super::results::type_name(results)))
+            .or_insert_with(|| super::vacant_name("results", reserved));
+    }
+
+    pub(super) fn site_results(&self) -> impl Iterator<Item = &[ResultRegister]> {
+        self.sites.values().map(Vec::as_slice)
+    }
+
+    pub(super) fn flagged_results(&self) -> &[ResultRegister] {
+        &self.flagged
     }
 
     pub(super) fn used(&self, stmt: &Stmt, output: &CallOutput) -> bool {
-        !self.unread.contains(&(stmt.origin(), output.dest.index))
+        !self.unread.contains(&(stmt.at, output.dest.index))
     }
 }
 
 pub(super) fn scalar_output<'a>(call: &'a Stmt, ctx: &Ctx<'_>) -> Option<&'a CallOutput> {
     if let Some(output) = composites::scalar_output(call, ctx) {
         return output;
+    }
+    if let Some([first, ..]) = members(call, ctx).as_deref() {
+        let mut outputs = call.call_outputs().iter();
+        return outputs.find(|output| output.register == first.register);
     }
     match return_type(call, ctx) {
         Some(ty) => vlk_prototypes::prototypes::scalar_call_output(call, ty),
@@ -188,15 +212,49 @@ pub(super) fn scalar_output<'a>(call: &'a Stmt, ctx: &Ctx<'_>) -> Option<&'a Cal
 /// goes through.
 fn pointer_type<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<&'a vlk_types::types::CType> {
     let Stmt {
-        at: Some(at),
-        kind: StmtKind::Call(Call {
-            through: Some(_), ..
-        }),
+        at,
+        kind:
+            StmtKind::Call(Call {
+                through: Some(through),
+                args,
+                ..
+            }),
     } = call
     else {
         return None;
     };
-    ctx.ir.pointer_calls.get(at)
+    at.and_then(|at| ctx.ir.pointer_calls.get(&at))
+        .or_else(|| declared_pointer(through, args.as_ref()?.len(), ctx))
+}
+
+/// The function type `through` is declared to point to, where the call passes what such a
+/// function takes and nothing of it goes in a float register.
+fn declared_pointer<'a>(
+    through: &Expr,
+    passed: usize,
+    ctx: &'a Ctx<'_>,
+) -> Option<&'a vlk_types::types::CType> {
+    use vlk_types::types::CType;
+    let Expr::Reg { index, .. } = through else {
+        return None;
+    };
+    let CType::Pointer(function) = ctx.known(*index).pointer.as_ref()? else {
+        return None;
+    };
+    let CType::Function {
+        params,
+        ret,
+        variadic: false,
+        ..
+    } = function.as_ref()
+    else {
+        return None;
+    };
+    let word = u32::from(vlk_arch::arch::pointer_bytes(ctx.isa)) * 8;
+    let in_word =
+        |ty: &CType| ty.is_pointer() || ty.integer().is_some_and(|(bits, _)| bits <= word);
+    (params.len() == passed && params.iter().all(in_word) && (**ret == CType::Void || in_word(ret)))
+        .then_some(function)
 }
 
 /// The parameters and result of that type.
@@ -211,7 +269,7 @@ fn pointer_function<'a>(
 }
 
 /// The function `call` names: its address, or the slot that holds it.
-fn named_address(call: &Stmt, isa: vlk_base::target::Isa) -> Option<u64> {
+pub(super) fn named_address(call: &Stmt, isa: vlk_base::target::Isa) -> Option<u64> {
     let StmtKind::Call(Call {
         target, through, ..
     }) = &call.kind
@@ -220,32 +278,35 @@ fn named_address(call: &Stmt, isa: vlk_base::target::Isa) -> Option<u64> {
     };
     match through {
         None => *target,
-        Some(Expr::Load { addr, width, .. }) if *width == vlk_arch::arch::pointer_bytes(isa) => {
+        Some(through) => called_slot(through, isa),
+    }
+}
+
+/// The slot that holds the function called `through` it.
+pub(super) fn called_slot(through: &Expr, isa: vlk_base::target::Isa) -> Option<u64> {
+    match through {
+        Expr::Load { addr, width, .. } if *width == vlk_arch::arch::pointer_bytes(isa) => {
             match addr.as_ref() {
                 Expr::Const(slot, _) => Some(*slot),
                 _ => None,
             }
         }
-        Some(_) => None,
+        _ => None,
     }
 }
 
 /// What a function at one of `addresses` is declared to return where nothing tells: one
 /// result register, or two where a call in `ir` takes them as one value.
 pub(super) fn undeclared_result(ir: &FunctionIr, addresses: &[u64]) -> vlk_types::types::CType {
-    let bits = |register| vlk_arch::arch::register_bits(ir.isa, register);
     let wide = ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
         named_address(stmt, ir.isa).is_some_and(|address| addresses.contains(&address))
-            && stmt
-                .call_outputs()
-                .iter()
-                .any(|output| output.dest.width > bits(output.register))
+            && joins_registers(stmt, ir.isa)
     });
     let one = ir
         .convention
         .results()
         .first()
-        .map_or(64, |first| bits(*first));
+        .map_or(64, |first| vlk_arch::arch::register_bits(ir.isa, *first));
     if one == 32 && !wide {
         vlk_types::types::CType::U32
     } else {
@@ -253,7 +314,44 @@ pub(super) fn undeclared_result(ir: &FunctionIr, addresses: &[u64]) -> vlk_types
     }
 }
 
+/// Whether `call` takes two result registers as one value.
+fn joins_registers(call: &Stmt, isa: vlk_base::target::Isa) -> bool {
+    call.call_outputs()
+        .iter()
+        .any(|output| output.dest.width > vlk_arch::arch::register_bits(isa, output.register))
+}
+
+/// The words of the `long double` that `call` returns on the x87 stack.
+pub(super) fn extended_outputs<'a>(call: &'a Stmt, ctx: &Ctx<'_>) -> Option<[&'a CallOutput; 2]> {
+    if vlk_arch::arch::x87_registers(ctx.isa).is_empty()
+        || !return_type(call, ctx).is_some_and(CType::is_long_double)
+    {
+        return None;
+    }
+    x87_outputs(call)
+}
+
+/// The words of st(0), where `call` returns both whole.
+fn x87_outputs(call: &Stmt) -> Option<[&CallOutput; 2]> {
+    let word = |high| {
+        let register = vlk_arch::arch::x86::st(0, high);
+        let mut outputs = call.call_outputs().iter();
+        outputs.find(|output| output.register == register && output.dest.width == 64)
+    };
+    Some([word(false)?, word(true)?])
+}
+
 fn return_type<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<&'a vlk_types::types::CType> {
+    declared_return(call, ctx).or_else(|| {
+        // Nothing but the code tells what a call through a pointer returns.
+        static LONG_DOUBLE: std::sync::LazyLock<CType> =
+            std::sync::LazyLock::new(|| CType::Named("long double".to_owned()));
+        (!vlk_arch::arch::x87_registers(ctx.isa).is_empty() && x87_outputs(call).is_some())
+            .then(|| &*LONG_DOUBLE)
+    })
+}
+
+fn declared_return<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<&'a vlk_types::types::CType> {
     let StmtKind::Call(Call {
         target, through, ..
     }) = &call.kind
@@ -305,45 +403,38 @@ fn return_type<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<&'a vlk_types::types
     }
 }
 
-pub(super) fn results(call: &Stmt, ctx: &Ctx<'_>) -> Option<usize> {
-    let target = match &call.kind {
-        StmtKind::Call(Call {
-            target: Some(target),
-            through: None,
-            ..
-        }) => target,
-        StmtKind::Call(_) => {
-            // A callee with a name or a type of its own is declared to return that.
-            if !expression::returns_word(call, ctx) || return_type(call, ctx).is_some() {
-                return None;
-            }
-            return pointer_results::count(&ctx.call_outputs.sites, call);
-        }
-        _ => return None,
-    };
-    if *target == ctx.ir.addr {
-        return (ctx.results > 0).then_some(ctx.results);
+pub(super) fn results<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<&'a [ResultRegister]> {
+    let named = named_address(call, ctx.isa);
+    if named == Some(ctx.ir.addr) {
+        return (!ctx.results.is_empty()).then_some(ctx.results.as_slice());
     }
-    ctx.ir.callee(*target)?.results
+    let known = named
+        .and_then(|address| ctx.ir.callee(address))
+        .and_then(|callee| callee.results.as_deref());
+    // A callee with a name or a type of its own is declared to return that.
+    known.or_else(|| {
+        (expression::returns_word(call, ctx) && return_type(call, ctx).is_none())
+            .then(|| pointer_results::of(&ctx.call_outputs.sites, call))?
+    })
 }
 
-/// How many values the printed call returns in a structure when a result of it is read.
-fn members(call: &Stmt, ctx: &Ctx<'_>) -> Option<usize> {
-    if system::flags_failure(call) {
-        Some(2)
-    } else {
-        results(call, ctx)
-    }
+/// The values the printed call returns in a structure when a result of it is read.
+fn members<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<std::borrow::Cow<'a, [ResultRegister]>> {
+    system::flagged_results(call)
+        .map(Into::into)
+        .or_else(|| results(call, ctx).map(Into::into))
 }
 
 pub(super) fn scalar_fusion(call: &Stmt, ctx: &Ctx<'_>) -> Option<vlk_ir::ir::RegRef> {
-    let output = scalar_output(call, ctx)?;
+    let output = scalar_output(call, ctx)
+        .or_else(|| composites::member_output(call, ctx).map(|(output, _)| output))?;
     if !matches!(output.dest.width, 32 | 64)
         || ctx
             .known(output.dest.index)
             .declared
             .is_some_and(|declared| declared.integer && !matches!(declared.bits, 8 | 16 | 32 | 64))
         || return_type(call, ctx).and_then(CType::precision).is_some()
+        || members(call, ctx).is_some_and(|results| results[0].ty.precision().is_some())
         || call
             .preserved_output_sources()
             .iter()
@@ -382,9 +473,11 @@ fn identity_output(call: &Stmt, output: &CallOutput, ctx: &Ctx<'_>) -> bool {
         .map(|(_, register)| ctx.register(*register, 64));
     let returned = || {
         scalar_output(call, ctx) == Some(output)
-            || members(call, ctx)
-                .zip(system::position(call, output))
-                .is_some_and(|(count, position)| position < count)
+            || members(call, ctx).is_some_and(|results| {
+                results
+                    .iter()
+                    .any(|result| result.register == output.register)
+            })
     };
     if source.is_none() && returned() {
         return false;
@@ -444,6 +537,7 @@ pub(super) fn call_in_reader(
     fn arithmetic(expr: &Expr) -> bool {
         match expr {
             Expr::Reg { .. } | Expr::Const(..) => true,
+            Expr::SignExtend { value, .. } => arithmetic(value),
             Expr::Bin { op, lhs, rhs, .. }
                 if !matches!(op, BinOp::DivS | BinOp::DivU | BinOp::ModS | BinOp::ModU) =>
             {
@@ -514,7 +608,10 @@ pub(super) fn call_in_reader(
     }
     // A byte or halfword kept from a call not known to return it reads
     // better through its variable than through a cast.
-    let returns = return_type(call, ctx).and_then(vlk_types::types::CType::integer);
+    let returns = match composites::member_output(call, ctx) {
+        Some((_, leaf)) => leaf.ty.integer(),
+        None => return_type(call, ctx).and_then(vlk_types::types::CType::integer),
+    };
     let cast = declared.bits < 32 && returns != Some((declared.bits, declared.signed));
     let value = expression(call, ctx);
     let cast_text = cast.then(|| {

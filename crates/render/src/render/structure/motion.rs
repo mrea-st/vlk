@@ -2,23 +2,7 @@ use vlk_ir::ir::visit::statement_registers;
 use vlk_ir::ir::{Expr, FunctionIr, Stmt, StmtKind};
 
 fn same_assignment(left: &Stmt, right: &Stmt) -> bool {
-    match (left, right) {
-        (
-            Stmt {
-                kind: StmtKind::Assign {
-                    dest: a, value: x, ..
-                },
-                ..
-            },
-            Stmt {
-                kind: StmtKind::Assign {
-                    dest: b, value: y, ..
-                },
-                ..
-            },
-        ) => a == b && x == y,
-        _ => false,
-    }
+    matches!(left.kind, StmtKind::Assign { .. }) && super::merge_exits::same_statement(left, right)
 }
 
 // Keep memory reads and potentially trapping operations in place.
@@ -136,9 +120,7 @@ pub(super) fn share_assignments(ir: &FunctionIr) -> Option<FunctionIr> {
             };
             for (from, position) in predecessors.iter().zip(positions) {
                 let other = out.blocks[*from].stmts.remove(position);
-                if stmt.origin() != other.origin() {
-                    stmt.set_origin(None);
-                }
+                stmt.join_origins(&other);
             }
             moved.push(stmt);
             changed = true;
@@ -201,9 +183,7 @@ pub(super) fn share_assignments(ir: &FunctionIr) -> Option<FunctionIr> {
             }
             for to in successors {
                 let other = out.blocks[*to].stmts.remove(0);
-                if stmt.origin() != other.origin() {
-                    stmt.set_origin(None);
-                }
+                stmt.join_origins(&other);
             }
             let end = out.blocks[from].stmts.len() - 1;
             out.blocks[from].stmts.insert(end, stmt);

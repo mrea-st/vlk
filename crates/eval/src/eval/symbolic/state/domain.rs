@@ -99,7 +99,7 @@ impl State {
         size: u64,
         known: u64,
     ) -> Evaluation<u64> {
-        let pointer = u32::from(vlk_arch::arch::pointer_bytes(self.isa)) * 8;
+        let pointer = u32::from(vlk_arch::arch::pointer_bits(self.isa));
         if size > vlk_ir::ir::semantics::mask(pointer - 1) {
             return Ok(0);
         }

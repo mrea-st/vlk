@@ -320,3 +320,21 @@ fn overlapping_fills_print_compile_and_execute_for_both_architectures() {
             .success()
     );
 }
+
+#[test]
+fn stores_in_a_function_are_not_printed_as_a_call_of_itself() {
+    let code = |name| {
+        let ir = fill_ir(Isa::X86_64, name, 8, 8, 8);
+        render_with_dependencies(&ir, &[], &Symbols::default(), &[]).code
+    };
+    assert!(
+        code("fill").contains("__builtin_memset"),
+        "{}",
+        code("fill")
+    );
+    assert!(
+        !code("memset").contains("__builtin_memset"),
+        "{}",
+        code("memset")
+    );
+}

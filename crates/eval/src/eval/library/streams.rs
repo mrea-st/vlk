@@ -1,6 +1,6 @@
 use super::arguments::Arguments;
 use super::format::format;
-use super::scan::scan;
+use super::scan::{Input, scan};
 use super::strings::{check_size, string};
 use crate::eval::domain::Domain;
 use crate::eval::stdio::{default_buffering_mode, read_only_open_flags, valid_buffering_mode};
@@ -42,6 +42,8 @@ pub(crate) enum Operation {
     Scan {
         from: Text,
         list: bool,
+        /// Whether `%i` reads the prefix `0b`.
+        binary: bool,
     },
 }
 
@@ -109,7 +111,12 @@ pub(super) fn call<D: Domain>(domain: &mut D, operation: Operation) -> Result<D:
             let index = to.format_index() + if checked { to.checks() } else { 0 };
             print(domain, to, list, index)?
         }
-        Scan { from, list } => scan_call(domain, from, list)?,
+        Scan { from, list, binary } => {
+            let index = usize::from(!matches!(from, Text::Standard));
+            let pattern = text(domain, index)?;
+            let arguments = variable_arguments(domain, index, list)?;
+            scan_call(domain, from, &pattern, arguments, binary)?
+        }
         Putchar | Fputc => {
             let byte = domain.parameter(0, 8)?;
             let stream = if matches!(operation, Fputc) {
@@ -487,24 +494,39 @@ pub(in crate::eval) fn scanned<D: Domain>(
 ) -> Result<u64, D::Error> {
     let mut arguments = Arguments::of_list(domain, list)?;
     let pattern = known_text(domain, pattern)?;
-    let input = string(domain, start, None)?;
-    Ok(scan(domain, &pattern, &input, false, &mut arguments)?.0)
+    let input = Input {
+        text: string(domain, start, None)?,
+        standard: false,
+        binary: false,
+    };
+    Ok(scan(domain, &pattern, &input, &mut arguments)?.0)
 }
 
-fn scan_call<D: Domain>(domain: &mut D, from: Text, list: bool) -> Result<u64, D::Error> {
-    let index = usize::from(!matches!(from, Text::Standard));
-    let pattern = text(domain, index)?;
-    let mut arguments = variable_arguments(domain, index, list)?;
+fn scan_call<D: Domain>(
+    domain: &mut D,
+    from: Text,
+    pattern: &[u8],
+    mut arguments: Arguments,
+    binary: bool,
+) -> Result<u64, D::Error> {
     if matches!(from, Text::Buffer | Text::Bounded) {
         let start = domain.argument(0)?;
-        let input = string(domain, start, None)?;
-        return Ok(scan(domain, &pattern, &input, false, &mut arguments)?.0);
+        let input = Input {
+            text: string(domain, start, None)?,
+            standard: false,
+            binary,
+        };
+        return Ok(scan(domain, pattern, &input, &mut arguments)?.0);
     }
     if matches!(from, Text::Stream) && !matches!(stream_argument(domain, 0)?, Stream::Standard(0)) {
         return Err(domain.error("formatted input is modeled for standard input only"));
     }
-    let input = domain.remaining_input();
-    let (result, consumed) = scan(domain, &pattern, &input, true, &mut arguments)?;
+    let input = Input {
+        text: domain.remaining_input(),
+        standard: true,
+        binary,
+    };
+    let (result, consumed) = scan(domain, pattern, &input, &mut arguments)?;
     for _ in 0..consumed {
         domain.input(true)?;
     }

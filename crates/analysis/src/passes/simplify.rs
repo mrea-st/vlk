@@ -9,6 +9,7 @@ pub(crate) use words::Layout;
 pub use words::join_words;
 use words::{Packed, Words, record_packed, record_word, rejoin, unpack};
 
+use super::frame::MayBeVolatile;
 use super::remembered::Remembered;
 
 /// The value each register is a copy of the sign of, in its low bits.
@@ -36,6 +37,7 @@ fn simplify_unchecked(ir: &mut FunctionIr) {
         FxHashSet::default()
     };
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let volatile = MayBeVolatile::of(ir);
     let narrow = vlk_arch::arch::pointer_bytes(ir.isa) == 4;
     for block in &mut ir.blocks {
         let mut constants: FxHashMap<u16, Expr> = FxHashMap::default();
@@ -74,7 +76,9 @@ fn simplify_unchecked(ir: &mut FunctionIr) {
                 };
             }
         }
-        block.stmts.retain(|stmt| !stores_what_it_holds(stmt, sp));
+        block
+            .stmts
+            .retain(|stmt| !stores_what_it_holds(stmt, &volatile));
     }
 }
 
@@ -217,47 +221,31 @@ fn narrow_divisions(expr: &mut Expr, signs: &Signs) {
 /// The part of `expr` its low `bits` come from: without a mask that keeps them,
 /// and without the bits above that a partial register write keeps.
 fn low_bits(expr: &Expr, bits: u32) -> &Expr {
-    let low = vlk_ir::ir::semantics::mask(bits);
-    let kept = |part: &Expr| match part {
-        Expr::Bin {
-            op: BinOp::And,
-            rhs,
-            ..
-        } => match rhs.as_ref() {
-            Expr::Const(mask, _) => Some(mask & low),
-            _ => None,
-        },
-        _ => None,
+    let above = |part: &Expr| {
+        matches!(part, Expr::Bin { op: BinOp::And, rhs, .. }
+            if matches!(rhs.as_ref(), Expr::Const(mask, _)
+                if mask & vlk_ir::ir::semantics::mask(bits) == 0))
     };
-    match expr {
-        Expr::Bin {
-            op: BinOp::And,
-            lhs,
-            ..
-        } if kept(expr) == Some(low) => low_bits(lhs, bits),
+    match vlk_ir::ir::visit::unmasked(expr, bits) {
         Expr::Bin {
             op: BinOp::Or,
             lhs,
             rhs,
             ..
-        } if kept(lhs) == Some(0) => low_bits(rhs, bits),
-        _ => expr,
+        } if above(lhs) => low_bits(rhs, bits),
+        low => low,
     }
 }
 
 /// The value whose sign fills the low `bits` of `expr`.
-fn sign_copied(expr: &Expr, bits: u32) -> Option<&Expr> {
+pub(super) fn sign_copied(expr: &Expr, bits: u32) -> Option<&Expr> {
     match low_bits(expr, bits) {
         Expr::Bin {
             op: BinOp::Sar,
+            width,
             lhs,
             rhs,
-            ..
-        } if **rhs == Expr::number(u64::from(bits) - 1)
-            && vlk_ir::ir::semantics::width(lhs) == bits =>
-        {
-            Some(lhs)
-        }
+        } if u32::from(*width) == bits && **rhs == Expr::number(u64::from(bits) - 1) => Some(lhs),
         _ => None,
     }
 }
@@ -280,12 +268,12 @@ fn record_signs(stmt: &Stmt, signs: &mut Signs) {
 
 /// Whether `stmt` stores to the stack the bytes it loads from the same
 /// place, which leaves memory as it was.
-fn stores_what_it_holds(stmt: &Stmt, sp: u16) -> bool {
+fn stores_what_it_holds(stmt: &Stmt, volatile: &MayBeVolatile) -> bool {
     matches!(
         &stmt.kind,
         StmtKind::Store {
             addr,
-            value: Expr::Load {
+            value: value @ Expr::Load {
                 addr: from,
                 width: read,
                 ..
@@ -294,27 +282,25 @@ fn stores_what_it_holds(stmt: &Stmt, sp: u16) -> bool {
             ..
         } if **from == *addr
             && read == width
-            && crate::passes::frame_slots::frame_slot(addr, 0, sp).is_some()
+            && crate::passes::frame_slots::frame_slot(addr, 0, volatile.sp).is_some()
+            && !volatile.reads(value)
     )
 }
 
 fn simplify_stmt(stmt: &mut Stmt, constants: &mut FxHashMap<u16, Expr>) {
+    for operand in stmt.operands_mut() {
+        simplify_expr(operand, constants);
+    }
     match &mut stmt.kind {
         StmtKind::Assign { dest, value, .. } => {
-            simplify_expr(value, constants);
             if matches!(value, Expr::Const(..)) {
                 constants.insert(dest.index, value.clone().low(dest.width));
             } else {
                 constants.remove(&dest.index);
             }
         }
-        StmtKind::Store {
-            addr, value, width, ..
-        } => {
-            simplify_expr(addr, constants);
-            simplify_expr(value, constants);
-            let kept = vlk_ir::ir::semantics::mask(u32::from(*width) * 8);
-            read_in(value, kept);
+        StmtKind::Store { value, width, .. } => {
+            read_in(value, vlk_ir::ir::semantics::mask(u32::from(*width) * 8));
         }
         StmtKind::Brif {
             cond,
@@ -323,58 +309,19 @@ fn simplify_stmt(stmt: &mut Stmt, constants: &mut FxHashMap<u16, Expr>) {
             rhs,
             ..
         } => {
-            simplify_expr(lhs, constants);
-            simplify_expr(rhs, constants);
-            cancel_round_trip(lhs, *width);
-            cancel_round_trip(rhs, *width);
-            let bits = u32::from(*width);
-            if bits < 64 {
-                for side in [&mut *lhs, &mut *rhs] {
-                    if let Expr::Const(value, _) = side {
-                        *value &= vlk_ir::ir::semantics::mask(bits);
-                    }
-                }
-            }
-            if matches!(cond, vlk_ir::ir::Cond::Eq | vlk_ir::ir::Cond::Ne) {
-                move_offset_across(lhs, rhs, *width);
-            }
-            if let Some((tested, at, bits)) = shifted_bits_test(*cond, *width, lhs, rhs) {
-                (*cond, *width, *lhs) = (tested, at, bits);
-            }
+            simplify_comparison(cond, width, lhs, rhs);
         }
-        StmtKind::BrIndirect { target, .. } => {
-            simplify_expr(target, constants);
-        }
-        StmtKind::Switch { index, .. } => {
-            simplify_expr(index, constants);
-        }
-        StmtKind::Ret { value, .. } => {
-            simplify_expr(value, constants);
-        }
-        StmtKind::Call(Call { through, args, .. }) => {
-            if let Some(through) = through {
-                simplify_expr(through, constants);
-            }
-            for arg in args.iter_mut().flatten() {
-                simplify_expr(arg, constants);
-            }
-            constants.clear();
-        }
-        StmtKind::Machine {
-            inputs, outputs, ..
-        } => {
-            for input in inputs {
-                simplify_expr(input, constants);
-            }
+        StmtKind::Machine { outputs, .. } => {
             for output in outputs {
                 constants.remove(&output.index);
             }
         }
-        StmtKind::Unsupported { .. } => {
-            constants.clear();
-        }
+        StmtKind::Call(_) | StmtKind::Unsupported { .. } => constants.clear(),
         StmtKind::Br { .. }
         | StmtKind::BrifFlags { .. }
+        | StmtKind::BrIndirect { .. }
+        | StmtKind::Switch { .. }
+        | StmtKind::Ret { .. }
         | StmtKind::Trap(_)
         | StmtKind::ExceptionReturn => {}
     }
@@ -401,44 +348,105 @@ fn read_in(expr: &mut Expr, kept: u64) {
     }
 }
 
-/// In a compare at `width` bits, `(a - b) + b` and `(a + b) - b` are `a`; a
-/// 32-bit mask on the inner result changes nothing at 32 bits.
-fn cancel_round_trip(expr: &mut Expr, width: u8) {
-    let Expr::Bin { op, lhs, rhs, .. } = &*expr else {
-        return;
-    };
-    let inverse = match op {
-        BinOp::Add => BinOp::Sub,
-        BinOp::Sub => BinOp::Add,
-        _ => return,
-    };
-    let mut inner = lhs.as_ref();
-    if width <= 32
-        && let Expr::Bin {
-            op: BinOp::And,
-            lhs: masked,
-            rhs: mask,
-            ..
-        } = inner
-        && matches!(mask.as_ref(), Expr::Const(0xffff_ffff, _))
-    {
-        inner = masked;
+fn simplify_comparison(cond: &mut Cond, width: &mut u8, lhs: &mut Expr, rhs: &mut Expr) {
+    for side in [&mut *lhs, &mut *rhs] {
+        cancel_terms(side, *width);
+        if *width < 64 && matches!(side, Expr::Const(..)) {
+            *side = taken(side).low(*width);
+        }
     }
-    if let Expr::Bin {
-        op: inner_op,
-        lhs: original,
-        rhs: offset,
-        ..
-    } = inner
-        && *inner_op == inverse
-        && offset == rhs
-    {
-        *expr = original.as_ref().clone();
+    if matches!(cond, Cond::Eq | Cond::Ne) {
+        move_offset_across(lhs, rhs, *width);
+    }
+    if let Some((tested, at, bits)) = shifted_bits_test(*cond, *width, lhs, rhs) {
+        (*cond, *width, *lhs) = (tested, at, bits);
     }
 }
 
+/// Drops from both sides of each comparison in `stmt` what they add and take away.
+pub(crate) fn cancel_in_comparisons(stmt: &mut Stmt) {
+    fn within(expr: &mut Expr) {
+        if let Expr::Select {
+            width, lhs, rhs, ..
+        } = expr
+        {
+            cancel_terms(lhs, *width);
+            cancel_terms(rhs, *width);
+        }
+        for child in vlk_ir::ir::visit::children_mut(expr) {
+            within(child);
+        }
+    }
+    if let StmtKind::Brif {
+        width, lhs, rhs, ..
+    } = &mut stmt.kind
+    {
+        cancel_terms(lhs, *width);
+        cancel_terms(rhs, *width);
+    }
+    for operand in stmt.operands_mut() {
+        within(operand);
+    }
+}
+
+/// Drops from `expr`, of which a comparison reads the low `width` bits, each term of the
+/// sum that is taken away again: `(a - b) + b` is `a` modulo two to the `width`. Each read
+/// of memory stays, as it may be volatile.
+pub(crate) fn cancel_terms(expr: &mut Expr, width: u8) {
+    fn terms<'a>(expr: &'a Expr, width: u8, added: bool, found: &mut Vec<(&'a Expr, bool)>) {
+        match vlk_ir::ir::visit::unmasked(expr, u32::from(width)) {
+            Expr::Bin {
+                op: op @ (BinOp::Add | BinOp::Sub),
+                width: computed,
+                lhs,
+                rhs,
+            } if *computed >= width => {
+                terms(lhs, width, added, found);
+                terms(rhs, width, added == (*op == BinOp::Add), found);
+            }
+            term => found.push((term, added)),
+        }
+    }
+    let mut found = Vec::new();
+    terms(expr, width, true, &mut found);
+    let mut kept = vec![true; found.len()];
+    // The terms met so far that nothing has cancelled, which all have one sign.
+    let mut open: FxHashMap<&Expr, Vec<usize>> = FxHashMap::default();
+    for (position, &(term, added)) in found.iter().enumerate() {
+        if vlk_ir::ir::visit::reads_memory(term) || vlk_ir::ir::visit::faults(term) {
+            continue;
+        }
+        let alike = open.entry(term).or_default();
+        match alike.last() {
+            Some(&other) if found[other].1 != added => {
+                (kept[other], kept[position]) = (false, false);
+                alike.pop();
+            }
+            _ => alike.push(position),
+        }
+    }
+    drop(open);
+    if kept.iter().all(|kept| *kept) {
+        return;
+    }
+    let (added, removed): (Vec<_>, Vec<_>) = found
+        .into_iter()
+        .zip(kept)
+        .filter_map(|(term, kept)| kept.then_some(term))
+        .partition(|(_, added)| *added);
+    let sum = added
+        .into_iter()
+        .map(|(term, _)| term.clone())
+        .reduce(|sum, term| Expr::bin(BinOp::Add, sum, term));
+    *expr = removed
+        .into_iter()
+        .fold(sum.unwrap_or(Expr::number(0)), |sum, (term, _)| {
+            Expr::bin(BinOp::Sub, sum, term.clone())
+        });
+}
+
 /// `x + c == k` is `x == k - c` at the `width` of the comparison, as is
-/// `x - c == k` with `k + c`.
+/// `x - c == k` with `k + c`, also under a mask that keeps what is compared.
 fn move_offset_across(lhs: &mut Expr, rhs: &mut Expr, width: u8) {
     let (
         Expr::Bin {
@@ -448,7 +456,7 @@ fn move_offset_across(lhs: &mut Expr, rhs: &mut Expr, width: u8) {
             ..
         },
         Expr::Const(..),
-    ) = (&*lhs, &*rhs)
+    ) = (vlk_ir::ir::visit::unmasked(lhs, u32::from(width)), &*rhs)
     else {
         return;
     };
@@ -480,6 +488,14 @@ fn simplify_expr(expr: &mut Expr, constants: &FxHashMap<u16, Expr>) {
         } => {
             simplify_expr(lhs, constants);
             simplify_expr(rhs, constants);
+            // The shift takes away the bits an extension of its operand adds.
+            if *op == BinOp::Shl
+                && let Expr::Const(count @ 0..64, _) = **rhs
+                && let Expr::SignExtend { value, width } = lhs.as_mut()
+                && count + 8 * u64::from(*width) >= 64
+            {
+                **lhs = taken(value);
+            }
             let operation = Expr::op(*op, *width, taken(lhs), taken(rhs));
             *expr = fold_offsets(algebraic(operation));
         }
@@ -497,10 +513,11 @@ fn simplify_expr(expr: &mut Expr, constants: &FxHashMap<u16, Expr>) {
             els,
             ..
         } => {
-            let bits = u32::from(*width);
             for part in [&mut *lhs, &mut *rhs, &mut *then, &mut *els] {
                 simplify_expr(part, constants);
             }
+            simplify_comparison(cond, width, lhs, rhs);
+            let bits = u32::from(*width);
             let known = match (lhs.as_ref(), rhs.as_ref()) {
                 (Expr::Const(a, _), Expr::Const(b, _)) => {
                     Some(vlk_ir::ir::semantics::holds(*cond, *a, *b, bits))
@@ -513,11 +530,6 @@ fn simplify_expr(expr: &mut Expr, constants: &FxHashMap<u16, Expr>) {
             if let Some(holds) = known {
                 *expr = taken(if holds { then } else { els });
                 return;
-            }
-            if let Some((tested, at, bits)) = shifted_bits_test(*cond, *width, lhs, rhs) {
-                *cond = tested;
-                *width = at;
-                **lhs = bits;
             }
             for (alternative, holds) in [(then, true), (els, false)] {
                 **alternative =
@@ -827,20 +839,11 @@ fn fits32(expr: &Expr) -> bool {
     crate::ssa::ranges::of(expr).hi <= 0xffff_ffff
 }
 
-/// What gives the low 32 bits of `expr`, under masks to them and extensions
-/// from them.
-fn word_source(mut expr: &Expr) -> &Expr {
-    loop {
-        expr = match expr {
-            Expr::Bin {
-                op: BinOp::And,
-                lhs,
-                rhs,
-                ..
-            } if **rhs == Expr::number(WORD) => lhs,
-            Expr::SignExtend { value, width: 4.. } => value,
-            _ => return expr,
-        }
+/// What gives the low 32 bits of `expr`, also under extensions from them.
+fn word_source(expr: &Expr) -> &Expr {
+    match low_bits(expr, 32) {
+        Expr::SignExtend { value, width: 4.. } => word_source(value),
+        low => low,
     }
 }
 
@@ -1029,6 +1032,32 @@ fn cancels(expr: &Expr) -> bool {
     }
 }
 
+/// `(c + x) + k` or `(c + x) - k` as one constant plus `x`. A sum of the constants that leaves
+/// the low 32 bits is that of a 32-bit address where only those count, `word`, and else stays.
+fn offset_table(op: BinOp, table: &Expr, offset: &Expr, word: bool) -> Option<Expr> {
+    let Expr::Bin {
+        op: BinOp::Add,
+        lhs: start,
+        rhs: index,
+        ..
+    } = table
+    else {
+        return None;
+    };
+    let (BinOp::Add | BinOp::Sub, Expr::Const(from, _), Expr::Const(..)) =
+        (op, start.as_ref(), offset)
+    else {
+        return None;
+    };
+    let mut moved = Expr::bin(op, start.as_ref().clone(), offset.clone());
+    if word {
+        moved = moved.low(32);
+    } else if *from <= WORD && !matches!(moved, Expr::Const(0..=WORD, _)) {
+        return None;
+    }
+    Some(Expr::bin(BinOp::Add, moved, index.as_ref().clone()))
+}
+
 /// The sums and differences in `expr`, of which only the low 32 bits count,
 /// with those of multiples of one term combined and those that leave a
 /// remainder as it.
@@ -1043,8 +1072,9 @@ fn combined_words(expr: &Expr) -> Option<Expr> {
     else {
         return None;
     };
-    if let Some(whole) =
-        combined(*op, lhs, rhs, true).or_else(|| whole_remainder(*op, lhs, rhs, true))
+    if let Some(whole) = combined(*op, lhs, rhs, true)
+        .or_else(|| whole_remainder(*op, lhs, rhs, true))
+        .or_else(|| offset_table(*op, lhs, rhs, true))
     {
         return Some(whole);
     }
@@ -1117,15 +1147,7 @@ pub fn algebraic(expr: Expr) -> Expr {
     }
     on_undefined(&expr)
         .or_else(|| match op {
-            BinOp::Or => {
-                // Only where the operations around it see the same width.
-                let same_width = |whole: &Expr| {
-                    vlk_ir::ir::semantics::width(whole) == vlk_ir::ir::semantics::width(&expr)
-                };
-                reassembled(&expr)
-                    .filter(same_width)
-                    .or_else(|| own_bits(lhs, rhs))
-            }
+            BinOp::Or => reassembled(&expr).or_else(|| own_bits(lhs, rhs)),
             BinOp::Add | BinOp::Sub if **rhs == Expr::number(0) => Some(lhs.as_ref().clone()),
             BinOp::Sub if **lhs == Expr::number(0) => negated_twice(rhs),
             BinOp::Sub => distance(lhs, rhs),
@@ -1157,15 +1179,11 @@ fn negated_twice(rhs: &Expr) -> Option<Expr> {
     }
 }
 
-/// The distance between two places counted from one. A negative one of narrow places has
-/// its sign elsewhere than a number has.
+/// The distance between two places counted from one.
 fn distance(lhs: &Expr, rhs: &Expr) -> Option<Expr> {
     let ((base, start), (other, end)) = (split_offset(lhs), split_offset(rhs));
     let by = start.wrapping_sub(end);
-    (base == other
-        && !vlk_ir::ir::visit::reads_memory(base)
-        && (by >= 0 || vlk_ir::ir::semantics::width(base) == 64))
-        .then_some(Expr::number(by as u64))
+    (base == other && !vlk_ir::ir::visit::reads_memory(base)).then_some(Expr::number(by as u64))
 }
 
 /// `x | ((x >> k) & m) << k` sets only bits of `x` that `x` sets: `x`.
@@ -1286,6 +1304,9 @@ fn fold_offsets(expr: Expr) -> Expr {
     else {
         return Expr::op(op, width, *lhs, *rhs);
     };
+    if let Some(moved) = offset_table(op, &lhs, &rhs, false) {
+        return moved;
+    }
     let Expr::Const(offset, _) = inner.as_ref() else {
         return Expr::op(op, width, *lhs, *rhs);
     };

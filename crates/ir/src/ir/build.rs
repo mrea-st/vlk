@@ -312,7 +312,7 @@ impl Stmt {
     #[must_use]
     pub fn ret(value: Expr) -> Self {
         StmtKind::Ret {
-            released: None,
+            instruction: None,
             value,
         }
         .into()

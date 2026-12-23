@@ -41,7 +41,8 @@ pub fn listing(
     Ok(decoded
         .into_iter()
         .map(|instruction| {
-            let comment = comment(image, &instruction, &literals, decoded_strings);
+            let comment = comment(image, &instruction, &literals, decoded_strings)
+                .map(|comment| vlk_base::text::visible(&comment).into_owned());
             DisassemblyLine {
                 addr: instruction.addr,
                 instruction: instruction.text,
@@ -140,6 +141,16 @@ fn decode(
         Isa::PowerPc | Isa::PowerPc64 => Ok(powerpc(image, bytes, addr, max_lines, extent)),
         Isa::Wasm32 => wasm(image, addr, bytes.len() as u64, max_lines, extent),
         Isa::Arm32 | Isa::Unsupported => Err(LiftError::UnsupportedIsa),
+    }
+}
+
+/// The line of code that does not decode.
+fn undecodable(addr: u64, end: u64, text: String) -> RawInstruction {
+    RawInstruction {
+        addr,
+        end,
+        text,
+        reference: None,
     }
 }
 
@@ -297,7 +308,6 @@ fn aarch64_text(word: &[u8], mut instruction: a64::Instruction) -> String {
 }
 
 fn aarch64(bytes: &[u8], addr: u64, max_lines: usize, extent: Extent) -> Vec<RawInstruction> {
-    let mut reader = ReaderBuilder::<u64, u8>::read_at(bytes, 0);
     let decoder = a64::InstDecoder::default();
     let mut lines = Vec::new();
     let mut page_register = None;
@@ -311,9 +321,9 @@ fn aarch64(bytes: &[u8], addr: u64, max_lines: usize, extent: Extent) -> Vec<Raw
         let Some(end) = pc.checked_add(4) else {
             break;
         };
-        match decoder.decode(&mut reader) {
+        let word = &bytes[index * 4..index * 4 + 4];
+        match decoder.decode(&mut ReaderBuilder::<u64, u8>::read_at(word, 0)) {
             Ok(mut instruction) => {
-                let word = &bytes[index * 4..index * 4 + 4];
                 crate::lift::aarch64::written_register(word, &mut instruction);
                 let reference = aarch64_reference(&instruction, pc, &mut page_register);
                 lines.push(RawInstruction {
@@ -337,13 +347,8 @@ fn aarch64(bytes: &[u8], addr: u64, max_lines: usize, extent: Extent) -> Vec<Raw
                 }
             }
             Err(error) => {
-                lines.push(RawInstruction {
-                    addr: pc,
-                    end,
-                    text: format!("(undecodable: {error})"),
-                    reference: None,
-                });
-                break;
+                page_register = None;
+                lines.push(undecodable(pc, end, format!("(undecodable: {error})")));
             }
         }
     }
@@ -369,13 +374,15 @@ fn riscv64(
             break;
         };
         let Some(instruction) = decode(&bytes[offset..], xlen) else {
-            lines.push(RawInstruction {
-                addr: pc,
-                end: pc,
-                text: "(undecodable)".to_owned(),
-                reference: None,
-            });
-            break;
+            // The two lowest bits of an instruction give its length.
+            let length = if bytes[offset] & 3 == 3 { 4 } else { 2 };
+            let Some(end) = pc.checked_add(length as u64) else {
+                break;
+            };
+            lines.push(undecodable(pc, end, "(undecodable)".to_owned()));
+            upper = None;
+            offset += length;
+            continue;
         };
         let Some(end) = pc.checked_add(u64::from(instruction.length)) else {
             break;
@@ -473,13 +480,12 @@ fn mips32(
             break;
         };
         let Some(instruction) = decode(word, variant) else {
-            lines.push(RawInstruction {
-                addr: pc,
-                end,
-                text: "(undecodable)".to_owned(),
-                reference: None,
-            });
-            break;
+            lines.push(undecodable(pc, end, "(undecodable)".to_owned()));
+            if stop_after_slot {
+                break;
+            }
+            upper = None;
+            continue;
         };
         let held = upper.take();
         let completed = |register: u8| match held {
@@ -628,13 +634,9 @@ fn powerpc(
             break;
         };
         let Some(instruction) = decode(crate::lift::word(*word, variant.big), wide) else {
-            lines.push(RawInstruction {
-                addr: pc,
-                end,
-                text: "(undecodable)".to_owned(),
-                reference: None,
-            });
-            break;
+            lines.push(undecodable(pc, end, "(undecodable)".to_owned()));
+            upper = None;
+            continue;
         };
         let held = upper.take();
         let completed = |register: u8, low: u64| match held {
@@ -931,11 +933,8 @@ fn quoted(text: &str) -> String {
         match character {
             '"' => quoted.push_str("\\\""),
             '\\' => quoted.push_str("\\\\"),
-            '\n' => quoted.push_str("\\n"),
-            '\r' => quoted.push_str("\\r"),
-            '\t' => quoted.push_str("\\t"),
             character if character.is_control() => {
-                quoted.push_str(&format!("\\u{{{:x}}}", u32::from(character)));
+                quoted.push_str(&vlk_base::text::visible(&character.to_string()));
             }
             character => quoted.push(character),
         }

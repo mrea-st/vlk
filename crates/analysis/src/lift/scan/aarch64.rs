@@ -80,7 +80,7 @@ fn tail_jump(word: u32, pc: u64) -> Option<u64> {
 
 fn branch_targets(bytes: &[u8], base: u64) -> rustc_hash::FxHashSet<u64> {
     use yaxpeax_arch::Decoder;
-    use yaxpeax_arm::armv8::a64::{self, Opcode, Operand};
+    use yaxpeax_arm::armv8::a64::{self, Opcode};
     let decoder = a64::InstDecoder::default();
     let mut targets = rustc_hash::FxHashSet::default();
     let mut offset = 0usize;
@@ -91,16 +91,8 @@ fn branch_targets(bytes: &[u8], base: u64) -> rustc_hash::FxHashSet<u64> {
             continue;
         };
         let pc = base + offset as u64;
-        let branch = match instruction.opcode {
-            Opcode::B | Opcode::Bcc(_) => Some(instruction.operands[0]),
-            Opcode::CBZ | Opcode::CBNZ => Some(instruction.operands[1]),
-            Opcode::TBZ | Opcode::TBNZ => Some(instruction.operands[2]),
-            _ => None,
-        };
-        if let Some(operand) = branch
-            && let Operand::PCOffset(delta) = operand
-        {
-            targets.insert(pc.wrapping_add(delta as u64));
+        if instruction.opcode != Opcode::BL {
+            targets.extend(crate::lift::aarch64::branch_target(&instruction, pc));
         }
         offset += 4;
     }

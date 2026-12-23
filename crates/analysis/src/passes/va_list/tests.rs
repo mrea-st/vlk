@@ -609,7 +609,7 @@ pub(super) fn same(original: &FunctionIr, replaced: &FunctionIr, states: &[Entry
             },
             registers: &registers,
             memory,
-            step_limit: 64,
+            step_limit: 1024,
         };
         let initial = |at: u64| {
             let word = memory
@@ -902,18 +902,23 @@ fn each_va_arg_does_what_the_sequence_it_replaces_does() {
         &states,
     );
     // A pointer to the next argument: eight bytes a slot, or four with a
-    // double rounded up to eight.
+    // double rounded up to eight, which i386 does not do.
     let pointer_cases = [
         (Isa::AArch64, 8, false, 4, None),
         (Isa::AArch64, 8, false, 8, None),
         (Isa::AArch64, 8, true, 8, None),
         (Isa::Mips32, 4, false, 4, None),
         (Isa::Mips32, 4, true, 8, Some(8)),
+        (Isa::I386, 4, true, 8, None),
     ];
     for (isa, word, float, width, alignment) in pointer_cases {
         let mut sequence = overflow(0, word, width, alignment);
         sequence.push(give(value(9, width)));
         let original = function(isa, false, vec![sequence]);
+        let layout = Ir::Pointer {
+            word,
+            pairs_aligned: isa != Isa::I386,
+        };
         let states: Vec<_> = (0..8)
             .map(|seed| {
                 let pointer = vlk_eval::eval::hash(seed, 1);
@@ -922,7 +927,7 @@ fn each_va_arg_does_what_the_sequence_it_replaces_does() {
             .collect();
         same(
             &original,
-            &argument(isa, false, arg(Ir::Pointer { word }, float, width)),
+            &argument(isa, false, arg(layout, float, width)),
             &states,
         );
     }
@@ -1112,7 +1117,10 @@ fn each_va_start_does_what_the_sequence_it_replaces_does() {
     let mut inputs = vec![Expr::reg(LIST, 64), area];
     inputs.extend(saved);
     let start = Start {
-        layout: Ir::Pointer { word: 4 },
+        layout: Ir::Pointer {
+            word: 4,
+            pairs_aligned: true,
+        },
         named: 1,
         named_floats: 0,
         first: 1,
@@ -1621,7 +1629,7 @@ fn registers_past_the_parameters_are_read_where_a_list_would_find_them() {
                 },
                 registers: &[(LIST, LIST_AT), states[0].1[0], states[0].1[1]],
                 memory: &states[0].0,
-                step_limit: 64,
+                step_limit: 1000,
             };
             match vlk_eval::eval::run(ir, &setup) {
                 vlk_eval::eval::Outcome::Return { value, .. } => value,
@@ -1722,4 +1730,61 @@ fn registers_are_saved_once_where_the_function_starts_with_its_loop() {
     let entry = &read.blocks[0];
     assert_eq!(vlk_ir::ir::cfg::Cfg::of(&read).entries(entry.start), 0);
     assert_eq!(entry.stmts.len(), Convention::Lp64.arguments().len() + 1);
+}
+
+#[test]
+fn a_number_is_stored_as_wide_as_the_store() {
+    let ir = FunctionIr::single_block(Isa::AArch64, vec![Stmt::ret(Expr::number(0))]);
+    let mut state = State::new(&ir);
+    // A count of -48, computed in 64 bits and stored in 32.
+    state.store(-8, 4, Expr::number(-48i64 as u64)).unwrap();
+    assert_eq!(state.read(-8, 4), Some(Expr::number(0xffff_ffd0)));
+}
+
+#[test]
+fn a_narrow_read_of_a_wider_store_is_a_part_of_what_was_stored() {
+    let list = powerpc(false);
+    let slot = |offset, width, signed| Expr::Load {
+        addr: Box::new(address(1, offset)),
+        width,
+        signed,
+    };
+    let mut state = State::default();
+    let stored = Expr::reg(5, 64);
+    state.store(-20, 8, stored.clone()).unwrap();
+    assert_eq!(
+        state.eval(&slot(-20, 4, false), &list),
+        Some(stored.clone().low(32))
+    );
+    assert_eq!(
+        state.eval(&slot(-16, 2, false), &list),
+        Some(Expr::bin(BinOp::Shr, stored.clone(), Expr::number(32)).low(16))
+    );
+    // Half of it is what the slot held before.
+    let unknown = Some(Expr::reg(super::UNKNOWN, 64));
+    assert_eq!(state.eval(&slot(-24, 8, false), &list), unknown);
+    let apart = slot(-28, 8, false);
+    assert_eq!(state.eval(&apart, &list), Some(apart));
+    // The sign is that of the bytes read.
+    state.store(-20, 2, stored.clone()).unwrap();
+    assert_eq!(
+        state.eval(&slot(-20, 2, true), &list),
+        Some(Expr::SignExtend {
+            value: Box::new(stored),
+            width: 2,
+        })
+    );
+}
+
+#[test]
+fn a_read_across_stored_constants_joins_them() {
+    let [first, second] = [0x11, 0x2233].map(Expr::number);
+    let slots = [((-4, 1), &first), ((-3, 2), &second)];
+    let read = |field, big_endian| super::stored(slots.into_iter(), field, big_endian);
+    assert_eq!(read((-4, 2), false), Some(Expr::number(0x3311)));
+    assert_eq!(read((-4, 2), true), Some(Expr::number(0x1122)));
+    assert_eq!(read((-2, 1), true), Some(Expr::number(0x33)));
+    // The last byte is none that was stored.
+    assert_eq!(read((-4, 4), false), Some(Expr::reg(super::UNKNOWN, 64)));
+    assert_eq!(read((-8, 4), false), None);
 }

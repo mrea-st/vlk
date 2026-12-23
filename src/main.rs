@@ -18,12 +18,25 @@ use vlk::service::{Binary, CacheLocation};
 
 /// Lets a closed pipe end the process quietly, as for other command-line
 /// tools, instead of failing the next write.
-#[cfg(unix)]
 fn exit_on_closed_pipe() {
+    #[cfg(unix)]
     // SAFETY: the default action is set; no handler of this process is involved.
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
+}
+
+/// Runs what may write to a solver, or answers more than one request: there a
+/// closed pipe is an error of the write alone.
+fn outliving_pipes<T>(work: impl FnOnce() -> T) -> T {
+    #[cfg(unix)]
+    // SAFETY: the signal is ignored; no handler of this process is involved.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+    }
+    let result = work();
+    exit_on_closed_pipe();
+    result
 }
 
 fn parse_address(text: &str) -> std::result::Result<u64, String> {
@@ -58,9 +71,12 @@ impl Drop for Opened {
 }
 
 fn open_binary(path: &Path, options: &vlk::service::OpenOptions) -> Result<Opened> {
-    let binary = Opened(std::mem::ManuallyDrop::new(Binary::open_with(
+    let mut binary = Opened(std::mem::ManuallyDrop::new(Binary::open_with(
         path, options,
     )?));
+    if let Some(note) = binary.take_note() {
+        eprintln!("{note}");
+    }
     if let Some(report) = &binary.image().packing {
         eprintln!(
             "unpacked {}{} using {}",
@@ -121,8 +137,20 @@ fn open_options(cli: &cli::Cli) -> vlk::service::OpenOptions {
     }
 }
 
+/// Work for one function stays on the thread that asks, which needs the stack the threads
+/// of a batch have.
 fn main() -> ExitCode {
-    #[cfg(unix)]
+    let deep = std::thread::Builder::new()
+        .name("main".to_owned())
+        .stack_size(vlk_base::parallel::STACK_BYTES)
+        .spawn(run);
+    match deep {
+        Ok(thread) => thread.join().unwrap_or(ExitCode::from(101)),
+        Err(_) => run(),
+    }
+}
+
+fn run() -> ExitCode {
     exit_on_closed_pipe();
     let cli = match cli::parse() {
         Ok(cli) => cli,
@@ -133,10 +161,14 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let options = open_options(&cli);
+    let mut opened = None;
     if let Some(destination) = &cli.save_unpacked {
         let saved = match cli.input.as_deref() {
-            Some(path) => open_binary(path, &options)
-                .and_then(|binary| binary.image().save_unpacked(destination)),
+            Some(path) => open_binary(path, &options).and_then(|binary| {
+                binary.image().save_unpacked(destination)?;
+                opened = Some(binary);
+                Ok(())
+            }),
             None => Err(Error::Packed(
                 "saving requires an input executable".to_owned(),
             )),
@@ -149,7 +181,7 @@ fn main() -> ExitCode {
     let (annotates, decode_strings) = (cli.annotates(), !cli.no_string_decoding);
     let result = cli
         .into_command()
-        .and_then(|command| cli::run(command, &options, decode_strings));
+        .and_then(|command| cli::run(command, &options, decode_strings, opened));
     match result {
         Ok(code) => return code,
         Err(Error::Project(detail)) => eprintln!("{}", json!(detail)),
@@ -170,32 +202,28 @@ fn decompile_functions(
 ) -> ExitCode {
     let mut status = ExitCode::SUCCESS;
     let failed = |addr: u64, error: &Error| eprintln!("error: function at 0x{addr:x}: {error}");
-    let code = if let &[addr] = addresses {
-        binary.decompile(addr, None).unwrap_or_else(|error| {
-            failed(addr, &error);
-            status = ExitCode::FAILURE;
-            String::new()
-        })
-    } else {
-        let results = match binary.decompile_program(addresses, None) {
-            Ok(results) => results,
-            Err(error) => {
-                for &addr in addresses {
-                    failed(addr, &error);
-                }
-                return ExitCode::FAILURE;
+    let results = match binary.decompile_many(addresses, None) {
+        Ok(results) => results,
+        Err(error) => {
+            for &addr in addresses {
+                failed(addr, &error);
             }
-        };
-        let mut units = Vec::with_capacity(results.len());
-        for (&addr, result) in std::iter::zip(addresses, results) {
-            match result {
-                Ok(unit) => units.push(unit),
-                Err(error) => {
-                    failed(addr, &error);
-                    status = ExitCode::FAILURE;
-                }
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut units = Vec::with_capacity(results.len());
+    for (&addr, result) in std::iter::zip(addresses, results) {
+        match result {
+            Ok(unit) => units.push(unit),
+            Err(error) => {
+                failed(addr, &error);
+                status = ExitCode::FAILURE;
             }
         }
+    }
+    let code = if units.is_empty() {
+        String::new()
+    } else {
         vlk::render::join(&units)
     };
     let addr = addresses.first().copied().unwrap_or(0);

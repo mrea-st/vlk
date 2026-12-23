@@ -68,10 +68,7 @@ pub(crate) fn read(image: &mut Image) {
         }
     }
     for (address, name) in functions {
-        if image
-            .section_at(address)
-            .is_some_and(|section| section.executable)
-        {
+        if image.is_code(address) {
             upsert(
                 &mut image.functions,
                 address,

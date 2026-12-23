@@ -3,6 +3,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
+use vlk_ir::ir::semantics::case;
 use vlk_ir::ir::{Block, Cond, Expr, Stmt, StmtKind, cfg};
 
 use super::run::{observable, same_kind};
@@ -363,19 +364,38 @@ impl Pairing {
             }
             (
                 Stmt {
-                    kind: StmtKind::Switch { cases, default, .. },
+                    kind:
+                        StmtKind::Switch {
+                            width,
+                            cases,
+                            default,
+                            ..
+                        },
                     ..
                 },
                 None,
             ) => {
-                // A way several numbers go, or all others, says nothing of the number.
-                let (number, (assigned, _)) = cases.iter().find_map(|&(number, target)| {
-                    let ways = cases.iter().map(|(_, way)| *way).chain(*default);
-                    (ways.filter(|way| *way == target).count() == 1)
-                        .then(|| Some((number, self.taken(target, left.clone())?)))
-                        .flatten()
-                })?;
-                new.stmts.extend(assigned);
+                let other = (0..=cases.len() as i64).find(|&number| {
+                    let held = case(number, *width);
+                    held == number as u64 && cases.iter().all(|(it, _)| case(*it, *width) != held)
+                });
+                let mut tried = BTreeSet::new();
+                let kept = self.replaced.len();
+                let mut found = Vec::new();
+                for (number, target) in cases.iter().copied().chain(other.zip(*default)) {
+                    if tried.insert(target)
+                        && let Some((_, same)) = self.taken(target, left.clone())
+                    {
+                        found.push((same, number, target));
+                    }
+                    self.undo(kept);
+                }
+                // As with a branch, the statements it still has as they were tell the way.
+                let &(most, number, target) = found.iter().max()?;
+                if found.iter().filter(|(same, ..)| *same == most).count() > 1 {
+                    return None;
+                }
+                new.stmts.extend(self.taken(target, left)?.0);
                 let mut switch = last.clone();
                 if let StmtKind::Switch { index, .. } = &mut switch.kind {
                     *index = Expr::number(number as u64);

@@ -24,6 +24,7 @@ fn mips() -> Rules {
         fixed: &[GP],
         frame: &[SP, FP],
         saved: &[],
+        stored_by_calls: None,
         folds: true,
         calls_through_registers: true,
     }
@@ -1111,4 +1112,12 @@ fn variadic_stack_arguments_follow_the_call_kind() {
         };
         assert_eq!(args.last(), Some(&wanted), "{kind:?}");
     }
+}
+
+/// A format of a program that is not in UTF-8 still tells its conversions.
+#[test]
+fn a_format_in_another_encoding_is_read() {
+    let image = Image::from_code(Isa::X86_64, 0x1000, b"caf\xe9 %d %s\0".to_vec());
+    let format = super::format_string(&image, 0x1000).expect("a format");
+    assert!(format.ends_with(" %d %s"), "{format}");
 }

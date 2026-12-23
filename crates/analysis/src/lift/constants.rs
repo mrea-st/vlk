@@ -1,10 +1,10 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::analysis::constant_data::table_entry;
+use crate::analysis::constant_data::fixed_load;
 use vlk_ir::ir::cfg::{Cfg, Forward, Place, forward, leaving};
 use vlk_ir::ir::semantics::{Constant, constant};
 use vlk_ir::ir::visit::low_word;
-use vlk_ir::ir::{Block, Call, Expr, Stmt, StmtKind};
+use vlk_ir::ir::{Block, Call, Expr, MachineAccess, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 
 pub(super) type Known = FxHashMap<u16, Constant>;
@@ -23,6 +23,9 @@ pub(super) struct Facts {
     /// one held on entry.
     written: FxHashSet<u16>,
     saves: FxHashMap<Slot, u16>,
+    /// The other `Rules::fixed` registers, with the offsets from a frame register at which
+    /// the function stores each.
+    stored: FxHashSet<(u16, u64)>,
 }
 
 impl Facts {
@@ -57,6 +60,7 @@ impl Facts {
         self.slots
             .retain(|slot, held| agree(held, other.slots.get(slot)));
         self.written.extend(&other.written);
+        self.stored.extend(&other.stored);
         self.saves
             .retain(|slot, register| other.saves.get(slot) == Some(register));
         for (register, offset) in &other.taken {
@@ -69,6 +73,7 @@ impl Facts {
 
     /// Adds what `kept` knows where nothing is known.
     fn supply(&mut self, kept: &Self) {
+        self.stored.extend(&kept.stored);
         for (register, value) in &kept.registers {
             self.registers.entry(*register).or_insert(*value);
         }
@@ -131,6 +136,9 @@ pub(super) struct Rules {
     /// saves: only a reload of what one held on entry keeps the value, as
     /// nothing after it reads the register.
     pub saved: &'static [u16],
+    /// Where, from the stack pointer, the code a call goes through may store the other
+    /// `fixed` registers for the function to reload.
+    pub stored_by_calls: Option<u64>,
     /// Whether what is known is written into the statements: a known value
     /// assigned as the constant, a load of a word the image fixes as the
     /// word.
@@ -154,7 +162,12 @@ pub(super) fn value(known: &Facts, expr: &Expr, image: &Image, rules: &Rules) ->
         expr,
         &|register| known.registers.get(&register).copied(),
         &|load| {
-            let Expr::Load { addr, width, .. } = load else {
+            let Expr::Load {
+                addr,
+                width,
+                signed,
+            } = load
+            else {
                 return None;
             };
             if !rules.folds || *width != vlk_arch::arch::pointer_bytes(image.isa) {
@@ -163,25 +176,55 @@ pub(super) fn value(known: &Facts, expr: &Expr, image: &Image, rules: &Rules) ->
             match slot(rules.frame, addr, image) {
                 Some(slot) => known.slots.get(&slot).copied(),
                 None => value(known, addr, image, rules)
-                    .and_then(|(address, _)| table_entry(image, address))
-                    .and_then(|entry| constant(&entry, &|_| None, &|_| None)),
+                    .and_then(|(address, _)| {
+                        fixed_load(image, &Expr::address(address), *width, *signed)
+                    })
+                    .and_then(|fixed| constant(&fixed, &|_| None, &|_| None)),
             }
         },
     )
 }
 
-/// Whether `read` loads what `register` held on entry.
+/// Whether `read` loads what `register` held before: on entry where the function may use
+/// it for anything else, or else where it was stored.
 fn restores(known: &Facts, register: u16, read: &Expr, image: &Image, rules: &Rules) -> bool {
-    matches!(low_word(read), Expr::Load { addr, width, .. }
-        if *width == vlk_arch::arch::pointer_bytes(image.isa)
-            && slot(rules.frame, addr, image)
-                .is_some_and(|slot| known.saves.get(&slot) == Some(&register)))
+    let Expr::Load { addr, width, .. } = low_word(read) else {
+        return false;
+    };
+    if *width != vlk_arch::arch::pointer_bytes(image.isa) {
+        return false;
+    }
+    slot(rules.frame, addr, image).is_some_and(|slot| {
+        if rules.saved.contains(&register) {
+            known.saves.get(&slot) == Some(&register)
+        } else {
+            known.stored.contains(&(register, slot.1)) || rules.stored_by_calls == Some(slot.1)
+        }
+    })
+}
+
+/// The register of `Rules::fixed` a statement stores in the frame, and the offset.
+fn stores_fixed(stmt: &Stmt, image: &Image, rules: &Rules) -> Option<(u16, u64)> {
+    let StmtKind::Store {
+        addr, value, width, ..
+    } = &stmt.kind
+    else {
+        return None;
+    };
+    let Expr::Reg { index, .. } = low_word(value) else {
+        return None;
+    };
+    (*width == vlk_arch::arch::pointer_bytes(image.isa) && rules.fixed.contains(index))
+        .then(|| slot(rules.frame, addr, image))
+        .flatten()
+        .map(|(_, offset)| (*index, offset))
 }
 
 /// A call keeps known what its convention or callee's summary says it does not change.
 /// Under rules that fold, a word stored to a frame slot is known until something may
 /// write the slot.
 pub(super) fn apply(known: &mut Facts, stmt: &Stmt, image: &Image, rules: &Rules) {
+    known.stored.extend(stores_fixed(stmt, image, rules));
     match stmt {
         Stmt {
             kind: StmtKind::Assign {
@@ -189,10 +232,8 @@ pub(super) fn apply(known: &mut Facts, stmt: &Stmt, image: &Image, rules: &Rules
             },
             ..
         } if rules.fixed.contains(&dest.index)
-            && frame_load(rules.frame, read)
             && value(known, read, image, rules).is_none()
-            && (!rules.saved.contains(&dest.index)
-                || restores(known, dest.index, read, image, rules)) => {}
+            && restores(known, dest.index, read, image, rules) => {}
         Stmt {
             kind:
                 StmtKind::Assign {
@@ -295,6 +336,14 @@ pub(super) fn apply(known: &mut Facts, stmt: &Stmt, image: &Image, rules: &Rules
             vlk_ir::ir::visit::for_each_write(stmt, |register| {
                 known.registers.remove(&register);
             });
+            let writes = match (&stmt.kind, stmt.machine_access()) {
+                (StmtKind::Unsupported { .. }, _) | (_, MachineAccess::Unknown) => true,
+                (_, MachineAccess::Known(accessed)) => accessed.writes,
+                (_, MachineAccess::None) => false,
+            };
+            if writes {
+                known.forget_taken();
+            }
         }
     }
 }
@@ -336,7 +385,9 @@ fn solve(
     let mut analysis = Solve { image, rules, kept };
     let starts = blocks.iter().enumerate().filter_map(|(index, block)| {
         if index == 0 {
-            Some((index, Facts::of(&rules.at_entry)))
+            let mut entered = Facts::of(&rules.at_entry);
+            entered.stored.clone_from(&kept.stored);
+            Some((index, entered))
         } else {
             extra_targets
                 .contains(&block.start)
@@ -352,9 +403,8 @@ fn solve(
 }
 
 /// A register that keeps one value through the function, where the blocks setting it
-/// agree, has it in every block, including jump-table cases and unreachable blocks. One
-/// the convention does not give on entry needs every block that runs and writes it to
-/// leave it known: a callee-saved register may hold a variable instead.
+/// agree, has it in every block, including jump-table cases and unreachable blocks. Every
+/// block that runs and writes it has to leave it known: it may hold a variable instead.
 pub(super) fn entries(
     image: &Image,
     blocks: &[Block],
@@ -362,26 +412,32 @@ pub(super) fn entries(
     rules: &Rules,
 ) -> FxHashMap<u64, Facts> {
     let mut kept = Facts::inside(rules);
+    kept.stored = blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .filter_map(|stmt| stores_fixed(stmt, image, rules))
+        .collect();
     let (begins, ends) = solve(image, blocks, extra_targets, rules, &kept);
     for register in rules.fixed {
         let mut values = ends
             .iter()
             .flatten()
             .filter_map(|known| known.registers.get(register));
-        let left_unknown = !rules.at_entry.contains_key(register)
-            && blocks.iter().zip(&ends).any(|(block, end)| {
-                end.as_ref()
-                    .is_some_and(|known| !known.registers.contains_key(register))
-                    && block
-                        .stmts
-                        .iter()
-                        .any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, *register))
-            });
+        let left_unknown = blocks.iter().zip(&ends).any(|(block, end)| {
+            end.as_ref()
+                .is_some_and(|known| !known.registers.contains_key(register))
+                && block
+                    .stmts
+                    .iter()
+                    .any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, *register))
+        });
         if !left_unknown
             && let Some(first) = values.next()
-            && values.all(|value| value.0 == first.0)
+            && let Some(joined) = values.try_fold(*first, |(value, origin), (other, from)| {
+                (value == *other).then(|| (value, origin.either(*from)))
+            })
         {
-            kept.registers.insert(*register, *first);
+            kept.registers.insert(*register, joined);
         }
     }
     // A word the first block stores in the frame stays there where no

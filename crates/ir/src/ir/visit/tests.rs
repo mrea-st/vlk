@@ -213,4 +213,38 @@ fn a_replaced_register_gives_the_bits_it_was_read_at() {
     );
     assert_eq!(read(&Expr::number(0x1_0000_0002), 32), Expr::number(2));
     assert_eq!(read(&Expr::reg(2, 64), 32), Expr::reg(2, 32));
+    // The sum of two words may carry out of one.
+    let sum = Expr::bin(BinOp::Add, Expr::reg(2, 32), Expr::reg(3, 32));
+    assert_eq!(read(&sum, 64), sum);
+    assert_eq!(
+        read(&sum, 32),
+        Expr::bin(BinOp::And, sum, Expr::number(0xffff_ffff))
+    );
+}
+
+#[test]
+fn a_division_by_a_known_number_faults_only_where_its_quotient_may_not_fit() {
+    let by = |op, divisor| Expr::bin(op, Expr::reg(0, 64), divisor);
+    for (value, expected) in [
+        (by(BinOp::DivU, Expr::reg(1, 64)), true),
+        (by(BinOp::DivU, Expr::number(0)), true),
+        (by(BinOp::DivU, Expr::number(10)), false),
+        (by(BinOp::ModU, Expr::number(u64::MAX)), false),
+        (by(BinOp::DivS, Expr::number(10)), false),
+        (by(BinOp::DivS, Expr::number(u64::MAX)), true),
+    ] {
+        assert_eq!(faults(&value), expected, "{value:?}");
+    }
+}
+
+#[test]
+fn the_halves_of_a_value_are_found_in_either_order() {
+    use super::super::{BinOp, Expr};
+    let [low, high] = [1, 2].map(|register| Expr::reg(register, 32));
+    let shifted = Expr::bin(BinOp::Shl, high.clone(), Expr::number(32));
+    for (first, second) in [(&low, &shifted), (&shifted, &low)] {
+        let joined = Expr::unfolded(BinOp::Or, first.clone(), second.clone());
+        assert_eq!(super::halves(&joined), Some((&low, &high)));
+    }
+    assert_eq!(super::halves(&shifted), None);
 }

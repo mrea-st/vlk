@@ -117,7 +117,7 @@ fn multidimensional_arrays_follow_c_dimension_order() {
         json!([[[1, 2, 3], [4, 5, 6]]])
     );
     assert!(read(&image, 0, "u8[3]broken[2]", 1, None).is_err());
-    assert!(read(&image, 0, "char", 1, None).is_err());
+    assert!(read(&image, 0, "missing", 1, None).is_err());
     assert!(
         read(
             &image,
@@ -159,4 +159,39 @@ fn negative_integer_patterns_and_zero_initialized_sections_are_bounded() {
     image.sections[0].size = u64::MAX - 0x1000;
     assert!(search(&image, "??", &Search::default(), None).is_err());
     assert!(read(&image, 0x1000, "u64", u64::MAX, None).is_err());
+}
+
+#[test]
+fn integers_are_read_by_each_name_c_gives_them() {
+    let read = |format, name: &str| {
+        let mut image = image();
+        image.format = format;
+        read(&image, 0x1000, name, 1, None).map(|read| read["values"][0].clone())
+    };
+    let elf = |name| read(vlk_base::target::Format::Elf, name).unwrap();
+    for (name, value) in [
+        ("char", json!(0x48)),
+        ("_Bool", json!(0x48)),
+        ("const volatile short", json!(-0x74b8)),
+        ("short unsigned int", json!(0x8b48)),
+        ("long long unsigned int", json!("0x7fff800024318b48")),
+        ("long", json!("9223231299973647176")),
+        ("char[2]", json!([0x48, -0x75])),
+    ] {
+        assert_eq!(elf(name), value, "{name}");
+    }
+    let mut arm = image();
+    arm.isa = Isa::AArch64;
+    for (format, value) in [
+        (vlk_base::target::Format::Elf, 0x8b),
+        (vlk_base::target::Format::MachO, -0x75),
+    ] {
+        arm.format = format;
+        let read = super::read(&arm, 0x1001, "char", 1, None).unwrap();
+        assert_eq!(read["values"], json!([value]), "{format:?}");
+    }
+    // On Windows it has 32 bits.
+    let long = read(vlk_base::target::Format::Pe, "long").unwrap();
+    assert_eq!(long, json!(0x2431_8b48));
+    assert!(read(vlk_base::target::Format::Elf, "missing").is_err());
 }

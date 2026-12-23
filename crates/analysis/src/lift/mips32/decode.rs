@@ -1,6 +1,6 @@
 //! Decoding of the MIPS32 and MIPS64 integer and floating-point
 //! instructions of releases 2 and 6. Every instruction is one word; the
-//! other coprocessors' instructions decode as `Other`, which the lifter does
+//! other coprocessors' instructions decode as `Unknown`, which the lifter does
 //! not model. The doubleword instructions decode only for MIPS64.
 
 mod release6;

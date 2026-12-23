@@ -179,7 +179,8 @@ static uint64_t vlk_double_bits(double value) {
 
 /// Reads `c|r <function> <count> <arguments in hex>...` lines: `c` prints the arguments
 /// as the parameters' types hold them, extended to 64 bits; `r` calls the function and
-/// prints its result and the calls it makes, a trap, another signal, or a timeout. `r`
+/// prints its result or a trap, both with the calls made before, another signal, or a
+/// timeout. `r`
 /// also takes the trial's seed.
 pub const DRIVER: &str = r#"
 static sigjmp_buf vlk_jump;
@@ -225,7 +226,7 @@ int main(void) {
         } else {
             vlk_timer(0);
             if (sig == SIGILL || sig == SIGTRAP) {
-                printf("trap\n");
+                printf("trap%s\n", vlk_notes);
             } else if (sig == SIGALRM) {
                 printf("timeout\n");
             } else {
@@ -239,8 +240,8 @@ int main(void) {
 "#;
 
 /// The region, and any page the code faults on, holds
-/// the bytes the interpreter's memory holds for the seed; a run also prints a checksum of
-/// the region.
+/// the bytes the interpreter's memory holds for the seed; a result and a trap also print a
+/// checksum of the region and of what changed outside it.
 pub const MEMORY_DRIVER: &str = r#"
 #include <sys/mman.h>
 #include <unistd.h>
@@ -253,6 +254,25 @@ static void vlk_fill(uintptr_t start, uint64_t size) {
     for (uint64_t i = 0; i < size; i++) {
         ((volatile uint8_t *)start)[i] = (uint8_t)vlk_hash(vlk_seed, start + i);
     }
+}
+static uint64_t vlk_checksum(void) {
+    static uint8_t left[1 << 16];
+    uint64_t sum = 0xcbf29ce484222325ULL;
+    for (uint64_t i = 0; i < REGION_BYTES; i++) {
+        sum = (sum ^ ((volatile uint8_t *)REGION_START)[i]) * 0x100000001b3ULL;
+    }
+    for (int k = 0; k < vlk_page_count; k++) {
+        uintptr_t page = vlk_pages[k];
+        __builtin_memcpy(left, (void *)page, vlk_page_size);
+        vlk_fill(page, vlk_page_size);
+        vlk_fixture_overlay(page, vlk_page_size);
+        for (long i = 0; i < vlk_page_size; i++) {
+            if (left[i] != ((volatile uint8_t *)page)[i]) {
+                sum += vlk_hash(left[i], page + i);
+            }
+        }
+    }
+    return sum;
 }
 static void vlk_signal(int sig) { siglongjmp(vlk_jump, sig); }
 static void vlk_fault(int sig, siginfo_t *info, void *context) {
@@ -335,17 +355,13 @@ int main(void) {
             vlk_timer(200000);
             uint64_t r = vlk_call(k, a);
             vlk_timer(0);
-            uint64_t sum = 0xcbf29ce484222325ULL;
-            for (uint64_t i = 0; i < REGION_BYTES; i++) {
-                sum = (sum ^ ((volatile uint8_t *)REGION_START)[i]) * 0x100000001b3ULL;
-            }
-            printf("v %" PRIx64 " %" PRIx64 "%s\n", r, sum, vlk_notes);
+            printf("v %" PRIx64 " %" PRIx64 "%s\n", r, vlk_checksum(), vlk_notes);
         } else {
             vlk_timer(0);
             if (vlk_unreachable) {
                 printf("unreachable\n");
             } else if (sig == SIGILL || sig == SIGTRAP) {
-                printf("trap\n");
+                printf("trap %" PRIx64 "%s\n", vlk_checksum(), vlk_notes);
             } else if (sig == SIGVTALRM) {
                 printf("timeout\n");
             } else {
@@ -890,7 +906,7 @@ fn float_input(precision: Precision, trial: u64, position: u64) -> u64 {
 /// keeps as a call: a quick test that spares analyzing most runtime code.
 /// Go's call to grow the stack is not counted, as analysis drops it.
 pub fn calls(program: &vlk::program::Program, function: &vlk::loader::Function) -> bool {
-    let size = function.size.unwrap_or(vlk::analysis::UNKNOWN_SIZE);
+    let size = vlk::analysis::size_of(program.image(), function);
     let Ok(blocks) = vlk::lift::lift(program, function.addr, size, &Default::default()) else {
         return false;
     };
@@ -1103,9 +1119,11 @@ pub struct Findings {
 
 #[derive(Clone, PartialEq)]
 pub enum ExecutionOutcome {
-    /// The result, the region's checksum after the run in the memory pass,
+    /// The result, the checksum of memory after the run in the memory pass,
     /// and the calls.
     Value(u64, Option<u64>, Vec<Called>),
+    /// The checksum and the calls up to the trap.
+    Trap(Option<u64>, Vec<Called>),
     Other(String),
 }
 
@@ -1380,7 +1398,9 @@ pub fn check_batch(
             ExpectedOutcome::Return { value } => {
                 describe_value(value & mask(candidate), run.checksum, &run.calls)
             }
-            ExpectedOutcome::Trap => "a trap".to_owned(),
+            ExpectedOutcome::Trap => {
+                format!("a trap{}", describe_effects(run.checksum, &run.calls))
+            }
         };
         result.lines.push(format!(
             "{}: trial {} ({}): pseudo-C gives {}, IR gives {wanted} ({})",
@@ -1746,8 +1766,8 @@ pub fn interpretations(
                 continue;
             }
         };
-        let checksum =
-            (mode == Mode::Memory).then(|| region_checksum(&outcome, trial, candidate.ir.isa));
+        let checksum = (mode == Mode::Memory)
+            .then(|| memory_checksum(fixture, candidate, trial, arguments, &outcome));
         let outcome = match outcome {
             Outcome::Return { value, .. } => ExpectedOutcome::Return { value },
             Outcome::Trap { .. } => ExpectedOutcome::Trap,
@@ -1885,6 +1905,12 @@ fn interpret_noting(
         if let Outcome::Return { memory, .. } | Outcome::Trap { memory, .. } = &mut outcome {
             memory.retain(|address, byte| region.byte(*address) != Some(*byte));
         }
+        if let Outcome::Return { value, .. } = &mut outcome
+            && ir.ret_type.precision() == Some(Precision::Single)
+            && ir.held_result() == Some(Precision::Double)
+        {
+            *value = u64::from((f64::from_bits(*value) as f32).to_bits());
+        }
         (outcome, noted)
     };
     let (outcome, noted) = run(&setup);
@@ -1963,7 +1989,9 @@ pub fn agrees(ran: &ExecutionOutcome, run: &Expected, candidate: &Candidate) -> 
                 && *sum == run.checksum
                 && calls::same(calls, &run.calls)
         }
-        (ExecutionOutcome::Other(text), ExpectedOutcome::Trap) => text == "trap",
+        (ExecutionOutcome::Trap(sum, calls), ExpectedOutcome::Trap) => {
+            *sum == run.checksum && calls::same(calls, &run.calls)
+        }
         _ => false,
     }
 }
@@ -1980,7 +2008,11 @@ fn same_float(a: u64, b: u64, bits: u32) -> bool {
 }
 
 fn describe_value(value: u64, checksum: Option<u64>, calls: &[Called]) -> String {
-    let mut text = format!("0x{value:x}");
+    format!("0x{value:x}{}", describe_effects(checksum, calls))
+}
+
+fn describe_effects(checksum: Option<u64>, calls: &[Called]) -> String {
+    let mut text = String::new();
     if let Some(sum) = checksum {
         write!(text, " and memory {sum:x}").expect("writing to a String");
     }
@@ -1993,38 +2025,81 @@ fn describe_value(value: u64, checksum: Option<u64>, calls: &[Called]) -> String
 pub fn describe(ran: &ExecutionOutcome, mask: u64) -> String {
     match ran {
         ExecutionOutcome::Value(value, sum, calls) => describe_value(value & mask, *sum, calls),
+        ExecutionOutcome::Trap(sum, calls) => format!("a trap{}", describe_effects(*sum, calls)),
         ExecutionOutcome::Other(text) => text.clone(),
     }
 }
 
 pub fn parse_execution_outcome(line: &str) -> ExecutionOutcome {
-    match line.strip_prefix("v ") {
-        Some(words) => {
-            let mut words = words.split_whitespace().peekable();
-            let hex = |word: &str| u64::from_str_radix(word, 16).expect("a hex value");
-            let value = hex(words.next().expect("a value"));
-            let sum = words.next_if(|word| !word.starts_with('@')).map(hex);
-            ExecutionOutcome::Value(value, sum, calls::parse(words))
-        }
-        None => ExecutionOutcome::Other(line.to_owned()),
+    let mut words = line.split_whitespace().peekable();
+    let hex = |word: &str| u64::from_str_radix(word, 16).expect("a hex value");
+    let kind = words.next();
+    let value = match kind {
+        Some("v") => hex(words.next().expect("a value")),
+        Some("trap") => 0,
+        _ => return ExecutionOutcome::Other(line.to_owned()),
+    };
+    let sum = words.next_if(|word| !word.starts_with('@')).map(hex);
+    let calls = calls::parse(words);
+    if kind == Some("trap") {
+        ExecutionOutcome::Trap(sum, calls)
+    } else {
+        ExecutionOutcome::Value(value, sum, calls)
     }
 }
 
-/// The checksum the driver prints of the region after a run: FNV-1a over
-/// its bytes, as the run leaves them.
-pub fn region_checksum(outcome: &Outcome, trial: u64, isa: Isa) -> u64 {
-    let region = region_start(isa);
+/// The checksum the driver prints after a run: FNV-1a over the bytes of the region, and a
+/// hash of each byte outside it that is not what the run found there.
+fn memory_checksum(
+    fixture: &Fixture,
+    candidate: &Candidate,
+    trial: u64,
+    arguments: &[u64],
+    outcome: &Outcome,
+) -> u64 {
+    let start = region_start(candidate.ir.isa);
+    let region = start..start + REGION_SIZE;
     let memory = match outcome {
         Outcome::Return { memory, .. } | Outcome::Trap { memory, .. } => memory,
         Outcome::Unknown(_) => return 0,
     };
-    (region..region + REGION_SIZE).fold(0xcbf2_9ce4_8422_2325, |sum, addr| {
-        let byte = memory
-            .get(&addr)
-            .copied()
-            .unwrap_or(eval::hash(trial, addr) as u8);
-        (sum ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
-    })
+    let sum = region
+        .clone()
+        .fold(0xcbf2_9ce4_8422_2325, |sum: u64, addr| {
+            let byte = memory
+                .get(&addr)
+                .copied()
+                .unwrap_or(eval::hash(trial, addr) as u8);
+            (sum ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+        });
+    let bytes = |words: Vec<(u64, u64)>| -> BTreeMap<u64, u8> {
+        words
+            .into_iter()
+            .flat_map(|(addr, value)| (addr..).zip(value.to_le_bytes()))
+            .collect()
+    };
+    let mut words = fixture.initial_memory.clone();
+    words.extend(table_words(&candidate.ir));
+    let initial = bytes(words);
+    // The callee's own objects, which the printed code keeps where the compiler puts them.
+    let objects = bytes(
+        candidate
+            .marshalling
+            .as_ref()
+            .map_or_else(Vec::new, |call| {
+                aggregate_state(candidate.ir.isa, call, arguments, trial).1
+            }),
+    );
+    memory
+        .iter()
+        .filter(|(addr, _)| !region.contains(addr) && !objects.contains_key(addr))
+        .filter(|(addr, byte)| {
+            let before = initial.get(addr).copied();
+            **byte != before.unwrap_or(eval::hash(trial, **addr) as u8)
+        })
+        .fold(sum, |sum, (addr, byte)| {
+            sum.wrapping_add(eval::hash(u64::from(*byte), *addr))
+        })
 }
 
 pub fn request_run(index: usize, seed: u64, arguments: &[u64]) -> String {

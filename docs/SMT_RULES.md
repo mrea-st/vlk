@@ -245,7 +245,9 @@ a time, the application is checked as a whole:
   register then holds any value there, so nothing on that side may read it; and one may name its arguments where the other reads the
   convention's argument registers, when they all travel in registers one each: each named argument
   is compared with the register the other call reads it from, and every other register the
-  original's call reads is compared as it is. Both sides make one call: a pass may name a register
+  original's call reads is compared as it is. The stack pointer the callee is entered with is
+  compared too, less how far down each call records it was made; where the walk does not relate
+  the two sides' stack pointers, a difference is reported as unsure. Both sides make one call: a pass may name a register
   anew, as the one a call goes through, without changing what the callee reads.
 - A call in a code range a landing pad covers may throw there instead of returning, on both sides
   alike. The landing pad then starts with no output of the call written, every register the call
@@ -434,13 +436,18 @@ a time, the application is checked as a whole:
   value on both sides. Where the rewritten side has an undefined value in place of an expression
   of the original, the check accepts it only when that expression is itself an undefined value or
   a register a call left without a value: one computed from them, such as the low bit of one, does
-  not reach every value. A register is without a value in a block only when every way there
+  not reach every value. Two undefined values are not taken as one that the original reads twice
+  in a block. A register is without a value in a block only when every way there
   leaves it so, the ways by which calls unwind into landing pads included.
-- No code may rely on an undefined value. Bits that may be undefined in the original are tracked
-  per register. Where the function hands a value on, as a returned value, a call argument or a
-  register a call reads, the rewritten value may differ in those bits; branches, addresses, stored
-  values and switch indexes are still compared whole. No bit of a register is undefined where
-  the function starts.
+- No code may rely on an undefined value. Bits that the original may hold any value in are
+  tracked per register. An operation passes them on where its result still reaches every value:
+  bit by bit through `and`, `or` and `xor`, from the lowest one up through sums and products, and
+  those of the arm a selection takes. A bit that only follows from undefined ones, such as a copy
+  of a sign, is not among them, and neither is the result of any other operation. Where the
+  function hands a value on, as a returned value, a call argument or a register a call reads, the
+  rewritten value may differ in those bits, each place apart from the others, which is recorded as
+  an assumption; branches, addresses, stored values and switch indexes are still compared whole.
+  No bit of a register is undefined where the function starts.
 - An operation without an SMT model is one unknown function of its arguments, the same on both
   sides, in an assignment and in what a store, branch, switch, return or call takes alike.
   A division of a double-width dividend is the narrow division where the high half only extends
@@ -517,6 +524,8 @@ The whole-function check assumes the following:
   nothing there afterwards: the 32 bytes past the return address on Windows x64, the first 16 of
   the caller's frame under MIPS O32, and for a function of Go's register convention the bytes its
   function data gives. A store there may be removed as one to the function's own frame may.
+- The area of a function's stack arguments is its own. Where the function hands out no address of
+  its frame, a store of the original through an address from elsewhere reaches none of those bytes.
 - No address the function computes from its frame or hands out reaches a callee-save slot, so a
   save and its reload may be removed from a frame whose addresses escape. The ways calls
   unwind are followed too: a landing pad that reads the slot other than to reload the register
@@ -617,11 +626,20 @@ applications that take each.
 - Each register the function's ABI has it keep, and the stack pointer, unless the function as
   it was lifted gives it back as it entered: a walk follows each through moves, constant offsets,
   a rounding of the stack pointer and slots of the frame. One the walk loses is compared too, and
-  a difference in it is reported as unsure. The list is the checker's own, written from the ABI
+  a difference in it is reported as unsure. Where the function takes the stack pointer from memory
+  or from a register a call wrote, as when it comes back from another stack, a return is taken to go
+  back to the function's own caller, which tells where the stack pointer then points.
+  The list is the checker's own, written from the ABI
   documents, and not what the passes take a call to leave alone. The global and thread pointers and
   Go's xmm15, which hold one value throughout an image, are not compared.
 - Each further result register of the convention that a caller in the binary reads after a call and
   the original's return does not name.
+
+An exception return hands every register to the code it goes back to. The printed handler ends in a
+call that does not return and has no attribute that makes a compiler save and restore registers, so
+no rule says which of them the two sides must agree in. None is compared, and a proof of such a
+function is counted with the assumption that the code gone back to finds them as the original leaves
+them.
 
 What the callers read is found in every function of the fixture as it was lifted, before any
 application is checked as a whole.
@@ -632,7 +650,10 @@ Two reads of one place with no store or call between them give one value in the 
 the memory is volatile or another thread writes it, the second read may give a value the original
 never saw. So an application is also refuted where a path of the rewritten side loads from outside
 the frame more often than the same path of the original. Loads from constant addresses in constant
-data do not count, and a load split into adjoining parts counts once.
+data do not count, and a load split into adjoining parts counts once. The same is asked of the
+loads that read a byte again that the path has read before, each side naming a place by how its
+address is computed. Two addresses computed in different ways may still be one, so a path with
+more of these is reported as unsure.
 
 ### What is not checked, and the results
 
@@ -644,7 +665,7 @@ A refutation the check may also give of a right rewrite is counted apart as unsu
 reason: the frame is private by the passes' analysis alone, the original hands on an undefined
 value in a statement other than an assignment, a callee of unknown arguments may read the slot
 that differs, a load that is added may be from the frame, or the walk loses a register at a
-return.
+return or the stack pointer at a call.
 
 The test fails when an application is not proved, when a fixture does not open or a function of it
 does not decompile, and when a pass has more unsure, undecided or unchecked applications than

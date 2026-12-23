@@ -3,6 +3,10 @@ use rustc_hash::FxHashMap;
 
 use crate::loader::{Image, NameSource, dwarf, relocate, symbols};
 
+/// Codes the DWARF committee has added since version 5.
+const DW_LANG_C_PLUS_PLUS_23: gimli::DwLang = gimli::DwLang(0x003a);
+pub(super) const DW_LANG_C23: gimli::DwLang = gimli::DwLang(0x003e);
+
 /// The source language of a piece of code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Language {
@@ -34,19 +38,21 @@ impl Language {
         )
     }
 
-    fn from_dwarf(language: gimli::DwLang) -> Language {
+    pub(super) fn from_dwarf(language: gimli::DwLang) -> Language {
         match language {
             gimli::DW_LANG_C89
             | gimli::DW_LANG_C
             | gimli::DW_LANG_C99
             | gimli::DW_LANG_C11
-            | gimli::DW_LANG_C17 => Language::C,
+            | gimli::DW_LANG_C17
+            | DW_LANG_C23 => Language::C,
             gimli::DW_LANG_C_plus_plus
             | gimli::DW_LANG_C_plus_plus_03
             | gimli::DW_LANG_C_plus_plus_11
             | gimli::DW_LANG_C_plus_plus_14
             | gimli::DW_LANG_C_plus_plus_17
-            | gimli::DW_LANG_C_plus_plus_20 => Language::Cpp,
+            | gimli::DW_LANG_C_plus_plus_20
+            | DW_LANG_C_PLUS_PLUS_23 => Language::Cpp,
             gimli::DW_LANG_ObjC => Language::ObjC,
             gimli::DW_LANG_ObjC_plus_plus => Language::ObjCpp,
             gimli::DW_LANG_Rust => Language::Rust,

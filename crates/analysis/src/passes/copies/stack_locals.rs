@@ -8,6 +8,8 @@ use vlk_ir::ir::visit::{collect_reads, statement_reads_register, statement_write
 use vlk_ir::ir::{Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
 use vlk_types::types::CType;
 
+use crate::passes::memory::Moves;
+
 /// Uses an integer stack variable in place of the register copied into it,
 /// only when every read sees the same complete value in the slot. The
 /// registers in `declared` stay: the printed declarations give their values.
@@ -53,6 +55,7 @@ fn unchecked(ir: &mut FunctionIr, declared: &FxHashSet<u16>) -> bool {
     if !crate::passes::memory::fixed_private_frame(ir, sp) || ir.blocks.iter().any(opaque) {
         return false;
     }
+    let moves = Moves::of(ir);
     let locals = locals(ir, sp, declared);
     if locals.is_empty() {
         return false;
@@ -108,7 +111,7 @@ fn unchecked(ir: &mut FunctionIr, declared: &FxHashSet<u16>) -> bool {
     for (number, local) in locals.iter().enumerate() {
         if !differs.contains(&number)
             && !moved.contains(&local.dest.index)
-            && fold(ir, local, &readers[number], sp)
+            && fold(ir, local, &readers[number], &moves)
         {
             gone.insert(local.set);
             if let StmtKind::Store { value, .. } = &at(ir, local.store).kind {
@@ -126,7 +129,7 @@ fn at(ir: &FunctionIr, place: Place) -> &Stmt {
 
 /// Stores the value of `local` where its register was stored, and loads it in `readers`.
 /// Changes nothing where a statement cannot take the one or the other.
-fn fold(ir: &mut FunctionIr, local: &Local, readers: &[Place], sp: u16) -> bool {
+fn fold(ir: &mut FunctionIr, local: &Local, readers: &[Place], moves: &Moves) -> bool {
     let StmtKind::Assign { value, .. } = &at(ir, local.set).kind else {
         return false;
     };
@@ -135,7 +138,7 @@ fn fold(ir: &mut FunctionIr, local: &Local, readers: &[Place], sp: u16) -> bool 
     collect_reads(&value, &mut sources);
     let between = &ir.blocks[local.set.block].stmts[local.set.position + 1..local.store.position];
     if between.iter().any(|stmt| {
-        !super::moves_past(&value, stmt, sp, true)
+        !moves.past(&value, stmt)
             || sources
                 .iter()
                 .any(|source| statement_writes_register(stmt, *source))

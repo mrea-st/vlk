@@ -25,6 +25,7 @@ fn rules() -> Rules {
         fixed: &[GP, S1],
         frame: &[SP, FP],
         saved: &[S1],
+        stored_by_calls: None,
         folds: true,
         calls_through_registers: true,
     }
@@ -59,6 +60,7 @@ fn follow(stmts: &[Stmt]) -> Facts {
 fn straight_line_code_keeps_the_values_it_can_prove() {
     let program = vlk_program::program::Program::new(image());
     let call = || bare(CallKind::Invoke, &program, Some(0x2000));
+    let signed = |op, by| Expr::op(op, 32, Expr::reg(1, 32), by);
     for (name, stmts, expected) in [
         (
             "an assignment makes its register known or unknown",
@@ -68,6 +70,20 @@ fn straight_line_code_keeps_the_values_it_can_prove() {
                 assign(1, load(Expr::reg(5, 64))),
             ],
             &[(2, Some(0x48)), (1, None), (T9, Some(START))][..],
+        ),
+        (
+            "a shift or a division of a word reads the sign of the word",
+            vec![
+                assign(1, Expr::number(0x8000_0000)),
+                assign(2, signed(BinOp::Sar, Expr::number(3))),
+                assign(3, signed(BinOp::DivS, Expr::number(4))),
+                assign(4, signed(BinOp::ModS, Expr::number(3))),
+            ],
+            &[
+                (2, Some(0xf000_0000)),
+                (3, Some(0xe000_0000)),
+                (4, Some(0xffff_fffe)),
+            ],
         ),
         (
             "a word stored in the frame is read back",
@@ -169,8 +185,21 @@ fn straight_line_code_keeps_the_values_it_can_prove() {
             &[(3, Some(7)), (4, None)],
         ),
         (
+            "so may an instruction that is not lifted",
+            vec![
+                store(slot(16), Expr::number(7)),
+                store(slot(32), Expr::number(8)),
+                assign(2, slot(24)),
+                Stmt::unsupported("frob"),
+                assign(3, load(slot(16))),
+                assign(4, load(slot(32))),
+            ],
+            &[(4, None)],
+        ),
+        (
             "a register read back from the frame holds what is there",
             vec![
+                store(slot(20), Expr::reg(GP, 64)),
                 assign(GP, Expr::number(0x40)),
                 assign(S0, Expr::number(0x41)),
                 assign(GP, load(slot(20))),
@@ -372,6 +401,34 @@ fn a_fixed_register_a_block_changes_unknowably_is_not_kept() {
                 .is_none_or(|known| !known.registers.contains_key(&GP)),
             "{start:x}"
         );
+    }
+}
+
+/// Code that needs no gp uses the register for other values.
+#[test]
+fn a_fixed_register_loaded_from_where_it_was_not_stored_is_a_variable() {
+    let image = image();
+    let mut rules = rules();
+    rules.at_entry.insert(GP, (0x5a_4c90, Origin::Address));
+    let blocks = |saved| {
+        let first = if saved {
+            vec![store(slot(16), Expr::reg(GP, 64))]
+        } else {
+            Vec::new()
+        };
+        let reload = Expr::bin(BinOp::Add, Expr::reg(FP, 64), Expr::number(16));
+        vec![
+            block(0x1000, first),
+            block(0x1010, vec![assign(GP, load(reload))]),
+            block(0x1020, Vec::new()),
+        ]
+    };
+    for saved in [false, true] {
+        let begins = entries(&image, &blocks(saved), &FxHashSet::default(), &rules);
+        let held = begins
+            .get(&0x1020)
+            .and_then(|known| known.registers.get(&GP));
+        assert_eq!(held.is_some(), saved);
     }
 }
 

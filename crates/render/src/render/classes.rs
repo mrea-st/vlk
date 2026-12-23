@@ -47,7 +47,7 @@ pub fn comments(ir: &FunctionIr, image: &Image) -> String {
         }
         for class in image.classes() {
             if class.vtables.iter().any(|table| table.address == *address) {
-                let name = class.name.replace("*/", "* /");
+                let name = vlk_base::text::in_comment(&class.name);
                 let _ = writeln!(
                     output,
                     "/* C++ object initialization or destruction: {name} vtable at {address:#x}. */"

@@ -321,7 +321,7 @@ pub(crate) fn features(
     source
         .similarity_index(deadline)?
         .features(addr)
-        .ok_or(Error::NoFunctionAt(addr))
+        .ok_or(Error::NotCompared(addr))
 }
 
 /// Searches another binary using the source function's indexed features.

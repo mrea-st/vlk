@@ -152,9 +152,6 @@ fn pointers_convert_without_a_cast_where_c_lets_them() {
         (named("short unsigned int"), integer(2, false)),
         (integer(1, false), named("unsigned char")),
         (pointer(named("unsigned int")), pointer(integer(4, false))),
-        // They differ only in sign.
-        (integer(8, true), integer(8, false)),
-        (integer(1, false), integer(1, true)),
         (integer(1, false), CType::Void),
         (pointer(integer(1, false)), CType::Void),
         (named("const void"), named("const uint8_t")),
@@ -173,6 +170,8 @@ fn pointers_convert_without_a_cast_where_c_lets_them() {
         // `long` and `long long` are types of their own, as `char` is.
         (named("long unsigned int"), integer(8, false)),
         (named("char"), integer(1, true)),
+        (integer(8, true), integer(8, false)),
+        (integer(1, false), integer(1, true)),
         (named("const unsigned char"), integer(1, false)),
         (named("const void"), integer(1, false)),
         (named("short unsigned int"), integer(4, false)),
@@ -226,4 +225,20 @@ fn integer_names_have_the_width_of_the_data_model() {
             .map(|model| ty.integer_in(model).expect("an integer").0);
         assert_eq!(widths, expected, "{name}");
     }
+}
+
+#[test]
+fn an_element_whose_size_depends_on_the_target_has_none_on_32_bits() {
+    let pointer = |name: &str| CType::pointer_to(CType::Named(name.to_owned()));
+    let words = CType::pointer_to(CType::pointer_to(CType::int(1, true)));
+    for (ty, narrow, wide) in [
+        (pointer("long"), None, Some(8)),
+        (words, None, Some(8)),
+        (pointer("long long"), Some(8), Some(8)),
+        (pointer("char"), Some(1), Some(1)),
+        (CType::pointer_to(CType::U32), Some(4), Some(4)),
+    ] {
+        assert_eq!((ty.pointee_size(4), ty.pointee_size(8)), (narrow, wide));
+    }
+    assert_eq!(CType::Named("long".to_owned()).size(4), Some(4));
 }

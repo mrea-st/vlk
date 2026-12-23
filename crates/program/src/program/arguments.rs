@@ -12,7 +12,7 @@ pub struct Arguments {
     /// library function declares for a target of 64-bit words is in its order.
     pub values: Vec<ValueAbi>,
     pub source: Source,
-    /// The registers its body reads of them, where known.
+    /// The registers its body reads of them; a declaration tells none.
     pub read: Option<Registers>,
     /// The registers it may take arguments after `values` from, where it takes any.
     pub further: Option<Further>,
@@ -217,7 +217,8 @@ impl Arguments {
         });
     }
 
-    /// What both tell together, which is never less than either.
+    /// What both tell together, which is never less than either; what the body reads is
+    /// what `next` found, and unknown where it found none.
     #[must_use]
     pub fn join(self, next: Self, convention: Convention) -> Self {
         let read = match (self.read, next.read) {
@@ -270,8 +271,15 @@ fn pieces(value: &ValueAbi) -> &[AbiPiece] {
     }
 }
 
-/// The values of both in the order of [`Arguments::values`], the larger one of a place.
+/// The values of both, the larger one of a place: in the order of the one that has them all,
+/// and otherwise the integer registers, the stack and the floating-point registers.
 fn joined(one: Vec<ValueAbi>, other: Vec<ValueAbi>, convention: Convention) -> Vec<ValueAbi> {
+    if other.iter().all(|value| one.contains(value)) {
+        return one;
+    }
+    if one.iter().all(|value| other.contains(value)) {
+        return other;
+    }
     let place = |value: &ValueAbi| {
         let position = |registers: &[u16], register| registers.iter().position(|r| *r == register);
         match pieces(value).first()?.location {
@@ -304,4 +312,29 @@ fn joined(one: Vec<ValueAbi>, other: Vec<ValueAbi>, convention: Convention) -> V
         }
     }
     joined
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn joining_keeps_the_declared_order() {
+        let convention = Convention::SysV;
+        let floats =
+            Arguments::leading(convention, 0, 0).with_floats(&[convention.float_arguments()[0]]);
+        let integers = Arguments::leading(convention, 1, 0);
+        let mut declared = floats.clone();
+        declared.values.extend(integers.values.clone());
+        for other in [&declared, &floats, &integers] {
+            assert_eq!(
+                declared.clone().join(other.clone(), convention).values,
+                declared.values
+            );
+            assert_eq!(
+                other.clone().join(declared.clone(), convention).values,
+                declared.values
+            );
+        }
+    }
 }

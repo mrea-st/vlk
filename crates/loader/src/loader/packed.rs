@@ -1,6 +1,7 @@
 mod elf;
 mod filter;
 mod format;
+pub(super) use format::adler32;
 mod lzma;
 mod nrv;
 mod pe;

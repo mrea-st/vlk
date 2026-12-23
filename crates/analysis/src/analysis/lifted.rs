@@ -2,7 +2,7 @@ use rustc_hash::FxHashSet;
 
 use vlk_base::error::LiftError;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
+use vlk_ir::ir::{Block, Call, Expr, FunctionIr, Operation, ResultRegister, Stmt, StmtKind};
 use vlk_loader::loader::{Function, Image};
 use vlk_program::program::Program;
 use vlk_types::types::{
@@ -16,7 +16,7 @@ use super::go_entry::{drop_stack_growth_check, initialize_go_registers};
 use super::mips_calls::keep_registers_read_after_calls;
 use super::x87_result::{self, X87Result};
 use super::{
-    UNKNOWN_SIZE, abi, declared_result, indirect, jump_table, results, signature, summary,
+    UNKNOWN_SIZE, abi, declared_result, indirect, jump_table, results, signature, size_of, summary,
 };
 use crate::lift;
 
@@ -46,7 +46,7 @@ pub fn absorb_jump_table_cases(
         let found = vlk_base::parallel::map(&functions, |function| {
             vlk_base::deadline::passed(deadline)?;
             let mut cases = FxHashSet::default();
-            let size = function.size.unwrap_or(UNKNOWN_SIZE);
+            let size = size_of(program.image(), function);
             // Function extents are still settling, so no callee is summarized yet.
             let Ok(blocks) =
                 lift::lift_with(program, function.addr, size, &FxHashSet::default(), &|_| {
@@ -56,7 +56,7 @@ pub fn absorb_jump_table_cases(
                 return Ok(cases);
             };
             let reach = function.addr..function.addr.saturating_add(0x1_0000);
-            for table in jump_table::recover(&blocks, program, reach) {
+            for table in jump_table::recover(&blocks, program, reach, &FxHashSet::default()) {
                 cases.extend(
                     table
                         .targets()
@@ -94,7 +94,8 @@ fn returned_on_stack(program: &Program, addr: u64) -> Vec<Expr> {
 }
 
 /// A jump through a pointer read from memory, or a register the block never sets, is
-/// a tail call; one to a computed address or with the stack off its entry height stays.
+/// a tail call; one to a computed address, through a table of places in this function or
+/// with the stack off its entry height stays.
 pub(super) fn tail_calls_through_pointers(
     blocks: &mut [vlk_ir::ir::Block],
     image: &Image,
@@ -128,7 +129,7 @@ pub(super) fn tail_calls_through_pointers(
         let mut earlier = block.stmts.iter().rev().skip(1);
         let pointer = loop {
             match copied {
-                Expr::Load { .. } => break true,
+                Expr::Load { addr: entry, .. } => break !leads_inside(image, addr, entry),
                 Expr::Bin {
                     op: vlk_ir::ir::BinOp::And,
                     lhs,
@@ -153,7 +154,7 @@ pub(super) fn tail_calls_through_pointers(
             continue;
         }
         let through = target.clone();
-        let at = block.stmts.pop().and_then(|stmt| stmt.origin());
+        let at = block.stmts.pop().and_then(|stmt| stmt.at);
         block.stmts.push(Stmt {
             at,
             kind: StmtKind::Call(Call {
@@ -166,6 +167,31 @@ pub(super) fn tail_calls_through_pointers(
             .stmts
             .push(Stmt::ret(crate::lift::returned(image.isa)));
     }
+}
+
+/// Whether `entry` is indexed in a table whose first word is the address of code within
+/// the function at `addr`, past its start: a case of a switch and no other function.
+fn leads_inside(image: &Image, addr: u64, entry: &Expr) -> bool {
+    let mut terms = Vec::new();
+    let entry = vlk_ir::ir::visit::low_word(entry);
+    vlk_ir::ir::visit::sum_terms(entry, false, &mut terms);
+    let Some(table) = terms.iter().find_map(|(term, _)| term.place()) else {
+        return false;
+    };
+    let size = image
+        .functions
+        .get(&addr)
+        .and_then(|function| function.size)
+        .unwrap_or(UNKNOWN_SIZE);
+    let word = u64::from(vlk_arch::arch::pointer_bytes(image.isa));
+    terms.len() > 1
+        && image
+            .section_at(table)
+            .is_some_and(vlk_loader::loader::Section::fixed)
+        && image.read_vaddr(table, word).is_some_and(|bytes| {
+            let case = image.code_address(image.value(bytes));
+            case > addr && case - addr < size
+        })
 }
 
 /// The blocks lifted from `starts`, lifted again from the targets of the jump tables
@@ -189,13 +215,28 @@ pub(super) fn tables_of<E>(
     mut blocks: Vec<Block>,
     mut lift: impl FnMut(&FxHashSet<u64>) -> Result<Vec<Block>, E>,
 ) -> Result<(Vec<Block>, Vec<jump_table::Recovered>), E> {
+    let known = starts.clone();
+    let mut between = FxHashSet::default();
     let tables = loop {
-        let tables = jump_table::recover(&blocks, program, extent.clone());
+        let begun: FxHashSet<u64> = blocks.iter().map(|block| block.start).collect();
+        let refused = between.len();
+        between.extend(
+            starts
+                .iter()
+                .filter(|start| extent.contains(start) && !begun.contains(start)),
+        );
+        // An entry that led between two instructions was read past the end of its table,
+        // as others before it may have been.
+        let again = between.len() > refused;
+        if again {
+            starts.clone_from(&known);
+        }
+        let tables = jump_table::recover(&blocks, program, extent.clone(), &between);
         let found: FxHashSet<u64> = tables
             .iter()
             .flat_map(jump_table::Recovered::targets)
             .collect();
-        if found.is_subset(starts) {
+        if !again && found.is_subset(starts) {
             break tables;
         }
         starts.extend(found);
@@ -217,8 +258,8 @@ pub(super) fn set_returns(blocks: &mut [Block], returned: &Expr) {
 struct RegisterReturn {
     /// What every return gives, where that is not what the lifter took for it.
     value: Option<Expr>,
-    /// How many result registers hold results past the first.
-    further: usize,
+    /// The values it returns, where they are more than one.
+    several: Vec<ResultRegister>,
     /// The type of the result, where the code or its callers tell it.
     ty: Option<CType>,
 }
@@ -251,24 +292,32 @@ fn register_return(
             }
         }
     }
-    let float = match found {
-        Some(X87Result::Float(precision)) => Some(precision),
-        Some(X87Result::Extended) | None => None,
-    };
-    let elsewhere = found.is_some() || stack_results;
+    let go = image.go_code(function.addr);
     // Without debug info, a function whose callers all ignore the return register returns
     // nothing; a linkage stub returns what its library function does. A Go function
-    // returns as many values as its callers read.
-    let further = if !elsewhere && (image.go_code(function.addr) || declared.is_none()) {
-        results::further_results(program, function.addr)
+    // returns as many values as its callers read, and a float may be the first member of
+    // a structure.
+    let undeclared =
+        declared.is_none() && found != Some(X87Result::Extended) && !function.is_import_stub();
+    let mut several = if !stack_results && (go || undeclared) {
+        results::result_registers(program, function.addr)
     } else {
-        0
+        Vec::new()
     };
+    let holds_float = |results: &[ResultRegister]| {
+        let mut types = results.iter().map(|result| &result.ty);
+        types.any(|ty| ty.precision().is_some())
+    };
+    if several.len() < 2 || !go && found.is_some() && !holds_float(&several) {
+        several.clear();
+    }
+    let found = found.filter(|_| several.is_empty());
+    let elsewhere = found.is_some() || stack_results;
     // A Go function returns what its debug information says, a method also
     // what the method table of its type says.
     let ignored = declared.is_none()
         && !elsewhere
-        && further == 0
+        && several.is_empty()
         && !function.is_import_stub()
         && match results::stated_results(image, function.addr) {
             Some(results) => results == 0,
@@ -281,10 +330,11 @@ fn register_return(
                 ) || results::ignored_by_callers(program, function.addr)
             }
         };
-    let extended = found == Some(X87Result::Extended)
-        || declared.is_some_and(CType::is_long_double)
-            && matches!(image.isa, Isa::I386 | Isa::X86_64)
-            && vlk_arch::arch::DataModel::of(image.isa, image.format).long_double > 8;
+    let extended = found == Some(X87Result::Extended);
+    let float = match found {
+        Some(X87Result::Float(precision)) => Some(precision),
+        Some(X87Result::Extended) | None => None,
+    };
     let float_value = |precision: Precision| {
         if image.isa == Isa::I386 {
             return Some(lift::x87_float_result(precision));
@@ -311,7 +361,7 @@ fn register_return(
     };
     RegisterReturn {
         value,
-        further,
+        several,
         ty: match found {
             _ if ignored => Some(CType::Void),
             Some(X87Result::Float(precision)) => Some(CType::Named(precision.name().to_owned())),
@@ -321,12 +371,9 @@ fn register_return(
     }
 }
 
-/// Makes each return of the first result alone one of the `further` ones as well.
-fn return_further(blocks: &mut [Block], convention: Convention, further: usize) {
-    let returned: Vec<Expr> = convention.results()[..=further]
-        .iter()
-        .map(|register| Expr::reg(*register, 64))
-        .collect();
+/// Makes each return of one register return all of `results`.
+fn return_several(blocks: &mut [Block], results: &[ResultRegister]) {
+    let returned: Vec<Expr> = results.iter().map(ResultRegister::value).collect();
     for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         if let StmtKind::Ret { value, .. } = &mut stmt.kind
             && matches!(value, Expr::Reg { .. })
@@ -635,7 +682,7 @@ fn add_returned_parameters(ir: &mut FunctionIr) {
 
 pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Lifted, LiftError> {
     let image = program.image();
-    let size = function.size.unwrap_or(UNKNOWN_SIZE);
+    let size = size_of(image, function);
     let extent = function.addr..function.addr.saturating_add(size);
     let landing_pads = image.landing_pads_of(extent.clone());
     let starts = exception_starts(&landing_pads, extent.clone());
@@ -708,9 +755,8 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     };
     if let Some(value) = bound.or(returned.value) {
         set_returns(&mut blocks, &value);
-    } else if returned.further > 0 {
-        let convention = lift::language_convention(image, function.addr);
-        return_further(&mut blocks, convention, returned.further);
+    } else if !returned.several.is_empty() {
+        return_several(&mut blocks, &returned.several);
     }
     jump_table::drop_data(&mut blocks, &tables, &landing_pads);
     if matches!(image.isa, Isa::I386 | Isa::X86_64) {
@@ -788,8 +834,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         )
     };
     clear_direction(&mut ir);
-    ir.entry_extensions = super::extensions::entry(image, &ir);
-    ir.result_extensions = super::extensions::results(image, &ir);
+    super::extensions::apply(image, &mut ir);
     super::realigned::choose_alignment(&mut ir);
     super::extensions::narrow_stack_reads(image, &mut ir);
     add_indirect_result_parameter(&mut ir);

@@ -162,7 +162,7 @@ fn touches(ir: &FunctionIr, unread: &FxHashSet<Place>) -> Vec<Touch> {
                 dest,
                 value: Expr::Load { addr, width, .. },
                 ..
-            } if dest.index != sp => {
+            } if dest.index != sp && state.value(addr).in_frame().is_some() => {
                 touch(addr, *width, Use::Restore(dest.index));
                 for (addr, width) in vlk_ir::ir::visit::loads(addr) {
                     touch(addr, width, Use::Other);

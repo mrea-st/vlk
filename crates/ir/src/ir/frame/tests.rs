@@ -274,3 +274,60 @@ fn an_unknown_case_brings_what_was_known_at_its_switch() {
         assert_eq!(end(&ir).register(9), expected);
     }
 }
+
+#[test]
+fn a_hidden_case_does_not_enter_between_a_push_and_its_pop() {
+    let down = |by: i64| set(SP, past(SP, -by));
+    let switch = Stmt {
+        at: None,
+        kind: StmtKind::Switch {
+            width: 64,
+            index: Expr::reg(0, 64),
+            cases: vec![(0, 0x10), (1, 0x20)],
+            default: None,
+            open: true,
+        },
+    };
+    let jump = |target| Stmt {
+        at: None,
+        kind: StmtKind::Br { target },
+    };
+    // Both cases push a number that one pop takes.
+    let ir = function(vec![
+        vec![down(0x20), set(3, Expr::number(1)), switch],
+        vec![down(8), jump(0x30)],
+        vec![down(8), set(3, Expr::number(2))],
+        vec![down(-8), jump(0x40)],
+        vec![],
+    ]);
+    let frame = Frame::of(&ir);
+    let height = |block| frame.entry(block).expect("reached").displacement();
+    assert_eq!(height(3), Some(-0x28));
+    assert_eq!(height(4), Some(-0x20));
+    // The case may lead past the pop, where the register is not known then.
+    assert_eq!(
+        frame.entry(4).unwrap().value(&Expr::reg(3, 64)).number(),
+        None
+    );
+}
+
+#[test]
+fn a_block_no_edge_leads_to_is_entered_by_a_hidden_case() {
+    let switch = Stmt {
+        at: None,
+        kind: StmtKind::Switch {
+            width: 64,
+            index: Expr::reg(0, 64),
+            cases: vec![(0, 0x10)],
+            default: None,
+            open: true,
+        },
+    };
+    let ir = function(vec![
+        vec![set(SP, past(SP, -0x20)), switch],
+        vec![Stmt::ret(Expr::number(0))],
+        vec![set(3, past(SP, 8))],
+    ]);
+    let frame = Frame::of(&ir);
+    assert_eq!(frame.entry(2).expect("entered").displacement(), Some(-0x20));
+}

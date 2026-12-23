@@ -58,7 +58,7 @@ pub(super) fn place_composites(declared: &Declared, ir: &mut FunctionIr) {
     let whole = |position: usize, offset: u64, bytes: u64| {
         let ty = types.params.get(position)?.1.as_ref()?;
         super::layouts::leaves(&declared.unit.members, ty, &[])?
-            .into_iter()
+            .take_while(|leaf| leaf.offset <= offset)
             .find(|leaf| leaf.offset == offset && leaf.width == bytes && !(high && bytes < 4))
             .map(|leaf| leaf.ty)
     };
@@ -445,7 +445,7 @@ fn place_high_word(ir: &mut FunctionIr, offset: i64, parameter: u16) {
             && state.stack(addr) == Some(offset)
         {
             let value = Expr::bin(BinOp::And, value.clone(), Expr::number(0xffff_ffff));
-            *stmt = assign(value).with_origin(stmt.origin());
+            *stmt = assign(value).with_origin(stmt.at);
         }
     });
     if stored {

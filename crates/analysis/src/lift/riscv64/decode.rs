@@ -1,6 +1,6 @@
 //! Decoding of RV64GC and RV32GC: the base integer instructions with the M,
-//! A, F, D, C, Zicsr and Zifencei extensions. A compressed instruction
-//! decodes as the instruction it stands for, two bytes long.
+//! A, F, D, C, Zicsr, Zifencei, Zba, Zbb and Zbs extensions. A compressed
+//! instruction decodes as the instruction it stands for, two bytes long.
 
 /// The width of the integer registers. RV32 has no doubleword integer
 /// loads, stores or conversions, no word forms, and shifts by at most 31.

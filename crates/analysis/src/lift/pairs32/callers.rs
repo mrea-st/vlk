@@ -245,8 +245,9 @@ pub(super) fn evidence(program: &Program, target: u64, depth: u8) -> Evidence {
             continue;
         }
         for source in sources {
+            let abi = crate::lift::soft_float::float_abi_at(program.image(), *source);
             let ret = match super::declared_types(program, *source) {
-                Some((_, ret)) => Some(ret),
+                Some((_, ret)) => Some(super::passed_as(&ret, abi)),
                 None if depth > 0 && *source != target => {
                     super::inference::declaration(program, *source, depth - 1)
                         .and_then(|declaration| declaration.ret)
@@ -295,8 +296,11 @@ pub(super) fn evidence(program: &Program, target: u64, depth: u8) -> Evidence {
 /// `caller` calls: the callers of an address that is no function are not
 /// listed.
 pub(super) fn reads_high_result(program: &Program, caller: u64, target: u64) -> bool {
-    collect(program, target).is_some_and(|observed| observed.high_result)
-        || caller_reads_high(program, caller, target, &mut FxHashSet::default())
+    collect(program, target).is_some_and(|observed| observed.high_result) || {
+        let calls = calls(program, caller);
+        calls.high_results.contains(&target)
+            || calls.returned.contains(&target) && high_result(program, caller)
+    }
 }
 
 /// The singles s0 to s7 that the function at `address` takes its
@@ -621,7 +625,7 @@ fn merged_calls(program: &Program, target: u64) -> Option<Arc<CallEvidence>> {
         merged.floats.returned.extend(&evidence.floats.returned);
     }
     found.map(|mut evidence| {
-        evidence.high_result = high_result(program, target, &mut FxHashSet::default());
+        evidence.high_result = high_result(program, target);
         let unowned = program
             .facts()
             .branches_to
@@ -644,24 +648,45 @@ fn merged_calls(program: &Program, target: u64) -> Option<Arc<CallEvidence>> {
 
 /// Whether code reads the second result word of a call of `target`, or
 /// returns that result from a function whose own second word is read.
-fn high_result(program: &Program, target: u64, seen: &mut FxHashSet<u64>) -> bool {
-    if !seen.insert(target) {
-        return false;
+fn high_result(program: &Program, target: u64) -> bool {
+    let answers = &program.facts().word_pairs.high_results;
+    // The functions that return the result, each with the place of the one it calls.
+    let mut returning = vec![(target, 0)];
+    let mut seen = FxHashSet::from_iter([target]);
+    let mut next = 0;
+    while let Some(&(function, _)) = returning.get(next) {
+        let known = answers.get(function);
+        let callers = match known {
+            Some(_) => Vec::new(),
+            None => crate::analysis::results::callers(program, function)
+                .iter()
+                .map(|caller| (*caller, calls(program, *caller)))
+                .collect(),
+        };
+        if known == Some(true)
+            || callers
+                .iter()
+                .any(|(_, calls)| calls.high_results.contains(&function))
+        {
+            let mut at = next;
+            loop {
+                let (function, called) = returning[at];
+                answers.insert(function, true);
+                if at == 0 {
+                    return true;
+                }
+                at = called;
+            }
+        }
+        for (caller, calls) in callers {
+            if calls.returned.contains(&function) && seen.insert(caller) {
+                returning.push((caller, next));
+            }
+        }
+        next += 1;
     }
-    crate::analysis::results::callers(program, target)
-        .iter()
-        .any(|&caller| caller_reads_high(program, caller, target, seen))
-}
-
-fn caller_reads_high(
-    program: &Program,
-    caller: u64,
-    target: u64,
-    seen: &mut FxHashSet<u64>,
-) -> bool {
-    let calls = calls(program, caller);
-    calls.high_results.contains(&target)
-        || calls.returned.contains(&target) && high_result(program, caller, seen)
+    answers.extend(returning.into_iter().map(|(function, _)| (function, false)));
+    false
 }
 
 /// What the calls in the function at `address` show of their targets.
@@ -947,7 +972,7 @@ mod tests {
     fn an_instruction_that_stores_eight_bytes_twice_stores_a_vector() {
         let store = |at, offset| {
             let mut stmt = Stmt::store(Expr::number(offset), Expr::number(0), 8);
-            stmt.set_origin(at);
+            stmt.at = at;
             stmt
         };
         let stmts = [

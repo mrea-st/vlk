@@ -90,15 +90,25 @@ mod tests {
 
     #[test]
     fn a_64_bit_offset_takes_the_registers_its_abi_gives_it() {
-        let numbers = [17, 180, 67, 67, 67, 180, 4200, 5016, 179, 179];
-        let registers = [4, 5, 4, 4, 6, 6, 6, 4, 6, 4];
-        for ((isa, number), arguments) in ISAS.into_iter().zip(numbers).zip(registers) {
-            let name = "pread64";
-            assert_eq!(
-                of(isa, number),
-                Some(SystemCall { name, arguments }),
-                "{isa:?}"
-            );
+        for (name, numbers, registers) in [
+            (
+                "pread64",
+                [17, 180, 67, 67, 67, 180, 4200, 5016, 179, 179],
+                [4, 5, 4, 4, 6, 6, 6, 4, 6, 4],
+            ),
+            (
+                "lookup_dcookie",
+                [212, 253, 18, 18, 18, 249, 4247, 5206, 235, 235],
+                [3, 4, 3, 3, 4, 4, 4, 3, 4, 3],
+            ),
+        ] {
+            for ((isa, number), arguments) in ISAS.into_iter().zip(numbers).zip(registers) {
+                assert_eq!(
+                    of(isa, number),
+                    Some(SystemCall { name, arguments }),
+                    "{isa:?}"
+                );
+            }
         }
     }
 

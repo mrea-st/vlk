@@ -603,7 +603,7 @@ fn passed_on(outputs: Vec<CallOutput>, value: Expr) -> FunctionIr {
             Stmt {
                 at: Some(4),
                 kind: StmtKind::Ret {
-                    released: None,
+                    instruction: None,
                     value,
                 },
             },

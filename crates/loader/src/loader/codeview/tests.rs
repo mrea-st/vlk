@@ -303,14 +303,31 @@ fn missing_mismatched_and_damaged_sidecars_leave_the_image_loadable() {
         b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\0\0\0",
     ] {
         std::fs::write(&pdb, bytes).unwrap();
-        assert!(
-            crate::loader::load_file(&image)
-                .unwrap()
-                .codeview
-                .procedures
-                .is_empty()
-        );
+        let image = crate::loader::load_file(&image).unwrap();
+        assert!(image.codeview.procedures.is_empty());
+        assert!(image.unread.parts().any(|(part, _, _)| part == "PDB"));
     }
+    // Each stream starts a page: the information stream with its version, the debug
+    // information with a signature.
+    let own = include_bytes!("../../../../../tests/fixtures/codeview/loops.O0.pdb");
+    let aged = |start: &[u8], stream: usize| {
+        let mut bytes = own.to_vec();
+        let directory = msf::Msf::open(own).unwrap().stream(stream).unwrap();
+        assert!(directory.starts_with(start));
+        let at = bytes.chunks(4096).position(|page| {
+            let length = page.len().min(directory.len());
+            page[..length] == directory[..length]
+        });
+        bytes[at.unwrap() * 4096 + 8] += 1;
+        std::fs::write(&pdb, bytes).unwrap();
+        crate::loader::load_file(&image).unwrap()
+    };
+    let indexed = aged(&20_000_404u32.to_le_bytes(), 1);
+    assert_eq!(indexed.codeview.procedures.len(), 4);
+    assert!(indexed.unread.is_empty());
+    let other = aged(&u32::MAX.to_le_bytes(), 3);
+    assert!(other.codeview.procedures.is_empty());
+    assert!(!other.unread.is_empty());
     std::fs::remove_file(pdb).unwrap();
 }
 
@@ -665,4 +682,75 @@ fn a_modifier_qualifies_the_scalar_it_changes() {
     ] {
         assert_eq!(types.faithful(index, false), faithful, "{index:#x}");
     }
+}
+
+#[test]
+fn streams_are_read_from_pages_of_each_size() {
+    let own = include_bytes!("../../../../../tests/fixtures/codeview/loops.O0.pdb");
+    let source = msf::Msf::open(own).unwrap();
+    let streams: Vec<Vec<u8>> = (0..).map_while(|index| source.stream(index)).collect();
+    for size in [512usize, 8192, 32768] {
+        // The header, two maps of free pages, the page that lists the directory's own,
+        // and then the streams.
+        let mut pages = vec![vec![0; size]; 4];
+        let mut place = |bytes: &[u8]| -> Vec<u32> {
+            bytes
+                .chunks(size)
+                .map(|chunk| {
+                    let mut page = chunk.to_vec();
+                    page.resize(size, 0);
+                    pages.push(page);
+                    pages.len() as u32 - 1
+                })
+                .collect()
+        };
+        let mut directory = vec![streams.len() as u32];
+        directory.extend(streams.iter().map(|stream| stream.len() as u32));
+        for stream in &streams {
+            directory.extend(place(stream));
+        }
+        let directory: Vec<u8> = directory.into_iter().flat_map(u32::to_le_bytes).collect();
+        let listed: Vec<u8> = place(&directory)
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        pages[3][..listed.len()].copy_from_slice(&listed);
+        pages[0][..32].copy_from_slice(&own[..32]);
+        let header = [size, 1, pages.len(), directory.len(), 0, 3];
+        for (at, value) in header.into_iter().enumerate() {
+            pages[0][32 + at * 4..][..4].copy_from_slice(&(value as u32).to_le_bytes());
+        }
+        let bytes = pages.concat();
+        let read = msf::Msf::open(&bytes).unwrap();
+        for (index, stream) in streams.iter().enumerate() {
+            assert_eq!(read.stream(index).as_ref(), Some(stream), "{size}: {index}");
+        }
+        assert_eq!(read.modules(), source.modules(), "{size}");
+    }
+}
+
+#[test]
+fn the_count_of_a_variadic_function_may_include_the_entry_for_the_others() {
+    let procedure = |count: u16, args: &[u32]| {
+        let mut list = (args.len() as u32).to_le_bytes().to_vec();
+        list.extend(args.iter().flat_map(|arg| arg.to_le_bytes()));
+        let mut procedure = 0x74u32.to_le_bytes().to_vec();
+        procedure.extend([0, 0]);
+        procedure.extend(count.to_le_bytes());
+        procedure.extend(0x1000u32.to_le_bytes());
+        let records = [
+            record(leaf::ARGLIST, &list),
+            record(leaf::PROCEDURE, &procedure),
+        ];
+        types::Types::read(&records.concat(), 0x1000).procedure(0x1001)
+    };
+    for count in [1, 2] {
+        let read = procedure(count, &[0x670, 0]);
+        assert_eq!(read, Some((0x74, vec![0x670], true)), "{count}");
+    }
+    assert_eq!(procedure(0, &[0x670, 0]), None);
+    assert_eq!(procedure(3, &[0x670, 0]), None);
+    assert_eq!(procedure(1, &[0x670]), Some((0x74, vec![0x670], false)));
+    assert_eq!(procedure(1, &[0x670, 0x74]), None);
+    assert_eq!(procedure(2, &[0, 0x74]), None);
 }

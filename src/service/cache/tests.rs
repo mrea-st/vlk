@@ -336,6 +336,65 @@ fn summaries_round_trip_full_register_masks_and_lazy_navigation_and_structures()
 }
 
 #[test]
+fn damage_under_a_right_checksum_changes_nothing() {
+    let directory = directory("crafted");
+    let binary_path = directory.join("input.o");
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tail_calls.o"),
+        &binary_path,
+    )
+    .unwrap();
+    let path = directory.join("cache.json");
+    let options = OpenOptions {
+        cache: Some(Location::Path(path.clone())),
+        ..OpenOptions::default()
+    };
+    let request = || {
+        let mut binary = Binary::open_with(&binary_path, &options).unwrap();
+        let navigation = serde_json::to_value(binary.navigation(None).unwrap()).unwrap();
+        binary.sharing(None).unwrap();
+        let address = binary.find("tail_one").unwrap().addr;
+        (navigation, binary.decompile(address, None).unwrap())
+    };
+    let expected = request();
+    let original = fs::read(&path).unwrap();
+    let line = original.iter().position(|byte| *byte == b'\n').unwrap();
+    let longest = [vec![0xff; 9], vec![1]].concat();
+    let nested = [
+        br#"{"addresses":[],"shared":[{"name":"S1","ty":"#.to_vec(),
+        br#"{"Pointer":"#.repeat(1 << 20),
+    ]
+    .concat();
+    for (part, damaged) in [
+        (Part::Image, b"[".repeat(1 << 20)),
+        (Part::Facts, longest.clone()),
+        (Part::Navigation, longest),
+        (Part::Structures, nested),
+    ] {
+        let mut header: Header = serde_json::from_slice(&original[..line]).unwrap();
+        let mut offset = line + 1;
+        let mut contents: Vec<u8> = Vec::new();
+        for (at, section) in header.sections.iter_mut().enumerate() {
+            let section = section.as_mut().unwrap();
+            let end = offset + section.length as usize;
+            if at == part as usize {
+                section.checksum = digest(&damaged);
+                section.length = damaged.len() as u64;
+                contents.extend(&damaged);
+            } else {
+                contents.extend(&original[offset..end]);
+            }
+            offset = end;
+        }
+        let mut bytes = serde_json::to_vec(&header).unwrap();
+        bytes.push(b'\n');
+        bytes.extend(contents);
+        fs::write(&path, bytes).unwrap();
+        assert_eq!(request(), expected, "part {}", part as usize);
+    }
+}
+
+#[test]
 fn what_callers_show_is_kept_for_the_next_open() {
     let directory = directory("further");
     let binary_path = directory.join("input.o");
@@ -354,7 +413,7 @@ fn what_callers_show_is_kept_for_the_next_open() {
         .program
         .facts()
         .further_results
-        .extend([((address, 2), 1), ((address, 0), 3)]);
+        .extend([(address, 1), (address + 1, 3)]);
     let call = crate::program::Undecided {
         known: 1,
         handed: vec![6, 2],
@@ -382,8 +441,8 @@ fn what_callers_show_is_kept_for_the_next_open() {
     drop(binary);
     let binary = Binary::open_with(&binary_path, &options).unwrap();
     let kept = &binary.program.facts().further_results;
-    assert_eq!(kept.get((address, 2)), Some(1));
-    assert_eq!(kept.get((address, 0)), Some(3));
+    assert_eq!(kept.get(address), Some(1));
+    assert_eq!(kept.get(address + 1), Some(3));
     let arguments = binary.program.facts().import_arguments.get().unwrap();
     assert_eq!(arguments.undecided.get(&address), Some(&call));
     let calls = &binary.program.facts().word_pairs.callers;

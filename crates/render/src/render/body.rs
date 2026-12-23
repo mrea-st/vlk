@@ -6,6 +6,7 @@ use super::{
     Call, Ctx, Expr, Node, Stmt, StmtKind, calls, condition, conformed, expr, int, narrow_write,
     render_stmt, type_of,
 };
+use vlk_ir::ir::visit::{count_register, reads_memory};
 
 /// The `case` labels of a switch whose index C reads as `ty`: three or more consecutive
 /// values read as one range, `case 2 ... 9`, and a value with the top bit of that type set
@@ -66,7 +67,7 @@ fn merged_effect_origin(nodes: &[Node]) -> Option<u64> {
         if stores && !matches!(&stmt.kind, StmtKind::Store { .. }) {
             continue;
         }
-        let origin = stmt.origin()?;
+        let origin = stmt.at?;
         if at.is_some_and(|at| at != origin) {
             return None;
         }
@@ -157,11 +158,11 @@ fn compare_exchange(nodes: &[Node], depth: usize, out: &mut Body, ctx: &Ctx<'_>)
                     value:
                         Expr::Select {
                             cond: vlk_ir::ir::Cond::Eq,
+                            width: compared,
                             lhs,
                             rhs: expected,
                             then: replacement,
                             els,
-                            ..
                         },
                     ..
                 },
@@ -171,12 +172,22 @@ fn compare_exchange(nodes: &[Node], depth: usize, out: &mut Body, ctx: &Ctx<'_>)
     else {
         return None;
     };
+    let bits = u32::from(*width) * 8;
+    let whole = |expr: &Expr| {
+        matches!(expr, Expr::Reg { index, width }
+            if *index == dest.index && u32::from(*width) >= bits)
+    };
+    let reads_old = |expr: &Expr| count_register(expr, dest.index) > 0;
     if stored != addr.as_ref()
         || stored_width != width
+        || u32::from(*compared) < bits
         || expr::copy_address(addr, *width, ctx).is_some()
-        || !expr::fits(expected, u32::from(*width) * 8, ctx)
-        || !matches!(lhs.as_ref(), Expr::Reg { index: read, .. } if *read == dest.index)
-        || !matches!(els.as_ref(), Expr::Reg { index: read, .. } if *read == dest.index)
+        || !expr::fits(expected, bits, ctx)
+        || !whole(lhs)
+        || !whole(els)
+        || [addr.as_ref(), expected, replacement]
+            .into_iter()
+            .any(reads_old)
     {
         return None;
     }
@@ -187,7 +198,6 @@ fn compare_exchange(nodes: &[Node], depth: usize, out: &mut Body, ctx: &Ctx<'_>)
             .within(12, false)
             .text
     );
-    let bits = u32::from(*width) * 8;
     let expected = expr::print_value_at(expected, ctx, bits, false).address_integer();
     let replacement = expr::print_value_at(replacement, ctx, bits, false).address_integer();
     let call = int::Printed::new(
@@ -318,7 +328,7 @@ fn call_with_reader(nodes: &[Node], depth: usize, out: &mut Body, ctx: &Ctx<'_>)
                 })
             ) =>
             {
-                call.origin()
+                call.at
             }
             Stmt {
                 at,
@@ -335,7 +345,7 @@ fn call_with_reader(nodes: &[Node], depth: usize, out: &mut Body, ctx: &Ctx<'_>)
             _ => None,
         };
         out.line(depth, code, at);
-        out.commented.extend(call.origin());
+        out.commented.extend(call.at);
         return Some(2);
     }
     None
@@ -360,11 +370,16 @@ fn fused_call(call: &Stmt, next: &Stmt, ctx: &Ctx<'_>) -> Option<Code> {
     let comment = via_comment(call, ctx);
     let takes = |value: &Expr| *value == Expr::reg(result.index, result.width);
     match &next.kind {
+        // C may read what the address loads before it makes the call.
         StmtKind::Store {
-            value, width: 8, ..
+            addr,
+            value,
+            width: 8,
+            ..
         } if result.index < vlk_ir::ir::VARIABLE_BASE
             && ctx.read_once.contains(&result.index)
-            && takes(value) =>
+            && takes(value)
+            && !reads_memory(addr) =>
         {
             let target = super::stmt::assignment(next, ctx)?.target;
             Some(Code::Assignment(
@@ -405,7 +420,7 @@ pub(super) fn via_comment(stmt: &Stmt, ctx: &Ctx<'_>) -> String {
         _ => String::new(),
     };
     let own = stmt
-        .origin()
+        .at
         .filter(|_| matches!(&stmt.kind, StmtKind::Call(_)))
         .and_then(|at| ctx.symbols.call_comments.get(&at));
     for text in own.into_iter().flatten() {
@@ -432,9 +447,9 @@ pub(super) fn render_node(node: &Node, depth: usize, out: &mut Body, ctx: &Ctx<'
         Node::Stmt(stmt) => {
             // A call's own line is the first: what else it returns follows.
             let statement = render_stmt(stmt, ctx).with_comment(&via_comment(stmt, ctx));
-            out.statement(depth, statement, stmt.origin());
+            out.statement(depth, statement, stmt.at);
             if stmt.call().is_some() {
-                out.commented.extend(stmt.origin());
+                out.commented.extend(stmt.at);
             }
         }
         Node::Label(address) => {

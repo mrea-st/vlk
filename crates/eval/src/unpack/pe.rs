@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use vlk_base::error::{Error, Result};
 use vlk_loader::loader::Section;
@@ -172,13 +173,8 @@ fn add_import_section(
         let start = u64::from(import.slots);
         start..start + (import.functions.len() * width) as u64
     };
-    resolved.retain(|import| {
-        let own = slots(import);
-        !imports
-            .iter()
-            .map(slots)
-            .any(|listed| own.start < listed.end && listed.start < own.end)
-    });
+    let listed = joined(imports.iter().map(slots).collect());
+    resolved.retain(|import| !overlaps(&listed, &slots(import)));
     imports.append(&mut resolved);
     let resolved = imports;
     let rva = image_end;
@@ -342,6 +338,27 @@ pub(super) fn mapped(
         put(&mut output, header + 20, section.address.into(), 4)?;
     }
     Ok(output)
+}
+
+/// The ranges in order, those that overlap or touch made one.
+fn joined(mut ranges: Vec<Range<u64>>) -> Vec<Range<u64>> {
+    ranges.sort_unstable_by_key(|range| range.start);
+    let mut joined: Vec<Range<u64>> = Vec::new();
+    for range in ranges {
+        match joined.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => joined.push(range),
+        }
+    }
+    joined
+}
+
+/// Whether `range` shares a byte with one of the `joined` ranges.
+fn overlaps(joined: &[Range<u64>], range: &Range<u64>) -> bool {
+    let before = joined.partition_point(|other| other.start < range.end);
+    joined[..before]
+        .last()
+        .is_some_and(|other| range.start < other.end)
 }
 
 /// The imports of the consecutive words of memory that hold addresses of

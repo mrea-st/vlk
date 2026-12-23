@@ -66,7 +66,7 @@ members larger than 512 MiB are refused. Thin static libraries, which keep their
 other files, hold nothing vlk can open.
 
 File offsets that vlk reports are offsets in the member. Annotations go to
-`<archive>.<member>.vlk.json`, with `/` in the member name written as `_`, so each member keeps
+`<archive>.<member>.vlk.json`, with `/` in the member name written as `%2F`, so each member keeps
 its own; the analysis cache key includes the member. The binary summary names the member, and
 scripts pass `{member: "..."}` to `vlk.open` and read `b.container`.
 
@@ -95,7 +95,7 @@ image. Annotations and the analysis cache follow the member, as for archives.
 A kernel collection (`MH_FILESET`, the format of macOS and iOS kernelcaches) holds the kernel and
 its extensions in one Mach-O. vlk loads it whole, with every entry's sections, symbols and
 function starts, and the function listing shows each function's entry. `--member` with an
-entry's identifier keeps listings to that entry:
+entry's identifier keeps listings, searches and names looked up to that entry:
 
 ```sh
 vlk --functions kernelcache --member com.apple.kernel

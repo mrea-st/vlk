@@ -67,15 +67,15 @@ fn printed_atomic_layouts_preserve_adjacent_and_overlapping_fields() {
     };
     let code = program.render(&ir, &[], &symbols, &[]);
     assert!(!code.contains("rbp"), "{code}");
-    text.push_str("void atomic_callee(int64_t p) { __atomic_fetch_add((uint64_t *)(uintptr_t)p, 1, __ATOMIC_SEQ_CST); }\n");
+    text.push_str(
+        "void atomic_callee(void *p) { __atomic_fetch_add((uint64_t *)p, 1, __ATOMIC_SEQ_CST); }\n",
+    );
     text.push_str(&code);
     text.push_str("int main(void) {\n");
     for value in [0u64, 1, u32::MAX as u64, 1 << 63, u64::MAX] {
         writeln!(text, "{{ uint64_t x[2] = {{UINT64_C({value}), 73}}; void *p = x; if (atomic_pair((void *)x) != 73 || x[0] != UINT64_C({}) || x[1] != 73) return 1; x[0] = UINT64_C({value}); if (atomic_heap((void *)&p) != 73 || x[0] != UINT64_C({}) || x[1] != 73) return 2; x[0] = UINT64_C({value}); if (atomic_offset((void *)x) != UINT64_C({value}) || x[0] != UINT64_C({value}) || x[1] != 74) return 3; x[0] = UINT64_C({value}); x[1] = 73; uint64_t expected; __builtin_memcpy(&expected, (char *)x + 4, 8); if (atomic_overlap((void *)x) != expected || x[0] != UINT64_C({}) || x[1] != 73) return 4; }}", value.wrapping_add(1), value.wrapping_add(1), value.wrapping_add(1)).unwrap();
     }
-    text.push_str(
-        "{ uint64_t x = 41; if (atomic_caller((uintptr_t)&x, 73) != 73 || x != 42) return 5; }\n",
-    );
+    text.push_str("{ uint64_t x = 41; if (atomic_caller(&x, 73) != 73 || x != 42) return 5; }\n");
     text.push_str("return 0; }\n");
     let source = Program {
         text: program.joined(&text),

@@ -6,7 +6,8 @@ use vlk_types::types::{CType, Convention, Param};
 
 #[test]
 fn spilled_pointer_evidence_requires_the_native_width() {
-    for isa in [Isa::X86_64, Isa::AArch64, Isa::I386, Isa::Arm32] {
+    let isas = [Isa::X86_64, Isa::AArch64, Isa::I386, Isa::Arm32];
+    for (isa, width) in isas.into_iter().flat_map(|isa| [(isa, 4), (isa, 8)]) {
         let sp = vlk_arch::arch::stack_pointer(isa);
         let mut ir = FunctionIr::single_block(
             isa,
@@ -16,7 +17,7 @@ fn spilled_pointer_evidence_requires_the_native_width() {
                     target: Some(0x1000),
                     args: Some(vec![Expr::Load {
                         addr: Box::new(Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(8))),
-                        width: 8,
+                        width,
                         signed: false,
                     }]),
                     clobbers: Some(Default::default()),
@@ -31,7 +32,7 @@ fn spilled_pointer_evidence_requires_the_native_width() {
         let types = slot_types(&ir, &Frame::of(&ir), &Default::default(), &|_| None).types;
         assert_eq!(
             types.contains_key(&-8),
-            vlk_arch::arch::pointer_bytes(isa) == 8
+            vlk_arch::arch::pointer_bytes(isa) == width
         );
     }
 }
@@ -129,7 +130,7 @@ fn a_slot_copied_to_a_signed_one_is_signed() {
             Stmt {
                 at: None,
                 kind: StmtKind::Ret {
-                    released: None,
+                    instruction: None,
                     value: last,
                 },
             },

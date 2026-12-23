@@ -7,6 +7,7 @@
 use vlk_base::error::{Error, Result};
 
 use super::container::Container;
+use super::packed::adler32;
 
 /// A payload is decompressed into memory, so a larger one is refused.
 const MAX_PAYLOAD: usize = 1 << 30;
@@ -224,21 +225,6 @@ fn lzss(source: &[u8], size: usize) -> Vec<u8> {
         }
     }
     out
-}
-
-fn adler32(bytes: &[u8]) -> u32 {
-    const MODULUS: u32 = 65521;
-    let (mut low, mut high) = (1u32, 0u32);
-    // 5552 bytes is the most that cannot overflow the sums before reducing.
-    for chunk in bytes.chunks(5552) {
-        for &byte in chunk {
-            low += u32::from(byte);
-            high += low;
-        }
-        low %= MODULUS;
-        high %= MODULUS;
-    }
-    high << 16 | low
 }
 
 #[cfg(test)]

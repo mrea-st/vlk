@@ -28,8 +28,13 @@ pub(super) fn memory_width(instruction: &Instruction) -> Option<u8> {
 }
 
 pub(super) fn memory_address(instruction: &Instruction) -> Option<Expr> {
+    Some(in_segment(instruction, effective_address(instruction)))
+}
+
+/// The offset of `instruction`'s operand in memory in its segment.
+pub(super) fn effective_address(instruction: &Instruction) -> Expr {
     if instruction.memory_base() == Register::RIP {
-        return Some(Expr::address(instruction.ip_rel_memory_address()));
+        return Expr::address(instruction.ip_rel_memory_address());
     }
     let mut address: Option<Expr> = None;
     if let Some((index, width)) = gpr(instruction.memory_base()) {
@@ -77,7 +82,7 @@ pub(super) fn memory_address(instruction: &Instruction) -> Option<Expr> {
             )
         });
     }
-    Some(in_segment(instruction, address.unwrap_or(Expr::number(0))))
+    address.unwrap_or(Expr::number(0))
 }
 
 /// `address` in the segment of `instruction`'s operand in memory.
@@ -87,7 +92,19 @@ pub(super) fn in_segment(instruction: &Instruction, address: Expr) -> Expr {
         Register::GS => vlk_arch::arch::x86::GS_BASE,
         _ => return address,
     };
-    Expr::bin(BinOp::Add, Expr::reg(base, 64), address)
+    let linear = |offset| Expr::bin(BinOp::Add, Expr::reg(base, 64), offset);
+    if instruction.code_size() != iced_x86::CodeSize::Code32 {
+        return linear(address);
+    }
+    // The sum wraps at 32 bits: an offset in the upper half lies below the base.
+    match address {
+        Expr::Const(offset, _) => linear(Expr::number(offset as i32 as u64)),
+        address => Expr::bin(
+            BinOp::And,
+            linear(address),
+            Expr::number(vlk_ir::ir::semantics::mask(32)),
+        ),
+    }
 }
 
 pub(super) fn load_at(addr: Expr, width: u8) -> Expr {

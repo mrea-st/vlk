@@ -14,7 +14,7 @@ impl<'a> Msf<'a> {
             return None;
         }
         let block_size = read_word(bytes, 32).map(|n| n as usize)?;
-        if !matches!(block_size, 512 | 1024 | 2048 | 4096) {
+        if !block_size.is_power_of_two() || !(512..=32768).contains(&block_size) {
             return None;
         }
         let count = read_word(bytes, 40).map(|n| n as usize)?;

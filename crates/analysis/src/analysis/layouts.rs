@@ -1,7 +1,17 @@
 use vlk_ir::ir::FunctionIr;
-use vlk_types::types::{CType, Definition};
+use vlk_types::types::{CType, Definition, Member};
 
 pub fn usable(ir: &FunctionIr, definition: &Definition, name: &str) -> bool {
+    let members = ir.members.iter().filter(|field| field.structure == name);
+    holds(ir.isa, definition, members.collect())
+}
+
+/// The same, with the members of the structure.
+pub fn holds(
+    isa: vlk_base::target::Isa,
+    definition: &Definition,
+    mut fields: Vec<&Member>,
+) -> bool {
     let Some(alignment) = definition.alignment else {
         return false;
     };
@@ -13,11 +23,6 @@ pub fn usable(ir: &FunctionIr, definition: &Definition, name: &str) -> bool {
     {
         return false;
     }
-    let mut fields: Vec<_> = ir
-        .members
-        .iter()
-        .filter(|field| field.structure == name)
-        .collect();
     fields.sort_by_key(|field| field.offset);
     if fields.is_empty()
         || !fields
@@ -29,13 +34,10 @@ pub fn usable(ir: &FunctionIr, definition: &Definition, name: &str) -> bool {
     }
     let mut end = 0u64;
     for field in fields {
-        let width = match &field.ty {
-            CType::Pointer(_) => u64::from(vlk_arch::arch::pointer_bytes(ir.isa)),
-            ty => match CType::pointer_to(ty.clone()).pointee_size() {
-                Some(width) => u64::from(width),
-                None => return false,
-            },
+        let Some(width) = field.ty.size(vlk_arch::arch::pointer_bytes(isa)) else {
+            return false;
         };
+        let width = u64::from(width);
         let Ok(offset) = u64::try_from(field.offset) else {
             return false;
         };
@@ -64,13 +66,14 @@ pub struct Leaf {
 
 /// The scalars of the structure or union `ty` in offset order, arrays of
 /// scalars taken element by element, when they cover every bit `defined`
-/// names and each is an integer or float the member's width holds.
+/// names and each is an integer or float the member's width holds. An array may
+/// have as many elements as a file claims, so take no more than are of use.
 #[must_use]
-pub fn leaves(
-    members: &[vlk_types::types::Member],
+pub fn leaves<'a>(
+    members: &'a [vlk_types::types::Member],
     ty: &CType,
     defined: &[(u64, u64)],
-) -> Option<Vec<Leaf>> {
+) -> Option<impl Iterator<Item = Leaf> + use<'a>> {
     let CType::Named(name) = ty else {
         return None;
     };
@@ -83,52 +86,54 @@ pub fn leaves(
         .filter(|member| member.structure == structure)
     {
         let offset = u64::try_from(member.offset).ok()?;
-        let (element, count) = match &member.ty {
-            CType::Array(element) => {
-                let width = u64::from(scalar_width(element)?);
-                if width == 0 || !member.width.is_multiple_of(width) {
-                    return None;
-                }
-                (element.as_ref(), member.width / width)
-            }
-            ty => (ty, 1),
+        let element = match &member.ty {
+            CType::Array(element) => element.as_ref(),
+            ty => ty,
         };
         let width = u64::from(scalar_width(element)?);
-        if count == 1 && width != member.width {
+        let whole = match &member.ty {
+            CType::Array(_) => member.width.is_multiple_of(width),
+            _ => width == member.width,
+        };
+        if !whole {
             return None;
         }
-        for index in 0..count {
-            let path = if matches!(member.ty, CType::Array(_)) {
-                format!("{}[{index}]", member.name)
-            } else {
-                member.name.clone()
-            };
-            found.push(Leaf {
-                path,
-                offset: offset.checked_add(index * width)?,
-                width,
-                ty: element.clone(),
-            });
-        }
+        offset.checked_add(member.width)?.checked_mul(8)?;
+        found.push((offset, width, element, member));
     }
-    found.sort_by_key(|leaf| leaf.offset);
+    found.sort_by_key(|(offset, ..)| *offset);
     let mut end = 0;
-    for leaf in &found {
-        if leaf.offset < end {
+    for (offset, _, _, member) in &found {
+        if *offset < end {
             return None;
         }
-        end = leaf.offset + leaf.width;
+        end = offset + member.width;
     }
     for &(start, bits) in defined {
         let mut at = start;
         while at < start + bits {
-            let leaf = found
-                .iter()
-                .find(|leaf| leaf.offset * 8 <= at && at < (leaf.offset + leaf.width) * 8)?;
-            at = (leaf.offset + leaf.width) * 8;
+            let (offset, _, _, member) = found.iter().find(|(offset, _, _, member)| {
+                offset * 8 <= at && at < (offset + member.width) * 8
+            })?;
+            at = (offset + member.width) * 8;
         }
     }
-    Some(found)
+    Some(
+        found
+            .into_iter()
+            .flat_map(|(offset, width, element, member)| {
+                (0..member.width / width).map(move |index| Leaf {
+                    path: if matches!(member.ty, CType::Array(_)) {
+                        format!("{}[{index}]", member.name)
+                    } else {
+                        member.name.clone()
+                    },
+                    offset: offset + index * width,
+                    width,
+                    ty: element.clone(),
+                })
+            }),
+    )
 }
 
 /// The width of an integer other than a boolean, or of a float.

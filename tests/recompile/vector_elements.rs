@@ -113,15 +113,16 @@ fn a_frame_survives_a_call_to_a_callee_that_stores_a_vector_lane() {
         ".text\n.globl extract\n.type extract,@function\nextract:\npushq %rbp\nmovq %rsp, %rbp\nmovdqu (%rdi), %xmm0\npextrw $0, %xmm0, (%rsi)\nmovl $7, %eax\npopq %rbp\nret\n.size extract, .-extract\n\
          .globl extraction_caller\n.type extraction_caller,@function\nextraction_caller:\npushq %rbp\nmovq %rsp,%rbp\nsubq $16,%rsp\nmovq $123,-8(%rbp)\ncall extract\nmovq -8(%rbp),%rax\naddq $16,%rsp\npopq %rbp\nret\n.size extraction_caller,.-extraction_caller\n",
     );
+    let program = common::Program::default();
     let mut code = String::new();
     for name in ["extract", "extraction_caller"] {
         let address = binary.find(name).unwrap().addr;
-        let printed = binary.decompile(address, None).unwrap();
+        let printed = program.decompile(&mut binary, address, None).unwrap();
         assert!(!printed.contains("undefined"), "{printed}");
         code.push_str(&printed);
     }
     syntax::run_printed(
-        &code,
+        &program.joined(&code),
         "",
         "uint16_t input[8]={9}; uint16_t out=0; if(extraction_caller((uintptr_t)input,(uintptr_t)&out)!=123 || out!=9) return 1;",
     );

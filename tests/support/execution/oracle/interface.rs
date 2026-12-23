@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use vlk::eval::{self, Data, Outcome, trials};
 use vlk::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk::types::{AbiLocation, CType, Convention};
+use vlk_arch::arch::DataModel;
 use vlk_base::target::Isa;
 
 use super::{Kind, mangled_widths, mask, result_place, stack_word};
@@ -34,15 +35,15 @@ pub struct Declaration {
     pub ret: Option<Returned>,
 }
 
-fn returned(ty: &CType) -> Returned {
+fn returned(ty: &CType, model: DataModel) -> Returned {
     if *ty == CType::Void {
         return Returned::Nothing;
     }
-    Kind::of(ty).map_or(Returned::Other, Returned::Scalar)
+    Kind::of(ty, model).map_or(Returned::Other, Returned::Scalar)
 }
 
 impl Declaration {
-    pub fn of_prototype(prototype: &vlk::prototypes::Prototype) -> Self {
+    pub fn of_prototype(prototype: &vlk::prototypes::Prototype, model: DataModel) -> Self {
         let mut integers = prototype.integer_params();
         Self {
             params: prototype
@@ -50,32 +51,33 @@ impl Declaration {
                 .iter()
                 .map(|ty| {
                     if ty.is_sse_float() {
-                        Kind::of(ty)
+                        Kind::of(ty, model)
                     } else {
-                        Kind::of(integers.next()?)
+                        Kind::of(integers.next()?, model)
                     }
                 })
                 .collect(),
             variadic: prototype.variadic,
-            ret: Some(returned(&prototype.ret)),
+            ret: Some(returned(&prototype.ret, model)),
         }
     }
 
     /// What the debug information, or else the mangled name, of the
     /// function at `address` says.
     pub fn of_function(image: &vlk::loader::Image, address: u64, name: &str) -> Self {
+        let model = DataModel::of(image.isa, image.format);
         if let Some(types) = vlk::loader::dwarf::function_types(image, address) {
             let aggregates = types.param_aggregate_sizes.iter().any(Option::is_some);
             let ret = if types.ret_aggregate_size.is_some() {
                 Some(Returned::Other)
             } else {
-                types.ret.as_ref().map(returned)
+                types.ret.as_ref().map(|ty| returned(ty, model))
             };
             return Self {
                 params: types
                     .params
                     .iter()
-                    .map(|(_, ty)| Kind::of(ty.as_ref()?))
+                    .map(|(_, ty)| Kind::of(ty.as_ref()?, model))
                     .collect::<Option<_>>()
                     // The address of a structure it returns may come first.
                     .filter(|_| !aggregates && ret != Some(Returned::Other)),

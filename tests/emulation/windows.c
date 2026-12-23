@@ -96,6 +96,20 @@ static void *find_export(word base, const char *name, u16 *ordinal) {
     return 0;
 }
 
+// The libraries alone, each after the ones it needs.
+EXPORT unsigned initialization_order(void) {
+    word head = load_pointer(peb(), 3 * sizeof(word)) + (sizeof(word) == 8 ? 0x30 : 0x1c);
+    const char *names[] = { "ntdll.dll", "kernelbase.dll", "kernel32.dll" };
+    word link = *(word *)head, previous = head;
+    for (u32 index = 0; index < 3; index++, previous = link, link = *(word *)link) {
+        if (link == head || load_pointer(link, sizeof(word)) != previous) return 0;
+        if (load_pointer(link, 2 * sizeof(word)) != find_module(names[index])) return 0;
+    }
+    for (u32 count = 0; link != head; count++, previous = link, link = *(word *)link)
+        if (count == 64 || load_pointer(link, 2 * sizeof(word)) == (word)GetModuleHandleA(0)) return 0;
+    return load_pointer(head, sizeof(word)) == previous;
+}
+
 __declspec(thread) unsigned tls_value = 7;
 unsigned _tls_index;
 #if !defined(__x86_64__)

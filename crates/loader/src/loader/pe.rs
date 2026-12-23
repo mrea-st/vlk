@@ -1,6 +1,8 @@
 //! The headers, imports and exports of a PE image, for everything that reads
 //! them: each field is within the file and each table within the image.
 
+use super::discover::read_word;
+use super::image_reads::unsigned;
 use object::LittleEndian as LE;
 use object::pe::{ImageDosHeader, ImageNtHeaders32, ImageNtHeaders64};
 use object::read::ReadRef;
@@ -12,6 +14,7 @@ pub const EXPORTS: usize = 0;
 pub const IMPORTS: usize = 1;
 pub const SIGNATURES: usize = 4;
 pub const THREAD_STORAGE: usize = 9;
+pub const DELAYED_IMPORTS: usize = 13;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Headers {
@@ -145,14 +148,6 @@ impl Headers {
 /// there.
 pub type Mapped<'data, 'reader> = &'reader dyn Fn(u32) -> Option<&'data [u8]>;
 
-fn number(bytes: &[u8], offset: usize, width: usize) -> Option<u64> {
-    super::image_reads::field(bytes, offset, width, true)
-}
-
-fn word(bytes: &[u8], offset: usize) -> Option<u32> {
-    number(bytes, offset, 4).map(|value| value as u32)
-}
-
 /// Compilers write shorter names than this; a longer one is damage.
 const LONGEST_NAME: usize = 0x1000;
 
@@ -188,6 +183,29 @@ pub fn imports(
     width: usize,
     size: usize,
 ) -> Result<Vec<Import>, String> {
+    listed::<20>(mapped, address, [12, 0, 16], width, size)
+}
+
+/// The imports of libraries that the image loads only when it first calls into them, as
+/// the directory at `address` lists them.
+pub fn delayed_imports(
+    mapped: Mapped<'_, '_>,
+    address: u32,
+    width: usize,
+    size: usize,
+) -> Result<Vec<Import>, String> {
+    listed::<32>(mapped, address, [4, 16, 12], width, size)
+}
+
+/// Reads a directory of descriptors of `SIZE` bytes that hold the addresses of the library's
+/// name, the names and the slots at `fields`.
+fn listed<const SIZE: usize>(
+    mapped: Mapped<'_, '_>,
+    address: u32,
+    fields: [usize; 3],
+    width: usize,
+    size: usize,
+) -> Result<Vec<Import>, String> {
     let mut imports = Vec::new();
     // Tables that overlap could list more than the image holds.
     let mut left = size;
@@ -197,14 +215,14 @@ pub fn imports(
             .ok_or("PE import table lists more than the image holds")?;
         Ok::<_, String>(())
     };
-    let descriptors = mapped(address).unwrap_or_default().as_chunks::<20>().0;
+    let descriptors = mapped(address).unwrap_or_default().as_chunks::<SIZE>().0;
     for descriptor in descriptors {
         if descriptor.iter().all(|byte| *byte == 0) {
             break;
         }
-        let field = |offset| word(descriptor, offset).unwrap_or_default();
-        let (names, slots) = (field(0), field(16));
-        let Some(library) = text(mapped, field(12)) else {
+        let [library, names, slots] =
+            fields.map(|offset| read_word(descriptor, offset).unwrap_or_default());
+        let Some(library) = text(mapped, library) else {
             break;
         };
         take(library.len())?;
@@ -212,7 +230,7 @@ pub fn imports(
         let by_number = 1 << (width * 8 - 1);
         let mut functions = Vec::new();
         for thunk in thunks.chunks_exact(width) {
-            let thunk = number(thunk, 0, width).unwrap_or_default();
+            let thunk = unsigned(thunk, true);
             if thunk == 0 {
                 break;
             }
@@ -258,7 +276,7 @@ pub fn exports(mapped: Mapped<'_, '_>, table: (u32, u32)) -> Result<Vec<Export>,
         .filter(|_| size >= 40)
         .and_then(|bytes| bytes.get(..40))
         .ok_or("truncated PE export directory")?;
-    let field = |offset| word(directory, offset).unwrap_or_default();
+    let field = |offset| read_word(directory, offset).unwrap_or_default();
     let (first, functions, names) = (field(16), field(20), field(24));
     let column = |offset: usize, count: u32, width: u32| {
         if count == 0 {
@@ -279,11 +297,11 @@ pub fn exports(mapped: Mapped<'_, '_>, table: (u32, u32)) -> Result<Vec<Export>,
         .iter()
         .zip(ordinals.as_chunks::<2>().0)
     {
-        let name = word(pointer, 0)
+        let name = read_word(pointer, 0)
             .and_then(|pointer| text(mapped, pointer))
             .ok_or("unreadable PE export name")?;
         let index = u16::from_le_bytes(*index);
-        let address = word(addresses, usize::from(index) * 4)
+        let address = read_word(addresses, usize::from(index) * 4)
             .ok_or("PE export ordinal exceeds the function table")?;
         if address == 0 || (start..start.saturating_add(size)).contains(&address) {
             continue;
@@ -300,7 +318,7 @@ pub fn exports(mapped: Mapped<'_, '_>, table: (u32, u32)) -> Result<Vec<Export>,
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     fn put(bytes: &mut [u8], offset: usize, value: &[u8]) {
@@ -308,7 +326,7 @@ mod tests {
     }
 
     /// An image mapped as its file is, with one section and both tables.
-    fn image(wide: bool) -> Vec<u8> {
+    pub(in crate::loader) fn image(wide: bool) -> Vec<u8> {
         let mut bytes = vec![0; 0x400];
         put(&mut bytes, 0, b"MZ");
         put(&mut bytes, 0x3c, &0x40u32.to_le_bytes());
@@ -398,6 +416,24 @@ mod tests {
                 }])
             );
         }
+    }
+
+    #[test]
+    fn libraries_loaded_at_the_first_call_are_listed_as_the_others() {
+        let mut bytes = image(true);
+        for (offset, value) in [(0x274, 0x330u32), (0x27c, 0x3b0), (0x280, 0x340)] {
+            put(&mut bytes, offset, &value.to_le_bytes());
+        }
+        let mapped = |address: u32| bytes.get(address as usize..);
+        let found = delayed_imports(&mapped, 0x270, 8, bytes.len()).expect("imports");
+        assert_eq!(found[0].slots, 0x3b0);
+        assert_eq!(
+            Ok(&found[0].functions),
+            imports(&mapped, 0x300, 8, bytes.len())
+                .as_ref()
+                .map(|imports| &imports[0].functions)
+        );
+        assert_eq!(found.len(), 1);
     }
 
     #[test]

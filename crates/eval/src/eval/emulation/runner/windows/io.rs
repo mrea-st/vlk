@@ -9,9 +9,9 @@ pub(super) fn path_key(path: &str) -> String {
 impl Runner<'_> {
     fn invalid_file(&mut self, error: u32) -> Result<u64, Stop> {
         self.set_last_error(error);
-        Ok(vlk_ir::ir::semantics::mask(
-            u32::from(vlk_arch::arch::pointer_bytes(self.program.image().isa)) * 8,
-        ))
+        Ok(vlk_ir::ir::semantics::mask(u32::from(
+            vlk_arch::arch::pointer_bits(self.program.image().isa),
+        )))
     }
 
     fn windows_open_file(&mut self, name: &str, args: &[u64]) -> Result<u64, Stop> {

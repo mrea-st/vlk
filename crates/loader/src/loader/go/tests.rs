@@ -27,6 +27,17 @@ fn discovers_functions_after_an_unreadable_section() {
     }
 }
 
+#[test]
+fn the_marks_of_the_linker_are_no_functions() {
+    for name in ["go:textfipsend", "go:buildid", "go.buildid"] {
+        let mut image = table_image(Isa::AArch64);
+        write_word(&mut image, ".names", 0, format!("{name}\0").as_bytes());
+        image.add_go_functions();
+        assert!(image.go, "{name}");
+        assert!(image.functions.is_empty(), "{name}");
+    }
+}
+
 fn table_image(isa: Isa) -> Image {
     let mut image = Image::from_code(isa, 0x1000, vec![0xc3; 64]);
     let mut data = vec![0; 184];

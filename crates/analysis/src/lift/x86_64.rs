@@ -6,6 +6,7 @@ mod machine;
 mod operands;
 pub(super) mod string;
 mod vector;
+mod wide_registers;
 mod x87;
 
 use integer::{
@@ -13,13 +14,16 @@ use integer::{
     signed_product_lost, stack_adjust, stack_reads_before, unknown_flags, wide_divide, with_carry,
 };
 use operands::{
-    gpr, in_segment, load_at, memory_address, memory_width, operand, operand_width,
-    write_destination, write_operand,
+    effective_address, gpr, in_segment, load_at, memory_address, memory_width, operand,
+    operand_width, write_destination, write_operand,
 };
 use string::{lift_string, string_size};
+pub(super) use wide_registers::clobber_wide_registers;
 pub(super) use x87::returned_float;
 use x87::{call_leaving_results, lift_x87};
-pub(crate) use x87::{float_result, long_double_result, unknown_result, unknown_results};
+pub(crate) use x87::{
+    float_result, leave_extended, leaves_extended, long_double_result, unknown_results,
+};
 
 use iced_x86::{
     ConditionCode, Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register,
@@ -33,8 +37,8 @@ use super::flags::{Flags, Test};
 use super::{Decoded, Machine, Write, call_through_as, flags, reverse_bytes, rotate};
 use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::{
-    BinOp, Block, Cond, Expr, LaneOp, MachineInstruction, Operation, Ordering, RegRef, Stmt,
-    StmtKind,
+    BinOp, Block, Cond, Expr, LaneOp, MachineInstruction, Operation, Ordering, RegRef,
+    ReturnInstruction, Stmt, StmtKind,
 };
 use vlk_loader::loader::{Image, X87Precision};
 use vlk_types::types::{CallKind, Convention, Precision};
@@ -58,8 +62,7 @@ pub(super) struct Lifter<'a> {
     extra: Vec<(Block, super::carry::Exit)>,
     program: &'a vlk_program::program::Program,
     image: &'a Image,
-    /// The convention of a call through a pointer: that of the language
-    /// of the function lifted.
+    /// The convention of a call through a pointer.
     indirect: Convention,
     x87: x87::Stack,
 }
@@ -74,7 +77,7 @@ impl<'a> Lifter<'a> {
             extra: Vec::new(),
             program,
             image,
-            indirect: crate::lift::language_convention(image, addr),
+            indirect: crate::lift::pointer_convention(image, addr),
             x87: x87::Stack::default(),
         }
     }
@@ -120,10 +123,6 @@ impl<'a> Lifter<'a> {
     }
 
     fn assign(&mut self, index: u16, width: u8, value: Expr) {
-        self.out.preserve(
-            // A partial write keeps the register's other bits.
-            Write::Register(index, matches!(width, 32 | 64).then_some(&value)),
-        );
         let value = match width {
             32 => Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff)),
             16 | 8 => {
@@ -135,9 +134,7 @@ impl<'a> Lifter<'a> {
             }
             _ => value,
         };
-        self.out
-            .stmts
-            .push(Stmt::assign(RegRef { index, width: 64 }, value));
+        self.out.assign(index, value);
     }
 }
 
@@ -208,12 +205,12 @@ fn call(lifter: &mut Lifter, ins: &Instruction, relocation_target: Option<u64>) 
         let return_register = return_address_register(lifter.image, target);
         if target == ins.next_ip() || return_register.is_some() {
             stack_adjust(lifter, -4);
-            let return_address = Expr::number(ins.next_ip());
+            let return_address = Expr::address(ins.next_ip());
             lifter
                 .out
                 .store(Lifter::read_reg(RSP, 32), return_address, 4);
             if let Some(register) = return_register {
-                lifter.assign(register, 32, Expr::number(ins.next_ip()));
+                lifter.assign(register, 32, Expr::address(ins.next_ip()));
                 stack_adjust(lifter, 4);
             }
             return Some(false);
@@ -321,6 +318,17 @@ fn linkage_slot(image: &Image, ins: &Instruction) -> Option<u64> {
     ))
 }
 
+/// The bytes of stack arguments that `instruction` takes off, for a return.
+pub(super) fn released(instruction: &Instruction) -> Option<u16> {
+    (instruction.flow_control() == FlowControl::Return).then(|| {
+        if instruction.op_count() == 0 {
+            0
+        } else {
+            instruction.immediate16()
+        }
+    })
+}
+
 /// The address position-independent i386 code counts its data from.
 pub(crate) fn offset_table(image: &Image) -> Option<u64> {
     if image.isa != Isa::I386 {
@@ -349,7 +357,7 @@ fn lift_instruction(
         Mov => write_destination(lifter, ins, operand(ins, 1)?)?,
         Lea => {
             let (index, width) = gpr(ins.op0_register())?;
-            lifter.assign(index, width, memory_address(ins)?);
+            lifter.assign(index, width, effective_address(ins));
         }
         Add => binary(lifter, ins, BinOp::Add)?,
         Sub => binary(lifter, ins, BinOp::Sub)?,
@@ -506,11 +514,11 @@ fn lift_instruction(
         }
         Syscall => {
             let call = syscall(Convention::SyscallX86, lifter.image.isa, None);
-            lifter.out.stmts.push(call);
+            lifter.out.push_writing(call);
         }
         Int if ins.immediate8() == 0x80 && lifter.image.isa == Isa::I386 => {
             let call = syscall(Convention::SyscallI386, lifter.image.isa, None);
-            lifter.out.stmts.push(call);
+            lifter.out.push_writing(call);
         }
         // `hlt` faults outside the kernel. In it, execution goes on after an
         // interrupt, which `sti` before it lets in.
@@ -528,7 +536,7 @@ fn lift_instruction(
         }
         // Hints change nothing a program sees, and `emms` only empties the x87 stack, which
         // is told of each instruction after it.
-        Nop | Emms | Endbr64 | Reservednop | Pause | Wait | Prefetchnta | Prefetcht0
+        Nop | Emms | Endbr32 | Endbr64 | Reservednop | Pause | Wait | Prefetchnta | Prefetcht0
         | Prefetcht1 | Prefetcht2 | Prefetchw => {}
         Mfence | Lfence | Sfence => {
             lifter.out.preserve(Write::Memory);
@@ -755,13 +763,11 @@ impl Machine for Lifter<'_> {
         branch_target(instruction, self.image.relocations.get(&pc).copied())
     }
 
-    fn released(&self, instruction: &Instruction) -> Option<u16> {
-        (instruction.flow_control() == FlowControl::Return).then(|| {
-            if instruction.op_count() == 0 {
-                0
-            } else {
-                instruction.immediate16()
-            }
+    fn returned(&self, instruction: &Instruction) -> Option<ReturnInstruction> {
+        let bits = self.word_bits();
+        released(instruction).map(|released| ReturnInstruction {
+            target: Some(load_at(Lifter::read_reg(RSP, bits), bits / 8)),
+            released,
         })
     }
 
@@ -841,6 +847,26 @@ impl Machine for Lifter<'_> {
 
     fn reads_flags(&self, instruction: &Instruction) -> bool {
         instruction.rflags_read() & CONDITION_FLAGS != 0 && !self.sets_flags(instruction)
+    }
+
+    fn place_arguments(&self, summaries: super::Summaries<'_>, start: u64, blocks: &mut [Block]) {
+        if self.image.isa != Isa::I386 {
+            return;
+        }
+        // What a pointer's type says of a call is not known here.
+        let named = |target: Option<u64>| {
+            let target = target?;
+            let convention = super::convention_of(self.program, target);
+            let taken = summaries(target).arguments;
+            Some(taken.map_or(0, |arguments| arguments.counted(convention)))
+        };
+        let own = super::convention_of(self.program, start);
+        let function = self.image.functions.get(&start);
+        let size = function.and_then(|function| function.size).unwrap_or(0);
+        let pads = self
+            .image
+            .landing_pads_of(start..start.saturating_add(size));
+        crate::analysis::call_arguments::place_stacked(Isa::I386, own, &pads, named, blocks);
     }
 
     fn finish(&self, blocks: &mut Vec<Block>) {

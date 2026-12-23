@@ -104,6 +104,10 @@ fn expressions_are_equal_by_value_and_told_apart_by_origin() {
     assert_eq!(hash(&address), hash(&number));
     assert!(address.same_origins(&address.clone()));
     assert!(!address.same_origins(&number));
+    let mut joined = address.clone();
+    assert!(!joined.join_origins(&address));
+    assert!(joined.join_origins(&number));
+    assert!(joined.same_origins(&sum(Expr::literal(0x1000, Origin::Unknown))));
     assert_ne!(number, sum(Expr::number(0x1001)));
     assert_ne!(
         number,

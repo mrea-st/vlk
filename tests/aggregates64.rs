@@ -105,13 +105,43 @@ fn both_words_of_an_undeclared_result_are_returned() {
     }
 }
 
+/// Without a declaration, a function that fills several float result registers returns a
+/// structure of them, and a call of a function that nothing declares gives the members
+/// read after it. Skipped for a target the compiler does not have.
+#[test]
+fn undeclared_structures_of_floats_are_returned() {
+    let source = "struct two { double a, b; };\n\
+         struct two outside(int x);\n\
+         __attribute__((noinline)) struct two both(double a) { struct two r = { a, a + 1 }; return r; }\n\
+         double use(double x) { struct two r = both(x); return r.a * 3 + r.b; }\n\
+         double ask(int x) { struct two r = outside(x); return r.b - r.a; }\n\
+         double call(struct two (*f)(int)) { struct two r = f(1); return r.b - r.a; }\n";
+    let structure = "struct vlk_results_double_double";
+    for (target, flags) in TARGETS {
+        let target = format!("--target={target}");
+        let mut all = vec![target.as_str(), "-O1", "-ffreestanding"];
+        all.extend(flags);
+        let Some(mut binary) = common::compiler::object("undeclared-floats", &all, source) else {
+            continue;
+        };
+        for (name, expected) in [
+            ("both", format!("{structure} both(double a0)")),
+            ("use", format!("{structure} both(")),
+            ("ask", format!("{structure} outside(")),
+            ("call", format!("({structure} (*)())")),
+        ] {
+            let code = common::printed(&mut binary, name);
+            assert!(code.contains(&expected), "{target}: {code}");
+            for loss in ["also returned", "undefined"] {
+                assert!(!code.contains(loss), "{target}: {code}");
+            }
+        }
+    }
+}
+
 /// Every function of the aggregate fixtures is declared as its source declares it.
 #[test]
 fn debug_information_declares_aggregates_as_the_source_does() {
-    const KNOWN: &[(&str, &str)] = &[(
-        "x86_64 abi_exhaust_seven",
-        "where the pair lies on the stack depends on an alignment the file does not state",
-    )];
     let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let source = std::fs::read_to_string(common::root().join("tests/cases/c/aggregate_abi.c"))
         .expect("the source is there");
@@ -158,5 +188,111 @@ fn debug_information_declares_aggregates_as_the_source_does() {
             }
         }
     }
-    common::only_known_gaps(KNOWN, &outcomes);
+    common::only_known_gaps(&[], &outcomes);
+}
+
+/// A scalar of 16 bytes is one value where it is a parameter, an argument or a result,
+/// also where one of its halves alone is read, or passed on the stack.
+#[test]
+fn scalars_of_two_registers_are_passed_whole() {
+    let source = "\
+        typedef WIDE wide;\n\
+        extern wide outside(wide);\n\
+        wide passed(wide x) { return outside(x); }\n\
+        wide added(wide x) { return passed(x) + 1; }\n\
+        long narrowed(wide x) { return (long)passed(x); }\n\
+        void kept(wide *to, wide x) { *to = passed(x); }\n\
+        double user(wide x) { kept(&x, x); return (double)narrowed(x); }\n\
+        wide last(int a, int b, int c, int d, int e, int f, int g, wide x) {\n\
+            return a + b + c + d + e + f + g + x;\n\
+        }\n\
+        wide split(wide x) { return last(1, 2, 3, 4, 5, 6, 7, x); }\n";
+    for (wide, printed) in [("long double", "_Float128"), ("__int128", "__int128")] {
+        for level in ["-O1", "-O2"] {
+            let Some(mut binary) = common::compiler::object(
+                "wide-scalars",
+                &[
+                    "--target=riscv64-linux-gnu",
+                    "-march=rv64gc",
+                    "-mabi=lp64d",
+                    "-g",
+                    "-fno-inline",
+                    level,
+                ],
+                &source.replace("WIDE", wide),
+            ) else {
+                continue;
+            };
+            let value = format!("union {{ uint64_t words[2]; {printed} value; }}");
+            for (name, declared, called) in [
+                ("passed", "{} passed({} x)", None),
+                ("added", "{} added({} x)", Some("passed")),
+                ("narrowed", "long narrowed({} x)", Some("passed")),
+                ("kept", "void kept({} *to, {} x)", Some("passed")),
+                ("user", "double user({} x)", Some("narrowed")),
+                ("last", "int g, {} x)", None),
+                ("split", "{} split({} x)", Some("last")),
+            ] {
+                let code = common::printed(&mut binary, name);
+                let declared = declared.replace("{}", printed);
+                assert!(code.contains(&format!("{declared} {{")), "{level}\n{code}");
+                if let Some(called) = called {
+                    let call = code
+                        .lines()
+                        .find(|line| line.starts_with(' ') && line.contains(&format!("{called}(")));
+                    assert!(
+                        call.is_some_and(|call| call.contains(&value)),
+                        "{level}\n{code}"
+                    );
+                }
+                // Nothing declares `outside`, whose result is a pair of words.
+                if name != "passed" {
+                    for loss in ["also returned by", "unknown call", "unresolved call"] {
+                        assert!(!code.contains(loss), "{level}\n{code}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The functions of the compiler's runtime and of `<math.h>` on quads are declared by
+/// their names, with and without debug information.
+#[test]
+fn functions_on_quads_are_declared_by_their_names() {
+    let source = "\
+        long double sinl(long double);\n\
+        long double frexpl(long double, int *);\n\
+        long double sum(long double x) { return sinl(x) + 1; }\n\
+        double narrowed(long double x) { return (double)sinl(x); }\n\
+        int less(long double x, long double y) { return x < y; }\n\
+        long double parts(long double x, int *e) { return frexpl(x, e); }\n";
+    for debug in ["-g", "-g0"] {
+        let Some(mut binary) = common::compiler::object(
+            "quad-names",
+            &[
+                "--target=riscv64-linux-gnu",
+                "-march=rv64gc",
+                "-mabi=lp64d",
+                "-O2",
+                debug,
+            ],
+            source,
+        ) else {
+            continue;
+        };
+        for (name, expected) in [
+            ("sum", "_Float128 __addtf3(_Float128, _Float128);"),
+            ("narrowed", "double __trunctfdf2(_Float128);"),
+            ("less", "int32_t __lttf2(_Float128, _Float128);"),
+            ("parts", "#include <math.h>"),
+        ] {
+            let code = common::printed(&mut binary, name);
+            assert!(code.contains(expected), "{debug}\n{code}");
+            assert!(code.contains("typedef long double _Float128;"), "{code}");
+            for loss in ["also returned by", "unknown call", "unresolved call"] {
+                assert!(!code.contains(loss), "{debug}\n{code}");
+            }
+        }
+    }
 }

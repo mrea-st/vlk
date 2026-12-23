@@ -47,6 +47,32 @@ fn an_expired_scan_fails_and_does_not_cache_a_miss() {
 }
 
 #[test]
+fn a_listing_shows_decoded_strings_whatever_was_asked_before() {
+    let mut binary = Binary::open(&fixtures().join("x86_64.O0.elf")).unwrap();
+    let address = binary.find("case_xor").unwrap().addr;
+    let listing = |binary: &Binary| {
+        let lines = binary.disasm(address, usize::MAX).unwrap();
+        vlk::disasm::format_lines(&lines).join("\n")
+    };
+    let first = listing(&binary);
+    assert!(first.contains("xor sample text"), "{first}");
+    binary.decompile(address, None).unwrap();
+    assert_eq!(listing(&binary), first);
+}
+
+#[test]
+fn a_comparison_leaves_out_decoded_strings_where_asked() {
+    let open = || Binary::open(&fixtures().join("x86_64.O0.elf")).unwrap();
+    let (mut plain, mut decoded) = (open(), open());
+    plain.set_string_decoding(false);
+    let report = vlk::compare::compare(&mut plain, &mut decoded, false, None).unwrap();
+    let changed = report.changed.iter();
+    let mut case = changed.filter(|pair| pair.first.name.as_deref() == Some("case_xor"));
+    let diff = &case.next().expect("only one side has the comment").c_diff;
+    assert!(diff.contains("/* decoded at"), "{diff}");
+}
+
+#[test]
 fn architecture_and_optimization_matrix() {
     for architecture in ["x86_64", "aarch64", "i386", "arm32", "thumb32"] {
         for optimization in ["O0", "O2"] {

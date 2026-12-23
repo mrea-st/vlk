@@ -177,7 +177,7 @@ fn printed_constant_returns_keep_the_bits_their_callers_read() {
         let mut binary = common::compiler::assembled("constant-return-extension", target, &text);
         let addresses = functions.map(|(name, _)| binary.find(name).unwrap().addr);
         let units: Vec<_> = binary
-            .decompile_program(&addresses, None)
+            .decompile_many(&addresses, None)
             .unwrap()
             .into_iter()
             .map(|unit| unit.unwrap())

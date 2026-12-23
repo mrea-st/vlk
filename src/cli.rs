@@ -156,7 +156,7 @@ pub(super) struct Cli {
     /// Analysis cache file; use off to disable (default: `VLK_CACHE` or `<binary>.vlk-cache`).
     #[arg(long, value_name = "PATH|off", conflicts_with_all = ["run", "mcp", "serve"])]
     pub(super) cache: Option<String>,
-    /// Annotation file location (default: `<binary>.vlk.json`, or one for each member of an archive).
+    /// Annotation file location (default: `<binary>.vlk.json`, or one for each member of an archive or slice of a universal file).
     #[arg(long, value_name = "PATH", conflicts_with_all = ["run", "mcp", "serve"])]
     pub(super) project: Option<PathBuf>,
     /// List the discovered functions.

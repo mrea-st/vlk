@@ -85,26 +85,7 @@ impl Runner<'_> {
         // Stream objects are opaque tokens; only the standard streams are modeled.
         let pointer = vlk_arch::arch::pointer_bytes(self.program.image().isa);
         for (index, name) in ["stdin", "stdout", "stderr"].iter().enumerate() {
-            let imports: Vec<u64> = self
-                .program
-                .image()
-                .imports
-                .iter()
-                .filter(|(_, symbol)| {
-                    symbol.trim_start_matches('_').split('@').next() == Some(name)
-                })
-                .map(|(&slot, _)| slot)
-                .collect();
-            let objects: Vec<u64> = self
-                .program
-                .image()
-                .data_symbols
-                .iter()
-                .filter(|(_, symbol)| {
-                    symbol.trim_start_matches('_').split('@').next() == Some(name)
-                })
-                .map(|(&slot, _)| slot)
-                .collect();
+            let (imports, objects) = crate::eval::stdio::places(self.program.image(), name);
             if imports.is_empty() && objects.is_empty() {
                 continue;
             }

@@ -146,7 +146,7 @@ fn narrow_reads(expr: &Expr, excluded: &mut FxHashSet<u16>) {
 }
 
 fn known_layout(ir: &FunctionIr, ty: &CType) -> bool {
-    if let Some(size) = ty.pointee_size() {
+    if let Some(size) = ty.pointee_size(vlk_arch::arch::pointer_bytes(ir.isa)) {
         return size != 0;
     }
     let Some(name) = ty.pointee_struct() else {

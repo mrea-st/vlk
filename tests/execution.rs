@@ -38,7 +38,8 @@ fn compared_before() -> BTreeMap<String, usize> {
         .collect()
 }
 
-/// The fixtures with fewer functions compared than `before`.
+/// The fixtures with fewer functions compared than `before`, and those with some that
+/// `before` does not know.
 fn no_longer_compared(
     before: &BTreeMap<String, usize>,
     fixtures: &[PathBuf],
@@ -55,10 +56,16 @@ fn no_longer_compared(
         .iter()
         .filter_map(|fixture| {
             let fixture = fixture.to_str()?;
-            let wanted = before.get(fixture)?;
             let count = compared.get(fixture).copied().unwrap_or_default();
-            (count < *wanted)
-                .then(|| format!("compares {count} functions, {wanted} before: {fixture}"))
+            match before.get(fixture) {
+                Some(wanted) if count < *wanted => Some(format!(
+                    "compares {count} functions, {wanted} before: {fixture}"
+                )),
+                None if count > 0 => Some(format!(
+                    "compares {count} functions, none recorded: {fixture}"
+                )),
+                _ => None,
+            }
         })
         .collect()
 }
@@ -69,8 +76,9 @@ fn no_longer_compared(
 const KNOWN: &[(&str, &str)] = &[];
 
 /// What is wrong with the `known` differences given the `verdicts`, by
-/// label, of the functions of `fixtures`. One that this host cannot compare
-/// says nothing either way.
+/// label, of the functions of `fixtures`. One whose printed C does not
+/// compile is wrong; any other that this host cannot compare says nothing
+/// either way.
 fn unexpected(
     known: &[(&str, &str)],
     fixtures: &[PathBuf],
@@ -87,6 +95,11 @@ fn unexpected(
         match (verdict, listed) {
             (oracle::Verdict::Disagree { detail }, None) => {
                 wrong.push(format!("differs: {label}: {detail}"));
+            }
+            (oracle::Verdict::NotComparable(reason), None)
+                if reason.starts_with(oracle::UNCOMPILED) =>
+            {
+                wrong.push(format!("{reason}: {label}"));
             }
             (oracle::Verdict::Agree { .. }, Some((_, reason))) => {
                 wrong.push(format!("agrees, though listed as \"{reason}\": {label}"));
@@ -258,11 +271,43 @@ fn a_function_no_longer_compared_is_reported() {
             "a.elf 0x8 g".to_owned(),
             oracle::Verdict::NotComparable("the interpreter stopped".to_owned()),
         ),
-        ("b.elf 0x0 f".to_owned(), agree),
+        ("b.elf 0x0 f".to_owned(), agree.clone()),
+        ("new.elf 0x0 f".to_owned(), agree),
     ];
     assert_eq!(
         no_longer_compared(&before, &fixtures, &verdicts),
-        ["compares 1 functions, 2 before: a.elf"]
+        [
+            "compares 1 functions, 2 before: a.elf",
+            "compares 1 functions, none recorded: new.elf"
+        ]
+    );
+}
+
+#[test]
+fn printed_code_that_does_not_compile_is_wrong() {
+    let reason = format!("{}: use of undeclared identifier 'v1'", oracle::UNCOMPILED);
+    let verdicts = [
+        (
+            "a.elf 0x0 f".to_owned(),
+            oracle::Verdict::NotComparable(reason.clone()),
+        ),
+        (
+            "a.elf 0x8 g".to_owned(),
+            oracle::Verdict::NotComparable("the interpreter stopped".to_owned()),
+        ),
+    ];
+    assert_eq!(
+        unexpected(&[], &["a.elf".into()], &verdicts),
+        [format!("{reason}: a.elf 0x0 f")]
+    );
+}
+
+#[test]
+fn the_name_of_a_header_is_no_identifier() {
+    let names = oracle::identifiers("#include <sys/time.h>\nint f(void) { return g(); }\n");
+    assert_eq!(
+        names.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["f", "g", "int", "return", "void"]
     );
 }
 
@@ -455,6 +500,7 @@ fn undefined_words_and_parts_of_frame_addresses_agree() {
         "x86_64-linux-gnu",
         "
         .globl above_five, passes_place, reads_low_byte, reads_both_words
+        .globl keeps_above_five, reads_both_kept
         .type above_five,@function
         above_five:
             xorl %eax, %eax
@@ -487,25 +533,46 @@ fn undefined_words_and_parts_of_frame_addresses_agree() {
             addq $8, %rsp
             retq
         .size reads_both_words, .-reads_both_words
+        .type keeps_above_five,@function
+        keeps_above_five:
+            subq $24, %rsp
+            xorl %eax, %eax
+            cmpq $5, %rdi
+            jbe 1f
+            movl $1, %eax
+            movq %rdi, 8(%rsp)
+        1:  movq 8(%rsp), %rdx
+            addq $24, %rsp
+            retq
+        .size keeps_above_five, .-keeps_above_five
+        .type reads_both_kept,@function
+        reads_both_kept:
+            subq $8, %rsp
+            callq keeps_above_five
+            addq %rdx, %rax
+            addq $8, %rsp
+            retq
+        .size reads_both_kept, .-reads_both_kept
         ",
     );
     let unit = oracle::prepare(&object, std::path::Path::new("undefined-words"), None);
     let scratch = execution::scratch_dir("execution-undefined-words");
     let checked = oracle::check(&unit, &host, &scratch);
-    assert_eq!(checked.len(), 4, "{:?}", unit.settled);
+    assert_eq!(checked.len(), 6, "{:?}", unit.settled);
     for (checked, case) in checked.iter().zip(&unit.cases) {
         assert!(
-            matches!(checked.verdict, oracle::Verdict::Agree { .. }),
-            "{}: {:?}\n{}",
+            matches!(checked.verdict, oracle::Verdict::Agree { .. }) && checked.skipped.is_empty(),
+            "{}: {:?}, {:?}\n{}",
             checked.label,
             checked.verdict,
+            checked.skipped,
             case.code
         );
     }
     // The first word of a run that leaves the second undefined still counts.
     let case = &unit.cases[0];
     let wrong = oracle::Case {
-        code: case.code.replace("return 0;", "return 2;"),
+        code: case.code.replace("v1 = 0;", "v1 = 2;"),
         ..case.clone()
     };
     assert_ne!(wrong.code, case.code);
@@ -864,8 +931,8 @@ fn the_runs_records_read_only_as_whole_frames() {
 
 /// Printed code broken on purpose disagrees, one fault for each thing the
 /// oracle compares: a flipped comparison changes the result, swapped call
-/// arguments and a dropped call change the calls, and a dropped store
-/// changes memory. Each function agrees as printed.
+/// arguments and a dropped call change the calls, a dropped store changes
+/// memory, and an endless loop never returns. Each function agrees as printed.
 #[test]
 fn seeded_faults_disagree() {
     let Some(host) = ready() else {
@@ -880,6 +947,13 @@ fn seeded_faults_disagree() {
             "execle(path, path, a1, 0)",
         ),
         ("l6_abi_x64.o", 0x10, "tail_target(a0 + 2)", "(a0 + 2)"),
+        // A run that does not end.
+        (
+            "l6_abi_x64.o",
+            0x10,
+            "tail_target(a0 + 2)",
+            "({ for (;;) __asm__ volatile(\"\"); 0; })",
+        ),
         // An argument left out, which the callee's code reads.
         ("l6_abi_x64.o", 0x10, "tail_target(a0 + 2)", "tail_target()"),
         // An argument left out on the stack.

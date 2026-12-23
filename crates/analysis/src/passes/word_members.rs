@@ -1,8 +1,11 @@
 //! A register that holds several members of a structure on entry, read as one variable
 //! for each member, and one that returns several, read from the frame a member at a time.
 
+use rustc_hash::FxHashMap;
 use vlk_ir::ir::semantics::mask;
-use vlk_ir::ir::visit::{children_mut, statement_reads_register, statement_writes_register};
+use vlk_ir::ir::visit::{
+    children_mut, rename_registers, statement_reads_register, statement_writes_register,
+};
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Operation, RegRef, Stmt, StmtKind};
 
 /// A member's variable, its bytes from the start of the word and the place of its lowest
@@ -45,6 +48,11 @@ pub fn split(
         if members.len() != places.len() {
             return None;
         }
+        // A variable that is the parameter for its whole life is read as the word.
+        let same: FxHashMap<u16, u16> = super::parameters::parameter_variables(ir)
+            .into_iter()
+            .filter(|(_, parameter)| *parameter == register)
+            .collect();
         let mut read = false;
         let mut edits = Vec::new();
         for (block, body) in ir.blocks.iter().enumerate() {
@@ -52,11 +60,27 @@ pub fn split(
                 if statement_writes_register(stmt, register) {
                     return None;
                 }
-                if !statement_reads_register(stmt, register) {
+                if let StmtKind::Assign { dest, .. } = &stmt.kind
+                    && same.contains_key(&dest.index)
+                {
+                    edits.push((block, position, Vec::new()));
+                    continue;
+                }
+                let mut stmt = stmt.clone();
+                for operand in stmt.operands_mut() {
+                    rename_registers(operand, &same);
+                }
+                if same
+                    .keys()
+                    .any(|index| statement_reads_register(&stmt, *index))
+                {
+                    return None;
+                }
+                if !statement_reads_register(&stmt, register) {
                     continue;
                 }
                 read = true;
-                edits.push((block, position, rewritten(stmt, register, word, &members)?));
+                edits.push((block, position, rewritten(&stmt, register, word, &members)?));
             }
         }
         if !read {
@@ -207,12 +231,12 @@ fn rewritten(stmt: &Stmt, register: u16, word: u8, members: &[Member]) -> Option
     (!statement_reads_register(&stmt, register)).then(|| vec![stmt])
 }
 
-/// The lowest bit of `register` that `expr`, the signed value of some bits of it, reads and
-/// how many those are.
-fn signed_bits(expr: &Expr, register: u16) -> Option<(u64, u8)> {
+/// The lowest bit of `register` that `expr`, the signed value of some bits of it, reads, how
+/// many those are and how many bits their value is extended to.
+fn signed_bits(expr: &Expr, register: u16) -> Option<(u64, u8, u8)> {
     match expr {
         Expr::SignExtend { value, width } => match value.as_ref() {
-            Expr::Reg { index, .. } if *index == register => Some((0, *width * 8)),
+            Expr::Reg { index, .. } if *index == register => Some((0, *width * 8, 64)),
             Expr::Bin {
                 op: BinOp::Shr,
                 lhs,
@@ -220,7 +244,7 @@ fn signed_bits(expr: &Expr, register: u16) -> Option<(u64, u8)> {
                 ..
             } => match (lhs.as_ref(), rhs.as_ref()) {
                 (Expr::Reg { index, .. }, Expr::Const(shift, _)) if *index == register => {
-                    Some((*shift, *width * 8))
+                    Some((*shift, *width * 8, 64))
                 }
                 _ => None,
             },
@@ -228,12 +252,14 @@ fn signed_bits(expr: &Expr, register: u16) -> Option<(u64, u8)> {
         },
         Expr::Bin {
             op: BinOp::Sar,
+            width,
             lhs,
             rhs,
-            ..
         } => match (signed_bits(lhs, register), rhs.as_ref()) {
-            (Some((from, bits)), Expr::Const(shift, _)) if *shift < u64::from(bits) => {
-                Some((from + shift, bits - *shift as u8))
+            (Some((from, bits, extended)), Expr::Const(shift, _))
+                if *shift < u64::from(bits) && bits <= *width && *width <= extended =>
+            {
+                Some((from + shift, bits - *shift as u8, *width))
             }
             _ => None,
         },
@@ -248,13 +274,14 @@ fn replace(expr: &mut Expr, register: u16, members: &[Member]) {
             .iter()
             .find(|member| member.shift == shift && member.bits() == bits)
     };
-    if let Some((shift, bits)) = signed_bits(expr, register)
+    if let Some((shift, bits, extended)) = signed_bits(expr, register)
         && let Some(member) = holding(shift, bits)
     {
-        *expr = Expr::SignExtend {
+        let value = Expr::SignExtend {
             value: Box::new(Expr::reg(member.variable, 64)),
             width: bits / 8,
         };
+        *expr = super::copies::truncated(&value, extended);
         return;
     }
     let shifted = |expr: &Expr| match expr {

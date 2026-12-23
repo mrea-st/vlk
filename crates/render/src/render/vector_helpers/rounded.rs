@@ -5,10 +5,13 @@ use vlk_types::types::Precision;
 
 use super::super::support::guarded;
 
-pub(super) fn definition(name: &str, operation: RoundedOperation, rounding: Rounding) -> String {
+pub(super) fn definition(op: Operation, operation: RoundedOperation, rounding: Rounding) -> String {
+    let (name, to) = (super::name(op), super::result(op));
+    if let RoundedOperation::Scale(precision) = operation {
+        return scale(&name, precision, rounding);
+    }
     let nearest = operation.nearest();
-    let result = operation.result();
-    let to = result.name();
+    let result = operation.result().expect("a single or a double");
     let from = match nearest {
         Operation::IntToFloat { signed, bits, .. } => {
             format!("{}int{bits}_t", if signed { "" } else { "u" })
@@ -21,19 +24,13 @@ pub(super) fn definition(name: &str, operation: RoundedOperation, rounding: Roun
     };
     let names = &["a", "b", "c"][..nearest.arity().expect("a fixed count")];
     let parameters: Vec<String> = names.iter().map(|name| format!("{from} {name}")).collect();
-    let mode = match rounding {
-        Rounding::TowardZero => "FE_TOWARDZERO",
-        Rounding::NearestEven => "FE_TONEAREST",
-        Rounding::Down => "FE_DOWNWARD",
-        Rounding::Up => "FE_UPWARD",
-        Rounding::NearestAway => {
-            let body = format!(
-                "static inline {to} {name}({}) {{\n    {to} result;\n    {}\n    return result;\n}}\n",
-                parameters.join(", "),
-                away(operation, names)
-            );
-            return guarded(name, &body);
-        }
+    let Some(mode) = mode(rounding) else {
+        let body = format!(
+            "static inline {to} {name}({}) {{\n    {to} result;\n    {}\n    return result;\n}}\n",
+            parameters.join(", "),
+            away(operation, result, names)
+        );
+        return guarded(&name, &body);
     };
     let suffix = result.suffix();
     let value = match operation {
@@ -44,6 +41,9 @@ pub(super) fn definition(name: &str, operation: RoundedOperation, rounding: Roun
         RoundedOperation::SquareRoot(_) => format!("sqrt{suffix}(x)"),
         RoundedOperation::MultiplyAdd(_) => format!("fma{suffix}(x, y, z)"),
         RoundedOperation::Narrow | RoundedOperation::FromInteger { .. } => format!("({to})x"),
+        RoundedOperation::Scale(_) | RoundedOperation::ToHalf(_) => {
+            unreachable!("a function of its own")
+        }
     };
     let copies: Vec<String> = names
         .iter()
@@ -57,12 +57,63 @@ pub(super) fn definition(name: &str, operation: RoundedOperation, rounding: Roun
         parameters.join(", "),
         copies.join(", ")
     );
+    guarded(&name, &body)
+}
+
+/// The name C has for a rounding.
+fn mode(rounding: Rounding) -> Option<&'static str> {
+    Some(match rounding {
+        Rounding::TowardZero => "FE_TOWARDZERO",
+        Rounding::NearestEven => "FE_TONEAREST",
+        Rounding::Down => "FE_DOWNWARD",
+        Rounding::Up => "FE_UPWARD",
+        Rounding::NearestAway => return None,
+    })
+}
+
+/// The product with a power of two, whose infinities decide over a quiet NaN.
+pub(super) fn scale(name: &str, precision: Precision, rounding: Rounding) -> String {
+    let (float, suffix) = (precision.name(), precision.suffix());
+    let (bits, quiet) = match precision {
+        Precision::Single => ("uint32_t", 22),
+        Precision::Double => ("uint64_t", 51),
+    };
+    let scaled = |x: &str| format!("ldexp{suffix}({x}, power)");
+    let value = if rounding == Rounding::NearestEven {
+        format!("    return {};\n", scaled("a"))
+    } else {
+        let mode = mode(rounding).expect("a rounding x86 has");
+        format!(
+            "    volatile {float} x = a;
+    volatile {float} result;
+    int mode = fegetround();
+    fesetround({mode});
+    result = {};
+    fesetround(mode);
+    return result;
+",
+            scaled("x")
+        )
+    };
+    let body = format!(
+        "static inline {float} {name}({float} a, {float} b) {{
+    union {{ {float} value; {bits} bits; }} pattern = {{ a }};
+    if (fabs{suffix}(b) == INFINITY) {{
+        {float} factor = b > 0 ? b : 0;
+        /* It decides over a quiet NaN. */
+        return a != a && (pattern.bits >> {quiet} & 1) ? factor : a * factor;
+    }}
+    if (a != a || b != b) return a + b;
+    int power = b < -5000 ? -5000 : b > 5000 ? 5000 : (int)floor{suffix}(b);
+{value}}}
+"
+    );
     guarded(name, &body)
 }
 
 /// The RISC-V instruction that rounds to nearest, ties away from zero, which C has no name
 /// for.
-fn away(operation: RoundedOperation, names: &[&str]) -> String {
+fn away(operation: RoundedOperation, result: Precision, names: &[&str]) -> String {
     let format = |precision| match precision {
         Precision::Single => "s",
         Precision::Double => "d",
@@ -74,7 +125,10 @@ fn away(operation: RoundedOperation, names: &[&str]) -> String {
         RoundedOperation::Divide(_) => "fdiv",
         RoundedOperation::SquareRoot(_) => "fsqrt",
         RoundedOperation::MultiplyAdd(_) => "fmadd",
-        RoundedOperation::Narrow | RoundedOperation::FromInteger { .. } => "fcvt",
+        RoundedOperation::Scale(_) => unreachable!("no instruction of RISC-V"),
+        RoundedOperation::Narrow
+        | RoundedOperation::ToHalf(_)
+        | RoundedOperation::FromInteger { .. } => "fcvt",
     };
     let (source, constraint) = match operation {
         RoundedOperation::Narrow => (".d", "f"),
@@ -98,7 +152,7 @@ fn away(operation: RoundedOperation, names: &[&str]) -> String {
         .collect();
     format!(
         "__asm__ (\"{mnemonic}.{}{source} %0, {places}rmm\" : \"=f\"(result) : {});",
-        format(operation.result()),
+        format(result),
         inputs.join(", ")
     )
 }

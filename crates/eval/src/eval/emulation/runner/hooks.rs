@@ -47,14 +47,7 @@ impl Runner<'_> {
                 Ok(0)
             }
             Hook::MicroSleep => {
-                let microseconds = first as u32 as u64;
-                if microseconds >= 1_000_000 {
-                    return self.error_result(22);
-                }
-                let ticks = microseconds
-                    .checked_mul(1_000)
-                    .ok_or_else(|| Stop::Error("usleep duration overflows".to_owned()))?;
-                if !self.advance_clock(ticks) {
+                if !self.advance_clock(u64::from(first as u32) * 1_000) {
                     return Err(Stop::Error("emulated clock overflows".to_owned()));
                 }
                 Ok(0)
@@ -147,7 +140,8 @@ impl Runner<'_> {
             Hook::Sort => self.sort(first, convention, kind, depth),
             Hook::BinarySearch => self.binary_search(first, convention, kind, depth),
             Hook::Seed => {
-                self.random = crate::eval::random::Random::seeded(first as u32);
+                let format = self.program.image().format;
+                self.random = crate::eval::random::Random::seeded(format, first as u32);
                 Ok(0)
             }
             Hook::ClockGettime | Hook::Gettimeofday => self.clock_hook(hook, convention, kind),

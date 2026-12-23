@@ -37,26 +37,19 @@ fn pointer_offsets_smt_preserve_native_addresses() {
     if Proofs::available() {
         proofs.check();
     }
-    assert!(tracker.may_alias(
-        Value::Sym(Base::Entry(4), 0xffff_fffe),
-        4,
-        Value::Sym(Base::Entry(4), 0),
-        1
-    ));
-    assert!(!tracker.may_alias(
-        Value::Sym(Base::Entry(4), 0xffff_fffe),
-        2,
-        Value::Sym(Base::Entry(4), 0),
-        1
-    ));
-    assert!(tracker.may_alias(Value::Const(0, None), 8, Value::Const(1 << 63, None), 8));
+    let below = Value::Sym(Base::Entry(4), 0xffff_fffe);
+    let start = Value::Sym(Base::Entry(4), 0);
+    assert!(tracker.may_alias((below, 4), (start, 1), false));
+    assert!(!tracker.may_alias((below, 2), (start, 1), false));
+    let ends = [(Value::Const(0, None), 8), (Value::Const(1 << 63, None), 8)];
+    assert!(tracker.may_alias(ends[0], ends[1], false));
     let wide_image =
         vlk_program::program::Program::new(Image::from_code(Isa::X86_64, 0, Vec::new()));
     let wide_tracker = Tracker {
         program: &wide_image,
         ..tracker
     };
-    assert!(!wide_tracker.may_alias(Value::Const(0, None), 8, Value::Const(1 << 63, None), 8));
+    assert!(!wide_tracker.may_alias(ends[0], ends[1], false));
 }
 
 #[test]
@@ -272,6 +265,104 @@ fn constant_factory(isa: Isa, value: u32) -> Vec<u8> {
             unreachable!()
         }
     }
+}
+
+/// The function the last call of `blocks` is resolved to.
+fn resolved(program: &Program, mut blocks: Vec<Block>) -> Option<u64> {
+    resolve(&mut blocks, &[], program);
+    blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .rev()
+        .find_map(|stmt| match &stmt.kind {
+            StmtKind::Call(Call { target, .. }) => Some(*target),
+            _ => None,
+        })
+        .expect("a call")
+}
+
+#[test]
+fn a_call_may_replace_a_table_of_functions_but_no_virtual_table() {
+    // a0->8 = table; f(); (*a0->8)();
+    let slot = || Expr::load(Expr::bin(BinOp::Add, Expr::reg(3, 64), Expr::number(8)), 8);
+    for (virtual_table, expected) in [(false, None), (true, Some(0x80))] {
+        let (mut program, _) =
+            pointer_factory(Isa::X86_64, false, constant_factory(Isa::X86_64, 0x80));
+        if virtual_table {
+            // The table starts after the offset to top and the type information.
+            program
+                .image_mut()
+                .data_symbols
+                .insert(0x1000 - 16, "_ZTV5Shape".into());
+        }
+        let Expr::Load { addr, .. } = slot() else {
+            unreachable!()
+        };
+        let stmts = vec![
+            Stmt::assign(RegRef::new(3, 64), Expr::reg(7, 64)),
+            Stmt::store(*addr, Expr::address(0x1000), 8),
+            crate::lift::call(
+                vlk_types::types::CallKind::Invoke,
+                &program,
+                &|_| Default::default(),
+                Some(0x40),
+                0,
+            ),
+            crate::lift::call_through(
+                vlk_types::types::CallKind::Invoke,
+                program.image(),
+                Expr::load(slot(), 8),
+            ),
+            Stmt::ret(Expr::reg(0, 64)),
+        ];
+        let blocks = vec![Block { start: 0, stmts }];
+        assert_eq!(
+            resolved(&program, blocks),
+            expected,
+            "virtual: {virtual_table}"
+        );
+    }
+}
+
+#[test]
+fn a_pointer_of_two_origins_may_point_into_the_frame() {
+    let (program, _) = pointer_factory(Isa::X86_64, false, constant_factory(Isa::X86_64, 0x80));
+    let local = |offset| Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(offset));
+    let set = |index, value| Stmt::assign(RegRef::new(index, 64), value);
+    // p = a0 ? first : second; [sp + 8] = f; *p = a1; [sp + 8]();
+    let chosen = |first: Expr, second: Expr| {
+        let block = |start, stmts| Block { start, stmts };
+        vec![
+            block(
+                0,
+                vec![Stmt::brif(
+                    vlk_ir::ir::Cond::Eq,
+                    Expr::reg(7, 64),
+                    Expr::number(0),
+                    0x20,
+                )],
+            ),
+            block(0x10, vec![set(3, first), Stmt::branch(0x30)]),
+            block(0x20, vec![set(3, second)]),
+            block(
+                0x30,
+                vec![
+                    Stmt::store(local(8), Expr::address(0x80), 8),
+                    Stmt::store(Expr::reg(3, 64), Expr::reg(6, 64), 8),
+                    crate::lift::call_through(
+                        vlk_types::types::CallKind::Invoke,
+                        program.image(),
+                        Expr::load(local(8), 8),
+                    ),
+                    Stmt::ret(Expr::reg(0, 64)),
+                ],
+            ),
+        ]
+    };
+    assert_eq!(resolved(&program, chosen(local(8), local(16))), None);
+    // Of two pointers the function was given, neither reaches its frame.
+    let given = chosen(Expr::reg(1, 64), Expr::reg(2, 64));
+    assert_eq!(resolved(&program, given), Some(0x80));
 }
 
 #[test]
@@ -976,6 +1067,25 @@ fn returned_pointer_facts_require_a_closed_caller_cfg() {
         Expr::number(0x80),
     ));
     assert!(!closed_normal_flow(&early_terminator, Edges::Any));
+}
+
+#[test]
+fn a_way_that_ends_in_no_return_is_not_closed() {
+    let mut blocks = vec![Block {
+        start: 16,
+        stmts: Vec::new(),
+    }];
+    assert!(!closed_normal_flow(&blocks, Edges::Any));
+    blocks[0].stmts.push(Stmt::branch(32));
+    assert!(!closed_normal_flow(&blocks, Edges::Any));
+    blocks.push(Block {
+        start: 32,
+        stmts: vec![Stmt::ret(Expr::number(0))],
+    });
+    assert!(closed_normal_flow(&blocks, Edges::Any));
+    let back = Stmt::brif(vlk_ir::ir::Cond::Eq, Expr::number(0), Expr::number(0), 16);
+    blocks[1].stmts = vec![back];
+    assert!(!closed_normal_flow(&blocks, Edges::Any));
 }
 
 #[test]

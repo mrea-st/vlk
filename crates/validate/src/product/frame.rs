@@ -3,8 +3,8 @@
 //! pass the check.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
+use super::walk::{Graph, Walk, Way, walk};
 use vlk_ir::ir::memory::NARROW_FRAME;
 use vlk_ir::ir::{BinOp, Block, Call, Expr, RegRef, Stmt, StmtKind, cfg, visit};
 
@@ -14,7 +14,7 @@ pub type FrameBases = BTreeMap<u16, i64>;
 
 /// How far past the stack pointer's entry value `value` points, when it is a
 /// frame base plus or minus constants.
-pub fn frame_offset(value: &Expr, bases: &FrameBases) -> Option<i64> {
+fn frame_offset(value: &Expr, bases: &FrameBases) -> Option<i64> {
     match value {
         Expr::Reg { index, width: 64 } => bases.get(index).copied(),
         Expr::Bin { op, lhs, rhs, .. } => match (op, rhs.as_ref()) {
@@ -31,209 +31,42 @@ pub fn frame_offset(value: &Expr, bases: &FrameBases) -> Option<i64> {
 }
 
 /// Sets `dest`'s place among the frame bases after `dest = value`.
-pub fn assign_frame_base(bases: &mut FrameBases, dest: RegRef, value: &Expr) {
+fn assign_frame_base(bases: &mut FrameBases, dest: RegRef, value: &Expr) {
     match frame_offset(value, bases) {
         Some(offset) if dest.width == 64 => bases.insert(dest.index, offset),
         _ => bases.remove(&dest.index),
     };
 }
 
-/// Applies `stmt` to the frame bases; none when it uses a frame address other
-/// than as the base of a load or store address or to set a whole register to
-/// a frame base plus a constant, hands one to a callee, moves the stack
-/// pointer other than by a constant, or is not modeled.
-pub fn step_frame_bases(bases: &mut FrameBases, stmt: &Stmt, sp: u16) -> Option<()> {
-    fn computes(expr: &Expr, bases: &FrameBases) -> bool {
-        match expr {
-            Expr::Reg { index, .. } => bases.contains_key(index),
-            Expr::Load { addr, .. } => addresses(addr, bases),
-            _ => visit::children(expr)
-                .into_iter()
-                .any(|child| computes(child, bases)),
-        }
-    }
-    fn addresses(addr: &Expr, bases: &FrameBases) -> bool {
-        frame_offset(addr, bases).is_none() && computes(addr, bases)
-    }
-    let escapes = match stmt {
-        Stmt {
-            kind: StmtKind::Unsupported { .. },
-            ..
-        } => true,
-        // A callee reads the registers its convention names besides the
-        // arguments.
-        Stmt {
-            kind: StmtKind::Call(_),
-            ..
-        } if stmt
-            .unnamed_call_reads()
-            .into_iter()
-            .any(|register| bases.contains_key(&register)) =>
-        {
-            true
-        }
-        Stmt {
-            kind: StmtKind::Assign { dest, value, .. },
-            ..
-        } => (dest.width != 64 || frame_offset(value, bases).is_none()) && computes(value, bases),
-        Stmt {
-            kind: StmtKind::Store { addr, value, .. },
-            ..
-        } => addresses(addr, bases) || computes(value, bases),
-        other => other
-            .operands()
-            .into_iter()
-            .any(|operand| computes(operand, bases)),
-    };
-    if escapes {
-        return None;
-    }
-    match stmt {
-        Stmt {
-            kind: StmtKind::Assign { dest, value, .. },
-            ..
-        } => assign_frame_base(bases, *dest, value),
-        other => visit::for_each_write(other, |register| {
-            bases.remove(&register);
-        }),
-    }
-    bases.contains_key(&sp).then_some(())
-}
-
-/// The frame bases on entry to each block, the stack pointer's among them,
-/// when [`step_frame_bases`] follows every statement and every block is
-/// reached along the edges from the entry with the stack pointer at one
-/// place, a call's unwinding into one of `landing_pads` among the edges. A register that edges into a block leave holding different frame
-/// addresses, or a frame address on some and none on others, is no base
-/// there, and nothing may read it before it is written. No address outside
-/// the frame bases then reaches the frame, as no other register and no
-/// memory comes to hold one that is used.
-pub fn frame_bases(
+/// What is held of the frame before each statement of a function that keeps its frame to
+/// itself, as [`FrameAddresses::keeps`] has it of every statement, where every block is
+/// reached along the edges from the entry with the stack pointer at one place, a call's
+/// unwinding into one of `landing_pads` among the edges. No address outside the frame bases
+/// then reaches the frame, as no other register and no memory comes to hold one that is used.
+pub fn kept_frame(
     blocks: &[Block],
     sp: u16,
     landing_pads: &[(u64, Vec<(u64, u64)>)],
-) -> Option<Vec<FrameBases>> {
-    #[derive(Clone, PartialEq)]
-    struct Followed {
-        bases: FrameBases,
-        mixed: BTreeSet<u16>,
-    }
-    let start = Followed {
-        bases: FrameBases::from([(sp, 0)]),
-        mixed: BTreeSet::new(),
-    };
-    let entries = follow(
-        blocks,
-        start,
-        |state, _, stmt| {
-            if !state.mixed.is_empty()
-                && visit::statement_reads(stmt)
-                    .iter()
-                    .any(|register| state.mixed.contains(register))
-            {
-                return None;
-            }
-            visit::for_each_write(stmt, |register| {
-                state.mixed.remove(&register);
-            });
-            step_frame_bases(&mut state.bases, stmt, sp)
-        },
-        |known, other| {
-            (known.bases.get(&sp) == other.bases.get(&sp)).then(|| {
-                let mut joined = Followed {
-                    bases: FrameBases::new(),
-                    mixed: known.mixed.union(&other.mixed).copied().collect(),
-                };
-                for (register, at) in known.bases.iter().chain(&other.bases) {
-                    if known.bases.get(register) == other.bases.get(register) {
-                        joined.bases.insert(*register, *at);
-                    } else {
-                        joined.mixed.insert(*register);
-                    }
-                }
-                joined
-            })
-        },
-        landing_pads,
-        // A landing pad is entered with the stack pointer where it was at the call,
-        // less the arguments pushed for it, and the bases in registers the convention
-        // keeps for the caller, which unwinding restores. The others may still hold a
-        // frame address or not, so nothing may read them before writing them.
-        |state: &Followed, call| {
-            let mut state = state.clone();
-            if let StmtKind::Call(Call {
-                pushed_args,
-                convention,
-                ..
-            }) = &call.kind
-            {
-                let clobbered = convention.clobbered();
-                let lost: Vec<u16> = state
-                    .bases
-                    .keys()
-                    .copied()
-                    .filter(|register| *register != sp && clobbered.contains(register))
-                    .collect();
-                for register in lost {
-                    state.bases.remove(&register);
-                    state.mixed.insert(register);
-                }
-                if let Some(at) = state.bases.get_mut(&sp) {
-                    *at = at.wrapping_add_unsigned(*pushed_args);
-                }
-            }
-            state
-        },
-    )?;
-    entries
-        .into_iter()
-        .map(|entry| entry.map(|followed| followed.bases))
-        .collect()
-}
-
-/// The frame bases before each statement of each block, where
-/// [`frame_bases`] follows them.
-pub fn statement_frame_bases(
-    blocks: &[Block],
-    sp: u16,
-    landing_pads: &[(u64, Vec<(u64, u64)>)],
-) -> Option<Vec<Vec<Arc<FrameBases>>>> {
-    let entries = frame_bases(blocks, sp, landing_pads)?;
-    let statements = blocks
+) -> Option<Vec<Vec<FrameAddresses>>> {
+    let entries = unwound_frame_addresses(blocks, sp, /* narrow */ false, landing_pads)?;
+    blocks
         .iter()
         .zip(entries)
-        .map(|(block, bases)| {
-            let mut bases = Arc::new(bases);
+        .map(|(block, mut state)| {
             block
                 .stmts
                 .iter()
                 .map(|stmt| {
-                    let before = bases.clone();
-                    // Following every statement found the entries, so no address
-                    // escapes, and most statements change no base.
-                    match stmt {
-                        Stmt {
-                            kind: StmtKind::Assign { dest, value, .. },
-                            ..
-                        } => {
-                            if bases.contains_key(&dest.index)
-                                || frame_offset(value, &bases).is_some()
-                            {
-                                assign_frame_base(Arc::make_mut(&mut bases), *dest, value);
-                            }
-                        }
-                        other => visit::for_each_write(other, |register| {
-                            if bases.contains_key(&register) {
-                                Arc::make_mut(&mut bases).remove(&register);
-                            }
-                        }),
+                    let before = state.clone();
+                    if !before.keeps(stmt) {
+                        return None;
                     }
-                    before
+                    state.step(stmt, sp)?;
+                    Some(before)
                 })
                 .collect()
         })
-        .collect();
-    Some(statements)
+        .collect()
 }
 
 /// What the registers and memory hold of the function's frame at a point of a
@@ -330,6 +163,53 @@ impl FrameAddresses {
         }
     }
 
+    /// Whether `expr` computes with a frame address other than as the place of a load.
+    fn computes(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Reg { index, .. } => self.bases.contains_key(index),
+            Expr::Load { addr, .. } => self.reaches(addr),
+            _ => visit::children(expr)
+                .into_iter()
+                .any(|child| self.computes(child)),
+        }
+    }
+
+    /// Whether `addr` is computed from a frame address, but not by adding a constant.
+    fn reaches(&self, addr: &Expr) -> bool {
+        self.offset(addr).is_none() && self.computes(addr)
+    }
+
+    /// Whether `stmt` uses frame addresses only as the places of loads and stores and to set
+    /// a whole register to a frame base plus a constant, hands none to a callee, and reads no
+    /// register that may hold one but is no base, as where ways that leave it holding
+    /// different ones meet.
+    fn keeps(&self, stmt: &Stmt) -> bool {
+        if visit::statement_reads(stmt)
+            .iter()
+            .any(|register| self.others.contains(register))
+        {
+            return false;
+        }
+        match &stmt.kind {
+            StmtKind::Unsupported { .. } => false,
+            StmtKind::Assign { dest, value, .. } => {
+                dest.width == 64 && self.offset(value).is_some() || !self.computes(value)
+            }
+            StmtKind::Store { addr, value, .. } => !self.reaches(addr) && !self.computes(value),
+            // A callee reads the registers its convention names besides the arguments.
+            _ => {
+                !stmt
+                    .unnamed_call_reads()
+                    .iter()
+                    .any(|register| self.bases.contains_key(register))
+                    && !stmt
+                        .operands()
+                        .into_iter()
+                        .any(|operand| self.computes(operand))
+            }
+        }
+    }
+
     /// Applies `stmt`; none when it moves the stack pointer other than by a
     /// constant or is not modeled.
     pub fn step(&mut self, stmt: &Stmt, sp: u16) -> Option<()> {
@@ -412,34 +292,60 @@ pub fn unwound_frame_addresses(
         escaped: false,
         narrow,
     };
-    let entries = follow(
+    let index = cfg::index(blocks);
+    let graph = Graph {
         blocks,
-        start,
-        |state, _, stmt| state.step(stmt, sp),
-        |known, other| (known.bases.get(&sp) == other.bases.get(&sp)).then(|| known.join(other)),
         landing_pads,
-        |state: &FrameAddresses, call| {
-            let mut state = state.clone();
-            if let StmtKind::Call(Call {
-                pushed_args,
-                convention,
-                ..
-            }) = &call.kind
-            {
-                for register in convention.clobbered() {
-                    if *register != sp && (state.bases.remove(register).is_some() || state.escaped)
-                    {
-                        state.others.insert(*register);
-                    }
-                }
-                if let Some(at) = state.bases.get_mut(&sp) {
-                    *at = at.wrapping_add_unsigned(*pushed_args);
+        index: &index,
+    };
+    let entries = walk(&mut Addresses { sp }, graph, (0, 0), start).ok()?;
+    entries.into_iter().collect()
+}
+
+struct Addresses {
+    sp: u16,
+}
+
+impl Walk for Addresses {
+    type State = FrameAddresses;
+    type Stop = ();
+
+    fn step(
+        &mut self,
+        state: &mut FrameAddresses,
+        _: (usize, usize),
+        stmt: &Stmt,
+    ) -> Result<Way, ()> {
+        state.step(stmt, self.sp).map(|()| Way::On).ok_or(())
+    }
+
+    fn join(&self, known: &FrameAddresses, other: &FrameAddresses) -> Result<FrameAddresses, ()> {
+        if known.bases.get(&self.sp) != other.bases.get(&self.sp) {
+            return Err(());
+        }
+        Ok(known.join(other))
+    }
+
+    fn unwind(&self, _: &FrameAddresses, after: &FrameAddresses, call: &Stmt) -> FrameAddresses {
+        let mut state = after.clone();
+        if let StmtKind::Call(Call {
+            pushed_args,
+            convention,
+            ..
+        }) = &call.kind
+        {
+            for register in convention.clobbered() {
+                if *register != self.sp && (state.bases.remove(register).is_some() || state.escaped)
+                {
+                    state.others.insert(*register);
                 }
             }
-            state
-        },
-    )?;
-    entries.into_iter().collect()
+            if let Some(at) = state.bases.get_mut(&self.sp) {
+                *at = at.wrapping_add_unsigned(*pushed_args);
+            }
+        }
+        state
+    }
 }
 
 /// Whether no statement lets a frame address escape, where [`frame_addresses`] follows
@@ -472,160 +378,72 @@ pub fn stack_offsets(
     sp: u16,
     landing_pads: &[(u64, Vec<(u64, u64)>)],
 ) -> Option<Vec<Vec<Option<i64>>>> {
-    let mut offsets: Vec<Vec<Option<i64>>> = blocks
-        .iter()
-        .map(|block| vec![None; block.stmts.len()])
-        .collect();
-    let step = |bases: &mut FrameBases, (block, position): (usize, usize), stmt: &Stmt| {
-        offsets[block][position] = bases.get(&sp).copied();
-        match stmt {
-            Stmt {
-                kind: StmtKind::Assign { dest, value, .. },
-                ..
-            } => assign_frame_base(bases, *dest, value),
-            other => {
-                for register in visit::statement_writes(other) {
-                    bases.remove(&register);
-                }
-            }
-        }
-        bases.contains_key(&sp).then_some(())
+    let mut found = StackOffsets {
+        sp,
+        offsets: blocks
+            .iter()
+            .map(|block| vec![None; block.stmts.len()])
+            .collect(),
     };
-    let unwind = |bases: &FrameBases, call: &Stmt| {
-        let mut bases = bases.clone();
-        if let StmtKind::Call(Call { pushed_args, .. }) = &call.kind
-            && let Some(at) = bases.get_mut(&sp)
-        {
-            *at = at.wrapping_add_unsigned(*pushed_args);
-        }
-        bases
-    };
-    let join = |known: &FrameBases, other: &FrameBases| {
-        (known.get(&sp) == other.get(&sp)).then(|| {
-            known
-                .iter()
-                .filter(|(register, at)| other.get(register) == Some(at))
-                .map(|(register, at)| (*register, *at))
-                .collect()
-        })
-    };
-    follow(
+    let index = cfg::index(blocks);
+    let graph = Graph {
         blocks,
-        FrameBases::from([(sp, 0)]),
-        step,
-        join,
         landing_pads,
-        unwind,
-    )?;
-    Some(offsets)
+        index: &index,
+    };
+    walk(&mut found, graph, (0, 0), FrameBases::from([(sp, 0)])).ok()?;
+    Some(found.offsets)
 }
 
-/// Follows a state along the edges from the entry block, `step` applying
-/// each statement reached, which it is given with its block and position,
-/// and `join` combining the states edges bring a block. A call other than a
-/// tail call that unwinds into one of `landing_pads` brings it the state after
-/// the call that `unwind` gives for the call. The
-/// state on entry to each block; none in a block no edge reaches, and none
-/// at all when `step` or `join` gives none.
-fn follow<S: Clone + PartialEq>(
-    blocks: &[Block],
-    start: S,
-    mut step: impl FnMut(&mut S, (usize, usize), &Stmt) -> Option<()>,
-    join: impl Fn(&S, &S) -> Option<S>,
-    landing_pads: &[(u64, Vec<(u64, u64)>)],
-    unwind: impl Fn(&S, &Stmt) -> S,
-) -> Option<Vec<Option<S>>> {
-    let index = cfg::index(blocks);
-    let mut entries: Vec<Option<S>> = vec![None; blocks.len()];
-    let mut pending = Vec::new();
-    if !blocks.is_empty() {
-        entries[0] = Some(start);
-        pending.push(0);
-    }
-    while let Some(block) = pending.pop() {
-        let mut state = entries[block].clone()?;
-        let mut targets = Vec::new();
-        let mut ended = false;
-        for (position, stmt) in blocks[block].stmts.iter().enumerate() {
-            step(&mut state, (block, position), stmt)?;
-            let mut branch = |target: u64| {
-                if let Some(target) = index.get(&target) {
-                    targets.push((*target, state.clone()));
-                }
-            };
-            match stmt {
-                Stmt {
-                    kind: StmtKind::Brif { target, .. },
-                    ..
-                } => branch(*target),
-                Stmt {
-                    kind: StmtKind::Br { target, .. },
-                    ..
-                } => {
-                    branch(*target);
-                    ended = true;
-                }
-                Stmt {
-                    kind: StmtKind::Switch { cases, default, .. },
-                    ..
-                } => {
-                    for (_, target) in cases {
-                        branch(*target);
-                    }
-                    if let Some(target) = default {
-                        branch(*target);
-                    }
-                    ended = true;
-                }
-                Stmt {
-                    kind: StmtKind::Ret { .. },
-                    ..
-                }
-                | Stmt {
-                    kind: StmtKind::Trap(_),
-                    ..
-                }
-                | Stmt {
-                    kind: StmtKind::ExceptionReturn,
-                    ..
-                }
-                | Stmt {
-                    kind: StmtKind::BrIndirect { .. },
-                    ..
-                } => ended = true,
-                Stmt {
-                    at,
-                    kind: StmtKind::Call(Call { kind, .. }),
-                } if !landing_pads.is_empty() && *kind != vlk_types::types::CallKind::Tail => {
-                    for (pad, sites) in landing_pads {
-                        if cfg::unwinds_into(blocks, block, *at, sites)
-                            && let Some(pad) = index.get(pad)
-                        {
-                            targets.push((*pad, unwind(&state, stmt)));
-                        }
-                    }
-                }
-                _ => {}
-            }
-            if ended {
-                break;
-            }
+struct StackOffsets {
+    sp: u16,
+    offsets: Vec<Vec<Option<i64>>>,
+}
+
+impl Walk for StackOffsets {
+    type State = FrameBases;
+    type Stop = ();
+
+    fn step(
+        &mut self,
+        bases: &mut FrameBases,
+        (block, position): (usize, usize),
+        stmt: &Stmt,
+    ) -> Result<Way, ()> {
+        self.offsets[block][position] = bases.get(&self.sp).copied();
+        match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } => assign_frame_base(bases, *dest, value),
+            _ => visit::for_each_write(stmt, |register| {
+                bases.remove(&register);
+            }),
         }
-        if !ended && block + 1 < blocks.len() {
-            targets.push((block + 1, state));
-        }
-        for (target, state) in targets {
-            let joined = match &entries[target] {
-                Some(known) => join(known, &state)?,
-                None => state,
-            };
-            if entries[target].as_ref() != Some(&joined) {
-                entries[target] = Some(joined);
-                pending.push(target);
-            }
+        if bases.contains_key(&self.sp) {
+            Ok(Way::On)
+        } else {
+            Err(())
         }
     }
-    Some(entries)
+
+    fn join(&self, known: &FrameBases, other: &FrameBases) -> Result<FrameBases, ()> {
+        if known.get(&self.sp) != other.get(&self.sp) {
+            return Err(());
+        }
+        Ok(known
+            .iter()
+            .filter(|(register, at)| other.get(register) == Some(at))
+            .map(|(register, at)| (*register, *at))
+            .collect())
+    }
+
+    fn unwind(&self, _: &FrameBases, after: &FrameBases, call: &Stmt) -> FrameBases {
+        let mut bases = after.clone();
+        if let Some(call) = call.call()
+            && let Some(at) = bases.get_mut(&self.sp)
+        {
+            *at = at.wrapping_add_unsigned(call.pushed_args);
+        }
+        bases
+    }
 }
 
 #[cfg(test)]

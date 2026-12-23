@@ -5,8 +5,7 @@ use crate::render::expr::{self, Ctx};
 use crate::render::int::{ALL, Int, Printed, Range, ValueKind};
 use crate::render::lines::{Body, Code};
 use crate::render::stmt::Assignment;
-use vlk_analysis::analysis::pointer_results;
-use vlk_ir::ir::{Call, CallOutput, Expr, Stmt, StmtKind, VARIABLE_BASE};
+use vlk_ir::ir::{Call, CallOutput, Expr, ResultRegister, Stmt, StmtKind, VARIABLE_BASE};
 use vlk_types::types::CType;
 
 /// The value of a register when no variable is known to hold another type.
@@ -44,9 +43,14 @@ pub(super) fn declared(text: String, ty: &CType) -> Printed {
     }
 }
 
-/// A member of the structure that holds several results.
-fn member(structure: &str, position: usize) -> Printed {
-    integer(format!("{structure}.r{position}"), 64, true, ALL)
+/// A member of the `structure` that holds several results, or the only result.
+fn member(structure: &str, results: &[ResultRegister], position: usize) -> Printed {
+    let text = if results.len() > 1 {
+        format!("{structure}.r{position}")
+    } else {
+        structure.to_owned()
+    };
+    declared(text, &results[position].ty)
 }
 
 /// The low `width` bits of `value`, which a register that wide takes.
@@ -140,12 +144,20 @@ fn read(call: &Stmt, text: &str) -> String {
 /// the callee returns several values in a structure.
 fn value(call: &Stmt, text: &str, ctx: &Ctx<'_>) -> Printed {
     let text = read(call, text);
-    if super::members(call, ctx).is_some() {
-        return member(&text, 0);
+    if let Some(results) = super::members(call, ctx) {
+        return member(&text, &results, 0);
     }
     let ty = return_type(call, ctx);
-    let word = u32::from(vlk_arch::arch::pointer_bytes(ctx.isa)) * 8;
-    let read = ty.map_or(Some((word, false)), CType::integer);
+    let word = u32::from(vlk_arch::arch::pointer_bits(ctx.isa));
+    let undeclared = if super::joins_registers(call, ctx.isa) {
+        8
+    } else {
+        vlk_arch::arch::pointer_bytes(ctx.isa)
+    };
+    let read = ty.map_or_else(
+        || Some(CType::int(undeclared, false)),
+        |ty| (ty.is_pointer() || ty.integer().is_some()).then(|| ty.clone()),
+    );
     let text = match (&call.kind, read) {
         (
             StmtKind::Call(Call {
@@ -153,10 +165,10 @@ fn value(call: &Stmt, text: &str, ctx: &Ctx<'_>) -> Printed {
                 through: None,
                 ..
             }),
-            Some((bits, signed)),
+            Some(read),
         ) => {
             let callee = ctx.symbols.function_name(*target);
-            super::open::result(&callee, bits, signed, text, &ctx.opened)
+            super::open::result(&callee, read, text, &ctx.opened)
         }
         _ => text,
     };
@@ -201,7 +213,7 @@ fn members(
     preserved: &[(usize, u16)],
     ctx: &Ctx<'_>,
 ) -> Option<Body> {
-    let count = super::members(call, ctx)?;
+    let results = super::members(call, ctx)?;
     // A register past what the callee returns is no member: it keeps a
     // line of its own.
     let mut positions = Vec::new();
@@ -210,9 +222,12 @@ fn members(
         if preserved.iter().any(|(at, _)| at == index) {
             return None;
         }
-        match super::system::position(call, output) {
-            Some(position) if position < count => positions.push((*output, position)),
-            _ => past.push(*output),
+        match results
+            .iter()
+            .position(|result| result.register == output.register)
+        {
+            Some(position) => positions.push((*output, position)),
+            None => past.push(*output),
         }
     }
     if positions.is_empty() {
@@ -221,12 +236,21 @@ fn members(
     let text = read(call, text);
     let mut lines = Body::default();
     if let [(output, position)] = positions.as_slice() {
-        lines.line(0, assignment(output, member(&text, *position), ctx), None);
+        lines.line(
+            0,
+            assignment(output, member(&text, &results, *position), ctx),
+            None,
+        );
     } else {
-        let name = ctx.call_outputs.results.get(&count)?;
+        let key = (results.len(), crate::render::results::type_name(&results));
+        let name = ctx.call_outputs.results.get(&key)?;
         lines.line(0, format!("{name} = {text};"), None);
         for (output, position) in positions {
-            lines.line(0, assignment(output, member(name, position), ctx), None);
+            lines.line(
+                0,
+                assignment(output, member(name, &results, position), ctx),
+                None,
+            );
         }
     }
     for output in past {
@@ -241,6 +265,52 @@ fn members(
     Some(lines)
 }
 
+/// The lines that take the `long double` the call, printed as `text`, returns into the
+/// destinations of its words, where nothing but those is `used`.
+fn extended(call: &Stmt, text: &str, used: &[(usize, &CallOutput)], ctx: &Ctx<'_>) -> Option<Body> {
+    let [low, high] = super::extended_outputs(call, ctx)?;
+    if !used
+        .iter()
+        .all(|(_, output)| *output == low || *output == high)
+    {
+        return None;
+    }
+    if ctx.extended_values.get(&low.dest.index) == Some(&high.dest.index) {
+        return Some(Body::of(Assignment::plain(
+            ctx.register(high.dest.index, 64),
+            Printed::opaque(text.to_owned(), 13),
+        )));
+    }
+    let word = |output: &CallOutput, value: &str| {
+        assignment(
+            output,
+            expr::extended::word(value, output == high, ctx),
+            ctx,
+        )
+    };
+    if let [(_, output)] = used {
+        return Some(Body::of(word(output, text)));
+    }
+    let held = &ctx.call_outputs.temporary;
+    let mut lines = Body::default();
+    lines.line(0, "{".to_owned(), None);
+    lines.line(1, format!("long double {held} = {text};"), None);
+    for (_, output) in used {
+        lines.line(1, word(output, held), None);
+    }
+    lines.line(0, "}".to_owned(), None);
+    Some(lines)
+}
+
+/// The one value read of the call, printed as `text`, and the output that takes it: its
+/// scalar result, or a member of the structure it returns in registers.
+fn one_value<'a>(call: &'a Stmt, text: &str, ctx: &Ctx<'_>) -> Option<(&'a CallOutput, Printed)> {
+    if let Some((output, leaf)) = super::composites::member_output(call, ctx) {
+        return Some((output, super::composites::member(text, &leaf, ctx)));
+    }
+    Some((scalar_output(call, ctx)?, value(call, text, ctx)))
+}
+
 /// The call as it is read in place of the variable it is assigned to.
 pub(in crate::render) fn captured(call: &Stmt, ctx: &Ctx<'_>) -> Option<Printed> {
     captured_as(call, ctx).map(|(_, value)| value)
@@ -252,9 +322,9 @@ fn captured_as(call: &Stmt, ctx: &Ctx<'_>) -> Option<(String, Printed)> {
     if ctx.known(dest.index).float.is_some() {
         return None;
     }
-    let output = scalar_output(call, ctx)?;
     let text = expression(call, ctx);
-    let value = assigned_value(output, value(call, &text, ctx), ctx);
+    let (output, value) = one_value(call, &text, ctx)?;
+    let value = assigned_value(output, value, ctx);
     Some((text, value))
 }
 
@@ -268,18 +338,23 @@ fn passed_on(call: &Stmt, value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
     else {
         return None;
     };
-    if ctx.results != args.len()
-        || super::results(call, ctx) != Some(ctx.results)
+    if ctx.results.is_empty()
+        || ctx.results.len() != args.len()
+        || super::results(call, ctx) != Some(ctx.results.as_slice())
         || !call.preserved_output_sources().is_empty()
     {
         return None;
     }
-    for (position, arg) in args.iter().enumerate() {
+    for (result, arg) in ctx.results.iter().zip(args) {
         let output = call
             .call_outputs()
             .iter()
-            .find(|output| pointer_results::position(call, output) == Some(position));
-        if !output.is_some_and(|output| *arg == Expr::reg(output.dest.index, 64)) {
+            .find(|output| output.register == result.register);
+        let bits = result
+            .ty
+            .precision()
+            .map_or(64, |precision| precision.bits());
+        if !output.is_some_and(|output| *arg == Expr::reg(output.dest.index, bits)) {
             return None;
         }
     }
@@ -327,6 +402,18 @@ pub(in crate::render) fn returned(call: &Stmt, value: &Expr, ctx: &Ctx<'_>) -> O
     {
         return Some(text);
     }
+    if !ctx.void_return
+        && let Some(words) = super::extended_outputs(call, ctx)
+        && let Expr::Apply {
+            op: vlk_ir::ir::Operation::LongDouble,
+            args,
+        } = value
+        && args
+            .iter()
+            .eq(&words.map(|output| Expr::reg(output.dest.index, 64)))
+    {
+        return Some(format!("return {};", expression(call, ctx)));
+    }
     let dest = scalar_fusion(call, ctx)?;
     if ctx.void_return || ctx.float_return.is_some() {
         return None;
@@ -339,7 +426,7 @@ pub(in crate::render) fn returned(call: &Stmt, value: &Expr, ctx: &Ctx<'_>) -> O
         && stored.integer
         && stored.bits >= returned.bits.min(u32::from(*width))
     {
-        let value = self::value(call, &expression(call, ctx), ctx);
+        let (_, value) = one_value(call, &expression(call, ctx), ctx)?;
         let value = if u32::from(*width) >= returned.bits {
             converting(value, returned.bits)
         } else {
@@ -382,6 +469,9 @@ pub(in crate::render) fn render(call: &Stmt, ctx: &Ctx<'_>) -> Body {
     }
     if used.is_empty() {
         return Body::of(format!("{text};"));
+    }
+    if let Some(lines) = extended(call, &text, &used, ctx) {
+        return lines;
     }
     let scalar = scalar_output(call, ctx);
     let preserved = call.preserved_output_sources();

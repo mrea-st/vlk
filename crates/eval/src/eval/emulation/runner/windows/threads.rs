@@ -27,12 +27,7 @@ impl Runner<'_> {
                             .to_owned(),
                     ));
                 }
-                if !self
-                    .program
-                    .image()
-                    .section_at(args[2])
-                    .is_some_and(|section| section.executable)
-                {
+                if !self.program.image().is_code(args[2]) {
                     return Err(Stop::Error(format!(
                         "CreateThread entry at 0x{:x} is not executable",
                         args[2]
@@ -78,9 +73,9 @@ impl Runner<'_> {
                 Err(Stop::ThreadExit(args[0] as u32))
             }
             "GetExitCodeThread" => {
-                let mask = vlk_ir::ir::semantics::mask(
-                    u32::from(vlk_arch::arch::pointer_bytes(self.program.image().isa)) * 8,
-                );
+                let mask = vlk_ir::ir::semantics::mask(u32::from(vlk_arch::arch::pointer_bits(
+                    self.program.image().isa,
+                )));
                 if args[0] == mask - 1 {
                     return {
                         self.store_bytes(args[1], &259u32.to_le_bytes())?;
@@ -96,9 +91,9 @@ impl Runner<'_> {
                 Ok(1)
             }
             "WaitForSingleObject" => {
-                let mask = vlk_ir::ir::semantics::mask(
-                    u32::from(vlk_arch::arch::pointer_bytes(self.program.image().isa)) * 8,
-                );
+                let mask = vlk_ir::ir::semantics::mask(u32::from(vlk_arch::arch::pointer_bits(
+                    self.program.image().isa,
+                )));
                 if args[0] == mask - 1 {
                     if args[1] as u32 == 0 {
                         return Ok(258);
@@ -139,9 +134,9 @@ impl Runner<'_> {
     }
 
     fn thread_handle(&self, handle: u64) -> u64 {
-        let mask = vlk_ir::ir::semantics::mask(
-            u32::from(vlk_arch::arch::pointer_bytes(self.program.image().isa)) * 8,
-        );
+        let mask = vlk_ir::ir::semantics::mask(u32::from(vlk_arch::arch::pointer_bits(
+            self.program.image().isa,
+        )));
         if handle == mask - 1 {
             self.windows_state().active_thread.unwrap_or(handle)
         } else {

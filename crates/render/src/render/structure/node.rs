@@ -59,7 +59,7 @@ type Arms = [(Vec<i64>, Vec<Node>)];
 impl Node {
     pub(crate) fn origin(&self) -> Option<u64> {
         match self {
-            Self::Stmt(stmt) => stmt.origin(),
+            Self::Stmt(stmt) => stmt.at,
             Self::If { at, .. }
             | Self::While { at, .. }
             | Self::DoWhile { at, .. }
@@ -72,7 +72,7 @@ impl Node {
 
     fn set_origin(&mut self, address: Option<u64>) {
         match self {
-            Self::Stmt(stmt) => stmt.set_origin(address),
+            Self::Stmt(stmt) => stmt.at = address,
             Self::If { at, .. }
             | Self::While { at, .. }
             | Self::DoWhile { at, .. }
@@ -264,15 +264,7 @@ pub(in crate::render) fn continues_out(nodes: &[Node]) -> bool {
 /// Whether control never runs off the end of `nodes`.
 pub(in crate::render) fn ends(nodes: &[Node]) -> bool {
     match nodes.last() {
-        Some(Node::Stmt(stmt)) => matches!(
-            &stmt.kind,
-            StmtKind::Ret { .. }
-                | StmtKind::Br { .. }
-                | StmtKind::BrIndirect { .. }
-                | StmtKind::Switch { .. }
-                | StmtKind::Trap(_)
-                | StmtKind::ExceptionReturn
-        ),
+        Some(Node::Stmt(stmt)) => !vlk_ir::ir::cfg::runs_on(Some(stmt)),
         Some(Node::Break { .. } | Node::Continue { .. }) => true,
         Some(Node::Forever { body }) => !breaks_out(body),
         Some(Node::If { then, els, .. }) => ends(then) && ends(els),
@@ -293,6 +285,9 @@ pub(super) fn merge_origins(nodes: &mut [Node], other: &[Node]) {
         if node.origin() != other.origin() {
             node.set_origin(None);
         }
+        for (operand, other) in node.operands_mut().zip(other.operands()) {
+            operand.join_origins(other);
+        }
         for (body, other) in node.bodies_mut().zip(other.bodies()) {
             merge_origins(body, other);
         }
@@ -307,23 +302,16 @@ pub(super) fn repeats_well(lines: usize, jumps: usize) -> bool {
     lines <= REPEATED_LINES.saturating_mul(jumps)
 }
 
+/// Whether `last` may return what the call before it gave, and print with it.
+pub(super) fn returns_call(call: &Stmt, last: &Stmt) -> bool {
+    matches!(call.kind, StmtKind::Call(_)) && matches!(last.kind, StmtKind::Ret { .. })
+}
+
 /// How many lines the nodes print as. A return of what the call before it gave prints with
 /// the call.
 pub(super) fn lines(nodes: &[Node]) -> usize {
-    let fused = matches!(
-        nodes,
-        [
-            ..,
-            Node::Stmt(Stmt {
-                kind: StmtKind::Call(_),
-                ..
-            }),
-            Node::Stmt(Stmt {
-                kind: StmtKind::Ret { .. },
-                ..
-            })
-        ]
-    );
+    let fused =
+        matches!(nodes, [.., Node::Stmt(call), Node::Stmt(last)] if returns_call(call, last));
     let lines: usize = nodes
         .iter()
         .map(|node| {

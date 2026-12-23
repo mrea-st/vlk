@@ -86,3 +86,23 @@ fn the_halves_of_an_address_are_put_together_as_one() {
     );
     assert!(low == Expr::address(0x1234) && low.same_origins(&Expr::address(0x1234)));
 }
+
+#[test]
+fn the_address_a_call_of_the_next_instruction_pushes_is_one() {
+    // call 0x1005; pop eax; add eax, 0x10; ret
+    let code = vec![0xe8, 0, 0, 0, 0, 0x58, 0x83, 0xc0, 0x10, 0xc3];
+    let mut image = Image::from_code(Isa::I386, 0x1000, code);
+    image.relocated.complete = true;
+    let lifted = lifted_image(image);
+    let pushed = lifted.blocks[0]
+        .stmts
+        .iter()
+        .find_map(|stmt| match &stmt.kind {
+            StmtKind::Store {
+                value: Expr::Const(value, origin),
+                ..
+            } => Some((*value, *origin)),
+            _ => None,
+        });
+    assert_eq!(pushed, Some((0x1005, Origin::Address)));
+}

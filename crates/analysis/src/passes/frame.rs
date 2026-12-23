@@ -10,7 +10,7 @@ pub use stores::drop_dead_frame_stores;
 
 /// Which reads of memory may be volatile: those outside the frame, and those of a slot the
 /// debug information declares so.
-pub(crate) struct MayBeVolatile {
+pub struct MayBeVolatile {
     /// The register the addresses in the frame are counted from.
     pub sp: u16,
     slots: VolatileSlots,
@@ -28,16 +28,19 @@ impl MayBeVolatile {
     }
 
     pub fn reads(&self, expr: &Expr) -> bool {
-        if self.slots.is_empty() {
-            return reads_outside_frame(expr, self.sp);
-        }
-        let read = |addr: &Expr, width: u8| {
-            !self.settled
-                || super::frame_slots::frame_slot(addr, 0, self.sp)
-                    .is_none_or(|offset| self.slots.hold(Address::stack(offset), width))
-        };
-        matches!(expr, Expr::Load { addr, width, .. } if read(addr, *width))
+        matches!(expr, Expr::Load { addr, width, .. } if self.holds(addr, *width))
             || children(expr).into_iter().any(|child| self.reads(child))
+    }
+
+    /// Whether one of the `width` bytes at `addr` may be volatile.
+    pub fn holds(&self, addr: &Expr, width: u8) -> bool {
+        if self.slots.is_empty() {
+            return !uses_stack(addr, self.sp);
+        }
+        let addr = vlk_ir::ir::visit::low_word(addr);
+        !self.settled
+            || super::frame_slots::frame_slot(addr, 0, self.sp)
+                .is_none_or(|offset| self.slots.hold(Address::stack(offset), width))
     }
 }
 

@@ -1,3 +1,5 @@
+use rustc_hash::FxHashSet;
+
 use super::decode::Step;
 use super::instruction::decode;
 use crate::lift::Decoded;
@@ -21,6 +23,7 @@ pub(super) fn resolve_jumps(
         return Vec::new();
     }
     let proven = crate::analysis::constant_branch_targets(blocks, program);
+    let starts: FxHashSet<u64> = decoded.iter().map(|step| step.pc).collect();
     let mut targets = Vec::new();
     for block in blocks {
         let (Some(last), Some(&value)) = (block.stmts.last_mut(), proven.get(&block.start)) else {
@@ -32,8 +35,7 @@ pub(super) fn resolve_jumps(
         } else {
             ArmMode::Arm
         };
-        if program.image().arm_mode(target) == mode && decoded.iter().any(|step| step.pc == target)
-        {
+        if program.image().arm_mode(target) == mode && starts.contains(&target) {
             last.kind = StmtKind::Br { target };
             targets.push(target);
         }

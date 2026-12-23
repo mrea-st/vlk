@@ -37,7 +37,7 @@ fn conditional_break_keeps_the_branch_origin() {
     tail.push(Stmt {
         at: Some(0x1060),
         kind: StmtKind::Ret {
-            released: None,
+            instruction: None,
             value: Expr::reg(7, 64),
         },
     });
@@ -126,7 +126,7 @@ fn zero_and_maximum_origins_survive_rendering_and_unknown_stays_absent() {
             vec![Stmt {
                 at,
                 kind: StmtKind::Ret {
-                    released: None,
+                    instruction: None,
                     value: Expr::number(7),
                 },
             }],

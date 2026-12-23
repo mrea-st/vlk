@@ -1,11 +1,18 @@
-use vlk_ir::ir::{ExtendedOp, Operation, Rounding};
+use vlk_ir::ir::{Estimated, ExtendedOp, Operation, RoundedOperation, Rounding};
 use vlk_types::types::Precision;
 
 use super::super::support::guarded;
 
 /// The conversions between half precision and singles or doubles.
 pub(super) fn half(op: Operation) -> Option<String> {
-    let name = super::name(op);
+    let (name, result) = (super::name(op), super::result(op));
+    let (op, rounding) = match op {
+        Operation::Rounded {
+            operation: operation @ RoundedOperation::ToHalf(_),
+            rounding,
+        } => (operation.nearest(), rounding),
+        op => (op, Rounding::NearestEven),
+    };
     let body = match op {
         Operation::HalfToFloat(precision) => {
             let (wide, bias, shift, quiet) = match precision {
@@ -21,7 +28,7 @@ pub(super) fn half(op: Operation) -> Option<String> {
                 Precision::Double => (48, 52),
             };
             format!(
-                "static inline uint64_t {name}(uint64_t a) {{
+                "static inline {result} {name}(uint64_t a) {{
     {wide} sign = ({wide})(a & 0x8000) << {sign_shift}, fraction = ({wide})(a & 0x3ff);
     int exponent = (int)((a >> 10) & 31);
     if (exponent == 31) return sign | (fraction ? {quiet} | fraction << {shift} : {infinity});
@@ -48,26 +55,47 @@ pub(super) fn half(op: Operation) -> Option<String> {
 "
                 }
             };
+            let rest = "(significand & (((uint64_t)1 << dropped) - 1))";
+            let nearest = |up: &str| {
+                format!(
+                    "    uint64_t rest = {rest}, half = (uint64_t)1 << (dropped - 1);\n    kept += {up};\n"
+                )
+            };
+            // How the magnitude goes to the next one, and what is given past the largest.
+            let (next, past) = match rounding {
+                Rounding::NearestEven => (
+                    nearest("rest > half || (rest == half && (kept & 1))"),
+                    "0x7c00",
+                ),
+                Rounding::NearestAway => (nearest("rest >= half"), "0x7c00"),
+                Rounding::TowardZero => (String::new(), "0x7bff"),
+                Rounding::Down => (
+                    format!("    kept += sign && {rest};\n"),
+                    "(sign ? 0x7c00 : 0x7bff)",
+                ),
+                Rounding::Up => (
+                    format!("    kept += !sign && {rest};\n"),
+                    "(sign ? 0x7bff : 0x7c00)",
+                ),
+            };
             format!(
-                "static inline uint64_t {name}(uint64_t a) {{
+                "static inline {result} {name}(uint64_t a) {{
 {widen}    uint64_t sign = (a >> 48) & 0x8000, fraction = a & 0xfffffffffffffu;
     int exponent = (int)((a >> 52) & 0x7ff);
     if (exponent == 0x7ff) return sign | (fraction ? 0x7e00 | ((fraction >> 42) & 0x1ff) : 0x7c00);
-    if (exponent == 0) return sign;
+    if (!(a << 1)) return sign;
     int power = exponent - 1023;
     /* Halves below 2^-14 are multiples of 2^-24. */
     int dropped = 42 + (power < -14 ? -14 - power : 0);
-    if (dropped > 54) return sign;
+    if (dropped > 54) dropped = 54;
     uint64_t significand = fraction | (uint64_t)1 << 52;
-    uint64_t kept = significand >> dropped, rest = significand & (((uint64_t)1 << dropped) - 1);
-    uint64_t half = (uint64_t)1 << (dropped - 1);
-    kept += rest > half || (rest == half && (kept & 1));
-    if (power < -14) return sign | kept;
+    uint64_t kept = significand >> dropped;
+{next}    if (power < -14) return sign | kept;
     if (kept == 0x800) {{
         kept = 0x400;
         ++power;
     }}
-    if (power > 15) return sign | 0x7c00;
+    if (power > 15) return sign | {past};
     return sign | (uint64_t)(power + 15) << 10 | (kept & 0x3ff);
 }}
 "
@@ -88,7 +116,7 @@ pub(super) fn extreme(op: Operation) -> Option<String> {
     else {
         return None;
     };
-    let name = super::name(op);
+    let (name, result) = (super::name(op), super::result(op));
     let (float, bits, quiet) = match precision {
         Precision::Single => ("float", "uint32_t", 22),
         Precision::Double => ("double", "uint64_t", 51),
@@ -107,7 +135,7 @@ pub(super) fn extreme(op: Operation) -> Option<String> {
         String::new()
     };
     let body = format!(
-        "static inline {float} {name}({float} a, {float} b) {{
+        "static inline {result} {name}({float} a, {float} b) {{
 {lost}    if (a != a || b != b) return a + b;
     if (a == b) return __builtin_signbit(a) ? {smaller} : {other};
     return a < b ? {smaller} : {other};
@@ -120,12 +148,13 @@ pub(super) fn extreme(op: Operation) -> Option<String> {
 /// The conversion of a `long double` to an integer, the lowest one where it has
 /// none, and the comparison of two as the x87 condition bits.
 pub(super) fn extended_operation(op: ExtendedOp) -> Option<String> {
-    let name = super::name(Operation::Extended(op));
+    let whole = Operation::Extended(op);
+    let (name, result) = (super::name(whole), super::result(whole));
     let body = match op {
         ExtendedOp::Relation => {
             let [greater, less, equal, unordered] = vlk_ir::ir::RELATIONS;
             format!(
-                "static inline uint64_t {name}(long double a, long double b) {{
+                "static inline {result} {name}(long double a, long double b) {{
     return a > b ? {greater} : a < b ? {less:#x} : a == b ? {equal:#x} : {unordered:#x};
 }}
 "
@@ -140,7 +169,7 @@ pub(super) fn extended_operation(op: ExtendedOp) -> Option<String> {
                 Rounding::Up => "!negative && rest",
             };
             format!(
-                "static inline int{bits}_t {name}(long double value) {{
+                "static inline {result} {name}(long double value) {{
     union {{ long double value; struct {{ uint64_t significand; uint16_t top; }} parts; }} in = {{ value }};
     uint64_t bits = in.parts.significand, whole = 0, rest = bits != 0;
     const uint64_t half = (uint64_t)1 << 63, lowest = (uint64_t)1 << {};
@@ -178,7 +207,7 @@ pub(super) fn extended(op: Operation) -> Option<String> {
     else {
         return None;
     };
-    let name = super::name(op);
+    let (name, result) = (super::name(op), super::result(op));
     let (float, bits, fraction_bits, special, sign_shift, rebias) = match precision {
         Precision::Single => ("float", "uint32_t", 23, "0xff", 31, 16383 - 127),
         Precision::Double => ("double", "uint64_t", 52, "0x7ff", 63, 16383 - 1023),
@@ -192,7 +221,7 @@ pub(super) fn extended(op: Operation) -> Option<String> {
     );
     let body = match op {
         Operation::ExtendSignificand { quiet, .. } => format!(
-            "static inline uint64_t {name}({float} value) {{
+            "static inline {result} {name}({float} value) {{
 {taken}{}    if (exponent) return fraction | 0x8000000000000000u;
     while (fraction && !(fraction >> 63)) fraction <<= 1;
     return fraction;
@@ -207,7 +236,7 @@ pub(super) fn extended(op: Operation) -> Option<String> {
             }
         ),
         Operation::ExtendTop(_) => format!(
-            "static inline uint64_t {name}({float} value) {{
+            "static inline {result} {name}({float} value) {{
 {taken}    uint64_t sign = (uint64_t)(in.bits >> {sign_shift}) << 15;
     if (exponent == {special}) return sign | 0x7fff;
     if (exponent) return sign | (exponent + {rebias});
@@ -219,7 +248,7 @@ pub(super) fn extended(op: Operation) -> Option<String> {
             1 + rebias
         ),
         _ => format!(
-            "static inline {float} {name}(uint64_t significand, uint64_t top) {{
+            "static inline {result} {name}(uint64_t significand, uint64_t top) {{
     const uint64_t infinity = (uint64_t){special} << {fraction_bits}, quiet = (uint64_t)1 << {};
     uint64_t sign = (top >> 15 & 1) << {sign_shift}, result = sign;
     int exponent = (int)(top & 0x7fff);
@@ -256,7 +285,7 @@ pub(super) fn extended(op: Operation) -> Option<String> {
 
 /// The 8-bit reciprocal and reciprocal square root estimates.
 pub(super) fn estimate(op: Operation) -> Option<String> {
-    let Operation::ReciprocalEstimate { square_root, float } = op else {
+    let Operation::ReciprocalEstimate { square_root, of } = op else {
         return None;
     };
     let name = super::name(op);
@@ -274,8 +303,9 @@ static inline uint32_t vlk_estimate(uint32_t a, int square_root) {
 ",
     );
     let flag = u8::from(square_root);
-    let body = match (square_root, float) {
-        (false, false) | (true, false) => format!(
+    let flushed = Estimated::Single { flushed: true };
+    let body = match (square_root, of) {
+        (_, Estimated::Fraction) => format!(
             "static inline uint64_t {name}(uint64_t a) {{
     uint32_t top = (uint32_t)a >> 23;
     if (top < {}) return UINT32_MAX;
@@ -284,7 +314,7 @@ static inline uint32_t vlk_estimate(uint32_t a, int square_root) {
 ",
             if square_root { 128 } else { 256 }
         ),
-        (false, true) => format!(
+        (false, of) if of == flushed => format!(
             "static inline uint64_t {name}(uint64_t a) {{
     uint32_t x = (uint32_t)a, sign = x & 0x80000000u, exponent = (x >> 23) & 255, fraction = x & 0x7fffff;
     if (exponent == 255 && fraction) return 0x7fc00000u;
@@ -294,7 +324,7 @@ static inline uint32_t vlk_estimate(uint32_t a, int square_root) {
 }}
 "
         ),
-        (true, true) => format!(
+        (true, of) if of == flushed => format!(
             "static inline uint64_t {name}(uint64_t a) {{
     uint32_t x = (uint32_t)a, exponent = (x >> 23) & 255, fraction = x & 0x7fffff;
     if (exponent == 255 && fraction) return 0x7fc00000u;
@@ -306,6 +336,68 @@ static inline uint32_t vlk_estimate(uint32_t a, int square_root) {
 }}
 "
         ),
+        (false, _) => format!(
+            "static inline uint64_t {name}(uint64_t a) {{
+    uint32_t x = (uint32_t)a, sign = x & 0x80000000u, fraction = x & 0x7fffff;
+    int exponent = (int)((x >> 23) & 255);
+    if (exponent == 255) return fraction ? x | 0x400000u : sign;
+    if (exponent == 0 && fraction < 0x200000) return sign | 0x7f800000u;
+    if (exponent == 0) for (exponent = 1; !(fraction >> 23); --exponent) fraction <<= 1;
+    fraction &= 0x7fffff;
+    uint32_t significand = vlk_estimate(256 | fraction >> 15, 0) << 15;
+    if (exponent >= 253) return sign | significand >> (exponent - 252);
+    return sign | (uint32_t)(253 - exponent) << 23 | (significand & 0x7fffff);
+}}
+"
+        ),
+        (true, _) => format!(
+            "static inline uint64_t {name}(uint64_t a) {{
+    uint32_t x = (uint32_t)a, sign = x & 0x80000000u, fraction = x & 0x7fffff;
+    int exponent = (int)((x >> 23) & 255);
+    if (exponent == 255 && fraction) return x | 0x400000u;
+    if (exponent == 0 && fraction == 0) return sign | 0x7f800000u;
+    if (sign) return 0x7fc00000u;
+    if (exponent == 255) return 0;
+    if (exponent == 0) for (exponent = 1; !(fraction >> 23); --exponent) fraction <<= 1;
+    fraction &= 0x7fffff;
+    uint32_t scaled = exponent & 1 ? 128 | fraction >> 16 : 256 | fraction >> 15;
+    return (uint32_t)((380 - exponent) / 2) << 23 | (vlk_estimate(scaled, 1) & 255) << 15;
+}}
+"
+        ),
     };
     Some(format!("{shared}{}", guarded(&name, &body)))
+}
+
+/// The factors of the Newton steps for a reciprocal and a reciprocal square root.
+pub(super) fn step(op: Operation) -> Option<String> {
+    let Operation::ReciprocalStep {
+        precision,
+        square_root,
+    } = op
+    else {
+        return None;
+    };
+    let (name, result) = (super::name(op), super::result(op));
+    let (float, suffix) = (precision.name(), precision.suffix());
+    let (none, value) = if square_root {
+        // Half of the difference is in range where the difference is not.
+        let value = format!(
+            "    {float} twice = fma{suffix}(-a, b, 3);
+    return fabs{suffix}(twice) == INFINITY ? fma{suffix}(-a / 2, b, 1.5{suffix}) : twice / 2;
+"
+        );
+        ("1.5", value)
+    } else {
+        ("2", format!("    return fma{suffix}(-a, b, 2);\n"))
+    };
+    let body = format!(
+        "static inline {result} {name}({float} a, {float} b) {{
+    {float} product = a * b;
+    /* An infinity times zero counts as zero. */
+    if (product != product && a == a && b == b) return {none};
+{value}}}
+"
+    );
+    Some(guarded(&name, &body))
 }

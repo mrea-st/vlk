@@ -60,6 +60,21 @@ fn a_go_function_returns_as_many_values_as_its_callers_read() {
     }
 }
 
+/// A saved analysis may hold any number.
+#[test]
+fn a_known_count_of_results_ends_with_the_registers() {
+    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .join("tests/fixtures/tail_calls.o");
+    let program = vlk_program::program::Program::new(crate::lift::load(&path).unwrap());
+    let addr = *program.image().functions.keys().next().unwrap();
+    program.facts().further_results.insert(addr, usize::MAX);
+    let convention = crate::lift::language_convention(program.image(), addr);
+    assert_eq!(
+        super::further_results(&program, addr),
+        convention.integer_results().len() - 1
+    );
+}
+
 /// It returns a root, the rest of the buffer and an index, of which only its own calls of
 /// itself read the last two.
 #[test]
@@ -72,6 +87,26 @@ fn the_results_a_function_reads_after_calling_itself_count() {
         .find(|function| function.name.as_deref() == Some("runtime.binarySearchTree"))
         .unwrap();
     assert_eq!(super::further_results(&program, function.addr), 2);
+}
+
+/// `AppendInt` returns the slice of another function, and only the third caller up reads
+/// its length; `Syscall6` is written for the assembly ABI and returns three values.
+#[test]
+fn results_count_however_many_callers_return_them() {
+    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .join("tests/fixtures/go_probe_arm64_1_27");
+    let program = vlk_program::program::Program::new(crate::lift::load(&path).unwrap());
+    for name in [
+        "internal/strconv.AppendInt",
+        "internal/runtime/syscall/linux.Syscall6",
+    ] {
+        let mut functions = program.image().functions.values();
+        let function = functions
+            .find(|function| function.name.as_deref() == Some(name))
+            .expect(name);
+        let results = super::result_registers(&program, function.addr);
+        assert_eq!(results.len(), 3, "{name}");
+    }
 }
 
 #[test]

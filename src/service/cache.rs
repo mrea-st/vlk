@@ -2,9 +2,8 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -18,7 +17,6 @@ use crate::project::Project;
 const MAX_SIZE: u64 = 256 << 20;
 /// Longer than any header line.
 const MAX_HEADER: u64 = 4096;
-static NEXT: AtomicU64 = AtomicU64::new(0);
 
 /// Where the analysis of a binary is kept between processes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -44,6 +42,48 @@ impl Location {
     }
 }
 
+/// The file the analysis of `binary` is kept in, if any.
+fn location(binary: &Path, options: &OpenOptions) -> Option<PathBuf> {
+    match &options.cache {
+        None | Some(Location::Enabled(false)) => None,
+        Some(Location::Path(path)) => Some(path.clone()),
+        Some(Location::Enabled(true)) => {
+            let mut name = binary.as_os_str().to_owned();
+            name.push(".vlk-cache");
+            Some(name.into())
+        }
+    }
+}
+
+/// Fails where saving the analysis would replace a file that holds something else.
+pub(super) fn check_location(binary: &Path, options: &OpenOptions) -> crate::error::Result<()> {
+    match location(binary, options) {
+        Some(path) if holds_other(&path) => Err(crate::error::Error::Io {
+            path,
+            source: std::io::Error::new(std::io::ErrorKind::AlreadyExists, NOT_SAVED_HERE),
+        }),
+        _ => Ok(()),
+    }
+}
+
+const NOT_SAVED_HERE: &str = "the file is no saved analysis and is not overwritten";
+
+/// Whether a file is there that is not empty and does not begin as a saved analysis of this
+/// or an earlier version.
+fn holds_other(path: &Path) -> bool {
+    if fs::metadata(path).is_err() {
+        return false;
+    }
+    let mut start = Vec::new();
+    let read = fs::File::open(path).and_then(|file| file.take(MAX_HEADER).read_to_end(&mut start));
+    let begins = [b"{\"build\":\"".as_slice(), b"{\"format\":"]
+        .iter()
+        .any(|field| start.starts_with(field));
+    let key = b"\",\"key\":\"";
+    read.is_err()
+        || !start.is_empty() && !(begins && start.windows(key.len()).any(|field| field == key))
+}
+
 /// The parts of the file, in the order they follow the header line.
 #[derive(Clone, Copy)]
 enum Part {
@@ -52,6 +92,7 @@ enum Part {
     /// What the analysis filled in so far.
     Facts,
     Navigation,
+    /// As JSON, whose reader limits how deep the types nest.
     Structures,
 }
 
@@ -191,15 +232,7 @@ impl Cache {
         project: Option<&Project>,
     ) -> Option<Self> {
         let source_digest = source_digest?;
-        let path = match &options.cache {
-            None | Some(Location::Enabled(false)) => return None,
-            Some(Location::Path(path)) => path.clone(),
-            Some(Location::Enabled(true)) => {
-                let mut name = binary.as_os_str().to_owned();
-                name.push(".vlk-cache");
-                name.into()
-            }
-        };
+        let path = location(binary, options)?;
         // A cache must never replace an input, project, or signature database.
         let destination = resolved(&path);
         let is_debug_file = |file: &Path| resolved(file) == destination;
@@ -307,7 +340,7 @@ impl Cache {
     pub(super) fn read_structures(&mut self) -> Option<Sharing> {
         let saved = self
             .section_bytes(Part::Structures)
-            .and_then(|bytes| postcard::from_bytes::<Sharing>(&bytes).ok());
+            .and_then(|bytes| serde_json::from_slice::<Sharing>(&bytes).ok());
         if saved.is_none() {
             self.placed[Part::Structures as usize] = None;
         }
@@ -348,7 +381,7 @@ impl Cache {
             None => kept(Part::Navigation),
         };
         let structures = match structures {
-            Some(sharing) => postcard::to_stdvec(sharing).ok(),
+            Some(sharing) => serde_json::to_vec(sharing).ok(),
             None => kept(Part::Structures),
         };
         let parts = [image, facts, navigation, structures];
@@ -371,31 +404,16 @@ impl Cache {
         let offset = bytes.len() as u64;
         bytes.extend(parts.into_iter().flatten().flatten());
         if bytes.len() as u64 > MAX_SIZE {
+            self.warning = Some(format!(
+                "cannot save {}: the analysis takes more than {} MiB",
+                self.path.display(),
+                MAX_SIZE >> 20
+            ));
             return;
         }
-        let mut name = self.path.as_os_str().to_owned();
-        name.push(format!(
-            ".{}.{}.tmp",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let temporary = PathBuf::from(name);
-        let (result, created) = match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-        {
-            Ok(mut file) => (
-                file.write_all(&bytes)
-                    .and_then(|()| fs::rename(&temporary, &self.path)),
-                true,
-            ),
-            Err(error) => (Err(error), false),
-        };
-        if let Err(error) = result {
-            if created {
-                let _ = fs::remove_file(&temporary);
-            }
+        if holds_other(&self.path) {
+            self.warning = Some(format!("{}: {NOT_SAVED_HERE}", self.path.display()));
+        } else if let Err(error) = crate::replace::file(&self.path, &bytes, false) {
             self.warning = Some(format!("cannot save {}: {error}", self.path.display()));
         } else {
             self.place(&header.sections, offset);

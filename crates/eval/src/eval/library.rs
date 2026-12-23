@@ -8,7 +8,7 @@ mod integers;
 pub(super) mod process;
 mod scan;
 pub(super) mod streams;
-mod strings;
+pub(super) mod strings;
 
 use super::domain::Domain;
 use streams::{Operation, Text};
@@ -68,6 +68,8 @@ pub(crate) enum Hook {
         signed: bool,
         /// Whether the function takes a base and returns where the text ends.
         end: bool,
+        /// Whether it reads the prefix `0b`.
+        binary: bool,
     },
     Absolute(Width),
     /// Whether a character lies in one of the ranges.
@@ -98,6 +100,16 @@ pub(crate) enum Hook {
     Io(Operation),
 }
 
+impl Hook {
+    /// The function as C23 has it: a number may have the prefix `0b`.
+    fn reading_binary(mut self) -> Self {
+        if let Self::Integer { binary, .. } | Self::Io(Operation::Scan { binary, .. }) = &mut self {
+            *binary = true;
+        }
+        self
+    }
+}
+
 /// An integer type of C.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Width {
@@ -111,6 +123,7 @@ const fn decimal(width: Width) -> Hook {
         width,
         signed: true,
         end: false,
+        binary: false,
     }
 }
 
@@ -119,6 +132,7 @@ const fn integer(width: Width, signed: bool) -> Hook {
         width,
         signed,
         end: true,
+        binary: false,
     }
 }
 
@@ -147,7 +161,11 @@ const fn print_checked(to: Text, list: bool) -> Hook {
 }
 
 const fn scan(from: Text, list: bool) -> Hook {
-    Hook::Io(Operation::Scan { from, list })
+    Hook::Io(Operation::Scan {
+        from,
+        list,
+        binary: false,
+    })
 }
 
 const LETTERS: &[(u8, u8)] = &[(b'A', b'Z'), (b'a', b'z')];
@@ -322,7 +340,10 @@ pub(crate) fn find(symbol: &str) -> Option<Hook> {
             .map(|(_, hook)| *hook)
     };
     let versioned = |name: &str| {
-        ["__isoc99_", "__isoc23_", "__sysv_"]
+        if let Some(name) = name.strip_prefix("__isoc23_") {
+            return named(name).map(Hook::reading_binary);
+        }
+        ["__isoc99_", "__sysv_"]
             .iter()
             .find_map(|prefix| name.strip_prefix(prefix))
             .or_else(|| {

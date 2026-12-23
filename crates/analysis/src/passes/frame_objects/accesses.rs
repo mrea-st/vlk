@@ -18,6 +18,16 @@ pub fn frame_operands(stmt: &Stmt) -> Vec<&Expr> {
     }
 }
 
+/// The address `stmt` itself accesses a scalar at, not by a load in an operand, and the
+/// bytes of the scalar.
+fn accessed(stmt: &Stmt) -> Option<(&Expr, u8)> {
+    if let StmtKind::Store { addr, width, .. } = &stmt.kind {
+        return Some((addr, *width));
+    }
+    let (addr, accessed) = stmt.machine_memory()?;
+    (accessed.bytes == accessed.element && accessed.bytes <= 8).then_some((addr, accessed.bytes))
+}
+
 /// All memory accesses retain unknown frame origins as evidence against a global name.
 pub fn stack_arguments(
     ir: &FunctionIr,
@@ -58,11 +68,11 @@ pub fn stack_arguments(
     for (index, (block, frames)) in ir.blocks.iter().zip(frames).enumerate() {
         consistent &= still || !cfg.leaves(index);
         for (stmt, frame) in block.stmts.iter().zip(frames) {
-            if let StmtKind::Store { addr, width, .. } = &stmt.kind {
+            if let Some((addr, width)) = accessed(stmt) {
                 out.push((
                     addr.clone(),
                     frame.and_then(|frame| frame_slot(addr, frame, sp)),
-                    *width,
+                    width,
                 ));
             }
             for value in frame_operands(stmt) {
@@ -145,8 +155,9 @@ pub fn frame_accesses(
             if matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == sp) {
                 continue;
             }
-            if let StmtKind::Store { addr, width, .. } = &stmt.kind {
-                accesses.push((frame_slot(addr, frame, sp), addr.clone(), *width, None));
+            let accessed = accessed(stmt);
+            if let Some((addr, width)) = accessed {
+                accesses.push((frame_slot(addr, frame, sp), addr.clone(), width, None));
             }
             if let StmtKind::Assign {
                 value:
@@ -169,14 +180,14 @@ pub fn frame_accesses(
             let mut found = Vec::new();
             let mut taken = Vec::new();
             for value in frame_operands(stmt) {
-                let (value, access) = match &stmt.kind {
-                    StmtKind::Store { addr, width, .. } if std::ptr::eq(value, addr) => {
-                        // The address a store writes is its access already;
+                let (value, access) = match accessed {
+                    Some((addr, width)) if std::ptr::eq(value, addr) => {
+                        // The address of an access is counted already;
                         // only what it is computed from counts here.
                         if frame_slot(addr, frame, sp).is_some() {
                             continue;
                         }
-                        (value, Some(*width))
+                        (value, Some(width))
                     }
                     _ => (value, None),
                 };

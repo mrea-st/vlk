@@ -65,8 +65,11 @@ pub fn call_reach(
     };
     let depth = i64::try_from(*stack_depth).ok()?;
     let Some(args) = args else {
-        let aapcs64 =
-            caller == *convention && matches!(caller, Convention::Aapcs64 | Convention::AppleArm64);
+        let aapcs64 = caller == *convention
+            && matches!(
+                caller,
+                Convention::Aapcs64 | Convention::AppleArm64 | Convention::WindowsArm64
+            );
         return aapcs64.then_some(CallReach::Entry);
     };
     let start = match convention.stack_arguments() {
@@ -132,24 +135,13 @@ pub fn argument_words(arg: &Expr) -> Vec<(&Expr, u8)> {
             _ => None,
         }
     }
+    if let Some((low, high)) = super::visit::halves(arg) {
+        return word(low).into_iter().chain(word(high)).collect();
+    }
     match arg {
         Expr::Bin {
-            op: BinOp::Or,
-            lhs,
-            rhs,
-            ..
-        } => {
-            let high = match rhs.as_ref() {
-                Expr::Bin {
-                    op: BinOp::Shl,
-                    lhs,
-                    rhs,
-                    ..
-                } if **rhs == Expr::number(32) => word(lhs),
-                _ => None,
-            };
-            word(lhs).into_iter().chain(high).collect()
-        }
+            op: BinOp::Or, lhs, ..
+        } => word(lhs).into_iter().collect(),
         Expr::Load { addr, width, .. } => vec![(addr, *width)],
         _ => Vec::new(),
     }
@@ -165,11 +157,15 @@ pub fn memory_ordering_barrier(stmt: &Stmt) -> bool {
                 | MachineInstruction::RiscvCsr { .. }
                 | MachineInstruction::MipsFloatControl { .. }
                 | MachineInstruction::ArmFloatStatus { .. }
+                | MachineInstruction::ArmFloatSystem { .. }
+                | MachineInstruction::PowerPcFloatStatus(_)
                 | MachineInstruction::ArmBarrier { .. }
+                | MachineInstruction::ArmHint { .. }
                 | MachineInstruction::Fence(_)
                 | MachineInstruction::X86Fence { .. }
                 | MachineInstruction::ArmExclusive { .. }
                 | MachineInstruction::ArmCacheZero
+                | MachineInstruction::ArmSemihost { .. }
                 | MachineInstruction::WasmMemory { grow: true },
             ..
         }

@@ -124,12 +124,29 @@ fn the_command_line_handles_damage_parallel_writers_and_disabled_cache() {
     let path_text = path.to_str().unwrap();
     let expected = list_functions_cli(&binary, "off");
     assert!(expected.status.success(), "{expected:?}");
-    for bytes in [b"{".as_slice(), b"{}", b"null", b"{\"build\":\"partial\"}"] {
+    assert!(list_functions_cli(&binary, path_text).status.success());
+    let saved = fs::read(&path).unwrap();
+    let header = saved.iter().position(|byte| *byte == b'\n').unwrap();
+    let mut changed = saved.clone();
+    changed[header + 1] ^= 1;
+    let mut other_build = saved.clone();
+    other_build[b"{\"build\":\"".len()] = b'-';
+    let earlier = b"{\"format\":3,\"version\":\"0.3.0\",\"build\":\"\",\"key\":\"\"}";
+    let damaged: [&[u8]; 6] = [
+        b"",
+        &saved[..header - 1],
+        &saved[..saved.len() - 1],
+        &changed,
+        &other_build,
+        earlier,
+    ];
+    for bytes in damaged {
         fs::write(&path, bytes).unwrap();
         let result = list_functions_cli(&binary, path_text);
         assert!(result.status.success(), "{result:?}");
         assert_eq!(result.stdout, expected.stdout);
         assert!(result.stderr.is_empty(), "{result:?}");
+        assert_ne!(fs::read(&path).unwrap(), bytes);
     }
     let mut children = Vec::new();
     fs::remove_file(&path).unwrap();
@@ -191,6 +208,21 @@ fn the_command_line_handles_damage_parallel_writers_and_disabled_cache() {
         .unwrap();
     assert!(result.status.success());
     assert!(default_path.exists());
+}
+
+#[test]
+fn a_file_that_is_no_saved_analysis_is_not_overwritten() {
+    let directory = common::scratch("cache-other-file");
+    let binary = common::fixtures_dir().join("tail_calls.o");
+    let path = directory.join("notes.json");
+    for bytes in [b"notes".as_slice(), b"null", b"{\"build\":\"release\"}"] {
+        fs::write(&path, bytes).unwrap();
+        let result = list_functions_cli(&binary, path.to_str().unwrap());
+        assert!(!result.status.success(), "{result:?}");
+        let diagnostic = String::from_utf8_lossy(&result.stderr);
+        assert!(diagnostic.contains("notes.json"), "{diagnostic}");
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
 }
 
 #[test]

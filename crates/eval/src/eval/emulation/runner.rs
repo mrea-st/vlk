@@ -19,7 +19,7 @@ use crate::emulation::{HEAP_SIZE, Memory, Options, Report, invalid};
 use vlk_analysis::ssa::ranges::Fact;
 use vlk_base::error::Result;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Block, Call, CallOutput, Expr, RegRef, Stmt, StmtKind, Trap};
+use vlk_ir::ir::{Block, Call, CallOutput, Expr, RegRef, ReturnInstruction, Stmt, StmtKind, Trap};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 use vlk_prototypes::prototypes::syscalls;
@@ -270,7 +270,7 @@ fn run_with_recovery(
         trace: Vec::new(),
         process: crate::eval::library::process::Process::new(0),
         anti_analysis: Vec::new(),
-        random: crate::eval::random::Random::default(),
+        random: crate::eval::random::Random::of(image.format),
         cxx: Rc::default(),
         return_cleanup: 0,
         next: None,
@@ -772,27 +772,28 @@ impl Runner<'_> {
         Ok(code)
     }
 
-    fn execute(&mut self, address: u64, depth: usize) -> Stop {
-        let stack = self
-            .machine
-            .register(vlk_arch::arch::stack_pointer(self.program.image().isa));
+    fn execute(&mut self, address: u64, mut depth: usize) -> Stop {
+        let pointer = vlk_arch::arch::stack_pointer(self.program.image().isa);
+        let mut stack = self.machine.register(pointer);
+        let called = depth;
         let mut target = address;
         loop {
-            let stopped = self.execute_code(target, depth);
-            let stopped = match stopped {
-                Stop::Exception(exception) => match self.windows_exception(exception) {
+            let stopped = match self.execute_code(target, depth) {
+                Ok(next) => {
+                    stack = stack.max(self.machine.register(pointer));
+                    // What a function jumps to is not its own code.
+                    depth = called + 1;
+                    target = next;
+                    continue;
+                }
+                Err(Stop::Exception(exception)) => match self.windows_exception(exception) {
                     Ok(target) => Stop::Resume(target),
                     Err(stop) => stop,
                 },
-                stop => stop,
+                Err(stop) => stop,
             };
             match stopped {
-                Stop::Resume(address)
-                    if self
-                        .machine
-                        .register(vlk_arch::arch::stack_pointer(self.program.image().isa))
-                        <= stack =>
-                {
+                Stop::Resume(address) if self.machine.register(pointer) <= stack => {
                     target = address;
                 }
                 stop => return stop,
@@ -800,43 +801,38 @@ impl Runner<'_> {
         }
     }
 
-    fn execute_code(&mut self, address: u64, depth: usize) -> Stop {
+    /// Runs the code around `address` until it jumps out of it, and returns
+    /// where to.
+    fn execute_code(&mut self, address: u64, depth: usize) -> std::result::Result<u64, Stop> {
         if let Some(recovery) = &mut self.recovery {
             recovery.depth = depth;
         }
         if depth > 128 {
-            return Stop::Error("call depth exceeds 128".to_owned());
+            return Err(Stop::Error("call depth exceeds 128".to_owned()));
         }
         if let Some(stop) = self.unpack_stop(address) {
-            return stop;
+            return Err(stop);
         }
         if self
             .ends
             .contains(&self.program.image().code_address(address))
         {
-            return Stop::End;
+            return Err(Stop::End);
         }
-        if let Err(stop) = self.check_deadline() {
-            return stop;
-        }
+        self.check_deadline()?;
         if self.steps >= self.options.step_limit {
-            return Stop::Steps;
+            return Err(Stop::Steps);
         }
-        if let Err(stop) = self.recovery_entry(depth) {
-            return stop;
-        }
-        let code = match self.lift(self.program.image().code_address(address)) {
-            Ok(code) => code,
-            Err(stop) => return stop,
-        };
+        self.recovery_entry(depth)?;
+        let code = self.lift(self.program.image().code_address(address))?;
         let mut index = 0;
         while let Some(block) = code.blocks.get(index) {
             if let Some(stop) = self.unpack_stop(block.start) {
-                return stop;
+                return Err(stop);
             }
             if self.ends.contains(&block.start) {
                 self.address = block.start;
-                return Stop::End;
+                return Err(Stop::End);
             }
             let mut next = index + 1;
             for statement in &block.stmts {
@@ -851,99 +847,71 @@ impl Runner<'_> {
                     self.address = *address;
                     self.next = None;
                     if let Some(stop) = self.unpack_stop(*address) {
-                        return stop;
+                        return Err(stop);
                     }
                     if let Some(windows) = &mut self.windows {
                         windows.overwritten.clear();
                     }
                     if self.ends.contains(address) {
-                        return Stop::End;
+                        return Err(Stop::End);
                     }
                     if self.steps >= self.options.step_limit {
-                        return Stop::Steps;
+                        return Err(Stop::Steps);
                     }
                     if self.options.trace {
                         self.trace.push(vlk_base::addr::format(*address));
                     }
                     continue;
                 }
-                if let Err(stop) = self.tick() {
-                    return stop;
-                }
-                match self.statement(statement, depth) {
-                    Ok(Some(target)) => {
-                        let target = self.program.image().code_address(target);
-                        if self.ends.contains(&target) {
-                            self.address = target;
-                            return Stop::End;
-                        }
-                        if let Some(result) =
-                            self.windows_call(target, None, None, CallKind::Tail, depth)
-                        {
-                            if let Err(stop) = result {
-                                return stop;
-                            }
-                            let value = Expr::reg(
-                                vlk_arch::arch::RETURN,
-                                vlk_arch::arch::pointer_bytes(self.program.image().isa) * 8,
-                            );
-                            return match self.return_statement(&value, None, depth) {
-                                Err(stop) => stop,
-                                Ok(_) => unreachable!("a return statement stops execution"),
-                            };
-                        }
-                        if self.program.image().isa == Isa::Arm32 {
-                            let imported = match self.imported_target(target) {
-                                Ok(target) => target,
-                                Err(stop) => return stop,
-                            };
-                            if imported != target
-                                || self.program.image().imports.contains_key(&target)
-                            {
-                                return match self.call(
-                                    imported,
-                                    vlk_analysis::lift::convention_of(self.program, target),
-                                    CallKind::Tail,
-                                    depth,
-                                ) {
-                                    Ok(()) => Stop::Return,
-                                    Err(stop) => stop,
-                                };
-                            }
-                        }
-                        if let Some(index) = code.block_at(target) {
-                            next = index;
-                            break;
-                        }
-                        return self.execute(target, depth + 1);
+                self.tick()?;
+                if let Some(target) = self.statement(statement, depth)? {
+                    let target = self.program.image().code_address(target);
+                    if self.ends.contains(&target) {
+                        self.address = target;
+                        return Err(Stop::End);
                     }
-                    Ok(None) => {}
-                    Err(stop) => return stop,
+                    if let Some(result) =
+                        self.windows_call(target, None, None, CallKind::Tail, depth)
+                    {
+                        result?;
+                        let value = Expr::reg(
+                            vlk_arch::arch::RETURN,
+                            vlk_arch::arch::pointer_bits(self.program.image().isa),
+                        );
+                        self.return_statement(&value, None, depth)?;
+                        unreachable!("a return statement stops execution");
+                    }
+                    if self.program.image().isa == Isa::Arm32 {
+                        let imported = self.imported_target(target)?;
+                        if imported != target || self.program.image().imports.contains_key(&target)
+                        {
+                            self.call(
+                                imported,
+                                vlk_analysis::lift::convention_of(self.program, target),
+                                CallKind::Tail,
+                                depth,
+                            )?;
+                            return Err(Stop::Return);
+                        }
+                    }
+                    let Some(index) = code.block_at(target) else {
+                        return Ok(target);
+                    };
+                    next = index;
+                    break;
                 }
-                if let Err(stop) = self.memory_error() {
-                    return stop;
-                }
+                self.memory_error()?;
             }
             index = next;
         }
-        Stop::Error("execution ran past the lifted code".to_owned())
+        Err(Stop::Error("execution ran past the lifted code".to_owned()))
     }
 
     fn x86_instruction(&self) -> std::result::Result<iced_x86::Instruction, Stop> {
         if self.written(self.address) && self.passing_code(self.address) {
             let bytes = self.written_bytes(self.address, 15);
-            let bits = vlk_arch::arch::x86::bits(self.program.image().isa);
-            let instruction = iced_x86::Decoder::with_ip(
-                bits,
-                &bytes,
-                self.address,
-                iced_x86::DecoderOptions::NONE,
-            )
-            .decode();
-            if instruction.is_invalid() {
-                return Err(Stop::Error("invalid x86 instruction".to_owned()));
-            }
-            return Ok(instruction);
+            return decoded_x86(self.program.image().isa, &bytes, self.address)
+                .map_err(Stop::Error);
         }
         x86_instruction_at(self.program.image(), self.address).map_err(Stop::Error)
     }
@@ -1045,8 +1013,8 @@ impl Runner<'_> {
                     None => return Err(Stop::Error("switch has no matching case".to_owned())),
                 }
             }
-            StmtKind::Ret { value, released } => {
-                return self.return_statement(value, *released, depth);
+            StmtKind::Ret { value, instruction } => {
+                return self.return_statement(value, instruction.as_deref(), depth);
             }
             StmtKind::Call(Call {
                 kind,
@@ -1216,6 +1184,7 @@ impl Runner<'_> {
             }
             let evaluated = self.eval(&Expr::reg(convention.arguments()[0], 64))?;
             let called = syscalls::called(self.program.image().isa, convention, evaluated);
+            let mut error = 0;
             let value = match called.map(|call| call.name) {
                 Some("read") => self.system_io(
                     crate::eval::library::streams::Operation::Read,
@@ -1232,7 +1201,8 @@ impl Runner<'_> {
                     let address = self.argument(1, convention, kind)?;
                     let length = self.argument(2, convention, kind)?;
                     let access = self.argument(3, convention, kind)?;
-                    u64::from(self.protect(address, length, access)).wrapping_neg()
+                    error = u64::from(self.protect(address, length, access));
+                    error.wrapping_neg()
                 }
                 name => {
                     return Err(Stop::Error(
@@ -1249,33 +1219,24 @@ impl Runner<'_> {
                     Fact::TOP,
                 );
             }
-            self.assign_fact(
-                RegRef {
-                    index: 0,
-                    width: 64,
-                },
-                Fact::constant(value),
-            );
-            // A call that succeeds clears cr0's summary overflow bit.
-            let failed = matches!(
-                convention,
-                Convention::SyscallPowerPc | Convention::SyscallPowerPc64
-            )
-            .then(|| vlk_arch::arch::powerpc::condition(3));
-            if let Some(failed) = failed {
-                self.assign_fact(
-                    RegRef {
-                        index: failed,
-                        width: 64,
-                    },
-                    Fact::constant(0),
-                );
+            // Where a register of its own says whether the call failed, the
+            // error number is given as it is.
+            let results = match convention.results() {
+                [result, .., failed] => vec![
+                    (*result, if error == 0 { value } else { error }),
+                    (*failed, u64::from(error != 0)),
+                ],
+                _ => vec![(0, value)],
+            };
+            for &(index, value) in &results {
+                self.assign_fact(RegRef { index, width: 64 }, Fact::constant(value));
             }
             for output in outputs {
-                if output.register == 0 {
+                if let Some(&(_, value)) = results
+                    .iter()
+                    .find(|(register, _)| *register == output.register)
+                {
                     self.assign_fact(output.dest, Fact::constant(value));
-                } else if Some(output.register) == failed {
-                    self.assign_fact(output.dest, Fact::constant(0));
                 }
             }
             return Ok(());
@@ -1330,10 +1291,10 @@ impl Runner<'_> {
     fn return_statement(
         &mut self,
         value: &Expr,
-        released: Option<u16>,
+        instruction: Option<&ReturnInstruction>,
         depth: usize,
     ) -> std::result::Result<Option<u64>, Stop> {
-        self.check_recovery_return(depth)?;
+        self.check_recovery_return(instruction, depth)?;
         let value = self.value_fact(value)?;
         if matches!(self.program.image().isa, Isa::X86_64 | Isa::I386) {
             let width = vlk_arch::arch::pointer_bytes(self.program.image().isa);
@@ -1341,7 +1302,7 @@ impl Runner<'_> {
             let address = self.eval(&Expr::reg(sp, width * 8))?;
             self.machine.load(address, width);
             self.memory_error()?;
-            let cleanup = released.map_or(self.return_cleanup, u64::from);
+            let cleanup = instruction.map_or(self.return_cleanup, |by| u64::from(by.released));
             self.return_cleanup = cleanup;
             let Some(stack) = address
                 .checked_add(u64::from(width))
@@ -1423,7 +1384,7 @@ impl Runner<'_> {
             return;
         };
         let value = place.held(value);
-        let width = vlk_arch::arch::pointer_bytes(self.program.image().isa) * 8;
+        let width = vlk_arch::arch::pointer_bits(self.program.image().isa);
         for (index, &register) in place.registers.iter().enumerate() {
             self.assign_fact(
                 RegRef {
@@ -1531,7 +1492,7 @@ impl Runner<'_> {
         }
         let convention = vlk_analysis::lift::convention_of(self.program, target);
         let isa = self.program.image().isa;
-        let width = vlk_arch::arch::pointer_bytes(isa) * 8;
+        let width = vlk_arch::arch::pointer_bits(isa);
         let stack_register = RegRef {
             index: vlk_arch::arch::stack_pointer(isa),
             width,
@@ -1600,13 +1561,7 @@ impl Runner<'_> {
                 "unhandled imported call {name} at 0x{target:x}; supply callReturns or skipCalls"
             )));
         }
-        if self.options.skip_calls
-            && !self
-                .program
-                .image()
-                .section_at(target)
-                .is_some_and(|section| section.executable)
-        {
+        if self.options.skip_calls && !self.program.image().is_code(target) {
             // Code the program wrote there is reached, not a function to
             // pass over.
             if let Some(stop) = self.unpack_stop(target) {
@@ -1620,7 +1575,7 @@ impl Runner<'_> {
         let sp = vlk_arch::arch::stack_pointer(self.program.image().isa);
         let old_sp = self.eval(&Expr::reg(
             sp,
-            vlk_arch::arch::pointer_bytes(self.program.image().isa) * 8,
+            vlk_arch::arch::pointer_bits(self.program.image().isa),
         ))?;
         let candidate = if depth == 0 {
             self.recovery_candidate(convention, kind, old_sp)
@@ -1725,14 +1680,21 @@ pub(crate) fn x86_instruction_at(
     image: &Image,
     address: u64,
 ) -> std::result::Result<iced_x86::Instruction, String> {
-    let Some(section) = image.section_at(address) else {
+    if image.section_at(address).is_none() {
         return Err(format!("unmapped instruction at 0x{address:x}"));
-    };
-    let available = section.size.saturating_sub(address - section.vaddr).min(15);
-    let Some(bytes) = image.read_vaddr(address, available) else {
+    }
+    let Some(bytes) = image.bytes_from(address, 15) else {
         return Err(format!("missing instruction bytes at 0x{address:x}"));
     };
-    let bits = vlk_arch::arch::x86::bits(image.isa);
+    decoded_x86(image.isa, bytes, address)
+}
+
+fn decoded_x86(
+    isa: Isa,
+    bytes: &[u8],
+    address: u64,
+) -> std::result::Result<iced_x86::Instruction, String> {
+    let bits = vlk_arch::arch::x86::bits(isa);
     let instruction =
         iced_x86::Decoder::with_ip(bits, bytes, address, iced_x86::DecoderOptions::NONE).decode();
     if instruction.is_invalid() {

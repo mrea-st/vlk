@@ -1,6 +1,6 @@
 use super::function::code_names;
 use super::unit::{Definition, Definitions};
-use vlk_prototypes::prototypes::headers::{Declared, Platform, header, needed};
+use vlk_prototypes::prototypes::headers::{Declared, Platform, header, needed, portable_header};
 
 /// The definition `body` of the helper `name`, for code that may already hold it.
 pub(super) fn guarded(name: &str, body: &str) -> String {
@@ -113,16 +113,17 @@ pub(super) fn prototype(
     }
     // Parentheses keep function-like macros in host headers from expanding declarations.
     let text = super::declaration(&prototype.ret, &format!("({name})({params})"));
-    let declaration = Definition::function(
-        name,
-        format!("{text};"),
-        Some(&prototype.ret),
-        &prototype.params,
-    )
-    .typed();
     declaration_header(name, format)
-        .and_then(|_| declaration.portable_header(Platform::of(format)))
-        .map_or(declaration, Definition::include)
+        .and_then(|_| portable_header(Platform::of(format), name))
+        .map_or_else(
+            || {
+                let (ret, params) = (Some(&prototype.ret), &prototype.params);
+                Definition::function(name, format!("{text};"), ret, params)
+                    .typed()
+                    .noreturn(vlk_prototypes::prototypes::never_returns(name))
+            },
+            Definition::include,
+        )
 }
 
 /// The system header that declares the library function `name`.
@@ -144,8 +145,9 @@ pub(super) fn declared_alike(
     format: Option<vlk_base::target::Format>,
     name: &str,
 ) -> bool {
+    use vlk_prototypes::prototypes::{Prototype, of, quad_library};
     let macho = format == Some(vlk_base::target::Format::MachO);
-    vlk_prototypes::prototypes::of(name, macho).is_some_and(|prototype| {
+    let alike = |prototype: &Prototype| {
         prototype.params.len() == signature.params.len()
             && prototype
                 .params
@@ -156,7 +158,8 @@ pub(super) fn declared_alike(
                         || library.is_pointer() && debug.is_pointer()
                         || library.integer().is_some() && library.integer() == debug.integer()
                 })
-    })
+    };
+    of(name, macho).is_some_and(alike) || quad_library(name).is_some_and(|known| alike(&known))
 }
 
 #[cfg(test)]

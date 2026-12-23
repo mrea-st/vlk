@@ -131,7 +131,7 @@ fn compare(expected: &TruthLayout, got: Option<&Structure>, scores: &mut [Counts
     for field in &expected.fields {
         let found = got.and_then(|layout| layout.fields.iter().find(|(at, _)| *at == field.offset));
         scores[0].add(found.map(|_| true));
-        let width = found.and_then(|(_, ty)| CType::pointer_to(ty.clone()).pointee_size());
+        let width = found.and_then(|(_, ty)| CType::pointer_to(ty.clone()).pointee_size(8));
         scores[1].add(
             field
                 .size
@@ -163,7 +163,7 @@ fn differences(expected: &TruthLayout, got: &Structure) -> Vec<String> {
             differences.push(format!("access at {offset:#x} has no direct source member"));
             continue;
         };
-        let width = CType::pointer_to(ty.clone()).pointee_size().map(u64::from);
+        let width = CType::pointer_to(ty.clone()).pointee_size(8).map(u64::from);
         if width != field.size || kind_of(ty) != field.kind {
             differences.push(format!(
                 "access at {offset:#x}: {ty} ({width:?} bytes), source {:?} ({:?} bytes)",

@@ -1,5 +1,23 @@
 use super::{Value, binary, constant, field, low, signed};
-use vlk_ir::ir::Operation;
+use vlk_ir::ir::{Estimated, Operation};
+
+/// The low or the high half of the product of two values below `2^bits` whose partial
+/// products are added without a carry.
+pub(super) fn carryless(a: &str, b: &str, bits: u32, high: bool) -> String {
+    let product = (0..bits).fold(constant(0), |product, index| {
+        let partial = if high {
+            binary("bvlshr", "x", &constant(u64::from(bits - index)))
+        } else {
+            binary("bvshl", "x", &constant(u64::from(index)))
+        };
+        let added = format!(
+            "(ite (= ((_ extract {index} {index}) y) #b1) {partial} {})",
+            constant(0)
+        );
+        binary("bvxor", &product, &added)
+    });
+    format!("(let ((x {a}) (y {b})) {product})")
+}
 
 pub(super) fn zero_count(a: &str, bits: u32, leading: bool) -> String {
     let mut result = constant(u64::from(bits));
@@ -52,11 +70,9 @@ fn integer_estimate(a: &str, square_root: bool) -> String {
     )
 }
 
-fn float_estimate(a: &str, square_root: bool) -> String {
+fn float_estimate(a: &str, square_root: bool, of: Estimated) -> String {
+    let flushed = of == Estimated::Single { flushed: true };
     let number = |value: u64| constant(value);
-    let exponent = field(a, 23, 8);
-    let fraction = field(a, 0, 23);
-    let sign = format!("(bvand {a} {})", number(0x8000_0000));
     let estimate = |index: String| {
         shift(
             format!(
@@ -70,41 +86,96 @@ fn float_estimate(a: &str, square_root: bool) -> String {
     // The fraction's top eight bits after a one, or its top seven after 01.
     let top = |from: u64| {
         format!(
-            "(bvor {} (bvlshr {fraction} {}))",
+            "(bvor {} (bvlshr fraction {}))",
             number(1 << (23 - from)),
             number(from)
         )
     };
-    let nan = format!(
-        "(and (= {exponent} {}) (not (= {fraction} {})))",
-        number(255),
-        number(0)
-    );
-    let default_nan = number(0x7fc0_0000);
-    let zero = format!("(= {exponent} {})", number(0));
-    let infinity = format!("(bvor {sign} {})", number(0x7f80_0000));
-    if square_root {
+    let finite = if square_root {
         let scaled = format!(
-            "(ite (= ((_ extract 23 23) {a}) #b1) {} {})",
+            "(ite (= ((_ extract 0 0) exponent) #b1) {} {})",
             top(16),
             top(15)
         );
-        let exponent_term = format!("(bvudiv (bvsub {} {exponent}) {})", number(380), number(2));
-        format!(
-            "(ite {nan} {default_nan} (ite {zero} {infinity} (ite (= ((_ extract 31 31) {a}) #b1) {default_nan} (ite (= {exponent} {}) {} (bvor {} {})))))",
-            number(255),
-            number(0),
-            shift(exponent_term, 23),
-            estimate(scaled)
-        )
+        let power = format!("(bvudiv (bvsub {} exponent) {})", number(380), number(2));
+        format!("(bvor {} {})", shift(power, 23), estimate(scaled))
     } else {
+        let normal = format!(
+            "(bvor sign {} fraction)",
+            shift(format!("(bvsub {} exponent)", number(253)), 23)
+        );
+        let least = |exponent: u64, by: u64, otherwise: String| {
+            let result = if flushed {
+                "sign".to_owned()
+            } else {
+                format!(
+                    "(bvor sign (bvlshr (bvor fraction {}) {}))",
+                    number(1 << 23),
+                    number(by)
+                )
+            };
+            format!(
+                "(ite (= exponent {}) {result} {otherwise})",
+                number(exponent)
+            )
+        };
+        let result = least(253, 1, least(254, 2, normal));
+        format!("(let ((fraction {})) {result})", estimate(top(15)))
+    };
+    // A subnormal has the exponent and the fraction it would have with its first one before
+    // the point.
+    let finite = if flushed {
+        finite
+    } else {
+        let first = (0..23).fold(number(0), |found, bit| {
+            format!(
+                "(ite (= ((_ extract {bit} {bit}) fraction) #b1) {} {found})",
+                number(23 - bit)
+            )
+        });
         format!(
-            "(ite {nan} {default_nan} (ite {zero} {infinity} (ite (bvuge {exponent} {}) {sign} (bvor {sign} {} {}))))",
-            number(253),
-            shift(format!("(bvsub {} {exponent})", number(253)), 23),
-            estimate(top(15))
+            "(let ((first (ite (= exponent {}) {first} {}))) (let ((exponent (ite (= exponent {}) (bvsub {} first) exponent)) (fraction (bvand (bvshl fraction first) {}))) {finite}))",
+            number(0),
+            number(0),
+            number(0),
+            number(1),
+            number(0x7f_ffff)
         )
-    }
+    };
+    let infinity = format!("(bvor sign {})", number(0x7f80_0000));
+    let default_nan = number(0x7fc0_0000);
+    let nan = if flushed {
+        default_nan.clone()
+    } else {
+        format!("(bvor sign {} fraction)", number(0x7fc0_0000))
+    };
+    let least = match (flushed, square_root) {
+        (true, _) => number(1 << 23),
+        (false, true) => number(1),
+        (false, false) => number(1 << 21),
+    };
+    let zero = format!("(and (= exponent {}) (bvult fraction {least}))", number(0));
+    let special = format!(
+        "(ite (= fraction {}) {} {nan})",
+        number(0),
+        if square_root {
+            format!("(ite (= sign {}) {} {default_nan})", number(0), number(0))
+        } else {
+            "sign".to_owned()
+        }
+    );
+    let finite = if square_root {
+        format!("(ite (= sign {}) {finite} {default_nan})", number(0))
+    } else {
+        finite
+    };
+    format!(
+        "(let ((sign (bvand {a} {})) (exponent {}) (fraction {})) (ite (= exponent {}) {special} (ite {zero} {infinity} {finite})))",
+        number(0x8000_0000),
+        field(a, 23, 8),
+        field(a, 0, 23),
+        number(255)
+    )
 }
 
 pub(super) fn operation(op: Operation, args: &[Value]) -> Option<String> {
@@ -386,12 +457,12 @@ pub(super) fn operation(op: Operation, args: &[Value]) -> Option<String> {
         }
         Operation::ReciprocalEstimate {
             square_root,
-            float: false,
+            of: Estimated::Fraction,
         } => return Some(integer_estimate(a, square_root)),
         Operation::ReciprocalEstimate {
             square_root,
-            float: true,
-        } => return Some(float_estimate(a, square_root)),
+            of: of @ Estimated::Single { .. },
+        } => return Some(float_estimate(a, square_root, of)),
         Operation::SumLanes(bits) => {
             let bits = u32::from(bits);
             for value in args {

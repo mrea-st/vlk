@@ -4,6 +4,15 @@
 //! keeps several open. [`operations`] is the same as requests with JSON results, which the
 //! command line, scripts and the MCP server share. The other modules, hidden from this
 //! documentation, are the parts these are made of: they change in any release.
+//!
+//! The x86 decoder counts on arithmetic that wraps, which a build with overflow checks stops
+//! where the bytes of an instruction cross a 4 GiB boundary in memory. A program that is
+//! built with them, as debug builds are, turns them off for that package:
+//!
+//! ```toml
+//! [profile.dev.package.iced-x86]
+//! overflow-checks = false
+//! ```
 
 #![cfg_attr(not(test), deny(clippy::missing_assert_message))]
 #[cfg(test)]
@@ -27,6 +36,7 @@ pub mod iocs;
 pub mod mcp;
 #[doc(hidden)]
 pub mod project;
+mod replace;
 #[doc(hidden)]
 pub mod script;
 #[doc(hidden)]

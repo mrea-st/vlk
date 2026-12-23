@@ -1,3 +1,7 @@
+use std::collections::BTreeMap;
+
+use rustc_hash::FxHashMap;
+
 use crate::render::unit::Definition;
 
 use super::{CType, Ctx, FunctionIr, layouts};
@@ -179,79 +183,67 @@ pub(super) fn debug_definitions(
                 || named(&definition.name)
                     && (definition.name.strip_prefix("struct ").is_some_and(|name| {
                         ctx.arrays.contains_key(name) || reached.contains(name)
-                    }) || code
-                        .match_indices(&format!("{} ", definition.name))
-                        .any(|(at, _)| !code[at + definition.name.len() + 1..].starts_with('*')))
+                    }) || code.match_indices(&definition.name).any(|(at, name)| {
+                        let after = &code[at + name.len()..];
+                        after.starts_with("){")
+                            || after
+                                .strip_prefix(' ')
+                                .is_some_and(|after| !after.starts_with('*'))
+                    }))
         };
-    let mut ordered: Vec<&vlk_types::types::Definition> = Vec::new();
-    fn place<'a>(
-        definition: &'a vlk_types::types::Definition,
-        all: &'a [vlk_types::types::Definition],
-        members: &[vlk_types::types::Member],
-        accessed: &rustc_hash::FxHashSet<&str>,
-        ordered: &mut Vec<&'a vlk_types::types::Definition>,
-        visited: &mut rustc_hash::FxHashSet<String>,
-        depth: usize,
-    ) {
-        if depth > 8 || !visited.insert(definition.name.clone()) {
-            return;
-        }
-        for inner in &definition.contains {
-            if let Some(inner) = all.iter().find(|candidate| candidate.name == *inner) {
-                place(inner, all, members, accessed, ordered, visited, depth + 1);
-            }
-        }
-        for member in members {
-            if definition.name.strip_prefix("struct ") != Some(member.structure.as_str())
-                || !accessed.contains(member.name.as_str())
-            {
-                continue;
-            }
-            let Some(name) = vlk_prototypes::prototypes::record_name(&member.ty) else {
-                continue;
-            };
-            if let Some(inner) = all.iter().find(|candidate| candidate.name == name) {
-                place(inner, all, members, accessed, ordered, visited, depth + 1);
-            }
-        }
-        ordered.push(definition);
+    let mut known: FxHashMap<&str, &vlk_types::types::Definition> = FxHashMap::default();
+    for definition in &ir.definitions {
+        known.entry(&definition.name).or_insert(definition);
     }
-    let mut visited = rustc_hash::FxHashSet::default();
-    for definition in ir
+    let mut members: FxHashMap<&str, Vec<&vlk_types::types::Member>> = FxHashMap::default();
+    for member in &ir.members {
+        members.entry(&member.structure).or_default().push(member);
+    }
+    let members_of = |definition: &vlk_types::types::Definition| {
+        definition
+            .name
+            .strip_prefix("struct ")
+            .and_then(|tag| members.get(tag))
+            .into_iter()
+            .flatten()
+            .copied()
+    };
+    let mut placed: BTreeMap<&str, &vlk_types::types::Definition> = BTreeMap::new();
+    let mut pending: Vec<_> = ir
         .definitions
         .iter()
+        .rev()
         .filter(|definition| needed(definition))
-    {
-        place(
-            definition,
-            &ir.definitions,
-            &ir.members,
-            &accessed,
-            &mut ordered,
-            &mut visited,
-            0,
+        .collect();
+    while let Some(definition) = pending.pop() {
+        if placed.contains_key(definition.name.as_str()) {
+            continue;
+        }
+        placed.insert(&definition.name, definition);
+        let accessed = members_of(definition)
+            .filter(|member| accessed.contains(member.name.as_str()))
+            .filter_map(|member| vlk_prototypes::prototypes::record_name(&member.ty));
+        pending.extend(
+            (definition.contains.iter().map(String::as_str))
+                .chain(accessed)
+                .filter_map(|name| known.get(name).copied()),
         );
     }
-    let layouts = layouts::Layouts {
-        definitions: &ir.definitions,
-        members: (ir.members.iter())
+    let layouts = layouts::Layouts::new(
+        &ir.definitions,
+        (ir.members.iter())
             .chain(&ir.embedded_members)
-            .chain(&ir.union_members)
-            .collect(),
-        pointer: vlk_arch::arch::pointer_bytes(ir.isa),
-        scalar: layouts::most_scalar_alignment(ir.isa, ctx.symbols.target_format),
-    };
-    ordered
-        .iter()
+            .chain(&ir.union_members),
+        vlk_arch::arch::pointer_bytes(ir.isa),
+        layouts::most_scalar_alignment(ir.isa, ctx.symbols.target_format),
+    );
+    placed
+        .values()
         .filter(|definition| !ctx.symbols.user_definitions.contains(&definition.name))
         .map(|definition| {
-            let (members, packed) = layouts.declared(definition);
-            let text = defined(&definition.name, &members, packed);
-            let types = (ir.members.iter())
-                .filter(|member| {
-                    definition.name.strip_prefix("struct ") == Some(member.structure.as_str())
-                })
-                .map(|member| &member.ty);
+            let (lines, packed) = layouts.declared(definition);
+            let text = defined(&definition.name, &lines, packed);
+            let types = members_of(definition).map(|member| &member.ty);
             Definition::record(
                 &definition.name,
                 text.trim_end(),

@@ -1,8 +1,12 @@
 use vlk_arch::arch::stack_pointer;
 
 use vlk_ir::ir::cfg::Liveness;
-use vlk_ir::ir::visit::{statement_registers, untruncated};
+use vlk_ir::ir::frame::{Address, Base};
+use vlk_ir::ir::memory::{MayWrite, may_write};
+use vlk_ir::ir::visit::{faults, statement_registers, untruncated};
 use vlk_ir::ir::{Expr, FunctionIr, Stmt, StmtKind};
+
+use crate::passes::frame::MayBeVolatile;
 
 pub use vlk_ir::ir::memory::{
     disjoint, frame_addresses_escape, loads_avoid, memory_ordering_barrier, split_offset,
@@ -82,6 +86,12 @@ pub fn private_slot(offset: i64, width: u8, spills: Option<(i64, i64)>) -> bool 
     spills.is_some_and(|(start, limit)| offset >= start && end <= limit)
 }
 
+/// The same of an access at `at`, whose address may be counted from where the stack pointer
+/// was set to since the entry.
+pub(crate) fn private_place(at: Address, bytes: u8, spills: Option<(i64, i64)>) -> bool {
+    at.below_entry(bytes) || at.base == Base::Stack && private_slot(at.offset, bytes, spills)
+}
+
 fn private_loads(value: &Expr, sp: u16) -> bool {
     match value {
         Expr::Load { addr, width, .. } => {
@@ -105,6 +115,63 @@ pub(crate) fn crosses_atomic(value: &Expr, sp: u16, private_frame: bool) -> bool
 pub(crate) fn crosses_barrier(value: &Expr, stmt: &Stmt, sp: u16, private_frame: bool) -> bool {
     !memory_ordering_barrier(stmt)
         || (crosses_atomic(value, sp, private_frame) && !rounds_otherwise(value, stmt))
+}
+
+/// Which statements a value may be computed after instead of before.
+pub(crate) struct Moves {
+    pub volatile: MayBeVolatile,
+    pub private_frame: bool,
+    division_faults: bool,
+}
+
+impl Moves {
+    pub fn of(ir: &FunctionIr) -> Self {
+        let volatile = MayBeVolatile::of(ir);
+        Self {
+            private_frame: fixed_private_frame(ir, volatile.sp),
+            volatile,
+            division_faults: vlk_arch::arch::division_faults(ir.isa),
+        }
+    }
+
+    pub fn faults(&self, value: &Expr) -> bool {
+        self.division_faults && faults(value)
+    }
+
+    /// Whether `value` is the same computed after `stmt`, whose writes to registers are not
+    /// looked at, and `stmt` does nothing to be seen that a fault in `value` would prevent.
+    pub fn past(&self, value: &Expr, stmt: &Stmt) -> bool {
+        let sp = self.volatile.sp;
+        if self.faults(value) && self.is_seen(stmt) {
+            return false;
+        }
+        if memory_ordering_barrier(stmt) {
+            return crosses_barrier(value, stmt, sp, self.private_frame);
+        }
+        !vlk_ir::ir::visit::reads_memory(value)
+            || match may_write(stmt) {
+                MayWrite::Bytes(addr, width) => loads_avoid(value, addr, width),
+                MayWrite::Anything => false,
+                MayWrite::Nothing => true,
+            }
+    }
+
+    /// Whether what lies outside the function may see that `stmt` ran.
+    pub fn is_seen(&self, stmt: &Stmt) -> bool {
+        let written = match may_write(stmt) {
+            MayWrite::Nothing => false,
+            MayWrite::Bytes(addr, width) => {
+                !(self.private_frame && private_address(addr, width, self.volatile.sp))
+                    || self.volatile.holds(addr, width)
+            }
+            MayWrite::Anything => true,
+        };
+        written
+            || stmt
+                .operands()
+                .into_iter()
+                .any(|operand| self.volatile.reads(operand))
+    }
 }
 
 /// Whether `stmt` may change how the floats in `value` round.
@@ -227,9 +294,7 @@ fn update_from(
         return None;
     }
     let mut update = super::copies::truncated(value, written.width);
-    if !super::copies::substitute_in(&mut update, dest, 64, &load) {
-        return None;
-    }
+    super::copies::substitute_in(&mut update, dest, &load);
     back(op_at, dest, &address, update)
 }
 

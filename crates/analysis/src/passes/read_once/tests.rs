@@ -176,6 +176,30 @@ fn a_value_read_once_moves_only_past_what_cannot_change_it() {
             false,
         ),
         (
+            "a division past a call",
+            vec![
+                assign(
+                    V1,
+                    Expr::bin(BinOp::DivU, Expr::number(9), Expr::reg(V2, 64)),
+                ),
+                call(vec![]),
+                ret(Expr::reg(V1, 64)),
+            ],
+            false,
+        ),
+        (
+            "a division by a number past a call",
+            vec![
+                assign(
+                    V1,
+                    Expr::bin(BinOp::DivU, Expr::reg(V2, 64), Expr::number(9)),
+                ),
+                call(vec![]),
+                ret(Expr::reg(V1, 64)),
+            ],
+            true,
+        ),
+        (
             "a load read twice",
             vec![
                 assign(V1, field(7, 8)),
@@ -518,4 +542,56 @@ fn a_value_a_landing_pad_reads_stays() {
         "{}",
         ir.render()
     );
+}
+
+#[test]
+fn a_copy_moves_into_an_expression_too_long_for_other_values() {
+    // v1 = x; return ((v1 + 1) ^ 2) + 1 ...
+    let long = |read: Expr| {
+        (0..8).fold(read, |sum, step| {
+            let op = if step % 2 == 0 {
+                BinOp::Add
+            } else {
+                BinOp::Xor
+            };
+            Expr::bin(op, sum, Expr::number(step + 1))
+        })
+    };
+    let mut ir = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![
+            assign(V1, Expr::reg(7, 64)),
+            Stmt::ret(long(Expr::reg(V1, 64))),
+        ],
+    );
+    fold_values_read_once(&mut ir);
+    assert_eq!(ir.blocks[0].stmts, [Stmt::ret(long(Expr::reg(7, 64)))]);
+}
+
+/// The check of a stack guard: the difference is computed in place of one side.
+#[test]
+fn a_difference_folded_into_a_comparison_gives_back_the_side_it_replaced() {
+    let guard = load(Expr::number(0x2000));
+    let saved = Expr::reg(V2, 64);
+    let mut ir = FunctionIr::single_block(
+        Isa::AArch64,
+        vec![
+            assign(V2, load(Expr::reg(0, 64))),
+            assign(V1, Expr::bin(BinOp::Sub, guard.clone(), saved.clone())),
+            Stmt::brif(
+                Cond::Eq,
+                Expr::bin(BinOp::Add, Expr::reg(V1, 64), saved.clone()),
+                saved,
+                0,
+            ),
+        ],
+    );
+    for variable in [V1, V2] {
+        ir.value_types.insert(variable, CType::U64);
+    }
+    fold_values_read_once(&mut ir);
+    let Some(StmtKind::Brif { lhs, .. }) = ir.blocks[0].stmts.last().map(|stmt| &stmt.kind) else {
+        panic!("the branch stays");
+    };
+    assert_eq!(*lhs, guard);
 }

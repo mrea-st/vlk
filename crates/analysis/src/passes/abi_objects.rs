@@ -132,12 +132,17 @@ pub fn prepare(ir: &mut FunctionIr, objects: &[Object]) -> Option<Vec<Binding>> 
     if objects.is_empty() {
         return Some(Vec::new());
     }
-    super::checked("passes::abi_objects::prepare", ir, |ir| {
+    let (bindings, spilled) = super::checked("passes::abi_objects::prepare", ir, |ir| {
         prepare_inner(ir, objects)
-    })
+    })?;
+    if spilled {
+        super::frame::drop_dead_frame_stores(ir);
+    }
+    Some(bindings)
 }
 
-fn prepare_inner(ir: &mut FunctionIr, objects: &[Object]) -> Option<Vec<Binding>> {
+/// The bindings, and whether an address is kept in the frame.
+fn prepare_inner(ir: &mut FunctionIr, objects: &[Object]) -> Option<(Vec<Binding>, bool)> {
     if ir.blocks.is_empty() || !ir.landing_pads.is_empty() {
         return None;
     }
@@ -214,24 +219,28 @@ fn prepare_inner(ir: &mut FunctionIr, objects: &[Object]) -> Option<Vec<Binding>
         })
         .collect::<Option<_>>()?;
     let mut rewritten = Vec::new();
+    let mut spilled = false;
     for (index, block) in ir.blocks.iter().enumerate() {
         let mut state = entries[index].clone().unwrap_or_else(|| entry.clone());
         let mut stmts = Vec::new();
-        for mut stmt in block.stmts.iter().cloned() {
-            let Some(remove) = rewrite_statement(&mut stmt, &state, sp, objects, &bindings) else {
-                return None;
-            };
-            transfer(&stmt, &mut state);
-            if !remove {
-                stmts.push(stmt);
+        for original in &block.stmts {
+            let mut stmt = original.clone();
+            match rewrite_statement(&mut stmt, &state, sp, objects, &bindings)? {
+                Rewritten::Kept => stmts.push(stmt),
+                Rewritten::Spill => {
+                    spilled = true;
+                    stmts.push(stmt);
+                }
+                Rewritten::Gone => {}
             }
+            transfer(original, &mut state);
         }
         rewritten.push(stmts);
     }
     for (block, stmts) in ir.blocks.iter_mut().zip(rewritten) {
         block.stmts = stmts;
     }
-    let pointer = vlk_arch::arch::pointer_bytes(ir.isa) * 8;
+    let pointer = vlk_arch::arch::pointer_bits(ir.isa);
     let entry_stmts = bindings.iter().zip(objects).map(|(binding, object)| {
         Stmt::assign(
             RegRef {
@@ -250,7 +259,7 @@ fn prepare_inner(ir: &mut FunctionIr, objects: &[Object]) -> Option<Vec<Binding>
         )
     });
     ir.blocks[0].stmts.splice(0..0, entry_stmts);
-    Some(bindings)
+    Some((bindings, spilled))
 }
 
 /// Reads a narrow value from its own bytes where the body reads the whole
@@ -493,13 +502,21 @@ fn offset_origin(value: Origin, offset: i64) -> Option<Origin> {
     })
 }
 
+enum Rewritten {
+    Kept,
+    /// It stores an address to the frame.
+    Spill,
+    /// It copies an address, which each use now names.
+    Gone,
+}
+
 fn rewrite_statement(
     stmt: &mut Stmt,
     state: &State,
     sp: u16,
     objects: &[Object],
     bindings: &[Binding],
-) -> Option<bool> {
+) -> Option<Rewritten> {
     match &mut stmt.kind {
         StmtKind::Assign { dest, value, .. } => {
             if let Some(address) = origin(value, state) {
@@ -509,9 +526,9 @@ fn rewrite_statement(
                     return None;
                 }
                 if dest.index == sp {
-                    return matches!(address, Origin::Stack(_)).then_some(false);
+                    return matches!(address, Origin::Stack(_)).then_some(Rewritten::Kept);
                 }
-                return Some(true);
+                return Some(Rewritten::Gone);
             }
             let Some(_) = rewrite_value(value, state, sp, objects, bindings) else {
                 return None;
@@ -520,20 +537,25 @@ fn rewrite_statement(
         StmtKind::Store {
             addr, value, width, ..
         } => {
-            // An address kept in a slot of the frame is read back as where
-            // it points, so the slot is left out.
             if let Some(Origin::Stack(offset)) = origin(addr, state)
-                && let Some(address) = origin(value, state)
+                && let Some(kept) = origin(value, state)
             {
-                if address == Origin::Unknown
-                    || *width != state.pointer_bytes()
+                if *width != state.pointer_bytes()
                     || offset
                         .checked_add(i64::from(*width))
                         .is_none_or(|end| end > 0)
                 {
                     return None;
                 }
-                return Some(true);
+                *value = match kept {
+                    Origin::Object { index, offset, .. } => {
+                        address(bindings[index].register, offset)
+                    }
+                    Origin::Stack(offset) => address(sp, from_stack_pointer(offset, state, sp)?),
+                    Origin::Unknown => return None,
+                };
+                rewrite_address(addr, *width, state, sp, objects, bindings)?;
+                return Some(Rewritten::Spill);
             }
             let Some(_) = rewrite_address(addr, *width, state, sp, objects, bindings) else {
                 return None;
@@ -583,7 +605,16 @@ fn rewrite_statement(
             }
         }
     }
-    Some(false)
+    Some(Rewritten::Kept)
+}
+
+/// How far the byte `offset` bytes from where the stack pointer was on entry is from where
+/// it is now.
+fn from_stack_pointer(offset: i64, state: &State, sp: u16) -> Option<i64> {
+    match state.get(&sp) {
+        Some(Origin::Stack(moved)) => offset.checked_sub(*moved),
+        _ => None,
+    }
 }
 
 fn rewrite_argument(
@@ -595,9 +626,8 @@ fn rewrite_argument(
 ) -> Option<()> {
     if let Some(Origin::Stack(offset)) = origin(expr, state)
         && offset < 0
-        && let Some(Origin::Stack(frame)) = state.get(&sp)
     {
-        *expr = address(sp, offset.checked_sub(*frame)?);
+        *expr = address(sp, from_stack_pointer(offset, state, sp)?);
         return Some(());
     }
     if let Some(Origin::Object {
@@ -672,16 +702,7 @@ fn rewrite_address(
     }
     match origin(expr, state) {
         Some(Origin::Stack(offset)) => {
-            let Some(Origin::Stack(frame)) = state.get(&sp) else {
-                return None;
-            };
-            *expr = address(
-                sp,
-                match offset.checked_sub(*frame) {
-                    Some(value) => value,
-                    None => return None,
-                },
-            );
+            *expr = address(sp, from_stack_pointer(offset, state, sp)?);
             Some(())
         }
         None => rewrite_value(expr, state, sp, objects, bindings),
@@ -800,12 +821,13 @@ fn initialized_loads(
         };
         let count = u64::from(*width) * 8;
         let object = &objects[index];
-        let ranges = if object.output {
-            &written[index]
+        // A caller's object has its padding too, which a copy by words reads.
+        let held = if object.output {
+            covered(&written[index], offset, count)
         } else {
-            &object.defined_bits
+            covered(&[(0, object.size * 8)], offset, count)
         };
-        if !covered(ranges, offset, count) {
+        if !held {
             return None;
         }
     }

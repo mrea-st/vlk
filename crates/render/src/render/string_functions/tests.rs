@@ -26,7 +26,16 @@ fn repeated_value_expansion_stops_before_exhausting_memory() {
     );
     let nodes = vec![Node::Stmt(assign(0, value)); 64];
     let mut paths = Vec::new();
-    assert!(execute(&nodes, State::default(), &mut paths, &mut { STATEMENTS }).is_none());
+    let budget = &mut { STATEMENTS };
+    assert!(
+        execute(
+            Following::only(&nodes),
+            State::default(),
+            &mut paths,
+            budget
+        )
+        .is_none()
+    );
     assert!(paths.is_empty());
 }
 
@@ -410,6 +419,152 @@ fn a_comparison_whose_first_bytes_are_tested_before_the_loop_is_one_call() {
         block(60, vec![Stmt::ret(Expr::number(0))]),
     ];
     let rendered = rendered(&ir);
+    assert_eq!(rendered.inline_functions.len(), 1, "{}", rendered.code);
+    assert!(!rendered.code.contains("while"), "{}", rendered.code);
+}
+
+/// A function of two strings and a count, in registers 2, 3 and 7.
+fn comparing(blocks: Vec<(u64, Vec<Stmt>)>) -> FunctionIr {
+    let mut ir = scan(Isa::X86_64, false);
+    for (index, name) in [(3, "other"), (7, "count")] {
+        let mut param = ir.params[0].clone();
+        param.index = index;
+        param.name = name.to_owned();
+        ir.params.push(param);
+    }
+    ir.params[2].ty = CType::U64;
+    ir.blocks = blocks
+        .into_iter()
+        .map(|(start, stmts)| Block { start, stmts })
+        .collect();
+    ir
+}
+
+#[test]
+fn a_chain_of_byte_comparisons_is_one_call_of_its_length() {
+    let mut blocks = Vec::new();
+    for position in 0..3 {
+        let at = |register| load(add(Expr::reg(register, 64), Expr::number(position)));
+        let test = |cond, rhs, target| Stmt::brif(cond, Expr::reg(4, 64), rhs, target);
+        let start = position * 10;
+        blocks.extend([
+            (
+                start,
+                vec![
+                    assign(4, at(2)),
+                    assign(5, at(3)),
+                    test(Cond::Cc, Expr::reg(5, 64), 40),
+                ],
+            ),
+            (start + 1, vec![test(Cond::Hi, Expr::reg(5, 64), 50)]),
+            (start + 2, vec![test(Cond::Eq, Expr::number(0), 60)]),
+        ]);
+    }
+    blocks.extend([
+        (30, vec![Stmt::ret(Expr::number(0))]),
+        (40, vec![Stmt::ret(Expr::number(u64::MAX))]),
+        (50, vec![Stmt::ret(Expr::number(1))]),
+        (60, vec![Stmt::ret(Expr::number(0))]),
+    ]);
+    let rendered = rendered(&comparing(blocks));
+    assert_eq!(
+        rendered.inline_functions,
+        [InlineFunction {
+            function: "strncmp".to_owned(),
+            bytes: Some(3)
+        }],
+        "{}",
+        rendered.code
+    );
+}
+
+/// The loop ends where the byte is zero or the count is reached, in one condition. Before
+/// it stand a test of the count that a later iteration may fail to pass, and one of
+/// something else.
+#[test]
+fn a_counted_comparison_is_found_by_what_its_condition_chooses_by() {
+    let at = |register| load(add(Expr::reg(register, 64), Expr::reg(6, 64)));
+    let zero = || Expr::number(0);
+    let both = Expr::choice(
+        Cond::Ne,
+        Expr::reg(4, 64),
+        zero(),
+        Expr::choice(
+            Cond::Ne,
+            Expr::reg(7, 64),
+            Expr::reg(6, 64),
+            Expr::number(1),
+            zero(),
+        ),
+        zero(),
+    );
+    let order = |cond, target| Stmt::brif(cond, Expr::reg(4, 64), Expr::reg(5, 64), target);
+    let rendered = rendered(&comparing(vec![
+        (
+            0,
+            vec![Stmt::brif(Cond::Eq, Expr::reg(3, 64), Expr::number(64), 60)],
+        ),
+        (5, vec![Stmt::brif(Cond::Eq, Expr::reg(7, 64), zero(), 60)]),
+        (8, vec![assign(6, zero())]),
+        (
+            10,
+            vec![
+                assign(4, at(2)),
+                assign(5, at(3)),
+                assign(6, add(Expr::reg(6, 64), Expr::number(1))),
+                order(Cond::Cc, 40),
+            ],
+        ),
+        (20, vec![order(Cond::Hi, 50)]),
+        (30, vec![Stmt::brif(Cond::Ne, both, zero(), 10)]),
+        (35, vec![Stmt::ret(zero())]),
+        (40, vec![Stmt::ret(Expr::number(u64::MAX))]),
+        (50, vec![Stmt::ret(Expr::number(1))]),
+        (60, vec![Stmt::ret(zero())]),
+    ]));
+    assert_eq!(
+        rendered.inline_functions,
+        [InlineFunction {
+            function: "strncmp".to_owned(),
+            bytes: None
+        }],
+        "{}",
+        rendered.code
+    );
+}
+
+/// The condition at the head of the loop makes the test before it hold only at first.
+#[test]
+fn a_test_that_holds_only_before_the_loop_does_not_hide_the_comparison() {
+    let at = |register| load(add(Expr::reg(register, 64), Expr::reg(6, 64)));
+    let zero = || Expr::number(0);
+    let byte = |cond, rhs, target| Stmt::brif(cond, Expr::reg(4, 64), rhs, target);
+    let count = |index, target| Stmt::brif(Cond::Eq, Expr::reg(7, 64), index, target);
+    let rendered = rendered(&comparing(vec![
+        (0, vec![count(zero(), 60)]),
+        (5, vec![assign(6, zero())]),
+        (10, vec![count(Expr::reg(6, 64), 60)]),
+        (
+            15,
+            vec![
+                assign(4, at(2)),
+                assign(5, at(3)),
+                byte(Cond::Cc, Expr::reg(5, 64), 40),
+            ],
+        ),
+        (20, vec![byte(Cond::Hi, Expr::reg(5, 64), 50)]),
+        (25, vec![byte(Cond::Eq, zero(), 60)]),
+        (
+            30,
+            vec![
+                assign(6, add(Expr::reg(6, 64), Expr::number(1))),
+                Stmt::branch(10),
+            ],
+        ),
+        (40, vec![Stmt::ret(Expr::number(u64::MAX))]),
+        (50, vec![Stmt::ret(Expr::number(1))]),
+        (60, vec![Stmt::ret(zero())]),
+    ]));
     assert_eq!(rendered.inline_functions.len(), 1, "{}", rendered.code);
     assert!(!rendered.code.contains("while"), "{}", rendered.code);
 }

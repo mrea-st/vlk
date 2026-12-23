@@ -60,4 +60,8 @@ pub struct Cache {
     /// By the function that makes the calls.
     #[serde(skip)]
     pub calls: Memo<u64, Arc<Calls>>,
+    /// Whether code reads the second result word of a function, or of one that returns
+    /// its result.
+    #[serde(skip)]
+    pub high_results: Memo<u64, bool>,
 }

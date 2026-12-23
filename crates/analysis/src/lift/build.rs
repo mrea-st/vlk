@@ -2,29 +2,35 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_base::error::LiftError;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Block, Call, Stmt, StmtKind};
+use vlk_ir::ir::{Block, Call, Rounding, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 
 use super::carry::{self, Carried, Exit, drop_unread_compare_operands, finish_block};
 use super::execution::{self, Mode};
 use super::machine::{Decoded, Machine};
-use super::{Summaries, calls, constants, exits, origins};
+use super::{Summaries, calls, constants, exits, origins, rounding};
 
 /// Fills in what an instruction's statements leave open: the registers an unsupported
 /// instruction may write, and unknown flags where the lifter did not say.
 fn finish_instruction<M: Machine>(machine: &mut M, instruction: &M::Instruction, from: usize) {
     let from = from.min(machine.out().stmts.len());
     let open = |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Unsupported { writes: None, .. });
-    if machine.out().stmts[from..].iter().any(open)
-        && let Some(changed) = machine.written(instruction)
-    {
-        for stmt in &mut machine.out().stmts[from..] {
+    if let Some(first) = machine.out().stmts[from..].iter().position(open) {
+        let changed = machine.written(instruction);
+        let out = machine.out();
+        for mut stmt in out.stmts.split_off(from + first) {
             if let StmtKind::Unsupported { writes, .. } = &mut stmt.kind
                 && writes.is_none()
             {
-                *writes = Some(changed.clone());
+                writes.clone_from(&changed);
+                // Flags the instruction set itself read what it left.
+                if !out.flags.written {
+                    out.push_writing(stmt);
+                    continue;
+                }
             }
+            out.stmts.push(stmt);
         }
     }
     let unsupported = machine.out().stmts[from..]
@@ -148,9 +154,9 @@ fn decode_with_fragments<M: Machine>(
     (decoded, stop)
 }
 
-/// Lifts once to find the blocks that read unknown flags and the constants registers
-/// hold, then again with what is found until the flags the blocks leave are those the
-/// blocks after them began with.
+/// Lifts once to find the blocks that read unknown flags, the constants registers hold
+/// and the rounding modes, then again with what is found until the flags the blocks
+/// leave are those the blocks after them began with.
 fn build_carrying<M: Machine>(
     request: Request<'_>,
     machine: impl Fn() -> M,
@@ -183,10 +189,13 @@ fn build_carrying<M: Machine>(
             if rules.folds || blocks.iter().any(|block| block.stmts.iter().any(through)) {
                 next.constants = constants::entries(image, blocks, extra_targets, &rules);
             }
+            next.rounding = rounding::modes(image.isa, blocks, extra_targets);
         } else {
             next.constants = std::mem::take(&mut carried.constants);
+            next.rounding = std::mem::take(&mut carried.rounding);
         }
-        if next.passes_as(&carried) && (!first || next.constants.is_empty()) {
+        let news = first && !(next.constants.is_empty() && next.rounding.is_empty());
+        if next.passes_as(&carried) && !news {
             return Ok(built);
         }
         carried = next;
@@ -286,6 +295,8 @@ fn build<M: Machine>(
         }
         let from = machine.out().stmts.len();
         machine.out().flags.written = false;
+        let rounding = carried.rounding.get(&d.pc).copied();
+        machine.out().rounding = rounding.unwrap_or(Some(Rounding::NearestEven));
         if mode == Mode::Execution {
             machine.out().stmts.push(execution::marker(d.pc));
         }
@@ -310,7 +321,7 @@ fn build<M: Machine>(
             if !matches!(&mut stmt.kind, StmtKind::Assign { dest, .. }
                 if vlk_ir::ir::is_temp(dest.index) || dest.index == execution::ADDRESS)
             {
-                stmt.set_origin(Some(origin));
+                stmt.at = Some(origin);
             }
         }
         if ended {
@@ -396,21 +407,8 @@ fn build<M: Machine>(
         &mut blocks,
     );
     // Code that runs takes its arguments from the stack itself.
-    if image.isa == Isa::I386 && mode == Mode::Analysis {
-        // What a pointer's type says of a call is not known here.
-        let named = |target: Option<u64>| {
-            let target = target?;
-            let convention = super::convention_of(program, target);
-            let taken = summaries(target).arguments;
-            Some(taken.map_or(0, |arguments| arguments.counted(convention)))
-        };
-        let own = super::convention_of(program, start);
-        let size = image
-            .functions
-            .get(&start)
-            .and_then(|function| function.size);
-        let pads = image.landing_pads_of(start..start.saturating_add(size.unwrap_or(0)));
-        crate::analysis::call_arguments::place_stacked(image.isa, own, &pads, named, &mut blocks);
+    if mode == Mode::Analysis {
+        machine.place_arguments(summaries, start, &mut blocks);
     }
     drop_unread_compare_operands(&mut blocks);
     Ok(Built {

@@ -24,6 +24,7 @@ pub(super) fn execute<E: Registers>(
         MachineInstruction::Fence(_)
         | MachineInstruction::X86Fence { .. }
         | MachineInstruction::Kept { .. } => return Ok(true),
+        MachineInstruction::ArmHint { .. } if outputs.is_empty() => return Ok(true),
         MachineInstruction::Atomic { op, width, .. } => {
             let parts = outputs.len().max(1);
             let args = operands(engine, inputs, u32::from(width) * 8 / parts as u32)?;

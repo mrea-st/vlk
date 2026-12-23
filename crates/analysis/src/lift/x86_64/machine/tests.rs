@@ -95,9 +95,13 @@ fn source(instruction: MachineInstruction, inputs: &[u64]) -> Result<Vec<u64>, &
         | MachineInstruction::RiscvCsr { .. }
         | MachineInstruction::MipsFloatControl { .. }
         | MachineInstruction::ArmFloatStatus { .. }
+        | MachineInstruction::ArmFloatSystem { .. }
+        | MachineInstruction::PowerPcFloatStatus(_)
         | MachineInstruction::ArmBarrier { .. }
+        | MachineInstruction::ArmHint { .. }
         | MachineInstruction::ArmExclusive { .. }
         | MachineInstruction::ArmCacheZero
+        | MachineInstruction::ArmSemihost { .. }
         | MachineInstruction::WasmMemory { .. }
         | MachineInstruction::ArmPacGeneric => panic!("instruction of another machine in x86 test"),
     })

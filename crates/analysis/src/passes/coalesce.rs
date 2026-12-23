@@ -4,9 +4,10 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_ir::ir::cfg::{Liveness, live_in, opaque};
-use vlk_ir::ir::memory::{MayWrite, may_write};
 use vlk_ir::ir::visit::{statement_registers, statement_writes};
 use vlk_ir::ir::{Expr, FunctionIr, Stmt, StmtKind, VARIABLE_BASE};
+
+use crate::passes::memory::Moves;
 
 mod pointers;
 pub(crate) use pointers::reuse_pointers;
@@ -137,8 +138,16 @@ fn coalesce(
     };
 
     if matches!(mode, CoalesceMode::Analysis) {
-        for block in &mut ir.blocks {
-            sink_copied_definitions(&mut block.stmts, &same_value);
+        let moves = Moves::of(ir);
+        let liveness = (!ir.landing_pads.is_empty()).then(|| Liveness::of(ir));
+        for (index, block) in ir.blocks.iter_mut().enumerate() {
+            let calls = 0..block.stmts.len();
+            let unwound = |register| {
+                liveness
+                    .as_ref()
+                    .is_some_and(|liveness| liveness.unwound(index, calls.clone(), register))
+            };
+            sink_copied_definitions(&mut block.stmts, &same_value, &moves, &unwound);
         }
     }
 
@@ -354,6 +363,8 @@ fn address_reads(expr: &Expr, out: &mut FxHashSet<u16>) {
 fn sink_copied_definitions(
     stmts: &mut Vec<Stmt>,
     same_value: &impl Fn(&Stmt) -> Option<(u16, u16)>,
+    moves: &Moves,
+    unwound: &impl Fn(u16) -> bool,
 ) {
     let mut copy = 0;
     while copy < stmts.len() {
@@ -372,12 +383,13 @@ fn sink_copied_definitions(
         };
         let mut reads = FxHashSet::default();
         vlk_ir::ir::visit::collect_reads(value, &mut reads);
-        let loads = vlk_ir::ir::visit::reads_memory(value);
+        let kept = unwound(source);
         let movable = stmts[definition + 1..copy].iter().all(|stmt| {
             let (writes, read) = statement_registers(stmt);
             !read.contains(&source)
                 && writes.iter().all(|register| !reads.contains(register))
-                && !(loads && !matches!(may_write(stmt), MayWrite::Nothing))
+                && !(kept && matches!(&stmt.kind, StmtKind::Call(_) | StmtKind::Unsupported { .. }))
+                && moves.past(value, stmt)
         });
         if movable && definition + 1 < copy {
             let moved = stmts.remove(definition);

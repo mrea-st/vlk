@@ -8,7 +8,7 @@ use vlk_arch::arch::RETURN;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Block, Call, Expr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
-use vlk_program::program::{Program, ResultUse, ResultsShown};
+use vlk_program::program::{Memo, Program, ResultUse, ResultsShown};
 
 pub(crate) fn ignored_by_callers(program: &Program, addr: u64) -> bool {
     let Some(shown) = shown(program, addr) else {
@@ -43,13 +43,65 @@ struct Followed {
     instead: Option<u16>,
 }
 
-/// Go only: its functions return several values in registers. The furthest result
-/// register a path after a call reads counts with every one before it.
-pub(crate) fn further_results(program: &Program, addr: u64) -> usize {
-    further(program, addr, PASSED_ON)
+/// What the callers of a function do with the results that decide how many it returns.
+struct Uses {
+    /// How many of them callers use, up to the last one.
+    used: usize,
+    /// Those that a caller returns as the call left them, a bit for each.
+    returned: Vec<(u64, u32)>,
 }
 
-const PASSED_ON: u8 = 2;
+/// The position of the last bit set, counted from one.
+fn furthest(bits: u32) -> usize {
+    (u32::BITS - bits.leading_zeros()) as usize
+}
+
+/// How many results the function at `addr` returns: those its callers use, and of those
+/// a caller returns in turn as many as that one returns. `most` is asked only of a
+/// function some of whose results are used. The facts may come from a file, and count no
+/// more than there are `registers`.
+fn settled(
+    addr: u64,
+    registers: usize,
+    facts: &Memo<u64, usize>,
+    uses: impl Fn(u64) -> Uses,
+    most: impl Fn(u64) -> usize,
+) -> usize {
+    let mut counts: FxHashMap<u64, usize> = FxHashMap::default();
+    let mut open = Vec::new();
+    let mut work = vec![addr];
+    while let Some(addr) = work.pop() {
+        if counts.contains_key(&addr) {
+            continue;
+        }
+        let known = facts.get(addr).map(|known| known.min(registers));
+        counts.insert(addr, known.unwrap_or(0));
+        if known.is_none() {
+            let uses = uses(addr);
+            work.extend(uses.returned.iter().map(|(caller, _)| *caller));
+            open.push((addr, uses));
+        }
+    }
+    let mut limits: FxHashMap<u64, usize> = FxHashMap::default();
+    // The counts only grow, and the last found are the furthest up.
+    let mut grown = true;
+    while std::mem::take(&mut grown) {
+        for (addr, uses) in open.iter().rev() {
+            let passed = uses
+                .returned
+                .iter()
+                .map(|(caller, bits)| furthest(bits & ((1 << counts[caller]) - 1)));
+            let count = passed.fold(uses.used, usize::max);
+            if count > counts[addr] {
+                let count = count.min(*limits.entry(*addr).or_insert_with(|| most(*addr)));
+                grown |= count > counts[addr];
+                counts.insert(*addr, count);
+            }
+        }
+    }
+    facts.extend(open.iter().map(|(addr, _)| (*addr, counts[addr])));
+    counts[&addr]
+}
 
 /// The integer registers the results of a Go function fill, where the binary
 /// states them: its debug information, or the method table of a type for
@@ -58,7 +110,8 @@ pub(crate) fn stated_results(image: &Image, addr: u64) -> Option<usize> {
     if !image.go_code(addr) {
         return None;
     }
-    vlk_loader::loader::dwarf::go_results::result_registers(image, addr).or_else(|| {
+    let filled = vlk_loader::loader::dwarf::go_results::result_registers(image, addr);
+    filled.map(|filled| filled.integers).or_else(|| {
         image
             .go_types
             .get_or_init(|| vlk_loader::loader::go::types::read(image))
@@ -69,49 +122,44 @@ pub(crate) fn stated_results(image: &Image, addr: u64) -> Option<usize> {
     })
 }
 
-fn further(program: &Program, addr: u64, passes: u8) -> usize {
-    let image = program.image();
-    if let Some(results) = stated_results(image, addr) {
-        return results.saturating_sub(1);
-    }
-    let facts = &program.facts().further_results;
-    facts.get((addr, passes)).unwrap_or_else(|| {
-        let (found, returned) = read_further_results(program, addr, passes);
-        // With no caller returning them, following more of them finds the same.
-        let settled = if returned {
-            passes..=passes
-        } else {
-            0..=PASSED_ON
-        };
-        facts.extend(settled.map(|passes| ((addr, passes), found)));
-        found
-    })
+/// How many result registers past the first integer one the function returns values in.
+/// The furthest one a path after a call reads counts with every one before it.
+pub(crate) fn further_results(program: &Program, addr: u64) -> usize {
+    let convention = crate::lift::language_convention(program.image(), addr);
+    let registers = convention.integer_results().len().saturating_sub(1);
+    settled(
+        addr,
+        registers,
+        &program.facts().further_results,
+        |addr| further_used(program, addr),
+        |addr| {
+            // Looked up last: few functions get this far.
+            if super::import_arguments::undeclared(program.image(), addr)
+                || returns_second(program, addr)
+            {
+                usize::MAX
+            } else {
+                0
+            }
+        },
+    )
 }
 
-/// How many values each Go function `ir` calls directly returns in the integer result
-/// registers, where its callers read more than one.
+/// The values `ir` and each function it calls directly return, where callers read more
+/// than one.
 pub fn multiple_results(
     program: &Program,
     ir: &vlk_ir::ir::FunctionIr,
-) -> std::collections::BTreeMap<u64, usize> {
-    let image = program.image();
-    let mut found = std::collections::BTreeMap::new();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let StmtKind::Call(Call {
-            target: Some(target),
-            through: None,
-            ..
-        }) = &stmt.kind
-            && !found.contains_key(target)
-            && crate::lift::language_convention(image, *target).several_results()
-        {
-            let further = further_results(program, *target);
-            if further > 0 {
-                found.insert(*target, further + 1);
-            }
-        }
-    }
-    found
+) -> BTreeMap<u64, Vec<vlk_ir::ir::ResultRegister>> {
+    let stmts = ir.blocks.iter().flat_map(|block| &block.stmts);
+    let called = stmts.filter_map(|stmt| crate::lift::called(program.image(), stmt));
+    let functions: std::collections::BTreeSet<u64> = called.chain([ir.addr]).collect();
+    functions
+        .into_iter()
+        .filter(|&addr| crate::lift::language_convention(program.image(), addr).several_results())
+        .map(|addr| (addr, result_registers(program, addr)))
+        .filter(|(_, results)| results.len() > 1)
+        .collect()
 }
 
 /// Whether the function is one the Go toolchain names as written for the
@@ -129,6 +177,7 @@ fn declared(image: &Image, addr: u64) -> bool {
         return true;
     };
     function.is_import_stub()
+        || crate::lift::pairs32::quad_function(image, addr).is_some()
         || vlk_loader::loader::dwarf::function_types(image, addr)
             .is_some_and(|types| types.ret.is_some())
         || function
@@ -187,28 +236,25 @@ pub(super) fn shown_by(image: &Image, blocks: &[Block]) -> ResultsShown {
     }
 }
 
-/// The integer result registers past the first that a function uses after its calls of
-/// each function, on some path before anything writes them: what `blocks`, its body
-/// without the summaries of its callees, shows.
+/// The result registers that a function uses after its calls of each function, on some
+/// path before anything writes them: what `blocks`, its body without the summaries of its
+/// callees, shows.
 fn further_uses(image: &Image, blocks: &[Block]) -> BTreeMap<u64, ResultUse> {
     let mut found: BTreeMap<u64, ResultUse> = BTreeMap::new();
     let mut successors = None;
     for (index, block) in blocks.iter().enumerate() {
         for (at, stmt) in block.stmts.iter().enumerate() {
-            if let StmtKind::Call(Call {
-                target: Some(target),
-                convention,
-                ..
-            }) = &stmt.kind
+            if let StmtKind::Call(Call { convention, .. }) = &stmt.kind
                 && convention.several_results()
-                && let returned = crate::lift::language_convention(image, *target)
+                && let Some(target) = crate::lift::called(image, stmt)
+                && let returned = crate::lift::language_convention(image, target)
                 && returned.several_results()
             {
                 let successors = successors
                     .get_or_insert_with(|| vlk_ir::ir::cfg::Cfg::normal(blocks).successors);
-                let registers = &returned.integer_results()[1..];
-                let uses = found.entry(*target).or_default();
-                follow(image, blocks, successors, (index, at + 1), registers, uses);
+                let registers = registers::followed_registers(returned);
+                let uses = found.entry(target).or_default();
+                follow(image, blocks, successors, (index, at + 1), &registers, uses);
             }
         }
     }
@@ -318,15 +364,28 @@ fn uses_by_callers(program: &Program, addr: u64) -> Vec<(u64, ResultUse)> {
         .collect()
 }
 
-fn read_further_results(program: &Program, addr: u64, passes: u8) -> (usize, bool) {
+fn further_used(program: &Program, addr: u64) -> Uses {
     let image = program.image();
+    let none = |used| Uses {
+        used,
+        returned: Vec::new(),
+    };
+    if let Some(results) = stated_results(image, addr) {
+        return none(results.saturating_sub(1));
+    }
     let convention = crate::lift::language_convention(image, addr);
     if !convention.several_results() {
-        return (0, false);
+        return none(0);
     }
     let go = convention.go_registers();
     if assembly(image, addr) {
-        return (0, false);
+        return none(0);
+    }
+    if super::import_arguments::undeclared(image, addr) {
+        let kept = (1u32 << (convention.integer_results().len() - 1)) - 1;
+        let uses = uses_by_callers(program, addr);
+        let read = uses.iter().map(|(_, uses)| furthest(uses.read & kept));
+        return none(read.max().unwrap_or(0));
     }
     // Go's summary says which registers to follow. Elsewhere there is one
     // further result register, which the summary can only rule out: unless
@@ -341,11 +400,11 @@ fn read_further_results(program: &Program, addr: u64, passes: u8) -> (usize, boo
         summary.noreturn || further_result_registers(convention, summary).is_empty()
     };
     if summary.as_ref().is_some_and(ruled_out) {
-        return (0, false);
+        return none(0);
     }
     let uses = uses_by_callers(program, addr);
     if uses.is_empty() {
-        return (0, false);
+        return none(0);
     }
     let summary = summary.unwrap_or_default();
     let results = further_result_registers(convention, &summary);
@@ -353,7 +412,7 @@ fn read_further_results(program: &Program, addr: u64, passes: u8) -> (usize, boo
     // return as it got them: what else it returns with as it was on entry
     // is no result of its own.
     let Some(own) = body(program, addr) else {
-        return (0, false);
+        return none(0);
     };
     // Elsewhere a function may leave the second register unset where its
     // value has no second word, as an absent slice has none.
@@ -390,20 +449,16 @@ fn read_further_results(program: &Program, addr: u64, passes: u8) -> (usize, boo
         &results[..]
     };
     if results.is_empty() {
-        return (0, false);
+        return none(0);
     }
-    let furthest_of = |uses: u32| {
-        let kept = uses & ((1u32 << results.len()) - 1);
-        (u32::BITS - kept.leading_zeros()) as usize
-    };
-    let mut furthest = 0;
-    let mut returned = false;
-    for (caller, uses) in &uses {
-        furthest = furthest.max(furthest_of(uses.read));
+    let kept = (1u32 << results.len()) - 1;
+    let mut used = 0;
+    for (_, uses) in &uses {
+        used = used.max(furthest(uses.read & kept));
         for (callee, convention, handed) in &uses.handed {
             // Outside Go the arguments a callee reads are found from its body, so another
             // call to the function itself would only repeat what is being decided.
-            if (!convention.go_registers() && *callee == addr) || furthest_of(*handed) <= furthest {
+            if (!convention.go_registers() && *callee == addr) || furthest(handed & kept) <= used {
                 continue;
             }
             let summary = super::summary::summary(program, *callee);
@@ -418,29 +473,35 @@ fn read_further_results(program: &Program, addr: u64, passes: u8) -> (usize, boo
                         && arguments.read.is_none_or(|read| read.contains(**register))
                 })
                 .fold(0, |taken, (position, _)| taken | 1 << position);
-            furthest = furthest.max(furthest_of(handed & taken));
-        }
-        // A return passes on those the caller returns.
-        if *caller != addr && passed_on && furthest_of(uses.returned) > furthest {
-            returned = true;
-            if let Some(passes) = passes.checked_sub(1) {
-                let passed = further(program, *caller, passes);
-                furthest = furthest.max(furthest_of(uses.returned & ((1u32 << passed) - 1)));
-            }
+            used = used.max(furthest(handed & taken));
         }
     }
-    // Looked up last: few functions get this far.
-    if furthest > 0 && !go {
-        let summary = super::summary::summary(program, addr);
-        let taken = &convention.arguments()[..integers_taken(convention, &summary)];
-        if ruled_out(&summary)
-            || declared(image, addr)
-            || returned::in_memory(image.isa, convention, &own, results[0], taken)
-        {
-            return (0, returned);
-        }
+    let returned = uses
+        .iter()
+        .map(|(caller, uses)| (*caller, uses.returned & kept))
+        .filter(|(caller, bits)| passed_on && *caller != addr && furthest(*bits) > used)
+        .collect();
+    Uses { used, returned }
+}
+
+/// Whether what the code of the function and its declaration tell allows a second result:
+/// outside Go, the second word of a value.
+fn returns_second(program: &Program, addr: u64) -> bool {
+    let image = program.image();
+    let convention = crate::lift::language_convention(image, addr);
+    if convention.go_registers() {
+        return true;
     }
-    (furthest, returned)
+    let summary = super::summary::summary(program, addr);
+    let results = further_result_registers(convention, &summary);
+    let taken = &convention.arguments()[..integers_taken(convention, &summary)];
+    !summary.noreturn
+        && !declared(image, addr)
+        && results.first().is_some_and(|second| {
+            body(program, addr).is_some_and(|own| {
+                !returned::in_memory(image.isa, convention, &own, *second, taken)
+            })
+        })
 }
 
 /// The registers whose values `expr` depends on: a register compared with
@@ -478,15 +539,15 @@ fn value_reads(expr: &Expr, into: &mut FxHashSet<u16>) {
 /// Whether `value`, written to `register`, keeps some of its bits and reads it for
 /// nothing else.
 fn partial_write_of(value: &Expr, register: u16) -> bool {
-    kept_part_of(value, register).is_some_and(|written| {
+    partial_write(value, register).is_some_and(|(_, written)| {
         let mut reads = FxHashSet::default();
         vlk_ir::ir::visit::collect_reads(written, &mut reads);
         !reads.contains(&register)
     })
 }
 
-/// The part `value` replaces of `register`, where it keeps the other bits.
-fn kept_part_of(value: &Expr, register: u16) -> Option<&Expr> {
+/// The bits of `register` that `value` keeps, and what it puts into the others.
+pub(super) fn partial_write(value: &Expr, register: u16) -> Option<(u64, &Expr)> {
     let Expr::Bin {
         op: vlk_ir::ir::BinOp::Or,
         lhs,
@@ -496,13 +557,20 @@ fn kept_part_of(value: &Expr, register: u16) -> Option<&Expr> {
     else {
         return None;
     };
-    matches!(lhs.as_ref(), Expr::Bin {
-        op: vlk_ir::ir::BinOp::And,
-        lhs: inner,
-        rhs: mask, ..
-    } if matches!(inner.as_ref(), Expr::Reg { index, .. } if *index == register)
-        && matches!(mask.as_ref(), Expr::Const(..)))
-    .then_some(rhs)
+    match lhs.as_ref() {
+        Expr::Bin {
+            op: vlk_ir::ir::BinOp::And,
+            lhs: kept,
+            rhs: mask,
+            ..
+        } if matches!(kept.as_ref(), Expr::Reg { index, .. } if *index == register) => {
+            match mask.as_ref() {
+                Expr::Const(mask, _) => Some((*mask, rhs)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 /// Whether some path returns with the return register holding no value of
@@ -635,11 +703,10 @@ fn reads(
         })
 }
 
-/// Whether some known caller of `addr` observes more than the low word of its result,
+/// Whether some known caller of `addr` observes more than the bits `low` of its result,
 /// itself or through a caller it returns the result to. Where such a caller has no known
 /// callers itself, `unknown` says whether whoever calls it does.
-pub(super) fn upper_half_read(program: &Program, addr: u64, unknown: bool) -> bool {
-    const WORD: u64 = 0xffff_ffff;
+pub(super) fn read_past(program: &Program, addr: u64, low: u64, unknown: bool) -> bool {
     let mut seen = FxHashSet::from_iter([addr]);
     let mut pending = vec![addr];
     while let Some(callee) = pending.pop() {
@@ -649,10 +716,14 @@ pub(super) fn upper_half_read(program: &Program, addr: u64, unknown: bool) -> bo
             };
             let ir = super::summary::whole(program.image(), caller, &blocks);
             let observed = |returned| crate::ssa::result_demands(&ir, callee, returned);
-            if observed(WORD).is_none_or(|bits| bits > WORD) {
+            // What it returns may be read whole, which can only show more.
+            if observed(u64::MAX).is_some_and(|bits| bits <= low) {
+                continue;
+            }
+            if observed(low).is_none_or(|bits| bits > low) {
                 return true;
             }
-            if observed(u64::MAX).is_none_or(|bits| bits > WORD) && seen.insert(caller) {
+            if seen.insert(caller) {
                 if unknown && callers(program, caller).is_empty() {
                     return true;
                 }
@@ -831,11 +902,8 @@ fn event(stmt: &Stmt, register: u16, handed: &mut dyn FnMut(u64) -> Fate) -> Opt
             ..
         } if dest.index == register => {
             // A write of the low bits keeps the rest without reading it.
-            if let Expr::Bin { lhs, rhs, .. } = value
-                && let Expr::Bin { lhs: kept, .. } = lhs.as_ref()
-                && matches!(kept.as_ref(), Expr::Reg { index, .. } if *index == register)
-            {
-                return reads(rhs).then_some(Fate::Read);
+            if let Some((_, written)) = partial_write(value, register) {
+                return reads(written).then_some(Fate::Read);
             }
             Some(if reads(value) {
                 Fate::Read
@@ -893,6 +961,8 @@ fn event(stmt: &Stmt, register: u16, handed: &mut dyn FnMut(u64) -> Fate) -> Opt
 }
 
 pub(crate) mod left;
+pub(crate) mod registers;
+pub(crate) use registers::{float_members, result_registers};
 mod returned;
 
 #[cfg(test)]

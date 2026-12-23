@@ -495,6 +495,14 @@ fn a_sweep_starts_functions_past_their_ends_and_not_inside_them() {
             &[],
         ),
         (
+            // bltzal $zero, +8; nop; move $v0, $ra; addiu $v0, $v0, 4; jr $ra; nop
+            "the target of a call that never happens",
+            &[0x0410_0002, NOP, 0x03e0_1025, 0x2442_0004, RETURN, NOP],
+            plain,
+            &[],
+            &[],
+        ),
+        (
             // b <next>; nop; lui $gp, ...; addiu $gp, ...
             "code that sets gp after a branch to it",
             &[0x1000_0001, NOP, 0x3c1c_005a, 0x279c_4c90, RETURN, NOP],
@@ -817,6 +825,33 @@ fn a_system_call_gives_its_error_flag_and_second_value() {
     assert_eq!(outputs, [0, 1, 5]);
 }
 
+/// The kernel reads the arguments past the fourth of an o32 call at 16($sp) and on.
+#[test]
+fn a_system_call_reads_its_further_arguments_on_the_stack() {
+    // addiu $v0, $zero, 4210 (mmap2); syscall; jr $ra; nop
+    let ir = lifted(code(&[0x2402_1072, 0x0000_000c, RETURN, NOP]));
+    let args = ir.blocks[0]
+        .stmts
+        .iter()
+        .find_map(|stmt| match &stmt.kind {
+            StmtKind::Call(Call { args, .. }) => args.clone(),
+            _ => None,
+        })
+        .expect("arguments");
+    let word = |offset: u64| Expr::Load {
+        addr: Box::new(Expr::bin(
+            BinOp::Add,
+            Expr::reg(SP, 64),
+            Expr::number(offset),
+        )),
+        width: 4,
+        signed: false,
+    };
+    let registers = [0, 2, 3, 4, 5].map(|register| Expr::reg(register, 32));
+    assert_eq!(args[..5], registers);
+    assert_eq!(args[5..], [word(16), word(20)]);
+}
+
 #[test]
 fn float_instructions_decode_to_their_usual_text() {
     for (word, expected) in [
@@ -1129,6 +1164,37 @@ fn the_frame_pointer_written_from_itself_wraps_at_32_bits() {
     );
 }
 
+/// Without a frame the frame pointer is one more saved register, and may
+/// hold a negative number.
+#[test]
+fn the_frame_pointer_holds_a_signed_number_as_any_register_does() {
+    for (name, words, expected) in [
+        ("slti $v0, $fp, 5", &[0x2bc2_0005][..], 1u32),
+        ("slt $v0, $zero, $fp", &[0x001e_102a], 0),
+        ("sra $v0, $fp, 1", &[0x001e_1043], -3i32 as u32),
+        (
+            "addiu $a1, $zero, 2; div $zero, $fp, $a1; mflo $v0",
+            &[0x2405_0002, 0x03c5_001a, 0x0000_1012],
+            -3i32 as u32,
+        ),
+        // The branch skips the second write of $v0.
+        (
+            "addiu $v0, $zero, 1; bltz $fp, +2; nop; addiu $v0, $zero, 2",
+            &[0x2402_0001, 0x07c0_0002, NOP, 0x2402_0002],
+            1,
+        ),
+    ] {
+        let ir = lifted(code(&[words, &[RETURN, NOP]].concat()));
+        let registers = [(FP, u64::from(-6i32 as u32))];
+        assert!(
+            matches!(eval::run(&ir, &testing::setup(&registers)),
+                eval::Outcome::Return { value, .. } if value as u32 == expected),
+            "{name}: {}",
+            ir.render()
+        );
+    }
+}
+
 /// The stores a function makes through a copy of the stack pointer, as
 /// `move` and `addiu` make one, are at the stack addresses themselves.
 #[test]
@@ -1240,6 +1306,65 @@ fn a_link_to_the_instruction_it_returns_to_only_sets_the_link_register() {
         };
         assert_eq!(*value & 0xffff_ffff, link, "{name}");
         assert!(calls.is_empty(), "{name}: {calls:?}");
+    }
+}
+
+/// What `code` returns, none where it traps, given what $v0, $a0 and $a1 hold.
+fn returned(words: &[u32], [v0, a0, a1]: [u64; 3]) -> Option<u64> {
+    let ir = lifted(code(words));
+    let register = |number| vlk_arch::arch::mips32::slot(number).expect("a register");
+    let registers = [(register(2), v0), (register(4), a0), (register(5), a1)];
+    match eval::run(&ir, &testing::setup(&registers)) {
+        eval::Outcome::Return { value, .. } => Some(value & 0xffff_ffff),
+        eval::Outcome::Trap { .. } => None,
+        other => panic!("{other:?}\n{}", ir.render()),
+    }
+}
+
+#[test]
+fn a_branch_to_a_delay_slot_runs_it_and_the_code_after_it() {
+    // bnez $a1, 3f; nop; the branch to 6f; 3: addiu $v0, $v0, 5; jr $ra;
+    // addiu $v0, $v0, 100; 6: jr $ra; nop
+    for (name, branch, taken) in [
+        ("b", 0x1000_0003, [true, true]),
+        ("beqz", 0x1080_0003, [true, false]),
+        ("beqzl", 0x5080_0003, [true, false]),
+    ] {
+        let words = [
+            0x14a0_0002,
+            NOP,
+            branch,
+            0x2442_0005,
+            RETURN,
+            0x2442_0064,
+            RETURN,
+            NOP,
+        ];
+        for (a0, taken) in [0, 1].into_iter().zip(taken) {
+            let expected = match (taken, name) {
+                (true, _) => 6,
+                (false, "beqzl") => 101,
+                (false, _) => 106,
+            };
+            assert_eq!(returned(&words, [1, a0, 0]), Some(expected), "{name} {a0}");
+            assert_eq!(returned(&words, [1, a0, 1]), Some(106), "into {name}");
+        }
+    }
+}
+
+#[test]
+fn a_trap_in_the_slot_of_a_likely_branch_goes_on_to_its_target() {
+    // beqzl $a0, 4f; teq $a1, $zero; jr $ra; li $v0, 1; 4: jr $ra; li $v0, 2
+    let words = [
+        0x5080_0003,
+        0x00a0_0034,
+        RETURN,
+        0x2402_0001,
+        RETURN,
+        0x2402_0002,
+    ];
+    for (a0, a1, expected) in [(0, 1, Some(2)), (0, 0, None), (1, 0, Some(1))] {
+        assert_eq!(returned(&words, [0, a0, a1]), expected, "{a0} {a1}");
     }
 }
 
@@ -1424,6 +1549,28 @@ fn code_goes_on_past_a_transfer_with_another_in_its_delay_slot() {
                 kind: StmtKind::Ret { .. },
                 ..
             })
+        ),
+        "{}",
+        ir.render()
+    );
+}
+
+#[test]
+fn a_break_in_a_delay_slot_is_shown() {
+    let ir = lifted(code(&[RETURN, 0x0000_000d]));
+    assert!(
+        matches!(
+            ir.blocks[0].stmts.as_slice(),
+            [
+                Stmt {
+                    kind: StmtKind::Unsupported { text, .. },
+                    ..
+                },
+                Stmt {
+                    kind: StmtKind::Ret { .. },
+                    ..
+                }
+            ] if text.starts_with("break")
         ),
         "{}",
         ir.render()

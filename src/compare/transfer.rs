@@ -10,7 +10,7 @@ use crate::deadline::passed;
 use crate::error::Result;
 use crate::project::{self, Storage, Target};
 use crate::service::Binary;
-use crate::xrefs::Kind;
+use crate::xrefs::{Kind, Xref};
 
 #[derive(Serialize)]
 pub struct Item {
@@ -26,41 +26,23 @@ pub struct Report {
     pub skipped: Vec<Item>,
 }
 
-fn name_used(name: &str, target: &Target, destination: &project::Project, binary: &Binary) -> bool {
-    let scope = |target: &Target| match target {
-        Target::Parameter { function, .. } | Target::Local { function, .. } => Some(*function),
-        _ => None,
-    };
-    if destination.annotations.iter().any(|annotation| {
-        annotation.target != *target
-            && scope(&annotation.target) == scope(target)
-            && annotation.name.as_deref() == Some(name)
-    }) {
-        return true;
-    }
-    let (Target::Function { address } | Target::Global { address }) = target else {
-        return false;
-    };
-    for function in binary.image().functions.values() {
-        if function.addr != *address
-            && function
-                .name
-                .as_ref()
-                .is_some_and(|symbol| crate::types::sanitize(symbol) == name)
+/// The references to data in each function.
+fn data_uses(snapshot: &Snapshot) -> BTreeMap<u64, Vec<&Xref>> {
+    let mut found = BTreeMap::<u64, Vec<&Xref>>::new();
+    for reference in &snapshot.references {
+        if matches!(reference.kind, Kind::Read | Kind::Write | Kind::Address)
+            && snapshot.data_targets.contains(&reference.target)
         {
-            return true;
+            found.entry(reference.function).or_default().push(reference);
         }
     }
-    binary
-        .image()
-        .data_symbols
-        .iter()
-        .any(|(other, symbol)| other != address && crate::types::sanitize(symbol) == name)
+    found
 }
 
 // Every use in an eligible matched function must agree, in both directions.
 fn globals(left: &Snapshot, right: &Snapshot, pairs: &[Pair]) -> BTreeMap<u64, u64> {
     type Uses = BTreeMap<u64, BTreeSet<(usize, usize, usize, Kind)>>;
+    let (first_references, second_references) = (data_uses(left), data_uses(right));
     let mut first = Uses::new();
     let mut second = Uses::new();
     for (index, pair) in pairs.iter().enumerate() {
@@ -74,44 +56,45 @@ fn globals(left: &Snapshot, right: &Snapshot, pairs: &[Pair]) -> BTreeMap<u64, u
         {
             continue;
         }
-        for (snapshot, entry, uses) in [
-            (left, first_entry, &mut first),
-            (right, second_entry, &mut second),
+        for (references, entry, uses) in [
+            (&first_references, first_entry, &mut first),
+            (&second_references, second_entry, &mut second),
         ] {
-            for reference in &snapshot.references {
-                if reference.function != entry.function.addr
-                    || !matches!(reference.kind, Kind::Read | Kind::Write | Kind::Address)
-                    || !snapshot.data_targets.contains(&reference.target)
-                {
-                    continue;
+            let Some(references) = references.get(&entry.function.addr) else {
+                continue;
+            };
+            let blocks: BTreeMap<u64, usize> = std::iter::zip(&entry.block_starts, 0..)
+                .map(|(start, block)| (*start, block))
+                .collect();
+            for reference in references {
+                if let Some(block) = blocks.get(&reference.block) {
+                    uses.entry(reference.target).or_default().insert((
+                        index,
+                        *block,
+                        reference.statement,
+                        reference.kind,
+                    ));
                 }
-                let Some(block) = entry
-                    .block_starts
-                    .iter()
-                    .position(|start| *start == reference.block)
-                else {
-                    continue;
-                };
-                uses.entry(reference.target).or_default().insert((
-                    index,
-                    block,
-                    reference.statement,
-                    reference.kind,
-                ));
             }
         }
     }
-    let mut result = BTreeMap::new();
-    for (address, uses) in &first {
-        if first.values().filter(|other| *other == uses).count() != 1 {
-            continue;
+    let by_uses = |uses: Uses| {
+        let mut found = BTreeMap::<_, Vec<u64>>::new();
+        for (address, uses) in uses {
+            found.entry(uses).or_default().push(address);
         }
-        let mut candidates = second.iter().filter(|(_, other)| *other == uses);
-        if let (Some((destination, _)), None) = (candidates.next(), candidates.next()) {
-            result.insert(*address, *destination);
-        }
-    }
-    result
+        found
+    };
+    let second = by_uses(second);
+    by_uses(first)
+        .into_iter()
+        .filter_map(|(uses, addresses)| {
+            match (addresses.as_slice(), second.get(&uses)?.as_slice()) {
+                ([first], [second]) => Some((*first, *second)),
+                _ => None,
+            }
+        })
+        .collect()
 }
 
 /// At the function paired with the one it starts, or at the same offset in a paired
@@ -272,14 +255,6 @@ pub(super) fn carry(
                     None => Some("no unambiguous compatible target"),
                     Some(target) if destination.get(target).is_some() => {
                         Some("destination already has an annotation")
-                    }
-                    Some(target)
-                        if annotation
-                            .name
-                            .as_ref()
-                            .is_some_and(|name| name_used(name, target, destination, second)) =>
-                    {
-                        Some("name is already used at the destination")
                     }
                     _ if conflicting_types
                         && (annotation.c_type.is_some()

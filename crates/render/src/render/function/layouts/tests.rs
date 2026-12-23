@@ -75,12 +75,12 @@ fn an_alignment_is_printed_only_where_the_members_give_another() {
             ty: ty.clone(),
             width: 8,
         };
-        let layouts = Layouts {
-            definitions: &definitions,
-            members: vec![&member],
-            pointer: vlk_arch::arch::pointer_bytes(isa),
-            scalar: most_scalar_alignment(isa, format),
-        };
+        let layouts = Layouts::new(
+            &definitions,
+            [&member],
+            vlk_arch::arch::pointer_bytes(isa),
+            most_scalar_alignment(isa, format),
+        );
         let (members, is_packed) = layouts.declared(&definitions[0]);
         let expected = match attribute {
             Some(alignment) => format!("__attribute__((aligned({alignment}))) long long a;"),
@@ -92,4 +92,36 @@ fn an_alignment_is_printed_only_where_the_members_give_another() {
             "{isa:?} {format:?} {ty:?} aligned to {recorded}"
         );
     }
+}
+
+#[test]
+fn a_structure_is_aligned_as_the_innermost_one_it_holds() {
+    const DEPTH: usize = 40;
+    let nested = |depth: usize| (0..depth).map(|level| format!("s{level}"));
+    let definitions: Vec<Definition> = nested(DEPTH)
+        .map(|tag| Definition {
+            name: format!("struct {tag}"),
+            members: Vec::new(),
+            fields: vec!["a".into()],
+            contains: Vec::new(),
+            size: 8,
+            alignment: None,
+            compatible_with: Vec::new(),
+        })
+        .collect();
+    let members: Vec<Member> = nested(DEPTH)
+        .enumerate()
+        .map(|(level, structure)| Member {
+            structure,
+            offset: 0,
+            name: "a".into(),
+            ty: match level + 1 {
+                DEPTH => CType::int(8, true),
+                inner => CType::Named(format!("struct s{inner}")),
+            },
+            width: 8,
+        })
+        .collect();
+    let layouts = Layouts::new(&definitions, &members, 8, HOST);
+    assert_eq!(layouts.natural(&definitions[0], HOST), 8);
 }

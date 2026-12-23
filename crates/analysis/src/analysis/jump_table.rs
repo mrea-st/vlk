@@ -1,13 +1,15 @@
 use std::cell::RefCell;
 
 use rustc_hash::FxHashSet;
+use std::collections::BTreeSet;
 
+use vlk_base::target::Isa;
 use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::{BinOp, Block, Expr, Stmt, StmtKind};
-use vlk_loader::loader::Image;
+use vlk_loader::loader::{ArmMode, Image};
 use vlk_program::program::Program;
 
-use crate::ssa::ranges::Ranges;
+use crate::ssa::ranges::{Fact, Ranges};
 use address::{Indexed, Jump};
 use graph::{ANYWHERE_START, Graph, Known};
 
@@ -40,22 +42,30 @@ impl Recovered {
 
 /// The jumps in `blocks` through tables of addresses or offsets the image holds. An index
 /// takes the values the branches before the jump and its own computation leave it; where
-/// they leave more than the table holds, entries are read while they lead into `extent`
-/// and before any address the code computes.
+/// they leave more than the table holds, entries are read while they lead into `extent`,
+/// to none of the addresses in `between`, where no instruction starts, and before any
+/// address the code computes.
 pub fn recover(
     blocks: &[Block],
     program: &Program,
     extent: std::ops::Range<u64>,
+    between: &FxHashSet<u64>,
 ) -> Vec<Recovered> {
     let mut known = Known::default();
-    // A table's cases may bring other values to the next jump, or be the way to it.
+    // A table's cases may bring other values to the next jump, or be the way to it. A jump
+    // leads nowhere until its table is found: what it brings to the code of its own cases
+    // would hide the table. Those whose table is not found then lead anywhere.
     loop {
         let tables = Tables {
             program,
             extent: extent.clone(),
+            between,
             known: &known,
         };
         let recovered = tables.recover(blocks);
+        if recovered.is_empty() {
+            return recovered;
+        }
         let mut grown = false;
         for table in &recovered {
             let targets = known.entry(table.block_start).or_default();
@@ -65,14 +75,38 @@ pub fn recover(
             }
         }
         if !grown {
+            for block in blocks {
+                if ends_in_jump(block)
+                    && recovered
+                        .iter()
+                        .all(|table| table.block_start != block.start)
+                {
+                    let targets = known.entry(block.start).or_default();
+                    grown |= targets.insert(ANYWHERE_START);
+                }
+            }
+        }
+        if !grown {
             return recovered;
         }
     }
 }
 
+/// Whether `block` ends in a jump to an address it computes.
+fn ends_in_jump(block: &Block) -> bool {
+    matches!(
+        block.stmts.last(),
+        Some(Stmt {
+            kind: StmtKind::BrIndirect { .. },
+            ..
+        })
+    )
+}
+
 struct Tables<'a> {
     program: &'a Program,
     extent: std::ops::Range<u64>,
+    between: &'a FxHashSet<u64>,
     known: &'a Known,
 }
 
@@ -85,15 +119,7 @@ struct Entries {
 
 impl Tables<'_> {
     fn recover(&self, blocks: &[Block]) -> Vec<Recovered> {
-        if !blocks.iter().any(|block| {
-            matches!(
-                block.stmts.last(),
-                Some(Stmt {
-                    kind: StmtKind::BrIndirect { .. },
-                    ..
-                })
-            )
-        }) {
+        if !blocks.iter().any(ends_in_jump) {
             return Vec::new();
         }
         let Some(mut graph) = Graph::new(self.program.image(), blocks, self.known) else {
@@ -165,94 +191,106 @@ impl Tables<'_> {
         // left to read, a distance in bytes takes its place, and the address last.
         let mut ways = jump.indexed(&read.address);
         ways.sort_by_key(|way| (way.base == 0, !way.scale.is_multiple_of(width)));
-        let limited: Vec<_> = ways
+        let (estimated, whole): (Vec<_>, Vec<_>) = ways
             .iter()
-            .filter_map(|way| Some(counted(way, width, self.limited(jump, entry, width, way)?)))
-            .collect();
-        if !limited.is_empty() {
-            return limited;
+            .filter_map(|way| Some((way, self.read(jump, entry, width, way)?)))
+            .partition(|(_, entries)| entries.estimated);
+        if whole.is_empty() {
+            let first = estimated.into_iter().next();
+            return first
+                .map(|(way, entries)| (way.index.clone(), entries))
+                .into_iter()
+                .collect();
         }
-        ways.iter()
-            .find_map(|way| {
-                let entries = self.unlimited(jump, entry, width, way)?;
-                Some((way.index.clone(), entries))
-            })
+        whole
             .into_iter()
+            .map(|(way, entries)| counted(way, width, entries))
             .collect()
     }
 
-    /// The entries of a table whose index the code on the way to the jump limits.
-    fn limited(&self, jump: &Jump, entry: u16, width: u64, way: &Indexed) -> Option<Entries> {
+    /// The entries the index of `way` leads to. What the index may be is no more than an
+    /// upper bound, so the table ends before that at the next one, at the first entry that
+    /// leads nowhere, or at its first case, whose code lies there; and it begins no earlier
+    /// than its own address.
+    fn read(&self, jump: &Jump, entry: u16, width: u64, way: &Indexed) -> Option<Entries> {
         let fact = jump.fact(&way.index, true);
-        if fact.singleton().is_none() && fact.hi >= jump.fact(&way.index, false).hi {
-            return None;
-        }
-        let mut cases = Vec::new();
-        let (mut start, mut end) = (u64::MAX, 0);
-        for value in fact.values() {
-            let at = jump.wrap(way.base.wrapping_add(way.scale.wrapping_mul(value)));
-            cases.push((value, self.case(jump, entry, at, width)?));
-            (start, end) = (start.min(at), end.max(at + width));
-        }
-        Some(Entries {
-            cases,
-            table: start..end,
-            estimated: false,
-        })
-    }
-
-    /// The entries of a table that ends where its index does or it seems to: at the first
-    /// entry that leads nowhere in the function, at the next table, or at its first case,
-    /// whose code lies there.
-    fn unlimited(&self, jump: &Jump, entry: u16, width: u64, way: &Indexed) -> Option<Entries> {
-        let starts = self
-            .program
-            .facts()
-            .addressed
-            .get_or_init(|| referenced_addresses(self.program.image()));
+        // A branch that bounds the index shows that every entry is meant, one in a part of
+        // the function that lies elsewhere too.
+        let bounded = fact.singleton().is_some() || default(jump, &way.index).is_some();
+        let before = Some(jump.wrap(way.table.wrapping_sub(way.base)))
+            .filter(|before| *before <= jump.wrap(u64::MAX) >> 1)
+            .map_or(0, |before| before.div_ceil(way.scale));
         let mut cases = Vec::new();
         let mut table: Option<std::ops::Range<u64>> = None;
-        let mut first_case = u64::MAX;
+        let mut limit = u64::MAX;
+        let mut gaps = false;
         let mut estimated = false;
-        for value in jump.fact(&way.index, true).values() {
+        for value in fact.meet(Fact::range(before, u64::MAX)?)?.values() {
             let at = jump.wrap(way.base.wrapping_add(way.scale.wrapping_mul(value)));
-            let start = table.as_ref().map_or(at, |table| table.start);
-            let next = table
-                .as_ref()
-                .is_none_or(|table| at == table.end && !starts.contains(&at));
-            let case = (next && at < first_case)
+            let start = match &table {
+                Some(table) if at < table.end => return None,
+                Some(table) => {
+                    gaps |= at != table.end;
+                    table.start
+                }
+                None => {
+                    limit = self.next_table(at, width);
+                    at
+                }
+            };
+            let case = (at < limit)
                 .then(|| self.case(jump, entry, at, width))
                 .flatten()
-                .filter(|case| self.extent.contains(case) && !(start..=at).contains(case));
+                .filter(|case| bounded || self.extent.contains(case))
+                .filter(|case| !(start..=at).contains(case));
             let Some(case) = case else {
                 estimated = true;
                 break;
             };
             if case > start {
-                first_case = first_case.min(case);
+                limit = limit.min(case);
             }
             cases.push((value, case));
             table = Some(start..at + width);
         }
+        if estimated && (gaps || cases.len() < 2) {
+            return None;
+        }
         Some(Entries {
-            table: table.filter(|_| cases.len() > 1)?,
+            table: table?,
             cases,
             estimated,
         })
     }
 
-    /// Where the jump goes by the entry at `at`, when that is code and the program cannot
-    /// write the entry.
+    /// Where the code computes the next address an entry of the table at `start` could have.
+    fn next_table(&self, start: u64, width: u64) -> u64 {
+        self.program
+            .facts()
+            .addressed
+            .get_or_init(|| referenced_addresses(self.program.image()))
+            .range(start.saturating_add(1)..)
+            .copied()
+            .find(|address| (address - start).is_multiple_of(width))
+            .unwrap_or(u64::MAX)
+    }
+
+    /// Where the jump goes by the entry at `at`, when that is code of the instruction set
+    /// it selects, an instruction may start there and the program cannot write the entry.
     fn case(&self, jump: &Jump, entry: u16, at: u64, width: u64) -> Option<u64> {
         let image = self.program.image();
         image.section_at(at).filter(|section| section.fixed())?;
         at.checked_add(width)?;
         let word = image.value(image.read_vaddr(at, width)?);
-        jump.goes(entry, word).filter(|case| {
-            image
-                .section_at(*case)
-                .is_some_and(|section| section.executable)
-        })
+        let target = jump.goes(entry, word)?;
+        let case = image.code_address(target);
+        let selected = image.isa != Isa::Arm32
+            || match image.arm_mode(case) {
+                ArmMode::Thumb => target & 1 != 0,
+                ArmMode::Arm => target.is_multiple_of(4),
+                ArmMode::Data => false,
+            };
+        (selected && image.is_code(case) && !self.between.contains(&case)).then_some(case)
     }
 }
 
@@ -339,16 +377,10 @@ pub fn apply(blocks: &mut [Block], recovered: &[Recovered]) {
         else {
             continue;
         };
-        if !matches!(
-            block.stmts.last(),
-            Some(Stmt {
-                kind: StmtKind::BrIndirect { .. },
-                ..
-            })
-        ) {
+        if !ends_in_jump(block) {
             continue;
         }
-        let at = block.stmts.pop().and_then(|stmt| stmt.origin());
+        let at = block.stmts.pop().and_then(|stmt| stmt.at);
         let index = match entry.read_at {
             None => entry.index.clone(),
             Some(position) => {
@@ -406,10 +438,10 @@ pub(super) fn drop_data(
 
 /// The addresses `lea r, [rip + d]`, or `adrp` and the `add` right after it,
 /// compute anywhere in the code.
-pub(crate) fn referenced_addresses(image: &Image) -> FxHashSet<u64> {
-    let mut out = FxHashSet::default();
+pub(crate) fn referenced_addresses(image: &Image) -> BTreeSet<u64> {
+    let mut out = BTreeSet::new();
     for section in image.sections.iter().filter(|section| section.executable) {
-        let Some(bytes) = image.read_vaddr(section.vaddr, section.size) else {
+        let Some(bytes) = image.bytes_from(section.vaddr, section.size) else {
             continue;
         };
         match image.isa {

@@ -194,10 +194,39 @@ const BUILDER_SOURCES: [&str; 7] = [
     "tests/iocs",
 ];
 
+/// The tools that decide what the builders of [`built`] make.
+const BUILDER_TOOLS: [&str; 10] = [
+    "clang",
+    "clang++",
+    "g++",
+    "ld.lld",
+    "ld64.lld",
+    "lld-link",
+    "x86_64-linux-gnu-gcc",
+    "aarch64-linux-gnu-gcc",
+    "aarch64-linux-gnu-g++",
+    // The C++ builder makes the AArch64 programs only where they run.
+    "qemu-aarch64",
+];
+
+/// The version each of [`BUILDER_TOOLS`] prints, none of one that is not there.
+fn builder_versions() -> &'static [Option<Vec<u8>>] {
+    static VERSIONS: std::sync::OnceLock<Vec<Option<Vec<u8>>>> = std::sync::OnceLock::new();
+    VERSIONS.get_or_init(|| {
+        BUILDER_TOOLS
+            .iter()
+            .map(|tool| {
+                let output = Command::new(tool).arg("--version").output().ok()?;
+                Some(output.stdout)
+            })
+            .collect()
+    })
+}
+
 /// The fixtures that tests/scripts/`script` builds with `args`, built once for
 /// their inputs: the build is named by a hash of the script's name, the
-/// arguments, the builders and their sources, and a test process that finds another building it
-/// waits for that build instead of starting its own. Each process gets its own
+/// arguments, the compilers, the builders and their sources, and a test process that finds
+/// another building it waits for that build instead of starting its own. Each process gets its own
 /// copy, as tests write their scratch files beside the fixtures.
 pub fn built(script: &str, args: &[&str]) -> PathBuf {
     static BUILT: std::sync::Mutex<BTreeMap<String, PathBuf>> =
@@ -220,6 +249,7 @@ fn build(script: &str, args: &[&str]) -> PathBuf {
     let mut hasher = std::hash::DefaultHasher::new();
     script.hash(&mut hasher);
     args.hash(&mut hasher);
+    builder_versions().hash(&mut hasher);
     for directory in BUILDER_SOURCES {
         hash_tree(&root.join(directory), &mut hasher);
     }

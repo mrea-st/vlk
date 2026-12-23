@@ -27,9 +27,8 @@ pub(crate) struct Ctx<'a> {
     /// Tells whether a condition holds whose flags no instruction read here sets.
     pub(in crate::render) condition_provider: String,
     pub(in crate::render) isa: Isa,
-    /// How many values the function returns in one structure, when more
-    /// than one.
-    pub(in crate::render) results: usize,
+    /// The values the function returns in one structure, when more than one.
+    pub(in crate::render) results: Vec<vlk_ir::ir::ResultRegister>,
     /// The function returns nothing: a `return` carries no value.
     pub(in crate::render) void_return: bool,
     pub(in crate::render) float_return: Option<Precision>,
@@ -95,7 +94,7 @@ impl Ctx<'_> {
     /// Whether a register read at `width` bits reads a whole address: all
     /// 64 bits, or as many as the target's pointers have.
     pub(in crate::render) fn whole_address(&self, width: u8) -> bool {
-        width == 64 || usize::from(width) == vlk_arch::arch::pointer_bytes(self.isa) as usize * 8
+        width == 64 || width == vlk_arch::arch::pointer_bits(self.isa)
     }
 
     pub(in crate::render) fn raw_vector(&self, index: u16) -> bool {

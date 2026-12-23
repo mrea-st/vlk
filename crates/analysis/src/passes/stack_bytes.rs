@@ -4,14 +4,14 @@
 
 use std::collections::{BTreeSet, VecDeque};
 
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use vlk_arch::arch::STACK_SPAN;
 use vlk_ir::ir::cfg::Place;
 use vlk_ir::ir::frame::{Frame, State};
 use vlk_ir::ir::memory::address;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 use vlk_types::types::CType;
-
-const MAX_FRAME_BYTES: usize = 64 * 8;
-type InitializedBytes = [bool; MAX_FRAME_BYTES];
 
 /// Where the stack arguments are, from the stack pointer on entry.
 #[derive(Clone, Copy)]
@@ -66,16 +66,16 @@ pub fn prepare(ir: &mut FunctionIr) -> Option<Incoming> {
 
 struct IncomingParameters {
     parameters: Vec<Parameter>,
-    initialized: InitializedBytes,
+    bytes: FxHashSet<usize>,
     size: usize,
 }
 
 /// The stack parameters starting `start` bytes above the entry stack
 /// pointer; `None` unless each is an aligned integer of one word or of eight
-/// bytes inside the frame limit and no two overlap.
+/// bytes inside the stack and no two overlap.
 fn incoming_parameters(ir: &FunctionIr, start: i64, word: u8) -> Option<IncomingParameters> {
     let mut parameters = Vec::new();
-    let mut initialized = [false; MAX_FRAME_BYTES];
+    let mut held = FxHashSet::default();
     let mut size = 0;
     for param in &ir.stack_params {
         let bytes = match param.ty {
@@ -89,12 +89,11 @@ fn incoming_parameters(ir: &FunctionIr, start: i64, word: u8) -> Option<Incoming
         let offset = usize::try_from(offset).ok()?;
         let end = offset.checked_add(bytes.into())?;
         if offset % usize::from(word) != 0
-            || end > MAX_FRAME_BYTES
-            || initialized[offset..end].iter().any(|bit| *bit)
+            || end as u64 > STACK_SPAN
+            || !(offset..end).all(|byte| held.insert(byte))
         {
             return None;
         }
-        initialized[offset..end].fill(true);
         parameters.push(Parameter {
             offset,
             bytes,
@@ -104,7 +103,7 @@ fn incoming_parameters(ir: &FunctionIr, start: i64, word: u8) -> Option<Incoming
     }
     Some(IncomingParameters {
         parameters,
-        initialized,
+        bytes: held,
         size,
     })
 }
@@ -125,7 +124,7 @@ impl Entry {
             return None;
         }
         let start = ir.convention.stack_arguments()?;
-        let limit = start.checked_add(MAX_FRAME_BYTES as i64)?;
+        let limit = start.checked_add_unsigned(STACK_SPAN)?;
         let sp = vlk_arch::arch::stack_pointer(ir.isa);
         let word = vlk_arch::arch::pointer_bytes(ir.isa);
         let incoming = incoming_parameters(ir, start, word)?;
@@ -182,7 +181,7 @@ fn prepare_inner(ir: &mut FunctionIr, entry: Entry) -> Option<Option<Incoming>> 
         incoming:
             IncomingParameters {
                 parameters,
-                initialized,
+                bytes,
                 size,
             },
         register,
@@ -261,10 +260,10 @@ fn prepare_inner(ir: &mut FunctionIr, entry: Entry) -> Option<Option<Incoming>> 
         blocks.push(rewritten);
         block_accesses.push(block_facts);
     }
-    if writes_for_caller(&block_accesses, &initialized) {
+    if writes_for_caller(&block_accesses, &bytes) {
         return None;
     }
-    validate_initialized_reads(ir, &block_accesses, initialized)?;
+    validate_initialized_reads(ir, &block_accesses, &bytes)?;
     if !crossing {
         if plan.accesses.is_empty()
             || plan.accesses.iter().any(|&(offset, width)| {
@@ -393,57 +392,87 @@ fn rewrite_address(
 /// reads: they are the caller's, who may look at them.
 fn writes_for_caller(
     block_accesses: &[Vec<(usize, u8, bool)>],
-    parameters: &InitializedBytes,
+    parameters: &FxHashSet<usize>,
 ) -> bool {
-    let mut used = *parameters;
+    let mut used = parameters.clone();
     let accesses = || block_accesses.iter().flatten();
     for &(offset, width, _) in accesses().filter(|(_, _, store)| !store) {
-        used[offset..offset + usize::from(width)].fill(true);
+        used.extend(offset..offset + usize::from(width));
     }
     accesses().any(|&(offset, width, store)| {
-        store && !used[offset..offset + usize::from(width)].contains(&true)
+        store && !(offset..offset + usize::from(width)).any(|byte| used.contains(&byte))
     })
 }
 
+/// None where a byte outside the `parameters` may be read before it is stored.
 fn validate_initialized_reads(
     ir: &FunctionIr,
     block_accesses: &[Vec<(usize, u8, bool)>],
-    seeded: InitializedBytes,
+    parameters: &FxHashSet<usize>,
 ) -> Option<()> {
-    let mut entries = vec![None; ir.blocks.len()];
-    let successors = vlk_ir::ir::cfg::Cfg::of(ir).successors;
-    entries[0] = Some(seeded);
-    let mut pending = VecDeque::from([0]);
-    while let Some(block) = pending.pop_front() {
-        let mut written = entries[block]?;
-        for &(offset, width, store) in &block_accesses[block] {
-            if store {
-                written[offset..offset + usize::from(width)].fill(true);
+    let mut numbers: FxHashMap<usize, usize> = FxHashMap::default();
+    for &(offset, width, store) in block_accesses.iter().flatten() {
+        for byte in offset..offset + usize::from(width) {
+            if !store && !parameters.contains(&byte) {
+                let next = numbers.len();
+                numbers.entry(byte).or_insert(next);
             }
         }
+    }
+    if numbers.is_empty() {
+        return Some(());
+    }
+    let numbered = |offset: usize, width: u8| {
+        (offset..offset + usize::from(width)).filter_map(|byte| numbers.get(&byte).copied())
+    };
+    // Goes through a block with the bytes stored before it, and tells whether it reads others.
+    let through = |block: usize, stored: &mut [u64]| {
+        let mut early = false;
+        for &(offset, width, store) in &block_accesses[block] {
+            for byte in numbered(offset, width) {
+                if store {
+                    stored[byte / 64] |= 1 << (byte % 64);
+                } else {
+                    early |= stored[byte / 64] >> (byte % 64) & 1 == 0;
+                }
+            }
+        }
+        early
+    };
+    let successors = vlk_ir::ir::cfg::Cfg::of(ir).successors;
+    let mut entries: Vec<Option<Vec<u64>>> = vec![None; ir.blocks.len()];
+    entries[0] = Some(vec![0; numbers.len().div_ceil(64)]);
+    let mut pending = VecDeque::from([0]);
+    while let Some(block) = pending.pop_front() {
+        let mut stored = entries[block].clone()?;
+        through(block, &mut stored);
         for &next in &successors[block] {
-            let merged = match entries[next] {
-                None => written,
-                Some(previous) => std::array::from_fn(|byte| previous[byte] && written[byte]),
+            let changed = match &mut entries[next] {
+                Some(known) => {
+                    known
+                        .iter_mut()
+                        .zip(&stored)
+                        .fold(false, |changed, (known, stored)| {
+                            let before = *known;
+                            *known &= stored;
+                            changed | (*known != before)
+                        })
+                }
+                unknown => {
+                    *unknown = Some(stored.clone());
+                    true
+                }
             };
-            if entries[next] != Some(merged) {
-                entries[next] = Some(merged);
+            if changed {
                 pending.push_back(next);
             }
         }
     }
-    for (block, accesses) in block_accesses.iter().enumerate() {
-        let mut written = entries[block]?;
-        for &(offset, width, store) in accesses {
-            let bytes = &mut written[offset..offset + usize::from(width)];
-            if store {
-                bytes.fill(true);
-            } else if bytes.iter().any(|bit| !*bit) {
-                return None;
-            }
-        }
-    }
-    Some(())
+    entries
+        .into_iter()
+        .enumerate()
+        .all(|(block, stored)| stored.is_some_and(|mut stored| !through(block, &mut stored)))
+        .then_some(())
 }
 
 #[cfg(test)]
