@@ -410,3 +410,78 @@ fn an_index_from_a_declared_array_stays_in_it() {
     assert!(!divided.frame_pointer_indexed);
     assert_eq!(divided.placement().objects, vec![(-48, 8), (-40, 32)]);
 }
+
+/// `int a[8], b[8]` at `sp - 64` and `sp - 32`, one of them read at an index: where the code
+/// shows that the index of an address in `a` may be one of `b`, they are one object.
+#[test]
+fn an_index_that_may_be_of_the_next_array_joins_both() {
+    use vlk_ir::ir::RegRef;
+    let passed = |offset| Stmt {
+        at: Some(0x200),
+        kind: StmtKind::Call(Call {
+            target: Some(0x100),
+            args: Some(vec![slot(offset)]),
+            ..Call::new(
+                vlk_types::types::CallKind::Invoke,
+                vlk_types::types::Convention::Aapcs64,
+            )
+        }),
+    };
+    let bin = |op, lhs, number| Expr::bin(op, lhs, Expr::number(number));
+    let any = || bin(BinOp::Shl, Expr::reg(1, 64), 2);
+    let below_eight = || bin(BinOp::And, Expr::reg(1, 64), 7);
+    let first = || bin(BinOp::Shl, below_eight(), 2);
+    // `for (i = 8; i < 16; i++) b[i - 8]`
+    let second = || bin(BinOp::Shl, bin(BinOp::Add, below_eight(), 8), 2);
+    let sum = |lhs, rhs| Expr::bin(BinOp::Add, lhs, rhs);
+    let kept = || Expr::reg(2, 64);
+    let bounded = || bin(BinOp::Shl, Expr::reg(3, 64), 2);
+    for (name, address, passes_b, together) in [
+        ("a[i]", sum(slot(-64), any()), true, false),
+        ("a[i & 7]", sum(slot(-64), first()), true, false),
+        ("8..16 from a", sum(slot(-64), second()), true, true),
+        ("p[i]", sum(kept(), any()), true, false),
+        ("p[i & 7]", sum(kept(), first()), true, false),
+        ("8..16 from p", sum(kept(), second()), true, true),
+        (
+            "counted from b",
+            bin(BinOp::Sub, sum(slot(-32), any()), 32),
+            true,
+            true,
+        ),
+        (
+            "counted from the top",
+            bin(BinOp::Sub, sum(slot(0), any()), 64),
+            true,
+            true,
+        ),
+        ("b is not reached", sum(slot(-64), any()), false, true),
+        ("i < 16", sum(slot(-64), bounded()), true, true),
+        ("p[i], i < 16", sum(kept(), bounded()), true, true),
+    ] {
+        let mut stmts = vec![passed(-64)];
+        stmts.extend(passes_b.then(|| passed(-32)));
+        stmts.push(Stmt::assign(RegRef::new(2, 64), slot(-64)));
+        stmts.push(Stmt::brif(
+            vlk_ir::ir::Cond::Eq,
+            Expr::reg(3, 64),
+            Expr::number(16),
+            0x100,
+        ));
+        stmts.push(Stmt::ret(Expr::load(address, 4)));
+        let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
+        ir.debug_locals = [("a", -64), ("b", -32)]
+            .map(|(name, slot)| vlk_types::types::DebugLocal {
+                name: name.into(),
+                ty: vlk_types::types::CType::Array(Box::new(vlk_types::types::CType::int(4, true))),
+                slot,
+                size: 32,
+            })
+            .into();
+        let objects = layout(&ir, displacements(&ir), &|_| None)
+            .placement()
+            .objects;
+        let spans = |&(start, size): &(i64, u64)| start <= -64 && start + size as i64 >= -4;
+        assert_eq!(objects.iter().any(spans), together, "{name}: {objects:?}");
+    }
+}

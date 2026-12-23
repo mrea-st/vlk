@@ -543,7 +543,7 @@ fn wide_loads(expr: &Expr, of: &dyn Fn(&Expr) -> Option<u16>, wide: &mut FxHashS
 /// The argument `expr` points into: through a register that holds it, or
 /// through a frame slot that holds only it, plus offsets.
 fn held_origin(expr: &Expr, origin: &FxHashMap<u16, u16>, origins: &Origins) -> Option<u16> {
-    base_origin(expr, origin, origins.pointer).or_else(|| origins.slot_origin(expr))
+    base_origin(expr, origin, origins).or_else(|| origins.slot_origin(expr))
 }
 
 fn const_target(ty: &CType) -> bool {

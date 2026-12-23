@@ -66,6 +66,8 @@ struct Shape {
     /// It and each member at every depth have the size of a register or two, or of part
     /// of one.
     register_sized: bool,
+    /// Integers alone, each but the bit-fields at its start, and no array.
+    integer_like: bool,
 }
 
 const MOST_NODES: usize = 65536;
@@ -94,6 +96,7 @@ impl Shape {
             defined: Vec::new(),
             unaligned: false,
             register_sized: true,
+            integer_like: true,
         };
         let place = Leaf {
             offset: 0,
@@ -138,6 +141,7 @@ impl Shape {
                 if *count == 0 || element.size.checked_mul(*count) != Some(layout.size) {
                     return Err(AbiIssue::UnknownLayout);
                 }
+                self.integer_like = false;
                 for index in 0..*count {
                     let at = Leaf {
                         offset: at.offset + index * element.size * 8,
@@ -185,6 +189,7 @@ impl Shape {
                     if field.bit_size.is_some() {
                         self.bit_field(&field.layout, width, at)?;
                     } else {
+                        self.integer_like &= field.bit_offset == 0;
                         self.collect(&field.layout, at, depth + 1, budget)?;
                     }
                     if !field.defined {
@@ -208,6 +213,7 @@ impl Shape {
         } else {
             bits
         };
+        self.integer_like &= kind == LeafKind::Integer;
         self.defined.push((at.offset, defined));
         self.leaves.push(Leaf {
             bits,
@@ -492,6 +498,15 @@ impl Abi {
         self.convention == Convention::AppleArm64
     }
 
+    fn apcs(self) -> bool {
+        self.convention.apcs(self.floats)
+    }
+
+    /// Whether it is Apple's ABI for 32-bit ARM code of the watch.
+    fn watch(self) -> bool {
+        self.convention == Convention::AppleArm32 && !self.apcs()
+    }
+
     /// The bytes of a general register and of a stack slot.
     fn word(self) -> u64 {
         self.convention.stack_slot_bytes() as u64
@@ -600,6 +615,7 @@ impl Abi {
             defined: Vec::new(),
             unaligned: false,
             register_sized: true,
+            integer_like: true,
         };
         Ok(self.on_stack(cursor, &address, 0, self.word())?.location)
     }
@@ -710,11 +726,12 @@ impl Abi {
                 if let Some((precision, count)) = homogeneous {
                     let first = Cursor::default().singles(count, precision, 1);
                     first.map(|first| Passing::Direct(self.vfp(first, count, precision)))
-                } else if scalar == Some(LeafKind::Vector) {
+                } else if scalar == Some(LeafKind::Vector) || shape.composite && self.watch() {
                     // r0 to r3, which pass the first argument too.
                     self.all_general(shape, self.convention.arguments(), 0)
                         .map(Passing::Direct)
-                } else if shape.composite && shape.size > 4 {
+                } else if shape.composite && (shape.size > 4 || self.apcs() && !shape.integer_like)
+                {
                     None
                 } else {
                     general(2)
@@ -1022,16 +1039,19 @@ impl Abi {
 
     fn aapcs32(self, shape: &Shape, role: Role, cursor: &mut Cursor) -> Result<Passing, AbiIssue> {
         let integers = self.convention.arguments();
-        let aligned = shape
-            .natural
-            .max(if shape.composite { 1 } else { shape.alignment })
-            >= 8
-            && !self.apple();
+        let asked = if shape.composite && !self.watch() {
+            shape.natural
+        } else {
+            shape.alignment
+        };
+        let aligned = asked >= 8 && !self.apcs();
         let alignment = if aligned { 8 } else { 4 };
+        let homogeneous = shape.homogeneous_floats(self.floats);
+        if self.watch() && homogeneous.is_none() && shape.composite && shape.size > 16 {
+            return self.by_reference(cursor);
+        }
         // A variadic function follows the base standard.
-        let homogeneous = shape
-            .homogeneous_floats(self.floats)
-            .filter(|_| !role.variadic);
+        let homogeneous = homogeneous.filter(|_| !role.variadic);
         if let Some((precision, count)) = homogeneous {
             // A vector takes an even double register and the next.
             let every = if shape.holds_vector() { 2 } else { 1 };

@@ -452,7 +452,7 @@ fn argument_pairs(
             };
             state.load(Value::Frame(offset), 4)
         };
-        if super::pair_starts(image.isa, convention) >> word & 1 == 1
+        if super::pair_starts(image.isa, convention, image.float_abi) >> word & 1 == 1
             && let Some(object) = if high_first {
                 pair(read(word + 1), read(word))
             } else {

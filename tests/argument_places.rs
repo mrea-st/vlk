@@ -161,6 +161,22 @@ const TARGETS: &[Target] = &[
         },
     ),
     Target {
+        wide_alignment: 4,
+        ..target(
+            "armv7-ios",
+            &["--target=armv7-apple-ios7"],
+            Abi {
+                floats: FloatAbi::Soft,
+                ..abi(Convention::AppleArm32, Format::MachO)
+            },
+        )
+    },
+    target(
+        "armv7k-watchos",
+        &["--target=armv7k-apple-watchos4"],
+        abi(Convention::AppleArm32, Format::MachO),
+    ),
+    Target {
         long_double: Some((16, 16)),
         int128: true,
         ..target(
@@ -662,7 +678,7 @@ fn isa(target: &Target) -> Isa {
     match target.abi.convention {
         Convention::SysV | Convention::Win64 => Isa::X86_64,
         Convention::Aapcs64 | Convention::AppleArm64 => Isa::AArch64,
-        Convention::Aapcs32 => Isa::Arm32,
+        Convention::Aapcs32 | Convention::AppleArm32 => Isa::Arm32,
         Convention::Lp64 => Isa::RiscV64,
         Convention::Ilp32 => Isa::RiscV32,
         Convention::O32 => Isa::Mips32,
@@ -1023,6 +1039,25 @@ const DISAGREEMENTS: &[Disagreement] = &[
         reason: "the address of a structure is a word aligned as one, and this \
                  compiler's calls pass it so, but its `va_arg` aligns the place of the \
                  address as the structure",
+    },
+    Disagreement {
+        targets: &["armv7k-watchos"],
+        concerns: |signature| {
+            let members = |layout: &TypeLayout| match &layout.kind {
+                LayoutKind::Struct(fields) | LayoutKind::Union(fields) => fields
+                    .iter()
+                    .filter_map(|field| field.layout.alignment)
+                    .max(),
+                _ => layout.alignment,
+            };
+            signature.named.is_some_and(|named| {
+                signature.arguments[named..]
+                    .iter()
+                    .any(|ty| ty.layout.alignment >= Some(8) && members(&ty.layout) < Some(8))
+            })
+        },
+        reason: "this compiler's calls align a structure on the stack as its type asks, \
+                 and its `va_arg` only as its members do",
     },
 ];
 

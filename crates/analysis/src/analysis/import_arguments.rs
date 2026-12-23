@@ -1367,11 +1367,18 @@ pub(super) fn used_as(value: &Expr, slot: u16) -> Option<Precision> {
         .find_map(|child| used_as(child, slot))
 }
 
+/// What the argument registers hold at a call through a pointer.
+pub(super) struct AtPointerCall {
+    /// How many of the leading ones are untouched since the function was entered, where the
+    /// first is or holds the result of another call.
+    pub(super) untouched: Option<usize>,
+    /// How many come before the first that another call left changed on some path.
+    pub(super) known: usize,
+}
+
 /// The calls through pointers in `ir`, but not those through the slots of imports, by
-/// address, whose first argument register is untouched since the function was entered or
-/// holds the result of another call, each with how many of the leading registers are
-/// untouched.
-pub(super) fn untouched_at_pointer_calls(image: &Image, ir: &FunctionIr) -> FxHashMap<u64, usize> {
+/// address.
+pub(super) fn at_pointer_calls(image: &Image, ir: &FunctionIr) -> FxHashMap<u64, AtPointerCall> {
     let through_pointer = |stmt: &Stmt| {
         matches!(&stmt.kind, StmtKind::Call(Call { through: Some(_), args: None, kind, .. })
             if *kind != CallKind::Syscall)
@@ -1393,13 +1400,18 @@ pub(super) fn untouched_at_pointer_calls(image: &Image, ir: &FunctionIr) -> FxHa
             let only = |sources: &BTreeSet<Source>, source| sources.iter().eq([&source]);
             if through_pointer(stmt)
                 && let Some(at) = stmt.at
-                && let Some(first) = sources.first()
-                && (only(first, Source::Entered) || only(first, Source::Given))
             {
-                let untouched = sources
-                    .iter()
-                    .take_while(|sources| only(sources, Source::Entered));
-                found.insert(at, untouched.count());
+                let first = sources
+                    .first()
+                    .filter(|first| only(first, Source::Entered) || only(first, Source::Given));
+                let leading = |holds: &dyn Fn(&BTreeSet<Source>) -> bool| {
+                    sources.iter().take_while(|sources| holds(sources)).count()
+                };
+                let call = AtPointerCall {
+                    untouched: first.map(|_| leading(&|sources| only(sources, Source::Entered))),
+                    known: leading(&|sources| !sources.contains(&Source::Lost)),
+                };
+                found.insert(at, call);
             }
             pass(image, registers, &mut sources, stmt, (0, 0));
         }

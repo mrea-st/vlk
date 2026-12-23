@@ -471,7 +471,8 @@ impl<'a> Flow<'a> {
             } => {
                 let side = |body: &[Node]| {
                     let mut copies = Vec::new();
-                    for node in body {
+                    // Jumps to a label in the code still go to the original.
+                    for node in body.iter().filter(|node| !matches!(node, Node::Label(_))) {
                         if let Node::Stmt(Stmt {
                             kind: StmtKind::Br { target, .. },
                             ..

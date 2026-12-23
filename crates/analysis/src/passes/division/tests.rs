@@ -1365,6 +1365,44 @@ fn a_multiple_of_a_quotient_taken_by_a_mask_leaves_the_remainder() {
 }
 
 #[test]
+fn a_sign_written_into_part_of_a_register_rounds_the_quotient() {
+    // imul $86 of cl; sar $7 of cl, which leaves the rest of ecx; shr $8 of ax; sub
+    let x = || Expr::reg(0, 64);
+    let byte = || by(BinOp::And, x(), 0xff);
+    let product = by(BinOp::Mul, extended(Expr::reg(0, 64), 8), 86);
+    let high = by(BinOp::Shr, by(BinOp::And, product, 0xffff), 8);
+    let sign = op(
+        BinOp::Or,
+        by(BinOp::And, x(), !0xff),
+        by(BinOp::Sar, byte(), 7),
+    );
+    let quotient = op(BinOp::Sub, high, sign);
+    assert_eq!(recovered_in_a_byte(quotient.clone()), [(BinOp::DivS, 3)]);
+    let remainder = op(BinOp::Sub, x(), by(BinOp::Mul, quotient, 3));
+    assert_eq!(recovered_in_a_byte(remainder), [(BinOp::ModS, 3)]);
+}
+
+#[test]
+fn a_multiple_from_two_forms_of_one_quotient_leaves_the_remainder() {
+    // ins of zero into the top bit of h = x * 0xcccccccd >> 32; h >> 2; both off x; sll 1
+    let x = || Expr::reg(0, 32);
+    let h = || Expr::reg(1, 32);
+    let multiple = op(
+        BinOp::Add,
+        by(BinOp::And, h(), 0x7fff_fffc),
+        by(BinOp::Shr, h(), 2),
+    );
+    let twice = by(BinOp::Shl, op(BinOp::Sub, x(), multiple), 1);
+    let product = by(BinOp::Mul, x(), 0xcccc_cccd);
+    let ir = returned(
+        vec![assign(1, 32, by(BinOp::Shr, product, 32))],
+        by(BinOp::And, twice, 0xffff_fffe),
+    );
+    let after = recovered(&ir, dividends(32, 5));
+    assert_eq!(divisors(&after), [(BinOp::ModU, 5)], "{}", after.render());
+}
+
+#[test]
 fn a_quotient_is_the_same_before_and_after_it_is_found() {
     // x + q - (q << 3), with a quotient that takes 65 bits of its multiplier.
     let x = || Expr::reg(0, 64);

@@ -46,6 +46,20 @@ impl Slots {
         Self(slots)
     }
 
+    pub fn accessed_in(&self, start: i64, end: i64) -> bool {
+        self.0.range(start..end).any(|(_, slot)| slot.accessed())
+    }
+
+    /// The highest slot above `slot` and below `end` whose address is taken whole.
+    pub fn last_between(&self, slot: i64, end: i64) -> Option<i64> {
+        self.0
+            .range(..end.min(0))
+            .rev()
+            .take_while(|(at, _)| **at > slot)
+            .find(|(_, slot)| slot.whole)
+            .map(|(at, _)| *at)
+    }
+
     pub fn lowest(&self) -> Option<i64> {
         self.0
             .iter()

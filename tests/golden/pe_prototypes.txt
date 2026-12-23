@@ -2,6 +2,8 @@ arm32/calls.windows.O0.dll: imports 0/0
   calls 0/6
 arm32/calls.windows.O2.dll: imports 0/0
   calls 0/7
+codeview/frames.i686.dll: imports 0/0
+  calls 0/2
 codeview/l4_memory.O0.dll: imports 0/0
   calls 0/0
 codeview/l4_memory.O0.stripped.dll: imports 0/0
@@ -18,6 +20,10 @@ codeview/loops.O2.dll: imports 0/0
   calls 0/0
 codeview/loops.O2.stripped.dll: imports 0/0
   calls 0/0
+codeview/loops.aarch64.dll: imports 0/0
+  calls 0/0
+codeview/loops.i686.dll: imports 0/0
+  calls 0/0
 codeview/structs.O0.dll: imports 0/0
   calls 0/0
 codeview/structs.O0.stripped.dll: imports 0/0
@@ -25,6 +31,10 @@ codeview/structs.O0.stripped.dll: imports 0/0
 codeview/structs.O2.dll: imports 0/0
   calls 0/0
 codeview/structs.O2.stripped.dll: imports 0/0
+  calls 0/0
+codeview/types.O0.dll: imports 0/0
+  calls 0/0
+codeview/types.O0.stripped.dll: imports 0/0
   calls 0/0
 com_i686.dll: imports 1/1
   ole32.dll!CreateStreamOnHGlobal: known

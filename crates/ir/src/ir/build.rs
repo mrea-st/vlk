@@ -357,6 +357,7 @@ impl Call {
             through: None,
             convention,
             args: None,
+            closure: None,
             floats_named: false,
             outputs: Vec::new(),
             clobbers: None,

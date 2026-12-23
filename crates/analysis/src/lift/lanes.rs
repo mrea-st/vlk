@@ -33,8 +33,9 @@ pub(super) fn computed_from(bits: u32, value: Expr, rounding: Rounding) -> Expr 
 /// A single that is subnormal as zero of its sign.
 pub(super) fn flushed(value: Expr) -> Expr {
     let and = |bits| Expr::bin(BinOp::And, value.clone(), Expr::number(bits));
-    Expr::choice(
+    Expr::select(
         Cond::Eq,
+        32,
         and(0x7f80_0000),
         Expr::number(0),
         and(0x8000_0000),

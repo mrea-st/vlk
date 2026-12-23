@@ -545,6 +545,24 @@ impl Forms {
         value.rest().plus(&whole.scaled(value.times)?)
     }
 
+    /// `linear` with each quotient in terms of one of the dividend by a whole number, where
+    /// it is one.
+    fn settled(&mut self, linear: &Linear) -> Option<Linear> {
+        let mut settled = Linear {
+            floors: Vec::new(),
+            ..linear.clone()
+        };
+        for (floor, times) in &linear.floors {
+            let alone = Linear {
+                floors: vec![(*floor, Wide::ONE)],
+                ..Linear::default()
+            };
+            let whole = self.single(&alone).and_then(|value| self.whole(&value));
+            settled = settled.plus(&whole.unwrap_or(alone).scaled(*times)?)?;
+        }
+        Some(settled)
+    }
+
     /// How often a value congruent to `linear` modulo two to the power `width` has the
     /// dividend and its quotient by a whole number, and that number.
     pub fn terms(&mut self, linear: &Linear, width: u32) -> Option<(Linear, Option<Terms>)> {
@@ -566,8 +584,12 @@ impl Forms {
         if let Some(terms) = whole(self, &reduced) {
             return Some((reduced, terms));
         }
-        let single = self.single(&reduced)?;
-        let reduced = self.whole(&single)?.reduced(width)?;
+        let single = self.single(&reduced);
+        let value = match single.and_then(|value| self.whole(&value)) {
+            Some(value) => value,
+            None => self.settled(&reduced)?,
+        };
+        let reduced = value.reduced(width)?;
         let terms = whole(self, &reduced)?;
         Some((reduced, terms))
     }
@@ -643,7 +665,19 @@ impl Forms {
 
     /// The value itself, of 64 bits.
     fn exact(&mut self, graph: &Graph, found: &Found, id: Id, depth: u32) -> Option<Linear> {
-        let bits = graph.bits(id).max(1);
+        self.part(graph, found, id, u64::BITS, depth)
+    }
+
+    /// The low `bits` bits of the value.
+    fn part(
+        &mut self,
+        graph: &Graph,
+        found: &Found,
+        id: Id,
+        bits: u32,
+        depth: u32,
+    ) -> Option<Linear> {
+        let bits = graph.bits(id).clamp(1, bits);
         let congruent = self.value(graph, found, id, bits, depth)?;
         self.low(&congruent, bits)
     }
@@ -923,8 +957,8 @@ impl Forms {
             }
             BinOp::Or => {
                 // Bits that no more than one side has add up.
-                let a = self.exact(graph, found, a, depth)?;
-                let b = self.exact(graph, found, b, depth)?;
+                let a = self.part(graph, found, a, bits, depth)?;
+                let b = self.part(graph, found, b, bits, depth)?;
                 if self.apart(&a, &b)? || self.apart(&b, &a)? {
                     a.plus(&b)
                 } else {

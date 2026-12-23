@@ -1596,8 +1596,15 @@ fn aggregate_field_projection_rejects_unverified_objects() {
     }
     assert!(!code.contains(sum), "{code}");
 
+    // A member the convention leaves undefined in a result may be written all the same.
+    let mut partial_result = original.clone();
+    let result = abi(&mut partial_result).result.as_mut().unwrap();
+    result.defined_bits = vec![(0, 32)];
+    let code = vlk::render::render(&partial_result, &[], &Default::default(), &[]);
+    assert!(code.contains(sum), "{code}");
+
     type Change = fn(&mut FunctionIr);
-    let changes: [(&str, Change); 21] = [
+    let changes: [(&str, Change); 20] = [
         ("narrow members", |ir| {
             point_members(ir).for_each(|m| m.width = 2)
         }),
@@ -1635,9 +1642,6 @@ fn aggregate_field_projection_rejects_unverified_objects() {
                 pieces[0].location = AbiLocation::Register(vlk::arch::x86::XMM0);
                 pieces[0].class = Some(RegisterClass::Simd);
             }
-        }),
-        ("result defined in part", |ir| {
-            abi(ir).result.as_mut().unwrap().defined_bits = vec![(0, 32)];
         }),
         ("narrow first copy", |ir| *store_width(ir, 0) = 4),
         ("third and fourth copy to one place", |ir| {

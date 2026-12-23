@@ -2497,3 +2497,105 @@ fn a_sum_with_a_signed_parameter_is_signed_whatever_is_shifted_beside_it() {
         assert_eq!(result, expected, "{cond:?}");
     }
 }
+
+#[test]
+fn a_signed_operation_tells_the_sign_of_a_stack_parameter() {
+    use vlk_ir::ir::Cond;
+    let sp = vlk_arch::arch::stack_pointer(Isa::I386);
+    let name = vlk_ir::ir::VARIABLE_BASE;
+    let load = |offset| Expr::Load {
+        addr: Box::new(Expr::bin(
+            BinOp::Add,
+            Expr::reg(sp, 32),
+            Expr::number(offset),
+        )),
+        width: 4,
+        signed: false,
+    };
+    let compared = |cond, value| {
+        Stmt::ret(Expr::choice(
+            cond,
+            value,
+            Expr::number(9),
+            Expr::number(1),
+            Expr::number(2),
+        ))
+    };
+    let named = |value| Stmt::assign(vlk_ir::ir::RegRef::new(name, 32), value);
+    let through = Expr::Load {
+        addr: Box::new(load(4)),
+        width: 4,
+        signed: false,
+    };
+    for (stmts, expected) in [
+        (vec![compared(Cond::Lt, load(4))], CType::I32),
+        (
+            vec![named(load(4)), compared(Cond::Lt, Expr::reg(name, 32))],
+            CType::I32,
+        ),
+        (vec![compared(Cond::Cc, load(4))], CType::U32),
+        (vec![compared(Cond::Lt, load(8))], CType::U32),
+        // What is read through the parameter is signed, not the parameter.
+        (vec![compared(Cond::Lt, through)], CType::U32),
+    ] {
+        let mut ir = FunctionIr::single_block(Isa::I386, stmts);
+        ir.stack_params = vec![vlk_types::types::StackParam {
+            offset: 4,
+            size: 4,
+            name: "a0".to_owned(),
+            ty: CType::U32,
+            position: 0,
+        }];
+        let body = format!("{:?}", ir.blocks);
+        apply_width_types(&mut ir, &Default::default(), &|_| false);
+        assert_eq!(ir.stack_params[0].ty, expected, "{body}");
+    }
+}
+
+#[test]
+fn an_extension_that_words_of_either_sign_get_tells_no_sign() {
+    for (isa, signed) in [
+        (Isa::Mips64, false),
+        (Isa::RiscV64, false),
+        (Isa::PowerPc64, true),
+        (Isa::X86_64, true),
+    ] {
+        let extended = |value, width| Expr::SignExtend {
+            value: Box::new(value),
+            width,
+        };
+        let reads = |value| {
+            let ir = FunctionIr::single_block(isa, returned(value));
+            super::SignEvidence::of(&ir).signed.contains(&7)
+        };
+        assert_eq!(reads(extended(Expr::reg(7, 64), 4)), signed, "{isa:?}");
+        assert!(reads(extended(Expr::reg(7, 64), 2)), "{isa:?}");
+        let quotient = Expr::op(BinOp::DivS, 32, Expr::reg(7, 32), Expr::number(3));
+        assert!(reads(extended(quotient, 4)), "{isa:?}");
+    }
+}
+
+#[test]
+fn the_operation_that_gives_a_result_tells_its_sign() {
+    // `x / 16` as a shift, with the bias a negative `x` needs taken from its sign.
+    let biased = |width| {
+        let bias = Expr::op(
+            BinOp::Shr,
+            width,
+            Expr::reg(7, width),
+            Expr::number(u64::from(width) - 4),
+        );
+        Expr::op(BinOp::Add, width, Expr::reg(7, width), bias)
+    };
+    let shifted = |op, width| Expr::op(op, width, biased(width), Expr::number(4));
+    for (value, expected) in [
+        (shifted(BinOp::Sar, 32), CType::I32),
+        (shifted(BinOp::Shr, 32), CType::U32),
+        (shifted(BinOp::Sar, 64), CType::U32),
+    ] {
+        let mut ir = FunctionIr::single_block(Isa::RiscV64, returned(value));
+        ir.ret_type = CType::U32;
+        super::apply_width_types(&mut ir, &Default::default(), None);
+        assert_eq!(ir.ret_type, expected, "{:?}", ir.blocks);
+    }
+}

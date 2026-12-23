@@ -13,31 +13,52 @@ use super::{List, reads_slots};
 /// Drops each branch on a field of `list` whose two ways do the same.
 pub(super) fn join(ir: &mut FunctionIr, list: &List) {
     let fields = list.fields();
-    let mut graph = None;
-    for block in 0..ir.blocks.len() {
-        if on_field(ir, block, list.sp, &fields).is_none() {
-            continue;
-        }
-        let (cfg, liveness) = graph.get_or_insert_with(|| (Cfg::of(ir), Liveness::of(ir)));
-        let mut ways = Ways {
-            ir,
-            cfg,
-            liveness,
-            sp: list.sp,
-            fields: &fields,
-            assumed: FxHashSet::default(),
-        };
-        let same = ways
-            .branch(block)
-            .is_some_and(|(taken, next)| ways.same(taken, next));
-        if same {
-            ir.blocks[block].stmts.pop();
-            graph = None;
-        }
-    }
+    while drop_branch(ir, list.sp, &fields) {}
+}
+
+/// Drops one such branch, if there is any.
+fn drop_branch(ir: &mut FunctionIr, sp: u16, fields: &[(i64, u8)]) -> bool {
     let cfg = Cfg::of(ir);
     let mut reached = cfg.reached().iter();
     ir.blocks.retain(|_| reached.next() == Some(&true));
+    if (0..ir.blocks.len()).all(|block| on_field(ir, block, sp, fields).is_none()) {
+        return false;
+    }
+    join_chains(ir);
+    let (cfg, liveness) = (Cfg::of(ir), Liveness::of(ir));
+    let found = (0..ir.blocks.len()).find(|block| {
+        let mut ways = Ways {
+            ir,
+            cfg: &cfg,
+            liveness: &liveness,
+            sp,
+            fields,
+            assumed: FxHashSet::default(),
+        };
+        ways.branch(*block)
+            .is_some_and(|(taken, next)| ways.same(taken, next))
+    });
+    if let Some(block) = found {
+        ir.blocks[block].stmts.pop();
+    }
+    found.is_some()
+}
+
+/// Makes one block of those that only follow each other, as two ways may take the same
+/// arguments in blocks cut at other places.
+fn join_chains(ir: &mut FunctionIr) {
+    let cfg = Cfg::of(ir);
+    let follows = |block: &usize| match cfg.predecessors[*block].as_slice() {
+        [before] => cfg.successors[*before] == [*block],
+        _ => false,
+    };
+    let starts: Vec<u64> = (0..ir.blocks.len())
+        .filter(follows)
+        .map(|block| ir.blocks[block].start)
+        .collect();
+    for start in starts {
+        super::region::join_only_successor(ir, start);
+    }
 }
 
 /// Where the branch on one of `fields` leads that ends `block`.

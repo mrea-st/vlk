@@ -2334,9 +2334,14 @@ pub fn compiles(
                 rejected = true;
             }
         }
+        let called: Vec<&str> = alive
+            .iter()
+            .filter(|index| errors.contains(&format!("vlk_f{index}(")))
+            .map(|index| candidates[*index].label.as_str())
+            .collect();
         assert!(
             rejected,
-            "{} rejects the test's own code in {}:\n{errors}",
+            "{} rejects the test's own code in {}, which calls {called:?}:\n{errors}",
             compiler().display(),
             source.display()
         );

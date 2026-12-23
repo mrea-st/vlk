@@ -1250,3 +1250,37 @@ fn a_branch_with_nothing_on_either_side_goes_unless_its_test_does_something() {
     super::drop_empty_branches(&mut nodes);
     assert_eq!(nodes, [branch(quotient, Vec::new())]);
 }
+
+/// `if (c) { nested } return value;` leaves early unless that repeats what `value` computes and
+/// `nested` has no return of its own.
+#[test]
+fn an_end_that_computes_is_repeated_only_beside_other_returns() {
+    let sum = || Expr::bin(BinOp::Add, Expr::reg(2, 64), Expr::reg(3, 64));
+    for (value, returns, repeated) in [
+        (Expr::reg(2, 64), false, true),
+        (Expr::number(4), false, true),
+        (Expr::load(Expr::reg(4, 64), 8), false, true),
+        (sum(), false, false),
+        (sum(), true, true),
+    ] {
+        let store = Stmt::store(Expr::reg(4, 64), Expr::number(1), 8);
+        let mut nested = vec![Node::DoWhile {
+            width: 64,
+            cond: Cond::Ne,
+            lhs: Expr::reg(1, 64),
+            rhs: Expr::number(0),
+            body: vec![Node::Stmt(store)],
+            at: None,
+        }];
+        if returns {
+            let leave = Node::Stmt(Stmt::ret(Expr::number(7)));
+            nested.insert(0, conditional_branch(vec![leave]));
+        }
+        let mut nodes = vec![
+            conditional_branch(nested),
+            Node::Stmt(Stmt::ret(value.clone())),
+        ];
+        super::leave_early(&mut nodes);
+        assert_eq!(nodes.len() > 2, repeated, "{value:?} {returns}");
+    }
+}

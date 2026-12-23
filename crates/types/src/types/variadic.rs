@@ -191,7 +191,8 @@ pub struct StackWords {
     /// Where the first is, from the stack pointer on entry.
     pub start: i64,
     pub word: u8,
-    /// Whether a value of two words begins at a multiple of two words.
+    /// Whether a value of two words begins at a multiple of two words. Of Apple's 32-bit
+    /// ARM code only the watch's has it so, which counts as not known to.
     pub pairs_aligned: bool,
 }
 
@@ -258,7 +259,7 @@ impl Convention {
             floats: Some(FloatSaves { bytes, spacing }),
             area: Separate,
         };
-        let pairs_aligned = !matches!(self, Self::Cdecl | Self::Win64);
+        let pairs_aligned = !matches!(self, Self::Cdecl | Self::Win64 | Self::AppleArm32);
         let pointer = ListLayout::Pointer {
             word,
             pairs_aligned,

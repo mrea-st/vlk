@@ -1503,3 +1503,49 @@ fn a_jump_to_a_function_returns_the_float_it_left() {
         );
     }
 }
+
+/// A closure's code takes the closure after the arguments in registers, and a call of it
+/// passes it there.
+#[test]
+fn a_go_closure_is_the_last_argument_and_parameter_in_registers() {
+    use vlk_ir::ir::{BinOp, Block, Expr, FunctionIr, RegRef};
+    use vlk_types::types::Convention;
+    for (isa, convention, code) in [
+        (Isa::X86_64, Convention::GoAmd64, 12),
+        (Isa::AArch64, Convention::GoArm64, 27),
+    ] {
+        let closure = convention.closure().unwrap();
+        let first = convention.arguments()[0];
+        let reg = |index| Expr::reg(index, 64);
+        let set = |index, value| Stmt::assign(RegRef::new(index, 64), value);
+        let mut ir = FunctionIr::single_block(
+            isa,
+            vec![
+                set(closure, reg(first)),
+                set(code, Expr::load(reg(closure), 8)),
+                set(first, Expr::number(7)),
+                Call::through(reg(code), convention).into(),
+                Stmt::ret(Expr::number(0)),
+            ],
+        );
+        ir.convention = convention;
+        let consumed = super::call_arguments::consumed_writes(&mut ir, None);
+        super::call_arguments::set_up_arguments(&mut ir, None, None, &consumed);
+        let StmtKind::Call(call) = &ir.blocks[0].stmts[3].kind else {
+            unreachable!();
+        };
+        assert_eq!(call.args, Some(vec![reg(first), reg(closure)]));
+        assert_eq!(call.closure, None);
+
+        let value = Expr::load(Expr::bin(BinOp::Add, reg(closure), Expr::number(8)), 8);
+        let body = [Block {
+            start: 0x1000,
+            stmts: vec![Stmt::ret(Expr::bin(BinOp::Add, value, reg(first)))],
+        }];
+        let params =
+            super::signature::recover_with(&body, &[], isa, convention, true, &|_| None).params;
+        let registers: Vec<u16> = params.iter().map(|param| param.index).collect();
+        assert_eq!(registers, [first, closure]);
+        assert_eq!(params[1].name, "closure");
+    }
+}

@@ -54,6 +54,21 @@ fn ranges_that_print_as_one_label_each_are_a_switch() {
     assert_eq!(found.default, 0x10);
 }
 
+#[test]
+fn tests_of_a_size_against_its_limits_stay_compares() {
+    // `n == 0`, `n < 4`, `n < 32` and the rest: as many labels as compares.
+    let mut ir = chain(&[
+        (Cond::Eq, 0, 0x100),
+        (Cond::Cc, 4, 0x200),
+        (Cond::Cc, 32, 0x300),
+    ]);
+    ir.blocks.push(Block {
+        start: 0x300,
+        stmts: vec![Stmt::ret(Expr::number(0x300))],
+    });
+    assert!(chains(&ir).is_empty());
+}
+
 fn dispatch(values: &[u64], width: u8, mixed: bool) -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
     ir.blocks.clear();

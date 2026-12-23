@@ -3,7 +3,7 @@ use vlk_ir::ir::{Call, Cond, Expr, Stmt, StmtKind};
 use vlk_types::types::Convention;
 
 use super::super::List;
-use super::super::tests::{LIST, branch, field, function, give, jump, read};
+use super::super::tests::{LIST, branch, field, function, give, jump, plus, read, set, value};
 
 #[test]
 fn ways_that_unwind_to_different_places_stay_apart() {
@@ -39,6 +39,35 @@ fn ways_that_unwind_to_different_places_stay_apart() {
             ],
         );
         ir.landing_pads = pads;
+        super::join(&mut ir, &list);
+        assert_eq!(ir.blocks[0].stmts.is_empty(), joined, "{}", ir.render());
+    }
+}
+
+#[test]
+fn ways_cut_into_blocks_at_other_places_are_the_same() {
+    let list = List {
+        floating: false,
+        pair: false,
+        layout: Convention::SysV.variadic().expect("a list"),
+        base: 0,
+        sp: LIST,
+        named: 1,
+    };
+    let first = || set(1, 8, read(value(3, 8), 8));
+    let second = |by| set(2, 8, plus(value(1, 8), by));
+    for (by, joined) in [(8, true), (16, false)] {
+        let mut ir = function(
+            Isa::X86_64,
+            false,
+            vec![
+                vec![branch(Cond::Cs, read(field(0), 4), 0x30, 2)],
+                vec![first(), second(8), jump(4)],
+                vec![first(), jump(3)],
+                vec![second(by), jump(4)],
+                vec![give(value(2, 8))],
+            ],
+        );
         super::join(&mut ir, &list);
         assert_eq!(ir.blocks[0].stmts.is_empty(), joined, "{}", ir.render());
     }

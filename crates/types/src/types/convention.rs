@@ -235,8 +235,13 @@ impl Convention {
             | Self::PowerPc
             | Self::Elfv2
             | Self::Wasm => (0, 16),
-            Self::Aapcs32 | Self::AppleArm32 | Self::O32 => (0, 8),
-            Self::Cdecl | Self::Stdcall | Self::Fastcall | Self::Thiscall | Self::Regparm => (0, 4),
+            Self::Aapcs32 | Self::O32 => (0, 8),
+            Self::Cdecl
+            | Self::Stdcall
+            | Self::Fastcall
+            | Self::Thiscall
+            | Self::Regparm
+            | Self::AppleArm32 => (0, 4),
             Self::GoAmd64
             | Self::GoArm64
             | Self::GoAbi0
@@ -379,6 +384,14 @@ impl Convention {
                 | Self::Ilp32
                 | Self::PowerPc
         )
+    }
+
+    /// Whether 32-bit ARM code follows the procedure call standard before AAPCS, which
+    /// aligns nothing to more than a word: Apple's does, but for the watch's, which alone
+    /// passes floats in float registers.
+    #[must_use]
+    pub fn apcs(self, floats: vlk_base::target::FloatAbi) -> bool {
+        self == Self::AppleArm32 && floats == vlk_base::target::FloatAbi::Soft
     }
 
     /// Whether an argument in a floating-point register uses up the integer register of
@@ -803,6 +816,17 @@ impl Convention {
         match self {
             Self::GoAmd64 => Some(14),
             Self::GoArm64 | Self::GoAbi0Arm64 => Some(28),
+            _ => None,
+        }
+    }
+
+    /// The register a call through a function value of Go passes the value in, whose
+    /// variables its code finds there.
+    #[must_use]
+    pub fn closure(self) -> Option<u16> {
+        match self {
+            Self::GoAmd64 | Self::GoAbi0 => Some(2),
+            Self::GoArm64 | Self::GoAbi0Arm64 => Some(26),
             _ => None,
         }
     }

@@ -372,7 +372,7 @@ fn invalid_storage_bounds_and_address_uses_leave_the_ir_unchanged() {
 }
 
 #[test]
-fn known_value_only_calls_survive_but_frame_arguments_do_not() {
+fn calls_take_values_and_addresses_of_the_arguments() {
     let call = |argument| Stmt {
         at: None,
         kind: StmtKind::Call(Call {
@@ -397,8 +397,35 @@ fn known_value_only_calls_survive_but_frame_arguments_do_not() {
         &rewritten.blocks[0].stmts[1].kind,
         StmtKind::Call(_)
     ));
-    let mut escaping = function(vec![call(at(31, 4)), Stmt::ret(load(4, 8))]);
-    assert!(prepare(&mut escaping).is_none());
+    // The callee reads and writes the arguments in the array.
+    let handed_on = function(vec![
+        Stmt::store(at(31, -16), at(31, 4), 8),
+        call(at(31, 4)),
+        Stmt::ret(load(4, 8)),
+    ]);
+    let mut rewritten = handed_on.clone();
+    let plan = prepare(&mut rewritten).unwrap();
+    let held: Vec<usize> = plan.parameters.iter().map(|held| held.offset).collect();
+    assert_eq!(held, [0, 8, 16]);
+    assert_eq!(
+        rewritten.blocks[0].stmts[1..],
+        [
+            Stmt::store(at(31, -16), at(plan.register, 4), 8),
+            call(at(plan.register, 4)),
+            Stmt::ret(Expr::Load {
+                addr: Box::new(at(plan.register, 4)),
+                width: 8,
+                signed: false,
+            }),
+        ]
+    );
+    // A pointer is wider in the printed code than in the bytes of a 32-bit target, and an
+    // address alone asks for no array.
+    let mut pointer = handed_on;
+    pointer.stack_params[2].ty = CType::pointer_to(CType::U64);
+    assert!(prepare(&mut pointer).is_none());
+    let mut alone = function(vec![call(at(31, 8)), Stmt::ret(load(8, 8))]);
+    assert!(prepare(&mut alone).is_none());
     // A callee that was given no frame address leaves none in the registers it changes, and
     // the others hold what they held.
     for kept in [false, true] {

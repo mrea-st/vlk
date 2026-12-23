@@ -1159,7 +1159,7 @@ fn replace(
 
 /// Puts the block at `start` at the end of the one before it on every way
 /// there, if there is only one and the graph still sees every branch.
-fn join_only_successor(ir: &mut FunctionIr, start: u64) {
+pub(super) fn join_only_successor(ir: &mut FunctionIr, start: u64) {
     let cfg = Cfg::of(ir);
     let Some(&block) = cfg.index.get(&start) else {
         return;

@@ -1,4 +1,4 @@
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use vlk_ir::ir::FunctionIr;
 use vlk_types::types::{CType, DebugLocal};
 
@@ -65,12 +65,12 @@ fn aggregate(var: &DebugLocal) -> bool {
         || matches!(&var.ty, CType::Named(name) if name.starts_with("struct ") || name.starts_with("union "))
 }
 
-/// Where each array, structure and union among them starts.
-pub(super) fn aggregates(ir: &FunctionIr) -> FxHashSet<i64> {
+/// Where each array, structure and union among them starts, with its size.
+pub(super) fn aggregates(ir: &FunctionIr) -> FxHashMap<i64, i64> {
     candidates(ir)
         .into_iter()
         .filter(|var| aggregate(var))
-        .map(|var| var.slot)
+        .filter_map(|var| Some((var.slot, i64::try_from(var.size).ok()?)))
         .collect()
 }
 

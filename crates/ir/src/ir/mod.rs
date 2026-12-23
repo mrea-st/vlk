@@ -1654,6 +1654,9 @@ pub struct Call {
     /// The arguments, when the number the callee takes is known; else the
     /// call reads every argument register of its convention.
     pub args: Option<Vec<Expr>>,
+    /// The closure whose code a call through a function value goes to, until `args` is
+    /// settled and lists it after the arguments in registers.
+    pub closure: Option<Expr>,
     /// `args` lists the floating-point arguments too, so the call reads no
     /// other floating-point register. They come after the integer ones,
     /// or, in a call of a declared function under a convention that
@@ -1887,7 +1890,7 @@ impl Stmt {
                 ..
             } => ([Some(first), Some(second)], &[]),
             StmtKind::Call(call) => (
-                [call.through.as_ref(), None],
+                [call.through.as_ref(), call.closure.as_ref()],
                 call.args.as_deref().unwrap_or_default(),
             ),
             StmtKind::BrifFlags { .. }
@@ -1940,7 +1943,7 @@ impl Stmt {
                 ..
             } => ([Some(first), Some(second)], &mut []),
             StmtKind::Call(call) => (
-                [call.through.as_mut(), None],
+                [call.through.as_mut(), call.closure.as_mut()],
                 call.args.as_deref_mut().unwrap_or_default(),
             ),
             StmtKind::BrifFlags { .. }

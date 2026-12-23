@@ -157,9 +157,6 @@ fn signed_in_expr(expr: &Expr, signed: &mut FxHashSet<u16>) {
     }
 }
 
-/// The register Go's x86-64 ABI passes a closure's context in.
-pub(super) const GO_CLOSURE_REGISTER: u16 = 2;
-
 pub type CalleePrototypeLookup<'a> = &'a dyn Fn(&Stmt) -> Option<&'static Prototype>;
 
 /// Assignments whose values can reach an observable use. Unresolved control
@@ -889,13 +886,11 @@ fn recover_in(
         }
     }
     // A Go function value's code reads its closure's context.
-    if go
-        && isa == Isa::X86_64
-        && !convention.go_write_barrier()
-        && inputs.contains(&GO_CLOSURE_REGISTER)
+    if let Some(register) = convention.closure()
+        && inputs.contains(&register)
     {
         params.push(Param {
-            index: GO_CLOSURE_REGISTER,
+            index: register,
             name: "closure".to_owned(),
             ty: CType::pointer_to(CType::Void),
         });
@@ -1043,6 +1038,7 @@ fn parameter_types(
         .map(|param| (param.index, param.index))
         .collect();
     let pointer = vlk_arch::arch::pointer_bytes(isa);
+    let tables = address_registers(blocks, &entry_origins, pointer);
     let settle = |exact: bool| {
         let mut origins = Origins {
             entry: entry_origins.clone(),
@@ -1052,6 +1048,7 @@ fn parameter_types(
                 .map(|(register, param)| (*register, *param))
                 .collect(),
             slots: FxHashMap::default(),
+            tables: tables.clone(),
             definitions: definitions.clone(),
             sp: vlk_arch::arch::stack_pointer(isa),
             pointer,
@@ -1078,7 +1075,9 @@ fn parameter_types(
                 read_as: Option<Option<u8>>,
                 origin: &FxHashMap<u16, u16>,
                 elements: &mut FxHashMap<u16, (bool, CType)>| {
-        let Some(param) = base_register(addr, pointer)
+        let Some(param) = Some(addr)
+            .filter(|addr| !origins.counts_from_table(addr))
+            .and_then(|addr| base_register(addr, pointer))
             .and_then(|base| origin.get(&base).copied())
             .or_else(|| origins.slot_origin(addr))
         else {
@@ -1123,7 +1122,7 @@ fn parameter_types(
     origins.visit(blocks, &entry, &mut |_, _, stmt, origin| {
         if let StmtKind::Store { addr, .. } = &stmt.kind
             && let Some(target) =
-                base_origin(addr, origin, pointer).or_else(|| origins.slot_origin(addr))
+                base_origin(addr, origin, &origins).or_else(|| origins.slot_origin(addr))
         {
             stored.insert(target);
         }
@@ -1406,16 +1405,13 @@ fn register_inputs(
 ) -> RegisterInputs {
     // AArch64's indirect result register is no argument, but whether the
     // body reads it says whether the function returns through memory.
-    let indirect = match isa {
-        Isa::AArch64 => Some(8),
-        Isa::X86_64 if go => Some(GO_CLOSURE_REGISTER),
-        _ => None,
-    };
+    let indirect = (isa == Isa::AArch64).then_some(8);
     let universe: Registers = arguments
         .iter()
         .chain(float_arguments)
         .copied()
         .chain(indirect)
+        .chain(convention.closure())
         .collect();
 
     let returns_argument = !results_take_first_arguments(convention)
@@ -1913,6 +1909,7 @@ fn handed_on(
             .filter(|(register, _)| !definitions.contains_key(register))
             .map(|(register, param)| (*register, *param))
             .collect(),
+        tables: address_registers(blocks, &entry, vlk_arch::arch::pointer_bytes(isa)),
         entry,
         slots: FxHashMap::default(),
         definitions,
@@ -2068,6 +2065,42 @@ fn lost_twice<K: Clone + Eq + std::hash::Hash>(
     lost.get(key) == Some(&true)
 }
 
+/// The registers that hold nothing but the address of a datum, or a number of bytes past it,
+/// and no argument on entry.
+fn address_registers(blocks: &[Block], entry: &FxHashMap<u16, u16>, pointer: u8) -> FxHashSet<u16> {
+    let mut held: FxHashMap<u16, (bool, bool)> = FxHashMap::default();
+    for stmt in blocks.iter().flat_map(|block| &block.stmts) {
+        let value = match &stmt.kind {
+            StmtKind::Assign { value, .. } => Some(value),
+            _ => None,
+        };
+        let address = value.is_some_and(Expr::is_address);
+        vlk_ir::ir::visit::for_each_write(stmt, |register| {
+            let moved = value.is_some_and(|value| moved_register(value, pointer) == Some(register));
+            let (set, only) = held.entry(register).or_insert((false, true));
+            *set |= address;
+            *only &= address || moved;
+        });
+    }
+    held.into_iter()
+        .filter(|(register, (set, only))| *set && *only && !entry.contains_key(register))
+        .map(|(register, _)| register)
+        .collect()
+}
+
+/// The register `expr` gives plus a number.
+fn moved_register(expr: &Expr, pointer: u8) -> Option<u16> {
+    match unwrapped(expr, pointer) {
+        Expr::Bin {
+            op: vlk_ir::ir::BinOp::Add | vlk_ir::ir::BinOp::Sub,
+            lhs,
+            rhs,
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(..)) => register_of(lhs),
+        _ => None,
+    }
+}
+
 struct Origins {
     sp: u16,
     /// The bytes of a pointer.
@@ -2075,6 +2108,8 @@ struct Origins {
     entry: FxHashMap<u16, u16>,
     global: FxHashMap<u16, u16>,
     slots: FxHashMap<Expr, Option<u16>>,
+    /// The registers that only ever hold the address of a datum.
+    tables: FxHashSet<u16>,
     /// How often each register is written; a call counts twice.
     definitions: FxHashMap<u16, usize>,
     /// Only copies of an argument hold it, not values offset from it.
@@ -2245,6 +2280,23 @@ impl Origins {
         }
     }
 
+    /// Whether `expr` adds to the address of a datum a register holds, which makes what it
+    /// adds an index.
+    fn counts_from_table(&self, expr: &Expr) -> bool {
+        match unwrapped(expr, self.pointer) {
+            Expr::Bin {
+                op: vlk_ir::ir::BinOp::Add,
+                lhs,
+                rhs,
+                ..
+            } => [lhs, rhs].into_iter().any(|side| {
+                register_of(side).is_some_and(|register| self.tables.contains(&register))
+                    || self.counts_from_table(side)
+            }),
+            _ => false,
+        }
+    }
+
     /// The argument a frame slot holds only, read whole by `expr` plus
     /// constant offsets.
     fn slot_origin(&self, expr: &Expr) -> Option<u16> {
@@ -2255,7 +2307,9 @@ impl Origins {
                 lhs,
                 rhs,
                 ..
-            } if matches!(rhs.as_ref(), Expr::Const(..)) => self.slot_origin(lhs),
+            } if matches!(rhs.as_ref(), Expr::Const(..)) && !rhs.is_address() => {
+                self.slot_origin(lhs)
+            }
             _ => None,
         }
     }
@@ -2301,7 +2355,7 @@ impl Origins {
                 let source = match value {
                     Expr::Load { .. } => self.held_in_slot(value),
                     _ if self.exact => copy_origin(value, origin),
-                    _ => base_origin(value, origin, self.pointer),
+                    _ => base_origin(value, origin, self),
                 };
                 match source {
                     Some(source) => {
@@ -2391,11 +2445,12 @@ pub(super) fn unwrapped(expr: &Expr, pointer: u8) -> &Expr {
     }
 }
 
-fn base_origin(expr: &Expr, origin: &FxHashMap<u16, u16>, pointer: u8) -> Option<u16> {
-    match unwrapped(expr, pointer) {
-        Expr::Select { then, els, .. } => base_origin(then, origin, pointer)
-            .filter(|param| base_origin(els, origin, pointer) == Some(*param)),
-        expr => base_register(expr, pointer).and_then(|index| origin.get(&index).copied()),
+fn base_origin(expr: &Expr, origin: &FxHashMap<u16, u16>, origins: &Origins) -> Option<u16> {
+    match unwrapped(expr, origins.pointer) {
+        Expr::Select { then, els, .. } => base_origin(then, origin, origins)
+            .filter(|param| base_origin(els, origin, origins) == Some(*param)),
+        expr if origins.counts_from_table(expr) => None,
+        expr => base_register(expr, origins.pointer).and_then(|index| origin.get(&index).copied()),
     }
 }
 

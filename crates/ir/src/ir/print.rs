@@ -316,7 +316,7 @@ pub fn operation_name(op: Operation) -> String {
             if signed { "_s" } else { "_u" }
         ),
         Operation::QuadAdd { high } => {
-            format!("fadd.q_{}", if high { "high" } else { "low" })
+            format!("fadd_q_{}", if high { "high" } else { "low" })
         }
         Operation::Aes { round, high } => format!(
             "{}_{}",

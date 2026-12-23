@@ -1131,7 +1131,7 @@ fn printed_rewrites_follow_the_pipeline_and_what_is_not_checked_shows() {
         recorded.skipped
     );
     assert!(recorded.skipped.contains_key(&(
-        vlk_analysis::passes::UNREPORTED,
+        observer::UNREPORTED,
         "rewritten to print outside a reported pass".to_owned()
     )));
 }
@@ -1709,9 +1709,8 @@ fn the_check_digest_covers_the_code_the_check_runs() {
                 );
             }
             // A module path of the analysis crate names the file it is defined
-            // in; the hook the passes report through, the callee facts and
-            // frame objects they hand over and the site of unreported rewrites are what
-            // the check is given, not code it runs.
+            // in; the observer of the passes and the callee facts, rewrites and frame
+            // objects they hand over are what the check is given, not code it runs.
             for (at, _) in line.match_indices("vlk_analysis::") {
                 let path: Vec<&str> = line[at + "vlk_analysis::".len()..]
                     .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'))
@@ -1721,11 +1720,8 @@ fn the_check_digest_covers_the_code_the_check_runs() {
                     .collect();
                 if matches!(
                     path[..],
-                    [
-                        "passes",
-                        "VALIDATION" | "Validation" | "Callees" | "UNREPORTED",
-                        ..
-                    ] | ["passes", "frame_objects", "FrameObjects"]
+                    ["passes", "OBSERVER" | "Observer" | "Callees" | "Step", ..]
+                        | ["passes", "frame_objects", "FrameObjects"]
                 ) {
                     continue;
                 }

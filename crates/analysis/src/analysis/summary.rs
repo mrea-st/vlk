@@ -1852,12 +1852,10 @@ fn taken(
     }
     // The assembly of Go's runtime takes an argument where a closure has its variables, a
     // parameter before those on the stack.
-    if image.go_code(addr)
-        && let Some(closure) = signature
-            .params
-            .iter()
-            .find(|param| param.index == signature::GO_CLOSURE_REGISTER)
-        && image.isa == vlk_base::target::Isa::X86_64
+    if let Some(closure) = signature
+        .params
+        .iter()
+        .find(|param| convention.closure() == Some(param.index))
     {
         let on_stack = |value: &ValueAbi| {
             matches!(&value.passing, Passing::Direct(pieces)

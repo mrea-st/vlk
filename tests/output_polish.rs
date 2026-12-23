@@ -184,7 +184,7 @@ fn go_results_types_and_returned_strings_read_by_name() {
             // The error it returns is the table and the value; the count
             // comes from a caller that hands both on to another function.
             code.contains(&format!(
-                "return (struct vlk_results2){{ (uintptr_t)(&{table}), "
+                "return (struct vlk_results2){{ (uintptr_t)&{table}, "
             )) && code.contains(&format!("extern uint8_t {table};")),
             "{fixture}: {code}"
         );

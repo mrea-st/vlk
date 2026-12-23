@@ -588,3 +588,35 @@ fn a_value_left_in_r9_over_a_call_is_the_callers_own_except_on_apple() {
         assert_eq!(code.contains("undefined"), !kept, "{target}:\n{code}");
     }
 }
+
+/// iOS starts a 64-bit value at any register and passes floats in general registers;
+/// the watch does neither.
+#[test]
+fn values_declared_in_apples_code_are_read_where_they_are_passed() {
+    let source = "
+        long long second(int a, long long b) { return b + a; }
+        double scaled(int a, double b) { return b * a; }
+        long long split(int a, int b, int c, long long d) { return d - c; }
+        long long stacked(int a, int b, int c, int d, int e, long long f) { return f + e; }
+        float sum(float a, float b) { return a + b; }
+    ";
+    for target in ["armv7-apple-ios7", "armv7k-apple-watchos4"] {
+        let target_flag = format!("--target={target}");
+        let Some(object) = common::compiler::object_file(
+            &format!("arm32-{target}"),
+            &[target_flag.as_str(), "-O2", "-g"],
+            source,
+        ) else {
+            continue;
+        };
+        let mut binary = Binary::open(&object).unwrap();
+        for name in ["second", "scaled", "split", "stacked", "sum"] {
+            let address = binary.find(&format!("_{name}")).unwrap().addr;
+            let code = binary.decompile(address, None).unwrap();
+            assert!(
+                !code.contains("on entry") && !code.contains("vlk_entry_stack_pointer"),
+                "{target}:\n{code}"
+            );
+        }
+    }
+}

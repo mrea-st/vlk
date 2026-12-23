@@ -15,6 +15,7 @@ mod constants;
 mod integer;
 mod narrow;
 pub mod objects;
+mod observer;
 pub mod product;
 
 use vlk_ir::ir::{BinOp, Cond, Expr, ExtendedOp, FunctionIr, Operation, Stmt, StmtKind};
@@ -383,12 +384,7 @@ pub fn collect() -> Recorded {
 }
 
 fn install() {
-    let _ = vlk_analysis::passes::VALIDATION.set(vlk_analysis::passes::Validation {
-        enabled,
-        changed,
-        applied,
-        placed,
-    });
+    let _ = vlk_analysis::passes::OBSERVER.set(&observer::Observer);
 }
 
 pub(crate) fn enabled() -> bool {
@@ -959,7 +955,7 @@ fn record(
         (before, ir)
     };
     let (meaning, after_meaning) = (Meaning::of(&original), Meaning::of(ir));
-    let unmodeled = (site == vlk_analysis::passes::UNREPORTED)
+    let unmodeled = (site == observer::UNREPORTED)
         .then_some("rewritten to print outside a reported pass")
         .or_else(|| meaning.unmodeled(&after_meaning));
     let before = &original.blocks;

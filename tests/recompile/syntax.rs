@@ -868,7 +868,7 @@ fn exception_values_have_explicit_bindings() {
     assert!(code.contains("vlk_exception_selector()"), "{code}");
     run_printed(
         &code,
-        "uint64_t vlk_exception_value(void) { return 71; } uint64_t vlk_exception_selector(void) { return 2; }",
+        "void *vlk_exception_value(void) { return (void *)71; } uint64_t vlk_exception_selector(void) { return 2; }",
         "return exception_values() != 73;",
     );
     let ir = synthetic_ir(
@@ -887,7 +887,7 @@ fn exception_values_have_explicit_bindings() {
     );
     run_printed(
         &code,
-        "uint64_t vlk_exception_value(void) { return 0x1234; }",
+        "void *vlk_exception_value(void) { return (void *)0x1234; }",
         "return (uintptr_t)exception_pointer() != 0x1234;",
     );
 }

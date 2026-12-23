@@ -269,9 +269,10 @@ fn vector_cases(case: &mut impl FnMut(&str)) {
         vector(&format!("{name} 4, 2, 3"));
         vector(&format!("{name} 4, 3, 2"));
     }
-    for name in ["vrlwmi", "vrldmi"] {
-        vector(&format!("vxor 4, 2, 3\n{name} 4, 2, 3"));
-    }
+    vector("vxor 4, 2, 3\nvrlwmi 4, 2, 3");
+    // The emulator clears the bits of the target that vrldmi keeps, so that they are zeros
+    // here; the test of the lifter has others.
+    vector("vxor 4, 4, 4\nvrldmi 4, 2, 3");
     for name in ["xvmadd", "xvmsub", "xvnmadd", "xvnmsub"] {
         for form in ["a", "m"] {
             vector(&format!("xxlxor 36, 34, 35\n{name}{form}dp 36, 34, 35"));

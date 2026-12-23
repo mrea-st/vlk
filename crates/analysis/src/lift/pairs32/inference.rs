@@ -581,6 +581,7 @@ struct Evidence {
     function: u64,
     isa: Isa,
     convention: Convention,
+    float_abi: vlk_base::target::FloatAbi,
     high_first: bool,
     used: u64,
     reads: u64,
@@ -722,7 +723,7 @@ impl Evidence {
             } else {
                 low.inputs & (high.inputs >> 1) & !(low.inputs >> 1)
             };
-            let proven = pairs & super::pair_starts(self.isa, self.convention);
+            let proven = pairs & super::pair_starts(self.isa, self.convention, self.float_abi);
             self.pairs |= proven;
             return proven;
         }
@@ -1384,7 +1385,7 @@ impl Evidence {
         } else {
             (low, high)
         };
-        let starts = super::pair_starts(self.isa, self.convention);
+        let starts = super::pair_starts(self.isa, self.convention, self.float_abi);
         low.low_of.is_some() && low.low_of == high.high_of
             || low
                 .call
@@ -2011,6 +2012,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         function: address,
         isa: image.isa,
         convention,
+        float_abi: image.float_abi,
         high_first: super::high_first(image),
         used: 0,
         reads: 0,
@@ -2459,7 +2461,8 @@ fn word_params(evidence: &Evidence, words: u32, first: u32) -> Vec<CType> {
             index += u32::from(precision.bits()) / 32;
             continue;
         }
-        if super::pair_starts(evidence.isa, evidence.convention) >> index & 1 == 0
+        if super::pair_starts(evidence.isa, evidence.convention, evidence.float_abi) >> index & 1
+            == 0
             && evidence.reads & (1 << index) == 0
             && (evidence.pairs & (1 << (index + 1)) != 0
                 || evidence.stack_floats.get(&(index + 1)) == Some(&Precision::Double))

@@ -21,12 +21,23 @@ pub(super) fn mips_wide_registers(file: &ObjFile<'_>) -> bool {
                 || matches!(mips_recorded(file), Some(FP_64 | FP_64A)))
 }
 
-/// The float ABI an ELF file records: RISC-V in its header flags, ARM in
+/// The float ABI of a file. An ELF file records it: RISC-V in its header flags, ARM in
 /// its header flags or build attributes, MIPS in its ABI flags or GNU
 /// attributes, `PowerPC` in its GNU attributes. Where MIPS or `PowerPC`
 /// records none, a file that calls the helpers doing float arithmetic in
-/// software has no float registers to pass floats in.
+/// software has no float registers to pass floats in. Of Apple's 32-bit ARM code that
+/// for the watch alone passes floats in registers.
 pub(super) fn of(file: &ObjFile<'_>) -> FloatAbi {
+    if let ObjFile::MachO32(macho) = file
+        && file.architecture() == object::Architecture::Arm
+    {
+        let subtype = macho.macho_header().cpusubtype.get(macho.endian()).id();
+        return if subtype == object::macho::CPU_SUBTYPE_ARM_V7K {
+            FloatAbi::Double
+        } else {
+            FloatAbi::Soft
+        };
+    }
     let object::FileFlags::Elf { e_flags, .. } = file.flags() else {
         return FloatAbi::Double;
     };

@@ -94,6 +94,7 @@ fn evidence() -> Evidence {
         function: 0,
         isa: Isa::I386,
         convention: Convention::Cdecl,
+        float_abi: vlk_base::target::FloatAbi::Double,
         high_first: false,
         used: 0,
         reads: 0,
@@ -802,7 +803,11 @@ fn a_double_in_general_registers_is_returned_in_both_words() {
     ] {
         let program = program_of(isa, FloatAbi::Soft, words, names);
         let ret = declaration(&program, 0, 2).and_then(|declaration| declaration.ret);
-        assert_eq!(ret, Some(CType::U64), "{isa:?} {words:x?}");
+        assert_eq!(
+            ret,
+            Some(CType::Named("double".into())),
+            "{isa:?} {words:x?}"
+        );
     }
 }
 

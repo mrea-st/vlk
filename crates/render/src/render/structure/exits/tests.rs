@@ -597,7 +597,7 @@ fn conditional_jump_inlines_a_closed_return_tree() {
 }
 
 #[test]
-fn return_tree_with_an_internal_label_is_not_copied() {
+fn return_tree_with_an_internal_label_is_copied_without_it() {
     let mut nodes = vec![
         Node::Stmt(Stmt::branch(10)),
         Node::Label(10),
@@ -613,13 +613,14 @@ fn return_tree_with_an_internal_label_is_not_copied() {
         Node::Stmt(Stmt::ret(Expr::number(1))),
     ];
     inline_tails(&mut nodes);
-    assert!(matches!(
-        nodes[0],
-        Node::Stmt(Stmt {
-            kind: StmtKind::Br { .. },
-            ..
-        })
-    ));
+    assert!(matches!(nodes[0], Node::If { .. }), "{nodes:#?}");
+    let mut labels = Vec::new();
+    crate::render::structure::node::for_each(&nodes, &mut |node| {
+        if let Node::Label(label) = node {
+            labels.push(*label);
+        }
+    });
+    assert_eq!(labels, [10, 20]);
 }
 
 #[test]

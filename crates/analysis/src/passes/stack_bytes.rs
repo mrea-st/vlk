@@ -216,6 +216,7 @@ fn prepare_inner(ir: &mut FunctionIr, entry: Entry) -> Option<Option<Incoming>> 
         accesses: BTreeSet::new(),
     };
     let mut crossing = false;
+    let mut handed_on = false;
     let mut block_accesses = Vec::new();
     let variable_registers = &ir.variable_registers;
     let mut blocks = Vec::new();
@@ -250,7 +251,14 @@ fn prepare_inner(ir: &mut FunctionIr, entry: Entry) -> Option<Option<Incoming>> 
                     StmtKind::Store {
                         addr, value, width, ..
                     } => {
-                        rewrite_value(value, &state, area, &mut plan, &mut accesses)?;
+                        if state.stack(addr).is_some_and(|offset| offset < start)
+                            && let Some(address) = argument_address(value, &state, area, &plan)
+                        {
+                            *value = address;
+                            handed_on = true;
+                        } else {
+                            rewrite_value(value, &state, area, &mut plan, &mut accesses)?;
+                        }
                         if let Some(offset) =
                             rewrite_address(addr, *width, &state, area, &mut plan, &mut accesses)?
                         {
@@ -259,6 +267,16 @@ fn prepare_inner(ir: &mut FunctionIr, entry: Entry) -> Option<Option<Incoming>> 
                     }
                     StmtKind::Call(Call { args: None, .. }) => return None,
                     StmtKind::Unsupported { .. } | StmtKind::BrIndirect { .. } => return None,
+                    StmtKind::Call(_) => {
+                        for value in stmt.operands_mut() {
+                            if let Some(address) = argument_address(value, &state, area, &plan) {
+                                *value = address;
+                                handed_on = true;
+                            } else {
+                                rewrite_value(value, &state, area, &mut plan, &mut accesses)?;
+                            }
+                        }
+                    }
                     _ => {
                         for value in stmt.operands_mut() {
                             rewrite_value(value, &state, area, &mut plan, &mut accesses)?;
@@ -285,7 +303,8 @@ fn prepare_inner(ir: &mut FunctionIr, entry: Entry) -> Option<Option<Incoming>> 
     }
     validate_initialized_reads(ir, &block_accesses, &bytes)?;
     if !crossing {
-        if plan.accesses.is_empty()
+        if handed_on
+            || plan.accesses.is_empty()
             || plan.accesses.iter().any(|&(offset, width)| {
                 !plan
                     .parameters
@@ -311,9 +330,11 @@ fn prepare_inner(ir: &mut FunctionIr, entry: Entry) -> Option<Option<Incoming>> 
             && parameter.offset < offset + usize::from(width)
     };
     let alone = |parameter: &Parameter| {
-        accesses.iter().all(|&(offset, width)| {
-            parameter.holds(offset, width) || !overlaps(parameter, offset, width)
-        })
+        // Whoever has the address of one argument may reach the others by it.
+        !handed_on
+            && accesses.iter().all(|&(offset, width)| {
+                parameter.holds(offset, width) || !overlaps(parameter, offset, width)
+            })
     };
     let (apart, parameters): (Vec<_>, Vec<_>) =
         plan.parameters.iter().copied().partition(|parameter| {
@@ -381,6 +402,16 @@ fn restore_frame(expr: &mut Expr, register: u16, area: Area, wanted: &dyn Fn(i64
     if wanted(offset) {
         *expr = address(area.sp, area.start + offset);
     }
+}
+
+/// The place in the array of the stack parameter whose address `value` is.
+fn argument_address(value: &Expr, state: &State, area: Area, plan: &Incoming) -> Option<Expr> {
+    let offset = origin(value, state)??.checked_sub(area.start)?;
+    let offset = usize::try_from(offset).ok()?;
+    plan.parameters
+        .iter()
+        .any(|parameter| parameter.holds(offset, 1))
+        .then(|| plan.address(offset))
 }
 
 fn rewrite_value(

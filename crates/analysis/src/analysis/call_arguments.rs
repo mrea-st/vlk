@@ -6,7 +6,9 @@ use vlk_types::types::abi::LayoutKind;
 use vlk_types::types::{CType, CallKind, Convention, Registers};
 
 use super::abi;
+use super::import_arguments::{AtPointerCall, at_pointer_calls};
 
+mod closure;
 mod stacked;
 
 pub(crate) use stacked::place_stacked;
@@ -212,9 +214,8 @@ pub(super) struct Consumed {
     writes: FxHashSet<(u64, u16)>,
     /// What each call that does not tell passes on the stack, by its address.
     stacked: FxHashMap<u64, stacked::Passed>,
-    /// How many argument registers hold what the function was entered with at each call
-    /// through a pointer, by its address.
-    untouched: FxHashMap<u64, usize>,
+    /// What the argument registers hold at each call through a pointer, by its address.
+    at_pointer_calls: FxHashMap<u64, AtPointerCall>,
     /// Whether anything read what the block of a call wrote for it to an argument
     /// register, by the address of the call and the register.
     set: FxHashMap<(u64, u16), bool>,
@@ -229,6 +230,9 @@ pub(super) fn consumed_writes(
     ir: &mut FunctionIr,
     program: Option<&crate::analysis::Program>,
 ) -> Consumed {
+    closure::pass(ir, |stmt| {
+        program.is_some_and(|program| crate::lift::called(program.image(), stmt).is_some())
+    });
     let stacked = stacked::decide(ir, program);
     let mut consumed = FxHashSet::default();
     let mut set = FxHashMap::default();
@@ -282,8 +286,8 @@ pub(super) fn consumed_writes(
         writes: consumed,
         stacked,
         set,
-        untouched: program.map_or_else(FxHashMap::default, |program| {
-            super::import_arguments::untouched_at_pointer_calls(program.image(), ir)
+        at_pointer_calls: program.map_or_else(FxHashMap::default, |program| {
+            at_pointer_calls(program.image(), ir)
         }),
         result_addresses: program
             .map_or_else(FxHashMap::default, |program| result_addresses(program, ir)),
@@ -343,9 +347,7 @@ pub(super) fn set_up_arguments(
     // before its own.
     let left = constants_left(&ir.blocks);
     let entering = vlk_ir::ir::cfg::Cfg::normal(&ir.blocks).predecessors;
-    let untouched = image.map_or_else(FxHashMap::default, |image| {
-        super::import_arguments::untouched_at_pointer_calls(image, ir)
-    });
+    let now = image.map_or_else(FxHashMap::default, |image| at_pointer_calls(image, ir));
     let parameters: FxHashSet<u16> = ir
         .params
         .iter()
@@ -381,6 +383,8 @@ pub(super) fn set_up_arguments(
         // Whether the block wrote a register since the previous call only
         // for a later statement to read.
         let mut used = false;
+        // The registers written since the previous call that a load took its address from.
+        let mut addressed: FxHashSet<u16> = FxHashSet::default();
         for stmt in &mut block.stmts {
             let (stacked, certain) = match (&stmt.kind, stmt.at) {
                 (StmtKind::Call(call), Some(at)) => {
@@ -440,6 +444,7 @@ pub(super) fn set_up_arguments(
                         kind,
                         convention,
                         args,
+                        closure,
                         through,
                         undecided,
                         ..
@@ -453,8 +458,12 @@ pub(super) fn set_up_arguments(
                 for read in reads {
                     written.remove(&read);
                 }
+                addressed.extend(written.iter().copied().filter(|register| {
+                    vlk_ir::ir::visit::statement_reads_register(stmt, *register)
+                }));
                 let at = stmt.at;
                 for register in vlk_ir::ir::visit::statement_writes(stmt) {
+                    addressed.remove(&register);
                     if at.is_some_and(|at| consumed.writes.contains(&(at, register))) {
                         used = true;
                     } else {
@@ -513,10 +522,25 @@ pub(super) fn set_up_arguments(
                 CType::Function { params, .. } => Some(params.len()),
                 _ => None,
             });
-            let set = registers
-                .iter()
-                .rposition(|register| written.contains(register))
-                .map(|last| last + 1);
+            let last = |among: &[u16], shows: &dyn Fn(&u16) -> bool| {
+                let last = among
+                    .iter()
+                    .rposition(|register| shows(register) && written.contains(register));
+                last.map(|last| last + 1)
+            };
+            let set = last(registers, &|_| true);
+            // Every path to a call sets its arguments: none lies after a register that a
+            // call left changed, unless the code sets it for nothing but the call.
+            let known = at
+                .and_then(|at| consumed.at_pointer_calls.get(&at))
+                .map_or(registers.len(), |call| call.known.min(registers.len()));
+            let only_set = last(registers, &|register| !addressed.contains(register));
+            let cut = set > Some(known) && only_set <= Some(known);
+            let set = if cut {
+                last(&registers[..known], &|_| true)
+            } else {
+                set
+            };
             // A tail call that sets no argument passes on every argument of
             // its caller, the variadic ones too.
             let fixed = Some(fixed)
@@ -544,7 +568,7 @@ pub(super) fn set_up_arguments(
                     (Some(Vec::new()), true)
                 }
             {
-                *undecided |= !sure;
+                *undecided |= !sure || cut;
                 *args = Some(
                     registers[..count]
                         .iter()
@@ -558,22 +582,22 @@ pub(super) fn set_up_arguments(
             // Nothing shows an argument, and the callee may take what is still in place:
             // the known parameters of the function are passed on.
             if args.is_none()
-                && let Some(count) = at.as_ref().and_then(|at| untouched.get(at))
+                && let Some(count) = at.and_then(|at| now.get(&at)?.untouched)
             {
                 // How many are in place was counted in the registers of this function.
-                let in_place = if *convention == own { *count } else { 0 };
+                let in_place = if *convention == own { count } else { 0 };
                 let last = registers[..in_place]
                     .iter()
                     .rposition(|register| parameters.contains(register));
                 // The last parameter is read as where the call goes, not passed to it,
                 // unless the code put it back in its register for nothing else.
-                let entered = at.as_ref().and_then(|at| consumed.untouched.get(at));
+                let entered = at.and_then(|at| consumed.at_pointer_calls.get(&at)?.untouched);
                 let set = last
                     .zip(*at)
                     .and_then(|(last, at)| consumed.set.get(&(at, registers[last])));
                 let called = last.filter(|last| {
                     holder == Some(registers[*last])
-                        && (entered.is_some_and(|entered| last < entered) || set == Some(&true))
+                        && (entered.is_some_and(|entered| *last < entered) || set == Some(&true))
                 });
                 let last = match called {
                     Some(called) => registers[..called]
@@ -603,6 +627,16 @@ pub(super) fn set_up_arguments(
             {
                 *args = Some(Vec::new());
             }
+            if let Some(closure) = closure.take() {
+                *undecided |= args.is_none();
+                let args = args.get_or_insert_default();
+                let floats = convention.float_arguments();
+                let in_registers = args.iter().take_while(|arg| {
+                    matches!(arg, Expr::Reg { index, .. }
+                        if registers.contains(index) || floats.contains(index))
+                });
+                args.insert(in_registers.count(), closure);
+            }
             if !in_memory.is_empty() {
                 *undecided |= !certain;
                 args.get_or_insert_default().extend(in_memory);
@@ -612,6 +646,7 @@ pub(super) fn set_up_arguments(
             }
             used = false;
             written.clear();
+            addressed.clear();
             for register in &writes {
                 entry_values.remove(register);
             }

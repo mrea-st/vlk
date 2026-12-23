@@ -1048,11 +1048,18 @@ fn with_shared_lines_made_again(ir: &FunctionIr, done: &mut FxHashSet<u64>) -> O
         }
         let mut ways: Vec<Vec<usize>> = ways.into_values().collect();
         let again = lines.map(|lines| lines * (ways.len() - 1));
-        // Where the lines go on to a short end, those that pass them by can have that instead.
-        let end = goes_on.filter(|_| passed.is_some()).filter(|end| {
+        // Where the lines go on to a short end, all others that come there can have that instead.
+        // Cases break out to the lines then; tests would nest around them.
+        let parts = matches!(
+            ir.blocks[above].stmts.last().map(|stmt| &stmt.kind),
+            Some(StmtKind::Switch { .. })
+        );
+        let end = goes_on.filter(|_| parts && passed.is_some()).filter(|end| {
             let lines =
                 super::exits::leaving_lines(&ir.blocks, &graph.index, ir.blocks[*end].start);
-            lines.is_some_and(|lines| again.is_some_and(|again| lines * passing.len() < again))
+            passing.len() + 1 == graph.predecessors[*end].len()
+                && lines
+                    .is_some_and(|lines| again.is_some_and(|again| lines * passing.len() < again))
                 && passing
                     .iter()
                     .all(|way| loops.left(*way, *end).next().is_none())
@@ -1067,7 +1074,6 @@ fn with_shared_lines_made_again(ir: &FunctionIr, done: &mut FxHashSet<u64>) -> O
             later.extend(goes_on);
         }
         if !later.contains(&shared) {
-            done.insert(ir.blocks[shared].start);
             let onward = |start: usize| -> Vec<usize> {
                 let next = |block: &usize| match graph.successors[*block].as_slice() {
                     [next] => Some(*next),
@@ -1079,6 +1085,7 @@ fn with_shared_lines_made_again(ir: &FunctionIr, done: &mut FxHashSet<u64>) -> O
                 copied.extend(passing.into_iter().map(|way| (onward(end), vec![way])));
                 continue;
             }
+            done.insert(ir.blocks[shared].start);
             if repeats {
                 // The block before runs on into the lines.
                 let stays = ways
@@ -1172,14 +1179,15 @@ fn giving_the_result(
             _ => None,
         }
     };
-    let gives = |from: &usize| {
-        loops.left(*from, shared).next().is_none()
-            && std::iter::successors(Some(*from), before_jump)
-                .any(|block| ir.blocks[block].stmts.iter().any(sets))
+    let setting = |from: &usize| {
+        std::iter::successors(Some(*from), before_jump)
+            .find(|block| ir.blocks[*block].stmts.iter().any(sets))
+            .filter(|block| loops.left(*block, shared).next().is_none())
     };
-    let mut giving: Vec<usize> = from.iter().copied().filter(gives).collect();
+    let mut giving: Vec<usize> = from.to_vec();
+    giving.retain(|from| setting(from).is_some());
     if giving.len() < from.len() {
-        giving.retain(|from| graph.successors[*from].len() == 1);
+        giving.retain(|from| setting(from).is_some_and(|block| graph.successors[block].len() == 1));
     }
     giving
 }

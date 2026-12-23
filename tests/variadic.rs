@@ -806,6 +806,71 @@ const POINTER_TARGETS: [&str; 9] = [
     "thumbv7-unknown-linux-gnueabi",
 ];
 
+/// Optimized, with each argument read on its own.
+const SCALAR: [&str; 3] = ["-O2", "-fno-vectorize", "-fno-slp-vectorize"];
+
+/// A loop that reads several arguments of a list at once goes through the list, a pointer
+/// in the Windows conventions, and sums what the source does.
+#[test]
+fn vectorized_pointer_lists_recompile() {
+    // The code runs with a list that is a pointer: that of the host, or of the Windows
+    // convention on x86-64.
+    let pointer_list = if cfg!(target_arch = "x86_64") {
+        "#include <stdarg.h>
+#undef va_start
+#undef va_end
+#define va_list __builtin_ms_va_list
+#define va_start(list, last) __builtin_ms_va_start(list, last)
+#define va_end(list) __builtin_ms_va_end(list)
+#define sum __attribute__((ms_abi)) sum
+"
+    } else if cfg!(target_vendor = "apple") {
+        ""
+    } else {
+        return;
+    };
+    let arguments: Vec<String> = (1..=40i64)
+        .map(|at| format!("{}LL", if at % 2 == 0 { -at } else { at }))
+        .collect();
+    for target in ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"] {
+        for list in [&INTEGERS, &WIDE] {
+            let source = list.source();
+            let target_flag = format!("--target={target}");
+            let flags = [target_flag.as_str(), "-O2", "-g"];
+            let Some(mut binary) = common::compiler::object("vectorized-list", &flags, &source)
+            else {
+                continue;
+            };
+            let address = binary
+                .find("sum")
+                .expect("the function of the fixture")
+                .addr;
+            let code = binary.decompile(address, None).expect("decompiled");
+            for text in ["va_start(", "va_end("] {
+                assert!(code.contains(text), "{target}: {code}");
+            }
+            assert!(
+                !code.contains("vlk_entry_stack_pointer"),
+                "{target}: {code}"
+            );
+            let given: Vec<String> = arguments
+                .iter()
+                .map(|argument| format!("({}){argument}", list.element))
+                .collect();
+            let given = given.join(", ");
+            common::compiler::run_c(
+                "vectorized-list",
+                &format!(
+                    "#include <stdint.h>\n#include <stdbool.h>\n{pointer_list}{code}\n#undef sum\n\
+                     #define sum expected\n{source}#undef sum\n\
+                     int main(void) {{\nfor (int count = -1; count <= 40; ++count)\n\
+                     if (sum(count, {given}) != expected(count, {given})) return 1;\nreturn 0;\n}}\n"
+                ),
+            );
+        }
+    }
+}
+
 #[test]
 fn pointer_lists_recompile() {
     let doubles = List {
@@ -832,14 +897,14 @@ fn pointer_lists_recompile() {
         } else {
             // Optimized, the list is walked with a pointer the loop keeps,
             // which becomes a count of the arguments taken.
-            INTEGERS.recompiles(target, &["-O2"]);
+            INTEGERS.recompiles(target, &SCALAR);
             doubles.recompiles(target, &["-O0"]);
         }
         if target.contains("64") {
             // A 64-bit machine takes each double and long long from one slot,
             // also in an optimized loop.
             WIDE.recompiles(target, &["-O0"]);
-            WIDE.recompiles(target, &["-O2"]);
+            WIDE.recompiles(target, &SCALAR);
             doubles.recompiles(target, &["-O2"]);
         } else {
             wide_pairs_keep_their_accesses(target);

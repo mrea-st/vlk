@@ -32,6 +32,14 @@ pub(crate) fn apply_width_types(
         .collect();
     let mut evidence = SignEvidence::of(ir);
     evidence.follow_names(ir);
+    for param in &mut ir.stack_params {
+        let bytes = param.size as u8;
+        if param.ty == CType::int(bytes, false)
+            && evidence.signed_slots.contains(&(param.offset, bytes))
+        {
+            param.ty = CType::int(bytes, true);
+        }
+    }
     // Without an unsigned operation on it, an integer is most likely signed,
     // as C's `int` and `long` are.
     let signed: Vec<bool> = ir
@@ -86,7 +94,9 @@ pub(crate) fn apply_width_types(
             returned.walk_demanded(value, mask(bits));
             // An unsigned operation on one term of a sum tells less of the sum than a
             // signed parameter among its terms.
-            unsigned |= returned.any_unsigned && !sums_signed(ir, value, &evidence);
+            unsigned |= returned.any_unsigned
+                && !sums_signed(ir, value, &evidence)
+                && !signed_operation(value, bits);
             // Widening a zero-extended constant must not turn it negative.
             unsigned |= matches!(value, vlk_ir::ir::Expr::Const(value, _) if *value > i32::MAX as u64
                 && *value <= u32::MAX as u64
@@ -121,6 +131,11 @@ pub(crate) struct SignEvidence {
     addresses: rustc_hash::FxHashSet<u16>,
     /// Registers compared unsigned with a constant.
     range_checked: rustc_hash::FxHashSet<u16>,
+    /// The offset and width of each load from the stack on entry that a signed operation reads.
+    signed_slots: rustc_hash::FxHashSet<(i64, u8)>,
+    stack_pointer: Option<u16>,
+    /// The convention holds an unsigned word sign-extended too.
+    words_extended: bool,
 }
 
 impl SignEvidence {
@@ -139,6 +154,9 @@ impl SignEvidence {
 
     fn collect(mut self, ir: &FunctionIr) -> Self {
         use vlk_ir::ir::StmtKind;
+        self.stack_pointer =
+            (!ir.stack_params.is_empty()).then(|| vlk_arch::arch::stack_pointer(ir.isa));
+        self.words_extended = extends_unsigned_words(ir.convention);
         let mut offsets = Vec::new();
         for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
             match &stmt.kind {
@@ -207,15 +225,20 @@ impl SignEvidence {
             if !signed && constant_offset(value).is_some() {
                 continue;
             }
-            let mut read = Vec::new();
-            computed_from(value, &mut read);
+            let mut terms = Vec::new();
+            computed_from(value, &mut terms);
+            if signed {
+                for term in &terms {
+                    self.note_signed_slots(term);
+                }
+            }
             let known = if signed {
                 &mut self.signed
             } else {
                 &mut self.unsigned
             };
             pending.extend(
-                read.into_iter()
+                registers(&terms)
                     .filter(|register| known.insert(*register))
                     .map(|register| (register, signed)),
             );
@@ -236,10 +259,28 @@ impl SignEvidence {
             }
         }
         if signed {
+            for operand in operands {
+                self.note_signed_slots(operand);
+            }
             self.signed.extend(read);
         } else {
             self.any_unsigned = true;
             self.unsigned.extend(read);
+        }
+    }
+
+    fn note_signed_slots(&mut self, value: &vlk_ir::ir::Expr) {
+        let Some(sp) = self.stack_pointer else {
+            return;
+        };
+        if let vlk_ir::ir::Expr::Load { addr, width, .. } = value {
+            // The sign of what is loaded tells nothing of the address.
+            self.signed_slots
+                .extend(vlk_ir::ir::memory::sp_offset(addr, sp).map(|offset| (offset, *width)));
+            return;
+        }
+        for child in vlk_ir::ir::visit::children(value) {
+            self.note_signed_slots(child);
         }
     }
 
@@ -372,6 +413,7 @@ impl SignEvidence {
                     _ => {}
                 }
             }
+            Expr::SignExtend { width: 4, .. } if self.words_extended => {}
             Expr::SignExtend { value, .. } => self.note(true, &[value]),
             _ => {}
         }
@@ -443,6 +485,41 @@ impl SignEvidence {
     }
 }
 
+/// Whether `convention` holds an unsigned word sign-extended in a register, as it holds a
+/// signed one: there an extension tells nothing of the sign.
+fn extends_unsigned_words(convention: vlk_types::types::Convention) -> bool {
+    convention
+        .argument_extension(&CType::U32)
+        .is_some_and(|extension| extension.signed)
+}
+
+/// Whether the low `bits` of `value` are what a signed operation gives, whatever its
+/// operands are computed with.
+fn signed_operation(value: &Expr, bits: u32) -> bool {
+    let value = match vlk_ir::ir::visit::untruncated(value) {
+        Expr::SignExtend { value, width } if u32::from(*width) * 8 == bits => {
+            vlk_ir::ir::visit::untruncated(value)
+        }
+        value => value,
+    };
+    match value {
+        Expr::Bin {
+            op: BinOp::DivS | BinOp::ModS,
+            ..
+        } => true,
+        // A shift of a wider value may only take the bits above out of it.
+        Expr::Bin {
+            op: BinOp::Sar,
+            lhs,
+            ..
+        } => match vlk_ir::ir::visit::untruncated(lhs) {
+            Expr::SignExtend { width, .. } => u32::from(*width) * 8 <= bits,
+            lhs => vlk_ir::ir::semantics::width(lhs) <= bits,
+        },
+        _ => false,
+    }
+}
+
 /// The registers `ir` reads and writes memory through, where an address has 32 bits.
 fn narrow_addresses(ir: &FunctionIr) -> rustc_hash::FxHashSet<u16> {
     if vlk_arch::arch::pointer_bytes(ir.isa) != 4 {
@@ -481,24 +558,31 @@ fn sums_signed(ir: &FunctionIr, value: &vlk_ir::ir::Expr, evidence: &SignEvidenc
     }
     let mut terms = Vec::new();
     computed_from(value, &mut terms);
-    ir.params
-        .iter()
-        .any(|param| terms.contains(&param.index) && evidence.signed.contains(&param.index))
+    registers(&terms).any(|register| {
+        evidence.signed.contains(&register) && ir.params.iter().any(|param| param.index == register)
+    })
 }
 
-/// The registers `expr` is a copy, a sum, a difference or a product of.
-fn computed_from(expr: &vlk_ir::ir::Expr, registers: &mut Vec<u16>) {
+fn registers(terms: &[&vlk_ir::ir::Expr]) -> impl Iterator<Item = u16> {
+    terms.iter().filter_map(|term| match term {
+        vlk_ir::ir::Expr::Reg { index, .. } => Some(*index),
+        _ => None,
+    })
+}
+
+/// The registers and loads `expr` is a copy, a sum, a difference or a product of.
+fn computed_from<'a>(expr: &'a vlk_ir::ir::Expr, terms: &mut Vec<&'a vlk_ir::ir::Expr>) {
     use vlk_ir::ir::{BinOp, Expr};
     match vlk_ir::ir::visit::untruncated(expr) {
-        Expr::Reg { index, .. } => registers.push(*index),
+        term @ (Expr::Reg { .. } | Expr::Load { .. }) => terms.push(term),
         Expr::Bin {
             op: BinOp::Add | BinOp::Sub | BinOp::Mul,
             lhs,
             rhs,
             ..
         } => {
-            computed_from(lhs, registers);
-            computed_from(rhs, registers);
+            computed_from(lhs, terms);
+            computed_from(rhs, terms);
         }
         // A product by a power of two.
         Expr::Bin {
@@ -506,7 +590,7 @@ fn computed_from(expr: &vlk_ir::ir::Expr, registers: &mut Vec<u16>) {
             lhs,
             rhs,
             ..
-        } if matches!(rhs.as_ref(), Expr::Const(..)) => computed_from(lhs, registers),
+        } if matches!(rhs.as_ref(), Expr::Const(..)) => computed_from(lhs, terms),
         _ => {}
     }
 }

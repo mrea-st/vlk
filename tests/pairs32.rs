@@ -563,9 +563,6 @@ int two_arrays(int i) {
                 );
                 code.push_str(&printed);
             }
-            if level == "-O0" || target.starts_with("i386") {
-                continue;
-            }
             code.push_str(
                 "int main(void) { for (int i = 0; i < 8; i++) { int is = i * 3 + 1; if (any_index(i) != is || i > 0 && next_index(i - 1) != is || previous_index(i + 1) != is || previous_element(i + 1) != is || beside_scalar(i + 1) != is + 100 || two_arrays(i + 1) != is + (i == 7 ? 100 : is) + 100 || masked_index(i + 8) != is || kept_index(i) != 2 * is) return i + 1; } return 0; }\n",
             );

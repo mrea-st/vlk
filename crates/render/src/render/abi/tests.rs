@@ -382,6 +382,30 @@ fn halves(big_endian: bool, op: vlk_ir::ir::BinOp) -> FunctionIr {
     ir
 }
 
+/// Members set one by one need no block of their own; a word they are taken from is named in one.
+#[test]
+fn only_a_returned_structure_that_names_a_word_opens_a_block() {
+    use vlk_ir::ir::BinOp::{Add, And, Or, Shl};
+    let argument = || Expr::reg(0, 32);
+    let low = Expr::bin(And, argument(), Expr::number(0xffff));
+    let high = Expr::bin(Shl, argument(), Expr::number(16));
+    for (value, block) in [
+        (Expr::bin(Or, low, high), false),
+        (Expr::bin(Add, argument(), Expr::number(1)), true),
+    ] {
+        let mut ir = halves(false, Add);
+        ir.blocks[0].stmts = vec![Stmt::ret(value)];
+        let signature = ir.declared_signature.as_mut().unwrap();
+        signature.ret = CType::Named("struct half".to_owned());
+        let mut result = self::value(4, 0, true);
+        result.alignment = 2;
+        signature.abi.as_mut().unwrap().result = Some(result);
+        let output = super::super::render(&ir, &[], &Symbols::default(), &[]);
+        assert!(output.contains("return result;"), "{output}");
+        assert_eq!(output.contains("\n    {\n"), block, "{output}");
+    }
+}
+
 #[test]
 fn a_word_holds_the_first_member_low_on_little_endian_and_high_on_big_endian() {
     use vlk_ir::ir::BinOp::{Add, Shr};

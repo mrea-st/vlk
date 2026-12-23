@@ -1,42 +1,55 @@
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::FrameAccess;
 use crate::passes::frame_slots::{Displacements, displacements, frame_slot};
+use vlk_base::target::Isa;
 use vlk_ir::ir::cfg::{self, Cfg, Place};
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
 
+/// The registers that hold an address in the frame, each with the declared object it is
+/// the start of or was computed from.
+type Pointers = FxHashMap<u16, Option<i64>>;
+
 /// An offset from an escaped frame pointer can cross any inferred slot boundary. One from
-/// where the debug information declares an array or structure stays in that.
-pub(super) fn offsets_frame_pointer(ir: &FunctionIr, sp: u16, frames: &Displacements) -> bool {
-    fn based(expr: &Expr, pointers: &FxHashSet<u16>) -> bool {
+/// where the debug information declares an array or structure, `declared` with its size,
+/// stays in that, unless its range is known to leave it. Also the declared objects offset so.
+pub(super) fn offsets_frame_pointer(
+    ir: &FunctionIr,
+    declared: &FxHashMap<i64, i64>,
+    sp: u16,
+    frames: &Displacements,
+) -> (bool, FxHashSet<i64>) {
+    fn based(expr: &Expr, pointers: &Pointers) -> Option<Option<i64>> {
         match expr {
-            Expr::Reg { index, .. } => pointers.contains(index),
+            Expr::Reg { index, .. } => pointers.get(index).copied(),
             Expr::Bin {
                 op: BinOp::Add | BinOp::Sub,
                 lhs,
                 rhs,
                 ..
-            } => based(lhs, pointers) || based(rhs, pointers),
+            } => based(lhs, pointers).or_else(|| based(rhs, pointers)),
             Expr::Bin {
                 op: BinOp::And,
                 lhs,
                 rhs,
                 ..
             } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) => based(lhs, pointers),
-            _ => false,
+            _ => None,
         }
     }
-    let declared = super::debug::aggregates(ir);
     let cfg = Cfg::of(ir);
     let mut analysis = cfg::analysis(
-        |pointers: &mut FxHashSet<u16>, at: Place, stmt| {
+        |pointers: &mut Pointers, at: Place, stmt| {
             let frame = frames[at.block].get(at.position).copied().flatten();
             let assigned = match &stmt.kind {
                 StmtKind::Assign { dest, value, .. } if dest.index != sp => {
-                    let slot = frame.and_then(|frame| frame_slot(value, frame, sp));
-                    let unbounded = slot.is_some_and(|at| at < 0 && !declared.contains(&at));
-                    (based(value, pointers) || unbounded).then_some(dest.index)
+                    let slot = frame
+                        .and_then(|frame| frame_slot(value, frame, sp))
+                        .filter(|slot| *slot < 0);
+                    based(value, pointers)
+                        .or(slot.map(|slot| declared.contains_key(&slot).then_some(slot)))
+                        .map(|object| (dest.index, object))
                 }
                 _ => None,
             };
@@ -46,28 +59,329 @@ pub(super) fn offsets_frame_pointer(ir: &FunctionIr, sp: u16, frames: &Displacem
             pointers.extend(assigned);
         },
         |known, other| {
-            let before = known.len();
-            known.extend(other);
-            known.len() != before
+            let mut changed = false;
+            for (register, object) in other {
+                let held = known.entry(*register).or_insert_with(|| {
+                    changed = true;
+                    *object
+                });
+                if held.is_some() && held != object {
+                    *held = None;
+                    changed = true;
+                }
+            }
+            changed
         },
     );
-    let start = [(0, FxHashSet::default())];
+    let start = [(0, Pointers::default())];
     let entries = cfg::forward(&mut analysis, &ir.blocks, &cfg, start);
-    let mut found = false;
+    let ssa = if declared.is_empty() {
+        None
+    } else {
+        crate::ssa::build(ir)
+    };
+    let ranges = ssa.as_ref().map(crate::ssa::ranges::Ranges::solve);
+    let compared = Compared::of(ir, sp, frames);
+    let mut unbounded = false;
+    let mut objects = FxHashSet::default();
     cfg::visit(&mut analysis, &ir.blocks, &entries, |pointers, at, stmt| {
-        found |= cfg.leaves(at.block) && !pointers.is_empty();
+        unbounded |= cfg.leaves(at.block) && pointers.values().any(Option::is_none);
+        unbounded |= pointers.iter().any(|(register, object)| {
+            object.is_some_and(|object| {
+                let end = object.saturating_add(declared[&object]);
+                compared.slots.get(register).is_some_and(|slot| *slot > end)
+            })
+        });
         let mut pending = super::frame_operands(stmt);
         while let Some(value) = pending.pop() {
-            found |= matches!(
-                value,
-                Expr::Bin {
-                    op: BinOp::Add | BinOp::Sub,
-                    ..
-                }
-            ) && based(value, pointers);
             pending.extend(vlk_ir::ir::visit::children(value));
+            match based(value, pointers).filter(|_| is_sum(value)) {
+                Some(Some(object)) => {
+                    objects.insert(object);
+                    let mut terms = Vec::new();
+                    vlk_ir::ir::visit::address_terms(value, false, 4, &mut terms);
+                    unbounded |= terms
+                        .iter()
+                        .filter_map(|(term, _)| compared.reach(term))
+                        .any(|reach| reach > declared[&object]);
+                }
+                Some(None) => unbounded = true,
+                None => {}
+            }
+        }
+        let (Some(ssa), Some(ranges)) = (&ssa, &ranges) else {
+            return;
+        };
+        let range = |term: &Expr| {
+            let fact = ranges.eval(term, at.block, 32)?;
+            Some((
+                i64::from(i32::try_from(fact.lo).ok()?),
+                i64::from(i32::try_from(fact.hi).ok()?),
+            ))
+        };
+        let renamed = &ssa.ir.blocks[at.block].stmts[at.position];
+        let mut pending: Vec<_> = stmt
+            .operands()
+            .into_iter()
+            .zip(renamed.operands())
+            .collect();
+        while let Some((value, renamed)) = pending.pop() {
+            if let Some(Some(object)) = based(value, pointers).filter(|_| is_sum(value))
+                && let Some((least, most)) = added(value, renamed, pointers, &range)
+            {
+                unbounded |= least >= declared[&object] || most < 0;
+            }
+            pending.extend(
+                vlk_ir::ir::visit::children(value)
+                    .into_iter()
+                    .zip(vlk_ir::ir::visit::children(renamed)),
+            );
         }
     });
+    (unbounded, objects)
+}
+
+fn is_sum(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Bin {
+            op: BinOp::Add | BinOp::Sub,
+            ..
+        }
+    )
+}
+
+/// The least and the most the sum `value` adds to the pointer in it, where that is known.
+/// `renamed` is the same sum, for whose terms `range` gives the values.
+fn added(
+    value: &Expr,
+    renamed: &Expr,
+    pointers: &Pointers,
+    range: &dyn Fn(&Expr) -> Option<(i64, i64)>,
+) -> Option<(i64, i64)> {
+    match (value, renamed) {
+        (Expr::Reg { index, .. }, _) if pointers.contains_key(index) => Some((0, 0)),
+        (Expr::Const(number, _), _) => Some((*number as i64, *number as i64)),
+        (
+            Expr::Bin { op, lhs, rhs, .. },
+            Expr::Bin {
+                lhs: first,
+                rhs: second,
+                ..
+            },
+        ) if is_sum(value) => {
+            let (least, most) = added(lhs, first, pointers, range)?;
+            let (low, high) = added(rhs, second, pointers, range)?;
+            if *op == BinOp::Sub {
+                Some((least.checked_sub(high)?, most.checked_sub(low)?))
+            } else {
+                Some((least.checked_add(low)?, most.checked_add(high)?))
+            }
+        }
+        (_, term) => range(term),
+    }
+}
+
+/// The largest number and the highest address in the frame each register is compared with,
+/// or one that differs from it by a constant. Code that counts an index up to more than the
+/// elements of an object does not count in that object.
+struct Compared {
+    numbers: FxHashMap<u16, i64>,
+    slots: FxHashMap<u16, i64>,
+}
+
+impl Compared {
+    fn of(ir: &FunctionIr, sp: u16, frames: &Displacements) -> Self {
+        let mut found = Self {
+            numbers: FxHashMap::default(),
+            slots: FxHashMap::default(),
+        };
+        let mut related = Vec::new();
+        let positions = ir.blocks.iter().zip(frames);
+        for (stmt, frame) in positions.flat_map(|(block, frames)| block.stmts.iter().zip(frames)) {
+            match &stmt.kind {
+                StmtKind::Brif {
+                    width, lhs, rhs, ..
+                } => {
+                    found.compare(lhs, rhs, *width);
+                    for (register, end) in [(lhs, rhs), (rhs, lhs)] {
+                        if let Some(register) = index_register(register)
+                            && let Some(slot) = frame.and_then(|frame| frame_slot(end, frame, sp))
+                        {
+                            raise(&mut found.slots, register, slot);
+                        }
+                    }
+                }
+                StmtKind::Assign { dest, value, .. } => {
+                    if let Some(source) = counted_from(value) {
+                        related.push((dest.index, source));
+                    }
+                }
+                _ => {}
+            }
+            let mut pending: Vec<&Expr> = stmt.operands().into_iter().collect();
+            while let Some(value) = pending.pop() {
+                if let Expr::Select {
+                    width, lhs, rhs, ..
+                } = value
+                {
+                    found.compare(lhs, rhs, *width);
+                }
+                pending.extend(vlk_ir::ir::visit::children(value));
+            }
+        }
+        for known in [&mut found.numbers, &mut found.slots] {
+            let mut changed = !known.is_empty();
+            while changed {
+                changed = false;
+                for (one, other) in &related {
+                    for (from, to) in [(one, other), (other, one)] {
+                        if let Some(most) = known.get(from).copied() {
+                            changed |= raise(known, *to, most);
+                        }
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    fn compare(&mut self, lhs: &Expr, rhs: &Expr, width: u8) {
+        if let (Some(register), Expr::Const(number, _)) = (index_register(lhs), rhs) {
+            let number = vlk_ir::ir::semantics::sign_extend(*number, u32::from(width));
+            raise(&mut self.numbers, register, number);
+        }
+    }
+
+    /// The bytes `term`, an index times the size of an element, is compared as one to lead to.
+    fn reach(&self, term: &Expr) -> Option<i64> {
+        let (index, scale) = vlk_ir::ir::visit::scaled(vlk_ir::ir::visit::low_word(term));
+        let most = self.numbers.get(&index_register(index)?)?;
+        Some(most.saturating_mul(i64::try_from(scale).unwrap_or(i64::MAX)))
+    }
+}
+
+/// Raises what is known of `register` to `most`, and says whether that changed it.
+fn raise(known: &mut FxHashMap<u16, i64>, register: u16, most: i64) -> bool {
+    let held = known.get(&register).copied();
+    if held.is_some_and(|held| held >= most) {
+        return false;
+    }
+    known.insert(register, most);
+    true
+}
+
+/// The register `value` is, or differs from by a constant.
+fn counted_from(value: &Expr) -> Option<u16> {
+    match vlk_ir::ir::visit::low_word(value) {
+        Expr::Bin {
+            op: BinOp::Add | BinOp::Sub,
+            lhs,
+            rhs,
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(..)) => index_register(lhs),
+        value => index_register(value),
+    }
+}
+
+fn index_register(expr: &Expr) -> Option<u16> {
+    match vlk_ir::ir::visit::low_word(expr) {
+        Expr::Reg { index, .. } => Some(*index),
+        Expr::SignExtend { value, .. } => index_register(value),
+        _ => None,
+    }
+}
+
+/// The slots with an index that is compared as one past the end of the object there, which
+/// `object_end` gives, each with the address it is compared as one to lead to.
+pub(super) fn outgrown(
+    ir: &FunctionIr,
+    sp: u16,
+    frames: &Displacements,
+    object_end: &dyn Fn(i64) -> i64,
+) -> BTreeSet<(i64, i64)> {
+    let compared = Compared::of(ir, sp, frames);
+    let mut found = BTreeSet::new();
+    for (block, frames) in ir.blocks.iter().zip(frames) {
+        for (stmt, frame) in block.stmts.iter().zip(frames) {
+            let Some(frame) = *frame else {
+                continue;
+            };
+            let limit = match &stmt.kind {
+                StmtKind::Assign { dest, .. } => compared.slots.get(&dest.index).copied(),
+                _ => None,
+            };
+            let mut pending = super::frame_operands(stmt);
+            while let Some(value) = pending.pop() {
+                pending.extend(vlk_ir::ir::visit::children(value));
+                if let Some((base, terms)) = super::offset_local(value, sp)
+                    && let Some(slot) = frame_slot(&base, frame, sp)
+                    && let Some(reach) = terms
+                        .iter()
+                        .filter_map(|term| Some(slot.saturating_add(compared.reach(term)?)))
+                        .chain(limit)
+                        .max()
+                    && reach > object_end(slot)
+                {
+                    found.insert((slot, reach));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The slots where the constants of an indexed address add up, each with the address in the
+/// frame the code adds the index to before the last of them. A compiler counts so from the
+/// start of the object the index is in, but also from an end of the frame.
+pub(super) fn anchors(ir: &FunctionIr, sp: u16, frames: &Displacements) -> BTreeSet<(i64, i64)> {
+    fn anchor(expr: &Expr, frame: i64, sp: u16) -> Option<i64> {
+        frame_slot(expr, frame, sp).or_else(|| match vlk_ir::ir::visit::low_word(expr) {
+            Expr::Bin {
+                op: BinOp::Add,
+                lhs,
+                rhs,
+                ..
+            } => anchor(lhs, frame, sp).or_else(|| anchor(rhs, frame, sp)),
+            Expr::Bin {
+                op: BinOp::Sub,
+                lhs,
+                ..
+            } => anchor(lhs, frame, sp),
+            _ => None,
+        })
+    }
+    fn visit(expr: &Expr, frame: i64, sp: u16, found: &mut BTreeSet<(i64, i64)>) {
+        let Some((base, rest)) = super::offset_local(expr, sp) else {
+            for child in vlk_ir::ir::visit::children(expr) {
+                visit(child, frame, sp, found);
+            }
+            return;
+        };
+        if let Some(slot) = frame_slot(&base, frame, sp)
+            && let Some(anchor) = anchor(expr, frame, sp)
+            && anchor != slot
+        {
+            found.insert((slot, anchor));
+        }
+        for term in &rest {
+            visit(term, frame, sp, found);
+        }
+    }
+    let mut found = BTreeSet::new();
+    // An x86 instruction adds the base, the index and the constant at once.
+    if matches!(ir.isa, Isa::I386 | Isa::X86_64) {
+        return found;
+    }
+    for (block, frames) in ir.blocks.iter().zip(frames) {
+        for (stmt, frame) in block.stmts.iter().zip(frames) {
+            if let Some(frame) = *frame {
+                for value in super::frame_operands(stmt) {
+                    visit(value, frame, sp, &mut found);
+                }
+            }
+        }
+    }
     found
 }
 

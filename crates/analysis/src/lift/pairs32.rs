@@ -172,7 +172,8 @@ fn homogeneous_result(program: &Program, address: u64) -> Option<Declared> {
     }
     let declaration = inference::declaration(program, address, 2)?;
     let (precision, count) = declaration.homogeneous?;
-    let abi = program.image().platform_abi().ok()?;
+    let image = program.image();
+    let abi = image.abi(Convention::of(image.isa, image.format, false));
     Some(homogeneous_types(declaration.params, precision, count, abi))
 }
 
@@ -443,10 +444,11 @@ pub(super) fn stack_first(isa: Isa) -> i64 {
 /// The argument words, registers first and then the stack's, at which a
 /// 64-bit value may begin, one bit each: any of the stack on i386, and of
 /// the registers those another follows where they hold more than single
-/// words; on RISC-V any register; elsewhere every second, as the stack's
-/// are aligned to eight.
-pub(super) fn pair_starts(isa: Isa, convention: Convention) -> u64 {
+/// words; on RISC-V any register; any at all in ARM code that aligns none; elsewhere
+/// every second, as the stack's are aligned to eight.
+pub(super) fn pair_starts(isa: Isa, convention: Convention, floats: FloatAbi) -> u64 {
     match isa {
+        Isa::Arm32 if convention.apcs(floats) => u64::MAX,
         Isa::I386 if convention == Convention::Regparm => !0b100,
         Isa::I386 => u64::MAX << register_words(convention),
         Isa::RiscV32 => 0x5555_5555_5555_55ff,

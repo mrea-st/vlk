@@ -9,7 +9,7 @@ pub(crate) use switch::share_switch_tails;
 use super::node::{self, breaks_out, continues_out, ends, has_label, leaves, repeats_well, writes};
 use crate::render::structure::Node;
 use rustc_hash::{FxHashMap, FxHashSet};
-use vlk_ir::ir::{Cond, Expr, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Cond, Expr, Operation, Stmt, StmtKind};
 
 /// Moves the code some ways out of a construct skip into the ways that run it, where that
 /// repeats few lines, so that all of them go on to the same place without a jump.
@@ -717,6 +717,39 @@ fn leaves_early(more: usize, nested: &[Node]) -> bool {
     more == 0 || ends(nested)
 }
 
+fn returns(nodes: &[Node]) -> bool {
+    node::any(
+        nodes,
+        &|node| matches!(node, Node::Stmt(stmt) if matches!(stmt.kind, StmtKind::Ret { .. })),
+    )
+}
+
+/// Whether the last node returns what it first has to compute. Code with no other return
+/// goes on to it.
+fn computes_last(nodes: &[Node]) -> bool {
+    fn named(value: &Expr) -> bool {
+        match value {
+            Expr::Reg { .. } | Expr::Const(..) | Expr::Load { .. } => true,
+            Expr::SignExtend { value, .. } => named(value),
+            Expr::Bin {
+                op: BinOp::And,
+                lhs,
+                rhs,
+                ..
+            } => named(lhs) && matches!(rhs.as_ref(), Expr::Const(..)),
+            Expr::Apply {
+                op: Operation::Results,
+                args,
+            } => args.iter().all(named),
+            _ => false,
+        }
+    }
+    matches!(
+        nodes.last(),
+        Some(Node::Stmt(Stmt { kind: StmtKind::Ret { value, .. }, .. })) if !named(value)
+    )
+}
+
 fn returned(value: &Expr) -> Option<u16> {
     match value {
         Expr::Reg { index, .. } => Some(*index),
@@ -731,6 +764,7 @@ pub(super) fn leave_early(nodes: &mut Vec<Node>) {
         && let Some(position) = (nodes.len() - count).checked_sub(1)
     {
         let jump = jumps_last(nodes);
+        let computes = computes_last(nodes);
         let chosen = match &nodes[nodes.len() - 1] {
             Node::Stmt(Stmt {
                 kind: StmtKind::Ret { value, .. },
@@ -757,7 +791,7 @@ pub(super) fn leave_early(nodes: &mut Vec<Node>) {
         };
         if node::height(els) == 0 && !(chooses(then) && chooses(els))
             || !leaves_early(more, els)
-            || jump && !ends(then) && !ends(els)
+            || (jump || computes && !returns(els)) && !ends(then) && !ends(els)
         {
             invert_empty(&mut nodes[position]);
             break;

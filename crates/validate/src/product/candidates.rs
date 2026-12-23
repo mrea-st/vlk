@@ -231,12 +231,12 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
             let new: Vec<&Stmt> = new.stmts.iter().filter(|stmt| observable(stmt)).collect();
             old.into_iter().zip(new).collect()
         };
-        let mut written = (Written::default(), Written::default());
+        let mut written = (Written::new(*sp), Written::new(*sp));
         // With statements one side lacks, the paired ones are not all of
         // them: what each side has written counting the others too, which
         // puts a register one of them assigns over the entry values.
         let unpaired = old.stmts.len() != new.stmts.len();
-        let mut every = (Written::default(), Written::default());
+        let mut every = (Written::new(*sp), Written::new(*sp));
         let mut rest = (old.stmts.iter(), new.stmts.iter());
         for (old_stmt, new_stmt) in paired {
             if unpaired {
@@ -1200,8 +1200,8 @@ pub(super) fn kept(value: Expr, width: u8) -> Expr {
     )
 }
 
-#[derive(Default)]
 pub(super) struct Written {
+    sp: u16,
     registers: BTreeSet<u16>,
     stores: Vec<(Expr, u8)>,
     /// Whether a call or a machine statement may have written any memory.
@@ -1228,6 +1228,16 @@ fn reads_part(expr: &Expr, registers: &BTreeSet<u16>) -> bool {
 }
 
 impl Written {
+    fn new(sp: u16) -> Self {
+        Self {
+            sp,
+            registers: BTreeSet::new(),
+            stores: Vec::new(),
+            memory: false,
+            values: Vec::new(),
+        }
+    }
+
     fn record(&mut self, stmt: &Stmt) {
         match &stmt.kind {
             StmtKind::Assign { dest, value, .. } => {
@@ -1244,9 +1254,9 @@ impl Written {
             }
             StmtKind::Store { addr, width, .. } => self.stores.push((addr.clone(), *width)),
             StmtKind::Call(_) => {
-                self.registers.extend(stmt.call_clobbers());
-                self.registers
-                    .extend(stmt.call_outputs().iter().map(|output| output.dest.index));
+                for_each_write(stmt, |register| {
+                    self.registers.insert(register);
+                });
                 self.memory = true;
                 self.values.clear();
             }
@@ -1285,14 +1295,26 @@ impl Written {
     }
 
     /// Whether each load of `expr`, whose registers are unwritten, reads
-    /// bytes no store since the block's entry wrote.
+    /// bytes no store since the block's entry wrote. A slot of the frame is
+    /// taken to be left by a call and by a store at another base: what is
+    /// offered on that is still to be proved.
     fn loads_kept(&self, expr: &Expr) -> bool {
-        !reads_memory(expr)
-            || (!self.memory
-                && self
-                    .stores
-                    .iter()
-                    .all(|(addr, width)| vlk_ir::ir::memory::loads_avoid(expr, addr, *width)))
+        use vlk_ir::ir::memory::{disjoint, split_offset};
+        let sp = Expr::reg(self.sp, 64);
+        let of_frame = |addr: &Expr| *split_offset(addr).0 == sp;
+        let kept = match expr {
+            Expr::Load { addr, width, .. } => {
+                let slot = of_frame(addr);
+                (slot || !self.memory)
+                    && self.stores.iter().all(|(stored, stored_width)| {
+                        (slot && !of_frame(stored)) || disjoint(addr, *width, stored, *stored_width)
+                    })
+            }
+            _ => true,
+        };
+        kept && vlk_ir::ir::visit::children(expr)
+            .into_iter()
+            .all(|child| self.loads_kept(child))
     }
 
     /// The registers of the addresses are unwritten, so a load and a store at constant

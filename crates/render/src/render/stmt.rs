@@ -263,12 +263,13 @@ fn aggregate_return(value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
             joined_members(value, members, piece, word, abi.big_endian)
         })
         .collect();
-    let mut lines = vec!["{".to_owned()];
+    let mut lines = Vec::new();
+    let mut declares = false;
     let named_values = result.pieces.iter().zip(values).enumerate();
     for (index, ((_, name), value)) in named_values {
         if let Some((target, precision)) = &float_members[index] {
             lines.push(format!(
-                "    {target} = {};",
+                "{target} = {};",
                 expr::float_assignment(value, *precision, ctx).text
             ));
             continue;
@@ -277,7 +278,7 @@ fn aggregate_return(value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
         if let Some(members) = &joined[index] {
             for (member, value) in result.parts[index].iter().zip(members) {
                 lines.push(format!(
-                    "    {}.{} = {};",
+                    "{}.{} = {};",
                     result.name,
                     member.name,
                     stored_value(value, member.width as u32 * 8, ctx).text
@@ -285,8 +286,9 @@ fn aggregate_return(value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
             }
             continue;
         }
+        declares = true;
         lines.push(format!(
-            "    {} {name} = {};",
+            "{} {name} = {};",
             type_of(word, false),
             stored_value(value, u32::from(word) * 8, ctx).text
         ));
@@ -314,7 +316,7 @@ fn aggregate_return(value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
                 } else {
                     format!("{name} >> {shift}")
                 };
-                lines.push(format!("    {}.{} = {value};", result.name, member.name));
+                lines.push(format!("{}.{} = {value};", result.name, member.name));
             }
             continue;
         }
@@ -325,13 +327,17 @@ fn aggregate_return(value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
             format!("(unsigned char *)&{name} + 0x{start:x}")
         };
         lines.push(format!(
-            "    __builtin_memcpy((unsigned char *)&{} + 0x{:x}, {from}, {});",
+            "__builtin_memcpy((unsigned char *)&{} + 0x{:x}, {from}, {});",
             result.name, piece.object_offset, piece.bytes
         ));
     }
-    lines.push(format!("    return {};", result.name));
-    lines.push("}".to_owned());
-    Some(lines.join("\n"))
+    lines.push(format!("return {};", result.name));
+    // The block keeps the names it declares apart from those of another return.
+    Some(if declares {
+        format!("{{\n    {}\n}}", lines.join("\n    "))
+    } else {
+        lines.join("\n")
+    })
 }
 
 /// What `stmt` assigns: `None` for a variable that already holds its value or

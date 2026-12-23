@@ -7052,6 +7052,39 @@ fn a_call_leaves_the_frame_until_an_address_of_it_is_handed_out() {
 }
 
 #[test]
+fn a_slot_read_back_past_a_call_or_a_store_is_related_between_blocks() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let checked = |between: Stmt, returned: Expr| {
+        let function = |returned: Expr| {
+            vec![
+                block(
+                    0,
+                    vec![assign(4, plus(4, -32)), store(plus(4, 8), r(3)), br(1)],
+                ),
+                block(1, vec![between.clone(), ret(returned)]),
+            ]
+        };
+        let (before, after) = (function(load_of(plus(4, 8), 8)), function(returned));
+        let entries = frame::frame_addresses(&before, 4, false).expect("followed");
+        let application = Application {
+            private_frame: private_frame(&before, &[], 4),
+            private_first: frame::private_first(&before, &entries, 4),
+            ..followed(before, after)
+        };
+        let related = candidates(&application).contains(&(load_of(plus(4, 8), 8), r(3)));
+        (related, check(&application, 50_000_000, 1_000_000_000))
+    };
+    for between in [call(), store(r(2), r(7))] {
+        assert_eq!(checked(between.clone(), r(3)), (true, Verdict::Proved));
+        assert!(not_proved(&checked(between, r(5)).1));
+    }
+    let (related, verdict) = checked(store(plus(4, 8), r(7)), r(3));
+    assert!(!related && not_proved(&verdict));
+}
+
+#[test]
 fn the_private_frame_is_slots_where_every_access_is_one_whole() {
     let separated = |stmts: Vec<Stmt>, after: Vec<Stmt>| {
         let (before, after) = (vec![block(0, stmts)], vec![block(0, after)]);

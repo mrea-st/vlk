@@ -216,8 +216,12 @@ pub fn layout(
                 .is_some_and(|within| within >= 0 && (within as u64) < param.size)
         })
     };
-    let frame_pointer_indexed =
-        !ir.variadic && !buffers.is_empty() && indexed::offsets_frame_pointer(ir, sp, frames_ref);
+    let aggregates = debug::aggregates(ir);
+    let (frame_pointer_indexed, offset) = if ir.variadic || buffers.is_empty() {
+        Default::default()
+    } else {
+        indexed::offsets_frame_pointer(ir, &aggregates, sp, frames_ref)
+    };
     let frame_end = if frame_pointer_indexed {
         // An induction pointer can advance past the last access before its
         // exit test. Keep such addresses in the same object as the frame.
@@ -257,7 +261,9 @@ pub fn layout(
         // variadic function it may be the end of the register save area, which reaches
         // below it instead.
         let next = match signed {
-            Some(false) => slots.end(*slot, elements.get(slot).copied().flatten(), true),
+            Some(false) if !aggregates.contains_key(slot) => {
+                slots.end(*slot, elements.get(slot).copied().flatten(), true)
+            }
             _ if !ir.variadic => end_of(*slot),
             _ => slot_names
                 .keys()
@@ -284,14 +290,65 @@ pub fn layout(
             local.size = size;
         }
         // An index may be negative too: it reaches down to the bytes below
-        // as far as it reaches up.
+        // as far as it reaches up, but not out of a declared object.
         if *signed == Some(false)
+            && !aggregates.contains_key(slot)
             && let Some(start) = slots.start(*slot, elements.get(slot).copied().flatten(), bottom)
         {
             merged_ranges.push((start, end.max(slot.saturating_add(1))));
         }
     }
-    for slot in unnamed {
+    // Where the constants of an indexed address add up to the start of one object, but the
+    // code counts from another, the index may be in either. Where it counts from none, it
+    // may be in one beside.
+    let starts = |slot: i64| aggregates.contains_key(&slot) || slots.names_object(slot);
+    let mut from_none = Vec::new();
+    for (slot, anchor) in indexed::anchors(ir, sp, frames_ref) {
+        if anchor == bottom || proved.contains(&slot) {
+            continue;
+        }
+        let (low, high) = (slot.min(anchor), slot.max(anchor));
+        if anchor < 0 && starts(anchor) {
+            if high >= end_of(low) {
+                merged_ranges.push((low, high.saturating_add(1)));
+            }
+        } else if starts(slot) {
+            from_none.push(slot);
+        }
+    }
+    let ends = |(start, size): (&i64, &i64)| (*start, start.saturating_add(*size));
+    // A loop may count its index from one, and so from an element below the object.
+    let object_end = |slot: i64| {
+        aggregates
+            .iter()
+            .map(ends)
+            .filter(|(start, end)| start.saturating_sub(16) < slot && slot < *end)
+            .max()
+            .map_or_else(|| end_of(slot), |(_, end)| end)
+    };
+    for (slot, reach) in indexed::outgrown(ir, sp, frames_ref, &object_end) {
+        if let Some(last) = slots.last_between(slot, reach) {
+            merged_ranges.push((slot, last.saturating_add(1)));
+        }
+    }
+    // An index may be meant for a declared object that nothing else reaches, from the start
+    // of its neighbour.
+    // Where both are reached and nothing tells the index, it stays in the object it is added
+    // to: `a[i]` and `b[i - 8]` are one instruction, and joining every pair would lose both.
+    for (start, end) in aggregates.iter().map(ends) {
+        let unproved = indexed.contains(&start) && !proved.contains(&start);
+        if !unproved && !offset.contains(&start) {
+            continue;
+        }
+        for (other, other_end) in aggregates.iter().map(ends) {
+            let beside = (0..16).contains(&other.saturating_sub(end))
+                || (0..16).contains(&start.saturating_sub(other_end));
+            if beside && !slots.accessed_in(other, other_end) {
+                merged_ranges.push((start.min(other), end.max(other_end)));
+            }
+        }
+    }
+    for slot in unnamed.chain(from_none) {
         let (below, above) = slots.beside(slot);
         if let Some(above) = above {
             merged_ranges.push((slot, above.saturating_add(1)));

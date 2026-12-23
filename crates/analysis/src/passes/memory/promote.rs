@@ -272,6 +272,13 @@ fn promote(ir: &mut FunctionIr) -> bool {
             }
         }
     }
+    // The first variable of a slot stands for the slot, which leaves the register free.
+    let mut first: FxHashMap<u16, u16> = FxHashMap::default();
+    for (variable, source) in &mut ir.variable_registers {
+        if split.binary_search(source).is_ok() {
+            *source = *first.entry(*source).or_insert(*variable);
+        }
+    }
     left
 }
 

@@ -516,10 +516,22 @@ impl<'a> Graph<'a> {
                 .copied()
                 .filter(|child| self.joins[*child] && !aside.contains(child))
                 .collect();
+            // Behind the switch, a case would have the ways past it jump. In the switch, one of
+            // the ways to it falls through and the others jump.
+            let passed = |case: usize| {
+                let to = |from, place| {
+                    let places = self.onward(from);
+                    places.iter().filter(|other| **other == place).count()
+                };
+                let ways = self.predecessors[case].iter();
+                let jumps = ways.filter(|from| *from != block).count().saturating_sub(1);
+                self.meets(case)
+                    .is_some_and(|place| to(*block, place) > to(case, place) + jumps)
+            };
             placed.extend(joins.iter().copied().filter(|case| {
                 self.successors[*block].contains(case)
                     && self.left_loop(*block, *case).is_none()
-                    && joins.iter().any(|follow| self.comes_to(*case, *follow))
+                    && (joins.iter().any(|follow| self.comes_to(*case, *follow)) || passed(*case))
             }));
         }
         self.placed = placed;

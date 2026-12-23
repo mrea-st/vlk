@@ -78,12 +78,13 @@ pub(super) fn place_inferred_parameters(params: Vec<CType>, ir: &mut FunctionIr)
     let (registers, stack) = (ir.params.clone(), ir.stack_params.clone());
     place_named_parameters(&named, ir);
     // The inference tells a word from a pair, not what a word holds: a word
-    // read through as a pointer stays one.
+    // read through as a pointer stays one, and a signed word stays signed.
+    let told = |ty: &CType| ty.is_pointer() || *ty == CType::I32;
     for param in &mut ir.params {
         if param.ty == CType::U32
             && let Some(before) = registers
                 .iter()
-                .find(|before| before.index == param.index && before.ty.is_pointer())
+                .find(|before| before.index == param.index && told(&before.ty))
         {
             param.ty = before.ty.clone();
         }
@@ -91,7 +92,7 @@ pub(super) fn place_inferred_parameters(params: Vec<CType>, ir: &mut FunctionIr)
     for param in &mut ir.stack_params {
         if param.ty == CType::U32
             && let Some(before) = stack.iter().find(|before| {
-                before.offset == param.offset && before.size == param.size && before.ty.is_pointer()
+                before.offset == param.offset && before.size == param.size && told(&before.ty)
             })
         {
             param.ty = before.ty.clone();
@@ -574,6 +575,24 @@ mod tests {
             matches!(outcome, vlk_eval::eval::Outcome::Return { value: 181, .. }),
             "{outcome:?}"
         );
+    }
+
+    #[test]
+    fn a_signed_word_beside_a_pair_stays_signed() {
+        let convention = vlk_types::types::Convention::O32;
+        let [first, _, low, high] = [0, 1, 2, 3].map(|at| convention.arguments()[at]);
+        for ty in [CType::I32, CType::U32] {
+            let sum = [low, high]
+                .into_iter()
+                .fold(Expr::reg(first, 64), |sum, register| {
+                    Expr::bin(BinOp::Add, sum, Expr::reg(register, 64))
+                });
+            let mut ir = FunctionIr::single_block(Isa::Mips32, vec![Stmt::ret(sum)]);
+            ir.convention = convention;
+            ir.params = vec![Param::new(first, "a0", ty.clone())];
+            place_inferred_parameters(vec![CType::U32, CType::U64], &mut ir);
+            assert_eq!(ir.params[0].ty, ty);
+        }
     }
 
     #[test]

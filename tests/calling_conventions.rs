@@ -1107,13 +1107,13 @@ fn an_index_into_a_table_is_no_pointer_in_the_caller() {
     let source = "const unsigned char table[64] = {1, 2, 3, 4, 5, 6, 7, 8};\n\
          int pick(long i) { return table[i]; }\n\
          int ask(long i) { return pick(i) + 1; }\n";
-    for target in [
-        "x86_64-linux-gnu",
-        "aarch64-linux-gnu",
-        "powerpc64le-linux-gnu",
-    ] {
+    for (target, options) in TARGETS {
         let target_flag = format!("--target={target}");
-        let flags = [target_flag.as_str(), "-O2", "-fno-inline", "-fno-pic"];
+        let flags = [
+            &[target_flag.as_str(), "-O2", "-fno-inline", "-fno-pic"],
+            options,
+        ]
+        .concat();
         let Some(mut binary) = common::compiler::object("table-index", &flags, source) else {
             continue;
         };
@@ -1125,5 +1125,36 @@ fn an_index_into_a_table_is_no_pointer_in_the_caller() {
                 "{target}: {code}"
             );
         }
+    }
+}
+
+/// Every path to a call sets its arguments. What a load took its address from is none after a
+/// register that an earlier call left changed on one path; what is set for the call alone is.
+#[test]
+fn no_argument_follows_a_register_that_a_call_left_changed() {
+    let source = r#"
+#define CALLS(name, last)                                                      \
+    __asm__(".text\n.globl " #name "\n.type " #name ",@function\n" #name ":\n" \
+            "    pushq %rbx\n    pushq %r12\n    subq $8, %rsp\n"              \
+            "    movq %rdi, %rbx\n    movq %rsi, %r12\n"                       \
+            "    testl %edx, %edx\n    je 1f\n"                                \
+            "    movl $1, %edi\n    movl $2, %esi\n    callq *%r12\n"          \
+            "    jmp 2f\n"                                                     \
+            "1:  movsbl (%rbx), %eax\n    cltd\n    movl $3, %ecx\n"           \
+            "    idivl %ecx\n    movb %al, (%rbx)\n"                           \
+            "2:  movq %rbx, %rcx\n    movsbl (" last "), %esi\n"               \
+            "    movl $5, %edi\n    callq *%r12\n"                             \
+            "    addq $8, %rsp\n    popq %r12\n    popq %rbx\n    retq\n"      \
+            ".size " #name ", .-" #name "\n");
+CALLS(addressed, "%rcx")
+CALLS(passed, "%rbx")
+"#;
+    let mut binary = functions("x86_64-linux-gnu", "left-changed", &[], source);
+    for (name, count, noted) in [("addressed", 2, true), ("passed", 4, false)] {
+        let code = printed(&mut binary, name);
+        let mut lines = code.lines();
+        let line = lines.find(|line| line.contains("a1)(5, "));
+        let (arguments, note) = printed_call(line.expect("the second call"), "a1)").unwrap();
+        assert_eq!((arguments.len(), note), (count, noted), "{name}\n{code}");
     }
 }

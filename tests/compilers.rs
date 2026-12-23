@@ -111,7 +111,7 @@ fn a_go_runtime_function_keeps_its_known_declaration() {
     for (function, head) in [
         (
             "runtime.newobject",
-            "struct S3 *runtime_newobject(uint64_t *a0) {",
+            "void *runtime_newobject(uint64_t *a0) {",
         ),
         (
             "runtime.printstring",

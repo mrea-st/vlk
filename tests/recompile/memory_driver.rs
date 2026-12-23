@@ -87,6 +87,8 @@ fn memory_execution_budget_excludes_fault_handling_and_waiting() {
 #include <unistd.h>
 #define REGION_START 0x30000000ULL
 #define REGION_BYTES 0x10000ULL
+#define FRAME_START 0x40000000ULL
+static const int64_t vlk_spills[3][2];
 static void vlk_fixture_overlay(uintptr_t page, uint64_t size) {
     (void)page; (void)size;
 }

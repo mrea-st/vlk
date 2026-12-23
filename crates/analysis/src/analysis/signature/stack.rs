@@ -275,7 +275,7 @@ impl CallerFrame {
                 lhs,
                 rhs,
                 ..
-            } => match (
+            } if !lhs.is_address() && !rhs.is_address() => match (
                 self.argument_base(lhs, state, arguments),
                 self.argument_base(rhs, state, arguments),
             ) {

@@ -31,8 +31,7 @@ pub mod x87;
 
 use vlk_ir::ir::{FunctionIr, Stmt};
 
-/// Runs the pass `site`; with the `validate` feature, records an SMT
-/// obligation for each statement it rewrites.
+/// Runs the pass `site`, which an observer of the passes sees.
 #[inline]
 pub(crate) fn checked<R>(
     site: &'static str,
@@ -82,55 +81,28 @@ pub(crate) fn checked_assuming<R>(
         result
     };
     #[cfg(feature = "validate")]
-    if let Some(validation) = VALIDATION.get()
-        && (validation.enabled)()
-        && let Some(index) = PIPELINE.with(|pipeline| match pipeline.get() {
-            Some((function, applied)) if function == ir.addr => {
-                pipeline.set(Some((function, applied + 1)));
-                Some(applied)
-            }
-            _ => None,
-        })
-    {
-        let before = ir.clone();
-        let callees = callees(&before);
-        let result = run(ir);
-        (validation.applied)(site, index, before, ir, &callees);
-        return result;
-    }
-    #[cfg(feature = "validate")]
-    if let Some(validation) = VALIDATION.get()
-        && (validation.enabled)()
-        && PRINTING.with(|printing| printing.borrow().is_some())
-    {
-        let before = ir.clone();
-        let callees = callees(&before);
-        // The passes within this one are part of its rewrite, or of a copy it tries.
-        let steps = PRINTING.with(std::cell::RefCell::take);
-        let result = run(ir);
-        PRINTING.with(|printing| printing.replace(steps));
-        if (validation.changed)(&before, ir) {
-            let step = Step {
-                site,
-                before,
-                after: ir.clone(),
-                callees,
-            };
-            PRINTING.with(|printing| {
-                if let Some(steps) = printing.borrow_mut().as_mut() {
-                    steps.push(step);
-                }
-            });
-        }
-        return result;
+    if let Some(observer) = OBSERVER.get() {
+        let (mut callees, mut run, mut result) = (Some(callees), Some(run), None);
+        observer.pass(
+            site,
+            ir,
+            &mut |ir| {
+                callees
+                    .take()
+                    .map(|callees| callees(ir))
+                    .unwrap_or_default()
+            },
+            &mut |ir| result = run.take().map(|run| run(ir)),
+        );
+        return result.expect("an observer runs the pass it is given once");
     }
     #[cfg(not(feature = "validate"))]
-    let _ = (site, callees);
+    let _ = callees;
     run(ir)
 }
 
-/// A rewrite a pass made of a function while it was made ready to print, kept for the
-/// checker until the printer has chosen what it prints.
+/// A rewrite made of a function while it was made ready to print, kept for the observer
+/// until the printer has chosen what it prints.
 #[derive(Clone)]
 pub struct Step {
     pub site: &'static str,
@@ -139,150 +111,102 @@ pub struct Step {
     pub callees: Callees,
 }
 
-/// The rewrite `site` made of `before` into `after`, for [`printed`], when the checker
-/// is on and it changed the function.
+/// The rewrite `site` made of `before` into `after`, for [`printed`], when the passes
+/// are observed.
+#[must_use]
 pub fn step(site: &'static str, before: &FunctionIr, after: &FunctionIr) -> Option<Step> {
     #[cfg(feature = "validate")]
-    if let Some(validation) = VALIDATION.get()
-        && (validation.enabled)()
-        && (validation.changed)(before, after)
-    {
-        return Some(Step {
-            site,
-            before: before.clone(),
-            after: after.clone(),
-            callees: Callees::default(),
-        });
-    }
+    let observed = OBSERVER.get().is_some();
     #[cfg(not(feature = "validate"))]
-    let _ = (site, before, after);
-    None
+    let observed = false;
+    observed.then(|| Step {
+        site,
+        before: before.clone(),
+        after: after.clone(),
+        callees: Callees::default(),
+    })
 }
 
-/// The site of a rewrite made to print a function outside any pass that reports.
-pub const UNREPORTED: &str = "passes::printing::unreported";
-
-/// Runs `run`, and gives with what it returns the rewrites the passes it ran made,
-/// when the checker is on; none otherwise.
+/// Runs `run`, and gives with what it returns the rewrites the passes it ran made, when
+/// they are observed.
 pub fn steps<R>(run: impl FnOnce() -> R) -> (R, Vec<Step>) {
     #[cfg(feature = "validate")]
-    {
-        let outer = PRINTING.with(|printing| printing.replace(Some(Vec::new())));
-        let result = run();
-        let steps = PRINTING.with(|printing| printing.replace(outer));
-        (result, steps.unwrap_or_default())
+    if let Some(observer) = OBSERVER.get() {
+        return once(run, |run| observer.steps(run));
     }
-    #[cfg(not(feature = "validate"))]
     (run(), Vec::new())
 }
 
-/// Reports to the checker the rewrites `steps` made of the function at `function` to
-/// print it, as applications after those of the function's own pipeline, and as one of
-/// [`UNREPORTED`] what changed between two of them. A function no pipeline of its own
-/// analyzed reports none.
+/// Reports that the function at `function` is printed as `steps` made it.
 pub fn printed<'s>(function: u64, steps: impl IntoIterator<Item = &'s Step>) {
     #[cfg(feature = "validate")]
-    if let Some(validation) = VALIDATION.get()
-        && (validation.enabled)()
-        && let Some(&applied) = APPLIED
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&function)
-    {
-        let mut index = applied;
-        let mut last: Option<&FunctionIr> = None;
-        for step in steps {
-            if let Some(last) = last
-                && (validation.changed)(last, &step.before)
-            {
-                let before = last.clone();
-                (validation.applied)(UNREPORTED, index, before, &step.before, &Callees::default());
-                index += 1;
-            }
-            (validation.applied)(
-                step.site,
-                index,
-                step.before.clone(),
-                &step.after,
-                &step.callees,
-            );
-            index += 1;
-            last = Some(&step.after);
-        }
+    if let Some(observer) = OBSERVER.get() {
+        observer.printed(function, &mut steps.into_iter());
     }
     #[cfg(not(feature = "validate"))]
     let _ = (function, steps.into_iter());
 }
 
-/// Reports the objects the pass `site` places in the frame of `ir`, for the checker to
-/// hold the accesses to.
+/// Reports the objects the pass `site` places in the frame of `ir`.
 #[inline]
 pub(crate) fn placed(site: &'static str, ir: &FunctionIr, layout: &frame_objects::Layout) {
     #[cfg(feature = "validate")]
-    if let Some(validation) = VALIDATION.get()
-        && (validation.enabled)()
-    {
-        (validation.placed)(site, ir, &layout.placement());
+    if let Some(observer) = OBSERVER.get() {
+        observer.placed(site, ir, &layout.placement());
     }
     #[cfg(not(feature = "validate"))]
     let _ = (site, ir, layout);
 }
 
 /// Runs `run`, the pipeline that analyzes the function at `function` for its own
-/// analysis. With the `validate` feature, only the passes such a run applies to that
-/// function on this thread are reported, each with its place among them: an analysis
-/// made to summarize a function on behalf of others, or another function's passes
-/// run meanwhile, report nothing, so a function's applications are the same however
-/// many such analyses ran before it and on whichever threads.
+/// analysis.
 pub fn pipeline<R>(function: u64, run: impl FnOnce() -> R) -> R {
     #[cfg(feature = "validate")]
-    {
-        let outer = PIPELINE.with(|pipeline| pipeline.replace(Some((function, 0))));
-        let result = run();
-        if let Some((_, applied)) = PIPELINE.with(|pipeline| pipeline.replace(outer)) {
-            APPLIED
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(function, applied);
-        }
-        result
+    if let Some(observer) = OBSERVER.get() {
+        return once(run, |run| observer.pipeline(function, run)).0;
     }
     #[cfg(not(feature = "validate"))]
-    {
-        let _ = function;
-        run()
-    }
+    let _ = function;
+    run()
+}
+
+/// What `run` returns when `observed` runs it, and what `observed` returns.
+#[cfg(feature = "validate")]
+fn once<R, O>(run: impl FnOnce() -> R, observed: impl FnOnce(&mut dyn FnMut()) -> O) -> (R, O) {
+    let (mut run, mut result) = (Some(run), None);
+    let seen = observed(&mut || result = run.take().map(|run| run()));
+    let result = result.expect("an observer runs what it is given once");
+    (result, seen)
+}
+
+/// Follows the passes as they rewrite functions. What is given to run is run once.
+#[cfg(feature = "validate")]
+pub trait Observer: Sync {
+    /// Runs the pass `site` on `ir`; `callees` gives what it relies on of the functions
+    /// the function calls.
+    fn pass(
+        &self,
+        site: &'static str,
+        ir: &mut FunctionIr,
+        callees: &mut dyn FnMut(&FunctionIr) -> Callees,
+        run: &mut dyn FnMut(&mut FunctionIr),
+    );
+
+    /// Runs the pipeline that analyzes `function` for its own analysis.
+    fn pipeline(&self, function: u64, run: &mut dyn FnMut());
+
+    /// The rewrites the passes in `run` make to print a function.
+    fn steps(&self, run: &mut dyn FnMut()) -> Vec<Step>;
+
+    /// The function at `function` is printed as `steps` made it.
+    fn printed(&self, function: u64, steps: &mut dyn Iterator<Item = &Step>);
+
+    /// The pass `site` places `objects` in the frame of `ir`.
+    fn placed(&self, site: &'static str, ir: &FunctionIr, objects: &frame_objects::FrameObjects);
 }
 
 #[cfg(feature = "validate")]
-thread_local! {
-    /// The function whose own pipeline runs on this thread, and how many passes it
-    /// has applied.
-    static PIPELINE: std::cell::Cell<Option<(u64, usize)>> = const { std::cell::Cell::new(None) };
-    /// The rewrites made while [`steps`] runs on this thread.
-    static PRINTING: std::cell::RefCell<Option<Vec<Step>>> = const { std::cell::RefCell::new(None) };
-}
-
-/// How many passes the last pipeline of each function applied to it.
-#[cfg(feature = "validate")]
-static APPLIED: std::sync::Mutex<std::collections::BTreeMap<u64, usize>> =
-    std::sync::Mutex::new(std::collections::BTreeMap::new());
-
-#[cfg(feature = "validate")]
-pub struct Validation {
-    pub enabled: fn() -> bool,
-    /// Whether a pass changed the function, as the checker compares it.
-    pub changed: fn(&FunctionIr, &FunctionIr) -> bool,
-    /// Called with the pass, its place among the applications of the function's
-    /// pipeline, the function before and after it.
-    pub applied: fn(&'static str, usize, FunctionIr, &FunctionIr, &Callees),
-    /// Called with what the pass `site` recorded of the function for the
-    /// checker besides its meaning, wherever the pass runs.
-    pub placed: fn(&'static str, &FunctionIr, &frame_objects::FrameObjects),
-}
-
-#[cfg(feature = "validate")]
-pub static VALIDATION: std::sync::OnceLock<Validation> = std::sync::OnceLock::new();
+pub static OBSERVER: std::sync::OnceLock<&'static dyn Observer> = std::sync::OnceLock::new();
 
 pub fn optimize(ir: &mut FunctionIr) -> deobfuscation::Simplification {
     cse::cse(ir);

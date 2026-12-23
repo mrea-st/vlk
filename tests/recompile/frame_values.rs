@@ -701,6 +701,7 @@ fn printed_call_slot_promotion_excludes_argument_and_escaping_slots() {
     for case in [
         "known",
         "unknown",
+        "unknown_stack",
         "stack",
         "padding",
         "address",
@@ -717,7 +718,7 @@ fn printed_call_slot_promotion_excludes_argument_and_escaping_slots() {
         {
             *args = Some(Vec::new());
             match case {
-                "unknown" => *args = None,
+                "unknown" | "unknown_stack" => *args = None,
                 "stack" | "padding" => {
                     *args = Some(
                         (0..6)
@@ -750,6 +751,9 @@ fn printed_call_slot_promotion_excludes_argument_and_escaping_slots() {
         if case == "padding" {
             stmts.push(store(0, Expr::number(3), 4));
         }
+        if case == "unknown_stack" {
+            stmts.extend([0, 8].map(|offset| store(offset, Expr::number(3), 8)));
+        }
         stmts.push(store(offset, Expr::number(7), width));
         if case == "global" {
             stmts.push(Stmt::store(Expr::number(0x8000), slot(offset), 8));
@@ -760,8 +764,9 @@ fn printed_call_slot_promotion_excludes_argument_and_escaping_slots() {
         let code = printed(&ir);
         assert_eq!(
             returns_frame_value(&code),
-            // What lies above the stack pointer is the caller's, wherever that points.
-            !matches!(case, "known" | "narrow_sp"),
+            // What lies above the stack pointer is the caller's, wherever that points. Arguments
+            // on the stack follow one another, so none is above a word that is not stored.
+            !matches!(case, "known" | "unknown" | "narrow_sp"),
             "{case}: {code}"
         );
     }
