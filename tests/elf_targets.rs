@@ -43,6 +43,153 @@ const TARGETS: [Target; 13] = [
     target("riscv64", false),
 ];
 
+/// The places in the file header of the section header table's offset, and of the number of
+/// its entries and the one with their names.
+fn section_table(bytes: &[u8]) -> [std::ops::Range<usize>; 2] {
+    match bytes[4] {
+        1 => [32..36, 48..52],
+        _ => [40..48, 60..64],
+    }
+}
+
+fn without_section_table(mut bytes: Vec<u8>) -> Vec<u8> {
+    for field in section_table(&bytes) {
+        bytes[field].fill(0);
+    }
+    bytes
+}
+
+/// The file as a tool leaves it that removes the symbols of the linker.
+fn without_linker_symbols(mut bytes: Vec<u8>) -> Vec<u8> {
+    use object::read::elf::{FileHeader, SectionHeader};
+
+    fn kinds<Elf: FileHeader<Endian = object::Endianness>>(bytes: &[u8]) -> Vec<usize> {
+        let header = Elf::parse(bytes).expect("a file header");
+        let endian = header.endian().expect("a byte order");
+        let start: u64 = header.e_shoff(endian).into();
+        let size = usize::from(header.e_shentsize(endian));
+        header
+            .section_headers(endian, bytes)
+            .expect("a section table")
+            .iter()
+            .enumerate()
+            .filter(|(_, section)| section.sh_type(endian) == object::elf::SHT_SYMTAB)
+            .map(|(index, _)| start as usize + index * size + 4)
+            .collect()
+    }
+
+    let kinds = if bytes[4] == 1 {
+        kinds::<object::elf::FileHeader32<object::Endianness>>(&bytes)
+    } else {
+        kinds::<object::elf::FileHeader64<object::Endianness>>(&bytes)
+    };
+    for kind in kinds {
+        bytes[kind..kind + 4].fill(0);
+    }
+    bytes
+}
+
+/// Each function's address, name and code. The names of sections in comments are left out.
+fn contents(path: &std::path::Path) -> Vec<(u64, Option<String>, String)> {
+    let mut binary =
+        Binary::open(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let functions: Vec<_> = binary
+        .functions()
+        .iter()
+        .map(|function| (function.addr, function.name.clone()))
+        .collect();
+    functions
+        .into_iter()
+        .map(|(address, name)| {
+            let code = binary
+                .decompile(address, None)
+                .unwrap_or_else(|error| panic!("{} {address:#x}: {error}", path.display()));
+            let lines = code.lines().map(|line| {
+                let reference = line
+                    .strip_prefix("/* ref: ")
+                    .filter(|_| !line.contains('"'));
+                match reference.and_then(|rest| rest.split(' ').next()) {
+                    Some(place) => format!("/* ref: {place} */"),
+                    None => line.to_owned(),
+                }
+            });
+            (address, name, lines.collect::<Vec<_>>().join("\n"))
+        })
+        .collect()
+}
+
+#[test]
+fn a_linked_file_reads_the_same_without_section_headers() {
+    let directory = common::scratch("no-section-headers");
+    let path = directory.join("file");
+    let whole = directory.join("whole");
+    let fixtures = TARGETS
+        .iter()
+        .map(|target| format!("{}/imports.O2.stripped.so", target.directory))
+        .chain(
+            [
+                "arm32/aggregate_abi.arm.O2.elf",
+                "arm32be/aggregate_abi.arm.O2.elf",
+                "type_library_linux_arm64",
+                "type_library_linux_x86_64",
+            ]
+            .map(str::to_owned),
+        );
+    for fixture in fixtures {
+        let bytes = std::fs::read(common::fixtures_dir().join(&fixture)).unwrap();
+        std::fs::write(&whole, without_linker_symbols(bytes.clone())).unwrap();
+        std::fs::write(&path, without_section_table(bytes)).unwrap();
+        let found = contents(&path);
+        let expected = contents(&whole);
+        for (found, expected) in found.iter().zip(&expected) {
+            assert_eq!(found, expected, "{fixture}");
+        }
+        assert_eq!(found.len(), expected.len(), "{fixture}");
+    }
+}
+
+#[test]
+fn lengths_in_a_dynamic_table_are_bounded_by_the_file() {
+    use object::read::elf::{FileHeader, ProgramHeader};
+
+    fn damaged<Elf: FileHeader<Endian = object::Endianness>>(bytes: &[u8]) -> Vec<Vec<u8>> {
+        let header = Elf::parse(bytes).unwrap();
+        let endian = header.endian().unwrap();
+        let segments = header.program_headers(endian, bytes).unwrap();
+        let dynamic = segments
+            .iter()
+            .find(|segment| segment.p_type(endian) == object::elf::PT_DYNAMIC)
+            .unwrap();
+        let start: u64 = dynamic.p_offset(endian).into();
+        let size: u64 = dynamic.p_filesz(endian).into();
+        let width = if header.is_type_64() { 8 } else { 4 };
+        (start as usize..(start + size) as usize)
+            .step_by(2 * width)
+            .map(|entry| {
+                let mut bytes = bytes.to_vec();
+                bytes[entry + width..entry + 2 * width].fill(0xff);
+                bytes
+            })
+            .collect()
+    }
+
+    let directory = common::scratch("damaged-dynamic");
+    let path = directory.join("file");
+    for target in ["riscv64", "powerpc", "mips32"] {
+        let fixture = common::fixtures_dir().join(format!("{target}/imports.O2.stripped.so"));
+        let bytes = without_section_table(std::fs::read(fixture).unwrap());
+        let files = if bytes[4] == 1 {
+            damaged::<object::elf::FileHeader32<object::Endianness>>(&bytes)
+        } else {
+            damaged::<object::elf::FileHeader64<object::Endianness>>(&bytes)
+        };
+        for file in files {
+            std::fs::write(&path, file).unwrap();
+            Binary::open(&path).unwrap_or_else(|error| panic!("{target}: {error}"));
+        }
+    }
+}
+
 #[test]
 fn imports_are_named_and_unnamed_code_is_found() {
     for Target {

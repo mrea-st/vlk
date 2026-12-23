@@ -128,6 +128,8 @@ pub fn read(image: &mut Image) {
         })
         .map(|section| (section.name.clone(), section.vaddr, section.size))
         .collect();
+    // No two classes share a list, except in a damaged file.
+    let mut lists = rustc_hash::FxHashSet::default();
     for (name, base, size) in sections {
         if image.read_vaddr(base, size).is_none() {
             continue;
@@ -167,17 +169,22 @@ pub fn read(image: &mut Image) {
             };
             if name == "__objc_catlist" {
                 for (offset, kind) in [(16, '-'), (24, '+')] {
-                    if let Some(list) = word(image, address, offset, 8) {
+                    if let Some(list) = word(image, address, offset, 8)
+                        && lists.insert(list)
+                    {
                         methods(image, list, &owner, kind);
                     }
                 }
             } else {
-                if let Some(ro) = class_ro(image, class) {
+                if let Some(ro) = class_ro(image, class)
+                    && lists.insert(ro)
+                {
                     ivars(image, ro, &owner);
                 }
                 for (class, kind) in [(Some(class), '-'), (word(image, class, 0, 8), '+')] {
                     if let Some(ro) = class.and_then(|class| class_ro(image, class))
                         && let Some(list) = word(image, ro, 32, 8)
+                        && lists.insert(list)
                     {
                         methods(image, list, &owner, kind);
                     }
@@ -200,12 +207,7 @@ fn ivars(image: &mut Image, ro: u64, owner: &str) {
     if stride & 0xffff != 32 {
         return;
     }
-    let Some(section) = image.section_at(list) else {
-        return;
-    };
-    if count.saturating_mul(32).saturating_add(8)
-        > section.size.saturating_sub(list - section.vaddr)
-    {
+    if image.read_vaddr(list, count * 32 + 8).is_none() {
         return;
     }
     for index in 0..count {

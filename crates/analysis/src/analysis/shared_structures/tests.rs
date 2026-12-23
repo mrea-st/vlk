@@ -4,6 +4,7 @@ use vlk_base::target::Isa;
 use vlk_ir::ir::{
     BinOp, Call, CallOutput, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE,
 };
+use vlk_prototypes::prototypes;
 use vlk_types::types::{CType, CallKind, Convention, Param};
 
 fn recover(ir: &mut FunctionIr) {
@@ -15,9 +16,17 @@ fn recover(ir: &mut FunctionIr) {
 /// along the pointer flow between the functions. Nodes whose evidence conflicts stay
 /// apart, each keeping its own layout.
 fn share(functions: &mut [&mut FunctionIr], data_ranges: &[(u64, u64)]) {
+    share_returning(functions, data_ranges, false);
+}
+
+fn share_returning(
+    functions: &mut [&mut FunctionIr],
+    data_ranges: &[(u64, u64)],
+    returns_any: bool,
+) {
     let summaries: Vec<Summary> = functions
         .iter()
-        .map(|ir| Summary::of(ir, data_ranges))
+        .map(|ir| Summary::of(ir, data_ranges, returns_any))
         .collect();
     let sharing = Sharing::of(&summaries.iter().collect::<Vec<_>>());
     for ir in functions.iter_mut() {
@@ -158,6 +167,33 @@ fn unknown_indirect_calls_and_offset_arguments_do_not_connect_types() {
         share(&mut [&mut first, &mut second], &[]);
         assert_ne!(first.params[0].ty, second.params[0].ty);
         assert_eq!(first.structures[0].fields.len(), 2);
+    }
+}
+
+#[test]
+fn a_function_declared_to_return_any_pointer_takes_no_type_from_its_callers() {
+    for returns_any in [true, false] {
+        let mut first = function(1, &[(0, 4), (8, 4)]);
+        first.ret_type = CType::pointer_to(CType::Void);
+        first.blocks[0].stmts.push(Stmt::ret(Expr::reg(7, 64)));
+        let mut second = function(2, &[]);
+        let mut stmt = call(1, Expr::reg(7, 64));
+        if let StmtKind::Call(Call { outputs, .. }) = &mut stmt.kind {
+            outputs.push(CallOutput {
+                register: 0,
+                dest: RegRef {
+                    index: VARIABLE_BASE,
+                    width: 64,
+                },
+            });
+        }
+        second.blocks[0]
+            .stmts
+            .extend([stmt, put(VARIABLE_BASE, 16, 8), put(VARIABLE_BASE, 24, 4)]);
+        recover(&mut second);
+        share_returning(&mut [&mut first, &mut second], &[], returns_any);
+        let void = prototypes::void_pointer(&first.ret_type);
+        assert_eq!(void, returns_any, "{}", first.ret_type);
     }
 }
 

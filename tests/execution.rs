@@ -956,7 +956,12 @@ fn seeded_faults_disagree() {
             "({ for (;;) __asm__ volatile(\"\"); 0; })",
         ),
         // An argument left out, which the callee's code reads.
-        ("l6_abi_x64.o", 0x10, "tail_target(a0 + 2)", "tail_target()"),
+        (
+            "l6_abi_x64.o",
+            0x10,
+            "tail_target(a0 + 2)",
+            "((int32_t (*)())tail_target)()",
+        ),
         // An argument left out on the stack.
         (
             "metrics/calls.x86_64.O2.debug.elf",

@@ -33,7 +33,7 @@ fn printed_byte_insertions_preserve_other_lanes_and_read_one_memory_byte() {
                 &name,
                 &code,
                 &format!(
-                    "size_t page = sysconf(_SC_PAGESIZE); uint8_t *p = mmap(0,2*page,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0); if(p==MAP_FAILED || mprotect(p+page,page,PROT_NONE)) return 2; uint8_t *byte=p+page-1; *byte=0xab; uint8_t input[16], output[16], expected[16]; for(unsigned i=0;i<16;++i) input[i]=i*13+7; memcpy(expected,input,16); expected[{lane}]=0xab; if({name}((uintptr_t)input,({argument_type})({value}),(uintptr_t)output)!=7 || memcmp(output,expected,16)) return 1; munmap(p,2*page);"
+                    "size_t page = sysconf(_SC_PAGESIZE); uint8_t *p = mmap(0,2*page,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0); if(p==MAP_FAILED || mprotect(p+page,page,PROT_NONE)) return 2; uint8_t *byte=p+page-1; *byte=0xab; uint8_t input[16], output[16], expected[16]; for(unsigned i=0;i<16;++i) input[i]=i*13+7; memcpy(expected,input,16); expected[{lane}]=0xab; if({name}((void *)input,({argument_type})({value}),(void *)output)!=7 || memcmp(output,expected,16)) return 1; munmap(p,2*page);"
                 ),
             );
         }
@@ -87,12 +87,12 @@ fn printed_vector_extractions_select_lanes_and_zero_extend_registers() {
                 .ty
                 .to_string();
             format!(
-                "{name}((uintptr_t)a, ({output})(out + 1)); if (out[0] != 0xa5 || memcmp(out + 1, a + {lane} * {bytes}, {bytes}) || out[{bytes} + 1] != 0xa5) return 1;"
+                "{name}((void *)a, ({output})(out + 1)); if (out[0] != 0xa5 || memcmp(out + 1, a + {lane} * {bytes}, {bytes}) || out[{bytes} + 1] != 0xa5) return 1;"
             )
         } else {
             // The ABI leaves what is above a 32-bit result open.
             let register = if *bytes == 8 { "uint64_t" } else { "uint32_t" };
-            format!("if (({register}){name}((uintptr_t)a) != expected) return 1;")
+            format!("if (({register}){name}((void *)a) != expected) return 1;")
         };
         checked.add(
             name,

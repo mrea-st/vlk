@@ -79,6 +79,10 @@ pub fn load_input(
         image.container = container;
         return Ok(image);
     }
+    let input = match super::segments::with_sections(&input) {
+        Some(rebuilt) => bytes::Bytes::from(rebuilt),
+        None => input,
+    };
     let (bytes, slices, slice_offset) = universal::select(&input, arch)?;
     let object_error = |source| Error::Object {
         path: path.to_owned(),
@@ -116,7 +120,6 @@ pub fn load_input(
     }
     let relocate::Applied {
         addresses: mut relocated_addresses,
-        distances: relocated_distances,
         mut unresolved,
     } = relocate::apply(
         &file,
@@ -344,7 +347,6 @@ pub fn load_input(
             addresses: relocated_addresses,
             complete,
             fields: relocated_fields,
-            distances: relocated_distances,
         },
         unresolved_relocations: unresolved,
         unread,
@@ -1438,7 +1440,7 @@ fn discover(image: &mut Image, file: &ObjFile, scan: Option<&'static dyn Scan>) 
     seh::discover(image, &frames);
     image.exception_regions = unwind::exception_regions(image, &mut rows);
     if rows.exceeded {
-        let cause = "functions share tables that give too many regions together";
+        let cause = "functions share tables so often that not all of them were read";
         image.unread.note("exception tables", cause.to_owned());
     }
     for handler in &image.exception_handlers {
@@ -1521,7 +1523,7 @@ impl Image {
     pub(super) fn scan_prologues(&mut self, scan: &dyn discover::Scan) {
         let mut found: Vec<u64> = Vec::new();
         for section in &self.sections {
-            if !section.executable || plt::is_stub_section(&section.name) {
+            if !section.executable || section.holds_stubs() {
                 continue;
             }
             let Some(bytes) = self.bytes_from(section.vaddr, section.size) else {
@@ -1644,7 +1646,7 @@ impl Image {
             // Linkage stubs are found from their slots, one by one.
             if self
                 .section_at(frame.start)
-                .is_some_and(|section| plt::is_stub_section(&section.name))
+                .is_some_and(|section| section.holds_stubs())
             {
                 continue;
             }

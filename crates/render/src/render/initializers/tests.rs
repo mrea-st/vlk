@@ -11,6 +11,8 @@ fn assignment(text: &str) -> Option<Assignment> {
         .then(|| {
             let form = if value.starts_with(|c: char| c.is_ascii_digit()) {
                 Form::Number
+            } else if value.starts_with('&') {
+                Form::Address
             } else {
                 Form::Plain
             };
@@ -81,17 +83,18 @@ fn fold(declarations: &mut String, body: &str) -> String {
 #[test]
 fn unused_constant_assignments_keep_addresses_reads_and_effects() {
     let mut body = parsed(
-        "    unused = 0x1000;\n    used = 1;\n    keep(&used);\n    effect = call();\n    read = 2;\n    return read;\n",
+        "    unused = 0x1000;\n    table = &data;\n    used = 1;\n    keep(&used);\n    effect = call();\n    read = 2;\n    return read;\n",
         &[],
     );
     super::drop_unused_constants(
         &mut body,
-        ["unused", "used", "effect", "read"]
+        ["unused", "table", "used", "effect", "read"]
             .into_iter()
             .map(str::to_owned),
     );
     let body = body.text();
     assert!(!body.contains("unused"));
+    assert!(!body.contains("table"));
     assert!(body.contains("used = 1;"));
     assert!(body.contains("effect = call();"));
     assert!(body.contains("read = 2;"));

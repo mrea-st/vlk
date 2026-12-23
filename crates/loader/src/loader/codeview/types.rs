@@ -1,3 +1,4 @@
+use super::machine::Machine;
 use super::records::{Reader, leaf, records};
 use crate::loader::aggregates::{
     Aggregate, Members, Padding, Part, StructureFields, Walk, arranged, definition, laid_out,
@@ -19,12 +20,17 @@ mod property {
     pub const SCOPED: u16 = 0x100;
     pub const UNIQUE_NAME: u16 = 0x200;
     pub const SEALED: u16 = 0x400;
-    /// Those that say nothing of the layout or of how a value is passed.
-    pub const PLAIN: u16 = NESTED | CONTAINS_NESTED | SCOPED | UNIQUE_NAME | SEALED;
+    pub const PACKED: u16 = 0x1;
+    /// The kind of the floating-point members, where there are no others.
+    pub const FLOATS: u16 = 0x1800;
+    /// Those that the members tell too, or that say nothing of how a value is passed.
+    pub const PLAIN: u16 =
+        PACKED | NESTED | CONTAINS_NESTED | SCOPED | UNIQUE_NAME | SEALED | FLOATS;
 }
 
 #[derive(Debug, Default)]
 pub struct Types {
+    pub(super) machine: Machine,
     pub records: BTreeMap<u32, (u16, Vec<u8>)>,
     /// The complete record of each tagged type by its kind and name, none
     /// where several records have the name. Read on first use, once the
@@ -81,6 +87,15 @@ pub(super) struct Field {
     pub bits: Option<(u8, u8)>,
 }
 
+/// What a list of fields has of the layout of a structure or union.
+pub(super) struct Contents {
+    /// The data members, with those of the base classes and the pointer to the virtual
+    /// table, which have no name.
+    pub fields: Vec<Field>,
+    /// Whether there is nothing that C has not either.
+    plain: bool,
+}
+
 pub(super) fn valid_identifier(text: &str) -> bool {
     let mut chars = text.chars();
     chars
@@ -101,15 +116,16 @@ fn modifier(mut data: Reader<'_>) -> Option<(u32, u16)> {
     (flags & !7 == 0).then_some((inner, flags))
 }
 
-/// The type a pointer of the platform's width points to.
-fn pointed(mut data: Reader<'_>) -> Option<u32> {
+/// The type a plain pointer of the platform's width points to.
+fn pointed(mut data: Reader<'_>, machine: Machine) -> Option<u32> {
     let (inner, attributes) = (data.u32()?, data.u32()?);
     let (kind, mode, size) = (
         attributes & 0x1f,
         attributes >> 5 & 7,
         attributes >> 13 & 0x3f,
     );
-    (kind == 12 && mode == 0 && size == 8).then_some(inner)
+    let plain = kind == machine.pointer_kinds().0 && size == u32::from(machine.pointer_bytes());
+    (plain && mode == 0).then_some(inner)
 }
 
 impl Types {
@@ -133,24 +149,26 @@ impl Types {
             .map(|(kind, data)| (*kind, Reader(data)))
     }
 
-    fn primitive(index: u32) -> Option<(CType, TypeLayout)> {
+    fn pointer_layout(&self) -> TypeLayout {
+        let size = self.machine.pointer_bytes().into();
+        TypeLayout {
+            size,
+            alignment: Some(size),
+            kind: LayoutKind::Pointer,
+            trivial: true,
+        }
+    }
+
+    fn primitive(&self, index: u32) -> Option<(CType, TypeLayout)> {
         if index >= 0x1000 {
             return None;
         }
         if index & 0xf00 != 0 {
-            if index & 0xf00 != 0x600 {
+            if index & 0xf00 != self.machine.pointer_kinds().1 {
                 return None;
             }
-            let (target, _) = Self::primitive(index & 0xff)?;
-            return Some((
-                CType::pointer_to(target),
-                TypeLayout {
-                    size: 8,
-                    alignment: Some(8),
-                    kind: LayoutKind::Pointer,
-                    trivial: true,
-                },
-            ));
+            let (target, _) = self.primitive(index & 0xff)?;
+            return Some((CType::pointer_to(target), self.pointer_layout()));
         }
         let (spelling, size, kind) = match index {
             3 => (CType::Void, 0, LayoutKind::Integer),
@@ -190,7 +208,7 @@ impl Types {
         if depth == 0 {
             return None;
         }
-        if let Some((ty, _)) = Self::primitive(index) {
+        if let Some((ty, _)) = self.primitive(index) {
             return Some(ty);
         }
         let (kind, mut data) = self.record(index)?;
@@ -206,11 +224,11 @@ impl Types {
                 Some(ty)
             }
             leaf::POINTER => {
-                let target = self.spelling(pointed(data)?, depth - 1);
+                let target = self.spelling(pointed(data, self.machine)?, depth - 1);
                 Some(CType::pointer_to(target.unwrap_or(CType::Void)))
             }
             leaf::PROCEDURE => {
-                let (ret, params, variadic) = self.procedure(index)?;
+                let (ret, params, variadic, convention) = self.procedure(index)?;
                 let params = params.into_iter().map(|ty| self.spelling(ty, depth - 1));
                 Some(CType::Function {
                     params: params
@@ -218,7 +236,11 @@ impl Types {
                         .collect::<Option<_>>()?,
                     ret: Box::new(self.spelling(ret, depth - 1)?.unqualified()),
                     variadic,
-                    convention: Convention::Cdecl,
+                    // Only 32-bit x86 has several.
+                    convention: match self.machine {
+                        Machine::X86 => convention,
+                        _ => Convention::Cdecl,
+                    },
                 })
             }
             leaf::STRUCTURE | leaf::CLASS | leaf::UNION => {
@@ -295,12 +317,11 @@ impl Types {
     }
 
     /// Calls `visit` with the kind of each entry of the list of fields at
-    /// `index`, and with what follows the kind and the two bytes that every
-    /// entry has after it.
+    /// `index`, the two bytes that every entry has after it, and what follows.
     fn entries(
         &self,
         mut index: u32,
-        mut visit: impl FnMut(u16, &mut Reader<'_>) -> Option<()>,
+        mut visit: impl FnMut(u16, u16, &mut Reader<'_>) -> Option<()>,
     ) -> Option<()> {
         loop {
             let (leaf::FIELDLIST, mut data) = self.record(index)? else {
@@ -317,11 +338,11 @@ impl Types {
                     continue;
                 }
                 let kind = data.u16()?;
-                data.u16()?;
+                let attributes = data.u16()?;
                 if kind == leaf::INDEX {
                     next = Some(data.u32()?);
                 } else {
-                    visit(kind, &mut data)?;
+                    visit(kind, attributes, &mut data)?;
                 }
             }
             // A record refers only to those before it.
@@ -333,19 +354,61 @@ impl Types {
         }
     }
 
-    /// The data members of a structure or union that has nothing else but the
-    /// types defined in it.
-    pub fn fields(&self, aggregate: &Tagged) -> Option<Vec<Field>> {
-        let mut fields = Vec::new();
+    /// The contents of a structure, class or union. A virtual base is left out, as its place
+    /// is only known at run time, and so is a base of one byte: an empty one takes no room.
+    pub fn contents(&self, aggregate: &Tagged) -> Option<Contents> {
+        let mut fields: Vec<Field> = Vec::new();
         let mut count = 0;
-        self.entries(aggregate.fields, |kind, data| {
-            count += 1;
+        let mut plain = aggregate.properties & !property::PLAIN == 0;
+        self.entries(aggregate.fields, |kind, attributes, data| {
+            count += if kind == leaf::METHOD {
+                usize::from(attributes)
+            } else {
+                1
+            };
             let ty = data.u32()?;
-            if kind == leaf::NESTTYPE {
-                return data.name().map(drop);
-            }
-            if kind != leaf::MEMBER {
-                return None;
+            plain &= matches!(kind, leaf::MEMBER | leaf::NESTTYPE | leaf::STMEMBER);
+            match kind {
+                leaf::MEMBER => {}
+                leaf::NESTTYPE | leaf::STMEMBER | leaf::METHOD => return data.name().map(drop),
+                leaf::ONEMETHOD => {
+                    // One that is the first of its name to be virtual has a slot.
+                    if matches!(attributes >> 2 & 7, 4 | 6) {
+                        data.u32()?;
+                    }
+                    return data.name().map(drop);
+                }
+                leaf::BCLASS => {
+                    let at = data.number()?;
+                    let size = self.tagged(self.complete(ty)?)?.size;
+                    if size > 1 {
+                        fields.push(Field {
+                            name: None,
+                            ty,
+                            at,
+                            bits: None,
+                        });
+                    }
+                    return Some(());
+                }
+                leaf::VBCLASS | leaf::IVBCLASS => {
+                    data.u32()?;
+                    data.number()?;
+                    return data.number().map(drop);
+                }
+                leaf::VFUNCTAB => {
+                    if fields.iter().all(|field| field.at != 0) {
+                        let table = Field {
+                            name: None,
+                            ty,
+                            at: 0,
+                            bits: None,
+                        };
+                        fields.insert(0, table);
+                    }
+                    return Some(());
+                }
+                _ => return None,
             }
             let mut field = Field {
                 ty,
@@ -361,7 +424,7 @@ impl Types {
             fields.push(field);
             Some(())
         })?;
-        (count == usize::from(aggregate.count)).then_some(fields)
+        (count == usize::from(aggregate.count)).then_some(Contents { fields, plain })
     }
 
     /// Whether C code reads an object of the type as it is written the way the
@@ -371,13 +434,15 @@ impl Types {
             inner.is_some_and(|inner| inner < index && self.faithful(inner, volatile))
         };
         match self.record(index) {
-            None => Self::primitive(index).is_some_and(|(ty, _)| !volatile || !ty.is_pointer()),
+            None => self
+                .primitive(index)
+                .is_some_and(|(ty, _)| !volatile || !ty.is_pointer()),
             Some((leaf::MODIFIER, data)) => match modifier(data) {
                 Some((target, flags)) => inner(Some(target), volatile || flags & VOLATILE != 0),
                 None => false,
             },
             Some((leaf::ARRAY, mut data)) => inner(data.u32(), volatile),
-            Some((leaf::POINTER, data)) => !volatile && inner(pointed(data), false),
+            Some((leaf::POINTER, data)) => !volatile && inner(pointed(data, self.machine), false),
             Some((leaf::ENUM | leaf::PROCEDURE, _)) => true,
             Some((kind, _)) => {
                 !volatile && matches!(kind, leaf::STRUCTURE | leaf::CLASS | leaf::UNION)
@@ -393,7 +458,7 @@ impl Types {
             return Some(found);
         }
         let underlying = self.spelling(enumeration.underlying?, DEPTH)?;
-        self.entries(enumeration.fields, |kind, data| {
+        self.entries(enumeration.fields, |kind, _, data| {
             if kind != leaf::ENUMERATE {
                 return None;
             }
@@ -430,7 +495,7 @@ impl Types {
         if depth == 0 {
             return None;
         }
-        if let Some((_, layout)) = Self::primitive(index) {
+        if let Some((_, layout)) = self.primitive(index) {
             return Some(layout);
         }
         let (kind, mut data) = self.record(index)?;
@@ -440,13 +505,8 @@ impl Types {
                 self.layout_with_budget(inner, depth - 1, budget)
             }
             leaf::POINTER => {
-                pointed(data)?;
-                Some(TypeLayout {
-                    size: 8,
-                    alignment: Some(8),
-                    kind: LayoutKind::Pointer,
-                    trivial: true,
-                })
+                pointed(data, self.machine)?;
+                Some(self.pointer_layout())
             }
             leaf::ARRAY => {
                 let (Some(inner), Some(_)) = (data.u32(), data.u32()) else {
@@ -454,6 +514,7 @@ impl Types {
                 };
                 let size = data.number()?;
                 let element = self.layout_with_budget(inner, depth - 1, budget)?;
+                let trivial = element.trivial;
                 if element.size == 0 || size == 0 || size % element.size != 0 {
                     return None;
                 }
@@ -464,7 +525,7 @@ impl Types {
                         count: size / element.size,
                         element: Box::new(element),
                     },
-                    trivial: true,
+                    trivial,
                 })
             }
             leaf::CLASS | leaf::STRUCTURE | leaf::UNION => {
@@ -479,24 +540,25 @@ impl Types {
         }
     }
 
-    /// `None` for a packed or non-trivial record, where members are misaligned,
-    /// or where the size is not the end of the last member rounded up to the
-    /// alignment.
+    /// The alignment is unknown where members are misaligned or the size is not the end of
+    /// the last member rounded up to that of the members: the structure is packed, aligned
+    /// to more, or has parts that are not listed.
     fn aggregate_layout(&self, index: u32, depth: usize, budget: &mut usize) -> Option<TypeLayout> {
         let aggregate = self.tagged(self.complete(index)?)?;
-        // Packed and nontrivial C++ layouts require more than member offsets.
-        if aggregate.properties & !property::PLAIN != 0 {
-            return None;
-        }
+        let contents = self.contents(&aggregate)?;
+        let mut trivial = contents.plain;
         let mut layouts = Vec::new();
         let mut end = 0u64;
-        let mut alignment = 1;
-        for field in self.fields(&aggregate)? {
+        let mut alignment = Some(1);
+        for field in contents.fields {
             let layout = self.layout_with_budget(field.ty, depth - 1, budget)?;
-            let align = layout.alignment?;
-            if layout.size == 0 || field.at % align != 0 {
+            if layout.size == 0 {
                 return None;
             }
+            trivial &= layout.trivial;
+            alignment = alignment
+                .zip(layout.alignment.filter(|align| field.at % align == 0))
+                .map(|(known, align)| known.max(align));
             let next = field.at.checked_add(layout.size)?;
             if next > aggregate.size {
                 return None;
@@ -511,7 +573,6 @@ impl Types {
                 bit_offset = bit_offset.checked_add(position.into())?;
             }
             end = end.max(next);
-            alignment = alignment.max(align);
             layouts.push(LayoutField {
                 bit_offset,
                 bit_size: field.bits.map(|(_, length)| length.into()),
@@ -519,56 +580,80 @@ impl Types {
                 layout,
             });
         }
-        if aggregate.size == 0 || end.checked_next_multiple_of(alignment) != Some(aggregate.size) {
+        if aggregate.size == 0 {
             return None;
         }
         Some(TypeLayout {
             size: aggregate.size,
-            alignment: Some(alignment),
+            alignment: alignment.filter(|alignment| {
+                end.checked_next_multiple_of(*alignment) == Some(aggregate.size)
+            }),
             kind: if aggregate.tag == Tag::Union {
                 LayoutKind::Union(alternatives(layouts)?)
             } else {
                 LayoutKind::Struct(nested(layouts)?)
             },
-            trivial: true,
+            trivial,
         })
     }
 
-    pub fn procedure(&self, index: u32) -> Option<(u32, Vec<u32>, bool)> {
+    /// What the function type at `index` returns and takes, whether it takes more, and the
+    /// convention of its calls.
+    pub fn procedure(&self, index: u32) -> Option<(u32, Vec<u32>, bool, Convention)> {
         let (kind, mut data) = self.record(index)?;
-        if kind != leaf::PROCEDURE {
+        if !matches!(kind, leaf::PROCEDURE | leaf::MFUNCTION) {
             return None;
         }
+        let method = kind == leaf::MFUNCTION;
         let ret = data.u32()?;
-        let convention = data.take(2)?;
-        if !matches!(convention[0], 0 | 4) || convention[1] != 0 {
-            return None;
+        let mut args = Vec::new();
+        if method {
+            let (_, this) = (data.u32()?, data.u32()?);
+            // A static one has none.
+            args.extend(Some(this).filter(|this| *this != 0));
+            // Its result goes through memory where that of a function does not.
+            if self
+                .tagged(ret)
+                .is_some_and(|ret| ret.tag != Tag::Enumeration)
+            {
+                return None;
+            }
         }
-        let (Some(count), Some(args)) = (data.u16(), data.u32()) else {
+        let receivers = args.len();
+        let &[convention, 0] = data.take(2)? else {
             return None;
         };
-        let Some((leaf::ARGLIST, mut data)) = self.record(args) else {
+        let convention = self.machine.convention(convention)?;
+        let (Some(count), Some(list)) = (data.u16(), data.u32()) else {
+            return None;
+        };
+        // One that expects a pointer to another part of the object than its class.
+        if method && data.u32()? != 0 {
+            return None;
+        }
+        let Some((leaf::ARGLIST, mut data)) = self.record(list) else {
             return None;
         };
         let length = data.u32().map(|n| n as usize)?;
         if length > data.0.len() / 4 || length > 4096 {
             return None;
         }
-        let mut args = Vec::new();
         for _ in 0..length {
             let arg = data.u32()?;
             args.push(arg);
         }
         // An entry without a type stands for the others; the count may leave it out.
-        let variadic = args.last() == Some(&0);
+        let variadic = args[receivers..].last() == Some(&0);
         if variadic {
             args.pop();
         }
         let count = usize::from(count);
-        if (count != length && count != args.len()) || args.iter().any(|ty| matches!(ty, 0 | 3)) {
+        if (count != length && count != args.len() - receivers)
+            || args.iter().any(|ty| matches!(ty, 0 | 3))
+        {
             return None;
         }
-        Some((ret, args, variadic))
+        Some((ret, args, variadic, convention))
     }
 
     /// How many records the types of all of them may be read from together.
@@ -597,17 +682,19 @@ impl Types {
         let original = self.layout_with_budget(index, DEPTH, budget)?;
         let aggregate = aggregate(&original);
         let parts = self.parts(index, aggregate, DEPTH, budget)?;
-        let abi = Abi::new(Convention::Win64, vlk_base::target::Format::Pe);
-        let compatible = self
-            .generated(index, DEPTH, budget)
-            .and_then(|generated| vlk_types::types::abi::compatible(abi, &original, &generated))
-            .is_ok();
-        let compatible_with = compatible.then_some(Convention::Win64);
+        let generated = self.generated(index, DEPTH, budget);
+        let compatible = |convention: &Convention| {
+            let abi = Abi::new(*convention, vlk_base::target::Format::Pe);
+            generated.as_ref().is_ok_and(|generated| {
+                vlk_types::types::abi::compatible(abi, &original, generated).is_ok()
+            })
+        };
+        let conventions = self.machine.conventions().iter().copied();
         definition(
             name,
             parts,
             aggregate,
-            compatible_with.into_iter().collect(),
+            conventions.filter(compatible).collect(),
         )
     }
 
@@ -620,7 +707,7 @@ impl Types {
         budget: &mut usize,
     ) -> Option<Vec<Part>> {
         let mut members: Vec<Part> = Vec::new();
-        for field in self.fields(&self.tagged(index)?)? {
+        for field in self.contents(&self.tagged(index)?)?.fields {
             let (ty, mut at) = (field.ty, field.at);
             let mut width = self.layout_with_budget(ty, depth, budget)?.size;
             // One of a structure without a name, which began with the last.
@@ -708,7 +795,8 @@ impl Types {
                 continue;
             };
             let mut list = Vec::new();
-            for field in self.fields(&aggregate).unwrap_or_default() {
+            let contents = self.contents(&aggregate);
+            for field in contents.map_or_else(Vec::new, |contents| contents.fields) {
                 if field.bits.is_none()
                     && let Some(name) = field.name
                     && definition.fields.contains(&name)

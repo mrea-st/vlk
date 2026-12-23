@@ -16,11 +16,6 @@ struct StoredConstant {
 }
 
 pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
-    let image = program.image();
-    let page = |stmt: &Stmt| keeps_page(image, stmt);
-    if forward_unshared(ir, crate::lift::offset_table(image), &page) {
-        crate::passes::simplify::simplify(ir);
-    }
     if !ir
         .blocks
         .iter()
@@ -70,8 +65,10 @@ pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
     {
         return;
     }
+    let image = program.image();
+    let page = |stmt: &Stmt| keeps_page(image, stmt);
+    let mut changed = forward_unshared(&mut normalized, crate::lift::offset_table(image), &page);
     let volatile = VolatileSlots::of(ir);
-    let mut changed = false;
     for (block, frames) in normalized.blocks.iter_mut().zip(call_frames) {
         let mut frames = frames.into_iter();
         let mut pending: Vec<StoredConstant> = Vec::new();
@@ -707,8 +704,10 @@ mod tests {
         const NOP: u32 = 0xd503_201f;
         const STR_X8: u32 = 0xf900_07e8; // str x8, [sp, #8]
         let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
-        let at =
-            |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
+        let at = |offset: i64| {
+            let offset = Expr::number((offset + 48) as u64);
+            Expr::bin(BinOp::Add, Expr::reg(sp, 64), offset)
+        };
         let held = || Expr::load(at(-40), 8);
         let field = || Expr::load(Expr::bin(BinOp::Add, held(), Expr::number(0xe38)), 8);
         let page = [ADRP_X8, STR_X8];
@@ -753,12 +752,24 @@ mod tests {
             let mut ir = crate::testing::function(
                 Isa::AArch64,
                 vec![
-                    vec![Stmt::store(at(-32), Expr::number(1), 8)],
+                    vec![
+                        Stmt::assign(
+                            vlk_ir::ir::RegRef::new(sp, 64),
+                            Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(48)),
+                        ),
+                        Stmt::store(at(-32), Expr::number(1), 8),
+                    ],
                     vec![kept, Stmt::from(call), Stmt::ret(last)],
                 ],
             );
-            let forwarded = forward_unshared(&mut ir, None, &|stmt| keeps_page(&image, stmt));
-            assert_eq!(forwarded, read, "{name}");
+            forward(&mut ir, &Program::new(image));
+            let Some(StmtKind::Ret { value, .. }) =
+                ir.blocks[1].stmts.last().map(|stmt| &stmt.kind)
+            else {
+                panic!("{name}");
+            };
+            let in_frame = vlk_ir::ir::visit::reads_register(value, sp);
+            assert_eq!(!in_frame, read, "{name}");
         }
     }
 }

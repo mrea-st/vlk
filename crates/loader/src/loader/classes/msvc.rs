@@ -1,12 +1,13 @@
 //! Absolute MSVC x86 and image-relative x64 RTTI descriptors.
 
+use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
 
 use super::{Base, Class, VirtualBase, Vtable};
 use crate::loader::Image;
 use crate::loader::image_reads::{unsigned, word};
 
-fn decorated_name(image: &Image, address: u64) -> Option<&str> {
+pub(crate) fn decorated_name(image: &Image, address: u64) -> Option<&str> {
     let at = address.checked_add(2 * u64::from(vlk_arch::arch::pointer_bytes(image.isa)))?;
     super::text(image, at)?.strip_prefix('.')
 }
@@ -37,6 +38,8 @@ pub fn read(image: &Image) -> Vec<Class> {
     let width = u64::from(vlk_arch::arch::pointer_bytes(image.isa));
     let base = if width == 8 { image.base } else { 0 };
     let mut classes = BTreeMap::<u64, Class>::new();
+    let mut names = FxHashMap::default();
+    let mut lists = BTreeMap::new();
     for section in &image.sections {
         if !section.loaded || section.executable || !section.read_only {
             continue;
@@ -63,10 +66,11 @@ pub fn read(image: &Image) -> Vec<Class> {
             if width == 8 && rva(20) != Some(locator) {
                 continue;
             }
-            let Some(name) = class_name(image, info) else {
+            let name = names.entry(info).or_insert_with(|| class_name(image, info));
+            let Some(name) = name else {
                 continue;
             };
-            let Some(bases) = bases(image, base, hierarchy, info) else {
+            let Some(bases) = bases(image, base, hierarchy, info, &mut lists) else {
                 continue;
             };
             let Some(point) = section.vaddr.checked_add(index as u64 * width + width) else {
@@ -77,9 +81,9 @@ pub fn read(image: &Image) -> Vec<Class> {
                 continue;
             }
             let class = classes.entry(info).or_insert_with(|| Class {
-                name,
+                name: name.clone(),
                 type_info: info,
-                bases,
+                bases: bases.to_vec(),
                 vtables: Vec::new(),
             });
             class.vtables.push(Vtable {
@@ -122,7 +126,22 @@ pub fn read(image: &Image) -> Vec<Class> {
     classes.into_values().collect()
 }
 
-fn bases(image: &Image, base: u64, hierarchy: u64, own: u64) -> Option<Vec<Base>> {
+/// The list of a class and all it derives from, which starts with the class itself.
+struct List {
+    end: u64,
+    own: u64,
+    bases: Option<Vec<Base>>,
+}
+
+/// The direct bases of the class whose type descriptor is at `own`. `lists` has those read
+/// before, by address.
+fn bases<'lists>(
+    image: &Image,
+    base: u64,
+    hierarchy: u64,
+    own: u64,
+    lists: &'lists mut BTreeMap<u64, List>,
+) -> Option<&'lists [Base]> {
     let field = |offset| {
         hierarchy
             .checked_add(offset)
@@ -138,9 +157,32 @@ fn bases(image: &Image, base: u64, hierarchy: u64, own: u64) -> Option<Vec<Base>
     if count == 0 || count > 4096 {
         return None;
     }
+    let end = array.checked_add(count * 4)?;
+    if !lists.contains_key(&array) {
+        let class = word(image, array, 4).and_then(|rva| base.checked_add(rva))?;
+        let field = |offset| word(image, class.checked_add(offset)?, 4);
+        // No two classes share a part of their lists.
+        let before = lists.range(..end).next_back();
+        if base.checked_add(field(0)?)? != own
+            || field(4)? != count - 1
+            || before.is_some_and(|(_, list)| list.end > array)
+        {
+            return None;
+        }
+        let bases = direct_bases(image, base, array, count);
+        lists.insert(array, List { end, own, bases });
+    }
+    let list = &lists[&array];
+    if list.own != own || list.end != end {
+        return None;
+    }
+    list.bases.as_deref()
+}
+
+fn direct_bases(image: &Image, base: u64, array: u64, count: u64) -> Option<Vec<Base>> {
     let mut out = Vec::new();
-    let mut next = 0;
-    for index in 0..count {
+    let mut index = 1;
+    while index < count {
         let descriptor = array
             .checked_add(index * 4)
             .and_then(|at| word(image, at, 4))
@@ -168,23 +210,11 @@ fn bases(image: &Image, base: u64, hierarchy: u64, own: u64) -> Option<Vec<Base>
         else {
             return None;
         };
-        if index == 0 {
-            if info != own || contained != count - 1 {
-                return None;
-            }
-            next = 1;
-            continue;
-        }
-        if index != next {
-            continue;
-        }
-        let end = index
-            .checked_add(1)
-            .and_then(|value| value.checked_add(contained))?;
-        if end > count {
+        // Those that the base derives from follow it.
+        index += 1 + contained;
+        if index > count {
             return None;
         }
-        next = end;
         let name = class_name(image, info)?;
         let is_virtual = pointer as i32 != -1;
         out.push(Base {

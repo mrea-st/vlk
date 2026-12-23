@@ -30,12 +30,12 @@ fn printed_half_vector_moves_preserve_the_other_half_and_store_eight_bytes() {
             let checks = if load {
                 let expected = if high { "a[0], b" } else { "b, a[1]" };
                 format!(
-                    "uint64_t expected[2] = {{{expected}}}; if ({name}((uintptr_t)a, (uintptr_t)&b, (uintptr_t)out) != 7 || memcmp(out, expected, sizeof out)) return 1;"
+                    "uint64_t expected[2] = {{{expected}}}; if ({name}((void *)a, (void *)&b, (void *)out) != 7 || memcmp(out, expected, sizeof out)) return 1;"
                 )
             } else {
                 let half = usize::from(high);
                 format!(
-                    "if ({name}((uintptr_t)a, (uintptr_t)out) != 7 || out[0] != a[{half}] || out[1] != UINT64_MAX) return 1;"
+                    "if ({name}((void *)a, (void *)out) != 7 || out[0] != a[{half}] || out[1] != UINT64_MAX) return 1;"
                 )
             };
             checked.add(

@@ -454,8 +454,6 @@ fn riscv_high_parts(
 pub(super) struct Applied {
     /// The addresses put into code, but for those of branches.
     pub addresses: BTreeMap<u64, u64>,
-    /// The words of code that hold the distance from themselves to an address.
-    pub distances: BTreeSet<u64>,
     /// The relocations against a symbol without a place, or of a kind this does not
     /// model, but for branches: the field holds what the object has there.
     pub unresolved: BTreeMap<u64, String>,
@@ -471,7 +469,6 @@ pub(super) fn apply(
 ) -> Applied {
     let Applied {
         mut addresses,
-        mut distances,
         mut unresolved,
     } = Applied::default();
     // Debug information is not loaded: it and the offsets into it start at
@@ -619,12 +616,6 @@ pub(super) fn apply(
                     )
                 {
                     match r_type {
-                        // The code adds its own address to the word.
-                        object::elf::R_ARM_REL32
-                            if !bases.is_empty() && section.kind() == SectionKind::Text =>
-                        {
-                            distances.insert(pc);
-                        }
                         object::elf::R_ARM_REL32
                         | object::elf::R_ARM_TARGET2
                         | object::elf::R_ARM_PREL31 => {}
@@ -725,7 +716,6 @@ pub(super) fn apply(
     }
     Applied {
         addresses,
-        distances,
         unresolved,
     }
 }
@@ -1079,6 +1069,12 @@ enum Pointer {
     /// none: the place holds what the loader starts from, such as the address of
     /// the code that binds the slot.
     Slot,
+}
+
+/// Whether a dynamic relocation fills an entry of the global offset table with the address
+/// of a symbol.
+pub(super) fn fills_slot(architecture: object::Architecture, r_type: u32) -> bool {
+    dynamic_kind(architecture, r_type) == Some(Pointer::Slot)
 }
 
 fn dynamic_kind(architecture: object::Architecture, r_type: u32) -> Option<Pointer> {

@@ -222,6 +222,16 @@ pub(super) fn ranges(
 ) -> Vec<(i64, i64)> {
     let mut kept = Kept::of(ir, frame);
     let registers = kept.solve();
+    // What is added to the end of the saved registers may be negative.
+    let saves = if ir.variadic {
+        crate::analysis::variadic::save_areas(ir)
+    } else {
+        Vec::new()
+    };
+    let lowest = |start: i64| {
+        let area = saves.iter().find(|(_, end)| *end == start);
+        area.map_or(start, |(saved, _)| *saved)
+    };
     let mut ranges = Vec::new();
     let mut reach = |held: Held, width: Option<u8>| {
         for (start, offset) in held {
@@ -230,7 +240,7 @@ pub(super) fn ranges(
                     at,
                     width.map_or_else(|| end_of(at), |width| at.saturating_add(i64::from(width))),
                 ),
-                None => (start, end_of(start)),
+                None => (lowest(start), end_of(start)),
             };
             if high <= 0 && (width.is_some() || low != start) {
                 ranges.push((low.min(start), high.max(start.saturating_add(1))));

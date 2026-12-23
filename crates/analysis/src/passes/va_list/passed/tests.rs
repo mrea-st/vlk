@@ -391,3 +391,47 @@ fn a_list_starts_before_the_loop_a_function_starts_with() {
     assert!(entry.stmts.iter().any(vlk_ir::ir::va_list::is_list_access));
     assert_eq!(vlk_ir::ir::cfg::Cfg::of(&after).entries(entry.start), 0);
 }
+
+#[test]
+fn a_word_copied_through_a_register_keeps_the_parts_that_are_known() {
+    let isa = Isa::PowerPc;
+    let ir = FunctionIr::single_block(isa, vec![Stmt::ret(Expr::number(0))]);
+    let facts = Facts {
+        format: Some(Format::Elf),
+        declared_variadic: false,
+        takes_list: &|_| None,
+    };
+    let layout = Convention::PowerPc.variadic().expect("a list");
+    let search = Search {
+        ir: &ir,
+        facts: &facts,
+        layout,
+        incoming: layout.incoming(1),
+        fields: Vec::new(),
+        any_callee: false,
+        sp: vlk_arch::arch::stack_pointer(isa),
+    };
+    let register = RegRef {
+        index: 40,
+        width: 32,
+    };
+    let copied = |between: Option<Stmt>| {
+        let mut held = Held::default();
+        let stmts = [
+            Stmt::store(at(isa, LIST), Expr::number(0x200), 2),
+            Stmt::assign(register, Expr::load(at(isa, LIST), 4)),
+        ]
+        .into_iter()
+        .chain(between)
+        .chain([Stmt::store(at(isa, COPY), Expr::reg(40, 32), 4)]);
+        for stmt in stmts {
+            search.step(&mut held, &stmt, None);
+        }
+        read(&held, COPY, 2, true)
+    };
+    assert_eq!(copied(None), Some(Expr::number(0x200)));
+    let elsewhere = Stmt::store(at(isa, LIST + 4), Expr::number(1), 4);
+    assert_eq!(copied(Some(elsewhere)), Some(Expr::number(0x200)));
+    let changed = Stmt::store(at(isa, LIST), Expr::number(0x300), 2);
+    assert_eq!(copied(Some(changed)), None);
+}

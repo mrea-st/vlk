@@ -970,7 +970,7 @@ fn an_apple_list_starts_where_the_caller_keeps_the_stack_arguments() {
         let ir = FunctionIr::single_block(Isa::AArch64, stmts);
         super::further_arguments(
             ir.isa,
-            Some(named),
+            Some((named, false)),
             ir.convention,
             &ir.blocks,
             &ir.landing_pads,
@@ -1064,8 +1064,13 @@ fn a_local_a_landing_pad_passes_on_is_no_apple_list() {
         },
     ];
     let pads = [(0x20, vec![(8, 12)])];
-    let found =
-        super::further_arguments(Isa::AArch64, Some(1), Convention::Aapcs64, &blocks, &pads);
+    let found = super::further_arguments(
+        Isa::AArch64,
+        Some((1, false)),
+        Convention::Aapcs64,
+        &blocks,
+        &pads,
+    );
     assert_eq!(found.from, 0);
 }
 
@@ -1086,4 +1091,36 @@ fn a_named_parameter_nothing_reads_comes_before_the_further_arguments() {
     ir.params.remove(0);
     super::name_unread(&mut ir, 4);
     assert_eq!(registers(&ir), arguments[1..3]);
+}
+
+#[test]
+fn an_apple_function_that_reads_its_first_further_argument_takes_a_list() {
+    use vlk_ir::ir::{Block, RegRef};
+    use vlk_types::types::Convention;
+    let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
+    let at = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
+    let register = |index| RegRef { index, width: 64 };
+    let from = |moves: bool, stacked: bool| {
+        let mut stmts = vec![
+            Stmt::store(at(-32), Expr::reg(sp, 64), 8),
+            Stmt::assign(register(9), Expr::load(at(-32), 8)),
+            Stmt::assign(register(8), Expr::load(Expr::reg(9, 64), 4)),
+        ];
+        if moves {
+            let next = Expr::bin(BinOp::Add, Expr::reg(9, 64), Expr::number(8));
+            stmts.push(Stmt::store(at(-32), next, 8));
+        }
+        stmts.push(Stmt::ret(Expr::reg(8, 64)));
+        super::further_arguments(
+            Isa::AArch64,
+            Some((1, stacked)),
+            Convention::AppleArm64,
+            &[Block { start: 0, stmts }],
+            &[],
+        )
+        .from
+    };
+    assert_eq!(from(true, true), 1);
+    // The address of a named argument on the stack.
+    assert_eq!(from(false, true), 0);
 }

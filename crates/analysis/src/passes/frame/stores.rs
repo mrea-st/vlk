@@ -5,7 +5,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_ir::ir::cfg::{Cfg, Place, backward};
 use vlk_ir::ir::frame::{Address, Base, Frame, Rules, State, VolatileSlots};
 use vlk_ir::ir::va_list::is_list_access;
-use vlk_ir::ir::visit::{for_each_write, statement_loads};
+use vlk_ir::ir::visit::{for_each_write, statement_loads, statement_writes_register};
 use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 
 use crate::passes::memory::{private_place, spill_range};
@@ -61,9 +61,10 @@ fn unchecked(ir: &mut FunctionIr) {
     }
     // Addresses counted from different places may name the same bytes.
     let mixed = numbers.keys().any(|byte| byte.base != Base::Stack);
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let mut effects: Vec<Vec<Effect>> = ir.blocks.iter().map(|_| Vec::new()).collect();
     frame.visit(&ir.blocks, |state, place, stmt| {
-        let mut effect = Effect::of(state, place, stmt, &numbers, mixed);
+        let mut effect = Effect::of(state, place, stmt, &numbers, mixed, sp);
         if let StmtKind::Store { addr, width, .. } = &stmt.kind
             && let Some(at) = state.value(addr).in_frame()
         {
@@ -138,6 +139,29 @@ fn add(live: &mut Bytes, other: &Bytes) {
     }
 }
 
+/// Whether each byte of the caller's frame is one of those Go's function table gives a
+/// callee of its assembly for arguments, past the ones the call names.
+fn unnamed_arguments(state: &State, stmt: &Stmt) -> Option<impl Fn(Address) -> bool + use<>> {
+    let StmtKind::Call(Call {
+        args: Some(args),
+        convention,
+        argument_bytes: Some(bytes),
+        stack_depth,
+        ..
+    }) = &stmt.kind
+    else {
+        return None;
+    };
+    let sp = state.stack_pointer()?;
+    let depth = i64::try_from(*stack_depth).ok()?;
+    let start = convention.stack_arguments()? - convention.pushed_by_call() - depth;
+    let named = i64::try_from(args.len()).ok()? * convention.stack_slot_bytes();
+    let unnamed = start + named..start + i64::from(*bytes);
+    Some(move |byte: Address| {
+        byte.base != sp.base || unnamed.contains(&byte.offset.saturating_sub(sp.offset))
+    })
+}
+
 impl Effect {
     fn of(
         state: &State,
@@ -145,9 +169,9 @@ impl Effect {
         stmt: &Stmt,
         numbers: &FxHashMap<Address, usize>,
         mixed: bool,
+        sp: u16,
     ) -> Self {
-        let mut after = state.clone();
-        after.step(place, stmt);
+        let unnamed = unnamed_arguments(state, stmt);
         // A callee whose arguments are not known may read any that were pushed for it, and
         // code that has an address in the frame reads what it likes.
         let mut effect = Self {
@@ -157,9 +181,17 @@ impl Effect {
                     StmtKind::Unsupported { .. } | StmtKind::Call(Call { args: None, .. })
                 )
                 || matches!(&stmt.kind, StmtKind::Call(_) | StmtKind::Machine { .. })
-                    && after.escaped(),
+                    && state.escaped_after(stmt),
             ..Self::default()
         };
+        if let Some(unnamed) = unnamed {
+            effect.reads.extend(
+                numbers
+                    .iter()
+                    .filter(|(byte, _)| unnamed(**byte))
+                    .map(|(_, number)| number),
+            );
+        }
         let read = stmt
             .machine_memory()
             .filter(|(_, accessed)| accessed.reads)
@@ -186,10 +218,13 @@ impl Effect {
                 .collect();
             effect.droppable = effect.writes.len() == usize::from(*width);
         }
-        if let Some(Address { base, .. }) = after.stack_pointer()
-            && matches!(base, Base::Moved { at, .. } if at == place)
-        {
-            effect.moves = Some(base);
+        if statement_writes_register(stmt, sp) {
+            let mut after = state.clone();
+            after.step(place, stmt);
+            effect.moves = after
+                .stack_pointer()
+                .map(|sp| sp.base)
+                .filter(|base| matches!(base, Base::Moved { at, .. } if *at == place));
         }
         effect
     }

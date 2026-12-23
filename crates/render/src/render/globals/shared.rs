@@ -8,6 +8,7 @@ use vlk_ir::ir::ConstantTable;
 use vlk_types::types::CType;
 
 use super::super::Global;
+use super::super::naming::whole;
 use super::super::unit::Definition;
 use super::{Base, CLOSE, OPEN, View, object_part, table_definition, view_pointer};
 
@@ -194,7 +195,16 @@ impl Shared {
 
     fn declare(&mut self, base: &Base, group: &Group, name: &str, users: &[(&Uses, &str)]) {
         let start = group.base;
-        let mut primary = group.views[0].1;
+        let element = group
+            .views
+            .iter()
+            .map(|(_, view, _)| *view)
+            .find(|view| !matches!(view, View::Address))
+            .unwrap_or(View::Unsigned(1));
+        let mut primary = match group.views[0].1 {
+            View::Address => View::Unsigned(1),
+            view => view,
+        };
         let mut extent = 0;
         let mut array = false;
         for (address, view, indexed) in &group.views {
@@ -208,8 +218,12 @@ impl Shared {
         let elements = base.extents.contains_key(&start)
             && group.views.iter().any(|(address, ..)| *address != start)
             && group.views.iter().all(|(address, view, _)| {
-                view.key() == primary.key() && (address - start).is_multiple_of(primary.width())
+                (matches!(view, View::Address) || view.key() == element.key())
+                    && (address - start).is_multiple_of(element.width())
             });
+        if elements {
+            primary = element;
+        }
         array |= extent > primary.width() || elements;
         // Read-only data every function reads no further than it is known to reach is
         // defined, so that the program compiles and runs without the binary.
@@ -259,7 +273,10 @@ impl Shared {
                     value: format!("{name}[{index}]"),
                 }
             } else {
-                let pointer = view_pointer(&pointer, ty, view.ty(), offset);
+                let pointer = match view {
+                    View::Address if offset == 0 => pointer.clone(),
+                    _ => view_pointer(&pointer, ty, view.ty(), offset),
+                };
                 let whole = offset == 0 && view.ty() == ty;
                 Written {
                     value: match (whole, array) {
@@ -305,8 +322,10 @@ impl Shared {
             if output.ends_with('*') {
                 output.pop();
                 output.push_str(value);
-            } else {
+            } else if rest.starts_with("->") || rest.starts_with('[') {
                 output.push_str(pointer);
+            } else {
+                output.push_str(&whole(pointer.clone()));
             }
             output.push_str(rest);
         }
@@ -344,21 +363,21 @@ fn groups(
     // Only a datum read as one array keeps its parts together: other
     // parts read as themselves, without a cast each. Those of a datum another
     // object defines have no address of their own.
-    let mut layouts: FxHashMap<u64, Option<u8>> = FxHashMap::default();
-    for ((address, _), (view, _)) in views {
-        if let Some(start) = datum_of(*address, *view) {
-            let key = (address - start)
-                .is_multiple_of(view.width())
-                .then_some(view.key());
-            layouts
-                .entry(start)
-                .and_modify(|layout| {
-                    if *layout != key {
-                        *layout = None;
-                    }
-                })
-                .or_insert(key);
-        }
+    let mut layouts: FxHashMap<u64, Option<View>> = FxHashMap::default();
+    let (addresses, typed): (Vec<_>, Vec<_>) = views
+        .iter()
+        .map(|((address, _), (view, _))| (*address, *view))
+        .partition(|(_, view)| matches!(view, View::Address));
+    // An address says no type, only where an element starts.
+    for (address, view) in typed.into_iter().chain(addresses) {
+        let Some(start) = datum_of(address, view) else {
+            continue;
+        };
+        let layout = layouts.entry(start).or_insert(Some(view));
+        *layout = layout.filter(|element| {
+            (matches!(view, View::Address) || view.key() == element.key())
+                && (address - start).is_multiple_of(element.width())
+        });
     }
     let mut groups: Vec<Group> = Vec::new();
     let mut end = 0;

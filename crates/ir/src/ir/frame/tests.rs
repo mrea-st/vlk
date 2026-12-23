@@ -200,6 +200,7 @@ fn a_slot_kept_across_a_rounding_is_apart_from_what_lies_below_it() {
     assert!(below.apart(8, Address::stack(-0x10), 8));
     // The last bytes of the first are at the least offsets.
     assert!(!Address::stack(i64::MAX - 3).apart(8, Address::stack(i64::MIN), 8));
+    assert!(!Address::stack(i64::MAX - 3).apart(8, below, 8));
 }
 
 #[test]
@@ -330,4 +331,20 @@ fn a_block_no_edge_leads_to_is_entered_by_a_hidden_case() {
     ]);
     let frame = Frame::of(&ir);
     assert_eq!(frame.entry(2).expect("entered").displacement(), Some(-0x20));
+}
+
+#[test]
+fn a_cursor_knows_the_frame_wherever_it_is_asked_first() {
+    let ir = function(vec![
+        vec![set(SP, past(SP, -16)), set(FP, past(SP, 8))],
+        vec![set(FP, past(FP, 1)), set(FP, past(FP, 1))],
+    ]);
+    let frame = Frame::of(&ir);
+    let mut cursor = frame.cursor();
+    frame.visit(&ir.blocks, |state, place, stmt| {
+        if place.position > 0 {
+            assert_eq!(cursor.before(place), state);
+        }
+        cursor.step(place, stmt);
+    });
 }

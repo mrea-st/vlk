@@ -14,11 +14,14 @@ pub(super) use shared::{Shared, Uses};
 pub(super) enum View {
     Unsigned(u8),
     Float(Precision),
+    /// None: the address is converted, whatever type the datum has.
+    Address,
 }
 
 impl View {
     pub(super) fn width(self) -> u64 {
         match self {
+            Self::Address => 1,
             Self::Unsigned(width) => u64::from(width),
             Self::Float(precision) => u64::from(precision.bits() / 8),
         }
@@ -26,6 +29,7 @@ impl View {
 
     fn key(self) -> u8 {
         match self {
+            Self::Address => 0,
             Self::Unsigned(width) => width,
             Self::Float(precision) => 16 + precision.bits() / 8,
         }
@@ -33,6 +37,7 @@ impl View {
 
     pub(super) fn ty(self) -> &'static str {
         match self {
+            Self::Address => "uint8_t",
             Self::Unsigned(width) => vlk_types::types::type_of(width, false),
             Self::Float(Precision::Single) => "float",
             Self::Float(Precision::Double) => "double",
@@ -42,6 +47,7 @@ impl View {
     /// `text`, which reads memory through the view.
     pub(super) fn printed(self, text: String, precedence: u8) -> Printed {
         match self {
+            Self::Address => Self::Unsigned(1).printed(text, precedence),
             Self::Unsigned(width) => {
                 let bits = u32::from(width) * 8;
                 Printed::new(text, Int::promoted(bits, false), ALL, precedence)
@@ -53,6 +59,7 @@ impl View {
 
     fn suffix(self) -> String {
         match self {
+            Self::Address => "address".to_owned(),
             Self::Unsigned(width) => format!("u{}", u32::from(width) * 8),
             Self::Float(precision) => format!("f{}", precision.bits()),
         }
@@ -265,6 +272,7 @@ impl<'shared> Globals<'shared> {
     pub(super) fn pointer(&self, address: u64, view: View) -> String {
         if let Some(ty) = self.target(address)
             && match view {
+                View::Address => true,
                 View::Unsigned(width) if self.base.headers.contains_key(&address) => {
                     self.size(&address) == Some(u64::from(width))
                 }
@@ -605,7 +613,9 @@ fn table_definition(
 /// A pointer to what `view` reads `offset` bytes into the object of type `ty` that `pointer`
 /// points to: of a volatile object, each part is volatile.
 fn object_part(pointer: &str, ty: Option<&CType>, view: View, offset: u64) -> String {
-    if ty.is_some_and(CType::is_volatile) {
+    if offset == 0 && matches!(view, View::Address) {
+        pointer.to_owned()
+    } else if ty.is_some_and(CType::is_volatile) {
         view_pointer(pointer, "", &format!("volatile {}", view.ty()), offset)
     } else {
         view_pointer(pointer, "", view.ty(), offset)
@@ -614,8 +624,10 @@ fn object_part(pointer: &str, ty: Option<&CType>, view: View, offset: u64) -> St
 
 fn view_pointer(pointer: &str, storage_type: &str, view_type: &str, offset: u64) -> String {
     if offset == 0 && view_type == storage_type {
-        pointer.to_owned()
-    } else if offset == 0 {
+        return pointer.to_owned();
+    }
+    let pointer = super::naming::whole(pointer.to_owned());
+    if offset == 0 {
         format!("(({view_type} *){pointer})")
     } else if view_type == "uint8_t" {
         format!("((uint8_t *){pointer} + {offset})")
@@ -695,7 +707,7 @@ mod tests {
         let whole = globals.pointer(0x1000, View::Unsigned(4));
         let byte = globals.pointer(0x1001, View::Unsigned(1));
         assert_eq!(whole, "(&sink)");
-        assert_eq!(byte, "((volatile uint8_t *)((uint8_t *)(&sink) + 1))");
+        assert_eq!(byte, "((volatile uint8_t *)((uint8_t *)&sink + 1))");
         assert_eq!(
             declared(&globals, &format!("*{whole} + *{byte}")).0,
             "extern volatile int sink; /* address: 0x1000 */\n"
@@ -766,6 +778,21 @@ mod tests {
     }
 
     #[test]
+    fn the_address_of_a_datum_is_parenthesized_only_before_a_postfix_operator() {
+        let symbols = super::super::Symbols {
+            data: FxHashMap::from_iter([(0x1000, "value".to_owned())]),
+            ..Default::default()
+        };
+        let globals = Globals::new(&symbols, [], []);
+        let word = globals.pointer(0x1000, View::Unsigned(4));
+        let body = format!("f({word}, (uintptr_t){word}); {word}[a0]; {word}->f_0;");
+        assert_eq!(
+            declared(&globals, &body).1,
+            "f(&value, (uintptr_t)&value); (&value)[a0]; (&value)->f_0;"
+        );
+    }
+
+    #[test]
     fn view_replacement_is_simultaneous_and_leaves_literals_unchanged() {
         let symbols = super::super::Symbols {
             data: FxHashMap::from_iter([(0x1000, "value".to_owned())]),
@@ -781,7 +808,7 @@ mod tests {
             declarations.contains("extern uint64_t value;"),
             "{declarations}"
         );
-        assert!(code.starts_with("*((float *)(&value)); value;"), "{code}");
+        assert!(code.starts_with("*((float *)&value); value;"), "{code}");
         assert!(code.ends_with(literals), "{code}");
     }
 }

@@ -10,7 +10,7 @@ use super::walk::unwinds;
 use super::{Application, Candidate};
 use crate::{BITS, Script};
 use vlk_ir::ir::cfg::{self, Cfg};
-use vlk_ir::ir::{BinOp, Cond, Expr, Operation, StmtKind};
+use vlk_ir::ir::{BinOp, Cond, Expr, Operation, Stmt, StmtKind};
 use vlk_smt::smt::{condition, constant, low};
 
 /// Where the masks' registers start: the mask of register `r` is `r` past it.
@@ -71,6 +71,17 @@ pub(super) fn registers(application: &Application) -> Option<BTreeSet<u16>> {
     }
 }
 
+/// The registers a landing pad that `call` unwinds into finds nothing in. The exception and
+/// the selector of its handler are in two of those the unwinder does not restore.
+pub(super) fn lost(call: &Stmt) -> impl Iterator<Item = u16> {
+    let received = call
+        .call()
+        .and_then(|call| call.convention.landing_pad_registers());
+    let received = received.map(|(exception, selector)| [exception, selector]);
+    let lost = call.lost_unwinding().iter().copied();
+    lost.filter(move |register| received.is_none_or(|received| !received.contains(register)))
+}
+
 /// The registers some landing pad reads before it writes them that a call which unwinds there
 /// may leave changed.
 fn lost_in_pads(application: &Application) -> BTreeSet<u16> {
@@ -87,8 +98,7 @@ fn lost_in_pads(application: &Application) -> BTreeSet<u16> {
                 let Some(&pad) = index.get(&pad) else {
                     continue;
                 };
-                let changed = stmt.lost_unwinding().iter();
-                lost.extend(changed.filter(|register| live[pad].contains(*register)));
+                lost.extend(self::lost(stmt).filter(|register| live[pad].contains(register)));
             }
         }
     }

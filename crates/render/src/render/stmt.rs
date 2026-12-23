@@ -79,9 +79,7 @@ pub(super) fn conformed(
         printed = expr::print_address(value, ctx);
     }
     match (&printed.kind, &printed.form) {
-        (int::ValueKind::Pointer(Some(source)), _) if source.points_as(target) => printed,
-        (int::ValueKind::Pointer(None), _) if target.unqualified() == CType::Void => printed,
-        (int::ValueKind::Pointer(_), _) => printed.pointing(target),
+        (int::ValueKind::Pointer(_), _) => printed.converted_to(target),
         // Memory read whole is read as the pointer it holds.
         (_, int::Form::Memory(address)) if printed.ty.bits == 64 => Printed::pointer(
             format!(

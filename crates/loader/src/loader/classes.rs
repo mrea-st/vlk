@@ -4,7 +4,7 @@ mod msvc;
 mod references;
 
 pub(crate) use itanium::type_name as itanium_type_name;
-pub(crate) use msvc::type_name as msvc_type_name;
+pub(crate) use msvc::{decorated_name as msvc_decorated_name, type_name as msvc_type_name};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};

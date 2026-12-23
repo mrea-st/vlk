@@ -2,7 +2,7 @@
 //! Known mismatches are in tests/golden/semantics.txt; bless a fix with
 //! `VLK_BLESS=1 cargo test -p vlk-analysis semantics`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -345,12 +345,12 @@ fn constant_reads(
     ir: &vlk_ir::ir::FunctionIr,
 ) -> Vec<(u64, u64)> {
     use vlk_ir::ir::Expr;
-    fn loads(expr: &Expr, image: &vlk_loader::loader::Image, found: &mut Vec<(u64, u8)>) {
+    fn loads(expr: &Expr, image: &vlk_loader::loader::Image, found: &mut Vec<u64>) {
         if let Expr::Load { addr, width, .. } = expr
             && let Expr::Const(address, _) = addr.as_ref()
             && super::constant_data::fixed_load(image, addr, *width, false).is_some()
         {
-            found.push((*address, *width));
+            found.push(*address);
         }
         for child in vlk_ir::ir::visit::children(expr) {
             loads(child, image, found);
@@ -358,7 +358,8 @@ fn constant_reads(
     }
     let image = program.image();
     let mut propagated = ir.clone();
-    let mut words = Vec::new();
+    let mut bytes = BTreeMap::new();
+    let mut starts = BTreeSet::new();
     loop {
         // i386 code pushes and pops the address it finds its table from.
         crate::passes::memory::forward_stored_values(&mut propagated);
@@ -370,19 +371,24 @@ fn constant_reads(
             }
         }
         if found.is_empty() {
-            return words;
+            break;
         }
-        for (address, width) in found {
-            let end = address.saturating_add(u64::from(width));
-            // The word ends with the read when the data ends before eight bytes.
-            words.extend(
-                [address, end.saturating_sub(8)]
-                    .into_iter()
-                    .find_map(|start| Some((start, image.value(image.read_vaddr(start, 8)?)))),
-            );
+        for address in found {
+            // The data may end before eight bytes, as a table of one 32-bit entry does.
+            let data = image.bytes_from(address, 8).unwrap_or_default();
+            bytes.extend((address..).zip(data.iter().copied()));
+            starts.insert(address);
         }
         super::fold_constant_data(&mut propagated, image);
     }
+    let word = |start: u64| {
+        let byte = |at| bytes.get(&start.wrapping_add(at)).copied().unwrap_or(0);
+        image.value(&[0, 1, 2, 3, 4, 5, 6, 7].map(byte))
+    };
+    starts
+        .into_iter()
+        .map(|start| (start, word(start)))
+        .collect()
 }
 
 fn collect(dir: &Path, relative: &Path, found: &mut Vec<PathBuf>) {

@@ -12,7 +12,8 @@ pub struct Arguments {
     /// library function declares for a target of 64-bit words is in its order.
     pub values: Vec<ValueAbi>,
     pub source: Source,
-    /// The registers its body reads of them; a declaration tells none.
+    /// The registers its body reads of them, not those it only passes on to functions that
+    /// do not; a declaration tells none.
     pub read: Option<Registers>,
     /// The registers it may take arguments after `values` from, where it takes any.
     pub further: Option<Further>,

@@ -932,11 +932,12 @@ fn dereferenced(pointer: &str) -> String {
     }
 }
 
-/// The object a pointer written `(&object)` points to.
-fn object(pointer: &str) -> Option<&str> {
+/// The object a pointer written `(&object)` or `&object` points to.
+pub(super) fn object(pointer: &str) -> Option<&str> {
     pointer
         .strip_prefix("(&")
         .and_then(|object| object.strip_suffix(')'))
+        .or_else(|| pointer.strip_prefix('&'))
         .filter(|object| {
             object
                 .chars()

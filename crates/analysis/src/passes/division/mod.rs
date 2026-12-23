@@ -15,6 +15,7 @@ use rustc_hash::FxHashMap;
 use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::visit::{children, children_mut};
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef, Stmt, StmtKind};
+use vlk_types::types::Extension;
 
 use crate::passes::copies::expr_size;
 use crate::passes::frame::MayBeVolatile;
@@ -387,16 +388,29 @@ impl<'a> Rewrite<'a> {
                     Expr::reg(temporary, width)
                 }
             };
-            let assigned = match &self.ir.blocks[place.0].stmts[place.1].kind {
+            let mut left = None;
+            let read = match &self.ir.blocks[place.0].stmts[place.1].kind {
                 StmtKind::Assign { dest, .. } if part == 0 => u32::from(dest.width),
-                StmtKind::Ret { .. } if part == 0 => self
-                    .values
-                    .returned
-                    .get(&place)
-                    .map_or(64, |returned| self.values.graph.bits(*returned).max(8)),
+                StmtKind::Ret { .. } if part == 0 => {
+                    let extension = self.ir.convention.result_extension(&self.ir.ret_type);
+                    match (extension, self.values.returned.get(&place)) {
+                        (Some(extension), _) if division.width >= u32::from(extension.width) => {
+                            u32::from(extension.width)
+                        }
+                        (_, Some(returned)) => {
+                            left = extension;
+                            self.values.graph.bits(*returned).max(8)
+                        }
+                        (_, None) => 64,
+                    }
+                }
                 _ => 64,
             };
-            let replacement = expression(&dividend, &division, &written, assigned);
+            let mut replacement = expression(&dividend, &division, &written, read);
+            // The convention has the callee extend the bits its type keeps.
+            if let Some(extension) = left {
+                replacement = extended(replacement, extension);
+            }
             edits
                 .replaced
                 .entry(place)
@@ -674,6 +688,21 @@ fn expression(dividend: &Expr, division: &Division, written: &Written, read: u32
         Expr::bin(BinOp::And, sum, Expr::number(mask(division.width)))
     } else {
         sum
+    }
+}
+
+fn extended(value: Expr, extension: Extension) -> Expr {
+    if extension.signed {
+        Expr::SignExtend {
+            value: Box::new(value),
+            width: extension.bits / 8,
+        }
+    } else {
+        Expr::bin(
+            BinOp::And,
+            value,
+            Expr::number(mask(u32::from(extension.bits))),
+        )
     }
 }
 

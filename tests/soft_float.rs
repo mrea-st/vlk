@@ -123,3 +123,62 @@ fn soft_float_code_prints_the_float_operations_it_calls_for() {
         }
     }
 }
+
+/// A library function returns its float in the integer registers too.
+#[test]
+fn soft_float_code_takes_what_a_library_function_returns() {
+    let source = "double scaled(int k, double x) { return ldexp(x, k); }
+double lowered(double x) { return floor(x) * 3 + 1; }
+float lowered_single(float x) { return floorf(x) * 3 + 1; }
+";
+    let run = |program: &str| {
+        common::compiler::run_c_with(
+            "soft-float-library",
+            &["-ffp-contract=off"],
+            &format!(
+                "#include <math.h>\n#include <stdio.h>\n{program}
+int main(void) {{
+    printf(\"%a %a %a\\n\", scaled(3, 1.75), lowered(-2.5), lowered_single(6.25f));
+    return 0;
+}}
+"
+            ),
+        )
+    };
+    let expected = run(source);
+    let program = common::Program::default();
+    for (target, flags) in [
+        ("armv7-linux-gnueabi", &["-mfloat-abi=soft"][..]),
+        (
+            "armv7-linux-gnueabi",
+            &["-mfloat-abi=softfp", "-mfpu=vfpv3-d16"],
+        ),
+        ("riscv32-linux-gnu", &["-march=rv32imac", "-mabi=ilp32"]),
+        ("riscv64-linux-gnu", &["-march=rv64imac", "-mabi=lp64"]),
+        ("mipsel-linux-gnu", &["-msoft-float"]),
+    ] {
+        for level in ["-O0", "-O2"] {
+            let tag = format!("{target}{}{level}", flags.join(""));
+            let target_flag = format!("--target={target}");
+            let mut options = vec![target_flag.as_str(), "-g", "-fno-builtin", level];
+            options.extend(flags);
+            let declared = format!(
+                "double ldexp(double, int); double floor(double); float floorf(float);\n{source}"
+            );
+            let Some(mut binary) =
+                common::compiler::object("soft-float-library", &options, &declared)
+            else {
+                continue;
+            };
+            let mut code = String::new();
+            for function in ["scaled", "lowered", "lowered_single"] {
+                let address = binary.find(function).expect("function exists").addr;
+                let printed = program
+                    .decompile(&mut binary, address, None)
+                    .expect("decompile");
+                code.push_str(&printed);
+            }
+            assert_eq!(run(&program.joined(&code)), expected, "{tag}: {code}");
+        }
+    }
+}

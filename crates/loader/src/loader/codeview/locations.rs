@@ -1,5 +1,6 @@
-//! Where the stack pointer and RBP are once the prologue of an x64 function has
-//! run, as the unwind information of its file tells.
+//! Where the stack pointer and the frame register are once the prologue of a function has
+//! run: for x64 and ARM64 code as the unwind information of its file tells, for 32-bit x86
+//! code, which has none, as its first instructions do.
 
 use iced_x86::{
     Decoder, DecoderOptions, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register,
@@ -14,7 +15,7 @@ use crate::loader::seh::{self, UnwindInfo};
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(super) struct Frame {
     pub(super) sp: i64,
-    /// RBP, where it is the frame register.
+    /// The frame register, where the unwind information tells of one.
     bp: Option<i64>,
     /// The bytes of code in the prologue.
     pub(super) prologue: u8,
@@ -72,6 +73,35 @@ impl Frame {
         Some(frame)
     }
 
+    /// The frame of ARM64 code from the second word of its entry in the exception table,
+    /// which is packed or gives the place of a record that `record` reads.
+    pub(super) fn read_arm64<'data>(
+        unwind: u32,
+        record: impl FnOnce(u32) -> Option<&'data [u8]>,
+    ) -> Option<Self> {
+        let mut frame = Self::default();
+        match unwind & 3 {
+            0 => {
+                let record = record(unwind)?;
+                let codes = record.get(seh::arm64_codes(record)?)?;
+                // The last operation of the prologue is recorded first.
+                for operation in arm64_operations(codes)?.into_iter().rev() {
+                    match operation {
+                        Operation::Allocate(bytes) => frame.sp -= bytes,
+                        Operation::SetFrame(above) => frame.bp = Some(frame.sp + above),
+                    }
+                }
+            }
+            1 => {
+                frame.sp = -i64::from(unwind >> 23) * 16;
+                // The frame register is set in a chain of frames.
+                frame.bp = (unwind >> 21 & 3 >= 2).then_some(frame.sp);
+            }
+            _ => return None,
+        }
+        Some(frame)
+    }
+
     /// RBP after the prologue of `code`. It can point into the frame without being the
     /// frame register, whose distance from the stack pointer has to be a multiple of 16
     /// up to 240; the instruction that sets it then tells where.
@@ -122,6 +152,72 @@ impl Frame {
     }
 }
 
+/// EBP in the body of a 32-bit function that starts with `code`, counted from the stack
+/// pointer on entry.
+pub(super) fn ebp(code: &[u8]) -> Option<i64> {
+    let mut sp = 0;
+    for instruction in Decoder::new(32, code, DecoderOptions::NONE) {
+        match instruction.mnemonic() {
+            Mnemonic::Push if instruction.op0_kind() == OpKind::Register => sp -= 4,
+            Mnemonic::Mov if instruction.op1_kind() == OpKind::Register => {
+                match (instruction.op0_register(), instruction.op1_register()) {
+                    (Register::EBP, Register::ESP) => return Some(sp),
+                    // Room for a jump that replaces the function.
+                    (Register::EDI, Register::EDI) => {}
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// What an operation in the prologue of ARM64 code does to the frame.
+enum Operation {
+    Allocate(i64),
+    /// Sets the frame register this far above the stack pointer.
+    SetFrame(i64),
+}
+
+/// The operations that `codes` record. None for a code that is reserved or allocates a
+/// number of bytes that only the processor knows.
+fn arm64_operations(mut codes: &[u8]) -> Option<Vec<Operation>> {
+    let mut operations = Vec::new();
+    loop {
+        let &first = codes.first()?;
+        let second = || Some(i64::from(*codes.get(1)?));
+        let first_bits = |mask: u8| i64::from(first & mask);
+        let (length, operation) = match first {
+            0..=0x1f => (1, Some(Operation::Allocate(first_bits(31) * 16))),
+            0x20..=0x3f => (1, Some(Operation::Allocate(first_bits(31) * 8))),
+            0x40..=0x7f => (1, None),
+            0x80..=0xbf => (1, Some(Operation::Allocate(first_bits(63) * 8 + 8))),
+            0xc0..=0xc7 => {
+                let bytes = (first_bits(7) << 8 | second()?) * 16;
+                (2, Some(Operation::Allocate(bytes)))
+            }
+            // Pairs and single registers, stored where the stack pointer moves to.
+            0xcc..=0xcf | 0xda | 0xdb => (2, Some(Operation::Allocate((second()? & 63) * 8 + 8))),
+            0xd4 | 0xd5 | 0xde => (2, Some(Operation::Allocate((second()? & 31) * 8 + 8))),
+            0xc8..=0xcb | 0xd0..=0xd3 | 0xd6..=0xd9 | 0xdc | 0xdd => (2, None),
+            0xe0 => {
+                let &[_, high, middle, low] = codes.first_chunk::<4>()?;
+                let units = u32::from_be_bytes([0, high, middle, low]);
+                (4, Some(Operation::Allocate(i64::from(units) * 16)))
+            }
+            0xe1 => (1, Some(Operation::SetFrame(0))),
+            0xe2 => (2, Some(Operation::SetFrame(second()? * 8))),
+            // Nothing, the next pair of registers, and a signed return address.
+            0xe3 | 0xe6 | 0xfc => (1, None),
+            0xe4 => return Some(operations),
+            _ => return None,
+        };
+        operations.extend(operation);
+        codes = codes.get(length..)?;
+    }
+}
+
 /// The frame of each function an entry of the exception table starts at, none for one
 /// whose record cannot be read.
 pub(super) fn frames(
@@ -129,12 +225,29 @@ pub(super) fn frames(
     bases: &FxHashMap<SectionIndex, u64>,
 ) -> FxHashMap<u64, Option<Frame>> {
     let mut frames = FxHashMap::default();
+    let arm64 = match file.architecture() {
+        object::Architecture::X86_64 => false,
+        object::Architecture::Aarch64 => true,
+        _ => return frames,
+    };
     if let object::File::Pe64(pe) = file {
         let table = seh::directory(file).and_then(|table| pe.data().get(table));
-        for [start, _, record] in seh::entries(table.unwrap_or_default()) {
-            let record = pe.section_table().pe_data_at(pe.data(), record);
+        let record = |address| pe.section_table().pe_data_at(pe.data(), address);
+        if arm64 {
+            for entry in table.unwrap_or_default().as_chunks::<8>().0 {
+                let word = |at| read_word(entry, at).unwrap_or_default();
+                let start = pe.relative_address_base().saturating_add(word(0).into());
+                frames
+                    .entry(start)
+                    .or_insert_with(|| Frame::read_arm64(word(4), record));
+            }
+            return frames;
+        }
+        for [start, _, record_at] in seh::entries(table.unwrap_or_default()) {
             let start = pe.relative_address_base().saturating_add(u64::from(start));
-            frames.entry(start).or_insert_with(|| Frame::read(record?));
+            frames
+                .entry(start)
+                .or_insert_with(|| Frame::read(record(record_at)?));
         }
         return frames;
     }
@@ -155,20 +268,27 @@ pub(super) fn frames(
                 Some((at, (symbol.section_index()?, offset)))
             })
             .collect();
-        for entry in (0..entries.len() as u64).step_by(12) {
-            let (Some((code, start)), Some((section, record))) =
-                (targets.get(&entry), targets.get(&(entry + 8)))
-            else {
+        let (stride, place) = if arm64 { (8, 4) } else { (12, 8) };
+        for entry in (0..entries.len() as u64).step_by(stride) {
+            let Some((code, start)) = targets.get(&entry) else {
                 continue;
             };
             let Some(start) = bases.get(code).and_then(|base| base.checked_add(*start)) else {
                 continue;
             };
-            let section = file.section_by_index(*section).ok();
-            let data = section.and_then(|section| section.data().ok());
-            frames
-                .entry(start)
-                .or_insert_with(|| Frame::read(data?.get(usize::try_from(*record).ok()?..)?));
+            let record = targets.get(&(entry + place)).and_then(|(section, record)| {
+                let data = file.section_by_index(*section).ok()?.data().ok()?;
+                data.get(usize::try_from(*record).ok()?..)
+            });
+            frames.entry(start).or_insert_with(|| {
+                if !arm64 {
+                    return Frame::read(record?);
+                }
+                // Packed data need no relocation.
+                let unwind = read_word(entries, usize::try_from(entry + place).ok()?)?;
+                let unwind = if record.is_some() { 0 } else { unwind };
+                Frame::read_arm64(unwind, |_| record)
+            });
         }
     }
     frames

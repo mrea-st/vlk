@@ -598,6 +598,12 @@ fn check_reading(
         }
     }
     match (verdict, walked) {
+        // Nothing but the removed stores tells the two sides apart, and only an address memory
+        // held may reach them. The state found may start with that address in memory, where
+        // none of a frame that is new is.
+        (Verdict::NotProved { .. }, Some(Err(dead_stores::REACHED))) => {
+            Verdict::Unchecked(dead_stores::REACHED)
+        }
         (Verdict::Unchecked(_), Some(Err(reason))) => Verdict::Unchecked(reason),
         (verdict, _) => verdict,
     }

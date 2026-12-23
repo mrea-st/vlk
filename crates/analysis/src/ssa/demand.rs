@@ -253,12 +253,7 @@ fn private_store_demands(ir: &FunctionIr) -> Option<FxHashMap<(usize, usize), u6
             .flat_map(|block| &block.stmts)
             // A call whose arguments are known reads its stack arguments
             // through them; any other may read the frame below its own.
-            .any(|stmt| {
-                matches!(
-                    &stmt.kind,
-                    StmtKind::Call(Call { args: None, .. }) | StmtKind::Unsupported { .. }
-                )
-            })
+            .any(vlk_ir::ir::Stmt::may_read_passed_stack)
     {
         return None;
     }

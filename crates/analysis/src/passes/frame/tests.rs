@@ -578,6 +578,30 @@ fn keeps_a_store_a_callee_may_read() {
 }
 
 #[test]
+fn keeps_what_an_assembly_callee_finds_beside_its_named_arguments() {
+    // sp -= 32; three words stored for a callee that has two; f([sp + 8]); sp += 32
+    let mut call = Call::to(0x100, Convention::GoAbi0Arm64).with_args(vec![Expr::reg(0, 64)]);
+    call.argument_bytes = Some(16);
+    let mut ir = FunctionIr::single_block(
+        Isa::AArch64,
+        vec![
+            assign(31, slot(-32)),
+            store(8, Expr::reg(0, 64), 8),
+            store(16, Expr::reg(1, 64), 8),
+            store(24, Expr::reg(2, 64), 8),
+            call.into(),
+            assign(31, slot(32)),
+            Stmt::ret(Expr::number(0)),
+        ],
+    );
+    let mut expected = ir.blocks[0].stmts.clone();
+    expected.remove(3);
+    expected.remove(1);
+    drop_dead_frame_stores(&mut ir);
+    assert_eq!(ir.blocks[0].stmts, expected);
+}
+
+#[test]
 fn a_link_register_restored_before_a_tail_call_is_a_save() {
     // sp -= 16; [sp] = x30; f(); x30 = [sp]; sp += 16; tail g(); ret
     const SP: u16 = 31;

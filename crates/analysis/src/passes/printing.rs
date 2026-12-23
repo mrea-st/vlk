@@ -51,7 +51,7 @@ pub struct Variant {
 
 #[must_use]
 pub fn prepare(ir: &FunctionIr, inputs: &Inputs<'_>) -> Prepared {
-    let saves = crate::analysis::variadic::ends_of_saves(ir);
+    let saves = crate::analysis::variadic::save_areas(ir);
     let (folded, folding) = super::steps(|| {
         let mut folded = ir.clone();
         super::dce::drop_self_copies(&mut folded);
@@ -93,7 +93,7 @@ pub fn prepare(ir: &FunctionIr, inputs: &Inputs<'_>) -> Prepared {
 fn variant(
     ir: FunctionIr,
     inputs: &Inputs<'_>,
-    saves: &FxHashSet<i64>,
+    saves: &[(i64, i64)],
     mut steps: Vec<super::Step>,
 ) -> Variant {
     let (variant, made) = super::steps(|| prepared(ir, inputs, saves));
@@ -101,7 +101,7 @@ fn variant(
     Variant { steps, ..variant }
 }
 
-fn prepared(mut ir: FunctionIr, inputs: &Inputs<'_>, saves: &FxHashSet<i64>) -> Variant {
+fn prepared(mut ir: FunctionIr, inputs: &Inputs<'_>, saves: &[(i64, i64)]) -> Variant {
     // A saved parameter returned reads as the parameter now.
     crate::analysis::typing::apply_pointer_return(&mut ir);
     super::signature::keep_unrounded_values(&mut ir);

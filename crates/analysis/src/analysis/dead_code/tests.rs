@@ -34,6 +34,42 @@ fn code_after_a_trap_goes_while_a_landing_pad_a_call_unwinds_to_stays() {
 }
 
 #[test]
+fn a_block_cut_off_goes_unless_an_unknown_case_may_lead_there() {
+    use super::drop_folded_away;
+    use vlk_ir::ir::cfg::Cfg;
+    use vlk_ir::ir::{Cond, FunctionIr};
+    // 0 goes to 0x10 or 0x20, 0x20 to 0x30 or 0x40, and 0x40 to 0x30 or 0x50.
+    let branch = |target| Stmt::brif(Cond::Eq, Expr::reg(1, 64), Expr::number(0), target);
+    for (open, left) in [
+        (false, &[0, 0x20, 0x30, 0x40][..]),
+        (true, &[0, 0x20, 0x30, 0x40, 0x50]),
+    ] {
+        let switch = Stmt::from(StmtKind::Switch {
+            index: Expr::reg(2, 64),
+            width: 64,
+            cases: vec![(0, 0x30), (1, 0x40)],
+            default: None,
+            open,
+        });
+        let mut ir = FunctionIr::single_block(vlk_base::target::Isa::AArch64, Vec::new());
+        ir.blocks = vec![
+            block(0, vec![branch(0x20)]),
+            block(0x10, vec![ret()]),
+            block(0x20, vec![switch]),
+            block(0x30, vec![ret()]),
+            block(0x40, vec![branch(0x30)]),
+            block(0x50, vec![ret()]),
+        ];
+        let before = Cfg::of(&ir);
+        ir.blocks[0].stmts = vec![Stmt::branch(0x20)];
+        ir.blocks[4].stmts = vec![Stmt::branch(0x30)];
+        assert!(drop_folded_away(&mut ir, &before));
+        let starts: Vec<u64> = ir.blocks.iter().map(|block| block.start).collect();
+        assert_eq!(starts, left, "open: {open}");
+    }
+}
+
+#[test]
 fn an_unused_read_of_a_constant_table_goes_through_a_32_bit_address_too() {
     use super::drop_dead_constant_reads;
     use vlk_base::target::Isa;

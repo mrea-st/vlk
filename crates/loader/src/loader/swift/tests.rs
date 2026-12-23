@@ -36,3 +36,44 @@ fn descriptors_are_named_with_their_module() {
         assert!(names.contains(&name), "{name}: {names:?}");
     }
 }
+
+#[test]
+fn the_list_of_types_ends_with_the_file_and_names_each_once() {
+    use crate::loader::{Image, Section};
+    use vlk_base::target::{Format, Isa};
+
+    // The list, a module's descriptor and its name.
+    let mut bytes = vec![0; 0x2c];
+    for (at, value) in [
+        (0x20usize, 0x10i32 - 0x20),
+        (0x24, 0x10 - 0x24),
+        (0x28, 0x10 - 0x28),
+    ] {
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    bytes[0x18..0x1c].copy_from_slice(&(-0x10i32).to_le_bytes());
+    bytes[0x8..0xc].copy_from_slice(b"Lib\0");
+    let mut image = Image::from_code(Isa::AArch64, 0x1000, bytes);
+    image.format = Format::MachO;
+    // At this size a walk over what the header states would not end.
+    let stated = 1 << 40;
+    image.sections = [("__const", 0, 0x20), ("__swift5_types", 0x20, stated)]
+        .map(|(name, offset, size)| Section {
+            name: name.to_owned(),
+            vaddr: 0x1000 + offset,
+            size,
+            file_offset: Some(offset),
+            file_size: size,
+            executable: false,
+            loaded: true,
+            read_only: true,
+        })
+        .to_vec()
+        .into();
+    super::read(&mut image);
+    let names: Vec<_> = image.data_symbols.into_iter().collect();
+    assert_eq!(
+        names,
+        [(0x1010, "nominal type descriptor for Lib".to_owned())]
+    );
+}

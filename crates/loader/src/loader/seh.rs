@@ -1,5 +1,6 @@
 mod compact;
 
+use super::discover::read_word;
 use super::unwind::lsda::Rows;
 use super::{Image, NameSource, unwind, upsert};
 use vlk_base::target::Isa;
@@ -13,6 +14,8 @@ pub struct Handler {
     pub scopes: Vec<Scope>,
     pub catches: Vec<(i32, i32, u64)>,
     pub regions: Vec<unwind::Region>,
+    /// Whether the C++ tables behind the handler were read.
+    pub decoded: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -161,30 +164,43 @@ fn handled(image: &Image, base: u64, directory: &[u8]) -> Vec<Handled> {
     }
 }
 
-fn arm64_handled(image: &Image, base: u64, start: u32, unwind: u32) -> Option<Handled> {
-    // Packed unwind data have no handler.
-    if unwind & 3 != 0 {
-        return None;
-    }
-    let record = base.checked_add(unwind.into())?;
-    let header = word(image.read_vaddr(record, 4)?, 0);
-    if header >> 18 & 3 != 0 || header >> 20 & 1 == 0 {
+/// Where the unwind record of ARM64 code at the start of `record` has its unwind codes. The
+/// place of its handler follows them.
+pub(super) fn arm64_codes(record: &[u8]) -> Option<std::ops::Range<usize>> {
+    let header = read_word(record, 0)?;
+    if header >> 18 & 3 != 0 {
         return None;
     }
     let one_epilogue = header >> 21 & 1 != 0;
     let (mut epilogues, mut codes, mut words) = (header >> 22 & 31, header >> 27, 1);
     if epilogues == 0 && codes == 0 {
-        let more = word(image.read_vaddr(record.checked_add(4)?, 4)?, 0);
+        let more = read_word(record, 4)?;
         (epilogues, codes, words) = (more & 0xffff, more >> 16 & 0xff, 2);
     }
     // The place of the only epilogue stands where the count of the others would.
     if !one_epilogue {
         words += epilogues;
     }
+    let start = words as usize * 4;
+    Some(start..start + codes as usize * 4)
+}
+
+fn arm64_handled(image: &Image, base: u64, start: u32, unwind: u32) -> Option<Handled> {
+    // Packed unwind data have no handler.
+    if unwind & 3 != 0 {
+        return None;
+    }
+    let record = base.checked_add(unwind.into())?;
+    let bytes = image.bytes_from(record, 8)?;
+    let header = read_word(bytes, 0)?;
+    if header >> 20 & 1 == 0 {
+        return None;
+    }
+    let codes = arm64_codes(bytes)?;
     Some(Handled {
         function: base.checked_add(start.into())?,
         size: u64::from(header & 0x3_ffff) * 4,
-        handler: record.checked_add(u64::from(words + codes) * 4)?,
+        handler: record.checked_add(codes.end as u64)?,
     })
 }
 
@@ -227,6 +243,7 @@ pub(crate) fn read(image: &Image, frames: &[unwind::Frame], left: &mut Rows) -> 
             scopes: Vec::new(),
             catches: Vec::new(),
             regions: Vec::new(),
+            decoded: false,
         };
         match handler.name.as_deref() {
             Some(name) if has_scope_table(name) => {
@@ -279,6 +296,7 @@ pub(crate) fn read(image: &Image, frames: &[unwind::Frame], left: &mut Rows) -> 
                 });
                 if let (Some(info), Some(tables)) = (info, tables) {
                     handler.data = info;
+                    handler.decoded = true;
                     handler.catches = tables
                         .tries
                         .iter()

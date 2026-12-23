@@ -165,3 +165,26 @@ fn a_slot_copied_to_a_signed_one_is_signed() {
         assert_eq!(compared.get(&-20), Some(&true));
     }
 }
+
+#[test]
+fn a_slot_given_only_addresses_of_data_holds_a_pointer() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::X86_64);
+    let slot = || Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(8));
+    let address = Expr::address(0x4000);
+    let shifted = Expr::bin(BinOp::Shr, Expr::load(slot(), 8), Expr::number(3));
+    let pointer = Some(CType::pointer_to(CType::Void));
+    for (stores, read, expected) in [
+        (vec![address.clone()], None, pointer),
+        (vec![address.clone(), Expr::number(0x4000)], None, None),
+        (vec![address], Some(shifted), None),
+    ] {
+        let mut stmts: Vec<Stmt> = stores
+            .into_iter()
+            .map(|value| Stmt::store(slot(), value, 8))
+            .collect();
+        stmts.extend(read.map(|value| Stmt::assign(RegRef::new(VARIABLE_BASE, 64), value)));
+        let ir = FunctionIr::single_block(Isa::X86_64, stmts);
+        let types = slot_types(&ir, &Frame::of(&ir), &Default::default(), &|_| None).types;
+        assert_eq!(types.get(&-8), expected.as_ref());
+    }
+}

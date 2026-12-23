@@ -6,7 +6,7 @@ use rustc_hash::FxHashMap;
 
 use vlk_ir::ir::cfg::{Cfg, Forward, Place, agree, forward};
 use vlk_ir::ir::def_use::Definitions;
-use vlk_ir::ir::frame::{Frame, State};
+use vlk_ir::ir::frame::{Cursor, Frame};
 use vlk_ir::ir::visit::{for_each_write, statement_loads};
 use vlk_ir::ir::{Expr, FunctionIr, MachineAccess, Stmt, StmtKind, VARIABLE_BASE};
 
@@ -17,28 +17,19 @@ type Held = FxHashMap<u16, i64>;
 /// that keeps an address. An address computed into any other register may be only a base
 /// from which the compiler reaches several objects.
 struct Pointers<'a> {
-    frame: &'a Frame,
+    frame: Cursor<'a>,
     definitions: &'a Definitions,
     sp: u16,
-    /// What is known of the frame where the walk is.
-    state: Option<State>,
 }
 
 impl Pointers<'_> {
-    fn state(&mut self, at: Place) -> &mut State {
-        if at.position == 0 {
-            self.state = self.frame.entry(at.block).cloned();
-        }
-        self.state
-            .as_mut()
-            .expect("a block that is entered has a frame")
-    }
-
     /// Where the pointer that `expr` is counted from started.
     fn start(&mut self, held: &Held, at: Place, expr: &Expr) -> Option<i64> {
         match vlk_ir::ir::memory::split_offset(expr).0 {
             Expr::Reg { index, .. } => held.get(index).copied(),
-            slot @ Expr::Load { .. } => self.state(at).stack(slot).filter(|start| *start < 0),
+            slot @ Expr::Load { .. } => {
+                self.frame.before(at).stack(slot).filter(|start| *start < 0)
+            }
             _ => None,
         }
     }
@@ -52,7 +43,7 @@ impl Pointers<'_> {
         if dest.index == self.sp || variable && self.definitions.of(dest.index).len() != 1 {
             return None;
         }
-        let address = self.state(at).stack(value)?;
+        let address = self.frame.before(at).stack(value)?;
         let start = self
             .start(held, at, value)
             .or((variable && address < 0).then_some(address))?;
@@ -69,7 +60,7 @@ impl Forward for Pointers<'_> {
             held.remove(&register);
         });
         held.extend(pointer);
-        self.state(at).step(at, stmt);
+        self.frame.step(at, stmt);
     }
 
     fn join(&self, held: &mut Held, other: &Held, _: usize) -> bool {
@@ -83,10 +74,9 @@ impl Forward for Pointers<'_> {
 pub(super) fn ranges(ir: &FunctionIr, frame: &Frame) -> Vec<(i64, i64)> {
     let definitions = Definitions::new(&ir.blocks);
     let mut pointers = Pointers {
-        frame,
+        frame: frame.cursor(),
         definitions: &definitions,
         sp: vlk_arch::arch::stack_pointer(ir.isa),
-        state: None,
     };
     let entries = forward(
         &mut pointers,
@@ -112,7 +102,7 @@ pub(super) fn ranges(ir: &FunctionIr, frame: &Frame) -> Vec<(i64, i64)> {
                     .map(|(addr, accessed)| (addr, accessed.bytes)),
             };
             for (addr, bytes) in statement_loads(stmt).into_iter().chain(store) {
-                let Some(slot) = pointers.state(at).stack(addr) else {
+                let Some(slot) = pointers.frame.before(at).stack(addr) else {
                     continue;
                 };
                 let Some(end) = slot.checked_add(i64::from(bytes)) else {

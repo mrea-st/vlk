@@ -16,35 +16,52 @@ pub(crate) struct Entry {
 
 /// The address that the word at `at` gives in its low 31 bits as a distance from itself.
 fn relative(image: &Image, at: u64) -> Option<u64> {
-    let distance = ((word(image, at, 4)? as u32) << 1) as i32 >> 1;
-    Some(at.wrapping_add_signed(distance.into()) & 0xffff_ffff)
+    Some(target(at, word(image, at, 4)?))
+}
+
+fn target(at: u64, word: u64) -> u64 {
+    let distance = ((word as u32) << 1) as i32 >> 1;
+    at.wrapping_add_signed(distance.into()) & 0xffff_ffff
 }
 
 pub(crate) fn index(image: &Image) -> Vec<Entry> {
     if image.isa != Isa::Arm32 {
         return Vec::new();
     }
-    let sections = image.sections.iter().filter(|section| {
-        section
-            .name
-            .strip_prefix(".ARM.exidx")
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
-    });
-    sections
-        .flat_map(|section| {
-            let size = section.size.min(section.file_size);
-            (0..size / 8).filter_map(|entry| section.vaddr.checked_add(entry * 8))
+    let mut sections: Vec<_> = image
+        .sections
+        .iter()
+        .filter(|section| {
+            let suffix = section.name.strip_prefix(".ARM.exidx");
+            section.loaded && suffix.is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
         })
-        .filter_map(|at| {
-            let function = relative(image, at)? & !1;
+        .collect();
+    sections.sort_by_key(|section| section.file_offset);
+    let mut entries = Vec::new();
+    // Sections of a damaged file may share bytes, each of which is read once.
+    let mut read = 0_u64;
+    for section in sections {
+        let Some(offset) = section.file_offset else {
+            continue;
+        };
+        let bytes = image.held_bytes(section);
+        let known = read.saturating_sub(offset).div_ceil(8);
+        read = read.max(offset.saturating_add(bytes.len() as u64));
+        for (index, words) in (0u64..).zip(bytes.as_chunks::<8>().0).skip(known as usize) {
+            let at = section.vaddr + index * 8;
+            if image.unread.hides(&(at..at + 8)) {
+                continue;
+            }
+            let [first, second] = [&words[..4], &words[4..]].map(|word| image.value(word));
+            let function = target(at, first) & !1;
             // One stands for a function that nothing unwinds through.
-            let table = word(image, at + 4, 4)
-                .filter(|word| *word != 1 && word & COMPACT == 0)
-                .and_then(|_| relative(image, at + 4));
-            Some(Entry { function, table })
-        })
-        .filter(|entry| image.is_code(entry.function))
-        .collect()
+            let table = (second != 1 && second & COMPACT == 0).then(|| target(at + 4, second));
+            if image.is_code(function) {
+                entries.push(Entry { function, table });
+            }
+        }
+    }
+    entries
 }
 
 /// The personality routine that the entry at `table` gives by its address, with the
@@ -224,6 +241,38 @@ mod tests {
         .to_vec()
         .into();
         image
+    }
+
+    fn functions(image: &Image) -> Vec<u64> {
+        index(image).iter().map(|entry| entry.function).collect()
+    }
+
+    #[test]
+    fn an_index_ends_with_the_file_whatever_its_size_says() {
+        let mut image = image(Little);
+        let expected = functions(&image);
+        image.bytes = image.bytes[..0x1020].to_vec().into();
+        let section = &mut image.sections[1];
+        (section.size, section.file_size) = (1 << 40, 1 << 40);
+        assert_eq!(functions(&image), expected);
+    }
+
+    #[test]
+    fn bytes_that_index_sections_share_are_read_once() {
+        let mut image = image(Little);
+        let expected = functions(&image);
+        let whole = image.sections[1].clone();
+        for skipped in [0, 8, 16] {
+            image.sections.push(Section {
+                name: ".ARM.exidx.text".to_owned(),
+                vaddr: whole.vaddr + skipped,
+                size: whole.size - skipped,
+                file_offset: whole.file_offset.map(|offset| offset + skipped),
+                file_size: whole.file_size - skipped,
+                ..whole.clone()
+            });
+        }
+        assert_eq!(functions(&image), expected);
     }
 
     #[test]

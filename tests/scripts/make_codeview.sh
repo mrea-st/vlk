@@ -21,6 +21,17 @@ for source in loops structs l4_memory types; do
         rm -f "$base.lib" "$base.stripped.lib"
     done
 done
+# The other processors, whose registers, pointers and frames differ.
+for target in aarch64 i686; do
+    base="tests/fixtures/codeview/loops.$target"
+    clang --target="$target-pc-windows-msvc" -O0 -g -gcodeview -gno-codeview-command-line -mno-incremental-linker-compatible -ffreestanding -fno-stack-protector -fasynchronous-unwind-tables -c tests/cases/c/loops.c -o "$base.obj" -fdebug-compilation-dir=. -ffile-prefix-map="$PWD"=.
+    lld-link /dll /noentry /nodefaultlib /debug /pdbaltpath:"loops.$target.pdb" /Brepro /out:"$base.dll" /pdb:"$base.pdb" "$base.obj" /export:count_bits /export:sum_until /export:sum_till_neg /export:sum_until_zero
+    rm -f "$base.lib"
+done
+base=tests/fixtures/codeview/frames.i686
+clang --target=i686-pc-windows-msvc -O1 -fno-inline -g -gcodeview -gno-codeview-command-line -mno-incremental-linker-compatible -ffreestanding -fno-stack-protector -c tests/cases/codeview/frames.c -o "$base.obj" -fdebug-compilation-dir=. -ffile-prefix-map="$PWD"=.
+lld-link /dll /noentry /nodefaultlib /debug /pdbaltpath:frames.i686.pdb /Brepro /out:"$base.dll" /pdb:"$base.pdb" "$base.obj" /export:plain
+rm -f "$base.lib"
 # Preserve record lengths while removing machine-specific build directories.
 UV_CACHE_DIR=target/uv-cache uv run --no-project python - <<'PY'
 from pathlib import Path

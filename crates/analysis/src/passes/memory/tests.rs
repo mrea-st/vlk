@@ -1230,6 +1230,7 @@ fn an_update_a_landing_pad_reads_is_not_fused() {
 #[test]
 fn a_landing_pad_loads_what_a_register_held_that_the_unwinder_does_not_restore() {
     // The callee changes no register where it returns, as one that never does.
+    let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
     let forwarded = |register| {
         let call = Call {
             args: Some(Vec::new()),
@@ -1239,17 +1240,25 @@ fn a_landing_pad_loads_what_a_register_held_that_the_unwinder_does_not_restore()
         let mut ir = FunctionIr::single_block(
             Isa::AArch64,
             vec![
-                store(-8, Expr::reg(register, 64), 8),
+                // The callee may write below the stack pointer.
+                Stmt::assign(
+                    RegRef {
+                        index: sp,
+                        width: 64,
+                    },
+                    Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(16)),
+                ),
+                store(8, Expr::reg(register, 64), 8),
                 Stmt {
                     at: Some(4),
                     kind: StmtKind::Call(call),
                 },
-                Stmt::ret(load(-8, 8)),
+                Stmt::ret(load(8, 8)),
             ],
         );
         ir.blocks.push(Block {
             start: 0x40,
-            stmts: vec![Stmt::ret(load(-8, 8))],
+            stmts: vec![Stmt::ret(load(8, 8))],
         });
         ir.landing_pads = vec![(0x40, vec![(0, 0x10)])];
         forward_stored_values(&mut ir);
@@ -1430,4 +1439,23 @@ fn a_store_through_a_stack_pointer_taken_from_an_argument_stays() {
         let left = left.filter(|stmt| matches!(&stmt.kind, StmtKind::Store { .. }));
         assert_eq!(left.count(), stores, "{}", ir.render());
     }
+}
+
+#[test]
+fn every_slot_becomes_a_variable_however_many_there_are() {
+    let slots = (1..=600).map(|slot| -8 * slot);
+    let mut stmts: Vec<Stmt> = slots
+        .clone()
+        .map(|slot| store(slot, Expr::reg(0, 64), 8))
+        .collect();
+    stmts.extend(slots.map(|slot| Stmt::store(Expr::reg(1, 64), load(slot, 8), 8)));
+    stmts.push(Stmt::ret(Expr::number(0)));
+    let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
+    super::promote_frame_slots(&mut ir);
+    let stores = ir.blocks[0]
+        .stmts
+        .iter()
+        .filter(|stmt| matches!(&stmt.kind, StmtKind::Store { .. }))
+        .count();
+    assert_eq!(stores, 600, "{}", ir.render());
 }

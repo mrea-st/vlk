@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_ir::ir::cfg::{Cfg, Forward, Place, common, forward, opaque, visit};
-use vlk_ir::ir::frame::{Address, Base, Frame, Rules, State, VolatileSlots};
+use vlk_ir::ir::frame::{Address, Base, Cursor, Frame, Rules, State, VolatileSlots};
 use vlk_ir::ir::visit::{children_mut, statement_loads};
 use vlk_ir::ir::{Expr, FunctionIr, RegRef, Stmt, StmtKind};
 
@@ -29,7 +29,7 @@ pub fn promote_frame_slots(ir: &mut FunctionIr) {
             return;
         }
         crate::passes::frame_slots::settle(ir);
-        promote(ir);
+        while promote(ir) {}
     });
 }
 
@@ -54,7 +54,7 @@ fn slots(ir: &FunctionIr, frame: &Frame) -> Vec<Slot> {
     let mut loaded: FxHashSet<Slot> = FxHashSet::default();
     let mut machine: Vec<Slot> = Vec::new();
     let mut known = true;
-    frame.visit(&ir.blocks, |state, place, stmt| {
+    frame.visit(&ir.blocks, |state, _, stmt| {
         let mut access = |addr: &Expr, bytes: u8, slots: &mut FxHashSet<Slot>| {
             let at = state.value(addr);
             known &= !at.may_point() || at.stack().is_some();
@@ -71,9 +71,7 @@ fn slots(ir: &FunctionIr, frame: &Frame) -> Vec<Slot> {
             known &= !at.may_point() || at.stack().is_some();
             machine.extend(at.in_frame().map(|at| (at, reached.bytes)));
         }
-        let mut after = state.clone();
-        after.step(place, stmt);
-        known &= !after.escaped();
+        known &= !state.escaped_after(stmt);
     });
     if !known {
         return Vec::new();
@@ -124,9 +122,9 @@ fn slots(ir: &FunctionIr, frame: &Frame) -> Vec<Slot> {
         })
         .collect();
     slots.sort_unstable();
-    frame.visit(&ir.blocks, |state, place, stmt| {
+    frame.visit(&ir.blocks, |state, _, stmt| {
         if matches!(&stmt.kind, StmtKind::Call(_) | StmtKind::Machine { .. }) {
-            let writes = Writes::of(stmt, place, state, ir.convention);
+            let writes = Writes::of(stmt, state, ir.convention);
             slots.retain(|(at, bytes)| writes.leaves(*at, *bytes));
         }
     });
@@ -135,32 +133,20 @@ fn slots(ir: &FunctionIr, frame: &Frame) -> Vec<Slot> {
 
 /// The slots stored on every path to a place.
 struct Initialized<'a> {
-    frame: &'a Frame,
-    state: Option<State>,
-}
-
-impl Initialized<'_> {
-    fn state(&mut self, at: Place) -> &mut State {
-        if at.position == 0 {
-            self.state = self.frame.entry(at.block).cloned();
-        }
-        self.state
-            .as_mut()
-            .expect("a block that is entered has a frame")
-    }
+    frame: Cursor<'a>,
 }
 
 impl Forward for Initialized<'_> {
     type State = FxHashSet<Slot>;
 
     fn step(&mut self, stored: &mut FxHashSet<Slot>, at: Place, stmt: &Stmt) {
-        let state = self.state(at);
+        let state = self.frame.before(at);
         if let StmtKind::Store { addr, width, .. } = &stmt.kind
             && let Some(slot) = state.value(addr).in_frame()
         {
             stored.insert((slot, *width));
         }
-        state.step(at, stmt);
+        self.frame.step(at, stmt);
     }
 
     fn join(&self, stored: &mut FxHashSet<Slot>, other: &FxHashSet<Slot>, _: usize) -> bool {
@@ -170,7 +156,9 @@ impl Forward for Initialized<'_> {
     fn unwind(&mut self, _: &mut FxHashSet<Slot>, _: Place, _: &Stmt) {}
 }
 
-fn promote(ir: &mut FunctionIr) {
+/// Whether slots are left that found no register free: those of this round are variables of
+/// their own now, which frees theirs.
+fn promote(ir: &mut FunctionIr) -> bool {
     let cfg = Cfg::of(ir);
     // Code an exception leads to reads what the slot held at the call, which a variable set
     // again in the same block does not keep.
@@ -182,11 +170,10 @@ fn promote(ir: &mut FunctionIr) {
     let frame = Frame::new(&ir.blocks, &cfg, Rules::of(ir));
     let slots = slots(ir, &frame);
     if slots.is_empty() {
-        return;
+        return false;
     }
     let mut initialized = Initialized {
-        frame: &frame,
-        state: None,
+        frame: frame.cursor(),
     };
     let entries = forward(
         &mut initialized,
@@ -196,16 +183,13 @@ fn promote(ir: &mut FunctionIr) {
     );
     // Whether each slot is stored before every load of it.
     let mut set: BTreeMap<Slot, bool> = slots.into_iter().map(|slot| (slot, true)).collect();
-    let mut states: Vec<Vec<State>> = vec![Vec::new(); ir.blocks.len()];
-    frame.visit(&ir.blocks, |state, place, _| {
-        states[place.block].push(state.clone())
-    });
+    let mut cursor = frame.cursor();
     visit(
         &mut initialized,
         &ir.blocks,
         &entries,
         |stored, place, stmt| {
-            let state = &states[place.block][place.position];
+            let state = cursor.before(place);
             let unwound = pads.contains(&place.block) || after_pads[place.block];
             for (addr, bytes) in statement_loads(stmt) {
                 if let Some(at) = state.value(addr).in_frame()
@@ -215,24 +199,33 @@ fn promote(ir: &mut FunctionIr) {
                     set.insert(slot, false);
                 }
             }
+            cursor.step(place, stmt);
         },
     );
+    set.retain(|_, set| *set);
     let registers: BTreeMap<Slot, u16> = set
-        .into_iter()
-        .filter_map(|(slot, set)| set.then_some(slot))
+        .keys()
+        .copied()
         .zip(vlk_ir::ir::visit::unused_temporaries(ir))
         .collect();
     if registers.is_empty() {
-        return;
+        return false;
     }
+    let left = registers.len() < set.len();
     let calls = ir
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .any(|stmt| matches!(&stmt.kind, StmtKind::Call(_)));
     let big_endian = ir.big_endian;
-    for (block, states) in ir.blocks.iter_mut().zip(states) {
-        for (stmt, state) in block.stmts.iter_mut().zip(states) {
+    for (block, code) in ir.blocks.iter_mut().enumerate() {
+        if frame.entry(block).is_none() {
+            continue;
+        }
+        for (position, stmt) in code.stmts.iter_mut().enumerate() {
+            let place = Place { block, position };
+            let original = stmt.clone();
+            let state = cursor.before(place);
             let stored = match &stmt.kind {
                 StmtKind::Store { addr, width, .. } => state
                     .value(addr)
@@ -241,7 +234,7 @@ fn promote(ir: &mut FunctionIr) {
                 _ => None,
             };
             for operand in stmt.operands_mut() {
-                read(operand, &state, &registers, big_endian);
+                read(operand, state, &registers, big_endian);
             }
             if let Stmt {
                 at,
@@ -258,6 +251,7 @@ fn promote(ir: &mut FunctionIr) {
                     },
                 };
             }
+            cursor.step(place, &original);
         }
     }
     let mut split: Vec<u16> = registers.values().copied().collect();
@@ -278,6 +272,7 @@ fn promote(ir: &mut FunctionIr) {
             }
         }
     }
+    left
 }
 
 fn read(expr: &mut Expr, state: &State, registers: &BTreeMap<Slot, u16>, big_endian: bool) {

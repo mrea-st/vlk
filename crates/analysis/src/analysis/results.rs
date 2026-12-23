@@ -24,12 +24,17 @@ pub(crate) fn ignored_by_callers(program: &Program, addr: u64) -> bool {
     !reads(program, addr, result, &mut FxHashSet::default()).0
 }
 
-/// Whether the known callers of `addr` all leave alone what it returns with in the float
-/// register `slot`.
-pub(super) fn float_ignored_by_callers(program: &Program, addr: u64, slot: u16) -> bool {
+/// Whether the known callers of `addr` all leave alone what it returns with in
+/// `register`, where `instead` is the return register of the other kind.
+pub(super) fn left_alone_by_callers(
+    program: &Program,
+    addr: u64,
+    register: u16,
+    instead: u16,
+) -> bool {
     let result = Followed {
-        register: slot,
-        instead: Some(RETURN),
+        register,
+        instead: Some(instead),
     };
     !callers(program, addr).is_empty() && !reads(program, addr, result, &mut FxHashSet::default()).0
 }

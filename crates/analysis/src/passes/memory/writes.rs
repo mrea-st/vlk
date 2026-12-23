@@ -1,6 +1,5 @@
 //! What a statement may write of the memory a pass keeps in mind.
 
-use vlk_ir::ir::cfg::Place;
 use vlk_ir::ir::frame::{Address, State, Value};
 use vlk_ir::ir::memory::{CallReach, MayWrite, call_reach, disjoint, may_write};
 use vlk_ir::ir::{Expr, Stmt, StmtKind};
@@ -26,15 +25,10 @@ pub(crate) enum Writes<'a> {
 }
 
 impl<'a> Writes<'a> {
-    /// What `stmt`, the statement at `place`, may write in a function of `convention`,
-    /// where `state` is known before it. What orders memory for other threads counts as
-    /// writing what they may write.
-    pub fn of(stmt: &'a Stmt, place: Place, state: &State, convention: Convention) -> Self {
-        let private = || {
-            let mut after = state.clone();
-            after.step(place, stmt);
-            !after.escaped()
-        };
+    /// What `stmt` may write in a function of `convention`, where `state` is known before
+    /// it. What orders memory for other threads counts as writing what they may write.
+    pub fn of(stmt: &'a Stmt, state: &State, convention: Convention) -> Self {
+        let private = || !state.escaped_after(stmt);
         match &stmt.kind {
             StmtKind::Store { addr, width, .. } => Self::Bytes {
                 addr,

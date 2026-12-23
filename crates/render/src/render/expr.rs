@@ -28,6 +28,7 @@ pub(crate) use operation::{float, float_operand};
 use vlk_types::types::type_of;
 
 use rustc_hash::FxHashMap;
+use std::rc::Rc;
 
 use crate::render::int::{
     ALL, Form, Int, Printed, Range, ValueKind, converted, fit, value_width, wrapped,
@@ -129,9 +130,9 @@ fn value_at(value: &Expr, ctx: &Ctx<'_>, bits: u32, integer: bool) -> Printed {
                     || ctx.symbols.data.contains_key(&address)
                     || ctx.symbols.import_slots.contains_key(&address)
                     || ctx.globals.target(address).is_some())
-                && let Some(name) = global_pointer(value, View::Unsigned(1), ctx) =>
+                && let Some(datum) = datum(value, ctx) =>
         {
-            pointer(value, name, 13, ctx)
+            datum
         }
         // Only a top-level constant becomes a function name: an immediate inside
         // arithmetic can coincidentally equal a function address.
@@ -173,6 +174,21 @@ fn value_at(value: &Expr, ctx: &Ctx<'_>, bits: u32, integer: bool) -> Printed {
         }
         _ => print(value, ctx, bits),
     }
+}
+
+/// The address `value` of data, that of its first byte where its type is not known.
+fn datum(value: &Expr, ctx: &Ctx<'_>) -> Option<Printed> {
+    if let Some(name) = (value.place()).and_then(|address| ctx.globals.object_pointer(address)) {
+        return Some(pointer(value, name, 13, ctx));
+    }
+    let bytes = global_pointer(value, View::Unsigned(1), ctx)?;
+    let address = global_pointer(value, View::Address, ctx)?;
+    let volatile = ctx.is_volatile(value);
+    let ty = (!volatile).then(|| CType::int(1, false));
+    Some(Printed {
+        form: Form::Converted(Rc::new(Printed::pointer(address, 13, None))),
+        ..Printed::pointer(bytes, 13, ty)
+    })
 }
 
 /// The address `value`, printed as `text`.
@@ -332,7 +348,7 @@ pub(super) fn print_accessed(value: &Expr, ctx: &Ctx<'_>) -> Printed {
 /// bits converts to a pointer as to a 64-bit integer, keeping its low bits
 /// and extending as its type says, so outer casts to 64 bits are left out.
 pub(crate) fn pointer_operand(value: &Expr, ctx: &Ctx<'_>) -> Printed {
-    pointer_source(value, print_address(value, ctx).assigned(64))
+    pointer_source(value, print_address(value, ctx).assigned(64)).unconverted()
 }
 
 /// `value` cast to a pointer to `ty` for an access, parenthesized only where
@@ -459,6 +475,17 @@ fn print_anew(expr: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Prin
     fit(unfitted(expr, ctx, bits, usage), expr, bits, ctx)
 }
 
+/// The address `place` as the distance before the data at `start`.
+fn before_data(place: u64, start: u64, ctx: &Ctx<'_>) -> Printed {
+    let pointer = ctx.globals.pointer(start, View::Address);
+    Printed::new(
+        format!("(uintptr_t){pointer} - 0x{:x}", start - place),
+        Int::U64,
+        ALL,
+        10,
+    )
+}
+
 fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Printed {
     match value {
         Expr::Apply { op, args } => operation(*op, args, ctx),
@@ -469,34 +496,26 @@ fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Print
             if ctx.isa == Isa::AArch64
                 && let Some(page) = value.place()
                 && page.is_multiple_of(0x1000)
-                && let Some(start) = ctx
-                    .data_ranges
-                    .iter()
-                    .map(|(start, _)| *start)
-                    .filter(|start| {
-                        start
-                            .checked_sub(page)
-                            .is_some_and(|offset| offset < 0x1000)
-                    })
-                    .min()
-                && start > page =>
+                && let Some(start) = ctx.data_after(page) =>
         {
-            let pointer = ctx.globals.pointer(start, View::Unsigned(1));
-            Printed::new(
-                format!("(uintptr_t){pointer} - 0x{:x}", start - page),
-                Int::U64,
-                ALL,
-                10,
-            )
+            before_data(page, start, ctx)
         }
         Expr::Const(..)
             if value.is_address()
-                && let Some(name) = value
-                    .place()
-                    .and_then(|address| ctx.globals.object_pointer(address))
-                    .or_else(|| global_pointer(value, View::Unsigned(1), ctx)) =>
+                && let Some(datum) = datum(value, ctx) =>
         {
-            pointer(value, name, 13, ctx).address_integer()
+            datum.address_integer()
+        }
+        // A loop that counts from one adds to the address of what would be the element
+        // before the first.
+        Expr::Const(..)
+            if value.is_address()
+                && let Some(place) = value.place()
+                && !ctx.is_data(place, 1)
+                && !ctx.symbols.functions.contains_key(&place)
+                && let Some(start) = ctx.data_after(place) =>
+        {
+            before_data(place, start, ctx)
         }
         // What may be an address in the image's data stays hexadecimal.
         Expr::Const(..) if let Some(place) = value.place().filter(|at| ctx.is_data(*at, 1)) => {
@@ -867,6 +886,11 @@ fn arithmetic(
         } else if printed.is_pointer() && matches!(expr, Expr::Reg { width, .. } if *width < 64) {
             // The element facts of a pointer register describe its full
             // read, so a sum through a narrower one is a sum of addresses.
+            printed.address_integer()
+        } else if matches!(&printed.kind, ValueKind::Pointer(Some(target))
+            if target.structure().is_some() || target.size(8).is_some_and(|size| size != 1))
+        {
+            // C would count what is left to add or subtract in elements.
             printed.address_integer()
         } else if pointer && matches!(expr, Expr::Const(..)) {
             print_in(expr, ctx, bits, ConstantUse::Hex)

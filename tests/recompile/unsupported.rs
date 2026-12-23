@@ -469,7 +469,7 @@ fn printed_arm64_structure_accesses_preserve_lanes_and_writeback() {
             } else {
                 expected[output]
             };
-            assertions.push_str(&format!("for (unsigned i = 0; i < 128; ++i) data[i] = i + 1; if ({name}((uint64_t)data, (uint64_t)data, 24, UINT64_C(0x1122334455667788), UINT64_C(0x8877665544332211), 0, 0) != UINT64_C({expected})) return 1;"));
+            assertions.push_str(&format!("for (unsigned i = 0; i < 128; ++i) data[i] = i + 1; if ({name}((uint64_t)data, (void *)data, 24, UINT64_C(0x1122334455667788), UINT64_C(0x8877665544332211), 0, 0) != UINT64_C({expected})) return 1;"));
             assertions.push_str(if store { "for (unsigned i = 0; i < 8; ++i) if (data[i] != (uint8_t)(UINT64_C(0x8877665544332211) >> (8 * i))) return 2; for (unsigned i = 8; i < 128; ++i) if (data[i] != i + 1) return 3;" } else { "for (unsigned i = 0; i < 128; ++i) if (data[i] != i + 1) return 4;" });
         }
     }

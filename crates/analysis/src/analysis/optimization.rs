@@ -58,8 +58,9 @@ pub(super) fn optimize(
         .as_ref()
         .is_some_and(|declared| declared.types.ret.is_some())
         || super::runtime::declaration(program, ir.addr).is_some();
+    let reached = vlk_ir::ir::cfg::Cfg::of(&ir);
     let (uniform_32, returned, mut simplification) =
-        simplify_registers(&mut ir, program, deadline)?;
+        simplify_registers(&mut ir, program, &reached, deadline)?;
     split_into_variables(&mut ir, program, declared.as_ref(), &consumed, deadline)?;
     apply_types(
         &mut ir,
@@ -75,7 +76,11 @@ pub(super) fn optimize(
     ir.pointer_values = pointer_arguments(&ir, program);
     apply_prototype_types(&mut ir, program, deadline)?;
     let (found, changed) = passes::deobfuscation::simplify(&mut ir);
-    if changed {
+    // A slot that became a variable may hold the constant that decides a branch.
+    let dropped = checked_in_time(deadline, "analysis::drop_folded_away", &mut ir, |ir| {
+        drop_folded_away(ir, &reached)
+    })?;
+    if changed || dropped {
         references = refs::collect(&ir, program);
         ir.addresses = refs::addresses(&references);
     }
@@ -137,6 +142,7 @@ fn prepare_frame(
 fn simplify_registers(
     ir: &mut FunctionIr,
     program: &Program,
+    reached: &vlk_ir::ir::cfg::Cfg,
     deadline: Option<Instant>,
 ) -> Result<
     (
@@ -162,8 +168,7 @@ fn simplify_registers(
     }
     passed(deadline)?;
     passes::call_results::undefine_clobbered_reads(ir);
-    let reached = vlk_ir::ir::cfg::Cfg::of(ir);
-    let simplification = cleanup_before_split(ir, program, &reached, deadline)?;
+    let simplification = cleanup_before_split(ir, program, reached, deadline)?;
     Ok((uniform_32, returned, simplification))
 }
 
@@ -382,8 +387,9 @@ fn apply_types(
     passes::checked("analysis::typing::apply_width_types", ir, |ir| {
         typing::apply_width_types(ir, uniform_32, returned)
     });
+    let never_returns = summary::summary(program, ir.addr).noreturn;
     checked_in_time(deadline, "analysis::typing::apply_void_return", ir, |ir| {
-        typing::apply_void_return(ir)
+        typing::apply_void_return(ir, never_returns)
     })?;
     checked_in_time(
         deadline,

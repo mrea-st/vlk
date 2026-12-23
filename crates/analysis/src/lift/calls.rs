@@ -916,7 +916,7 @@ pub(crate) fn count_further_arguments(
 
 /// The arguments of `call` that its callee takes and does not read: each
 /// with its register, and whether the callee's declaration names it.
-fn unread_arguments<'a>(
+pub(crate) fn unread_arguments<'a>(
     image: &'a Image,
     summaries: Summaries<'_>,
     call: &'a Stmt,

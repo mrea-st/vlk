@@ -3552,6 +3552,53 @@ fn atomics_take_a_pointer_to_their_type_as_it_is_spelled() {
     );
 }
 
+/// The datum an atomic operation works on is declared with the width of the operation.
+#[test]
+fn atomics_name_data_as_loads_do() {
+    use vlk_ir::ir::{AtomicOp, MachineInstruction, Ordering};
+    let load = |op| {
+        Stmt::machine(
+            MachineInstruction::Atomic {
+                op,
+                width: 4,
+                ordering: Ordering::SeqCst,
+            },
+            vec![Expr::address(0x1000), Expr::number(1)],
+            vec![RegRef {
+                index: 0,
+                width: 32,
+            }],
+        )
+    };
+    for (op, call) in [
+        (AtomicOp::Add, "__atomic_fetch_add(&g_1000, 0x1,"),
+        (AtomicOp::MaxUnsigned, "__atomic_fetch_max(&g_1000, 0x1,"),
+        (AtomicOp::Max, "__atomic_fetch_max((int32_t *)&g_1000, 0x1,"),
+    ] {
+        let ir = FunctionIr::single_block(Isa::X86_64, vec![load(op), Stmt::ret(Expr::reg(0, 32))]);
+        let code = render(&ir, &[], &Symbols::default(), &[(0x1000, 8)]);
+        assert!(code.contains(call), "{call}: {code}");
+        if op != AtomicOp::Max {
+            assert!(code.contains("extern uint32_t g_1000;"), "{code}");
+        }
+    }
+}
+
+/// An address that is converted says nothing of the type of what is there.
+#[test]
+fn the_address_of_data_is_converted_from_the_type_it_is_declared_with() {
+    let ir = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![
+            Stmt::store(Expr::address(0x1000), Expr::address(0x1000), 8),
+            Stmt::ret(Expr::number(0)),
+        ],
+    );
+    let code = render(&ir, &[], &Symbols::default(), &[(0x1000, 8)]);
+    assert!(code.contains("extern uint64_t g_1000;"), "{code}");
+    assert!(code.contains("g_1000 = (uintptr_t)&g_1000;"), "{code}");
+}
+
 /// An atomic operation names the local at its address, whose store of a constant stays for
 /// it, and so does an address with a tag in its low bits.
 #[test]

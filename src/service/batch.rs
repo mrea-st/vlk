@@ -412,7 +412,10 @@ impl Binary {
                 };
                 let found = match analyzed.as_ref() {
                     Ok(analysis) => (
-                        summarized.then(|| Summary::of(&analysis.ir, &self.data_ranges)),
+                        summarized.then(|| {
+                            let returns_any = analysis::returns_any_pointer(&self.program, addr);
+                            Summary::of(&analysis.ir, &self.data_ranges, returns_any)
+                        }),
                         if around {
                             neighbors(&self.program, analysis)
                         } else {

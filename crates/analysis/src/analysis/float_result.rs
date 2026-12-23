@@ -7,6 +7,8 @@ use vlk_program::program::Program;
 use vlk_prototypes::prototypes;
 use vlk_types::types::Precision;
 
+use super::results::left_alone_by_callers;
+
 /// The register the code of a function shows to return a float in. ARM code tells too
 /// little of a value's precision, and i386 code returns one on the x87 stack.
 pub(super) fn float_return_slot(image: &Image) -> Option<u16> {
@@ -43,11 +45,19 @@ pub(super) fn float_result_of(
                 })
             },
         )?;
-        Some(made == [false, true])
+        // What a call leaves in the integer register may be nobody's result; a float the
+        // function itself puts in the register for nothing else is one.
+        let integer = vlk_arch::arch::RETURN;
+        Some(match made[..] {
+            [_, Made::Nothing] => false,
+            [Made::Nothing, _] => true,
+            [Made::Call, Made::Own] => left_alone_by_callers(program, addr, integer, slot),
+            _ => false,
+        })
     };
     let ignored = || {
         float_return_slot(image)
-            .is_some_and(|slot| super::results::float_ignored_by_callers(program, addr, slot))
+            .is_some_and(|slot| left_alone_by_callers(program, addr, slot, vlk_arch::arch::RETURN))
     };
     float_result_read(blocks, image, callee_float, read, ignored, only_float).filter(|precision| {
         image
@@ -119,7 +129,18 @@ pub(super) enum CallResults {
     Dropped,
 }
 
-/// Whether some value `ir` leaves in each of `registers` serves nothing but its return: a
+/// Who makes a value that serves nothing but the return of a function.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Made {
+    /// There is no such value.
+    Nothing,
+    /// A call leaves it.
+    Call,
+    /// The function's own code does.
+    Own,
+}
+
+/// Who makes the values `ir` leaves in each of `registers` that serve nothing but its return: a
 /// counter, an address or the bits another result is made of may be left in one, and a pop
 /// that only frees the stack fills the integer one. What a call of the function at `addr`
 /// itself leaves tells nothing; `float_call` lists the results in float registers of one
@@ -129,7 +150,7 @@ pub(super) fn made_to_return(
     addr: u64,
     registers: &[u16],
     float_call: &dyn Fn(&Stmt) -> Option<Vec<u16>>,
-) -> Option<Vec<bool>> {
+) -> Option<Vec<Made>> {
     let results = registers.iter().map(|&register| Expr::reg(register, 64));
     super::lifted::set_returns(
         &mut ir.blocks,
@@ -145,7 +166,7 @@ pub(super) fn made_to_return(
     }
     let joined: FxHashSet<u16> = sources.keys().copied().collect();
     // The values the function makes, but the ones that free the stack.
-    let mut made = FxHashSet::default();
+    let mut made: FxHashMap<u16, Made> = FxHashMap::default();
     let mut returned: Vec<Vec<u16>> = vec![Vec::new(); registers.len()];
     let mut pending = Vec::new();
     for (block, body) in ssa.ir.blocks.iter().enumerate() {
@@ -177,7 +198,7 @@ pub(super) fn made_to_return(
                             ..
                         } if dest.index == vlk_arch::arch::RETURN && at_stack(addr));
                     if !frees {
-                        made.insert(dest.index);
+                        made.insert(dest.index, Made::Own);
                     }
                 }
                 stmt => {
@@ -193,7 +214,9 @@ pub(super) fn made_to_return(
                     if let Some(results) = float_call(&ir.blocks[block].stmts[position]) {
                         let defined = ssa.defined((block, position));
                         made.extend(
-                            defined.filter(|value| results.contains(&ssa.register_of(*value))),
+                            defined
+                                .filter(|value| results.contains(&ssa.register_of(*value)))
+                                .map(|value| (value, Made::Call)),
                         );
                     } else {
                         made.extend(
@@ -201,10 +224,15 @@ pub(super) fn made_to_return(
                                 .into_iter()
                                 .flatten()
                                 .filter(|(register, _)| *register == vlk_arch::arch::RETURN)
-                                .map(|(_, value)| *value),
+                                .map(|(_, value)| (*value, Made::Call)),
                         );
+                        let by = if matches!(&stmt.kind, StmtKind::Call(_)) {
+                            Made::Call
+                        } else {
+                            Made::Own
+                        };
                         vlk_ir::ir::visit::for_each_write(stmt, |value| {
-                            made.insert(value);
+                            made.insert(value, by);
                         });
                     }
                 }
@@ -222,31 +250,29 @@ pub(super) fn made_to_return(
     };
     let used = made_of(pending);
     let sources_of: Vec<FxHashSet<u16>> = returned.iter().cloned().map(made_of).collect();
-    let serves_only_its_return = |(register, mut pending): (usize, Vec<u16>)| {
+    let maker = |(register, mut pending): (usize, Vec<u16>)| {
         let serves_another = |value: u16| {
             let mut others = sources_of.iter().enumerate();
             others.any(|(other, sources)| other != register && sources.contains(&value))
         };
         let mut seen = FxHashSet::default();
+        let mut most = Made::Nothing;
         while let Some(value) = pending.pop() {
             if !seen.insert(value) {
                 continue;
             }
             if joined.contains(&value) {
                 pending.extend(&sources[&value]);
-            } else if made.contains(&value) && !used.contains(&value) && !serves_another(value) {
-                return true;
+            } else if let Some(by) = made.get(&value)
+                && !used.contains(&value)
+                && !serves_another(value)
+            {
+                most = most.max(*by);
             }
         }
-        false
+        most
     };
-    Some(
-        returned
-            .into_iter()
-            .enumerate()
-            .map(serves_only_its_return)
-            .collect(),
-    )
+    Some(returned.into_iter().enumerate().map(maker).collect())
 }
 
 /// Whether the function pushes the integer return register on entry, which
@@ -554,5 +580,40 @@ mod tests {
             let summary = super::super::summary::summary(&program, function.addr);
             assert_eq!(summary.float_return, 8, "{name}");
         }
+    }
+
+    #[test]
+    fn a_float_made_after_a_call_is_the_result_though_the_callers_ignore_it() {
+        let words = [
+            // str x30, [sp, #-16]!; blr x0; fmov s0, #1.0; ldr x30, [sp], #16; ret
+            0xf81f_0ffe_u32,
+            0xd63f_0000,
+            0x1e2e_1000,
+            0xf841_07fe,
+            0xd65f_03c0,
+            // Its caller: str x30, [sp, #-16]!; bl; mov w0, #1; ldr x30, [sp], #16; ret
+            0xf81f_0ffe,
+            0x97ff_fffa,
+            0x5280_0020,
+            0xf841_07fe,
+            0xd65f_03c0,
+        ];
+        let code = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let mut image = Image::from_code(Isa::AArch64, 0, code);
+        for addr in [0, 0x14] {
+            let function = vlk_loader::loader::Function {
+                addr,
+                size: Some(0x14),
+                size_estimated: false,
+                name: None,
+                aliases: Vec::new(),
+                library: None,
+                sources: Vec::new(),
+            };
+            image.functions.insert(addr, function);
+        }
+        let program = Program::new(image);
+        let summary = super::super::summary::summary(&program, 0);
+        assert_eq!(summary.float_return, 4);
     }
 }

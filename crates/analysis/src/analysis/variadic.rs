@@ -20,25 +20,32 @@ pub struct RegisterSaves {
     pub guard: bool,
 }
 
-/// Where the registers that `ir` saves for its variable arguments end, past the stack
-/// pointer's value on entry: a list may point there and count down.
-pub fn ends_of_saves(ir: &FunctionIr) -> FxHashSet<i64> {
+/// The bytes of the frame in which `ir` saves registers for its variable arguments, from
+/// start to end, past the stack pointer's value on entry: a list may point to the end and
+/// count down.
+pub fn save_areas(ir: &FunctionIr) -> Vec<(i64, i64)> {
     let Some(saves) = register_saves(ir) else {
-        return FxHashSet::default();
+        return Vec::new();
     };
-    let (mut starts, mut ends) = (FxHashSet::default(), FxHashSet::default());
+    let mut slots = Vec::new();
     vlk_ir::ir::frame::Frame::of(ir).visit(&ir.blocks, |state, at, stmt| {
         if saves.stores.contains(&(at.block, at.position))
             && let StmtKind::Store { addr, width, .. } = &stmt.kind
             && let Some(start) = state.stack(addr)
             && let Some(end) = start.checked_add(i64::from(*width))
         {
-            starts.insert(start);
-            ends.insert(end);
+            slots.push((start, end));
         }
     });
-    ends.retain(|end| !starts.contains(end));
-    ends
+    slots.sort_unstable();
+    let mut areas: Vec<(i64, i64)> = Vec::new();
+    for (start, end) in slots {
+        match areas.last_mut() {
+            Some(area) if start <= area.1 => area.1 = area.1.max(end),
+            _ => areas.push((start, end)),
+        }
+    }
+    areas
 }
 
 pub fn register_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
@@ -544,10 +551,11 @@ impl Further {
 }
 
 /// What `blocks` show of the arguments past the named ones. `apple` is how
-/// many argument registers a function of Apple arm64 reads.
+/// many argument registers a function of Apple arm64 reads, and whether it
+/// reads arguments on the stack.
 pub(crate) fn further_arguments(
     isa: vlk_base::target::Isa,
-    apple: Option<usize>,
+    apple: Option<(usize, bool)>,
     convention: Convention,
     blocks: &[vlk_ir::ir::Block],
     landing_pads: &[(u64, Vec<(u64, u64)>)],
@@ -594,7 +602,7 @@ pub(crate) fn further_arguments(
             })
         });
         return Further {
-            from: apple_arguments_from(&ir, read.max(1), record),
+            from: apple_arguments_from(&ir, read, record),
             skips_integers: true,
             skips_floats: true,
         };
@@ -808,8 +816,11 @@ fn stack_arguments_from(ir: &FunctionIr) -> u8 {
 /// Apple passes every further argument on the stack, so a function that has
 /// argument registers left takes the address of the first one there only for
 /// a list. An array of a function that saves no return address may end
-/// there too, but nothing goes past its end.
-fn apple_arguments_from(ir: &FunctionIr, named: usize, record: bool) -> u8 {
+/// there too, but nothing goes past its end. One that reads arguments on the
+/// stack, as `stacked` tells, may name those and leave a register unread, so
+/// there only a list that moves on shows.
+fn apple_arguments_from(ir: &FunctionIr, (read, stacked): (usize, bool), record: bool) -> u8 {
+    let named = read.max(1);
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     if named >= ir.convention.arguments().len() {
         return 0;
@@ -823,15 +834,18 @@ fn apple_arguments_from(ir: &FunctionIr, named: usize, record: bool) -> u8 {
         }
         _ => false,
     });
-    let slots: FxHashSet<u64> = stmts()
-        .filter_map(|stmt| match &stmt.kind {
-            StmtKind::Store { addr, value, .. } if kept(value).is_some() => slot(addr, sp),
-            _ => None,
-        })
-        .collect();
+    let mut slots: FxHashMap<u64, u64> = FxHashMap::default();
+    let mut moved = false;
+    for stmt in stmts() {
+        if let StmtKind::Store { addr, value, .. } = &stmt.kind
+            && let (Some(at), Some(held)) = (slot(addr, sp), kept(value))
+        {
+            moved |= *slots.entry(at).or_insert(held) != held;
+        }
+    }
     let from_list = |expr: &Expr| {
         matches!(expr, Expr::Load { addr, .. }
-            if slot(addr, sp).is_some_and(|at| slots.contains(&at)))
+            if slot(addr, sp).is_some_and(|at| slots.contains_key(&at)))
     };
     let holders: FxHashSet<u16> = stmts()
         .filter_map(|stmt| match &stmt.kind {
@@ -851,13 +865,18 @@ fn apple_arguments_from(ir: &FunctionIr, named: usize, record: bool) -> u8 {
             _ => None,
         })
         .collect();
-    let advanced = stmts().any(|stmt| {
-        matches!(&stmt.kind, StmtKind::Store { addr, value, .. }
-            if slot(addr, sp).is_some_and(|at| slots.contains(&at))
+    let advanced = moved
+        || stmts().any(|stmt| {
+            matches!(&stmt.kind, StmtKind::Store { addr, value, .. }
+            if slot(addr, sp).is_some_and(|at| slots.contains_key(&at))
                 && (past(value)
                     || matches!(value, Expr::Reg { index, .. } if advances.contains(index))))
-    });
-    if taken || advanced { named as u8 } else { 0 }
+        });
+    if taken && !stacked || advanced {
+        named as u8
+    } else {
+        0
+    }
 }
 
 /// Whether the code computes an address in the frame besides those of the
@@ -1032,10 +1051,26 @@ pub(crate) fn mark_stack_variadic(ir: &mut FunctionIr, program: &super::Program)
             name_unread(ir, from);
         }
         // An argument the function takes from the list before it hands the list on is read
-        // from its place on the stack, as a named one is.
-        let registers = ir.convention.arguments().len();
-        let stacked = from.saturating_sub(registers);
-        if from != 0 && ir.params.len() == from.min(registers) && ir.stack_params.len() >= stacked {
+        // from its place on the stack, as one named there is, and gives the function the
+        // registers before that place.
+        let arguments = ir.convention.arguments();
+        let named = &arguments[..from.min(arguments.len())];
+        let read: FxHashSet<u16> = ir
+            .blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .flat_map(vlk_ir::ir::visit::statement_reads)
+            .collect();
+        let kept = |param: &vlk_types::types::Param| {
+            let register = param.index;
+            !arguments.contains(&register) || named.contains(&register) || read.contains(&register)
+        };
+        let stacked = from - named.len();
+        if from != 0
+            && ir.params.iter().filter(|param| kept(param)).count() == named.len()
+            && ir.stack_params.len() >= stacked
+        {
+            ir.params.retain(kept);
             ir.stack_params.truncate(stacked);
             ir.variadic = true;
         }

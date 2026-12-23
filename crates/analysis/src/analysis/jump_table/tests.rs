@@ -1215,6 +1215,22 @@ fn a_table_whose_cases_lead_back_to_its_jump_keeps_its_address() {
 }
 
 #[test]
+fn an_index_set_before_the_loop_and_by_the_cases_is_read() {
+    let mut blocks = loop_through_a_table();
+    let index = blocks[1].stmts.remove(0);
+    blocks[0].stmts.push(index.clone());
+    for case in &mut blocks[2..] {
+        case.stmts.insert(0, index.clone());
+    }
+    let recovered = recover(&blocks, &table_of(6), START..TABLE, &FxHashSet::default());
+    let [table] = &recovered[..] else {
+        panic!("{recovered:?}");
+    };
+    assert_eq!(labels(table), [0, 1, 2, 3, 4, 5]);
+    assert_eq!(table.index, Expr::reg(0, 64));
+}
+
+#[test]
 fn a_table_ends_at_an_entry_that_leads_between_two_instructions() {
     let mut starts = FxHashSet::default();
     let lift = |starts: &FxHashSet<u64>| {
@@ -1237,4 +1253,26 @@ fn a_table_ends_at_an_entry_that_leads_between_two_instructions() {
     };
     assert_eq!((labels(table), table.estimated), (vec![0, 1, 2], true));
     assert_eq!(starts, (0..3).map(case).collect());
+}
+
+#[test]
+fn an_index_is_scaled_whichever_side_the_factor_stands_on() {
+    let index = || Expr::reg(0, 64);
+    let factor = || Expr::number(4);
+    for scaled in [
+        Expr::unfolded(BinOp::Mul, index(), factor()),
+        Expr::unfolded(BinOp::Mul, factor(), index()),
+    ] {
+        let entry = Expr::bin(BinOp::Add, Expr::number(TABLE), scaled);
+        let table = only(
+            &table_of(6),
+            vec![
+                vec![branch(Cond::Cs, index(), Expr::number(6), 2)],
+                vec![Stmt::jump(entry_at(entry))],
+                returned(),
+            ],
+        );
+        assert_eq!(table.cases.len(), 6);
+        assert!(!table.estimated);
+    }
 }

@@ -75,17 +75,25 @@ impl Slots {
     }
 
     /// The nearest slots below and above `slot` whose address is taken whole, with no
-    /// saved register between.
+    /// saved register between. One with room for a scalar alone is no array the index is
+    /// in: the next with more is taken instead, where there is one.
     pub fn beside(&self, slot: i64) -> (Option<i64>, Option<i64>) {
-        fn nearest<'a>(mut slots: impl Iterator<Item = (&'a i64, &'a Slot)>) -> Option<i64> {
-            slots
-                .find(|(_, slot)| slot.saved || slot.whole)
-                .filter(|(_, slot)| !slot.saved)
-                .map(|(at, _)| *at)
-        }
+        let nearest = |slots: &mut dyn Iterator<Item = (&i64, &Slot)>| {
+            let mut first = None;
+            for (at, _) in slots
+                .take_while(|(_, slot)| !slot.saved)
+                .filter(|(_, slot)| slot.whole)
+            {
+                if self.names_object(*at) {
+                    return Some(*at);
+                }
+                first = first.or(Some(*at));
+            }
+            first
+        };
         (
-            nearest(self.0.range(..slot).rev()),
-            nearest(self.0.range((Bound::Excluded(slot), Bound::Excluded(0)))),
+            nearest(&mut self.0.range(..slot).rev()),
+            nearest(&mut self.0.range((Bound::Excluded(slot), Bound::Excluded(0)))),
         )
     }
 

@@ -1,3 +1,4 @@
+use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
 
 use super::references;
@@ -41,10 +42,15 @@ fn descriptors(image: &Image, width: u64) -> BTreeMap<u64, Class> {
         let Some(bytes) = image.bytes_from(section.vaddr, section.size) else {
             continue;
         };
+        let mut listed = 0;
         for (index, chunk) in bytes.chunks_exact(width as usize).enumerate() {
             let Some(address) = section.vaddr.checked_add(index as u64 * width) else {
                 break;
             };
+            // No type information lies in the list of bases of another.
+            if address < listed {
+                continue;
+            }
             let pointer = image.value(chunk);
             let kind = names.get(&address).or_else(|| {
                 pointer
@@ -60,7 +66,7 @@ fn descriptors(image: &Image, width: u64) -> BTreeMap<u64, Class> {
             let Some(name) = type_name(image, address) else {
                 continue;
             };
-            let Some(bases) = bases(image, address, width, inheritance) else {
+            let Some(bases) = bases(image, address, width, inheritance, &mut listed) else {
                 continue;
             };
             classes.insert(
@@ -98,9 +104,15 @@ impl Inheritance {
     }
 }
 
-/// The base classes that the type information at `address` lists. `None`
-/// when one of them cannot be read or has no name.
-fn bases(image: &Image, address: u64, width: u64, inheritance: Inheritance) -> Option<Vec<Base>> {
+/// The base classes that the type information at `address` lists, with the end of those
+/// read in `listed`. `None` when one of them cannot be read or has no name.
+fn bases(
+    image: &Image,
+    address: u64,
+    width: u64,
+    inheritance: Inheritance,
+    listed: &mut u64,
+) -> Option<Vec<Base>> {
     let word = |at, width| crate::loader::image_reads::word(image, at, width);
     match inheritance {
         Inheritance::None => Some(Vec::new()),
@@ -134,6 +146,7 @@ fn bases(image: &Image, address: u64, width: u64, inheritance: Inheritance) -> O
                     return None;
                 };
                 let name = type_name(image, base)?;
+                *listed = at.saturating_add(2 * width);
                 let is_virtual = flags & 1 != 0;
                 let offset = signed(flags, width) >> 8;
                 bases.push(Base {
@@ -192,36 +205,47 @@ fn attach_vtables(image: &Image, width: u64, classes: &mut BTreeMap<u64, Class>)
 }
 
 fn resolve_virtual_bases(image: &Image, width: u64, classes: &mut BTreeMap<u64, Class>) {
+    let mut points: Vec<u64> = classes
+        .values()
+        .flat_map(|class| class.vtables.iter().map(|table| table.address))
+        .collect();
+    points.sort_unstable();
     for class in classes.values_mut() {
+        let tables: Vec<(u64, u64)> = class
+            .vtables
+            .iter()
+            .filter(|table| table.offset == 0)
+            .map(|table| {
+                let earlier = &points[..points.partition_point(|point| *point < table.address)];
+                (earlier.last().copied().unwrap_or(0), table.address)
+            })
+            .collect();
+        let mut known = FxHashMap::default();
         for base in &mut class.bases {
-            let Some(offset) = base.vtable_offset else {
-                continue;
-            };
-            let mut resolved = None;
-            let mut consistent = true;
-            for table in &class.vtables {
-                if table.offset != 0 {
-                    continue;
-                }
-                let value = table
-                    .address
-                    .checked_add_signed(offset)
-                    .and_then(|at| crate::loader::image_reads::word(image, at, width));
-                let Some(value) = value.map(|value| signed(value, width)) else {
-                    consistent = false;
-                    break;
-                };
-                if resolved.is_some_and(|known| known != value) {
-                    consistent = false;
-                    break;
-                }
-                resolved = Some(value);
-            }
-            if consistent {
-                base.offset = resolved;
+            if let Some(offset) = base.vtable_offset {
+                base.offset = *known
+                    .entry(offset)
+                    .or_insert_with(|| virtual_base(image, width, &tables, offset));
             }
         }
     }
+}
+
+/// The place of a virtual base in its class, which each of `tables` holds at `offset` from
+/// its address point: in front of it, and behind that of the table before.
+fn virtual_base(image: &Image, width: u64, tables: &[(u64, u64)], offset: i64) -> Option<i64> {
+    let mut place = None;
+    for &(before, point) in tables {
+        let at = point
+            .checked_add_signed(offset)
+            .filter(|at| (before + 1..point).contains(at))?;
+        let value = signed(crate::loader::image_reads::word(image, at, width)?, width);
+        if place.is_some_and(|known| known != value) {
+            return None;
+        }
+        place = Some(value);
+    }
+    place
 }
 
 fn signed(value: u64, width: u64) -> i64 {

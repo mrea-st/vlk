@@ -255,19 +255,24 @@ static void vlk_fill(uintptr_t start, uint64_t size) {
         ((volatile uint8_t *)start)[i] = (uint8_t)vlk_hash(vlk_seed, start + i);
     }
 }
-static uint64_t vlk_checksum(void) {
+static int vlk_own_frame(int k, uintptr_t address) {
+    int64_t at = (int64_t)(address - FRAME_START);
+    return (at < 0 && at >= -(int64_t)REGION_BYTES)
+        || (at >= vlk_spills[k][0] && at < vlk_spills[k][1]);
+}
+static uint64_t vlk_checksum(int k) {
     static uint8_t left[1 << 16];
     uint64_t sum = 0xcbf29ce484222325ULL;
     for (uint64_t i = 0; i < REGION_BYTES; i++) {
         sum = (sum ^ ((volatile uint8_t *)REGION_START)[i]) * 0x100000001b3ULL;
     }
-    for (int k = 0; k < vlk_page_count; k++) {
-        uintptr_t page = vlk_pages[k];
+    for (int p = 0; p < vlk_page_count; p++) {
+        uintptr_t page = vlk_pages[p];
         __builtin_memcpy(left, (void *)page, vlk_page_size);
         vlk_fill(page, vlk_page_size);
         vlk_fixture_overlay(page, vlk_page_size);
         for (long i = 0; i < vlk_page_size; i++) {
-            if (left[i] != ((volatile uint8_t *)page)[i]) {
+            if (left[i] != ((volatile uint8_t *)page)[i] && !vlk_own_frame(k, page + i)) {
                 sum += vlk_hash(left[i], page + i);
             }
         }
@@ -355,13 +360,13 @@ int main(void) {
             vlk_timer(200000);
             uint64_t r = vlk_call(k, a);
             vlk_timer(0);
-            printf("v %" PRIx64 " %" PRIx64 "%s\n", r, vlk_checksum(), vlk_notes);
+            printf("v %" PRIx64 " %" PRIx64 "%s\n", r, vlk_checksum(k), vlk_notes);
         } else {
             vlk_timer(0);
             if (vlk_unreachable) {
                 printf("unreachable\n");
             } else if (sig == SIGILL || sig == SIGTRAP) {
-                printf("trap %" PRIx64 "%s\n", vlk_checksum(), vlk_notes);
+                printf("trap %" PRIx64 "%s\n", vlk_checksum(k), vlk_notes);
             } else if (sig == SIGVTALRM) {
                 printf("timeout\n");
             } else {
@@ -2136,8 +2141,22 @@ pub fn parse_execution_outcome(line: &str) -> ExecutionOutcome {
     }
 }
 
+/// Whether `address` lies in the frame of `ir` at [`frame_base`], or where its caller keeps
+/// room for it: the printed code keeps what the function stores there where the compiler
+/// likes.
+fn in_own_frame(ir: &FunctionIr, address: u64) -> bool {
+    let at = address.wrapping_sub(frame_base(ir.isa)) as i64;
+    at >= -(REGION_SIZE as i64)
+        && vlk_analysis::passes::memory::private_slot(
+            at,
+            1,
+            vlk_analysis::passes::memory::spill_range(ir),
+        )
+}
+
 /// The checksum the driver prints after a run: FNV-1a over the bytes of the region, and a
-/// hash of each byte outside it that is not what the run found there.
+/// hash of each byte outside it, but for the function's own frame, that is not what the
+/// run found there.
 fn memory_checksum(
     fixture: &Fixture,
     candidate: &Candidate,
@@ -2181,6 +2200,7 @@ fn memory_checksum(
     memory
         .iter()
         .filter(|(addr, _)| !region.contains(addr) && !objects.contains_key(addr))
+        .filter(|(addr, _)| !in_own_frame(&candidate.ir, **addr))
         .filter(|(addr, byte)| {
             let before = initial.get(addr).copied();
             **byte != before.unwrap_or(eval::hash(trial, **addr) as u8)
@@ -2716,7 +2736,22 @@ pub fn program(
     if mode == Mode::Memory {
         writeln!(
             text,
-            "#define REGION_START 0x{region:x}ULL\n#define REGION_BYTES 0x{REGION_SIZE:x}ULL"
+            "#define REGION_START 0x{region:x}ULL\n#define REGION_BYTES 0x{REGION_SIZE:x}ULL\n\
+             #define FRAME_START 0x{frame:x}ULL"
+        )
+        .expect("writing to a String");
+        let spills: Vec<String> = candidates
+            .iter()
+            .map(|candidate| {
+                let (from, to) =
+                    vlk_analysis::passes::memory::spill_range(&candidate.ir).unwrap_or_default();
+                format!("{{{from}, {to}}}")
+            })
+            .collect();
+        writeln!(
+            text,
+            "static const int64_t vlk_spills[][2] = {{{}}};",
+            spills.join(", ")
         )
         .expect("writing to a String");
     }

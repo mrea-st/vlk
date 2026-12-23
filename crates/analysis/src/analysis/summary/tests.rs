@@ -53,6 +53,25 @@ fn image(words: &[u32]) -> Image {
     image
 }
 
+#[test]
+fn an_argument_passed_on_to_a_function_that_does_not_read_it_is_not_read() {
+    // sub x1, x1, #1; b 8; 8: add x0, x1, x1; ret
+    let mut image = image(&[0xd100_0421, 0x1400_0001, 0x8b01_0020, 0xd65f_03c0]);
+    let mut callee = image.functions[&0].clone();
+    callee.addr = 8;
+    for function in [image.functions.get_mut(&0).unwrap(), &mut callee] {
+        function.size = Some(8);
+    }
+    image.functions.insert(8, callee);
+    let program = vlk_program::program::Program::new(image);
+    let registers = vlk_types::types::Convention::Aapcs64.arguments();
+    for function in [8, 0] {
+        let arguments = super::summary(&program, function).arguments.unwrap();
+        assert!(arguments.registers().eq(registers[..2].iter().copied()));
+        assert_eq!(arguments.read, Some([registers[1]].into_iter().collect()));
+    }
+}
+
 /// A body that is changed after the lift, here by the call the jump of `ldr x1, [x0]; br x1`
 /// becomes, is the same body in the next round.
 #[test]

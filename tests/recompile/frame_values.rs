@@ -258,13 +258,24 @@ fn printed_frame_join_values_keep_uncertain_reads() {
             "different" => Some(&["return 7;", "return a ^ 0x8123456789abcdef;"]),
             "redefined" | "narrow_write" | "escape" | "unknown_store" | "unknown_edge"
             | "missing_target" => Some(&["return a ^ 0x8123456789abcdef;"]),
-            "memory_value" => Some(&["return *(uint64_t *)a;"]),
             _ => None,
         };
         if let Some(returns) = known {
             if returns_frame_value(&text) || !returns.iter().all(|value| text.contains(value)) {
                 wrong.push(format!("{case}: {text}"));
             }
+            continue;
+        }
+        // Both ways store what is at `a`, and nothing writes there before the return.
+        if case == "memory_value" {
+            if returns_frame_value(&text) {
+                wrong.push(format!("{case}: {text}"));
+            }
+            syntax::run_printed(
+                &text,
+                "",
+                "uint64_t word = UINT64_C(0xfedcba9876543210); for (int b = 0; b < 2; ++b) if ((uint64_t)frame_memory_value((void *)&word, b) != word) return 1; return 0;",
+            );
             continue;
         }
         let reads = optimized.blocks.get(3).is_some_and(|block| {

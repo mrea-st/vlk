@@ -138,9 +138,8 @@ impl Reader<'_> {
                     .bytes(addr + 20, 1)
                     .is_some_and(|flags| flags[0] & 1 != 0);
                 let first = if methods { 72 } else { 56 };
-                for index in 0..counts.unwrap_or(0) {
-                    found.push(word(first + index * 8));
-                }
+                let listed = (0..counts.unwrap_or(0)).map(|index| word(first + index * 8));
+                found.extend(listed.take_while(Option::is_some));
             }
             20 => {
                 if let (Some(methods), Some(count)) = (word(56), word(64)) {
@@ -246,14 +245,11 @@ impl Reader<'_> {
                 .bytes(signature + 20, 1)
                 .is_some_and(|flags| flags[0] & 1 != 0);
             let types = signature + if listed { 72 } else { 56 };
-            let mut results = Some(0);
             let mut left = 4096;
-            for index in inputs..inputs + outputs {
-                let filled = self
-                    .word(types + index * 8)
-                    .and_then(|ty| self.registers(ty, 0, &mut left));
-                results = results.zip(filled).map(|(total, filled)| total + filled);
-            }
+            let results = (inputs..inputs + outputs).try_fold(0, |total, index| {
+                let ty = self.word(types + index * 8)?;
+                Some(total + self.registers(ty, 0, &mut left)?)
+            });
             let results = results.filter(|total| *total <= limit);
             // The function an interface reaches, and the one called directly.
             for function in [field(8), field(12)] {

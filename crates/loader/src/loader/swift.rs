@@ -16,9 +16,6 @@ const ENUM: u32 = 18;
 /// How far a chain of parents may go: deeper nesting is malformed.
 const MAX_DEPTH: usize = 16;
 
-/// How many types one image may list.
-const MAX_TYPES: u64 = 1 << 20;
-
 pub(crate) fn read(image: &mut Image) {
     let section_name = match image.format {
         Format::MachO => "__swift5_types",
@@ -29,13 +26,14 @@ pub(crate) fn read(image: &mut Image) {
         .sections
         .iter()
         .find(|section| section.name == section_name)
-        .map(|section| (section.vaddr, section.size))
+        .map(|section| (section.vaddr, image.held_bytes(section).len() as u64))
     else {
         return;
     };
+    let mut seen = rustc_hash::FxHashSet::default();
     let mut functions = Vec::new();
     let mut data = Vec::new();
-    for slot in (0..(size / 4).min(MAX_TYPES)).map(|index| base.wrapping_add(index * 4)) {
+    for slot in (0..size / 4).map(|index| base.wrapping_add(index * 4)) {
         let Some(entry) = relative(image, slot) else {
             continue;
         };
@@ -49,6 +47,9 @@ pub(crate) fn read(image: &mut Image) {
             },
             _ => continue,
         };
+        if !seen.insert(descriptor) {
+            continue;
+        }
         let Some(name) = qualified_name(image, descriptor, 0) else {
             continue;
         };

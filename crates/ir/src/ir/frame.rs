@@ -54,27 +54,37 @@ impl Address {
     /// Whether `bytes` from here and `other_bytes` from `other`, both counted
     /// from the stack pointer, are known to share none.
     pub fn apart(self, bytes: u8, other: Self, other_bytes: u8) -> bool {
+        if self.base == other.base {
+            return super::memory::apart(
+                64,
+                (self.offset as u64, bytes),
+                (other.offset as u64, other_bytes),
+            );
+        }
+        // Only a bound of a moved stack pointer is known: what is counted from it is apart
+        // from what lies above that bound.
+        let (above, above_bytes, moved, moved_bytes, below) = match (self.base, other.base) {
+            (
+                Base::Stack,
+                Base::Moved {
+                    below: Some(below), ..
+                },
+            ) => (self, bytes, other, other_bytes, below),
+            (
+                Base::Moved {
+                    below: Some(below), ..
+                },
+                Base::Stack,
+            ) => (other, other_bytes, self, bytes, below),
+            _ => return false,
+        };
         // Bytes that run past the greatest offset go on at the least.
-        let wraps = |at: Address, bytes: u8| at.offset.checked_add(i64::from(bytes)).is_none();
-        if wraps(self, bytes) || wraps(other, other_bytes) {
-            return false;
-        }
-        // The bytes from `low` on lie past all of those from `high` on.
-        fn past(low: Address, high: Address, bytes: u8) -> bool {
-            let end = high.offset.checked_add(i64::from(bytes));
-            let end = match (low.base, high.base) {
-                (one, other) if one == other => end,
-                (
-                    Base::Stack,
-                    Base::Moved {
-                        below: Some(below), ..
-                    },
-                ) => end.and_then(|end| end.checked_add(below)),
-                _ => None,
-            };
-            end.is_some_and(|end| end <= low.offset)
-        }
-        past(self, other, other_bytes) || past(other, self, bytes)
+        above.offset.checked_add(i64::from(above_bytes)).is_some()
+            && moved
+                .offset
+                .checked_add(i64::from(moved_bytes))
+                .and_then(|end| end.checked_add(below))
+                .is_some_and(|end| end <= above.offset)
     }
 
     /// Whether `bytes` from here lie below where the stack pointer was on entry.
@@ -373,6 +383,43 @@ impl State {
         self.escaped
     }
 
+    /// Whether code outside the function may hold one once `stmt` has run.
+    pub fn escaped_after(&self, stmt: &Stmt) -> bool {
+        if self.escaped {
+            return true;
+        }
+        match &stmt.kind {
+            StmtKind::Store { addr, value, .. } => {
+                return self.value(addr).in_frame().is_none() && self.value(value).may_point();
+            }
+            StmtKind::Call(_) | StmtKind::Machine { .. } | StmtKind::Unsupported { .. } => {}
+            _ => return false,
+        }
+        // A callee reads the registers its convention names besides the arguments.
+        // An address that is only read or written through stays here.
+        let through = usize::from(stmt.plain_machine_memory().is_some());
+        let handed = stmt
+            .operands()
+            .into_iter()
+            .skip(through)
+            .any(|operand| self.value(operand).may_point())
+            || stmt
+                .unnamed_call_reads()
+                .into_iter()
+                .chain(
+                    stmt.preserved_output_sources()
+                        .into_iter()
+                        .map(|(_, register)| register),
+                )
+                .any(|register| register != self.rules.sp && self.register(register).may_point());
+        // Code outside the function sees the frame from when any address in it has left:
+        // from there it reaches every slot, and what addresses those hold. An address that
+        // only slots hold has not, unless the call may read what lies on the stack.
+        handed
+            || matches!(&stmt.kind, StmtKind::Unsupported { .. })
+            || self.stored && stmt.may_read_passed_stack()
+    }
+
     /// How far past the stack pointer's value on entry `expr` points, when it
     /// is known to.
     pub fn stack(&self, expr: &Expr) -> Option<i64> {
@@ -518,7 +565,11 @@ impl State {
             }
             StmtKind::Store {
                 addr, value, width, ..
-            } => self.store(self.value(addr), *width, self.value(value)),
+            } => {
+                let escaped = self.escaped_after(stmt);
+                self.store(self.value(addr), *width, self.value(value));
+                self.escaped = escaped;
+            }
             StmtKind::Call(_) | StmtKind::Machine { .. } | StmtKind::Unsupported { .. } => {
                 self.leave(stmt);
                 let kept: Vec<(u16, Value)> = stmt
@@ -599,7 +650,6 @@ impl State {
             let reaches = addr == Value::MayPoint || self.escaped;
             self.slots
                 .retain(|slot, held| !reaches && slot.below_entry(held.bytes));
-            self.escaped |= value.may_point();
             return;
         };
         self.slots
@@ -617,34 +667,7 @@ impl State {
     /// Applies what code this function does not show may do to its frame while
     /// `stmt`, a call or a machine instruction, runs.
     fn leave(&mut self, stmt: &Stmt) {
-        // A callee reads the registers its convention names besides the arguments.
-        // An address that is only read or written through stays here.
-        let through = usize::from(stmt.plain_machine_memory().is_some());
-        let handed = stmt
-            .operands()
-            .into_iter()
-            .skip(through)
-            .any(|operand| self.value(operand).may_point())
-            || stmt
-                .unnamed_call_reads()
-                .into_iter()
-                .chain(
-                    stmt.preserved_output_sources()
-                        .into_iter()
-                        .map(|(_, register)| register),
-                )
-                .any(|register| register != self.rules.sp && self.register(register).may_point());
-        // Code outside the function sees the frame from when any address in it has left:
-        // from there it reaches every slot, and what addresses those hold. An address that
-        // only slots hold has not, unless the call may read what lies on the stack.
-        let read = match &stmt.kind {
-            StmtKind::Call(Call {
-                args, convention, ..
-            }) => self.stored && (args.is_none() || convention.go_assembly()),
-            StmtKind::Unsupported { .. } => true,
-            _ => false,
-        };
-        self.escaped |= handed || read;
+        self.escaped = self.escaped_after(stmt);
         if self.escaped {
             self.stored = true;
             self.slots.clear();
@@ -807,6 +830,14 @@ impl Frame {
         self.entries[block].as_ref()
     }
 
+    /// Follows another walk over the blocks.
+    pub fn cursor(&self) -> Cursor<'_> {
+        Cursor {
+            frame: self,
+            state: None,
+        }
+    }
+
     /// Gives `see` each statement a path from the entry leads to and what is
     /// known before it.
     pub fn visit(&self, blocks: &[Block], see: impl FnMut(&State, Place, &Stmt)) {
@@ -834,6 +865,34 @@ impl Frame {
             .into_iter()
             .map(|state| state?.displacement())
             .collect()
+    }
+}
+
+/// What is known of the frame where a walk is that takes each block from its start and is
+/// entered only where a path from the function's entry leads.
+pub struct Cursor<'a> {
+    frame: &'a Frame,
+    state: Option<State>,
+}
+
+impl Cursor<'_> {
+    /// What is known before the statement at `at`.
+    pub fn before(&mut self, at: Place) -> &State {
+        self.at(at)
+    }
+
+    /// Goes past `stmt`, the statement at `at`.
+    pub fn step(&mut self, at: Place, stmt: &Stmt) {
+        self.at(at).step(at, stmt);
+    }
+
+    fn at(&mut self, at: Place) -> &mut State {
+        if at.position == 0 {
+            self.state = self.frame.entry(at.block).cloned();
+        }
+        self.state
+            .as_mut()
+            .expect("a block that is entered has a frame")
     }
 }
 

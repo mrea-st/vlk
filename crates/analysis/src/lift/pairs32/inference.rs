@@ -604,7 +604,7 @@ struct Evidence {
     /// Where the VFP variant of the ARM standard passes floats in float
     /// registers.
     floats: Option<Floats>,
-    /// The words where a float on the stack starts, outside that variant.
+    /// The words where a float starts, outside that variant.
     stack_floats: std::collections::BTreeMap<u32, Precision>,
 }
 
@@ -628,6 +628,56 @@ impl Floats {
 }
 
 impl Evidence {
+    /// Makes the words `found` floats, if the convention passes floats there.
+    fn take_floats(
+        &mut self,
+        found: std::collections::BTreeMap<u32, Precision>,
+        abi: vlk_base::target::FloatAbi,
+    ) {
+        let before = [
+            self.used,
+            self.reads,
+            self.pairs,
+            self.parameter_pairs,
+            self.carry_pairs,
+        ];
+        for (&word, &precision) in &found {
+            self.take_float(word, precision);
+        }
+        let in_words = self.isa == Isa::I386 || {
+            let params = word_params(self, 64 - self.used.leading_zeros());
+            let places = super::locations(self.isa, self.convention, abi, &params, None);
+            let floats = found.keys().map(|word| {
+                (*word < u32::from(super::register_words(self.convention)))
+                    .then(|| super::argument_register(self.convention, *word as u16))
+            });
+            places.is_some_and(|places| {
+                let placed = params
+                    .iter()
+                    .zip(places)
+                    .filter(|(ty, _)| ty.precision().is_some());
+                placed
+                    .map(|(_, place)| place.0)
+                    .zip(floats)
+                    .all(|place| match place {
+                        (super::Location::Register(register), Some(word)) => register == word,
+                        (super::Location::Stack(_), None) => true,
+                        _ => false,
+                    })
+            })
+        };
+        if !in_words {
+            [
+                self.used,
+                self.reads,
+                self.pairs,
+                self.parameter_pairs,
+                self.carry_pairs,
+            ] = before;
+            self.stack_floats.clear();
+        }
+    }
+
     /// Makes the words from `word` on a float and no part of a pair.
     fn take_float(&mut self, word: u32, precision: Precision) {
         let words = if precision == Precision::Double { 3 } else { 1 } << word;
@@ -2080,20 +2130,24 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
     let registers = u32::from(super::register_words(convention));
     let handed: Vec<(i64, Precision)> = handed
         .into_iter()
-        .filter_map(|(word, precision)| {
-            Some((
-                first + 4 * i64::from(word.checked_sub(registers)?),
+        .map(|(word, precision)| {
+            (
+                first + 4 * (i64::from(word) - i64::from(registers)),
                 precision,
-            ))
+            )
         })
         .collect();
-    for (offset, precision) in
-        super::stack_floats::arguments(image.isa, convention, &blocks, &handed)
-    {
-        let word = registers + ((offset - first) / 4) as u32;
-        if word < 16 {
-            evidence.take_float(word, precision);
-        }
+    if evidence.floats.is_none() {
+        let order = evidence.high_first;
+        let found = super::stack_floats::arguments(image.isa, convention, &blocks, &handed, order)
+            .into_iter()
+            .map(|(offset, precision)| {
+                let word = i64::from(registers) + (offset - first) / 4;
+                (word as u32, precision)
+            })
+            .filter(|(word, _)| *word < 16)
+            .collect();
+        evidence.take_floats(found, crate::lift::soft_float::float_abi_at(image, address));
     }
     // A parameter of two words still in the result registers is returned whole where
     // another return shows a value of two words.

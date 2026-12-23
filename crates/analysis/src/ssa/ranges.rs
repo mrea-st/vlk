@@ -1778,7 +1778,7 @@ fn terminate(
                 return;
             }
             changes.cases += cases.len() - kept.len();
-            if default_kept != *default {
+            if default_kept != *default || *open {
                 changes.defaults += 1;
             }
             if let [target] = targets[..] {

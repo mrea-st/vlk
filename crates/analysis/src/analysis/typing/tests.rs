@@ -947,8 +947,23 @@ fn wrapping_parameters_are_unsigned_unless_signed_operations_read_them() {
 
 fn returns_register(isa: Isa) -> CType {
     let mut ir = FunctionIr::single_block(isa, vec![Stmt::ret(Expr::reg(0, 64))]);
-    apply_void_return(&mut ir);
+    apply_void_return(&mut ir, false);
     ir.ret_type
+}
+
+#[test]
+fn a_function_that_never_returns_is_void() {
+    let ty = |stmt, never_returns| {
+        let mut ir = FunctionIr::single_block(Isa::AArch64, vec![stmt]);
+        let before = ir.ret_type.clone();
+        apply_void_return(&mut ir, never_returns);
+        (ir.ret_type != before).then_some(ir.ret_type)
+    };
+    let store = || Stmt::store(Expr::reg(1, 64), Expr::number(1), 8);
+    assert_eq!(ty(store(), true), Some(CType::Void));
+    // What it leaves for is not known.
+    assert_eq!(ty(store(), false), None);
+    assert_eq!(ty(Stmt::ret(Expr::number(1)), true), None);
 }
 
 #[test]
@@ -1272,7 +1287,7 @@ fn a_risc_v_function_with_effects_may_return_its_first_argument_at_either_width(
                 Stmt::ret(Expr::reg(0, 64)),
             ],
         );
-        apply_void_return(&mut ir);
+        apply_void_return(&mut ir, false);
         assert_ne!(ir.ret_type, CType::Void, "{isa:?}");
     }
 }
@@ -1364,7 +1379,7 @@ fn a_defined_call_output_keeps_an_integer_return_nonvoid() {
         ],
     );
     ir.ret_type = CType::U64;
-    apply_void_return(&mut ir);
+    apply_void_return(&mut ir, false);
     assert_eq!(ir.ret_type, CType::U64);
 }
 

@@ -2,6 +2,13 @@ use super::*;
 
 #[test]
 fn printed_byte_loop_uses_named_narrow_locals() {
+    // The compiler drops the calls of a function that does nothing, and the loop with them.
+    for (name, effect) in [("loop", "{ __asm__ volatile(\"\"); }"), ("closed", "{}")] {
+        byte_loop(&format!("register-locals-{name}"), effect);
+    }
+}
+
+fn byte_loop(name: &str, effect: &str) {
     let flags = [
         "--target=aarch64-unknown-linux-gnu",
         "-O2",
@@ -9,29 +16,36 @@ fn printed_byte_loop_uses_named_narrow_locals() {
         "-fno-inline",
     ];
     let mut input = include_str!("register_locals.c").to_owned();
-    input = input.replace("extern void effect(void);", "void effect(void) {}");
-    let Some(object) = common::compiler::object_file("register-locals", &flags, &input) else {
+    input = input.replace(
+        "extern void effect(void);",
+        &format!("__attribute__((noinline)) void effect(void) {effect}"),
+    );
+    let Some(object) = common::compiler::object_file(name, &flags, &input) else {
         return;
     };
     if !common::tool_available("ld.lld", "narrow locals") {
         return;
     }
     let linked = common::compiler::link(
-        "register-locals",
+        name,
         &["-m", "aarch64linux", "--entry=decrement_byte"],
         &[&object],
     );
-    let mut binary = Binary::open(&linked).unwrap();
-    let address = binary.find("decrement_byte").unwrap().addr;
-    let effect = binary.find("effect").unwrap().addr;
+    let mut binary = Binary::open(&linked).expect("the linked file");
+    let address = binary.find("decrement_byte").expect("the loop").addr;
+    let effect = binary.find("effect").expect("the called function").addr;
     let global = *binary
         .image()
         .data_symbols
         .iter()
         .find(|(_, name)| name.as_str() == "byte_state")
-        .unwrap()
+        .expect("the state")
         .0;
-    let mut ir = binary.analysis(address, None).unwrap().ir.clone();
+    let mut ir = binary
+        .analysis(address, None)
+        .expect("its analysis")
+        .ir
+        .clone();
     ir.name = Some("decrement_byte".into());
     let symbols = vlk::render::Symbols {
         functions: [(effect, "effect".into())].into_iter().collect(),
@@ -52,9 +66,11 @@ fn printed_byte_loop_uses_named_narrow_locals() {
     assert!(!code.contains("(int8_t)("), "{code}");
     let code = code.replace("extern uint8_t state_ptr;", "");
     let code = replace_c_identifier(&code, "state_ptr", "state");
+    let registers: Vec<(u16, u64)> = ir.params.iter().map(|param| (param.index, 3)).collect();
+    let count = if registers.is_empty() { "" } else { "3" };
     let mut source = String::from(HEADER);
     source.push_str(
-        "static uint8_t state;\nstatic unsigned effects;\nvoid effect(uint64_t ignored) { (void)ignored; ++effects; }\n",
+        "static uint8_t state;\nstatic unsigned effects;\nvoid effect(void) { ++effects; }\n",
     );
     source.push_str(&code);
     source.push_str("int main(void) {\n");
@@ -67,7 +83,7 @@ fn printed_byte_loop_uses_named_narrow_locals() {
                     arguments: ir.convention.arguments(),
                     clobbered: ir.convention.clobbered(),
                 },
-                registers: &[(ir.params[0].index, 3)],
+                registers: &registers,
                 memory: &[(global, value)],
                 step_limit: trials::STEP_LIMIT,
             },
@@ -83,10 +99,10 @@ fn printed_byte_loop_uses_named_narrow_locals() {
         let byte = memory[&global];
         let expected = u32::from_ne_bytes(i32::from(byte as i8).to_ne_bytes());
         assert_eq!(result as u32, expected);
-        writeln!(source, "state = {value}; effects = 0; if ((uint32_t)decrement_byte(3) != UINT32_C({expected}) || state != {byte} || effects != {}) return 1;", calls.len()).unwrap();
+        writeln!(source, "state = {value}; effects = 0; if ((uint32_t)decrement_byte({count}) != UINT32_C({expected}) || state != {byte} || effects != {}) return 1;", calls.len()).expect("a string takes any text");
     }
     source.push_str("return 0;\n}\n");
-    common::compiler::run_c("register-locals", &source);
+    common::compiler::run_c(name, &source);
 }
 
 #[test]

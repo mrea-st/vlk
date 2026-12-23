@@ -33,6 +33,13 @@ pub(crate) fn declared_result(program: &Program, addr: u64) -> Option<CType> {
         .or_else(|| super::runtime::declaration(program, addr).map(|known| known.ret.clone()))
 }
 
+/// Whether the function at `addr` is declared to return `void *`, as an allocator is: a
+/// pointer of another type at each call.
+#[must_use]
+pub fn returns_any_pointer(program: &Program, addr: u64) -> bool {
+    declared_result(program, addr).is_some_and(|ty| vlk_prototypes::prototypes::void_pointer(&ty))
+}
+
 /// Whether a `long double` is returned on the x87 stack.
 fn returns_on_x87(image: &vlk_loader::loader::Image) -> bool {
     matches!(image.isa, Isa::I386 | Isa::X86_64)

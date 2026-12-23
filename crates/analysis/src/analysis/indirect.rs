@@ -365,6 +365,20 @@ impl Tracker<'_> {
         }
     }
 
+    /// Whether an object holds a table of functions that the one at `target` leaves there,
+    /// as it writes to its own frame alone.
+    fn keeps_tables(&self, state: &State, target: u64) -> bool {
+        let image = self.program.image();
+        let table = |value: &Value| match value {
+            Value::Const(table, _) => is_code(image, read_only_word(image, *table)),
+            _ => false,
+        };
+        state.memory.values().any(table)
+            && super::results::body(self.program, target).is_some_and(|blocks| {
+                super::constant_spills::writes_only_frame(self.program, target, &blocks)
+            })
+    }
+
     fn forget(&self, state: &mut State, addr: Option<(Value, u8)>) {
         let exposed = state.exposed;
         state
@@ -433,8 +447,18 @@ impl Tracker<'_> {
                 }
             }
             StmtKind::Call(Call {
-                target, convention, ..
+                target,
+                through,
+                convention,
+                ..
             }) => {
+                let image = self.program.image();
+                let reached = target.or_else(|| {
+                    match self.eval(state, through.as_ref()?, site, &mut loads) {
+                        Value::Const(target, _) => Some(image.code_address(target)),
+                        _ => None,
+                    }
+                });
                 let first = convention
                     .arguments()
                     .first()
@@ -476,7 +500,9 @@ impl Tracker<'_> {
                         (output.dest.index, value)
                     })
                     .collect();
-                self.forget(state, None);
+                if !reached.is_some_and(|target| self.keeps_tables(state, target)) {
+                    self.forget(state, None);
+                }
                 for register in vlk_ir::ir::visit::statement_writes(stmt) {
                     state.regs.insert(register, Value::Unknown);
                 }

@@ -29,10 +29,15 @@ pub(super) mod leaf {
     pub const MODIFIER: u16 = 0x1001;
     pub const POINTER: u16 = 0x1002;
     pub const PROCEDURE: u16 = 0x1008;
+    pub const MFUNCTION: u16 = 0x1009;
     pub const ARGLIST: u16 = 0x1201;
     pub const FIELDLIST: u16 = 0x1203;
     pub const BITFIELD: u16 = 0x1205;
+    pub const BCLASS: u16 = 0x1400;
+    pub const VBCLASS: u16 = 0x1401;
+    pub const IVBCLASS: u16 = 0x1402;
     pub const INDEX: u16 = 0x1404;
+    pub const VFUNCTAB: u16 = 0x1409;
     pub const ENUMERATE: u16 = 0x1502;
     pub const ARRAY: u16 = 0x1503;
     pub const CLASS: u16 = 0x1504;
@@ -40,8 +45,12 @@ pub(super) mod leaf {
     pub const UNION: u16 = 0x1506;
     pub const ENUM: u16 = 0x1507;
     pub const MEMBER: u16 = 0x150d;
+    pub const STMEMBER: u16 = 0x150e;
+    pub const METHOD: u16 = 0x150f;
     pub const NESTTYPE: u16 = 0x1510;
+    pub const ONEMETHOD: u16 = 0x1511;
     pub const FUNC_ID: u16 = 0x1601;
+    pub const MFUNC_ID: u16 = 0x1602;
 }
 
 pub(super) struct Reader<'a>(pub &'a [u8]);

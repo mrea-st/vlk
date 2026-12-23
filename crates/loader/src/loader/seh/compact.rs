@@ -3,6 +3,7 @@
 
 use super::{Catch, Tables, Try, code};
 use crate::loader::Image;
+use crate::loader::classes::msvc_decorated_name;
 use crate::loader::image_reads::word;
 use crate::loader::unwind::lsda::Rows;
 
@@ -10,6 +11,9 @@ struct Reader<'a> {
     image: &'a Image,
     base: u64,
     at: u64,
+    /// The function the tables are of, and how many states it has.
+    function: u64,
+    states: u32,
 }
 
 impl Reader<'_> {
@@ -36,14 +40,21 @@ impl Reader<'_> {
 
     fn table(&self, address: u32) -> Option<Self> {
         Some(Self {
-            image: self.image,
-            base: self.base,
             at: self.base.checked_add(address.into())?,
+            ..*self
         })
+    }
+
+    /// The number of a state, all of which the unwind map lists.
+    fn state(&mut self) -> Option<i32> {
+        let state = self.number()?;
+        (state < self.states).then_some(state as i32)
     }
 }
 
-/// The tables of the code at `function` that the record at `address` describes.
+/// The tables of the code at `function` that the record at `address`
+/// describes, none where anything in them is not as the compiler writes it: the record has
+/// no number that tells what it is.
 pub(super) fn tables(
     image: &Image,
     base: u64,
@@ -55,6 +66,8 @@ pub(super) fn tables(
         image,
         base,
         at: address,
+        function,
+        states: 0,
     };
     let flags = record.bytes(1)?;
     if flags & 0x80 != 0 {
@@ -64,7 +77,8 @@ pub(super) fn tables(
         record.number()?;
     }
     if flags & 8 != 0 {
-        record.relative()?;
+        let unwound = record.relative()?;
+        record.states = record.table(unwound)?.number()?;
     }
     let tried = if flags & 0x10 != 0 {
         Some(record.relative()?)
@@ -88,7 +102,7 @@ pub(super) fn tables(
         states = record.table(found?)?;
     }
     Some(Tables {
-        states: self::states(&mut states, function, left)?,
+        states: self::states(&mut states, left)?,
         tries: match tried {
             Some(tried) => tries(&mut record.table(tried)?, left)?,
             None => Vec::new(),
@@ -96,17 +110,20 @@ pub(super) fn tables(
     })
 }
 
-fn states(table: &mut Reader<'_>, function: u64, left: &mut Rows) -> Option<Vec<(u64, i32)>> {
+fn states(table: &mut Reader<'_>, left: &mut Rows) -> Option<Vec<(u64, i32)>> {
     let mut states = Vec::new();
-    let mut address = function;
+    let mut address = table.function;
     for _ in 0..table.number()? {
         left.take(1)?;
-        let distance = table.number()?;
-        if distance == 0 && !states.is_empty() {
+        let further = table.number()?;
+        address = address.checked_add(further.into())?;
+        // One more than the state, with zero for code outside of all.
+        let state = table.number()?;
+        if further == 0 && !states.is_empty() || state > table.states || !code(table.image, address)
+        {
             return None;
         }
-        address = address.checked_add(distance.into())?;
-        states.push((address, table.number()?.wrapping_sub(1) as i32));
+        states.push((address, state as i32 - 1));
     }
     Some(states)
 }
@@ -115,17 +132,13 @@ fn tries(table: &mut Reader<'_>, left: &mut Rows) -> Option<Vec<Try>> {
     let mut tries = Vec::new();
     for _ in 0..table.number()? {
         left.take(1)?;
-        let [low, high, last] = [table.number()?, table.number()?, table.number()?];
-        let [low, high, last] = [low, high, last].map(|state| state as i32);
+        let [low, high, last] = [table.state()?, table.state()?, table.state()?];
         let handlers = table.relative()?;
-        if low < 0 || high < low || last <= high {
-            continue;
+        let catches = catches(&mut table.table(handlers)?, left)?;
+        if high < low || last <= high || catches.is_empty() {
+            return None;
         }
-        tries.push(Try {
-            low,
-            high,
-            catches: catches(&mut table.table(handlers)?, left)?,
-        });
+        tries.push(Try { low, high, catches });
     }
     Some(tries)
 }
@@ -141,7 +154,9 @@ fn catches(table: &mut Reader<'_>, left: &mut Rows) -> Option<Vec<Catch>> {
         }
         let flags = if fields & 1 != 0 { table.number()? } else { 0 };
         let descriptor = if fields & 2 != 0 {
-            table.relative()?
+            let descriptor = table.relative()?;
+            msvc_decorated_name(table.image, table.base.checked_add(descriptor.into())?)?;
+            descriptor
         } else {
             0
         };
@@ -150,19 +165,23 @@ fn catches(table: &mut Reader<'_>, left: &mut Rows) -> Option<Vec<Catch>> {
         }
         let address = table.base.checked_add(table.relative()?.into())?;
         for _ in 0..continuations {
-            if fields & 8 != 0 {
-                table.relative()?;
+            let place = if fields & 8 != 0 {
+                table.base.checked_add(table.relative()?.into())?
             } else {
-                table.number()?;
+                table.function.checked_add(table.number()?.into())?
+            };
+            if !code(table.image, place) {
+                return None;
             }
         }
-        if code(table.image, address) {
-            catches.push(Catch {
-                flags,
-                descriptor,
-                address,
-            });
+        if !code(table.image, address) {
+            return None;
         }
+        catches.push(Catch {
+            flags,
+            descriptor,
+            address,
+        });
     }
     Some(catches)
 }

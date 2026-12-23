@@ -45,12 +45,21 @@ fn shift_width_bounds_cover_evaluated_results() {
 }
 
 #[test]
+fn a_cast_is_parenthesized_before_a_postfix_operator() {
+    let cast = Printed::pointer("(uint32_t *)p".to_owned(), 12, None);
+    assert_eq!(cast.within(12, false).text, "(uint32_t *)p");
+    assert_eq!(cast.within(13, false).text, "((uint32_t *)p)");
+}
+
+#[test]
 fn address_conversion_only_changes_pointer_values() {
     let pointer = Printed::pointer("p + 0x1".to_owned(), 10, None).address_integer();
     assert_eq!(pointer.kind, ValueKind::Integer);
     assert_eq!(pointer.text, "(uintptr_t)(p + 0x1)");
     assert_eq!(pointer.ty, Int::U64);
     assert_eq!(pointer.exact, ALL);
+    let object = Printed::pointer("(&object)".to_owned(), 13, None).address_integer();
+    assert_eq!(object.text, "(uintptr_t)&object");
     let opaque = Printed::opaque("sqrt(x)".to_owned(), 13).address_integer();
     assert_eq!(opaque.kind, ValueKind::Opaque);
     assert_eq!(opaque.text, "sqrt(x)");
@@ -270,5 +279,24 @@ fn a_variable_fits_in_the_bits_its_values_range_over() {
     assert_eq!(
         vlk_analysis::analysis::value_width::value_bits(&ir).get(&VARIABLE_BASE),
         Some(&8)
+    );
+}
+
+#[test]
+fn a_pointer_converted_twice_is_converted_from_the_start() {
+    let word = || Printed::pointer("p".into(), 13, Some(CType::int(4, false)));
+    let address = word().address_integer();
+    assert_eq!(address.text, "(uintptr_t)p");
+    assert_eq!(address.clone().pointing(&CType::U64).text, "(uint64_t *)p");
+    assert_eq!(address.pointing(&CType::int(4, false)).text, "p");
+    let bytes = word().pointing(&CType::int(1, false));
+    assert_eq!(bytes.text, "(uint8_t *)p");
+    assert_eq!(bytes.clone().address_integer().text, "(uintptr_t)p");
+    assert_eq!(bytes.cast(64, true, ALL).text, "(int64_t)p");
+    // A number that is cut before it is an address stays cut.
+    let cut = word().address_integer().cast(32, false, ALL);
+    assert_eq!(
+        cut.address_sized().pointing(&CType::U64).text,
+        "(uint64_t *)(uintptr_t)(uint32_t)(uintptr_t)p"
     );
 }

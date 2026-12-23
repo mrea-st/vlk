@@ -234,3 +234,107 @@ fn virtual_targets_follow_the_base_subobject_offset() {
             .contains(&secondary)
     );
 }
+
+/// An image whose data at 0x2000 are `words`, with code at 0x1000.
+fn made_up(words: &[u64]) -> Image {
+    let mut bytes = vec![0; 16];
+    bytes.extend(words.iter().flat_map(|word| word.to_le_bytes()));
+    let mut image = Image::from_code(Isa::X86_64, 0x1000, bytes);
+    image.sections[0].size = 16;
+    let size = words.len() as u64 * 8;
+    image.sections.push(crate::loader::Section {
+        name: ".rdata".to_owned(),
+        vaddr: 0x2000,
+        size,
+        file_offset: Some(16),
+        file_size: size,
+        executable: false,
+        loaded: true,
+        read_only: true,
+    });
+    image
+}
+
+#[test]
+fn itanium_type_information_inside_a_list_of_bases_is_not_read() {
+    const TABLE: u64 = 0x9000;
+    // A name, and what makes it the type information of a base.
+    let name = u64::from_le_bytes(*b"3Abc\0\0\0\0");
+    let mut words = vec![name, 0x2000];
+    // Each four words begin a class of sixteen bases that the next ones overlap.
+    for _ in 0..64 {
+        words.extend([TABLE, 0x2000, 16 << 32, 0x2000]);
+    }
+    let mut image = made_up(&words);
+    let table = "_ZTVN10__cxxabiv121__vmi_class_type_infoE".to_owned();
+    image.data_symbols.insert(TABLE - 16, table);
+    let classes = itanium::read(&image);
+    let bases: usize = classes.iter().map(|class| class.bases.len()).sum();
+    assert!(bases >= 16 && bases * 2 <= words.len(), "{bases}");
+}
+
+#[test]
+fn the_place_of_a_virtual_base_is_read_in_front_of_its_own_table() {
+    const TABLE: u64 = 0x9000;
+    let name = u64::from_le_bytes(*b"3Abc\0\0\0\0");
+    let base = |offset: i64| [0x2000, (offset << 8) as u64 | 3];
+    let mut words = vec![name, 0x2000, TABLE, 0x2000, 2 << 32];
+    words.extend(base(-24));
+    // Behind the address point of the first table, seen from the second.
+    words.extend(base(-40));
+    for _ in 0..2 {
+        words.extend([16, 0, 0x2010, 0x1000]);
+    }
+    let mut image = made_up(&words);
+    let table = "_ZTVN10__cxxabiv121__vmi_class_type_infoE".to_owned();
+    image.data_symbols.insert(TABLE - 16, table);
+    let classes = itanium::read(&image);
+    let class = classes.iter().find(|class| class.type_info == 0x2010);
+    let class = class.expect("a class");
+    assert_eq!(class.vtables.len(), 2);
+    let places: Vec<_> = class.bases.iter().map(|base| base.offset).collect();
+    assert_eq!(places, [Some(16), None]);
+}
+
+#[test]
+fn decorated_classes_do_not_share_a_part_of_their_lists() {
+    let mut words = vec![0u64; 80];
+    let mut put = |at: usize, value: u64, size: usize| {
+        let mut bytes = words[at / 8].to_le_bytes();
+        bytes[at % 8..][..size].copy_from_slice(&value.to_le_bytes()[..size]);
+        words[at / 8] = u64::from_le_bytes(bytes);
+    };
+    // Per class: the type, its description as a base, the hierarchy and the locator.
+    for (index, letter) in (0..3).zip(*b"ABC") {
+        let at = 0x80 * index;
+        let place = |offset: usize| 0x2000 + (at + offset) as u64;
+        put(
+            at + 0x10,
+            u64::from_le_bytes(*b".?AVA@@\0") + (u64::from(letter - b'A') << 32),
+            8,
+        );
+        put(at + 0x20, place(0), 4);
+        put(at + 0x24, 2 - index as u64, 4);
+        put(at + 0x2c, u32::MAX.into(), 4);
+        put(at + 0x48, 3 - index as u64, 4);
+        put(at + 0x4c, 0x2200 + 4 * index as u64, 4);
+        put(at + 0x50, 1, 4);
+        put(at + 0x5c, place(0), 4);
+        put(at + 0x60, place(0x40), 4);
+        put(at + 0x64, place(0x50), 4);
+        put(0x200 + 4 * index, place(0x20), 4);
+    }
+    // Two tables of the first class and one of the second.
+    for (slot, locator) in [(0, 0x2050), (3, 0x2050), (6, 0x20d0)] {
+        put(0x210 + slot * 8, locator, 8);
+        put(0x218 + slot * 8, 0x1000, 8);
+    }
+    let image = made_up(&words);
+    let classes = msvc::read(&image);
+    let found: Vec<_> = classes
+        .iter()
+        .filter(|class| !class.vtables.is_empty())
+        .map(|class| (class.name.as_str(), class.bases.len(), class.vtables.len()))
+        .collect();
+    assert_eq!(found, [("A", 1, 2)]);
+}

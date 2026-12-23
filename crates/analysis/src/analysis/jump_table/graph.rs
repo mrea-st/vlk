@@ -455,13 +455,14 @@ impl Graph {
     }
 
     /// Whether the register `value` was set in still holds it where the statement at
-    /// `position` of `block` starts.
+    /// `position` of `block` starts. Blocks no way leads to yet do not change it.
     fn held(&self, value: u16, block: usize, position: usize) -> bool {
         let register = self.ssa.register_of(value);
         let site = self
             .definitions
             .get(&value)
             .map(|definition| definition.site);
+        let reached = self.ssa.cfg.reached();
         let mut seen = vec![false; self.blocks.len()];
         let mut pending = vec![(block, position)];
         while let Some((at, end)) = pending.pop() {
@@ -481,7 +482,10 @@ impl Graph {
                 return false;
             }
             for &from in &self.ssa.predecessors[at] {
-                if from != crate::ssa::ENTRY && !std::mem::replace(&mut seen[from], true) {
+                if from != crate::ssa::ENTRY
+                    && reached[from]
+                    && !std::mem::replace(&mut seen[from], true)
+                {
                     pending.push((from, self.blocks[from].stmts.len()));
                 }
             }

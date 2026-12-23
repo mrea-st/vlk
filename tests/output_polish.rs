@@ -142,7 +142,7 @@ fn go_results_types_and_returned_strings_read_by_name() {
         );
         let switched = named_function(fixture, "runtime.preprintpanics.func1");
         assert!(
-            switched.contains("== (uintptr_t)(&type_string)")
+            switched.contains("== (uintptr_t)&type_string")
                 && switched.contains("extern uint8_t type_string;"),
             "{fixture}: {switched}"
         );

@@ -458,7 +458,8 @@ a time, the application is checked as a whole:
   rewritten value may differ in those bits, each place apart from the others, which is recorded as
   an assumption; branches, addresses, stored values and switch indexes are still compared whole.
   No bit of a register is undefined where the function starts. In a landing pad every bit is of
-  a register that a call which unwinds there may leave changed: the unwinder restores none of it.
+  a register that a call which unwinds there may leave changed, as the unwinder restores none of
+  it, but for the two it sets to the exception and the selector.
 - An operation without an SMT model is one unknown function of its arguments, the same on both
   sides, in an assignment and in what a store, branch, switch, return or call takes alike.
   A division of a double-width dividend is the narrow division where the high half only extends
@@ -555,7 +556,10 @@ The whole-function check assumes the following:
   may leave its bytes different, where on every way the bytes are written again or the function
   returns before they are loaded and before a statement that may use an address handed out: a call,
   or an access at an address that is not known to be outside the frame. A call made before the
-  first address is handed out leaves the frame as in a function that hands out none.
+  first address is handed out leaves the frame as in a function that hands out none. Where a
+  rewrite only removes stores and nothing but such a statement may read them, a state that tells
+  the sides apart is no refutation: its memory may hold an address of the frame on entry, which
+  no memory does.
 - No address the function computes from its frame or hands out reaches the bytes where a call that
   names its arguments places them on the stack, unless an argument is an address there or below.
 - An atomic or exclusive instruction reads and writes no more than the bytes at the address it is

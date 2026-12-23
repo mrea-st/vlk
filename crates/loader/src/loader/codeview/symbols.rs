@@ -1,5 +1,8 @@
 use super::{
-    CodeViewData, Procedure, Symbol, locations,
+    CodeViewData, Procedure, Symbol,
+    frame_data::{self, FrameBase},
+    locations,
+    machine::{Base, Machine},
     records::{Reader, leaf, records, symbol},
     types::{Types, source, valid_identifier},
 };
@@ -17,7 +20,7 @@ struct Variable {
     name: String,
     ty: u32,
     parameter: bool,
-    location: Option<(u16, i64)>,
+    location: Option<(Base, i64)>,
     ranges: usize,
     register: Option<u16>,
 }
@@ -45,6 +48,7 @@ struct PendingProcedure {
 }
 
 pub fn read(data: &mut CodeViewData, bytes: &[u8], sections: &[(u64, u64)], ids: bool) {
+    let machine = data.types.machine;
     let mut pending: Option<PendingProcedure> = None;
     let mut budget = bytes.len() / 4;
     for (kind, bytes) in records(bytes) {
@@ -118,12 +122,17 @@ pub fn read(data: &mut CodeViewData, bytes: &[u8], sections: &[(u64, u64)], ids:
             }
             symbol::DEFRANGE_REGISTER => {
                 if let Some(function) = pending.as_mut() {
-                    register_location(function, reader, sections);
+                    register_location(function, reader, sections, machine);
                 }
             }
             symbol::DEFRANGE_FRAMEPOINTER_REL | symbol::DEFRANGE_FRAMEPOINTER_REL_FULL_SCOPE => {
                 if let Some(function) = pending.as_mut() {
-                    frame_location(function, reader, sections, kind);
+                    frame_location(function, reader, sections, kind, machine);
+                }
+            }
+            symbol::DEFRANGE_REGISTER_REL => {
+                if let Some(function) = pending.as_mut() {
+                    based_location(function, reader, sections, machine);
                 }
             }
             symbol::REGREL32 | symbol::BPREL32 => {
@@ -133,24 +142,27 @@ pub fn read(data: &mut CodeViewData, bytes: &[u8], sections: &[(u64, u64)], ids:
                 let (Some(offset), Some(ty)) = (reader.u32(), reader.u32()) else {
                     continue;
                 };
-                let register = if kind == symbol::REGREL32 {
-                    reader.u16()
+                let base = if kind == symbol::REGREL32 {
+                    let Some(register) = reader.u16() else {
+                        continue;
+                    };
+                    machine.base(register)
                 } else {
-                    Some(334)
+                    Some(Base::Frame)
                 };
-                let (Some(register), Some(text)) = (register, reader.name()) else {
+                let Some(text) = reader.name() else {
                     continue;
                 };
                 function.variables.push(Variable {
                     name: text,
                     ty,
                     parameter: false,
-                    location: Some((register, i64::from(offset as i32))),
+                    location: base.map(|base| (base, i64::from(offset as i32))),
                     ranges: 1,
                     register: None,
                 });
             }
-            symbol::DEFRANGE..=symbol::DEFRANGE_REGISTER_REL => {
+            symbol::DEFRANGE..=symbol::DEFRANGE_FRAMEPOINTER_REL_FULL_SCOPE => {
                 if let Some(function) = pending.as_mut()
                     && let Some(variable) = function
                         .current
@@ -227,7 +239,7 @@ fn procedure_start(
     if matches!(kind, symbol::LPROC32_ID | symbol::GPROC32_ID) {
         let types = if ids { &data.ids } else { &data.types };
         ty = match types.record(ty) {
-            Some((leaf::FUNC_ID, mut record)) => {
+            Some((leaf::FUNC_ID | leaf::MFUNC_ID, mut record)) => {
                 if record.u32().is_some() {
                     record.u32().unwrap_or(u32::MAX)
                 } else {
@@ -255,6 +267,7 @@ fn register_location(
     function: &mut PendingProcedure,
     mut reader: Reader<'_>,
     sections: &[(u64, u64)],
+    machine: Machine,
 ) {
     let Some(variable) = function
         .current
@@ -283,7 +296,49 @@ fn register_location(
     {
         return;
     }
-    variable.register = register_index(register);
+    variable.register = machine.register(register);
+}
+
+/// Whether the range that `reader` has left is one without gaps from the prologue of the
+/// function at `address` to the end of its `size` bytes: a short lifetime cannot name a
+/// slot for the entire function.
+fn covers(mut reader: Reader<'_>, sections: &[(u64, u64)], address: u64, size: u64) -> bool {
+    let (Some(start), Some(segment), Some(length)) = (reader.u32(), reader.u16(), reader.u16())
+    else {
+        return false;
+    };
+    let start = section(sections, segment).and_then(|(base, _)| base.checked_add(start.into()));
+    reader.0.is_empty()
+        && start.is_some_and(|start| {
+            start >= address
+                && start <= address.saturating_add(128)
+                && start.saturating_add(length.into()) >= address.saturating_add(size)
+        })
+}
+
+/// A place counted from a register that the record names.
+fn based_location(
+    function: &mut PendingProcedure,
+    mut reader: Reader<'_>,
+    sections: &[(u64, u64)],
+    machine: Machine,
+) {
+    let (address, size) = (function.addr, function.size);
+    let Some(variable) = function
+        .current
+        .and_then(|index| function.variables.get_mut(index))
+    else {
+        return;
+    };
+    variable.invalidate();
+    // Flags tell that the place is of a part of the variable.
+    let (Some(register), Some(0), Some(offset)) = (reader.u16(), reader.u16(), reader.u32()) else {
+        return;
+    };
+    if variable.ranges == 1 && covers(reader, sections, address, size) {
+        let base = machine.base(register);
+        variable.location = base.map(|base| (base, i64::from(offset as i32)));
+    }
 }
 
 fn frame_location(
@@ -291,9 +346,10 @@ fn frame_location(
     mut reader: Reader<'_>,
     sections: &[(u64, u64)],
     kind: u16,
+    machine: Machine,
 ) {
     let flags = function.flags;
-    let size = function.size;
+    let (address, size) = (function.addr, function.size);
     let Some(variable) = function
         .current
         .and_then(|index| function.variables.get_mut(index))
@@ -304,48 +360,12 @@ fn frame_location(
     let Some(offset) = reader.u32().map(|n| i64::from(n as i32)) else {
         return;
     };
-    let base = (flags >> if variable.parameter { 16 } else { 14 }) & 3;
-    let register = match base {
-        1 => 335,
-        2 => 334,
-        _ => return,
-    };
-    if kind == symbol::DEFRANGE_FRAMEPOINTER_REL {
-        let (Some(start), Some(segment), Some(length)) = (reader.u32(), reader.u16(), reader.u16())
-        else {
-            return;
-        };
-        if !reader.0.is_empty() {
-            return;
-        }
-        let Some((base, _)) = section(sections, segment) else {
-            return;
-        };
-        let Some(start) = base.checked_add(u64::from(start)) else {
-            return;
-        };
-        // A short lifetime cannot name a slot for the entire function.
-        if start < function.addr
-            || start > function.addr.saturating_add(128)
-            || start.saturating_add(u64::from(length)) < function.addr.saturating_add(size)
-        {
-            return;
-        }
-    }
-    if variable.ranges == 1 {
-        variable.location = Some((register, offset));
-    }
-}
-
-fn register_index(register: u16) -> Option<u16> {
-    match register {
-        17..=24 => Some(register - 17),
-        328..=335 => [0, 3, 1, 2, 6, 7, 5, 4]
-            .get(usize::from(register - 328))
-            .copied(),
-        336..=343 => Some(register - 328),
-        154..=161 => Some(vlk_arch::arch::x86::XMM0 + (register - 154) * 2),
-        _ => None,
+    let base = machine.encoded_base(flags >> if variable.parameter { 16 } else { 14 } & 3);
+    if variable.ranges == 1
+        && (kind == symbol::DEFRANGE_FRAMEPOINTER_REL_FULL_SCOPE
+            || covers(reader, sections, address, size))
+    {
+        variable.location = base.map(|base| (base, offset));
     }
 }
 
@@ -353,14 +373,14 @@ fn finish(data: &mut CodeViewData, function: PendingProcedure, budget: &mut usiz
     let types = &data.types;
     let signature = types
         .procedure(function.ty)
-        .filter(|(_, args, _)| {
+        .filter(|(_, args, ..)| {
             if *budget == 0 || args.len() > *budget {
                 return false;
             }
             *budget -= args.len();
             true
         })
-        .map(|(ret, args, variadic)| {
+        .map(|(ret, args, variadic, convention)| {
             let parameters: Vec<_> = function
                 .variables
                 .iter()
@@ -413,7 +433,7 @@ fn finish(data: &mut CodeViewData, function: PendingProcedure, budget: &mut usiz
                         .ok_or(AbiIssue::UnknownLayout)
                 },
                 abi: Ok(vlk_types::types::Abi::new(
-                    vlk_types::types::Convention::Win64,
+                    convention,
                     vlk_base::target::Format::Pe,
                 )),
                 source: FunctionSource {
@@ -440,7 +460,7 @@ fn finish(data: &mut CodeViewData, function: PendingProcedure, budget: &mut usiz
                     return None;
                 }
                 var.location
-                    .map(|(register, offset)| (var.name, var.ty, register, offset))
+                    .map(|(base, offset)| (var.name, var.ty, base, offset))
             })
             .collect(),
     });
@@ -462,20 +482,35 @@ fn aggregate_size(types: &Types, index: u32) -> Option<u64> {
 }
 
 pub(super) fn locals(data: &CodeViewData, image: &Image, procedure: &Procedure) -> Vec<DebugLocal> {
-    let Some(frame) = &procedure.frame else {
-        return Vec::new();
+    let frame = procedure.frame.as_ref();
+    let code = |longest: u64| image.read_vaddr(procedure.addr, procedure.size.min(longest));
+    let end = procedure.addr.saturating_add(procedure.size);
+    let recorded =
+        frame_data::of_body(&data.frame_data, procedure.addr..end).and_then(|frame| frame.base);
+    let (sp, bp) = match data.types.machine {
+        Machine::X86 => (
+            match recorded {
+                Some(FrameBase::AboveEsp(taken)) => Some(-taken),
+                _ => None,
+            },
+            code(16).and_then(locations::ebp),
+        ),
+        _ => (
+            frame.map(|frame| frame.sp),
+            frame.and_then(|frame| frame.base_pointer(code(frame.prologue.into())?)),
+        ),
     };
-    let bp = image
-        .read_vaddr(procedure.addr, procedure.size.min(frame.prologue.into()))
-        .and_then(|code| frame.base_pointer(code));
     procedure
         .variables
         .iter()
-        .filter_map(|(name, ty, register, offset)| {
-            let base = match register {
-                335 => Some(frame.sp),
-                334 => bp,
-                _ => None,
+        .filter_map(|(name, ty, base, offset)| {
+            let base = match base {
+                Base::Stack => sp,
+                Base::Frame => bp,
+                Base::FrameData => match recorded? {
+                    FrameBase::AboveEsp(_) => Some(0),
+                    FrameBase::AboveEbp(above) => bp.and_then(|bp| bp.checked_add(above)),
+                },
             };
             let slot = base.and_then(|base| base.checked_add(*offset))?;
             let (Some(ty), Some(layout)) = (

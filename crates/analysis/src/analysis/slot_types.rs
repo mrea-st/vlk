@@ -69,6 +69,8 @@ pub fn slot_types<'p>(
                     addr, value, width, ..
                 } => {
                     if let Some(slot) = walk.local(addr) {
+                        let address = *width == pointer && value.is_address();
+                        *walk.found.addresses.entry(slot).or_insert(true) &= address;
                         if *width == pointer
                             && (matches!(value, Expr::Const(..))
                                 || matches!(value, Expr::Reg { index, .. } if literal_offsets.contains(index)))
@@ -255,6 +257,13 @@ pub fn slot_types<'p>(
     }
     constant_slots.retain(|slot| evidence.offsets.contains(slot));
     types.retain(|slot, ty| !constant_slots.contains(slot) || !ty.is_pointer());
+    for (slot, _) in evidence.addresses.iter().filter(|(_, only)| **only) {
+        if !evidence.integer_uses.contains(slot) && !evidence.offsets.contains(slot) {
+            types
+                .entry(*slot)
+                .or_insert_with(|| CType::pointer_to(CType::Void));
+        }
+    }
     let mut signs: FxHashMap<i64, bool> = FxHashMap::default();
     for (slot, signed) in evidence.signs {
         *signs.entry(slot).or_insert(signed) |= signed;
@@ -345,6 +354,8 @@ struct Evidence {
     /// The slots the function reads in any way.
     read: FxHashSet<i64>,
     integer_uses: FxHashSet<i64>,
+    /// Whether each slot stored to is only given addresses of what the image holds.
+    addresses: FxHashMap<i64, bool>,
     /// Offset arithmetic outside a memory address reads a spilled pointer as an integer.
     offsets: FxHashSet<i64>,
 }

@@ -20,8 +20,9 @@ pub fn comments(handlers: &[Handler], isa: Isa, function: u64) -> String {
         let name = match handler.name.as_deref() {
             Some(name) if has_scope_table(name) => name,
             Some("__CxxFrameHandler3") => "__CxxFrameHandler3",
-            Some("__CxxFrameHandler4") => "__CxxFrameHandler4",
-            _ if !handler.catches.is_empty() => "unknown, with C++ tables",
+            Some("__CxxFrameHandler4") if handler.decoded => "__CxxFrameHandler4",
+            Some("__CxxFrameHandler4") => "__CxxFrameHandler4 (compressed tables not decoded)",
+            _ if handler.decoded => "unknown, with C++ tables",
             _ => "unknown (tables not decoded)",
         };
         let _ = writeln!(
@@ -109,6 +110,7 @@ mod tests {
             scopes,
             catches: Vec::new(),
             regions: Vec::new(),
+            decoded: false,
         }
     }
 
@@ -121,6 +123,16 @@ mod tests {
         );
         assert!(!output.contains("unknown_personality"));
         assert!(output.contains("unknown (tables not decoded)"));
+    }
+
+    #[test]
+    fn compact_tables_that_were_not_read_are_said_to_be_so() {
+        for (decoded, expected) in [(true, ": __CxxFrameHandler4 at"), (false, "not decoded")] {
+            let mut handler = handler("__CxxFrameHandler4", Vec::new());
+            handler.decoded = decoded;
+            let output = comments(&[handler], Isa::X86_64, 0x1000);
+            assert!(output.contains(expected), "{output}");
+        }
     }
 
     #[test]

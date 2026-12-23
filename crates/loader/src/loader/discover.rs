@@ -152,7 +152,7 @@ pub fn direct_calls(image: &mut super::Image, decode: &dyn Decode) {
             else {
                 continue;
             };
-            if super::plt::is_stub_section(&section.name) {
+            if section.holds_stubs() {
                 continue;
             }
             // The selected mapping can change at its end or another section's start.

@@ -967,51 +967,44 @@ fn declared_registers(program: &Program, function: u64) -> Option<FxHashSet<u16>
     if let Ok(Some(declared)) = super::calls::declaration(image, function)
         && let Ok(abi) = &declared.signature.abi
     {
-        let mut held = FxHashSet::default();
-        for argument in &abi.arguments {
-            let locations: Vec<&AbiLocation> = match &argument.passing {
-                Passing::Direct(pieces) => pieces.iter().map(|piece| &piece.location).collect(),
-                Passing::Indirect { pointer, .. } => vec![pointer],
-            };
-            held.extend(locations.into_iter().filter_map(|location| match location {
-                AbiLocation::Register(register) => Some(*register),
-                AbiLocation::Stack(_) => None,
-            }));
-        }
-        return (!declared.signature.variadic).then_some(held);
+        return (!declared.signature.variadic).then(|| registers_of(abi));
     }
     let types = vlk_loader::loader::dwarf::function_types(image, function)?;
-    if types.variadic || super::abi::has_aggregate(&types) {
+    if types.variadic {
         return None;
     }
-    let convention = crate::lift::convention_of(program, function);
-    let abi = crate::lift::soft_float::float_abi_at(image, function);
-    let params: Vec<CType> = types
-        .params
+    let abi = vlk_types::types::Abi {
+        floats: crate::lift::soft_float::float_abi_at(image, function),
+        ..image.abi(crate::lift::convention_of(program, function))
+    };
+    let places = if image.isa == vlk_base::target::Isa::I386 {
+        let params: Vec<CType> = types
+            .params
+            .iter()
+            .map(|(_, ty)| ty.clone())
+            .collect::<Option<_>>()?;
+        crate::lift::pairs32::scalar_places(image.isa, abi, &params, None)?
+    } else {
+        super::abi::places(&types, abi).ok()?
+    };
+    Some(registers_of(&places))
+}
+
+/// The registers in which `places` passes the parameters, or their addresses.
+fn registers_of(places: &vlk_types::types::SignatureAbi) -> FxHashSet<u16> {
+    let locations = places
+        .arguments
         .iter()
-        .map(|(_, ty)| ty.clone())
-        .collect::<Option<_>>()?;
-    let mut held = FxHashSet::default();
-    for value in crate::lift::pairs32::scalar_places(
-        image.isa,
-        vlk_types::types::Abi {
-            floats: abi,
-            ..image.abi(convention)
-        },
-        &params,
-        None,
-    )?
-    .arguments
-    {
-        let Passing::Direct(pieces) = value.passing else {
-            continue;
-        };
-        held.extend(pieces.iter().filter_map(|piece| match piece.location {
+        .flat_map(|value| match &value.passing {
+            Passing::Direct(pieces) => pieces.iter().map(|piece| piece.location).collect(),
+            Passing::Indirect { pointer, .. } => vec![*pointer],
+        });
+    locations
+        .filter_map(|location| match location {
             AbiLocation::Register(register) => Some(register),
             AbiLocation::Stack(_) => None,
-        }));
-    }
-    Some(held)
+        })
+        .collect()
 }
 
 /// Which argument registers hold parameters of `function`, whose code is `blocks`, as far

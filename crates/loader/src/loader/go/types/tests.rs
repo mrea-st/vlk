@@ -395,3 +395,21 @@ fn a_structure_held_by_value_gives_its_fields() {
         [("Value.First", 40), ("Value.Count", 48), ("Count", 56)]
     );
 }
+
+#[test]
+fn a_function_type_has_the_parameters_that_are_there() {
+    // A descriptor of 48 bytes, the counts, and two parameters before the end.
+    let mut bytes = vec![0; 0x48];
+    bytes[48..52].copy_from_slice(&[0xff, 0xff, 0xff, 0x7f]);
+    for at in [56, 64] {
+        bytes[at..at + 8].copy_from_slice(&0x1000u64.to_le_bytes());
+    }
+    let image = Image::from_code(Isa::X86_64, 0x1000, bytes);
+    let reader = super::Reader {
+        image: &image,
+        start: 0x1000,
+        end: 1 << 40,
+        map: None,
+    };
+    assert_eq!(reader.referenced(0x1000, 19), [0x1000, 0x1000]);
+}

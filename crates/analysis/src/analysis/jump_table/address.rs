@@ -241,6 +241,10 @@ impl Jump<'_> {
         if factor == 0 {
             return;
         }
+        let (value, times) = vlk_ir::ir::visit::scaled(expr);
+        if !std::ptr::eq(value, expr) {
+            return self.add(value, factor.wrapping_mul(times), sum);
+        }
         if let Expr::Bin { op, lhs, rhs, .. } = expr {
             match (op, lhs.as_ref(), rhs.as_ref()) {
                 (BinOp::Add, lhs, rhs) => {
@@ -250,12 +254,6 @@ impl Jump<'_> {
                 (BinOp::Sub, lhs, rhs) => {
                     self.add(lhs, factor, sum);
                     return self.add(rhs, factor.wrapping_neg(), sum);
-                }
-                (BinOp::Mul, value, Expr::Const(times, _)) => {
-                    return self.add(value, factor.wrapping_mul(*times), sum);
-                }
-                (BinOp::Shl, value, Expr::Const(by, _)) if *by < 64 => {
-                    return self.add(value, factor << by, sum);
                 }
                 (BinOp::And, value, Expr::Const(kept, _)) => {
                     // The bits of the value that reach the address.

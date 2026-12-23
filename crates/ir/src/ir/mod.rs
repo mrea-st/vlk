@@ -1741,6 +1741,16 @@ impl From<Call> for Stmt {
 }
 
 impl Stmt {
+    /// Whether it may read values left on the stack for it that it does not name.
+    #[must_use]
+    pub fn may_read_passed_stack(&self) -> bool {
+        match &self.kind {
+            StmtKind::Call(call) => call.args.is_none() || call.convention.go_assembly(),
+            StmtKind::Unsupported { .. } => true,
+            _ => false,
+        }
+    }
+
     /// The memory it accesses, when it is a machine instruction.
     #[must_use]
     pub fn machine_access(&self) -> MachineAccess {

@@ -937,3 +937,30 @@ fn a_bound_on_a_difference_and_its_constant_bounds_the_value() {
         assert_eq!((fact.lo, fact.hi), (0, 7), "{wide}");
     }
 }
+
+#[test]
+fn a_switch_whose_cases_are_all_known_leads_nowhere_else() {
+    let mut ir = function(vec![
+        vec![Stmt {
+            at: None,
+            kind: StmtKind::Switch {
+                width: 64,
+                index: Expr::bin(BinOp::And, Expr::reg(1, 64), Expr::number(1)),
+                cases: vec![(0, 0x10), (1, 0x20)],
+                default: None,
+                open: true,
+            },
+        }],
+        vec![ret(Expr::number(0))],
+        vec![ret(Expr::number(1))],
+    ]);
+    assert!(simplify(&mut ir).any());
+    assert!(
+        matches!(
+            &ir.blocks[0].stmts[0].kind,
+            StmtKind::Switch { open: false, .. }
+        ),
+        "{}",
+        ir.render()
+    );
+}

@@ -131,6 +131,13 @@ impl Ctx<'_> {
             })
     }
 
+    /// The first data that begins after `address`, where that is less than a page away.
+    pub(super) fn data_after(&self, address: u64) -> Option<u64> {
+        let starts = self.data_ranges.iter().map(|(start, _)| *start);
+        let near = |start: &u64| (1..0x1000).contains(&start.wrapping_sub(address));
+        starts.filter(near).min()
+    }
+
     pub(super) fn bit_values(&self) -> bool {
         matches!(
             self.isa,

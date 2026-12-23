@@ -3,7 +3,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_ir::ir::cfg::{Cfg, Forward, Place, forward};
-use vlk_ir::ir::frame::{Address, Base, Frame, Rules, State, Value, VolatileSlots};
+use vlk_ir::ir::frame::{Address, Base, Cursor, Frame, Rules, State, Value, VolatileSlots};
 use vlk_ir::ir::semantics::{mask, width};
 use vlk_ir::ir::visit::{collect_reads, for_each_write, loads, statement_loads};
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
@@ -48,30 +48,17 @@ impl Stored {
 }
 
 struct Stores<'a> {
-    frame: &'a Frame,
+    frame: Cursor<'a>,
     volatile: &'a VolatileSlots,
     convention: Convention,
     sp: u16,
-    /// What is known of the frame where the walk is.
-    state: Option<State>,
 }
 
 impl Stores<'_> {
-    /// What is known of the frame before the statement at `at`: a block is walked from
-    /// its start.
-    fn state(&mut self, at: Place) -> &mut State {
-        if at.position == 0 {
-            self.state = self.frame.entry(at.block).cloned();
-        }
-        self.state
-            .as_mut()
-            .expect("a block that is entered has a frame")
-    }
-
     /// Forgets what `stmt` may change.
     fn forget(&mut self, known: &mut Vec<Stored>, at: Place, stmt: &Stmt) {
         let (convention, sp) = (self.convention, self.sp);
-        let writes = Writes::of(stmt, at, self.state(at), convention);
+        let writes = Writes::of(stmt, self.frame.before(at), convention);
         if !matches!(writes, Writes::Nothing) {
             known.retain(|stored| {
                 writes.leaves(stored.at, stored.bytes)
@@ -102,7 +89,7 @@ impl Stores<'_> {
         };
         let convention = self.convention;
         let volatile = self.volatile;
-        let state = self.state(at);
+        let state = self.frame.before(at);
         let Some(place) = state.value(addr).in_frame() else {
             return;
         };
@@ -110,7 +97,7 @@ impl Stores<'_> {
             return;
         }
         let stored = Stored::new(place, *width, value, state);
-        let writes = Writes::of(stmt, at, state, convention);
+        let writes = Writes::of(stmt, state, convention);
         if stored
             .loads
             .iter()
@@ -131,7 +118,7 @@ impl Forward for Stores<'_> {
         {
             self.remember(known, at, stmt);
         }
-        self.state(at).step(at, stmt);
+        self.frame.step(at, stmt);
     }
 
     fn join(&self, known: &mut Vec<Stored>, other: &Vec<Stored>, _: usize) -> bool {
@@ -164,11 +151,10 @@ fn unchecked(ir: &mut FunctionIr) {
     let frame = Frame::new(&ir.blocks, &cfg, Rules::of(ir));
     let volatile = VolatileSlots::of(ir);
     let mut stores = Stores {
-        frame: &frame,
+        frame: frame.cursor(),
         volatile: &volatile,
         convention: ir.convention,
         sp: vlk_arch::arch::stack_pointer(ir.isa),
-        state: None,
     };
     let entries = forward(&mut stores, &ir.blocks, &cfg, [(0, Vec::new())]);
     let mut slots: FxHashMap<Base, Vec<(Address, u8)>> = FxHashMap::default();
@@ -201,7 +187,7 @@ fn unchecked(ir: &mut FunctionIr) {
             let original = stmt.clone();
             let from = Known {
                 stored: &known,
-                state: stores.state(at),
+                state: stores.frame.before(at),
                 big_endian,
             };
             for operand in stmt.operands_mut() {
@@ -214,7 +200,7 @@ fn unchecked(ir: &mut FunctionIr) {
                 StmtKind::Store {
                     addr, value, width, ..
                 } => {
-                    let state = stores.state(at);
+                    let state = stores.frame.before(at);
                     loads(value).into_iter().any(|(addr, bytes)| {
                         let at = state.value(addr).in_frame();
                         at.is_none_or(|at| volatile.hold(at, bytes))
@@ -228,7 +214,7 @@ fn unchecked(ir: &mut FunctionIr) {
             if !again {
                 stores.remember(&mut known, at, stmt);
             }
-            stores.state(at).step(at, &original);
+            stores.frame.step(at, &original);
         }
     }
 }

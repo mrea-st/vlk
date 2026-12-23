@@ -285,9 +285,15 @@ fn resolved(program: &Program, mut blocks: Vec<Block>) -> Option<u64> {
 fn a_call_may_replace_a_table_of_functions_but_no_virtual_table() {
     // a0->8 = table; f(); (*a0->8)();
     let slot = || Expr::load(Expr::bin(BinOp::Add, Expr::reg(3, 64), Expr::number(8)), 8);
-    for (virtual_table, expected) in [(false, None), (true, Some(0x80))] {
-        let (mut program, _) =
-            pointer_factory(Isa::X86_64, false, constant_factory(Isa::X86_64, 0x80));
+    // mov [rdi + 8], rsi; ret
+    let stores = vec![0x48, 0x89, 0x77, 8, 0xc3];
+    let reads = constant_factory(Isa::X86_64, 0x80);
+    for (virtual_table, callee, expected) in [
+        (false, &stores, None),
+        (true, &stores, Some(0x80)),
+        (false, &reads, Some(0x80)),
+    ] {
+        let (mut program, _) = pointer_factory(Isa::X86_64, false, callee.clone());
         if virtual_table {
             // The table starts after the offset to top and the type information.
             program
@@ -319,7 +325,7 @@ fn a_call_may_replace_a_table_of_functions_but_no_virtual_table() {
         assert_eq!(
             resolved(&program, blocks),
             expected,
-            "virtual: {virtual_table}"
+            "virtual: {virtual_table}, {callee:x?}"
         );
     }
 }

@@ -33,7 +33,7 @@ pub(crate) fn sleb(bits: u32, mut take: impl FnMut(u64) -> Option<u64>) -> Optio
     None
 }
 
-pub(super) fn encoded(
+pub(crate) fn encoded(
     encoding: u8,
     place: u64,
     pointer_bytes: u8,

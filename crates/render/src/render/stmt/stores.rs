@@ -1,5 +1,5 @@
 use super::{Assignment, conformed, stored_value, value_precision};
-use crate::render::int::Printed;
+use crate::render::int::{Form, Printed};
 use crate::render::lines::Code;
 use crate::render::{Ctx, expr, type_of};
 use vlk_ir::ir::Expr;
@@ -51,8 +51,13 @@ pub(super) fn assignment(
     } else {
         integer_value(value, bits, ctx)
     };
-    let value = conformed(value, printed, pointer.then_some(&place.ty), ctx);
-    Some(Assignment::of(place.text, value, bits))
+    let mut printed = conformed(value, printed, pointer.then_some(&place.ty), ctx);
+    let sp = vlk_arch::arch::stack_pointer(ctx.isa);
+    let local = *vlk_ir::ir::memory::split_offset(value).0 == Expr::reg(sp, 64);
+    if (matches!(value, Expr::Const(..)) || local) && !printed.is_literal() {
+        printed.form = Form::Address;
+    }
+    Some(Assignment::of(place.text, printed, bits))
 }
 
 /// The value stored into an integer object of `bits` bits, which converts

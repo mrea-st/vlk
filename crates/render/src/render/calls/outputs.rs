@@ -147,6 +147,9 @@ fn value(call: &Stmt, text: &str, ctx: &Ctx<'_>) -> Printed {
     if let Some(results) = super::members(call, ctx) {
         return member(&text, &results, 0);
     }
+    if let Some(precision) = super::returned_bits(call, ctx) {
+        return integer(text, u32::from(precision.bits()), false, ALL);
+    }
     let ty = return_type(call, ctx);
     let word = u32::from(vlk_arch::arch::pointer_bits(ctx.isa));
     let undeclared = if super::joins_registers(call, ctx.isa) {

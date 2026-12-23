@@ -2,7 +2,7 @@
 //! an address belongs to is told by what it is used with: a pointer into the object it is
 //! compared with, or the list that reads the registers saved below it.
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use vlk_ir::ir::frame::Frame;
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind, visit};
 
@@ -107,14 +107,14 @@ struct Holder {
 }
 
 /// Writes each address in `ir` that stands for the end of an object as such, and returns
-/// them. `saves` are the ends of the registers a variadic function saves.
-pub fn write_ends(ir: &mut FunctionIr, layout: &Layout, saves: &FxHashSet<i64>) -> Vec<End> {
+/// them. `saves` is where a variadic function saves registers.
+pub fn write_ends(ir: &mut FunctionIr, layout: &Layout, saves: &[(i64, i64)]) -> Vec<End> {
     crate::passes::checked("passes::frame_objects::write_ends", ir, |ir| {
         written(ir, layout, saves)
     })
 }
 
-fn written(ir: &mut FunctionIr, layout: &Layout, saves: &FxHashSet<i64>) -> Vec<End> {
+fn written(ir: &mut FunctionIr, layout: &Layout, saves: &[(i64, i64)]) -> Vec<End> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let narrow = vlk_arch::arch::pointer_bytes(ir.isa) == 4;
     let objects: Vec<(i64, i64)> = layout
@@ -199,7 +199,9 @@ fn written(ir: &mut FunctionIr, layout: &Layout, saves: &FxHashSet<i64>) -> Vec<
                 }
             });
             if let StmtKind::Store { value, .. } = &mut edited.kind
-                && let Some(end) = state.stack(value).filter(|end| saves.contains(end))
+                && let Some(end) = state
+                    .stack(value)
+                    .filter(|end| saves.iter().any(|(_, saved)| saved == end))
                 && let Some(object) = objects.iter().find(|(_, other)| *other == end)
             {
                 use_as_end(value, *object);

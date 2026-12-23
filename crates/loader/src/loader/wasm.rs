@@ -11,6 +11,7 @@
 //! index into a table, as it is in C compiled for the module.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -401,12 +402,14 @@ fn parse(bytes: &[u8]) -> Result<Parsed> {
     if parsed.module.functions.len() != parsed.module.imported_functions + defined_types.len() {
         return Err(malformed("function section"));
     }
-    let exports = &parsed.exports;
+    let exported_tables: BTreeSet<u32> = parsed
+        .exports
+        .iter()
+        .filter(|(_, kind, _)| *kind == 1)
+        .map(|(_, _, index)| *index)
+        .collect();
     parsed.module.elements.retain(|(table, _), _| {
-        *table as usize >= imported_tables
-            && !exports
-                .iter()
-                .any(|(_, kind, index)| (*kind, index) == (1, table))
+        *table as usize >= imported_tables && !exported_tables.contains(table)
     });
     for (index, segment) in parsed.segments.iter_mut().enumerate() {
         segment.name = segment_names.remove(&(index as u32));
@@ -637,6 +640,32 @@ fn stack_pointer(parsed: &Parsed) -> Option<u32> {
         .or_else(|| (0..globals.len() as u32).find(mutable_i32))
 }
 
+/// The parts of memory that the segments fill, in order. A later segment writes over an
+/// earlier one.
+fn filled(segments: &[Segment]) -> Vec<(Range<u64>, &Segment)> {
+    let mut parts: BTreeMap<u64, (u64, &Segment)> = BTreeMap::new();
+    for segment in segments {
+        if segment.address >= 1 << 32 || segment.length == 0 {
+            continue;
+        }
+        let (start, end) = (segment.address, segment.address + segment.length as u64);
+        while let Some((&from, &(to, earlier))) = parts.range(..end).next_back()
+            && to > start
+        {
+            parts.remove(&from);
+            if to > end {
+                parts.insert(end, (to, earlier));
+            }
+            if from < start {
+                parts.insert(from, (start, earlier));
+            }
+        }
+        parts.insert(start, (end, segment));
+    }
+    let range = |(start, (end, segment))| (start..end, segment);
+    parts.into_iter().map(range).collect()
+}
+
 pub(super) fn is_module(bytes: &[u8]) -> bool {
     bytes.starts_with(b"\0asm")
 }
@@ -667,27 +696,15 @@ pub(super) fn load(
             read_only: true,
         });
     }
-    let mut segments: Vec<&Segment> = parsed
-        .segments
-        .iter()
-        .filter(|segment| segment.address < 1 << 32 && segment.length > 0)
-        .collect();
-    segments.sort_by_key(|segment| segment.address);
+    let filled = filled(&parsed.segments);
     let mut constant_sections = Vec::new();
     // Memory past the first segment reads as zeros where no segment lies,
     // up to the initial size; below it lies nothing the toolchain places.
-    let mut end = segments.first().map_or(0, |segment| segment.address);
-    for (index, segment) in segments.iter().enumerate() {
-        let segment_end = segment.address + segment.length as u64;
-        let following = segments.get(index + 1).map(|next| next.address);
-        // Segments do not overlap in what a linker writes; one that does
-        // keeps only the bytes before the next.
-        let size = following.map_or(segment_end, |next| next.min(segment_end)) - segment.address;
-        if segment.address < end || size == 0 {
-            continue;
-        }
-        if segment.address > end {
-            sections.push(zeros("memory", end, segment.address - end));
+    let mut end = filled.first().map_or(0, |(range, _)| range.start);
+    for (index, (range, segment)) in filled.iter().enumerate() {
+        let size = range.end - range.start;
+        if range.start > end {
+            sections.push(zeros("memory", end, range.start - end));
         }
         let name = segment
             .name
@@ -695,21 +712,21 @@ pub(super) fn load(
             .unwrap_or_else(|| format!("data{index}"));
         let read_only = name.starts_with(".rodata");
         if read_only {
-            constant_sections.push(segment.address..segment.address + size);
+            constant_sections.push(range.clone());
         }
         sections.push(Section {
             name,
-            vaddr: segment.address,
+            vaddr: range.start,
             size,
-            file_offset: Some(segment.offset as u64),
+            file_offset: Some(segment.offset as u64 + (range.start - segment.address)),
             file_size: size,
             executable: false,
             loaded: true,
             read_only,
         });
-        end = segment.address + size;
+        end = range.end;
     }
-    if !segments.is_empty() && end < parsed.memory {
+    if !filled.is_empty() && end < parsed.memory {
         sections.push(zeros("memory", end, parsed.memory - end));
     }
     // The globals as instantiation leaves them follow the file's bytes.
@@ -926,6 +943,37 @@ mod tests {
         let read = module(&[0], &[&[2][..], &first, &over].concat());
         assert_eq!(found(&read, 0, 1), None);
         assert_eq!(found(&read, 0, 2), Some(2));
+    }
+
+    #[test]
+    fn a_later_segment_writes_over_an_earlier_one() {
+        let segment = |address, offset, length| super::Segment {
+            name: None,
+            address,
+            offset,
+            length,
+        };
+        let filled = |segments: &[super::Segment]| {
+            let parts = super::filled(segments);
+            let part = |(range, segment): (std::ops::Range<u64>, &super::Segment)| {
+                (range.start, range.end, segment.offset)
+            };
+            parts.into_iter().map(part).collect::<Vec<_>>()
+        };
+        // One inside another, one over the ends of two, one without an address.
+        let mut segments = vec![segment(16, 100, 16), segment(20, 200, 4)];
+        assert_eq!(
+            filled(&segments),
+            [(16, 20, 100), (20, 24, 200), (24, 32, 100)]
+        );
+        segments.push(segment(22, 300, 4));
+        segments.push(segment(u64::MAX, 400, 4));
+        assert_eq!(
+            filled(&segments),
+            [(16, 20, 100), (20, 22, 200), (22, 26, 300), (26, 32, 100)]
+        );
+        segments.push(segment(16, 500, 16));
+        assert_eq!(filled(&segments), [(16, 32, 500)]);
     }
 
     #[test]

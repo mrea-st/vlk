@@ -9,7 +9,7 @@ use vlk_ir::ir::visit::reads_memory;
 use vlk_ir::ir::{
     BinOp, Call, CallOutput, Cond, Expr, FunctionIr, ResultRegister, Stmt, StmtKind, VARIABLE_BASE,
 };
-use vlk_types::types::CType;
+use vlk_types::types::{CType, Precision};
 
 /// The longest call written into a condition, which has other operands to hold.
 const CONDITION_CALL: usize = 60;
@@ -203,6 +203,7 @@ pub(super) fn scalar_output<'a>(call: &'a Stmt, ctx: &Ctx<'_>) -> Option<&'a Cal
         return outputs.find(|output| output.register == first.register);
     }
     match return_type(call, ctx) {
+        Some(_) if returned_bits(call, ctx).is_some() => call.primary_call_output(),
         Some(ty) => vlk_prototypes::prototypes::scalar_call_output(call, ty),
         None => call.primary_call_output(),
     }
@@ -341,6 +342,19 @@ fn x87_outputs(call: &Stmt) -> Option<[&CallOutput; 2]> {
     Some([word(false)?, word(true)?])
 }
 
+/// The precision of a float whose bits the callee returns in integer registers.
+pub(super) fn returned_bits(call: &Stmt, ctx: &Ctx<'_>) -> Option<Precision> {
+    let StmtKind::Call(Call {
+        target: Some(target),
+        through: None,
+        ..
+    }) = &call.kind
+    else {
+        return None;
+    };
+    ctx.ir.callee(*target)?.float_bits.as_ref()?.result
+}
+
 fn return_type<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<&'a vlk_types::types::CType> {
     declared_return(call, ctx).or_else(|| {
         // Nothing but the code tells what a call through a pointer returns.
@@ -433,7 +447,8 @@ pub(super) fn scalar_fusion(call: &Stmt, ctx: &Ctx<'_>) -> Option<vlk_ir::ir::Re
             .known(output.dest.index)
             .declared
             .is_some_and(|declared| declared.integer && !matches!(declared.bits, 8 | 16 | 32 | 64))
-        || return_type(call, ctx).and_then(CType::precision).is_some()
+        || returned_bits(call, ctx).is_none()
+            && return_type(call, ctx).and_then(CType::precision).is_some()
         || members(call, ctx).is_some_and(|results| results[0].ty.precision().is_some())
         || call
             .preserved_output_sources()

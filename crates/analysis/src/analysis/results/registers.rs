@@ -11,7 +11,7 @@ use vlk_loader::loader::dwarf::go_results;
 use vlk_program::program::Program;
 use vlk_types::types::{CType, Convention, Precision};
 
-use super::super::float_result::{left_on_every_path, made_to_return};
+use super::super::float_result::{Made, left_on_every_path, made_to_return};
 use super::super::import_arguments::{results_of, undeclared};
 use super::{Uses, furthest};
 
@@ -358,7 +358,10 @@ fn floats_made(program: &Program, addr: u64, passes: u8) -> usize {
                 &registers,
                 &|stmt| Some(floats[..of_call(stmt)].to_vec()),
             );
-            made.map_or_else(Vec::new, |made| made[integers.len()..].to_vec())
+            made.map_or_else(Vec::new, |made| {
+                let floats = made[integers.len()..].iter();
+                floats.map(|made| *made != Made::Nothing).collect()
+            })
         };
         let stmts = || blocks.iter().flat_map(|block| &block.stmts);
         let assigned = stmts().any(|stmt| {

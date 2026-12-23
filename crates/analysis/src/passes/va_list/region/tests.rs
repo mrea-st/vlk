@@ -452,3 +452,26 @@ fn a_block_joins_the_only_one_before_it_without_losing_a_branch() {
     );
     assert_eq!(ir.blocks.len(), 4);
 }
+
+#[test]
+fn a_branch_keeps_the_count_of_a_list_passed_on_later() {
+    let classes = classes();
+    let call = Stmt {
+        at: None,
+        kind: StmtKind::Call(vlk_ir::ir::Call {
+            args: Some(vec![field(0)]),
+            ..vlk_ir::ir::Call::to(0x1000, Convention::SysV)
+        }),
+    };
+    let ir = function(
+        Isa::X86_64,
+        false,
+        vec![
+            vec![put(field(0), Expr::number(8), 4), jump(1)],
+            vec![call, give(Expr::number(0))],
+        ],
+    );
+    let counts = super::super::counts::Counts::of(&ir, &classes, 0);
+    assert_eq!(counts.before((1, 0)), [8]);
+    assert!(counts.before((1, 1)).len() > 1);
+}

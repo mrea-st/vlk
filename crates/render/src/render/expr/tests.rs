@@ -190,7 +190,7 @@ fn an_address_choice_still_recovers_the_named_address() {
     );
     assert!(text.contains("extern uint8_t counter;"), "{text}");
     assert!(
-        text.contains("return (a1 != 0 ? (uintptr_t)(&counter) : 0);"),
+        text.contains("return (a1 != 0 ? (uintptr_t)&counter : 0);"),
         "{text}"
     );
 }
@@ -438,11 +438,16 @@ fn float_global_reads_use_float_views_for_scalar_and_indexed_addresses() {
 fn named_data_address_values_keep_the_address_and_arithmetic_immediates_stay_numeric() {
     let address = global_returned(Expr::address(0x1000), CType::U64, &[]);
     assert!(address.contains("extern uint8_t counter;"), "{address}");
-    assert!(
-        address.contains("return (uintptr_t)(&counter);"),
-        "{address}"
-    );
+    assert!(address.contains("return (uintptr_t)&counter;"), "{address}");
     assert!(!address.contains("void counter(void);"), "{address}");
+
+    let index = Expr::bin(BinOp::Mul, Expr::reg(7, 64), Expr::number(4));
+    let before = global_returned(
+        Expr::load(Expr::bin(BinOp::Add, Expr::address(0xffc), index), 4),
+        CType::U32,
+        &[CType::U64],
+    );
+    assert!(before.contains("(uintptr_t)&counter - 0x4"), "{before}");
 
     let arithmetic = global_returned(
         Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(0x1000)),
@@ -622,6 +627,16 @@ fn offsets_preserve_pointer_arithmetic_in_bytes() {
         let text = returned(Expr::bin(op, lhs, rhs), &[pointer()]);
         assert!(text.contains(expected), "{expected:?} in {text}");
     }
+    // The distance to another address is in bytes too, past whole elements.
+    let moved = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(4));
+    let text = returned(
+        Expr::bin(BinOp::Sub, moved, Expr::reg(6, 64)),
+        &[pointer(), CType::U64],
+    );
+    assert!(
+        text.contains("return (uintptr_t)(a0 + 0x1) - a1;"),
+        "{text}"
+    );
 }
 
 #[test]

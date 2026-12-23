@@ -305,10 +305,7 @@ fn linkage_slot(image: &Image, ins: &Instruction) -> Option<u64> {
     if image.isa != Isa::I386
         || ins.memory_base() != Register::EBX
         || ins.memory_index() != Register::None
-        || !matches!(
-            image.section_at(ins.ip())?.name.as_str(),
-            ".plt" | ".plt.sec" | ".plt.got"
-        )
+        || !image.section_at(ins.ip())?.holds_stubs()
     {
         return None;
     }

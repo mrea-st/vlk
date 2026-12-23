@@ -1,5 +1,6 @@
 use super::records::{leaf, symbol};
 use super::*;
+use vlk_types::types::Convention;
 
 #[test]
 fn debug_fixtures_supply_names_signatures_and_fixed_locals() {
@@ -36,6 +37,104 @@ fn debug_fixtures_supply_names_signatures_and_fixed_locals() {
             }
         }
     }
+}
+
+#[test]
+fn other_processors_have_their_own_pointers_frames_and_conventions() {
+    for (target, convention, places) in [
+        ("aarch64", Convention::WindowsArm64, [-4, -8]),
+        ("i686", Convention::Cdecl, [4, -8]),
+    ] {
+        for extension in ["obj", "dll"] {
+            let image = fixture(&format!("codeview/loops.{target}.{extension}"));
+            let types = |name: &str| {
+                let function = crate::loader::named(&image, name);
+                let types = image.codeview.function_types(&image, function.addr);
+                types.expect("a signature")
+            };
+            let count = types("count_bits");
+            assert_eq!(count.params, [(Some("x".into()), Some(CType::U32))]);
+            assert_eq!(count.abi.map(|abi| abi.convention), Ok(convention));
+            let slots = ["x", "n"].map(|name| {
+                let local = count.locals.iter().find(|local| local.name == name);
+                local.expect(name).slot
+            });
+            assert_eq!(slots, places, "{target}.{extension}");
+            let pointer = types("sum_until_zero");
+            let layout = pointer.param_layouts[0].as_ref().expect("a layout");
+            assert_eq!(layout.size, if target == "i686" { 4 } else { 8 });
+        }
+    }
+}
+
+#[test]
+fn locals_of_i386_code_without_ebp_are_placed_by_its_frame_data() {
+    for extension in ["obj", "dll"] {
+        let image = fixture(&format!("codeview/frames.i686.{extension}"));
+        let function = crate::loader::named(&image, "plain");
+        let types = image.codeview.function_types(&image, function.addr);
+        let locals = types.expect("a signature").locals;
+        // Four integers at the stack pointer, below 8 bytes of saved registers.
+        let place = locals.iter().find(|local| local.name == "box");
+        let place = place.map(|local| (local.slot, local.size));
+        assert_eq!(place, Some((-24, 16)), "{extension}: {locals:?}");
+    }
+}
+
+#[test]
+fn the_convention_of_a_function_type_is_that_of_its_processor() {
+    let mut types = scalar_types();
+    let expected = [
+        (machine::Machine::X86, 7, Some(Convention::Stdcall)),
+        (machine::Machine::X86, 11, Some(Convention::Thiscall)),
+        (machine::Machine::X64, 4, Some(Convention::Win64)),
+        (machine::Machine::X64, 7, None),
+        (machine::Machine::Arm64, 0, Some(Convention::WindowsArm64)),
+    ];
+    for (machine, number, convention) in expected {
+        types.machine = machine;
+        types.records.get_mut(&0x1001).expect("the type").1[4] = number;
+        let read = types.procedure(0x1001).map(|(.., convention)| convention);
+        assert_eq!(read, convention, "{machine:?} {number}");
+    }
+}
+
+#[test]
+fn arm64_frames_are_read_from_packed_data_and_from_records() {
+    let frame = |unwind, record: &[u8]| {
+        let frame = locations::Frame::read_arm64(unwind, |_| Some(record))?;
+        Some((frame.sp, frame.base_pointer(&[])))
+    };
+    // A frame of 0x40 bytes, without and with a chain of frames.
+    assert_eq!(frame(4 << 23 | 1, &[]), Some((-0x40, None)));
+    assert_eq!(
+        frame(4 << 23 | 3 << 21 | 1, &[]),
+        Some((-0x40, Some(-0x40)))
+    );
+    assert_eq!(frame(4 << 23 | 2, &[]), None);
+    // One epilogue and two words of codes, for: sub sp, sp, #0x30;
+    // stp x29, x30, [sp, #0x20]; add x29, sp, #0x20.
+    let header = (2u32 << 27 | 1 << 21 | 8).to_le_bytes();
+    let record = |codes: [u8; 8]| [&header[..], &codes].concat();
+    let whole = record([0xe2, 4, 0x44, 0x03, 0xe4, 0, 0, 0]);
+    assert_eq!(frame(0x2000, &whole), Some((-0x30, Some(-0x10))));
+    assert_eq!(frame(0x2000, &whole[..8]), None);
+    // stp x29, x30, [sp, #-0x20]!; mov x29, sp; sub sp, sp, #0x1000.
+    let grown = record([0xc1, 0, 0xe1, 0x83, 0xe4, 0, 0, 0]);
+    assert_eq!(frame(0x2000, &grown), Some((-0x1020, Some(-0x20))));
+    // A code that is reserved.
+    assert_eq!(frame(0x2000, &record([0xf8, 0, 0, 0, 0xe4, 0, 0, 0])), None);
+}
+
+#[test]
+fn ebp_is_found_where_the_code_sets_it_up() {
+    // mov edi, edi; push ebp; mov ebp, esp; push esi
+    let code = [0x8b, 0xff, 0x55, 0x8b, 0xec, 0x56];
+    assert_eq!(locations::ebp(&code), Some(-4));
+    // push ebx; push ebp; mov ebp, esp
+    assert_eq!(locations::ebp(&[0x53, 0x55, 0x89, 0xe5]), Some(-8));
+    // push ebp; mov ebp, [esp + 8]
+    assert_eq!(locations::ebp(&[0x55, 0x8b, 0x6c, 0x24, 0x08]), None);
 }
 
 #[test]
@@ -155,7 +254,7 @@ fn legacy_frame_locations_and_full_register_ranges_are_read() {
         );
         assert_eq!(
             data.procedures[0].variables,
-            [("counter".into(), 0x74, 334, -4)]
+            [("counter".into(), 0x74, machine::Base::Frame, -4)]
         );
     }
     let mut local = 0x74u32.to_le_bytes().to_vec();
@@ -417,11 +516,7 @@ fn structures_with_unions_enumerations_and_bit_fields_are_defined() {
                 .iter()
                 .find(|definition| definition.name == name)
                 .unwrap_or_else(|| panic!("{extension}: {name}"));
-            assert_eq!(
-                definition.compatible_with,
-                [vlk_types::types::Convention::Win64],
-                "{name}"
-            );
+            assert_eq!(definition.compatible_with, [Convention::Win64], "{name}");
             definition.members.join(" ")
         };
         assert_eq!(members("struct bits"), "uint8_t gap_0x0[0x1];");
@@ -459,6 +554,113 @@ fn structures_with_unions_enumerations_and_bit_fields_are_defined() {
         );
         assert!(level.complete);
     }
+}
+
+/// The records of `class` with its list of `fields`, whose number is `count`.
+fn class(fields: &[Vec<u8>], count: u16, properties: u16, size: u16) -> types::Types {
+    let mut class = count.to_le_bytes().to_vec();
+    class.extend(properties.to_le_bytes());
+    class.extend(0x1002u32.to_le_bytes());
+    class.extend([0; 8]);
+    class.extend(size.to_le_bytes());
+    class.extend(b"Shape\0");
+    let mut base = vec![0; 16];
+    base.extend(8u16.to_le_bytes());
+    base.extend(b"Base\0");
+    let mut first = field(
+        leaf::MEMBER,
+        3,
+        &[&0x74u32.to_le_bytes()[..], &[0, 0], b"a\0"],
+    );
+    first.extend(field(
+        leaf::MEMBER,
+        3,
+        &[&0x74u32.to_le_bytes()[..], &[4, 0], b"b\0"],
+    ));
+    base[..2].copy_from_slice(&2u16.to_le_bytes());
+    base[4..8].copy_from_slice(&0x1000u32.to_le_bytes());
+    let records = [
+        record(leaf::FIELDLIST, &first),
+        record(leaf::STRUCTURE, &base),
+        record(leaf::FIELDLIST, &fields.concat()),
+        record(leaf::CLASS, &class),
+    ];
+    types::Types::read(&records.concat(), 0x1000)
+}
+
+fn field(kind: u16, attributes: u16, parts: &[&[u8]]) -> Vec<u8> {
+    let mut field = [&kind.to_le_bytes()[..], &attributes.to_le_bytes()].concat();
+    field.extend(parts.concat());
+    let padding = field.len().next_multiple_of(4) - field.len();
+    field.extend((1..=padding).rev().map(|left| 0xf0 | left as u8));
+    field
+}
+
+#[test]
+fn a_class_with_a_base_and_methods_is_defined_and_not_passed_as_one_of_c() {
+    let base = field(leaf::BCLASS, 3, &[&0x1001u32.to_le_bytes(), &[8, 0]]);
+    let table = field(leaf::VFUNCTAB, 0, &[&0x623u32.to_le_bytes()]);
+    let method = field(leaf::ONEMETHOD, 4 << 2 | 3, &[&[0; 8], b"area\0"]);
+    let overloads = field(leaf::METHOD, 2, &[&[0; 4], b"scale\0"]);
+    let shared = field(leaf::STMEMBER, 3, &[&0x74u32.to_le_bytes(), b"count\0"]);
+    let width = field(
+        leaf::MEMBER,
+        3,
+        &[&0x74u32.to_le_bytes()[..], &[16, 0], b"width\0"],
+    );
+    let fields = [base, table, method, overloads, shared, width];
+    let types = class(&fields, 7, 0, 24);
+    let layout = types.layout(0x1003, 16).expect("a layout");
+    assert_eq!((layout.size, layout.alignment), (24, Some(8)));
+    assert!(!layout.trivial);
+    let (definition, _) = &types.definitions()[&0x1003];
+    assert_eq!(definition.name, "struct Shape");
+    let expected = [
+        "uint8_t gap_0x0[0x8];",
+        "uint8_t gap_0x8[0x8];",
+        "int32_t width;",
+    ];
+    assert_eq!(definition.members[..3], expected);
+    assert!(definition.compatible_with.is_empty());
+    // A count that does not agree with the list leaves the class unknown.
+    assert!(class(&fields, 6, 0, 24).layout(0x1003, 16).is_none());
+}
+
+#[test]
+fn a_packed_structure_has_its_members_where_the_record_says() {
+    let member = |ty: u32, at: u8, name: &[u8]| {
+        field(leaf::MEMBER, 3, &[&ty.to_le_bytes()[..], &[at, 0], name])
+    };
+    let fields = [member(0x20, 0, b"kind\0"), member(0x74, 1, b"value\0")];
+    let types = class(&fields, 2, 1, 5);
+    let layout = types.layout(0x1003, 16).expect("a layout");
+    assert_eq!((layout.size, layout.alignment), (5, None));
+    let (definition, _) = &types.definitions()[&0x1003];
+    assert_eq!(definition.members, ["uint8_t kind;", "int32_t value;"]);
+    assert_eq!((definition.size, definition.alignment), (5, None));
+}
+
+#[test]
+fn a_method_takes_its_object_first() {
+    let method = |ret: u32, this: u32, adjustment: u32| {
+        let list = [1u32, 0x74].map(u32::to_le_bytes).concat();
+        let mut method = [ret, 0x1000, this].map(u32::to_le_bytes).concat();
+        method.extend([0, 0, 1, 0]);
+        method.extend(0x1000u32.to_le_bytes());
+        method.extend(adjustment.to_le_bytes());
+        let records = [
+            record(leaf::ARGLIST, &list),
+            record(leaf::MFUNCTION, &method),
+        ];
+        types::Types::read(&records.concat(), 0x1000).procedure(0x1001)
+    };
+    let convention = Convention::Win64;
+    assert_eq!(
+        method(3, 0x603, 0),
+        Some((3, vec![0x603, 0x74], false, convention))
+    );
+    assert_eq!(method(3, 0, 0), Some((3, vec![0x74], false, convention)));
+    assert_eq!(method(3, 0x603, 8), None);
 }
 
 /// A list of fields may be cut in two, the first part with the index of the second.
@@ -571,10 +773,7 @@ fn members_that_overlap_are_laid_out_as_the_union_they_were_in() {
     let narrow = read(leaf::UNION, &[inner[0], inner[1], (0x74, "c", 0)], 8);
     let (definition, _) = &narrow.definitions()[&0x1001];
     assert_eq!(definition.members, ["int32_t c;", "uint8_t gap_0x0[0x8];"]);
-    assert_eq!(
-        definition.compatible_with,
-        [vlk_types::types::Convention::Win64]
-    );
+    assert_eq!(definition.compatible_with, [Convention::Win64]);
 
     let shifted = inner.map(|(ty, name, at)| (ty, name, at + 8));
     let members = [&[(0x74, "first", 0)][..], &shifted, &[(0x74, "last", 16)]].concat();
@@ -596,10 +795,7 @@ fn members_that_overlap_are_laid_out_as_the_union_they_were_in() {
             "uint8_t gap_0x14[0x4];"
         ]
     );
-    assert_eq!(
-        definition.compatible_with,
-        [vlk_types::types::Convention::Win64]
-    );
+    assert_eq!(definition.compatible_with, [Convention::Win64]);
     // A member in the middle of another is of no union that starts there.
     let types = read(leaf::STRUCTURE, &[(0x13, "a", 0), (0x74, "b", 4)], 8);
     assert!(types.layout(0x1001, 16).is_none());
@@ -746,11 +942,18 @@ fn the_count_of_a_variadic_function_may_include_the_entry_for_the_others() {
     };
     for count in [1, 2] {
         let read = procedure(count, &[0x670, 0]);
-        assert_eq!(read, Some((0x74, vec![0x670], true)), "{count}");
+        assert_eq!(
+            read,
+            Some((0x74, vec![0x670], true, Convention::Win64)),
+            "{count}"
+        );
     }
     assert_eq!(procedure(0, &[0x670, 0]), None);
     assert_eq!(procedure(3, &[0x670, 0]), None);
-    assert_eq!(procedure(1, &[0x670]), Some((0x74, vec![0x670], false)));
+    assert_eq!(
+        procedure(1, &[0x670]),
+        Some((0x74, vec![0x670], false, Convention::Win64))
+    );
     assert_eq!(procedure(1, &[0x670, 0x74]), None);
     assert_eq!(procedure(2, &[0, 0x74]), None);
 }

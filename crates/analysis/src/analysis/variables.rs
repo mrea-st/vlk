@@ -288,7 +288,17 @@ pub fn variable_types(
                     CType::pointer_to(CType::Named(format!("struct {}", structure.name)))
                 }
                 None => match ir.value_types.get(&index) {
-                    Some(given) if given.pointee_struct().is_some() => given.clone(),
+                    Some(given)
+                        if given.pointee_struct().is_some()
+                            || points_to_reads(
+                                given,
+                                widths,
+                                uses.float_elements.get(&index).copied(),
+                                vlk_arch::arch::pointer_bytes(ir.isa),
+                            ) =>
+                    {
+                        given.clone()
+                    }
                     _ => CType::Pointer(Box::new(element(ir, &uses, index, widths, mixed))),
                 },
             }
@@ -1149,6 +1159,18 @@ fn compatible_type(used: CType, given: &CType, narrow: bool, arithmetic: Pointer
     }
 }
 
+/// Whether `given` points to a number that every access through it, each of one of `widths`
+/// and to a float of precision `float` where that is known, reads or writes whole.
+fn points_to_reads(given: &CType, widths: &[u8], float: Option<Precision>, pointer: u8) -> bool {
+    let CType::Pointer(target) = given else {
+        return false;
+    };
+    let size = given.pointee_size(pointer);
+    widths.iter().all(|width| size == Some(*width))
+        && target.precision() == float
+        && (float.is_some() || (target.integer().is_some() && !target.is_bool()))
+}
+
 fn element(ir: &FunctionIr, uses: &Uses, index: u16, widths: &[u8], mixed: MixedAccess) -> CType {
     let width = widths[0];
     if widths.iter().any(|other| *other != width) {
@@ -1672,6 +1694,24 @@ mod tests {
         assert_eq!(ir.value_types.get(&variable), Some(&pointer));
         assert_eq!(ir.value_types.get(&0), None);
         assert!(!field_value_types(&mut ir, &BTreeMap::new()));
+    }
+
+    #[test]
+    fn a_pointer_keeps_the_type_it_is_given_where_the_accesses_read_what_that_points_to() {
+        let variable = VARIABLE_BASE;
+        let read = |given: CType, width| {
+            let mut ir = FunctionIr::single_block(
+                vlk_base::target::Isa::X86_64,
+                vec![Stmt::ret(Expr::load(Expr::reg(variable, 64), width))],
+            );
+            ir.value_types.insert(variable, CType::pointer_to(given));
+            variable_types(&ir, &FxHashSet::default(), None, MixedAccess::Bytes).remove(&variable)
+        };
+        let int = CType::Named("int".into());
+        assert_eq!(read(int.clone(), 4), Some(CType::pointer_to(int.clone())));
+        assert_eq!(read(int, 8), Some(CType::pointer_to(CType::U64)));
+        let float = CType::Named("float".into());
+        assert_eq!(read(float, 4), Some(CType::pointer_to(CType::U32)));
     }
 
     #[test]

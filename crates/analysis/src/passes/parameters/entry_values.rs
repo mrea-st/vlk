@@ -3,7 +3,7 @@
 use rustc_hash::FxHashMap;
 
 use vlk_ir::ir::cfg::{Cfg, Forward, Place, agree, forward};
-use vlk_ir::ir::frame::{Address, Base, Frame, Rules, State as FrameState, VolatileSlots};
+use vlk_ir::ir::frame::{Address, Base, Cursor, Frame, Rules, State as FrameState, VolatileSlots};
 use vlk_ir::ir::visit::for_each_write;
 use vlk_ir::ir::{BinOp, Block, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::Convention;
@@ -130,7 +130,7 @@ impl Known {
                 .map(|(slot, held)| (slot, (*width, held.low(width.saturating_mul(8))))),
             _ => None,
         };
-        let writes = Writes::of(stmt, at, frame, convention);
+        let writes = Writes::of(stmt, frame, convention);
         // An address counted from where this statement set the stack pointer before, in a
         // loop, is counted from elsewhere now.
         self.slots.retain(|slot, (bytes, _)| {
@@ -154,26 +154,18 @@ pub(super) struct EntryValues {
 }
 
 struct Follow<'a> {
-    frame: &'a Frame,
+    frame: Cursor<'a>,
     volatile: &'a VolatileSlots,
     convention: Convention,
-    /// What is known of the frame where the walk is.
-    state: Option<FrameState>,
 }
 
 impl Forward for Follow<'_> {
     type State = Known;
 
     fn step(&mut self, known: &mut Known, at: Place, stmt: &Stmt) {
-        if at.position == 0 {
-            self.state = self.frame.entry(at.block).cloned();
-        }
-        let state = self
-            .state
-            .as_mut()
-            .expect("a block that is entered has a frame");
+        let state = self.frame.before(at);
         known.step(at, stmt, state, self.convention, self.volatile);
-        state.step(at, stmt);
+        self.frame.step(at, stmt);
     }
 
     fn join(&self, known: &mut Known, other: &Known, _: usize) -> bool {
@@ -182,13 +174,7 @@ impl Forward for Follow<'_> {
     }
 
     fn unwind(&mut self, known: &mut Known, at: Place, call: &Stmt) {
-        if at.position == 0 {
-            self.state = self.frame.entry(at.block).cloned();
-        }
-        let state = self
-            .state
-            .as_ref()
-            .expect("a block that is entered has a frame");
+        let state = self.frame.before(at);
         known.step(at, call, state, self.convention, self.volatile);
         for register in call.lost_unwinding() {
             known.registers.remove(register);
@@ -213,10 +199,9 @@ impl EntryValues {
             slots: FxHashMap::default(),
         };
         let mut follow = Follow {
-            frame: &frame,
+            frame: frame.cursor(),
             volatile: &volatile,
             convention: ir.convention,
-            state: None,
         };
         let entries = forward(&mut follow, &ir.blocks, &cfg, [(0, known)]);
         Self {

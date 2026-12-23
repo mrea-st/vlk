@@ -1190,7 +1190,13 @@ fn a_pass_that_drops_callee_saves_beside_other_changes_is_checked_in_two_halves(
     let changed = |index: usize, stmt: Stmt| {
         let mut before = before.clone();
         before.blocks[0].stmts[index] = stmt;
-        verdict(&before, &settled).1
+        let mut application = whole_application(before.clone(), &settled);
+        let returns = boundary::changed(&before).left;
+        let returns = returns
+            .keys()
+            .map(|&register| (register, (64, product::Compared::Changed)));
+        application.compared.extend(returns);
+        product::check(&application, 50_000_000, 1_000_000_000)
     };
     let slot = |past: u64| Expr::Load {
         addr: Box::new(raw_bin(
@@ -1286,17 +1292,23 @@ fn a_pass_may_drop_overwritten_stores_beside_other_changes() {
         matches!(verdict, product::Verdict::NotProved { .. }),
         "{verdict:?}"
     );
-    // Read before it is written over, or not written over at all.
-    for first in [
-        vec![
-            list_store(sp(8), zero(), 8),
-            list_store(Expr::reg(2, 64), list_load(sp(8), 8), 8),
-        ],
-        vec![list_store(sp(16), zero(), 8)],
-        vec![list_store(sp(4), zero(), 8)],
-    ] {
-        let verdict = checked(&with(first), &settled);
-        assert_ne!(verdict, product::Verdict::Proved);
+    // Read before it is written over.
+    let read = with(vec![
+        list_store(sp(8), zero(), 8),
+        list_store(Expr::reg(2, 64), list_load(sp(8), 8), 8),
+    ]);
+    assert_ne!(checked(&read, &settled), product::Verdict::Proved);
+    // Not written over at all: what memory holds may point there where it is read through.
+    let through = || {
+        let held = list_load(Expr::reg(6, 64), 8);
+        vec![assign(0, 64, list_load(held, 8))]
+    };
+    let reading = function(0, [rest(sp(-24)), through()].concat());
+    for past in [16, 4] {
+        let first = || vec![list_store(sp(past), zero(), 8)];
+        assert_eq!(checked(&with(first()), &settled), product::Verdict::Proved);
+        let before = function(32, [first(), rest(sp(8)), through()].concat());
+        assert_ne!(checked(&before, &reading), product::Verdict::Proved);
     }
 }
 

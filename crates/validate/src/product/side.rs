@@ -426,14 +426,7 @@ impl Side {
         pending: &[u8],
         before: String,
     ) -> String {
-        // Of two whole addresses, as the solver looks through the low bits of a difference and
-        // the two sides' would no longer be of one address.
-        let base = if self.pointer_bits < 64 {
-            script.define(BITS, wrapped(&stored.base, self.pointer_bits))
-        } else {
-            stored.base.clone()
-        };
-        let distance = script.define(BITS, format!("(bvsub {} {base})", load.address));
+        let distance = distance(script, &load.address, &stored.base, self.pointer_bits);
         let before = script.define(BITS, before);
         let bytes: Vec<(u8, String)> = pending
             .iter()
@@ -451,14 +444,8 @@ impl Side {
                     let past_base = stored
                         .offset
                         .wrapping_add(u64::from(past))
-                        .wrapping_sub(u64::from(byte))
-                        & mask(self.pointer_bits);
-                    let mut at = format!("(= {distance} {})", constant(past_base));
-                    if self.pointer_bits < 64 {
-                        // Or a turn less, where the load's address is below the base.
-                        let below = past_base.wrapping_sub(1 << self.pointer_bits);
-                        at = format!("(or {at} (= {distance} {}))", constant(below));
-                    }
+                        .wrapping_sub(u64::from(byte));
+                    let at = distant(&distance, past_base, self.pointer_bits);
                     let at = match &stored.within[usize::from(past)] {
                         Some(within) => format!("(and {at} (not {within}))"),
                         None => at,
@@ -859,6 +846,47 @@ impl Place {
     pub(super) fn apart(&self, other: &Self) -> bool {
         self.base == other.base && self.offset != other.offset
     }
+
+    /// That the two places share no byte, in the comparisons a load at this one makes with a
+    /// store at `other`, so that the solver need not relate two forms of one distance.
+    pub(super) fn disjoint(&self, script: &mut Script, other: &Self, pointer_bits: u32) -> String {
+        let distance = distance(script, &self.address, &other.base, pointer_bits);
+        let [width, stored] = [self.width, other.width].map(i64::from);
+        let meeting: Vec<String> = (1 - width..stored)
+            .map(|past| {
+                distant(
+                    &distance,
+                    other.offset.wrapping_add_signed(past),
+                    pointer_bits,
+                )
+            })
+            .collect();
+        format!("(not (or {}))", meeting.join(" "))
+    }
+}
+
+/// How far `address` is past `base`.
+fn distance(script: &mut Script, address: &str, base: &str, pointer_bits: u32) -> String {
+    // Of two whole addresses, as the solver looks through the low bits of a difference and
+    // the two sides' would no longer be of one address.
+    let base = if pointer_bits < 64 {
+        script.define(BITS, wrapped(base, pointer_bits))
+    } else {
+        base.to_owned()
+    };
+    script.define(BITS, format!("(bvsub {address} {base})"))
+}
+
+/// That `distance` is `past`, modulo the pointers' range.
+fn distant(distance: &str, past: u64, pointer_bits: u32) -> String {
+    let past = past & mask(pointer_bits);
+    let at = format!("(= {distance} {})", constant(past));
+    if pointer_bits == 64 {
+        return at;
+    }
+    // Or a turn less, where the address is below the base.
+    let below = past.wrapping_sub(1 << pointer_bits);
+    format!("(or {at} (= {distance} {}))", constant(below))
 }
 
 /// How many low bits of its argument at `position` an operation the solver does not model

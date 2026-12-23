@@ -1,6 +1,8 @@
+mod frame_data;
 mod graph;
 mod inputs;
 mod locations;
+mod machine;
 mod msf;
 mod records;
 mod symbols;
@@ -29,6 +31,8 @@ pub struct CodeViewData {
     pub procedures: Vec<Procedure>,
     /// The data and the public symbols, those of a type before those without.
     symbols: Vec<Symbol>,
+    /// Of 32-bit x86 code, by address.
+    frame_data: Vec<frame_data::FrameData>,
     /// The procedure at each address, none where several begin there.
     by_address: std::sync::OnceLock<FxHashMap<u64, Option<usize>>>,
     unit: std::sync::OnceLock<Arc<UnitTypes>>,
@@ -51,7 +55,7 @@ pub struct Procedure {
     signature: Option<FunctionTypes>,
     /// None where neither the unwind information nor the debug information tells it.
     frame: Option<locations::Frame>,
-    variables: Vec<(String, u32, u16, i64)>,
+    variables: Vec<(String, u32, machine::Base, i64)>,
 }
 
 impl CodeViewData {
@@ -165,11 +169,14 @@ pub fn read(
             )
         })
         .collect();
+    let machine = machine::Machine::of(file.architecture());
     let mut data = match file.pdb_info() {
         Ok(Some(pdb)) => {
             let read = match inputs::sidecar(path, pdb.path()) {
                 Some(Ok(bytes)) => {
-                    inputs::pdb(&bytes, pdb.age(), pdb.guid(), &sections).map_err(str::to_owned)
+                    let base = file.relative_address_base();
+                    inputs::pdb(&bytes, machine, pdb.age(), pdb.guid(), &sections, base)
+                        .map_err(str::to_owned)
                 }
                 Some(Err(error)) => Err(error.to_string()),
                 None => Ok(CodeViewData::default()),
@@ -179,9 +186,12 @@ pub fn read(
                 CodeViewData::default()
             })
         }
-        _ if file.architecture() == object::Architecture::X86_64 => inputs::coff(file, &sections),
-        _ => return CodeViewData::default(),
+        _ => match machine {
+            Some(machine) => inputs::coff(file, machine, &sections),
+            None => return CodeViewData::default(),
+        },
     };
+    data.frame_data.sort_by_key(|frame| frame.start);
     let frames = locations::frames(file, bases);
     for procedure in &mut data.procedures {
         if let Some(frame) = frames.get(&procedure.addr) {

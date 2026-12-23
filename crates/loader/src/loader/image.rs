@@ -38,6 +38,12 @@ impl Section {
     pub fn fixed(&self) -> bool {
         self.read_only || self.executable
     }
+
+    /// Whether it holds linkage stubs, each of which goes on through a slot.
+    #[must_use]
+    pub fn holds_stubs(&self) -> bool {
+        super::plt::is_stub_section(&self.name)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,9 +186,6 @@ pub struct Relocated {
     /// Every field in the code of an object that a relocation fills, branches and those of
     /// MIPS and `PowerPC` included.
     pub fields: BTreeSet<u64>,
-    /// The words beside the ARM code of an object that relocations make the distance to an
-    /// address from an instruction that adds its own.
-    pub distances: BTreeSet<u64>,
 }
 
 #[derive(Debug)]
@@ -438,6 +441,19 @@ impl Image {
             return None;
         }
         self.read(section.file_offset?, self.section_file_size(section))
+    }
+
+    /// The part of a section's bytes that the file holds, where the header may state more.
+    pub(crate) fn held_bytes(&self, section: &Section) -> &[u8] {
+        let start = section
+            .file_offset
+            .and_then(|offset| offset.checked_sub(self.slice_offset))
+            .and_then(|start| usize::try_from(start).ok());
+        let held = start
+            .and_then(|start| self.bytes.get(start..))
+            .unwrap_or_default();
+        let stated = usize::try_from(self.section_file_size(section)).unwrap_or(usize::MAX);
+        &held[..held.len().min(stated)]
     }
 
     pub fn byte_order(&self) -> Option<object::Endianness> {

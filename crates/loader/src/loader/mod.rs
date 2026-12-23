@@ -26,6 +26,7 @@ mod proofs;
 mod qualifiers;
 mod relocate;
 mod sections;
+mod segments;
 pub mod seh;
 mod swift;
 mod symbols;

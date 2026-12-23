@@ -1,5 +1,6 @@
-//! The floats among the arguments an i386 function takes on the stack: a word, or two in
-//! a row, that the code reads as a float and never computes with in another way.
+//! The floats among the arguments a function takes in general registers and on the stack: a
+//! word, or two in a row, that the code reads as a float and never computes with in another
+//! way.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,8 +14,21 @@ use vlk_types::types::{Convention, Precision};
 /// Bytes of the stack, by how far they are past the stack pointer on entry.
 type Slot = (i64, u8);
 
-/// The registers that hold what an argument's slot does.
-type Copies = BTreeMap<u16, Slot>;
+/// What 32 bits of a value are.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Half {
+    /// The argument word that far past the stack pointer on entry, those in registers
+    /// before the ones on the stack.
+    Word(i64),
+    Zero,
+    Unknown,
+}
+
+/// The low and the high half of a value made of argument words.
+type Halves = [Half; 2];
+
+/// The registers that hold argument words.
+type Copies = BTreeMap<u16, Halves>;
 
 #[derive(Clone, Copy)]
 enum Use {
@@ -29,6 +43,7 @@ struct Uses {
     floats: BTreeMap<i64, BTreeSet<u8>>,
     /// The words something other than a float operation computes with.
     others: BTreeSet<i64>,
+    high_first: bool,
 }
 
 /// The float at each offset from the stack pointer on entry. `handed` are those passed on
@@ -38,30 +53,39 @@ pub(super) fn arguments(
     convention: Convention,
     blocks: &[Block],
     handed: &[(i64, Precision)],
+    high_first: bool,
 ) -> BTreeMap<i64, Precision> {
-    if isa != Isa::I386
-        || handed.is_empty()
-            && !blocks
-                .iter()
-                .flat_map(|block| &block.stmts)
-                .flat_map(|stmt| stmt.operands())
-                .any(computes_with_floats)
+    if handed.is_empty()
+        && !blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .flat_map(|stmt| stmt.operands())
+            .any(computes_with_floats)
     {
         return BTreeMap::new();
     }
     let mut ir = FunctionIr::new(isa, convention, blocks.to_vec());
     crate::passes::memory::promote_frame_slots(&mut ir);
-    let mut uses = Uses::default();
+    let mut uses = Uses {
+        high_first,
+        ..Uses::default()
+    };
     for (offset, precision) in handed {
         let bytes = precision.bits() / 8;
         uses.floats.entry(*offset).or_default().insert(bytes);
     }
-    let loaded = name_loads(&mut ir, super::stack_first(isa), &mut uses.others);
+    let first = super::stack_first(isa);
+    let mut loaded = name_loads(&mut ir, first, high_first, &mut uses.others);
+    let registers = convention.arguments().iter().rev();
+    loaded.extend((1..).zip(registers).map(|(back, register)| {
+        let word = Half::Word(first - 4 * back);
+        (*register, [word, Half::Zero])
+    }));
     let mut copies = analysis(
         |held: &mut Copies, _, stmt| {
             let copied = match &stmt.kind {
                 StmtKind::Assign { dest, value, .. } => {
-                    slot(value, held).map(|slot| (dest.index, slot))
+                    halves(value, held).map(|halves| (dest.index, halves))
                 }
                 _ => None,
             };
@@ -72,7 +96,7 @@ pub(super) fn arguments(
         },
         |known: &mut Copies, other: &Copies| {
             let before = known.len();
-            known.retain(|register, slot| other.get(register) == Some(slot));
+            known.retain(|register, halves| other.get(register) == Some(halves));
             known.len() != before
         },
     );
@@ -116,8 +140,13 @@ fn computes_with_floats(expr: &Expr) -> bool {
 }
 
 /// Reads each argument on the stack from a variable, which holds its slot on entry, and
-/// adds the words the function itself writes to `written`.
-fn name_loads(ir: &mut FunctionIr, first: i64, written: &mut BTreeSet<i64>) -> Copies {
+/// adds the words the function itself writes, or reads a part of, to `written`.
+fn name_loads(
+    ir: &mut FunctionIr,
+    first: i64,
+    high_first: bool,
+    written: &mut BTreeSet<i64>,
+) -> Copies {
     let frame = Frame::of(ir);
     let mut variables = ir.unused_variables();
     let mut named: BTreeMap<Slot, u16> = BTreeMap::new();
@@ -136,6 +165,10 @@ fn name_loads(ir: &mut FunctionIr, first: i64, written: &mut BTreeSet<i64>) -> C
                 if slot.0 < first {
                     return None;
                 }
+                if slot.0 % 4 != 0 || !matches!(slot.1, 4 | 8) {
+                    written.extend(words(slot));
+                    return None;
+                }
                 if let Some(variable) = named.get(&slot) {
                     return Some(*variable);
                 }
@@ -151,7 +184,15 @@ fn name_loads(ir: &mut FunctionIr, first: i64, written: &mut BTreeSet<i64>) -> C
     }
     named
         .into_iter()
-        .map(|(slot, variable)| (variable, slot))
+        .map(|((offset, width), variable)| {
+            let [first, second] = [offset, offset + 4].map(Half::Word);
+            let halves = match width {
+                8 if high_first => [second, first],
+                8 => [first, second],
+                _ => [first, Half::Zero],
+            };
+            (variable, halves)
+        })
         .collect()
 }
 
@@ -173,32 +214,66 @@ fn words((offset, width): Slot) -> impl Iterator<Item = i64> {
     (offset.div_euclid(4)..=last.div_euclid(4)).map(|word| word * 4)
 }
 
-/// The slot `expr` is the value of, or the low word of.
-fn slot(expr: &Expr, held: &Copies) -> Option<Slot> {
+/// The halves of `expr`, where it only moves argument words. None too where it mixes one
+/// with something else.
+fn halves(expr: &Expr, held: &Copies) -> Option<Halves> {
     match expr {
         Expr::Reg { index, .. } => held.get(index).copied(),
-        Expr::Bin {
-            op: BinOp::And,
-            lhs,
-            rhs,
-            ..
-        } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) => {
-            let (offset, width) = slot(lhs, held)?;
-            (width >= 4).then_some((offset, 4))
+        Expr::Const(value, _) => Some(
+            [*value as u32, (*value >> 32) as u32]
+                .map(|half| if half == 0 { Half::Zero } else { Half::Unknown }),
+        ),
+        Expr::Bin { op, lhs, rhs, .. } => {
+            let left = halves(lhs, held).unwrap_or([Half::Unknown; 2]);
+            match (op, rhs.as_ref()) {
+                (BinOp::And, Expr::Const(0xffff_ffff, _)) => Some([left[0], Half::Zero]),
+                (BinOp::And, Expr::Const(0xffff_ffff_0000_0000, _)) => Some([Half::Zero, left[1]]),
+                (BinOp::Shl, Expr::Const(32, _)) => Some([Half::Zero, left[0]]),
+                (BinOp::Shr, Expr::Const(32, _)) => Some([left[1], Half::Zero]),
+                (BinOp::Or, _) => {
+                    let right = halves(rhs, held).unwrap_or([Half::Unknown; 2]);
+                    let joined = [0, 1].map(|half| match (left[half], right[half]) {
+                        (one, Half::Zero) | (Half::Zero, one) => Some(one),
+                        (Half::Unknown, Half::Unknown) => Some(Half::Unknown),
+                        _ => None,
+                    });
+                    Some([joined[0]?, joined[1]?])
+                }
+                _ => None,
+            }
         }
         _ => None,
     }
+    .filter(|halves| halves.iter().any(|half| matches!(half, Half::Word(_))))
 }
 
 impl Uses {
     fn walk(&mut self, expr: &Expr, used: Use, held: &Copies) {
-        if let Some(slot) = slot(expr, held) {
-            match used {
-                Use::Copy => {}
-                Use::Float(precision) if precision.bits() == slot.1 * 8 => {
-                    self.floats.entry(slot.0).or_default().insert(slot.1);
+        if let Some(halves) = halves(expr, held) {
+            let words = halves.into_iter().filter_map(|half| match half {
+                Half::Word(word) => Some(word),
+                _ => None,
+            });
+            let whole = match (used, halves) {
+                (Use::Copy, _) => return,
+                (Use::Float(Precision::Single), [Half::Word(word), Half::Zero | Half::Unknown]) => {
+                    Some((word, 4))
                 }
-                Use::Float(_) | Use::Other => self.others.extend(words(slot)),
+                (Use::Float(Precision::Double), [Half::Word(low), Half::Word(high)]) => {
+                    let (first, second) = if self.high_first {
+                        (high, low)
+                    } else {
+                        (low, high)
+                    };
+                    (first + 4 == second).then_some((first, 8))
+                }
+                _ => None,
+            };
+            match whole {
+                Some((word, width)) => {
+                    self.floats.entry(word).or_default().insert(width);
+                }
+                None => self.others.extend(words),
             }
             return;
         }
@@ -291,7 +366,7 @@ mod tests {
 
     fn found(stmts: Vec<Stmt>) -> Vec<(i64, Precision)> {
         let blocks = [Block { start: 0, stmts }];
-        arguments(Isa::I386, Convention::Cdecl, &blocks, &[])
+        arguments(Isa::I386, Convention::Cdecl, &blocks, &[], false)
             .into_iter()
             .collect()
     }
@@ -321,7 +396,7 @@ mod tests {
                 start: 0,
                 stmts: vec![kept.clone()],
             }];
-            arguments(Isa::I386, Convention::Cdecl, &blocks, handed)
+            arguments(Isa::I386, Convention::Cdecl, &blocks, handed, false)
         };
         assert_eq!(
             handed(&[(4, Precision::Double)]),
@@ -336,5 +411,34 @@ mod tests {
             found(vec![result(root(Precision::Single, load(12, 4)))]),
             [(12, Precision::Single)]
         );
+    }
+    /// `mtc1 $7, $f0; mthc1 $6, $f0` of a big-endian MIPS joins the third and fourth word.
+    #[test]
+    fn words_joined_from_two_registers_are_a_double() {
+        let [first, second] = [6, 7].map(|register| Expr::reg(register, 64));
+        let float = |mask| Expr::bin(BinOp::And, Expr::reg(40, 64), Expr::number(mask));
+        let word = |value| Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff));
+        let low = Expr::bin(BinOp::Or, float(!0xffff_ffff), word(second));
+        let high = Expr::bin(BinOp::Shl, first.clone(), Expr::number(32));
+        let root = Expr::Apply {
+            op: Operation::FloatSqrt(Precision::Double),
+            args: vec![Expr::reg(40, 64)],
+        };
+        let mut stmts = vec![
+            assign(40, low),
+            assign(40, Expr::bin(BinOp::Or, float(0xffff_ffff), high)),
+            result(root),
+        ];
+        let found = |stmts: &[Stmt]| {
+            let blocks = [Block {
+                start: 0,
+                stmts: stmts.to_vec(),
+            }];
+            arguments(Isa::Mips32, Convention::O32, &blocks, &[], true)
+        };
+        assert_eq!(found(&stmts), BTreeMap::from([(8, Precision::Double)]));
+        // One of the words is a number too.
+        stmts.push(result(Expr::bin(BinOp::Add, first, Expr::number(1))));
+        assert_eq!(found(&stmts), BTreeMap::new());
     }
 }

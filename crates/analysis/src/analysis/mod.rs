@@ -20,6 +20,7 @@ pub mod go_types;
 pub(crate) mod import_arguments;
 mod indirect;
 pub mod indirect_result;
+pub use declared_result::returns_any_pointer;
 pub(crate) use indirect::constant_branch_targets;
 mod jump_table;
 pub mod layouts;

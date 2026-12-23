@@ -133,21 +133,9 @@ pub(in crate::render) fn expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
     } else {
         text
     };
-    // A float returned as raw bits, in an integer or a float register, comes back as them.
-    match &call.kind {
-        StmtKind::Call(Call {
-            target: Some(target),
-            through: None,
-            ..
-        }) => match ctx
-            .ir
-            .callee(*target)
-            .and_then(|callee| callee.float_bits.as_ref()?.result)
-        {
-            Some(precision) => super::super::expr::float_bits(text, precision).text,
-            None => text,
-        },
-        _ => text,
+    match super::returned_bits(call, ctx) {
+        Some(precision) => super::super::expr::float_bits(text, precision).text,
+        None => text,
     }
 }
 

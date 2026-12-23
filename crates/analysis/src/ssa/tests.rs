@@ -1780,6 +1780,30 @@ fn stored_bits_a_machine_instruction_loads_are_demanded() {
     assert_eq!([read(7), read(6), read(3)], [u64::MAX, u64::MAX, 0]);
 }
 
+/// A callee of Go's assembly reads its arguments off the stack, named or not.
+#[test]
+fn what_an_assembly_callee_finds_on_the_stack_is_demanded() {
+    for (convention, needed) in [
+        (vlk_types::types::Convention::GoAbi0, u64::MAX),
+        (vlk_types::types::Convention::GoAmd64, 0),
+    ] {
+        let ir = FunctionIr::single_block(
+            Isa::X86_64,
+            vec![
+                store(stack_at(-8), Expr::reg(7, 64), 8),
+                Call::to(0x2000, convention).with_args(Vec::new()).into(),
+                ret(Expr::number(0)),
+            ],
+        );
+        let demands = entry_demands(&ir, &[u64::MAX]).expect("demands");
+        assert_eq!(
+            demands.get(&7).copied().unwrap_or(0),
+            needed,
+            "{convention:?}"
+        );
+    }
+}
+
 /// The ABI extends a result to the whole register; a call whose result was cut to a word
 /// says nothing of the rest.
 #[test]
@@ -1787,11 +1811,11 @@ fn a_result_cut_to_a_word_is_not_taken_for_its_extension() {
     for (width, extended) in [(32, false), (64, true)] {
         let mut call = Call::to(0x2000, vlk_types::types::Convention::Lp64).with_args(vec![]);
         call.outputs = vec![vlk_ir::ir::CallOutput {
-            register: 10,
-            dest: RegRef::new(10, width),
+            register: 0,
+            dest: RegRef::new(0, width),
         }];
         let mut ir =
-            FunctionIr::single_block(Isa::RiscV64, vec![call.into(), ret(Expr::reg(10, 64))]);
+            FunctionIr::single_block(Isa::RiscV64, vec![call.into(), ret(Expr::reg(0, 64))]);
         ir.result_extensions.callees.insert(
             0x2000,
             vlk_types::types::Extension {

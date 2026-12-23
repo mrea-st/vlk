@@ -1548,8 +1548,20 @@ fn compute(
     let further = if runtime.is_none() && !image.go_code(addr) && !complete {
         super::variadic::further_arguments(
             image.isa,
-            (convention == vlk_types::types::Convention::AppleArm64)
-                .then(|| count(convention.arguments())),
+            (convention == vlk_types::types::Convention::AppleArm64).then(|| {
+                let registers = convention.arguments();
+                let stacked = !signature.stack.is_empty();
+                // Arguments on the stack give the signature every register before them.
+                let read = if stacked {
+                    registers
+                        .iter()
+                        .rposition(|register| signature.arguments.contains(*register))
+                        .map_or(0, |last| last + 1)
+                } else {
+                    count(registers)
+                };
+                (read, stacked)
+            }),
             convention,
             &blocks,
             &landing_pads,
@@ -1569,7 +1581,8 @@ fn compute(
         let read = signature
             .inputs
             .filter(|_| go_runtime.is_none())
-            .map(|inputs| inputs.intersection(signature.arguments));
+            .map(|inputs| inputs.intersection(signature.arguments))
+            .map(|read| read.difference(passed_unread(image, summaries, &signature, &blocks)));
         taken(
             program,
             addr,
@@ -1655,6 +1668,29 @@ fn compute(
             typing,
         }),
     )
+}
+
+/// The arguments that the function of `signature`, whose code is `blocks`, only passes on
+/// to functions that do not read them.
+fn passed_unread(
+    image: &Image,
+    summaries: crate::lift::Summaries<'_>,
+    signature: &signature::Signature,
+    blocks: &[Block],
+) -> Registers {
+    let unread = |register: u16, (block, position): (usize, usize)| {
+        let call = &blocks[block].stmts[position];
+        let through = matches!(&call.kind, StmtKind::Call(Call { through: Some(through), .. })
+            if vlk_ir::ir::visit::reads_register(through, register));
+        !through
+            && crate::lift::unread_arguments(image, summaries, call)
+                .any(|(_, passed, _)| passed == register)
+    };
+    let passed = signature.only_passed.iter();
+    passed
+        .filter(|(register, calls)| calls.iter().all(|call| unread(*register, *call)))
+        .map(|(register, _)| *register)
+        .collect()
 }
 
 /// How many places of each kind the code or the declaration of a function gives arguments.

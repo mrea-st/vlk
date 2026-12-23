@@ -1,7 +1,8 @@
 mod pe;
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use object::read::{
     File as ObjFile, Object, ObjectSection, ObjectSegment, ObjectSymbol, ObjectSymbolTable,
@@ -15,7 +16,7 @@ use super::relocate::{indirect, placed_at_load};
 pub(super) fn is_stub_section(name: &str) -> bool {
     matches!(
         name,
-        ".plt" | ".plt.sec" | ".plt.got" | ".iplt" | "__stubs" | ".glink"
+        ".plt" | ".plt.sec" | ".plt.got" | ".iplt" | ".glink" | "__stubs" | "__auth_stubs"
     )
 }
 
@@ -224,6 +225,160 @@ pub(super) fn stubs(file: &ObjFile) -> Vec<(u64, String)> {
     stubs
 }
 
+/// The sections of linkage stubs in `code` at `base`, by the names linkers give them: runs
+/// of stubs that jump through `slots`, with the code before them that binds a slot when
+/// its stub is first called. `table` is where i386 stubs count their slots from.
+pub(super) fn stub_runs(
+    architecture: object::Architecture,
+    code: &[u8],
+    base: u64,
+    slots: &BTreeSet<u64>,
+    table: Option<u64>,
+) -> Vec<(&'static str, Range<u64>)> {
+    const FILLER: u64 = 16;
+    // The places after the last stub are looked at too.
+    if base.checked_add(code.len() as u64 + 2 * FILLER).is_none() {
+        return Vec::new();
+    }
+    let found: Vec<(u64, u64)> = match architecture {
+        object::Architecture::I386 => return x86_stub_runs(code, base, false, slots, table),
+        object::Architecture::X86_64 => return x86_stub_runs(code, base, true, slots, table),
+        object::Architecture::Aarch64 => aarch64_slots(code, base),
+        object::Architecture::Arm => arm_slots(code, base),
+        object::Architecture::Riscv32 => riscv_slots(code, base, false),
+        object::Architecture::Riscv64 => riscv_slots(code, base, true),
+        _ => Vec::new(),
+    };
+    let word = |address: u64| {
+        let at = usize::try_from(address.checked_sub(base)?).ok()?;
+        super::discover::read_word(code, at)
+    };
+    let length = if architecture == object::Architecture::Arm {
+        12
+    } else {
+        16
+    };
+    let mut runs: Vec<Range<u64>> = Vec::new();
+    for (start, slot) in found {
+        if !slots.contains(&slot) {
+            continue;
+        }
+        let mut end = start + length;
+        // A trap or no-operation instructions fill a stub up.
+        while !end.is_multiple_of(FILLER)
+            && matches!(word(end), Some(0xd4d4_d4d4 | 0xd503_201f | 0x0000_0013))
+        {
+            end += 4;
+        }
+        match runs.last_mut() {
+            Some(run) if start <= run.end + FILLER => run.end = end,
+            _ => runs.push(start..end),
+        }
+    }
+    for run in &mut runs {
+        let binds = |word: u32| match architecture {
+            object::Architecture::Aarch64 => word == 0xa9bf_7bf0, // stp x16, x30, [sp, #-16]!
+            object::Architecture::Arm => word == 0xe52d_e004,     // push {lr}
+            _ => word & 0xfff == 0x397,                           // auipc t2
+        };
+        let before = (1..=9).map_while(|words| run.start.checked_sub(words * 4));
+        if let Some(start) = before.into_iter().find(|at| word(*at).is_some_and(binds)) {
+            let guard = start.wrapping_sub(4);
+            run.start = if word(guard) == Some(0xd503_245f) {
+                guard
+            } else {
+                start
+            };
+        }
+    }
+    runs.into_iter().map(|run| (".plt", run)).collect()
+}
+
+/// The section of the stub that `code` at `address` begins with, its length, and its slot
+/// unless it only leads to the code that binds one.
+fn x86_stub(
+    code: &[u8],
+    address: u64,
+    wide: bool,
+    table: Option<u64>,
+) -> Option<(&'static str, u64, Option<u64>)> {
+    let guarded = matches!(code, [0xf3, 0x0f, 0x1e, 0xfa | 0xfb, ..]);
+    let start = if guarded { 4 } else { 0 };
+    let bound = |code: &[u8]| usize::from(code.first() == Some(&0xf2));
+    let jump = code.get(start..)?;
+    if guarded && jump.first() == Some(&0x68) {
+        let after = jump.get(5..)?;
+        return (after.get(bound(after)) == Some(&0xe9)).then_some((".plt", 16, None));
+    }
+    let start = start + bound(jump);
+    let &[0xff, form @ (0x25 | 0xa3), a, b, c, d, ref after @ ..] = code.get(start..)? else {
+        return None;
+    };
+    let field = i32::from_le_bytes([a, b, c, d]);
+    let slot = match (form, wide) {
+        (0x25, true) => (address + start as u64 + 6).wrapping_add_signed(field.into()),
+        (0x25, false) => u64::from(field as u32),
+        (_, false) => u64::from((table? as u32).wrapping_add_signed(field)),
+        _ => return None,
+    };
+    match after {
+        _ if guarded => Some((".plt.sec", 16, Some(slot))),
+        [0x68, _, _, _, _, 0xe9, ..] => Some((".plt", 16, Some(slot))),
+        [0x66, 0x90, ..] => Some((".plt.got", 8, Some(slot))),
+        _ => None,
+    }
+}
+
+fn x86_stub_runs(
+    code: &[u8],
+    base: u64,
+    wide: bool,
+    slots: &BTreeSet<u64>,
+    table: Option<u64>,
+) -> Vec<(&'static str, Range<u64>)> {
+    let mut runs: Vec<(&'static str, Range<u64>)> = Vec::new();
+    let mut address = base.next_multiple_of(8);
+    while let Some(code) = code.get((address - base) as usize..)
+        && !code.is_empty()
+    {
+        let stub = x86_stub(code, address, wide, table).filter(|(_, length, slot)| {
+            address.is_multiple_of(*length) && slot.is_none_or(|slot| slots.contains(&slot))
+        });
+        let Some((name, length, _)) = stub else {
+            address += 8;
+            continue;
+        };
+        let end = address + length;
+        match runs.last_mut() {
+            Some((last, run)) if *last == name && run.end == address => run.end = end,
+            _ => runs.push((name, address..end)),
+        }
+        address = end;
+    }
+    // A function may end in a jump through a slot and the same padding as a short stub: one
+    // alone tells nothing unless other stubs come right before it.
+    let near = |run: &Range<u64>| {
+        runs.iter()
+            .any(|(_, other)| other.end <= run.start && run.start - other.end < 16)
+    };
+    let certain: Vec<bool> = runs
+        .iter()
+        .map(|(name, run)| *name != ".plt.got" || run.end - run.start > 8 || near(run))
+        .collect();
+    let mut certain = certain.into_iter();
+    runs.retain(|_| certain.next() == Some(true));
+    for (name, run) in &mut runs {
+        // push and jmp through the second and third entry of the table.
+        if *name == ".plt"
+            && let Some(start) = run.start.checked_sub(16).filter(|start| *start >= base)
+            && matches!(code[(start - base) as usize..], [0xff, 0x35 | 0xb3, ..])
+        {
+            run.start = start;
+        }
+    }
+    runs
+}
+
 /// `(stub address, imported name)` for each call stub the linker puts among
 /// the code: it loads a slot's address into r11, absolute or from r30,
 /// which holds the address of the global offset table, or of the middle
@@ -232,10 +387,13 @@ fn powerpc_stubs(file: &ObjFile, slots: &FxHashMap<u64, String>) -> Vec<(u64, St
     const LOAD: u32 = 0x816b_0000;
     const TAIL: [u32; 2] = [0x7d69_03a6, 0x4e80_0420];
     let section = |name| file.section_by_name(name).map(|section| section.address());
-    let bases: Vec<u64> = [section(".got"), section(".got2").map(|got2| got2 + 0x8000)]
-        .into_iter()
-        .flatten()
-        .collect();
+    let bases: Vec<u64> = [
+        section(".got"),
+        section(".got2").map(|got2| got2.wrapping_add(0x8000)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     let mut stubs = Vec::new();
     for section in file.sections() {
         if section.kind() != object::SectionKind::Text {
@@ -293,7 +451,7 @@ fn powerpc64_stubs(file: &ObjFile, slots: &FxHashMap<u64, String>) -> Vec<(u64, 
         .map(|symbol| symbol.address())
         .or_else(|| {
             file.section_by_name(".got")
-                .map(|section| section.address() + 0x8000)
+                .map(|section| section.address().wrapping_add(0x8000))
         })
     else {
         return Vec::new();
@@ -666,6 +824,21 @@ mod tests {
             .unwrap();
         bytes[at + 4] = 0;
         assert_eq!(stubs(&bytes), expected);
+    }
+
+    #[test]
+    fn code_at_the_last_addresses_holds_no_stubs() {
+        for architecture in [
+            object::Architecture::X86_64,
+            object::Architecture::I386,
+            object::Architecture::Aarch64,
+        ] {
+            // jmp [rip - 6], whose slot is the stub itself.
+            let code = [0xff, 0x25, 0xfa, 0xff, 0xff, 0xff, 0x66, 0x90];
+            let base = u64::MAX - 7;
+            let slots = [base].into();
+            assert!(super::stub_runs(architecture, &code, base, &slots, None).is_empty());
+        }
     }
 
     #[test]

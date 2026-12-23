@@ -91,6 +91,8 @@ pub(crate) enum Form {
     Number,
     /// A literal of a negative number.
     Negative,
+    /// The address of data or of a local.
+    Address,
     /// The memory at an address, given as the operand of a cast to a pointer.
     Memory(String),
     /// A cast of an integer to `bits` bits.
@@ -102,6 +104,9 @@ pub(crate) enum Form {
         operator: &'static str,
         sides: Rc<(Printed, Printed)>,
     },
+    /// A pointer converted to another or to an integer as wide, which keeps its bits:
+    /// converted once more, it is converted from the start.
+    Converted(Rc<Printed>),
 }
 
 /// The C type of a printed expression: an integer's is its `ty`.
@@ -248,6 +253,11 @@ impl Printed {
         matches!(self.form, Form::Number | Form::Negative)
     }
 
+    /// Whether the value is the same wherever the function computes it.
+    pub(crate) fn is_constant(&self) -> bool {
+        self.is_literal() || matches!(self.form, Form::Address)
+    }
+
     pub(crate) fn is_pointer(&self) -> bool {
         matches!(self.kind, ValueKind::Pointer(_))
     }
@@ -258,22 +268,43 @@ impl Printed {
         if let ValueKind::Float(precision) = self.kind {
             crate::render::expr::float_bits(self.text, precision)
         } else if self.is_pointer() {
-            Printed::new(
-                format!("(uintptr_t){}", self.within(12, false).text),
-                Int::U64,
-                self.exact,
-                12,
-            )
+            let exact = self.exact;
+            let pointer = self.unconverted();
+            Printed {
+                form: Form::Converted(Rc::new(pointer.clone())),
+                ..Printed::new(
+                    format!("(uintptr_t){}", pointer.within(12, false).text),
+                    Int::U64,
+                    exact,
+                    12,
+                )
+            }
         } else {
             self
         }
     }
 
+    /// The pointer that conversions which keep its bits made the value from, or the value.
+    pub(crate) fn unconverted(self) -> Printed {
+        match self.form {
+            Form::Converted(pointer) => pointer.as_ref().clone(),
+            _ => self,
+        }
+    }
+
     /// The value where C takes a pointer to `target`: only pointers convert without a cast.
     pub(crate) fn converted_to(self, target: &CType) -> Printed {
+        let untyped = target.unqualified() == CType::Void;
+        let taken = |pointer: &Printed| match &pointer.kind {
+            ValueKind::Pointer(Some(source)) => source.points_as(target),
+            ValueKind::Pointer(None) => untyped,
+            _ => false,
+        };
         match &self.kind {
-            ValueKind::Pointer(Some(source)) if source.points_as(target) => self,
-            ValueKind::Pointer(None) if target.unqualified() == CType::Void => self,
+            ValueKind::Pointer(_) if untyped && taken(&self.clone().unconverted()) => {
+                self.unconverted()
+            }
+            ValueKind::Pointer(_) if taken(&self) => self,
             ValueKind::Pointer(_) => self.pointing(target),
             _ => self
                 .address_integer()
@@ -302,19 +333,44 @@ impl Printed {
 
     /// The value cast to a pointer to `target`.
     pub(crate) fn pointing(self, target: &CType) -> Printed {
+        let converted = matches!(self.form, Form::Converted(_));
+        let operand = self.unconverted();
+        if converted
+            && let ValueKind::Pointer(Some(source)) = &operand.kind
+            && source.unqualified() == target.unqualified()
+            && source.points_as(target)
+        {
+            return operand;
+        }
         let text = format!(
             "({}){}",
             CType::pointer_to(target.clone()),
-            self.within(12, false).text
+            operand.within(12, false).text
         );
-        Printed::pointer(text, 12, Some(target.clone()))
+        let form = if operand.is_pointer() {
+            Form::Converted(Rc::new(operand))
+        } else {
+            Form::Plain
+        };
+        Printed {
+            form,
+            ..Printed::pointer(text, 12, Some(target.clone()))
+        }
     }
 
     pub(crate) fn within(&self, parent: u8, right: bool) -> Printed {
         let binds = (self.precedence > parent || (self.precedence == parent && !right))
             && !(parent == 9 && self.precedence == 10)
             && !(matches!(parent, 4..=8) && matches!(self.precedence, 7 | 8));
-        if binds {
+        if parent == 12
+            && let Some(object) = crate::render::naming::object(&self.text)
+        {
+            Printed {
+                text: format!("&{object}"),
+                precedence: 12,
+                ..self.clone()
+            }
+        } else if binds {
             self.clone()
         } else {
             Printed {
@@ -346,7 +402,7 @@ impl Printed {
         let operand = if bits < 64 || matches!(self.kind, ValueKind::Float(_)) {
             self.address_integer()
         } else {
-            self
+            self.unconverted()
         };
         let mut printed = Printed::new(
             format!(

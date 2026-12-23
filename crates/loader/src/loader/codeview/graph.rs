@@ -66,8 +66,8 @@ pub fn read(types: &Types) -> TypeGraph {
                 let complete = types.complete(index);
                 let fields = complete
                     .and_then(|complete| types.tagged(complete))
-                    .and_then(|complete| types.fields(&complete));
-                for field in fields.unwrap_or_default() {
+                    .and_then(|complete| types.contents(&complete));
+                for field in fields.map_or_else(Vec::new, |contents| contents.fields) {
                     described.references.push(source(field.ty));
                     described.members.push((field.name, source(field.ty)));
                 }

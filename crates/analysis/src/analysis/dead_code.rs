@@ -19,13 +19,33 @@ pub(super) fn drop_unreached(
     });
 }
 
-/// A landing pad no path reached to begin with stays.
-pub(super) fn drop_folded_away(ir: &mut FunctionIr, before: &Cfg) {
+/// Whether blocks went that nothing leads to since branches were decided. A landing pad no
+/// path reached to begin with stays, and what a case that a switch does not show may lead to.
+pub(super) fn drop_folded_away(ir: &mut FunctionIr, before: &Cfg) -> bool {
     let now = Cfg::of(ir);
-    if now.reached_within().is_some() {
-        ir.blocks
-            .retain(|block| now.reaches(block.start) || !before.reaches(block.start));
+    let open = |block: usize| {
+        matches!(
+            ir.blocks[block].stmts.last(),
+            Some(Stmt {
+                kind: StmtKind::Switch { open: true, .. },
+                ..
+            })
+        )
+    };
+    let reached = now.order();
+    if reached.iter().any(|at| now.leaves(*at) && !open(*at)) {
+        return false;
     }
+    let place = |start: u64| before.index.get(&start).copied();
+    let switches = reached.iter().filter(|at| open(**at));
+    let cases = before.after(switches.filter_map(|at| place(ir.blocks[*at].start)));
+    let blocks = ir.blocks.len();
+    ir.blocks.retain(|block| {
+        now.reaches(block.start)
+            || !before.reaches(block.start)
+            || place(block.start).is_some_and(|at| cases[at])
+    });
+    ir.blocks.len() != blocks
 }
 
 /// Removes assignments nothing reads whose loads only read memory the program does not

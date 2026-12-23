@@ -8311,6 +8311,12 @@ fn a_store_may_go_where_no_address_handed_out_is_used_after_it() {
         checked(vec![escape()], read, 0),
         Verdict::Unchecked("a removed store is read")
     );
+    // Read by the function itself after a callee may have.
+    let read = vec![call(), assign(0, frame_load(8))];
+    assert_eq!(
+        checked(vec![escape()], read, 8),
+        Verdict::Unchecked("a removed store is read")
+    );
 }
 
 #[test]

@@ -170,7 +170,7 @@ pub(super) fn drop_unused_constants(body: &mut Body, names: impl Iterator<Item =
     let assigned = |line: &Line| match &line.code {
         Code::Assignment(assignment, comment)
             if assignment.operator.is_none()
-                && assignment.value.is_literal()
+                && assignment.value.is_constant()
                 && comment.is_empty()
                 && names.contains(&assignment.target) =>
         {

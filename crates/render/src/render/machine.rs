@@ -533,6 +533,15 @@ fn atomic_address(address: &Expr, width: u8, ctx: &Ctx<'_>) -> String {
         } else {
             format!("({ty} *)&{}", member.text)
         }
+    } else if width <= 8
+        && crate::render::naming::pointer_target(address, ctx).is_none()
+        && let Some(datum) = crate::render::naming::global_pointer(
+            address,
+            crate::render::globals::View::Unsigned(width),
+            ctx,
+        )
+    {
+        datum
     } else {
         super::expr::pointer_cast(ty, address, ctx)
     }
@@ -658,8 +667,7 @@ fn render_atomic(
                 "max"
             };
             assign(format!(
-                "__atomic_fetch_{name}({}, {}, {order})",
-                super::expr::pointer_cast(ty, &inputs[0], ctx),
+                "__atomic_fetch_{name}({ptr}, {}, {order})",
                 operand(1)
             ))
         }

@@ -77,6 +77,28 @@ impl<'a> Msf<'a> {
         self.prefix(index, size)
     }
 
+    /// The stream that the information stream lists by `name`.
+    pub fn named_stream(&self, name: &std::ffi::CStr) -> Option<Vec<u8>> {
+        let identity = self.stream(1)?;
+        let mut reader = Reader(identity.get(28..)?);
+        let length = reader.u32()? as usize;
+        let names = reader.take(length)?;
+        let (count, _) = (reader.u32()?, reader.u32()?);
+        // Which places of the table are used, and which were.
+        for _ in 0..2 {
+            let words = reader.u32()? as usize;
+            reader.take(words.checked_mul(4)?)?;
+        }
+        for _ in 0..count {
+            let (at, stream) = (reader.u32()? as usize, reader.u32()?);
+            let names = names.get(at..).unwrap_or_default();
+            if names.starts_with(name.to_bytes_with_nul()) {
+                return self.stream(stream as usize);
+            }
+        }
+        None
+    }
+
     fn prefix(&self, index: usize, size: usize) -> Option<Vec<u8>> {
         if self.sizes.get(index).is_none_or(|length| size > *length) {
             return None;

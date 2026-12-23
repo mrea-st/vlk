@@ -816,17 +816,24 @@ pub(crate) fn apply_pointer_return_with(
     }
 }
 
-pub(crate) fn apply_void_return(ir: &mut FunctionIr) {
+/// Types as `void` the result of a function that returns none; one that `never_returns`
+/// has no caller that reads a result.
+pub(crate) fn apply_void_return(ir: &mut FunctionIr, never_returns: bool) {
     use vlk_ir::ir::{Expr, StmtKind};
+    let returns = |stmt: &vlk_ir::ir::Stmt| matches!(stmt.kind, StmtKind::Ret { .. });
+    if !ir.blocks.iter().flat_map(|block| &block.stmts).any(returns) {
+        if never_returns {
+            ir.ret_type = CType::Void;
+        }
+        return;
+    }
     let mut written = false;
     let mut side_effect = false;
     let mut used_elsewhere = false;
-    let mut saw_ret = false;
     for block in &ir.blocks {
         for stmt in &block.stmts {
             match &stmt.kind {
                 StmtKind::Ret { value, .. } => {
-                    saw_ret = true;
                     // Only a bare return of the register is allowed; returning
                     // anything else, a value folded into the return included,
                     // means the function produces a value.
@@ -848,8 +855,7 @@ pub(crate) fn apply_void_return(ir: &mut FunctionIr) {
         }
     }
     let carries_argument = ir.convention.arguments().contains(&arch::RETURN);
-    if !saw_ret
-        || written
+    if written
         || (carries_argument
             && (super::signature::results_take_first_arguments(ir.convention) || !side_effect))
         || used_elsewhere

@@ -11,6 +11,8 @@ use super::frame::{FrameAddresses, kept_frame, switched_frame, unwound_frame_add
 use super::walk::{Graph, Outside, Walk, Way, walk};
 use super::{Application, Assumption};
 
+/// Why a removed store that only an address handed out may reach is not let go.
+pub(super) const REACHED: &str = "a removed store may be read through an address of the frame";
 const PASSED: &str = "a removed store is followed by a call of unknown arguments";
 
 /// The frame bases before each statement, and the frame bytes each statement loads
@@ -806,6 +808,7 @@ fn dead(
             return Err(reason);
         }
     }
+    let mut reached = false;
     for &(block, position) in removed {
         // The stack pointer's moves were dealt with together.
         if moves(&blocks[block].stmts[position]) || unspecified.contains(&(block, position)) {
@@ -856,6 +859,7 @@ fn dead(
             absent: &absent,
             slot: (start, *width),
             passed_on: false,
+            reached: false,
             unnamed: &mut |call| {
                 let assumed = unpassed(application, &frame, graph, (block, position), call);
                 trusted.insert(assumed.ok_or(PASSED)?);
@@ -863,11 +867,12 @@ fn dead(
             },
         };
         walk(&mut forgotten, graph, (block, position + 1), addressed)?;
+        reached |= forgotten.reached;
         if forgotten.passed_on {
             trusted.insert(Assumption::UnaddressedArguments);
         }
     }
-    Ok(trusted)
+    if reached { Err(REACHED) } else { Ok(trusted) }
 }
 
 /// That no way reads a slot of the frame before it is written again or the function returns.
@@ -880,6 +885,8 @@ struct Forgotten<'a> {
     slot: (i64, u8),
     /// Whether the slot was taken to be of the stack arguments of a call.
     passed_on: bool,
+    /// Whether an address handed out may reach the slot while it is still to be read.
+    reached: bool,
     /// Whether to go past a call whose arguments are not all known.
     unnamed: &'a mut dyn FnMut((usize, usize)) -> Result<(), &'static str>,
 }
@@ -912,10 +919,11 @@ impl Walk for Forgotten<'_> {
             return Err("a removed store is read");
         }
         if *addressed && frame.reached[at.0][at.1] {
-            if !frame.passed_on(stmt, at, start, width) {
-                return Err("a removed store may be read through an address of the frame");
+            if frame.passed_on(stmt, at, start, width) {
+                self.passed_on = true;
+            } else {
+                self.reached = true;
             }
-            self.passed_on = true;
             *addressed = false;
         }
         if let StmtKind::Store {
@@ -1093,9 +1101,13 @@ fn forgets(
         absent: &BTreeSet::new(),
         slot,
         passed_on: false,
+        reached: false,
         unnamed: &mut |_| Err(PASSED),
     };
     walk(&mut forgotten, graph, from, addressed && frame.escaped).ok()?;
+    if forgotten.reached {
+        return None;
+    }
     let passed_on = forgotten.passed_on;
     Some(passed_on.then_some(Assumption::UnaddressedArguments))
 }

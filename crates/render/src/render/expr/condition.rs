@@ -82,11 +82,8 @@ pub(crate) fn condition(cond: Cond, width: u8, lhs: &Expr, rhs: &Expr, ctx: &Ctx
     if matches!(cond, Cond::Eq | Cond::Ne)
         && let Expr::Const(address, _) = rhs
         && ctx.symbols.go_types.contains(address)
-        && let Some(name) = crate::render::naming::global_pointer(
-            rhs,
-            crate::render::globals::View::Unsigned(1),
-            ctx,
-        )
+        && let Some(name) =
+            crate::render::naming::global_pointer(rhs, crate::render::globals::View::Address, ctx)
     {
         b = Printed::new(format!("(uintptr_t){name}"), Int::U64, ALL, 13);
     }

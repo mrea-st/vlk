@@ -123,8 +123,9 @@ pub struct Summary {
 }
 
 impl Summary {
-    /// The summary of `ir`, whose nodes name it as function 0.
-    pub fn of(ir: &FunctionIr, data_ranges: &[(u64, u64)]) -> Self {
+    /// The summary of `ir`, whose nodes name it as function 0. What it returns has a type of
+    /// its own at each call where it `returns_any` pointer.
+    pub fn of(ir: &FunctionIr, data_ranges: &[(u64, u64)], returns_any: bool) -> Self {
         let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
         let bits = pointer * 8;
         let settings = Settings::of(ir);
@@ -222,7 +223,7 @@ impl Summary {
                 seed(Node::Slot(0, *slot), name, &mut edges);
             }
         }
-        let returns_pointer = ir.ret_type.is_pointer();
+        let returns_pointer = ir.ret_type.is_pointer() && !returns_any;
         let returns_node = returns_pointer
             && ir.blocks.iter().flat_map(|block| &block.stmts).all(
                 |stmt| !matches!(&stmt.kind, StmtKind::Ret { value, .. } if node(value).is_none()),

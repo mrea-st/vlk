@@ -19,13 +19,9 @@ enum Place {
     Slot(i64, u8),
 }
 
-/// The constants and frame addresses that registers and frame slots hold.
+/// The constants and frame addresses that registers and frame slots hold. A register loaded
+/// from a slot that is not known whole holds the load, as long as the slot keeps its bytes.
 type Held = FxHashMap<Place, Expr>;
-
-/// Whether `place` holds bytes of the frame from `from` up to `end`.
-fn overlaps(place: Place, from: i64, end: i64) -> bool {
-    matches!(place, Place::Slot(start, width) if start < end && start + i64::from(width) > from)
-}
 
 /// What the slot holds, where that is known whole or made of constants.
 fn read(held: &Held, offset: i64, width: u8, big_endian: bool) -> Option<Expr> {
@@ -54,6 +50,7 @@ fn value(held: &Held, expr: &Expr, frame: Frame) -> Option<Expr> {
     match expr {
         Expr::Const(..) => Some(expr.clone()),
         Expr::Reg { index, width } => match held.get(&Place::Register(*index))? {
+            Expr::Load { .. } => None,
             constant @ Expr::Const(..) => Some(constant.clone().low(*width)),
             address => (*width >= frame.address).then(|| address.clone()),
         },
@@ -84,13 +81,44 @@ fn value(held: &Held, expr: &Expr, frame: Frame) -> Option<Expr> {
     }
 }
 
+/// The bytes of the frame that `expr` was loaded from and that are still there.
+fn loaded(held: &Held, expr: &Expr, frame: Frame) -> Option<(i64, u8)> {
+    let (load, bits) = match expr {
+        Expr::Reg { index, width } => (held.get(&Place::Register(*index))?, *width),
+        load => (load, 64),
+    };
+    let Expr::Load {
+        addr,
+        width,
+        signed: false,
+    } = load
+    else {
+        return None;
+    };
+    let from = slot(&value(held, addr, frame)?, frame.sp)?;
+    (bits >= 8 * *width).then_some((from, *width))
+}
+
+/// Forgets the slots whose bytes `kept` does not name, and what was loaded from them.
+fn keep_slots(held: &mut Held, sp: u16, kept: impl Fn(i64, i64) -> bool) {
+    held.retain(|place, value| {
+        let bytes = match (place, value) {
+            (Place::Slot(start, width), _) => Some((*start, *width)),
+            (Place::Register(_), Expr::Load { addr, width, .. }) => {
+                slot(addr, sp).map(|start| (start, *width))
+            }
+            _ => None,
+        };
+        bytes.is_none_or(|(start, width)| kept(start, start + i64::from(width)))
+    });
+}
+
 /// Forgets every slot outside the `protected` ranges.
-fn forget(held: &mut Held, protected: &[(i64, i64)]) {
-    held.retain(|place, _| match place {
-        Place::Register(_) => true,
-        Place::Slot(start, width) => protected
+fn forget(held: &mut Held, sp: u16, protected: &[(i64, i64)]) {
+    keep_slots(held, sp, |start, end| {
+        protected
             .iter()
-            .any(|(from, end)| start >= from && start + i64::from(*width) <= *end),
+            .any(|(from, to)| start >= *from && end <= *to)
     });
 }
 
@@ -145,10 +173,13 @@ impl Search<'_> {
             StmtKind::Assign {
                 dest, value: new, ..
             } => {
-                let new = known(held, new).and_then(|new| match new {
-                    Expr::Const(..) => Some(new.low(dest.width)),
-                    new => (dest.width >= self.frame().address).then_some(new),
-                });
+                let new = match known(held, new) {
+                    Some(new @ Expr::Const(..)) => Some(new.low(dest.width)),
+                    Some(new) => (dest.width >= self.frame().address).then_some(new),
+                    None => loaded(held, new, self.frame())
+                        .filter(|(_, width)| dest.width >= 8 * width)
+                        .map(|(from, width)| Expr::load(address(self.sp, from), width)),
+                };
                 match new {
                     Some(new) => held.insert(Place::Register(dest.index), new),
                     None => held.remove(&Place::Register(dest.index)),
@@ -162,34 +193,29 @@ impl Search<'_> {
             } => {
                 let Some(at) = known(held, addr).and_then(|at| slot(&at, self.sp)) else {
                     if let Some(protected) = protected {
-                        forget(held, protected);
+                        forget(held, self.sp, protected);
                     }
                     return;
                 };
                 let end = i64::from(*width);
                 // A copy of memory that is known in part, as a list with
                 // padding is, leaves the same parts known.
-                let copied: Vec<(Place, Expr)> = match new {
-                    Expr::Load {
-                        addr, width: read, ..
-                    } if read == width => known(held, addr)
-                        .and_then(|from| slot(&from, self.sp))
-                        .into_iter()
-                        .flat_map(|from| {
-                            held.iter().filter_map(move |(place, value)| match place {
-                                Place::Slot(start, size)
-                                    if *start >= from && start + i64::from(*size) <= from + end =>
-                                {
-                                    Some((Place::Slot(at + start - from, *size), value.clone()))
-                                }
-                                _ => None,
-                            })
+                let copied: Vec<(Place, Expr)> = loaded(held, new, self.frame())
+                    .filter(|(_, read)| read == width)
+                    .into_iter()
+                    .flat_map(|(from, _)| {
+                        held.iter().filter_map(move |(place, value)| match place {
+                            Place::Slot(start, size)
+                                if *start >= from && start + i64::from(*size) <= from + end =>
+                            {
+                                Some((Place::Slot(at + start - from, *size), value.clone()))
+                            }
+                            _ => None,
                         })
-                        .collect(),
-                    _ => Vec::new(),
-                };
+                    })
+                    .collect();
                 let new = known(held, new);
-                held.retain(|place, _| !overlaps(*place, at, at + end));
+                keep_slots(held, self.sp, |start, last| last <= at || start >= at + end);
                 if new.is_none() {
                     held.extend(copied);
                 }
@@ -203,7 +229,7 @@ impl Search<'_> {
             }
             StmtKind::Call(_) | StmtKind::Machine { .. } => {
                 if let Some(protected) = protected {
-                    forget(held, protected);
+                    forget(held, self.sp, protected);
                 }
                 // The callee takes arguments from a list it gets the
                 // address of.
@@ -211,7 +237,7 @@ impl Search<'_> {
                     && let Some((_, Some(at))) = self.argument(held, stmt)
                 {
                     let end = at + self.layout.list.descriptor().size;
-                    held.retain(|place, _| !overlaps(*place, at, end));
+                    keep_slots(held, self.sp, |start, last| last <= at || start >= end);
                 }
                 vlk_ir::ir::visit::for_each_write(stmt, |register| {
                     held.remove(&Place::Register(register));

@@ -21,6 +21,8 @@ pub struct Signature {
     /// Those of them that only a return reads: the function may return an argument as it
     /// got it, or nothing.
     pub(super) only_returned: vlk_types::types::Registers,
+    /// Those that only calls read, with the block and the statement of each.
+    pub(super) only_passed: Vec<(u16, Vec<(usize, usize)>)>,
     pub ret: CType,
     pub accesses: Vec<Access>,
     /// Argument registers a signed comparison reads: the parameter is signed.
@@ -920,9 +922,17 @@ fn recover_in(
     let returns = |(block, position): &(usize, usize)| {
         matches!(&blocks[*block].stmts[*position].kind, StmtKind::Ret { .. })
     };
+    let calls = |(block, position): &(usize, usize)| {
+        matches!(&blocks[*block].stmts[*position].kind, StmtKind::Call(_))
+    };
     Signature {
         params,
         inputs: known_inputs.then_some(incoming),
+        only_passed: read_at
+            .iter()
+            .filter(|(_, places)| places.iter().all(calls))
+            .map(|(register, places)| (*register, places.clone()))
+            .collect(),
         only_returned: read_at
             .iter()
             .filter(|(_, places)| places.iter().all(returns))

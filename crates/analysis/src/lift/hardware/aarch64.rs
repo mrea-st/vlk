@@ -1103,7 +1103,9 @@ fn conversions_of_halves_match_the_processor() {
         &[0x1ed8_f420],              // fcvtzs w0, h1, #3
         &[0x1ee1_2040, 0x1a9f_97e0], // fcmp h2, h1; cset w0, hi
         &[0x1ee0_2028, 0x1a9f_57e0], // fcmp h1, #0.0; cset w0, mi
-        &[0x1ee2_1425, 0x1a9f_97e0], // fccmp h1, h2, #5, ne; cset w0, hi
+        // fcmp h2, h1; fccmp h1, h2, #5, ne; cset w0, hi
+        &[0x1ee1_2040, 0x1ee2_1425, 0x1a9f_97e0],
+        &[0x1ee1_2040, 0x1ee2_1c20], // fcmp h2, h1; fcsel h0, h1, h2, ne
     ] {
         let ir = lift_words(&[words, &[RET]].concat()).expect("lifts");
         assert!(unsupported(&ir).is_none(), "{words:08x?}: {}", ir.render());
@@ -1199,7 +1201,6 @@ fn float_forms_match_the_processor() {
         0x1fc2_8c20, // fmsub h0, h1, h2, h3
         0x1fe2_0c20, // fnmadd h0, h1, h2, h3
         0x1fe2_8c20, // fnmsub h0, h1, h2, h3
-        0x1ee2_1c20, // fcsel h0, h1, h2, ne
         0x7ec2_1420, // fabd h0, h1, h2
         0x5e42_2420, // fcmeq h0, h1, h2
         0x7ec2_2c20, // facgt h0, h1, h2
@@ -1325,7 +1326,6 @@ fn float_forms_match_the_processor() {
                 );
                 let mut state = [0; 46];
                 state[1] = a;
-                state[NZCV] = (index as u64 & 15) << 28;
                 state[VECTORS..VECTORS + 8].copy_from_slice(&[c, d, a, c, b, d, d, a]);
                 let registers = registers(&state);
                 assert!(page.run(&[word], &mut state), "{word:08x}");

@@ -138,6 +138,7 @@ fn compact_cpp_tables_say_what_the_others_do() {
         // Each table fits where the longer one was.
         let tried = base + u64::from(word(&header, 16));
         let mut blocks = number(tables.tries.len() as u32);
+        let (mut caught, mut typed) = (0, 0);
         for (row, block) in tables.tries.iter().enumerate() {
             let row = image.read_vaddr(tried + 20 * row as u64, 20).unwrap();
             let at = word(row, 16);
@@ -146,11 +147,16 @@ fn compact_cpp_tables_say_what_the_others_do() {
             }
             blocks.extend(at.to_le_bytes());
             let mut handlers = number(block.catches.len() as u32);
+            caught = base + u64::from(at) + handlers.len() as u64;
             for catch in &block.catches {
                 // The flags, the type and one place to go on at.
-                handlers.push(0x13);
+                let named = catch.descriptor != 0;
+                handlers.push(0x11 | u8::from(named) << 1);
                 handlers.extend(number(catch.flags));
-                handlers.extend(catch.descriptor.to_le_bytes());
+                if named {
+                    typed = base + u64::from(at) + handlers.len() as u64;
+                    handlers.extend(catch.descriptor.to_le_bytes());
+                }
                 handlers.extend(((catch.address - base) as u32).to_le_bytes());
                 handlers.extend(number(0x90));
             }
@@ -179,7 +185,11 @@ fn compact_cpp_tables_say_what_the_others_do() {
             write(&mut image, base + u64::from(parts), &table);
             at = parts;
         }
-        let mut record = vec![0x10 | u8::from(in_parts) << 1];
+        // The number of states, for which the shorter record leaves room.
+        let unwound = handler.data + 16;
+        write(&mut image, unwound, &number(word(&header, 4)));
+        let mut record = vec![0x18 | u8::from(in_parts) << 1];
+        record.extend(((unwound - base) as u32).to_le_bytes());
         record.extend(word(&header, 16).to_le_bytes());
         record.extend(at.to_le_bytes());
         write(&mut image, handler.data, &record);
@@ -206,6 +216,35 @@ fn compact_cpp_tables_say_what_the_others_do() {
         };
         assert!(!ranges(&handler.regions).is_empty());
         assert_eq!(ranges(&found.regions), ranges(&handler.regions));
+        assert!(found.decoded);
+
+        // Damage to any of the tables leaves all of them unread.
+        assert!(caught != 0 && typed != 0);
+        let states = base + u64::from(word(&header, 24));
+        let past = (image.bytes.len() as u32 + 0x100_0000).to_le_bytes();
+        for (what, at, bytes) in [
+            ("flags", handler.data, &[0x98][..]),
+            ("place of the tries", handler.data + 5, &past[..]),
+            ("place of the states", handler.data + 9, &past[..]),
+            ("fewer states", unwound, &[0][..]),
+            ("more ranges", states, &[0xfe][..]),
+            ("more tries", tried, &[0xfe][..]),
+            ("fields of a handler", caught, &[0x53][..]),
+            ("type of a handler", typed, &past[..]),
+        ] {
+            let undamaged = image.read_vaddr(at, bytes.len() as u64).unwrap().to_vec();
+            write(&mut image, at, bytes);
+            let found = read(&image, &unwind::frames(&image), &mut Rows::of(&image));
+            let found = found
+                .into_iter()
+                .find(|found| found.function == function)
+                .unwrap();
+            assert!(
+                !found.decoded && found.catches.is_empty() && found.regions.is_empty(),
+                "{what}"
+            );
+            write(&mut image, at, &undamaged);
+        }
     }
 }
 

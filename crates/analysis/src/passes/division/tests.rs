@@ -1298,3 +1298,24 @@ fn a_long_chain_of_joins_is_read_once() {
     recover_divisions(&mut ir);
     assert_eq!(ir.render().matches("/ #0x3").count(), 300);
 }
+
+#[test]
+fn a_quotient_is_returned_extended_where_the_convention_extends_results() {
+    let product = by(BinOp::Mul, extended(Expr::reg(0, 32), 32), 0x5555_5556);
+    let quotient = op(
+        BinOp::Add,
+        extended(Expr::reg(2, 32), 32),
+        by(BinOp::Shr, Expr::reg(1, 64), 63),
+    );
+    let stmts = vec![
+        assign(1, 64, product),
+        assign(2, 32, by(BinOp::Shr, Expr::reg(1, 64), 32)),
+        Stmt::ret(quotient),
+    ];
+    for isa in [Isa::Mips64, Isa::RiscV64, Isa::PowerPc64] {
+        let mut ir = FunctionIr::single_block(isa, stmts.clone());
+        ir.ret_type = vlk_types::types::CType::int(4, true);
+        let after = recovered(&ir, dividends(32, 3));
+        assert_eq!(divisors(&after), [(BinOp::DivS, 3)], "{}", after.render());
+    }
+}

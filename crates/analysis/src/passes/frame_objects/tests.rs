@@ -155,6 +155,33 @@ fn an_index_from_a_base_beside_an_array_is_in_the_object_of_the_array() {
     }
 }
 
+/// A scalar passed by address at `sp - 52` lies between the array at `sp - 48` and the
+/// base its index is added to.
+#[test]
+fn an_index_counted_from_below_a_scalar_is_in_the_object_of_the_array() {
+    let call = |argument| Stmt {
+        at: Some(0x200),
+        kind: StmtKind::Call(Call {
+            target: Some(0x100),
+            args: Some(vec![argument]),
+            ..Call::new(
+                vlk_types::types::CallKind::Invoke,
+                vlk_types::types::Convention::Aapcs64,
+            )
+        }),
+    };
+    let stmts = vec![
+        call(slot(-48)),
+        call(slot(-52)),
+        call(Expr::bin(BinOp::Add, slot(-56), Expr::reg(1, 64))),
+        Stmt::ret(Expr::number(0)),
+    ];
+    let ir = FunctionIr::single_block(Isa::AArch64, stmts);
+    let layout = layout(&ir, displacements(&ir), &|_| None);
+    let object = |slot| *layout.enclosing.get(&slot).unwrap_or(&slot);
+    assert_eq!(object(-56), object(-48), "{:?}", layout.objects);
+}
+
 #[test]
 fn a_pointer_takes_the_bytes_of_the_targets_addresses() {
     use vlk_types::types::CType;
@@ -328,7 +355,7 @@ fn an_address_a_pointer_is_compared_with_ends_the_object_the_pointer_is_in() {
             block(0x20, vec![call(slot(-16)), Stmt::ret(Expr::number(0))]),
         ];
         let layout = layout(&ir, displacements(&ir), &|_| None);
-        let ends = super::write_ends(&mut ir, &layout, &Default::default());
+        let ends = super::write_ends(&mut ir, &layout, &[]);
         let expected = super::End {
             slot: -32,
             start: -32,

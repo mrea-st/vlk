@@ -73,17 +73,28 @@ fn eh_frame_and_bases(image: &Image) -> Option<(EhFrame<Slice<'_>>, BaseAddresse
     Some((eh_frame, bases))
 }
 
-/// The frame descriptions of a table, as far as it can be read.
+/// The frame descriptions of a table, as far as it can be read. Each runs the program of
+/// the common entry it names again, whose bytes `left` pays for.
 fn descriptions<'table, 'data: 'table, S: UnwindSection<Slice<'data>>>(
     section: &'table S,
     bases: &'table BaseAddresses,
+    left: &'table mut lsda::Rows,
 ) -> impl Iterator<Item = FrameDescriptionEntry<Slice<'data>>> {
     let mut entries = section.entries(bases);
+    let mut common = rustc_hash::FxHashMap::default();
     std::iter::from_fn(move || {
         loop {
-            if let CieOrFde::Fde(partial) = entries.next().ok()??
-                && let Ok(fde) = partial.parse(S::cie_from_offset)
-            {
+            let CieOrFde::Fde(partial) = entries.next().ok()?? else {
+                continue;
+            };
+            let parsed = partial.parse(|section, bases, offset| {
+                common
+                    .entry(gimli::UnwindOffset::into(offset))
+                    .or_insert_with(|| section.cie_from_offset(bases, offset))
+                    .clone()
+            });
+            if let Ok(fde) = parsed {
+                left.take(fde.cie().entry_len())?;
                 return Some(fde);
             }
         }
@@ -107,7 +118,7 @@ pub fn frames(image: &Image) -> Vec<Frame> {
     };
     let mut context = Box::new(UnwindContext::new());
     let mut frames = Vec::new();
-    for fde in descriptions(&eh_frame, &bases) {
+    for fde in descriptions(&eh_frame, &bases, &mut lsda::Rows::of(image)) {
         if fde.len() == 0 {
             continue;
         }
@@ -164,12 +175,16 @@ pub(crate) fn stack_rows(image: &Image) -> Vec<StackRow> {
         return Vec::new();
     };
     let mut rows = eh_frame_and_bases(image).map_or_else(Vec::new, |(eh_frame, bases)| {
-        section_rows(&eh_frame, &bases, &architecture)
+        let mut left = lsda::Rows::of(image);
+        section_rows(&eh_frame, &bases, &architecture, &mut left)
     });
     let debug = super::dwarf::section(image, gimli::SectionId::DebugFrame);
     let mut debug_frame = DebugFrame::new(debug, super::dwarf::order(image));
     debug_frame.set_address_size(vlk_arch::arch::pointer_bytes(image.isa));
-    let mut others = section_rows(&debug_frame, &BaseAddresses::default(), &architecture);
+    // The section may be compressed in the file.
+    let mut left = lsda::Rows::new((image.bytes.len() + 2 * debug.len()).max(1 << 16));
+    let bases = BaseAddresses::default();
+    let mut others = section_rows(&debug_frame, &bases, &architecture, &mut left);
     others.retain(|row| {
         let next = rows.partition_point(|known| known.start < row.end);
         next == 0 || rows[next - 1].end <= row.start
@@ -183,6 +198,7 @@ fn section_rows<'data, S: UnwindSection<Slice<'data>>>(
     section: &S,
     bases: &BaseAddresses,
     architecture: &Architecture,
+    left: &mut lsda::Rows,
 ) -> Vec<StackRow> {
     let Architecture {
         stack,
@@ -191,7 +207,7 @@ fn section_rows<'data, S: UnwindSection<Slice<'data>>>(
     } = architecture;
     let mut context = Box::new(UnwindContext::new());
     let mut rows = Vec::new();
-    for fde in descriptions(section, bases) {
+    for fde in descriptions(section, bases, left) {
         let Ok(mut unwind_rows) = fde.rows(section, bases, &mut context) else {
             continue;
         };
@@ -216,12 +232,14 @@ pub(crate) fn exception_regions(image: &Image, rows: &mut lsda::Rows) -> Vec<Reg
     let mut regions = macho::regions(image, rows);
     regions.extend(ehabi::regions(image, rows));
     if let Some((eh_frame, bases)) = eh_frame_and_bases(image) {
-        for fde in descriptions(&eh_frame, &bases) {
+        let mut left = lsda::Rows::of(image);
+        for fde in descriptions(&eh_frame, &bases, &mut left) {
             let Some(gimli::Pointer::Direct(lsda)) = fde.lsda() else {
                 continue;
             };
             regions.extend(lsda::read(image, lsda, fde.initial_address(), rows));
         }
+        rows.exceeded |= left.exceeded;
     }
     regions.sort_by_key(|region| {
         (
@@ -339,6 +357,40 @@ mod tests {
                 "{order:?}"
             );
         }
+    }
+
+    #[test]
+    fn descriptions_run_a_common_entry_no_more_often_than_the_file_allows() {
+        // A common entry of 2000 bytes, nearly all of which do nothing.
+        let mut table = 2000u32.to_le_bytes().to_vec();
+        table.extend([0, 0, 0, 0, 1, 0, 1, 0x78, 16, 0x0c, 7, 8]);
+        table.resize(2004, 0);
+        for index in 0..100u64 {
+            let at = table.len() as u32;
+            table.extend(20u32.to_le_bytes());
+            table.extend((at + 4).to_le_bytes());
+            table.extend((0x1000 + index).to_le_bytes());
+            table.extend(1u64.to_le_bytes());
+        }
+        table.extend(0u32.to_le_bytes());
+        let mut bytes = vec![0; 128];
+        bytes.extend(&table);
+        let mut image =
+            crate::loader::Image::from_code(vlk_base::target::Isa::X86_64, 0x1000, bytes);
+        image.sections.push(crate::loader::Section {
+            name: ".eh_frame".to_owned(),
+            vaddr: 0x8000,
+            size: table.len() as u64,
+            file_offset: Some(128),
+            file_size: table.len() as u64,
+            executable: false,
+            loaded: true,
+            read_only: true,
+        });
+        assert_eq!(super::frames(&image).len(), (1 << 16) / 2000);
+        let mut rows = super::lsda::Rows::of(&image);
+        super::exception_regions(&image, &mut rows);
+        assert!(rows.exceeded);
     }
 
     #[test]
