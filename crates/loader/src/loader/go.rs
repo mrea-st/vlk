@@ -5,12 +5,24 @@ use crate::loader::Image;
 mod stack;
 pub mod types;
 
+/// What is read of Go's tables, each part when it is first asked for.
+#[derive(Debug, Default)]
+pub(crate) struct Facts {
+    pub module: std::sync::OnceLock<Option<Module>>,
+    pub stack_spills: std::sync::OnceLock<rustc_hash::FxHashMap<u64, (i64, i64)>>,
+    pub argument_registers: std::sync::OnceLock<rustc_hash::FxHashMap<u64, usize>>,
+    /// The integer registers the results of each Go function its debug
+    /// information describes fill. Built on first use.
+    pub results: std::sync::OnceLock<rustc_hash::FxHashMap<u64, usize>>,
+}
+
 pub fn stack_spills(image: &Image, addr: u64) -> Option<(i64, i64)> {
     if !image.go {
         return None;
     }
     image
-        .go_stack_spills
+        .go_facts
+        .stack_spills
         .get_or_init(|| stack::ranges(image))
         .get(&addr)
         .copied()
@@ -23,7 +35,8 @@ pub fn argument_registers(image: &Image, addr: u64) -> Option<usize> {
         return None;
     }
     image
-        .go_argument_registers
+        .go_facts
+        .argument_registers
         .get_or_init(|| stack::argument_registers(image))
         .get(&addr)
         .copied()
@@ -138,7 +151,11 @@ pub(crate) struct Module {
 
 /// The module data of a 64-bit, little-endian Go image, found once.
 pub(super) fn module(image: &Image) -> Option<&Module> {
-    image.go_module.get_or_init(|| find_module(image)).as_ref()
+    image
+        .go_facts
+        .module
+        .get_or_init(|| find_module(image))
+        .as_ref()
 }
 
 /// Whether `header` starts a table of functions of Go 1.18 or later: its magic

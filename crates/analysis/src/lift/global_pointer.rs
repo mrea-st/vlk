@@ -19,7 +19,7 @@ pub(crate) fn drop_global_pointer_saves(
     let saved = |stmt: &Stmt| match &stmt.kind {
         StmtKind::Store {
             addr,
-            value: Expr::Const(value),
+            value: Expr::Const(value, _),
             width,
             ..
         } if *value == global_pointer && *width == word => frame_slot(addr, 0, sp),

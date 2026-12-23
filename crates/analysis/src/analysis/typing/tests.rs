@@ -22,7 +22,7 @@ fn call_width_case(change: impl FnOnce(&mut FunctionIr)) -> FunctionIr {
                     args: Some(vec![Expr::bin(
                         BinOp::And,
                         Expr::reg(1, 64),
-                        Expr::Const(0xffff_ffff),
+                        Expr::number(0xffff_ffff),
                     )]),
                     floats_named: true,
                     outputs,
@@ -35,7 +35,7 @@ fn call_width_case(change: impl FnOnce(&mut FunctionIr)) -> FunctionIr {
             Stmt::ret(Expr::bin(
                 BinOp::And,
                 Expr::reg(vlk_ir::ir::VARIABLE_BASE, 64),
-                Expr::Const(0xffff_ffff),
+                Expr::number(0xffff_ffff),
             )),
         ],
     );
@@ -50,7 +50,7 @@ fn call_width_case(change: impl FnOnce(&mut FunctionIr)) -> FunctionIr {
 
 /// A store of all of `x1` at `addr`.
 fn store_x1(addr: u64) -> Stmt {
-    Stmt::store(Expr::Const(addr), Expr::reg(1, 64), 8)
+    Stmt::store(Expr::number(addr), Expr::reg(1, 64), 8)
 }
 
 /// `w1 = 7`, which clears the high half of `x1`.
@@ -60,7 +60,7 @@ fn narrow_x1() -> Stmt {
             index: 1,
             width: 32,
         },
-        Expr::Const(7),
+        Expr::number(7),
     )
 }
 
@@ -116,15 +116,12 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
             "a store of x1 where two paths join",
             call_width_case(|ir| {
                 let returned = ir.blocks[0].stmts.pop().unwrap();
-                ir.blocks[0].stmts.push(Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond: vlk_ir::ir::Cond::Eq,
-                        lhs: Expr::reg(2, 64),
-                        rhs: Expr::Const(0),
-                        target: 20,
-                    },
-                });
+                ir.blocks[0].stmts.push(Stmt::brif(
+                    vlk_ir::ir::Cond::Eq,
+                    Expr::reg(2, 64),
+                    Expr::number(0),
+                    20,
+                ));
                 let to_join = || vec![Stmt::branch(30)];
                 ir.blocks.extend([
                     block(10, to_join()),
@@ -150,17 +147,9 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
                                     index: 2,
                                     width: 64,
                                 },
-                                Expr::bin(BinOp::Sub, Expr::reg(2, 64), Expr::Const(1)),
+                                Expr::bin(BinOp::Sub, Expr::reg(2, 64), Expr::number(1)),
                             ),
-                            Stmt {
-                                at: None,
-                                kind: StmtKind::Brif {
-                                    cond: vlk_ir::ir::Cond::Eq,
-                                    lhs: Expr::reg(2, 64),
-                                    rhs: Expr::Const(0),
-                                    target: 10,
-                                },
-                            },
+                            Stmt::brif(vlk_ir::ir::Cond::Eq, Expr::reg(2, 64), Expr::number(0), 10),
                         ],
                     ),
                     block(20, vec![returned]),
@@ -246,7 +235,7 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
                 ir.blocks[0].stmts.insert(2, narrow_x1());
                 ir.blocks[0].stmts.insert(
                     3,
-                    Stmt::store(Expr::Const(0x4000_0000), Expr::reg(saved, 64), 8),
+                    Stmt::store(Expr::number(0x4000_0000), Expr::reg(saved, 64), 8),
                 );
             }),
             CType::I64,
@@ -258,7 +247,7 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
                 ir.blocks[0].stmts = vec![
                     narrow_x1(),
                     store_x1(0x4000_0000),
-                    Stmt::ret(Expr::Const(0)),
+                    Stmt::ret(Expr::number(0)),
                 ];
             }),
             CType::I32,
@@ -280,7 +269,7 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
             "x1 stored to a stack argument the call reads the low half of",
             call_width_case(|ir| {
                 let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
-                let slot = Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(-8i64 as u64));
+                let slot = Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(-8i64 as u64));
                 ir.blocks[0].stmts[0] = other_call(
                     Some(vec![Expr::Load {
                         addr: Box::new(slot.clone()),
@@ -292,7 +281,7 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
                 ir.blocks[0]
                     .stmts
                     .insert(0, Stmt::store(slot, Expr::reg(1, 64), 8));
-                ir.blocks[0].stmts[2] = Stmt::ret(Expr::Const(0));
+                ir.blocks[0].stmts[2] = Stmt::ret(Expr::number(0));
             }),
             CType::I32,
             None,
@@ -301,7 +290,7 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
             "x1 stored to a stack argument the call reads whole",
             call_width_case(|ir| {
                 let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
-                let slot = Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(-8i64 as u64));
+                let slot = Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(-8i64 as u64));
                 ir.blocks[0].stmts[0] = other_call(
                     Some(vec![Expr::Load {
                         addr: Box::new(slot.clone()),
@@ -313,7 +302,7 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
                 ir.blocks[0]
                     .stmts
                     .insert(0, Stmt::store(slot, Expr::reg(1, 64), 8));
-                ir.blocks[0].stmts[2] = Stmt::ret(Expr::Const(0));
+                ir.blocks[0].stmts[2] = Stmt::ret(Expr::number(0));
             }),
             CType::I64,
             None,
@@ -357,6 +346,7 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
                 ir.blocks[0].stmts[1] = Stmt {
                     at: None,
                     kind: StmtKind::Switch {
+                        width: 64,
                         index: Expr::reg(2, 64),
                         cases: Vec::new(),
                         default: None,
@@ -371,7 +361,7 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
             "a landing pad of the call",
             call_width_case(|ir| {
                 ir.landing_pads.push((10, vec![(0, 1)]));
-                ir.blocks.push(block(10, vec![Stmt::ret(Expr::Const(0))]));
+                ir.blocks.push(block(10, vec![Stmt::ret(Expr::number(0))]));
             }),
             CType::I64,
             None,
@@ -381,9 +371,10 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
             call_width_case(|ir| {
                 ir.ret_type = CType::U32;
                 ir.blocks[0].stmts[1] = returns_x1();
-                ir.blocks[0]
-                    .stmts
-                    .insert(1, Stmt::store(Expr::Const(0x4000_0000), Expr::Const(0), 8));
+                ir.blocks[0].stmts.insert(
+                    1,
+                    Stmt::store(Expr::number(0x4000_0000), Expr::number(0), 8),
+                );
             }),
             CType::I64,
             Some(CType::I64),
@@ -473,7 +464,7 @@ fn pointer_import(dest: u16) -> Stmt {
         at: None,
         kind: StmtKind::Call(Call {
             through: Some(Expr::Load {
-                addr: Box::new(Expr::Const(0x1000)),
+                addr: Box::new(Expr::number(0x1000)),
                 width: 8,
                 signed: false,
             }),
@@ -519,13 +510,13 @@ fn pointer_returns_follow_parameter_copies_and_same_type_selects() {
     ]);
     let inferred = check_pointer_return(ir, CType::pointer_to(CType::Void));
     assert!(inferred.value_types.is_empty());
-    let selected = Expr::Select {
-        cond: vlk_ir::ir::Cond::Eq,
-        lhs: Box::new(Expr::reg(2, 64)),
-        rhs: Box::new(Expr::Const(0)),
-        then: Box::new(Expr::reg(0, 64)),
-        els: Box::new(Expr::reg(1, 64)),
-    };
+    let selected = Expr::choice(
+        vlk_ir::ir::Cond::Eq,
+        Expr::reg(2, 64),
+        Expr::number(0),
+        Expr::reg(0, 64),
+        Expr::reg(1, 64),
+    );
     check_pointer_return(
         pointer_case(vec![Stmt::ret(selected)]),
         CType::pointer_to(CType::Void),
@@ -539,18 +530,15 @@ fn a_null_pointer_has_the_type_of_the_pointer_returned_beside_it() {
     use vlk_ir::ir::Block;
     let variable = vlk_ir::ir::VARIABLE_BASE;
     let null_unless_called = |given: Vec<Stmt>, constant| {
-        let mut ir = pointer_case(vec![Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: vlk_ir::ir::Cond::Eq,
-                lhs: Expr::reg(2, 64),
-                rhs: Expr::Const(0),
-                target: 8,
-            },
-        }]);
+        let mut ir = pointer_case(vec![Stmt::brif(
+            vlk_ir::ir::Cond::Eq,
+            Expr::reg(2, 64),
+            Expr::number(0),
+            8,
+        )]);
         let mut called = given;
         called.push(Stmt::branch(12));
-        let null = assign(variable, Expr::Const(constant));
+        let null = assign(variable, Expr::number(constant));
         for (start, stmts) in [
             (4, called),
             (8, vec![null]),
@@ -573,7 +561,7 @@ fn a_null_pointer_has_the_type_of_the_pointer_returned_beside_it() {
         ),
         (
             "null on both paths",
-            null_unless_called(vec![assign(variable, Expr::Const(0))], 0),
+            null_unless_called(vec![assign(variable, Expr::number(0))], 0),
             CType::I64,
         ),
     ] {
@@ -591,15 +579,12 @@ fn pointer_join(second: CType) -> FunctionIr {
     ir.blocks = vec![
         Block {
             start: 0,
-            stmts: vec![Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: vlk_ir::ir::Cond::Eq,
-                    lhs: Expr::reg(2, 64),
-                    rhs: Expr::Const(0),
-                    target: 20,
-                },
-            }],
+            stmts: vec![Stmt::brif(
+                vlk_ir::ir::Cond::Eq,
+                Expr::reg(2, 64),
+                Expr::number(0),
+                20,
+            )],
         },
         Block {
             start: 10,
@@ -631,7 +616,7 @@ fn pointer_return_phis_require_every_incoming_type_to_match() {
 #[test]
 fn pointer_return_inference_does_not_reuse_an_overwritten_type() {
     let variable = vlk_ir::ir::VARIABLE_BASE;
-    let constant = |index| Stmt::assign(vlk_ir::ir::RegRef { index, width: 64 }, Expr::Const(7));
+    let constant = |index| Stmt::assign(vlk_ir::ir::RegRef { index, width: 64 }, Expr::number(7));
     check_pointer_return(
         pointer_case(vec![constant(0), Stmt::ret(Expr::reg(0, 64))]),
         CType::I64,
@@ -681,7 +666,7 @@ fn pointer_return_inference_rejects_truncation_arithmetic_and_missing_outputs() 
         pointer_case(vec![Stmt::ret(Expr::bin(
             BinOp::Add,
             Expr::reg(0, 64),
-            Expr::Const(1),
+            Expr::number(1),
         ))]),
         CType::I64,
     );
@@ -736,15 +721,12 @@ fn pointer_return_inference_refuses_unknown_exceptional_and_cyclic_edges() {
     );
     check_pointer_return(
         pointer_case(vec![
-            Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: vlk_ir::ir::Cond::Eq,
-                    lhs: Expr::reg(2, 64),
-                    rhs: Expr::Const(0),
-                    target: 0xffff,
-                },
-            },
+            Stmt::brif(
+                vlk_ir::ir::Cond::Eq,
+                Expr::reg(2, 64),
+                Expr::number(0),
+                0xffff,
+            ),
             returned.clone(),
         ]),
         CType::I64,
@@ -763,15 +745,12 @@ fn pointer_return_inference_refuses_unknown_exceptional_and_cyclic_edges() {
     cyclic.blocks = vec![
         Block {
             start: 0,
-            stmts: vec![Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: vlk_ir::ir::Cond::Eq,
-                    lhs: Expr::reg(2, 64),
-                    rhs: Expr::Const(0),
-                    target: 20,
-                },
-            }],
+            stmts: vec![Stmt::brif(
+                vlk_ir::ir::Cond::Eq,
+                Expr::reg(2, 64),
+                Expr::number(0),
+                20,
+            )],
         },
         Block {
             start: 10,
@@ -832,7 +811,7 @@ fn inferred_pointer_returns_keep_local_pointer_types_in_generated_c() {
 fn parameter_through(op: BinOp) -> CType {
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
-        vec![Stmt::ret(Expr::bin(op, Expr::reg(7, 32), Expr::Const(3)))],
+        vec![Stmt::ret(Expr::bin(op, Expr::reg(7, 32), Expr::number(3)))],
     );
     ir.params = vec![vlk_types::types::Param {
         index: 7,
@@ -860,18 +839,18 @@ fn returns_register(isa: Isa) -> CType {
 #[test]
 fn a_return_of_only_the_low_byte_is_a_byte() {
     // sete al; ret: the rest of rax is whatever the caller left.
-    let flag = Expr::Select {
-        cond: vlk_ir::ir::Cond::Eq,
-        lhs: Box::new(Expr::reg(7, 32)),
-        rhs: Box::new(Expr::Const(4)),
-        then: Box::new(Expr::Const(1)),
-        els: Box::new(Expr::Const(0)),
-    };
+    let flag = Expr::choice(
+        vlk_ir::ir::Cond::Eq,
+        Expr::reg(7, 32),
+        Expr::number(4),
+        Expr::number(1),
+        Expr::number(0),
+    );
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![Stmt::ret(Expr::bin(
             BinOp::Or,
-            Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::Const(!0xff)),
+            Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::number(!0xff)),
             flag.clone(),
         ))],
     );
@@ -879,19 +858,19 @@ fn a_return_of_only_the_low_byte_is_a_byte() {
     assert_eq!(ir.ret_type, CType::int(1, false));
     assert!(matches!(
         &ir.blocks[0].stmts[0].kind,
-        StmtKind::Ret { value, .. } if *value == Expr::bin(BinOp::And, flag, Expr::Const(0xff))
+        StmtKind::Ret { value, .. } if *value == Expr::bin(BinOp::And, flag, Expr::number(0xff))
     ));
 }
 
 fn returns_r15(whole: bool) -> FunctionIr {
     const R15: u16 = 15;
     let one = if whole {
-        Expr::Const(0x100)
+        Expr::number(0x100)
     } else {
         Expr::bin(
             BinOp::Or,
-            Expr::bin(BinOp::And, Expr::reg(R15, 64), Expr::Const(!0xff)),
-            Expr::Const(1),
+            Expr::bin(BinOp::And, Expr::reg(R15, 64), Expr::number(!0xff)),
+            Expr::number(1),
         )
     };
     let mut ir = FunctionIr::single_block(
@@ -909,7 +888,7 @@ fn returns_r15(whole: bool) -> FunctionIr {
                     index: 0,
                     width: 64,
                 },
-                Expr::bin(BinOp::And, Expr::reg(R15, 64), Expr::Const(0xffff_ffff)),
+                Expr::bin(BinOp::And, Expr::reg(R15, 64), Expr::number(0xffff_ffff)),
             ),
             Stmt::ret(Expr::reg(0, 64)),
         ],
@@ -925,7 +904,7 @@ fn a_return_copied_from_a_byte_of_another_register_is_a_byte() {
     assert_eq!(ir.ret_type, CType::int(1, false));
     assert!(matches!(
         &ir.blocks[0].stmts[2].kind,
-        StmtKind::Ret { value, .. } if *value == Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::Const(0xff))
+        StmtKind::Ret { value, .. } if *value == Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::number(0xff))
     ));
     assert_eq!(returns_r15(true).ret_type, CType::U32);
 }
@@ -936,7 +915,7 @@ fn a_risc_v_function_with_effects_may_return_its_first_argument_at_either_width(
         let mut ir = FunctionIr::single_block(
             isa,
             vec![
-                Stmt::store(Expr::reg(11, 64), Expr::Const(1), 4),
+                Stmt::store(Expr::reg(11, 64), Expr::number(1), 4),
                 Stmt::ret(Expr::reg(0, 64)),
             ],
         );
@@ -982,7 +961,7 @@ fn scalar_float_prototypes_type_only_the_matching_fp_output() {
                         at: None,
                         kind: StmtKind::Call(Call {
                             through: Some(Expr::Load {
-                                addr: Box::new(Expr::Const(0x1000)),
+                                addr: Box::new(Expr::number(0x1000)),
                                 width: 8,
                                 signed: false,
                             }),
@@ -1039,15 +1018,7 @@ fn a_defined_call_output_keeps_an_integer_return_nonvoid() {
 #[test]
 fn a_register_reads_as_signed_unless_more_unsigned_operations_read_it() {
     use vlk_ir::ir::Cond;
-    let compare = |cond: Cond| Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond,
-            lhs: Expr::reg(7, 64),
-            rhs: Expr::Const(0),
-            target: 0,
-        },
-    };
+    let compare = |cond: Cond| Stmt::brif(cond, Expr::reg(7, 64), Expr::number(0), 0);
     let evidence = |conds: &[Cond]| {
         let ir = FunctionIr::single_block(
             Isa::X86_64,
@@ -1063,7 +1034,7 @@ fn a_register_reads_as_signed_unless_more_unsigned_operations_read_it() {
 #[test]
 fn wrapping_parameters_are_signed_only_with_signed_evidence() {
     use vlk_ir::ir::{RegRef, VARIABLE_BASE};
-    let sum = |width| Expr::bin(BinOp::Add, Expr::reg(7, width), Expr::Const(1));
+    let sum = |width| Expr::bin(BinOp::Add, Expr::reg(7, width), Expr::number(1));
     for (name, isa, width, returned, signed_param, expected) in [
         ("a 32-bit sum", Isa::I386, 32, None, false, CType::U32),
         ("a 64-bit sum", Isa::X86_64, 64, None, false, CType::U64),
@@ -1071,7 +1042,7 @@ fn wrapping_parameters_are_signed_only_with_signed_evidence() {
             "a 64-bit sum beside a signed division",
             Isa::X86_64,
             64,
-            Some(Expr::bin(BinOp::DivS, Expr::reg(7, 64), Expr::Const(2))),
+            Some(Expr::bin(BinOp::DivS, Expr::reg(7, 64), Expr::number(2))),
             false,
             CType::I64,
         ),
@@ -1122,7 +1093,7 @@ fn library_prototypes_type_the_arguments_at_their_positions() {
         vlk_types::types::CallKind::Invoke,
         &image,
         Expr::Load {
-            addr: Box::new(Expr::Const(0x1000)),
+            addr: Box::new(Expr::number(0x1000)),
             width: 8,
             signed: false,
         },
@@ -1151,17 +1122,17 @@ fn format_argument_written_by_body_is_mutable() {
             vlk_types::types::CallKind::Invoke,
             &image,
             Expr::Load {
-                addr: Box::new(Expr::Const(0x1000)),
+                addr: Box::new(Expr::number(0x1000)),
                 width: 8,
                 signed: false,
             },
         );
         if let StmtKind::Call(Call { args, .. }) = &mut call.kind {
-            *args = Some(vec![Expr::Const(0x2000), Expr::reg(7, 64)]);
+            *args = Some(vec![Expr::number(0x2000), Expr::reg(7, 64)]);
         }
         let mut statements = vec![call];
         if writes {
-            statements.push(Stmt::store(Expr::reg(7, 64), Expr::Const(65), 1));
+            statements.push(Stmt::store(Expr::reg(7, 64), Expr::number(65), 1));
         }
         let mut ir = FunctionIr::single_block(Isa::X86_64, statements);
         ir.params.push(vlk_types::types::Param {
@@ -1190,7 +1161,7 @@ fn a_local_string_the_body_writes_through_is_mutable() {
             vlk_types::types::CallKind::Invoke,
             &image,
             Expr::Load {
-                addr: Box::new(Expr::Const(0x1000)),
+                addr: Box::new(Expr::number(0x1000)),
                 width: 8,
                 signed: false,
             },
@@ -1201,8 +1172,8 @@ fn a_local_string_the_body_writes_through_is_mutable() {
         let mut statements = vec![call];
         if writes {
             statements.push(Stmt::store(
-                Expr::bin(BinOp::Add, Expr::reg(local, 64), Expr::Const(4)),
-                Expr::Const(0),
+                Expr::bin(BinOp::Add, Expr::reg(local, 64), Expr::number(4)),
+                Expr::number(0),
                 1,
             ));
         }
@@ -1221,15 +1192,12 @@ fn a_constant_return_does_not_narrow_another_returning_a_wide_load() {
     // if (rdi == 0) return 0; return *(uint64_t *)rsi;
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
-        vec![Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: vlk_ir::ir::Cond::Eq,
-                lhs: Expr::reg(7, 64),
-                rhs: Expr::Const(0),
-                target: 2,
-            },
-        }],
+        vec![Stmt::brif(
+            vlk_ir::ir::Cond::Eq,
+            Expr::reg(7, 64),
+            Expr::number(0),
+            2,
+        )],
     );
     ir.blocks.push(vlk_ir::ir::Block {
         start: 1,
@@ -1241,7 +1209,7 @@ fn a_constant_return_does_not_narrow_another_returning_a_wide_load() {
     });
     ir.blocks.push(vlk_ir::ir::Block {
         start: 2,
-        stmts: vec![Stmt::ret(Expr::Const(0))],
+        stmts: vec![Stmt::ret(Expr::number(0))],
     });
     ir.ret_type = CType::U64;
     apply_width_types(&mut ir, &Default::default(), &|_| false);
@@ -1263,7 +1231,7 @@ fn assign(index: u16, value: Expr) -> Stmt {
 /// Registers 1 and 2 each hold a 32-bit load, then `value` is returned.
 fn of_words(value: Expr) -> Vec<Stmt> {
     let word = |address| Expr::Load {
-        addr: Box::new(Expr::Const(address)),
+        addr: Box::new(Expr::number(address)),
         width: 4,
         signed: false,
     };
@@ -1280,16 +1248,18 @@ fn a_return_is_wide_where_its_value_may_need_more_than_32_bits() {
     let (a, b) = (Expr::reg(1, 64), Expr::reg(2, 64));
     let sum = Expr::bin(BinOp::Add, a.clone(), b.clone());
     let load = |width| Expr::Load {
-        addr: Box::new(Expr::Const(0x1000)),
+        addr: Box::new(Expr::number(0x1000)),
         width,
         signed: false,
     };
-    let choice = |compared: Expr, then: Expr| Expr::Select {
-        cond: vlk_ir::ir::Cond::Lt,
-        lhs: Box::new(compared),
-        rhs: Box::new(Expr::Const(0)),
-        then: Box::new(then),
-        els: Box::new(Expr::Const(1)),
+    let choice = |compared: Expr, then: Expr| {
+        Expr::choice(
+            vlk_ir::ir::Cond::Lt,
+            compared,
+            Expr::number(0),
+            then,
+            Expr::number(1),
+        )
     };
     let returns_nine = |values: Vec<Expr>| {
         let mut stmts: Vec<_> = values.into_iter().map(|value| assign(9, value)).collect();
@@ -1305,7 +1275,7 @@ fn a_return_is_wide_where_its_value_may_need_more_than_32_bits() {
         ),
         (
             "a masked sum of two words",
-            of_words(Expr::bin(BinOp::And, sum, Expr::Const(0xffff_ffff))),
+            of_words(Expr::bin(BinOp::And, sum, Expr::number(0xffff_ffff))),
             false,
         ),
         (
@@ -1313,7 +1283,7 @@ fn a_return_is_wide_where_its_value_may_need_more_than_32_bits() {
             of_words(Expr::bin(
                 BinOp::Add,
                 Expr::reg(3, 32),
-                Expr::bin(BinOp::And, Expr::reg(4, 64), Expr::Const(0xffff_ffff)),
+                Expr::bin(BinOp::And, Expr::reg(4, 64), Expr::number(0xffff_ffff)),
             )),
             true,
         ),
@@ -1322,7 +1292,7 @@ fn a_return_is_wide_where_its_value_may_need_more_than_32_bits() {
             of_words(Expr::bin(
                 BinOp::Shr,
                 Expr::bin(BinOp::Mul, Expr::reg(3, 32), Expr::reg(4, 32)),
-                Expr::Const(16),
+                Expr::number(16),
             )),
             true,
         ),
@@ -1331,7 +1301,7 @@ fn a_return_is_wide_where_its_value_may_need_more_than_32_bits() {
             of_words(Expr::bin(
                 BinOp::Shr,
                 Expr::bin(BinOp::Mul, Expr::reg(3, 32), Expr::reg(4, 32)),
-                Expr::Const(32),
+                Expr::number(32),
             )),
             false,
         ),
@@ -1339,8 +1309,8 @@ fn a_return_is_wide_where_its_value_may_need_more_than_32_bits() {
             "a sum of two halves",
             of_words(Expr::bin(
                 BinOp::Add,
-                Expr::bin(BinOp::And, Expr::reg(3, 32), Expr::Const(0xffff)),
-                Expr::bin(BinOp::And, Expr::reg(4, 32), Expr::Const(0xffff)),
+                Expr::bin(BinOp::And, Expr::reg(3, 32), Expr::number(0xffff)),
+                Expr::bin(BinOp::And, Expr::reg(4, 32), Expr::number(0xffff)),
             )),
             false,
         ),
@@ -1349,8 +1319,8 @@ fn a_return_is_wide_where_its_value_may_need_more_than_32_bits() {
             "a shift left then right",
             of_words(Expr::bin(
                 BinOp::Shr,
-                Expr::bin(BinOp::Shl, a.clone(), Expr::Const(60)),
-                Expr::Const(61),
+                Expr::bin(BinOp::Shl, a.clone(), Expr::number(60)),
+                Expr::number(61),
             )),
             false,
         ),
@@ -1358,8 +1328,8 @@ fn a_return_is_wide_where_its_value_may_need_more_than_32_bits() {
             "a byte plus one",
             of_words(Expr::bin(
                 BinOp::Add,
-                Expr::bin(BinOp::And, a, Expr::Const(0xff)),
-                Expr::Const(1),
+                Expr::bin(BinOp::And, a, Expr::number(0xff)),
+                Expr::number(1),
             )),
             false,
         ),
@@ -1367,11 +1337,11 @@ fn a_return_is_wide_where_its_value_may_need_more_than_32_bits() {
             "two words joined",
             of_words(Expr::bin(
                 BinOp::Or,
-                Expr::bin(BinOp::And, Expr::reg(1, 64), Expr::Const(0xffff_ffff)),
+                Expr::bin(BinOp::And, Expr::reg(1, 64), Expr::number(0xffff_ffff)),
                 Expr::bin(
                     BinOp::Shl,
-                    Expr::bin(BinOp::And, Expr::reg(2, 64), Expr::Const(0xffff_ffff)),
-                    Expr::Const(32),
+                    Expr::bin(BinOp::And, Expr::reg(2, 64), Expr::number(0xffff_ffff)),
+                    Expr::number(32),
                 ),
             )),
             true,
@@ -1380,11 +1350,11 @@ fn a_return_is_wide_where_its_value_may_need_more_than_32_bits() {
             "two halves joined",
             of_words(Expr::bin(
                 BinOp::Or,
-                Expr::bin(BinOp::And, Expr::reg(1, 64), Expr::Const(0xffff)),
+                Expr::bin(BinOp::And, Expr::reg(1, 64), Expr::number(0xffff)),
                 Expr::bin(
                     BinOp::Shl,
-                    Expr::bin(BinOp::And, Expr::reg(2, 64), Expr::Const(0xffff)),
-                    Expr::Const(16),
+                    Expr::bin(BinOp::And, Expr::reg(2, 64), Expr::number(0xffff)),
+                    Expr::number(16),
                 ),
             )),
             false,
@@ -1404,13 +1374,13 @@ fn a_return_is_wide_where_its_value_may_need_more_than_32_bits() {
             "a wide sum overwritten by a constant",
             returns_nine(vec![
                 Expr::bin(BinOp::Add, load(8), Expr::reg(9, 64)),
-                Expr::Const(0),
+                Expr::number(0),
             ]),
             false,
         ),
         (
             "a word overwritten by a constant",
-            returns_nine(vec![load(4), Expr::Const(0)]),
+            returns_nine(vec![load(4), Expr::number(0)]),
             false,
         ),
     ] {
@@ -1420,9 +1390,9 @@ fn a_return_is_wide_where_its_value_may_need_more_than_32_bits() {
 
 #[test]
 fn a_counter_is_as_wide_as_what_it_counts_from_and_to() {
-    let one = Expr::Const(1);
+    let one = Expr::number(1);
     let word = Expr::Load {
-        addr: Box::new(Expr::Const(0x1000)),
+        addr: Box::new(Expr::number(0x1000)),
         width: 4,
         signed: false,
     };
@@ -1430,17 +1400,16 @@ fn a_counter_is_as_wide_as_what_it_counts_from_and_to() {
     // or in the place of a constant.
     let looping = |moved: Expr, other: u64| {
         let block = |start, stmts| vlk_ir::ir::Block { start, stmts };
-        let branch = |register, target| Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: vlk_ir::ir::Cond::Eq,
-                lhs: Expr::reg(register, 64),
-                rhs: Expr::Const(0),
+        let branch = |register, target| {
+            Stmt::brif(
+                vlk_ir::ir::Cond::Eq,
+                Expr::reg(register, 64),
+                Expr::number(0),
                 target,
-            },
+            )
         };
         let mut ir =
-            FunctionIr::single_block(Isa::AArch64, vec![assign(9, Expr::Const(0)), branch(3, 3)]);
+            FunctionIr::single_block(Isa::AArch64, vec![assign(9, Expr::number(0)), branch(3, 3)]);
         ir.blocks.extend([
             block(
                 1,
@@ -1450,7 +1419,7 @@ fn a_counter_is_as_wide_as_what_it_counts_from_and_to() {
                 ],
             ),
             block(2, vec![Stmt::branch(4)]),
-            block(3, vec![assign(9, Expr::Const(other))]),
+            block(3, vec![assign(9, Expr::number(other))]),
             block(4, vec![Stmt::ret(Expr::reg(9, 64))]),
         ]);
         ir.ret_type = CType::U32;
@@ -1536,12 +1505,12 @@ fn stored(value: Expr, width: u8) -> Vec<Stmt> {
 #[test]
 fn a_field_shifted_down_from_the_top_of_a_word_says_nothing_of_its_sign() {
     let word = || Expr::reg(7, 32);
-    let shifted = |count| Expr::bin(BinOp::Shr, word(), Expr::Const(count));
+    let shifted = |count| Expr::bin(BinOp::Shr, word(), Expr::number(count));
     // The top byte or halfword, as a big-endian word holds a structure's
     // first member, is the same whether the shift is arithmetic or not.
     assert_eq!(
         sign_of_seven(stored(
-            Expr::bin(BinOp::And, shifted(24), Expr::Const(0xff)),
+            Expr::bin(BinOp::And, shifted(24), Expr::number(0xff)),
             1
         )),
         (false, false)
@@ -1558,8 +1527,8 @@ fn a_field_shifted_down_from_the_top_of_a_word_says_nothing_of_its_sign() {
     assert_eq!(
         sign_of_seven(returned(Expr::bin(
             BinOp::And,
-            Expr::bin(BinOp::Shl, shifted(24), Expr::Const(24)),
-            Expr::Const(0xffff_ffff),
+            Expr::bin(BinOp::Shl, shifted(24), Expr::number(24)),
+            Expr::number(0xffff_ffff),
         ))),
         (false, true)
     );
@@ -1567,7 +1536,7 @@ fn a_field_shifted_down_from_the_top_of_a_word_says_nothing_of_its_sign() {
     assert_eq!(sign_of_seven(returned(shifted(24))), (true, false));
     assert_eq!(
         sign_of_seven(stored(
-            Expr::bin(BinOp::And, shifted(4), Expr::Const(0xffff_ffff)),
+            Expr::bin(BinOp::And, shifted(4), Expr::number(0xffff_ffff)),
             4
         )),
         (true, false)
@@ -1579,22 +1548,22 @@ fn a_rotation_says_nothing_of_the_sign_of_what_it_turns() {
     let word = || Expr::reg(7, 32);
     let rotated = Expr::bin(
         BinOp::Or,
-        Expr::bin(BinOp::Shr, word(), Expr::Const(16)),
-        Expr::bin(BinOp::Shl, word(), Expr::Const(16)),
+        Expr::bin(BinOp::Shr, word(), Expr::number(16)),
+        Expr::bin(BinOp::Shl, word(), Expr::number(16)),
     );
     assert_eq!(
         sign_of_seven(returned(Expr::bin(
             BinOp::And,
-            Expr::bin(BinOp::Add, Expr::Const(0x10000), rotated),
-            Expr::Const(0xffff_ffff),
+            Expr::bin(BinOp::Add, Expr::number(0x10000), rotated),
+            Expr::number(0xffff_ffff),
         ))),
         (false, true)
     );
     // Shifts by counts that do not make a whole turn are no rotation.
     let partial = Expr::bin(
         BinOp::Or,
-        Expr::bin(BinOp::Shr, word(), Expr::Const(16)),
-        Expr::bin(BinOp::Shl, word(), Expr::Const(8)),
+        Expr::bin(BinOp::Shr, word(), Expr::number(16)),
+        Expr::bin(BinOp::Shl, word(), Expr::number(8)),
     );
     assert_eq!(sign_of_seven(returned(partial)), (true, true));
 }
@@ -1604,26 +1573,26 @@ fn arithmetic_wraps_a_register_unless_a_narrow_mask_takes_its_bits() {
     let sum = || Expr::bin(BinOp::Add, Expr::reg(7, 32), Expr::reg(8, 32));
     // C computes the sum unsigned however few of its bits are used.
     for value in [
-        Expr::bin(BinOp::And, sum(), Expr::Const(0xffff_ffff)),
-        Expr::bin(BinOp::And, sum(), Expr::Const(0xff)),
-        Expr::bin(BinOp::Shl, Expr::reg(7, 32), Expr::Const(1)),
+        Expr::bin(BinOp::And, sum(), Expr::number(0xffff_ffff)),
+        Expr::bin(BinOp::And, sum(), Expr::number(0xff)),
+        Expr::bin(BinOp::Shl, Expr::reg(7, 32), Expr::number(1)),
     ] {
         assert_eq!(sign_of_seven(returned(value)), (false, true));
     }
     assert_eq!(sign_of_seven(stored(sum(), 2)), (false, true));
     // A byte taken from the register is the same whatever its sign.
-    let byte = Expr::bin(BinOp::And, Expr::reg(7, 32), Expr::Const(0xff));
+    let byte = Expr::bin(BinOp::And, Expr::reg(7, 32), Expr::number(0xff));
     assert_eq!(
         sign_of_seven(returned(Expr::bin(BinOp::Add, byte, Expr::reg(8, 32)))),
         (false, false)
     );
     // A shift right takes bits C shifts in unsigned.
-    let high = Expr::bin(BinOp::Shr, Expr::reg(7, 32), Expr::Const(24));
+    let high = Expr::bin(BinOp::Shr, Expr::reg(7, 32), Expr::number(24));
     assert_eq!(
         sign_of_seven(returned(Expr::bin(
             BinOp::And,
             Expr::bin(BinOp::Add, high, Expr::reg(8, 32)),
-            Expr::Const(0xff),
+            Expr::number(0xff),
         ))),
         (false, true)
     );
@@ -1636,27 +1605,19 @@ fn an_offset_compared_unsigned_with_a_constant_says_nothing_of_the_sign_of_what_
             8,
             Expr::bin(
                 BinOp::And,
-                Expr::bin(BinOp::Sub, Expr::reg(7, 32), Expr::Const(10)),
-                Expr::Const(0xffff_ffff),
+                Expr::bin(BinOp::Sub, Expr::reg(7, 32), Expr::number(10)),
+                Expr::number(0xffff_ffff),
             ),
         )
     };
     let checked = |rhs: Expr| {
         vec![
             offset(),
-            Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: vlk_ir::ir::Cond::Ls,
-                    lhs: Expr::reg(8, 32),
-                    rhs,
-                    target: 0x10,
-                },
-            },
+            Stmt::brif(vlk_ir::ir::Cond::Ls, Expr::reg(8, 32), rhs, 0x10),
         ]
     };
     // `x - 10 <=u 15` tests `10 <= x <= 25`, whatever the sign of `x`.
-    assert_eq!(sign_of_seven(checked(Expr::Const(15))), (false, false));
+    assert_eq!(sign_of_seven(checked(Expr::number(15))), (false, false));
     // Compared with another value, or used otherwise, the offset wraps `x`.
     assert_eq!(sign_of_seven(checked(Expr::reg(9, 32))), (false, true));
     let mut returned = vec![offset()];
@@ -1678,7 +1639,7 @@ fn a_format_types_the_pair_and_stack_parameters_passed_on() {
         addr: Box::new(Expr::bin(
             vlk_ir::ir::BinOp::Add,
             Expr::reg(sp, 64),
-            Expr::Const(16),
+            Expr::number(16),
         )),
         width: 4,
         signed: false,
@@ -1688,14 +1649,14 @@ fn a_format_types_the_pair_and_stack_parameters_passed_on() {
             vlk_types::types::CallKind::Invoke,
             &image,
             Expr::Load {
-                addr: Box::new(Expr::Const(0x1000)),
+                addr: Box::new(Expr::number(0x1000)),
                 width: 4,
                 signed: false,
             },
         );
         if let StmtKind::Call(Call { args, .. }) = &mut call.kind {
             *args = Some(vec![
-                Expr::Const(0x2000),
+                Expr::number(0x2000),
                 Expr::reg(4, 64),
                 Expr::reg(pair, 64),
                 string.clone(),
@@ -1703,7 +1664,7 @@ fn a_format_types_the_pair_and_stack_parameters_passed_on() {
         }
         let mut statements = vec![call];
         if writes {
-            statements.push(Stmt::store(string.clone(), Expr::Const(65), 1));
+            statements.push(Stmt::store(string.clone(), Expr::number(65), 1));
         }
         let mut ir = FunctionIr::single_block(Isa::Mips32, statements);
         ir.convention = vlk_types::types::Convention::O32;
@@ -1743,19 +1704,19 @@ fn a_stack_parameter_written_first_is_not_typed_by_the_format() {
     let mut image = vlk_loader::loader::Image::from_code(Isa::Mips32, 0x2000, b"%s\0".to_vec());
     image.imports.insert(0x1000, "printf".into());
     let sp = vlk_arch::arch::stack_pointer(Isa::Mips32);
-    let slot = Expr::bin(vlk_ir::ir::BinOp::Add, Expr::reg(sp, 64), Expr::Const(16));
+    let slot = Expr::bin(vlk_ir::ir::BinOp::Add, Expr::reg(sp, 64), Expr::number(16));
     let mut call = crate::lift::call_through(
         vlk_types::types::CallKind::Invoke,
         &image,
         Expr::Load {
-            addr: Box::new(Expr::Const(0x1000)),
+            addr: Box::new(Expr::number(0x1000)),
             width: 4,
             signed: false,
         },
     );
     if let StmtKind::Call(Call { args, .. }) = &mut call.kind {
         *args = Some(vec![
-            Expr::Const(0x2000),
+            Expr::number(0x2000),
             Expr::Load {
                 addr: Box::new(slot.clone()),
                 width: 4,
@@ -1763,7 +1724,7 @@ fn a_stack_parameter_written_first_is_not_typed_by_the_format() {
             },
         ]);
     }
-    let store = Stmt::store(slot, Expr::Const(7), 4);
+    let store = Stmt::store(slot, Expr::number(7), 4);
     let mut ir = FunctionIr::single_block(Isa::Mips32, vec![store, call]);
     ir.convention = vlk_types::types::Convention::O32;
     ir.stack_params = vec![vlk_types::types::StackParam {
@@ -1782,11 +1743,11 @@ fn a_stack_parameter_read_only_to_be_passed_on_takes_the_parameter_type() {
     let mut image = vlk_loader::loader::Image::from_code(Isa::I386, 0, Vec::new());
     image.imports.insert(0x1000, "free".to_owned());
     let slot = Expr::Load {
-        addr: Box::new(Expr::Bin {
-            op: vlk_ir::ir::BinOp::Add,
-            lhs: Box::new(Expr::reg(vlk_arch::arch::stack_pointer(Isa::I386), 64)),
-            rhs: Box::new(Expr::Const(4)),
-        }),
+        addr: Box::new(Expr::unfolded(
+            vlk_ir::ir::BinOp::Add,
+            Expr::reg(vlk_arch::arch::stack_pointer(Isa::I386), 64),
+            Expr::number(4),
+        )),
         width: 4,
         signed: false,
     };
@@ -1795,7 +1756,7 @@ fn a_stack_parameter_read_only_to_be_passed_on_takes_the_parameter_type() {
             vlk_types::types::CallKind::Invoke,
             &image,
             Expr::Load {
-                addr: Box::new(Expr::Const(0x1000)),
+                addr: Box::new(Expr::number(0x1000)),
                 width: 4,
                 signed: false,
             },
@@ -1837,10 +1798,10 @@ fn a_masked_right_shift_reads_the_high_half() {
             vec![
                 Stmt::store(
                     Expr::reg(0, 64),
-                    Expr::bin(BinOp::And, value, Expr::Const(0xff)),
+                    Expr::bin(BinOp::And, value, Expr::number(0xff)),
                     8,
                 ),
-                Stmt::ret(Expr::Const(0)),
+                Stmt::ret(Expr::number(0)),
             ],
         );
         ir.params.push(vlk_types::types::Param {
@@ -1862,13 +1823,13 @@ fn a_masked_right_shift_reads_the_high_half() {
         (BinOp::ModU, 64),
     ] {
         assert_eq!(
-            parameter(Expr::bin(op, whole(), Expr::Const(40))),
+            parameter(Expr::bin(op, whole(), Expr::number(40))),
             bits,
             "{op:?}"
         );
     }
     // A shift of the low half alone reads no more than that.
-    let low = Expr::bin(BinOp::Shr, Expr::reg(1, 32), Expr::Const(8));
+    let low = Expr::bin(BinOp::Shr, Expr::reg(1, 32), Expr::number(8));
     assert_eq!(parameter(low), 32);
 }
 
@@ -1879,18 +1840,11 @@ fn a_call_result_returned_beside_a_constant_keeps_its_width() {
     let returned = |value, constant| {
         call_width_case(|ir| {
             ir.ret_type = CType::U64;
-            ir.blocks[0].stmts[1] = Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: vlk_ir::ir::Cond::Eq,
-                    lhs: Expr::reg(2, 64),
-                    rhs: Expr::Const(0),
-                    target: 20,
-                },
-            };
+            ir.blocks[0].stmts[1] =
+                Stmt::brif(vlk_ir::ir::Cond::Eq, Expr::reg(2, 64), Expr::number(0), 20);
             ir.blocks.push(vlk_ir::ir::Block {
                 start: 10,
-                stmts: vec![assign(saved, Expr::Const(constant))],
+                stmts: vec![assign(saved, Expr::number(constant))],
             });
             ir.blocks.push(vlk_ir::ir::Block {
                 start: 20,
@@ -1898,7 +1852,7 @@ fn a_call_result_returned_beside_a_constant_keeps_its_width() {
             });
         })
     };
-    let low = Expr::bin(BinOp::And, Expr::reg(saved, 64), Expr::Const(0xffff_ffff));
+    let low = Expr::bin(BinOp::And, Expr::reg(saved, 64), Expr::number(0xffff_ffff));
     for (name, mut ir, bits) in [
         ("the whole result", returned(Expr::reg(saved, 64), 0), 64),
         ("its low word", returned(low, 0), 32),
@@ -1926,17 +1880,17 @@ fn a_call_result_returned_beside_a_constant_keeps_its_width() {
 fn a_value_computed_from_the_call_just_before_the_return_keeps_its_width() {
     let saved = vlk_ir::ir::VARIABLE_BASE;
     let result = || Expr::reg(saved, 64);
-    let next = || Expr::bin(BinOp::Add, result(), Expr::Const(1));
-    let low = Expr::bin(BinOp::And, next(), Expr::Const(0xffff_ffff));
+    let next = || Expr::bin(BinOp::Add, result(), Expr::number(1));
+    let low = Expr::bin(BinOp::And, next(), Expr::number(0xffff_ffff));
     for (name, value, bits) in [
         ("the next number", next(), 64),
         (
             "twice the result",
-            Expr::bin(BinOp::Mul, result(), Expr::Const(2)),
+            Expr::bin(BinOp::Mul, result(), Expr::number(2)),
             64,
         ),
         ("the low word of the next number", low, 32),
-        ("a constant", Expr::Const(1), 32),
+        ("a constant", Expr::number(1), 32),
     ] {
         let mut ir = call_width_case(|ir| {
             ir.ret_type = CType::U64;
@@ -1959,7 +1913,7 @@ fn a_result_passed_on_beside_a_constant_is_as_wide_as_the_callee_makes_it() {
             ir.blocks[0].stmts[1] = Stmt::ret(Expr::reg(vlk_ir::ir::VARIABLE_BASE, 64));
             ir.blocks.push(vlk_ir::ir::Block {
                 start: 10,
-                stmts: vec![Stmt::ret(Expr::Const(0))],
+                stmts: vec![Stmt::ret(Expr::number(0))],
             });
         });
         apply_width_types(&mut ir, &Default::default(), &|_| narrow);
@@ -1981,9 +1935,9 @@ fn a_returned_address_has_the_width_of_a_pointer() {
         super::widen_returned_address(&mut ir);
         ir.ret_type
     };
-    let direct = || vec![Stmt::ret(Expr::Const(0x15da0))];
+    let direct = || vec![Stmt::ret(Expr::number(0x15da0))];
     let assigned = vec![
-        assign(register, Expr::Const(0x15da0)),
+        assign(register, Expr::number(0x15da0)),
         Stmt::ret(Expr::reg(register, 64)),
     ];
     assert_eq!(returned(Isa::AArch64, direct(), &[0x15da0]), CType::U64);
@@ -2019,30 +1973,34 @@ fn a_named_value_tells_the_sign_of_what_it_is_computed_from() {
         )
     };
     let choice = |cond, bound| {
-        Stmt::ret(Expr::Select {
+        Stmt::ret(Expr::choice(
             cond,
-            lhs: Box::new(word(name)),
-            rhs: Box::new(Expr::Const(bound)),
-            then: Box::new(word(7)),
-            els: Box::new(word(name)),
-        })
+            word(name),
+            Expr::number(bound),
+            word(7),
+            word(name),
+        ))
     };
     use vlk_ir::ir::Cond;
-    let negated = || Expr::bin(BinOp::Sub, Expr::Const(0), word(7));
-    let offset = || Expr::bin(BinOp::Sub, word(7), Expr::Const(5));
+    let negated = || Expr::bin(BinOp::Sub, Expr::number(0), word(7));
+    let offset = || Expr::bin(BinOp::Sub, word(7), Expr::number(5));
     for (stmts, expected) in [
         (vec![assign(negated()), choice(Cond::Lt, 0)], CType::I32),
         (vec![assign(negated())], CType::U32),
         (
             vec![
                 assign(word(7)),
-                Stmt::ret(Expr::bin(BinOp::ModU, word(name), Expr::Const(3))),
+                Stmt::ret(Expr::bin(BinOp::ModU, word(name), Expr::number(3))),
             ],
             CType::U32,
         ),
         // What another value of the same name tells is not known to be of this one.
         (
-            vec![assign(word(7)), assign(Expr::Const(1)), choice(Cond::Hi, 3)],
+            vec![
+                assign(word(7)),
+                assign(Expr::number(1)),
+                choice(Cond::Hi, 3),
+            ],
             CType::I32,
         ),
         // A range is tested the same way for either sign.
@@ -2050,7 +2008,7 @@ fn a_named_value_tells_the_sign_of_what_it_is_computed_from() {
             vec![
                 assign(offset()),
                 choice(Cond::Hi, 3),
-                Stmt::ret(Expr::bin(BinOp::DivS, word(7), Expr::Const(3))),
+                Stmt::ret(Expr::bin(BinOp::DivS, word(7), Expr::number(3))),
             ],
             CType::I32,
         ),
@@ -2062,17 +2020,17 @@ fn a_named_value_tells_the_sign_of_what_it_is_computed_from() {
 #[test]
 fn a_result_is_unsigned_only_where_the_bits_returned_say_so() {
     let word = || Expr::reg(7, 32);
-    let whole = || Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::Const(0xffff_ffff));
-    let halved = |value| Expr::bin(BinOp::Shr, value, Expr::Const(1));
+    let whole = || Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::number(0xffff_ffff));
+    let halved = |value| Expr::bin(BinOp::Shr, value, Expr::number(1));
     for (value, expected) in [
         // The bit shifted into the product of two words is above the result.
         (halved(Expr::bin(BinOp::Mul, whole(), whole())), CType::I32),
         (halved(word()), CType::U32),
-        (Expr::bin(BinOp::DivU, word(), Expr::Const(3)), CType::U32),
-        (Expr::Const(0xffff_ffff), CType::I32),
-        (Expr::Const(0xffff_fff2), CType::I32),
-        (Expr::Const(0x8000_0000), CType::U32),
-        (Expr::Const(0xdead_beef), CType::U32),
+        (Expr::bin(BinOp::DivU, word(), Expr::number(3)), CType::U32),
+        (Expr::number(0xffff_ffff), CType::I32),
+        (Expr::number(0xffff_fff2), CType::I32),
+        (Expr::number(0x8000_0000), CType::U32),
+        (Expr::number(0xdead_beef), CType::U32),
     ] {
         let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(value)]);
         ir.ret_type = CType::U32;

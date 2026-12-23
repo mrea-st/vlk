@@ -81,21 +81,21 @@ pub(super) fn reads_mask(expr: &Expr) -> bool {
 
 /// That the two sides agree on register `register` outside its mask.
 pub(super) fn candidate(register: u16) -> Candidate {
-    let kept = Expr::Bin {
-        op: BinOp::And,
-        lhs: Box::new(Expr::Reg {
+    let kept = Expr::bin(
+        BinOp::And,
+        Expr::Reg {
             index: register,
             width: 64,
-        }),
-        rhs: Box::new(Expr::Bin {
-            op: BinOp::Xor,
-            lhs: Box::new(Expr::Reg {
+        },
+        Expr::bin(
+            BinOp::Xor,
+            Expr::Reg {
                 index: of(register),
                 width: 64,
-            }),
-            rhs: Box::new(Expr::Const(u64::MAX)),
-        }),
-    };
+            },
+            Expr::number(u64::MAX),
+        ),
+    );
     (kept.clone(), kept)
 }
 
@@ -108,7 +108,7 @@ pub(super) fn mask(
     masked: &BTreeSet<u16>,
 ) -> Option<String> {
     let term = match expr {
-        Expr::Const(_) | Expr::Load { .. } => return None,
+        Expr::Const(..) | Expr::Load { .. } => return None,
         Expr::Reg { index, width } => {
             if !masked.contains(index) {
                 return None;
@@ -119,14 +119,14 @@ pub(super) fn mask(
             op: Operation::Undefined,
             ..
         } => constant(u64::MAX),
-        Expr::Bin { op, lhs, rhs } => match (op, lhs.as_ref(), rhs.as_ref()) {
-            (BinOp::And | BinOp::Or, other, Expr::Const(value))
-            | (BinOp::And | BinOp::Or, Expr::Const(value), other) => {
+        Expr::Bin { op, lhs, rhs, .. } => match (op, lhs.as_ref(), rhs.as_ref()) {
+            (BinOp::And | BinOp::Or, other, Expr::Const(value, _))
+            | (BinOp::And | BinOp::Or, Expr::Const(value, _), other) => {
                 let inner = mask(script, side, other, masked)?;
                 let kept = if *op == BinOp::And { *value } else { !*value };
                 format!("(bvand {inner} {})", constant(kept))
             }
-            (BinOp::Shl | BinOp::Shr | BinOp::Sar, value, Expr::Const(count @ 0..64)) => {
+            (BinOp::Shl | BinOp::Shr | BinOp::Sar, value, Expr::Const(count @ 0..64, _)) => {
                 let inner = mask(script, side, value, masked)?;
                 let shift = match op {
                     BinOp::Shl => "bvshl",

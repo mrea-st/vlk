@@ -70,7 +70,7 @@ pub(crate) struct Ctx<'a> {
     pub(in crate::render) arrays: FxHashMap<String, crate::render::naming::Layout>,
     pub(in crate::render) scaled_offsets: FxHashMap<u16, u64>,
     /// Registers whose readers only ever look at the low 32 bits.
-    pub(in crate::render) narrow_registers: rustc_hash::FxHashSet<u16>,
+    pub(in crate::render) registers_read_narrow: rustc_hash::FxHashSet<u16>,
     pub(in crate::render) floats: FxHashMap<u16, Precision>,
     /// The registers and variables that hold a parameter declared `float` as a double,
     /// with its name.

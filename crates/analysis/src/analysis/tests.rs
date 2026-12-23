@@ -22,7 +22,7 @@ fn explicit_scalar_return_types_take_precedence_over_pointer_producer_inference(
                     at: None,
                     kind: StmtKind::Call(Call {
                         through: Some(Expr::Load {
-                            addr: Box::new(Expr::Const(0x1000)),
+                            addr: Box::new(Expr::number(0x1000)),
                             width: 8,
                             signed: false,
                         }),
@@ -150,10 +150,10 @@ fn a_register_read_after_a_call_is_one_the_call_keeps() {
         (set.contains(&3), set.contains(&4))
     };
     // call; s1 = a1 + 1: the code counts on a1, not on a2.
-    let read = assign(17, Expr::bin(BinOp::Add, Expr::reg(3, 32), Expr::Const(1)));
+    let read = assign(17, Expr::bin(BinOp::Add, Expr::reg(3, 32), Expr::number(1)));
     assert_eq!(changed(vec![read.clone(), ret.clone()]), (false, true));
     assert_eq!(
-        changed(vec![assign(3, Expr::Const(5)), read, ret.clone()]),
+        changed(vec![assign(3, Expr::number(5)), read, ret.clone()]),
         (true, true)
     );
     // What a later call passes on is no read: its arguments may be
@@ -166,7 +166,7 @@ fn a_register_read_after_a_call_is_one_the_call_keeps() {
     assert_eq!(
         changed(vec![
             call(Some(Vec::new())),
-            assign(17, Expr::bin(BinOp::Add, Expr::reg(3, 32), Expr::Const(1)),),
+            assign(17, Expr::bin(BinOp::Add, Expr::reg(3, 32), Expr::number(1)),),
             ret.clone(),
         ]),
         (false, true)
@@ -193,7 +193,7 @@ fn a_system_call_takes_its_operation_from_the_blocks_before() {
                 index: register,
                 width: 64,
             },
-            Expr::Const(value),
+            Expr::number(value),
         )
     };
     // a1 = 129; if (a2 == 0) goto third; second: a1 = `other`;
@@ -205,15 +205,7 @@ fn a_system_call_takes_its_operation_from_the_blocks_before() {
                 start: 0x1000,
                 stmts: vec![
                     assign(3, 129),
-                    Stmt {
-                        at: None,
-                        kind: StmtKind::Brif {
-                            cond: Cond::Eq,
-                            lhs: Expr::reg(4, 32),
-                            rhs: Expr::Const(0),
-                            target: 0x1020,
-                        },
-                    },
+                    Stmt::brif(Cond::Eq, Expr::reg(4, 32), Expr::number(0), 0x1020),
                 ],
             },
             Block {
@@ -268,7 +260,7 @@ fn a_virtual_call_is_given_the_object_its_table_is_loaded_from() {
         width: 8,
         signed: false,
     };
-    let entry = |table| word(Expr::bin(BinOp::Add, table, Expr::Const(16)));
+    let entry = |table| word(Expr::bin(BinOp::Add, table, Expr::number(16)));
     for (through, given) in [
         (entry(word(Expr::reg(first, 64))), Some(1)),
         (entry(Expr::reg(first, 64)), None),
@@ -282,7 +274,7 @@ fn a_virtual_call_is_given_the_object_its_table_is_loaded_from() {
                         index: first,
                         width: 64,
                     },
-                    word(Expr::Const(0x5000)),
+                    word(Expr::number(0x5000)),
                 ),
                 Stmt {
                     at: None,
@@ -322,7 +314,7 @@ fn system_call_arguments_are_as_wide_as_the_registers_of_the_instruction_set() {
                         index: convention.arguments()[0],
                         width: bits,
                     },
-                    Expr::Const(number),
+                    Expr::number(number),
                 ),
                 Stmt {
                     at: None,
@@ -476,6 +468,38 @@ fn a_mips_function_whose_float_register_a_caller_reads_returns_a_float() {
     );
 }
 
+#[test]
+fn a_float_parameter_left_in_place_is_returned_with_the_value_of_another_path() {
+    let returned = |code: &[u8]| {
+        let mut image = Image::from_code(Isa::X86_64, 0, code.to_vec());
+        image.functions.insert(
+            0,
+            vlk_loader::loader::Function {
+                addr: 0,
+                size: Some(code.len() as u64),
+                size_estimated: false,
+                name: None,
+                aliases: Vec::new(),
+                library: None,
+                sources: Vec::new(),
+            },
+        );
+        super::summary(&vlk_program::program::Program::new(image), 0).float_return
+    };
+    // test edi, edi; jle 1f; mulss xmm0, xmm1; 1: ret
+    assert_eq!(
+        returned(&[0x85, 0xff, 0x7e, 0x04, 0xf3, 0x0f, 0x59, 0xc1, 0xc3]),
+        4
+    );
+    // test edi, edi; jle 1f; addss xmm0, xmm1; movss [rsi], xmm0; 1: ret
+    assert_eq!(
+        returned(&[
+            0x85, 0xff, 0x7e, 0x08, 0xf3, 0x0f, 0x58, 0xc1, 0xf3, 0x0f, 0x11, 0x06, 0xc3
+        ]),
+        0
+    );
+}
+
 fn float_result(
     blocks: &[vlk_ir::ir::Block],
     image: &Image,
@@ -595,7 +619,7 @@ fn scalar_void_return_preserves_output_register_definitions() {
                 at: None,
                 kind: StmtKind::Call(Call {
                     through: Some(Expr::Load {
-                        addr: Box::new(Expr::Const(0x1000)),
+                        addr: Box::new(Expr::number(0x1000)),
                         width: 8,
                         signed: false,
                     }),
@@ -615,7 +639,7 @@ fn scalar_void_return_preserves_output_register_definitions() {
     assert!(matches!(
         &ir.blocks[0].stmts[1].kind,
         StmtKind::Ret {
-            value: Expr::Const(0),
+            value: Expr::Const(0, _),
             ..
         }
     ));
@@ -648,7 +672,7 @@ fn floating_return_evidence_survives_only_preserving_calls() {
                             width: 64,
                         },
                         Expr::Load {
-                            addr: Box::new(Expr::Const(0x1000)),
+                            addr: Box::new(Expr::number(0x1000)),
                             width: 4,
                             signed: false,
                         },
@@ -693,7 +717,7 @@ fn a_pop_that_undoes_an_aligning_push_is_no_integer_result() {
     let moved = |by: u64| {
         assign(
             sp,
-            Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(by)),
+            Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(by)),
         )
     };
     let reload = Expr::Load {
@@ -711,7 +735,7 @@ fn a_pop_that_undoes_an_aligning_push_is_no_integer_result() {
             assign(
                 slot,
                 Expr::Load {
-                    addr: Box::new(Expr::Const(0x1000)),
+                    addr: Box::new(Expr::number(0x1000)),
                     width: 8,
                     signed: false,
                 },
@@ -765,7 +789,7 @@ fn known_float_forwarding_requires_the_fp_output_register() {
                     at: None,
                     kind: StmtKind::Call(Call {
                         through: Some(Expr::Load {
-                            addr: Box::new(Expr::Const(0x1000)),
+                            addr: Box::new(Expr::number(0x1000)),
                             width: 8,
                             signed: false,
                         }),
@@ -846,13 +870,13 @@ fn a_register_written_for_a_statement_simplification_dropped_is_no_argument() {
     let store = Stmt {
         at: Some(0x1008),
         kind: StmtKind::Store {
-            addr: Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(8)),
+            addr: Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(8)),
             value: Expr::reg(6, 64),
             width: 8,
         },
     };
-    let rdi = assign(7, Expr::Const(1), 0x1000);
-    let rsi = assign(6, Expr::Const(2), 0x1004);
+    let rdi = assign(7, Expr::number(1), 0x1000);
+    let rsi = assign(6, Expr::number(2), 0x1004);
     assert_eq!(
         arguments(
             vec![rdi.clone(), rsi.clone(), store.clone(), call.clone()],
@@ -908,7 +932,7 @@ fn a_variadic_library_call_without_a_format_takes_its_fixed_arguments_and_more()
                         index: *register,
                         width: 64,
                     },
-                    Expr::Const(1),
+                    Expr::number(1),
                 )
             })
             .collect();
@@ -979,7 +1003,7 @@ fn a_callee_result_returned_from_another_block_gives_its_width() {
                 at: None,
                 kind: StmtKind::Call(Call {
                     through: Some(Expr::Load {
-                        addr: Box::new(Expr::Const(0x1000)),
+                        addr: Box::new(Expr::number(0x1000)),
                         width: 8,
                         signed: false,
                     }),
@@ -1005,7 +1029,7 @@ fn a_callee_result_returned_from_another_block_gives_its_width() {
     // is declared to return, so its own type stays.
     used.blocks[1].stmts.insert(
         0,
-        Stmt::store(Expr::reg(VARIABLE_BASE, 64), Expr::Const(0), 8),
+        Stmt::store(Expr::reg(VARIABLE_BASE, 64), Expr::number(0), 8),
     );
     super::call_return::apply_call_return(&mut used, &program);
     assert_eq!(used.ret_type, CType::I64);
@@ -1088,7 +1112,7 @@ fn a_returned_bool_is_the_low_byte_of_its_register() {
 
 #[test]
 fn a_zero_result_takes_the_precision_of_the_other_paths() {
-    use vlk_ir::ir::{Block, Expr, Operation, RegRef, Stmt, StmtKind};
+    use vlk_ir::ir::{Block, Expr, Operation, RegRef, Stmt};
     use vlk_types::types::Precision;
 
     let slot = vlk_arch::arch::aarch64::V0;
@@ -1114,15 +1138,7 @@ fn a_zero_result_takes_the_precision_of_the_other_paths() {
                 0,
                 vec![
                     written(first),
-                    Stmt {
-                        at: None,
-                        kind: StmtKind::Brif {
-                            cond: vlk_ir::ir::Cond::Eq,
-                            lhs: Expr::reg(1, 64),
-                            rhs: Expr::Const(0),
-                            target: 8,
-                        },
-                    },
+                    Stmt::brif(vlk_ir::ir::Cond::Eq, Expr::reg(1, 64), Expr::number(0), 8),
                 ],
             ),
             block(4, vec![written(second)]),
@@ -1135,9 +1151,9 @@ fn a_zero_result_takes_the_precision_of_the_other_paths() {
         )
     };
     let (single, double) = (Precision::Single, Precision::Double);
-    assert_eq!(result(Expr::Const(0), sum(single)), Some(single));
-    assert_eq!(result(sum(single), Expr::Const(0)), Some(single));
-    assert_eq!(result(Expr::Const(0), sum(double)), Some(double));
+    assert_eq!(result(Expr::number(0), sum(single)), Some(single));
+    assert_eq!(result(sum(single), Expr::number(0)), Some(single));
+    assert_eq!(result(Expr::number(0), sum(double)), Some(double));
     assert_eq!(result(sum(single), sum(double)), Some(double));
 }
 
@@ -1151,6 +1167,7 @@ fn a_float_every_known_case_leaves_is_the_result() {
         let table = Stmt {
             at: None,
             kind: StmtKind::Switch {
+                width: 64,
                 index: Expr::reg(1, 64),
                 cases,
                 default: None,
@@ -1168,7 +1185,7 @@ fn a_float_every_known_case_leaves_is_the_result() {
         .collect::<Vec<_>>()
     };
     let load = Expr::Load {
-        addr: Box::new(Expr::Const(0x1000)),
+        addr: Box::new(Expr::number(0x1000)),
         width: 8,
         signed: false,
     };

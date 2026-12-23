@@ -81,7 +81,7 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
                 let field = usize::from(ins.immediate8() >> shift);
                 let from = 2 * (field & 3);
                 if field & 8 != 0 {
-                    vec![Expr::constant(0); 2]
+                    vec![Expr::number(0); 2]
                 } else {
                     all[from..from + 2].to_vec()
                 }
@@ -201,7 +201,7 @@ fn scalar(form: &Form, lifter: &mut Lifter, narrow: bool) -> Option<()> {
     let keeps = matches!(ins.mnemonic(), Movss | Vmovss | Movsd | Vmovsd)
         && ins.op1_kind() == OpKind::Register;
     if !keeps {
-        return form.write(lifter, vec![take(1)?, Expr::constant(0)], 64);
+        return form.write(lifter, vec![take(1)?, Expr::number(0)], 64);
     }
     let value = take(form.first + 1)?;
     form.write_low(lifter, value, bits)
@@ -221,11 +221,11 @@ fn insert(form: &Form, lifter: &mut Lifter, bits: u32) -> Option<()> {
         value
     } else {
         let shift = position % 64;
-        let kept = Expr::constant(!(mask(bits) << shift));
+        let kept = Expr::number(!(mask(bits) << shift));
         Expr::bin(
             BinOp::Or,
             Expr::bin(BinOp::And, slot.clone(), kept),
-            Expr::bin(BinOp::Shl, low_bits(value, bits), Expr::constant(shift)),
+            Expr::bin(BinOp::Shl, low_bits(value, bits), Expr::number(shift)),
         )
     };
     form.write(lifter, values, 64)
@@ -250,7 +250,7 @@ fn signs(form: &Form, lifter: &mut Lifter, bits: u32) -> Option<()> {
         .map(|(part, slot)| {
             let signs = Expr::apply(Operation::SignBits(bits as u8), vec![slot]);
             let shift = part as u64 * u64::from(64 / bits);
-            Expr::bin(BinOp::Shl, signs, Expr::constant(shift))
+            Expr::bin(BinOp::Shl, signs, Expr::number(shift))
         })
         .reduce(|all, signs| Expr::bin(BinOp::Or, all, signs))?;
     let (index, width) = gpr(form.ins.op0_register())?;
@@ -272,13 +272,13 @@ fn test_bits(lifter: &mut Lifter, a: &[Expr], b: &[Expr]) {
                 Expr::bin(BinOp::And, a, b.clone())
             })
             .reduce(|a, b| Expr::bin(BinOp::Or, a, b))
-            .unwrap_or(Expr::constant(0));
-        Expr::truth(Cond::Eq, value, Expr::constant(0))
+            .unwrap_or(Expr::number(0));
+        Expr::truth(Cond::Eq, value, Expr::number(0))
     };
     let byte = Expr::bin(
         BinOp::Or,
         none(true),
-        Expr::bin(BinOp::Shl, none(false), Expr::constant(6)),
+        Expr::bin(BinOp::Shl, none(false), Expr::number(6)),
     );
-    lifter.set_flags(Flags::stored(byte, Some(Expr::constant(0))));
+    lifter.set_flags(Flags::stored(byte, Some(Expr::number(0))));
 }

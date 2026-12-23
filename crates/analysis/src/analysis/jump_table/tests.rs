@@ -14,7 +14,7 @@ fn absolute32_entries_are_unsigned_and_checked() {
     let block = |table| Block {
         start,
         stmts: vec![Stmt::jump(Expr::Load {
-            addr: Box::new(Expr::Const(table)),
+            addr: Box::new(Expr::number(table)),
             width: 4,
             signed: false,
         })],
@@ -33,10 +33,10 @@ fn absolute32_entries_are_unsigned_and_checked() {
                 BinOp::And,
                 Expr::bin(
                     BinOp::Add,
-                    Expr::bin(BinOp::Mul, Expr::reg(0, 32), Expr::Const(stride)),
-                    Expr::Const(0xffff_ffff_8000_0010),
+                    Expr::bin(BinOp::Mul, Expr::reg(0, 32), Expr::number(stride)),
+                    Expr::number(0xffff_ffff_8000_0010),
                 ),
-                Expr::Const(0xffff_ffff),
+                Expr::number(0xffff_ffff),
             )),
             width: 4,
             signed: false,
@@ -84,20 +84,20 @@ fn offsets_table() -> (vlk_program::program::Program, Expr) {
     let entry = Expr::Load {
         addr: Box::new(low(Expr::bin(
             BinOp::Add,
-            Expr::Const(table),
-            Expr::bin(BinOp::Shl, Expr::reg(0, 32), Expr::Const(2)),
+            Expr::number(table),
+            Expr::bin(BinOp::Shl, Expr::reg(0, 32), Expr::number(2)),
         ))),
         width: 4,
         signed: false,
     };
     (
         program,
-        low(Expr::bin(BinOp::Add, Expr::Const(table), low(entry))),
+        low(Expr::bin(BinOp::Add, Expr::number(table), low(entry))),
     )
 }
 
 fn low(value: Expr) -> Expr {
-    Expr::bin(BinOp::And, value, Expr::Const(0xffff_ffff))
+    Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff))
 }
 
 #[test]
@@ -133,35 +133,32 @@ fn an_index_scaled_by_a_shift_up_and_a_shorter_shift_down_counts_entries() {
         bytes,
     ));
     program.image_mut().sections[0].read_only = true;
-    let scaled = Expr::Bin {
-        op: BinOp::Shr,
-        lhs: Box::new(Expr::Bin {
-            op: BinOp::Shl,
-            lhs: Box::new(Expr::reg(0, 64)),
-            rhs: Box::new(Expr::Const(32)),
-        }),
-        rhs: Box::new(Expr::Const(30)),
-    };
+    let scaled = Expr::unfolded(
+        BinOp::Shr,
+        Expr::unfolded(BinOp::Shl, Expr::reg(0, 64), Expr::number(32)),
+        Expr::number(30),
+    );
     let entry = Expr::Load {
-        addr: Box::new(Expr::bin(BinOp::Add, scaled, Expr::Const(table))),
+        addr: Box::new(Expr::bin(BinOp::Add, scaled, Expr::number(table))),
         width: 4,
         signed: true,
     };
     let check = Block {
         start,
-        stmts: vec![Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: Cond::Cc,
-                lhs: Expr::Const(3),
-                rhs: Expr::reg(0, 64),
-                target: start + 40,
-            },
-        }],
+        stmts: vec![Stmt::brif(
+            Cond::Cc,
+            Expr::number(3),
+            Expr::reg(0, 64),
+            start + 40,
+        )],
     };
     let dispatch = Block {
         start: start + 4,
-        stmts: vec![Stmt::jump(Expr::bin(BinOp::Add, entry, Expr::Const(table)))],
+        stmts: vec![Stmt::jump(Expr::bin(
+            BinOp::Add,
+            entry,
+            Expr::number(table),
+        ))],
     };
     let recovered = recover(&[check, dispatch], &program, start..start + 64);
     assert_eq!(recovered.len(), 1);
@@ -188,11 +185,11 @@ fn a_byte_table_ends_at_its_first_case_and_at_a_case_inside_itself() {
             start,
             bytes,
         ));
-        let low = |value| Expr::bin(BinOp::And, value, Expr::Const(0xffff_ffff));
+        let low = |value| Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff));
         let entry = Expr::Load {
             addr: Box::new(low(Expr::bin(
                 BinOp::Add,
-                Expr::Const(table),
+                Expr::number(table),
                 low(Expr::reg(0, 32)),
             ))),
             width: 1,
@@ -202,8 +199,8 @@ fn a_byte_table_ends_at_its_first_case_and_at_a_case_inside_itself() {
             start,
             stmts: vec![Stmt::jump(low(Expr::bin(
                 BinOp::Add,
-                Expr::Const(table),
-                Expr::bin(BinOp::Shl, entry, Expr::Const(1)),
+                Expr::number(table),
+                Expr::bin(BinOp::Shl, entry, Expr::number(1)),
             )))],
         };
         recover(&[block], &program, start..start + 64)
@@ -240,10 +237,10 @@ fn a_table_is_estimated_only_where_its_end_and_not_its_index_limits_it() {
         start,
         bytes,
     ));
-    let low = |value| Expr::bin(BinOp::And, value, Expr::Const(0xffff_ffff));
+    let low = |value| Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff));
     let recovered = |index: Expr| {
         let entry = Expr::Load {
-            addr: Box::new(low(Expr::bin(BinOp::Add, Expr::Const(table), index))),
+            addr: Box::new(low(Expr::bin(BinOp::Add, Expr::number(table), index))),
             width: 1,
             signed: false,
         };
@@ -251,8 +248,8 @@ fn a_table_is_estimated_only_where_its_end_and_not_its_index_limits_it() {
             start,
             stmts: vec![Stmt::jump(low(Expr::bin(
                 BinOp::Add,
-                Expr::Const(table),
-                Expr::bin(BinOp::Shl, entry, Expr::Const(1)),
+                Expr::number(table),
+                Expr::bin(BinOp::Shl, entry, Expr::number(1)),
             )))],
         };
         recover(&[block], &program, start..start + 64)
@@ -260,7 +257,7 @@ fn a_table_is_estimated_only_where_its_end_and_not_its_index_limits_it() {
             .map(|table| (table.cases.len(), table.estimated))
             .collect::<Vec<_>>()
     };
-    let masked = |mask| Expr::bin(BinOp::And, Expr::reg(0, 32), Expr::Const(mask));
+    let masked = |mask| Expr::bin(BinOp::And, Expr::reg(0, 32), Expr::number(mask));
     // The mask allows exactly the four entries before the first case.
     assert_eq!(recovered(masked(3)), [(4, false)]);
     // The mask allows fewer entries than the table seems to hold.
@@ -281,23 +278,15 @@ fn direct_control_flow_does_not_scan_table_addresses() {
     let blocks = vec![
         Block {
             start: 0,
-            stmts: vec![Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: Cond::Eq,
-                    lhs: Expr::reg(0, 32),
-                    rhs: Expr::Const(0),
-                    target: 8,
-                },
-            }],
+            stmts: vec![Stmt::brif(Cond::Eq, Expr::reg(0, 32), Expr::number(0), 8)],
         },
         Block {
             start: 4,
-            stmts: vec![Stmt::ret(Expr::Const(1))],
+            stmts: vec![Stmt::ret(Expr::number(1))],
         },
         Block {
             start: 8,
-            stmts: vec![Stmt::ret(Expr::Const(2))],
+            stmts: vec![Stmt::ret(Expr::number(2))],
         },
     ];
     assert!(recover(&blocks, &program, 0..12).is_empty());
@@ -308,14 +297,14 @@ fn direct_control_flow_does_not_scan_table_addresses() {
 fn table_data_keeps_normal_exceptional_and_unknown_entries() {
     let table = Recovered {
         block_start: 0,
-        index: Expr::Const(0),
+        index: Expr::number(0),
         read_at: None,
         cases: vec![(0, 20)],
         default: None,
         table: (10, 4),
         estimated: false,
     };
-    let ret = || Stmt::ret(Expr::Const(0));
+    let ret = || Stmt::ret(Expr::number(0));
     let blocks = |entry| {
         vec![
             Block {
@@ -378,15 +367,12 @@ fn registers_doubled_in_place_are_not_resolved_for_the_table() {
     let check = Block {
         start: START + 44,
         stmts: doubled()
-            .chain([Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: Cond::Hi,
-                    lhs: Expr::reg(0, 32),
-                    rhs: Expr::Const(2),
-                    target: START + 4,
-                },
-            }])
+            .chain([Stmt::brif(
+                Cond::Hi,
+                Expr::reg(0, 32),
+                Expr::number(2),
+                START + 4,
+            )])
             .collect(),
     };
     let dispatch = Block {
@@ -438,15 +424,15 @@ fn entry_at(address: Expr) -> Expr {
             width: 4,
             signed: true,
         },
-        Expr::Const(TABLE),
+        Expr::number(TABLE),
     )
 }
 
 fn through(index: Expr) -> Stmt {
     Stmt::jump(entry_at(Expr::bin(
         BinOp::Add,
-        Expr::Const(TABLE),
-        Expr::bin(BinOp::Shl, index, Expr::Const(2)),
+        Expr::number(TABLE),
+        Expr::bin(BinOp::Shl, index, Expr::number(2)),
     )))
 }
 
@@ -461,19 +447,11 @@ fn set(register: u16, value: Expr) -> Stmt {
 }
 
 fn branch(cond: Cond, lhs: Expr, rhs: Expr, target: usize) -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond,
-            lhs,
-            rhs,
-            target: START + 8 * target as u64,
-        },
-    }
+    Stmt::brif(cond, lhs, rhs, START + 8 * target as u64)
 }
 
 fn returned() -> Vec<Stmt> {
-    vec![Stmt::ret(Expr::Const(0))]
+    vec![Stmt::ret(Expr::number(0))]
 }
 
 /// Blocks eight bytes apart from `START` on.
@@ -505,7 +483,7 @@ fn a_check_of_another_value_does_not_bound_the_table() {
     let table = only(
         &table_of(6),
         vec![
-            vec![branch(Cond::Hi, Expr::reg(1, 32), Expr::Const(3), 2)],
+            vec![branch(Cond::Hi, Expr::reg(1, 32), Expr::number(3), 2)],
             vec![set(2, low(Expr::reg(0, 32))), through(Expr::reg(2, 64))],
             returned(),
         ],
@@ -526,7 +504,7 @@ fn a_check_bounds_the_table_wherever_it_lies_before_the_jump() {
     bounded(only(
         &program,
         vec![
-            vec![branch(Cond::Ls, Expr::reg(0, 32), Expr::Const(3), 2)],
+            vec![branch(Cond::Ls, Expr::reg(0, 32), Expr::number(3), 2)],
             returned(),
             vec![Stmt::branch(START + 24)],
             vec![set(2, low(Expr::reg(0, 32))), through(Expr::reg(2, 64))],
@@ -540,20 +518,20 @@ fn a_check_bounds_the_table_wherever_it_lies_before_the_jump() {
             vec![
                 set(
                     3,
-                    low(Expr::Select {
-                        cond: Cond::Cc,
-                        lhs: Box::new(Expr::reg(0, 64)),
-                        rhs: Box::new(Expr::Const(4)),
-                        then: Box::new(Expr::Const(1)),
-                        els: Box::new(otherwise),
-                    }),
+                    low(Expr::choice(
+                        Cond::Cc,
+                        Expr::reg(0, 64),
+                        Expr::number(4),
+                        Expr::number(1),
+                        otherwise,
+                    )),
                 ),
-                branch(Cond::Eq, Expr::reg(3, 32), Expr::Const(0), 1),
+                branch(Cond::Eq, Expr::reg(3, 32), Expr::number(0), 1),
             ],
             vec![through(Expr::reg(0, 64))],
         ]
     };
-    bounded(only(&program, check(Expr::Const(0))));
+    bounded(only(&program, check(Expr::number(0))));
     // Where neither answer has to be zero, the check says nothing.
     assert!(only(&program, check(Expr::reg(5, 64))).estimated);
 }
@@ -564,9 +542,9 @@ fn every_way_to_the_jump_adds_the_values_it_brings() {
     let table = only(
         &table_of(6),
         vec![
-            vec![branch(Cond::Hi, Expr::reg(0, 64), Expr::Const(1), 2)],
+            vec![branch(Cond::Hi, Expr::reg(0, 64), Expr::number(1), 2)],
             vec![Stmt::branch(START + 24)],
-            vec![set(0, Expr::Const(4))],
+            vec![set(0, Expr::number(4))],
             vec![through(Expr::reg(0, 64))],
         ],
     );
@@ -580,7 +558,7 @@ fn a_bounded_table_has_as_many_entries_as_its_bound() {
     let table = only(
         &program,
         vec![
-            vec![branch(Cond::Cs, Expr::reg(0, 32), Expr::Const(5000), 2)],
+            vec![branch(Cond::Cs, Expr::reg(0, 32), Expr::number(5000), 2)],
             vec![through(low(Expr::reg(0, 32)))],
             returned(),
         ],
@@ -598,16 +576,16 @@ fn an_index_moves_through_the_table_by_what_it_is_scaled_by() {
             bound,
             vec![Stmt::jump(entry_at(Expr::bin(
                 BinOp::Add,
-                Expr::Const(TABLE),
-                Expr::bin(BinOp::Shl, Expr::reg(0, 64), Expr::Const(3)),
+                Expr::number(TABLE),
+                Expr::bin(BinOp::Shl, Expr::reg(0, 64), Expr::number(3)),
             )))],
             returned(),
         ]
     };
-    let check = vec![branch(Cond::Hi, Expr::reg(0, 64), Expr::Const(2), 2)];
+    let check = vec![branch(Cond::Hi, Expr::reg(0, 64), Expr::number(2), 2)];
     let table = only(&table_of(6), bodies(check));
     assert_eq!(table.cases, [(0, case(0)), (1, case(2)), (2, case(4))]);
-    let unbounded = blocks_of(bodies(vec![set(1, Expr::Const(0))]));
+    let unbounded = blocks_of(bodies(vec![set(1, Expr::number(0))]));
     assert!(recover(&unbounded, &table_of(6), START..TABLE).is_empty());
 }
 
@@ -617,15 +595,15 @@ fn cases_name_the_value_a_constant_was_added_to() {
     let shifted = |bits: u8, by: u64| {
         let sum = Expr::bin(
             BinOp::And,
-            Expr::bin(BinOp::Add, Expr::reg(0, bits), Expr::Const(by)),
-            Expr::Const(mask(u32::from(bits))),
+            Expr::bin(BinOp::Add, Expr::reg(0, bits), Expr::number(by)),
+            Expr::number(mask(u32::from(bits))),
         );
         only(
             &table_of(8),
             vec![
                 vec![
                     set(2, sum),
-                    branch(Cond::Hi, Expr::reg(2, bits), Expr::Const(7), 2),
+                    branch(Cond::Hi, Expr::reg(2, bits), Expr::number(7), 2),
                 ],
                 vec![through(Expr::reg(2, 64))],
                 returned(),
@@ -674,7 +652,7 @@ fn tables_reached_only_through_others_are_found() {
         .map(|_| {
             // The table each jump goes through follows the last one's.
             vec![
-                set(1, Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::Const(8))),
+                set(1, Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::number(8))),
                 Stmt::jump(Expr::Load {
                     addr: Box::new(Expr::reg(1, 64)),
                     width: 8,
@@ -683,7 +661,7 @@ fn tables_reached_only_through_others_are_found() {
             ]
         })
         .collect();
-    bodies[0].insert(0, set(1, Expr::Const(TABLE - 8)));
+    bodies[0].insert(0, set(1, Expr::number(TABLE - 8)));
     bodies.push(returned());
     let recovered = recover(&blocks_of(bodies), &program, START..TABLE);
     let targets: Vec<u64> = recovered.iter().flat_map(Recovered::targets).collect();
@@ -693,7 +671,7 @@ fn tables_reached_only_through_others_are_found() {
 #[test]
 fn what_a_check_read_from_memory_is_what_the_jump_reads_there() {
     let slot = || Expr::Load {
-        addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(5, 64), Expr::Const(8))),
+        addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(5, 64), Expr::number(8))),
         width: 4,
         signed: false,
     };
@@ -701,7 +679,7 @@ fn what_a_check_read_from_memory_is_what_the_jump_reads_there() {
         let mut jump = between;
         jump.extend([set(2, slot()), through(Expr::reg(2, 64))]);
         vec![
-            vec![branch(Cond::Hi, slot(), Expr::Const(3), 2)],
+            vec![branch(Cond::Hi, slot(), Expr::number(3), 2)],
             jump,
             returned(),
         ]
@@ -710,8 +688,8 @@ fn what_a_check_read_from_memory_is_what_the_jump_reads_there() {
     assert!(!only(&program, bodies(Vec::new())).estimated);
     let store = |register: u16, offset: u64| {
         Stmt::store(
-            Expr::bin(BinOp::Add, Expr::reg(register, 64), Expr::Const(offset)),
-            Expr::Const(1 << 40),
+            Expr::bin(BinOp::Add, Expr::reg(register, 64), Expr::number(offset)),
+            Expr::number(1 << 40),
             8,
         )
     };
@@ -731,13 +709,13 @@ fn an_index_overwritten_on_the_way_to_the_jump_is_read_before() {
                 signed: false,
             },
         ),
-        set(2, Expr::bin(BinOp::And, Expr::reg(2, 64), Expr::Const(3))),
+        set(2, Expr::bin(BinOp::And, Expr::reg(2, 64), Expr::number(3))),
         set(
             2,
             entry_at(Expr::bin(
                 BinOp::Add,
-                Expr::Const(TABLE),
-                Expr::bin(BinOp::Shl, Expr::reg(2, 64), Expr::Const(2)),
+                Expr::number(TABLE),
+                Expr::bin(BinOp::Shl, Expr::reg(2, 64), Expr::number(2)),
             )),
         ),
         Stmt::jump(Expr::reg(2, 64)),
@@ -757,16 +735,16 @@ fn an_index_overwritten_on_the_way_to_the_jump_is_read_before() {
 #[test]
 fn a_table_address_kept_in_a_frame_slot_is_read_only_where_every_path_stores_it() {
     let sp = vlk_arch::arch::stack_pointer(vlk_base::target::Isa::X86_64);
-    let slot = |offset: u64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset));
+    let slot = |offset: u64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset));
     let store = |offset: u64, value: Expr, width: u8| Stmt::store(slot(offset), value, width);
-    let when_zero = |target| branch(Cond::Eq, Expr::reg(0, 32), Expr::Const(0), target);
+    let when_zero = |target| branch(Cond::Eq, Expr::reg(0, 32), Expr::number(0), target);
     let jump = || {
         let table = Expr::Load {
             addr: Box::new(slot(0x20)),
             width: 8,
             signed: false,
         };
-        let index = Expr::bin(BinOp::And, Expr::reg(1, 64), Expr::Const(3));
+        let index = Expr::bin(BinOp::And, Expr::reg(1, 64), Expr::number(3));
         vec![
             set(3, table),
             Stmt::jump(Expr::bin(
@@ -775,7 +753,7 @@ fn a_table_address_kept_in_a_frame_slot_is_read_only_where_every_path_stores_it(
                     addr: Box::new(Expr::bin(
                         BinOp::Add,
                         Expr::reg(3, 64),
-                        Expr::bin(BinOp::Shl, index, Expr::Const(2)),
+                        Expr::bin(BinOp::Shl, index, Expr::number(2)),
                     )),
                     width: 4,
                     signed: true,
@@ -786,13 +764,13 @@ fn a_table_address_kept_in_a_frame_slot_is_read_only_where_every_path_stores_it(
     };
     let on_entry = |second: Stmt| {
         vec![
-            vec![store(0x20, Expr::Const(TABLE), 8), when_zero(2)],
+            vec![store(0x20, Expr::number(TABLE), 8), when_zero(2)],
             vec![second],
             jump(),
         ]
     };
     for (name, bodies, found) in [
-        ("stored on entry", on_entry(set(5, Expr::Const(1))), true),
+        ("stored on entry", on_entry(set(5, Expr::number(1))), true),
         (
             "another slot stored to",
             on_entry(store(0x28, Expr::reg(5, 64), 8)),
@@ -834,7 +812,7 @@ fn a_table_address_kept_in_a_frame_slot_is_read_only_where_every_path_stores_it(
             "stored on one path only",
             vec![
                 vec![when_zero(2)],
-                vec![store(0x20, Expr::Const(TABLE), 8)],
+                vec![store(0x20, Expr::number(TABLE), 8)],
                 jump(),
             ],
             false,
@@ -849,12 +827,12 @@ fn a_table_address_kept_in_a_frame_slot_is_read_only_where_every_path_stores_it(
 fn an_index_kept_in_a_frame_slot_is_read_from_it() {
     let sp = vlk_arch::arch::stack_pointer(vlk_base::target::Isa::X86_64);
     let index = Expr::Load {
-        addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(8))),
+        addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(8))),
         width: 8,
         signed: false,
     };
-    let low = |value: Expr| Expr::bin(BinOp::And, value, Expr::Const(3));
-    let shifted = Expr::bin(BinOp::Shl, low(Expr::reg(0, 64)), Expr::Const(2));
+    let low = |value: Expr| Expr::bin(BinOp::And, value, Expr::number(3));
+    let shifted = Expr::bin(BinOp::Shl, low(Expr::reg(0, 64)), Expr::number(2));
     // The register that held the index is written again before the jump.
     let table = only(
         &table_of(6),
@@ -862,10 +840,10 @@ fn an_index_kept_in_a_frame_slot_is_read_from_it() {
             set(0, index.clone()),
             set(
                 1,
-                entry_at(Expr::bin(BinOp::Add, Expr::Const(TABLE), shifted)),
+                entry_at(Expr::bin(BinOp::Add, Expr::number(TABLE), shifted)),
             ),
-            set(0, Expr::Const(0)),
-            set(2, Expr::Const(0)),
+            set(0, Expr::number(0)),
+            set(2, Expr::number(0)),
             Stmt::jump(Expr::reg(1, 64)),
         ]],
     );
@@ -888,7 +866,7 @@ fn the_index_is_what_counts_the_entries_not_their_address() {
             START,
             bytes,
         ));
-        let scaled = Expr::bin(BinOp::Mul, Expr::reg(1, 64), Expr::Const(size.into()));
+        let scaled = Expr::bin(BinOp::Mul, Expr::reg(1, 64), Expr::number(size.into()));
         let entry = Expr::Load {
             addr: Box::new(Expr::reg(2, 64)),
             width: size,
@@ -897,14 +875,14 @@ fn the_index_is_what_counts_the_entries_not_their_address() {
         let table = only(
             &program,
             vec![
-                vec![branch(Cond::Hi, Expr::reg(1, 64), Expr::Const(3), 2)],
+                vec![branch(Cond::Hi, Expr::reg(1, 64), Expr::number(3), 2)],
                 vec![
-                    set(2, Expr::bin(BinOp::Add, Expr::Const(TABLE), scaled)),
+                    set(2, Expr::bin(BinOp::Add, Expr::number(TABLE), scaled)),
                     set(3, entry),
                     Stmt::jump(Expr::bin(
                         BinOp::Add,
-                        Expr::Const(START),
-                        Expr::bin(BinOp::Shl, Expr::reg(3, 64), Expr::Const(2)),
+                        Expr::number(START),
+                        Expr::bin(BinOp::Shl, Expr::reg(3, 64), Expr::number(2)),
                     )),
                 ],
                 returned(),
@@ -922,16 +900,16 @@ fn a_block_nothing_enters_brings_no_values() {
     let table = only(
         &table_of(6),
         vec![
-            vec![set(3, Expr::Const(TABLE)), Stmt::branch(START + 16)],
+            vec![set(3, Expr::number(TABLE)), Stmt::branch(START + 16)],
             Vec::new(),
-            vec![branch(Cond::Hi, Expr::reg(1, 64), Expr::Const(3), 4)],
+            vec![branch(Cond::Hi, Expr::reg(1, 64), Expr::number(3), 4)],
             vec![Stmt::jump(Expr::bin(
                 BinOp::Add,
                 Expr::Load {
                     addr: Box::new(Expr::bin(
                         BinOp::Add,
                         Expr::reg(3, 64),
-                        Expr::bin(BinOp::Shl, Expr::reg(1, 64), Expr::Const(2)),
+                        Expr::bin(BinOp::Shl, Expr::reg(1, 64), Expr::number(2)),
                     )),
                     width: 4,
                     signed: true,
@@ -955,7 +933,7 @@ fn an_index_from_other_memory_is_read_once() {
         vec![
             vec![
                 set(0, low(index.clone())),
-                branch(Cond::Hi, Expr::reg(0, 64), Expr::Const(3), 2),
+                branch(Cond::Hi, Expr::reg(0, 64), Expr::number(3), 2),
             ],
             jump,
             returned(),
@@ -964,8 +942,8 @@ fn an_index_from_other_memory_is_read_once() {
     // The register that holds it is written again before the jump.
     let entry = entry_at(Expr::bin(
         BinOp::Add,
-        Expr::Const(TABLE),
-        Expr::bin(BinOp::Shl, Expr::reg(0, 64), Expr::Const(2)),
+        Expr::number(TABLE),
+        Expr::bin(BinOp::Shl, Expr::reg(0, 64), Expr::number(2)),
     ));
     let table = only(
         &table_of(6),

@@ -1,87 +1,4 @@
-use rustc_hash::FxHashSet;
-use std::fmt::Write as _;
-use std::fs;
-use std::path::Path;
-use std::process::Command;
-
-use vlk_eval::eval;
-use vlk_ir::ir::FunctionIr;
-
-const SYSTEM: &str = "alpine:3.20";
-const TARGET: [&str; 2] = ["--target=powerpc64le-linux-gnu", "-mcpu=pwr9"];
-
-fn compiler_available() -> bool {
-    let probe = Command::new("clang")
-        .args([TARGET[0], "--print-supported-cpus"])
-        .output();
-    match probe {
-        Ok(output) if output.status.success() => true,
-        other => {
-            vlk_base::skip_test(format!(
-                "the 64-bit PowerPC hardware check: no compiler for it: {other:?}"
-            ));
-            false
-        }
-    }
-}
-
-fn compile(assembly: &Path, executable: &Path) {
-    let build = Command::new("clang")
-        .args(TARGET)
-        .args([
-            "-fno-pic",
-            "-fuse-ld=lld",
-            "-nostdlib",
-            "-static",
-            "-Wl,-e,_start",
-        ])
-        .arg(assembly)
-        .arg("-o")
-        .arg(executable)
-        .output()
-        .unwrap();
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
-}
-
-/// Runs the program under a user-mode emulator, or one installed in a
-/// container; None when neither can be had.
-fn run(directory: &Path, executable: &str) -> Option<Vec<u8>> {
-    if let Ok(output) = Command::new("qemu-ppc64le")
-        .arg(directory.join(executable))
-        .output()
-    {
-        assert!(
-            output.status.success(),
-            "qemu-ppc64le: {:?}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
-        );
-        return Some(output.stdout);
-    }
-    let output = Command::new("docker")
-        .args(["run", "--rm", "-v"])
-        .arg(format!("{}:/check:ro", directory.display()))
-        .args([
-            SYSTEM,
-            "sh",
-            "-c",
-            &format!("apk add -q --no-progress qemu-ppc64le >/dev/null 2>&1 && ulimit -c 0 && qemu-ppc64le /check/{executable}"),
-        ])
-        .output();
-    match output {
-        Ok(output) if output.status.success() => Some(output.stdout),
-        other => {
-            vlk_base::skip_test(format!(
-                "the 64-bit PowerPC hardware check: no emulator: {other:?}"
-            ));
-            None
-        }
-    }
-}
+use super::pairs::{Defined, Family, Target, check};
 
 /// Clears the carry, overflow and summary overflow bits and the condition
 /// register, which a case may read.
@@ -443,144 +360,39 @@ const EDGES: [u64; 30] = [
 
 #[test]
 fn instructions_match_powerpc64_linux() {
-    if !compiler_available() {
-        return;
-    }
-    let scratch =
-        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).join("target/powerpc64-hardware");
-    fs::create_dir_all(&scratch).unwrap();
-    let cases = cases();
-    let size = cases.len() * EDGES.len() * EDGES.len() * 8;
-    let mut source = format!(
-        ".text\n.globl _start\n_start:\nlis 14, cases@ha\naddi 14, 14, cases@l\nlis 15, results@ha\naddi 15, 15, results@l\nli 16, {}\n",
-        cases.len()
-    );
-    writeln!(
-        source,
-        "each_case:\nld 17, 0(14)\nlis 18, edges@ha\naddi 18, 18, edges@l\nli 19, {count}\neach_left:\nlis 20, edges@ha\naddi 20, 20, edges@l\nli 21, {count}\neach_right:\nld 3, 0(18)\nld 4, 0(20)\nmtctr 17\nmr 12, 17\nbctrl\nstd 3, 0(15)\naddi 15, 15, 8\naddi 20, 20, 8\naddi 21, 21, -1\ncmpdi 21, 0\nbne each_right\naddi 18, 18, 8\naddi 19, 19, -1\ncmpdi 19, 0\nbne each_left\naddi 14, 14, 8\naddi 16, 16, -1\ncmpdi 16, 0\nbne each_case\nlis 15, results@ha\naddi 15, 15, results@l\nlis 16, {size}@h\nori 16, 16, {size}@l\nwrite_more:\nli 0, 4\nli 3, 1\nmr 4, 15\nmr 5, 16\nsc\nbso done\ncmpdi 3, 0\nble done\nadd 15, 15, 3\nsubf 16, 3, 16\ncmpdi 16, 0\nbne write_more\ndone:\nli 0, 1\nli 3, 0\nsc",
-        count = EDGES.len()
-    )
-    .unwrap();
-    for (index, code) in cases.iter().enumerate() {
-        writeln!(
-            source,
-            ".balign 4\n.type case_{index}, @function\ncase_{index}:\n{code}\nblr\n.size case_{index}, .-case_{index}"
-        )
-        .unwrap();
-    }
-    source.push_str(".section .rodata\n.balign 8\ncases:\n");
-    for index in 0..cases.len() {
-        writeln!(source, ".quad case_{index}").unwrap();
-    }
-    source.push_str("edges:\n");
-    for edge in EDGES {
-        writeln!(source, ".quad {edge:#x}").unwrap();
-    }
-    writeln!(source, ".bss\n.balign 8\nresults: .space {size}").unwrap();
-    let assembly = scratch.join("cases.s");
-    let executable = scratch.join("cases.elf");
-    fs::write(&assembly, source).unwrap();
-    compile(&assembly, &executable);
-    let Some(output) = run(&scratch, "cases.elf") else {
-        return;
+    let target = Target {
+        name: "powerpc64",
+        family: Family::PowerPc,
+        triple: "--target=powerpc64le-linux-gnu",
+        flags: &["-mcpu=pwr9", "-fno-pic"],
+        emulator: "qemu-ppc64le",
+        processor: None,
+        word: 8,
+        big_endian: false,
     };
-    assert_eq!(output.len(), size);
-    let program = vlk_program::program::Program::new(crate::lift::load(&executable).unwrap());
-    let (results, remainder) = output.as_chunks::<8>();
-    assert!(remainder.is_empty());
-    let mut results = results.iter();
-    let mut compared = 0;
-    let mut undefined = 0;
-    let mut differences = Vec::new();
-    for (index, code) in cases.iter().enumerate() {
-        let name = format!("case_{index}");
-        let function = program
-            .image()
-            .functions
-            .values()
-            .find(|function| function.name.as_deref() == Some(&name))
-            .unwrap();
-        let mut ir = FunctionIr::single_block(program.image().isa, Vec::new());
-        ir.blocks = match super::lift(
-            &program,
-            function.addr,
-            function.size.unwrap(),
-            &FxHashSet::default(),
-        ) {
-            Ok(blocks) => blocks,
-            Err(error) => panic!("{code}: not lifted: {error}"),
-        };
-        if let Some(text) = super::unsupported(&ir) {
-            differences.push(format!("{code}\n  not lifted: {text}"));
-            results.nth(EDGES.len() * EDGES.len() - 1);
-            continue;
-        }
-        let division = code
+    let cases = cases();
+    check(&target, &cases, &EDGES, |index, left, right| {
+        let division = cases[index]
             .lines()
             .filter_map(|line| line.split(' ').next())
             .find(|name| name.starts_with("div") || name.starts_with("mod"));
-        let mut reported = false;
-        for left in EDGES {
-            for right in EDGES {
-                let expected = u64::from_le_bytes(*results.next().unwrap());
-                // The processor leaves the result of a division by zero,
-                // and of the lowest number by minus one, undefined; and
-                // the high word of a word division, which its record form
-                // compares.
-                let mut mask = u64::MAX;
-                if let Some(name) = division {
-                    let words = name.contains('w');
-                    let (lowest, divisor) = if words {
-                        (left as u32 == 0x8000_0000, right as u32)
-                    } else {
-                        (left == 1 << 63, right as u32 | (right >> 32) as u32)
-                    };
-                    let all_ones = if words {
-                        right as u32 == u32::MAX
-                    } else {
-                        right == u64::MAX
-                    };
-                    if divisor == 0
-                        || (!name.contains('u') && lowest && all_ones)
-                        || (words && name.ends_with('.'))
-                    {
-                        undefined += 1;
-                        continue;
-                    }
-                    if words {
-                        mask = u64::from(u32::MAX);
-                    }
-                }
-                let registers = [
-                    (0, left),
-                    (1, right),
-                    (vlk_arch::arch::powerpc::SP, 0x7fff_0000),
-                    (vlk_arch::arch::powerpc::slot(12), function.addr),
-                ];
-                match eval::run(&ir, &super::setup(&registers)) {
-                    eval::Outcome::Return { value, .. } if (value ^ expected) & mask == 0 => {
-                        compared += 1
-                    }
-                    outcome => {
-                        if !reported {
-                            reported = true;
-                            differences.push(format!(
-                                "{code}\n  ({left:#x}, {right:#x}): processor {expected:#x}, IR {outcome:?}\n{}",
-                                ir.render()
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    assert!(
-        differences.is_empty(),
-        "{} cases differ\n\n{}",
-        differences.len(),
-        differences.join("\n\n")
-    );
-    eprintln!(
-        "{compared} 64-bit PowerPC Linux results agree; {undefined} are divisions the processor leaves undefined"
-    );
+        let Some(name) = division else {
+            return Some(Defined::Bits(u64::MAX));
+        };
+        // The processor leaves the result of a division by zero, and of the lowest number
+        // by minus one, undefined; and the high word of a word division, which its record
+        // form compares.
+        let words = name.contains('w');
+        let (zero, overflows, mask) = if words {
+            (
+                right as u32 == 0,
+                left as u32 == 0x8000_0000 && right as u32 == u32::MAX,
+                u64::from(u32::MAX),
+            )
+        } else {
+            (right == 0, left == 1 << 63 && right == u64::MAX, u64::MAX)
+        };
+        let undefined = zero || !name.contains('u') && overflows || words && name.ends_with('.');
+        (!undefined).then_some(Defined::Bits(mask))
+    });
 }

@@ -119,7 +119,7 @@ impl<'a> Lifter<'a> {
             start,
             big: image.byte_order() == Some(object::Endianness::Big),
             wide: image.isa == vlk_base::target::Isa::Mips64,
-            paired: image.isa == vlk_base::target::Isa::Mips32 && !image.mips_wide_floats,
+            paired: image.isa == vlk_base::target::Isa::Mips32 && !image.mips.wide_floats,
             shared_pairs: u16::MAX,
             control: Control::Unwritten,
             ends: [None; 32],
@@ -132,7 +132,7 @@ impl<'a> Lifter<'a> {
     /// pointers, which the stack analysis follows at full width.
     fn read(&self, register: u8) -> Expr {
         match slot(register) {
-            None => Expr::constant(0),
+            None => Expr::number(0),
             Some(index) => registers::read(self.image.isa, index),
         }
     }
@@ -171,7 +171,7 @@ impl<'a> Lifter<'a> {
         match p {
             Precision::Double => whole,
             Precision::Single if self.paired && register & 1 == 1 => {
-                Expr::bin(BinOp::Shr, whole, Expr::constant(32))
+                Expr::bin(BinOp::Shr, whole, Expr::number(32))
             }
             Precision::Single => low(whole),
         }
@@ -224,12 +224,12 @@ impl<'a> Lifter<'a> {
 
     fn address(&self, base: u8, offset: i64) -> Expr {
         match slot(base) {
-            Some(SP | FP) => Expr::bin(BinOp::Add, self.read(base), Expr::constant(offset as u64)),
+            Some(SP | FP) => Expr::bin(BinOp::Add, self.read(base), Expr::number(offset as u64)),
             // The whole of a stack address a register holds.
             Some(index) if !self.wide && self.frame_offset(base).is_some() => Expr::bin(
                 BinOp::Add,
                 Expr::reg(index, 64),
-                Expr::constant(offset as u64),
+                Expr::number(offset as u64),
             ),
             _ if self.wide => offset_by(self.read(base), offset),
             _ => low(offset_by(self.read(base), offset)),
@@ -285,7 +285,7 @@ impl<'a> Lifter<'a> {
     /// Writes `base + offset` to `register` where `base` is the stack or
     /// frame pointer.
     fn write_frame(&mut self, register: u8, (base, offset): (u8, i64)) {
-        let value = Expr::bin(BinOp::Add, self.read(base), Expr::constant(offset as u64));
+        let value = Expr::bin(BinOp::Add, self.read(base), Expr::number(offset as u64));
         self.write_value(register, value, true);
         if !matches!(slot(register), Some(SP | FP) | None) {
             self.frame[usize::from(register & 31)] = Some((base, offset));
@@ -300,13 +300,11 @@ impl<'a> Lifter<'a> {
             Alu::And => Expr::bin(BinOp::And, a, b),
             Alu::Or => Expr::bin(BinOp::Or, a, b),
             Alu::Xor => Expr::bin(BinOp::Xor, a, b),
-            Alu::Nor => Expr::bin(BinOp::Xor, Expr::bin(BinOp::Or, a, b), Expr::constant(ones)),
+            Alu::Nor => Expr::bin(BinOp::Xor, Expr::bin(BinOp::Or, a, b), Expr::number(ones)),
             Alu::Less => Expr::truth(Cond::Lt, a, b),
             // Below zero's other side, or below one: a test for zero.
-            Alu::LessUnsigned if a == Expr::constant(0) => Expr::truth(Cond::Ne, b, a),
-            Alu::LessUnsigned if b == Expr::constant(1) => {
-                Expr::truth(Cond::Eq, a, Expr::constant(0))
-            }
+            Alu::LessUnsigned if a == Expr::number(0) => Expr::truth(Cond::Ne, b, a),
+            Alu::LessUnsigned if b == Expr::number(1) => Expr::truth(Cond::Eq, a, Expr::number(0)),
             Alu::LessUnsigned => Expr::truth(Cond::Cc, a, b),
             Alu::ShiftLeft => Expr::bin(BinOp::Shl, a, b),
             Alu::ShiftRight => Expr::bin(BinOp::Shr, a, b),
@@ -331,11 +329,11 @@ impl<'a> Lifter<'a> {
             self.assign_slot(LO, sign_extend(held.clone()));
             self.assign_slot(
                 HI,
-                sign_extend(Expr::bin(BinOp::Shr, held, Expr::constant(32))),
+                sign_extend(Expr::bin(BinOp::Shr, held, Expr::number(32))),
             );
         } else {
             self.assign_slot(LO, low(held.clone()));
-            self.assign_slot(HI, Expr::bin(BinOp::Shr, held, Expr::constant(32)));
+            self.assign_slot(HI, Expr::bin(BinOp::Shr, held, Expr::number(32)));
         }
     }
 
@@ -345,7 +343,7 @@ impl<'a> Lifter<'a> {
         } else {
             (Expr::reg(HI, 32), Expr::reg(LO, 32))
         };
-        Expr::bin(BinOp::Or, Expr::bin(BinOp::Shl, hi, Expr::constant(32)), lo)
+        Expr::bin(BinOp::Or, Expr::bin(BinOp::Shl, hi, Expr::number(32)), lo)
     }
 
     fn convention(&self) -> Convention {
@@ -379,11 +377,7 @@ impl<'a> Lifter<'a> {
         self.assign_slot(HALF_ADDRESS, self.address(rs, imm));
         let address = Expr::reg(HALF_ADDRESS, if self.wide { 64 } else { 32 });
         let addresses = if self.wide { u64::MAX } else { WORD };
-        let aligned = Expr::bin(
-            BinOp::And,
-            address.clone(),
-            Expr::constant(addresses & !last),
-        );
+        let aligned = Expr::bin(BinOp::And, address.clone(), Expr::number(addresses & !last));
         let word = Expr::Load {
             addr: Box::new(aligned.clone()),
             width: bytes,
@@ -391,14 +385,14 @@ impl<'a> Lifter<'a> {
         };
         // Eight times the address's place in its word; on a big-endian processor
         // the places count from the other end.
-        let within = Expr::bin(BinOp::And, address, Expr::constant(last));
+        let within = Expr::bin(BinOp::And, address, Expr::number(last));
         let within = if self.big {
-            Expr::bin(BinOp::Xor, within, Expr::constant(last))
+            Expr::bin(BinOp::Xor, within, Expr::number(last))
         } else {
             within
         };
-        let place = Expr::bin(BinOp::Shl, within, Expr::constant(3));
-        let rest = Expr::bin(BinOp::Sub, Expr::constant(last * 8), place.clone());
+        let place = Expr::bin(BinOp::Shl, within, Expr::number(3));
+        let rest = Expr::bin(BinOp::Sub, Expr::number(last * 8), place.clone());
         let register = if double {
             self.read(rt)
         } else {
@@ -413,8 +407,8 @@ impl<'a> Lifter<'a> {
         let kept = |op: BinOp, by: Expr| {
             Expr::bin(
                 BinOp::Xor,
-                shifted(op, Expr::constant(ones), by),
-                Expr::constant(ones),
+                shifted(op, Expr::number(ones), by),
+                Expr::number(ones),
             )
         };
         let load = matches!(op, Op::LoadLeft { .. } | Op::LoadRight { .. });
@@ -481,7 +475,7 @@ impl<'a> Lifter<'a> {
                     Alu::ShiftLeft | Alu::ShiftRight | Alu::ShiftRightArithmetic | Alu::Rotate
                 );
                 let value = if shift {
-                    let count = Expr::bin(BinOp::And, self.read(rs), Expr::constant(31));
+                    let count = Expr::bin(BinOp::And, self.read(rs), Expr::number(31));
                     self.word_shift(alu, rt, count)
                 } else if self.wide && matches!(alu, Alu::Add | Alu::Sub) {
                     sign_extend(self.alu(alu, self.read(rs), self.read(rt)))
@@ -516,24 +510,22 @@ impl<'a> Lifter<'a> {
                 }
                 let value = if self.wide {
                     match alu {
-                        Alu::Add if rs == 0 => Expr::constant(imm as u64),
+                        Alu::Add if rs == 0 => Expr::number(imm as u64),
                         Alu::Add => sign_extend(offset_by(self.read(rs), imm)),
-                        _ => self.alu(alu, self.read(rs), Expr::constant(imm as u64)),
+                        _ => self.alu(alu, self.read(rs), Expr::number(imm as u64)),
                     }
                 } else {
                     let frame = matches!(slot(rs), Some(SP | FP)) && alu == Alu::Add;
                     let operand = if frame {
-                        Expr::constant(imm as u64)
+                        Expr::number(imm as u64)
                     } else {
-                        Expr::constant(u64::from(imm as u32))
+                        Expr::number(u64::from(imm as u32))
                     };
                     match alu {
                         // A negative amount reads as a subtraction.
-                        _ if alu == Alu::Add && !frame && rs != 0 && imm < 0 => Expr::bin(
-                            BinOp::Sub,
-                            self.read(rs),
-                            Expr::constant(imm.unsigned_abs()),
-                        ),
+                        _ if alu == Alu::Add && !frame && rs != 0 && imm < 0 => {
+                            Expr::bin(BinOp::Sub, self.read(rs), Expr::number(imm.unsigned_abs()))
+                        }
                         _ => self.alu(alu, self.read(rs), operand),
                     }
                 };
@@ -541,7 +533,7 @@ impl<'a> Lifter<'a> {
                 self.ends[usize::from(rt)] = ends;
             }
             Op::Shift(alu) => {
-                let value = self.word_shift(alu, rt, Expr::constant(imm as u64));
+                let value = self.word_shift(alu, rt, Expr::number(imm as u64));
                 self.write(rd, value);
             }
             Op::DoubleRegister(Alu::Add)
@@ -556,7 +548,7 @@ impl<'a> Lifter<'a> {
                     Alu::Add | Alu::Sub => self.alu(alu, self.read(rs), self.read(rt)),
                     Alu::Rotate => super::rotate(self.read(rt), self.read(rs), 64, true),
                     _ => {
-                        let count = Expr::bin(BinOp::And, self.read(rs), Expr::constant(63));
+                        let count = Expr::bin(BinOp::And, self.read(rs), Expr::number(63));
                         self.alu(alu, self.read(rt), count)
                     }
                 };
@@ -574,22 +566,20 @@ impl<'a> Lifter<'a> {
                     (_, Some((base, offset))) => {
                         self.write_frame(rt, (base, offset.wrapping_add(imm)));
                     }
-                    (None, _) => self.write(rt, Expr::constant(imm as u64)),
+                    (None, _) => self.write(rt, Expr::number(imm as u64)),
                     (Some(_), None) => self.write(rt, offset_by(self.read(rs), imm)),
                 }
                 self.ends[usize::from(rt)] = ends;
             }
             Op::DoubleShift(alu) => {
                 let value = match alu {
-                    Alu::Rotate => {
-                        super::rotate(self.read(rt), Expr::constant(imm as u64), 64, true)
-                    }
-                    _ => self.alu(alu, self.read(rt), Expr::constant(imm as u64)),
+                    Alu::Rotate => super::rotate(self.read(rt), Expr::number(imm as u64), 64, true),
+                    _ => self.alu(alu, self.read(rt), Expr::number(imm as u64)),
                 };
                 self.write(rd, value);
             }
             Op::Lui => {
-                self.write(rt, self.word(Expr::constant(imm as u64)));
+                self.write(rt, self.word(Expr::number(imm as u64)));
                 self.ends[usize::from(rt)] = (rt != 0).then_some(0);
             }
             Op::Multiply { .. }
@@ -606,13 +596,13 @@ impl<'a> Lifter<'a> {
                 } else {
                     Cond::Ne
                 };
-                let value = Expr::Select {
+                let value = Expr::choice(
                     cond,
-                    lhs: Box::new(self.read(rt)),
-                    rhs: Box::new(Expr::constant(0)),
-                    then: Box::new(self.read(rs)),
-                    els: Box::new(self.read(rd)),
-                };
+                    self.read(rt),
+                    Expr::number(0),
+                    self.read(rs),
+                    self.read(rd),
+                );
                 self.write(rd, value);
             }
             Op::CountLeading { .. }
@@ -780,7 +770,7 @@ impl<'a> Lifter<'a> {
                     (self.read_word(rs), 32, WORD)
                 };
                 let value = if ones {
-                    Expr::bin(BinOp::Xor, value, Expr::constant(all))
+                    Expr::bin(BinOp::Xor, value, Expr::number(all))
                 } else {
                     value
                 };
@@ -790,11 +780,11 @@ impl<'a> Lifter<'a> {
                 );
             }
             Op::Extract { size, double } => {
-                let value = Expr::bin(BinOp::Shr, self.read(rs), Expr::constant(imm as u64));
+                let value = Expr::bin(BinOp::Shr, self.read(rs), Expr::number(imm as u64));
                 let value = if size == 64 {
                     value
                 } else {
-                    Expr::bin(BinOp::And, value, Expr::constant(low_bits(size)))
+                    Expr::bin(BinOp::And, value, Expr::number(low_bits(size)))
                 };
                 // Only a field of all 32 bits has a sign to extend.
                 let value = if size == 32 && !double {
@@ -809,11 +799,11 @@ impl<'a> Lifter<'a> {
                 let all = if double { u64::MAX } else { WORD };
                 let value = Expr::bin(
                     BinOp::Or,
-                    Expr::bin(BinOp::And, self.read(rt), Expr::constant(all & !mask)),
+                    Expr::bin(BinOp::And, self.read(rt), Expr::number(all & !mask)),
                     Expr::bin(
                         BinOp::And,
-                        Expr::bin(BinOp::Shl, self.read(rs), Expr::constant(imm as u64)),
-                        Expr::constant(mask),
+                        Expr::bin(BinOp::Shl, self.read(rs), Expr::number(imm as u64)),
+                        Expr::number(mask),
                     ),
                 );
                 let value = if double { value } else { self.word(value) };
@@ -836,13 +826,13 @@ impl<'a> Lifter<'a> {
                     BinOp::Or,
                     Expr::bin(
                         BinOp::Shl,
-                        Expr::bin(BinOp::And, value.clone(), Expr::constant(bytes)),
-                        Expr::constant(8),
+                        Expr::bin(BinOp::And, value.clone(), Expr::number(bytes)),
+                        Expr::number(8),
                     ),
                     Expr::bin(
                         BinOp::And,
-                        Expr::bin(BinOp::Shr, value, Expr::constant(8)),
-                        Expr::constant(bytes),
+                        Expr::bin(BinOp::Shr, value, Expr::number(8)),
+                        Expr::number(bytes),
                     ),
                 );
                 let swapped = if double { swapped } else { self.word(swapped) };
@@ -855,16 +845,16 @@ impl<'a> Lifter<'a> {
                     BinOp::Or,
                     Expr::bin(
                         BinOp::Shl,
-                        Expr::bin(BinOp::And, value.clone(), Expr::constant(halves)),
-                        Expr::constant(16),
+                        Expr::bin(BinOp::And, value.clone(), Expr::number(halves)),
+                        Expr::number(16),
                     ),
                     Expr::bin(
                         BinOp::And,
-                        Expr::bin(BinOp::Shr, value, Expr::constant(16)),
-                        Expr::constant(halves),
+                        Expr::bin(BinOp::Shr, value, Expr::number(16)),
+                        Expr::number(halves),
                     ),
                 );
-                self.write(rd, super::rotate(pairs, Expr::constant(32), 64, true));
+                self.write(rd, super::rotate(pairs, Expr::number(32), 64, true));
             }
             _ => unreachable!("{op:?}"),
         }
@@ -936,7 +926,7 @@ impl<'a> Lifter<'a> {
                     let value = Expr::reg(output, 64);
                     if double { value } else { self.word(value) }
                 } else {
-                    Expr::truth(Cond::Eq, Expr::reg(output, 64), Expr::constant(0))
+                    Expr::truth(Cond::Eq, Expr::reg(output, 64), Expr::number(0))
                 };
                 self.write(rt, value);
             }
@@ -949,7 +939,7 @@ impl<'a> Lifter<'a> {
         if !self.wide {
             return self.alu(alu, self.read(rt), count);
         }
-        if count == Expr::constant(0) {
+        if count == Expr::number(0) {
             return sign_extend(self.read(rt));
         }
         let value = match alu {
@@ -981,11 +971,11 @@ impl<'a> Lifter<'a> {
             Precision::Single if register & 1 == 1 => Expr::bin(
                 BinOp::Or,
                 low(whole),
-                Expr::bin(BinOp::Shl, value, Expr::constant(32)),
+                Expr::bin(BinOp::Shl, value, Expr::number(32)),
             ),
             Precision::Single => Expr::bin(
                 BinOp::Or,
-                Expr::bin(BinOp::And, whole, Expr::constant(!WORD)),
+                Expr::bin(BinOp::And, whole, Expr::number(!WORD)),
                 value,
             ),
         };
@@ -1016,7 +1006,7 @@ impl<'a> Lifter<'a> {
                     FloatOp::Abs => apply(Operation::FloatAbs(p), vec![a]),
                     FloatOp::Negate => apply(Operation::FloatNegate(p), vec![a]),
                     FloatOp::Reciprocal | FloatOp::ReciprocalSquareRoot => {
-                        let one = Expr::constant(match p {
+                        let one = Expr::number(match p {
                             Precision::Single => 0x3f80_0000,
                             Precision::Double => 0x3ff0_0000_0000_0000,
                         });
@@ -1104,7 +1094,7 @@ impl<'a> Lifter<'a> {
                         signed: true,
                         bits: if long { 64 } else { 32 },
                         from,
-                        invalid: if self.image.mips_nan2008 {
+                        invalid: if self.image.mips.nan2008 {
                             vlk_ir::ir::Unrepresentable::saturating(vlk_ir::ir::Limit::Zero)
                         } else {
                             vlk_ir::ir::Unrepresentable::constant(vlk_ir::ir::Limit::Greatest)
@@ -1136,23 +1126,23 @@ impl<'a> Lifter<'a> {
                     FloatTest::Flag { set: true, flag } => (Cond::Ne, self.flag(flag)),
                     FloatTest::Flag { set: false, flag } => (Cond::Eq, self.flag(flag)),
                 };
-                let value = Expr::Select {
+                let value = Expr::choice(
                     cond,
-                    lhs: Box::new(lhs),
-                    rhs: Box::new(Expr::constant(0)),
-                    then: Box::new(self.read_float(fs, p)),
-                    els: Box::new(self.read_float(fd, p)),
-                };
+                    lhs,
+                    Expr::number(0),
+                    self.read_float(fs, p),
+                    self.read_float(fd, p),
+                );
                 self.write_float(fd, p, value);
             }
             Op::SelectOnFlag { set, flag } => {
-                let value = Expr::Select {
-                    cond: if set { Cond::Ne } else { Cond::Eq },
-                    lhs: Box::new(self.flag(flag)),
-                    rhs: Box::new(Expr::constant(0)),
-                    then: Box::new(self.read(rs)),
-                    els: Box::new(self.read(rd)),
-                };
+                let value = Expr::choice(
+                    if set { Cond::Ne } else { Cond::Eq },
+                    self.flag(flag),
+                    Expr::number(0),
+                    self.read(rs),
+                    self.read(rd),
+                );
                 self.write(rd, value);
             }
             Op::FloatTransfer {
@@ -1161,7 +1151,7 @@ impl<'a> Lifter<'a> {
             } if !self.paired => {
                 let whole = Expr::reg(self.float_slot(fs), 64);
                 let value = if high {
-                    Expr::bin(BinOp::Shr, whole, Expr::constant(32))
+                    Expr::bin(BinOp::Shr, whole, Expr::number(32))
                 } else {
                     whole
                 };
@@ -1174,7 +1164,7 @@ impl<'a> Lifter<'a> {
                 let value = Expr::bin(
                     BinOp::Or,
                     self.read_float(fs, Precision::Single),
-                    Expr::bin(BinOp::Shl, self.read(rt), Expr::constant(32)),
+                    Expr::bin(BinOp::Shl, self.read(rt), Expr::number(32)),
                 );
                 self.write_float(fs, Precision::Double, value);
             }
@@ -1187,7 +1177,7 @@ impl<'a> Lifter<'a> {
                 let whole = Expr::reg(self.float_slot(fs), 64);
                 let value = Expr::bin(
                     BinOp::Or,
-                    Expr::bin(BinOp::And, whole, Expr::constant(!WORD)),
+                    Expr::bin(BinOp::And, whole, Expr::number(!WORD)),
                     self.read_word(rt),
                 );
                 self.write_float(fs, Precision::Double, value);
@@ -1295,7 +1285,7 @@ impl<'a> Lifter<'a> {
         terms
             .into_iter()
             .reduce(|a, b| Expr::bin(BinOp::Or, a, b))
-            .unwrap_or(Expr::constant(0))
+            .unwrap_or(Expr::number(0))
     }
 
     /// How a conversion that names `rounding` rounds. A control register
@@ -1394,7 +1384,7 @@ impl<'a> Lifter<'a> {
         };
         let compared = if immediate {
             let mask = if self.wide { u64::MAX } else { WORD };
-            Expr::constant(instruction.imm as u64 & mask)
+            Expr::number(instruction.imm as u64 & mask)
         } else {
             self.read(instruction.rt)
         };
@@ -1439,10 +1429,10 @@ impl<'a> Lifter<'a> {
         let (cond, rhs) = match test {
             Branch::Equal => (Cond::Eq, self.read(rt)),
             Branch::NotEqual => (Cond::Ne, self.read(rt)),
-            Branch::LessEqualZero => (Cond::Le, Expr::constant(0)),
-            Branch::GreaterZero => (Cond::Gt, Expr::constant(0)),
-            Branch::LessZero => (Cond::Lt, Expr::constant(0)),
-            Branch::GreaterEqualZero => (Cond::Ge, Expr::constant(0)),
+            Branch::LessEqualZero => (Cond::Le, Expr::number(0)),
+            Branch::GreaterZero => (Cond::Gt, Expr::number(0)),
+            Branch::LessZero => (Cond::Lt, Expr::number(0)),
+            Branch::GreaterEqualZero => (Cond::Ge, Expr::number(0)),
         };
         let compared = match test {
             Branch::Equal | Branch::NotEqual => rt,
@@ -1452,7 +1442,7 @@ impl<'a> Lifter<'a> {
             matches!(test, Branch::Equal | Branch::GreaterEqualZero) && rs == 0 && compared == 0;
         let next = pc.wrapping_add(8);
         if link {
-            self.write(31, Expr::constant(next));
+            self.write(31, Expr::number(next));
         }
         if likely && link && !always {
             let test = (cond, self.read(rs), rhs);
@@ -1464,15 +1454,9 @@ impl<'a> Lifter<'a> {
             // The slot runs only when the branch is taken: leave
             // for the instruction past it otherwise. The slot is
             // the next step, which then goes to the target.
-            self.out.stmts.push(Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: cond.invert(),
-                    lhs: self.read(rs),
-                    rhs,
-                    target: next,
-                },
-            });
+            self.out
+                .stmts
+                .push(Stmt::brif(cond.invert(), self.read(rs), rhs, next));
             return true;
         }
         let [lhs, rhs] = self.held([(rs, self.read(rs)), (compared, rhs)], step.slot.as_ref());
@@ -1490,15 +1474,7 @@ impl<'a> Lifter<'a> {
         self.out.stmts.push(if always {
             Stmt::branch(target)
         } else {
-            Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond,
-                    lhs,
-                    rhs,
-                    target,
-                },
-            }
+            Stmt::brif(cond, lhs, rhs, target)
         });
         true
     }
@@ -1511,15 +1487,12 @@ impl<'a> Lifter<'a> {
             return;
         };
         if likely {
-            self.out.stmts.push(Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: if set { Cond::Eq } else { Cond::Ne },
-                    lhs: self.flag(flag),
-                    rhs: Expr::constant(0),
-                    target: pc.wrapping_add(8),
-                },
-            });
+            self.out.stmts.push(Stmt::brif(
+                if set { Cond::Eq } else { Cond::Ne },
+                self.flag(flag),
+                Expr::number(0),
+                pc.wrapping_add(8),
+            ));
             return;
         }
         // A comparison in the delay slot sets the flag after
@@ -1535,15 +1508,12 @@ impl<'a> Lifter<'a> {
             self.flag(flag)
         };
         self.delay_slot(step, pc);
-        self.out.stmts.push(Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: if set { Cond::Ne } else { Cond::Eq },
-                lhs,
-                rhs: Expr::constant(0),
-                target,
-            },
-        });
+        self.out.stmts.push(Stmt::brif(
+            if set { Cond::Ne } else { Cond::Eq },
+            lhs,
+            Expr::number(0),
+            target,
+        ));
     }
 
     /// A jump or call to the address the instruction names. Returns
@@ -1551,13 +1521,13 @@ impl<'a> Lifter<'a> {
     fn jump(&mut self, step: &Step, pc: u64, link: bool) -> bool {
         let target = text::target(&step.instruction, pc);
         if link {
-            self.write(31, Expr::constant(pc.wrapping_add(8)));
+            self.write(31, Expr::number(pc.wrapping_add(8)));
         }
         self.delay_slot(step, pc);
         // In an object file, a symbol another module defines is
         // reached through the entry that stands for it.
         let outside = self.image.outside_calls.get(&pc).map(|slot| Expr::Load {
-            addr: Box::new(Expr::constant(*slot)),
+            addr: Box::new(Expr::number(*slot)),
             width: if self.wide { 8 } else { 4 },
             signed: false,
         });
@@ -1592,9 +1562,9 @@ impl<'a> Lifter<'a> {
         let Instruction { rs, rd, .. } = step.instruction;
         let returns = !link && slot(rs) == Some(RA);
         let through = self.read(rs);
-        let [through, _] = self.held([(rs, through), (0, Expr::constant(0))], step.slot.as_ref());
+        let [through, _] = self.held([(rs, through), (0, Expr::number(0))], step.slot.as_ref());
         if link {
-            self.write(rd, Expr::constant(pc.wrapping_add(8)));
+            self.write(rd, Expr::number(pc.wrapping_add(8)));
         }
         self.delay_slot(step, pc);
         if returns {

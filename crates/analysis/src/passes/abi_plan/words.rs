@@ -1,4 +1,4 @@
-//! The storage of a signature on a 32-bit ARM target, where the analysis
+//! The storage of a signature on a target of 32-bit words, where the analysis
 //! has already given each register a value arrives in a parameter of its
 //! own: a scalar keeps that parameter and each register word of an
 //! aggregate is captured from the logical parameter.
@@ -17,8 +17,13 @@ pub(super) fn storage(
     let mut kept = Vec::new();
     let mut fixed = Vec::new();
     for (position, value) in arguments.iter().enumerate() {
-        let Passing::Direct(pieces) = &value.passing else {
-            return None;
+        let pieces = match &value.passing {
+            Passing::Direct(pieces) => pieces,
+            Passing::Indirect { pointer, .. } => {
+                storage.objects.push(super::in_memory(value, *pointer));
+                storage.pointer_parameters.push(Some(position));
+                continue;
+            }
         };
         if !value.aggregate {
             let found = match pieces.as_slice() {

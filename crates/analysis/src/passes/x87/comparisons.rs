@@ -2,7 +2,7 @@
 //! patterns in it, and what a test of the word gives for each says which relations
 //! of the two values it asks for.
 
-use super::definitions::{Definitions, Place};
+use super::sources::{Place, Sources};
 use vlk_ir::ir::semantics::evaluate;
 use vlk_ir::ir::visit::children_mut;
 use vlk_ir::ir::{BinOp, Cond, Expr, ExtendedOp, FunctionIr, Operation, RELATIONS, StmtKind};
@@ -38,18 +38,27 @@ fn relation(expr: &Expr) -> Option<&Vec<Expr>> {
 }
 
 fn settle(ir: &mut FunctionIr) {
-    let definitions = Definitions::of(ir);
+    let sources = Sources::of(ir);
     for block in 0..ir.blocks.len() {
         for position in 0..ir.blocks[block].stmts.len() {
             let mut stmt = ir.blocks[block].stmts[position].clone();
-            let mut test = |cond: &mut Cond, lhs: &mut Expr, rhs: &mut Expr| {
-                let asked = definitions.asked(ir, (block, position), (*cond, lhs, rhs));
+            let mut test = |cond: &mut Cond, width: &mut u8, lhs: &mut Expr, rhs: &mut Expr| {
+                let asked = sources.asked(ir, (block, position), (*cond, *width, lhs, rhs));
                 if let Some((args, truths)) = asked {
-                    (*cond, *lhs, *rhs) = condition(truths, &args);
+                    (*cond, *lhs) = condition(truths, &args);
+                    *rhs = Expr::number(0);
+                    *width = 64;
                 }
             };
-            if let StmtKind::Brif { cond, lhs, rhs, .. } = &mut stmt.kind {
-                test(cond, lhs, rhs);
+            if let StmtKind::Brif {
+                cond,
+                width,
+                lhs,
+                rhs,
+                ..
+            } = &mut stmt.kind
+            {
+                test(cond, width, lhs, rhs);
             }
             for operand in stmt.operands_mut() {
                 selects(operand, &mut test);
@@ -59,23 +68,30 @@ fn settle(ir: &mut FunctionIr) {
     }
 }
 
-fn selects(expr: &mut Expr, test: &mut impl FnMut(&mut Cond, &mut Expr, &mut Expr)) {
-    if let Expr::Select { cond, lhs, rhs, .. } = expr {
-        test(cond, lhs, rhs);
+fn selects(expr: &mut Expr, test: &mut impl FnMut(&mut Cond, &mut u8, &mut Expr, &mut Expr)) {
+    if let Expr::Select {
+        cond,
+        width,
+        lhs,
+        rhs,
+        ..
+    } = expr
+    {
+        test(cond, width, lhs, rhs);
     }
     for child in children_mut(expr) {
         selects(child, test);
     }
 }
 
-impl Definitions {
+impl Sources {
     /// The operands of the one comparison the test at `place` depends on alone, and
     /// for each relation what the test gives.
     fn asked(
         &self,
         ir: &FunctionIr,
         place: Place,
-        (cond, lhs, rhs): (Cond, &Expr, &Expr),
+        (cond, width, lhs, rhs): (Cond, u8, &Expr, &Expr),
     ) -> Option<(Vec<Expr>, [bool; 4])> {
         let mut compared = None;
         let mut sides = [lhs.clone(), rhs.clone()];
@@ -84,7 +100,7 @@ impl Definitions {
         }
         let compared = compared?;
         let [lhs, rhs] = sides;
-        let test = Expr::truth(cond, lhs, rhs);
+        let test = Expr::holds(cond, width, lhs, rhs);
         let mut truths = [false; 4];
         for (truth, relation) in truths.iter_mut().zip(RELATIONS) {
             let given = Bits::of(&test, relation)?;
@@ -111,7 +127,7 @@ impl Definitions {
         compared: &mut Option<Vec<Expr>>,
     ) -> Option<bool> {
         if asked == 0 {
-            *expr = Expr::constant(0);
+            *expr = Expr::number(0);
             return Some(false);
         }
         if let Some(args) = relation(expr) {
@@ -149,19 +165,20 @@ impl Definitions {
                     return None;
                 }
                 if kept != u64::MAX {
-                    value = Expr::bin(BinOp::And, value, Expr::constant(kept));
+                    value = Expr::bin(BinOp::And, value, Expr::number(kept));
                 }
                 *expr = value;
                 Some(reads)
             }
             Expr::Load { .. } => None,
-            Expr::Bin { op, lhs, rhs } if let Some(asked) = asked_of_first(*op, asked, rhs) => {
+            Expr::Bin { op, lhs, rhs, .. } if let Some(asked) = asked_of_first(*op, asked, rhs) => {
                 self.expand(ir, lhs, asked, place, depth, compared)
             }
             Expr::Bin {
                 op: BinOp::And | BinOp::Or | BinOp::Xor,
                 lhs,
                 rhs,
+                ..
             } => {
                 let first = self.expand(ir, lhs, asked, place, depth, compared)?;
                 Some(first | self.expand(ir, rhs, asked, place, depth, compared)?)
@@ -180,7 +197,7 @@ impl Definitions {
 /// The bits of its first operand the bits `asked` of an operation with a constant
 /// depend on.
 fn asked_of_first(op: BinOp, asked: u64, second: &Expr) -> Option<u64> {
-    let &Expr::Const(constant) = second else {
+    let &Expr::Const(constant, _) = second else {
         return None;
     };
     match op {
@@ -210,7 +227,7 @@ impl Bits {
     /// What `expr` gives where the comparison gave `relation`.
     fn of(expr: &Expr, relation: u64) -> Option<Self> {
         match expr {
-            Expr::Const(value) => return Some(Self::known(*value)),
+            Expr::Const(value, _) => return Some(Self::known(*value)),
             Expr::Reg {
                 index: RELATION, ..
             } => return Some(Self::known(relation)),
@@ -220,7 +237,7 @@ impl Bits {
                     unknown: u64::MAX,
                 });
             }
-            Expr::Bin { op, lhs, rhs } => {
+            Expr::Bin { op, lhs, rhs, .. } => {
                 let (a, b) = (Self::of(lhs, relation)?, Self::of(rhs, relation)?);
                 match op {
                     BinOp::And => {
@@ -262,15 +279,15 @@ impl Bits {
             if bits.unknown != 0 {
                 return None;
             }
-            *child = Expr::Const(bits.value);
+            *child = Expr::number(bits.value);
         }
         evaluate(&constant, &|_| None).map(Self::known)
     }
 }
 
 /// The test that holds for the relations `truths` names: greater, less, equal and
-/// unordered.
-fn condition(truths: [bool; 4], args: &[Expr]) -> (Cond, Expr, Expr) {
+/// unordered: whether the value is zero or not.
+fn condition(truths: [bool; 4], args: &[Expr]) -> (Cond, Expr) {
     let (a, b) = (&args[..2], &args[2..]);
     let of = |op, first: &[Expr], second: &[Expr]| {
         Expr::apply(Operation::Extended(op), [first, second].concat())
@@ -279,7 +296,7 @@ fn condition(truths: [bool; 4], args: &[Expr]) -> (Cond, Expr, Expr) {
     // An unordered result belongs to the negation of a comparison.
     let negated = truths[3] && any > 1;
     let test = match truths.map(|truth| truth != negated) {
-        [false, false, false, false] => Expr::constant(0),
+        [false, false, false, false] => Expr::number(0),
         [false, true, false, false] => of(ExtendedOp::Less, a, b),
         [true, false, false, false] => of(ExtendedOp::Less, b, a),
         [false, false, true, false] => of(ExtendedOp::Equal, a, b),
@@ -294,11 +311,11 @@ fn condition(truths: [bool; 4], args: &[Expr]) -> (Cond, Expr, Expr) {
         // Ordered.
         _ => {
             let unordered = of(ExtendedOp::Unordered, a, b);
-            Expr::truth(Cond::Eq, unordered, Expr::constant(0))
+            Expr::truth(Cond::Eq, unordered, Expr::number(0))
         }
     };
     let cond = if negated { Cond::Eq } else { Cond::Ne };
-    (cond, test, Expr::constant(0))
+    (cond, test)
 }
 
 #[cfg(test)]

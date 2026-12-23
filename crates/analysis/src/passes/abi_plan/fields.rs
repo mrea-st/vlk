@@ -99,12 +99,19 @@ fn integer_members(ir: &FunctionIr, ty: &str, piece: &AbiPiece) -> Vec<vlk_types
     }
 }
 
-/// The bytes of each member from the start of `piece`, and its width.
-fn places(members: &[vlk_types::types::Member], piece: &AbiPiece) -> Vec<(u64, u8)> {
+/// The bytes of each member from the start of the word of `word` bytes that holds `piece`,
+/// and its width.
+fn places(
+    members: &[vlk_types::types::Member],
+    piece: &AbiPiece,
+    word: u64,
+    big_endian: bool,
+) -> Vec<(u64, u8)> {
+    let start = piece.start(word, big_endian);
     members
         .iter()
         .map(|member| {
-            let offset = member.offset as u64 - piece.object_offset;
+            let offset = start + member.offset as u64 - piece.object_offset;
             (offset, member.width as u8)
         })
         .collect()
@@ -121,7 +128,7 @@ pub(super) fn split(ir: &mut FunctionIr, plan: &mut Plan) {
         let members = &capture.parts;
         let variables = (members.len() > 1 && capture.piece.bytes <= word)
             .then(|| {
-                let places = places(members, &capture.piece);
+                let places = places(members, &capture.piece, word, ir.big_endian);
                 crate::passes::word_members::split(ir, capture.register, word as u8, &places)
             })
             .flatten();
@@ -148,7 +155,7 @@ pub(super) fn split(ir: &mut FunctionIr, plan: &mut Plan) {
     if let Some(result) = &plan.result {
         for (number, (piece, members)) in result.pieces.iter().zip(&result.parts).enumerate() {
             if members.len() > 1 && piece.bytes == word {
-                let places = places(members, piece);
+                let places = places(members, piece, word, ir.big_endian);
                 split |=
                     crate::passes::word_members::split_returned(ir, number, word as u8, &places);
             }

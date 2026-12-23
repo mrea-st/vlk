@@ -1,7 +1,11 @@
+use std::ops::Range;
+
 use rustc_hash::FxHashSet;
 
 use super::{Cfg, Place, backward, opaque};
-use crate::ir::visit::{for_each_read, for_each_write};
+use crate::ir::visit::{
+    for_each_read, for_each_write, statement_reads_register, statement_writes_register,
+};
 use crate::ir::{FunctionIr, Stmt, StmtKind};
 
 /// The registers live as each block is entered and left, as bits over the
@@ -76,6 +80,15 @@ impl Registers {
         let lower = self.named[word] & ((1 << bit) - 1);
         let at = usize::from(self.before[word]) + lower.count_ones() as usize;
         Some((at / 64, 1 << (at % 64)))
+    }
+
+    /// The registers of the set `held`, ascending.
+    fn held(&self, held: &[u64]) -> impl Iterator<Item = u16> {
+        // An opaque block sets the bits past the last register too.
+        held.iter()
+            .enumerate()
+            .flat_map(|(word, &held)| bits(held).map(move |bit| word * 64 + bit))
+            .map_while(|at| self.ascending.get(at).copied())
     }
 }
 
@@ -200,15 +213,6 @@ impl Liveness {
             .is_some_and(|(word, bit)| held[word] & bit != 0)
     }
 
-    fn set(&self, held: &[u64]) -> FxHashSet<u16> {
-        // An opaque block sets the bits past the last register too.
-        held.iter()
-            .enumerate()
-            .flat_map(|(word, &held)| bits(held).map(move |bit| word * 64 + bit))
-            .map_while(|at| self.registers.ascending.get(at).copied())
-            .collect()
-    }
-
     /// Whether `register` is live as `block` is entered.
     pub fn enters(&self, block: usize, register: u16) -> bool {
         self.holds(&self.entering[block], register)
@@ -228,11 +232,39 @@ impl Liveness {
             held: self.leaving[block].clone(),
         }
     }
+
+    /// Whether a landing pad reads `register` that a call at one of `positions` of
+    /// `block` unwinds into.
+    pub fn unwound(&self, block: usize, positions: Range<usize>, register: u16) -> bool {
+        self.unwinds[block]
+            .iter()
+            .filter(|unwind| positions.contains(&unwind.position))
+            .any(|unwind| self.enters(unwind.pad, register))
+    }
+
+    /// Whether anything reads what `register` holds before the statement at `from` of
+    /// `block`, whose statements are `stmts`.
+    pub fn read_after(&self, block: usize, stmts: &[Stmt], from: usize, register: u16) -> bool {
+        for (position, stmt) in stmts.iter().enumerate().skip(from) {
+            if statement_reads_register(stmt, register) {
+                return true;
+            }
+            if statement_writes_register(stmt, register) {
+                return self.unwound(block, from..position + 1, register);
+            }
+        }
+        self.leaves(block, register) || self.unwound(block, from..stmts.len(), register)
+    }
 }
 
 impl Live<'_> {
     pub fn contains(&self, register: u16) -> bool {
         self.liveness.holds(&self.held, register)
+    }
+
+    /// The registers live here, ascending.
+    pub fn registers(&self) -> impl Iterator<Item = u16> {
+        self.liveness.registers.held(&self.held)
     }
 
     /// Goes from after `stmt`, the statement at `position` of the block, to
@@ -317,34 +349,6 @@ pub fn live_in(ir: &FunctionIr) -> Vec<FxHashSet<u16>> {
     liveness
         .entering
         .iter()
-        .map(|held| liveness.set(held))
+        .map(|held| liveness.registers.held(held).collect())
         .collect()
-}
-
-/// The registers live where each block leaves, for its end or a landing pad.
-pub fn live_out(ir: &FunctionIr) -> Vec<FxHashSet<u16>> {
-    live_in_and_out(ir).1
-}
-
-/// Both [`live_in`] and [`live_out`].
-pub fn live_in_and_out(ir: &FunctionIr) -> (Vec<FxHashSet<u16>>, Vec<FxHashSet<u16>>) {
-    let liveness = Liveness::of(ir);
-    let entering = liveness
-        .entering
-        .iter()
-        .map(|held| liveness.set(held))
-        .collect();
-    let leaving = liveness
-        .leaving
-        .iter()
-        .zip(&liveness.unwinds)
-        .map(|(held, unwinds)| {
-            let mut held = held.clone();
-            for unwind in unwinds {
-                add(&mut held, &liveness.entering[unwind.pad]);
-            }
-            liveness.set(&held)
-        })
-        .collect();
-    (entering, leaving)
 }

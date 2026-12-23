@@ -29,7 +29,7 @@ fn callee_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
         _ if convention.is_system_call() => "syscall".to_owned(),
         (Some(Expr::Load { addr, width, .. }), _)
             if *width == vlk_arch::arch::pointer_bytes(ctx.isa)
-                && let Expr::Const(slot) = addr.as_ref()
+                && let Expr::Const(slot, _) = addr.as_ref()
                 && let Some(name) = ctx.symbols.import_name(slot) =>
         {
             vlk_types::types::sanitize(name)
@@ -95,7 +95,7 @@ pub(super) fn returns_word(call: &Stmt, ctx: &Ctx<'_>) -> bool {
     match (through, target) {
         (Some(Expr::Load { addr, width, .. }), _)
             if *width == vlk_arch::arch::pointer_bytes(ctx.isa)
-                && let Expr::Const(slot) = addr.as_ref()
+                && let Expr::Const(slot, _) = addr.as_ref()
                 && ctx.symbols.import_name(slot).is_some() =>
         {
             false
@@ -110,7 +110,7 @@ pub(super) fn returns_word(call: &Stmt, ctx: &Ctx<'_>) -> bool {
 fn selector<'a>(argument: Option<&Expr>, ctx: &'a Ctx<'_>) -> Option<&'a String> {
     let slot = match argument {
         Some(Expr::Load { addr, width: 8, .. }) => match addr.as_ref() {
-            Expr::Const(slot) => Some(*slot),
+            Expr::Const(slot, _) => Some(*slot),
             _ => None,
         },
         Some(Expr::Reg { index, width: 64 }) => ctx.call_outputs.selector_slots.get(index).copied(),
@@ -128,7 +128,7 @@ pub(super) fn callee_address(call: &Stmt, ctx: &Ctx<'_>) -> Option<u64> {
             through: Some(Expr::Load { addr, width, .. }),
             ..
         }) if *width == vlk_arch::arch::pointer_bytes(ctx.isa) => match addr.as_ref() {
-            Expr::Const(slot) => Some(*slot),
+            Expr::Const(slot, _) => Some(*slot),
             _ => None,
         },
         StmtKind::Call(Call {
@@ -266,13 +266,15 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
         semantic_name.as_deref().unwrap_or(&callee),
         ctx.symbols.target_format == Some(vlk_base::target::Format::MachO),
     );
+    let address = super::named_address(call, ctx.isa);
+    let undeclared = super::undeclared_result(ctx.ir, address.as_slice());
     let variadic = called
         .filter(|_| direct.is_some())
         .and_then(|callee| callee.named_parameters.as_ref())
         .map(|params| vlk_prototypes::prototypes::Prototype {
             params: params.clone(),
             parameter_names: Vec::new(),
-            ret: CType::U64,
+            ret: undeclared.clone(),
             variadic: true,
             format: None,
             scans: false,
@@ -313,7 +315,7 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
     };
     let mut passed = arguments(call, &known, parameters.as_deref(), ctx);
     let first = args.as_ref().and_then(|values| values.first());
-    if let (Some(Expr::Const(number)), Some(argument)) = (first, passed.first_mut())
+    if let (Some(Expr::Const(number, _)), Some(argument)) = (first, passed.first_mut())
         && let Some(call) =
             vlk_prototypes::prototypes::syscalls::called(ctx.isa, *convention, *number)
     {
@@ -348,7 +350,7 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
         })
     });
     let unmatched = if unknown_arguments {
-        Some(returned.unwrap_or(&CType::U64))
+        Some(returned.unwrap_or(&undeclared))
     } else if own
         && parameters
             .as_ref()
@@ -359,7 +361,7 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
         || prototype.is_none()
             && super::super::support::header_declares_import(&callee, ctx.symbols)
     {
-        Some(returned.unwrap_or(&CType::U64))
+        Some(returned.unwrap_or(&undeclared))
     } else {
         prototype
             .filter(|prototype| {

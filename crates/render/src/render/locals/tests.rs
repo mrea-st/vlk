@@ -6,11 +6,11 @@ use vlk_types::types::{CType, Convention, Param, StackParam};
 
 #[test]
 fn extended_frame_bounds_exclude_incoming_parameter_addresses() {
-    let address = |slot: i64| Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(slot as u64));
+    let address = |slot: i64| Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(slot as u64));
     let mut stmts = Vec::new();
     let values = [
         address(-32),
-        Expr::bin(BinOp::Add, Expr::reg(VARIABLE_BASE, 64), Expr::Const(8)),
+        Expr::bin(BinOp::Add, Expr::reg(VARIABLE_BASE, 64), Expr::number(8)),
         address(32),
         address(8),
     ];
@@ -138,15 +138,15 @@ fn address_value_binding(base: FrameBase, indexed: bool) -> FunctionIr {
     else {
         panic!("expected initial load");
     };
-    **addr = Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::Const(16));
+    **addr = Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::number(16));
     let address = if indexed {
         Expr::bin(
             BinOp::Add,
-            Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::Const(20)),
+            Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::number(20)),
             Expr::reg(0, 64),
         )
     } else {
-        Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::Const(16))
+        Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::number(16))
     };
     *ir.blocks[0].stmts.last_mut().unwrap() = Stmt::ret(address);
     ir
@@ -223,8 +223,8 @@ fn legacy_stack_binding_requires_a_stable_frame_origin() {
     transient_entry.blocks[1].stmts.splice(
         0..0,
         [
-            set_sp(Expr::bin(BinOp::Sub, Expr::reg(31, 64), Expr::Const(16))),
-            set_sp(Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::Const(16))),
+            set_sp(Expr::bin(BinOp::Sub, Expr::reg(31, 64), Expr::number(16))),
+            set_sp(Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::number(16))),
         ],
     );
     let mut clobbering_entry = invariant_unknown_entry();
@@ -245,7 +245,7 @@ fn legacy_stack_binding_requires_a_stable_frame_origin() {
         (
             "different constant sp origins",
             scalar_stack_binding(
-                Some(Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::Const(16))),
+                Some(Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::number(16))),
                 3,
             ),
             None,
@@ -398,7 +398,8 @@ fn a_slot_written_whole_starts_with_its_narrow_parameter() {
         let width = word as u8;
         let bytes = i64::from(ty.integer().unwrap().0 / 8);
         let sp = vlk_arch::arch::stack_pointer(isa);
-        let at = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64));
+        let at =
+            |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
         let load = |offset, width| Expr::Load {
             addr: Box::new(at(offset)),
             width,
@@ -408,7 +409,12 @@ fn a_slot_written_whole_starts_with_its_narrow_parameter() {
         let place = |store: bool| {
             let mut stmts = vec![Stmt::ret(load(within, bytes as u8))];
             if store {
-                let next = Expr::bin(BinOp::Add, load(16, width), Expr::Const(1));
+                // Nothing is read of the bytes the ABI leaves undefined.
+                let read = match convention.argument_extension(&ty) {
+                    Some(_) => width,
+                    None => bytes as u8,
+                };
+                let next = Expr::bin(BinOp::Add, load(16, read), Expr::number(1));
                 stmts.insert(0, Stmt::store(at(16), next, width));
             }
             let mut ir = FunctionIr::single_block(isa, stmts);
@@ -445,5 +451,41 @@ fn a_slot_written_whole_starts_with_its_narrow_parameter() {
             assert_eq!(whole.variable.as_ref().unwrap().name, "arg_10");
         }
         assert!(place(false).argument_slots.is_empty());
+    }
+}
+
+/// The System V ABI of x86-64 leaves the bytes above a narrow argument undefined, so what
+/// the function reads there before it writes them is not the parameter.
+#[test]
+fn a_slot_is_no_variable_where_its_undefined_bytes_are_read() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::X86_64);
+    let slot = || Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(16));
+    let read = || {
+        Stmt::ret(Expr::Load {
+            addr: Box::new(slot()),
+            width: 8,
+            signed: false,
+        })
+    };
+    for (stmts, bound) in [
+        (vec![read()], false),
+        (vec![Stmt::store(slot(), Expr::number(1), 4), read()], false),
+        (vec![Stmt::store(slot(), Expr::number(1), 8), read()], true),
+    ] {
+        let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
+        ir.stack_params.push(StackParam {
+            offset: 16,
+            size: 8,
+            name: "last".to_owned(),
+            ty: CType::U32,
+            position: 0,
+        });
+        let locals = stack_locals(
+            &ir,
+            &displacements(&ir),
+            &Default::default(),
+            &Default::default(),
+        );
+        assert_eq!(!locals.argument_slots.is_empty(), bound);
     }
 }

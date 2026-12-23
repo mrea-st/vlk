@@ -45,7 +45,7 @@ pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> Option<()>
         0
     };
     let source = match instruction.mnemonic() {
-        Mnemonic::Inc | Mnemonic::Dec => Expr::constant(1),
+        Mnemonic::Inc | Mnemonic::Dec => Expr::number(1),
         _ => operand(instruction, source_index)?,
     };
     let bit_op = matches!(
@@ -55,15 +55,15 @@ pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> Option<()>
     let bit = Expr::bin(
         BinOp::And,
         source.clone(),
-        Expr::constant(u64::from(bits - 1)),
+        Expr::number(u64::from(bits - 1)),
     );
     if bit_op && instruction.op1_kind() == OpKind::Register {
         addr = super::integer::bit_string_word(addr, source.clone(), width);
     }
     let argument = if bit_op {
-        let mask = Expr::bin(BinOp::Shl, Expr::constant(1), bit.clone());
+        let mask = Expr::bin(BinOp::Shl, Expr::number(1), bit.clone());
         if op == AtomicOp::And {
-            Expr::bin(BinOp::Xor, mask, Expr::constant(u64::MAX))
+            Expr::bin(BinOp::Xor, mask, Expr::number(u64::MAX))
         } else {
             mask
         }
@@ -91,11 +91,7 @@ pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> Option<()>
     ));
     let old = Expr::reg(OUTPUT, bits);
     if bit_op {
-        let carry = Expr::bin(
-            BinOp::And,
-            Expr::bin(BinOp::Shr, old, bit),
-            Expr::constant(1),
-        );
+        let carry = Expr::bin(BinOp::And, Expr::bin(BinOp::Shr, old, bit), Expr::number(1));
         lifter.set_flags(Flags::bit_tested(carry, lifter.earlier()));
     } else if op == AtomicOp::CompareExchange {
         lifter.set_flags(Flags::difference(expected.clone(), old.clone()));
@@ -168,15 +164,17 @@ fn wide_compare_exchange(lifter: &mut Lifter, addr: Expr, width: u8) {
         Expr::bin(BinOp::Xor, low.clone(), low_expected),
         Expr::bin(BinOp::Xor, high.clone(), high_expected),
     );
-    let equal = Flags::difference(difference.clone(), Expr::constant(0));
+    let equal = Flags::difference(difference.clone(), Expr::number(0));
     lifter.set_flags(equal.keeping(flags::ALL & !flags::ZERO, lifter.earlier()));
     // Both decisions are made before either expected register changes.
-    let kept = |register: u16, found: Expr| Expr::Select {
-        cond: Cond::Eq,
-        lhs: Box::new(difference.clone()),
-        rhs: Box::new(Expr::constant(0)),
-        then: Box::new(Expr::reg(register, 64)),
-        els: Box::new(found),
+    let kept = |register: u16, found: Expr| {
+        Expr::choice(
+            Cond::Eq,
+            difference.clone(),
+            Expr::number(0),
+            Expr::reg(register, 64),
+            found,
+        )
     };
     let accumulator = lifter.out.hold(kept(RAX, low));
     lifter.assign(RDX, 64, kept(RDX, high));

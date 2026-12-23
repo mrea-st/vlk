@@ -1,5 +1,6 @@
 use vlk_arch::arch::stack_pointer;
 
+use vlk_ir::ir::cfg::Liveness;
 use vlk_ir::ir::visit::statement_registers;
 use vlk_ir::ir::{Expr, FunctionIr, Stmt, StmtKind};
 
@@ -9,7 +10,7 @@ pub use vlk_ir::ir::memory::{
 
 mod forward;
 mod promote;
-mod writes;
+pub(crate) mod writes;
 
 pub use forward::forward_stored_values;
 pub use promote::promote_frame_slots;
@@ -124,37 +125,22 @@ pub fn fuse_load_op_store(ir: &mut FunctionIr) {
 }
 
 fn fuse_load_op_store_unchecked(ir: &mut FunctionIr) {
-    let live_out = vlk_ir::ir::cfg::live_out(ir);
+    let liveness = Liveness::of(ir);
     let sp = stack_pointer(ir.isa);
     let private_frame = fixed_private_frame(ir, sp);
-    for (block, live_out) in ir.blocks.iter_mut().zip(&live_out) {
-        fuse_block(block, live_out, sp, private_frame);
+    for (index, block) in ir.blocks.iter_mut().enumerate() {
+        let read_after =
+            |stmts: &[Stmt], from, register| liveness.read_after(index, stmts, from, register);
+        fuse_block(block, &read_after, sp, private_frame);
     }
 }
 
-/// True when something after `from` reads the temporary before redefining
-/// it, in this block or, through the block's exit, in a later one.
-fn read_later(
-    stmts: &[Stmt],
-    from: usize,
-    dest: u16,
-    live_out: &rustc_hash::FxHashSet<u16>,
-) -> bool {
-    for stmt in &stmts[from..] {
-        let (writes, reads) = statement_registers(stmt);
-        if reads.contains(&dest) {
-            return true;
-        }
-        if writes.contains(&dest) {
-            return false;
-        }
-    }
-    live_out.contains(&dest)
-}
+/// Whether anything reads what a register holds before a statement of a block.
+type ReadAfter<'a> = &'a dyn Fn(&[Stmt], usize, u16) -> bool;
 
 fn fuse_block(
     block: &mut vlk_ir::ir::Block,
-    live_out: &rustc_hash::FxHashSet<u16>,
+    read_after: ReadAfter<'_>,
     sp: u16,
     private_frame: bool,
 ) {
@@ -162,7 +148,7 @@ fn fuse_block(
     let mut index = 0;
     while index < block.stmts.len() {
         let Some((op_at, store_at, update)) =
-            update_from(&block.stmts, index, live_out, sp, private_frame)
+            update_from(&block.stmts, index, read_after, sp, private_frame)
         else {
             index += 1;
             continue;
@@ -181,7 +167,7 @@ fn fuse_block(
 fn update_from(
     stmts: &[Stmt],
     index: usize,
-    live_out: &rustc_hash::FxHashSet<u16>,
+    read_after: ReadAfter<'_>,
     sp: u16,
     private_frame: bool,
 ) -> Option<(usize, usize, Expr)> {
@@ -192,7 +178,7 @@ fn update_from(
             dest,
             address,
             &update,
-            live_out,
+            read_after,
             (sp, private_frame),
         )
         .map(|store_at| (op_at, store_at, update))
@@ -211,7 +197,7 @@ fn update_from(
     let mut op_at = index + 1;
     loop {
         let stmt = stmts.get(op_at)?;
-        if !moves_past(&load, stmt, sp, private_frame) {
+        if !crosses_barrier(&load, stmt, sp, private_frame) {
             return None;
         }
         let (writes, reads) = statement_registers(stmt);
@@ -239,14 +225,6 @@ fn update_from(
         return None;
     }
     back(op_at, dest, &address, update)
-}
-
-/// Whether the machine statement `stmt`, if it is one that orders memory or
-/// rounding, lets `value` be computed after it.
-fn moves_past(value: &Expr, stmt: &Stmt, sp: u16, private_frame: bool) -> bool {
-    !memory_ordering_barrier(stmt)
-        || (crosses_barrier(value, stmt, sp, private_frame)
-            && vlk_ir::ir::visit::statement_writes(stmt).is_empty())
 }
 
 fn temporary_load(stmt: &Stmt) -> Option<(u16, Expr, Expr)> {
@@ -299,7 +277,7 @@ fn store_back(
     dest: u16,
     address: &Expr,
     update: &Expr,
-    live_out: &rustc_hash::FxHashSet<u16>,
+    read_after: ReadAfter<'_>,
     (sp, private_frame): (u16, bool),
 ) -> Option<usize> {
     let mut sources = rustc_hash::FxHashSet::default();
@@ -308,14 +286,14 @@ fn store_back(
         return None;
     }
     for (store_at, stmt) in stmts.iter().enumerate().skip(op_at + 1) {
-        if !moves_past(update, stmt, sp, private_frame) {
+        if !crosses_barrier(update, stmt, sp, private_frame) {
             return None;
         }
         if let StmtKind::Store { addr, value, .. } = &stmt.kind
             && addr == address
             && reads_temporary(value, dest)
         {
-            return (!read_later(stmts, store_at + 1, dest, live_out)).then_some(store_at);
+            return (!read_after(stmts, store_at + 1, dest)).then_some(store_at);
         }
         let (writes, reads) = statement_registers(stmt);
         if reads.contains(&dest) || writes.contains(&dest) || fusion_barrier(stmt, &sources) {
@@ -347,7 +325,7 @@ fn store_update(stmt: &mut Stmt, update: &Expr) {
     let mut kept = u64::MAX;
     let mut inner = &*value;
     while let Expr::Bin { lhs, rhs, .. } = inner
-        && let Expr::Const(mask) = rhs.as_ref()
+        && let Expr::Const(mask, _) = rhs.as_ref()
     {
         kept &= mask;
         inner = lhs;
@@ -359,7 +337,7 @@ fn store_update(stmt: &mut Stmt, update: &Expr) {
     *value = if kept & stored == stored {
         update.clone()
     } else {
-        Expr::bin(vlk_ir::ir::BinOp::And, update.clone(), Expr::Const(kept))
+        Expr::bin(vlk_ir::ir::BinOp::And, update.clone(), Expr::number(kept))
     };
 }
 
@@ -377,11 +355,12 @@ pub(crate) fn strip_mask(expr: &Expr) -> &Expr {
             op: vlk_ir::ir::BinOp::And,
             lhs,
             rhs,
+            ..
         } => match rhs.as_ref() {
-            Expr::Const(0xff)
-            | Expr::Const(0xffff)
-            | Expr::Const(0xffff_ffff)
-            | Expr::Const(u64::MAX) => strip_mask(lhs),
+            Expr::Const(0xff, _)
+            | Expr::Const(0xffff, _)
+            | Expr::Const(0xffff_ffff, _)
+            | Expr::Const(u64::MAX, _) => strip_mask(lhs),
             _ => expr,
         },
         _ => expr,

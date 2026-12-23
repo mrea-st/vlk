@@ -48,14 +48,16 @@ fn partial_write_source(value: &Expr, dest: u16) -> &Expr {
         op: vlk_ir::ir::BinOp::Or,
         lhs,
         rhs,
+        ..
     } = value
         && let Expr::Bin {
             op: vlk_ir::ir::BinOp::And,
             lhs: kept,
             rhs: mask,
+            ..
         } = lhs.as_ref()
         && matches!(kept.as_ref(), Expr::Reg { index, .. } if *index == dest)
-        && matches!(mask.as_ref(), Expr::Const(_))
+        && matches!(mask.as_ref(), Expr::Const(..))
     {
         return rhs;
     }
@@ -75,8 +77,8 @@ pub(super) fn scan_source(value: &Expr, register: u16) -> Option<&Expr> {
                 args,
             } => args.first() == Some(of),
             Expr::Bin { lhs, rhs, .. } => {
-                (scans(lhs, of) && matches!(rhs.as_ref(), Expr::Const(_)))
-                    || (scans(rhs, of) && matches!(lhs.as_ref(), Expr::Const(_)))
+                (scans(lhs, of) && matches!(rhs.as_ref(), Expr::Const(..)))
+                    || (scans(rhs, of) && matches!(lhs.as_ref(), Expr::Const(..)))
             }
             _ => false,
         }
@@ -87,11 +89,12 @@ pub(super) fn scan_source(value: &Expr, register: u16) -> Option<&Expr> {
         rhs,
         then,
         els,
+        ..
     } = value
     else {
         return None;
     };
-    (matches!(rhs.as_ref(), Expr::Const(0))
+    (matches!(rhs.as_ref(), Expr::Const(0, _))
         && matches!(then.as_ref(), Expr::Reg { index, .. } if *index == register)
         && scans(els, lhs))
     .then_some(els.as_ref())
@@ -121,7 +124,7 @@ fn note_signed_cond(cond: vlk_ir::ir::Cond, operands: &[&Expr], signed: &mut FxH
 
 fn signed_in_expr(expr: &Expr, signed: &mut FxHashSet<u16>) {
     match expr {
-        Expr::Bin { op, lhs, rhs } => {
+        Expr::Bin { op, lhs, rhs, .. } => {
             match op {
                 vlk_ir::ir::BinOp::DivS | vlk_ir::ir::BinOp::ModS => {
                     vlk_ir::ir::visit::collect_reads(lhs, signed);
@@ -141,6 +144,7 @@ fn signed_in_expr(expr: &Expr, signed: &mut FxHashSet<u16>) {
             rhs,
             then,
             els,
+            ..
         } => {
             note_signed_cond(*cond, &[lhs, rhs], signed);
             signed_in_expr(lhs, signed);
@@ -159,7 +163,7 @@ fn signed_in_expr(expr: &Expr, signed: &mut FxHashSet<u16>) {
                 signed_in_expr(arg, signed);
             }
         }
-        Expr::Reg { .. } | Expr::Const(_) => {}
+        Expr::Reg { .. } | Expr::Const(..) => {}
     }
 }
 
@@ -1086,8 +1090,15 @@ fn parameter_types(
                 }
             }
             StmtKind::Machine { .. } => {
-                if let Some((addr, width)) = stmt.machine_memory() {
-                    note(addr, width, None, None, origin, &mut pointer_elements);
+                if let Some((addr, accessed)) = stmt.machine_memory() {
+                    note(
+                        addr,
+                        accessed.element,
+                        None,
+                        None,
+                        origin,
+                        &mut pointer_elements,
+                    );
                 }
             }
             StmtKind::Store {
@@ -1754,7 +1765,7 @@ fn system_call_reads(
                 .find_map(|earlier| match &earlier.kind {
                     StmtKind::Assign { dest, value, .. } if dest.index == *register => {
                         Some(match value {
-                            Expr::Const(number) => Some(*number),
+                            Expr::Const(number, _) => Some(*number),
                             _ => None,
                         })
                     }
@@ -1779,7 +1790,7 @@ fn system_call_reads(
                     .find_map(|earlier| match &earlier.kind {
                         StmtKind::Assign { dest, value, .. } if dest.index == *register => {
                             Some(match value {
-                                Expr::Const(number) => Some(*number),
+                                Expr::Const(number, _) => Some(*number),
                                 _ => None,
                             })
                         }
@@ -2001,31 +2012,14 @@ fn expression_type(expr: &Expr) -> CType {
     }
 }
 
+/// The register `expr` counts from, and how far past it.
 fn split_address(expr: &Expr) -> Option<(u16, u64)> {
-    match expr {
-        Expr::Reg { index, .. } => Some((*index, 0)),
-        Expr::Const(_) => None,
-        Expr::Bin {
-            op: vlk_ir::ir::BinOp::Add,
-            lhs,
-            rhs,
-        } => match (split_address(lhs), split_address(rhs)) {
-            (Some((base, offset)), None) => {
-                let constant = match rhs.as_ref() {
-                    Expr::Const(value) => *value,
-                    _ => return None,
-                };
-                Some((base, offset.wrapping_add(constant)))
-            }
-            (None, Some((base, offset))) => {
-                let constant = match lhs.as_ref() {
-                    Expr::Const(value) => *value,
-                    _ => return None,
-                };
-                Some((base, offset.wrapping_add(constant)))
-            }
-            _ => None,
-        },
+    match vlk_ir::ir::memory::split_offset(expr) {
+        (Expr::Reg { index, .. }, offset) => Some((*index, offset as u64)),
+        (base, offset) if !std::ptr::eq(base, expr) => {
+            let (register, inner) = split_address(base)?;
+            Some((register, inner.wrapping_add_signed(offset)))
+        }
         _ => None,
     }
 }
@@ -2206,7 +2200,8 @@ impl Origins {
                 op: vlk_ir::ir::BinOp::Add | vlk_ir::ir::BinOp::Sub,
                 lhs,
                 rhs,
-            } if matches!(rhs.as_ref(), Expr::Const(_)) => self.slot_origin(lhs),
+                ..
+            } if matches!(rhs.as_ref(), Expr::Const(..)) => self.slot_origin(lhs),
             _ => None,
         }
     }
@@ -2233,7 +2228,8 @@ impl Origins {
                             op: vlk_ir::ir::BinOp::Add | vlk_ir::ir::BinOp::Sub,
                             lhs,
                             rhs,
-                        } if matches!(rhs.as_ref(), Expr::Const(_))
+                            ..
+                        } if matches!(rhs.as_ref(), Expr::Const(..))
                             && matches!(lhs.as_ref(), Expr::Load { addr: held, width, .. }
                                 if **held == *addr && *width == self.pointer) =>
                         {
@@ -2325,7 +2321,8 @@ fn copy_origin(expr: &Expr, origin: &FxHashMap<u16, u16>) -> Option<u16> {
             op: vlk_ir::ir::BinOp::And,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => copy_origin(lhs, origin),
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) => copy_origin(lhs, origin),
         _ => register_of(expr).and_then(|index| origin.get(&index).copied()),
     }
 }
@@ -2340,15 +2337,10 @@ fn register_of(expr: &Expr) -> Option<u16> {
 /// `expr` without the mask that wraps an address to 32 bits where a pointer
 /// has `pointer` bytes, four of them.
 pub(super) fn unwrapped(expr: &Expr, pointer: u8) -> &Expr {
-    match expr {
-        Expr::Bin {
-            op: vlk_ir::ir::BinOp::And,
-            lhs,
-            rhs,
-        } if pointer == 4 && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => {
-            unwrapped(lhs, pointer)
-        }
-        _ => expr,
+    if pointer == 4 {
+        vlk_ir::ir::visit::low_word(expr)
+    } else {
+        expr
     }
 }
 

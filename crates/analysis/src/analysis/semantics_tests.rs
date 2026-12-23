@@ -208,6 +208,7 @@ fn indirect_jumps(
         *stmts.last_mut().expect("a jump") = Stmt {
             at: None,
             kind: StmtKind::Switch {
+                width: 64,
                 index: target.clone(),
                 cases: targets
                     .iter()
@@ -345,7 +346,7 @@ fn constant_reads(
     use vlk_ir::ir::Expr;
     fn loads(expr: &Expr, found: &mut Vec<(u64, u8)>) {
         if let Expr::Load { addr, width, .. } = expr
-            && let Expr::Const(address) = addr.as_ref()
+            && let Expr::Const(address, _) = addr.as_ref()
         {
             found.push((*address, *width));
         }
@@ -369,7 +370,7 @@ fn constant_reads(
     let mut words = Vec::new();
     for (address, width) in found {
         if super::constant_data::constant(image, address, width).is_none()
-            && crate::lift::arm32_literal(image, &Expr::Const(address), width, false).is_none()
+            && crate::lift::arm32_literal(image, &Expr::number(address), width, false).is_none()
         {
             continue;
         }

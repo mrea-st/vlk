@@ -936,7 +936,7 @@ pub fn qualifies(ir: &FunctionIr, no_references: bool, mode: Mode) -> Result<(),
             | StmtKind::Br { .. }
             | StmtKind::Switch { .. }
             | StmtKind::Ret { .. }
-            | StmtKind::Trap
+            | StmtKind::Trap(_)
             | StmtKind::ExceptionReturn => {}
         }
         for operand in stmt.operands() {
@@ -962,7 +962,7 @@ pub fn touches_memory(stmt: &Stmt) -> bool {
     fn loads(expr: &Expr) -> bool {
         match expr {
             Expr::Load { .. } => true,
-            Expr::Reg { .. } | Expr::Const(_) => false,
+            Expr::Reg { .. } | Expr::Const(..) => false,
             Expr::Bin { lhs, rhs, .. } => loads(lhs) || loads(rhs),
             Expr::SignExtend { value, .. } => loads(value),
             Expr::Select {
@@ -988,7 +988,7 @@ pub fn touches_memory(stmt: &Stmt) -> bool {
 
 pub fn pure(expr: &Expr, memory: bool) -> Result<(), &'static str> {
     match expr {
-        Expr::Reg { .. } | Expr::Const(_) => Ok(()),
+        Expr::Reg { .. } | Expr::Const(..) => Ok(()),
         Expr::Load { addr, .. } if memory => pure(addr, memory),
         Expr::Load { .. } => Err("accesses memory"),
         Expr::Bin { lhs, rhs, .. } => pure(lhs, memory).and(pure(rhs, memory)),
@@ -1131,9 +1131,10 @@ pub fn frame_address(ir: &FunctionIr, value: &Expr) -> bool {
             op: vlk::ir::BinOp::Add,
             lhs,
             rhs,
+            ..
         } => {
             matches!(lhs.as_ref(), Expr::Reg { index, .. } if *index == sp)
-                && matches!(rhs.as_ref(), Expr::Const(_))
+                && matches!(rhs.as_ref(), Expr::Const(..))
         }
         Expr::Reg { index, .. } => *index == sp,
         _ => false,
@@ -1374,7 +1375,7 @@ pub fn project_result(
     for block in &mut projected.blocks {
         let mut statements = Vec::new();
         for stmt in std::mem::take(&mut block.stmts) {
-            let StmtKind::Ret { value } = stmt.kind else {
+            let StmtKind::Ret { value, .. } = stmt.kind else {
                 statements.push(stmt);
                 continue;
             };
@@ -1403,7 +1404,7 @@ pub fn project_result(
             statements.push(Stmt::ret(if bytes == 8 {
                 value
             } else {
-                Expr::bin(BinOp::And, value, Expr::Const((1u64 << (8 * bytes)) - 1))
+                Expr::bin(BinOp::And, value, Expr::number((1u64 << (8 * bytes)) - 1))
             }));
             returns += 1;
         }
@@ -1534,12 +1535,12 @@ pub fn aggregate_candidates(
             if let StmtKind::Ret { value, .. } = &mut stmt.kind {
                 if direct.is_none() {
                     *value = Expr::Load {
-                        addr: Box::new(Expr::Const(AGGREGATE_RESULT + slice.offset)),
+                        addr: Box::new(Expr::number(AGGREGATE_RESULT + slice.offset)),
                         width: slice.bytes,
                         signed: false,
                     };
                 }
-                *value = Expr::bin(BinOp::And, value.clone(), Expr::Const(slice.mask));
+                *value = Expr::bin(BinOp::And, value.clone(), Expr::number(slice.mask));
             }
         }
         candidates.push(Candidate {
@@ -1877,7 +1878,7 @@ fn interpret_noting(
             for value in stmt.operands_mut() {
                 *value = vlk::ir::visit::substitute_values(
                     value.clone(),
-                    &[(sp, Expr::Const(frame_base(candidate.ir.isa)))],
+                    &[(sp, Expr::number(frame_base(candidate.ir.isa)))],
                 );
             }
         }

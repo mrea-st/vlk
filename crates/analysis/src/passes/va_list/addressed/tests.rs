@@ -115,7 +115,7 @@ fn a_saved_register_is_read_through_the_list() {
             index: arguments[1],
             width: 64,
         },
-        Expr::Const(1),
+        Expr::number(1),
     );
     let end = ir.blocks[0].stmts.len() - 1;
     ir.blocks[0].stmts.insert(end, write);

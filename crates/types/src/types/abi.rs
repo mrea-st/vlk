@@ -256,7 +256,14 @@ pub fn convention(
     match (isa, format) {
         (Isa::X86_64, Format::Elf | Format::Raw | Format::Pe | Format::Coff)
         | (
-            Isa::AArch64 | Isa::Arm32 | Isa::RiscV64 | Isa::PowerPc64 | Isa::Mips64,
+            Isa::AArch64
+            | Isa::Arm32
+            | Isa::RiscV32
+            | Isa::RiscV64
+            | Isa::PowerPc
+            | Isa::PowerPc64
+            | Isa::Mips32
+            | Isa::Mips64,
             Format::Elf | Format::Raw,
         ) => Ok(Convention::of(isa, format, false)),
         _ => Err(AbiIssue::UnsupportedProfile),

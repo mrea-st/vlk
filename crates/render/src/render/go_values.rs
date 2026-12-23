@@ -229,15 +229,18 @@ pub(super) fn groups(
     groups
 }
 
-pub(super) fn definitions(groups: &[Group]) -> String {
+pub(super) fn definitions(groups: &[Group]) -> Vec<super::unit::Definition> {
     vlk_loader::loader::go::types::shapes()
         .iter()
         .filter(|definition| groups.iter().any(|group| group.ty == definition.name))
         .map(|definition| {
-            format!(
-                "{} {{ {} }};\n\n",
-                definition.name,
-                definition.members.join(" ")
+            super::unit::Definition::shared_record(
+                &definition.name,
+                format!(
+                    "{} {{ {} }};",
+                    definition.name,
+                    definition.members.join(" ")
+                ),
             )
         })
         .collect()
@@ -368,7 +371,7 @@ mod tests {
                             ..Call::new(CallKind::Invoke, Convention::GoAmd64)
                         }),
                     },
-                    Stmt::ret(Expr::Const(0)),
+                    Stmt::ret(Expr::number(0)),
                 ],
             );
             ir.convention = Convention::GoAmd64;

@@ -176,7 +176,8 @@ fn every_interface_takes_a_mapping() {
 /// A caller that no prototype tells what its callee leaves on the x87 stack.
 #[test]
 fn a_run_takes_the_x87_result_its_callee_left() {
-    let path = common::scratch("raw-x87-result").join("code.bin");
+    let scratch = common::scratch("raw-x87-result");
+    let path = scratch.join("code.bin");
     #[rustfmt::skip]
     let code = [
         0xe8, 14, 0, 0, 0,      // call 19

@@ -37,8 +37,8 @@ pub(super) fn of_statement(stmt: &Stmt, values: &FxHashMap<u16, Expr>, add: &mut
         in_expression(operand, add);
     }
     if let StmtKind::Assign { dest, value, .. } = &stmt.kind
-        && !matches!(value, Expr::Const(_) | Expr::Reg { .. })
-        && let Expr::Const(whole) = resolve(value, values)
+        && !matches!(value, Expr::Const(..) | Expr::Reg { .. })
+        && let Expr::Const(whole, _) = resolve(value, values)
     {
         add(whole & (u64::MAX >> (64 - u32::from(dest.width.clamp(1, 64)))));
     }
@@ -46,7 +46,7 @@ pub(super) fn of_statement(stmt: &Stmt, values: &FxHashMap<u16, Expr>, add: &mut
 
 fn in_expression(expr: &Expr, add: &mut impl FnMut(u64)) {
     match expr {
-        Expr::Const(value) => add(*value),
+        Expr::Const(value, _) => add(*value),
         Expr::Load { .. } => {}
         _ => {
             for child in crate::ir::visit::children(expr) {

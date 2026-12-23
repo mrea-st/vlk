@@ -8,7 +8,7 @@ fn printed_partial_record_transfers_keep_members_without_extra_casts() {
         Expr::bin(
             BinOp::Add,
             Expr::reg(arguments[parameter], 64),
-            Expr::Const(offset),
+            Expr::number(offset),
         )
     };
     let load = |offset| Expr::Load {
@@ -38,7 +38,7 @@ fn printed_partial_record_transfers_keep_members_without_extra_casts() {
             ),
             Stmt::store(at(0, 8), load(8), 8),
             Stmt::store(at(0, 16), Expr::reg(VARIABLE_BASE, 64), 8),
-            Stmt::ret(Expr::Const(0)),
+            Stmt::ret(Expr::number(0)),
         ],
     );
     ir.structures.push(vlk::types::Structure {
@@ -86,7 +86,7 @@ fn printed_reordered_transfers_preserve_snapshots_and_word_offsets() {
                     Expr::bin(
                         BinOp::Add,
                         Expr::reg(arguments[parameter], 64),
-                        Expr::Const(part as u64 * 8),
+                        Expr::number(part as u64 * 8),
                     )
                 };
                 let load = |part| Expr::Load {
@@ -125,7 +125,7 @@ fn printed_reordered_transfers_preserve_snapshots_and_word_offsets() {
                 statements.push(Stmt::ret(if transfer_case == 2 {
                     Expr::reg(VARIABLE_BASE, 64)
                 } else {
-                    Expr::Const(0)
+                    Expr::number(0)
                 }));
                 let ir = synthetic_ir(
                     "reordered_transfer",
@@ -165,15 +165,15 @@ fn printed_reordered_transfers_preserve_snapshots_and_word_offsets() {
 
 #[test]
 fn printed_record_transfers_keep_recovered_frame_storage() {
-    let at = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(offset as u64));
+    let at = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(offset as u64));
     let load = |offset| Expr::Load {
         addr: Box::new(at(offset)),
         width: 8,
         signed: false,
     };
     let mut stmts = vec![
-        Stmt::store(at(-16), Expr::Const(123), 8),
-        Stmt::store(at(-8), Expr::Const(456), 8),
+        Stmt::store(at(-16), Expr::number(123), 8),
+        Stmt::store(at(-8), Expr::number(456), 8),
     ];
     for part in 0..2 {
         stmts.push(Stmt::assign(
@@ -218,7 +218,7 @@ fn printed_record_transfers_snapshot_overlapping_ranges() {
             (false, false, false, false, true),
         ] {
             let at = |register, offset| {
-                Expr::bin(BinOp::Add, Expr::reg(register, 64), Expr::Const(offset))
+                Expr::bin(BinOp::Add, Expr::reg(register, 64), Expr::number(offset))
             };
             let mut stmts = vec![
                 Stmt::assign(
@@ -226,7 +226,7 @@ fn printed_record_transfers_snapshot_overlapping_ranges() {
                         index: VARIABLE_BASE,
                         width: 64,
                     },
-                    Expr::Const(123),
+                    Expr::number(123),
                 ),
                 Stmt::store(at(arguments[0], 96), Expr::reg(VARIABLE_BASE, 64), 8),
             ];
@@ -282,7 +282,7 @@ fn printed_record_transfers_snapshot_overlapping_ranges() {
             } else if separated {
                 Expr::reg(VARIABLE_BASE + 10, 64)
             } else {
-                Expr::Const(0)
+                Expr::number(0)
             }));
             let mut ir = synthetic_ir(
                 &format!(
@@ -359,7 +359,7 @@ fn printed_indexed_and_vector_record_moves_preserve_bytes() {
         for (global, padded) in [(false, false), (false, true), (true, false)] {
             let at = |parameter: usize, offset| {
                 if global {
-                    Expr::Const(REGION + parameter as u64 * 64 + offset)
+                    Expr::number(REGION + parameter as u64 * 64 + offset)
                 } else {
                     Expr::bin(
                         BinOp::Add,
@@ -369,9 +369,9 @@ fn printed_indexed_and_vector_record_moves_preserve_bytes() {
                             Expr::bin(
                                 BinOp::Mul,
                                 Expr::reg(arguments[parameter + 1], 64),
-                                Expr::Const(16),
+                                Expr::number(16),
                             ),
-                            Expr::Const(offset),
+                            Expr::number(offset),
                         ),
                     )
                 }
@@ -402,7 +402,7 @@ fn printed_indexed_and_vector_record_moves_preserve_bytes() {
                     8,
                 ));
             }
-            statements.push(Stmt::ret(Expr::Const(0)));
+            statements.push(Stmt::ret(Expr::number(0)));
             let mut ir = synthetic_ir(
                 &format!("indexed_record_{vector}_{global}_{padded}"),
                 if global {
@@ -443,7 +443,7 @@ fn printed_indexed_and_vector_record_moves_preserve_bytes() {
                             index: *index,
                             width: 64,
                         },
-                        Expr::bin(BinOp::Add, Expr::reg(*index, 64), Expr::Const(1)),
+                        Expr::bin(BinOp::Add, Expr::reg(*index, 64), Expr::number(1)),
                     ));
                 }
                 let counter = VARIABLE_BASE + 8;
@@ -452,17 +452,14 @@ fn printed_indexed_and_vector_record_moves_preserve_bytes() {
                         index: counter,
                         width: 64,
                     },
-                    Expr::bin(BinOp::Add, Expr::reg(counter, 64), Expr::Const(1)),
+                    Expr::bin(BinOp::Add, Expr::reg(counter, 64), Expr::number(1)),
                 ));
-                body.push(Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond: Cond::Ne,
-                        lhs: Expr::reg(counter, 64),
-                        rhs: Expr::Const(2),
-                        target: 16,
-                    },
-                });
+                body.push(Stmt::brif(
+                    Cond::Ne,
+                    Expr::reg(counter, 64),
+                    Expr::number(2),
+                    16,
+                ));
                 ir.blocks = vec![
                     Block {
                         start: 0,
@@ -471,7 +468,7 @@ fn printed_indexed_and_vector_record_moves_preserve_bytes() {
                                 index: counter,
                                 width: 64,
                             },
-                            Expr::Const(0),
+                            Expr::number(0),
                         )],
                     },
                     Block {
@@ -534,12 +531,12 @@ fn printed_indexed_and_vector_record_moves_preserve_bytes() {
 
 #[test]
 fn printed_frame_buffer_transfers_use_one_object_extent() {
-    let at = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(offset as u64));
+    let at = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(offset as u64));
     let mut statements = Vec::new();
     for part in 0..4 {
         statements.push(Stmt::store(
             at(-64 + part * 8),
-            Expr::Const(0x1234 + part as u64),
+            Expr::number(0x1234 + part as u64),
             8,
         ));
     }
@@ -600,11 +597,15 @@ fn raw_memory_calls_preserve_bytes_past_a_string_terminator() {
             call(
                 Convention::SysV,
                 Some(0x1000),
-                Some(vec![Expr::reg(7, 64), Expr::Const(0x2000), Expr::Const(32)]),
+                Some(vec![
+                    Expr::reg(7, 64),
+                    Expr::number(0x2000),
+                    Expr::number(32),
+                ]),
                 vec![],
                 Some(Default::default()),
             ),
-            Stmt::ret(Expr::Const(7)),
+            Stmt::ret(Expr::number(7)),
         ],
     );
     let references = [vlk::analysis::refs::Reference {
@@ -646,13 +647,13 @@ fn printed_repeated_byte_stores_fill_only_the_written_range() {
                     byte
                 };
                 statements.push(Stmt::store(
-                    Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(offset)),
-                    Expr::Const(value * (u64::MAX / 255)),
+                    Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(offset)),
+                    Expr::number(value * (u64::MAX / 255)),
                     width,
                 ));
                 offset += u64::from(width) + u64::from(changed == 2);
             }
-            statements.push(Stmt::ret(Expr::Const(0)));
+            statements.push(Stmt::ret(Expr::number(0)));
             let ir = synthetic_ir(
                 "repeated_byte_stores",
                 vec![Param {
@@ -686,9 +687,9 @@ fn printed_byte_fills_keep_named_global_objects_separate() {
             vec![],
             CType::U64,
             vec![
-                Stmt::store(Expr::Const(0x2000), Expr::Const(0), 1),
-                Stmt::store(Expr::Const(0x2001), Expr::Const(0), 1),
-                Stmt::ret(Expr::Const(0)),
+                Stmt::store(Expr::number(0x2000), Expr::number(0), 1),
+                Stmt::store(Expr::number(0x2001), Expr::number(0), 1),
+                Stmt::ret(Expr::number(0)),
             ],
         );
         ir.debug_globals = vec![
@@ -727,10 +728,10 @@ fn printed_global_fills_reuse_the_stored_words_address() {
         vec![],
         CType::U64,
         vec![
-            Stmt::store(Expr::Const(REGION), Expr::Const(0), 8),
-            Stmt::store(Expr::Const(REGION + 8), Expr::Const(0), 8),
+            Stmt::store(Expr::number(REGION), Expr::number(0), 8),
+            Stmt::store(Expr::number(REGION + 8), Expr::number(0), 8),
             Stmt::ret(Expr::Load {
-                addr: Box::new(Expr::Const(REGION)),
+                addr: Box::new(Expr::number(REGION)),
                 width: 8,
                 signed: false,
             }),
@@ -776,7 +777,7 @@ fn printed_global_copies_read_the_named_objects() {
                     width: 64,
                 },
                 Expr::Load {
-                    addr: Box::new(Expr::Const(0x2000)),
+                    addr: Box::new(Expr::number(0x2000)),
                     width: 8,
                     signed: false,
                 },
@@ -787,18 +788,18 @@ fn printed_global_copies_read_the_named_objects() {
                     width: 64,
                 },
                 Expr::Load {
-                    addr: Box::new(Expr::Const(0x2008)),
+                    addr: Box::new(Expr::number(0x2008)),
                     width: 8,
                     signed: false,
                 },
             ),
             Stmt::store(Expr::reg(7, 64), Expr::reg(VARIABLE_BASE, 64), 8),
             Stmt::store(
-                Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(8)),
+                Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(8)),
                 Expr::reg(VARIABLE_BASE + 1, 64),
                 8,
             ),
-            Stmt::ret(Expr::Const(0)),
+            Stmt::ret(Expr::number(0)),
         ],
     );
     ir.debug_globals = vec![(0x2000, CType::U64, 8), (0x2008, CType::U64, 8)];

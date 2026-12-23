@@ -14,7 +14,7 @@ fn assign(index: u16, value: Expr) -> Stmt {
 }
 
 fn frame(offset: u64) -> Expr {
-    raw_bin(BinOp::Add, r(SP), Expr::Const(offset))
+    raw_bin(BinOp::Add, r(SP), Expr::number(offset))
 }
 
 fn store(addr: Expr, value: Expr) -> Stmt {
@@ -41,7 +41,7 @@ fn load(addr: Expr) -> Expr {
 }
 
 fn ret() -> Stmt {
-    Stmt::ret(Expr::Const(0))
+    Stmt::ret(Expr::number(0))
 }
 
 fn one(stmts: Vec<Stmt>) -> Vec<Block> {
@@ -52,7 +52,7 @@ fn one(stmts: Vec<Stmt>) -> Vec<Block> {
 fn frame_addresses_used_only_as_addresses_keep_the_frame_private() {
     let blocks = one(vec![
         assign(1, frame(16)),
-        store(r(1), Expr::Const(1)),
+        store(r(1), Expr::number(1)),
         store(
             frame(8),
             Expr::Load {
@@ -68,8 +68,8 @@ fn frame_addresses_used_only_as_addresses_keep_the_frame_private() {
     // A register written again holds no frame address after.
     let blocks = one(vec![
         assign(7, frame(16)),
-        store(r(7), Expr::Const(1)),
-        assign(7, Expr::Const(0)),
+        store(r(7), Expr::number(1)),
+        assign(7, Expr::number(0)),
         call(None),
         ret(),
     ]);
@@ -78,14 +78,8 @@ fn frame_addresses_used_only_as_addresses_keep_the_frame_private() {
 
 #[test]
 fn a_frame_address_handed_on_escapes() {
-    let select = Expr::Select {
-        cond: Cond::Eq,
-        lhs: Box::new(r(2)),
-        rhs: Box::new(Expr::Const(0)),
-        then: Box::new(frame(8)),
-        els: Box::new(Expr::Const(0)),
-    };
-    let masked = raw_bin(BinOp::And, frame(8), Expr::Const(0xffff_ffff));
+    let select = Expr::choice(Cond::Eq, r(2), Expr::number(0), frame(8), Expr::number(0));
+    let masked = raw_bin(BinOp::And, frame(8), Expr::number(0xffff_ffff));
     for blocks in [
         one(vec![assign(1, frame(8)), store(r(2), r(1)), ret()]),
         one(vec![assign(1, select), store(r(2), r(1)), ret()]),
@@ -105,20 +99,12 @@ fn a_frame_address_on_one_way_into_a_block_escapes_there() {
             start: 0x10,
             stmts: vec![
                 assign(7, frame(8)),
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond: Cond::Eq,
-                        lhs: r(2),
-                        rhs: Expr::Const(0),
-                        target: 0x30,
-                    },
-                },
+                Stmt::brif(Cond::Eq, r(2), Expr::number(0), 0x30),
             ],
         },
         Block {
             start: 0x20,
-            stmts: vec![assign(7, Expr::Const(0))],
+            stmts: vec![assign(7, Expr::number(0))],
         },
         Block {
             start: 0x30,
@@ -127,7 +113,7 @@ fn a_frame_address_on_one_way_into_a_block_escapes_there() {
     ];
     assert!(!frame_private(&blocks, &[], SP));
     let mut written = blocks;
-    written[0].stmts.insert(1, assign(7, Expr::Const(1)));
+    written[0].stmts.insert(1, assign(7, Expr::number(1)));
     assert!(frame_private(&written, &[], SP));
 }
 
@@ -135,7 +121,7 @@ fn a_frame_address_on_one_way_into_a_block_escapes_there() {
 fn scratch_a_call_passes_by_is_found_from_the_convention() {
     // SysV's al holds a value the block computes with before the call.
     let blocks = one(vec![
-        assign(0, raw_bin(BinOp::Add, r(7), Expr::Const(1))),
+        assign(0, raw_bin(BinOp::Add, r(7), Expr::number(1))),
         store(frame(8), r(0)),
         call(None),
         ret(),
@@ -145,7 +131,7 @@ fn scratch_a_call_passes_by_is_found_from_the_convention() {
         Some(&BTreeSet::from([0]))
     );
     // A vector count the block assigns and uses for nothing else is read.
-    let counted = one(vec![assign(0, Expr::Const(1)), call(None), ret()]);
+    let counted = one(vec![assign(0, Expr::number(1)), call(None), ret()]);
     assert!(scratch_reads(&counted, &[], vlk_base::target::Isa::X86_64).is_empty());
     // AArch64's x8 the call names as an argument, as the result address passed last.
     let mut named = call(Some(vec![r(0), r(8)]));
@@ -178,15 +164,7 @@ fn a_vector_loaded_in_another_block_is_no_float_argument() {
     let loaded = |high: u64| vec![assign(18, load(frame(16))), assign(19, load(frame(high)))];
     let branched = |first: Vec<Stmt>, pad: bool| {
         let mut entry = first;
-        entry.push(Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: Cond::Eq,
-                lhs: r(1),
-                rhs: Expr::Const(0),
-                target: 0x30,
-            },
-        });
+        entry.push(Stmt::brif(Cond::Eq, r(1), Expr::number(0), 0x30));
         let blocks = vec![
             Block {
                 start: 0x10,
@@ -228,15 +206,7 @@ fn what_a_call_leaves_in_a_float_argument_register_is_no_float_argument() {
         let blocks = vec![
             Block {
                 start: 0x10,
-                stmts: vec![Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond: Cond::Eq,
-                        lhs: r(1),
-                        rhs: Expr::Const(0),
-                        target: 0x28,
-                    },
-                }],
+                stmts: vec![Stmt::brif(Cond::Eq, r(1), Expr::number(0), 0x28)],
             },
             Block {
                 start: 0x18,
@@ -283,16 +253,13 @@ fn a_vector_count_the_function_tests_before_a_branch_is_no_argument() {
     // rax holds a pointer loaded and tested before the branch to a call of unknown
     // arguments, which reads al besides them.
     let branched = |tested: bool| {
-        let mut entry = vec![assign(0, load(Expr::Const(0x9000)))];
-        entry.push(Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: Cond::Eq,
-                lhs: if tested { r(0) } else { r(1) },
-                rhs: Expr::Const(0),
-                target: 0x20,
-            },
-        });
+        let mut entry = vec![assign(0, load(Expr::number(0x9000)))];
+        entry.push(Stmt::brif(
+            Cond::Eq,
+            if tested { r(0) } else { r(1) },
+            Expr::number(0),
+            0x20,
+        ));
         let blocks = vec![
             Block {
                 start: 0x10,
@@ -334,7 +301,7 @@ fn a_frame_address_a_landing_pad_hands_on_escapes() {
         },
         Block {
             start: 0x40,
-            stmts: vec![store(Expr::Const(0x1000), r(3)), ret()],
+            stmts: vec![store(Expr::number(0x1000), r(3)), ret()],
         },
     ];
     // The pad is reached only by unwinding.

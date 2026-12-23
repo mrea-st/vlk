@@ -25,13 +25,13 @@ fn pointer_offsets_smt_preserve_native_addresses() {
     ] {
         let before = raw_bin(
             BinOp::And,
-            raw_bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(offset)),
-            Expr::Const(u64::from(u32::MAX)),
+            raw_bin(BinOp::Add, Expr::reg(4, 64), Expr::number(offset)),
+            Expr::number(u64::from(u32::MAX)),
         );
         let Value::Sym(_, narrowed) = tracker.eval(&State::entry(), &before, (0, 0), &mut 0) else {
             panic!("symbolic pointer must retain its base");
         };
-        let after = raw_bin(BinOp::Add, Expr::reg(4, 32), Expr::Const(narrowed));
+        let after = raw_bin(BinOp::Add, Expr::reg(4, 32), Expr::number(narrowed));
         proofs.expression(format!("pointer-offset/{offset:x}"), &before, &after, 32);
     }
     if Proofs::available() {
@@ -99,9 +99,9 @@ fn stored_code_addresses_use_the_target_pointer_width() {
                 let slot = Expr::bin(
                     BinOp::Add,
                     Expr::reg(vlk_arch::arch::stack_pointer(isa), 64),
-                    Expr::Const(offset),
+                    Expr::number(offset),
                 );
-                let mut stmts = vec![Stmt::store(slot.clone(), Expr::Const(0x80), width)];
+                let mut stmts = vec![Stmt::store(slot.clone(), Expr::number(0x80), width)];
                 if overlap {
                     stmts.push(Stmt::store(slot.clone(), Expr::reg(3, 64), 1));
                 }
@@ -588,18 +588,10 @@ fn constant_return_cfg_checks_every_exit_and_return() {
             index: 0,
             width: 64,
         },
-        Expr::Const(0x80),
+        Expr::number(0x80),
     );
     let ret = Stmt::ret(Expr::reg(0, 64));
-    let branch = Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: Cond::Ne,
-            lhs: Expr::reg(7, 64),
-            rhs: Expr::Const(0),
-            target: 0x48,
-        },
-    };
+    let branch = Stmt::brif(Cond::Ne, Expr::reg(7, 64), Expr::number(0), 0x48);
     let valid = vec![
         Block {
             start: 0x40,
@@ -620,19 +612,12 @@ fn constant_return_cfg_checks_every_exit_and_return() {
         Stmt::branch(0x46),
         Stmt::branch(0x80),
         Stmt::jump(Expr::reg(7, 64)),
-        Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: Cond::Ne,
-                lhs: Expr::reg(7, 64),
-                rhs: Expr::Const(0),
-                target: 0x46,
-            },
-        },
+        Stmt::brif(Cond::Ne, Expr::reg(7, 64), Expr::number(0), 0x46),
         Stmt::branch_on_flags(Cond::Ne, 0x46),
         Stmt {
             at: None,
             kind: StmtKind::Switch {
+                width: 64,
                 index: Expr::reg(7, 64),
                 cases: vec![(0, 0x44)],
                 default: None,
@@ -642,6 +627,7 @@ fn constant_return_cfg_checks_every_exit_and_return() {
         Stmt {
             at: None,
             kind: StmtKind::Switch {
+                width: 64,
                 index: Expr::reg(7, 64),
                 cases: vec![(0, 0x46)],
                 default: Some(0x48),
@@ -651,6 +637,7 @@ fn constant_return_cfg_checks_every_exit_and_return() {
         Stmt {
             at: None,
             kind: StmtKind::Switch {
+                width: 64,
                 index: Expr::reg(7, 64),
                 cases: vec![(0, 0x44)],
                 default: Some(0x46),
@@ -677,7 +664,7 @@ fn constant_return_cfg_checks_every_exit_and_return() {
                 index: 0,
                 width: 64,
             },
-            Expr::Const(0x1000),
+            Expr::number(0x1000),
         ),
     );
     assert_eq!(returned_from(&program, 0x40, 0x50, 0, &conflict), None);
@@ -889,15 +876,7 @@ fn returned_pointer_facts_require_a_closed_caller_cfg() {
     let blocks = vec![
         Block {
             start: 0,
-            stmts: vec![Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: Cond::Ne,
-                    lhs: Expr::reg(7, 64),
-                    rhs: Expr::Const(0),
-                    target: 16,
-                },
-            }],
+            stmts: vec![Stmt::brif(Cond::Ne, Expr::reg(7, 64), Expr::number(0), 16)],
         },
         Block {
             start: 8,
@@ -911,7 +890,7 @@ fn returned_pointer_facts_require_a_closed_caller_cfg() {
                         index: 0,
                         width: 64,
                     },
-                    Expr::Const(0x1234),
+                    Expr::number(0x1234),
                 ),
                 Stmt::jump(Expr::reg(6, 64)),
             ],
@@ -924,18 +903,11 @@ fn returned_pointer_facts_require_a_closed_caller_cfg() {
     for exit in [
         Stmt::jump(Expr::reg(6, 64)),
         Stmt::branch(0x80),
-        Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: Cond::Ne,
-                lhs: Expr::reg(7, 64),
-                rhs: Expr::Const(0),
-                target: 0x80,
-            },
-        },
+        Stmt::brif(Cond::Ne, Expr::reg(7, 64), Expr::number(0), 0x80),
         Stmt {
             at: None,
             kind: StmtKind::Switch {
+                width: 64,
                 index: Expr::reg(7, 64),
                 cases: vec![(0, 24)],
                 default: None,
@@ -976,15 +948,7 @@ fn returned_pointer_facts_require_a_closed_caller_cfg() {
         },
         Block {
             start: 8,
-            stmts: vec![Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: Cond::Ne,
-                    lhs: Expr::reg(7, 64),
-                    rhs: Expr::Const(0),
-                    target: 8,
-                },
-            }],
+            stmts: vec![Stmt::brif(Cond::Ne, Expr::reg(7, 64), Expr::number(0), 8)],
         },
         Block {
             start: 16,
@@ -1009,7 +973,7 @@ fn returned_pointer_facts_require_a_closed_caller_cfg() {
             index: 0,
             width: 64,
         },
-        Expr::Const(0x80),
+        Expr::number(0x80),
     ));
     assert!(!closed_normal_flow(&early_terminator, Edges::Any));
 }
@@ -1062,7 +1026,7 @@ fn returned_pointer_facts_do_not_flow_through_exception_edges() {
     blocks[1].stmts[0] = crate::lift::call_through(
         vlk_types::types::CallKind::Invoke,
         program.image(),
-        Expr::Const(0x80),
+        Expr::number(0x80),
     );
     resolve(&mut blocks, &pads, &program);
     assert!(matches!(
@@ -1163,7 +1127,7 @@ fn code_after_a_resolved_call_that_does_not_return_is_dropped() {
     assert!(matches!(
         block.stmts.last(),
         Some(Stmt {
-            kind: StmtKind::Trap,
+            kind: StmtKind::Trap(_),
             ..
         })
     ));
@@ -1190,7 +1154,7 @@ fn code_after_a_resolved_call_that_does_not_return_is_dropped() {
         !blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .any(|stmt| matches!(&stmt.kind, StmtKind::Trap))
+            .any(|stmt| matches!(&stmt.kind, StmtKind::Trap(_)))
     );
 }
 
@@ -1222,7 +1186,7 @@ fn every_call_block_of_a_protected_range_flows_into_its_landing_pad() {
                         index: 3,
                         width: 64,
                     },
-                    Expr::Const(0x80),
+                    Expr::number(0x80),
                 ),
                 call(),
                 Stmt::branch(24),
@@ -1381,4 +1345,47 @@ fn virtual_call_candidates_follow_the_functions_added_and_removed() {
     assert_eq!(candidates(&program), [0x20, 0x30]);
     program.image_mut().functions.remove(&0x30);
     assert_eq!(candidates(&program), [0x20]);
+}
+
+#[test]
+fn the_registers_that_held_the_target_of_a_call_are_no_arguments_of_it() {
+    use vlk_types::types::CallKind;
+    let assign = |index, value| Stmt::assign(RegRef { index, width: 64 }, value);
+    let load = |base, offset| Expr::Load {
+        addr: Box::new(Expr::bin(
+            BinOp::Add,
+            Expr::reg(base, 64),
+            Expr::number(offset),
+        )),
+        width: 8,
+        signed: false,
+    };
+    let left = |code: Vec<Stmt>, through, imported| {
+        let position = code.len();
+        let mut stmts = code;
+        stmts.push(Stmt {
+            at: None,
+            kind: StmtKind::Call(Call {
+                target: Some(0x9000),
+                ..Call::new(CallKind::Tail, Convention::Aapcs64)
+            }),
+        });
+        stmts.push(Stmt::ret(Expr::reg(0, 64)));
+        remove_call_target_assignments(&mut stmts, position, &Expr::reg(through, 64), imported);
+        stmts.len() - 2
+    };
+    // adrp x1, page; ldr x1, [x1, #8]; br x1
+    let same = vec![assign(1, Expr::number(0x2000)), assign(1, load(1, 8))];
+    assert_eq!(left(same, 1, true), 0);
+    // adrp x2, page; ldr x1, [x2, #8]; br x1
+    let other = vec![assign(2, Expr::number(0x2000)), assign(1, load(2, 8))];
+    assert_eq!(left(other, 1, true), 0);
+    // The object of a method that another module defines stays:
+    // ldr x0, [sp]; ldr x9, [x0]; ldr x9, [x9, #8]; br x9
+    let method = vec![
+        assign(0, load(31, 0)),
+        assign(9, load(0, 0)),
+        assign(9, load(9, 8)),
+    ];
+    assert_eq!(left(method, 9, true), 1);
 }

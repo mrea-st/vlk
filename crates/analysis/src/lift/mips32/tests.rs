@@ -7,8 +7,8 @@ use vlk_base::target::Isa;
 use vlk_eval::eval;
 use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 use vlk_loader::loader::Image;
-use vlk_program::program::Program;
-use vlk_types::types::CallKind;
+use vlk_program::program::{Arguments, Further, Program};
+use vlk_types::types::{CallKind, Convention};
 
 const NOP: u32 = 0;
 /// jr $ra
@@ -142,7 +142,7 @@ fn the_halves_of_an_unaligned_word_are_one_access_unless_something_comes_between
             "{name}\n{}",
             ir.render()
         );
-        let aligned = exprs.iter().any(|expr| **expr == Expr::Const(0xffff_fffc));
+        let aligned = exprs.iter().any(|expr| **expr == Expr::number(0xffff_fffc));
         assert_eq!(!aligned, whole, "{name}\n{}", ir.render());
     }
     // The word at 0x101 of the bytes 0x11, 0x22, ... at 0x100.
@@ -174,7 +174,7 @@ fn constant_assigned(ir: &FunctionIr, register: u16) -> Option<u64> {
         })
         .next_back();
     match last {
-        Some(Expr::Const(value)) => Some(*value),
+        Some(Expr::Const(value, _)) => Some(*value),
         _ => None,
     }
 }
@@ -560,6 +560,15 @@ fn a_sweep_starts_functions_past_their_ends_and_not_inside_them() {
 fn an_argument_the_callee_does_not_read_keeps_its_place() {
     // jal 0x1010; nop; jr $ra; nop; 0x1010: jr $ra; nop
     let words = [0x0c00_0404, NOP, RETURN, NOP, RETURN, NOP];
+    let taken = |floats: usize| {
+        let convention = Convention::O32;
+        let read = [2u16, 5].into_iter().collect();
+        let mut arguments = Arguments::leading(convention, 4, 0)
+            .with_floats(&convention.float_arguments()[..floats]);
+        arguments.read = Some(read);
+        arguments.choose_places(convention, read);
+        arguments
+    };
     let arguments = |floats: usize| {
         let mut program =
             vlk_program::program::Program::new(Image::from_code(Isa::Mips32, 0x1000, code(&words)));
@@ -570,9 +579,7 @@ fn an_argument_the_callee_does_not_read_keeps_its_place() {
         // The callee reads a0 and a3 of its four registers.
         let blocks =
             crate::lift::lift_shared(&program, 0x1000, 0x10, &|_| vlk_program::program::Summary {
-                arity: Some(4),
-                floats: Some(floats),
-                inputs: Some([2u16, 5].into_iter().collect()),
+                arguments: Some(taken(floats).into()),
                 ..Default::default()
             })
             .unwrap();
@@ -617,8 +624,16 @@ fn format_call(words: &[u32], size: u64) -> Option<(CallKind, usize)> {
         .insert(0x1040, testing::function(0x1040));
     let blocks =
         crate::lift::lift_shared(&program, 0x1000, size, &|_| vlk_program::program::Summary {
-            arity: Some(4),
-            further_from: 1,
+            arguments: Some(
+                Arguments {
+                    further: Some(Further {
+                        integers: true,
+                        floats: false,
+                    }),
+                    ..Arguments::leading(Convention::O32, 1, 0)
+                }
+                .into(),
+            ),
             ..Default::default()
         })
         .unwrap();
@@ -721,7 +736,7 @@ fn a_call_whose_address_is_set_across_a_block_start_names_its_callee() {
     assert!(matches!(
         ending.get(call + 1),
         Some(Stmt {
-            kind: StmtKind::Trap,
+            kind: StmtKind::Trap(_),
             ..
         })
     ));
@@ -736,7 +751,7 @@ fn a_call_whose_address_is_set_across_a_block_start_names_its_callee() {
 
 /// The frame slot at sp + `offset`.
 fn slot(offset: u64) -> Expr {
-    Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::Const(offset))
+    Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::number(offset))
 }
 
 fn set(register: u16, value: Expr) -> Stmt {
@@ -751,7 +766,7 @@ fn set(register: u16, value: Expr) -> Stmt {
 
 /// sp moved down by 0x40 (`Sub`) or back up (`Add`).
 fn frame(op: BinOp) -> Stmt {
-    set(SP, Expr::bin(op, Expr::reg(SP, 64), Expr::Const(0x40)))
+    set(SP, Expr::bin(op, Expr::reg(SP, 64), Expr::number(0x40)))
 }
 
 fn store(offset: u64, value: Expr, width: u8) -> Stmt {
@@ -907,8 +922,8 @@ fn a_jump_to_a_function_that_takes_a_format_counts_its_arguments() {
 
 fn lifted_r6(isa: Isa, words: &[u32]) -> FunctionIr {
     let mut image = Image::from_code(isa, 0x1000, code(words));
-    image.mips_r6 = true;
-    image.mips_wide_floats = true;
+    image.mips.r6 = true;
+    image.mips.wide_floats = true;
     testing::lifted_image(image)
 }
 
@@ -1140,7 +1155,7 @@ fn a_copy_of_the_stack_pointer_addresses_the_stack_as_it_does() {
         })
         .collect();
     let at = |register: u16, offset: u64| {
-        Expr::bin(BinOp::Add, Expr::reg(register, 64), Expr::Const(offset))
+        Expr::bin(BinOp::Add, Expr::reg(register, 64), Expr::number(offset))
     };
     // The IR numbers the registers from $v0.
     let (v0, v1, a2) = (0, 1, 4);
@@ -1185,8 +1200,10 @@ fn a_global_pointer_kept_in_the_frame_goes_only_where_nothing_else_names_the_slo
         ("another value", 0x1_0114, passed(0x24), false),
         ("a moved stack pointer", TABLE, frame(BinOp::Sub), false),
     ] {
-        let mut ir =
-            FunctionIr::single_block(Isa::Mips32, vec![store(0x20, Expr::Const(stored), 4), last]);
+        let mut ir = FunctionIr::single_block(
+            Isa::Mips32,
+            vec![store(0x20, Expr::number(stored), 4), last],
+        );
         drop_global_pointer_saves(&mut ir, &image);
         assert_eq!(ir.blocks[0].stmts.len(), if gone { 1 } else { 2 }, "{name}");
         assert_eq!(
@@ -1332,7 +1349,7 @@ fn a_trap_on_a_zero_divisor_beside_its_division_is_the_division() {
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .filter(|stmt| matches!(&stmt.kind, StmtKind::Trap))
+            .filter(|stmt| matches!(&stmt.kind, StmtKind::Trap(_)))
             .count();
         assert_eq!(found, traps, "{}", ir.render());
     }
@@ -1365,7 +1382,7 @@ fn a_double_fills_one_register_where_registers_are_wide() {
     // add.d $f1, $f3, $f5; mfc1 $v0, $f1; jr $ra; nop
     let words = [0x4625_1840, 0x4402_0800, RETURN, NOP];
     let mut image = Image::from_code(Isa::Mips32, 0x1000, code(&words));
-    image.mips_wide_floats = true;
+    image.mips.wide_floats = true;
     let ir = testing::lifted_image(image);
     let registers = [
         (vlk_arch::arch::mips32::F1 + 1, 1.5f64.to_bits()),
@@ -1471,7 +1488,7 @@ fn every_word_that_decodes_can_be_lifted() {
         (Isa::Mips64, true),
     ] {
         let mut image = Image::from_code(isa, 0x1000, Vec::new());
-        image.mips_r6 = r6;
+        image.mips.r6 = r6;
         let variant = decode::Variant::of(&image);
         let program = Program::new(image);
         let lift = |word: u32| {

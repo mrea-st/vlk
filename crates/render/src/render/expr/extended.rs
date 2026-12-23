@@ -65,28 +65,34 @@ pub(super) fn known(significand: &Expr, top: &Expr, ctx: &Ctx<'_>) -> Option<Pri
         (
             Expr::Select {
                 cond,
+                width,
                 lhs,
                 rhs,
                 then,
                 els,
+                ..
             },
             Expr::Select {
                 cond: other,
+                width: same_width,
                 lhs: same_lhs,
                 rhs: same_rhs,
                 then: top_then,
                 els: top_els,
+                ..
             },
-        ) if cond == other && lhs == same_lhs && rhs == same_rhs => Some(Printed::opaque(
-            format!(
-                "{} ? {} : {}",
-                super::condition(*cond, lhs, rhs, ctx),
-                any(then, top_then, ctx).text,
-                any(els, top_els, ctx).within(1, false).text
-            ),
-            1,
-        )),
-        (Expr::Const(significand), Expr::Const(top)) => literal(*significand, *top),
+        ) if cond == other && width == same_width && lhs == same_lhs && rhs == same_rhs => {
+            Some(Printed::opaque(
+                format!(
+                    "{} ? {} : {}",
+                    super::condition(*cond, *width, lhs, rhs, ctx),
+                    any(then, top_then, ctx).text,
+                    any(els, top_els, ctx).within(1, false).text
+                ),
+                1,
+            ))
+        }
+        (Expr::Const(significand, _), Expr::Const(top, _)) => literal(*significand, *top),
         (
             Expr::Apply {
                 op: Operation::Extended(low),
@@ -105,14 +111,14 @@ pub(super) fn known(significand: &Expr, top: &Expr, ctx: &Ctx<'_>) -> Option<Pri
             }
             _ => None,
         },
-        (_, Expr::Bin { op, lhs, rhs }) => {
+        (_, Expr::Bin { op, lhs, rhs, .. }) => {
             let value = || any(significand, lhs, ctx);
             match (op, rhs.as_ref()) {
-                (BinOp::Xor, Expr::Const(0x8000)) => Some(Printed::opaque(
+                (BinOp::Xor, Expr::Const(0x8000, _)) => Some(Printed::opaque(
                     format!("-{}", value().within(12, true).text),
                     12,
                 )),
-                (BinOp::And, Expr::Const(0x7fff)) => Some(Printed::opaque(
+                (BinOp::And, Expr::Const(0x7fff, _)) => Some(Printed::opaque(
                     format!("__builtin_fabsl({})", value().text),
                     13,
                 )),
@@ -157,7 +163,7 @@ fn narrowed(pair: &[Expr]) -> Option<(Precision, Cow<'_, Expr>)> {
     if let Some((precision, value)) = widened(pair) {
         return Some((precision, Cow::Borrowed(value)));
     }
-    let [Expr::Const(significand), Expr::Const(top)] = pair else {
+    let [Expr::Const(significand, _), Expr::Const(top, _)] = pair else {
         return None;
     };
     [Precision::Single, Precision::Double]
@@ -166,7 +172,7 @@ fn narrowed(pair: &[Expr]) -> Option<(Precision, Cow<'_, Expr>)> {
             let bits = apply(Operation::RoundExtended(precision), &[*significand, *top]);
             (apply(Operation::ExtendSignificand(precision), &[bits]) == *significand
                 && apply(Operation::ExtendTop(precision), &[bits]) == *top)
-                .then_some((precision, Cow::Owned(Expr::Const(bits))))
+                .then_some((precision, Cow::Owned(Expr::number(bits))))
         })
 }
 
@@ -216,7 +222,7 @@ fn operands(args: &[Expr], ctx: &Ctx<'_>, precedence: u8) -> [String; 2] {
             .map(|(precision, value)| float_operand(&value, precision, ctx, precedence, right))
     };
     let whole = |pair: &[Expr], right| any(&pair[0], &pair[1], ctx).within(precedence, right).text;
-    let constant = |pair: &[Expr]| matches!(pair[0], Expr::Const(_));
+    let constant = |pair: &[Expr]| matches!(pair[0], Expr::Const(..));
     match (plain(first, false), plain(second, true)) {
         (Some(first), None) => [first, whole(second, true)],
         // The literal is one.

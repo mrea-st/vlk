@@ -8,11 +8,11 @@ use vlk_types::types::Convention;
 const SP: u16 = vlk_arch::arch::x86::RSP;
 
 fn frame(offset: i64) -> Expr {
-    raw_bin(BinOp::Add, Expr::reg(SP, 64), Expr::Const(offset as u64))
+    raw_bin(BinOp::Add, Expr::reg(SP, 64), Expr::number(offset as u64))
 }
 
 fn store(offset: i64, width: u8) -> Stmt {
-    Stmt::store(frame(offset), Expr::Const(0), width)
+    Stmt::store(frame(offset), Expr::number(0), width)
 }
 
 fn call(args: Vec<Expr>) -> Stmt {
@@ -56,7 +56,7 @@ fn a_callee_reaching_past_the_object_it_is_passed_is_refuted() {
             bytes,
         }]
     };
-    let passing = || vec![call(vec![frame(-32), Expr::Const(0)])];
+    let passing = || vec![call(vec![frame(-32), Expr::number(0)])];
     assert_eq!(
         checked(passing(), vec![(-32, 16)], reach(16)),
         Outcome::Holds
@@ -119,8 +119,8 @@ fn through_a_slot(addresses: &[i64]) -> Vec<Stmt> {
         },
     ));
     stmts.push(Stmt::store(
-        raw_bin(BinOp::Add, Expr::reg(1, 64), Expr::Const(8)),
-        Expr::Const(0),
+        raw_bin(BinOp::Add, Expr::reg(1, 64), Expr::number(8)),
+        Expr::number(0),
         8,
     ));
     stmts
@@ -144,7 +144,7 @@ fn an_access_through_an_address_kept_in_the_frame_is_followed() {
 #[test]
 fn what_the_check_cannot_place_does_not_hold() {
     let checked = |stmts| checked(stmts, vec![(-32, 32)], Vec::new());
-    let through = |addr| Stmt::store(addr, Expr::Const(0), 8);
+    let through = |addr| Stmt::store(addr, Expr::number(0), 8);
     let kept_outside = Stmt::store(Expr::reg(2, 64), frame(-32), 8);
     let loaded = Expr::Load {
         addr: Box::new(Expr::reg(2, 64)),
@@ -175,7 +175,7 @@ fn an_address_a_callee_may_find_otherwise_than_by_an_argument_does_not_hold() {
     let checked = |stmts, reaches| checked(stmts, vec![(-48, 16), (-32, 32)], reaches);
     // The first argument register, of a call whose arguments are not known.
     let passing = |value| checked(vec![assign(7, value), unknown()], Vec::new());
-    assert_eq!(passing(Expr::Const(0)), Outcome::Holds);
+    assert_eq!(passing(Expr::number(0)), Outcome::Holds);
     assert!(matches!(passing(frame(-32)), Outcome::Unchecked(_)));
 
     // An object that holds the address of the other.
@@ -188,7 +188,7 @@ fn an_address_a_callee_may_find_otherwise_than_by_an_argument_does_not_hold() {
         };
         checked(vec![keep, call(vec![frame(-48)])], vec![reach])
     };
-    assert_eq!(given(Expr::Const(0), 16), Outcome::Holds);
+    assert_eq!(given(Expr::number(0), 16), Outcome::Holds);
     for bytes in [8, 16] {
         assert!(matches!(given(frame(-32), bytes), Outcome::Unchecked(_)));
     }

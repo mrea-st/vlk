@@ -3,7 +3,11 @@ use super::*;
 #[test]
 fn printed_segment_bases_preserve_controlled_state() {
     let offset = |index, amount: i64| {
-        Expr::bin(BinOp::Add, Expr::reg(index, 64), Expr::Const(amount as u64))
+        Expr::bin(
+            BinOp::Add,
+            Expr::reg(index, 64),
+            Expr::number(amount as u64),
+        )
     };
     let load = |addr| Expr::Load {
         addr: Box::new(addr),
@@ -62,18 +66,18 @@ fn printed_segment_bases_preserve_controlled_state() {
                 stmts.push(Stmt::store(offset(17, -6), Expr::reg(7, 64), 2));
                 load(offset(17, -8))
             }
-            7 => Expr::Select {
-                cond: Cond::Eq,
-                lhs: Box::new(load(Expr::bin(
+            7 => Expr::choice(
+                Cond::Eq,
+                load(Expr::bin(
                     BinOp::Sub,
                     load(Expr::reg(16, 64)),
-                    Expr::Const(0x20),
-                ))),
-                rhs: Box::new(Expr::Const(0)),
-                then: Box::new(Expr::Const(1)),
-                els: Box::new(Expr::Const(0)),
-            },
-            8 => Expr::bin(BinOp::Add, Expr::reg(16, 32), Expr::Const(1)),
+                    Expr::number(0x20),
+                )),
+                Expr::number(0),
+                Expr::number(1),
+                Expr::number(0),
+            ),
+            8 => Expr::bin(BinOp::Add, Expr::reg(16, 32), Expr::number(1)),
             9 => {
                 params.push(Param {
                     index: 7,
@@ -253,7 +257,7 @@ fn segment_dependencies_reject_missing_state() {
 fn segment_fixture_overlays_preserve_region_boundaries() {
     let address = REGION + REGION_SIZE - 4;
     let load = |addr, width| Expr::Load {
-        addr: Box::new(Expr::Const(addr)),
+        addr: Box::new(Expr::number(addr)),
         width,
         signed: false,
     };
@@ -262,12 +266,12 @@ fn segment_fixture_overlays_preserve_region_boundaries() {
         Expr::bin(
             BinOp::Or,
             load(address, 4),
-            Expr::bin(BinOp::Shl, load(address + 4, 4), Expr::Const(32)),
+            Expr::bin(BinOp::Shl, load(address + 4, 4), Expr::number(32)),
         ),
         Expr::bin(
             BinOp::Or,
             load(address - 1, 1),
-            Expr::bin(BinOp::Shl, load(address + 10, 1), Expr::Const(8)),
+            Expr::bin(BinOp::Shl, load(address + 10, 1), Expr::number(8)),
         ),
     );
     let candidate = printed_candidate(
@@ -342,7 +346,7 @@ fn segment_state_checks_ignore_void_returns_but_preserve_effects() {
                     Stmt {
                         at: None,
                         kind: StmtKind::Store {
-                            addr: Expr::Const(address),
+                            addr: Expr::number(address),
                             width: 8,
                             value,
                         },
@@ -353,7 +357,7 @@ fn segment_state_checks_ignore_void_returns_but_preserve_effects() {
             (0..trials::TRIALS).map(|_| Vec::new()).collect(),
         )
     };
-    let mut defined_store = candidate(Expr::Const(5), Expr::reg(0, 64));
+    let mut defined_store = candidate(Expr::number(5), Expr::reg(0, 64));
     let (first, second) = (run(&defined_store.ir, 1), run(&defined_store.ir, 2));
     let (
         Outcome::Return {
@@ -377,7 +381,7 @@ fn segment_state_checks_ignore_void_returns_but_preserve_effects() {
     defined_store.ir.ret_type = CType::U64;
     assert!(!same_outcome(&first, &second, &defined_store));
 
-    let undefined_store = candidate(Expr::reg(3, 64), Expr::Const(0));
+    let undefined_store = candidate(Expr::reg(3, 64), Expr::number(0));
     let (first, second) = (run(&undefined_store.ir, 1), run(&undefined_store.ir, 2));
     let (
         Outcome::Return {
@@ -464,7 +468,7 @@ fn segment_providers_need_an_adapter_and_do_not_replace_function_addresses() {
             "address_binding",
             Vec::new(),
             CType::U64,
-            vec![Stmt::ret(Expr::Const(0))],
+            vec![Stmt::ret(Expr::number(0))],
         ),
         (0..trials::TRIALS).map(|_| Vec::new()).collect(),
     );

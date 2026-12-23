@@ -1,8 +1,9 @@
 use super::{
-    Types, attribute, attribute_string, byte_count, layout, member_offset, plausible_type,
-    source_id, type_name, type_size, typedef_tags,
+    Types, attribute, byte_count, layout, member_offset, name_of, plausible_type, source_id,
+    type_name, type_of, type_size, typedef_tags,
 };
-use gimli::{AttributeValue, Dwarf, EndianSlice, RunTimeEndian};
+use gimli::{Dwarf, EndianSlice, RunTimeEndian};
+use vlk_types::types::abi::TypeLayout;
 use vlk_types::types::calls::CallMember;
 use vlk_types::types::{Abi, AbiIssue, CType, Convention, Definition, Member};
 
@@ -28,26 +29,75 @@ pub(super) fn definitions_with_sources(
     unit: &Types<'_>,
     abi: Option<Abi>,
 ) -> Vec<(gimli::UnitOffset<usize>, Definition, Vec<CallMember>)> {
-    let padding = if abi.is_some_and(|abi| abi.convention == Convention::Lp64) {
-        layout::Padding::Implied
-    } else {
-        layout::Padding::Declared
-    };
+    let padding =
+        if abi.is_some_and(|abi| matches!(abi.convention, Convention::Lp64 | Convention::Ilp32)) {
+            layout::Padding::Implied
+        } else {
+            layout::Padding::Declared
+        };
     let mut found = Vec::new();
     for (offset, name, union, size) in named_aggregates(dwarf, unit) {
         let keyword = if union { "union" } else { "struct" };
-        let Some(AggregateMembers {
-            declarations,
-            call_members,
-            fields,
-            contains,
-        }) = aggregate_members(dwarf, unit, offset, union, size, padding)
-        else {
-            continue;
-        };
         let original = layout::read(unit, offset, 16);
         let generated = layout::generated(dwarf, unit, offset, padding, 16);
         let alignment = generated.as_ref().ok().and_then(|layout| layout.alignment);
+        let aggregate = Aggregate {
+            offset,
+            union,
+            size,
+            alignment,
+        };
+        let Some(parts) = parts(dwarf, unit, aggregate, padding, 16) else {
+            continue;
+        };
+        let mut members = Vec::new();
+        let mut call_members = Vec::new();
+        let mut fields = Vec::new();
+        let mut contains = Vec::new();
+        for part in parts {
+            match part {
+                Part::Field {
+                    name,
+                    declaration,
+                    spelling,
+                    ty,
+                    at,
+                    width,
+                    ..
+                } => {
+                    let Some(ty) = source_id(unit, ty) else {
+                        continue;
+                    };
+                    let mut contained = &spelling;
+                    while let CType::Array(element) = contained {
+                        contained = element;
+                    }
+                    if let CType::Named(named) = contained
+                        && (named.starts_with("struct ") || named.starts_with("union "))
+                    {
+                        contains.push(named.clone());
+                    }
+                    fields.push(name.clone());
+                    members.push(declaration);
+                    call_members.push(CallMember::Field {
+                        name,
+                        ty,
+                        offset: at,
+                        bytes: width,
+                    });
+                }
+                Part::Gap { at, width } => {
+                    members.push(format!("uint8_t gap_0x{at:x}[0x{width:x}];"));
+                    call_members.push(CallMember::Bytes {
+                        offset: at,
+                        bytes: width,
+                    });
+                }
+            }
+        }
+        if members.is_empty() {
+            continue;
+        }
         let compatible_with = abi
             .filter(|abi| {
                 let (Ok(original), Ok(generated)) = (&original, &generated) else {
@@ -62,7 +112,7 @@ pub(super) fn definitions_with_sources(
             offset,
             Definition {
                 name: format!("{keyword} {name}"),
-                members: declarations,
+                members,
                 fields,
                 contains,
                 size,
@@ -94,9 +144,7 @@ fn named_aggregates(
         if attribute(entry, gimli::DW_AT_declaration).is_some() {
             continue;
         }
-        let Some(name) = attribute(entry, gimli::DW_AT_name)
-            .and_then(|value| attribute_string(dwarf, unit, value))
-            .or_else(|| tags.get(&entry.offset()).cloned())
+        let Some(name) = name_of(dwarf, unit, entry).or_else(|| tags.get(&entry.offset()).cloned())
         else {
             continue;
         };
@@ -108,142 +156,111 @@ fn named_aggregates(
     aggregates
 }
 
-/// The members of one aggregate: as C declares them, as a call describes
-/// them, the names of its fields, and the aggregates it holds by value.
-struct AggregateMembers {
-    declarations: Vec<String>,
-    call_members: Vec<CallMember>,
-    fields: Vec<String>,
-    contains: Vec<String>,
+/// A part of the definition written for an aggregate.
+pub(super) enum Part {
+    Field {
+        name: String,
+        declaration: String,
+        spelling: CType,
+        ty: gimli::UnitOffset,
+        at: u64,
+        width: u64,
+        /// As the definitions written for the types it names lay it out.
+        layout: Result<TypeLayout, AbiIssue>,
+    },
+    /// Bytes no declared member covers.
+    Gap { at: u64, width: u64 },
 }
 
-/// Reads the members of the aggregate at `offset`, with a gap of bytes for
-/// each range no declared member covers. `None` when a member's type or
-/// size is unknown, or nothing is left to declare.
-fn aggregate_members(
+/// The aggregate whose members are read.
+#[derive(Clone, Copy)]
+pub(super) struct Aggregate {
+    pub offset: gimli::UnitOffset,
+    pub union: bool,
+    pub size: u64,
+    /// That of its definition, where it is known.
+    pub alignment: Option<u64>,
+}
+
+/// The parts of the definition of `aggregate`, in order. `None` when a member's
+/// type or size is unknown.
+pub(super) fn parts(
     dwarf: &Dwarf<EndianSlice<'_, RunTimeEndian>>,
     unit: &Types<'_>,
-    offset: gimli::UnitOffset<usize>,
-    union: bool,
-    size: u64,
+    aggregate: Aggregate,
     padding: layout::Padding,
-) -> Option<AggregateMembers> {
-    let alignment = |ty| {
-        layout::generated(dwarf, unit, ty, padding, 16)
-            .ok()
-            .and_then(|layout| layout.alignment)
-    };
-    let mut members = Vec::new();
-    let mut generated_members = Vec::new();
-    let mut fields = Vec::new();
-    let mut contains = Vec::new();
+    depth: usize,
+) -> Option<Vec<Part>> {
+    let Aggregate { union, size, .. } = aggregate;
+    let mut parts = Vec::new();
     let mut end = 0u64;
-    for child in &unit.children(offset).ok()? {
+    for child in &unit.children(aggregate.offset).ok()? {
         if child.tag() != gimli::DW_TAG_member {
             continue;
         }
         let at = if union { 0 } else { member_offset(child)? };
-        let Some(AttributeValue::UnitRef(ty_offset)) = attribute(child, gimli::DW_AT_type) else {
-            return None;
-        };
-        let width = type_size(unit, ty_offset, 8)?;
+        let ty = type_of(child)?;
+        let width = type_size(unit, ty, 8)?;
         if at < end {
             // A bit-field sharing bytes with the one before.
             continue;
         }
-        let member_name = attribute(child, gimli::DW_AT_name)
-            .and_then(|value| attribute_string(dwarf, unit, value));
-        let ty = type_name(dwarf, unit, ty_offset, 8).filter(plausible_type);
-        let declared = match (member_name, ty) {
-            (Some(member_name), Some(ty)) if attribute(child, gimli::DW_AT_bit_size).is_none() => {
-                let Some(declaration) =
-                    layout::declaration(dwarf, unit, ty_offset, &member_name, 16)
-                else {
-                    return None;
-                };
-                let mut contained = &ty;
-                while let CType::Array(element) = contained {
-                    contained = element;
-                }
-                if let CType::Named(named) = contained
-                    && (named.starts_with("struct ") || named.starts_with("union "))
-                {
-                    contains.push(named.clone());
-                }
-                fields.push(member_name.clone());
-                let ty = source_id(unit, ty_offset)?;
-                Some((
-                    declaration,
-                    CallMember::Field {
-                        name: member_name,
-                        ty,
-                        offset: at,
-                        bytes: width,
-                    },
-                ))
-            }
-            _ => None,
+        let named = name_of(dwarf, unit, child)
+            .filter(|_| attribute(child, gimli::DW_AT_bit_size).is_none())
+            .zip(type_name(dwarf, unit, ty, 8).filter(plausible_type));
+        let part = match named {
+            Some((name, spelling)) => Part::Field {
+                declaration: layout::declaration(dwarf, unit, ty, &name, 16)?,
+                name,
+                spelling,
+                ty,
+                at,
+                width,
+                layout: layout::generated(dwarf, unit, ty, padding, depth),
+            },
+            None if union => continue,
+            None => Part::Gap {
+                at,
+                width: width.min(size.saturating_sub(at)),
+            },
         };
         if union {
-            if let Some((declaration, member)) = declared {
-                members.push(declaration);
-                generated_members.push(member);
-            }
+            parts.push(part);
             continue;
         }
-        if at > end && !(declared.is_some() && padding.implied(end, at, alignment(ty_offset))) {
-            members.push(format!("uint8_t gap_0x{end:x}[0x{:x}];", at - end));
-            generated_members.push(CallMember::Bytes {
-                offset: end,
-                bytes: at - end,
-            });
-        }
-        let width = if declared.is_none() {
-            width.min(size.saturating_sub(at))
-        } else {
-            width
+        let (width, alignment) = match &part {
+            Part::Field { width, layout, .. } => (
+                *width,
+                layout.as_ref().ok().and_then(|layout| layout.alignment),
+            ),
+            Part::Gap { width, .. } => (*width, None),
         };
+        // An array without a length takes no bytes, and those before it are
+        // written with what follows.
         if width == 0 {
             continue;
         }
-        match declared {
-            Some((declaration, member)) => {
-                members.push(declaration);
-                generated_members.push(member);
-            }
-            None => {
-                members.push(format!("uint8_t gap_0x{at:x}[0x{width:x}];"));
-                generated_members.push(CallMember::Bytes {
-                    offset: at,
-                    bytes: width,
-                });
-            }
+        if at > end && !padding.implied(end, at, alignment) {
+            parts.push(Part::Gap {
+                at: end,
+                width: at - end,
+            });
         }
+        parts.push(part);
         end = at.saturating_add(width);
     }
-    if !union && size > end && !padding.implied(end, size, alignment(offset)) {
-        members.push(format!("uint8_t gap_0x{end:x}[0x{:x}];", size - end));
-        generated_members.push(CallMember::Bytes {
-            offset: end,
-            bytes: size - end,
+    let rest = if union {
+        parts.is_empty() && size > 0
+    } else {
+        size > end && !padding.implied(end, size, aggregate.alignment)
+    };
+    if rest {
+        parts.push(Part::Gap {
+            at: end,
+            width: size - end,
         });
     }
-    if union && members.is_empty() && size > 0 {
-        members.push(format!("uint8_t gap_0x0[0x{size:x}];"));
-        generated_members.push(CallMember::Bytes {
-            offset: 0,
-            bytes: size,
-        });
-    }
-    if members.is_empty() {
-        return None;
-    }
-    Some(AggregateMembers {
-        declarations: members,
-        call_members: generated_members,
-        fields,
-        contains,
-    })
+    Some(parts)
 }
 
 type StructureFields = rustc_hash::FxHashMap<
@@ -338,14 +355,6 @@ fn direct_fields(
     let tags = typedef_tags(dwarf, unit);
     let mut entries = unit.entries();
     let mut ancestors = Vec::new();
-    let type_of =
-        |entry: &gimli::DebuggingInformationEntry<EndianSlice<'_, RunTimeEndian>>| match attribute(
-            entry,
-            gimli::DW_AT_type,
-        ) {
-            Some(AttributeValue::UnitRef(offset)) => Some(offset),
-            _ => None,
-        };
     while let Ok(Some(entry)) = entries.next_dfs() {
         while ancestors
             .last()
@@ -355,9 +364,8 @@ fn direct_fields(
         }
         match entry.tag() {
             gimli::DW_TAG_structure_type | gimli::DW_TAG_union_type => {
-                let name = attribute(entry, gimli::DW_AT_name)
-                    .and_then(|value| attribute_string(dwarf, unit, value))
-                    .or_else(|| tags.get(&entry.offset()).cloned());
+                let name =
+                    name_of(dwarf, unit, entry).or_else(|| tags.get(&entry.offset()).cloned());
                 let keyword = if entry.tag() == gimli::DW_TAG_union_type {
                     "union"
                 } else {
@@ -387,9 +395,7 @@ fn direct_fields(
                 if entry.depth() != depth + 1 || attribute(entry, gimli::DW_AT_bit_size).is_some() {
                     continue;
                 }
-                let Some(name) = attribute(entry, gimli::DW_AT_name)
-                    .and_then(|value| attribute_string(dwarf, unit, value))
-                else {
+                let Some(name) = name_of(dwarf, unit, entry) else {
                     continue;
                 };
                 if !declared

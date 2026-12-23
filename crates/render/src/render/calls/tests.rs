@@ -75,7 +75,7 @@ fn read_once_by(reader: Stmt, ret: CType) -> String {
         reader,
     ];
     if !matches!(&stmts[2].kind, StmtKind::Ret { .. }) {
-        stmts.push(Stmt::ret(Expr::Const(0)));
+        stmts.push(Stmt::ret(Expr::number(0)));
     }
     let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
     ir.ret_type = ret;
@@ -107,7 +107,7 @@ fn a_result_read_once_reads_as_the_call_where_that_keeps_its_value() {
     for (name, reader, ret, expected, absent) in [
         (
             "an argument",
-            call(0x2000, vec![variable(), Expr::Const(1)]),
+            call(0x2000, vec![variable(), Expr::number(1)]),
             CType::U64,
             "sub_2000((int64_t)sub_1000(a0), 1);",
             Some("v1"),
@@ -131,7 +131,7 @@ fn a_result_read_once_reads_as_the_call_where_that_keeps_its_value() {
             Stmt::ret(Expr::bin(
                 vlk_ir::ir::BinOp::And,
                 variable(),
-                Expr::Const(0xffff_ffff),
+                Expr::number(0xffff_ffff),
             )),
             CType::I32,
             "return sub_1000(a0);",
@@ -142,7 +142,7 @@ fn a_result_read_once_reads_as_the_call_where_that_keeps_its_value() {
             Stmt::ret(Expr::bin(
                 vlk_ir::ir::BinOp::Sar,
                 variable(),
-                Expr::Const(3),
+                Expr::number(3),
             )),
             CType::I64,
             "(int64_t)sub_1000(a0)",
@@ -368,14 +368,14 @@ fn trailing_arguments_the_caller_left_unset_are_not_passed() {
     let render = |args: Vec<Expr>| {
         let ir = FunctionIr::single_block(
             Isa::X86_64,
-            vec![call(0x1000, args), Stmt::ret(Expr::Const(0))],
+            vec![call(0x1000, args), Stmt::ret(Expr::number(0))],
         );
         crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[])
     };
-    let text = render(vec![Expr::Const(7), unset(), unset()]);
+    let text = render(vec![Expr::number(7), unset(), unset()]);
     assert!(text.contains("sub_1000(7);"), "{text}");
     // One before a set argument holds its place.
-    let text = render(vec![unset(), Expr::Const(7)]);
+    let text = render(vec![unset(), Expr::number(7)]);
     assert!(text.contains("sub_1000(0 /* undefined */, 7);"), "{text}");
 }
 
@@ -384,7 +384,7 @@ fn an_argument_nothing_declares_keeps_the_sign_the_machine_code_extends() {
     let render = |arg: Expr| {
         let mut ir = FunctionIr::single_block(
             Isa::X86_64,
-            vec![call(0x1000, vec![arg]), Stmt::ret(Expr::Const(0))],
+            vec![call(0x1000, vec![arg]), Stmt::ret(Expr::number(0))],
         );
         ir.params = vec![Param {
             index: 7,
@@ -400,7 +400,7 @@ fn an_argument_nothing_declares_keeps_the_sign_the_machine_code_extends() {
     });
     assert!(text.contains("sub_1000((int64_t)a0);"), "{text}");
     // A constant without a sign needs no more bits than it has.
-    let text = render(Expr::Const(7));
+    let text = render(Expr::number(7));
     assert!(text.contains("sub_1000(7);"), "{text}");
 }
 
@@ -598,22 +598,22 @@ fn full_width_self_copies_disappear_but_narrow_copies_keep_their_effect() {
 #[test]
 fn copies_of_one_call_share_the_results_that_are_read() {
     for (at, argument, shared) in [(0x20, 1, false), (0x10, 2, true), (0x10, 1, true)] {
-        let mut first = call(0x1000, vec![Expr::Const(1)]);
+        let mut first = call(0x1000, vec![Expr::number(1)]);
         if let StmtKind::Call(Call { outputs, .. }) = &mut first.kind {
             *outputs = vec![output(2, 2, 64)];
         }
         first.set_origin(Some(0x10));
         let mut second = first.clone().with_origin(Some(at));
         if let StmtKind::Call(Call { args, .. }) = &mut second.kind {
-            *args = Some(vec![Expr::Const(argument)]);
+            *args = Some(vec![Expr::number(argument)]);
         }
         let ir = FunctionIr::single_block(
             Isa::X86_64,
             vec![
                 first,
-                Stmt::store(Expr::Const(0x10000), Expr::reg(2, 64), 8),
+                Stmt::store(Expr::number(0x10000), Expr::reg(2, 64), 8),
                 second,
-                Stmt::ret(Expr::Const(0)),
+                Stmt::ret(Expr::number(0)),
             ],
         );
         let outputs = super::Outputs::new(&ir, &[], &mut crate::render::names::Names::default());
@@ -636,21 +636,21 @@ fn a_call_that_stands_for_two_gives_only_the_results_that_are_read() {
         }
         [
             call,
-            Stmt::store(Expr::Const(0x5000), Expr::reg(0, 64), 8).with_origin(Some(at + 1)),
-            Stmt::ret(Expr::Const(0)).with_origin(Some(at + 2)),
+            Stmt::store(Expr::number(0x5000), Expr::reg(0, 64), 8).with_origin(Some(at + 1)),
+            Stmt::ret(Expr::number(0)).with_origin(Some(at + 2)),
         ]
     };
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
-        vec![Stmt {
-            at: Some(0),
-            kind: StmtKind::Brif {
-                cond: vlk_ir::ir::Cond::Eq,
-                lhs: Expr::reg(7, 64),
-                rhs: Expr::Const(0),
-                target: 0x20,
-            },
-        }],
+        vec![
+            Stmt::brif(
+                vlk_ir::ir::Cond::Eq,
+                Expr::reg(7, 64),
+                Expr::number(0),
+                0x20,
+            )
+            .with_origin(Some(0)),
+        ],
     );
     let mut taken = vec![call(0x3000, vec![]).with_origin(Some(0x10))];
     taken.extend(ends(0x11));
@@ -777,15 +777,12 @@ fn a_narrow_call_result_returned_from_several_sites_is_returned_directly() {
         let ret = || Stmt::ret(Expr::reg(VARIABLE_BASE, 64));
         let mut ir = FunctionIr::single_block(
             Isa::X86_64,
-            vec![Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: vlk_ir::ir::Cond::Ne,
-                    lhs: Expr::reg(7, 64),
-                    rhs: Expr::Const(0),
-                    target: 0x20,
-                },
-            }],
+            vec![Stmt::brif(
+                vlk_ir::ir::Cond::Ne,
+                Expr::reg(7, 64),
+                Expr::number(0),
+                0x20,
+            )],
         );
         ir.blocks.push(vlk_ir::ir::Block {
             start: 0x10,
@@ -813,22 +810,19 @@ fn byte_result_tested_against_zero(symbols: &crate::render::Symbols) -> String {
         Isa::X86_64,
         vec![
             first,
-            Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: vlk_ir::ir::Cond::Eq,
-                    lhs: Expr::bin(
-                        vlk_ir::ir::BinOp::And,
-                        Expr::reg(VARIABLE_BASE, 64),
-                        Expr::Const(0xff),
-                    ),
-                    rhs: Expr::Const(0),
-                    target: 0x20,
-                },
-            },
+            Stmt::brif(
+                vlk_ir::ir::Cond::Eq,
+                Expr::bin(
+                    vlk_ir::ir::BinOp::And,
+                    Expr::reg(VARIABLE_BASE, 64),
+                    Expr::number(0xff),
+                ),
+                Expr::number(0),
+                0x20,
+            ),
         ],
     );
-    let ret = |value| Stmt::ret(Expr::Const(value));
+    let ret = |value| Stmt::ret(Expr::number(value));
     ir.blocks.push(vlk_ir::ir::Block {
         start: 0x10,
         stmts: vec![ret(0)],
@@ -876,8 +870,8 @@ fn a_value_a_format_reads_is_passed_as_the_type_of_its_conversion() {
         let mut ir = FunctionIr::single_block(
             Isa::X86_64,
             vec![
-                call(0x1000, vec![Expr::Const(FORMAT), arg]),
-                Stmt::ret(Expr::Const(0)),
+                call(0x1000, vec![Expr::number(FORMAT), arg]),
+                Stmt::ret(Expr::number(0)),
             ],
         );
         let param = |index: u16, name: &str, ty: CType| Param {
@@ -914,7 +908,7 @@ fn an_unsigned_argument_a_callee_reads_whole_is_passed_whole() {
     let render = |wide: bool, arg: Expr| {
         let mut ir = FunctionIr::single_block(
             Isa::AArch64,
-            vec![call(0x1000, vec![arg]), Stmt::ret(Expr::Const(0))],
+            vec![call(0x1000, vec![arg]), Stmt::ret(Expr::number(0))],
         );
         ir.params = vec![Param {
             index: 0,
@@ -930,13 +924,41 @@ fn an_unsigned_argument_a_callee_reads_whole_is_passed_whole() {
         Expr::bin(
             vlk_ir::ir::BinOp::And,
             Expr::reg(0, 64),
-            Expr::Const(0xffff_ffff),
+            Expr::number(0xffff_ffff),
         )
     };
     let text = render(true, low());
     assert!(text.contains("sub_1000((uint64_t)a0);"), "{text}");
     let text = render(false, low());
     assert!(text.contains("sub_1000(a0);"), "{text}");
-    let text = render(true, Expr::Const(7));
+    let text = render(true, Expr::number(7));
     assert!(text.contains("sub_1000(7);"), "{text}");
+}
+
+#[test]
+fn an_undeclared_callee_returns_one_register_unless_a_call_takes_two_as_one_value() {
+    for (isa, convention, width, expected) in [
+        (Isa::Arm32, Convention::Aapcs32, 32, "uint32_t sub_1000("),
+        (Isa::Arm32, Convention::Aapcs32, 64, "uint64_t sub_1000("),
+        (Isa::Mips32, Convention::O32, 32, "uint32_t sub_1000("),
+        (Isa::I386, Convention::Cdecl, 32, "uint32_t sub_1000("),
+        (Isa::X86_64, Convention::SysV, 32, "uint64_t sub_1000("),
+        (Isa::X86_64, Convention::SysV, 64, "uint64_t sub_1000("),
+    ] {
+        let mut call = call(0x1000, vec![]);
+        if let StmtKind::Call(Call {
+            outputs,
+            convention: called,
+            ..
+        }) = &mut call.kind
+        {
+            *outputs = vec![output(0, VARIABLE_BASE, width)];
+            *called = convention;
+        }
+        let result = Stmt::ret(Expr::reg(VARIABLE_BASE, width));
+        let mut ir = FunctionIr::single_block(isa, vec![call, result]);
+        ir.convention = convention;
+        let text = crate::render::render(&ir, &[], &Default::default(), &[]);
+        assert!(text.contains(expected), "{isa} {width}: {text}");
+    }
 }

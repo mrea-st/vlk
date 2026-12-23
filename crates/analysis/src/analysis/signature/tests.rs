@@ -29,8 +29,8 @@ fn argument_reads_after_internal_calls_follow_the_callee_clobbers() {
                             ..Call::new(vlk_types::types::CallKind::Invoke, convention)
                         }),
                     },
-                    Stmt::store(Expr::Const(0x2000), Expr::reg(register, 32), 4),
-                    Stmt::ret(Expr::Const(0)),
+                    Stmt::store(Expr::number(0x2000), Expr::reg(register, 32), 4),
+                    Stmt::ret(Expr::number(0)),
                 ],
             }];
             let signature = recover(&blocks, isa, convention, false);
@@ -51,15 +51,12 @@ fn a_trap_does_not_reach_the_block_after_it() {
     let blocks = vec![
         Block {
             start: 0,
-            stmts: vec![Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: vlk_ir::ir::Cond::Eq,
-                    lhs: Expr::reg(0, 64),
-                    rhs: Expr::Const(0),
-                    target: 8,
-                },
-            }],
+            stmts: vec![Stmt::brif(
+                vlk_ir::ir::Cond::Eq,
+                Expr::reg(0, 64),
+                Expr::number(0),
+                8,
+            )],
         },
         Block {
             start: 4,
@@ -69,7 +66,7 @@ fn a_trap_does_not_reach_the_block_after_it() {
                         index: 1,
                         width: 64,
                     },
-                    Expr::Const(7),
+                    Expr::number(7),
                 ),
                 Stmt::branch(12),
             ],
@@ -103,7 +100,7 @@ fn a_trap_does_not_reach_the_block_after_it() {
 fn an_argument_kept_in_a_stack_slot_is_typed_by_its_loads() {
     // `str x0, [sp, #8]`, then x8 holds a count before it holds the
     // argument again and a load goes through it.
-    let slot = Expr::bin(vlk_ir::ir::BinOp::Add, Expr::reg(31, 64), Expr::Const(8));
+    let slot = Expr::bin(vlk_ir::ir::BinOp::Add, Expr::reg(31, 64), Expr::number(8));
     let assign = |index, value| Stmt::assign(RegRef { index, width: 64 }, value);
     let load = |addr: Expr, width| Expr::Load {
         addr: Box::new(addr),
@@ -117,7 +114,7 @@ fn an_argument_kept_in_a_stack_slot_is_typed_by_its_loads() {
             assign(8, Expr::reg(1, 64)),
             assign(
                 9,
-                Expr::bin(vlk_ir::ir::BinOp::Add, Expr::reg(8, 64), Expr::Const(1)),
+                Expr::bin(vlk_ir::ir::BinOp::Add, Expr::reg(8, 64), Expr::number(1)),
             ),
             assign(8, load(slot, 8)),
             assign(10, load(Expr::reg(8, 64), 4)),
@@ -151,7 +148,7 @@ fn go_assembly_results_follow_the_arguments_read() {
         addr: Box::new(Expr::bin(
             vlk_ir::ir::BinOp::Add,
             Expr::reg(base, 64),
-            Expr::Const(offset),
+            Expr::number(offset),
         )),
         width,
         signed: false,
@@ -166,13 +163,13 @@ fn go_assembly_results_follow_the_arguments_read() {
             assign(3, load(12, 0x10, 1)),
             assign(4, Expr::reg(12, 64)),
             Stmt::store(
-                Expr::bin(vlk_ir::ir::BinOp::Add, Expr::reg(4, 64), Expr::Const(0x18)),
+                Expr::bin(vlk_ir::ir::BinOp::Add, Expr::reg(4, 64), Expr::number(0x18)),
                 Expr::reg(0, 64),
                 4,
             ),
             assign(
                 8,
-                Expr::bin(vlk_ir::ir::BinOp::Add, Expr::reg(4, 64), Expr::Const(0x20)),
+                Expr::bin(vlk_ir::ir::BinOp::Add, Expr::reg(4, 64), Expr::number(0x20)),
             ),
             Stmt {
                 at: None,
@@ -244,12 +241,12 @@ fn a_landing_pad_reads_what_the_call_keeps() {
                         ..Call::new(vlk_types::types::CallKind::Invoke, convention)
                     }),
                 },
-                stack_assign(3, Expr::Const(0)),
+                stack_assign(3, Expr::number(0)),
             ],
         },
         Block {
             start: 8,
-            stmts: vec![returned(Expr::Const(0))],
+            stmts: vec![returned(Expr::number(0))],
         },
         Block {
             start: 16,
@@ -395,10 +392,13 @@ fn preserved_tail_call_outputs_are_inputs_only_when_read() {
                     )
                 }),
             },
-            Stmt::ret(Expr::Const(0)),
+            Stmt::ret(Expr::number(0)),
         ];
         if let Some(index) = read {
-            stmts.insert(1, Stmt::store(Expr::Const(0x2000), Expr::reg(index, 64), 8));
+            stmts.insert(
+                1,
+                Stmt::store(Expr::number(0x2000), Expr::reg(index, 64), 8),
+            );
         }
         assert_eq!(
             params_of(stmts, Isa::AArch64),
@@ -422,21 +422,25 @@ fn the_kept_bits_of_a_partial_write_are_no_argument() {
             },
             Expr::bin(
                 vlk_ir::ir::BinOp::Or,
-                Expr::bin(vlk_ir::ir::BinOp::And, Expr::reg(1, 64), Expr::Const(!0xff)),
-                Expr::bin(vlk_ir::ir::BinOp::And, Expr::reg(7, 64), Expr::Const(0xff)),
+                Expr::bin(
+                    vlk_ir::ir::BinOp::And,
+                    Expr::reg(1, 64),
+                    Expr::number(!0xff),
+                ),
+                Expr::bin(vlk_ir::ir::BinOp::And, Expr::reg(7, 64), Expr::number(0xff)),
             ),
         ),
         Stmt::ret(Expr::bin(
             vlk_ir::ir::BinOp::And,
             Expr::reg(1, 64),
-            Expr::Const(0xff),
+            Expr::number(0xff),
         )),
     ];
     assert_eq!(params_of(stmts, Isa::X86_64), vec![7]);
 }
 
 fn stack_address(base: u16, offset: i64) -> Expr {
-    Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::Const(offset as u64))
+    Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(offset as u64))
 }
 
 fn stack_load(base: u16, offset: i64, width: u8) -> Expr {
@@ -452,7 +456,7 @@ fn stack_assign(index: u16, value: Expr) -> Stmt {
 }
 
 fn stack_store(base: u16, offset: i64, width: u8) -> Stmt {
-    Stmt::store(stack_address(base, offset), Expr::Const(7), width)
+    Stmt::store(stack_address(base, offset), Expr::number(7), width)
 }
 
 fn recover_aapcs_stack(stmts: Vec<Stmt>) -> super::Signature {
@@ -503,7 +507,7 @@ fn incoming_stack_arguments_do_not_require_every_integer_register() {
             stmts.extend([
                 stack_assign(
                     31,
-                    Expr::bin(BinOp::Sub, Expr::reg(31, 64), Expr::Const(48)),
+                    Expr::bin(BinOp::Sub, Expr::reg(31, 64), Expr::number(48)),
                 ),
                 stack_store(31, 0, 8),
                 stack_store(31, 8, 8),
@@ -619,7 +623,7 @@ fn private_spills_saved_registers_and_return_addresses_are_not_arguments() {
     let signature = recover_aapcs_stack(vec![
         stack_assign(
             31,
-            Expr::bin(BinOp::Sub, Expr::reg(31, 64), Expr::Const(32)),
+            Expr::bin(BinOp::Sub, Expr::reg(31, 64), Expr::number(32)),
         ),
         Stmt::store(stack_address(31, 0), Expr::reg(29, 64), 8),
         Stmt::store(stack_address(31, 8), Expr::reg(30, 64), 8),
@@ -747,7 +751,7 @@ fn stack_slot_reads() {
         "a store of the slot's own value".to_owned(),
         vec![
             Stmt::store(stack_address(31, 0), stack_load(31, 0, 8), 8),
-            returning(Expr::Const(0)),
+            returning(Expr::number(0)),
         ],
         vec![0],
     ));
@@ -773,7 +777,7 @@ fn stack_slot_reads() {
         vec![
             stack_assign(
                 31,
-                Expr::bin(BinOp::Sub, Expr::reg(31, 64), Expr::Const(32)),
+                Expr::bin(BinOp::Sub, Expr::reg(31, 64), Expr::number(32)),
             ),
             stack_assign(29, Expr::reg(31, 64)),
             dynamic(),
@@ -884,15 +888,7 @@ fn br(target: u64) -> Stmt {
 }
 
 fn brif(cond: vlk_ir::ir::Cond, target: u64) -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond,
-            lhs: Expr::reg(0, 64),
-            rhs: Expr::Const(0),
-            target,
-        },
-    }
+    Stmt::brif(cond, Expr::reg(0, 64), Expr::number(0), target)
 }
 
 fn indirect() -> Stmt {
@@ -948,6 +944,7 @@ fn stack_slot_write_proofs() {
             Stmt {
                 at: None,
                 kind: StmtKind::Switch {
+                    width: 64,
                     index: Expr::reg(0, 64),
                     cases: vec![(0, 8)],
                     default: Some(16),
@@ -977,6 +974,7 @@ fn stack_slot_write_proofs() {
         let table = Stmt {
             at: None,
             kind: StmtKind::Switch {
+                width: 64,
                 index: Expr::reg(0, 64),
                 cases,
                 default: None,
@@ -1207,7 +1205,7 @@ fn a_bit_scan_does_not_read_the_register_it_leaves_unchanged() {
     };
     let highest = Expr::bin(
         BinOp::Sub,
-        Expr::Const(63),
+        Expr::number(63),
         Expr::apply(
             vlk_ir::ir::Operation::CountLeadingZeros(64),
             vec![Expr::reg(rsi, 64)],
@@ -1227,13 +1225,13 @@ fn a_bit_scan_does_not_read_the_register_it_leaves_unchanged() {
                         index: rdx,
                         width: 64,
                     },
-                    Expr::Select {
-                        cond: vlk_ir::ir::Cond::Eq,
-                        lhs: Box::new(Expr::reg(rsi, 64)),
-                        rhs: Box::new(Expr::Const(0)),
-                        then: Box::new(Expr::reg(rdx, 64)),
-                        els: Box::new(count),
-                    },
+                    Expr::choice(
+                        vlk_ir::ir::Cond::Eq,
+                        Expr::reg(rsi, 64),
+                        Expr::number(0),
+                        Expr::reg(rdx, 64),
+                        count,
+                    ),
                 ),
                 Stmt::ret(Expr::reg(rdx, 64)),
             ],
@@ -1283,18 +1281,22 @@ fn a_system_call_reads_the_arguments_its_number_takes() {
     };
     // write takes three arguments: rdi, rsi and rdx.
     assert_eq!(
-        parameters(vec![number(Expr::Const(1)), call.clone(), returns.clone()]),
+        parameters(vec![number(Expr::number(1)), call.clone(), returns.clone()]),
         [7, 6, 2]
     );
     // getpid takes none, and a call whose number is not known is left
     // as it was.
     assert_eq!(
-        parameters(vec![number(Expr::Const(39)), call.clone(), returns.clone()]),
+        parameters(vec![
+            number(Expr::number(39)),
+            call.clone(),
+            returns.clone()
+        ]),
         [0u16; 0]
     );
     assert_eq!(
         parameters(vec![
-            number(Expr::Const(9999)),
+            number(Expr::number(9999)),
             call.clone(),
             returns.clone()
         ]),
@@ -1311,7 +1313,7 @@ fn registers_passed_on_to_a_call_of_unknown_arguments_are_parameters() {
     use vlk_ir::ir::{Call, Expr, RegRef, Stmt, StmtKind};
     use vlk_types::types::{CallKind, Convention};
     let through = Expr::Load {
-        addr: Box::new(Expr::Const(0x4000)),
+        addr: Box::new(Expr::number(0x4000)),
         width: 8,
         signed: false,
     };
@@ -1328,7 +1330,7 @@ fn registers_passed_on_to_a_call_of_unknown_arguments_are_parameters() {
             ..Call::new(CallKind::Invoke, Convention::SysV)
         }),
     };
-    let set = |index: u16| Stmt::assign(RegRef { index, width: 64 }, Expr::Const(3));
+    let set = |index: u16| Stmt::assign(RegRef { index, width: 64 }, Expr::number(3));
     let returns = Stmt::ret(Expr::reg(0, 64));
     let parameters = |stmts: Vec<Stmt>| -> Vec<u16> {
         let blocks = [vlk_ir::ir::Block { start: 0, stmts }];
@@ -1382,7 +1384,7 @@ fn stack_arguments_read_through_are_pointers_to_what_is_read() {
     // cdecl: the first argument is loaded and indexed by a local count,
     // the second is only compared, the third is read through directly, and
     // the fourth and fifth are added to each other before a read.
-    let mask = |value: Expr| Expr::bin(BinOp::And, value, Expr::Const(0xffff_ffff));
+    let mask = |value: Expr| Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff));
     let argument = |offset: i64| mask(stack_load(4, offset, 4));
     let byte = |addr: Expr| Expr::Load {
         addr: Box::new(mask(addr)),
@@ -1404,18 +1406,18 @@ fn stack_arguments_read_through_are_pointers_to_what_is_read() {
             ),
             stack_assign(
                 3,
-                Expr::Select {
-                    cond: vlk_ir::ir::Cond::Eq,
-                    lhs: Box::new(argument(8)),
-                    rhs: Box::new(Expr::Const(3)),
-                    then: Box::new(Expr::Const(1)),
-                    els: Box::new(Expr::Const(0)),
-                },
+                Expr::choice(
+                    vlk_ir::ir::Cond::Eq,
+                    argument(8),
+                    Expr::number(3),
+                    Expr::number(1),
+                    Expr::number(0),
+                ),
             ),
             stack_assign(
                 6,
                 Expr::Load {
-                    addr: Box::new(mask(Expr::bin(BinOp::Add, argument(12), Expr::Const(2)))),
+                    addr: Box::new(mask(Expr::bin(BinOp::Add, argument(12), Expr::number(2)))),
                     width: 2,
                     signed: false,
                 },
@@ -1446,15 +1448,15 @@ fn an_argument_a_vector_operation_reads_memory_through_points_to_its_lanes() {
     };
     let shifted = Expr::apply(
         vlk_ir::ir::Operation::Lanes(vlk_ir::ir::LaneOp::ShiftRight, 32),
-        vec![word(0), Expr::Const(16)],
+        vec![word(0), Expr::number(16)],
     );
     for value in [
         Expr::apply(pack, vec![word(0), word(8)]),
-        Expr::apply(pack, vec![shifted, Expr::Const(0)]),
+        Expr::apply(pack, vec![shifted, Expr::number(0)]),
     ] {
         let blocks = vec![Block {
             start: 0,
-            stmts: vec![stack_assign(low, value), Stmt::ret(Expr::Const(0))],
+            stmts: vec![stack_assign(low, value), Stmt::ret(Expr::number(0))],
         }];
         let signature = recover(&blocks, Isa::X86_64, Convention::SysV, false);
         assert_eq!(signature.params.len(), 1);
@@ -1492,7 +1494,7 @@ fn a_parameter_handed_on_where_a_callee_takes_a_pointer_is_one() {
                     ..Call::new(vlk_types::types::CallKind::Invoke, convention)
                 }),
             },
-            Stmt::ret(Expr::Const(0)),
+            Stmt::ret(Expr::number(0)),
         ],
     }];
     let mut signature = recover(&blocks, Isa::X86_64, convention, false);
@@ -1536,7 +1538,7 @@ fn a_parameter_handed_on_where_a_callee_takes_a_pointer_is_one() {
 fn a_store_stored_over_before_any_read_reads_no_argument() {
     // push rdx (only to align the stack); rdx = 7; [rsp] = rdi; ret
     let rsp = vlk_arch::arch::stack_pointer(Isa::X86_64);
-    let slot = Expr::bin(BinOp::Sub, Expr::reg(rsp, 64), Expr::Const(8));
+    let slot = Expr::bin(BinOp::Sub, Expr::reg(rsp, 64), Expr::number(8));
     let body = |overwrite: bool| {
         let mut stmts = vec![
             Stmt::store(slot.clone(), Expr::reg(2, 64), 8),
@@ -1545,13 +1547,13 @@ fn a_store_stored_over_before_any_read_reads_no_argument() {
                     index: 2,
                     width: 64,
                 },
-                Expr::Const(7),
+                Expr::number(7),
             ),
         ];
         if overwrite {
             stmts.push(Stmt::store(slot.clone(), Expr::reg(7, 64), 8));
         }
-        stmts.push(Stmt::ret(Expr::Const(0)));
+        stmts.push(Stmt::ret(Expr::number(0)));
         recover(
             &[Block { start: 0, stmts }],
             Isa::X86_64,
@@ -1654,7 +1656,7 @@ fn a_spill_slot_holds_no_argument_past_an_instruction_that_writes_memory_unseen(
                     ..Call::new(vlk_types::types::CallKind::Invoke, convention)
                 }),
             },
-            Stmt::ret(Expr::Const(0)),
+            Stmt::ret(Expr::number(0)),
         ]);
         let blocks = vec![Block { start: 0, stmts }];
         let mut signature = recover(&blocks, isa, convention, false);
@@ -1680,7 +1682,7 @@ fn a_result_register_only_returned_is_no_register_parameter() {
     let incremented = Stmt::ret(Expr::bin(
         vlk_ir::ir::BinOp::Add,
         Expr::reg(0, 64),
-        Expr::Const(1),
+        Expr::number(1),
     ));
     for (stmts, takes) in [
         (vec![ret.clone()], false),
@@ -1759,7 +1761,7 @@ fn a_register_stored_whole_with_the_ones_before_it_is_no_argument() {
                     index: vector(number) + half,
                     width: 64,
                 },
-                value: Expr::Const(1),
+                value: Expr::number(1),
             },
         })
     };
@@ -1771,7 +1773,11 @@ fn a_register_stored_whole_with_the_ones_before_it_is_no_argument() {
             .map(|(place, (number, half))| Stmt {
                 at: Some(4),
                 kind: StmtKind::Store {
-                    addr: Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(8 * place as u64)),
+                    addr: Expr::bin(
+                        BinOp::Add,
+                        Expr::reg(sp, 64),
+                        Expr::number(8 * place as u64),
+                    ),
                     value: Expr::reg(vector(*number) + half, 64),
                     width: 8,
                 },
@@ -1780,7 +1786,7 @@ fn a_register_stored_whole_with_the_ones_before_it_is_no_argument() {
     };
     let whole = store(&[(2, 0), (2, 1), (3, 0), (3, 1)]);
     let ret = |value| Stmt::ret(value);
-    let done = vec![ret(Expr::Const(0))];
+    let done = vec![ret(Expr::number(0))];
     let params = |parts: &[&[Stmt]]| params_of(parts.concat(), Isa::AArch64);
     let all = [0, 1, 2, 3].map(vector).to_vec();
     assert!(params(&[&set(2), &whole, &done]).is_empty());
@@ -1808,6 +1814,7 @@ fn a_case_no_table_shows_reads_no_argument() {
         let table = Stmt {
             at: None,
             kind: StmtKind::Switch {
+                width: 64,
                 index: Expr::reg(7, 64),
                 cases,
                 default: None,
@@ -1817,7 +1824,7 @@ fn a_case_no_table_shows_reads_no_argument() {
         let sum = Expr::bin(BinOp::Add, Expr::reg(6, 64), Expr::reg(9, 64));
         let blocks = [
             block(0, vec![table]),
-            block(8, vec![stack_assign(9, Expr::Const(1)), br(16)]),
+            block(8, vec![stack_assign(9, Expr::number(1)), br(16)]),
             block(16, vec![Stmt::ret(sum)]),
         ];
         recover(&blocks, Isa::X86_64, Convention::SysV, false)

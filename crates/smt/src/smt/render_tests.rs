@@ -14,7 +14,7 @@ fn wrapping_arithmetic_avoids_c_overflow() {
     let value = raw_bin(
         BinOp::And,
         raw_bin(BinOp::Add, Expr::reg(7, 32), Expr::reg(6, 32)),
-        Expr::Const(0xff),
+        Expr::number(0xff),
     );
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(value)]);
     ir.name = Some("masked_sum".to_owned());
@@ -28,11 +28,11 @@ fn wrapping_arithmetic_avoids_c_overflow() {
         })
         .collect();
     let code = vlk_render::render::render(&ir, &[], &vlk_render::render::Symbols::default(), &[]);
-    let index = raw_bin(BinOp::Add, Expr::reg(6, 64), Expr::Const(2));
+    let index = raw_bin(BinOp::Add, Expr::reg(6, 64), Expr::number(2));
     let address = raw_bin(
         BinOp::Add,
         Expr::reg(7, 64),
-        raw_bin(BinOp::Mul, index, Expr::Const(8)),
+        raw_bin(BinOp::Mul, index, Expr::number(8)),
     );
     let mut indexed = FunctionIr::single_block(
         Isa::X86_64,
@@ -61,7 +61,7 @@ fn wrapping_arithmetic_avoids_c_overflow() {
         Isa::X86_64,
         vec![Stmt::ret(raw_bin(
             BinOp::Sub,
-            Expr::Const(0),
+            Expr::number(0),
             Expr::reg(7, 64),
         ))],
     );
@@ -195,8 +195,8 @@ fn compiled_scalar_c_is_equivalent_to_ir() {
                 let y = Expr::reg(6, read);
                 let mut cases = vec![
                     x.clone(),
-                    raw_bin(BinOp::Sub, Expr::Const(0), x.clone()),
-                    raw_bin(BinOp::Sub, Expr::Const(0), Expr::Const(1)),
+                    raw_bin(BinOp::Sub, Expr::number(0), x.clone()),
+                    raw_bin(BinOp::Sub, Expr::number(0), Expr::number(1)),
                 ];
                 for width in [8, 16, 32, 64] {
                     for op in [
@@ -215,34 +215,34 @@ fn compiled_scalar_c_is_equivalent_to_ir() {
                     BinOp::Xor,
                 ] {
                     cases.push(raw_bin(op, x.clone(), y.clone()));
-                    cases.push(raw_bin(op, x.clone(), Expr::Const(u64::MAX)));
+                    cases.push(raw_bin(op, x.clone(), Expr::number(u64::MAX)));
                 }
                 for op in [BinOp::DivU, BinOp::ModU, BinOp::DivS, BinOp::ModS] {
-                    cases.push(raw_bin(op, x.clone(), Expr::Const(3)));
+                    cases.push(raw_bin(op, x.clone(), Expr::number(3)));
                     for divisor in [1, u64::MAX, 1 << (read - 1)] {
-                        cases.push(raw_bin(op, x.clone(), Expr::Const(divisor)));
+                        cases.push(raw_bin(op, x.clone(), Expr::number(divisor)));
                         if op == BinOp::DivS {
                             cases.push(Expr::SignExtend {
-                                value: Box::new(raw_bin(op, x.clone(), Expr::Const(divisor))),
+                                value: Box::new(raw_bin(op, x.clone(), Expr::number(divisor))),
                                 width: read / 8,
                             });
                         }
                     }
                 }
                 for op in [BinOp::MulHigh, BinOp::MulHighS] {
-                    cases.push(raw_bin(op, x.clone(), Expr::Const(3)));
+                    cases.push(raw_bin(op, x.clone(), Expr::number(3)));
                 }
                 for op in [BinOp::Shl, BinOp::Shr, BinOp::Sar] {
                     cases.push(raw_bin(op, x.clone(), y.clone()));
                     for amount in [0, 1, 31, 63, 64] {
-                        cases.push(raw_bin(op, x.clone(), Expr::Const(amount)));
+                        cases.push(raw_bin(op, x.clone(), Expr::number(amount)));
                     }
                 }
                 for mask in [0xff, 0xffff, 0xffff_ffff, u64::MAX] {
                     cases.push(raw_bin(
                         BinOp::And,
                         raw_bin(BinOp::Add, x.clone(), y.clone()),
-                        Expr::Const(mask),
+                        Expr::number(mask),
                     ));
                 }
                 for bytes in [1, 2, 4, 8] {
@@ -252,33 +252,27 @@ fn compiled_scalar_c_is_equivalent_to_ir() {
                     });
                 }
                 for cond in &CONDITIONS[..10] {
-                    cases.push(Expr::Select {
-                        cond: *cond,
-                        lhs: Box::new(x.clone()),
-                        rhs: Box::new(y.clone()),
-                        then: Box::new(Expr::Const(1)),
-                        els: Box::new(Expr::Const(0)),
-                    });
-                    let truth = Expr::Select {
-                        cond: *cond,
-                        lhs: Box::new(y.clone()),
-                        rhs: Box::new(Expr::Const(0)),
-                        then: Box::new(Expr::Const(1)),
-                        els: Box::new(Expr::Const(0)),
-                    };
+                    cases.push(Expr::choice(
+                        *cond,
+                        x.clone(),
+                        y.clone(),
+                        Expr::number(1),
+                        Expr::number(0),
+                    ));
+                    let truth = Expr::choice(
+                        *cond,
+                        y.clone(),
+                        Expr::number(0),
+                        Expr::number(1),
+                        Expr::number(0),
+                    );
                     for (then, els) in [
-                        (truth.clone(), Expr::Const(0)),
-                        (Expr::Const(1), truth),
-                        (x.clone(), Expr::Const(u64::MAX)),
-                        (Expr::Const(1 << 63), y.clone()),
+                        (truth.clone(), Expr::number(0)),
+                        (Expr::number(1), truth),
+                        (x.clone(), Expr::number(u64::MAX)),
+                        (Expr::number(1 << 63), y.clone()),
                     ] {
-                        cases.push(Expr::Select {
-                            cond: *cond,
-                            lhs: Box::new(x.clone()),
-                            rhs: Box::new(Expr::Const(0)),
-                            then: Box::new(then),
-                            els: Box::new(els),
-                        });
+                        cases.push(Expr::choice(*cond, x.clone(), Expr::number(0), then, els));
                     }
                 }
                 for (index, value) in cases.into_iter().enumerate() {
@@ -412,13 +406,13 @@ fn compiled_assignments_and_return_conversions_are_equivalent() {
                 x.clone(),
                 raw_bin(BinOp::Add, x.clone(), y.clone()),
                 raw_bin(BinOp::Sub, x.clone(), y.clone()),
-                raw_bin(BinOp::Mul, x.clone(), Expr::Const(3)),
+                raw_bin(BinOp::Mul, x.clone(), Expr::number(3)),
             ];
             for op in [BinOp::Add, BinOp::Sub, BinOp::Xor] {
                 expressions.push(raw_bin(
                     BinOp::And,
                     raw_bin(op, Expr::reg(3, bits), x.clone()),
-                    Expr::Const(mask),
+                    Expr::number(mask),
                 ));
             }
             for (case, expression) in expressions.into_iter().enumerate() {
@@ -443,7 +437,7 @@ fn compiled_assignments_and_return_conversions_are_equivalent() {
                             Stmt::ret(raw_bin(
                                 BinOp::Add,
                                 Expr::reg(3, bits),
-                                raw_bin(BinOp::Shr, Expr::reg(3, bits), Expr::Const(1)),
+                                raw_bin(BinOp::Shr, Expr::reg(3, bits), Expr::number(1)),
                             )),
                         ]
                     } else {
@@ -519,8 +513,8 @@ fn integer_addresses_read_memory_without_casts_to_their_sign() {
             let sum = raw_bin(BinOp::Add, x.clone(), y.clone());
             let addresses = [
                 sum.clone(),
-                raw_bin(BinOp::Add, sum, Expr::Const(8)),
-                raw_bin(BinOp::Add, x.clone(), Expr::Const(u64::MAX - 7)),
+                raw_bin(BinOp::Add, sum, Expr::number(8)),
+                raw_bin(BinOp::Add, x.clone(), Expr::number(u64::MAX - 7)),
                 raw_bin(BinOp::Sub, x, y),
             ];
             for (index, address) in addresses.into_iter().enumerate() {

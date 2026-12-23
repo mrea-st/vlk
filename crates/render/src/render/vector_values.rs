@@ -140,14 +140,14 @@ fn separate_uses(expr: &Expr, usage: Use, separate: &mut FxHashSet<u16>) {
             rhs,
             ..
         } => {
-            matches!(rhs.as_ref(), Expr::Const(mask) if *mask != u64::MAX)
+            matches!(rhs.as_ref(), Expr::Const(mask, _) if *mask != u64::MAX)
         }
         Expr::Bin {
             op: BinOp::Shl | BinOp::Shr | BinOp::Sar,
             rhs,
             ..
         } => {
-            matches!(rhs.as_ref(), Expr::Const(1..=63))
+            matches!(rhs.as_ref(), Expr::Const(1..=63, _))
         }
         Expr::SignExtend { width, .. } => *width < 64,
         _ => false,
@@ -267,14 +267,14 @@ mod tests {
                         index: 18,
                         width: 64,
                     },
-                    Expr::Const(1),
+                    Expr::number(1),
                 ),
                 Stmt::assign(
                     RegRef {
                         index: 19,
                         width: 64,
                     },
-                    Expr::Const(2),
+                    Expr::number(2),
                 ),
                 Stmt::ret(Expr::bin(BinOp::Add, Expr::reg(18, 64), Expr::reg(19, 64))),
             ],
@@ -288,7 +288,10 @@ mod tests {
         let assign = |index, value| Stmt::assign(vlk_ir::ir::RegRef { index, width: 64 }, value);
         let ir = FunctionIr::single_block(
             Isa::X86_64,
-            vec![assign(18, Expr::Const(0)), assign(19, Expr::Const(1 << 40))],
+            vec![
+                assign(18, Expr::number(0)),
+                assign(19, Expr::number(1 << 40)),
+            ],
         );
         let mut types = [(18, CType::int(1, false)), (19, CType::U64)].into();
         let groups = groups(&ir, &mut types, &mut crate::render::names::Names::default());

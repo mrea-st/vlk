@@ -92,14 +92,14 @@ fn carry_arithmetic_is_symbolic() {
             image,
             out: crate::lift::Emitter::pending(Some(Flags::difference(
                 Expr::reg(3, 32),
-                Expr::constant(1),
+                Expr::number(1),
             ))),
             float_compared: false,
             float_control: super::FloatControl::Unwritten,
             guarded: false,
             extra: Vec::new(),
         };
-        lifter.out.flags.pending.as_mut().unwrap().width = Some(32);
+        lifter.out.flags.pending.as_mut().unwrap().width = 32;
         let instruction = Instruction {
             opcode,
             s: true,
@@ -121,13 +121,13 @@ fn carry_arithmetic_is_symbolic() {
             smt::constant(0),
             smt::constant(1)
         );
-        let incoming = Expr::Select {
-            cond: Cond::Eq,
-            lhs: Box::new(Expr::reg(3, 32)),
-            rhs: Box::new(Expr::constant(0)),
-            then: Box::new(Expr::constant(0)),
-            els: Box::new(Expr::constant(1)),
-        };
+        let incoming = Expr::choice(
+            Cond::Eq,
+            Expr::reg(3, 32),
+            Expr::number(0),
+            Expr::number(0),
+            Expr::number(1),
+        );
         let without_carry = smt::raw_bin(
             if opcode == Opcode::ADC {
                 BinOp::Add
@@ -140,7 +140,7 @@ fn carry_arithmetic_is_symbolic() {
         let adjustment = if opcode == Opcode::ADC {
             incoming.clone()
         } else {
-            smt::raw_bin(BinOp::Xor, incoming.clone(), Expr::Const(1))
+            smt::raw_bin(BinOp::Xor, incoming.clone(), Expr::number(1))
         };
         let exact_value = smt::raw_bin(
             if opcode == Opcode::ADC {
@@ -151,7 +151,7 @@ fn carry_arithmetic_is_symbolic() {
             without_carry.clone(),
             adjustment,
         );
-        let expected = smt::raw_bin(BinOp::And, exact_value.clone(), Expr::Const(0xffff_ffff));
+        let expected = smt::raw_bin(BinOp::And, exact_value.clone(), Expr::number(0xffff_ffff));
         let mut statements = lifter.out.stmts.clone();
         statements.push(Stmt::ret(Expr::reg(2, 64)));
         proofs.program(
@@ -159,7 +159,7 @@ fn carry_arithmetic_is_symbolic() {
             &[Stmt::ret(expected.clone())],
             &statements,
         );
-        let wrong = smt::raw_bin(BinOp::And, without_carry, Expr::Const(0xffff_ffff));
+        let wrong = smt::raw_bin(BinOp::And, without_carry, Expr::number(0xffff_ffff));
         proofs.counterexample(
             format!("missing incoming carry or borrow/{opcode:?}"),
             &smt::term(&expected),
@@ -219,7 +219,7 @@ fn carry_arithmetic_is_symbolic() {
         ] {
             let actual = flags
                 .test(cond, Isa::Arm32)
-                .select(Expr::constant(1), Expr::constant(0))
+                .select(Expr::number(1), Expr::number(0))
                 .unwrap();
             // Capture statements freeze the incoming carry before setting the output flags.
             let mut statements = lifter.out.stmts.clone();
@@ -257,7 +257,7 @@ fn rotate_through_carry_preserves_value_and_flags() {
     let image = program.image();
     for set_flags in [false, true] {
         let mut flags = Flags::stored(Expr::reg(3, 8), Some(Expr::reg(4, 1)));
-        flags.width = Some(32);
+        flags.width = 32;
         let mut lifter = Lifter {
             program: &program,
             image,
@@ -281,7 +281,7 @@ fn rotate_through_carry_preserves_value_and_flags() {
         assert_eq!(lifter.execute(&instruction, 0, 4, None), Some(false));
         let carry = flags
             .test(Cond::Cs, Isa::Arm32)
-            .select(Expr::constant(1), Expr::constant(0))
+            .select(Expr::number(1), Expr::number(0))
             .unwrap();
         let x = smt::term(&Expr::reg(0, 32));
         let expected = format!(
@@ -313,7 +313,7 @@ fn rotate_through_carry_preserves_value_and_flags() {
             let expected_flag = if !set_flags || cond == Cond::Vs {
                 let value = flags
                     .test(cond, Isa::Arm32)
-                    .select(Expr::constant(1), Expr::constant(0))
+                    .select(Expr::number(1), Expr::number(0))
                     .unwrap();
                 smt::term(&value)
             } else {
@@ -338,7 +338,7 @@ fn rotate_through_carry_preserves_value_and_flags() {
                 .as_ref()
                 .unwrap()
                 .test(cond, Isa::Arm32)
-                .select(Expr::constant(1), Expr::constant(0))
+                .select(Expr::number(1), Expr::number(0))
                 .unwrap();
             proofs.predicate(
                 format!("RRX flag/{set_flags}/{cond:?}"),
@@ -372,10 +372,9 @@ fn shifted_carry_matches_extracted_bits() {
     ] {
         for amount in [0, 1, 7, 31, 32, 33, 63, 255] {
             let x = Expr::reg(0, 32);
-            let old = Expr::bin(BinOp::And, Expr::reg(1, 32), Expr::constant(1));
+            let old = Expr::bin(BinOp::And, Expr::reg(1, 32), Expr::number(1));
             let actual =
-                shifted_carry(x.clone(), style, &Expr::constant(amount), Some(old.clone()))
-                    .unwrap();
+                shifted_carry(x.clone(), style, &Expr::number(amount), Some(old.clone())).unwrap();
             let bit = match (style, amount) {
                 (ShiftStyle::RRX, _) => Some(0),
                 (_, 0) => None,
@@ -514,20 +513,13 @@ fn long_multiply_matches_a_wide_product() {
                 Expr::reg(index, 32)
             }
         };
-        let mut expected = Expr::Bin {
-            op: BinOp::Mul,
-            lhs: Box::new(extend(2)),
-            rhs: Box::new(extend(3)),
-        };
+        let mut expected = Expr::unfolded(BinOp::Mul, extend(2), extend(3));
         if matches!(opcode, Opcode::UMLAL | Opcode::SMLAL) {
-            expected = Expr::Bin {
-                op: BinOp::Add,
-                lhs: Box::new(expected),
-                rhs: Box::new(super::super::pairs32::join(
-                    Expr::reg(0, 32),
-                    Expr::reg(1, 32),
-                )),
-            };
+            expected = Expr::unfolded(
+                BinOp::Add,
+                expected,
+                super::super::pairs32::join(Expr::reg(0, 32), Expr::reg(1, 32)),
+            );
         }
         // Multiplication is compared through its actual 64-bit modular IR semantics.
         proofs.program(
@@ -564,7 +556,7 @@ fn rotated_extensions_and_shifted_operands_are_equivalent() {
             }
         }
     }
-    let amounts = std::iter::once(Expr::reg(1, 8)).chain([0, 1, 31, 32, 33, 255].map(Expr::Const));
+    let amounts = std::iter::once(Expr::reg(1, 8)).chain([0, 1, 31, 32, 33, 255].map(Expr::number));
     for amount in amounts {
         let count = smt::term(&amount);
         for style in [
@@ -1018,7 +1010,7 @@ fn shifted_carry_by_a_register_matches_the_last_bit_out() {
     let mut proofs = Proofs::default();
     let value = "((_ extract 31 0) r0)";
     let amount = "((_ zero_extend 256) ((_ extract 7 0) r2))";
-    let old = Expr::bin(BinOp::And, Expr::reg(1, 32), Expr::constant(1));
+    let old = Expr::bin(BinOp::And, Expr::reg(1, 32), Expr::number(1));
     for style in [
         ShiftStyle::LSL,
         ShiftStyle::LSR,
@@ -1028,7 +1020,7 @@ fn shifted_carry_by_a_register_matches_the_last_bit_out() {
         let actual = shifted_carry(
             Expr::reg(0, 32),
             style,
-            &Expr::bin(BinOp::And, Expr::reg(2, 32), Expr::constant(255)),
+            &Expr::bin(BinOp::And, Expr::reg(2, 32), Expr::number(255)),
             Some(old.clone()),
         )
         .unwrap();

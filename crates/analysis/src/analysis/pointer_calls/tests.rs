@@ -97,9 +97,9 @@ fn call(named: Convention, code: &[&[u8]]) -> (Convention, Option<Vec<Expr>>, u6
             at: None,
             kind: StmtKind::Assign { dest, value },
         } if dest.index == vlk_arch::arch::stack_pointer(Isa::I386) => {
-            match super::unmasked(value) {
+            match super::low_word(value) {
                 Expr::Bin { rhs, .. } => match rhs.as_ref() {
-                    Expr::Const(bytes) => *bytes,
+                    Expr::Const(bytes, _) => *bytes,
                     other => panic!("{other:?}"),
                 },
                 other => panic!("{other:?}"),
@@ -242,15 +242,12 @@ fn a_method_of_a_library_interface_takes_what_its_header_declares() {
     assert_eq!(methods(&lifted, &types), 1);
     // After a branch too.
     let mut branching = lifted.clone();
-    let skipped = Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: vlk_ir::ir::Cond::Eq,
-            lhs: Expr::reg(1, 32),
-            rhs: Expr::Const(0),
-            target: function.addr,
-        },
-    };
+    let skipped = Stmt::brif(
+        vlk_ir::ir::Cond::Eq,
+        Expr::reg(1, 32),
+        Expr::number(0),
+        function.addr,
+    );
     branching.blocks.insert(
         0,
         vlk_ir::ir::Block {

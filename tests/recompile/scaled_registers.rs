@@ -67,7 +67,7 @@ fn scaled_register_sums_preserve_wrapping_and_comparison_widths() {
     .collect();
     for width in [8, 16, 32, 64] {
         let input = Expr::reg(7, width);
-        let scale = |factor| Expr::bin(BinOp::Mul, input.clone(), Expr::Const(factor));
+        let scale = |factor| Expr::bin(BinOp::Mul, input.clone(), Expr::number(factor));
         for (case, value) in [
             ("sum", Expr::bin(BinOp::Add, input.clone(), scale(2))),
             ("reversed", Expr::bin(BinOp::Add, scale(2), input.clone())),
@@ -77,25 +77,25 @@ fn scaled_register_sums_preserve_wrapping_and_comparison_widths() {
                 "zero",
                 Expr::bin(BinOp::Add, scale(u64::MAX), input.clone()),
             ),
-            ("nested", Expr::bin(BinOp::Mul, scale(3), Expr::Const(8))),
+            ("nested", Expr::bin(BinOp::Mul, scale(3), Expr::number(8))),
             (
                 "shift",
                 Expr::bin(
                     BinOp::Add,
                     input.clone(),
-                    Expr::bin(BinOp::Shl, input.clone(), Expr::Const(65)),
+                    Expr::bin(BinOp::Shl, input.clone(), Expr::number(65)),
                 ),
             ),
         ] {
             for compare in [false, true] {
                 let result = if compare {
-                    Expr::Select {
-                        cond: Cond::Lt,
-                        lhs: Box::new(value.clone()),
-                        rhs: Box::new(Expr::Const(0)),
-                        then: Box::new(Expr::Const(1)),
-                        els: Box::new(Expr::Const(0)),
-                    }
+                    Expr::choice(
+                        Cond::Lt,
+                        value.clone(),
+                        Expr::number(0),
+                        Expr::number(1),
+                        Expr::number(0),
+                    )
                 } else {
                     value.clone()
                 };
@@ -147,7 +147,7 @@ fn scaled_register_sums_keep_distinct_values_and_memory_reads() {
         let original = Expr::bin(
             BinOp::Add,
             left,
-            Expr::bin(BinOp::Mul, right, Expr::Const(2)),
+            Expr::bin(BinOp::Mul, right, Expr::number(2)),
         );
         let mut ir = synthetic_ir(
             "distinct_scales",
@@ -172,7 +172,7 @@ fn scaled_register_sums_keep_distinct_values_and_memory_reads() {
 #[test]
 fn spilled_absolute_offsets_use_integer_arithmetic_through_zero() {
     use vlk::ir::{RegRef, VARIABLE_BASE};
-    let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const((-8i64) as u64));
+    let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number((-8i64) as u64));
     let load = Expr::Load {
         addr: Box::new(slot.clone()),
         width: 8,
@@ -186,8 +186,8 @@ fn spilled_absolute_offsets_use_integer_arithmetic_through_zero() {
             load.clone()
         };
         let mut body = vec![Stmt::store(
-            Expr::bin(BinOp::Add, Expr::Const(REGION), offset.clone()),
-            Expr::Const(19),
+            Expr::bin(BinOp::Add, Expr::number(REGION), offset.clone()),
+            Expr::number(19),
             1,
         )];
         if spilled_register {
@@ -197,34 +197,31 @@ fn spilled_absolute_offsets_use_integer_arithmetic_through_zero() {
                     index: VARIABLE_BASE,
                     width: 64,
                 },
-                Expr::bin(BinOp::Add, load.clone(), Expr::Const(1)),
+                Expr::bin(BinOp::Add, load.clone(), Expr::number(1)),
             ));
         } else {
             body.push(Stmt::store(
                 slot.clone(),
-                Expr::bin(BinOp::Sub, load.clone(), Expr::Const(1)),
+                Expr::bin(BinOp::Sub, load.clone(), Expr::number(1)),
                 8,
             ));
         }
-        body.push(Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: if spilled_register { Cond::Cc } else { Cond::Hi },
-                lhs: offset,
-                rhs: Expr::Const(if spilled_register { 4 } else { 0 }),
-                target: 0x10,
-            },
-        });
+        body.push(Stmt::brif(
+            if spilled_register { Cond::Cc } else { Cond::Hi },
+            offset,
+            Expr::number(if spilled_register { 4 } else { 0 }),
+            0x10,
+        ));
         let initial = if spilled_register {
             Stmt::assign(
                 RegRef {
                     index: VARIABLE_BASE,
                     width: 64,
                 },
-                Expr::Const(0),
+                Expr::number(0),
             )
         } else {
-            Stmt::store(slot.clone(), Expr::Const(7), 8)
+            Stmt::store(slot.clone(), Expr::number(7), 8)
         };
         let mut ir = synthetic_ir(
             &format!("spilled_absolute_offset_{spilled_register}"),
@@ -238,7 +235,7 @@ fn spilled_absolute_offsets_use_integer_arithmetic_through_zero() {
         });
         ir.blocks.push(Block {
             start: 0x20,
-            stmts: vec![Stmt::ret(Expr::Const(7))],
+            stmts: vec![Stmt::ret(Expr::number(7))],
         });
         candidates.push(printed_candidate(ir, vec![vec![]]));
     }
@@ -253,7 +250,7 @@ fn spilled_absolute_offsets_use_integer_arithmetic_through_zero() {
 #[test]
 fn nonzero_offsets_stay_integer_through_distinct_spill_registers() {
     use vlk::ir::{RegRef, VARIABLE_BASE};
-    let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const((-8i64) as u64));
+    let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number((-8i64) as u64));
     let loaded = VARIABLE_BASE + 1;
     let mut ir = synthetic_ir(
         "nonzero_spill_offsets",
@@ -265,7 +262,7 @@ fn nonzero_offsets_stay_integer_through_distinct_spill_registers() {
                     index: VARIABLE_BASE,
                     width: 64,
                 },
-                Expr::Const(3),
+                Expr::number(3),
             ),
             Stmt::branch(16),
         ],
@@ -286,8 +283,8 @@ fn nonzero_offsets_stay_integer_through_distinct_spill_registers() {
                 },
             ),
             Stmt::store(
-                Expr::bin(BinOp::Add, Expr::Const(REGION), Expr::reg(loaded, 64)),
-                Expr::Const(19),
+                Expr::bin(BinOp::Add, Expr::number(REGION), Expr::reg(loaded, 64)),
+                Expr::number(19),
                 1,
             ),
             Stmt::assign(
@@ -295,22 +292,14 @@ fn nonzero_offsets_stay_integer_through_distinct_spill_registers() {
                     index: VARIABLE_BASE,
                     width: 64,
                 },
-                Expr::bin(BinOp::Sub, Expr::reg(loaded, 64), Expr::Const(1)),
+                Expr::bin(BinOp::Sub, Expr::reg(loaded, 64), Expr::number(1)),
             ),
-            Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: Cond::Ne,
-                    lhs: Expr::reg(loaded, 64),
-                    rhs: Expr::Const(0),
-                    target: 16,
-                },
-            },
+            Stmt::brif(Cond::Ne, Expr::reg(loaded, 64), Expr::number(0), 16),
         ],
     });
     ir.blocks.push(Block {
         start: 32,
-        stmts: vec![Stmt::ret(Expr::Const(7))],
+        stmts: vec![Stmt::ret(Expr::number(7))],
     });
     check_candidates(
         "nonzero-spill-offsets",

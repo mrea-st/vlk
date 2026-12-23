@@ -13,7 +13,7 @@ fn op(op: BinOp, a: Expr, b: Expr) -> Expr {
 }
 
 fn constant(value: u64) -> Expr {
-    Expr::Const(value)
+    Expr::number(value)
 }
 
 fn sign_extend(value: Expr) -> Expr {
@@ -24,13 +24,13 @@ fn sign_extend(value: Expr) -> Expr {
 }
 
 fn select(negative: Expr, compare: u16, width: u8) -> Expr {
-    Expr::Select {
-        cond: Cond::Ge,
-        lhs: Box::new(reg(compare, width)),
-        rhs: Box::new(constant(0)),
-        then: Box::new(reg(7, width)),
-        els: Box::new(negative),
-    }
+    Expr::choice(
+        Cond::Ge,
+        reg(compare, width),
+        constant(0),
+        reg(7, width),
+        negative,
+    )
 }
 
 fn power(delta: u64, shift: u64, compare: u16, width: u8, remainder: bool) -> Vec<Stmt> {
@@ -274,13 +274,13 @@ fn widened_cases(cases: &mut Vec<Case>) {
         assign(
             43,
             32,
-            Expr::Select {
-                cond: Cond::Lt,
-                lhs: Box::new(op(BinOp::Sub, constant(0), reg(7, 32))),
-                rhs: Box::new(constant(0)),
-                then: Box::new(reg(41, 32)),
-                els: Box::new(op(BinOp::Sub, constant(0), reg(42, 32))),
-            },
+            Expr::choice(
+                Cond::Lt,
+                op(BinOp::Sub, constant(0), reg(7, 32)),
+                constant(0),
+                reg(41, 32),
+                op(BinOp::Sub, constant(0), reg(42, 32)),
+            ),
         ),
     ];
     cases.push(Case {
@@ -434,13 +434,7 @@ fn mixed_width_cases(cases: &mut Vec<Case>) {
     mixed_width[1] = assign(
         41,
         32,
-        Expr::Select {
-            cond: Cond::Ge,
-            lhs: Box::new(reg(7, 32)),
-            rhs: Box::new(constant(0)),
-            then: Box::new(reg(7, 64)),
-            els: Box::new(reg(40, 32)),
-        },
+        Expr::choice(Cond::Ge, reg(7, 32), constant(0), reg(7, 64), reg(40, 32)),
     );
     mixed_width[3] = assign(43, 32, op(BinOp::Sub, reg(7, 64), reg(42, 32)));
     cases.push(Case {
@@ -837,12 +831,14 @@ fn printed_signed_remainder_skips_an_unresolved_select_arm() {
 
 fn check_signed_select_search(remainder: bool) {
     let assign = |index, value| Stmt::assign(vlk::ir::RegRef { index, width: 64 }, value);
-    let select = |adjusted| Expr::Select {
-        cond: Cond::Ge,
-        lhs: Box::new(Expr::reg(7, 64)),
-        rhs: Box::new(Expr::Const(0)),
-        then: Box::new(Expr::reg(7, 64)),
-        els: Box::new(Expr::reg(adjusted, 64)),
+    let select = |adjusted| {
+        Expr::choice(
+            Cond::Ge,
+            Expr::reg(7, 64),
+            Expr::number(0),
+            Expr::reg(7, 64),
+            Expr::reg(adjusted, 64),
+        )
     };
     let name = if remainder {
         "remainder_after_unresolved_arm"
@@ -858,7 +854,7 @@ fn check_signed_select_search(remainder: bool) {
                 assign(40, select(6)),
                 assign(
                     41,
-                    Expr::bin(BinOp::And, Expr::reg(40, 64), Expr::Const(!7)),
+                    Expr::bin(BinOp::And, Expr::reg(40, 64), Expr::number(!7)),
                 ),
                 assign(
                     42,
@@ -868,18 +864,18 @@ fn check_signed_select_search(remainder: bool) {
         } else {
             vec![assign(
                 42,
-                Expr::bin(BinOp::Sar, Expr::reg(6, 64), Expr::Const(1)),
+                Expr::bin(BinOp::Sar, Expr::reg(6, 64), Expr::number(1)),
             )]
         };
         stmts.extend([
-            assign(43, Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(7))),
+            assign(43, Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(7))),
             assign(44, select(43)),
         ]);
         if remainder {
             stmts.extend([
                 assign(
                     45,
-                    Expr::bin(BinOp::And, Expr::reg(44, 64), Expr::Const(!7)),
+                    Expr::bin(BinOp::And, Expr::reg(44, 64), Expr::number(!7)),
                 ),
                 assign(
                     46,
@@ -889,7 +885,7 @@ fn check_signed_select_search(remainder: bool) {
         } else {
             stmts.push(assign(
                 46,
-                Expr::bin(BinOp::Sar, Expr::reg(44, 64), Expr::Const(3)),
+                Expr::bin(BinOp::Sar, Expr::reg(44, 64), Expr::number(3)),
             ));
         }
         stmts.push(Stmt::ret(if blocked {

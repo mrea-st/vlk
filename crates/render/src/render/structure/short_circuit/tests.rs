@@ -16,7 +16,7 @@ fn reg(position: usize) -> Expr {
 
 fn load(address: u64) -> Expr {
     Expr::Load {
-        addr: Box::new(Expr::Const(address)),
+        addr: Box::new(Expr::number(address)),
         width: 8,
         signed: false,
     }
@@ -24,6 +24,7 @@ fn load(address: u64) -> Expr {
 
 fn condition(cond: Cond, lhs: Expr, rhs: Expr, then: Vec<Node>, els: Vec<Node>) -> Node {
     Node::If {
+        width: vlk_ir::ir::semantics::comparison_width(&lhs, &rhs),
         cond,
         lhs,
         rhs,
@@ -35,9 +36,9 @@ fn condition(cond: Cond, lhs: Expr, rhs: Expr, then: Vec<Node>, els: Vec<Node>) 
 
 fn guard(position: usize, selected: bool, body: Vec<Node>) -> Node {
     if selected {
-        condition(Cond::Ne, reg(position), Expr::Const(0), body, Vec::new())
+        condition(Cond::Ne, reg(position), Expr::number(0), body, Vec::new())
     } else {
-        condition(Cond::Ne, reg(position), Expr::Const(0), Vec::new(), body)
+        condition(Cond::Ne, reg(position), Expr::number(0), Vec::new(), body)
     }
 }
 
@@ -47,8 +48,8 @@ fn ret(value: Expr) -> Node {
 
 fn increment(amount: u64) -> Node {
     Node::Stmt(Stmt::store(
-        Expr::Const(COUNTER),
-        Expr::bin(BinOp::Add, load(COUNTER), Expr::Const(amount)),
+        Expr::number(COUNTER),
+        Expr::bin(BinOp::Add, load(COUNTER), Expr::number(amount)),
         8,
     ))
 }
@@ -187,15 +188,7 @@ fn assert_condition_read_order(nodes: &[Node], expected: &[u16]) {
 
 #[test]
 fn exception_entries_prevent_absorbing_a_landing_pad() {
-    let branch = |position| Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: Cond::Eq,
-            lhs: reg(position),
-            rhs: Expr::Const(0),
-            target: 0x30,
-        },
-    };
+    let branch = |position| Stmt::brif(Cond::Eq, reg(position), Expr::number(0), 0x30);
     let Node::Stmt(call) = call(0x5000) else {
         unreachable!()
     };
@@ -211,11 +204,11 @@ fn exception_entries_prevent_absorbing_a_landing_pad() {
         },
         Block {
             start: 0x20,
-            stmts: vec![Stmt::ret(Expr::Const(1))],
+            stmts: vec![Stmt::ret(Expr::number(1))],
         },
         Block {
             start: 0x30,
-            stmts: vec![Stmt::ret(Expr::Const(0))],
+            stmts: vec![Stmt::ret(Expr::number(0))],
         },
     ];
     assert!(super::short_circuited(&ir).is_some());
@@ -229,31 +222,15 @@ fn an_external_target_does_not_hide_a_joinable_fallthrough() {
     ir.blocks = vec![
         Block {
             start: 0,
-            stmts: vec![Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: Cond::Eq,
-                    lhs: reg(0),
-                    rhs: Expr::Const(0),
-                    target: 0x1000,
-                },
-            }],
+            stmts: vec![Stmt::brif(Cond::Eq, reg(0), Expr::number(0), 0x1000)],
         },
         Block {
             start: 0x10,
-            stmts: vec![Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: Cond::Eq,
-                    lhs: reg(1),
-                    rhs: Expr::Const(0),
-                    target: 0x1000,
-                },
-            }],
+            stmts: vec![Stmt::brif(Cond::Eq, reg(1), Expr::number(0), 0x1000)],
         },
         Block {
             start: 0x20,
-            stmts: vec![Stmt::ret(Expr::Const(1))],
+            stmts: vec![Stmt::ret(Expr::number(1))],
         },
     ];
     let after = super::short_circuited(&ir).unwrap();
@@ -307,15 +284,7 @@ fn hand_written_cfg_and_both_lowered_node_versions_agree() {
     ];
     let after = compare(&nodes, &rows());
     let mut original = template();
-    let branch = |position| Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: Cond::Eq,
-            lhs: reg(position),
-            rhs: Expr::Const(0),
-            target: 0x30,
-        },
-    };
+    let branch = |position| Stmt::brif(Cond::Eq, reg(position), Expr::number(0), 0x30);
     let stmts = body
         .into_iter()
         .map(|node| {
@@ -354,14 +323,14 @@ fn adjacent_identical_terminals_join_without_reordering() {
     for first in [false, true] {
         for second in [false, true] {
             for terminal in [
-                ret(Expr::Const(7)),
+                ret(Expr::number(7)),
                 ret(load(DATA)),
                 Node::Stmt(Stmt::trap()),
             ] {
                 let nodes = vec![
                     guard(0, first, vec![terminal.clone()]),
                     guard(1, second, vec![terminal]),
-                    ret(Expr::Const(0)),
+                    ret(Expr::number(0)),
                 ];
                 let after = compare(&nodes, &rows);
                 assert_eq!(count_ifs(&after), 1);
@@ -382,7 +351,7 @@ fn identical_terminal_setup_runs_once_after_short_circuit_tests() {
             let nodes = vec![
                 guard(0, first, body.clone()),
                 guard(1, second, body),
-                ret(Expr::Const(0)),
+                ret(Expr::number(0)),
             ];
             let after = compare(&nodes, &rows());
             assert_eq!(count_ifs(&after), 1);
@@ -391,16 +360,16 @@ fn identical_terminal_setup_runs_once_after_short_circuit_tests() {
     }
     for different in [true, false] {
         let nodes = vec![
-            guard(0, true, vec![increment(1), ret(Expr::Const(19))]),
+            guard(0, true, vec![increment(1), ret(Expr::number(19))]),
             guard(
                 1,
                 true,
                 vec![
                     increment(if different { 2 } else { 1 }),
-                    ret(Expr::Const(20)),
+                    ret(Expr::number(20)),
                 ],
             ),
-            ret(Expr::Const(0)),
+            ret(Expr::number(0)),
         ];
         let after = compare(&nodes, &rows());
         assert_eq!(count_ifs(&after), 2);
@@ -409,17 +378,17 @@ fn identical_terminal_setup_runs_once_after_short_circuit_tests() {
 
 #[test]
 fn common_return_division_stays_in_the_selected_terminal() {
-    let returned = Expr::bin(BinOp::DivU, Expr::Const(200), reg(2));
+    let returned = Expr::bin(BinOp::DivU, Expr::number(200), reg(2));
     let nodes = vec![
         guard(0, true, vec![ret(returned.clone())]),
         condition(
             Cond::Hi,
-            Expr::bin(BinOp::DivU, Expr::Const(100), reg(1)),
-            Expr::Const(10),
+            Expr::bin(BinOp::DivU, Expr::number(100), reg(1)),
+            Expr::number(10),
             vec![ret(returned.clone())],
             Vec::new(),
         ),
-        ret(Expr::Const(0)),
+        ret(Expr::number(0)),
     ];
     let inputs = [
         [0, 20, 0, 0, 0, 0],
@@ -461,11 +430,11 @@ fn common_return_division_stays_in_the_selected_terminal() {
 
 #[test]
 fn skipped_second_comparison_does_not_divide_by_zero() {
-    let divided = Expr::bin(BinOp::DivU, Expr::Const(100), reg(0));
+    let divided = Expr::bin(BinOp::DivU, Expr::number(100), reg(0));
     let inner = condition(
         Cond::Hi,
         divided.clone(),
-        Expr::Const(10),
+        Expr::number(10),
         vec![increment(1)],
         Vec::new(),
     );
@@ -481,15 +450,15 @@ fn skipped_second_comparison_does_not_divide_by_zero() {
         );
     }
     let or = vec![
-        guard(0, false, vec![ret(Expr::Const(7))]),
+        guard(0, false, vec![ret(Expr::number(7))]),
         condition(
             Cond::Hi,
             divided.clone(),
-            Expr::Const(10),
-            vec![ret(Expr::Const(7))],
+            Expr::number(10),
+            vec![ret(Expr::number(7))],
             Vec::new(),
         ),
-        ret(Expr::Const(0)),
+        ret(Expr::number(0)),
     ];
     let after = compare(&or, &rows);
     assert_eq!(count_ifs(&after), 1);
@@ -575,9 +544,9 @@ fn intervening_statements_and_entry_labels_block_the_local_fold() {
                 index: REGISTERS[2],
                 width: 64,
             },
-            Expr::Const(9),
+            Expr::number(9),
         )),
-        Node::Stmt(Stmt::store(Expr::Const(DATA), reg(0), 8)),
+        Node::Stmt(Stmt::store(Expr::number(DATA), reg(0), 8)),
         call(0x6000),
         Node::Label(0x7000),
     ];
@@ -620,11 +589,11 @@ fn separate_effects_nonempty_else_and_different_terminals_stay_distinct() {
             condition(
                 Cond::Ne,
                 reg(0),
-                Expr::Const(0),
+                Expr::number(0),
                 vec![condition(
                     Cond::Ne,
                     reg(1),
-                    Expr::Const(0),
+                    Expr::number(0),
                     vec![increment(1)],
                     vec![increment(2)],
                 )],
@@ -633,14 +602,14 @@ fn separate_effects_nonempty_else_and_different_terminals_stay_distinct() {
             ret(load(COUNTER)),
         ],
         vec![
-            guard(0, true, vec![ret(Expr::Const(1))]),
-            guard(1, true, vec![ret(Expr::Const(2))]),
-            ret(Expr::Const(0)),
+            guard(0, true, vec![ret(Expr::number(1))]),
+            guard(1, true, vec![ret(Expr::number(2))]),
+            ret(Expr::number(0)),
         ],
         vec![
-            guard(0, true, vec![increment(1), ret(Expr::Const(7))]),
-            guard(1, true, vec![increment(2), ret(Expr::Const(7))]),
-            ret(Expr::Const(0)),
+            guard(0, true, vec![increment(1), ret(Expr::number(7))]),
+            guard(1, true, vec![increment(2), ret(Expr::number(7))]),
+            ret(Expr::number(0)),
         ],
     ] {
         let after = compare(&nodes, &rows());
@@ -650,11 +619,11 @@ fn separate_effects_nonempty_else_and_different_terminals_stay_distinct() {
 
 #[test]
 fn composed_and_or_shapes_keep_their_distinct_truth_tables() {
-    let selected = || vec![ret(Expr::Const(7))];
+    let selected = || vec![ret(Expr::number(7))];
     let left = vec![
         guard(0, true, vec![guard(1, true, selected())]),
         guard(2, true, selected()),
-        ret(Expr::Const(0)),
+        ret(Expr::number(0)),
     ];
     let right = vec![
         guard(
@@ -662,7 +631,7 @@ fn composed_and_or_shapes_keep_their_distinct_truth_tables() {
             true,
             vec![guard(1, true, selected()), guard(2, true, selected())],
         ),
-        ret(Expr::Const(0)),
+        ret(Expr::number(0)),
     ];
     let rows: Vec<_> = (0..8)
         .map(|bits| [bits & 1, bits >> 1 & 1, bits >> 2 & 1, 0, 0, 0])
@@ -694,20 +663,21 @@ fn loop_continue_and_switch_break_keep_their_enclosing_targets() {
                 index: REGISTERS[3],
                 width: 64,
             },
-            Expr::Const(0),
+            Expr::number(0),
         )),
         Node::While {
+            width: vlk_ir::ir::semantics::comparison_width(&reg(3), &Expr::number(3)),
             prefix: Vec::new(),
             cond: Cond::Cc,
             lhs: reg(3),
-            rhs: Expr::Const(3),
+            rhs: Expr::number(3),
             body: vec![
                 Node::Stmt(Stmt::assign(
                     RegRef {
                         index: REGISTERS[3],
                         width: 64,
                     },
-                    Expr::bin(BinOp::Add, reg(3), Expr::Const(1)),
+                    Expr::bin(BinOp::Add, reg(3), Expr::number(1)),
                 )),
                 guard(0, true, vec![Node::Continue { at: None }]),
                 guard(1, true, vec![Node::Continue { at: None }]),
@@ -723,6 +693,7 @@ fn loop_continue_and_switch_break_keep_their_enclosing_targets() {
     for selector in [0, 1, 2] {
         let nodes = vec![
             Node::Switch {
+                width: 64,
                 index: reg(2),
                 arms: vec![(
                     vec![0],
@@ -776,9 +747,9 @@ fn negated_float_truth_preserves_nan_and_infinity() {
     for selected_true in [false, true] {
         let body = vec![guard(2, true, vec![increment(1)])];
         let first = if selected_true {
-            condition(Cond::Eq, less.clone(), Expr::Const(0), body, Vec::new())
+            condition(Cond::Eq, less.clone(), Expr::number(0), body, Vec::new())
         } else {
-            condition(Cond::Ne, less.clone(), Expr::Const(0), Vec::new(), body)
+            condition(Cond::Ne, less.clone(), Expr::number(0), Vec::new(), body)
         };
         let nodes = vec![first, ret(load(COUNTER))];
         let after = compare(&nodes, &inputs);
@@ -803,23 +774,23 @@ fn false_selected_unordered_comparison_skips_the_faulting_or_arm() {
         op: Operation::FloatLess(Precision::Double),
         args: vec![reg(0), reg(1)],
     };
-    let divided = Expr::bin(BinOp::DivU, Expr::Const(100), reg(3));
+    let divided = Expr::bin(BinOp::DivU, Expr::number(100), reg(3));
     let nodes = vec![
         condition(
             Cond::Ne,
             less,
-            Expr::Const(0),
+            Expr::number(0),
             Vec::new(),
-            vec![ret(Expr::Const(7))],
+            vec![ret(Expr::number(7))],
         ),
         condition(
             Cond::Hi,
             divided,
-            Expr::Const(10),
-            vec![ret(Expr::Const(7))],
+            Expr::number(10),
+            vec![ret(Expr::number(7))],
             Vec::new(),
         ),
-        ret(Expr::Const(0)),
+        ret(Expr::number(0)),
     ];
     let rows = [
         [0x7ff8_0000_0000_0042, 1.0_f64.to_bits(), 0, 0, 0, 0],

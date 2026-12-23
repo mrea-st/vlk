@@ -41,11 +41,7 @@ pub const CONDITIONS: [Cond; 14] = [
 
 /// Constructs a binary expression without simplifying its operands or operation.
 pub fn raw_bin(op: BinOp, lhs: Expr, rhs: Expr) -> Expr {
-    Expr::Bin {
-        op,
-        lhs: Box::new(lhs),
-        rhs: Box::new(rhs),
-    }
+    Expr::unfolded(op, lhs, rhs)
 }
 
 pub fn constant(value: u64) -> String {
@@ -411,7 +407,7 @@ pub fn memory_value_resolved(
             let address = binary("bvadd", addr, &constant(u64::from(byte)));
             let address = wrapped(&address, pointer_bits);
             let held = match addr_expr {
-                Expr::Const(at) => held(
+                Expr::Const(at, _) => held(
                     at.wrapping_add(u64::from(byte)) & vlk_ir::ir::semantics::mask(pointer_bits),
                 ),
                 _ => None,
@@ -451,7 +447,7 @@ pub fn memory_value_read(
     }
     let mut defined = Vec::new();
     let term = match expr {
-        Expr::Const(n) => constant(*n),
+        Expr::Const(n, _) => constant(*n),
         Expr::Reg { index, width } => low(
             &registers
                 .get(index)
@@ -481,13 +477,33 @@ pub fn memory_value_read(
             defined.push(inner.defined);
             signed(&inner.term, u32::from(*width) * 8)
         }
-        Expr::Bin { op, lhs, rhs } => {
+        Expr::Bin {
+            op,
+            width,
+            lhs,
+            rhs,
+            ..
+        } => {
             let a = memory_value_read(lhs, registers, read, resolved);
             let b = memory_value_read(rhs, registers, read, resolved);
             defined.extend([a.defined, b.defined]);
-            let bits = vlk_ir::ir::semantics::operand_width(lhs, rhs);
-            let (a, b) = (a.term, b.term);
-            match op {
+            let bits = u32::from(*width);
+            // An operation without a sign asks for its operands with zeros above their
+            // low bits only where those decide its own.
+            let (mut a, mut b) = (a.term, b.term);
+            if bits < 64
+                && matches!(
+                    op,
+                    BinOp::Shr | BinOp::DivU | BinOp::ModU | BinOp::MulHigh | BinOp::MulHighS
+                )
+            {
+                (a, b) = if *op == BinOp::MulHighS {
+                    (signed(&a, bits), signed(&b, bits))
+                } else {
+                    (low(&a, bits), low(&b, bits))
+                };
+            }
+            let whole = match op {
                 BinOp::Add => binary("bvadd", &a, &b),
                 BinOp::Sub => binary("bvsub", &a, &b),
                 BinOp::Mul => binary("bvmul", &a, &b),
@@ -498,14 +514,15 @@ pub fn memory_value_read(
                         "sign_extend"
                     };
                     format!(
-                        "((_ extract 127 64) (bvmul ((_ {extension} 64) {a}) ((_ {extension} 64) {b})))"
+                        "((_ extract {} {bits}) (bvmul ((_ {extension} 64) {a}) ((_ {extension} 64) {b})))",
+                        bits + 63
                     )
                 }
                 BinOp::And => binary("bvand", &a, &b),
                 BinOp::Or => binary("bvor", &a, &b),
                 BinOp::Xor => binary("bvxor", &a, &b),
                 BinOp::Shl => match rhs.as_ref() {
-                    Expr::Const(count) => binary("bvmul", &a, &constant(1u64 << (count & 63))),
+                    Expr::Const(count, _) => binary("bvmul", &a, &constant(1u64 << (count & 63))),
                     _ => binary("bvshl", &a, &low(&b, 6)),
                 },
                 BinOp::Shr => binary("bvlshr", &a, &low(&b, 6)),
@@ -539,23 +556,25 @@ pub fn memory_value_read(
                         bits,
                     )
                 }
+            };
+            if bits < 64 && !matches!(op, BinOp::Sar | BinOp::DivS | BinOp::ModS) {
+                low(&whole, bits)
+            } else {
+                whole
             }
         }
         Expr::Select {
             cond,
+            width,
             lhs,
             rhs,
             then,
             els,
+            ..
         } => {
             let a = memory_value_read(lhs, registers, read, resolved);
             let b = memory_value_read(rhs, registers, read, resolved);
-            let test = condition(
-                *cond,
-                &a.term,
-                &b.term,
-                vlk_ir::ir::semantics::operand_width(lhs, rhs),
-            );
+            let test = condition(*cond, &a.term, &b.term, u32::from(*width));
             let then = memory_value_read(then, registers, read, resolved);
             let els = memory_value_read(els, registers, read, resolved);
             defined.extend([

@@ -236,7 +236,7 @@ fn constant_reads<'b>(
 ) -> BTreeMap<u64, u8> {
     fn visit(expr: &Expr, reads: &mut BTreeMap<u64, u8>) {
         if let Expr::Load { addr, width, .. } = expr
-            && let Expr::Const(address) = addr.as_ref()
+            && let Expr::Const(address, _) = addr.as_ref()
             && let Some(bytes) = constant_bytes(*address, *width)
         {
             reads.extend((*address..).zip(bytes));
@@ -651,7 +651,7 @@ fn narrowed(
 /// Whether `expr` divides by a value not known to be other than zero.
 fn may_divide_by_zero(expr: &Expr) -> bool {
     matches!(expr, Expr::Bin { op: BinOp::DivS | BinOp::DivU | BinOp::ModS | BinOp::ModU, rhs, .. }
-        if !matches!(rhs.as_ref(), Expr::Const(divisor) if *divisor != 0))
+        if !matches!(rhs.as_ref(), Expr::Const(divisor, _) if *divisor != 0))
         || vlk_ir::ir::visit::children(expr)
             .into_iter()
             .any(may_divide_by_zero)
@@ -1057,33 +1057,39 @@ fn guard_divisions(expr: &mut Expr, zero: ZeroDivisor) {
     for child in vlk_ir::ir::visit::children_mut(expr) {
         guard_divisions(child, zero);
     }
-    let Expr::Bin { op, lhs, rhs } = expr else {
+    let Expr::Bin {
+        op,
+        width,
+        lhs,
+        rhs,
+        ..
+    } = expr
+    else {
         return;
     };
     if !matches!(op, BinOp::DivS | BinOp::DivU | BinOp::ModS | BinOp::ModU)
-        || matches!(rhs.as_ref(), Expr::Const(divisor) if *divisor != 0)
+        || matches!(rhs.as_ref(), Expr::Const(divisor, _) if *divisor != 0)
     {
         return;
     }
+    // An unsigned division stands whole whatever the width of its instruction, which
+    // its operands keep within.
+    let width = if op.reads_sign() {
+        *width
+    } else {
+        vlk_ir::ir::semantics::comparison_width(lhs, rhs)
+    };
     let quotient = matches!(op, BinOp::DivS | BinOp::DivU);
     let value = match zero {
         ZeroDivisor::Faults => return,
         ZeroDivisor::Undefined => Expr::apply(Operation::Undefined, Vec::new()),
-        ZeroDivisor::Zero | ZeroDivisor::AllOnes if !quotient => lhs.as_ref().clone(),
-        ZeroDivisor::Zero => Expr::Const(0),
-        ZeroDivisor::AllOnes => Expr::Const(vlk_ir::ir::semantics::mask(
-            vlk_ir::ir::semantics::operand_width(lhs, rhs),
-        )),
+        ZeroDivisor::Zero | ZeroDivisor::AllOnes if !quotient => lhs.as_ref().clone().low(width),
+        ZeroDivisor::Zero => Expr::number(0),
+        ZeroDivisor::AllOnes => Expr::number(vlk_ir::ir::semantics::mask(u32::from(width))),
     };
     let divisor = rhs.as_ref().clone();
-    let division = std::mem::replace(expr, Expr::Const(0));
-    *expr = Expr::Select {
-        cond: Cond::Eq,
-        lhs: Box::new(divisor),
-        rhs: Box::new(Expr::Const(0)),
-        then: Box::new(value),
-        els: Box::new(division),
-    };
+    let division = std::mem::replace(expr, Expr::number(0));
+    *expr = Expr::select(Cond::Eq, width, divisor, Expr::number(0), value, division);
 }
 
 /// What a statement does, with its expressions taken out: two statements of
@@ -1091,10 +1097,10 @@ fn guard_divisions(expr: &mut Expr, zero: ZeroDivisor) {
 fn shape(stmt: &Stmt) -> Stmt {
     let mut shaped = stmt.clone();
     for expr in shaped.operands_mut() {
-        *expr = Expr::Const(0);
+        *expr = Expr::number(0);
     }
-    if let StmtKind::Brif { cond, .. } = &mut shaped.kind {
-        *cond = Cond::Eq;
+    if let StmtKind::Brif { cond, width, .. } = &mut shaped.kind {
+        (*cond, *width) = (Cond::Eq, 64);
     }
     shaped.with_origin(None)
 }
@@ -1145,7 +1151,7 @@ fn pointer_bits(isa: vlk_base::target::Isa) -> u32 {
 /// truth of the condition it branches on.
 enum Effect<'s> {
     Bits(&'s Expr, u32),
-    Truth(Cond, &'s Expr, &'s Expr),
+    Truth((Cond, u8), &'s Expr, &'s Expr),
 }
 
 fn effects(stmt: &Stmt, pointer_bits: u32) -> Vec<Effect<'_>> {
@@ -1157,7 +1163,13 @@ fn effects(stmt: &Stmt, pointer_bits: u32) -> Vec<Effect<'_>> {
             Effect::Bits(addr, pointer_bits),
             Effect::Bits(value, u32::from(*width) * 8),
         ],
-        StmtKind::Brif { cond, lhs, rhs, .. } => vec![Effect::Truth(*cond, lhs, rhs)],
+        StmtKind::Brif {
+            cond,
+            width,
+            lhs,
+            rhs,
+            ..
+        } => vec![Effect::Truth((*cond, *width), lhs, rhs)],
         _ => stmt
             .operands()
             .into_iter()
@@ -1714,7 +1726,7 @@ impl Block {
             | StmtKind::BrIndirect { .. }
             | StmtKind::Switch { .. }
             | StmtKind::Ret { .. }
-            | StmtKind::Trap
+            | StmtKind::Trap(_)
             | StmtKind::ExceptionReturn => {
                 self.lost = Some("a statement after the end of its block")
             }
@@ -1824,10 +1836,10 @@ impl Block {
         }
     }
 
-    fn truth(&mut self, cond: Cond, lhs: &Expr, rhs: &Expr) -> Value {
+    fn truth(&mut self, (cond, width): (Cond, u8), lhs: &Expr, rhs: &Expr) -> Value {
         let a = self.read(lhs);
         let b = self.read(rhs);
-        let bits = vlk_ir::ir::semantics::operand_width(lhs, rhs);
+        let bits = u32::from(width);
         Value {
             term: condition(cond, &a.term, &b.term, bits),
             defined: format!("(and {} {})", a.defined, b.defined),

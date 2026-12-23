@@ -3,7 +3,6 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use vlk_ir::ir::semantics::operand_width;
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Operation, StmtKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,7 +113,7 @@ fn saved_casts(ir: &FunctionIr, held: &FxHashMap<u16, u32>) -> FxHashMap<(u16, u
                     rhs,
                     ..
                 } => match rhs.as_ref() {
-                    Expr::Const(mask @ (0xff | 0xffff | 0xffff_ffff)) => {
+                    Expr::Const(mask @ (0xff | 0xffff | 0xffff_ffff), _) => {
                         Some(64 - mask.leading_zeros())
                     }
                     _ => None,
@@ -195,8 +194,12 @@ pub(crate) fn read_bits(
                 reads.read_expression(addr, 64);
                 reads.read_expression(value, u32::from(*width) * 8);
             }
-            StmtKind::Brif { lhs, rhs, .. } => reads.compared(lhs, rhs),
-            StmtKind::Switch { index, .. } => reads.compared(index, &Expr::Const(0)),
+            StmtKind::Brif {
+                width, lhs, rhs, ..
+            } => reads.compared(u32::from(*width), lhs, rhs),
+            StmtKind::Switch { width, index, .. } => {
+                reads.compared(u32::from(*width), index, &Expr::number(0))
+            }
             StmtKind::Ret { value, .. } => match value {
                 Expr::Apply {
                     op: Operation::Results,
@@ -242,7 +245,8 @@ impl Reads<'_> {
                     op: BinOp::And | BinOp::Shr,
                     lhs,
                     rhs,
-                } if matches!(rhs.as_ref(), Expr::Const(_)) => register(lhs),
+                    ..
+                } if matches!(rhs.as_ref(), Expr::Const(..)) => register(lhs),
                 _ => None,
             }
         }
@@ -250,7 +254,7 @@ impl Reads<'_> {
             return;
         };
         let narrow_other = match other {
-            None | Some(Expr::Const(_)) => true,
+            None | Some(Expr::Const(..)) => true,
             Some(Expr::Reg { index, .. }) => {
                 self.ints.contains(index) || self.narrow_params.contains(index)
             }
@@ -261,11 +265,10 @@ impl Reads<'_> {
         }
     }
 
-    /// The operands of a comparison at the wider of their widths. A narrow
+    /// The operands of a comparison at its width. A narrow
     /// variable compared whole with a narrow parameter, which may differ in
     /// sign, is compared through a cast.
-    fn compared(&mut self, lhs: &Expr, rhs: &Expr) {
-        let bits = operand_width(lhs, rhs);
+    fn compared(&mut self, bits: u32, lhs: &Expr, rhs: &Expr) {
         for (side, other) in [(lhs, rhs), (rhs, lhs)] {
             if matches!(other, Expr::Reg { index, .. } if self.narrow_params.contains(index)) {
                 self.widens(side, Some(other), bits);
@@ -279,17 +282,18 @@ impl Reads<'_> {
         let bits = bits.min(64);
         match expr {
             Expr::Reg { index, width } => self.note(*index, bits.min(u32::from(*width))),
-            Expr::Const(_) => {}
+            Expr::Const(..) => {}
             Expr::Load { addr, .. } => self.read_expression(addr, 64),
             Expr::SignExtend { value, width } => self.read_expression(value, u32::from(*width) * 8),
             Expr::Select {
+                width,
                 lhs,
                 rhs,
                 then,
                 els,
                 ..
             } => {
-                self.compared(lhs, rhs);
+                self.compared(u32::from(*width), lhs, rhs);
                 self.read_expression(then, bits);
                 self.read_expression(els, bits);
             }
@@ -311,9 +315,15 @@ impl Reads<'_> {
                     self.read_expression(arg, bits);
                 }
             }
-            Expr::Bin { op, lhs, rhs } => match op {
+            Expr::Bin {
+                op,
+                width,
+                lhs,
+                rhs,
+                ..
+            } => match op {
                 BinOp::And
-                    if let Expr::Const(mask) = rhs.as_ref()
+                    if let Expr::Const(mask, _) = rhs.as_ref()
                         && *mask != 0 =>
                 {
                     let kept = 64 - mask.leading_zeros();
@@ -330,11 +340,11 @@ impl Reads<'_> {
                     self.read_expression(lhs, 64);
                     self.read_expression(rhs, 64);
                 }
-                BinOp::Sub if matches!(lhs.as_ref(), Expr::Const(0)) => {
+                BinOp::Sub if matches!(lhs.as_ref(), Expr::Const(0, _)) => {
                     self.widens(rhs, None, bits);
                     self.read_expression(rhs, bits);
                 }
-                BinOp::Xor if matches!(rhs.as_ref(), Expr::Const(u64::MAX)) => {
+                BinOp::Xor if matches!(rhs.as_ref(), Expr::Const(u64::MAX, _)) => {
                     self.widens(lhs, None, bits);
                     self.read_expression(lhs, bits);
                 }
@@ -355,7 +365,9 @@ impl Reads<'_> {
                         self.widens(lhs, None, bits);
                     }
                     let kept = match rhs.as_ref() {
-                        Expr::Const(amount) if *amount < 64 => bits.saturating_sub(*amount as u32),
+                        Expr::Const(amount, _) if *amount < 64 => {
+                            bits.saturating_sub(*amount as u32)
+                        }
                         _ => bits,
                     };
                     self.read_expression(lhs, kept);
@@ -363,18 +375,18 @@ impl Reads<'_> {
                 }
                 BinOp::Shr => {
                     let needed = match rhs.as_ref() {
-                        Expr::Const(amount) => bits.saturating_add((*amount).min(64) as u32),
+                        Expr::Const(amount, _) => bits.saturating_add((*amount).min(64) as u32),
                         _ => 64,
                     };
                     self.read_expression(lhs, needed);
                     self.read_expression(rhs, 64);
                 }
                 BinOp::Sar => {
-                    self.read_expression(lhs, operand_width(lhs, rhs));
+                    self.read_expression(lhs, u32::from(*width));
                     self.read_expression(rhs, 64);
                 }
                 BinOp::DivS | BinOp::ModS => {
-                    let width = operand_width(lhs, rhs);
+                    let width = u32::from(*width);
                     self.read_expression(lhs, width);
                     self.read_expression(rhs, width);
                 }
@@ -397,7 +409,8 @@ impl Reads<'_> {
     }
 }
 
-pub fn narrow_registers(ir: &FunctionIr) -> rustc_hash::FxHashSet<u16> {
+/// The registers and variables that `ir` reads at no more than 32 bits.
+pub fn registers_read_narrow(ir: &FunctionIr) -> rustc_hash::FxHashSet<u16> {
     let mut wide: rustc_hash::FxHashSet<u16> = rustc_hash::FxHashSet::default();
     let mut seen: rustc_hash::FxHashSet<u16> = rustc_hash::FxHashSet::default();
     for block in &ir.blocks {
@@ -433,7 +446,8 @@ pub(crate) fn collect_register_read_widths(
             op: BinOp::And,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(mask) if *mask <= 0xffff_ffff)
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(mask, _) if *mask <= 0xffff_ffff)
             && let Expr::Reg { index, .. } = lhs.as_ref() =>
         {
             seen.insert(*index);

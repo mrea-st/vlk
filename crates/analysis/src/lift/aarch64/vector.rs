@@ -217,7 +217,7 @@ fn narrowing(opcode: a64::Opcode) -> Option<(Before, Narrowing, bool)> {
 pub(super) fn lift_vector(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
     let ops = ins.operands;
     if let Some((slot, bits, value)) = across(ins) {
-        lifter.write_simd(slot, bits, (value, Expr::constant(0)));
+        lifter.write_simd(slot, bits, (value, Expr::number(0)));
         return Some(());
     }
     let dest = vector(ops[0])?;
@@ -279,12 +279,12 @@ fn lane_by_lane(ins: &Instruction, dest: Vector) -> Option<Halves> {
             } else {
                 LaneOp::GreaterEqualSigned
             };
-            both(first()?, |x| lanewise(op, bits, Expr::constant(0), x))
+            both(first()?, |x| lanewise(op, bits, Expr::number(0), x))
         }
         // All ones where the lanes share a set bit.
         O::CMTST => by_halves(first()?, vector(ops[2])?.halves(), |x, y| {
             let shared = Expr::bin(BinOp::And, x, y);
-            complement(lanewise(LaneOp::Equal, bits, shared, Expr::constant(0)))
+            complement(lanewise(LaneOp::Equal, bits, shared, Expr::number(0)))
         }),
         O::MLA | O::MLS => {
             let product = by_halves(first()?, source_halves(ops[2])?, |x, y| {
@@ -340,7 +340,7 @@ fn lane_by_lane(ins: &Instruction, dest: Vector) -> Option<Halves> {
                     lane.checked_shr(count as u32).unwrap_or(0),
                 )
             };
-            let kept = Expr::constant(!replicated(inserted, bits));
+            let kept = Expr::number(!replicated(inserted, bits));
             by_halves(dest.halves(), first()?, |old, x| {
                 Expr::bin(
                     BinOp::Or,
@@ -392,7 +392,7 @@ fn halving(opcode: a64::Opcode, bits: u8, x: Expr, y: Expr) -> Expr {
             Expr::bin(
                 BinOp::And,
                 Expr::bin(BinOp::And, complement(x), y),
-                Expr::constant(replicated(1, bits)),
+                Expr::number(replicated(1, bits)),
             ),
         ),
     }
@@ -400,7 +400,7 @@ fn halving(opcode: a64::Opcode, bits: u8, x: Expr, y: Expr) -> Expr {
 
 fn of_one_lane(opcode: a64::Opcode, bits: u8, x: Expr) -> Expr {
     use a64::Opcode as O;
-    let zero = || Expr::constant(0);
+    let zero = || Expr::number(0);
     let negated = |op, x| lanewise(op, bits, zero(), x);
     let larger = |x, y| lanewise(LaneOp::MaxSigned, bits, x, y);
     match opcode {
@@ -419,7 +419,7 @@ fn of_one_lane(opcode: a64::Opcode, bits: u8, x: Expr) -> Expr {
                 LaneOp::Sub,
                 bits,
                 lanewise(LaneOp::CountLeadingZeros, bits, neighbours, zero()),
-                Expr::constant(replicated(1, bits)),
+                Expr::number(replicated(1, bits)),
             )
         }
     }
@@ -453,12 +453,12 @@ fn products_of_four(signed: bool, x: Expr, y: Expr) -> Expr {
         };
         let products = lanewise(LaneOp::Mul, 16, wide(&x), wide(&y));
         let op = Operation::SumLanesLong { bits: 16, signed };
-        Expr::apply(op, vec![products, Expr::constant(0)])
+        Expr::apply(op, vec![products, Expr::number(0)])
     };
     Expr::bin(
         BinOp::Or,
-        Expr::bin(BinOp::And, sum(false), Expr::constant(mask(32))),
-        Expr::bin(BinOp::Shl, sum(true), Expr::constant(32)),
+        Expr::bin(BinOp::And, sum(false), Expr::number(mask(32))),
+        Expr::bin(BinOp::Shl, sum(true), Expr::number(32)),
     )
 }
 
@@ -469,7 +469,7 @@ fn bitwise(ins: &Instruction, dest: Vector) -> Option<Halves> {
     let immediate = match ops[1] {
         Operand::ImmShift(..) | Operand::ImmShiftMSL(..) => {
             let lane = immediate_lane(ops[1], false, dest.bits)?;
-            Some(Expr::constant(replicated(lane, dest.bits)))
+            Some(Expr::number(replicated(lane, dest.bits)))
         }
         _ => None,
     };
@@ -546,7 +546,7 @@ fn across(ins: &Instruction) -> Option<(u16, u16, Expr)> {
             };
             let mut shift = 32;
             while shift >= source.bits {
-                let upper = Expr::bin(BinOp::Shr, extreme.clone(), Expr::constant(shift.into()));
+                let upper = Expr::bin(BinOp::Shr, extreme.clone(), Expr::number(shift.into()));
                 extreme = lanewise(op, source.bits, extreme, upper);
                 shift /= 2;
             }
@@ -633,7 +633,7 @@ fn neighbours_added(x: Expr, wide: u8, signed: bool) -> Expr {
             lane_shift(LaneOp::ShiftRightSigned, wide, x, bits),
         )
     } else {
-        let low = Expr::constant(replicated(mask(bits as u32), wide));
+        let low = Expr::number(replicated(mask(bits as u32), wide));
         (
             Expr::bin(BinOp::And, x.clone(), low),
             lane_shift(LaneOp::ShiftRight, wide, x, bits),
@@ -657,7 +657,7 @@ fn narrow(ins: &Instruction, before: Before, form: Narrowing) -> Option<Expr> {
             })
         }
         Before::High { op, rounded } => {
-            let round = Expr::constant(replicated(1 << (bits - 1), wide));
+            let round = Expr::number(replicated(1 << (bits - 1), wide));
             by_halves(source.halves(), vector(ops[2])?.halves(), |x, y| {
                 let mut value = lanewise(op, wide, x, y);
                 if rounded {
@@ -677,7 +677,7 @@ fn narrow(ins: &Instruction, before: Before, form: Narrowing) -> Option<Expr> {
             Expr::apply(op, vec![value.0, value.1])
         }
         Narrowing::SaturateUnsigned => {
-            let limit = Expr::constant(replicated(mask(bits.into()), wide));
+            let limit = Expr::number(replicated(mask(bits.into()), wide));
             let held = both(value, |x| {
                 lanewise(LaneOp::MinUnsigned, wide, x, limit.clone())
             });
@@ -691,7 +691,7 @@ fn permuted(ins: &Instruction, dest: Vector) -> Option<Halves> {
     use a64::Opcode as O;
     let ops = ins.operands;
     let Vector { full, bits, .. } = dest;
-    let zero = || Expr::constant(0);
+    let zero = || Expr::number(0);
     match ins.opcode {
         O::REV16 | O::REV32 | O::REV64 | O::RBIT => {
             return Some(both(vector(ops[1])?.halves(), |half| match ins.opcode {
@@ -775,9 +775,9 @@ fn permuted(ins: &Instruction, dest: Vector) -> Option<Halves> {
         }
         O::TRN1 | O::TRN2 => {
             let even = replicated(mask(bits.into()), 2 * bits);
-            let count = Expr::constant(bits.into());
+            let count = Expr::number(bits.into());
             by_halves(a, b, |x, y| {
-                let kept = |value, lanes| Expr::bin(BinOp::And, value, Expr::constant(lanes));
+                let kept = |value, lanes| Expr::bin(BinOp::And, value, Expr::number(lanes));
                 if ins.opcode == O::TRN1 {
                     let up = Expr::bin(BinOp::Shl, kept(y, even), count.clone());
                     Expr::bin(BinOp::Or, kept(x, even), up)
@@ -820,8 +820,8 @@ fn cipher(ins: &Instruction, dest: Vector) -> Option<Halves> {
             vec![
                 state.0.clone(),
                 state.1.clone(),
-                Expr::constant(0),
-                Expr::constant(0),
+                Expr::number(0),
+                Expr::number(0),
             ],
         )
     };

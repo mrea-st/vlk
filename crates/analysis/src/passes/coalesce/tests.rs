@@ -31,21 +31,16 @@ fn shifting_loop() -> FunctionIr {
     ir.blocks.push(Block {
         start: 0x10,
         stmts: vec![
-            assign(v4, Expr::bin(BinOp::Shr, Expr::reg(v4, 64), Expr::Const(4))),
+            assign(
+                v4,
+                Expr::bin(BinOp::Shr, Expr::reg(v4, 64), Expr::number(4)),
+            ),
             assign(
                 v5,
-                Expr::bin(BinOp::And, Expr::reg(v1, 64), Expr::Const(0xf)),
+                Expr::bin(BinOp::And, Expr::reg(v1, 64), Expr::number(0xf)),
             ),
             assign(v1, Expr::reg(v4, 64)),
-            Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: Cond::Ne,
-                    lhs: Expr::reg(v4, 64),
-                    rhs: Expr::Const(0),
-                    target: 0x10,
-                },
-            },
+            Stmt::brif(Cond::Ne, Expr::reg(v4, 64), Expr::number(0), 0x10),
         ],
     });
     ir.blocks.push(Block {
@@ -115,7 +110,7 @@ fn renderer_copy_coalescing_preserves_the_returned_value_smt() {
         assign(last, Expr::reg(next, 64)),
         assign(
             result,
-            Expr::bin(BinOp::Add, Expr::reg(last, 64), Expr::Const(0x101)),
+            Expr::bin(BinOp::Add, Expr::reg(last, 64), Expr::number(0x101)),
         ),
         Stmt::ret(Expr::reg(result, 64)),
     ];
@@ -152,13 +147,13 @@ fn renderer_copy_coalescing_preserves_the_returned_value_smt() {
             assign(source, Expr::reg(7, bits)),
             assign(
                 copy,
-                Expr::bin(BinOp::And, Expr::reg(source, 64), Expr::Const(mask)),
+                Expr::bin(BinOp::And, Expr::reg(source, 64), Expr::number(mask)),
             ),
             assign(next, Expr::reg(copy, 64)),
             assign(last, Expr::reg(next, 64)),
             assign(
                 result,
-                Expr::bin(BinOp::Add, Expr::reg(last, 64), Expr::Const(0x101)),
+                Expr::bin(BinOp::Add, Expr::reg(last, 64), Expr::number(0x101)),
             ),
             Stmt::ret(Expr::reg(result, 64)),
         ];
@@ -200,9 +195,12 @@ fn values_a_register_held_one_after_another_become_one_variable() {
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![
-            assign(v1, Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(1))),
-            assign(v2, Expr::bin(BinOp::Mul, Expr::reg(v1, 64), Expr::Const(2))),
-            assign(v3, Expr::bin(BinOp::Add, Expr::reg(6, 64), Expr::Const(3))),
+            assign(v1, Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(1))),
+            assign(
+                v2,
+                Expr::bin(BinOp::Mul, Expr::reg(v1, 64), Expr::number(2)),
+            ),
+            assign(v3, Expr::bin(BinOp::Add, Expr::reg(6, 64), Expr::number(3))),
             Stmt::ret(Expr::bin(BinOp::Add, Expr::reg(v2, 64), Expr::reg(v3, 64))),
         ],
     );
@@ -245,9 +243,12 @@ fn a_register_reused_for_a_pointer_copy_keeps_the_values_apart() {
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![
-            assign(v1, Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(1))),
-            assign(v2, Expr::bin(BinOp::Mul, Expr::reg(v1, 64), Expr::Const(2))),
-            assign(v3, Expr::bin(BinOp::Add, Expr::reg(6, 64), Expr::Const(3))),
+            assign(v1, Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(1))),
+            assign(
+                v2,
+                Expr::bin(BinOp::Mul, Expr::reg(v1, 64), Expr::number(2)),
+            ),
+            assign(v3, Expr::bin(BinOp::Add, Expr::reg(6, 64), Expr::number(3))),
             assign(v4, Expr::reg(v3, 64)),
             Stmt::ret(Expr::bin(
                 BinOp::Add,
@@ -315,12 +316,12 @@ fn coalesces_every_call_output_without_renaming_physical_sources() {
     }
     for index in 0..4u16 {
         stmts.push(Stmt::store(
-            Expr::Const(0x1000 + u64::from(index) * 8),
+            Expr::number(0x1000 + u64::from(index) * 8),
             Expr::reg(VARIABLE_BASE + index, 64),
             8,
         ));
     }
-    stmts.push(Stmt::ret(Expr::Const(0)));
+    stmts.push(Stmt::ret(Expr::number(0)));
     let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
     let before = ir.clone();
     coalesce_copies(&mut ir);
@@ -422,19 +423,16 @@ fn a_mask_of_a_wide_machine_result_is_no_copy() {
     ir.blocks = vec![
         Block {
             start: 0,
-            stmts: vec![Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: Cond::Eq,
-                    lhs: Expr::reg(7, 64),
-                    rhs: Expr::Const(0),
-                    target: 0x20,
-                },
-            }],
+            stmts: vec![Stmt::brif(
+                Cond::Eq,
+                Expr::reg(7, 64),
+                Expr::number(0),
+                0x20,
+            )],
         },
         Block {
             start: 0x10,
-            stmts: vec![assign(v0, Expr::Const(1)), Stmt::branch(0x30)],
+            stmts: vec![assign(v0, Expr::number(1)), Stmt::branch(0x30)],
         },
         Block {
             start: 0x20,
@@ -452,7 +450,7 @@ fn a_mask_of_a_wide_machine_result_is_no_copy() {
             stmts: vec![
                 assign(
                     v1,
-                    Expr::bin(BinOp::And, Expr::reg(v0, 64), Expr::Const(0xffff_ffff)),
+                    Expr::bin(BinOp::And, Expr::reg(v0, 64), Expr::number(0xffff_ffff)),
                 ),
                 Stmt::ret(Expr::reg(v1, 64)),
             ],
@@ -461,4 +459,40 @@ fn a_mask_of_a_wide_machine_result_is_no_copy() {
     coalesce_copies(&mut ir);
     let text = ir.render();
     assert!(text.contains("& #0xffffffff"), "{text}");
+}
+
+#[test]
+fn a_variable_a_landing_pad_reads_is_not_joined_with_a_changed_copy() {
+    // v1 = x; v2 = v1 + 0; v2 = v2 + 1; f(v2); v1 = 0; return v1; the pad returns v1.
+    let (v1, v2) = (VARIABLE_BASE, VARIABLE_BASE + 1);
+    let mut ir = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![
+            assign(v1, Expr::reg(7, 64)),
+            assign(v2, Expr::reg(v1, 64)),
+            assign(
+                v2,
+                Expr::bin(BinOp::Add, Expr::reg(v2, 64), Expr::number(1)),
+            ),
+            Stmt {
+                at: None,
+                kind: StmtKind::Call(Call {
+                    args: Some(vec![Expr::reg(v2, 64)]),
+                    ..Call::to(0x1000, vlk_types::types::Convention::SysV)
+                }),
+            },
+            assign(v1, Expr::number(0)),
+            Stmt::ret(Expr::reg(v1, 64)),
+        ],
+    );
+    ir.blocks.push(Block {
+        start: 0x40,
+        stmts: vec![Stmt::ret(Expr::reg(v1, 64))],
+    });
+    ir.landing_pads = vec![(0x40, vec![(0, 0x10)])];
+    let before = ir.render();
+
+    coalesce_copies(&mut ir);
+
+    assert_eq!(ir.render(), before);
 }

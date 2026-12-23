@@ -81,7 +81,7 @@ pub fn types(
     let typed = |ir: &FunctionIr| {
         crate::analysis::variables::variable_types(
             ir,
-            &crate::analysis::widths::narrow_registers(ir),
+            &crate::analysis::widths::registers_read_narrow(ir),
             ret,
             crate::analysis::variables::MixedAccess::Bytes,
         )
@@ -167,55 +167,64 @@ fn drop_empty_paths(ir: &mut FunctionIr, locations: &mut [(usize, usize)]) {
     });
 }
 
-/// Leads the landing pads of `original` from the calls of `lowered`, its structured code,
-/// which has no address for a call that stands for several.
+/// Leads the landing pads of `original` from the calls of `lowered`, its structured code.
+/// A call is found by its address; one that stands for several has none and is found by
+/// what it calls.
 pub fn exception_edges(original: &FunctionIr, lowered: &mut FunctionIr) {
     if original.landing_pads.is_empty() {
         return;
     }
     let throws =
         |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Call(_) | StmtKind::Unsupported { .. });
-    // Structured order is not address order. Give the analysis blocks ordered
-    // addresses and translate the protected calls along with their handlers.
+    // Structured order is not address order, and a call without an address unwinds by the
+    // place of its block, so the blocks are ordered past every address the code names.
+    let starts: FxHashSet<u64> = lowered.blocks.iter().map(|block| block.start).collect();
+    let named = lowered
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .flat_map(|stmt| stmt.origin().into_iter().chain(stmt.targets().copied()))
+        .filter(|address| !starts.contains(address));
+    let protected = original.landing_pads.iter().flat_map(|(_, sites)| sites);
+    let first = named
+        .chain(protected.map(|(_, end)| *end))
+        .max()
+        .map_or(0, |last| last + 1);
     let addresses: rustc_hash::FxHashMap<u64, u64> = lowered
         .blocks
         .iter()
-        .enumerate()
-        .map(|(index, block)| (block.start, index as u64))
+        .zip(first..)
+        .map(|(block, address)| (block.start, address))
         .collect();
-    let mut positions: rustc_hash::FxHashMap<(Option<u64>, String), Vec<u64>> =
-        rustc_hash::FxHashMap::default();
-    for (position, block) in lowered.blocks.iter().enumerate() {
+    let mut shared: rustc_hash::FxHashMap<String, Vec<u64>> = rustc_hash::FxHashMap::default();
+    for block in &lowered.blocks {
         for stmt in block.stmts.iter().filter(|stmt| throws(stmt)) {
-            positions
-                .entry((stmt.at, format!("{:?}", stmt.kind)))
-                .or_default()
-                .push(position as u64);
-        }
-    }
-    let mut sites: std::collections::BTreeMap<u64, std::collections::BTreeSet<(u64, u64)>> =
-        std::collections::BTreeMap::new();
-    for (index, block) in original.blocks.iter().enumerate() {
-        for stmt in block.stmts.iter().filter(|stmt| throws(stmt)) {
-            let protecting = original.landing_pads.iter().filter(|(_, sites)| {
-                cfg::unwinds_into(&original.blocks, index, stmt.origin(), sites)
-            });
-            let shown = [stmt.at, None].map(|at| (at, format!("{:?}", stmt.kind)));
-            for (pad, _) in protecting {
-                let Some(pad) = addresses.get(pad) else {
-                    continue;
-                };
-                for position in shown
-                    .iter()
-                    .filter_map(|call| positions.get(call))
-                    .flatten()
-                {
-                    let ends = (*position, position + 1);
-                    sites.entry(*pad).or_default().insert(ends);
-                }
+            if stmt.origin().is_none() {
+                shared
+                    .entry(format!("{:?}", stmt.kind))
+                    .or_default()
+                    .push(addresses[&block.start]);
             }
         }
     }
+    let mut landing_pads = Vec::new();
+    for (pad, sites) in &original.landing_pads {
+        let Some(address) = addresses.get(pad) else {
+            continue;
+        };
+        let mut from: std::collections::BTreeSet<(u64, u64)> = sites.iter().copied().collect();
+        for (index, block) in original.blocks.iter().enumerate() {
+            for stmt in block.stmts.iter().filter(|stmt| throws(stmt)) {
+                if cfg::unwinds_into(&original.blocks, index, stmt.origin(), sites)
+                    && let Some(blocks) = shared.get(&format!("{:?}", stmt.kind))
+                {
+                    from.extend(blocks.iter().map(|block| (*block, block + 1)));
+                }
+            }
+        }
+        landing_pads.push((*address, from.into_iter().collect()));
+    }
+    landing_pads.sort_unstable();
     for block in &mut lowered.blocks {
         block.start = addresses[&block.start];
         for stmt in &mut block.stmts {
@@ -243,8 +252,5 @@ pub fn exception_edges(original: &FunctionIr, lowered: &mut FunctionIr) {
             }
         }
     }
-    lowered.landing_pads = sites
-        .into_iter()
-        .map(|(pad, sites)| (pad, sites.into_iter().collect()))
-        .collect();
+    lowered.landing_pads = landing_pads;
 }

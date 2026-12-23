@@ -18,7 +18,7 @@ pub(super) fn apply(nodes: &mut Vec<Node>, ctx: &Ctx<'_>) {
 fn drop_marks_after_calls(nodes: &mut Vec<Node>) {
     let mut call: Option<Option<u64>> = None;
     nodes.retain(|node| {
-        let mark = matches!(node, Node::Stmt(Stmt { at, kind: StmtKind::Trap })
+        let mark = matches!(node, Node::Stmt(Stmt { at, kind: StmtKind::Trap(_) })
             if call.is_some_and(|call| at.is_none() || *at == call));
         call = match node {
             Node::Stmt(
@@ -42,7 +42,7 @@ fn drop_argument_counts(nodes: &mut Vec<Node>) {
             kind:
                 StmtKind::Assign {
                     dest,
-                    value: Expr::Const(0..=8),
+                    value: Expr::Const(0..=8, _),
                     ..
                 },
             ..
@@ -110,7 +110,7 @@ fn return_values(nodes: &mut Vec<Node>) {
     let value = match (returned, value) {
         (Expr::Reg { index, width }, _) if *index == dest.index => {
             let whole = dest.width == *width
-                || matches!(value, Expr::Const(value)
+                || matches!(value, Expr::Const(value, _)
                     if dest.width < 64 && *value >> dest.width == 0);
             if !whole {
                 return;
@@ -122,13 +122,14 @@ fn return_values(nodes: &mut Vec<Node>) {
                 op: BinOp::And,
                 lhs,
                 rhs,
+                ..
             },
-            Expr::Const(value),
+            Expr::Const(value, _),
         ) if matches!(lhs.as_ref(), Expr::Reg { index, .. } if *index == dest.index) => {
-            let Expr::Const(mask) = rhs.as_ref() else {
+            let Expr::Const(mask, _) = rhs.as_ref() else {
                 return;
             };
-            Expr::Const(value & mask)
+            Expr::number(value & mask)
         }
         _ => return,
     };

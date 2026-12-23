@@ -1,4 +1,4 @@
-use super::{Types, attribute, plausible_type, type_name, type_size};
+use super::{Types, attribute, plausible_type, type_name, type_of, type_size};
 use crate::loader::Image;
 use gimli::{AttributeValue, Dwarf, EndianSlice, Operation, RunTimeEndian};
 use vlk_types::types::CType;
@@ -51,7 +51,7 @@ pub fn read(
         if !matches!(operations.next(), Ok(None)) || !image.data_symbols.contains_key(&address) {
             continue;
         }
-        let Some(AttributeValue::UnitRef(offset)) = attribute(entry, gimli::DW_AT_type) else {
+        let Some(offset) = type_of(entry) else {
             continue;
         };
         let Some(ty) = type_name(dwarf, unit, offset, 8).filter(plausible_type) else {
@@ -80,14 +80,14 @@ fn unqualified(unit: &Types<'_>, offset: gimli::UnitOffset<usize>, depth: usize)
         gimli::DW_TAG_base_type | gimli::DW_TAG_structure_type => true,
         // A function has no qualifiers to lose.
         gimli::DW_TAG_pointer_type => {
-            let Some(AttributeValue::UnitRef(inner)) = attribute(&entry, gimli::DW_AT_type) else {
+            let Some(inner) = type_of(&entry) else {
                 return false;
             };
             unit.entry(inner)
                 .is_ok_and(|entry| entry.tag() == gimli::DW_TAG_subroutine_type)
         }
         gimli::DW_TAG_typedef | gimli::DW_TAG_array_type => {
-            let Some(AttributeValue::UnitRef(inner)) = attribute(&entry, gimli::DW_AT_type) else {
+            let Some(inner) = type_of(&entry) else {
                 return false;
             };
             unqualified(unit, inner, depth - 1)

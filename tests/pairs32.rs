@@ -493,10 +493,21 @@ fn an_element_passed_by_address_lies_in_the_printed_array() {
     let source = "\
 __attribute__((weak)) void fill(int *p) { for (int k = 0; k < 8; k++) p[k] = k * 3 + 1; }
 __attribute__((weak)) int first(int *p) { return p[0]; }
+__attribute__((weak)) void set(int *p) { *p = 100; }
 int any_index(int i) { int a[8]; fill(a); return first(&a[i]); }
 int next_index(int i) { int a[8]; fill(a); return first(&a[i + 1]); }
 int masked_index(int i) { int a[8]; fill(a); return first(&a[i & 7]); }
 int kept_index(int i) { int a[8]; fill(a); int *p = &a[i]; return first(p) + *p; }
+int previous_index(int i) { int a[8]; fill(a); return first(&a[i - 1]); }
+int previous_element(int i) { int a[8]; fill(a); return a[i - 1]; }
+int beside_scalar(int i) { int n, a[8]; fill(a); n = a[7]; set(&n); return first(&a[i - 1]) + n; }
+int two_arrays(int i) {
+    int a[8], b[8];
+    fill(a);
+    fill(b);
+    set(&b[7]);
+    return first(&a[i - 1]) + first(&b[i - 1]) + first(&b[7]);
+}
 ";
     for (target, emulation) in [
         ("i386-linux-gnu", "elf_i386"),
@@ -530,10 +541,15 @@ int kept_index(int i) { int a[8]; fill(a); int *p = &a[i]; return first(p) + *p;
             for function in [
                 "fill",
                 "first",
+                "set",
                 "any_index",
                 "next_index",
                 "masked_index",
                 "kept_index",
+                "previous_index",
+                "previous_element",
+                "beside_scalar",
+                "two_arrays",
             ] {
                 let address = binary.find(function).unwrap().addr;
                 let printed = binary.decompile(address, None).unwrap();
@@ -544,7 +560,7 @@ int kept_index(int i) { int a[8]; fill(a); int *p = &a[i]; return first(p) + *p;
                 code.push_str(&printed);
             }
             code.push_str(
-                "int main(void) { for (int i = 0; i < 8; i++) { int is = i * 3 + 1; if (any_index(i) != is || next_index(i - 1) != is || masked_index(i + 24) != is || kept_index(i) != 2 * is) return i + 1; } return 0; }\n",
+                "int main(void) { for (int i = 0; i < 8; i++) { int is = i * 3 + 1; if (any_index(i) != is || next_index(i - 1) != is || masked_index(i + 24) != is || kept_index(i) != 2 * is || previous_index(i + 1) != is || previous_element(i + 1) != is || beside_scalar(i + 1) != is + 100 || two_arrays(i + 1) != is + (i == 7 ? 100 : is) + 100) return i + 1; } return 0; }\n",
             );
             common::compiler::run_c_with(
                 "element-address",
@@ -887,5 +903,101 @@ fn the_first_result_register_is_no_second_word() {
         let address = binary.find("narrow").unwrap().addr;
         let code = binary.decompile(address, None).unwrap();
         assert!(!code.contains("int64_t"), "{target}: {code}");
+    }
+}
+
+/// A caller that passes both words of one 64-bit object shows that its callee takes one
+/// value, also where the call follows a branch.
+#[test]
+fn a_caller_with_a_branch_shows_a_64_bit_argument() {
+    let source = "long long wide;\n\
+         __attribute__((noinline)) int straight(int n, long long v) { return n + (int)v + (int)(v >> 32) * 3; }\n\
+         __attribute__((noinline)) int branched(int n, long long v) { return n - (int)v + (int)(v >> 32) * 5; }\n\
+         int plain(int n) { return straight(n, wide) + 1; }\n\
+         int chosen(int n) { if (n > 4) return branched(n, wide) + 1; return n; }\n";
+    let Some(mut binary) = common::compiler::object(
+        "caller-with-a-branch",
+        &["--target=i386-linux-gnu", "-fno-pic", "-msse2", "-O2"],
+        source,
+    ) else {
+        return;
+    };
+    for name in ["straight", "branched"] {
+        let address = binary.find(name).unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        assert!(code.contains("int64_t a1)"), "{code}");
+    }
+}
+
+/// Prints `functions` of `source` compiled for `target` and runs what is printed on this
+/// machine: each of the checks holds.
+fn printed_functions_run(
+    name: &str,
+    target: &str,
+    flags: &[&str],
+    source: &str,
+    functions: &[&str],
+    checks: &str,
+) {
+    let mut all = vec!["-target", target, "-fno-inline", "-fno-pic", "-O2"];
+    all.extend(flags.iter().filter(|flag| !flag.is_empty()));
+    let Some(mut binary) = common::compiler::object(name, &all, source) else {
+        return;
+    };
+    let mut printed = String::from(
+        "#include <stdint.h>\n#include <stdbool.h>\n#include <string.h>\n#include <math.h>\n",
+    );
+    for function in functions {
+        let address = binary.find(function).expect("the function").addr;
+        printed.push_str(&binary.decompile(address, None).expect("prints"));
+    }
+    write!(
+        printed,
+        "\nint main(void) {{\n    return !({checks});\n}}\n"
+    )
+    .expect("write");
+    common::compiler::run_c_with(name, &["-ffp-contract=off"], &printed);
+}
+
+/// A 64-bit value a loop carries keeps its two words.
+#[test]
+fn a_wide_value_carried_around_a_loop_is_returned_whole() {
+    for (target, mode) in TARGETS {
+        printed_functions_run(
+            "wide-loop",
+            target,
+            &[mode],
+            "long long looped(long long a, int n) { while (n--) a = a * 3 + n; return a; }\n",
+            &["looped"],
+            "looped(0x123456789ll, 0) == 0x123456789ll \
+             && looped(0x123456789ll, 3) == ((0x123456789ll * 3 + 2) * 3 + 1) * 3",
+        );
+    }
+}
+
+/// Helpers called under a hard-float convention return their floats in float registers.
+#[test]
+fn hard_float_functions_convert_wide_integers_and_take_floats_where_declared() {
+    for (target, flags) in [
+        (
+            "riscv32-linux-gnu",
+            &["-g", "-march=rv32gc", "-mabi=ilp32d"][..],
+        ),
+        ("powerpc-linux-gnu", &["-g", "-mhard-float"]),
+        ("mipsel-linux-gnu", &["-g", "-mhard-float", "-mno-abicalls"]),
+        ("mips-linux-gnu", &["-g", "-mhard-float", "-mno-abicalls"]),
+    ] {
+        printed_functions_run(
+            "hard-float",
+            target,
+            flags,
+            "double conv(double a, long long b) { return a + (double)b; }\n\
+             double mixed(double a, long long b, int c) { return a * c + (int)(b >> 32); }\n\
+             float narrow(float a, long long b, float c) { return a * c + (float)b; }\n",
+            &["conv", "mixed", "narrow"],
+            "conv(0.5, 0x300000001ll) == 12884901889.5 \
+             && mixed(1.5, 0x700000005ll, 4) == 13.0 \
+             && narrow(1.5f, 3, 2.0f) == 6.0f",
+        );
     }
 }

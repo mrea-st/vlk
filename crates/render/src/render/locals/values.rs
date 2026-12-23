@@ -167,17 +167,19 @@ fn unsigned_value(value: &Expr, ctx: &Ctx<'_>) -> bool {
             op: BinOp::Shr,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(0..=63)) => unsigned_value(lhs, ctx),
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(0..=63, _)) => unsigned_value(lhs, ctx),
         Expr::Bin {
             op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor,
             lhs,
             rhs,
+            ..
         } => {
             let left = unsigned_value(lhs, ctx);
             let right = unsigned_value(rhs, ctx);
             (left || right)
-                && (left || matches!(lhs.as_ref(), Expr::Const(_)))
-                && (right || matches!(rhs.as_ref(), Expr::Const(_)))
+                && (left || matches!(lhs.as_ref(), Expr::Const(..)))
+                && (right || matches!(rhs.as_ref(), Expr::Const(..)))
         }
         _ => false,
     }

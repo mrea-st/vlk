@@ -89,7 +89,7 @@ fn signed_powers_of_two_are_equivalent() {
             }
             // The low bits of the magnitude, with the dividend's sign.
             let x = Expr::reg(0, bits);
-            let negative = op(BinOp::Sub, Expr::Const(0), x.clone());
+            let negative = op(BinOp::Sub, Expr::number(0), x.clone());
             let masked = |value: Expr| by(BinOp::And, value, divisor - 1);
             let before = returned(
                 vec![
@@ -99,13 +99,13 @@ fn signed_powers_of_two_are_equivalent() {
                     assign(
                         4,
                         bits,
-                        Expr::Select {
-                            cond: Cond::Lt,
-                            lhs: Box::new(Expr::reg(1, bits)),
-                            rhs: Box::new(Expr::Const(0)),
-                            then: Box::new(Expr::reg(2, bits)),
-                            els: Box::new(op(BinOp::Sub, Expr::Const(0), Expr::reg(3, bits))),
-                        },
+                        Expr::choice(
+                            Cond::Lt,
+                            Expr::reg(1, bits),
+                            Expr::number(0),
+                            Expr::reg(2, bits),
+                            op(BinOp::Sub, Expr::number(0), Expr::reg(3, bits)),
+                        ),
                     ),
                 ],
                 Expr::reg(4, bits),

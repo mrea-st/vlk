@@ -7,21 +7,23 @@ use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 const SP: u16 = 31;
 
 fn slot(offset: i64) -> Expr {
-    Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::Const(offset as u64))
+    Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::number(offset as u64))
 }
 
 fn store(offset: i64, width: u8) -> Stmt {
-    Stmt::store(slot(offset), Expr::Const(0), width)
+    Stmt::store(slot(offset), Expr::number(0), width)
 }
 
 /// `memset(sp - 16, 0, n)` with a byte stored at `sp - 8`: the bytes the
 /// call writes make one object of the slots inside them, and no more.
 #[test]
 fn a_buffer_a_call_fills_holds_the_slots_inside_it() {
-    for (bytes, enclosing) in [(16, Some(&-16)), (8, None)] {
-        let layout = filled(bytes);
-        assert_eq!(layout.objects[&-16].size, bytes);
-        assert_eq!(layout.enclosing.get(&-8), enclosing);
+    for isa in [Isa::AArch64, Isa::I386] {
+        for (bytes, enclosing) in [(16, Some(&-16)), (8, None)] {
+            let layout = filled(isa, bytes);
+            assert_eq!(layout.objects[&-16].size, bytes, "{isa:?}");
+            assert_eq!(layout.enclosing.get(&-8), enclosing, "{isa:?}");
+        }
     }
 }
 
@@ -34,20 +36,29 @@ fn the_placement_holds_the_outer_objects_and_the_reach_of_the_call() {
         argument: 0,
         bytes,
     };
-    let placement = filled(16).placement();
+    let placement = filled(Isa::AArch64, 16).placement();
     assert_eq!(placement.objects, vec![(-16, 16)]);
     assert_eq!(placement.reaches, vec![reach(16)]);
-    let placement = filled(8).placement();
+    let placement = filled(Isa::AArch64, 8).placement();
     assert_eq!(placement.objects, vec![(-16, 8), (-8, 1)]);
     assert_eq!(placement.reaches, vec![reach(8)]);
 }
 
-fn filled(bytes: i64) -> super::Layout {
+fn filled(isa: Isa, bytes: i64) -> super::Layout {
+    let at = |offset: i64| {
+        let address = vlk_ir::ir::memory::address(vlk_arch::arch::stack_pointer(isa), offset);
+        if vlk_arch::arch::pointer_bytes(isa) == 4 {
+            Expr::bin(BinOp::And, address, Expr::number(0xffff_ffff))
+        } else {
+            address
+        }
+    };
+    let clear = |offset| Stmt::store(at(offset), Expr::number(0), 1);
     let call = Stmt {
         at: Some(0x200),
         kind: StmtKind::Call(Call {
             target: Some(0x100),
-            args: Some(vec![slot(-16), Expr::Const(0), Expr::Const(bytes as u64)]),
+            args: Some(vec![at(-16), Expr::number(0), Expr::number(bytes as u64)]),
             ..Call::new(
                 vlk_types::types::CallKind::Invoke,
                 vlk_types::types::Convention::Aapcs64,
@@ -55,8 +66,8 @@ fn filled(bytes: i64) -> super::Layout {
         }),
     };
     let ir = FunctionIr::single_block(
-        Isa::AArch64,
-        vec![store(-8, 1), call, store(-16, 1), Stmt::ret(Expr::Const(0))],
+        isa,
+        vec![clear(-8), call, clear(-16), Stmt::ret(Expr::number(0))],
     );
     let named = |stmt: &Stmt| {
         matches!(
@@ -69,6 +80,56 @@ fn filled(bytes: i64) -> super::Layout {
         .then(|| "memset".to_owned())
     };
     layout(&ir, displacements(&ir), &named)
+}
+
+/// The address at `sp - 48` passed whole, and one indexed from beside it: one object of
+/// both, unless the index is accessed in place and has a range that keeps them apart.
+#[test]
+fn an_index_from_a_base_beside_an_array_is_in_the_object_of_the_array() {
+    let call = |argument| Stmt {
+        at: Some(0x200),
+        kind: StmtKind::Call(Call {
+            target: Some(0x100),
+            args: Some(vec![argument]),
+            ..Call::new(
+                vlk_types::types::CallKind::Invoke,
+                vlk_types::types::Convention::Aapcs64,
+            )
+        }),
+    };
+    let indexed = |base, index| Expr::bin(BinOp::Add, slot(base), index);
+    let any = || Expr::reg(1, 64);
+    let few = || Expr::bin(BinOp::And, any(), Expr::number(3));
+    let read = |address| {
+        Stmt::ret(Expr::Load {
+            addr: Box::new(address),
+            width: 1,
+            signed: false,
+        })
+    };
+    for (base, last, together) in [
+        (-52, call(indexed(-52, any())), true),
+        (-44, call(indexed(-44, any())), true),
+        (-52, read(indexed(-52, any())), true),
+        // More may be added to an address that is only taken.
+        (-52, call(indexed(-52, few())), true),
+        (-52, read(indexed(-52, few())), false),
+        (-48, call(indexed(-48, any())), true),
+    ] {
+        let mut stmts = vec![call(slot(-48)), last];
+        if !matches!(stmts[1].kind, StmtKind::Ret { .. }) {
+            stmts.push(Stmt::ret(Expr::number(0)));
+        }
+        let ir = FunctionIr::single_block(Isa::AArch64, stmts);
+        let layout = layout(&ir, displacements(&ir), &|_| None);
+        let object = |slot| *layout.enclosing.get(&slot).unwrap_or(&slot);
+        assert_eq!(
+            object(base) == object(-48),
+            together,
+            "{base}: {:?}",
+            layout.objects
+        );
+    }
 }
 
 #[test]
@@ -108,8 +169,8 @@ fn through_a_kept_address(offset: Expr) -> super::Layout {
                     signed: false,
                 },
             ),
-            Stmt::store(Expr::bin(BinOp::Add, pointer, offset), Expr::Const(7), 4),
-            Stmt::ret(Expr::Const(0)),
+            Stmt::store(Expr::bin(BinOp::Add, pointer, offset), Expr::number(7), 4),
+            Stmt::ret(Expr::number(0)),
         ],
     );
     layout(&ir, displacements(&ir), &|_| None)
@@ -122,37 +183,55 @@ fn the_slots_reached_from_a_kept_address_are_one_object() {
         assert_eq!(objects.drain(..2).collect::<Vec<_>>(), [(-48, 8), (-40, 8)]);
         objects
     };
-    assert_eq!(objects(Expr::Const(0)), [(-24, 4), (-20, 4), (-16, 16)]);
-    assert_eq!(objects(Expr::Const(4)), [(-24, 8), (-16, 16)]);
-    assert_eq!(objects(Expr::Const(8)), [(-24, 24)]);
+    assert_eq!(objects(Expr::number(0)), [(-24, 4), (-20, 4), (-16, 16)]);
+    assert_eq!(objects(Expr::number(4)), [(-24, 8), (-16, 16)]);
+    assert_eq!(objects(Expr::number(8)), [(-24, 24)]);
     assert_eq!(objects(Expr::reg(1, 64)), [(-24, 8), (-16, 16)]);
 }
 
-/// Two words stored below a saved register and read at once through a copy of the
-/// first one's address: one object, or the scalar the debug information declares
-/// there. The first word alone keeps its own storage.
+/// Two words stored below a saved register, and the address of the first copied to a
+/// register: what is done through the copy, not that it exists, makes one object of
+/// both, or the scalar the debug information declares there.
+/// An offset from the copy may cross any slot of the frame.
 #[test]
-fn an_address_that_reaches_the_next_slot_makes_one_object_of_both() {
+fn slots_reached_through_a_copied_address_are_one_object() {
     use vlk_types::types::{CType, DebugLocal};
-    let pointer = vlk_ir::ir::RegRef {
-        index: 8,
-        width: 64,
-    };
-    for (second, declared, (width, size)) in [
-        (true, false, (4, 8)),
-        (true, true, (8, 0)),
-        (false, false, (4, 0)),
-    ] {
-        let mut stmts = vec![Stmt::assign(pointer, slot(-24)), store(-24, 4)];
-        if second {
-            stmts.push(store(-20, 4));
-        }
-        stmts.push(Stmt::ret(Expr::Load {
-            addr: Box::new(Expr::reg(8, 64)),
-            width: 8,
+    let pointer = || Expr::reg(8, 64);
+    let load = |addr, width| {
+        Stmt::ret(Expr::Load {
+            addr: Box::new(addr),
+            width,
             signed: false,
-        }));
-        let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
+        })
+    };
+    let past = |by| Expr::bin(BinOp::Add, pointer(), by);
+    let escape = || Stmt::store(Expr::reg(1, 64), pointer(), 8);
+    for (name, uses, declared, object) in [
+        ("both words", load(pointer(), 8), false, (4, 8)),
+        ("a declared scalar", load(pointer(), 8), true, (8, 0)),
+        ("the first word", load(pointer(), 4), false, (4, 0)),
+        (
+            "the second word",
+            load(past(Expr::number(4)), 4),
+            false,
+            (4, 24),
+        ),
+        ("any word", load(past(Expr::reg(1, 64)), 4), false, (4, 24)),
+        ("unknown code", escape(), false, (4, 8)),
+    ] {
+        let copied = vlk_ir::ir::RegRef {
+            index: 8,
+            width: 64,
+        };
+        let mut ir = FunctionIr::single_block(
+            Isa::AArch64,
+            vec![
+                Stmt::assign(copied, slot(-24)),
+                store(-24, 4),
+                store(-20, 4),
+                uses,
+            ],
+        );
         ir.saved_slots = vec![-16];
         if declared {
             ir.debug_locals.push(DebugLocal {
@@ -163,8 +242,9 @@ fn an_address_that_reaches_the_next_slot_makes_one_object_of_both() {
             });
         }
         let layout = layout(&ir, displacements(&ir), &|_| None);
-        let object = &layout.objects[&-24];
-        assert_eq!((object.width, object.size), (width, size));
-        assert_eq!(layout.enclosing.get(&-20), second.then_some(&-24));
+        let first = &layout.objects[&-24];
+        assert_eq!((first.width, first.size), object, "{name}");
+        let joined = (object != (4, 0)).then_some(&-24);
+        assert_eq!(layout.enclosing.get(&-20), joined, "{name}");
     }
 }

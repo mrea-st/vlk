@@ -28,7 +28,7 @@ impl State {
         self.eval(
             binary,
             &Expr::Load {
-                addr: Box::new(Expr::Const(address)),
+                addr: Box::new(Expr::number(address)),
                 width,
                 signed: false,
             },

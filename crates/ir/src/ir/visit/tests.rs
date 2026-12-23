@@ -50,7 +50,7 @@ fn asking_about_one_register_agrees_with_the_set_of_writes() {
                 index: 7,
                 width: 32,
             },
-            Expr::Const(1),
+            Expr::number(1),
         ),
         Stmt::machine(
             crate::ir::MachineInstruction::ArmBarrier { kind: 0, option: 0 },
@@ -126,11 +126,11 @@ fn asking_about_one_register_agrees_with_the_set_of_writes() {
 fn sum_terms_preserve_order_signs_and_unsplit_expressions() {
     let a = Expr::reg(1, 64);
     let b = Expr::reg(2, 64);
-    let scaled = Expr::bin(BinOp::Mul, b.clone(), Expr::Const(8));
+    let scaled = Expr::bin(BinOp::Mul, b.clone(), Expr::number(8));
     let difference = Expr::bin(BinOp::Sub, a.clone(), b);
     let sum = Expr::bin(
         BinOp::Add,
-        Expr::bin(BinOp::Sub, a.clone(), Expr::Const(5)),
+        Expr::bin(BinOp::Sub, a.clone(), Expr::number(5)),
         Expr::bin(BinOp::Add, scaled.clone(), difference.clone()),
     );
     for negative in [false, true] {
@@ -141,7 +141,7 @@ fn sum_terms_preserve_order_signs_and_unsplit_expressions() {
             vec![
                 (&a, false),
                 (&a, negative),
-                (&Expr::Const(5), !negative),
+                (&Expr::number(5), !negative),
                 (&scaled, negative),
                 (&difference, negative),
             ]
@@ -151,23 +151,23 @@ fn sum_terms_preserve_order_signs_and_unsplit_expressions() {
 
 #[test]
 fn register_collectors_cover_every_expression_and_keep_existing_reads() {
-    let expression = Expr::Select {
-        cond: Cond::Eq,
-        lhs: Box::new(Expr::reg(1, 64)),
-        rhs: Box::new(Expr::constant(0)),
-        then: Box::new(Expr::Load {
+    let expression = Expr::choice(
+        Cond::Eq,
+        Expr::reg(1, 64),
+        Expr::number(0),
+        Expr::Load {
             addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(2, 64), Expr::reg(1, 64))),
             width: 8,
             signed: false,
-        }),
-        els: Box::new(Expr::apply(
+        },
+        Expr::apply(
             Operation::FloatAbs(Precision::Single),
             vec![Expr::SignExtend {
                 value: Box::new(Expr::reg(3, 8)),
                 width: 8,
             }],
-        )),
-    };
+        ),
+    );
     let expected = FxHashSet::from_iter([1, 2, 3, 9]);
     let mut collected = FxHashSet::from_iter([9]);
     collect_reads(&expression, &mut collected);
@@ -175,36 +175,28 @@ fn register_collectors_cover_every_expression_and_keep_existing_reads() {
     let mut reads = FxHashSet::from_iter([9]);
     collect_reads(&expression, &mut reads);
     assert_eq!(reads, expected);
-    let mut narrow = Expr::Bin {
-        op: BinOp::And,
-        lhs: Box::new(Expr::reg(1, 8)),
-        rhs: Box::new(Expr::Const(0xff)),
-    };
+    let mut narrow = Expr::unfolded(BinOp::And, Expr::reg(1, 8), Expr::number(0xff));
     rename_registers(
         &mut narrow,
         &rustc_hash::FxHashMap::from_iter([(1, 2), (2, 3)]),
     );
     assert_eq!(
         narrow,
-        Expr::Bin {
-            op: BinOp::And,
-            lhs: Box::new(Expr::reg(2, 8)),
-            rhs: Box::new(Expr::Const(0xff)),
-        }
+        Expr::unfolded(BinOp::And, Expr::reg(2, 8), Expr::number(0xff))
     );
 }
 
 #[test]
 fn a_replaced_register_gives_the_bits_it_was_read_at() {
     use crate::ir::BinOp;
-    let address = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(16));
+    let address = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(16));
     let read =
         |value: &Expr, width| super::substitute_values(Expr::reg(1, width), &[(1, value.clone())]);
     assert_eq!(read(&address, 64), address);
     assert_eq!(
         read(&address, 32),
-        Expr::bin(BinOp::And, address, Expr::Const(0xffff_ffff))
+        Expr::bin(BinOp::And, address, Expr::number(0xffff_ffff))
     );
-    assert_eq!(read(&Expr::Const(0x1_0000_0002), 32), Expr::Const(2));
+    assert_eq!(read(&Expr::number(0x1_0000_0002), 32), Expr::number(2));
     assert_eq!(read(&Expr::reg(2, 64), 32), Expr::reg(2, 32));
 }

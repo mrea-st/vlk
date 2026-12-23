@@ -16,8 +16,9 @@ pub(super) fn key(addr: &Expr, sp: u16) -> Option<Key> {
     }
     match addr {
         Expr::Reg { index, .. } => Some((*index, 0)),
-        Expr::Bin { op, lhs, rhs } => {
-            let (Some((register, offset)), Expr::Const(by)) = (key(lhs, sp), rhs.as_ref()) else {
+        Expr::Bin { op, lhs, rhs, .. } => {
+            let (Some((register, offset)), Expr::Const(by, _)) = (key(lhs, sp), rhs.as_ref())
+            else {
                 return None;
             };
             let offset = match op {
@@ -181,15 +182,15 @@ mod tests {
     #[test]
     fn an_address_has_one_key_however_it_is_written() {
         let sp = vlk_arch::arch::stack_pointer(vlk_base::target::Isa::X86_64);
-        let below = Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::Const(8));
+        let below = Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(8));
         let above = Expr::bin(
             BinOp::Add,
             Expr::reg(sp, 64),
-            Expr::Const(8u64.wrapping_neg()),
+            Expr::number(8u64.wrapping_neg()),
         );
         assert_eq!(key(&below, sp), Some((sp, -8)));
         assert_eq!(key(&above, sp), key(&below, sp));
-        let nested = Expr::bin(BinOp::Add, below, Expr::Const(24));
+        let nested = Expr::bin(BinOp::Add, below, Expr::number(24));
         assert_eq!(key(&nested, sp), Some((sp, 16)));
         assert_eq!(key(&Expr::reg(7, 64), sp), Some((7, 0)));
         let indexed = Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::reg(7, 64));

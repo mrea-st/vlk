@@ -413,7 +413,6 @@ fn undefined_words_and_parts_of_frame_addresses_agree() {
     let unit = oracle::prepare(&object, std::path::Path::new("undefined-words"), None);
     let scratch = execution::scratch_dir("execution-undefined-words");
     let checked = oracle::check(&unit, &host, &scratch);
-    std::fs::remove_dir_all(&scratch).ok();
     assert_eq!(checked.len(), 3, "{:?}", unit.settled);
     for (checked, case) in checked.iter().zip(&unit.cases) {
         assert!(
@@ -424,6 +423,20 @@ fn undefined_words_and_parts_of_frame_addresses_agree() {
             case.code
         );
     }
+    // The first word of a run that leaves the second undefined still counts.
+    let case = &unit.cases[0];
+    let wrong = oracle::Case {
+        code: case.code.replace("{ 0, ", "{ 2, "),
+        ..case.clone()
+    };
+    assert_ne!(wrong.code, case.code);
+    let checked = oracle::check_cases(&unit, &[wrong], &host, &scratch, 1);
+    std::fs::remove_dir_all(&scratch).ok();
+    assert!(
+        matches!(checked[0].verdict, oracle::Verdict::Disagree { .. }),
+        "{:?}",
+        checked[0].verdict
+    );
 }
 
 /// What a function leaves undefined, a local or a structure its callee was
@@ -609,6 +622,7 @@ fn a_run_reaches_the_ranges_it_touches_or_calls() {
         calls: vec![call(0x9_0008)],
         blocks: BTreeSet::new(),
         undefined: None,
+        unset: Vec::new(),
         touched: [0x20].into(),
     };
     for (range, reached) in [

@@ -67,7 +67,7 @@ fn further(program: &Program, addr: u64, passes: u8) -> usize {
 
 /// How many values each Go function `ir` calls directly returns in the integer result
 /// registers, where its callers read more than one.
-pub fn callee_results(
+pub fn multiple_results(
     program: &Program,
     ir: &vlk_ir::ir::FunctionIr,
 ) -> std::collections::BTreeMap<u64, usize> {
@@ -122,6 +122,7 @@ fn further_result_registers(
     summary: &vlk_program::program::Summary,
 ) -> Vec<u16> {
     let go = convention.go_registers();
+    let taken = integers_taken(convention, summary);
     convention
         .integer_results()
         .iter()
@@ -132,11 +133,21 @@ fn further_result_registers(
                 .clobbers
                 .is_none_or(|clobbers| clobbers.contains(*register))
                 || (*position == 0 && convention.arguments().first() == Some(register))
-                || (go && summary.arity.is_some_and(|arity| *position < arity))
+                || (go && *position < taken)
         })
         .map(|(_, register)| register)
         .skip(1)
         .collect()
+}
+
+fn integers_taken(
+    convention: vlk_types::types::Convention,
+    summary: &vlk_program::program::Summary,
+) -> usize {
+    summary
+        .arguments
+        .as_ref()
+        .map_or(0, |arguments| arguments.count_in(convention.arguments()))
 }
 
 fn shown(program: &Program, addr: u64) -> Option<std::sync::Arc<ResultsShown>> {
@@ -322,7 +333,10 @@ fn read_further_results(program: &Program, addr: u64, passes: u8) -> (usize, boo
     // Elsewhere a function may leave the second register unset where its
     // value has no second word, as an absent slice has none.
     let (first, taken) = if go {
-        (convention.results()[0], summary.arity.unwrap_or(0))
+        (
+            convention.results()[0],
+            integers_taken(convention, &summary),
+        )
     } else {
         (
             RETURN,
@@ -337,7 +351,7 @@ fn read_further_results(program: &Program, addr: u64, passes: u8) -> (usize, boo
         &own,
         &registers,
         taken,
-        &mut |call| returned::callee_results(program, call, &mut active).0,
+        &mut |call| returned::integer_results_of(program, call, &mut active).0,
         &mut |call| returned::never_returns(program, call),
         None,
     )
@@ -368,19 +382,15 @@ fn read_further_results(program: &Program, addr: u64, passes: u8) -> (usize, boo
                 continue;
             }
             let summary = super::summary::summary(program, *callee);
-            let Some(taken) = summary.arity else {
+            let Some(arguments) = summary.arguments else {
                 continue;
             };
-            let arguments = convention.arguments();
-            let arguments = &arguments[..taken.min(arguments.len())];
             let taken = results
                 .iter()
                 .enumerate()
                 .filter(|(_, register)| {
-                    arguments.contains(register)
-                        && summary
-                            .inputs
-                            .is_none_or(|inputs| inputs.contains(**register))
+                    arguments.may_take(*convention, **register)
+                        && arguments.read.is_none_or(|read| read.contains(**register))
                 })
                 .fold(0, |taken, (position, _)| taken | 1 << position);
             furthest = furthest.max(furthest_of(handed & taken));
@@ -426,6 +436,7 @@ fn value_reads(expr: &Expr, into: &mut FxHashSet<u16>) {
             op: vlk_ir::ir::BinOp::Sub | vlk_ir::ir::BinOp::Xor,
             lhs,
             rhs,
+            ..
         } if lhs == rhs => {}
         _ => {
             for child in vlk_ir::ir::visit::children(expr) {
@@ -440,6 +451,7 @@ fn partial_write_of(value: &Expr, register: u16) -> bool {
         op: vlk_ir::ir::BinOp::Or,
         lhs,
         rhs,
+        ..
     } = value
     else {
         return false;
@@ -447,9 +459,9 @@ fn partial_write_of(value: &Expr, register: u16) -> bool {
     let kept = matches!(lhs.as_ref(), Expr::Bin {
         op: vlk_ir::ir::BinOp::And,
         lhs: inner,
-        rhs: mask,
+        rhs: mask, ..
     } if matches!(inner.as_ref(), Expr::Reg { index, .. } if *index == register)
-        && matches!(mask.as_ref(), Expr::Const(_)));
+        && matches!(mask.as_ref(), Expr::Const(..)));
     let mut rest = FxHashSet::default();
     vlk_ir::ir::visit::collect_reads(rhs, &mut rest);
     kept && !rest.contains(&register)
@@ -474,7 +486,7 @@ pub(crate) fn returns_unset(
         blocks,
         &registers[..1],
         taken.min(1),
-        &mut |call| returned::callee_results(program, call, &mut active).0,
+        &mut |call| returned::integer_results_of(program, call, &mut active).0,
         &mut |call| returned::never_returns(program, call),
         returned::table_distance(program, addr),
     ) == 0
@@ -576,6 +588,30 @@ fn reads(program: &Program, addr: u64, active: &mut FxHashSet<u64>) -> (bool, bo
         })
 }
 
+/// Whether some known caller of `addr` observes more than the low word of its result,
+/// itself or through a caller it returns the result to.
+pub(super) fn upper_half_read(program: &Program, addr: u64) -> bool {
+    const WORD: u64 = 0xffff_ffff;
+    let mut seen = FxHashSet::from_iter([addr]);
+    let mut pending = vec![addr];
+    while let Some(callee) = pending.pop() {
+        for &caller in callers(program, callee).iter().chain([&callee]) {
+            let Some(blocks) = body(program, caller) else {
+                return true;
+            };
+            let ir = super::summary::whole(program.image(), caller, &blocks);
+            let observed = |returned| crate::ssa::result_demands(&ir, callee, returned);
+            if observed(WORD).is_none_or(|bits| bits > WORD) {
+                return true;
+            }
+            if observed(u64::MAX).is_none_or(|bits| bits > WORD) && seen.insert(caller) {
+                pending.push(caller);
+            }
+        }
+    }
+    false
+}
+
 /// The functions that call or jump to the one at `addr`, in order.
 pub fn callers(program: &Program, addr: u64) -> std::sync::Arc<[u64]> {
     program.facts().callers.get_or(addr, || {
@@ -633,7 +669,7 @@ fn returns_value(isa: Isa, blocks: &[Block]) -> bool {
             let (written, read) = vlk_ir::ir::visit::statement_registers(stmt);
             if written.contains(&RETURN) {
                 if matches!(&stmt.kind, StmtKind::Assign { value, .. }
-                    if !used || matches!(value, Expr::Const(value)
+                    if !used || matches!(value, Expr::Const(value, _)
                         if vlk_arch::arch::stores_constant(isa, *value)))
                 {
                     return true;
@@ -741,7 +777,7 @@ fn event(stmt: &Stmt, handed: &mut dyn FnMut(u64) -> Fate) -> Option<Fate> {
             ..
         } => Some(Fate::Returned),
         Stmt {
-            kind: StmtKind::Trap,
+            kind: StmtKind::Trap(_),
             ..
         }
         | Stmt {

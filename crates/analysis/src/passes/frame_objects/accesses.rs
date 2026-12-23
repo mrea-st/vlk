@@ -54,9 +54,9 @@ pub fn stack_arguments(
     // ever is.
     let still = frames.iter().flatten().all(|frame| *frame == Some(0));
     let mut consistent = true;
-    let edges = vlk_ir::ir::cfg::all_edges(&ir.blocks, &ir.landing_pads);
-    for ((block, frames), edges) in ir.blocks.iter().zip(frames).zip(edges) {
-        consistent &= still || !edges.unknown_normal && !edges.unknown_exceptional;
+    let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
+    for (index, (block, frames)) in ir.blocks.iter().zip(frames).enumerate() {
+        consistent &= still || !cfg.leaves(index);
         for (stmt, frame) in block.stmts.iter().zip(frames) {
             if let StmtKind::Store { addr, width, .. } = &stmt.kind {
                 out.push((
@@ -218,6 +218,7 @@ pub fn offset_local(expr: &Expr, sp: u16) -> Option<(Expr, Vec<Expr>)> {
                 op: BinOp::Add,
                 lhs,
                 rhs,
+                ..
             } => {
                 terms(lhs, subtract, out);
                 terms(rhs, subtract, out);
@@ -226,12 +227,13 @@ pub fn offset_local(expr: &Expr, sp: u16) -> Option<(Expr, Vec<Expr>)> {
                 op: BinOp::Sub,
                 lhs,
                 rhs,
+                ..
             } => {
                 terms(lhs, subtract, out);
                 terms(rhs, !subtract, out);
             }
-            Expr::Const(value) if subtract => out.push(Expr::Const(value.wrapping_neg())),
-            other if subtract => out.push(Expr::bin(BinOp::Sub, Expr::Const(0), other.clone())),
+            Expr::Const(value, _) if subtract => out.push(Expr::number(value.wrapping_neg())),
+            other if subtract => out.push(Expr::bin(BinOp::Sub, Expr::number(0), other.clone())),
             other => out.push(other.clone()),
         }
     }
@@ -252,7 +254,7 @@ pub fn offset_local(expr: &Expr, sp: u16) -> Option<(Expr, Vec<Expr>)> {
     for part in parts {
         match part {
             Expr::Reg { index, width: 64 } if index == sp && base.is_none() => base = Some(part),
-            Expr::Const(value) => offset = offset.wrapping_add(value),
+            Expr::Const(value, _) => offset = offset.wrapping_add(value),
             other => rest.push(other),
         }
     }
@@ -266,7 +268,7 @@ pub fn offset_local(expr: &Expr, sp: u16) -> Option<(Expr, Vec<Expr>)> {
                 Some(value) => value,
                 None => return None,
             },
-            Expr::Const(offset),
+            Expr::number(offset),
         ),
         rest,
     ))

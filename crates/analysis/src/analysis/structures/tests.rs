@@ -8,8 +8,8 @@ use vlk_types::types::{CType, Param};
 
 fn store(offset: u64, width: u8) -> Stmt {
     Stmt::store(
-        Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(offset)),
-        Expr::Const(0),
+        Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(offset)),
+        Expr::number(0),
         width,
     )
 }
@@ -32,9 +32,9 @@ fn element(base: Expr, index: Expr, scale: u64, offset: u64) -> Expr {
         Expr::bin(
             BinOp::Add,
             base,
-            Expr::bin(BinOp::Mul, index, Expr::Const(scale)),
+            Expr::bin(BinOp::Mul, index, Expr::number(scale)),
         ),
-        Expr::Const(offset),
+        Expr::number(offset),
     )
 }
 
@@ -54,8 +54,8 @@ fn a_pointer_variable_accessed_at_fixed_offsets_points_at_a_structure() {
     let (v1, v2) = (VARIABLE_BASE, VARIABLE_BASE + 1);
     let put = |base: u16, offset: u64| {
         Stmt::store(
-            Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::Const(offset)),
-            Expr::Const(0),
+            Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(offset)),
+            Expr::number(0),
             8,
         )
     };
@@ -64,7 +64,7 @@ fn a_pointer_variable_accessed_at_fixed_offsets_points_at_a_structure() {
         assign(
             v2,
             load(
-                Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(8)),
+                Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(8)),
                 8,
                 false,
             ),
@@ -97,7 +97,7 @@ fn atomic_fields_contribute_to_layout_without_moving_loads() {
         stmts.push(assign(
             VARIABLE_BASE + 2,
             load(
-                Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::Const(8)),
+                Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(8)),
                 8,
                 false,
             ),
@@ -108,7 +108,7 @@ fn atomic_fields_contribute_to_layout_without_moving_loads() {
                 width: 8,
                 ordering: Ordering::SeqCst,
             },
-            vec![Expr::reg(base, 64), Expr::Const(1)],
+            vec![Expr::reg(base, 64), Expr::number(1)],
             vec![RegRef {
                 index: VARIABLE_BASE + 1,
                 width: 64,
@@ -143,7 +143,7 @@ fn overlapping_atomic_fields_refuse_structure_layout() {
                 width: 8,
                 ordering: Ordering::Relaxed,
             },
-            vec![Expr::reg(7, 64), Expr::Const(1)],
+            vec![Expr::reg(7, 64), Expr::number(1)],
             Vec::new(),
         ),
     ]);
@@ -176,7 +176,7 @@ fn fields_at_a_scaled_index_make_an_array_of_structures() {
     let mut ir = pointer_function(vec![
         Stmt::store(
             element(Expr::reg(7, 64), Expr::reg(6, 64), 0x10, 0),
-            Expr::Const(0),
+            Expr::number(0),
             8,
         ),
         Stmt::ret(load(
@@ -213,14 +213,14 @@ fn pointers_stepping_through_the_array_place_their_fields() {
         assign(v1, element(Expr::reg(7, 64), Expr::reg(6, 64), 0x18, 0x10)),
         assign(
             v2,
-            Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(0x30)),
+            Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(0x30)),
         ),
         assign(
             0,
             Expr::bin(
                 BinOp::Add,
                 load(
-                    Expr::bin(BinOp::Sub, Expr::reg(v1, 64), Expr::Const(8)),
+                    Expr::bin(BinOp::Sub, Expr::reg(v1, 64), Expr::number(8)),
                     8,
                     false,
                 ),
@@ -229,11 +229,11 @@ fn pointers_stepping_through_the_array_place_their_fields() {
         ),
         assign(
             v1,
-            Expr::bin(BinOp::Add, Expr::reg(v1, 64), Expr::Const(0x18)),
+            Expr::bin(BinOp::Add, Expr::reg(v1, 64), Expr::number(0x18)),
         ),
         Stmt::store(
-            Expr::bin(BinOp::Add, Expr::reg(v2, 64), Expr::Const(8)),
-            Expr::Const(0),
+            Expr::bin(BinOp::Add, Expr::reg(v2, 64), Expr::number(8)),
+            Expr::number(0),
             8,
         ),
         Stmt::ret(Expr::reg(0, 64)),
@@ -262,13 +262,21 @@ fn a_parameter_kept_on_the_stack_is_indexed_through_its_slot() {
     let slot = Expr::bin(
         BinOp::Add,
         Expr::reg(4, 64),
-        Expr::Const(0xffff_ffff_ffff_fff8),
+        Expr::number(0xffff_ffff_ffff_fff8),
     );
     let kept = || load(slot.clone(), 8, false);
     let mut ir = pointer_function(vec![
         Stmt::store(slot.clone(), Expr::reg(7, 64), 8),
-        Stmt::store(element(kept(), Expr::reg(6, 64), 0xc, 0), Expr::Const(0), 4),
-        Stmt::store(element(kept(), Expr::reg(6, 64), 0xc, 8), Expr::Const(0), 4),
+        Stmt::store(
+            element(kept(), Expr::reg(6, 64), 0xc, 0),
+            Expr::number(0),
+            4,
+        ),
+        Stmt::store(
+            element(kept(), Expr::reg(6, 64), 0xc, 8),
+            Expr::number(0),
+            4,
+        ),
     ]);
     recover(&mut ir);
     assert_eq!(ir.structures[0].size, Some(0xc));
@@ -286,7 +294,7 @@ fn stepping(widths: &[u8], step: u64) -> FunctionIr {
         stmts.push(assign(
             VARIABLE_BASE + 1 + offset as u16,
             load(
-                Expr::bin(BinOp::Add, Expr::reg(pointer, 64), Expr::Const(offset)),
+                Expr::bin(BinOp::Add, Expr::reg(pointer, 64), Expr::number(offset)),
                 *width,
                 false,
             ),
@@ -295,7 +303,7 @@ fn stepping(widths: &[u8], step: u64) -> FunctionIr {
     }
     stmts.push(assign(
         pointer,
-        Expr::bin(BinOp::Add, Expr::reg(pointer, 64), Expr::Const(step)),
+        Expr::bin(BinOp::Add, Expr::reg(pointer, 64), Expr::number(step)),
     ));
     pointer_function(stmts)
 }
@@ -325,15 +333,15 @@ fn an_index_scaled_in_a_register_of_its_own_is_put_back() {
         Expr::bin(
             BinOp::Add,
             Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::reg(scaled, 64)),
-            Expr::Const(offset),
+            Expr::number(offset),
         )
     };
     let mut ir = pointer_function(vec![
         assign(
             scaled,
-            Expr::bin(BinOp::Shl, Expr::reg(6, 64), Expr::Const(4)),
+            Expr::bin(BinOp::Shl, Expr::reg(6, 64), Expr::number(4)),
         ),
-        Stmt::store(at(0), Expr::Const(0), 8),
+        Stmt::store(at(0), Expr::number(0), 8),
         Stmt::ret(load(at(8), 4, false)),
     ]);
     recover(&mut ir);
@@ -355,14 +363,14 @@ fn an_integer_only_offset_points_into_an_array() {
             element,
             Expr::bin(
                 BinOp::Add,
-                Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::Const(0xc)),
+                Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::number(0xc)),
                 Expr::reg(7, 64),
             ),
         ),
-        Stmt::store(Expr::reg(element, 64), Expr::Const(0), 4),
+        Stmt::store(Expr::reg(element, 64), Expr::number(0), 4),
         Stmt::store(
-            Expr::bin(BinOp::Add, Expr::reg(element, 64), Expr::Const(8)),
-            Expr::Const(0),
+            Expr::bin(BinOp::Add, Expr::reg(element, 64), Expr::number(8)),
+            Expr::number(0),
             4,
         ),
         Stmt::ret(Expr::reg(7, 64)),
@@ -379,15 +387,15 @@ fn an_integer_computed_with_is_no_pointer() {
     let mut ir = pointer_function(vec![
         Stmt::store(
             element(Expr::reg(7, 64), Expr::reg(6, 64), 0x10, 0),
-            Expr::Const(0),
+            Expr::number(0),
             8,
         ),
         Stmt::store(
             element(Expr::reg(7, 64), Expr::reg(6, 64), 0x10, 8),
-            Expr::Const(0),
+            Expr::number(0),
             8,
         ),
-        Stmt::ret(Expr::bin(BinOp::Mul, Expr::reg(7, 64), Expr::Const(3))),
+        Stmt::ret(Expr::bin(BinOp::Mul, Expr::reg(7, 64), Expr::number(3))),
     ]);
     ir.params[0].ty = CType::I64;
     recover(&mut ir);
@@ -401,12 +409,12 @@ fn fields_c_would_place_elsewhere_make_no_array() {
     let mut ir = pointer_function(vec![
         Stmt::store(
             element(Expr::reg(7, 64), Expr::reg(6, 64), 8, 0),
-            Expr::Const(0),
+            Expr::number(0),
             2,
         ),
         Stmt::store(
             element(Expr::reg(7, 64), Expr::reg(6, 64), 8, 2),
-            Expr::Const(0),
+            Expr::number(0),
             4,
         ),
     ]);
@@ -420,12 +428,12 @@ fn a_scalar_array_stays_one() {
     let mut ir = pointer_function(vec![
         Stmt::store(
             element(Expr::reg(7, 64), Expr::reg(6, 64), 4, 0),
-            Expr::Const(0),
+            Expr::number(0),
             4,
         ),
         Stmt::store(
             element(Expr::reg(7, 64), Expr::reg(6, 64), 4, 4),
-            Expr::Const(0),
+            Expr::number(0),
             4,
         ),
     ]);
@@ -438,12 +446,12 @@ fn frame_slot(offset: u64) -> Expr {
     Expr::bin(
         BinOp::Add,
         Expr::reg(4, 64),
-        Expr::Const(offset.wrapping_neg()),
+        Expr::number(offset.wrapping_neg()),
     )
 }
 
 fn put(addr: Expr, width: u8) -> Stmt {
-    Stmt::store(addr, Expr::Const(0), width)
+    Stmt::store(addr, Expr::number(0), width)
 }
 
 fn spill(slot: u64, value: Expr) -> Stmt {
@@ -451,7 +459,7 @@ fn spill(slot: u64, value: Expr) -> Stmt {
 }
 
 fn at(base: Expr, offset: u64) -> Expr {
-    Expr::bin(BinOp::Add, base, Expr::Const(offset))
+    Expr::bin(BinOp::Add, base, Expr::number(offset))
 }
 
 #[test]
@@ -507,7 +515,7 @@ fn a_slot_another_value_reaches_holds_no_parameter() {
 
 #[test]
 fn a_slot_a_narrower_store_reaches_holds_no_pointer() {
-    let other = Stmt::store(frame_slot(4), Expr::Const(0), 4);
+    let other = Stmt::store(frame_slot(4), Expr::number(0), 4);
     let kept = || load(frame_slot(8), 8, false);
     let mut ir = pointer_function(vec![
         spill(8, Expr::reg(7, 64)),
@@ -641,8 +649,8 @@ fn a_constant_inside_a_scaled_index_moves_the_array() {
             Expr::reg(7, 64),
             Expr::bin(
                 BinOp::Mul,
-                Expr::bin(BinOp::Add, Expr::reg(6, 64), Expr::Const(0x2f0 + extra)),
-                Expr::Const(4),
+                Expr::bin(BinOp::Add, Expr::reg(6, 64), Expr::number(0x2f0 + extra)),
+                Expr::number(4),
             ),
         )
     };
@@ -721,7 +729,7 @@ fn a_constant_an_index_register_adds_moves_the_array() {
     let mut ir = pointer_function(vec![
         assign(
             k,
-            Expr::bin(BinOp::Add, Expr::reg(6, 64), Expr::Const(0x2f0)),
+            Expr::bin(BinOp::Add, Expr::reg(6, 64), Expr::number(0x2f0)),
         ),
         put(at(Expr::reg(7, 64), 0x10), 8),
         put(element(Expr::reg(7, 64), Expr::reg(k, 64), 4, 0), 4),
@@ -746,14 +754,13 @@ fn a_constant_an_index_register_adds_moves_the_array() {
 #[test]
 fn a_field_compared_as_a_signed_number_is_signed() {
     // if (s->balance < 0) ...; s->count, compared unsigned.
-    let compare = |cond, offset| Stmt {
-        at: None,
-        kind: StmtKind::Brif {
+    let compare = |cond, offset| {
+        Stmt::brif(
             cond,
-            lhs: load(at(Expr::reg(7, 64), offset), 4, false),
-            rhs: Expr::Const(0),
-            target: 1,
-        },
+            load(at(Expr::reg(7, 64), offset), 4, false),
+            Expr::number(0),
+            1,
+        )
     };
     let mut ir = pointer_function(vec![
         compare(vlk_ir::ir::Cond::Lt, 0x8),
@@ -800,11 +807,11 @@ fn a_32_bit_integer_read_at_fixed_offsets_wrapped_to_32_bits_points_at_a_structu
     let wrapped = |offset: u64| {
         Expr::bin(
             BinOp::And,
-            Expr::bin(BinOp::Add, Expr::reg(7, 32), Expr::Const(offset)),
-            Expr::Const(0xffff_ffff),
+            Expr::bin(BinOp::Add, Expr::reg(7, 32), Expr::number(offset)),
+            Expr::number(0xffff_ffff),
         )
     };
-    let put = |addr: Expr| Stmt::store(addr, Expr::Const(0), 4);
+    let put = |addr: Expr| Stmt::store(addr, Expr::number(0), 4);
     let mut ir = FunctionIr::single_block(
         Isa::Mips32,
         vec![put(Expr::reg(7, 32)), put(wrapped(4)), put(wrapped(16))],
@@ -843,11 +850,11 @@ fn a_32_bit_integer_read_at_fixed_offsets_wrapped_to_32_bits_points_at_a_structu
 #[test]
 fn a_pointer_kept_in_a_declared_slot_takes_the_declared_type() {
     let sp = vlk_arch::arch::x86::RSP;
-    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64));
+    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
     let (v1, v2, v3) = (VARIABLE_BASE, VARIABLE_BASE + 1, VARIABLE_BASE + 2);
     let field = |base: u16, offset: u64| {
         load(
-            Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::Const(offset)),
+            Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(offset)),
             4,
             false,
         )

@@ -7,12 +7,13 @@ mod register_names;
 mod signature;
 mod types;
 
+use super::unit::Definition;
 use definitions::{debug_definitions, union_views};
 pub use definitions::{element_size, structure_definition};
 use register_names::{
-    debug_register_names, entry_names, exception_providers, function_reservations, machine_names,
-    name_incoming_bytes, name_segment_bases, project_names, resolve_logical_names,
-    return_slot_provider, role_names, variable_reservations,
+    debug_register_names, entry_names, exception_providers, machine_names, name_incoming_bytes,
+    name_segment_bases, project_names, resolve_logical_names, return_slot_provider, role_names,
+    type_reservations, variable_reservations,
 };
 pub(crate) use signature::declaration;
 use signature::{definition_heading, union_declaration, unused_signature};
@@ -27,7 +28,7 @@ use types::{
 use super::{
     CType, Call, Ctx, Expr, FunctionIr, FunctionSymbols, FxHashMap, Locals, Node, Reference,
     Rendered, SegmentBase, SegmentBaseRead, Stmt, StmtKind, Symbols, abi, calls, expr, globals,
-    naming, narrow_registers, render_expr, render_nodes, stack_bytes, stack_pointer, type_of,
+    naming, registers_read_narrow, render_expr, render_nodes, stack_bytes, stack_pointer, type_of,
     variables,
 };
 use vlk_prototypes::prototypes::headers::Platform;
@@ -107,11 +108,11 @@ fn render_unannotated(
         let code = match symbols.library_prototype(name) {
             Some(prototype) => {
                 let declaration = super::support::prototype(name, prototype, symbols.target_format);
-                super::prelude::combine(&format!(
-                    "{}{}",
-                    super::support::definitions(&declaration, Platform::of(symbols.target_format)),
-                    super::prelude::section(&declaration)
-                ))
+                super::unit::standalone(
+                    [declaration].into_iter().collect(),
+                    "",
+                    Platform::of(symbols.target_format),
+                )
             }
             None => String::new(),
         };
@@ -122,12 +123,9 @@ fn render_unannotated(
             commented: Vec::new(),
         });
     }
-    if let Some(code) = super::forwarding::render(ir, symbols) {
+    if let Some((definitions, code)) = super::forwarding::render(ir, symbols) {
         return Ok(Rendered {
-            code: super::prelude::combine(&format!(
-                "{}{code}",
-                super::support::definitions(&code, Platform::of(symbols.target_format))
-            )),
+            code: super::unit::standalone(definitions, &code, Platform::of(symbols.target_format)),
             segment_bases: Vec::new(),
             inline_functions: Vec::new(),
             commented: Vec::new(),
@@ -343,7 +341,7 @@ fn prepare(
         .collect();
     let variable_types = vlk_analysis::analysis::variables::variable_types(
         ir,
-        &narrow_registers(ir),
+        &registers_read_narrow(ir),
         interface.ret_type.held(ir.isa, ir.float_abi).precision(),
         vlk_analysis::analysis::variables::MixedAccess::Untyped,
     );
@@ -495,19 +493,19 @@ fn render_with(
         .filter(|param| !param.ty.is_narrow())
         .map(|param| param.index)
         .collect();
-    let narrow_registers = narrow_registers(ir);
+    let registers_read_narrow = registers_read_narrow(ir);
     let float_return = interface.ret_type.held(ir.isa, ir.float_abi).precision();
     let mut variable_types = body_variable_types(
         ir,
         interface,
         symbols,
-        &narrow_registers,
+        &registers_read_narrow,
         float_return,
         incoming,
         logical,
     );
     locals.type_char_reloads(ir, &mut variable_types);
-    let (mut machine_reserved, variable_names) = variable_reservations(
+    let (mut taken, variable_names) = variable_reservations(
         ir,
         interface,
         symbols,
@@ -520,32 +518,19 @@ fn render_with(
     // Go keeps the running goroutine in r14.
     let (used_registers, written_registers) = machine_registers(ir);
     let readonly_floats = readonly_floats(ir, interface, &float_entries);
-    let project_names = project_names(ir, symbols, &variable_types, &names, &mut machine_reserved);
+    let project_names = project_names(ir, symbols, &variable_types, &names, &mut taken);
     for (index, name) in &project_names {
         names.insert(*index, name);
     }
-    let debug_names = debug_register_names(
-        ir,
-        interface,
-        &variable_types,
-        &names,
-        &mut machine_reserved,
-    );
+    let debug_names = debug_register_names(ir, interface, &variable_types, &names, &mut taken);
     for (index, name) in &debug_names {
         names.insert(*index, name);
     }
-    let role_names = role_names(&roles, &variable_types, &names, &mut machine_reserved);
+    let role_names = role_names(&roles, &variable_types, &names, &mut taken);
     for (index, name) in &role_names {
         names.insert(*index, name);
     }
-    let machine = machine_names(
-        ir,
-        symbols,
-        &roles,
-        used_registers,
-        &names,
-        &mut machine_reserved,
-    );
+    let machine = machine_names(ir, symbols, &roles, used_registers, &names, &mut taken);
     for (index, name) in &machine {
         names.insert(*index, name);
     }
@@ -556,7 +541,7 @@ fn render_with(
         ir,
         &machine,
         &written_registers,
-        &narrow_registers,
+        &registers_read_narrow,
         &mut variable_types,
     );
     variable_types.extend(
@@ -576,10 +561,8 @@ fn render_with(
                 .map(|param| (param.index, param.ty.clone())),
         )
         .collect::<FxHashMap<_, _>>();
-    let go_groups =
-        super::go_values::groups(ir, symbols, &mut variable_types, &mut machine_reserved);
-    let vector_groups =
-        super::vector_values::groups(ir, &mut variable_types, &mut machine_reserved);
+    let go_groups = super::go_values::groups(ir, symbols, &mut variable_types, &mut taken);
+    let vector_groups = super::vector_values::groups(ir, &mut variable_types, &mut taken);
     for group in &vector_groups {
         for (index, name) in &group.fields {
             names.insert(*index, name);
@@ -640,46 +623,26 @@ fn render_with(
     let arrays = structure_layouts(ir);
     let scaled = scaled_registers(interface, &variable_types, &go_groups);
     let element_types = register_element_types(interface, &variable_types);
-    // With the names of every function and import slot, which the sets
-    // made from these share with the whole binary.
+    // The names of data are those the globals have themselves.
     let shared_code = [&symbols.shared().functions, &symbols.shared().import_slots];
-    let shared_all = [
-        &symbols.shared().functions,
-        &symbols.shared().import_slots,
-        &symbols.reserved_names,
-        &symbols.shared().data,
-    ];
-    let mut reserved = function_reservations(
-        ir,
-        interface,
-        symbols,
-        &names,
-        &locals,
-        &variable_types,
-        logical,
+    // Of the types and variables found since the first were taken.
+    taken.extend(type_reservations(interface, &variable_types, &locals));
+    taken.extend(
+        variable_types
+            .keys()
+            .map(|index| vlk_ir::ir::reg_name(ir.isa, *index, 64)),
     );
-    let return_slot = return_slot_provider(ir, shared_all, &mut reserved);
-    let segment_bases = name_segment_bases(
-        ir,
-        &names,
-        shared_all,
-        &mut reserved,
-        &mut declared_registers,
-    );
+    let return_slot = return_slot_provider(ir, &mut taken);
+    let segment_bases = name_segment_bases(ir, &names, &mut taken, &mut declared_registers);
     for (_, index, _, snapshot) in &segment_bases {
         names.insert(*index, snapshot);
     }
-    let mut call_reserved = super::names::Names::over(shared_all, reserved.iter().cloned());
     let mut call_outputs =
-        calls::Outputs::new(printed.as_ref().unwrap_or(ir), &machine, &mut call_reserved);
+        calls::Outputs::new(printed.as_ref().unwrap_or(ir), &machine, &mut taken);
     if !symbols.objc_selectors.is_empty() {
         call_outputs.find_selector_slots(ir);
     }
-    if !call_outputs.temporary.is_empty() {
-        reserved.push(call_outputs.temporary.clone());
-    }
-    reserved.extend(call_outputs.declarations.iter().cloned());
-    let exception_providers = exception_providers(&mut call_reserved);
+    let exception_providers = exception_providers(&mut taken);
     for (index, expression, _) in &exception_providers {
         names.insert(*index, expression);
     }
@@ -726,10 +689,10 @@ fn render_with(
             .collect(),
         abi: logical,
         call_outputs,
-        virtual_tables: super::virtual_calls::Tables::new(ir, symbols, &mut call_reserved),
+        virtual_tables: super::virtual_calls::Tables::new(ir, symbols, &mut taken),
         block_addresses,
-        jump_provider: vacant_name("vlk_jump_target", &mut call_reserved),
-        condition_provider: vacant_name("vlk_unknown_condition", &mut call_reserved),
+        jump_provider: vacant_name("vlk_jump_target", &mut taken),
+        condition_provider: vacant_name("vlk_unknown_condition", &mut taken),
         isa: ir.isa,
         results,
         void_return: interface.ret_type == CType::Void,
@@ -759,7 +722,7 @@ fn render_with(
             .collect(),
         symbols,
         globals: {
-            let mut globals = globals::Globals::new(symbols, shared_code, reserved);
+            let mut globals = globals::Globals::new(symbols, shared_code, taken.own().cloned());
             globals.add_types(ir, &arrays);
             globals.add_guids(references);
             globals
@@ -776,7 +739,7 @@ fn render_with(
         element_types,
         arrays,
         scaled_offsets: vlk_analysis::analysis::scales::address_register_scales(ir),
-        narrow_registers,
+        registers_read_narrow,
         floats,
         scaled,
         returned: if results > 0 {
@@ -805,10 +768,10 @@ fn render_with(
     if let Some(provider) = &return_slot {
         super::locals::bind_return_slot(ir, provider, &mut ctx);
     }
-    let mut output = output::Output {
-        groups: super::go_values::definitions(&go_groups),
-        ..Default::default()
-    };
+    let mut output = output::Output::default();
+    output
+        .definitions
+        .extend(super::go_values::definitions(&go_groups));
     let name = ir
         .name
         .clone()
@@ -824,7 +787,10 @@ fn render_with(
                 &ir.structures,
                 vlk_arch::arch::pointer_bytes(ir.isa),
             );
-            (structure.name.clone(), definition)
+            let record = format!("struct {}", structure.name);
+            let definition = Definition::record(&record, definition.trim_end(), [])
+                .holding(structure.fields.iter().map(|(_, ty)| ty));
+            (record, definition)
         })
         .collect();
     if uses_machine_instruction(ir, |instruction| {
@@ -838,14 +804,16 @@ fn render_with(
                 | MachineInstruction::WriteFlags
         )
     }) {
-        output.intrinsics = "#include <cpuid.h>\n\n#include <x86intrin.h>\n\n".to_owned();
+        output
+            .definitions
+            .extend(["cpuid.h", "x86intrin.h"].map(Definition::include));
     }
     if uses_machine_instruction(ir, |instruction| {
         matches!(instruction, MachineInstruction::Xgetbv)
     }) {
         output.attribute = "__attribute__((target(\"xsave\")))\n".to_owned();
     }
-    output.heading = definition_heading(ir, interface, &name, results, logical, &mut call_reserved);
+    output.heading = definition_heading(ir, interface, &name, results, logical, &mut taken);
     let decls = locals.declarations;
     ctx.extended_values = super::extended_values::join(ir, &mut nodes);
     for high in ctx.extended_values.values() {
@@ -877,17 +845,19 @@ fn render_with(
         .collect();
     let stack_provider = (!ctx.names.contains_key(&stack_pointer(ir.isa))
         && mentions.contains(&stack_name))
-    .then(|| vacant_name("vlk_entry_stack_pointer", &mut call_reserved));
-    output.prototypes = prototypes::callees(&prototypes::Input {
-        ir,
-        symbols,
-        own: &own,
-        mentions: &mentions,
-        code_names: &code_names,
-        taken: &ctx.taken.borrow(),
-        call_returns_used: &ctx.call_returns_used.borrow(),
-    });
-    output.prototypes.push_str(&provider_prototypes(
+    .then(|| vacant_name("vlk_entry_stack_pointer", &mut taken));
+    output
+        .definitions
+        .extend(prototypes::callees(&prototypes::Input {
+            ir,
+            symbols,
+            own: &own,
+            mentions: &mentions,
+            code_names: &code_names,
+            taken: &ctx.taken.borrow(),
+            call_returns_used: &ctx.call_returns_used.borrow(),
+        }));
+    output.definitions.extend(provider_prototypes(
         &Providers {
             stack: stack_provider.as_deref(),
             caller_argument: caller_argument.as_ref(),
@@ -899,8 +869,10 @@ fn render_with(
         &mentions,
         &code_names,
     ));
-    output.tables = ctx.virtual_tables.declarations(&body);
-    output.results = super::results::definitions(
+    output
+        .definitions
+        .extend(ctx.virtual_tables.declarations(&body));
+    output.definitions.extend(super::results::definitions(
         ir,
         results,
         |address| {
@@ -913,10 +885,10 @@ fn render_with(
             .chain(super::calls::system::structure(|name| {
                 code_names.contains(name)
             })),
-    );
+    ));
     output
-        .results
-        .push_str(&super::calls::system::definitions(|name| {
+        .definitions
+        .extend(super::calls::system::definitions(|name| {
             code_names.contains(name)
         }));
     let mut declarations = declarations::emit(declarations::Input {
@@ -946,22 +918,30 @@ fn render_with(
         output.declarations.push('\n');
     }
     output.body = lines.text();
-    output.drop_unused_structures();
     let (globals, accesses) = ctx.globals.finish(&body);
-    output.globals = globals;
+    output.definitions.extend(globals);
     output.declarations = accesses.written(&output.declarations);
     output.body = accesses.written(&output.body);
-    output.debug_types = debug_definitions(ir, &output.text(), &ctx.arrays, symbols);
-    output.lanes = super::vector_helpers::definitions(ir, &output.text());
-    if names_x87_type(ir.isa, &output.text()) {
-        output.type_check = X87_TYPE_CHECK.to_owned();
+    output.define_structures();
+    output
+        .definitions
+        .extend(debug_definitions(ir, &output.code(), &ctx.arrays, symbols));
+    output
+        .definitions
+        .extend(super::vector_helpers::definitions(ir, &output.text()));
+    if names_x87_type(ir.isa, &output.code()) {
+        output
+            .definitions
+            .add(Definition::helper(X87_TYPE_CHECK.trim_end()));
     }
     if vector_groups
         .iter()
         .any(|group| mentions.contains(&group.name))
     {
-        output.machine.push_str(&super::prelude::section(
-            super::vector_helpers::VALUE_DEFINITION,
+        output.definitions.add(Definition::record(
+            "struct vlk_vector",
+            super::vector_helpers::VALUE_DEFINITION.trim_end(),
+            [],
         ));
     }
     if ir
@@ -970,30 +950,52 @@ fn render_with(
         .flat_map(|block| &block.stmts)
         .any(|stmt| matches!(&stmt.kind, StmtKind::ExceptionReturn))
     {
-        output.machine.push_str(&super::prelude::section(
-            super::machine::EXCEPTION_RETURN_DEFINITION,
+        output.definitions.add(Definition::helper(
+            super::machine::EXCEPTION_RETURN_DEFINITION.trim_end(),
         ));
     }
     if uses_machine_instruction(ir, |instruction| {
         matches!(instruction, MachineInstruction::ArmPacGeneric)
     }) {
-        output
-            .machine
-            .push_str(&super::prelude::section(super::machine::PACGA_DEFINITION));
+        output.definitions.add(Definition::helper(
+            super::machine::PACGA_DEFINITION.trim_end(),
+        ));
     }
-    output.conversions =
-        super::prelude::section(&super::float_conversions::definitions(ir, &output.text()));
-    let out = output.text();
-    let support = super::support::definitions(&out, Platform::of(symbols.target_format));
-    let variable_arguments = if variadic.is_some() {
-        super::prelude::section("#include <stdarg.h>\n")
-    } else {
-        String::new()
-    };
-    let mut code = super::prelude::combine_owned(format!("{variable_arguments}{support}{out}"));
+    let masked: std::collections::BTreeMap<String, String> = ir
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Machine { instruction, .. } => super::machine::lanes_definition(instruction),
+            _ => None,
+        })
+        .collect();
+    output.definitions.extend(
+        masked
+            .values()
+            .map(|definition| Definition::helper(definition.trim_end())),
+    );
+    output
+        .definitions
+        .extend(super::float_conversions::definitions(ir, &output.text()));
+    if variadic.is_some() {
+        output.definitions.add(Definition::include("stdarg.h"));
+    }
+    match logical {
+        Some(plan) => output.definitions.name(plan.param_types()),
+        None => output
+            .definitions
+            .name(interface.parameters().map(|(_, ty)| ty)),
+    }
+    let mut code = output.text();
     if symbols.addresses {
         code = super::lines::with_addresses(&code, &lines);
     }
+    let code = super::unit::standalone(
+        output.definitions,
+        &code,
+        Platform::of(symbols.target_format),
+    );
     Rendered {
         commented: lines.commented,
         inline_functions: ctx.inline_functions.take(),
@@ -1109,49 +1111,55 @@ fn provider_prototypes(
     ctx: &Ctx<'_>,
     mentions: &variables::Mentions<'_>,
     code_names: &rustc_hash::FxHashSet<&str>,
-) -> String {
-    let mut prototypes = String::new();
+) -> Vec<Definition> {
+    let mut prototypes = Vec::new();
     if let Some(provider) = providers.stack {
-        prototypes.push_str(&format!(
-            "uint64_t {provider}(void); /* target entry stack pointer */\n"
-        ));
+        prototypes.push(Definition::helper(format!(
+            "uint64_t {provider}(void); /* target entry stack pointer */"
+        )));
     }
     if let Some(argument) = providers.caller_argument
         && mentions.contains(&argument.name)
     {
-        prototypes.push_str(&format!(
-            "extern uint8_t *{}; /* entry stack offset: 0x{:x} */\n",
-            argument.provider, argument.offset
+        prototypes.push(Definition::object(
+            None,
+            format!(
+                "extern uint8_t *{}; /* entry stack offset: 0x{:x} */",
+                argument.provider, argument.offset
+            ),
         ));
     }
     for (_, _, provider) in providers.exceptions {
         if code_names.contains(provider.as_str()) {
-            prototypes.push_str(&format!("uint64_t {provider}(void);\n"));
+            prototypes.push(Definition::helper(format!("uint64_t {provider}(void);")));
         }
     }
     let provider = &ctx.call_outputs.dynamic_target;
     if !provider.is_empty() && code_names.contains(provider.as_str()) {
-        prototypes.push_str(&format!("uint64_t {provider}(void);\n"));
+        prototypes.push(Definition::helper(format!("uint64_t {provider}(void);")));
     }
     if code_names.contains(ctx.jump_provider.as_str()) {
-        prototypes.push_str(&format!("uint64_t {}(uint64_t);\n", ctx.jump_provider));
+        prototypes.push(Definition::helper(format!(
+            "uint64_t {}(uint64_t);",
+            ctx.jump_provider
+        )));
     }
     if code_names.contains(ctx.condition_provider.as_str()) {
-        prototypes.push_str(&format!(
-            "int {}(const char *condition);\n",
+        prototypes.push(Definition::helper(format!(
+            "int {}(const char *condition);",
             ctx.condition_provider
-        ));
+        )));
     }
     for (_, _, provider, _) in providers.segment_bases {
-        prototypes.push_str(&format!("uint64_t {provider}(void);\n"));
+        prototypes.push(Definition::helper(format!("uint64_t {provider}(void);")));
     }
     if let Some(provider) = providers
         .return_slot
         .filter(|provider| code_names.contains(provider))
     {
-        prototypes.push_str(&format!(
-            "uint64_t *{provider}(void); /* target frame's return-address slot */\n"
-        ));
+        prototypes.push(Definition::helper(format!(
+            "uint64_t *{provider}(void); /* target frame's return-address slot */"
+        )));
     }
     prototypes
 }

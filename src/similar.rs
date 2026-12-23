@@ -250,7 +250,7 @@ impl Features {
                     StmtKind::Switch { .. } => "switch",
                     StmtKind::Call(_) => "call",
                     StmtKind::Ret { .. } => "return",
-                    StmtKind::Trap => "trap",
+                    StmtKind::Trap(_) => "trap",
                     StmtKind::ExceptionReturn => "eret",
                     StmtKind::Machine { .. } => "machine",
                     StmtKind::Unsupported { .. } => "unsupported",
@@ -287,7 +287,7 @@ fn constants(ir: &FunctionIr) -> BTreeSet<u64> {
     let mut pending: Vec<&Expr> = statements.flat_map(Stmt::operands).collect();
     let mut constants = BTreeSet::new();
     while let Some(expression) = pending.pop() {
-        if let Expr::Const(value) = expression {
+        if let Expr::Const(value, _) = expression {
             constants.insert(*value);
         }
         pending.extend(crate::ir::visit::children(expression));
@@ -304,7 +304,7 @@ fn expression(root: &Expr, operations: &mut Bag) {
             Expr::Load { .. } => increment(operations, "load"),
             Expr::SignExtend { .. } => increment(operations, "signExtend"),
             Expr::Select { .. } => increment(operations, "select"),
-            Expr::Const(_) | Expr::Reg { .. } => {}
+            Expr::Const(..) | Expr::Reg { .. } => {}
         }
         pending.extend(crate::ir::visit::children(expression));
     }

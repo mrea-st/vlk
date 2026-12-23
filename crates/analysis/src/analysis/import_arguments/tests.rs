@@ -1,13 +1,18 @@
 use super::{
-    Register, Site, arguments, count, parameters_read, positions, results_of, sites_of, undecided,
-    unshown,
+    Register, Site, count, count_floats, leading_floats, parameters_read, positions, results_of,
+    sites_of, undecided, unshown,
 };
 use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, RegRef, Stmt, StmtKind};
+use vlk_program::program::Arguments;
 use vlk_types::types::{CallKind, Convention, Precision};
 
 const IMPORT: u64 = 0x9000;
 const OTHER: u64 = 0x8000;
 const SP: u16 = 31;
+
+fn arguments(sites: &[Site], convention: Convention) -> Arguments {
+    super::arguments(sites, convention, convention.float_arguments()).expect("known arguments")
+}
 
 fn at(position: u64) -> Option<u64> {
     Some(0x1000 + 4 * position)
@@ -19,7 +24,7 @@ fn assign(index: u16, value: Expr) -> Stmt {
 
 fn load(base: u16) -> Expr {
     Expr::Load {
-        addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::Const(8))),
+        addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(8))),
         width: 8,
         signed: false,
     }
@@ -50,15 +55,12 @@ fn ret() -> Stmt {
 
 /// Branches to the block `target` where `register` is zero.
 fn branch(register: u16, target: u64) -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: Cond::Eq,
-            lhs: Expr::reg(register, 64),
-            rhs: Expr::Const(0),
-            target: 0x1000 + 0x100 * target,
-        },
-    }
+    Stmt::brif(
+        Cond::Eq,
+        Expr::reg(register, 64),
+        Expr::number(0),
+        0x1000 + 0x100 * target,
+    )
 }
 
 fn image() -> vlk_loader::loader::Image {
@@ -99,6 +101,7 @@ fn sites(blocks: Vec<Vec<Stmt>>) -> Vec<Site> {
         &blocks,
         Convention::Aapcs64,
         &std::iter::once(IMPORT).collect(),
+        &Default::default(),
     )
 }
 
@@ -130,7 +133,7 @@ fn a_write_that_something_else_reads_shows_no_argument() {
         integers(vec![
             vec![assign(0, load(22)), branch(0, 2)],
             vec![call(IMPORT)],
-            vec![assign(0, Expr::Const(1)), ret()],
+            vec![assign(0, Expr::number(1)), ret()],
         ])[0],
         Register::Held
     );
@@ -138,8 +141,8 @@ fn a_write_that_something_else_reads_shows_no_argument() {
     // returned.
     assert_eq!(
         integers(vec![
-            vec![assign(0, Expr::Const(0)), branch(9, 2)],
-            vec![call(IMPORT), assign(0, Expr::Const(1)), ret()],
+            vec![assign(0, Expr::number(0)), branch(9, 2)],
+            vec![call(IMPORT), assign(0, Expr::number(1)), ret()],
             vec![ret()],
         ])[0],
         Register::Held
@@ -147,9 +150,9 @@ fn a_write_that_something_else_reads_shows_no_argument() {
     // Overwritten on the other path, it is there for the call.
     assert_eq!(
         integers(vec![
-            vec![assign(0, Expr::Const(0)), branch(9, 2)],
+            vec![assign(0, Expr::number(0)), branch(9, 2)],
             vec![call(IMPORT), ret()],
-            vec![assign(0, Expr::Const(1)), ret()],
+            vec![assign(0, Expr::number(1)), ret()],
         ])[0],
         Register::Set
     );
@@ -165,7 +168,7 @@ fn a_write_an_instruction_makes_beside_another_shows_no_argument() {
             value,
         },
     };
-    let step = Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::Const(8));
+    let step = Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::number(8));
     let shown = integers(vec![vec![
         beside(0, load(1)),
         beside(1, step),
@@ -179,14 +182,14 @@ fn a_write_an_instruction_makes_beside_another_shows_no_argument() {
 fn calls_with_different_counts_show_the_least() {
     // g(1, 2), and g(1) after a call that leaves x1 changed.
     let two = vec![vec![
-        assign(0, Expr::Const(1)),
-        assign(1, Expr::Const(2)),
+        assign(0, Expr::number(1)),
+        assign(1, Expr::number(2)),
         call(IMPORT),
         ret(),
     ]];
     let one = vec![vec![
         call(OTHER),
-        assign(0, Expr::Const(1)),
+        assign(0, Expr::number(1)),
         call(IMPORT),
         ret(),
     ]];
@@ -198,15 +201,15 @@ fn a_register_another_call_changed_contradicts_the_count() {
     // x2 is written, but x1 holds nothing.
     let gap = vec![vec![
         call(OTHER),
-        assign(2, Expr::Const(1)),
+        assign(2, Expr::number(1)),
         call(IMPORT),
         ret(),
     ]];
     assert_eq!(counted(vec![gap.clone()]), None);
     let three = vec![vec![
-        assign(0, Expr::Const(1)),
-        assign(1, Expr::Const(1)),
-        assign(2, Expr::Const(1)),
+        assign(0, Expr::number(1)),
+        assign(1, Expr::number(1)),
+        assign(2, Expr::number(1)),
         call(IMPORT),
         ret(),
     ]];
@@ -223,8 +226,8 @@ fn a_tail_call_shows_no_argument_by_what_leaving_restores_or_clears() {
         ]])[0]
     };
     assert_eq!(left(load(SP)), Register::Held);
-    assert_eq!(left(Expr::Const(0)), Register::Held);
-    assert_eq!(left(Expr::Const(5)), Register::Set);
+    assert_eq!(left(Expr::number(0)), Register::Held);
+    assert_eq!(left(Expr::number(5)), Register::Set);
     assert_eq!(left(load(19)), Register::Set);
 }
 
@@ -232,7 +235,7 @@ fn a_tail_call_shows_no_argument_by_what_leaving_restores_or_clears() {
 fn code_nothing_reaches_shows_nothing() {
     let unreached = vec![
         vec![ret()],
-        vec![assign(0, Expr::Const(5)), call(IMPORT), ret()],
+        vec![assign(0, Expr::number(5)), call(IMPORT), ret()],
     ];
     assert!(sites(unreached).is_empty());
     // Past an instruction not decoded, no register is known.
@@ -245,7 +248,7 @@ fn code_nothing_reaches_shows_nothing() {
     };
     assert_eq!(
         integers(vec![vec![
-            assign(0, Expr::Const(5)),
+            assign(0, Expr::number(5)),
             unknown,
             call(IMPORT),
             ret()
@@ -258,9 +261,9 @@ fn code_nothing_reaches_shows_nothing() {
 fn floating_point_arguments_count_apart() {
     let floats = Convention::Aapcs64.float_arguments();
     let sites = sites(vec![vec![
-        assign(0, Expr::Const(1)),
-        assign(floats[0], Expr::Const(1)),
-        assign(floats[1], Expr::Const(1)),
+        assign(0, Expr::number(1)),
+        assign(floats[0], Expr::number(1)),
+        assign(floats[1], Expr::number(1)),
         call(IMPORT),
         ret(),
     ]]);
@@ -318,7 +321,7 @@ fn a_float_used_right_after_the_call_is_its_result() {
     use vlk_ir::ir::Operation;
     let slot = Convention::Aapcs64.float_arguments()[0];
     let sum = |register| {
-        let one = Expr::Const(1f64.to_bits());
+        let one = Expr::number(1f64.to_bits());
         let args = vec![Expr::reg(register, 64), one];
         assign(
             slot,
@@ -335,7 +338,12 @@ fn a_float_used_right_after_the_call_is_its_result() {
     let found = vec![(IMPORT, Precision::Double)];
     assert_eq!(results(vec![call(IMPORT), sum(slot), ret()]), found);
     // Written first, or left by another call.
-    let written = vec![call(IMPORT), assign(slot, Expr::Const(0)), sum(slot), ret()];
+    let written = vec![
+        call(IMPORT),
+        assign(slot, Expr::number(0)),
+        sum(slot),
+        ret(),
+    ];
     assert_eq!(results(written), []);
     assert_eq!(
         results(vec![call(IMPORT), call(OTHER), sum(slot), ret()]),
@@ -357,7 +365,7 @@ fn a_float_write_that_clears_the_rest_of_its_register_shows_an_argument() {
     };
     let sites = sites(vec![vec![
         part(slot, load(19)),
-        part(slot + 1, Expr::Const(0)),
+        part(slot + 1, Expr::number(0)),
         call(IMPORT),
         ret(),
     ]]);
@@ -368,15 +376,15 @@ fn a_float_write_that_clears_the_rest_of_its_register_shows_an_argument() {
 fn a_register_also_kept_in_the_frame_counts_as_the_other_calls_show() {
     let keep = || {
         Stmt::store(
-            Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::Const(8)),
-            Expr::bin(BinOp::And, Expr::reg(1, 64), Expr::Const(0xffff_ffff)),
+            Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::number(8)),
+            Expr::bin(BinOp::And, Expr::reg(1, 64), Expr::number(0xffff_ffff)),
             4,
         )
     };
     // fill(p, 1), whose 1 is kept for the next call.
     let kept = vec![vec![
         assign(0, load(SP)),
-        assign(1, Expr::Const(1)),
+        assign(1, Expr::number(1)),
         keep(),
         call(IMPORT),
         ret(),
@@ -398,7 +406,7 @@ fn a_register_also_kept_in_the_frame_counts_as_the_other_calls_show() {
     let through = Stmt::store(Expr::reg(19, 64), Expr::reg(1, 32), 4);
     assert_eq!(
         integers(vec![vec![
-            assign(1, Expr::Const(1)),
+            assign(1, Expr::number(1)),
             through,
             call(IMPORT),
             ret(),
@@ -410,7 +418,7 @@ fn a_register_also_kept_in_the_frame_counts_as_the_other_calls_show() {
 #[test]
 fn the_register_that_holds_where_a_call_goes_is_no_argument() {
     let slot = || Expr::Load {
-        addr: Box::new(Expr::Const(IMPORT)),
+        addr: Box::new(Expr::number(IMPORT)),
         width: 8,
         signed: false,
     };
@@ -445,20 +453,23 @@ fn site(integers: [Register; 4], floats: [Register; 3]) -> Site {
 #[test]
 fn a_parameter_handed_on_is_passed_before_a_later_argument_and_open_after_the_last() {
     use Register::{Handed, Held, Lost, Set};
-    let open = |sites: &[Site], convention| {
-        let summary = arguments(sites, convention);
+    let open = |sites: &[Site], convention: Convention| {
         let floats = convention.float_arguments();
-        undecided(&sites[0], sites, &summary, convention, floats).map(|call| call.known)
+        let known = super::arguments(sites, convention, floats);
+        undecided(&sites[0], sites, known.as_ref(), convention, floats).map(|call| call.known)
     };
     // f(x, k, 2.0) in a function of x and k.
     let call = site([Handed, Held, Held, Held], [Handed, Set, Held]);
     let sites = [call.clone()];
-    assert_eq!(arguments(&sites, Convention::SysV).floats, Some(2));
+    assert_eq!(count_floats(&arguments(&sites, Convention::SysV)), 2);
     assert_eq!(open(&sites, Convention::SysV), Some(2));
     // Another call sets the integer, or leaves its register changed.
     let sets = site([Set, Held, Held, Held], [Set, Set, Held]);
     let sites = [call.clone(), sets];
-    assert_eq!(arguments(&sites, Convention::SysV).further_from, 1);
+    assert_eq!(
+        arguments(&sites, Convention::SysV).counted(Convention::SysV),
+        1
+    );
     assert_eq!(open(&sites, Convention::SysV), None);
     let lost = site([Lost; 4], [Set, Set, Lost]);
     assert_eq!(open(&[call, lost], Convention::SysV), None);
@@ -484,7 +495,10 @@ fn a_parameter_handed_on_is_passed_before_a_later_argument_and_open_after_the_la
     let one = site([Set, Handed, Held, Held], [Held; 3]);
     let two = site([Set, Set, Held, Held], [Held; 3]);
     let sites = [one.clone(), two];
-    assert_eq!(arguments(&sites, Convention::SysV).further_from, 2);
+    assert_eq!(
+        arguments(&sites, Convention::SysV).counted(Convention::SysV),
+        2
+    );
     assert_eq!(open(&sites, Convention::SysV), None);
     assert_eq!(open(&[one], Convention::SysV), Some(1));
 }
@@ -517,9 +531,9 @@ fn a_call_that_shows_no_argument_is_open_while_the_first_register_is_untouched()
 fn an_open_call_hands_on_the_parameters_up_to_the_first_other_register() {
     use Register::{Handed, Held, Lost, Set};
     let handed = |sites: &[Site], convention: Convention| {
-        let summary = arguments(sites, convention);
         let floats = convention.float_arguments();
-        undecided(&sites[0], sites, &summary, convention, floats)
+        let known = super::arguments(sites, convention, floats);
+        undecided(&sites[0], sites, known.as_ref(), convention, floats)
             .map(|call| (call.known, call.handed))
     };
     let (integers, floats) = (
@@ -550,20 +564,27 @@ fn an_open_call_hands_on_the_parameters_up_to_the_first_other_register() {
 fn leading_floats_of_o32_take_the_words_of_the_integer_registers() {
     use Register::{Held, Set};
     let shown = |integers, floats| {
-        let summary = arguments(&[site(integers, floats)], Convention::O32);
-        (
-            summary.floats,
-            summary.float_positions,
-            summary.further_from,
-        )
+        arguments(&[site(integers, floats)], Convention::O32)
+            .registers()
+            .collect::<Vec<_>>()
     };
+    let two = site([Held; 4], [Set, Set, Held]);
+    assert_eq!(leading_floats(&[two]), Some((2, 2, 0)));
     // f(double, int), f(float, int), f(double, double) and f(int, int).
+    let registers = Convention::O32.arguments();
+    let floats = Convention::O32.float_arguments();
     let integers = [Held, Held, Set, Held];
-    assert_eq!(shown(integers, [Set, Held, Held]), (Some(1), 0b11, 3));
+    assert_eq!(
+        shown(integers, [Set, Held, Held]),
+        [floats[0], registers[2]]
+    );
     let integers = [Held, Set, Held, Held];
-    assert_eq!(shown(integers, [Set, Held, Held]), (Some(1), 0b1, 2));
-    assert_eq!(shown([Held; 4], [Set, Set, Held]), (Some(2), 0b11, 0));
-    assert_eq!(shown([Set, Set, Held, Held], [Held; 3]), (None, 0, 2));
+    assert_eq!(
+        shown(integers, [Set, Held, Held]),
+        [floats[0], registers[1]]
+    );
+    assert_eq!(shown([Held; 4], [Set, Set, Held]), floats);
+    assert_eq!(shown([Set, Set, Held, Held], [Held; 3]), registers[..2]);
 }
 
 #[test]
@@ -571,8 +592,8 @@ fn a_write_of_part_of_a_register_reads_no_parameter() {
     let low = |rest: Expr| {
         Expr::bin(
             BinOp::Or,
-            Expr::bin(BinOp::And, rest, Expr::Const(!0xff)),
-            Expr::Const(1),
+            Expr::bin(BinOp::And, rest, Expr::number(!0xff)),
+            Expr::number(1),
         )
     };
     let read = |value: Expr| {
@@ -599,8 +620,8 @@ fn the_name_of_an_import_bounds_its_arguments() {
             .undecided(&site, convention, || unreachable!("the name bounds them"))
             .map(|call| call.handed.len());
         Some((
-            settled.summary.further_from,
-            settled.summary.floats,
+            settled.arguments.counted(convention),
+            count_floats(&settled.arguments),
             further,
         ))
     };
@@ -609,35 +630,35 @@ fn the_name_of_an_import_bounds_its_arguments() {
     let untouched = [Entered; 4];
     assert_eq!(
         settled(release, Convention::Aapcs64, untouched),
-        Some((1, Some(0), None))
+        Some((1, 0, None))
     );
     assert_eq!(
         settled(release, Convention::SysV, [Handed, Handed, Handed, Held]),
-        Some((1, Some(0), Some(1)))
+        Some((1, 0, Some(1)))
     );
     assert_eq!(
         settled(release, Convention::SysV, [Handed, Lost, Lost, Lost]),
-        Some((1, Some(0), None))
+        Some((1, 0, None))
     );
     // A::f(int) takes the object where a call sets both registers.
     let member = "_ZN1A1fEi";
     assert_eq!(
         settled(member, Convention::Aapcs64, [Held, Set, Held, Held]),
-        Some((2, Some(0), None))
+        Some((2, 0, None))
     );
     assert_eq!(
         settled(member, Convention::Aapcs64, [Handed, Handed, Held, Held]),
-        Some((1, Some(0), Some(1)))
+        Some((1, 0, Some(1)))
     );
     // A::f(int) const
     assert_eq!(
         settled("_ZNK1A1fEi", Convention::Aapcs64, untouched),
-        Some((2, Some(0), None))
+        Some((2, 0, None))
     );
     // std::f(float, char const *, double)
     assert_eq!(
         settled("_ZSt1ffPKcd", Convention::Aapcs64, untouched),
-        Some((1, Some(2), None))
+        Some((1, 2, None))
     );
     // f(A) may take a structure or an enumeration.
     assert_eq!(settled("_Z1f1A", Convention::Aapcs64, untouched), None);

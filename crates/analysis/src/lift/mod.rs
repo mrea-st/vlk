@@ -46,7 +46,7 @@ pub(crate) use x86_64::{
     unknown_result as x87_unknown_result,
 };
 
-use build::lift_continuing;
+use build::{Request, lift_continuing};
 use calls::tail_call;
 pub(crate) use calls::{
     arguments, call, call_through, call_through_as, count_further_arguments, format_call_arguments,
@@ -58,8 +58,8 @@ pub(crate) use exits::stack_heights;
 #[cfg(test)]
 use machine::recover_operand;
 use machine::{Decoded, Emitter, Machine, Write, known, undecodable};
-pub(crate) use stack_results::stack_results;
 use stack_results::take_stack_results;
+pub(crate) use stack_results::{stack_result_places, stored_stack_results};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;
@@ -152,7 +152,7 @@ pub(crate) fn lift_shared_with_targets(
         .facts()
         .lifts
         .find(addr, size, extra_targets, |target, summary| {
-            call_summary(isa, summaries(target)) == summary
+            call_summary(isa, summaries(target)) == *summary
         })
     {
         return found;
@@ -162,7 +162,7 @@ pub(crate) fn lift_shared_with_targets(
         let summary = summaries(target);
         answers
             .borrow_mut()
-            .push((target, call_summary(isa, summary)));
+            .push((target, call_summary(isa, summary.clone())));
         summary
     })
     .map(|mut blocks| {
@@ -216,36 +216,13 @@ pub fn lift_with(
     lifted.map(|mut blocks| {
         if vlk_arch::arch::register_pairs(image.isa) {
             for block in &mut blocks {
-                let mut statements = Vec::new();
-                for mut stmt in std::mem::take(&mut block.stmts) {
-                    let target = called(image, &stmt);
-                    let pair = pairs32::call(program, target, &mut stmt);
-                    soft_float::lower(image, target, &mut stmt);
-                    let word_remainder = pairs32::word_remainder(image, target, &mut stmt);
-                    let remainder = if (pair || word_remainder) && image.isa == Isa::Arm32 {
-                        pairs32::remainder_arguments(image, target, &mut stmt)
-                    } else {
-                        None
-                    };
-                    let has_remainder = remainder.is_some();
-                    if let Some(captures) = remainder {
-                        statements.extend(captures);
-                    }
-                    statements.push(stmt);
-                    if has_remainder {
-                        statements.push(pairs32::remainder_value());
-                    }
-                    if pair {
-                        statements
-                            .extend(pairs32::split_result(image.isa, pairs32::high_first(image)));
-                    }
-                    if word_remainder {
-                        statements.extend(pairs32::split_word_result());
-                    } else if has_remainder {
-                        statements.extend(pairs32::split_remainder(pairs32::high_first(image)));
-                    }
-                }
-                block.stmts = statements;
+                block.stmts = std::mem::take(&mut block.stmts)
+                    .into_iter()
+                    .flat_map(|stmt| {
+                        let target = called(image, &stmt);
+                        pairs32::split_call(program, target, stmt)
+                    })
+                    .collect();
             }
         } else {
             for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
@@ -269,7 +246,7 @@ pub(crate) fn called(image: &vlk_loader::loader::Image, stmt: &Stmt) -> Option<u
             through: Some(Expr::Load { addr: slot, .. }),
             ..
         }) => match slot.as_ref() {
-            Expr::Const(slot) if image.imports.contains_key(slot) => Some(*slot),
+            Expr::Const(slot, _) if image.imports.contains_key(slot) => Some(*slot),
             _ => None,
         },
         StmtKind::Call(Call { target, .. }) => *target,
@@ -282,7 +259,7 @@ pub(crate) fn called(image: &vlk_loader::loader::Image, stmt: &Stmt) -> Option<u
 /// clearing alone, as each VEX write does, is dropped: no caller relies on it.
 fn clobber_wide_registers(blocks: &mut [Block]) {
     let wide = vlk_arch::arch::x86::ZMM_UPPER..vlk_arch::arch::x86::ST0;
-    let clears = |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Assign { dest, value: Expr::Const(0), .. } if wide.contains(&dest.index));
+    let clears = |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Assign { dest, value: Expr::Const(0, _), .. } if wide.contains(&dest.index));
     let named = vlk_ir::ir::visit::named_wide_x86_registers(
         blocks
             .iter()
@@ -392,28 +369,24 @@ fn lift_bytes(
 ) -> Result<Vec<Block>, LiftError> {
     let image = program.image();
     let summaries: Summaries<'_> = &|target| call_summary(image.isa, summaries(target));
-    let lifted = match image.isa {
-        Isa::Arm32 => match mode {
-            execution::Mode::Analysis => {
-                arm32::lift(program, addr, bytes, extra_targets, summaries)
-            }
-            execution::Mode::Execution => {
-                arm32::lift_in_mode(program, addr, bytes, extra_targets, summaries, mode)
-            }
-        },
+    let request = Request {
+        program,
+        summaries,
+        extra_targets,
+        mode,
+    };
+    let mut blocks = match image.isa {
+        Isa::Arm32 => arm32::lift_in_mode(request, addr, bytes),
         Isa::AArch64 => lift_continuing(
-            program,
-            summaries,
-            || execution::Located::new(aarch64::Lifter::new(program, addr), mode),
+            request,
+            || aarch64::Lifter::new(program, addr),
             addr,
             bytes,
             &aarch64::decode,
-            extra_targets,
         ),
         Isa::I386 | Isa::X86_64 => lift_continuing(
-            program,
-            summaries,
-            || execution::Located::new(x86_64::Lifter::new(program, addr), mode),
+            request,
+            || x86_64::Lifter::new(program, addr),
             addr,
             bytes,
             if image.isa == Isa::I386 {
@@ -421,55 +394,42 @@ fn lift_bytes(
             } else {
                 &x86_64::decode
             },
-            extra_targets,
         ),
         Isa::RiscV32 | Isa::RiscV64 => lift_continuing(
-            program,
-            summaries,
-            || execution::Located::new(riscv64::Lifter::new(program), mode),
+            request,
+            || riscv64::Lifter::new(program),
             addr,
             bytes,
             &|bytes, at| riscv64::decode_known(bytes, at, riscv64::decode::Xlen::of(image.isa)),
-            extra_targets,
         ),
         Isa::Mips32 | Isa::Mips64 => lift_continuing(
-            program,
-            summaries,
-            || execution::Located::new(mips32::Lifter::new(program, addr), mode),
+            request,
+            || mips32::Lifter::new(program, addr),
             addr,
             bytes,
             &|bytes, at| mips32::decode_ordered(bytes, at, mips32::decode::Variant::of(image)),
-            extra_targets,
         ),
         Isa::PowerPc | Isa::PowerPc64 => lift_continuing(
-            program,
-            summaries,
-            || execution::Located::new(powerpc::Lifter::new(program, addr), mode),
+            request,
+            || powerpc::Lifter::new(program, addr),
             addr,
             bytes,
             &|bytes, at| powerpc::decode_words(bytes, at, powerpc::Variant::of(image)),
-            extra_targets,
         ),
         Isa::Wasm32 => {
             let Some(module) = image.wasm.as_deref() else {
                 return Err(LiftError::UnsupportedIsa);
             };
             lift_continuing(
-                program,
-                summaries,
-                || execution::Located::new(wasm::Lifter::new(module, addr), mode),
+                request,
+                || wasm::Lifter::new(module, addr),
                 addr,
                 bytes,
                 &|bytes, at| wasm::decode::decode(module, bytes, at),
-                extra_targets,
             )
         }
         Isa::Unsupported => Err(LiftError::UnsupportedIsa),
-    };
-    let mut blocks = match lifted {
-        Ok(blocks) => blocks,
-        Err(error) => return Err(error),
-    };
+    }?;
     if image.go
         && mode == execution::Mode::Analysis
         && matches!(image.isa, Isa::AArch64 | Isa::I386 | Isa::X86_64)
@@ -487,6 +447,21 @@ pub fn word(bytes: [u8; 4], big: bool) -> u32 {
         u32::from_le_bytes(bytes)
     }
 }
+
+/// The functions that probe the stack for a large frame, by platform.
+const STACK_PROBES: [(vlk_base::target::Format, Isa, &str); 3] = [
+    (
+        vlk_base::target::Format::MachO,
+        Isa::X86_64,
+        "____chkstk_darwin",
+    ),
+    (
+        vlk_base::target::Format::MachO,
+        Isa::AArch64,
+        "___chkstk_darwin",
+    ),
+    (vlk_base::target::Format::Pe, Isa::X86_64, "__chkstk"),
+];
 
 /// The stack probe touches each page the frame will cover and keeps the registers around
 /// it, the arguments included, which a call would leave unknown.
@@ -532,26 +507,9 @@ fn drop_stack_probes(blocks: &mut [Block], image: &Image) {
                     .and_then(|function| function.name.as_deref()),
                 _ => None,
             };
-            let probe = match image.format {
-                vlk_base::target::Format::MachO => match image.isa {
-                    Isa::X86_64 => name == Some("____chkstk_darwin"),
-                    Isa::AArch64 => name == Some("___chkstk_darwin"),
-                    Isa::Arm32
-                    | Isa::I386
-                    | Isa::Wasm32
-                    | Isa::RiscV32
-                    | Isa::RiscV64
-                    | Isa::Mips32
-                    | Isa::Mips64
-                    | Isa::PowerPc
-                    | Isa::PowerPc64
-                    | Isa::Unsupported => false,
-                },
-                vlk_base::target::Format::Pe if image.isa == vlk_base::target::Isa::X86_64 => {
-                    name == Some("__chkstk")
-                }
-                _ => false,
-            };
+            let probe = STACK_PROBES.iter().any(|probe| {
+                (image.format, image.isa) == (probe.0, probe.1) && name == Some(probe.2)
+            });
             if probe {
                 probes.push(position);
             }
@@ -616,8 +574,6 @@ fn drop_stack_probes(blocks: &mut [Block], image: &Image) {
     }
 }
 
-const LINK_REGISTER: u16 = 30;
-
 fn link_restore(stmts: &[Stmt], call: usize, sp: u16) -> Option<usize> {
     let position = call.checked_add(1)?;
     match &stmts.get(position)?.kind {
@@ -625,7 +581,7 @@ fn link_restore(stmts: &[Stmt], call: usize, sp: u16) -> Option<usize> {
             dest,
             value: Expr::Load { addr, width: 8, .. },
             ..
-        } if dest.index == LINK_REGISTER
+        } if dest.index == vlk_arch::arch::aarch64::LR
             && matches!(addr.as_ref(), Expr::Reg { index, width: 64 } if *index == sp) =>
         {
             Some(position)
@@ -637,7 +593,7 @@ fn link_restore(stmts: &[Stmt], call: usize, sp: u16) -> Option<usize> {
 fn link_save(stmts: &[Stmt], call: usize, sp: u16) -> Option<usize> {
     let position = stmts[..call].iter().rposition(|stmt| {
         matches!(&stmt.kind, StmtKind::Store { value: Expr::Reg { index, width: 64 }, width: 8, .. }
-            if *index == LINK_REGISTER)
+            if *index == vlk_arch::arch::aarch64::LR)
     })?;
     let StmtKind::Store { addr, .. } = &stmts[position].kind else {
         return None;
@@ -646,7 +602,7 @@ fn link_save(stmts: &[Stmt], call: usize, sp: u16) -> Option<usize> {
         Expr::Reg { index, width: 64 } => *index == sp,
         Expr::Bin { lhs, rhs, .. } => {
             matches!(lhs.as_ref(), Expr::Reg { index, width: 64 } if *index == sp)
-                && matches!(rhs.as_ref(), Expr::Const(_))
+                && matches!(rhs.as_ref(), Expr::Const(..))
         }
         _ => false,
     };
@@ -655,12 +611,13 @@ fn link_save(stmts: &[Stmt], call: usize, sp: u16) -> Option<usize> {
 
 fn known_address(expr: &Expr, addresses: &FxHashMap<u16, u64>) -> Option<u64> {
     match expr {
-        Expr::Const(value) => Some(*value),
+        Expr::Const(value, _) => Some(*value),
         Expr::Reg { index, width: 64 } => addresses.get(index).copied(),
         Expr::Bin {
             op: vlk_ir::ir::BinOp::Add,
             lhs,
             rhs,
+            ..
         } => match (known_address(lhs, addresses), known_address(rhs, addresses)) {
             (Some(lhs), Some(rhs)) => Some(lhs.wrapping_add(rhs)),
             _ => None,
@@ -679,17 +636,17 @@ fn rotate(value: Expr, amount: Expr, width: u8, right: bool) -> Expr {
     use vlk_ir::ir::BinOp;
     let bits = u64::from(width);
     let (amount, back) = match amount {
-        Expr::Const(amount) => match amount % bits {
+        Expr::Const(amount, _) => match amount % bits {
             0 => return value,
-            amount => (Expr::constant(amount), Expr::constant(bits - amount)),
+            amount => (Expr::number(amount), Expr::number(bits - amount)),
         },
         amount => {
-            let amount = Expr::bin(BinOp::And, amount, Expr::constant(bits - 1));
+            let amount = Expr::bin(BinOp::And, amount, Expr::number(bits - 1));
             // A rotation by zero shifts back by zero too, not by the width.
             let back = Expr::bin(
                 BinOp::And,
-                Expr::bin(BinOp::Sub, Expr::constant(bits), amount.clone()),
-                Expr::constant(bits - 1),
+                Expr::bin(BinOp::Sub, Expr::number(bits), amount.clone()),
+                Expr::number(bits - 1),
             );
             (amount, back)
         }
@@ -715,14 +672,10 @@ fn reverse_bytes(value: Expr, width: u8, chunk: u8) -> Expr {
             let target = start + (chunk - 1 - byte % chunk);
             let field = Expr::bin(
                 BinOp::And,
-                Expr::bin(
-                    BinOp::Shr,
-                    value.clone(),
-                    Expr::constant(8 * u64::from(byte)),
-                ),
-                Expr::constant(0xff),
+                Expr::bin(BinOp::Shr, value.clone(), Expr::number(8 * u64::from(byte))),
+                Expr::number(0xff),
             );
-            Expr::bin(BinOp::Shl, field, Expr::constant(8 * u64::from(target)))
+            Expr::bin(BinOp::Shl, field, Expr::number(8 * u64::from(target)))
         })
         .reduce(|all, field| Expr::bin(BinOp::Or, all, field))
         .unwrap_or(value)

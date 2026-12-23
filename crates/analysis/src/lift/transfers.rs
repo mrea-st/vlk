@@ -23,7 +23,7 @@ pub(crate) fn transfers(image: &Image) -> FxHashMap<u64, Vec<u64>> {
         };
         let found = match image.isa {
             Isa::I386 | Isa::X86_64 => x86(image, bytes, section.vaddr),
-            Isa::AArch64 => aarch64(bytes, section.vaddr),
+            Isa::AArch64 => aarch64(image, bytes, section.vaddr),
             Isa::RiscV32
             | Isa::RiscV64
             | Isa::Mips32
@@ -53,6 +53,14 @@ pub(crate) fn transfers(image: &Image) -> FxHashMap<u64, Vec<u64>> {
     out
 }
 
+/// The function whose address the linker puts in `slot`, or the slot where that is an import.
+fn through_slot(image: &Image, slot: u64) -> Option<u64> {
+    match image.read_pointer(slot) {
+        Some(Pointer::Address(target)) if image.functions.contains_key(&target) => Some(target),
+        _ => image.imports.contains_key(&slot).then_some(slot),
+    }
+}
+
 /// Instructions start at any byte, so each is tried.
 fn x86(image: &Image, bytes: &[u8], base: u64) -> Vec<(u64, u64)> {
     let wide = image.isa == Isa::X86_64;
@@ -78,12 +86,7 @@ fn x86(image: &Image, bytes: &[u8], base: u64) -> Vec<(u64, u64)> {
                 } else {
                     u64::from(displacement as u32)
                 };
-                match image.read_pointer(slot) {
-                    Some(Pointer::Address(target)) if image.functions.contains_key(&target) => {
-                        Some(target)
-                    }
-                    _ => image.imports.contains_key(&slot).then_some(slot),
-                }
+                through_slot(image, slot)
             }),
             _ => None,
         };
@@ -92,11 +95,24 @@ fn x86(image: &Image, bytes: &[u8], base: u64) -> Vec<(u64, u64)> {
     out
 }
 
-fn aarch64(bytes: &[u8], base: u64) -> Vec<(u64, u64)> {
+fn aarch64(image: &Image, bytes: &[u8], base: u64) -> Vec<(u64, u64)> {
     let words = bytes.as_chunks::<4>().0.iter().enumerate();
+    // The page each register was last given.
+    let mut pages = [None; 32];
     words
         .filter_map(|(index, bytes)| {
             let word = u32::from_le_bytes(*bytes);
+            let site = base + index as u64 * 4;
+            if let Some(page) = vlk_arch::arch::aarch64::page(word, site) {
+                pages[word as usize & 0x1f] = Some(page);
+                return None;
+            }
+            // LDR of a slot the linker fills with the address of a function.
+            if word & 0xffc0_0000 == 0xf940_0000 {
+                let page: u64 = pages[(word >> 5) as usize & 0x1f]?;
+                let slot = page.wrapping_add(u64::from(word >> 10 & 0xfff) * 8);
+                return Some((site, through_slot(image, slot)?));
+            }
             // The bits of the offset, in words, and where they start.
             let (bits, low) = if word & 0x7c00_0000 == 0x1400_0000 {
                 (26, 0) // B and BL
@@ -108,7 +124,6 @@ fn aarch64(bytes: &[u8], base: u64) -> Vec<(u64, u64)> {
                 return None;
             };
             let offset = (word << (32 - bits - low)) as i32 >> (32 - bits);
-            let site = base + index as u64 * 4;
             Some((site, site.wrapping_add_signed(i64::from(offset) * 4)))
         })
         .collect()
@@ -160,5 +175,11 @@ mod tests {
             image.imports.insert(0x2000, "free".to_owned());
             assert_eq!(transfers(&image)[&0x2000], [0x1000], "{isa:?}");
         }
+        // adrp x8, 0x2000; ldr x8, [x8, #8]; blr x8
+        let words = [0xb000_0008u32, 0xf940_0508, 0xd63f_0100];
+        let code = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let mut image = Image::from_code(Isa::AArch64, 0x1000, code);
+        image.imports.insert(0x2008, "free".to_owned());
+        assert_eq!(transfers(&image)[&0x2008], [0x1004]);
     }
 }

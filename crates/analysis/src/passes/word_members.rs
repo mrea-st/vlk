@@ -79,9 +79,9 @@ pub fn split(
                         if member.shift == 0 {
                             whole()
                         } else {
-                            Expr::bin(BinOp::Shr, whole(), Expr::Const(member.shift))
+                            Expr::bin(BinOp::Shr, whole(), Expr::number(member.shift))
                         },
-                        Expr::Const(mask(u32::from(member.bits()))),
+                        Expr::number(mask(u32::from(member.bits()))),
                     ),
                 )
             }),
@@ -108,7 +108,7 @@ pub fn split_returned(ir: &mut FunctionIr, number: usize, word: u8, places: &[(u
         let big_endian = ir.big_endian;
         let mut changed = false;
         for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-            let StmtKind::Ret { value } = &mut stmt.kind else {
+            let StmtKind::Ret { value, .. } = &mut stmt.kind else {
                 continue;
             };
             let returned = match value {
@@ -138,11 +138,11 @@ pub fn split_returned(ir: &mut FunctionIr, number: usize, word: u8, places: &[(u
                         width,
                         signed: false,
                     },
-                    Expr::Const(mask(u32::from(width) * 8)),
+                    Expr::number(mask(u32::from(width) * 8)),
                 );
                 match shift(word, offset, width, big_endian) {
                     0 => part,
-                    shift => Expr::bin(BinOp::Shl, part, Expr::Const(shift)),
+                    shift => Expr::bin(BinOp::Shl, part, Expr::number(shift)),
                 }
             });
             let Some(joined) = parts.reduce(|low, high| Expr::bin(BinOp::Or, low, high)) else {
@@ -163,7 +163,7 @@ fn moved(addr: &Expr, offset: u64) -> Expr {
     let (base, start) = super::memory::split_offset(addr);
     match (start as u64).wrapping_add(offset) {
         0 => base.clone(),
-        offset => Expr::bin(BinOp::Add, base.clone(), Expr::Const(offset)),
+        offset => Expr::bin(BinOp::Add, base.clone(), Expr::number(offset)),
     }
 }
 
@@ -215,8 +215,9 @@ fn replace(expr: &mut Expr, register: u16, members: &[Member]) {
             op: BinOp::Shr,
             lhs,
             rhs,
+            ..
         } => match (lhs.as_ref(), rhs.as_ref()) {
-            (Expr::Reg { index, width }, Expr::Const(shift))
+            (Expr::Reg { index, width }, Expr::Const(shift, _))
                 if *index == register && *shift < u64::from(*width) =>
             {
                 Some((*shift, *width - *shift as u8))
@@ -230,8 +231,9 @@ fn replace(expr: &mut Expr, register: u16, members: &[Member]) {
             op: BinOp::And,
             lhs,
             rhs,
+            ..
         } => match rhs.as_ref() {
-            Expr::Const(kept) if kept.wrapping_add(1).is_power_of_two() => {
+            Expr::Const(kept, _) if kept.wrapping_add(1).is_power_of_two() => {
                 shifted(lhs).map(|(shift, bits)| (shift, bits.min(kept.trailing_ones() as u8)))
             }
             _ => None,

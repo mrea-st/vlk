@@ -106,16 +106,15 @@ impl<'a> Lifter<'a> {
     }
 
     fn carry(&self) -> Option<Expr> {
-        self.test(Cond::Cc)
-            .select(Expr::constant(1), Expr::constant(0))
+        self.test(Cond::Cc).select(Expr::number(1), Expr::number(0))
     }
 
     fn read_reg(index: u16, width: u8) -> Expr {
         let slot = Expr::reg(index, 64);
         match width {
-            32 => Expr::bin(BinOp::And, slot, Expr::constant(0xffff_ffff)),
-            16 => Expr::bin(BinOp::And, slot, Expr::constant(0xffff)),
-            8 => Expr::bin(BinOp::And, slot, Expr::constant(0xff)),
+            32 => Expr::bin(BinOp::And, slot, Expr::number(0xffff_ffff)),
+            16 => Expr::bin(BinOp::And, slot, Expr::number(0xffff)),
+            8 => Expr::bin(BinOp::And, slot, Expr::number(0xff)),
             _ => slot,
         }
     }
@@ -126,12 +125,12 @@ impl<'a> Lifter<'a> {
             Write::Register(index, matches!(width, 32 | 64).then_some(&value)),
         );
         let value = match width {
-            32 => Expr::bin(BinOp::And, value, Expr::constant(0xffff_ffff)),
+            32 => Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff)),
             16 | 8 => {
                 let bits = if width == 16 { 16 } else { 8 };
                 let mask = (1u64 << bits) - 1;
-                let keep = Expr::bin(BinOp::And, Expr::reg(index, 64), Expr::constant(!mask));
-                let inserted = Expr::bin(BinOp::And, value, Expr::constant(mask));
+                let keep = Expr::bin(BinOp::And, Expr::reg(index, 64), Expr::number(!mask));
+                let inserted = Expr::bin(BinOp::And, value, Expr::number(mask));
                 Expr::bin(BinOp::Or, keep, inserted)
             }
             _ => value,
@@ -209,12 +208,12 @@ fn call(lifter: &mut Lifter, ins: &Instruction, relocation_target: Option<u64>) 
         let return_register = return_address_register(lifter.image, target);
         if target == ins.next_ip() || return_register.is_some() {
             stack_adjust(lifter, -4);
-            let return_address = Expr::constant(ins.next_ip());
+            let return_address = Expr::number(ins.next_ip());
             lifter
                 .out
                 .store(Lifter::read_reg(RSP, 32), return_address, 4);
             if let Some(register) = return_register {
-                lifter.assign(register, 32, Expr::constant(ins.next_ip()));
+                lifter.assign(register, 32, Expr::number(ins.next_ip()));
                 stack_adjust(lifter, 4);
             }
             return Some(false);
@@ -253,7 +252,7 @@ fn call(lifter: &mut Lifter, ins: &Instruction, relocation_target: Option<u64>) 
             }
         }
     }
-    lifter.assign(DIRECTION, 64, Expr::constant(0));
+    lifter.assign(DIRECTION, 64, Expr::number(0));
     Some(false)
 }
 
@@ -275,7 +274,7 @@ fn jump(lifter: &mut Lifter, ins: &Instruction, relocation_target: Option<u64>) 
             .push(Stmt::branch(resolved_target(ins, relocation_target)));
     } else {
         let target = match linkage_slot(lifter.image, ins) {
-            Some(slot) => load_at(Expr::constant(slot), 4),
+            Some(slot) => load_at(Expr::number(slot), 4),
             None => operand(ins, 0)?,
         };
         match super::pointer_target(lifter.image, &target) {
@@ -393,24 +392,24 @@ fn lift_instruction(
             let sign = Expr::bin(
                 BinOp::Sar,
                 Lifter::read_reg(RAX, width),
-                Expr::constant(u64::from(width) - 1),
+                Expr::number(u64::from(width) - 1),
             );
             lifter.assign(RDX, width, sign);
         }
         Neg => {
             let value = operand(ins, 0)?;
-            lifter.set_flags(Flags::difference(Expr::constant(0), value.clone()));
-            let negated = Expr::bin(BinOp::Sub, Expr::constant(0), value);
+            lifter.set_flags(Flags::difference(Expr::number(0), value.clone()));
+            let negated = Expr::bin(BinOp::Sub, Expr::number(0), value);
             write_destination(lifter, ins, negated)?;
         }
         Not => {
-            let ones = Expr::constant(mask(operand_width(ins, 0)?.into()));
+            let ones = Expr::number(mask(operand_width(ins, 0)?.into()));
             let inverted = Expr::bin(BinOp::Xor, operand(ins, 0)?, ones);
             write_destination(lifter, ins, inverted)?;
         }
         // Both leave the carry as it was.
         Inc | Dec => {
-            let (value, one) = (operand(ins, 0)?, Expr::constant(1));
+            let (value, one) = (operand(ins, 0)?, Expr::number(1));
             let (op, flags) = if mnemonic == Inc {
                 (BinOp::Add, Flags::sum(value.clone(), one.clone()))
             } else {
@@ -432,7 +431,7 @@ fn lift_instruction(
         Tzcnt | Lzcnt | Popcnt | Bsf | Bsr => lift_count(lifter, ins)?,
         // The Castagnoli checksum, updated with the source's bytes.
         Crc32 => {
-            let crc = Expr::bin(BinOp::And, operand(ins, 0)?, Expr::constant(0xffff_ffff));
+            let crc = Expr::bin(BinOp::And, operand(ins, 0)?, Expr::number(0xffff_ffff));
             let op = Operation::Crc32 {
                 castagnoli: true,
                 bits: operand_width(ins, 1)?,
@@ -528,13 +527,13 @@ fn lift_instruction(
                 Vec::new(),
             ));
         }
-        Std | Cld => lifter.assign(DIRECTION, 64, Expr::constant(u64::from(mnemonic == Std))),
+        Std | Cld => lifter.assign(DIRECTION, 64, Expr::number(u64::from(mnemonic == Std))),
         Clc | Stc | Cmc => {
             let carry = match mnemonic {
                 Cmc => lifter
                     .carry()
-                    .map(|carry| Expr::bin(BinOp::Xor, carry, Expr::constant(1))),
-                _ => Some(Expr::constant(u64::from(mnemonic == Stc))),
+                    .map(|carry| Expr::bin(BinOp::Xor, carry, Expr::number(1))),
+                _ => Some(Expr::number(u64::from(mnemonic == Stc))),
             };
             if carry.is_none() {
                 unknown_flags(lifter, ins, flags::CARRY)?;
@@ -547,11 +546,11 @@ fn lift_instruction(
         Sahf => {
             let overflow = lifter
                 .test(Cond::Vs)
-                .select(Expr::constant(1), Expr::constant(0));
+                .select(Expr::number(1), Expr::number(0));
             let ah = Expr::bin(
                 BinOp::And,
-                Expr::bin(BinOp::Shr, Expr::reg(RAX, 64), Expr::constant(8)),
-                Expr::constant(0xff),
+                Expr::bin(BinOp::Shr, Expr::reg(RAX, 64), Expr::number(8)),
+                Expr::number(0xff),
             );
             lifter.set_flags(Flags::stored(ah, overflow));
         }
@@ -583,7 +582,7 @@ fn lift_instruction(
 fn conditional(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
     let test = lifter.condition_test(ins.condition_code());
     let (name, value) = match ins.op_count() {
-        1 => ("setcc", test.select(Expr::constant(1), Expr::constant(0))),
+        1 => ("setcc", test.select(Expr::number(1), Expr::number(0))),
         2 => ("cmov", test.select(operand(ins, 1)?, operand(ins, 0)?)),
         _ => return None,
     };
@@ -607,7 +606,7 @@ fn conditional_branch(lifter: &mut Lifter, code: ConditionCode, target: u64) -> 
     let test = match (lifter.condition_test(code), condition(code)) {
         (test, Some(cond)) => return test.branch(cond, target),
         // No condition of the IR names the parity flag.
-        (Test::Unknown, None) => Test::Compare(
+        (Test::Unknown, None) => super::flags::compared(
             if code == ConditionCode::p {
                 Cond::Ne
             } else {
@@ -616,9 +615,9 @@ fn conditional_branch(lifter: &mut Lifter, code: ConditionCode, target: u64) -> 
             Expr::bin(
                 BinOp::And,
                 machine::read_flags(lifter),
-                Expr::constant(1 << 2),
+                Expr::number(1 << 2),
             ),
-            Expr::constant(0),
+            Expr::number(0),
         ),
         (test, None) => test,
     };
@@ -636,20 +635,12 @@ fn counted_branch(lifter: &mut Lifter, ins: &Instruction, target: u64) {
         .iter()
         .find_map(|used| gpr(used.register()).filter(|(index, _)| *index == RCX))
         .map_or(lifter.word_bits(), |(_, width)| width);
-    let branch = |cond| Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond,
-            lhs: Lifter::read_reg(RCX, width),
-            rhs: Expr::constant(0),
-            target,
-        },
-    };
+    let branch = |cond| Stmt::brif(cond, Lifter::read_reg(RCX, width), Expr::number(0), target);
     if ins.is_jcx_short() {
         lifter.out.stmts.push(branch(Cond::Eq));
         return;
     }
-    let count = Expr::bin(BinOp::Sub, Lifter::read_reg(RCX, width), Expr::constant(1));
+    let count = Expr::bin(BinOp::Sub, Lifter::read_reg(RCX, width), Expr::number(1));
     lifter.assign(RCX, width, count);
     let ends = match ins.condition_code() {
         ConditionCode::e => ConditionCode::ne,
@@ -724,7 +715,7 @@ fn settle_direction(blocks: &mut [Block]) {
     let writes = |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == DIRECTION);
     let sets = |stmt: &Stmt| {
         writes(stmt)
-            && !matches!(&stmt.kind, StmtKind::Assign { value, .. } if *value == Expr::constant(0))
+            && !matches!(&stmt.kind, StmtKind::Assign { value, .. } if *value == Expr::number(0))
     };
     if blocks.iter().flat_map(|block| &block.stmts).any(sets) {
         return;
@@ -732,7 +723,7 @@ fn settle_direction(blocks: &mut [Block]) {
     for block in blocks {
         block.stmts.retain(|stmt| !writes(stmt));
         for stmt in &mut block.stmts {
-            vlk_ir::ir::visit::replace_reads(stmt, &[(DIRECTION, Expr::constant(0))]);
+            vlk_ir::ir::visit::replace_reads(stmt, &[(DIRECTION, Expr::number(0))]);
         }
     }
 }

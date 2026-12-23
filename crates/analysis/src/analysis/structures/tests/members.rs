@@ -39,12 +39,12 @@ fn stream() -> Param {
 }
 
 fn function(isa: Isa, mut stmts: Vec<Stmt>) -> FunctionIr {
-    stmts.push(Stmt::ret(Expr::Const(0)));
+    stmts.push(Stmt::ret(Expr::number(0)));
     FunctionIr::single_block(isa, stmts)
 }
 
 fn at(base: Expr, offset: u64) -> Expr {
-    Expr::bin(BinOp::Add, base, Expr::Const(offset))
+    Expr::bin(BinOp::Add, base, Expr::number(offset))
 }
 
 /// A variable loaded whole from a member the debug information declares as a
@@ -57,7 +57,7 @@ fn pointers_held_in_declared_members_take_the_members_type() {
     let stored = VARIABLE_BASE + 1;
     let opaque = VARIABLE_BASE + 2;
     let held = VARIABLE_BASE + 3;
-    let member = |offset: u64| Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(offset));
+    let member = |offset: u64| Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(offset));
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![
@@ -65,12 +65,12 @@ fn pointers_held_in_declared_members_take_the_members_type() {
             assign(stored, Expr::reg(6, 64)),
             assign(held, Expr::reg(7, 64)),
             Stmt::store(
-                Expr::bin(BinOp::Add, Expr::reg(held, 64), Expr::Const(0x38)),
+                Expr::bin(BinOp::Add, Expr::reg(held, 64), Expr::number(0x38)),
                 Expr::reg(stored, 64),
                 8,
             ),
             assign(opaque, load(member(0x40), 8, false)),
-            Stmt::ret(Expr::Const(0)),
+            Stmt::ret(Expr::number(0)),
         ],
     );
     ir.params = vec![Param {
@@ -102,7 +102,7 @@ fn pointers_reached_by_two_types_or_union_members_take_no_type() {
     let loaded = VARIABLE_BASE;
     let copied = VARIABLE_BASE + 1;
     let shared = VARIABLE_BASE + 2;
-    let member = |offset: u64| Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(offset));
+    let member = |offset: u64| Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(offset));
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![
@@ -110,7 +110,7 @@ fn pointers_reached_by_two_types_or_union_members_take_no_type() {
             assign(copied, Expr::reg(loaded, 64)),
             Stmt::store(member(0x40), Expr::reg(copied, 64), 8),
             assign(shared, load(member(0x48), 8, false)),
-            Stmt::ret(Expr::Const(0)),
+            Stmt::ret(Expr::number(0)),
         ],
     );
     ir.params = vec![Param {
@@ -270,7 +270,7 @@ fn members_of_members_give_their_types_on_32_bit_targets() {
         Expr::bin(
             BinOp::And,
             at(Expr::reg(base, 32), offset),
-            Expr::Const(0xffff_ffff),
+            Expr::number(0xffff_ffff),
         )
     };
     let narrow = |variable: u16, value: Expr| {
@@ -351,7 +351,7 @@ fn a_variable_of_several_definitions_takes_the_type_they_all_give() {
     let mut ir = function(
         Isa::X86_64,
         vec![
-            assign(walked, Expr::Const(0)),
+            assign(walked, Expr::number(0)),
             assign(walked, load(at(Expr::reg(7, 64), 0x38), 8, false)),
             assign(walked, load(at(Expr::reg(walked, 64), 0x10), 8, false)),
             assign(other, load(at(Expr::reg(7, 64), 0x38), 8, false)),
@@ -404,7 +404,7 @@ fn widened_registers_hold_the_pointers_of_32_bit_targets() {
                     Expr::bin(
                         BinOp::And,
                         at(Expr::reg(copy, 64), 0x1c),
-                        Expr::Const(0xffff_ffff),
+                        Expr::number(0xffff_ffff),
                     ),
                     4,
                     false,
@@ -435,7 +435,7 @@ fn members_that_point_at_scalars_give_their_types() {
     let mut ir = function(
         Isa::X86_64,
         vec![
-            assign(bytes, Expr::Const(0)),
+            assign(bytes, Expr::number(0)),
             assign(bytes, held(0x18)),
             assign(bytes, at(Expr::reg(bytes, 64), 1)),
             assign(moved, held(0x20)),

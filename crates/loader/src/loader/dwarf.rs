@@ -20,6 +20,7 @@ pub mod virtual_calls;
 use aggregates::{definitions, definitions_with_sources, structure_members};
 
 type Reader<'a> = EndianSlice<'a, RunTimeEndian>;
+type Entry = gimli::UnitOffset<usize>;
 
 /// A unit whose types are read. Types that share others can expand to
 /// exponentially many, so each entry read for a type counts, and past the
@@ -151,6 +152,26 @@ fn attribute<'a>(
         .map(|attribute| attribute.value())
 }
 
+/// The entry of the same unit that `value` refers to.
+fn referred(value: AttributeValue<Reader<'_>>) -> Option<Entry> {
+    match value {
+        AttributeValue::UnitRef(offset) => Some(offset),
+        _ => None,
+    }
+}
+
+fn type_of(entry: &gimli::DebuggingInformationEntry<Reader<'_>>) -> Option<Entry> {
+    attribute(entry, gimli::DW_AT_type).and_then(referred)
+}
+
+fn name_of(
+    dwarf: &Dwarf<Reader<'_>>,
+    unit: &Unit<Reader<'_>>,
+    entry: &gimli::DebuggingInformationEntry<Reader<'_>>,
+) -> Option<String> {
+    attribute_string(dwarf, unit, attribute(entry, gimli::DW_AT_name)?)
+}
+
 fn resolve_low(
     dwarf: &Dwarf<EndianSlice<'_, RunTimeEndian>>,
     unit: &Unit<EndianSlice<'_, RunTimeEndian>>,
@@ -205,10 +226,7 @@ fn type_name(
         let text = text.to_string_lossy().into_owned();
         text.split(' ').all(plausible_name).then_some(text)
     });
-    let outer = attribute(&entry, gimli::DW_AT_type).and_then(|value| match value {
-        AttributeValue::UnitRef(offset) => Some(offset),
-        _ => None,
-    });
+    let outer = type_of(&entry);
     match entry.tag() {
         gimli::DW_TAG_pointer_type => {
             let target = outer
@@ -278,10 +296,7 @@ fn type_name(
             let params = children
                 .iter()
                 .filter(|child| child.tag() == gimli::DW_TAG_formal_parameter)
-                .map(|parameter| match attribute(parameter, gimli::DW_AT_type)? {
-                    AttributeValue::UnitRef(offset) => type_name(dwarf, unit, offset, depth - 1),
-                    _ => None,
-                })
+                .map(|parameter| type_name(dwarf, unit, type_of(parameter)?, depth - 1))
                 .collect::<Option<Vec<_>>>()?;
             Some(CType::Function {
                 params,
@@ -337,10 +352,9 @@ fn typedef_tags(
         if entry.tag() != gimli::DW_TAG_typedef {
             continue;
         }
-        if let Some(AttributeValue::UnitRef(target)) = attribute(entry, gimli::DW_AT_type)
+        if let Some(target) = type_of(entry)
             && untagged_aggregate(unit, target).is_some()
-            && let Some(name) = attribute(entry, gimli::DW_AT_name)
-                .and_then(|value| attribute_string(dwarf, unit, value))
+            && let Some(name) = name_of(dwarf, unit, entry)
         {
             tags.entry(target).or_insert(name);
         }
@@ -360,10 +374,7 @@ fn pointed_function_result(
     // type that one refers to.
     let unqualified = |mut offset, mut depth: usize| loop {
         let entry = unit.entry(offset).ok()?;
-        let outer = attribute(&entry, gimli::DW_AT_type).and_then(|value| match value {
-            AttributeValue::UnitRef(offset) => Some(offset),
-            _ => None,
-        });
+        let outer = type_of(&entry);
         match entry.tag() {
             gimli::DW_TAG_const_type
             | gimli::DW_TAG_volatile_type
@@ -403,11 +414,7 @@ fn aggregate_size(unit: &Types<'_>, offset: gimli::UnitOffset<usize>, depth: usi
             }
         }
         gimli::DW_TAG_typedef | gimli::DW_TAG_const_type | gimli::DW_TAG_volatile_type => {
-            let type_attribute = attribute(&entry, gimli::DW_AT_type)?;
-            match type_attribute {
-                AttributeValue::UnitRef(inner) => aggregate_size(unit, inner, depth - 1),
-                _ => None,
-            }
+            aggregate_size(unit, type_of(&entry)?, depth - 1)
         }
         _ => None,
     }
@@ -491,45 +498,62 @@ enum TypeDetails {
     Complete,
 }
 
-pub(crate) type Subprograms = rustc_hash::FxHashMap<u64, Vec<(usize, gimli::UnitOffset<usize>)>>;
-
-/// Each subprogram entered at `addr`, as its unit and its entry in it.
-fn subprograms_at<'a>(
-    image: &'a Image,
-    dwarf: &Dwarf<Reader<'_>>,
-    addr: u64,
-) -> &'a [(usize, gimli::UnitOffset<usize>)] {
-    image
-        .subprograms
-        .get_or_init(|| subprograms(dwarf))
-        .get(&addr)
-        .map_or(&[], Vec::as_slice)
+/// The functions with code that the debug information describes.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Subprograms {
+    /// Those of each unit, by the unit's offset: where each is entered, and its entry.
+    units: Vec<(usize, Vec<(u64, Entry)>)>,
+    /// Those entered at an address, each as its unit and its entry in it.
+    addresses: FxHashMap<u64, Vec<(usize, Entry)>>,
 }
 
-fn subprograms(dwarf: &Dwarf<EndianSlice<'_, RunTimeEndian>>) -> Subprograms {
-    let mut found = Subprograms::default();
-    let mut units = dwarf.units();
-    while let Ok(Some(header)) = units.next() {
-        let Some(unit_offset) = header.offset().to_debug_info_offset(&header) else {
-            continue;
-        };
-        let Ok(unit) = dwarf.unit(header) else {
-            continue;
-        };
-        let mut entries = unit.entries();
-        while let Ok(Some(entry)) = entries.next_dfs() {
-            if entry.tag() != gimli::DW_TAG_subprogram {
-                continue;
+impl Subprograms {
+    fn of<'a>(image: &'a Image, dwarf: &Dwarf<Reader<'_>>) -> &'a Self {
+        image.subprograms.get_or_init(|| Self::read(dwarf))
+    }
+
+    fn at(&self, address: u64) -> &[(usize, Entry)] {
+        self.addresses.get(&address).map_or(&[], Vec::as_slice)
+    }
+
+    fn read(dwarf: &Dwarf<Reader<'_>>) -> Self {
+        let mut found = Self::default();
+        for unit in units(dwarf) {
+            let at = unit_offset(&unit.header);
+            let mut functions = Vec::new();
+            let mut entries = unit.entries();
+            while let Ok(Some(entry)) = entries.next_dfs() {
+                if entry.tag() == gimli::DW_TAG_subprogram
+                    && let Ok((Some(address), _)) = calls::call_entry(dwarf, &unit, entry)
+                {
+                    functions.push((address, entry.offset()));
+                    let same = found.addresses.entry(address).or_default();
+                    same.push((at, entry.offset()));
+                }
             }
-            if let Some(low) = resolve_low(dwarf, &unit, entry) {
-                found
-                    .entry(low)
-                    .or_default()
-                    .push((unit_offset.0, entry.offset()));
+            found.units.push((at, functions));
+        }
+        found
+    }
+}
+
+/// The units that can be read, up to the first whose header cannot.
+pub(super) fn units<'a>(dwarf: &Dwarf<Reader<'a>>) -> impl Iterator<Item = Unit<Reader<'a>>> {
+    let mut headers = dwarf.units();
+    std::iter::from_fn(move || {
+        loop {
+            let header = headers.next().ok()??;
+            if let Ok(unit) = dwarf.unit(header) {
+                return Some(unit);
             }
         }
-    }
-    found
+    })
+}
+
+fn unit_at<'a>(dwarf: &Dwarf<Reader<'a>>, offset: usize) -> Option<Unit<Reader<'a>>> {
+    let offset = gimli::DebugInfoOffset(offset);
+    let header = dwarf.debug_info.header_from_offset(offset).ok()?;
+    dwarf.unit(header).ok()
 }
 
 /// The registers the parameters of each function are in on entry, by their
@@ -538,17 +562,12 @@ fn subprograms(dwarf: &Dwarf<EndianSlice<'_, RunTimeEndian>>) -> Subprograms {
 pub fn entry_registers(image: &Image) -> rustc_hash::FxHashMap<u64, u32> {
     let mut found = rustc_hash::FxHashMap::default();
     let dwarf = load(image);
-    let mut units = dwarf.units();
-    while let Ok(Some(header)) = units.next() {
-        let Ok(unit) = dwarf.unit(header) else {
+    for (unit, functions) in &Subprograms::of(image, &dwarf).units {
+        let Some(unit) = unit_at(&dwarf, *unit) else {
             continue;
         };
-        let mut entries = unit.entries();
-        while let Ok(Some(entry)) = entries.next_dfs() {
-            if entry.tag() != gimli::DW_TAG_subprogram {
-                continue;
-            }
-            let Some(low) = resolve_low(&dwarf, &unit, entry) else {
+        for &(low, entry) in functions {
+            let Ok(entry) = unit.entry(entry) else {
                 continue;
             };
             let (parameters, _) = parameter_entries(&unit, entry.offset());
@@ -560,7 +579,7 @@ pub fn entry_registers(image: &Image) -> rustc_hash::FxHashMap<u64, u32> {
             let registers: Option<u32> = parameters
                 .iter()
                 .map(|parameter| {
-                    match locals::entry_place(image, &dwarf, &unit, entry, *parameter, low)? {
+                    match locals::entry_place(image, &dwarf, &unit, &entry, *parameter, low)? {
                         locals::EntryPlace::Registers(registers) => Some(registers),
                         locals::EntryPlace::Memory => Some(0),
                         locals::EntryPlace::Copied => None,
@@ -575,6 +594,73 @@ pub fn entry_registers(image: &Image) -> rustc_hash::FxHashMap<u64, u32> {
     found
 }
 
+/// How deep the types that a signature names are followed.
+const DEPTH: usize = 16;
+
+/// What the debug information tells of a value a function takes or returns.
+#[derive(Clone)]
+struct Value {
+    ty: Option<CType>,
+    aggregate_size: Option<u64>,
+    layout: Result<TypeLayout, AbiIssue>,
+    source: Option<TypeSource>,
+}
+
+impl Value {
+    const UNKNOWN: Self = Self {
+        ty: None,
+        aggregate_size: None,
+        layout: Err(AbiIssue::UnknownLayout),
+        source: None,
+    };
+
+    fn of(dwarf: &Dwarf<Reader<'_>>, unit: &Types<'_>, ty: Entry) -> Self {
+        Self {
+            ty: type_name(dwarf, unit, ty, DEPTH).filter(plausible_type),
+            aggregate_size: aggregate_size(unit, ty, DEPTH),
+            layout: layout::read(unit, ty, DEPTH),
+            source: source_id(unit, ty),
+        }
+    }
+}
+
+impl FunctionTypes {
+    /// A function that returns `ret`, or nothing.
+    fn declared(
+        function: TypeSource,
+        ret: Option<Value>,
+        parameters: Vec<(Option<String>, Value)>,
+        variadic: bool,
+        abi: Result<Abi, AbiIssue>,
+    ) -> Self {
+        let mut types = Self {
+            locals: Vec::new(),
+            registers: Vec::new(),
+            params: Vec::new(),
+            param_function_results: Vec::new(),
+            ret: ret.as_ref().map_or(Some(CType::Void), |ret| ret.ty.clone()),
+            ret_aggregate_size: ret.as_ref().and_then(|ret| ret.aggregate_size),
+            param_aggregate_sizes: Vec::new(),
+            variadic,
+            param_layouts: Vec::new(),
+            ret_layout: ret.as_ref().map(|ret| ret.layout.clone()).transpose(),
+            abi,
+            source: FunctionSource {
+                function,
+                parameters: Vec::new(),
+                result: ret.and_then(|ret| ret.source),
+            },
+        };
+        for (name, value) in parameters {
+            types.params.push((name, value.ty));
+            types.param_aggregate_sizes.push(value.aggregate_size);
+            types.param_layouts.push(value.layout);
+            types.source.parameters.push(value.source);
+        }
+        types
+    }
+}
+
 fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option<FunctionTypes> {
     // Go's debug information describes Go's types, which Go's own
     // conventions pass, not the platform's these types are read for.
@@ -583,14 +669,8 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
     }
     let dwarf = load(image);
 
-    for &(unit_offset, entry_offset) in subprograms_at(image, &dwarf, addr) {
-        let Ok(header) = dwarf
-            .debug_info
-            .header_from_offset(gimli::DebugInfoOffset(unit_offset))
-        else {
-            continue;
-        };
-        let Ok(unit) = dwarf.unit(header) else {
+    for &(unit, entry_offset) in Subprograms::of(image, &dwarf).at(addr) {
+        let Some(unit) = unit_at(&dwarf, unit) else {
             continue;
         };
         let unit = Types::of_function(unit);
@@ -637,29 +717,13 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
                 unit.entry(offset)
                     .is_ok_and(|origin| attribute(&origin, gimli::DW_AT_type).is_some())
             });
-        let ret_aggregate_size = match ty {
-            Some(AttributeValue::UnitRef(offset)) => aggregate_size(&unit, offset, 8),
-            _ => None,
-        };
-        let ret_layout = match ty {
-            None if ret_unknown => Err(AbiIssue::UnknownLayout),
-            None => Ok(None),
-            Some(AttributeValue::UnitRef(offset)) => layout::read(&unit, offset, 16).map(Some),
-            _ => Err(AbiIssue::UnknownLayout),
-        };
         let abi = image
             .platform_abi()
             .and_then(|abi| layout::plain_function(&unit, entry).map(|()| abi));
+        let value =
+            |ty: Option<Entry>| ty.map_or(Value::UNKNOWN, |ty| Value::of(&dwarf, &unit, ty));
         // A subprogram without a type returns nothing.
-        let ret = match ty {
-            None if ret_unknown => None,
-            None => Some(vlk_types::types::CType::Void),
-            Some(value) => match value {
-                AttributeValue::UnitRef(offset) => type_name(&dwarf, &unit, offset, 8),
-                _ => None,
-            }
-            .filter(plausible_type),
-        };
+        let ret = (ty.is_some() || ret_unknown).then(|| value(ty.and_then(referred)));
         let mut registers = Vec::new();
         let locals = if details == TypeDetails::Complete {
             locals::read(image, &dwarf, &unit, entry, &mut registers)
@@ -668,10 +732,6 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
         };
         let Some(function) = source_id(&unit, entry.offset()) else {
             continue;
-        };
-        let result = match ty {
-            Some(AttributeValue::UnitRef(offset)) => source_id(&unit, offset),
-            _ => None,
         };
         // The parameters as the copy lists them, each taking what it does not
         // say from its own origin; a copy may leave out a parameter it never
@@ -700,11 +760,8 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
         if ty.is_none() && listed.is_empty() && stated(gimli::DW_AT_name).is_none() {
             continue;
         }
-        let mut params = Vec::new();
-        let mut param_function_results = Vec::new();
-        let mut param_aggregate_sizes = Vec::new();
-        let mut param_layouts = Vec::new();
         let mut parameters = Vec::new();
+        let mut function_results = Vec::new();
         for offset in listed {
             let Ok(child) = unit.entry(offset) else {
                 continue;
@@ -719,59 +776,26 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
                     })
                 })
             };
-            let ty = inherited(gimli::DW_AT_type);
-            parameters.push(match ty {
-                Some(AttributeValue::UnitRef(offset)) => source_id(&unit, offset),
-                _ => None,
-            });
-            param_aggregate_sizes.push(match ty {
-                Some(AttributeValue::UnitRef(offset)) => aggregate_size(&unit, offset, 8),
-                _ => None,
-            });
-            param_layouts.push(match ty {
-                Some(AttributeValue::UnitRef(offset)) => layout::read(&unit, offset, 16),
-                _ => Err(AbiIssue::UnknownLayout),
-            });
+            let ty = inherited(gimli::DW_AT_type).and_then(referred);
             let name = inherited(gimli::DW_AT_name)
                 .and_then(|value| attribute_string(&dwarf, &unit, value));
-            let offset = ty.and_then(|value| match value {
-                AttributeValue::UnitRef(offset) => Some(offset),
-                _ => None,
-            });
-            param_function_results
-                .push(offset.and_then(|offset| pointed_function_result(&dwarf, &unit, offset, 8)));
-            let ty = offset
-                .and_then(|offset| type_name(&dwarf, &unit, offset, 8))
-                .filter(plausible_type);
-            params.push((name, ty));
+            function_results
+                .push(ty.and_then(|ty| pointed_function_result(&dwarf, &unit, ty, DEPTH)));
+            parameters.push((name, value(ty)));
         }
         if changed {
-            params = vec![(None, None); params.len().max(1)];
-            param_function_results = vec![None; params.len()];
-            param_aggregate_sizes = vec![None; params.len()];
-            param_layouts = vec![Err(AbiIssue::UnknownLayout); params.len()];
-            parameters = vec![None; params.len()];
+            parameters = vec![(None, Value::UNKNOWN); parameters.len().max(1)];
+            function_results = vec![None; parameters.len()];
         }
-        if params.is_empty() && ret.is_none() {
+        let types = FunctionTypes::declared(function, ret, parameters, variadic, abi);
+        if types.params.is_empty() && types.ret.is_none() {
             continue;
         }
         return Some(FunctionTypes {
             locals,
             registers,
-            params,
-            param_function_results,
-            ret,
-            ret_aggregate_size,
-            param_aggregate_sizes,
-            variadic,
-            param_layouts,
-            ret_layout,
-            abi,
-            source: FunctionSource {
-                function,
-                parameters,
-                result,
-            },
+            param_function_results: function_results,
+            ..types
         });
     }
     None
@@ -794,11 +818,7 @@ pub struct UnitTypes {
 impl UnitTypes {
     fn read(image: &Image, unit: u64, abi: Option<Abi>) -> Option<Self> {
         let dwarf = load(image);
-        let header = dwarf
-            .debug_info
-            .header_from_offset(gimli::DebugInfoOffset(usize::try_from(unit).ok()?))
-            .ok()?;
-        let unit = Types::of_unit(dwarf.unit(header).ok()?);
+        let unit = Types::of_unit(unit_at(&dwarf, usize::try_from(unit).ok()?)?);
         let definitions = definitions(&dwarf, &unit, abi);
         let (members, embedded_members, union_members) =
             structure_members(&dwarf, &unit, &definitions);
@@ -832,10 +852,7 @@ fn origins(
     let next = |entry: &gimli::DebuggingInformationEntry<EndianSlice<'_, RunTimeEndian>>| {
         [gimli::DW_AT_abstract_origin, gimli::DW_AT_specification]
             .into_iter()
-            .find_map(|name| match attribute(entry, name) {
-                Some(AttributeValue::UnitRef(offset)) => Some(offset),
-                _ => None,
-            })
+            .find_map(|name| attribute(entry, name).and_then(referred))
     };
     let mut found = Vec::new();
     let mut current = next(entry);
@@ -893,13 +910,7 @@ fn type_size(unit: &Types<'_>, offset: gimli::UnitOffset<usize>, depth: usize) -
         return None;
     }
     let entry = unit.entry(offset).ok()?;
-    let inner = || {
-        let type_attribute = attribute(&entry, gimli::DW_AT_type)?;
-        match type_attribute {
-            AttributeValue::UnitRef(inner) => type_size(unit, inner, depth - 1),
-            _ => None,
-        }
-    };
+    let inner = || type_size(unit, type_of(&entry)?, depth - 1);
     match entry.tag() {
         gimli::DW_TAG_typedef
         | gimli::DW_TAG_const_type

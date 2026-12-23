@@ -280,7 +280,7 @@ mod tests {
     fn naming_an_unnamed_function_keeps_numeric_constants_numeric() {
         let ir = crate::ir::FunctionIr::single_block(
             crate::target::Isa::X86_64,
-            vec![crate::ir::Stmt::ret(crate::ir::Expr::Const(0x1234))],
+            vec![crate::ir::Stmt::ret(crate::ir::Expr::number(0x1234))],
         );
         let expected = crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[]);
         let mut annotated = ir;

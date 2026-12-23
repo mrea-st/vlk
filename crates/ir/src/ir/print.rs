@@ -303,17 +303,19 @@ fn render_stmt(stmt: &Stmt, isa: Isa) -> String {
         StmtKind::Br { target, .. } => format!("br 0x{target:x}"),
         StmtKind::BrIndirect { target, .. } => format!("br {}", target.render(isa)),
         StmtKind::Switch {
+            width,
             index,
             cases,
             default,
             open,
+            ..
         } => {
             let entries: Vec<String> = cases
                 .iter()
                 .map(|(value, target)| format!("{value}->0x{target:x}"))
                 .collect();
             format!(
-                "switch {} [{}] default {}{}",
+                "switch{width} {} [{}] default {}{}",
                 index.render(isa),
                 entries.join(", "),
                 default
@@ -361,7 +363,7 @@ fn render_stmt(stmt: &Stmt, isa: Isa) -> String {
                 .join(", ")
         ),
         StmtKind::Unsupported { text, .. } => format!("unsupported: {text}"),
-        StmtKind::Trap => "trap".to_owned(),
+        StmtKind::Trap(_) => "trap".to_owned(),
         StmtKind::ExceptionReturn => "exception return".to_owned(),
     }
 }
@@ -389,8 +391,8 @@ impl Expr {
     pub fn render(&self, isa: vlk_base::target::Isa) -> String {
         match self {
             Expr::Reg { index, width } => reg_name(isa, *index, *width),
-            Expr::Const(value) => format!("#0x{value:x}"),
-            Expr::Bin { op, lhs, rhs } => {
+            Expr::Const(value, _) => format!("#0x{value:x}"),
+            Expr::Bin { op, lhs, rhs, .. } => {
                 format!(
                     "({} {} {})",
                     lhs.render(isa),
@@ -417,6 +419,7 @@ impl Expr {
                 rhs,
                 then,
                 els,
+                ..
             } => format!(
                 "select {} {}, {} ? {}, {}",
                 cond.text(),

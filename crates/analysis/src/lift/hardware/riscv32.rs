@@ -1,92 +1,4 @@
-use rustc_hash::FxHashSet;
-use std::fmt::Write as _;
-use std::fs;
-use std::path::Path;
-use std::process::Command;
-
-use vlk_eval::eval;
-use vlk_ir::ir::FunctionIr;
-
-const SYSTEM: &str = "alpine:3.20";
-const EMULATOR: &str = "qemu-riscv32";
-
-fn compiler_available() -> bool {
-    let probe = Command::new("clang")
-        .args([
-            "--target=riscv32-linux-gnu",
-            "-march=rv32gc_zba_zbb_zbs",
-            "--print-supported-cpus",
-        ])
-        .output();
-    match probe {
-        Ok(output) if output.status.success() => true,
-        other => {
-            vlk_base::skip_test(format!(
-                "the RV32 hardware check: no RISC-V compiler: {other:?}"
-            ));
-            false
-        }
-    }
-}
-
-fn compile(assembly: &Path, executable: &Path) {
-    let build = Command::new("clang")
-        .args([
-            "--target=riscv32-linux-gnu",
-            "-march=rv32gc_zba_zbb_zbs",
-            "-mabi=ilp32d",
-            "-fuse-ld=lld",
-            "-nostdlib",
-            "-static",
-            "-Wl,-e,_start",
-        ])
-        .arg(assembly)
-        .arg("-o")
-        .arg(executable)
-        .output()
-        .unwrap();
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
-}
-
-/// Runs the program under the user-mode emulator, installed in a container
-/// when the host has none; None when neither can be had.
-fn run(directory: &Path, executable: &str) -> Option<Vec<u8>> {
-    if let Ok(output) = Command::new(EMULATOR)
-        .arg(directory.join(executable))
-        .output()
-    {
-        assert!(
-            output.status.success(),
-            "{EMULATOR}: {:?}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
-        );
-        return Some(output.stdout);
-    }
-    let output = Command::new("docker")
-        .args(["run", "--rm", "-v"])
-        .arg(format!("{}:/check:ro", directory.display()))
-        .args([
-            SYSTEM,
-            "sh",
-            "-c",
-            &format!(
-                "apk add -q --no-progress {EMULATOR} >/dev/null 2>&1 && {EMULATOR} /check/{executable}"
-            ),
-        ])
-        .output();
-    match output {
-        Ok(output) if output.status.success() => Some(output.stdout),
-        other => {
-            vlk_base::skip_test(format!("the RV32 hardware check: no emulator: {other:?}"));
-            None
-        }
-    }
-}
+use super::pairs::{Defined, Family, Target, check};
 
 const SINGLE: &str = "fmv.w.x fa0, a0\nfmv.w.x fa1, a1\n";
 /// fa0 holds a1:a0 and fa1 holds a0:a1, high word first.
@@ -308,110 +220,18 @@ const EDGES: [u32; 32] = [
 
 #[test]
 fn instructions_match_rv32_linux() {
-    if !compiler_available() {
-        return;
-    }
-    let scratch =
-        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).join("target/riscv32-hardware");
-    fs::create_dir_all(&scratch).unwrap();
-    let cases = cases();
-    let size = cases.len() * EDGES.len() * EDGES.len() * 4;
-    let mut source = format!(
-        ".text\n.global _start\n.type _start, %function\n_start:\n.option push\n.option norelax\nla gp, __global_pointer$\n.option pop\nla s0, cases\nla s1, results\nli s2, {}\n",
-        cases.len()
-    );
-    writeln!(
-        source,
-        "each_case:\nlw s3, 0(s0)\nla s4, edges\nli s5, {count}\neach_left:\nla s6, edges\nli s7, {count}\neach_right:\nlw a0, 0(s4)\nlw a1, 0(s6)\njalr s3\nsw a0, 0(s1)\naddi s1, s1, 4\naddi s6, s6, 4\naddi s7, s7, -1\nbnez s7, each_right\naddi s4, s4, 4\naddi s5, s5, -1\nbnez s5, each_left\naddi s0, s0, 4\naddi s2, s2, -1\nbnez s2, each_case\nla s1, results\nli s2, {size}\nwrite_more:\nli a0, 1\nmv a1, s1\nmv a2, s2\nli a7, 64\necall\nblez a0, done\nadd s1, s1, a0\nsub s2, s2, a0\nbnez s2, write_more\ndone:\nli a0, 0\nli a7, 93\necall",
-        count = EDGES.len()
-    )
-    .unwrap();
-    for (index, code) in cases.iter().enumerate() {
-        writeln!(
-            source,
-            ".balign 4\n.type case_{index}, %function\ncase_{index}:\n{code}\nret\n.size case_{index}, .-case_{index}"
-        )
-        .unwrap();
-    }
-    source.push_str(".section .rodata\n.balign 4\ncases:\n");
-    for index in 0..cases.len() {
-        writeln!(source, ".word case_{index}").unwrap();
-    }
-    source.push_str("edges:\n");
-    for edge in EDGES {
-        writeln!(source, ".word {edge:#x}").unwrap();
-    }
-    writeln!(source, ".bss\n.balign 4\nresults: .space {size}").unwrap();
-    let assembly = scratch.join("cases.s");
-    let executable = scratch.join("cases.elf");
-    fs::write(&assembly, source).unwrap();
-    compile(&assembly, &executable);
-    let Some(output) = run(&scratch, "cases.elf") else {
-        return;
+    let target = Target {
+        name: "riscv32",
+        family: Family::RiscV,
+        triple: "--target=riscv32-linux-gnu",
+        flags: &["-march=rv32gc_zba_zbb_zbs", "-mabi=ilp32d"],
+        emulator: "qemu-riscv32",
+        processor: None,
+        word: 4,
+        big_endian: false,
     };
-    assert_eq!(output.len(), size);
-    let program = vlk_program::program::Program::new(crate::lift::load(&executable).unwrap());
-    assert_eq!(program.image().isa, vlk_base::target::Isa::RiscV32);
-    let (results, remainder) = output.as_chunks::<4>();
-    assert!(remainder.is_empty());
-    let mut results = results.iter();
-    let mut compared = 0;
-    let mut undefined = 0;
-    let mut differences = Vec::new();
-    for (index, code) in cases.iter().enumerate() {
-        let name = format!("case_{index}");
-        let function = program
-            .image()
-            .functions
-            .values()
-            .find(|function| function.name.as_deref() == Some(&name))
-            .unwrap();
-        let mut ir = FunctionIr::single_block(program.image().isa, Vec::new());
-        ir.blocks = match super::lift(
-            &program,
-            function.addr,
-            function.size.unwrap(),
-            &FxHashSet::default(),
-        ) {
-            Ok(blocks) => blocks,
-            Err(error) => panic!("{code}: not lifted: {error}"),
-        };
-        assert_eq!(super::unsupported(&ir), None, "{code}: {}", ir.render());
-        let mut reported = false;
-        for left in EDGES {
-            for right in EDGES {
-                let expected = u32::from_le_bytes(*results.next().unwrap());
-                let registers = [
-                    (0, u64::from(left)),
-                    (1, u64::from(right)),
-                    (vlk_arch::arch::riscv64::SP, 0x7fff_0000),
-                ];
-                match eval::run(&ir, &super::setup(&registers)) {
-                    // Registers hold their value zero-extended.
-                    eval::Outcome::Return { value, .. } if value == u64::from(expected) => {
-                        compared += 1
-                    }
-                    eval::Outcome::Unknown("division by zero") => undefined += 1,
-                    outcome => {
-                        if !reported {
-                            reported = true;
-                            differences.push(format!(
-                                "{code}\n  ({left:#x}, {right:#x}): processor {expected:#x}, IR {outcome:?}\n{}",
-                                ir.render()
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    assert!(
-        differences.is_empty(),
-        "{} cases differ\n\n{}",
-        differences.len(),
-        differences.join("\n\n")
-    );
-    eprintln!(
-        "{compared} RV32 Linux results agree; {undefined} divide by zero, which the IR leaves undefined"
-    );
+    // Registers hold their value zero-extended.
+    check(&target, &cases(), &EDGES.map(u64::from), |_, _, _| {
+        Some(Defined::Bits(u64::MAX))
+    });
 }

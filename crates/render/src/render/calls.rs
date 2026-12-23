@@ -93,20 +93,19 @@ impl Outputs {
             outputs.dynamic_target = super::vacant_name("vlk_dynamic_call_target", reserved);
         }
         let mut read = FxHashSet::default();
-        for (block, mut live) in ir.blocks.iter().zip(vlk_ir::ir::cfg::live_out(ir)) {
-            for stmt in block.stmts.iter().rev() {
+        let liveness = vlk_ir::ir::cfg::Liveness::of(ir);
+        for (index, block) in ir.blocks.iter().enumerate() {
+            let mut live = liveness.at_end(index);
+            for (position, stmt) in block.stmts.iter().enumerate().rev() {
                 for output in stmt.call_outputs() {
                     let result = (stmt.origin(), output.dest.index);
-                    if live.contains(&output.dest.index) {
+                    if live.contains(output.dest.index) {
                         read.insert(result);
                     } else {
                         outputs.unread.insert(result);
                     }
                 }
-                vlk_ir::ir::visit::for_each_write(stmt, |register| {
-                    live.remove(&register);
-                });
-                vlk_ir::ir::visit::collect_statement_reads(stmt, &mut live);
+                live.before(position, stmt);
             }
         }
         outputs.unread.retain(|result| !read.contains(result));
@@ -157,7 +156,7 @@ impl Outputs {
                 ..
             } = &stmt.kind
                 && dest.width == 64
-                && let Expr::Const(slot) = addr.as_ref()
+                && let Expr::Const(slot, _) = addr.as_ref()
             {
                 self.selector_slots.insert(dest.index, *slot);
             }
@@ -211,6 +210,49 @@ fn pointer_function<'a>(
     }
 }
 
+/// The function `call` names: its address, or the slot that holds it.
+fn named_address(call: &Stmt, isa: vlk_base::target::Isa) -> Option<u64> {
+    let StmtKind::Call(Call {
+        target, through, ..
+    }) = &call.kind
+    else {
+        return None;
+    };
+    match through {
+        None => *target,
+        Some(Expr::Load { addr, width, .. }) if *width == vlk_arch::arch::pointer_bytes(isa) => {
+            match addr.as_ref() {
+                Expr::Const(slot, _) => Some(*slot),
+                _ => None,
+            }
+        }
+        Some(_) => None,
+    }
+}
+
+/// What a function at one of `addresses` is declared to return where nothing tells: one
+/// result register, or two where a call in `ir` takes them as one value.
+pub(super) fn undeclared_result(ir: &FunctionIr, addresses: &[u64]) -> vlk_types::types::CType {
+    let bits = |register| vlk_arch::arch::register_bits(ir.isa, register);
+    let wide = ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
+        named_address(stmt, ir.isa).is_some_and(|address| addresses.contains(&address))
+            && stmt
+                .call_outputs()
+                .iter()
+                .any(|output| output.dest.width > bits(output.register))
+    });
+    let one = ir
+        .convention
+        .results()
+        .first()
+        .map_or(64, |first| bits(*first));
+    if one == 32 && !wide {
+        vlk_types::types::CType::U32
+    } else {
+        vlk_types::types::CType::U64
+    }
+}
+
 fn return_type<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<&'a vlk_types::types::CType> {
     let StmtKind::Call(Call {
         target, through, ..
@@ -224,7 +266,7 @@ fn return_type<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<&'a vlk_types::types
     match through {
         Some(Expr::Load { addr, width, .. })
             if *width == vlk_arch::arch::pointer_bytes(ctx.isa)
-                && let Expr::Const(slot) = addr.as_ref() =>
+                && let Expr::Const(slot, _) = addr.as_ref() =>
         {
             ctx.symbols
                 .import_returns
@@ -392,7 +434,8 @@ pub(super) fn call_in_reader(
             op: BinOp::And,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(_)) => {
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(..)) => {
             *lhs.as_ref() == Expr::reg(dest, result.width)
         }
         _ => *expr == Expr::reg(dest, result.width),
@@ -402,8 +445,8 @@ pub(super) fn call_in_reader(
     // the call. Keep conditional evaluation and unmodeled operations separate.
     fn arithmetic(expr: &Expr) -> bool {
         match expr {
-            Expr::Reg { .. } | Expr::Const(_) => true,
-            Expr::Bin { op, lhs, rhs }
+            Expr::Reg { .. } | Expr::Const(..) => true,
+            Expr::Bin { op, lhs, rhs, .. }
                 if !matches!(op, BinOp::DivS | BinOp::DivU | BinOp::ModS | BinOp::ModU) =>
             {
                 arithmetic(lhs) && arithmetic(rhs)

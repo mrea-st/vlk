@@ -222,7 +222,7 @@ impl Snapshot {
 }
 
 fn constants(expression: &Expr, values: &mut BTreeSet<u64>) {
-    if let Expr::Const(value) = expression {
+    if let Expr::Const(value, _) = expression {
         values.insert(*value);
     }
     for child in crate::ir::visit::children(expression) {

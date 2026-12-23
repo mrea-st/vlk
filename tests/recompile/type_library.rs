@@ -172,7 +172,7 @@ fn windows_pointer_arguments_preserve_bytes_after_a_string_terminator() {
         (
             "lstrlenW",
             "kernel32.dll!lstrlenW",
-            vec![Expr::Const(0x2000)],
+            vec![Expr::number(0x2000)],
             "BADC",
             "static const unsigned short bytes[] = {0x4142, 0x4344, 0};",
             "int lstrlenW(const unsigned short *text) { observed = text[0] == 0x4142 && text[1] == 0x4344 && text[2] == 0; return 2; }",
@@ -181,10 +181,10 @@ fn windows_pointer_arguments_preserve_bytes_after_a_string_terminator() {
             "send",
             "ws2_32.dll!send",
             vec![
-                Expr::Const(7),
-                Expr::Const(0x2000),
-                Expr::Const(8),
-                Expr::Const(0),
+                Expr::number(7),
+                Expr::number(0x2000),
+                Expr::number(8),
+                Expr::number(0),
             ],
             "ABC",
             "static const char bytes[] = {65, 66, 67, 0, 91, 92, 93, 94};",
@@ -204,7 +204,7 @@ fn windows_pointer_arguments_preserve_bytes_after_a_string_terminator() {
                     vec![],
                     Some(Default::default()),
                 ),
-                Stmt::ret(Expr::Const(7)),
+                Stmt::ret(Expr::number(7)),
             ],
         );
         let references = [vlk::analysis::refs::Reference {
@@ -398,7 +398,7 @@ fn header_variables_keep_declared_names_and_types() {
                 vec![],
                 ty,
                 vec![Stmt::ret(Expr::Load {
-                    addr: Box::new(Expr::Const(0x9000)),
+                    addr: Box::new(Expr::number(0x9000)),
                     width,
                     signed: width == 4,
                 })],
@@ -417,7 +417,7 @@ fn header_variables_keep_declared_names_and_types() {
             if name == "optind" {
                 ir.ret_type = CType::int(1, false);
                 ir.blocks[0].stmts = vec![Stmt::ret(Expr::Load {
-                    addr: Box::new(Expr::Const(0x9000)),
+                    addr: Box::new(Expr::number(0x9000)),
                     width: 1,
                     signed: false,
                 })];
@@ -434,14 +434,14 @@ fn header_variables_keep_declared_names_and_types() {
                     Stmt {
                         at: None,
                         kind: StmtKind::Store {
-                            addr: Expr::Const(0x9000),
+                            addr: Expr::number(0x9000),
                             width: 1,
-                            value: Expr::Const(0xcd),
+                            value: Expr::number(0xcd),
                         },
                     },
                 );
                 ir.blocks[0].stmts[1] = Stmt::ret(Expr::Load {
-                    addr: Box::new(Expr::Const(0x9000)),
+                    addr: Box::new(Expr::number(0x9000)),
                     width: 4,
                     signed: true,
                 });
@@ -493,7 +493,7 @@ fn header_variable_import_slots_keep_address_storage() {
         vec![],
         CType::U64,
         vec![Stmt::ret(Expr::Load {
-            addr: Box::new(Expr::Const(0x9000)),
+            addr: Box::new(Expr::number(0x9000)),
             width: 8,
             signed: false,
         })],

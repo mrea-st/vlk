@@ -182,7 +182,7 @@ impl Runner<'_> {
             return 0;
         };
         match expression {
-            Expr::Const(_) => LITERAL,
+            Expr::Const(..) => LITERAL,
             Expr::Reg { index, .. } => recovery.registers.get(index).copied().unwrap_or(0),
             Expr::Load { addr, width, .. } => {
                 let Ok(address) = self.eval(addr) else {
@@ -203,9 +203,12 @@ impl Runner<'_> {
                 op: BinOp::And,
                 lhs,
                 rhs,
+                ..
             } => {
                 let constant = match (lhs.as_ref(), rhs.as_ref()) {
-                    (other, Expr::Const(mask)) | (Expr::Const(mask), other) => Some((mask, other)),
+                    (other, Expr::Const(mask, _)) | (Expr::Const(mask, _), other) => {
+                        Some((mask, other))
+                    }
                     _ => None,
                 };
                 if let Some((mask, other)) = constant {
@@ -221,6 +224,7 @@ impl Runner<'_> {
                 op: BinOp::Or,
                 lhs,
                 rhs,
+                ..
             } => {
                 let left_origin = self.origin(lhs);
                 let right_origin = self.origin(rhs);
@@ -234,8 +238,9 @@ impl Runner<'_> {
                 op: BinOp::Shl,
                 lhs,
                 rhs,
+                ..
             } => {
-                if let Expr::Const(shift) = rhs.as_ref()
+                if let Expr::Const(shift, _) = rhs.as_ref()
                     && *shift >= 8
                 {
                     return LITERAL;

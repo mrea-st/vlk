@@ -35,8 +35,8 @@ pub fn resolve(expr: &Expr, values: &rustc_hash::FxHashMap<u16, Expr>) -> Expr {
 
 fn resolve_in_place(expr: &mut Expr, values: &rustc_hash::FxHashMap<u16, Expr>) {
     if let Expr::Reg { index, width } = expr {
-        if let Some(Expr::Const(value)) = values.get(index) {
-            *expr = Expr::Const(if *width >= 64 {
+        if let Some(Expr::Const(value, _)) = values.get(index) {
+            *expr = Expr::number(if *width >= 64 {
                 *value
             } else {
                 *value & ((1u64 << *width) - 1)
@@ -48,9 +48,15 @@ fn resolve_in_place(expr: &mut Expr, values: &rustc_hash::FxHashMap<u16, Expr>) 
         resolve_in_place(child, values);
     }
     if let Expr::Bin { .. } = expr
-        && let Expr::Bin { op, lhs, rhs } = std::mem::replace(expr, Expr::Const(0))
+        && let Expr::Bin {
+            op,
+            width,
+            lhs,
+            rhs,
+            ..
+        } = std::mem::replace(expr, Expr::number(0))
     {
-        *expr = Expr::bin(op, *lhs, *rhs);
+        *expr = Expr::op(op, width, *lhs, *rhs);
     }
 }
 
@@ -59,7 +65,7 @@ pub fn advance(stmt: &vlk_ir::ir::Stmt, values: &mut FxHashMap<u16, Expr>) {
         vlk_ir::ir::StmtKind::Assign { dest, value, .. } if dest.width >= 32 => {
             let mut value = resolve(value, values);
             if dest.width == 32 {
-                value = Expr::bin(vlk_ir::ir::BinOp::And, value, Expr::Const(u32::MAX as u64));
+                value = Expr::bin(vlk_ir::ir::BinOp::And, value, Expr::number(u32::MAX as u64));
             }
             Some((dest.index, value))
         }
@@ -69,7 +75,7 @@ pub fn advance(stmt: &vlk_ir::ir::Stmt, values: &mut FxHashMap<u16, Expr>) {
         values.remove(&register);
     });
     // Propagating a load could invent another read, or reuse stale memory.
-    if let Some((register, value @ Expr::Const(_))) = assigned {
+    if let Some((register, value @ Expr::Const(..))) = assigned {
         values.insert(register, value);
     }
 }

@@ -197,6 +197,34 @@ pub(crate) fn callee_name(image: &Image, address: u64) -> Option<(&str, bool)> {
     Some((helper.unwrap_or(name), outside))
 }
 
+/// A division of the ARM run-time ABI that returns the remainder after the
+/// quotient.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RuntimeDivision {
+    Word,
+    Wide,
+}
+
+impl RuntimeDivision {
+    pub(super) fn of(image: &Image, target: Option<u64>) -> Option<Self> {
+        if image.isa != Isa::Arm32 {
+            return None;
+        }
+        match callee_name(image, target?)?.0 {
+            "__aeabi_idivmod" | "__aeabi_uidivmod" => Some(Self::Word),
+            "__aeabi_ldivmod" | "__aeabi_uldivmod" => Some(Self::Wide),
+            _ => None,
+        }
+    }
+}
+
+/// The registers of the low and the high word of the remainder of a
+/// [`RuntimeDivision::Wide`].
+pub(super) fn remainder_registers(image: &Image) -> (u16, u16) {
+    let (low, high) = result_registers(image);
+    (low + 2, high + 2)
+}
+
 fn symbol_name(image: &Image, address: u64) -> Option<(&str, bool)> {
     match image.functions.get(&address) {
         Some(function) => function
@@ -287,22 +315,10 @@ fn placeable(isa: Isa, ty: &CType) -> bool {
     supported(ty) || float_register(isa, ty).is_some() || whole_float(isa, ty).is_some()
 }
 
+/// Whether a target of 32-bit words needs two for an integer of type `ty`.
 pub fn wide(ty: &CType) -> bool {
-    if let CType::Named(name) = ty {
-        let name = name.trim();
-        let longs = name
-            .split_whitespace()
-            .filter(|word| *word == "long")
-            .count();
-        return ty.integer().is_some_and(|(bits, _)| bits == 64)
-            && (longs == 2
-                || name.ends_with("64_t")
-                || matches!(
-                    name,
-                    "i64" | "u64" | "intmax_t" | "uintmax_t" | "__int64" | "unsigned __int64"
-                ));
-    }
-    ty.integer().is_some_and(|(bits, _)| bits == 64)
+    ty.integer_in(vlk_arch::arch::DataModel::ILP32)
+        .is_some_and(|(bits, _)| bits == 64)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -523,7 +539,7 @@ pub(crate) fn locations(
         .iter()
         .map(|value| match Placed::of(convention, value)? {
             Placed::Scalar(location, pair) => Some((location, pair)),
-            Placed::Composite(_) => None,
+            Placed::Composite(_) | Placed::Address(_) => None,
         })
         .collect()
 }
@@ -534,6 +550,8 @@ pub(crate) fn locations(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Word {
     Core(u16),
+    /// A float register that holds one member alone.
+    Whole(u16),
     Single(u8),
     Double(u8),
     Stack(i64),
@@ -551,13 +569,21 @@ pub(crate) struct Piece {
 pub(crate) enum Placed {
     Scalar(Location, bool),
     Composite(Vec<Piece>),
+    /// A composite in the caller's memory, whose address is there.
+    Address(Location),
 }
 
 impl Placed {
     /// The place `value` has under `convention`, one of 32-bit words.
     pub(crate) fn of(convention: Convention, value: &ValueAbi) -> Option<Self> {
-        let Passing::Direct(pieces) = &value.passing else {
-            return None;
+        let pieces = match &value.passing {
+            Passing::Direct(pieces) => pieces,
+            Passing::Indirect { pointer, .. } => {
+                return Some(Self::Address(match *pointer {
+                    AbiLocation::Register(register) => Location::Register(register),
+                    AbiLocation::Stack(offset) => Location::Stack(offset),
+                }));
+            }
         };
         let word = |piece: &AbiPiece| match (piece.location, piece.class) {
             (AbiLocation::Stack(offset), _) => Some(Word::Stack(offset)),
@@ -571,6 +597,9 @@ impl Placed {
                 } else {
                     Word::Single(double * 2 + piece.low / 4)
                 })
+            }
+            (AbiLocation::Register(register), Some(RegisterClass::Simd)) => {
+                Some(Word::Whole(register))
             }
             _ => None,
         };
@@ -595,16 +624,9 @@ impl Placed {
             return Some(Self::Composite(words));
         }
         let pair = value.size == 8;
-        let location = match (pieces.as_slice(), convention) {
-            ([piece], Convention::O32 | Convention::Ilp32 | Convention::PowerPc)
-                if piece.class == Some(RegisterClass::Simd) =>
-            {
-                let AbiLocation::Register(register) = piece.location else {
-                    return None;
-                };
-                Location::Whole(register)
-            }
-            ([first, rest @ ..], _) => match (word(first)?, rest) {
+        let location = match pieces.as_slice() {
+            [first, rest @ ..] => match (word(first)?, rest) {
+                (Word::Whole(register), _) => Location::Whole(register),
                 (Word::Core(register), [second]) => match second.location {
                     AbiLocation::Stack(offset) => Location::Split(register, offset),
                     AbiLocation::Register(_) => Location::Register(register),
@@ -661,14 +683,16 @@ pub fn join(low: Expr, high: Expr) -> Expr {
     Expr::bin(
         BinOp::Or,
         super::arm32::low(low),
-        Expr::bin(BinOp::Shl, super::arm32::low(high), Expr::constant(32)),
+        Expr::bin(BinOp::Shl, super::arm32::low(high), Expr::number(32)),
     )
 }
 
 pub(super) fn call(program: &Program, target: Option<u64>, stmt: &mut Stmt) -> bool {
     let image = program.image();
     let Some(target) = target else { return false };
-    if image.isa == Isa::Arm32
+    if image
+        .platform_abi()
+        .is_ok_and(|abi| abi.convention.splits_wide_arguments())
         && let Some(types) = function_types(program, target)
         && crate::analysis::abi::has_aggregate(&types)
     {
@@ -717,7 +741,10 @@ pub(super) fn call(program: &Program, target: Option<u64>, stmt: &mut Stmt) -> b
         });
     if values.is_some() {
         *args = values;
-        *floats_named |= *convention == Convention::O32;
+        *floats_named |= matches!(
+            convention,
+            Convention::O32 | Convention::Ilp32 | Convention::PowerPc
+        );
     } else if image.isa != Isa::I386 {
         return false;
     }
@@ -751,17 +778,18 @@ fn undeclared_wide_result(program: &Program, target: u64) -> bool {
         return false;
     };
     // This helper leaves the remainder in the second register.
-    !matches!(name, "__aeabi_idivmod" | "__aeabi_uidivmod")
+    RuntimeDivision::of(image, Some(target)) != Some(RuntimeDivision::Word)
         && vlk_prototypes::prototypes::for_image(name, image).is_none()
         && callers::reads_high_result(program, target)
 }
 
-/// A call of a function the ARM standard passes composites to: each word
+/// A call of a function that a convention of 32-bit words passes composites
+/// to or has return one: each word
 /// of a composite is an argument of its own, after the address of a result
 /// returned in memory. A composite result in registers leaves those.
 fn composite_call(image: &Image, target: u64, types: &FunctionTypes, stmt: &mut Stmt) -> bool {
     let abi = super::soft_float::declared_float_abi(image, target, types.variadic);
-    let Some((placed, hidden)) = crate::analysis::abi::arm32_arguments(types, abi) else {
+    let Some((placed, address)) = crate::analysis::abi::word_arguments(types, abi) else {
         return false;
     };
     let Ok(signature) = crate::analysis::abi::declared_with(types, abi).abi else {
@@ -773,18 +801,22 @@ fn composite_call(image: &Image, target: u64, types: &FunctionTypes, stmt: &mut 
         args,
         outputs,
         clobbers,
+        floats_named,
         ..
     }) = &mut stmt.kind
     else {
         return false;
     };
     let mut values = Vec::new();
-    if hidden {
-        values.push(Expr::reg(0, 32));
-    }
+    values.extend(address.map(|register| Expr::reg(register, 32)));
     for placed in placed {
         match placed {
-            Placed::Scalar(location, pair) => {
+            Placed::Scalar(..) | Placed::Address(_) => {
+                let (location, pair) = match placed {
+                    Placed::Scalar(location, pair) => (location, pair),
+                    Placed::Address(location) => (location, false),
+                    Placed::Composite(_) => unreachable!("matched above"),
+                };
                 let Some(value) = location_value(image, *kind, *convention, location, pair) else {
                     return false;
                 };
@@ -794,6 +826,9 @@ fn composite_call(image: &Image, target: u64, types: &FunctionTypes, stmt: &mut 
                 for piece in pieces {
                     values.push(match piece.at {
                         Word::Core(register) => Expr::reg(register, 32),
+                        Word::Whole(register) => {
+                            result_register(*convention, register, piece.bytes)
+                        }
                         Word::Single(single) => float_argument(single, false),
                         Word::Double(double) => float_argument(double * 2, true),
                         Word::Stack(offset) => {
@@ -809,6 +844,7 @@ fn composite_call(image: &Image, target: u64, types: &FunctionTypes, stmt: &mut 
         }
     }
     *args = Some(values);
+    *floats_named |= !convention.float_arguments().is_empty();
     let Some(result) = signature.result.filter(|value| value.aggregate) else {
         let ret = types.ret.as_ref().map(|ret| passed_as(ret, abi));
         if ret.as_ref().is_some_and(wide) {
@@ -833,7 +869,9 @@ fn composite_call(image: &Image, target: u64, types: &FunctionTypes, stmt: &mut 
                 vlk_types::types::AbiLocation::Stack(_) => None,
             })
             .collect(),
-        vlk_types::types::Passing::Indirect { .. } => Vec::new(),
+        vlk_types::types::Passing::Indirect {
+            returned_pointer, ..
+        } => returned_pointer.iter().copied().collect(),
     };
     outputs.clear();
     for register in registers {
@@ -967,8 +1005,8 @@ fn location_value(
 }
 
 /// The value a result piece of `bytes` in `register` reads as at a return:
-/// under the ARM standard a float in a single register is half of its
-/// double register, and a word of a core register its low 32 bits. A
+/// a register holds a word in its low 32 bits, and under the ARM standard a
+/// float in a single register is half of its double register. A
 /// PowerPC register holds a float as a double.
 pub(crate) fn result_register(
     profile: vlk_types::types::Convention,
@@ -979,7 +1017,7 @@ pub(crate) fn result_register(
     if profile == Convention::Elfv2 && bytes == 4 && register >= vlk_arch::arch::powerpc::F0 {
         return super::powerpc::to_single(Expr::reg(register, 64));
     }
-    if profile != Convention::Aapcs32 {
+    if !profile.splits_wide_arguments() {
         return Expr::reg(register, 64);
     }
     match register.checked_sub(SINGLE_PARAMETER_BASE) {
@@ -998,7 +1036,7 @@ fn float_argument(first: u8, double: bool) -> Expr {
     } else if first.is_multiple_of(2) {
         super::arm32::low(pair)
     } else {
-        super::arm32::low(Expr::bin(BinOp::Shr, pair, Expr::constant(32)))
+        super::arm32::low(Expr::bin(BinOp::Shr, pair, Expr::number(32)))
     }
 }
 
@@ -1026,6 +1064,17 @@ fn float_result(stmt: &mut Stmt, precision: Precision) {
     });
 }
 
+/// The single `value` as a float register of `convention` holds it.
+pub(super) fn held_single(convention: Convention, value: Expr) -> Expr {
+    match convention {
+        Convention::PowerPc | Convention::Elfv2 => super::powerpc::to_double(value),
+        Convention::Ilp32 | Convention::Lp64 => {
+            Expr::bin(BinOp::Or, value, Expr::number(super::riscv64::BOXED))
+        }
+        _ => value,
+    }
+}
+
 /// The precision of an argument of type `ty` that a call passes as the bits
 /// of a float: in integer registers where the convention passes no float in
 /// float registers, or in ARM's or o32's float registers.
@@ -1043,7 +1092,7 @@ pub(crate) fn stack_word(isa: Isa, offset: i64) -> Expr {
         addr: Box::new(Expr::bin(
             BinOp::Add,
             Expr::reg(vlk_arch::arch::stack_pointer(isa), 64),
-            Expr::constant(offset as u64),
+            Expr::number(offset as u64),
         )),
         width: 4,
         signed: false,
@@ -1076,21 +1125,37 @@ fn logical_result(stmt: &mut Stmt, width: u8) {
     }
 }
 
-pub(super) fn word_remainder(image: &Image, target: Option<u64>, stmt: &mut Stmt) -> bool {
-    if image.isa != Isa::Arm32 {
-        return false;
-    }
-    let name = target
-        .and_then(|target| callee_name(image, target))
-        .map(|(name, _)| name);
-    if !matches!(name, Some("__aeabi_idivmod" | "__aeabi_uidivmod")) {
-        return false;
-    }
-    logical_result(stmt, 32);
-    true
+/// The statements that take the place of the call `stmt` of the function at `target`: the
+/// call with its arguments and its result as values, and the words of the result, and of
+/// the remainder of a runtime division, in the registers the function leaves them in.
+pub(super) fn split_call(program: &Program, target: Option<u64>, mut stmt: Stmt) -> Vec<Stmt> {
+    let image = program.image();
+    let pair = call(program, target, &mut stmt);
+    super::soft_float::lower(image, target, &mut stmt);
+    let division = RuntimeDivision::of(image, target)
+        .filter(|division| pair || *division == RuntimeDivision::Word);
+    let operands = division.and_then(|_| remainder_arguments(&mut stmt));
+    let Some(operands) = operands else {
+        let words = pair.then(|| split_result(image.isa, high_first(image)));
+        return std::iter::once(stmt)
+            .chain(words.into_iter().flatten())
+            .collect();
+    };
+    let words = if division == Some(RuntimeDivision::Word) {
+        logical_result(&mut stmt, 32);
+        split_word_result().to_vec()
+    } else {
+        let mut words = split_result(image.isa, high_first(image)).to_vec();
+        words.extend(split_remainder(remainder_registers(image)));
+        words
+    };
+    let mut statements = operands.to_vec();
+    statements.extend([stmt, remainder_value()]);
+    statements.extend(words);
+    statements
 }
 
-pub(super) fn split_word_result() -> [Stmt; 2] {
+fn split_word_result() -> [Stmt; 2] {
     [
         Stmt::assign(
             vlk_ir::ir::RegRef {
@@ -1118,26 +1183,13 @@ fn split_pair(value: u16, (low, high): (u16, u16)) -> [Stmt; 2] {
     let value = || Expr::reg(value, 64);
     let assign = |index, value| Stmt::assign(vlk_ir::ir::RegRef { index, width: 64 }, value);
     [
-        assign(high, Expr::bin(BinOp::Shr, value(), Expr::constant(32))),
+        assign(high, Expr::bin(BinOp::Shr, value(), Expr::number(32))),
         assign(low, super::arm32::low(value())),
     ]
 }
 
-pub(super) fn remainder_arguments(
-    image: &Image,
-    target: Option<u64>,
-    stmt: &mut Stmt,
-) -> Option<[Stmt; 2]> {
-    let Some(target) = target else { return None };
-    let Some((name, _)) = callee_name(image, target) else {
-        return None;
-    };
-    if !matches!(
-        name,
-        "__aeabi_ldivmod" | "__aeabi_uldivmod" | "__aeabi_idivmod" | "__aeabi_uidivmod"
-    ) {
-        return None;
-    }
+/// Keeps the operands of a division in temporaries, for the remainder.
+pub(super) fn remainder_arguments(stmt: &mut Stmt) -> Option<[Stmt; 2]> {
     let StmtKind::Call(Call {
         args: Some(args), ..
     }) = &mut stmt.kind
@@ -1184,11 +1236,8 @@ pub(super) fn remainder_value() -> Stmt {
     )
 }
 
-/// The remainder `__aeabi_ldivmod` returns in r2 and r3, the pair after
-/// the quotient's, ordered as the quotient's words are.
-pub(super) fn split_remainder(high_first: bool) -> [Stmt; 2] {
-    let (low, high) = result_pair(Isa::Arm32, high_first);
-    split_pair(TEMPORARIES[2], (low + 2, high + 2))
+pub(super) fn split_remainder(registers: (u16, u16)) -> [Stmt; 2] {
+    split_pair(TEMPORARIES[2], registers)
 }
 
 #[cfg(test)]
@@ -1396,7 +1445,7 @@ mod tests {
             .collect();
         let large = composite(8, 4, None);
         let word = |at: Word| match at {
-            Word::Core(register) => format!("r{register}"),
+            Word::Core(register) | Word::Whole(register) => format!("r{register}"),
             Word::Single(number) => format!("s{number}"),
             Word::Double(number) => format!("d{number}"),
             Word::Stack(offset) => format!("sp+{offset}"),
@@ -1411,6 +1460,7 @@ mod tests {
         .iter()
         .map(|value| Placed::of(Convention::Aapcs32, value).expect("words"))
         .map(|placed| match placed {
+            Placed::Address(_) => panic!("the standard passes no address"),
             Placed::Composite(pieces) => pieces
                 .iter()
                 .map(|piece| word(piece.at))
@@ -1517,15 +1567,16 @@ mod tests {
                 ..Abi::new(Convention::Aapcs32, Format::Elf)
             };
             let result = abi.place(&[], None, Some(&value)).unwrap().result?;
-            Placed::of(Convention::Aapcs32, &result).map(|placed| {
-                let Placed::Composite(pieces) = placed else {
-                    panic!("a scalar");
-                };
-                pieces
-                    .iter()
-                    .map(|piece| (piece.offset, piece.bytes, piece.at))
-                    .collect::<Vec<_>>()
-            })
+            match Placed::of(Convention::Aapcs32, &result)? {
+                Placed::Composite(pieces) => Some(
+                    pieces
+                        .iter()
+                        .map(|piece| (piece.offset, piece.bytes, piece.at))
+                        .collect::<Vec<_>>(),
+                ),
+                Placed::Address(_) => None,
+                Placed::Scalar(..) => panic!("a scalar"),
+            }
         };
         for abi in [Soft, Double] {
             assert_eq!(

@@ -8,7 +8,7 @@ fn allocation(target: u64, descriptor: u64) -> Stmt {
         at: None,
         kind: StmtKind::Call(Call {
             target: Some(target),
-            args: Some(vec![Expr::Const(descriptor)]),
+            args: Some(vec![Expr::number(descriptor)]),
             floats_named: true,
             outputs: vec![CallOutput {
                 register: 0,
@@ -36,7 +36,10 @@ fn runtime_pointer_summaries_preserve_all_return_bits() {
                 continue;
             };
             let summary = crate::analysis::summary::summary(&program, function.addr);
-            assert_eq!(summary.arity, Some(prototype.fixed()));
+            let arguments = summary.arguments.expect("known arguments");
+            let convention = crate::lift::convention_of(&program, function.addr);
+            let integers = arguments.count_in(convention.arguments());
+            assert_eq!(integers, prototype.fixed());
             assert_eq!(
                 crate::analysis::summary::parameter_kinds(&program, function.addr).pointers,
                 0,
@@ -76,7 +79,7 @@ fn an_allocated_slice_keeps_its_type_whatever_the_code_does_with_it() {
         Isa::X86_64,
         vec![
             allocation(target, *descriptor),
-            Stmt::store(Expr::reg(VARIABLE_BASE, 64), Expr::Const(1), 1),
+            Stmt::store(Expr::reg(VARIABLE_BASE, 64), Expr::number(1), 1),
         ],
     );
     ir.addr = image
@@ -126,7 +129,7 @@ fn allocated_runtime_record_fields_compile_and_preserve_bits() {
                 addr: Box::new(Expr::bin(
                     vlk_ir::ir::BinOp::Add,
                     Expr::reg(VARIABLE_BASE, 64),
-                    Expr::Const(member.offset as u64),
+                    Expr::number(member.offset as u64),
                 )),
                 width: 8,
                 signed: false,

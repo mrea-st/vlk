@@ -21,11 +21,11 @@ fn bin(op: BinOp, lhs: Expr, rhs: Expr) -> Expr {
 }
 
 fn low(expr: Expr) -> Expr {
-    bin(BinOp::And, expr, Expr::Const(M))
+    bin(BinOp::And, expr, Expr::number(M))
 }
 
 fn high(expr: Expr) -> Expr {
-    bin(BinOp::Shr, expr, Expr::Const(32))
+    bin(BinOp::Shr, expr, Expr::number(32))
 }
 
 fn below(lhs: Expr, rhs: Expr) -> Expr {
@@ -41,12 +41,12 @@ fn joined(low: Expr, high: Expr) -> Stmt {
     Stmt::ret(bin(
         BinOp::Or,
         low,
-        bin(BinOp::Shl, low_word(high), Expr::Const(32)),
+        bin(BinOp::Shl, low_word(high), Expr::number(32)),
     ))
 }
 
 fn low_word(expr: Expr) -> Expr {
-    bin(BinOp::And, expr, Expr::Const(M))
+    bin(BinOp::And, expr, Expr::number(M))
 }
 
 /// `a + b` word by word, the carry the sum compared with an operand.
@@ -78,7 +78,7 @@ fn flag_sum() -> Vec<Stmt> {
                 Expr::truth(
                     Cond::Hi,
                     bin(BinOp::Sub, word(11), word(A)),
-                    bin(BinOp::Xor, word(A), Expr::Const(M)),
+                    bin(BinOp::Xor, word(A), Expr::number(M)),
                 ),
             ),
         ),
@@ -110,7 +110,7 @@ fn inverted_difference() -> Vec<Stmt> {
                 BinOp::Add,
                 bin(
                     BinOp::Add,
-                    bin(BinOp::Xor, high(reg(B)), Expr::Const(M)),
+                    bin(BinOp::Xor, high(reg(B)), Expr::number(M)),
                     high(reg(A)),
                 ),
                 Expr::truth(Cond::Cs, word(A), word(B)),
@@ -122,13 +122,13 @@ fn inverted_difference() -> Vec<Stmt> {
 /// `-a`: zero less `a`, borrowing unless `a` is zero.
 fn negation() -> Vec<Stmt> {
     vec![
-        assign(11, bin(BinOp::Sub, Expr::Const(0), word(A))),
+        assign(11, bin(BinOp::Sub, Expr::number(0), word(A))),
         joined(
             word(11),
             bin(
                 BinOp::Sub,
-                bin(BinOp::Sub, Expr::Const(0), high(reg(A))),
-                below(Expr::Const(0), word(A)),
+                bin(BinOp::Sub, Expr::number(0), high(reg(A))),
+                below(Expr::number(0), word(A)),
             ),
         ),
     ]
@@ -140,14 +140,14 @@ fn scaled_sum() -> Vec<Stmt> {
     vec![
         assign(10, low(reg(A))),
         assign(12, high(reg(A))),
-        assign(13, bin(BinOp::Shl, word(10), Expr::Const(1))),
+        assign(13, bin(BinOp::Shl, word(10), Expr::number(1))),
         assign(14, bin(BinOp::Add, word(13), word(10))),
         assign(
             15,
             bin(
                 BinOp::Or,
-                bin(BinOp::Shl, word(12), Expr::Const(1)),
-                bin(BinOp::Shr, word(10), Expr::Const(31)),
+                bin(BinOp::Shl, word(12), Expr::number(1)),
+                bin(BinOp::Shr, word(10), Expr::number(31)),
             ),
         ),
         assign(16, bin(BinOp::Add, word(14), word(B))),
@@ -181,7 +181,7 @@ fn signed_sum() -> Vec<Stmt> {
                 bin(
                     BinOp::Add,
                     high(reg(A)),
-                    bin(BinOp::Sar, word(8), Expr::Const(31)),
+                    bin(BinOp::Sar, word(8), Expr::number(31)),
                 ),
                 below(word(11), word(8)),
             ),
@@ -194,7 +194,7 @@ fn argument_word(offset: u64) -> Expr {
         addr: Box::new(bin(
             BinOp::Add,
             Expr::reg(vlk_arch::arch::stack_pointer(Isa::Mips32), 32),
-            Expr::Const(offset),
+            Expr::number(offset),
         )),
         width: 4,
         signed: false,
@@ -219,7 +219,7 @@ fn stack_sum() -> Vec<Stmt> {
 }
 
 fn offset(base: Expr, offset: u64) -> Expr {
-    bin(BinOp::Add, base, Expr::Const(offset))
+    bin(BinOp::Add, base, Expr::number(offset))
 }
 
 fn store(addr: Expr, value: Expr) -> Stmt {
@@ -251,7 +251,7 @@ fn stored_sum() -> Vec<Stmt> {
         assign(LOW, bin(BinOp::Add, word(10), low(reg(B)))),
         store(reg(9), word(LOW)),
         store(offset(reg(9), 4), stored_high()),
-        Stmt::ret(Expr::Const(0)),
+        Stmt::ret(Expr::number(0)),
     ]
 }
 
@@ -293,11 +293,14 @@ fn the_words_of_a_sum_or_difference_join_into_it() {
             inverted_difference(),
             sub(reg(A), reg(B)),
         ),
-        ("negation", negation(), sub(Expr::Const(0), reg(A))),
+        ("negation", negation(), sub(Expr::number(0), reg(A))),
         (
             "scaled sum",
             scaled_sum(),
-            add(add(bin(BinOp::Shl, reg(A), Expr::Const(1)), reg(A)), reg(B)),
+            add(
+                add(bin(BinOp::Shl, reg(A), Expr::number(1)), reg(A)),
+                reg(B),
+            ),
         ),
         (
             "signed sum",
@@ -326,7 +329,7 @@ fn the_words_of_a_stack_argument_are_one_load_where_nothing_writes_them() {
         matches!(lhs.as_ref(), Expr::Load { width: 8, addr, .. } if **addr == bin(
             BinOp::Add,
             Expr::reg(vlk_arch::arch::stack_pointer(Isa::Mips32), 32),
-            Expr::Const(16),
+            Expr::number(16),
         )),
         "{}",
         ir.render()
@@ -339,7 +342,7 @@ fn the_words_of_a_stack_argument_are_one_load_where_nothing_writes_them() {
                 Expr::reg(vlk_arch::arch::stack_pointer(Isa::Mips32), 32),
                 20,
             ),
-            Expr::Const(0),
+            Expr::number(0),
             4,
         ),
     );
@@ -379,7 +382,7 @@ fn words_that_are_not_one_operation_stay_as_they_are() {
     cases.push(("other high word", mixed));
     // A word the register no longer holds where the value is joined.
     let mut reassigned = flag_sum();
-    reassigned.insert(1, assign(A, Expr::Const(5)));
+    reassigned.insert(1, assign(A, Expr::number(5)));
     reassigned.insert(0, assign(A, reg(9)));
     cases.push(("reassigned operand", reassigned));
     for (name, stmts) in cases {
@@ -415,7 +418,7 @@ fn the_stored_words_of_a_sum_are_one_store_of_it() {
     );
     // Memory changes after the loads, so the words cannot be read later.
     let mut written = stored_sum();
-    written.insert(2, store(reg(7), Expr::Const(0)));
+    written.insert(2, store(reg(7), Expr::number(0)));
     let before = written.clone();
     let ir = run(written);
     assert_eq!(ir.blocks[0].stmts, before, "{}", ir.render());
@@ -453,10 +456,10 @@ fn stored_stack_sum() -> Vec<Stmt> {
     };
     let (low, high) = (low.clone(), high.clone());
     stmts.extend([
-        store(offset(reg(9), 8), Expr::Const(1)),
+        store(offset(reg(9), 8), Expr::number(1)),
         store(reg(9), low),
         store(offset(reg(9), 4), high),
-        Stmt::ret(Expr::Const(0)),
+        Stmt::ret(Expr::number(0)),
     ]);
     stmts
 }
@@ -542,7 +545,7 @@ fn stored_loads(between: Vec<Stmt>) -> Vec<Stmt> {
     );
     let mut stmts = vec![store(offset(reg(9), 4), high)];
     stmts.extend(between);
-    stmts.extend([store(reg(9), low), Stmt::ret(Expr::Const(0))]);
+    stmts.extend([store(reg(9), low), Stmt::ret(Expr::number(0))]);
     stmts
 }
 
@@ -578,7 +581,7 @@ fn stores_join_only_where_nothing_between_touches_what_they_move() {
         // It changes a word the joined value loads.
         (
             "store to a loaded word",
-            vec![store(offset(reg(9), 8), Expr::Const(0))],
+            vec![store(offset(reg(9), 8), Expr::number(0))],
         ),
         // It may not go on to the second store.
         ("unknown instruction", vec![Stmt::unsupported("unknown")]),
@@ -625,7 +628,7 @@ fn stores_through_a_loaded_pointer_join_only_where_the_first_leaves_the_pointer(
     let mut stmts = stored_sum();
     for stmt in &mut stmts {
         if let StmtKind::Store { addr, .. } = &mut stmt.kind {
-            *addr = match std::mem::replace(addr, Expr::Const(0)) {
+            *addr = match std::mem::replace(addr, Expr::number(0)) {
                 Expr::Bin { rhs, .. } => bin(BinOp::Add, word_at(reg(9)), *rhs),
                 _ => word_at(reg(9)),
             };

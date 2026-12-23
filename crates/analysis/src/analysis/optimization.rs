@@ -28,6 +28,9 @@ pub(super) fn optimize(
         return Err(error);
     }
     let Lifted { mut ir, declared } = lifted;
+    ir.keeps_further_arguments = summary::summary(program, ir.addr)
+        .arguments
+        .is_some_and(|arguments| arguments.further.is_some());
     passes::x87::read_floats(&mut ir);
     if !vlk_arch::arch::x87_registers(ir.isa).is_empty() {
         passes::checked("x87::drop_unread", &mut ir, |ir| {
@@ -81,6 +84,9 @@ pub(super) fn optimize(
         passes::dce::drop_unread_state(ir);
     });
     super::callees::record(&mut ir, program);
+    passes::checked("import_arguments::mark_undecided", &mut ir, |ir| {
+        super::import_arguments::mark_undecided(program, ir);
+    });
     ir.constant_tables = super::constant_tables::constant_tables(&ir, image);
     ir.numbers = refs::numbers(&ir, program);
     let functions = refs::functions(&ir, image);
@@ -149,11 +155,17 @@ fn simplify_registers(
     let image = program.image();
     let narrow_return = |target| summary::summary(program, target).narrow_return;
     let called = callees(ir, program);
-    let returned = super::returned_width::returned_width(ir, &narrow_return);
-    let uniform_32 =
+    let whole = super::returned_width::returned_width(ir, &narrow_return);
+    let returned = whole
+        .clone()
+        .map(|whole| super::returned_width::with_words(program, ir, ir.addr, whole));
+    let mut uniform_32 =
         passes::checked_assuming("passes::widths::specialize_widths", ir, &called, |ir| {
             passes::widths::specialize_widths(ir, &narrow_return)
         });
+    if whole != returned {
+        uniform_32.extend(whole.into_iter().flat_map(|whole| whole.entered));
+    }
     // Before the stack adjustments a call reads unseen, such as the push
     // of an argument, are dropped as dead.
     if let Err(error) = passed(deadline) {
@@ -561,7 +573,7 @@ fn settle_frame(
         };
         matches!(
             value,
-            vlk_ir::ir::Expr::Reg { .. } | vlk_ir::ir::Expr::Const(_)
+            vlk_ir::ir::Expr::Reg { .. } | vlk_ir::ir::Expr::Const(..)
         ) && matches!(width, 1 | 2 | 4 | 8)
             && passes::memory::private_address(addr, *width, sp)
             && passes::frame_slots::frame_slot(addr, 0, sp)

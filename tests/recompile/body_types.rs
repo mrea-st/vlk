@@ -298,7 +298,7 @@ fn matching_pointer_arguments_type_the_local_and_convert_void_pointers_implicitl
                 call(0x1000, VARIABLE_BASE),
                 call(0x1000, VARIABLE_BASE + 1),
                 call(0x2000, VARIABLE_BASE + 1),
-                Stmt::ret(Expr::Const(0)),
+                Stmt::ret(Expr::number(0)),
             ],
         );
         ir.isa = isa;
@@ -430,7 +430,7 @@ fn pointer_register_arguments_preserve_whole_addresses_and_partial_bits() {
                         Vec::new(),
                         None,
                     ),
-                    Stmt::ret(Expr::Const(0)),
+                    Stmt::ret(Expr::number(0)),
                 ],
             );
             ir.isa = isa;
@@ -485,13 +485,13 @@ fn selected_function_addresses_keep_the_explicit_void_pointer_conversion() {
                 ty: CType::U64,
             }],
             CType::pointer_to(CType::Void),
-            vec![Stmt::ret(Expr::Select {
-                cond: Cond::Ne,
-                lhs: Box::new(Expr::reg(7, 64)),
-                rhs: Box::new(Expr::Const(0)),
-                then: Box::new(Expr::Const(0x1000)),
-                els: Box::new(Expr::Const(0x2000)),
-            })],
+            vec![Stmt::ret(Expr::choice(
+                Cond::Ne,
+                Expr::reg(7, 64),
+                Expr::number(0),
+                Expr::number(0x1000),
+                Expr::number(0x2000),
+            ))],
         );
         ir.isa = isa;
         let mut symbols = vlk::render::Symbols::default();

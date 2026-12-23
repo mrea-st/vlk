@@ -9,12 +9,12 @@ use vlk_types::types::{CType, Precision};
 
 /// `index * scale` as its index and scale; anything else is itself once.
 fn scaled(term: &Expr) -> (&Expr, u64) {
-    let Expr::Bin { op, lhs, rhs } = term else {
+    let Expr::Bin { op, lhs, rhs, .. } = term else {
         return (term, 1);
     };
     match (op, lhs.as_ref(), rhs.as_ref()) {
-        (BinOp::Shl, index, Expr::Const(shift)) if *shift < 64 => (index, 1 << shift),
-        (BinOp::Mul, Expr::Const(scale), index) | (BinOp::Mul, index, Expr::Const(scale)) => {
+        (BinOp::Shl, index, Expr::Const(shift, _)) if *shift < 64 => (index, 1 << shift),
+        (BinOp::Mul, Expr::Const(scale, _), index) | (BinOp::Mul, index, Expr::Const(scale, _)) => {
             (index, *scale)
         }
         _ => (term, 1),
@@ -35,8 +35,11 @@ pub(crate) fn array_access(addr: &Expr, view: View, ctx: &Ctx<'_>) -> Option<Pri
                 op: BinOp::Add,
                 lhs,
                 rhs,
+                ..
             } => work.extend([lhs.as_ref(), rhs.as_ref()]),
-            Expr::Const(value) if base.is_none() && ctx.is_data(*value, 1) => base = Some(*value),
+            Expr::Const(value, _) if base.is_none() && ctx.is_data(*value, 1) => {
+                base = Some(*value)
+            }
             other => terms.push(other),
         }
     }
@@ -68,7 +71,7 @@ pub(crate) fn array_access(addr: &Expr, view: View, ctx: &Ctx<'_>) -> Option<Pri
     {
         return None;
     }
-    let Some(_) = global_pointer(&Expr::Const(base), view, ctx) else {
+    let Some(_) = global_pointer(&Expr::number(base), view, ctx) else {
         return None;
     };
     let name = ctx.globals.array_pointer(base, view);
@@ -80,7 +83,8 @@ pub(crate) fn array_access(addr: &Expr, view: View, ctx: &Ctx<'_>) -> Option<Pri
                 op: BinOp::And,
                 lhs,
                 rhs,
-            } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff))
+                ..
+            } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _))
                 && crate::render::expr::fits(lhs, 32, ctx) =>
             {
                 lhs.as_ref()
@@ -119,7 +123,7 @@ pub(crate) fn array_access(addr: &Expr, view: View, ctx: &Ctx<'_>) -> Option<Pri
         .rev()
         .map(|(index, step)| match step {
             1 => index.clone(),
-            step => Expr::bin(BinOp::Mul, index.clone(), Expr::Const(*step)),
+            step => Expr::bin(BinOp::Mul, index.clone(), Expr::number(*step)),
         })
         .reduce(|sum, term| Expr::bin(BinOp::Add, sum, term))
     else {
@@ -138,7 +142,7 @@ pub(super) fn global_access_as(addr: &Expr, view: View, ctx: &Ctx<'_>) -> Option
 }
 
 pub(super) fn global_pointer(addr: &Expr, view: View, ctx: &Ctx<'_>) -> Option<String> {
-    let Expr::Const(address) = addr else {
+    let Expr::Const(address, _) = addr else {
         return None;
     };
     if !ctx.is_data(*address, 1) {
@@ -158,8 +162,9 @@ fn member_address(addr: &Expr, ctx: &Ctx<'_>) -> Option<(u16, i64)> {
             op: BinOp::Add,
             lhs,
             rhs,
+            ..
         } => match (lhs.as_ref(), rhs.as_ref()) {
-            (pointer, Expr::Const(delta)) | (Expr::Const(delta), pointer) => {
+            (pointer, Expr::Const(delta, _)) | (Expr::Const(delta, _), pointer) => {
                 Some((base(pointer)?, *delta as i64))
             }
             _ => None,
@@ -168,8 +173,9 @@ fn member_address(addr: &Expr, ctx: &Ctx<'_>) -> Option<(u16, i64)> {
             op: BinOp::Sub,
             lhs,
             rhs,
+            ..
         } => match (lhs.as_ref(), rhs.as_ref()) {
-            (pointer, Expr::Const(delta)) => Some((base(pointer)?, -(*delta as i64))),
+            (pointer, Expr::Const(delta, _)) => Some((base(pointer)?, -(*delta as i64))),
             _ => None,
         },
         pointer => Some((base(pointer)?, 0)),
@@ -183,8 +189,9 @@ fn held_member_address(addr: &Expr) -> Option<(&Expr, i64)> {
             op: BinOp::Add,
             lhs,
             rhs,
+            ..
         } => match (lhs.as_ref(), rhs.as_ref()) {
-            (base, Expr::Const(delta)) | (Expr::Const(delta), base) => (base, *delta as i64),
+            (base, Expr::Const(delta, _)) | (Expr::Const(delta, _), base) => (base, *delta as i64),
             _ => return None,
         },
         base => (base, 0),
@@ -279,7 +286,7 @@ pub(crate) fn member_access(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Pla
 }
 
 fn member_access_anew(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
-    if let Expr::Const(address) = addr
+    if let Expr::Const(address, _) = addr
         && let Some((text, ty)) = ctx.globals.header_object(*address, width)
     {
         return Some(Place { text, ty });
@@ -318,7 +325,7 @@ fn member_access_anew(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
             return None;
         };
         let text = match index {
-            Expr::Const(0) => dereferenced(&name),
+            Expr::Const(0, _) => dereferenced(&name),
             index => format!(
                 "{name}[{}]",
                 crate::render::expr::integer_sum(&index, ctx).text
@@ -388,7 +395,7 @@ fn array_member(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
     let mut constant: i64 = 0;
     let mut indexes: Vec<(Expr, u64)> = Vec::new();
     for (term, negative) in terms {
-        if let Expr::Const(value) = term {
+        if let Expr::Const(value, _) = term {
             constant = if negative {
                 constant.wrapping_sub(*value as i64)
             } else {
@@ -414,7 +421,7 @@ fn array_member(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
             {
                 let inner = ctx.index_constants[index];
                 (
-                    Expr::bin(BinOp::Sub, value.clone(), Expr::Const(inner)),
+                    Expr::bin(BinOp::Sub, value.clone(), Expr::number(inner)),
                     inner as i64,
                 )
             }
@@ -444,7 +451,7 @@ fn array_member(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
         }
         let term = match scale / stride {
             1 => value,
-            step => Expr::bin(BinOp::Mul, value, Expr::Const(step)),
+            step => Expr::bin(BinOp::Mul, value, Expr::number(step)),
         };
         index = Some(match index {
             Some(sum) => Expr::bin(BinOp::Add, sum, term),
@@ -454,12 +461,12 @@ fn array_member(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
     let steps = (constant - start).div_euclid(size);
     let phase = (constant - start).rem_euclid(size);
     let index = match (index, steps) {
-        (None, steps) => Expr::Const(steps as u64),
+        (None, steps) => Expr::number(steps as u64),
         (Some(index), 0) => index,
         (Some(index), steps) if steps < 0 => {
-            Expr::bin(BinOp::Sub, index, Expr::Const(steps.unsigned_abs()))
+            Expr::bin(BinOp::Sub, index, Expr::number(steps.unsigned_abs()))
         }
-        (Some(index), steps) => Expr::bin(BinOp::Add, index, Expr::Const(steps as u64)),
+        (Some(index), steps) => Expr::bin(BinOp::Add, index, Expr::number(steps as u64)),
     };
     let pointer = match base {
         Expr::Reg { index, .. } => ctx.register(*index, 64),
@@ -505,7 +512,7 @@ fn without_constant(expr: &Expr) -> Option<(Expr, i64)> {
     let mut constant: i64 = 0;
     let mut rest: Option<Expr> = None;
     for (term, negative) in terms {
-        if let Expr::Const(value) = term {
+        if let Expr::Const(value, _) = term {
             constant = if negative {
                 constant.wrapping_sub(*value as i64)
             } else {
@@ -515,7 +522,7 @@ fn without_constant(expr: &Expr) -> Option<(Expr, i64)> {
         }
         rest = Some(match (rest, negative) {
             (None, false) => term.clone(),
-            (None, true) => Expr::bin(BinOp::Sub, Expr::Const(0), term.clone()),
+            (None, true) => Expr::bin(BinOp::Sub, Expr::number(0), term.clone()),
             (Some(sum), false) => Expr::bin(BinOp::Add, sum, term.clone()),
             (Some(sum), true) => Expr::bin(BinOp::Sub, sum, term.clone()),
         });
@@ -571,7 +578,7 @@ fn array_field(addr: &Expr, ctx: &Ctx<'_>) -> Option<(Place, u64)> {
     Some((
         Place {
             text: match index {
-                Expr::Const(0) => arrow(&name, &member.name),
+                Expr::Const(0, _) => arrow(&name, &member.name),
                 index => format!(
                     "{name}[{}].{}",
                     crate::render::expr::integer_sum(&index, ctx).text,
@@ -664,7 +671,7 @@ pub(super) fn pointer_target(expr: &Expr, ctx: &Ctx<'_>) -> Option<CType> {
 
 fn pointer_target_anew(expr: &Expr, ctx: &Ctx<'_>) -> Option<CType> {
     match expr {
-        Expr::Const(address) => {
+        Expr::Const(address, _) => {
             let Some((base, _)) = ctx.globals.containing(*address) else {
                 return None;
             };
@@ -672,7 +679,7 @@ fn pointer_target_anew(expr: &Expr, ctx: &Ctx<'_>) -> Option<CType> {
         }
         Expr::Select { then, els, .. } => {
             let target = match (then.as_ref(), els.as_ref()) {
-                (Expr::Const(0), other) | (other, Expr::Const(0)) => {
+                (Expr::Const(0, _), other) | (other, Expr::Const(0, _)) => {
                     return pointer_target(other, ctx);
                 }
                 _ => pointer_target(then, ctx),
@@ -687,7 +694,7 @@ fn pointer_target_anew(expr: &Expr, ctx: &Ctx<'_>) -> Option<CType> {
             ctx.element_types.get(index).cloned()
         }
         Expr::Load { addr, width, .. } if ctx.whole_address(width.saturating_mul(8)) => {
-            if let Expr::Const(address) = addr.as_ref()
+            if let Expr::Const(address, _) = addr.as_ref()
                 && let Some((_, CType::Pointer(target))) =
                     ctx.globals.header_object(*address, *width)
             {
@@ -752,8 +759,9 @@ fn pointer_target_anew(expr: &Expr, ctx: &Ctx<'_>) -> Option<CType> {
                 op: BinOp::Sub,
                 lhs,
                 rhs,
+                ..
             } = expr
-                && !matches!(rhs.as_ref(), Expr::Const(_))
+                && !matches!(rhs.as_ref(), Expr::Const(..))
             {
                 // A pointer less a pointer is a count, however little is known of either.
                 return byte_target(lhs)
@@ -805,7 +813,7 @@ fn size_of(ty: &CType, ctx: &Ctx<'_>) -> Option<u64> {
 
 pub(crate) fn element_pointer(expr: &Expr, ctx: &Ctx<'_>) -> Option<(String, u64)> {
     match expr {
-        Expr::Const(address) => {
+        Expr::Const(address, _) => {
             let Some((base, _)) = ctx.globals.containing(*address) else {
                 return None;
             };
@@ -899,7 +907,7 @@ fn element_terms<'e>(addr: &'e Expr, ctx: &Ctx<'_>) -> Option<(String, u64, Expr
         return None;
     }
     let mut constant: u64 = match found[base_at].0 {
-        Expr::Const(address) => ctx
+        Expr::Const(address, _) => ctx
             .globals
             .containing(*address)
             .map_or(0, |(_, offset)| offset),
@@ -915,8 +923,8 @@ fn element_terms<'e>(addr: &'e Expr, ctx: &Ctx<'_>) -> Option<(String, u64, Expr
     for (at, (term, negative)) in found.iter().enumerate() {
         match term {
             _ if at == base_at => {}
-            Expr::Const(value) if *negative => constant = constant.wrapping_sub(*value),
-            Expr::Const(value) => constant = constant.wrapping_add(*value),
+            Expr::Const(value, _) if *negative => constant = constant.wrapping_sub(*value),
+            Expr::Const(value, _) => constant = constant.wrapping_add(*value),
             _ if *negative => return None,
             other => {
                 let (value, scale) = scaled(other);
@@ -928,14 +936,14 @@ fn element_terms<'e>(addr: &'e Expr, ctx: &Ctx<'_>) -> Option<(String, u64, Expr
                             .get(index)
                             .is_some_and(|scale| scale.is_multiple_of(size))
                     {
-                        add(Expr::bin(BinOp::DivS, (*other).clone(), Expr::Const(size)));
+                        add(Expr::bin(BinOp::DivS, (*other).clone(), Expr::number(size)));
                         continue;
                     }
                     return None;
                 }
                 add(match scale / size {
                     1 => value.clone(),
-                    step => Expr::bin(BinOp::Mul, value.clone(), Expr::Const(step)),
+                    step => Expr::bin(BinOp::Mul, value.clone(), Expr::number(step)),
                 });
             }
         }
@@ -946,17 +954,17 @@ fn element_terms<'e>(addr: &'e Expr, ctx: &Ctx<'_>) -> Option<(String, u64, Expr
     let offset = (constant as i64).rem_euclid(size_signed) as u64;
     let steps = (constant as i64).div_euclid(size_signed);
     let index = match (index, steps) {
-        (None, steps) if steps < 0 => Expr::Bin {
-            op: BinOp::Sub,
-            lhs: Box::new(Expr::Const(0)),
-            rhs: Box::new(Expr::Const(steps.unsigned_abs())),
-        },
-        (None, steps) => Expr::Const(steps as u64),
+        (None, steps) if steps < 0 => Expr::bin(
+            BinOp::Sub,
+            Expr::number(0),
+            Expr::number(steps.unsigned_abs()),
+        ),
+        (None, steps) => Expr::number(steps as u64),
         (Some(index), 0) => index,
         (Some(index), steps) if steps < 0 => {
-            Expr::bin(BinOp::Sub, index, Expr::Const(steps.unsigned_abs()))
+            Expr::bin(BinOp::Sub, index, Expr::number(steps.unsigned_abs()))
         }
-        (Some(index), steps) => Expr::bin(BinOp::Add, index, Expr::Const(steps as u64)),
+        (Some(index), steps) => Expr::bin(BinOp::Add, index, Expr::number(steps as u64)),
     };
     Some((base, size, index, offset, found[base_at].0))
 }

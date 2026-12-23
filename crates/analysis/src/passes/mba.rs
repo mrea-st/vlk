@@ -48,12 +48,13 @@ fn collect_supported_registers(
             }
             registers.len() <= 3
         }
-        Expr::Const(_) => true,
+        Expr::Const(..) => true,
         Expr::Bin {
             op:
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor | BinOp::Shl,
             lhs,
             rhs,
+            ..
         } => {
             collect_supported_registers(lhs, registers, nodes, depth + 1)
                 && collect_supported_registers(rhs, registers, nodes, depth + 1)
@@ -64,8 +65,8 @@ fn collect_supported_registers(
 
 fn evaluate_boolean_assignment(expr: &Expr, registers: &[Expr], assignment: usize) -> Option<bool> {
     match expr {
-        Expr::Const(0) => Some(false),
-        Expr::Const(u64::MAX) => Some(true),
+        Expr::Const(0, _) => Some(false),
+        Expr::Const(u64::MAX, _) => Some(true),
         Expr::Reg { .. } => {
             let Some(index) = registers.iter().position(|register| register == expr) else {
                 return None;
@@ -76,6 +77,7 @@ fn evaluate_boolean_assignment(expr: &Expr, registers: &[Expr], assignment: usiz
             op: op @ (BinOp::And | BinOp::Or | BinOp::Xor),
             lhs,
             rhs,
+            ..
         } => {
             let (Some(a), Some(b)) = (
                 evaluate_boolean_assignment(lhs, registers, assignment),
@@ -95,7 +97,7 @@ fn evaluate_boolean_assignment(expr: &Expr, registers: &[Expr], assignment: usiz
 
 fn normalize(expr: &Expr, registers: &[Expr]) -> Option<Polynomial> {
     match expr {
-        Expr::Const(value) => {
+        Expr::Const(value, _) => {
             let mut result = Polynomial::new();
             accumulate(&mut result, Vec::new(), *value);
             Some(result)
@@ -133,8 +135,9 @@ fn normalize(expr: &Expr, registers: &[Expr]) -> Option<Polynomial> {
             op: BinOp::Shl,
             lhs,
             rhs,
+            ..
         } => {
-            let Expr::Const(shift) = rhs.as_ref() else {
+            let Expr::Const(shift, _) = rhs.as_ref() else {
                 return None;
             };
             let Some(mut result) = normalize(lhs, registers) else {
@@ -146,7 +149,7 @@ fn normalize(expr: &Expr, registers: &[Expr]) -> Option<Polynomial> {
             result.retain(|_, coefficient| *coefficient != 0);
             Some(result)
         }
-        Expr::Bin { op, lhs, rhs } if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) => {
+        Expr::Bin { op, lhs, rhs, .. } if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) => {
             let (Some(mut a), Some(b)) = (normalize(lhs, registers), normalize(rhs, registers))
             else {
                 return None;
@@ -193,11 +196,11 @@ fn conjunction(subset: u8, registers: &[Expr]) -> Expr {
             });
         }
     }
-    result.unwrap_or(Expr::Const(u64::MAX))
+    result.unwrap_or(Expr::number(u64::MAX))
 }
 
 fn expression(polynomial: &Polynomial, registers: &[Expr]) -> Expr {
-    let mut result = Expr::Const(0);
+    let mut result = Expr::number(0);
     for (factors, coefficient) in polynomial {
         let negative = (*coefficient as i64) < 0;
         let magnitude = if negative {
@@ -205,7 +208,7 @@ fn expression(polynomial: &Polynomial, registers: &[Expr]) -> Expr {
         } else {
             *coefficient
         };
-        let mut term = Expr::Const(magnitude);
+        let mut term = Expr::number(magnitude);
         for subset in factors {
             term = Expr::bin(BinOp::Mul, conjunction(*subset, registers), term);
         }
@@ -224,7 +227,7 @@ fn size(expr: &Expr) -> usize {
 fn arithmetic_and_bitwise_presence(expr: &Expr) -> (bool, bool) {
     let mut arithmetic = false;
     let mut bitwise = false;
-    if let Expr::Bin { op, lhs, rhs } = expr {
+    if let Expr::Bin { op, lhs, rhs, .. } = expr {
         arithmetic = matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Shl);
         bitwise = matches!(op, BinOp::And | BinOp::Or | BinOp::Xor);
         for child in [lhs, rhs] {
@@ -237,12 +240,12 @@ fn arithmetic_and_bitwise_presence(expr: &Expr) -> (bool, bool) {
 }
 
 fn has_nonconstant_bitwise_operands(expr: &Expr) -> bool {
-    let Expr::Bin { op, lhs, rhs } = expr else {
+    let Expr::Bin { op, lhs, rhs, .. } = expr else {
         return false;
     };
     (matches!(op, BinOp::And | BinOp::Or | BinOp::Xor)
-        && !matches!(lhs.as_ref(), Expr::Const(_))
-        && !matches!(rhs.as_ref(), Expr::Const(_)))
+        && !matches!(lhs.as_ref(), Expr::Const(..))
+        && !matches!(rhs.as_ref(), Expr::Const(..)))
         || has_nonconstant_bitwise_operands(lhs)
         || has_nonconstant_bitwise_operands(rhs)
 }
@@ -266,7 +269,7 @@ fn replacement(expr: &Expr, preserve_width: bool) -> Option<Expr> {
     let mut best = expr.clone();
     let mut consider = |candidate: Expr| {
         if size(&candidate) < size(&best)
-            && (combines_bits || matches!(candidate, Expr::Const(_) | Expr::Reg { .. }))
+            && (combines_bits || matches!(candidate, Expr::Const(..) | Expr::Reg { .. }))
             && (!preserve_width || vlk_ir::ir::semantics::width(&candidate) == width)
             && normalize(&candidate, &registers).as_ref() == Some(&polynomial)
         {
@@ -276,7 +279,7 @@ fn replacement(expr: &Expr, preserve_width: bool) -> Option<Expr> {
     consider(expression(&polynomial, &registers));
     for a in &registers {
         consider(a.clone());
-        consider(Expr::bin(BinOp::Xor, a.clone(), Expr::Const(u64::MAX)));
+        consider(Expr::bin(BinOp::Xor, a.clone(), Expr::number(u64::MAX)));
         for b in &registers {
             for op in [
                 BinOp::Add,

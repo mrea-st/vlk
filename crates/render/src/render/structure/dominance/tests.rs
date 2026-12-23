@@ -9,8 +9,8 @@ fn cleanup_joins() -> FunctionIr {
         let mut statements: Vec<Stmt> = (0..8)
             .map(|offset| {
                 Stmt::store(
-                    Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::Const(offset * 8)),
-                    Expr::Const(value + offset),
+                    Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::number(offset * 8)),
+                    Expr::number(value + offset),
                     8,
                 )
             })
@@ -78,6 +78,7 @@ fn structure_variants_reset_options_when_reusing_the_graph() {
             vec![Stmt {
                 at: None,
                 kind: StmtKind::Switch {
+                    width: 64,
                     index: Expr::reg(0, 64),
                     cases: vec![(0, 16), (1, 24)],
                     default: Some(32),
@@ -85,10 +86,10 @@ fn structure_variants_reset_options_when_reusing_the_graph() {
                 },
             }],
         ),
-        (16, vec![assign(0, Expr::Const(1)), Stmt::branch(0)]),
-        (24, vec![assign(0, Expr::Const(2)), Stmt::branch(48)]),
+        (16, vec![assign(0, Expr::number(1)), Stmt::branch(0)]),
+        (24, vec![assign(0, Expr::number(2)), Stmt::branch(48)]),
         (32, vec![ret()]),
-        (40, vec![assign(0, Expr::Const(3)), Stmt::branch(48)]),
+        (40, vec![assign(0, Expr::number(3)), Stmt::branch(48)]),
         (48, vec![ret()]),
         (56, vec![Stmt::trap()]),
         (64, vec![ret()]),
@@ -155,6 +156,7 @@ fn indexed_edges_preserve_duplicates_and_stop_unknown_branches() {
             vec![Stmt {
                 at: None,
                 kind: StmtKind::Switch {
+                    width: 64,
                     index: Expr::reg(0, 64),
                     cases: vec![(0, 16), (1, 8), (2, 16), (3, 99)],
                     default: Some(8),
@@ -186,15 +188,7 @@ fn assign(index: u16, value: Expr) -> Stmt {
 }
 
 fn brif(target: u64) -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: Cond::Ne,
-            lhs: Expr::reg(1, 64),
-            rhs: Expr::reg(6, 64),
-            target,
-        },
-    }
+    Stmt::brif(Cond::Ne, Expr::reg(1, 64), Expr::reg(6, 64), target)
 }
 
 fn ret() -> Stmt {
@@ -240,12 +234,12 @@ fn gotos(nodes: &[Node]) -> usize {
 fn a_loop_entered_at_its_test_is_a_while() {
     // rcx = 0; goto test; body: rcx += 1; test: if (rcx != rsi) goto body; return
     let ir = function(vec![
-        (0x0, vec![assign(1, Expr::Const(0)), Stmt::branch(0x20)]),
+        (0x0, vec![assign(1, Expr::number(0)), Stmt::branch(0x20)]),
         (
             0x10,
             vec![assign(
                 1,
-                Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::Const(1)),
+                Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::number(1)),
             )],
         ),
         (0x20, vec![brif(0x10)]),
@@ -268,8 +262,8 @@ fn a_block_entered_past_its_dominator_keeps_its_code() {
     let ir = function(vec![
         (0x0, vec![brif(0x40)]),
         (0x20, vec![Stmt::branch(0x60)]),
-        (0x40, vec![assign(0, Expr::Const(2)), Stmt::branch(0x70)]),
-        (0x60, vec![assign(0, Expr::Const(1))]),
+        (0x40, vec![assign(0, Expr::number(2)), Stmt::branch(0x70)]),
+        (0x60, vec![assign(0, Expr::number(1))]),
         (0x70, vec![brif(0x60)]),
         (0x80, vec![ret()]),
     ]);
@@ -292,7 +286,7 @@ fn a_shared_return_reads_in_place() {
     // if (..) goto out; r0 = 1; out: return r0
     let ir = function(vec![
         (0x0, vec![brif(0x20)]),
-        (0x10, vec![assign(0, Expr::Const(1))]),
+        (0x10, vec![assign(0, Expr::number(1))]),
         (0x20, vec![ret()]),
     ]);
     let nodes = structure(&ir).expect("structures");
@@ -308,6 +302,7 @@ fn switch_values_sharing_a_case_enter_it_once() {
             vec![Stmt {
                 at: None,
                 kind: StmtKind::Switch {
+                    width: 64,
                     index: Expr::reg(1, 64),
                     cases: vec![(0, 0x10), (1, 0x10)],
                     default: Some(0x20),
@@ -315,7 +310,7 @@ fn switch_values_sharing_a_case_enter_it_once() {
                 },
             }],
         ),
-        (0x10, vec![assign(0, Expr::Const(1)), Stmt::branch(0x20)]),
+        (0x10, vec![assign(0, Expr::number(1)), Stmt::branch(0x20)]),
         (0x20, vec![ret()]),
     ]);
     let nodes = structure(&ir).expect("structures");
@@ -327,32 +322,21 @@ fn an_inner_loop_ending_its_outer_body_leaves_to_it_by_break() {
     // for (;;) { if (r1 == r6) return; for (;;) { r2 += 1;
     //   if (r2 == r6) continue outer; if (r1 != r6) return; } }
     let ir = function(vec![
-        (0x0, vec![assign(1, Expr::Const(0))]),
+        (0x0, vec![assign(1, Expr::number(0))]),
         (
             0x10,
-            vec![Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: Cond::Eq,
-                    lhs: Expr::reg(1, 64),
-                    rhs: Expr::reg(6, 64),
-                    target: 0x60,
-                },
-            }],
+            vec![Stmt::brif(
+                Cond::Eq,
+                Expr::reg(1, 64),
+                Expr::reg(6, 64),
+                0x60,
+            )],
         ),
         (
             0x20,
             vec![
-                assign(2, Expr::bin(BinOp::Add, Expr::reg(2, 64), Expr::Const(1))),
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond: Cond::Ne,
-                        lhs: Expr::reg(2, 64),
-                        rhs: Expr::reg(6, 64),
-                        target: 0x40,
-                    },
-                },
+                assign(2, Expr::bin(BinOp::Add, Expr::reg(2, 64), Expr::number(1))),
+                Stmt::brif(Cond::Ne, Expr::reg(2, 64), Expr::reg(6, 64), 0x40),
             ],
         ),
         (0x30, vec![Stmt::branch(0x10)]),
@@ -373,7 +357,7 @@ fn a_switch_whose_arms_all_leave_its_loop_breaks_twice() {
     let tail: Vec<Stmt> = (0..8)
         .map(|offset| {
             Stmt::store(
-                Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(offset * 8)),
+                Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(offset * 8)),
                 Expr::reg(0, 64),
                 8,
             )
@@ -381,20 +365,12 @@ fn a_switch_whose_arms_all_leave_its_loop_breaks_twice() {
         .chain(std::iter::once(ret()))
         .collect();
     let ir = function(vec![
-        (0x0, vec![assign(2, Expr::Const(0))]),
+        (0x0, vec![assign(2, Expr::number(0))]),
         (
             0x10,
             vec![
-                assign(2, Expr::bin(BinOp::Add, Expr::reg(2, 64), Expr::Const(1))),
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond: Cond::Eq,
-                        lhs: Expr::reg(2, 64),
-                        rhs: Expr::reg(6, 64),
-                        target: 0x10,
-                    },
-                },
+                assign(2, Expr::bin(BinOp::Add, Expr::reg(2, 64), Expr::number(1))),
+                Stmt::brif(Cond::Eq, Expr::reg(2, 64), Expr::reg(6, 64), 0x10),
             ],
         ),
         (
@@ -402,6 +378,7 @@ fn a_switch_whose_arms_all_leave_its_loop_breaks_twice() {
             vec![Stmt {
                 at: None,
                 kind: StmtKind::Switch {
+                    width: 64,
                     index: Expr::reg(1, 64),
                     cases: vec![(0, 0x30), (1, 0x40), (2, 0x10)],
                     default: Some(0x50),
@@ -409,8 +386,8 @@ fn a_switch_whose_arms_all_leave_its_loop_breaks_twice() {
                 },
             }],
         ),
-        (0x30, vec![assign(0, Expr::Const(1)), Stmt::branch(0x60)]),
-        (0x40, vec![assign(0, Expr::Const(2)), Stmt::branch(0x60)]),
+        (0x30, vec![assign(0, Expr::number(1)), Stmt::branch(0x60)]),
+        (0x40, vec![assign(0, Expr::number(2)), Stmt::branch(0x60)]),
         (0x50, vec![ret()]),
         (0x60, tail),
     ]);
@@ -427,7 +404,7 @@ fn a_loop_exit_sent_past_a_test_it_decided_meets_the_others_there() {
         (0..count)
             .map(|offset| {
                 Stmt::store(
-                    Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(offset * 8)),
+                    Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(offset * 8)),
                     Expr::reg(0, 64),
                     8,
                 )
@@ -435,24 +412,18 @@ fn a_loop_exit_sent_past_a_test_it_decided_meets_the_others_there() {
             .chain(std::iter::once(ret()))
             .collect()
     };
-    let test = |cond: Cond, lhs: u16, rhs: u16, target: u64| Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond,
-            lhs: Expr::reg(lhs, 64),
-            rhs: Expr::reg(rhs, 64),
-            target,
-        },
+    let test = |cond: Cond, lhs: u16, rhs: u16, target: u64| {
+        Stmt::brif(cond, Expr::reg(lhs, 64), Expr::reg(rhs, 64), target)
     };
     let ir = function(vec![
         (
             0x0,
-            vec![assign(4, Expr::Const(0)), test(Cond::Eq, 5, 6, 0x50)],
+            vec![assign(4, Expr::number(0)), test(Cond::Eq, 5, 6, 0x50)],
         ),
         (
             0x10,
             vec![
-                assign(4, Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(1))),
+                assign(4, Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(1))),
                 test(Cond::Eq, 7, 6, 0x50),
             ],
         ),
@@ -476,29 +447,21 @@ fn a_test_that_completes_another_joins_it() {
     let stores: Vec<Stmt> = (0..8)
         .map(|offset| {
             Stmt::store(
-                Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(offset * 8)),
+                Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(offset * 8)),
                 Expr::reg(0, 64),
                 8,
             )
         })
         .chain(std::iter::once(ret()))
         .collect();
-    let fails = |lhs: u16| Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: Cond::Eq,
-            lhs: Expr::reg(lhs, 64),
-            rhs: Expr::reg(6, 64),
-            target: 0x30,
-        },
-    };
+    let fails = |lhs: u16| Stmt::brif(Cond::Eq, Expr::reg(lhs, 64), Expr::reg(6, 64), 0x30);
     let ir = function(vec![
         (0x0, vec![fails(1)]),
         (0x10, vec![fails(2)]),
-        (0x20, vec![assign(0, Expr::Const(1)), Stmt::branch(0x40)]),
+        (0x20, vec![assign(0, Expr::number(1)), Stmt::branch(0x40)]),
         (
             0x30,
-            (2..7).map(|index| assign(index, Expr::Const(2))).collect(),
+            (2..7).map(|index| assign(index, Expr::number(2))).collect(),
         ),
         (0x40, stores),
     ]);
@@ -509,19 +472,13 @@ fn a_test_that_completes_another_joins_it() {
 /// `if (r5 != r6) do { r4 += 1; if (r7 == r6) goto out; } while (r1 != r4); r8 = r4;`
 /// then `out:` and a tail too long to copy; `exit` is the code the latch's test leaves to.
 fn loop_leaving_to_its_dominator_join(exit: Vec<Stmt>) -> FunctionIr {
-    let test = |cond: Cond, lhs: u16, rhs: u16, target: u64| Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond,
-            lhs: Expr::reg(lhs, 64),
-            rhs: Expr::reg(rhs, 64),
-            target,
-        },
+    let test = |cond: Cond, lhs: u16, rhs: u16, target: u64| {
+        Stmt::brif(cond, Expr::reg(lhs, 64), Expr::reg(rhs, 64), target)
     };
     let tail: Vec<Stmt> = (0..8)
         .map(|offset| {
             Stmt::store(
-                Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(offset * 8)),
+                Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(offset * 8)),
                 Expr::reg(8, 64),
                 8,
             )
@@ -533,7 +490,7 @@ fn loop_leaving_to_its_dominator_join(exit: Vec<Stmt>) -> FunctionIr {
         (
             0x10,
             vec![
-                assign(4, Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(1))),
+                assign(4, Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(1))),
                 test(Cond::Eq, 7, 6, 0x50),
             ],
         ),
@@ -568,15 +525,7 @@ fn a_loop_leaving_to_one_place_keeps_its_exit_after_it() {
     // An exit that is itself a join stays where its paths meet.
     let mut joined =
         loop_leaving_to_its_dominator_join(vec![assign(8, Expr::reg(4, 64)), Stmt::branch(0x50)]);
-    joined.blocks[0].stmts[0] = Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: Cond::Eq,
-            lhs: Expr::reg(5, 64),
-            rhs: Expr::reg(6, 64),
-            target: 0x20,
-        },
-    };
+    joined.blocks[0].stmts[0] = Stmt::brif(Cond::Eq, Expr::reg(5, 64), Expr::reg(6, 64), 0x20);
     let graph = super::Graph::new(&joined);
     assert!(graph.absorbed_exits(super::Absorb::Every).is_empty());
 }

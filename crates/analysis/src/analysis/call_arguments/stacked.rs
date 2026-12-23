@@ -64,7 +64,7 @@ impl Passed {
             addr: Box::new(Expr::bin(
                 vlk_ir::ir::BinOp::Add,
                 sp.clone(),
-                Expr::Const((first + at) as u64),
+                Expr::number((first + at) as u64),
             )),
             width: *width,
             signed: false,

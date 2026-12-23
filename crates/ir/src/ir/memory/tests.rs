@@ -22,15 +22,15 @@ fn call(convention: Convention, args: Option<Vec<Expr>>) -> Stmt {
 
 /// Arguments of unknown type, none of them read from the stack.
 fn values(count: usize) -> Option<Vec<Expr>> {
-    Some(vec![Expr::Const(0); count])
+    Some(vec![Expr::number(0); count])
 }
 
 fn sp_plus(offset: i64) -> Expr {
-    Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::Const(offset as u64))
+    Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::number(offset as u64))
 }
 
 fn sp_minus(offset: u64) -> Expr {
-    Expr::bin(BinOp::Sub, Expr::reg(SP, 64), Expr::Const(offset))
+    Expr::bin(BinOp::Sub, Expr::reg(SP, 64), Expr::number(offset))
 }
 
 fn load(addr: Expr, width: u8) -> Expr {
@@ -50,7 +50,7 @@ fn store(addr: Expr, value: Expr) -> Stmt {
 }
 
 fn ret() -> Stmt {
-    Stmt::ret(Expr::Const(0))
+    Stmt::ret(Expr::number(0))
 }
 
 fn block(start: u64, stmts: Vec<Stmt>) -> Block {
@@ -278,7 +278,7 @@ fn a_go_assembly_callee_writes_the_arguments_and_results_its_function_table_give
     }
     // The caller passes on what it keeps 72 bytes past the stack pointer of the call.
     let kept = Expr::Load {
-        addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::Const(72))),
+        addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::number(72))),
         width: 8,
         signed: false,
     };
@@ -346,8 +346,8 @@ fn call_reach_covers_the_slot_of_each_stack_argument_read_where_it_lies() {
     let past_sp = |addr: &Expr| sp_offset(addr, SP);
     let pair = Expr::bin(
         BinOp::Or,
-        Expr::bin(BinOp::And, load(sp_plus(8), 4), Expr::Const(0xffff_ffff)),
-        Expr::bin(BinOp::Shl, load(sp_plus(12), 4), Expr::Const(32)),
+        Expr::bin(BinOp::And, load(sp_plus(8), 4), Expr::number(0xffff_ffff)),
+        Expr::bin(BinOp::Shl, load(sp_plus(12), 4), Expr::number(32)),
     );
     for (row, convention, args, expected) in [
         (
@@ -360,7 +360,7 @@ fn call_reach_covers_the_slot_of_each_stack_argument_read_where_it_lies() {
         (
             "sysv seventh argument",
             Convention::SysV,
-            [vec![Expr::Const(0); 6], vec![load(sp_plus(24), 8)]].concat(),
+            [vec![Expr::number(0); 6], vec![load(sp_plus(24), 8)]].concat(),
             32,
         ),
         (
@@ -421,7 +421,7 @@ fn stack_offsets_follow_constant_moves_and_copies_until_written() {
                 0,
                 vec![
                     assign(SP, sp_minus(8)),
-                    store(Expr::reg(SP, 64), Expr::Const(1)),
+                    store(Expr::reg(SP, 64), Expr::number(1)),
                     assign(SP, sp_plus(8)),
                     ret(),
                 ],
@@ -436,11 +436,11 @@ fn stack_offsets_follow_constant_moves_and_copies_until_written() {
                 0,
                 vec![
                     assign(RBX, sp_minus(16)),
-                    store(Expr::reg(RBX, 64), Expr::Const(1)),
+                    store(Expr::reg(RBX, 64), Expr::number(1)),
                     call.clone(),
                     assign(
                         SP,
-                        Expr::bin(BinOp::Add, Expr::reg(RBX, 64), Expr::Const(16)),
+                        Expr::bin(BinOp::Add, Expr::reg(RBX, 64), Expr::number(16)),
                     ),
                     ret(),
                 ],
@@ -474,15 +474,7 @@ fn stack_offsets_follow_constant_moves_and_copies_until_written() {
             vec![
                 block(
                     0,
-                    vec![Stmt {
-                        at: None,
-                        kind: StmtKind::Brif {
-                            cond: Cond::Eq,
-                            lhs: Expr::reg(RAX, 64),
-                            rhs: Expr::Const(0),
-                            target: 2,
-                        },
-                    }],
+                    vec![Stmt::brif(Cond::Eq, Expr::reg(RAX, 64), Expr::number(0), 2)],
                 ),
                 block(1, vec![assign(SP, sp_minus(8))]),
                 block(2, vec![ret()]),
@@ -493,7 +485,7 @@ fn stack_offsets_follow_constant_moves_and_copies_until_written() {
             "unreachable block",
             vec![
                 block(0, vec![Stmt::branch(2)]),
-                block(1, vec![assign(SP, load(Expr::Const(0), 8))]),
+                block(1, vec![assign(SP, load(Expr::number(0), 8))]),
                 block(2, vec![ret()]),
             ],
             Some(vec![vec![Some(0)], vec![None], vec![Some(0)]]),
@@ -573,7 +565,7 @@ fn frame_addresses_escape_only_through_memory_callees_and_machine_code() {
     for (row, stmts, escaped) in [
         (
             "a store into the frame",
-            vec![store(sp_minus(8), Expr::Const(1))],
+            vec![store(sp_minus(8), Expr::number(1))],
             false,
         ),
         (
@@ -596,7 +588,7 @@ fn frame_addresses_escape_only_through_memory_callees_and_machine_code() {
         ),
         (
             "a value passed",
-            vec![call_with(vec![Expr::Const(7)])],
+            vec![call_with(vec![Expr::number(7)])],
             false,
         ),
         (
@@ -633,7 +625,7 @@ fn frame_addresses_track_values_loaded_after_an_escape_and_registers_a_call_writ
 
 #[test]
 fn narrow_frame_addresses_are_read_at_32_bits_or_masked() {
-    let masked = Expr::bin(BinOp::And, sp_minus(8), Expr::Const(0xffff_ffff));
+    let masked = Expr::bin(BinOp::And, sp_minus(8), Expr::number(0xffff_ffff));
     for (row, value, narrow, expected) in [
         ("wide base", sp_minus(8), false, Some(-8)),
         ("32-bit read of the base", Expr::reg(SP, 32), true, Some(0)),
@@ -658,15 +650,7 @@ fn frame_addresses_drop_a_base_two_edges_bring_at_different_offsets() {
             vec![
                 assign(RBX, sp_minus(8)),
                 assign(RDI, sp_minus(24)),
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond: Cond::Eq,
-                        lhs: Expr::reg(RAX, 64),
-                        rhs: Expr::Const(0),
-                        target: 2,
-                    },
-                },
+                Stmt::brif(Cond::Eq, Expr::reg(RAX, 64), Expr::number(0), 2),
             ],
         ),
         block(1, vec![assign(RBX, sp_minus(16))]),
@@ -690,21 +674,25 @@ fn addresses_wrapped_to_32_bits_from_one_base_are_disjoint_modulo_the_wrap() {
     let wrapped = |offset: u64| {
         Expr::bin(
             BinOp::And,
-            Expr::bin(BinOp::Add, Expr::reg(1, 32), Expr::Const(offset)),
-            Expr::Const(0xffff_ffff),
+            Expr::bin(BinOp::Add, Expr::reg(1, 32), Expr::number(offset)),
+            Expr::number(0xffff_ffff),
         )
     };
-    assert!(disjoint(&wrapped(0x10), 4, &wrapped(0x58), 2, None));
-    assert!(disjoint(&wrapped(0xffff_fffc), 4, &wrapped(0), 4, None));
-    assert!(!disjoint(&wrapped(0xffff_fffe), 4, &wrapped(0), 4, None));
-    assert!(!disjoint(&wrapped(0x10), 4, &wrapped(0x12), 2, None));
+    assert!(disjoint(&wrapped(0x10), 4, &wrapped(0x58), 2));
+    assert!(disjoint(&wrapped(0xffff_fffc), 4, &wrapped(0), 4));
+    assert!(!disjoint(&wrapped(0xffff_fffe), 4, &wrapped(0), 4));
+    assert!(!disjoint(&wrapped(0x10), 4, &wrapped(0x12), 2));
+    let base = Expr::reg(1, 32);
+    assert!(disjoint(&base, 4, &wrapped(4), 4));
+    assert!(!disjoint(&base, 4, &wrapped(0xffff_fffe), 4));
+    assert!(!disjoint(&base, 4, &base, 4));
 }
 
 #[test]
 fn a_frame_of_32_bit_addresses_is_kept_where_they_are_followed_at_32_bits() {
     use crate::ir::Block;
     let esp = || Expr::reg(SP, 32);
-    let slot = || Expr::bin(BinOp::Add, esp(), Expr::Const(4));
+    let slot = || Expr::bin(BinOp::Add, esp(), Expr::number(4));
     let blocks = [Block {
         start: 0,
         stmts: vec![
@@ -713,7 +701,7 @@ fn a_frame_of_32_bit_addresses_is_kept_where_they_are_followed_at_32_bits() {
                     index: SP,
                     width: 32,
                 },
-                Expr::bin(BinOp::Sub, esp(), Expr::Const(8)),
+                Expr::bin(BinOp::Sub, esp(), Expr::number(8)),
             ),
             Stmt::store(slot(), Expr::reg(0, 32), 4),
             Stmt::ret(Expr::Load {
@@ -727,6 +715,6 @@ fn a_frame_of_32_bit_addresses_is_kept_where_they_are_followed_at_32_bits() {
     // Read as 64-bit addresses, the stack pointer set at 32 bits is no longer followed.
     assert!(!frame_kept(&blocks, SP, false));
     let mut handed_on = blocks;
-    handed_on[0].stmts[1] = Stmt::store(Expr::Const(0x1000), slot(), 4);
+    handed_on[0].stmts[1] = Stmt::store(Expr::number(0x1000), slot(), 4);
     assert!(!frame_kept(&handed_on, SP, true));
 }

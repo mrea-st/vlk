@@ -19,7 +19,7 @@ fn ret(value: Expr) -> Stmt {
 
 fn load(width: u8, signed: bool) -> Expr {
     Expr::Load {
-        addr: Box::new(Expr::Const(0x2000)),
+        addr: Box::new(Expr::number(0x2000)),
         width,
         signed,
     }
@@ -65,7 +65,7 @@ fn a_low_byte_written_over_a_value_is_as_wide_as_the_value() {
         Expr::bin(
             BinOp::And,
             Expr::reg(0, 64),
-            Expr::Const(0xffff_ffff_ffff_ff00),
+            Expr::number(0xffff_ffff_ffff_ff00),
         ),
         load(1, false),
     );
@@ -75,10 +75,10 @@ fn a_low_byte_written_over_a_value_is_as_wide_as_the_value() {
         width(Isa::X86_64, stmts)
     };
     let word = (Width::Word, vec![]);
-    assert_eq!(after(vec![assign(0, Expr::Const(0))]), word);
+    assert_eq!(after(vec![assign(0, Expr::number(0))]), word);
     assert_eq!(after(vec![assign(0, load(4, false))]), word);
     assert_eq!(after(vec![]), (Width::Word, vec![0]));
-    let wide = vec![assign(0, Expr::Const(0)), assign(0, load(8, false))];
+    let wide = vec![assign(0, Expr::number(0)), assign(0, load(8, false))];
     assert_eq!(after(wide).0, Width::Wide);
 }
 
@@ -105,7 +105,7 @@ fn an_extended_word_is_wide_only_where_an_int_is_not_held_so() {
 
 #[test]
 fn constants_alone_do_not_tell_the_width() {
-    let stmts = |value| vec![ret(Expr::Const(value))];
+    let stmts = |value| vec![ret(Expr::number(value))];
     assert_eq!(width(Isa::X86_64, stmts(0x2000)).0, Width::Constant);
     assert_eq!(width(Isa::X86_64, stmts(0xffff_ffff)).0, Width::Word);
     assert_eq!(width(Isa::X86_64, stmts(u64::MAX)).0, Width::Wide);
@@ -117,15 +117,7 @@ fn a_value_held_since_entry_is_as_wide_as_its_register() {
         Isa::RiscV64,
         vec![
             assign(8, Expr::reg(10, 64)),
-            Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: Cond::Eq,
-                    lhs: Expr::reg(11, 64),
-                    rhs: Expr::Const(0),
-                    target: 2,
-                },
-            },
+            Stmt::brif(Cond::Eq, Expr::reg(11, 64), Expr::number(0), 2),
         ],
     );
     ir.blocks.push(Block {

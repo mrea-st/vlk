@@ -127,7 +127,7 @@ fn memory_of_either_byte_order_is_checked() {
     }
     let r = |index| Expr::reg(index, 64);
     let load = |offset, width, signed| Expr::Load {
-        addr: Box::new(raw_bin(BinOp::Add, r(0), Expr::Const(offset))),
+        addr: Box::new(raw_bin(BinOp::Add, r(0), Expr::number(offset))),
         width,
         signed,
     };
@@ -136,8 +136,8 @@ fn memory_of_either_byte_order_is_checked() {
     let byte = |shift| {
         raw_bin(
             BinOp::And,
-            raw_bin(BinOp::Shr, r(1), Expr::Const(shift)),
-            Expr::Const(0xff),
+            raw_bin(BinOp::Shr, r(1), Expr::number(shift)),
+            Expr::number(0xff),
         )
     };
     // The byte stored first is the high one when memory holds the most
@@ -171,7 +171,7 @@ fn memory_of_either_byte_order_is_checked() {
                     vec![store.clone(), ret(value)],
                     vec![
                         store.clone(),
-                        ret(raw_bin(BinOp::And, r(1), Expr::Const(0xffff_ffff))),
+                        ret(raw_bin(BinOp::And, r(1), Expr::number(0xffff_ffff))),
                     ],
                 ],
             )
@@ -191,7 +191,7 @@ fn memory_of_either_byte_order_is_checked() {
                         ret(Expr::SignExtend {
                             value: Box::new(raw_bin(
                                 BinOp::Or,
-                                raw_bin(BinOp::Shl, byte(shift), Expr::Const(8)),
+                                raw_bin(BinOp::Shl, byte(shift), Expr::number(8)),
                                 byte(shift - 8),
                             )),
                             width: 2,
@@ -218,19 +218,13 @@ fn a_zero_divisor_gives_what_the_architecture_computes() {
     let refuted = |verdict| matches!(verdict, product::Verdict::NotProved { .. });
     let r = |index| Expr::reg(index, 64);
     let division = |op| raw_bin(op, r(0), r(2));
-    let when_zero = |value, op| Expr::Select {
-        cond: Cond::Eq,
-        lhs: Box::new(r(2)),
-        rhs: Box::new(Expr::Const(0)),
-        then: Box::new(value),
-        els: Box::new(division(op)),
-    };
+    let when_zero = |value, op| Expr::choice(Cond::Eq, r(2), Expr::number(0), value, division(op));
     // On x86 and WebAssembly a zero divisor faults, and nothing after it is compared...
     for isa in [Isa::X86_64, Isa::Wasm32] {
         assert!(proved(verdict_on(
             isa,
             division(BinOp::DivU),
-            when_zero(Expr::Const(7), BinOp::DivU)
+            when_zero(Expr::number(7), BinOp::DivU)
         )));
     }
     // ...but elsewhere the quotient and remainder are values.
@@ -245,12 +239,16 @@ fn a_zero_divisor_gives_what_the_architecture_computes() {
                 proved(verdict_on(
                     isa,
                     division(op),
-                    when_zero(Expr::Const(quotient), op)
+                    when_zero(Expr::number(quotient), op)
                 )),
                 "{isa:?} {op:?}"
             );
             assert!(
-                refuted(verdict_on(isa, division(op), when_zero(Expr::Const(7), op))),
+                refuted(verdict_on(
+                    isa,
+                    division(op),
+                    when_zero(Expr::number(7), op)
+                )),
                 "{isa:?} {op:?}"
             );
         }
@@ -260,7 +258,11 @@ fn a_zero_divisor_gives_what_the_architecture_computes() {
                 "{isa:?} {op:?}"
             );
             assert!(
-                refuted(verdict_on(isa, division(op), when_zero(Expr::Const(0), op))),
+                refuted(verdict_on(
+                    isa,
+                    division(op),
+                    when_zero(Expr::number(0), op)
+                )),
                 "{isa:?} {op:?}"
             );
         }
@@ -271,16 +273,10 @@ fn a_zero_divisor_gives_what_the_architecture_computes() {
         assert!(proved(verdict_on(
             isa,
             division(BinOp::DivU),
-            when_zero(Expr::Const(7), BinOp::DivU)
+            when_zero(Expr::number(7), BinOp::DivU)
         )));
     }
-    let exploited = Expr::Select {
-        cond: Cond::Eq,
-        lhs: Box::new(r(2)),
-        rhs: Box::new(Expr::Const(0)),
-        then: Box::new(Expr::Const(5)),
-        els: Box::new(r(2)),
-    };
+    let exploited = Expr::choice(Cond::Eq, r(2), Expr::number(0), Expr::number(5), r(2));
     for (isa, kept) in [
         (Isa::X86_64, true),
         (Isa::Mips32, false),
@@ -299,20 +295,22 @@ fn a_zero_divisor_gives_what_the_architecture_computes() {
     }
     // RV32 divides its registers as words.
     let word = |op| raw_bin(op, Expr::reg(0, 32), Expr::reg(2, 32));
-    let when_zero = |value| Expr::Select {
-        cond: Cond::Eq,
-        lhs: Box::new(Expr::reg(2, 32)),
-        rhs: Box::new(Expr::Const(0)),
-        then: Box::new(Expr::Const(value)),
-        els: Box::new(word(BinOp::DivU)),
+    let when_zero = |value| {
+        Expr::choice(
+            Cond::Eq,
+            Expr::reg(2, 32),
+            Expr::number(0),
+            Expr::number(value),
+            word(BinOp::DivU),
+        )
     };
     let verdict = |value| verdict_on(Isa::RiscV32, word(BinOp::DivU), when_zero(value));
     assert!(proved(verdict(u64::from(u32::MAX))));
     assert!(refuted(verdict(0)));
     // A division by a constant other than zero is left as it is.
-    let mut by_three = raw_bin(BinOp::DivU, r(0), Expr::Const(3));
+    let mut by_three = raw_bin(BinOp::DivU, r(0), Expr::number(3));
     guard_divisions(&mut by_three, ZeroDivisor::Zero);
-    assert_eq!(by_three, raw_bin(BinOp::DivU, r(0), Expr::Const(3)));
+    assert_eq!(by_three, raw_bin(BinOp::DivU, r(0), Expr::number(3)));
 }
 
 #[test]
@@ -321,10 +319,10 @@ fn a_quotient_recovered_from_a_reciprocal_is_proved() {
         return;
     }
     // udiv3: the low word times 0xaaaaaaab, shifted right by 33.
-    let word = || raw_bin(BinOp::And, Expr::reg(0, 64), Expr::Const(0xffff_ffff));
-    let product = raw_bin(BinOp::Mul, word(), Expr::Const(0xaaaa_aaab));
-    let scaled = raw_bin(BinOp::Shr, product, Expr::Const(33));
-    let quotient = |divisor| raw_bin(BinOp::DivU, word(), Expr::Const(divisor));
+    let word = || raw_bin(BinOp::And, Expr::reg(0, 64), Expr::number(0xffff_ffff));
+    let product = raw_bin(BinOp::Mul, word(), Expr::number(0xaaaa_aaab));
+    let scaled = raw_bin(BinOp::Shr, product, Expr::number(33));
+    let quotient = |divisor| raw_bin(BinOp::DivU, word(), Expr::number(divisor));
     assert_eq!(
         answer(
             &[],
@@ -348,19 +346,19 @@ fn rewrites_are_checked_against_the_statements_before_them() {
         return;
     }
     let r = |index| Expr::reg(index, 64);
-    let sum = |index, k| raw_bin(BinOp::Add, r(index), Expr::Const(k));
+    let sum = |index, k| raw_bin(BinOp::Add, r(index), Expr::number(k));
     assert!(refuted(answer(
         &[],
         &assign(1, 64, sum(0, 1)),
         &assign(1, 64, sum(0, 2))
     )));
     // A constant the block assigned before the statement is known...
-    let five = assign(3, 64, Expr::Const(5));
+    let five = assign(3, 64, Expr::number(5));
     assert_eq!(
         answer(
             std::slice::from_ref(&five),
             &assign(4, 64, sum(3, 1)),
-            &assign(4, 64, Expr::Const(6))
+            &assign(4, 64, Expr::number(6))
         ),
         Some(Answer::Proved)
     );
@@ -375,7 +373,7 @@ fn rewrites_are_checked_against_the_statements_before_them() {
     assert!(refuted(answer(
         &[five, unknown],
         &assign(4, 64, sum(3, 1)),
-        &assign(4, 64, Expr::Const(6))
+        &assign(4, 64, Expr::number(6))
     )));
     // Only the bits the destination keeps are compared.
     assert_eq!(
@@ -393,9 +391,13 @@ fn rewrites_are_checked_against_the_statements_before_them() {
         &assign(
             1,
             64,
-            raw_bin(BinOp::Mul, raw_bin(BinOp::DivU, r(0), r(2)), Expr::Const(0))
+            raw_bin(
+                BinOp::Mul,
+                raw_bin(BinOp::DivU, r(0), r(2)),
+                Expr::number(0)
+            )
         ),
-        &assign(1, 64, Expr::Const(0))
+        &assign(1, 64, Expr::number(0))
     )));
     let store = Stmt::store(r(0), r(1), 8);
     let load = Expr::Load {
@@ -408,15 +410,7 @@ fn rewrites_are_checked_against_the_statements_before_them() {
         Some(Answer::Proved)
     );
     // A branch keeps the truth of its condition, not its operands.
-    let branch = |cond, lhs, rhs| Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond,
-            lhs,
-            rhs,
-            target: 0x10,
-        },
-    };
+    let branch = |cond, lhs, rhs| Stmt::brif(cond, lhs, rhs, 0x10);
     assert_eq!(
         answer(
             &[],
@@ -456,7 +450,7 @@ fn reordered_blocks_go_to_the_whole_check() {
     let _serial = SERIAL.lock().expect("serial validation tests");
     let block = |start| vlk_ir::ir::Block {
         start,
-        stmts: vec![assign(0, 64, Expr::Const(start))],
+        stmts: vec![assign(0, 64, Expr::number(start))],
     };
     let mut before = FunctionIr::single_block(vlk_base::target::Isa::X86_64, Vec::new());
     before.blocks = vec![block(0x10), block(0x20), block(0x30)];
@@ -570,8 +564,8 @@ fn a_parameter_either_side_reads_enters_as_its_registers() {
     after.params.clear();
     after.blocks[0].stmts[0] = Stmt::ret(raw_bin(
         BinOp::Or,
-        raw_bin(BinOp::Shl, Expr::reg(1, 64), Expr::Const(32)),
-        raw_bin(BinOp::And, Expr::reg(0, 64), Expr::Const(0xffff_ffff)),
+        raw_bin(BinOp::Shl, Expr::reg(1, 64), Expr::number(32)),
+        raw_bin(BinOp::And, Expr::reg(0, 64), Expr::number(0xffff_ffff)),
     ));
     let application = whole_application(before, &after);
     assert_eq!(application.unmodeled, None);
@@ -597,8 +591,8 @@ fn a_parameter_of_two_words_enters_in_the_pair_its_convention_names() {
         let mut after = before.clone();
         after.blocks[0].stmts[0] = Stmt::ret(raw_bin(
             BinOp::Or,
-            raw_bin(BinOp::Shl, Expr::reg(high, 64), Expr::Const(32)),
-            raw_bin(BinOp::And, Expr::reg(low, 64), Expr::Const(0xffff_ffff)),
+            raw_bin(BinOp::Shl, Expr::reg(high, 64), Expr::number(32)),
+            raw_bin(BinOp::And, Expr::reg(low, 64), Expr::number(0xffff_ffff)),
         ));
         let application = whole_application(before, &after);
         product::check(&application, 50_000_000, 1_000_000_000)
@@ -665,8 +659,8 @@ fn a_statement_is_decided_from_kept_replies_as_solving_it_decides_it() {
     let _serial = SERIAL.lock().expect("serial validation tests");
     let x = Expr::reg(0, 64);
     let doubled = raw_bin(BinOp::Add, x.clone(), x.clone());
-    let shifted = raw_bin(BinOp::Shl, x.clone(), Expr::Const(1));
-    let tripled = raw_bin(BinOp::Mul, x, Expr::Const(3));
+    let shifted = raw_bin(BinOp::Shl, x.clone(), Expr::number(1));
+    let tripled = raw_bin(BinOp::Mul, x, Expr::number(3));
     begin("test");
     Block::after(&[]).rewrite(
         "test",
@@ -724,7 +718,7 @@ fn va_list_verdict(original: Vec<Stmt>, replaced: Vec<Stmt>) -> product::Verdict
 }
 
 fn list_field(by: u64) -> Expr {
-    raw_bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(by))
+    raw_bin(BinOp::Add, Expr::reg(7, 64), Expr::number(by))
 }
 
 fn list_load(addr: Expr, width: u8) -> Expr {
@@ -746,8 +740,8 @@ fn a_recovered_variable_argument_lies_apart_from_its_list_on_an_assumption() {
     }
     use vlk_ir::ir::va_list::{Arg, Layout};
     let (cursor, argument) = (vlk_ir::ir::VARIABLE_BASE + 1, vlk_ir::ir::VARIABLE_BASE + 9);
-    let slot = || raw_bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(-24_i64 as u64));
-    let past = |by: u64| raw_bin(BinOp::Add, Expr::reg(cursor, 64), Expr::Const(by));
+    let slot = || raw_bin(BinOp::Add, Expr::reg(4, 64), Expr::number(-24_i64 as u64));
+    let past = |by: u64| raw_bin(BinOp::Add, Expr::reg(cursor, 64), Expr::number(by));
     let ret = |index| Stmt::ret(Expr::reg(index, 64));
     // The list's address is handed out, so an address read from memory may be the list's.
     let handed_out = || list_store(Expr::reg(7, 64), slot(), 8);
@@ -814,13 +808,8 @@ fn va_arg_proves_only_with_the_class_and_the_width_it_reads() {
     }
     use vlk_ir::ir::va_list::{Arg, Layout};
     let count = Expr::reg(vlk_ir::ir::VARIABLE_BASE + 1, 32);
-    let in_registers = |then: Expr, els: Expr| Expr::Select {
-        cond: Cond::Ls,
-        lhs: Box::new(count.clone()),
-        rhs: Box::new(Expr::Const(40)),
-        then: Box::new(then),
-        els: Box::new(els),
-    };
+    let in_registers =
+        |then: Expr, els: Expr| Expr::choice(Cond::Ls, count.clone(), Expr::number(40), then, els);
     let stack = list_load(list_field(8), 8);
     // The System V `va_arg` of an int as a compiler may emit it without
     // branches.
@@ -843,13 +832,13 @@ fn va_arg_proves_only_with_the_class_and_the_width_it_reads() {
         ),
         list_store(
             list_field(8),
-            in_registers(stack.clone(), raw_bin(BinOp::Add, stack, Expr::Const(8))),
+            in_registers(stack.clone(), raw_bin(BinOp::Add, stack, Expr::number(8))),
             8,
         ),
         list_store(
             Expr::reg(7, 64),
             in_registers(
-                raw_bin(BinOp::Add, count.clone(), Expr::Const(8)),
+                raw_bin(BinOp::Add, count.clone(), Expr::number(8)),
                 count.clone(),
             ),
             4,
@@ -894,11 +883,11 @@ fn va_start_proves_only_with_the_named_count_it_stores() {
     use vlk_ir::ir::va_list::{Layout, Start};
     let area = Expr::reg(vlk_ir::ir::VARIABLE_BASE + 1, 64);
     let incoming = Expr::reg(vlk_ir::ir::VARIABLE_BASE + 2, 64);
-    let done = Stmt::ret(Expr::Const(0));
+    let done = Stmt::ret(Expr::number(0));
     // One named integer and no named floating-point parameter.
     let original = vec![
-        list_store(Expr::reg(7, 64), Expr::Const(8), 4),
-        list_store(list_field(4), Expr::Const(48), 4),
+        list_store(Expr::reg(7, 64), Expr::number(8), 4),
+        list_store(list_field(4), Expr::number(48), 4),
         list_store(list_field(8), incoming.clone(), 8),
         list_store(list_field(16), area.clone(), 8),
         done.clone(),
@@ -950,7 +939,7 @@ fn printed_rewrites_follow_the_pipeline_and_what_is_not_checked_shows() {
         let mut ir = FunctionIr::single_block(
             vlk_base::target::Isa::X86_64,
             vec![
-                assign(1, 64, Expr::Const(value)),
+                assign(1, 64, Expr::number(value)),
                 Stmt::ret(Expr::reg(1, 64)),
             ],
         );
@@ -1012,7 +1001,7 @@ fn printed_rewrites_follow_the_pipeline_and_what_is_not_checked_shows() {
 fn saving() -> FunctionIr {
     let sp = |past: i64| {
         let sp = Expr::reg(13, 64);
-        raw_bin(BinOp::Add, sp, Expr::Const(past as u64))
+        raw_bin(BinOp::Add, sp, Expr::number(past as u64))
     };
     let store = |addr: Expr, value: Expr| Stmt::store(addr, value, 4);
     let load = |addr: Expr| Expr::Load {
@@ -1020,7 +1009,7 @@ fn saving() -> FunctionIr {
         width: 4,
         signed: false,
     };
-    let low = |value: Expr| raw_bin(BinOp::And, value, Expr::Const(0xffff_ffff));
+    let low = |value: Expr| raw_bin(BinOp::And, value, Expr::number(0xffff_ffff));
     FunctionIr::single_block(
         vlk_base::target::Isa::Arm32,
         vec![
@@ -1029,11 +1018,11 @@ fn saving() -> FunctionIr {
             assign(
                 4,
                 64,
-                low(raw_bin(BinOp::Add, Expr::reg(0, 64), Expr::Const(1))),
+                low(raw_bin(BinOp::Add, Expr::reg(0, 64), Expr::number(1))),
             ),
             store(sp(4), Expr::reg(4, 64)),
-            store(Expr::Const(0x3000), low(sp(4))),
-            store(load(Expr::Const(0x3004)), Expr::reg(4, 64)),
+            store(Expr::number(0x3000), low(sp(4))),
+            store(load(Expr::number(0x3004)), Expr::reg(4, 64)),
             assign(0, 64, load(sp(4))),
             assign(4, 64, low(load(sp(12)))),
             assign(13, 64, sp(16)),
@@ -1083,7 +1072,7 @@ fn a_pass_that_drops_callee_saves_beside_other_changes_is_checked_in_two_halves(
         let mut wrong = settled.clone();
         match &mut wrong.blocks[0].stmts[index].kind {
             StmtKind::Store { value, .. } | StmtKind::Ret { value, .. } => {
-                *value = raw_bin(BinOp::Add, value.clone(), Expr::Const(4));
+                *value = raw_bin(BinOp::Add, value.clone(), Expr::number(4));
             }
             _ => continue,
         }
@@ -1109,8 +1098,8 @@ fn a_pass_that_drops_callee_saves_beside_other_changes_is_checked_in_two_halves(
     let slot = |past: u64| Expr::Load {
         addr: Box::new(raw_bin(
             BinOp::And,
-            raw_bin(BinOp::Add, Expr::reg(13, 32), Expr::Const(past)),
-            Expr::Const(0xffff_ffff),
+            raw_bin(BinOp::Add, Expr::reg(13, 32), Expr::number(past)),
+            Expr::number(0xffff_ffff),
         )),
         width: 4,
         signed: false,
@@ -1129,7 +1118,7 @@ fn a_spilled_float_argument_is_no_scratch_register() {
         return;
     }
     // fa0 and fa1 of RV32 spilled whole, and the low half of the first read back.
-    let sp = |past: i64| raw_bin(BinOp::Add, Expr::reg(28, 64), Expr::Const(past as u64));
+    let sp = |past: i64| raw_bin(BinOp::Add, Expr::reg(28, 64), Expr::number(past as u64));
     let function = |stmts: Vec<Stmt>, value: Expr| {
         let ret = Stmt::ret(value);
         FunctionIr::single_block(vlk_base::target::Isa::RiscV32, [stmts, vec![ret]].concat())
@@ -1159,8 +1148,8 @@ fn a_pass_may_drop_overwritten_stores_beside_other_changes() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
     }
-    let sp = |past: i64| raw_bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(past as u64));
-    let (zero, seven) = (|| Expr::Const(0), || Expr::Const(7));
+    let sp = |past: i64| raw_bin(BinOp::Add, Expr::reg(4, 64), Expr::number(past as u64));
+    let (zero, seven) = (|| Expr::number(0), || Expr::number(7));
     let function = |moved: i64, stmts: Vec<Stmt>| {
         let mut all = Vec::new();
         if moved != 0 {
@@ -1219,7 +1208,7 @@ fn a_pass_that_drops_unread_stores_from_a_kept_frame_is_checked_in_two_halves() 
     if !vlk_smt::smt::z3_available("product validation") {
         return;
     }
-    let sp = |past: i64| raw_bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(past as u64));
+    let sp = |past: i64| raw_bin(BinOp::Add, Expr::reg(4, 64), Expr::number(past as u64));
     let function = |stmts: Vec<Stmt>, value: Expr| {
         let ret = Stmt::ret(value);
         FunctionIr::single_block(vlk_base::target::Isa::X86_64, [stmts, vec![ret]].concat())
@@ -1296,7 +1285,7 @@ fn main_with_the_parameters_the_standard_names_keeps_its_body() {
         ret_type: vlk_types::types::CType::U64,
         ..returning(value)
     };
-    let before = main(raw_bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(1)));
+    let before = main(raw_bin(BinOp::Add, Expr::reg(7, 64), Expr::number(1)));
     let mut after = before.clone();
     vlk_analysis::passes::signature::standard_main(&mut after, Some("main"), false);
     assert_ne!(before.ret_type, after.ret_type);
@@ -1306,7 +1295,7 @@ fn main_with_the_parameters_the_standard_names_keeps_its_body() {
     assert_eq!(check.verdict, product::Verdict::Proved);
     assert!(check.assumed.contains(&product::Assumption::UnseenCallers));
     let wrong = FunctionIr {
-        blocks: main(raw_bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(2))).blocks,
+        blocks: main(raw_bin(BinOp::Add, Expr::reg(7, 64), Expr::number(2))).blocks,
         ..after
     };
     assert!(matches!(
@@ -1327,11 +1316,12 @@ fn objects_passed_in_memory_are_read_where_the_original_reads_them() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
     }
-    let at = |register: u16, by: u64| raw_bin(BinOp::Add, Expr::reg(register, 64), Expr::Const(by));
+    let at =
+        |register: u16, by: u64| raw_bin(BinOp::Add, Expr::reg(register, 64), Expr::number(by));
     let before = FunctionIr::single_block(
         vlk_base::target::Isa::X86_64,
         vec![
-            list_store(Expr::reg(7, 64), Expr::Const(1), 8),
+            list_store(Expr::reg(7, 64), Expr::number(1), 8),
             list_store(at(7, 8), list_load(at(4, 16), 8), 8),
             Stmt::ret(list_load(Expr::reg(7, 64), 8)),
         ],
@@ -1364,7 +1354,7 @@ fn objects_passed_in_memory_are_read_where_the_original_reads_them() {
         let StmtKind::Assign { value, .. } = &mut wrong.blocks[0].stmts[index].kind else {
             panic!("an object's address is set first");
         };
-        *value = raw_bin(BinOp::Add, value.clone(), Expr::Const(8));
+        *value = raw_bin(BinOp::Add, value.clone(), Expr::number(8));
         let verdict = checked(&wrong);
         assert!(
             matches!(verdict, product::Verdict::NotProved { .. }),
@@ -1448,14 +1438,14 @@ fn loads_from_loaded_addresses_are_written_by_name() {
             addr: Box::new(raw_bin(
                 BinOp::Add,
                 addr,
-                Expr::Const(if level == 11 { last } else { 8 }),
+                Expr::number(if level == 11 { last } else { 8 }),
             )),
             width: 8,
             signed: false,
         })
     };
     let written = |expr: Expr| assign(1, 64, expr);
-    let added = raw_bin(BinOp::Add, Expr::Const(0), chain(16));
+    let added = raw_bin(BinOp::Add, Expr::number(0), chain(16));
     assert_eq!(
         answer(&[], &written(chain(16)), &written(added)),
         Some(Answer::Proved)

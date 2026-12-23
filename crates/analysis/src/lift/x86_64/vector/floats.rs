@@ -36,13 +36,13 @@ pub(in super::super) fn extreme(precision: Precision, larger: bool, a: Expr, b: 
     } else {
         vec![a.clone(), b.clone()]
     };
-    Expr::Select {
-        cond: Cond::Ne,
-        lhs: Box::new(Expr::apply(Operation::FloatLess(precision), order)),
-        rhs: Box::new(Expr::constant(0)),
-        then: Box::new(a),
-        els: Box::new(b),
-    }
+    Expr::choice(
+        Cond::Ne,
+        Expr::apply(Operation::FloatLess(precision), order),
+        Expr::number(0),
+        a,
+        b,
+    )
 }
 
 /// One where the relation `predicate` names holds between two floats, zero elsewhere;
@@ -59,7 +59,7 @@ pub(in super::super) fn compared(
     let less = |a, b| apply(Operation::FloatLess, vec![a, b]);
     let less_equal = |a, b| apply(Operation::FloatLessEqual, vec![a, b]);
     let unordered = |a, b| apply(Operation::FloatUnordered, vec![a, b]);
-    let inverted = |value| Expr::bin(BinOp::Xor, value, Expr::constant(1));
+    let inverted = |value| Expr::bin(BinOp::Xor, value, Expr::number(1));
     let either = |x, y| Expr::bin(BinOp::Or, x, y);
     Some(match predicate & 15 {
         _ if predicate > 31 => return None,
@@ -74,11 +74,11 @@ pub(in super::super) fn compared(
         8 => either(equal(a.clone(), b.clone()), unordered(a, b)),
         9 => inverted(less_equal(b, a)),
         10 => inverted(less(b, a)),
-        11 => Expr::constant(0),
+        11 => Expr::number(0),
         12 => inverted(either(equal(a.clone(), b.clone()), unordered(a, b))),
         13 => less_equal(b, a),
         14 => less(b, a),
-        _ => Expr::constant(1),
+        _ => Expr::number(1),
     })
 }
 
@@ -225,10 +225,10 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
             let bits = bits_of(precision);
             let (a, b) = form.sources()?;
             let predicate = ins.immediate8();
-            compared(precision, predicate, Expr::constant(0), Expr::constant(0))?;
+            compared(precision, predicate, Expr::number(0), Expr::number(0))?;
             let values = each([a, b], bits, |_, [a, b]| {
-                let holds = compared(precision, predicate, a, b).unwrap_or(Expr::constant(0));
-                Expr::bin(BinOp::Mul, holds, Expr::constant(mask(bits)))
+                let holds = compared(precision, predicate, a, b).unwrap_or(Expr::number(0));
+                Expr::bin(BinOp::Mul, holds, Expr::number(mask(bits)))
             });
             (values, bits)
         }
@@ -338,7 +338,7 @@ fn blended(a: Vec<Expr>, b: Vec<Expr>, chosen: Vec<Expr>, bits: u8) -> Vec<Expr>
                 vlk_ir::ir::LaneOp::ShiftRightSigned,
                 bits,
                 chosen,
-                Expr::constant(u64::from(bits) - 1),
+                Expr::number(u64::from(bits) - 1),
             );
             Expr::bin(
                 BinOp::Or,
@@ -407,7 +407,7 @@ fn convert(form: &Form, lifter: &mut Lifter) -> Option<()> {
     // Half as many bits; the legacy encodings too clear what is left of the register.
     let mut values = each_lane(form.read_parts(1, form.length(1)?)?, op, from, to);
     if form.legacy() {
-        values.push(Expr::constant(0));
+        values.push(Expr::number(0));
     }
     form.write(lifter, values, to)
 }

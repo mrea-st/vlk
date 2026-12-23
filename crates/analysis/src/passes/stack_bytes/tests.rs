@@ -68,8 +68,8 @@ fn held_parameter_addresses_keep_reads_before_writes_without_an_array() {
     let original = function(vec![
         assign(held, at(31, 8)),
         assign(saved, indirect()),
-        Stmt::store(Expr::reg(held, 64), Expr::Const(written), 8),
-        Stmt::store(Expr::Const(0x1000), indirect(), 8),
+        Stmt::store(Expr::reg(held, 64), Expr::number(written), 8),
+        Stmt::store(Expr::number(0x1000), indirect(), 8),
         Stmt::ret(Expr::reg(saved, 64)),
     ]);
     let expected = eval::Outcome::Return {
@@ -163,7 +163,7 @@ fn unbound_wide_or_escaping_held_accesses_do_not_commit() {
         vec![assign(held, at(31, 24)), Stmt::ret(indirect(8))],
         vec![
             assign(held, at(31, 24)),
-            Stmt::store(Expr::reg(held, 64), Expr::Const(17), 8),
+            Stmt::store(Expr::reg(held, 64), Expr::number(17), 8),
             Stmt::ret(indirect(8)),
         ],
         vec![assign(held, at(31, 0)), Stmt::ret(indirect(16))],
@@ -181,9 +181,9 @@ fn crossing_reads_and_overlapping_writes_preserve_all_words() {
     for width in [2, 4, 8] {
         let original = function(vec![
             Stmt::store(at(31, 7), load(4, width), width),
-            Stmt::store(Expr::Const(0x1000), load(0, 8), 8),
-            Stmt::store(Expr::Const(0x1008), load(8, 8), 8),
-            Stmt::store(Expr::Const(0x1010), load(16, 8), 8),
+            Stmt::store(Expr::number(0x1000), load(0, 8), 8),
+            Stmt::store(Expr::number(0x1008), load(8, 8), 8),
+            Stmt::store(Expr::number(0x1010), load(16, 8), 8),
             Stmt::ret(load(4, 8)),
         ]);
         let mut rewritten = original.clone();
@@ -203,7 +203,7 @@ fn frame_and_held_addresses_are_normalized_at_their_uses() {
     let original = function(vec![
         assign(
             31,
-            Expr::bin(BinOp::Sub, Expr::reg(31, 64), Expr::Const(32)),
+            Expr::bin(BinOp::Sub, Expr::reg(31, 64), Expr::number(32)),
         ),
         assign(29, Expr::reg(31, 64)),
         assign(held, at(29, 36)),
@@ -249,21 +249,18 @@ fn the_same_address_text_at_different_frame_heights_is_not_conflated() {
 }
 
 fn diamond(write_right: bool) -> FunctionIr {
-    let store = || Stmt::store(at(31, 8), Expr::Const(17), 8);
+    let store = || Stmt::store(at(31, 8), Expr::number(17), 8);
     let mut ir = function(Vec::new());
     ir.stack_params.truncate(1);
     ir.blocks = vec![
         Block {
             start: 0,
-            stmts: vec![Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: vlk_ir::ir::Cond::Eq,
-                    lhs: Expr::reg(0, 64),
-                    rhs: Expr::Const(0),
-                    target: 20,
-                },
-            }],
+            stmts: vec![Stmt::brif(
+                vlk_ir::ir::Cond::Eq,
+                Expr::reg(0, 64),
+                Expr::number(0),
+                20,
+            )],
         },
         Block {
             start: 10,
@@ -293,7 +290,7 @@ fn unseeded_bytes_require_initialization_on_every_path() {
     assert!(prepare(&mut partial).is_none());
     assert_eq!(format!("{partial:?}"), before);
     let mut stored = function(vec![
-        Stmt::store(at(31, 4), Expr::Const(0x8877_6655_4433_2211), 8),
+        Stmt::store(at(31, 4), Expr::number(0x8877_6655_4433_2211), 8),
         Stmt::ret(load(4, 8)),
     ]);
     stored.stack_params.clear();
@@ -314,15 +311,12 @@ fn held_origins_merge_only_when_their_offsets_agree() {
         ir.blocks = vec![
             Block {
                 start: 0,
-                stmts: vec![Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond: vlk_ir::ir::Cond::Eq,
-                        lhs: Expr::reg(0, 64),
-                        rhs: Expr::Const(0),
-                        target: 20,
-                    },
-                }],
+                stmts: vec![Stmt::brif(
+                    vlk_ir::ir::Cond::Eq,
+                    Expr::reg(0, 64),
+                    Expr::number(0),
+                    20,
+                )],
             },
             Block {
                 start: 10,
@@ -352,7 +346,7 @@ fn invalid_storage_bounds_and_address_uses_leave_the_ir_unchanged() {
         vec![Stmt::ret(load(508, 8))],
         vec![Stmt::ret(load(4, 3))],
         vec![
-            Stmt::store(Expr::Const(0x1000), at(31, 4), 8),
+            Stmt::store(Expr::number(0x1000), at(31, 4), 8),
             Stmt::ret(load(4, 8)),
         ],
         vec![
@@ -409,9 +403,9 @@ fn known_value_only_calls_survive_but_frame_arguments_do_not() {
     let mut escaping = function(vec![call(at(31, 4)), Stmt::ret(load(4, 8))]);
     assert!(prepare(&mut escaping).is_none());
     for overwrite in [false, true] {
-        let mut stmts = vec![assign(10, at(31, 4)), call(Expr::Const(7))];
+        let mut stmts = vec![assign(10, at(31, 4)), call(Expr::number(7))];
         if overwrite {
-            stmts.push(assign(10, Expr::Const(0x1000)));
+            stmts.push(assign(10, Expr::number(0x1000)));
         }
         stmts.push(assign(vlk_ir::ir::VARIABLE_BASE, load(4, 8)));
         stmts.push(Stmt::ret(Expr::Load {
@@ -453,7 +447,7 @@ fn hidden_call_reads_reject_frame_addresses_and_unknown_origins() {
             for overwritten in [false, true] {
                 let mut stmts = vec![assign(holder(physical), at(31, 4))];
                 if overwritten {
-                    stmts.push(assign(holder(physical), Expr::Const(0x1000)));
+                    stmts.push(assign(holder(physical), Expr::number(0x1000)));
                 }
                 stmts.extend([call(floats_named), Stmt::ret(load(4, 8))]);
                 let mut ir = build(stmts, physical);
@@ -469,15 +463,12 @@ fn hidden_call_reads_reject_frame_addresses_and_unknown_origins() {
         ir.blocks = vec![
             Block {
                 start: 0,
-                stmts: vec![Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond: vlk_ir::ir::Cond::Eq,
-                        lhs: Expr::reg(0, 64),
-                        rhs: Expr::Const(0),
-                        target: 20,
-                    },
-                }],
+                stmts: vec![Stmt::brif(
+                    vlk_ir::ir::Cond::Eq,
+                    Expr::reg(0, 64),
+                    Expr::number(0),
+                    20,
+                )],
             },
             Block {
                 start: 10,
@@ -498,7 +489,7 @@ fn hidden_call_reads_reject_frame_addresses_and_unknown_origins() {
     }
     let mut old_alias = function(vec![
         assign(variable, at(31, 4)),
-        assign(8, Expr::Const(0x1000)),
+        assign(8, Expr::number(0x1000)),
         call(true),
         Stmt::ret(load(4, 8)),
     ]);
@@ -518,7 +509,10 @@ fn an_access_across_two_words_of_a_32_bit_stack_reads_the_array() {
             Isa::I386,
             vec![Stmt {
                 at: None,
-                kind: StmtKind::Ret { value: read },
+                kind: StmtKind::Ret {
+                    released: None,
+                    value: read,
+                },
             }],
         );
         ir.convention = Convention::Cdecl;
@@ -553,7 +547,10 @@ fn an_access_across_two_words_of_a_32_bit_stack_reads_the_array() {
         assert!(plan.is_none(), "inside one parameter");
         assert_eq!(
             ir.blocks[0].stmts[0].kind,
-            StmtKind::Ret { value: read },
+            StmtKind::Ret {
+                released: None,
+                value: read
+            },
             "{sizes:?}"
         );
     }

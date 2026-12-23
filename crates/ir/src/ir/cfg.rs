@@ -8,14 +8,12 @@ use crate::ir::{Block, Call, Expr, FunctionIr, Stmt, StmtKind};
 mod dominators;
 mod flow;
 mod liveness;
-mod old;
 pub use dominators::Dominators;
 pub use flow::{
     Forward, Place, agree, analysis, backward, common, forward, forward_on_known_ways, leaving,
     replace, visit,
 };
-pub use liveness::{Live, Liveness, live_in, live_in_and_out, live_out, unneeded};
-pub use old::*;
+pub use liveness::{Live, Liveness, live_in, unneeded};
 
 /// The landing pads of a function, each with the ranges of code whose calls
 /// unwind into it.
@@ -334,7 +332,7 @@ pub fn runs_on(terminator: Option<&Stmt>) -> bool {
                 kind: StmtKind::Ret { .. },
                 ..
             } | Stmt {
-                kind: StmtKind::Trap,
+                kind: StmtKind::Trap(_),
                 ..
             } | Stmt {
                 kind: StmtKind::ExceptionReturn,
@@ -353,11 +351,6 @@ fn unwinding_calls(
     block: usize,
     sites: &[(u64, u64)],
 ) -> impl Iterator<Item = usize> {
-    let start = blocks[block].start;
-    let end = blocks.get(block + 1).map_or(u64::MAX, |next| next.start);
-    let overlapped = sites
-        .iter()
-        .any(|&(from, to)| from < to && start < to && from < end);
     blocks[block]
         .stmts
         .iter()
@@ -368,13 +361,20 @@ fn unwinding_calls(
                 StmtKind::Unsupported { .. } => true,
                 _ => false,
             };
-            unwinds
-                && match stmt.origin() {
-                    Some(at) => sites.iter().any(|&(from, to)| from <= at && at < to),
-                    None => overlapped,
-                }
+            unwinds && unwinds_into(blocks, block, stmt.origin(), sites)
         })
         .map(|(position, _)| position)
+}
+
+/// Whether what unwinds at `at` in `block` enters the landing pad that protects `sites`;
+/// where the address is not known, whether a site overlaps the block.
+pub fn unwinds_into(blocks: &[Block], block: usize, at: Option<u64>, sites: &[(u64, u64)]) -> bool {
+    let start = blocks[block].start;
+    let end = blocks.get(block + 1).map_or(u64::MAX, |next| next.start);
+    sites.iter().any(|&(from, to)| match at {
+        Some(at) => from <= at && at < to,
+        None => from < to && start < to && from < end,
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

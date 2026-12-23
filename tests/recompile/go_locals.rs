@@ -33,17 +33,9 @@ fn copies_across_branches_preserve_snapshots_and_remove_redundant_names() {
             vec![
                 assign(
                     source,
-                    Expr::bin(BinOp::Xor, Expr::reg(7, 64), Expr::Const(123)),
+                    Expr::bin(BinOp::Xor, Expr::reg(7, 64), Expr::number(123)),
                 ),
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond: Cond::Eq,
-                        lhs: Expr::reg(6, 64),
-                        rhs: Expr::Const(0),
-                        target: 2,
-                    },
-                },
+                Stmt::brif(Cond::Eq, Expr::reg(6, 64), Expr::number(0), 2),
             ],
         );
         for start in [1, 2] {
@@ -56,7 +48,7 @@ fn copies_across_branches_preserve_snapshots_and_remove_redundant_names() {
         if overwrite {
             tail.push(assign(
                 source,
-                Expr::bin(BinOp::Add, Expr::reg(source, 64), Expr::Const(1)),
+                Expr::bin(BinOp::Add, Expr::reg(source, 64), Expr::number(1)),
             ));
         }
         tail.push(Stmt::ret(Expr::bin(
@@ -90,7 +82,7 @@ fn copies_across_branches_preserve_snapshots_and_remove_redundant_names() {
 
 #[test]
 fn incoming_go_parameter_spills_reuse_parameters() {
-    let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(16));
+    let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(16));
     let result = VARIABLE_BASE;
     let mut ir = synthetic_ir(
         "saved_go_argument",
@@ -186,13 +178,13 @@ fn copy_chains_keep_values_from_before_source_overwrites() {
         vec![
             assign(
                 source,
-                Expr::bin(BinOp::Xor, Expr::reg(7, 64), Expr::Const(123)),
+                Expr::bin(BinOp::Xor, Expr::reg(7, 64), Expr::number(123)),
             ),
             assign(first, Expr::reg(source, 64)),
             assign(second, Expr::reg(first, 64)),
             assign(
                 source,
-                Expr::bin(BinOp::Add, Expr::reg(source, 64), Expr::Const(1)),
+                Expr::bin(BinOp::Add, Expr::reg(source, 64), Expr::number(1)),
             ),
             Stmt::ret(Expr::bin(
                 BinOp::Add,

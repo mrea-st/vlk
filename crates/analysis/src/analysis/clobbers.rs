@@ -164,11 +164,12 @@ impl State {
     /// of the frame, which no write through it leaves.
     fn class(&self, expr: &Expr) -> (Value, bool) {
         match expr {
-            Expr::Const(value) => return (Value::Constant(*value), false),
+            Expr::Const(value, _) => return (Value::Constant(*value), false),
             Expr::Bin {
                 op: op @ (BinOp::And | BinOp::Or | BinOp::Xor),
                 lhs,
                 rhs,
+                ..
             } => {
                 let left = self.class(lhs);
                 let right = self.class(rhs);
@@ -271,7 +272,7 @@ impl State {
                     && let (Value::Frame(at), Value::Constant(mask))
                     | (Value::Constant(mask), Value::Frame(at)) = (left.0, right.0)
                 {
-                    let address = Expr::bin(BinOp::Or, Expr::reg(self.sp, 64), Expr::Const(mask));
+                    let address = Expr::bin(BinOp::Or, Expr::reg(self.sp, 64), Expr::number(mask));
                     if let Some(offset) =
                         crate::passes::frame_slots::frame_slot(&address, at, self.sp)
                     {
@@ -329,7 +330,8 @@ impl State {
                 op: op @ (BinOp::Shr | BinOp::Shl),
                 lhs,
                 rhs,
-            } if self.narrow != 0 && matches!(rhs.as_ref(), Expr::Const(32)) => {
+                ..
+            } if self.narrow != 0 && matches!(rhs.as_ref(), Expr::Const(32, _)) => {
                 match (op, self.value(lhs)) {
                     (BinOp::Shr, Value::Entry(register)) if register >= self.narrow => {
                         return (Value::High(register), false);
@@ -343,7 +345,7 @@ impl State {
                     _ => {}
                 }
             }
-            Expr::Bin { op, lhs, rhs } if matches!(op, BinOp::Add | BinOp::Sub) => {
+            Expr::Bin { op, lhs, rhs, .. } if matches!(op, BinOp::Add | BinOp::Sub) => {
                 let (left, right) = (self.class(lhs), self.class(rhs));
                 let based =
                     |(value, indexed): (Value, bool)| indexed || matches!(value, Value::Frame(_));
@@ -638,20 +640,16 @@ impl State {
         outputs: &[RegRef],
         clobbered: &[u16],
     ) {
-        let reads = matches!(
-            instruction,
-            MachineInstruction::ArmExclusive { load: true, .. }
-        );
         let addressed = match (instruction.access(), inputs.first()) {
             (MachineAccess::None, _) => 0,
-            (MachineAccess::Bytes(_), Some(_)) if reads => 1,
+            (MachineAccess::Known(accessed), Some(_)) if !accessed.writes => 1,
             // It writes its own address as a store does; its ordering only makes
             // visible other threads' writes, which reach no slot of this function.
-            (MachineAccess::Bytes(width), Some(addr)) => {
-                self.write_through(addr, width, clobbered);
+            (MachineAccess::Known(accessed), Some(addr)) => {
+                self.write_through(addr, accessed.bytes, clobbered);
                 1
             }
-            (MachineAccess::Bytes(_), None) => {
+            (MachineAccess::Known(_), None) => {
                 self.write_unplaced(clobbered);
                 0
             }
@@ -701,11 +699,12 @@ impl State {
                     op: BinOp::And,
                     lhs,
                     rhs,
+                    ..
                 },
                 Value::Beneath(top),
             ) if dest.index == self.sp
                 && matches!(lhs.as_ref(), Expr::Reg { index, .. } if *index == self.sp)
-                && matches!(rhs.as_ref(), Expr::Const(_)) =>
+                && matches!(rhs.as_ref(), Expr::Const(..)) =>
             {
                 Some(Value::Beneath(top))
             }
@@ -817,7 +816,7 @@ pub(crate) fn clobbers_knowing(
         return None;
     }
     let clobbered = convention.clobbered();
-    let narrow = convention.narrow_registers();
+    let narrow = convention.first_other_register();
     let alignment = convention.entry_alignment().map_or(1, |alignment| {
         1 << (alignment.residue | alignment.modulus).trailing_zeros()
     });
@@ -938,7 +937,7 @@ pub(crate) fn clobbers_knowing(
                     block_terminated = true;
                     break;
                 }
-                StmtKind::Trap | StmtKind::ExceptionReturn => {
+                StmtKind::Trap(_) | StmtKind::ExceptionReturn => {
                     block_terminated = true;
                     break;
                 }

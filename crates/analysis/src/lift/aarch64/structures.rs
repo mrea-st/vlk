@@ -49,7 +49,7 @@ pub(super) fn lift(
         return None;
     }
     let mem = memory::memory(ins.operands[1])?;
-    let at = |offset| Expr::bin(BinOp::Add, mem.address.clone(), Expr::constant(offset));
+    let at = |offset| Expr::bin(BinOp::Add, mem.address.clone(), Expr::number(offset));
     let bytes = bits / 8;
     let load = |offset| memory::load(at(offset), bytes, false);
     for register_index in 0..count {
@@ -73,9 +73,9 @@ pub(super) fn lift(
                     Expr::bin(
                         BinOp::And,
                         Expr::reg(slot, 64),
-                        Expr::constant(!(mask << shift)),
+                        Expr::number(!(mask << shift)),
                     ),
-                    Expr::bin(BinOp::Shl, load(offset), Expr::constant(shift)),
+                    Expr::bin(BinOp::Shl, load(offset), Expr::number(shift)),
                 );
                 lifter.assign(
                     RegRef {
@@ -100,7 +100,7 @@ pub(super) fn lift(
             lifter.write_vector(Vector { slot, full, bits }, half.clone(), half);
         } else {
             let lanes = if full { 128 / bits } else { 64 / bits };
-            let mut halves = [Expr::constant(0), Expr::constant(0)];
+            let mut halves = [Expr::number(0), Expr::number(0)];
             for index in 0..lanes {
                 let shift = u64::from(index) * u64::from(bits);
                 let offset = (u64::from(index) * u64::from(count) + u64::from(register_index))
@@ -116,7 +116,7 @@ pub(super) fn lift(
                     *half = Expr::bin(
                         BinOp::Or,
                         half.clone(),
-                        Expr::bin(BinOp::Shl, load(offset), Expr::constant(shift % 64)),
+                        Expr::bin(BinOp::Shl, load(offset), Expr::number(shift % 64)),
                     );
                 }
             }

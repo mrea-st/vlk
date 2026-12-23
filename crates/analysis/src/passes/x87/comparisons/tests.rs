@@ -22,7 +22,7 @@ fn assign(index: u16, value: Expr) -> Stmt {
 }
 
 fn bits(op: BinOp, value: Expr, with: u64) -> Expr {
-    Expr::bin(op, value, Expr::constant(with))
+    Expr::bin(op, value, Expr::number(with))
 }
 
 /// A comparison, its status word stored, and a branch on `test` of it.
@@ -47,15 +47,7 @@ fn tested(cond: Cond, test: Expr, against: u64) -> FunctionIr {
                 }],
             ),
             assign(STORED, word),
-            Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond,
-                    lhs: test,
-                    rhs: Expr::constant(against),
-                    target: 0,
-                },
-            },
+            Stmt::brif(cond, test, Expr::number(against), 0),
         ],
     )
 }
@@ -117,10 +109,10 @@ fn a_test_of_other_bits_or_of_changed_values_stays() {
     let mut ir = tested(Cond::Ne, high(0x45), 0);
     ir.blocks[0]
         .stmts
-        .insert(3, assign(VALUES[0], Expr::constant(0)));
+        .insert(3, assign(VALUES[0], Expr::number(0)));
     ir.blocks[0]
         .stmts
-        .insert(0, assign(VALUES[0], Expr::constant(1)));
+        .insert(0, assign(VALUES[0], Expr::number(1)));
     let before = branch(&ir);
     settle_comparisons(&mut ir);
     assert_eq!(branch(&ir), before);

@@ -291,10 +291,14 @@ fn summaries_round_trip_full_register_masks_and_lazy_navigation_and_structures()
     let navigation = serde_json::to_value(binary.navigation(None).unwrap()).unwrap();
     let address = binary.find("tail_one").unwrap().addr;
     let structures = serde_json::to_value(binary.sharing(None).unwrap().as_ref()).unwrap();
+    let arguments = std::sync::Arc::new(crate::program::Arguments {
+        read: Some(crate::types::Registers::from_low(u128::MAX)),
+        ..crate::program::Arguments::leading(crate::types::Convention::SysV, 2, 3)
+    });
     binary.program.facts().summaries.insert(
         address,
         crate::program::Summary {
-            inputs: Some(crate::types::Registers::from_low(u128::MAX)),
+            arguments: Some(arguments.clone()),
             clobbers: Some(crate::types::Registers::from_low(u128::MAX)),
             ..crate::program::Summary::default()
         },
@@ -308,8 +312,8 @@ fn summaries_round_trip_full_register_masks_and_lazy_navigation_and_structures()
             .summaries
             .get(address)
             .unwrap()
-            .inputs,
-        Some(crate::types::Registers::from_low(u128::MAX))
+            .arguments,
+        Some(arguments)
     );
     let mut cache = context(&binary_path, &options, &signatures, None);
     assert!(cache.read_header().is_some());
@@ -431,7 +435,8 @@ fn what_the_calls_of_an_undeclared_function_show_is_found_once() {
 
     let mut binary = open();
     let shown = binary.program.facts().import_arguments.get().unwrap();
-    assert_eq!(shown.shown[&import].further_from, 3);
+    let taken = shown.shown[&import].arguments.as_ref().unwrap();
+    assert_eq!(taken.values.len(), 3);
     assert!(binary.program.facts().word_pairs.callers.contains(import));
     assert_eq!(print(&mut binary), first);
     drop(binary);

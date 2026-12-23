@@ -64,7 +64,7 @@ fn com_method_printing_refuses_unsupported_uses_and_preserves_saved_tables() {
                     position..position,
                     [
                         Stmt::assign(table, loaded),
-                        Stmt::store(object, Expr::Const(0), 8),
+                        Stmt::store(object, Expr::number(0), 8),
                     ],
                 );
             }

@@ -3,6 +3,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use super::int::{ALL, Int, Printed, Range};
+use super::unit::Definition;
 use vlk_types::types::{CType, Precision};
 
 mod combined;
@@ -516,7 +517,7 @@ impl<'shared> Globals<'shared> {
         })
     }
 
-    pub(super) fn object_declarations(&self, body: &str) -> String {
+    pub(super) fn object_declarations(&self, body: &str) -> Vec<Definition> {
         let mentions: rustc_hash::FxHashSet<&str> = super::function::code_names(body).collect();
         self.used
             .borrow()
@@ -525,14 +526,13 @@ impl<'shared> Globals<'shared> {
             .filter(|(_, name)| mentions.contains(name.as_str()))
             .map(|(address, name)| {
                 if let Some(Some(header)) = self.base.headers.get(address) {
-                    return format!("#include <{header}>\n\n");
+                    return Definition::include(header);
                 }
-                format!(
-                    "extern {}; /* address: 0x{address:x} */\n\n",
-                    match self.ty(address) {
-                        Some(ty) => super::declaration(ty, name),
-                        None => name.clone(),
-                    }
+                let ty = self.ty(address);
+                let declared = ty.map_or_else(|| name.clone(), |ty| super::declaration(ty, name));
+                Definition::object(
+                    ty,
+                    format!("extern {declared}; /* address: 0x{address:x} */"),
                 )
             })
             .collect()
@@ -540,7 +540,7 @@ impl<'shared> Globals<'shared> {
 
     /// The declarations of the global data `body` holds places for, and what each view is
     /// written as under them.
-    pub(super) fn finish(&self, body: &str) -> (String, Accesses) {
+    pub(super) fn finish(&self, body: &str) -> (Vec<Definition>, Accesses) {
         let used = self.used.borrow();
         // Views that overlap form one group, and so do the parts of a named
         // datum with its start: the group's base.
@@ -676,18 +676,19 @@ impl<'shared> Globals<'shared> {
                         }
                     })
                     .collect();
-                declarations.push_str(&table_definition(ty, name, &values, base));
-                declarations.push_str("\n\n");
+                declarations.push(Definition::object(
+                    None,
+                    table_definition(ty, name, &values, base),
+                ));
                 continue;
             }
-            declarations.push_str(&format!(
-                "extern {ty} {name}{suffix}; /* address: 0x{base:x} */\n\n"
-            ));
+            let mut text = format!("extern {ty} {name}{suffix}; /* address: 0x{base:x} */");
             if let Some((symbol, addend)) = self.base.bindings.get(&base) {
-                declarations.push_str(&format!(
-                    "/* Initial pointer: {symbol}, byte addend {addend}. */\n\n"
+                text.push_str(&format!(
+                    "\n/* Initial pointer: {symbol}, byte addend {addend}. */"
                 ));
             }
+            declarations.push(Definition::object(None, text));
         }
         (declarations, Accesses(replacements))
     }
@@ -777,6 +778,11 @@ fn view_pointer(pointer: &str, storage_type: &str, view_type: &str, offset: u64)
 mod tests {
     use super::*;
 
+    fn texts(declarations: Vec<Definition>) -> String {
+        let all: super::super::unit::Definitions = declarations.into_iter().collect();
+        all.texts()
+    }
+
     #[test]
     fn a_byte_view_into_a_global_is_cast_once() {
         assert_eq!(
@@ -814,6 +820,7 @@ mod tests {
         let body = format!("*{wide}; *{byte}; *{float}; *{adjacent};");
         let mut code = body.clone();
         let (declarations, accesses) = globals.finish(&body);
+        let declarations = texts(declarations);
         code = accesses.written(&code);
         assert_eq!(declarations.matches("extern ").count(), 1);
         assert!(declarations.contains("extern uint64_t value; /* address: 0x1000 */"));
@@ -841,8 +848,8 @@ mod tests {
             .insert(0x1000, CType::Array(Box::new(handler)));
         assert_eq!(globals.object_pointer(0x1000).as_deref(), Some("handlers"));
         assert_eq!(
-            globals.object_declarations("handlers[1](2)"),
-            "extern int (*handlers[])(int); /* address: 0x1000 */\n\n"
+            texts(globals.object_declarations("handlers[1](2)")),
+            "extern int (*handlers[])(int); /* address: 0x1000 */\n"
         );
     }
 
@@ -883,7 +890,7 @@ mod tests {
             placeholder("data_uint32_t")
         );
         assert!(globals.finish("value_10_u32_20").0.is_empty());
-        assert_eq!(globals.finish(&view).0.matches("extern ").count(), 1);
+        assert_eq!(globals.finish(&view).0.len(), 1);
     }
 
     #[test]
@@ -899,6 +906,7 @@ mod tests {
         let body = format!("*{float}; *{wide}; {literals}");
         let mut code = body.clone();
         let (declarations, accesses) = globals.finish(&body);
+        let declarations = texts(declarations);
         code = accesses.written(&code);
         assert!(
             declarations.contains("extern uint64_t value;"),

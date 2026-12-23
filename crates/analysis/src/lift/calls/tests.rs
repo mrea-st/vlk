@@ -5,7 +5,7 @@ use vlk_arch::arch::mips32::{FP, GP, SP};
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Call, Expr, RegRef, Stmt, StmtKind, Table};
 use vlk_loader::loader::Image;
-use vlk_program::program::{Program, Summary};
+use vlk_program::program::{Arguments, Further, Program, Source, Summary};
 use vlk_types::types::{CType, CallKind, Convention, Registers};
 
 const START: u64 = 0x1000;
@@ -28,6 +28,25 @@ fn mips() -> Rules {
     }
 }
 
+/// A callee that takes `arguments`.
+fn taking(arguments: Arguments) -> Summary {
+    Summary {
+        arguments: Some(arguments.into()),
+        ..Summary::default()
+    }
+}
+
+/// A callee that names `named` arguments and may take further ones.
+fn further(convention: Convention, named: usize, floats: bool) -> Summary {
+    taking(Arguments {
+        further: Some(Further {
+            integers: true,
+            floats,
+        }),
+        ..Arguments::leading(convention, named, 0)
+    })
+}
+
 fn assign(index: u16, value: Expr) -> Stmt {
     Stmt::assign(RegRef { index, width: 64 }, value)
 }
@@ -39,7 +58,7 @@ fn returns() -> Stmt {
 fn settle(program: &Program, rules: Rules, summary: Summary, stmts: &mut Vec<Stmt>) -> bool {
     let mut calls = Calls::new(rules, START);
     calls.enter(START, None);
-    calls.settle(program, &|_| summary, stmts, 0)
+    calls.settle(program, &|_| summary.clone(), stmts, 0)
 }
 
 #[test]
@@ -49,7 +68,7 @@ fn a_call_through_a_register_with_a_known_address_is_direct() {
     let through = |image: &Image| {
         call_through_as(CallKind::Invoke, image, Expr::reg(3, 64), Convention::SysV)
     };
-    let mut stmts = vec![assign(3, Expr::Const(CALLEE)), through(image)];
+    let mut stmts = vec![assign(3, Expr::number(CALLEE)), through(image)];
     assert!(!settle(
         &program,
         Rules::default(),
@@ -77,7 +96,7 @@ fn a_call_through_a_register_with_a_known_address_is_direct() {
     let program = self::program(Isa::Mips32);
     let image = program.image();
     let mut stmts = vec![
-        assign(T9, Expr::Const(CALLEE)),
+        assign(T9, Expr::number(CALLEE)),
         call_through_as(CallKind::Invoke, image, Expr::reg(T9, 32), Convention::O32),
     ];
     settle(&program, mips(), Summary::default(), &mut stmts);
@@ -100,7 +119,7 @@ fn a_jump_to_a_function_ends_as_the_function_does() {
     let image = program.image();
     let jump = |image: &Image| {
         vec![
-            assign(T9, Expr::Const(CALLEE)),
+            assign(T9, Expr::number(CALLEE)),
             call_through_as(CallKind::Tail, image, Expr::reg(T9, 32), Convention::O32),
             returns(),
         ]
@@ -134,17 +153,17 @@ fn a_jump_to_a_function_ends_as_the_function_does() {
     };
     let mut stmts = jump(image);
     settle(&program, mips(), never, &mut stmts);
-    assert!(matches!(&stmts[2].kind, StmtKind::Trap), "{stmts:?}");
+    assert!(matches!(&stmts[2].kind, StmtKind::Trap(_)), "{stmts:?}");
 }
 
 #[test]
 fn what_is_known_is_written_into_the_statements_where_the_rules_fold() {
     let program = program(Isa::Mips32);
     let gp = 0x5a_4c90u64;
-    let frame = Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::Const(16));
+    let frame = Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::number(16));
     let mut stmts = vec![
         // gp from its two halves and the function's address in t9.
-        assign(GP, Expr::Const(gp - START)),
+        assign(GP, Expr::number(gp - START)),
         assign(
             GP,
             Expr::bin(BinOp::Add, Expr::reg(GP, 32), Expr::reg(T9, 32)),
@@ -152,7 +171,7 @@ fn what_is_known_is_written_into_the_statements_where_the_rules_fold() {
         assign(
             2,
             Expr::Load {
-                addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(GP, 32), Expr::Const(8))),
+                addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(GP, 32), Expr::number(8))),
                 width: 1,
                 signed: false,
             },
@@ -169,12 +188,12 @@ fn what_is_known_is_written_into_the_statements_where_the_rules_fold() {
     ];
     settle(&program, mips(), Summary::default(), &mut stmts);
     assert!(
-        matches!(&stmts[1].kind, StmtKind::Assign { value: Expr::Const(value), .. } if *value == gp),
+        matches!(&stmts[1].kind, StmtKind::Assign { value: Expr::Const(value, _), .. } if *value == gp),
         "{stmts:?}"
     );
     assert!(
         matches!(&stmts[2].kind, StmtKind::Assign { value: Expr::Load { addr, .. }, .. }
-            if **addr == Expr::Const(gp + 8)),
+            if **addr == Expr::number(gp + 8)),
         "{stmts:?}"
     );
     // The reload of gp stays for a save to pair with; gp keeps its value.
@@ -187,8 +206,8 @@ fn what_is_known_is_written_into_the_statements_where_the_rules_fold() {
         "{stmts:?}"
     );
     let plain = vec![
-        assign(1, Expr::Const(4)),
-        assign(2, Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::Const(4))),
+        assign(1, Expr::number(4)),
+        assign(2, Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::number(4))),
     ];
     let mut stmts = plain.clone();
     settle(&program, Rules::default(), Summary::default(), &mut stmts);
@@ -200,9 +219,8 @@ fn a_call_passes_the_result_address_last_to_a_callee_that_reads_it() {
     let program = program(Isa::AArch64);
     for indirect_result in [false, true] {
         let summary = Summary {
-            arity: Some(1),
             indirect_result,
-            ..Summary::default()
+            ..taking(Arguments::leading(Convention::Aapcs64, 1, 0))
         };
         let mut stmts = vec![bare(CallKind::Invoke, &program, Some(CALLEE))];
         settle(&program, Rules::default(), summary, &mut stmts);
@@ -236,21 +254,21 @@ fn i386_call() -> Stmt {
 }
 
 fn masked(expr: Expr) -> Expr {
-    Expr::bin(BinOp::And, expr, Expr::Const(0xffff_ffff))
+    Expr::bin(BinOp::And, expr, Expr::number(0xffff_ffff))
 }
 
 /// esp plus `offset`, within 32 bits as the lifter writes it.
 fn esp(offset: i64) -> Expr {
     let sp = masked(Expr::reg(4, 64));
     masked(if offset < 0 {
-        Expr::bin(BinOp::Sub, sp, Expr::Const(offset.unsigned_abs()))
+        Expr::bin(BinOp::Sub, sp, Expr::number(offset.unsigned_abs()))
     } else {
-        Expr::bin(BinOp::Add, sp, Expr::Const(offset as u64))
+        Expr::bin(BinOp::Add, sp, Expr::number(offset as u64))
     })
 }
 
 fn store(addr: Expr, value: u64) -> Stmt {
-    Stmt::store(addr, Expr::Const(value), 4)
+    Stmt::store(addr, Expr::number(value), 4)
 }
 
 fn guessed(stmts: Vec<Stmt>) -> Option<usize> {
@@ -316,7 +334,7 @@ fn a_call_with_no_known_callee_takes_the_words_stored_above_the_stack_pointer() 
     aligned.push(i386_call());
     assert_eq!(guessed(aligned), None);
     // mov ebp, 1; mov eax, 2; push ebp; push eax; call: two arguments.
-    let mut passed = vec![assign(5, Expr::Const(1)), assign(0, Expr::Const(2))];
+    let mut passed = vec![assign(5, Expr::number(1)), assign(0, Expr::number(2))];
     passed.extend(push(Expr::reg(5, 32)));
     passed.extend(push(Expr::reg(0, 32)));
     passed.push(i386_call());
@@ -377,7 +395,7 @@ fn stack_word(isa: Isa, offset: u64) -> Expr {
         addr: Box::new(Expr::bin(
             BinOp::Add,
             Expr::reg(vlk_arch::arch::stack_pointer(isa), 64),
-            Expr::Const(offset),
+            Expr::number(offset),
         )),
         width: 8,
         signed: false,
@@ -521,7 +539,7 @@ fn doubles_take_the_vector_registers_and_then_the_stack_beside_the_integers() {
 
 #[test]
 fn a_stack_call_passes_a_double_whole_and_no_value_read_back_after_it() {
-    let double = |offset| Stmt::store(esp(offset), Expr::Const(1), 8);
+    let double = |offset| Stmt::store(esp(offset), Expr::number(1), 8);
     let reload = assign(
         0,
         Expr::Load {
@@ -547,10 +565,10 @@ fn vector_stores_pass_the_words_they_cover() {
     // movups [esp+0x14], xmm0; movups [esp+4], xmm0; mov [esp], 1; mov [esp+0x24], 9
     let half = |addr, register| Stmt::store(addr, Expr::reg(register, 64), 8);
     let vector = |offset| {
-        let above = masked(Expr::bin(BinOp::Add, esp(offset), Expr::Const(8)));
+        let above = masked(Expr::bin(BinOp::Add, esp(offset), Expr::number(8)));
         [half(esp(offset), 18), half(above, 19)]
     };
-    let mut stmts = vec![assign(18, Expr::Const(1)), assign(19, Expr::Const(2))];
+    let mut stmts = vec![assign(18, Expr::number(1)), assign(19, Expr::number(2))];
     stmts.extend(vector(0x14));
     stmts.extend(vector(4));
     stmts.extend([store(esp(0), 1), store(esp(0x24), 9), i386_call()]);
@@ -583,15 +601,11 @@ fn counted(isa: Isa, text: &[u8], set: &[usize]) -> Option<Vec<Expr>> {
     code.extend_from_slice(text);
     code.push(0);
     let program = Program::new(Image::from_code(isa, START, code));
-    let summary = Summary {
-        arity: Some(1),
-        further_from: 1,
-        ..Default::default()
-    };
+    let summary = further(Convention::of(isa, program.image().format, false), 1, true);
     let mut call = super::call(
         CallKind::Invoke,
         &program,
-        &|_| summary,
+        &|_| summary.clone(),
         Some(CALLEE),
         START,
     );
@@ -613,9 +627,13 @@ fn counted(isa: Isa, text: &[u8], set: &[usize]) -> Option<Vec<Expr>> {
         stmts: Vec::new(),
     }];
     let handed = super::Handed::new(&program, &code);
-    super::count_further(&|_| summary, &mut call, &held, &handed, |register| {
-        (register == registers[0]).then_some(START + 64)
-    });
+    super::count_further(
+        &|_| summary.clone(),
+        &mut call,
+        &held,
+        &handed,
+        |register| (register == registers[0]).then_some(START + 64),
+    );
     let StmtKind::Call(Call { args, .. }) = call.kind else {
         unreachable!()
     };
@@ -645,17 +663,13 @@ fn a_local_format_counts_the_arguments_where_it_covers_those_set() {
 fn a_call_with_further_arguments_passes_what_its_caller_sets_or_was_entered_with() {
     let program = program(Isa::X86_64);
     let registers = Convention::SysV.arguments();
-    let set = |position: usize| assign(registers[position], Expr::Const(1));
-    let summary = Summary {
-        further_from: 2,
-        skips_further_floats: true,
-        ..Default::default()
-    };
+    let set = |position: usize| assign(registers[position], Expr::number(1));
+    let summary = further(Convention::SysV, 2, false);
     let further = || {
         super::call(
             CallKind::Invoke,
             &program,
-            &|_| summary,
+            &|_| summary.clone(),
             Some(CALLEE),
             START,
         )
@@ -672,7 +686,7 @@ fn a_call_with_further_arguments_passes_what_its_caller_sets_or_was_entered_with
             .collect();
         let summaries = |target| {
             if target == CALLEE {
-                summary
+                summary.clone()
             } else {
                 Summary::default()
             }
@@ -724,27 +738,24 @@ fn a_call_with_further_arguments_passes_what_its_caller_sets_or_was_entered_with
 #[test]
 fn a_system_v_call_passes_the_vector_registers_it_counts() {
     let program = program(Isa::X86_64);
-    let summary = Summary {
-        further_from: 1,
-        ..Default::default()
-    };
+    let summary = further(Convention::SysV, 1, true);
     let floats = Convention::SysV.float_arguments();
     // The low byte of eax after each write of it; the bits above stay.
     let byte = |value| {
         let kept = Expr::bin(
             BinOp::And,
             Expr::reg(vlk_arch::arch::RETURN, 64),
-            Expr::Const(!0xff),
+            Expr::number(!0xff),
         );
-        Expr::bin(BinOp::Or, kept, Expr::Const(value))
+        Expr::bin(BinOp::Or, kept, Expr::number(value))
     };
     let passed = |count: Option<Expr>, summary: Summary| {
-        let mut stmts = vec![assign(floats[4], Expr::Const(1))];
+        let mut stmts = vec![assign(floats[4], Expr::number(1))];
         stmts.extend(count.map(|count| assign(vlk_arch::arch::RETURN, count)));
         stmts.push(super::call(
             CallKind::Invoke,
             &program,
-            &|_| summary,
+            &|_| summary.clone(),
             Some(CALLEE),
             START,
         ));
@@ -754,7 +765,7 @@ fn a_system_v_call_passes_the_vector_registers_it_counts() {
         }];
         super::count_formats(
             &program,
-            &|_| summary,
+            &|_| summary.clone(),
             Convention::SysV,
             &Rules::default(),
             &Default::default(),
@@ -773,35 +784,29 @@ fn a_system_v_call_passes_the_vector_registers_it_counts() {
             .filter(|arg| matches!(arg, Expr::Reg { index, .. } if floats.contains(index)))
             .count()
     };
-    assert_eq!(passed(Some(Expr::Const(2)), summary), 2);
-    assert_eq!(passed(Some(Expr::Const(0)), summary), 0);
-    assert_eq!(passed(Some(byte(3)), summary), 3);
+    assert_eq!(passed(Some(Expr::number(2)), summary.clone()), 2);
+    assert_eq!(passed(Some(Expr::number(0)), summary.clone()), 0);
+    assert_eq!(passed(Some(byte(3)), summary.clone()), 3);
     // Without a count, up to the last one set.
     assert_eq!(passed(None, summary), 5);
-    let skips = Summary {
-        skips_further_floats: true,
-        ..summary
-    };
-    assert_eq!(passed(Some(Expr::Const(2)), skips), 0);
+    let skips = further(Convention::SysV, 1, false);
+    assert_eq!(passed(Some(Expr::number(2)), skips), 0);
 }
 
 #[test]
 fn a_powerpc_call_tells_whether_it_passes_floats() {
     let program = program(Isa::PowerPc);
-    let summary = Summary {
-        further_from: 1,
-        ..Default::default()
-    };
+    let summary = further(Convention::PowerPc, 1, true);
     let floats = Convention::PowerPc.float_arguments();
     let passed = |set: &[u16], any: u64| {
-        let write = |register: &u16| assign(*register, Expr::Const(1));
+        let write = |register: &u16| assign(*register, Expr::number(1));
         let mut stmts: Vec<Stmt> = set.iter().map(write).collect();
         let told = vlk_arch::arch::powerpc::condition(6);
-        stmts.push(assign(told, Expr::Const(any)));
+        stmts.push(assign(told, Expr::number(any)));
         stmts.push(super::call(
             CallKind::Invoke,
             &program,
-            &|_| summary,
+            &|_| summary.clone(),
             Some(CALLEE),
             START,
         ));
@@ -811,7 +816,7 @@ fn a_powerpc_call_tells_whether_it_passes_floats() {
         }];
         super::count_formats(
             &program,
-            &|_| summary,
+            &|_| summary.clone(),
             Convention::PowerPc,
             &Rules::default(),
             &Default::default(),
@@ -847,10 +852,10 @@ fn a_call_of_an_import_passes_at_least_what_every_call_shows() {
             sources: vec![vlk_loader::loader::NameSource::Plt],
         },
     );
-    let summary = Summary {
-        further_from: 1,
-        ..Default::default()
-    };
+    let summary = taking(Arguments {
+        source: Source::Calls,
+        ..Arguments::leading(Convention::Aapcs64, 1, 0)
+    });
     let blocks = [vlk_ir::ir::Block {
         start: START,
         stmts: Vec::new(),
@@ -859,7 +864,7 @@ fn a_call_of_an_import_passes_at_least_what_every_call_shows() {
         let mut call = super::call(
             CallKind::Invoke,
             &program,
-            &|_| summary,
+            &|_| summary.clone(),
             Some(CALLEE),
             START,
         );
@@ -870,7 +875,7 @@ fn a_call_of_an_import_passes_at_least_what_every_call_shows() {
             ..Default::default()
         };
         let handed = super::Handed::new(&program, &blocks);
-        super::count_further(&|_| summary, &mut call, &held, &handed, |_| None);
+        super::count_further(&|_| summary.clone(), &mut call, &held, &handed, |_| None);
         let StmtKind::Call(Call { args, .. }) = &call.kind else {
             unreachable!()
         };
@@ -914,7 +919,7 @@ fn powerpc_passes_the_doubles_of_a_format_in_float_registers() {
         addr: Box::new(Expr::bin(
             BinOp::Add,
             Expr::reg(vlk_arch::arch::stack_pointer(Isa::PowerPc), 64),
-            Expr::Const(offset),
+            Expr::number(offset),
         )),
         width: 4,
         signed: false,
@@ -932,7 +937,7 @@ fn passed(isa: Isa, summary: Summary, blocks: Vec<Vec<Stmt>>) -> Vec<Expr> {
     let image = program.image();
     let summaries = |target| {
         if target == CALLEE {
-            summary
+            summary.clone()
         } else {
             Summary::default()
         }
@@ -983,28 +988,26 @@ fn passed(isa: Isa, summary: Summary, blocks: Vec<Vec<Stmt>>) -> Vec<Expr> {
 #[test]
 fn an_argument_the_callee_does_not_read_is_what_its_register_holds_for_it() {
     let registers = Convention::SysV.arguments();
-    let callee = Summary {
-        arity: Some(2),
-        inputs: Some(Registers::from_iter([registers[0]])),
-        ..Default::default()
-    };
-    let declared = Summary {
-        declared: Some(registers[..2].iter().copied().collect()),
-        ..callee
+    let callee = |source| {
+        taking(Arguments {
+            source,
+            read: Some(Registers::from_iter([registers[0]])),
+            ..Arguments::leading(Convention::SysV, 2, 0)
+        })
     };
     let program = program(Isa::X86_64);
     let call = || bare(CallKind::Invoke, &program, Some(CALLEE));
     let other = || bare(CallKind::Invoke, &program, Some(0x3000));
-    let set = |position: usize| assign(registers[position], Expr::Const(8));
+    let set = |position: usize| assign(registers[position], Expr::number(8));
     let used = |position: usize| assign(3, Expr::reg(registers[position], 64));
-    let second = |summary, blocks| {
-        let args = passed(Isa::X86_64, summary, blocks);
+    let second = |source, blocks| {
+        let args = passed(Isa::X86_64, callee(source), blocks);
         assert_eq!(args.len(), 2);
         assert_eq!(args[0], Expr::reg(registers[0], 64));
         args[1].clone()
     };
-    let (held, unset) = (Expr::reg(registers[1], 64), Expr::Const(0));
-    for summary in [callee, declared] {
+    let (held, unset) = (Expr::reg(registers[1], 64), Expr::number(0));
+    for summary in [Source::Code, Source::Declared] {
         assert_eq!(second(summary, vec![vec![set(1), call()]]), held);
         assert_eq!(second(summary, vec![vec![set(1)], vec![call()]]), held);
         assert_eq!(second(summary, vec![vec![call()]]), unset);
@@ -1018,26 +1021,21 @@ fn an_argument_the_callee_does_not_read_is_what_its_register_holds_for_it() {
     // A value the caller uses first may be none for the callee, unless its
     // declaration has every caller set it.
     let first = || vec![vec![set(1), used(1), call()]];
-    assert_eq!(second(callee, first()), unset);
-    assert_eq!(second(declared, first()), held);
+    assert_eq!(second(Source::Code, first()), unset);
+    assert_eq!(second(Source::Declared, first()), held);
 }
 
 #[test]
 fn a_general_register_keeps_its_place_where_no_float_takes_it() {
     let registers = Convention::N64.arguments();
     let floats = Convention::N64.float_arguments();
+    let read = Registers::from_iter([floats[0], registers[1], registers[3]]);
+    let mut arguments = Arguments::leading(Convention::N64, 4, 0).with_floats(&floats[..1]);
+    arguments.read = Some(read);
+    arguments.choose_places(Convention::N64, read);
     let args = passed(
         Isa::Mips64,
-        Summary {
-            arity: Some(4),
-            floats: Some(1),
-            inputs: Some(Registers::from_iter([
-                floats[0],
-                registers[1],
-                registers[3],
-            ])),
-            ..Default::default()
-        },
+        taking(arguments),
         vec![vec![bare(
             CallKind::Invoke,
             &program(Isa::Mips64),

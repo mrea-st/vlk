@@ -5,11 +5,7 @@ fn r(index: u16) -> Expr {
 }
 
 fn bin(op: BinOp, lhs: Expr, rhs: Expr) -> Expr {
-    Expr::Bin {
-        op,
-        lhs: Box::new(lhs),
-        rhs: Box::new(rhs),
-    }
+    Expr::unfolded(op, lhs, rhs)
 }
 
 /// A word read of a stack argument its declaration makes a short.
@@ -24,7 +20,7 @@ fn a_read_of_a_narrow_stack_arguments_word_reads_its_value_and_extends_it() {
     };
     let state = State::on_entry(rules, []);
     let load = |offset: u64, width, signed| Expr::Load {
-        addr: Box::new(bin(BinOp::Add, r(SP), Expr::Const(offset))),
+        addr: Box::new(bin(BinOp::Add, r(SP), Expr::number(offset))),
         width,
         signed,
     };
@@ -41,7 +37,7 @@ fn a_read_of_a_narrow_stack_arguments_word_reads_its_value_and_extends_it() {
         narrow_reads(&mut expr, &state, &[slot], big_endian);
         expr
     };
-    let masked = |value| bin(BinOp::And, value, Expr::Const(0xffff_ffff));
+    let masked = |value| bin(BinOp::And, value, Expr::number(0xffff_ffff));
     assert_eq!(read(load(16, 4, true), true, false), load(16, 2, true));
     assert_eq!(
         read(load(16, 4, false), true, false),
@@ -51,8 +47,8 @@ fn a_read_of_a_narrow_stack_arguments_word_reads_its_value_and_extends_it() {
     let last = Expr::Load {
         addr: Box::new(bin(
             BinOp::Add,
-            bin(BinOp::Add, r(SP), Expr::Const(16)),
-            Expr::Const(2),
+            bin(BinOp::Add, r(SP), Expr::number(16)),
+            Expr::number(2),
         )),
         width: 2,
         signed: false,

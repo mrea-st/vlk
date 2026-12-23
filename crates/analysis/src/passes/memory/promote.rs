@@ -11,12 +11,14 @@ use super::forward::loaded;
 use super::writes::Writes;
 
 /// Turns each slot of the function's own frame that is stored before it is loaded on every
-/// path, each time whole, into variables. Settles the frame first.
+/// path, each time whole, into variables, but for those read after an exception. Settles the frame
+/// first.
 pub fn promote_frame_slots(ir: &mut FunctionIr) {
     crate::passes::checked("passes::memory::promote_frame_slots", ir, |ir| {
         let ends_here =
-            |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Trap | StmtKind::ExceptionReturn);
-        if ir.blocks.iter().any(opaque)
+            |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Trap(_) | StmtKind::ExceptionReturn);
+        if ir.keeps_further_arguments
+            || ir.blocks.iter().any(opaque)
             || ir
                 .blocks
                 .iter()
@@ -36,6 +38,7 @@ type Slot = (Address, u8);
 fn slots(ir: &FunctionIr, frame: &Frame) -> Vec<Slot> {
     let spills = super::spill_range(ir);
     let mut accessed: FxHashSet<Slot> = FxHashSet::default();
+    let mut machine: Vec<Slot> = Vec::new();
     let mut known = true;
     frame.visit(&ir.blocks, |state, place, stmt| {
         let store = match &stmt.kind {
@@ -46,6 +49,11 @@ fn slots(ir: &FunctionIr, frame: &Frame) -> Vec<Slot> {
             let at = state.value(addr);
             known &= !at.may_point() || at.stack().is_some();
             accessed.extend(at.in_frame().map(|at| (at, bytes)));
+        }
+        if let Some((addr, reached)) = stmt.machine_memory() {
+            let at = state.value(addr);
+            known &= !at.may_point() || at.stack().is_some();
+            machine.extend(at.in_frame().map(|at| (at, reached.bytes)));
         }
         let mut after = state.clone();
         after.step(place, stmt);
@@ -69,6 +77,9 @@ fn slots(ir: &FunctionIr, frame: &Frame) -> Vec<Slot> {
             matches!(bytes, 1 | 2 | 4 | 8)
                 && super::private_slot(at.offset, bytes, spills)
                 && !pointed(at)
+                && machine
+                    .iter()
+                    .all(|&(other, width)| other.apart(width, at, bytes))
                 && accessed.iter().all(|&(other, width)| {
                     (other, width) == (at, bytes) || other.apart(width, at, bytes)
                 })
@@ -123,10 +134,13 @@ impl Forward for Initialized<'_> {
 
 fn promote(ir: &mut FunctionIr) {
     let cfg = Cfg::of(ir);
-    // A landing pad reads what the slot held at the call.
-    if (0..ir.blocks.len()).any(|block| !cfg.landing_pads(block).is_empty()) {
-        return;
-    }
+    // Code an exception leads to reads what the slot held at the call, which a variable set
+    // again in the same block does not keep.
+    let pads: FxHashSet<usize> = (0..ir.blocks.len())
+        .flat_map(|block| cfg.landing_pads(block))
+        .copied()
+        .collect();
+    let after_pads = cfg.after(pads.iter().copied());
     let frame = Frame::new(&ir.blocks, &cfg, Rules::of(ir));
     let mut slots = slots(ir, &frame);
     if slots.is_empty() {
@@ -153,9 +167,10 @@ fn promote(ir: &mut FunctionIr) {
         &entries,
         |stored, place, stmt| {
             let state = &states[place.block][place.position];
+            let unwound = pads.contains(&place.block) || after_pads[place.block];
             for (addr, bytes) in statement_loads(stmt) {
                 if let Some(at) = state.value(addr).in_frame()
-                    && !stored.contains(&(at, bytes))
+                    && (unwound || !stored.contains(&(at, bytes)))
                 {
                     unset.insert((at, bytes));
                 }

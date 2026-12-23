@@ -193,7 +193,7 @@ fn narrow_single_arguments(ir: &mut FunctionIr, prototypes: &Prototypes) {
                 && floats.contains(index)
                 && single_argument(parameters, position)
             {
-                *arg = Expr::bin(BinOp::And, arg.clone(), Expr::Const(0xffff_ffff));
+                *arg = Expr::bin(BinOp::And, arg.clone(), Expr::number(0xffff_ffff));
             }
         }
     }
@@ -333,7 +333,7 @@ fn pointer_types(ir: &mut FunctionIr, prototypes: &Prototypes) {
         {
             for (value, other) in [(lhs, rhs), (rhs, lhs)] {
                 // A test against null reads a pointer as well as an integer.
-                if other == &Expr::Const(0)
+                if other == &Expr::number(0)
                     && let Expr::Reg { index, width: 64 } = value
                 {
                     accepted.insert(*index);

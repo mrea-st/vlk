@@ -16,10 +16,9 @@ pub use accesses::{FrameAccess, frame_accesses, frame_operands, offset_local, st
 use buffers::{Slots, buffer_extents, lowest_frame};
 pub use debug::candidates;
 
-use std::collections::BTreeMap;
-
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::stack_pointer;
+use vlk_ir::ir::frame::Frame;
 use vlk_ir::ir::{Expr, FunctionIr, Stmt};
 use vlk_types::types::CType;
 
@@ -158,16 +157,8 @@ pub fn layout(
             .map(|(_, end)| *end)
     };
     let end_of = |slot| declared_end(slot).unwrap_or_else(|| slots.end(slot, None, false));
-    let origins = if ir.blocks.is_empty() {
-        None
-    } else {
-        crate::passes::stack_origins::origins(ir, &BTreeMap::from([(sp, Some(0))]))
-    };
-    let (extents, reaches) = origins
-        .as_deref()
-        .map(|entries| buffer_extents(ir, entries, call_names, &end_of))
-        .unwrap_or_default();
-    let indexed_extents = indexed::extents(ir, sp);
+    let frame = Frame::of(ir);
+    let (extents, reaches) = buffer_extents(ir, &frame, call_names, &end_of);
     let buffers: rustc_hash::FxHashSet<i64> = accesses
         .iter()
         .filter(|(_, _, width, _)| *width == 0)
@@ -180,6 +171,15 @@ pub fn layout(
         .filter(|(_, _, width, signed)| *width == 0 && *signed == Some(false))
         .filter_map(|(slot, ..)| *slot)
         .collect();
+    let (indexed_extents, proved) = indexed::extents(ir, sp);
+    // The constant in `&a[i - 1]` puts the base below the array, in `&a[i + 1]` past its
+    // start: a base that no object is known to start at says nothing of which it is in.
+    // The range of the index does where it is accessed there, but not for an address that
+    // is only taken, to which more may be added.
+    let unnamed = indexed.iter().copied().filter(|slot| {
+        !slots.names_object(*slot)
+            && !(proved.contains(slot) && elements.get(slot).copied().flatten().is_some())
+    });
     // A leaf function may use the bytes below the stack pointer, too.
     let bottom = lowest_frame(frames_ref)
         .min(ir.frame_bottom)
@@ -190,15 +190,20 @@ pub fn layout(
         .copied()
         .filter(|(start, end)| slot_names.keys().any(|slot| (*start..*end).contains(slot)))
         .collect();
-    if let Some(entries) = &origins {
-        merged_ranges.extend(kept::ranges(ir, entries, &end_of).into_iter().filter(
-            |(start, end)| {
+    if !buffers.is_empty() {
+        for (start, end) in kept::ranges(ir, &frame, &end_of) {
+            match slot_names.get_mut(&start) {
                 // A slot reached only as it is accessed by name is no wider for it.
-                slot_names
-                    .get(start)
-                    .is_none_or(|local| end - start > i64::from(local.width))
-            },
-        ));
+                Some(local) if end - start <= i64::from(local.width) => {}
+                // The declared scalar holds the parts accessed on their own.
+                Some(local)
+                    if local.size == 0 && end - start <= 8 && declared.contains(&(start, end)) =>
+                {
+                    local.width = (end - start) as u8;
+                }
+                _ => merged_ranges.push((start, end)),
+            }
+        }
     }
     let argument_accesses = stack_arguments(ir, sp, frames_ref);
     let in_parameter = |slot: i64| {
@@ -264,19 +269,15 @@ pub fn layout(
             .max();
         let end = proven.unwrap_or(next);
         let end = end.max(indexed_extents.get(slot).copied().unwrap_or(end));
-        let declared = declared_end(*slot) == Some(end);
-        let split = slots.any_between(*slot, end);
         if let Some(size) = end.checked_sub(*slot)
             && size >= i64::from(slot_names[slot].width)
+            && (size > 8
+                || *signed == Some(false)
+                || proven.is_some() && declared_end(*slot) != Some(end))
             && size > 0
             && let Some(local) = slot_names.get_mut(slot)
         {
-            if size > 8 || *signed == Some(false) || (proven.is_some() || split) && !declared {
-                local.size = size;
-            } else if split {
-                // The declared scalar holds the parts accessed on their own.
-                local.width = size as u8;
-            }
+            local.size = size;
         }
         // An index may be negative too: it reaches down to the bytes below
         // as far as it reaches up.
@@ -284,6 +285,15 @@ pub fn layout(
             && let Some(start) = slots.start(*slot, elements.get(slot).copied().flatten(), bottom)
         {
             merged_ranges.push((start, end.max(slot.saturating_add(1))));
+        }
+    }
+    for slot in unnamed {
+        let (below, above) = slots.beside(slot);
+        if let Some(above) = above {
+            merged_ranges.push((slot, above.saturating_add(1)));
+        }
+        if let Some(below) = below {
+            merged_ranges.push((below, slot.saturating_add(1)));
         }
     }
     for (start, end) in merged_ranges {

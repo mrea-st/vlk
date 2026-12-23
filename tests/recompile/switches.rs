@@ -40,10 +40,11 @@ fn printed_switch_shared_targets_fallthrough_and_exit() {
             Block {
                 start: 0,
                 stmts: vec![
-                    assign(Expr::Const(5)),
+                    assign(Expr::number(5)),
                     Stmt {
                         at: None,
                         kind: StmtKind::Switch {
+                            width: 64,
                             index: Expr::reg(argument, 64),
                             cases: vec![
                                 (values[1], 20),
@@ -60,16 +61,13 @@ fn printed_switch_shared_targets_fallthrough_and_exit() {
             Block {
                 start: 10,
                 stmts: vec![
-                    assign(Expr::Const(7)),
-                    Stmt {
-                        at: None,
-                        kind: StmtKind::Brif {
-                            cond: Cond::Eq,
-                            lhs: Expr::bin(BinOp::And, Expr::reg(argument, 64), Expr::Const(1)),
-                            rhs: Expr::Const(0),
-                            target: 20,
-                        },
-                    },
+                    assign(Expr::number(7)),
+                    Stmt::brif(
+                        Cond::Eq,
+                        Expr::bin(BinOp::And, Expr::reg(argument, 64), Expr::number(1)),
+                        Expr::number(0),
+                        20,
+                    ),
                 ],
             },
             Block {
@@ -82,18 +80,18 @@ fn printed_switch_shared_targets_fallthrough_and_exit() {
                     assign(Expr::bin(
                         BinOp::Add,
                         Expr::reg(result, 64),
-                        Expr::Const(11),
+                        Expr::number(11),
                     )),
                     jump(50),
                 ],
             },
             Block {
                 start: 30,
-                stmts: vec![assign(Expr::Const(19)), jump(50)],
+                stmts: vec![assign(Expr::number(19)), jump(50)],
             },
             Block {
                 start: 40,
-                stmts: vec![assign(Expr::Const(23)), jump(50)],
+                stmts: vec![assign(Expr::number(23)), jump(50)],
             },
             Block {
                 start: 50,
@@ -114,7 +112,7 @@ fn printed_switch_shared_targets_fallthrough_and_exit() {
                 assign(Expr::bin(
                     BinOp::Xor,
                     Expr::reg(result, 64),
-                    Expr::bin(BinOp::Add, Expr::reg(argument, 64), Expr::Const(value)),
+                    Expr::bin(BinOp::Add, Expr::reg(argument, 64), Expr::number(value)),
                 ))
             }));
             block.stmts.push(tail);
@@ -157,6 +155,7 @@ fn printed_switch_default_traps() {
             stmts: vec![Stmt {
                 at: None,
                 kind: StmtKind::Switch {
+                    width: 64,
                     index: Expr::reg(argument, 64),
                     cases: vec![(0, 10), (1, 20), (3, 10)],
                     default: Some(30),
@@ -166,11 +165,11 @@ fn printed_switch_default_traps() {
         },
         Block {
             start: 10,
-            stmts: vec![Stmt::ret(Expr::Const(7))],
+            stmts: vec![Stmt::ret(Expr::number(7))],
         },
         Block {
             start: 20,
-            stmts: vec![Stmt::ret(Expr::Const(11))],
+            stmts: vec![Stmt::ret(Expr::number(11))],
         },
         Block {
             start: 30,
@@ -214,7 +213,7 @@ fn printed_nested_switch_in_loop_continues_the_loop() {
     let add = |value| {
         assign(
             result,
-            Expr::bin(BinOp::Add, Expr::reg(result, 64), Expr::Const(value)),
+            Expr::bin(BinOp::Add, Expr::reg(result, 64), Expr::number(value)),
         )
     };
     let mut ir = synthetic_ir(
@@ -231,33 +230,31 @@ fn printed_nested_switch_in_loop_continues_the_loop() {
         Block {
             start: 0,
             stmts: vec![
-                assign(counter, Expr::Const(0)),
-                assign(result, Expr::Const(0)),
+                assign(counter, Expr::number(0)),
+                assign(result, Expr::number(0)),
             ],
         },
         Block {
             start: 10,
-            stmts: vec![Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: Cond::Cs,
-                    lhs: Expr::reg(counter, 64),
-                    rhs: Expr::reg(argument, 64),
-                    target: 100,
-                },
-            }],
+            stmts: vec![Stmt::brif(
+                Cond::Cs,
+                Expr::reg(counter, 64),
+                Expr::reg(argument, 64),
+                100,
+            )],
         },
         Block {
             start: 20,
             stmts: vec![
                 assign(
                     counter,
-                    Expr::bin(BinOp::Add, Expr::reg(counter, 64), Expr::Const(1)),
+                    Expr::bin(BinOp::Add, Expr::reg(counter, 64), Expr::number(1)),
                 ),
                 Stmt {
                     at: None,
                     kind: StmtKind::Switch {
-                        index: Expr::bin(BinOp::And, Expr::reg(counter, 64), Expr::Const(3)),
+                        width: 64,
+                        index: Expr::bin(BinOp::And, Expr::reg(counter, 64), Expr::number(3)),
                         cases: vec![(0, 10), (1, 40), (2, 60)],
                         default: Some(70),
                         open: false,
@@ -270,7 +267,8 @@ fn printed_nested_switch_in_loop_continues_the_loop() {
             stmts: vec![Stmt {
                 at: None,
                 kind: StmtKind::Switch {
-                    index: Expr::bin(BinOp::And, Expr::reg(counter, 64), Expr::Const(4)),
+                    width: 64,
+                    index: Expr::bin(BinOp::And, Expr::reg(counter, 64), Expr::number(4)),
                     cases: vec![(0, 50)],
                     default: Some(60),
                     open: false,
@@ -332,10 +330,11 @@ fn printed_switch_cases_skip_a_tiny_continuation_to_the_shared_exit() {
         Block {
             start: 0,
             stmts: vec![
-                assign(Expr::Const(5)),
+                assign(Expr::number(5)),
                 Stmt {
                     at: None,
                     kind: StmtKind::Switch {
+                        width: 64,
                         index: Expr::reg(argument, 64),
                         cases: vec![(0, 10), (1, 20)],
                         default: Some(90),
@@ -346,16 +345,20 @@ fn printed_switch_cases_skip_a_tiny_continuation_to_the_shared_exit() {
         },
         Block {
             start: 10,
-            stmts: vec![assign(Expr::Const(7)), jump(60)],
+            stmts: vec![assign(Expr::number(7)), jump(60)],
         },
         Block {
             start: 20,
-            stmts: vec![assign(Expr::Const(11)), jump(60)],
+            stmts: vec![assign(Expr::number(11)), jump(60)],
         },
         Block {
             start: 60,
             stmts: vec![
-                assign(Expr::bin(BinOp::Add, Expr::reg(result, 64), Expr::Const(5))),
+                assign(Expr::bin(
+                    BinOp::Add,
+                    Expr::reg(result, 64),
+                    Expr::number(5),
+                )),
                 jump(90),
             ],
         },
@@ -366,7 +369,7 @@ fn printed_switch_cases_skip_a_tiny_continuation_to_the_shared_exit() {
                     assign(Expr::bin(
                         BinOp::Xor,
                         Expr::reg(result, 64),
-                        Expr::bin(BinOp::Add, Expr::reg(argument, 64), Expr::Const(value)),
+                        Expr::bin(BinOp::Add, Expr::reg(argument, 64), Expr::number(value)),
                     ))
                 })
                 .chain([Stmt::ret(Expr::reg(result, 64))])
@@ -413,15 +416,12 @@ fn printed_switch_identical_bodies_at_distinct_targets() {
                         .enumerate()
                         .map(|(position, (value, target))| Block {
                             start: position as u64 * 10,
-                            stmts: vec![Stmt {
-                                at: None,
-                                kind: StmtKind::Brif {
-                                    cond: Cond::Eq,
-                                    lhs: index.clone(),
-                                    rhs: Expr::Const(*value as u64),
-                                    target: *target,
-                                },
-                            }],
+                            stmts: vec![Stmt::brif(
+                                Cond::Eq,
+                                index.clone(),
+                                Expr::number(*value as u64),
+                                *target,
+                            )],
                         })
                         .collect()
                 } else {
@@ -430,6 +430,7 @@ fn printed_switch_identical_bodies_at_distinct_targets() {
                         stmts: vec![Stmt {
                             at: None,
                             kind: StmtKind::Switch {
+                                width: 64,
                                 index,
                                 cases: cases.to_vec(),
                                 default: Some(40),
@@ -441,7 +442,7 @@ fn printed_switch_identical_bodies_at_distinct_targets() {
                 for (start, value) in [(40, 89), (100, 77), (110, 77), (120, 83), (130, 77)] {
                     ir.blocks.push(Block {
                         start,
-                        stmts: vec![Stmt::ret(Expr::Const(value))],
+                        stmts: vec![Stmt::ret(Expr::number(value))],
                     });
                 }
                 let inputs = (0..=202)
@@ -484,7 +485,7 @@ fn printed_switch_shared_tails_preserve_store_order_and_default() {
                 kind: StmtKind::Store {
                     addr: pointer.clone(),
                     width: 8,
-                    value: Expr::bin(op, load.clone(), Expr::Const(value)),
+                    value: Expr::bin(op, load.clone(), Expr::number(value)),
                 },
             };
             let mut ir = synthetic_ir(
@@ -511,6 +512,7 @@ fn printed_switch_shared_tails_preserve_store_order_and_default() {
                 stmts: vec![Stmt {
                     at: None,
                     kind: StmtKind::Switch {
+                        width: 64,
                         index: Expr::reg(arguments[1], 64),
                         cases: vec![(0, 100), (1, 110), (2, 120)],
                         default: Some(130),
@@ -601,6 +603,7 @@ fn printed_switch_prefixes_preserve_bounds_width_and_store_order() {
                     stmts: vec![Stmt {
                         at: None,
                         kind: StmtKind::Switch {
+                            width: 64,
                             index: Expr::reg(arguments[1], width),
                             cases: (0..10)
                                 .map(|value| {
@@ -629,7 +632,7 @@ fn printed_switch_prefixes_preserve_bounds_width_and_store_order() {
                                         BinOp::Mul
                                     },
                                     load.clone(),
-                                    Expr::Const(step + 3),
+                                    Expr::number(step + 3),
                                 ),
                             },
                         })
@@ -642,7 +645,7 @@ fn printed_switch_prefixes_preserve_bounds_width_and_store_order() {
                                     index: arguments[1],
                                     width: 64,
                                 },
-                                Expr::bin(BinOp::Add, Expr::reg(arguments[1], 64), Expr::Const(3)),
+                                Expr::bin(BinOp::Add, Expr::reg(arguments[1], 64), Expr::number(3)),
                             ),
                         );
                     }
@@ -661,7 +664,7 @@ fn printed_switch_prefixes_preserve_bounds_width_and_store_order() {
                                 kind: StmtKind::Store {
                                     addr: pointer.clone(),
                                     width: 8,
-                                    value: Expr::bin(BinOp::Xor, load.clone(), Expr::Const(47)),
+                                    value: Expr::bin(BinOp::Xor, load.clone(), Expr::number(47)),
                                 },
                             },
                             Stmt::branch(300),
@@ -676,7 +679,7 @@ fn printed_switch_prefixes_preserve_bounds_width_and_store_order() {
                             kind: StmtKind::Store {
                                 addr: pointer.clone(),
                                 width: 8,
-                                value: Expr::bin(BinOp::Xor, load.clone(), Expr::Const(value)),
+                                value: Expr::bin(BinOp::Xor, load.clone(), Expr::number(value)),
                             },
                         })
                         .chain([Stmt::ret(Expr::bin(
@@ -757,6 +760,7 @@ fn printed_identical_nested_switch_cases_share_their_bodies() {
             stmts: vec![Stmt {
                 at: None,
                 kind: StmtKind::Switch {
+                    width: 64,
                     index: Expr::reg(7, 64),
                     cases: vec![(1, 10), (2, 50)],
                     default: Some(90),
@@ -770,6 +774,7 @@ fn printed_identical_nested_switch_cases_share_their_bodies() {
                 stmts: vec![Stmt {
                     at: None,
                     kind: StmtKind::Switch {
+                        width: 64,
                         index: Expr::reg(6, 64),
                         cases: vec![(3, start + 10), (4, start + 20)],
                         default: Some(start + 30),
@@ -780,7 +785,7 @@ fn printed_identical_nested_switch_cases_share_their_bodies() {
             for (offset, value) in [(10, 17), (20, 23), (30, 31)] {
                 ir.blocks.push(Block {
                     start: start + offset,
-                    stmts: vec![Stmt::ret(Expr::Const(
+                    stmts: vec![Stmt::ret(Expr::number(
                         value + u64::from(different && start == 50),
                     ))],
                 });
@@ -788,7 +793,7 @@ fn printed_identical_nested_switch_cases_share_their_bodies() {
         }
         ir.blocks.push(Block {
             start: 90,
-            stmts: vec![Stmt::ret(Expr::Const(41))],
+            stmts: vec![Stmt::ret(Expr::number(41))],
         });
         ir.blocks.retain(|block| !block.stmts.is_empty());
         let candidate = printed_candidate(
@@ -832,6 +837,7 @@ fn printed_nested_cases_preserve_call_arguments_and_effects() {
             stmts: vec![Stmt {
                 at: None,
                 kind: StmtKind::Switch {
+                    width: 64,
                     index: Expr::reg(7, 64),
                     cases: vec![(1, 10), (2, 40)],
                     default: Some(70),
@@ -842,19 +848,16 @@ fn printed_nested_cases_preserve_call_arguments_and_effects() {
         for start in [10, 40] {
             ir.blocks.push(Block {
                 start,
-                stmts: vec![Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond: Cond::Eq,
-                        lhs: Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::Const(4)),
-                        rhs: Expr::Const(0),
-                        target: start + 20,
-                    },
-                }],
+                stmts: vec![Stmt::brif(
+                    Cond::Eq,
+                    Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::number(4)),
+                    Expr::number(0),
+                    start + 20,
+                )],
             });
             ir.blocks.push(Block {
                 start: start + 10,
-                stmts: vec![Stmt::ret(Expr::Const(31))],
+                stmts: vec![Stmt::ret(Expr::number(31))],
             });
             ir.blocks.push(Block {
                 start: start + 20,
@@ -863,19 +866,21 @@ fn printed_nested_cases_preserve_call_arguments_and_effects() {
                         at: None,
                         kind: StmtKind::Call(Call {
                             target: Some(0x1000),
-                            args: Some(vec![Expr::Const(17 + u64::from(different && start == 40))]),
+                            args: Some(vec![Expr::number(
+                                17 + u64::from(different && start == 40),
+                            )]),
                             floats_named: true,
                             clobbers: Some(Default::default()),
                             ..Call::new(vlk::types::CallKind::Invoke, Convention::SysV)
                         }),
                     },
-                    Stmt::ret(Expr::Const(23)),
+                    Stmt::ret(Expr::number(23)),
                 ],
             });
         }
         ir.blocks.push(Block {
             start: 70,
-            stmts: vec![Stmt::ret(Expr::Const(41))],
+            stmts: vec![Stmt::ret(Expr::number(41))],
         });
         if exceptions {
             ir.landing_pads.push((70, vec![(10, 40)]));
@@ -944,15 +949,12 @@ fn printed_switch_ranges_preserve_cases_across_negative_one_and_zero() {
                 for (position, value) in [u64::MAX, 0, 1, 17].into_iter().enumerate() {
                     blocks.push(Block {
                         start: position as u64 * 0x10,
-                        stmts: vec![Stmt {
-                            at: None,
-                            kind: StmtKind::Brif {
-                                cond: Cond::Eq,
-                                lhs: Expr::reg(7, 64),
-                                rhs: Expr::Const(value),
-                                target: if value == 17 { 0x120 } else { 0x100 },
-                            },
-                        }],
+                        stmts: vec![Stmt::brif(
+                            Cond::Eq,
+                            Expr::reg(7, 64),
+                            Expr::number(value),
+                            if value == 17 { 0x120 } else { 0x100 },
+                        )],
                     });
                 }
             } else {
@@ -961,6 +963,7 @@ fn printed_switch_ranges_preserve_cases_across_negative_one_and_zero() {
                     stmts: vec![Stmt {
                         at: None,
                         kind: StmtKind::Switch {
+                            width: 64,
                             index: Expr::reg(7, 64),
                             cases: vec![(-1, 0x100), (0, 0x100), (1, 0x100), (17, 0x120)],
                             default: Some(0x40),
@@ -972,15 +975,15 @@ fn printed_switch_ranges_preserve_cases_across_negative_one_and_zero() {
             blocks.extend([
                 Block {
                     start: 0x40,
-                    stmts: vec![Stmt::ret(Expr::Const(99))],
+                    stmts: vec![Stmt::ret(Expr::number(99))],
                 },
                 Block {
                     start: 0x100,
-                    stmts: vec![Stmt::ret(Expr::Const(11))],
+                    stmts: vec![Stmt::ret(Expr::number(11))],
                 },
                 Block {
                     start: 0x120,
-                    stmts: vec![Stmt::ret(Expr::Const(12))],
+                    stmts: vec![Stmt::ret(Expr::number(12))],
                 },
             ]);
             let ir = sc_ir(
@@ -1077,8 +1080,8 @@ fn printed_sparse_equality_dispatch_preserves_cases_and_effects() {
         let body = |position: usize| Block {
             start: 0x100 + position as u64 * 0x20,
             stmts: vec![
-                sc_store(SC_COUNTER, Expr::Const(position as u64 + 11)),
-                Stmt::ret(Expr::Const(position as u64 + 11)),
+                sc_store(SC_COUNTER, Expr::number(position as u64 + 11)),
+                Stmt::ret(Expr::number(position as u64 + 11)),
             ],
         };
         let mut blocks = Vec::new();
@@ -1094,18 +1097,15 @@ fn printed_sparse_equality_dispatch_preserves_cases_and_effects() {
             if position == 0 && effect {
                 stmts.push(sc_store(
                     SC_RIGHT,
-                    Expr::bin(BinOp::Add, sc_load(SC_RIGHT), Expr::Const(1)),
+                    Expr::bin(BinOp::Add, sc_load(SC_RIGHT), Expr::number(1)),
                 ));
             }
-            stmts.push(Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: if inverse { Cond::Ne } else { Cond::Eq },
-                    lhs: Expr::reg(7, width),
-                    rhs: Expr::Const(*value),
-                    target: if inverse { next } else { body(position).start },
-                },
-            });
+            stmts.push(Stmt::brif(
+                if inverse { Cond::Ne } else { Cond::Eq },
+                Expr::reg(7, width),
+                Expr::number(*value),
+                if inverse { next } else { body(position).start },
+            ));
             blocks.push(Block {
                 start: position as u64 * 0x20,
                 stmts,
@@ -1119,8 +1119,8 @@ fn printed_sparse_equality_dispatch_preserves_cases_and_effects() {
         blocks.push(Block {
             start: 0x80,
             stmts: vec![
-                sc_store(SC_COUNTER, Expr::Const(99)),
-                Stmt::ret(Expr::Const(99)),
+                sc_store(SC_COUNTER, Expr::number(99)),
+                Stmt::ret(Expr::number(99)),
             ],
         });
         blocks.extend(later);

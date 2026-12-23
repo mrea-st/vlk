@@ -22,7 +22,7 @@ use vlk_ir::ir::{
 use vlk_types::types::{CallKind, Convention, Precision};
 
 /// The high half of a float register that holds a single.
-const BOXED: u64 = 0xffff_ffff_0000_0000;
+pub(super) const BOXED: u64 = 0xffff_ffff_0000_0000;
 
 /// An instruction, and for a `jalr` right after the `auipc` or `lui` that
 /// sets its register, the address the two go to.
@@ -60,14 +60,14 @@ fn destination(xlen: Xlen, pc: u64, offset: i64) -> u64 {
 /// written keeps the low 32 bits of the result.
 fn narrow_alu(op: Alu, a: Expr, b: Expr) -> Expr {
     let count = match b {
-        Expr::Const(count) => Expr::constant(count & 31),
-        ref b => Expr::bin(BinOp::And, b.clone(), Expr::constant(31)),
+        Expr::Const(count, _) => Expr::number(count & 31),
+        ref b => Expr::bin(BinOp::And, b.clone(), Expr::number(31)),
     };
     let extend = |value: Expr| Expr::SignExtend {
         value: Box::new(value),
         width: 4,
     };
-    let high = |product: Expr| Expr::bin(BinOp::Shr, product, Expr::constant(32));
+    let high = |product: Expr| Expr::bin(BinOp::Shr, product, Expr::number(32));
     match op {
         Alu::Add => Expr::bin(BinOp::Add, a, b),
         Alu::Sub => Expr::bin(BinOp::Sub, a, b),
@@ -91,13 +91,7 @@ fn narrow_alu(op: Alu, a: Expr, b: Expr) -> Expr {
 }
 
 fn choose(test: Expr, then: Expr, els: Expr) -> Expr {
-    Expr::Select {
-        cond: Cond::Ne,
-        lhs: Box::new(test),
-        rhs: Box::new(Expr::constant(0)),
-        then: Box::new(then),
-        els: Box::new(els),
-    }
+    Expr::choice(Cond::Ne, test, Expr::number(0), then, els)
 }
 
 /// The smaller or the larger of two floats as the processor picks it: a
@@ -112,7 +106,7 @@ fn float_extreme(p: Precision, larger: bool, a: Expr, b: Expr) -> Expr {
     };
     let less =
         |x: &Expr, y: &Expr| Expr::apply(Operation::FloatLess(p), vec![x.clone(), y.clone()]);
-    let canonical = Expr::constant(match p {
+    let canonical = Expr::number(match p {
         Precision::Single => 0x7fc0_0000,
         Precision::Double => 0x7ff8_0000_0000_0000,
     });
@@ -145,8 +139,8 @@ fn float_class(p: Precision, value: Expr) -> Expr {
     let field = |shift: u64, mask: u64| {
         Expr::bin(
             BinOp::And,
-            Expr::bin(BinOp::Shr, value.clone(), Expr::constant(shift)),
-            Expr::constant(mask),
+            Expr::bin(BinOp::Shr, value.clone(), Expr::number(shift)),
+            Expr::number(mask),
         )
     };
     let sign = field(
@@ -156,14 +150,13 @@ fn float_class(p: Precision, value: Expr) -> Expr {
     let exponent = field(fraction_bits, exponent_ones);
     let fraction = field(0, (1 << fraction_bits) - 1);
     let quiet = field(fraction_bits - 1, 1);
-    let is = |field: &Expr, constant: u64| {
-        Expr::truth(Cond::Eq, field.clone(), Expr::constant(constant))
-    };
+    let is =
+        |field: &Expr, constant: u64| Expr::truth(Cond::Eq, field.clone(), Expr::number(constant));
     let signed = |negative: u64, positive: u64| {
         choose(
             sign.clone(),
-            Expr::constant(1 << negative),
-            Expr::constant(1 << positive),
+            Expr::number(1 << negative),
+            Expr::number(1 << positive),
         )
     };
     choose(
@@ -171,7 +164,7 @@ fn float_class(p: Precision, value: Expr) -> Expr {
         choose(
             is(&fraction, 0),
             signed(0, 7),
-            choose(quiet, Expr::constant(1 << 9), Expr::constant(1 << 8)),
+            choose(quiet, Expr::number(1 << 9), Expr::number(1 << 8)),
         ),
         choose(
             is(&exponent, 0),
@@ -222,8 +215,8 @@ impl<'a> Lifter<'a> {
     /// A register's value; on RV32 32 bits, but the whole of sp and s0.
     fn read(&self, register: u8) -> Expr {
         match slot(register) {
-            None => Expr::constant(0),
-            Some(GP) if let Some(address) = self.image.global_pointer => Expr::constant(address),
+            None => Expr::number(0),
+            Some(GP) if let Some(address) = self.image.global_pointer => Expr::number(address),
             Some(index) => registers::read(self.image.isa, index),
         }
     }
@@ -260,7 +253,7 @@ impl<'a> Lifter<'a> {
             {
                 low(offset_by(self.read(base), offset))
             }
-            _ => Expr::bin(BinOp::Add, self.read(base), Expr::constant(offset as u64)),
+            _ => Expr::bin(BinOp::Add, self.read(base), Expr::number(offset as u64)),
         }
     }
 
@@ -280,7 +273,7 @@ impl<'a> Lifter<'a> {
     fn write_float(&mut self, register: u8, precision: Precision, value: Expr) {
         let value = match precision {
             Precision::Double => value,
-            Precision::Single => Expr::bin(BinOp::Or, value, Expr::constant(BOXED)),
+            Precision::Single => Expr::bin(BinOp::Or, value, Expr::number(BOXED)),
         };
         self.out.stmts.push(Stmt::assign(
             RegRef {
@@ -314,7 +307,7 @@ impl<'a> Lifter<'a> {
 
     fn alu(&self, op: Alu, word: bool, a: Expr, b: Expr) -> Expr {
         if word {
-            let count = || Expr::bin(BinOp::And, b.clone(), Expr::constant(31));
+            let count = || Expr::bin(BinOp::And, b.clone(), Expr::number(31));
             let narrow = |op, a: Expr, b: Expr| sign_extend_word(Expr::bin(op, a, b));
             return match op {
                 Alu::Add => narrow(BinOp::Add, a, b),
@@ -358,7 +351,7 @@ impl<'a> Lifter<'a> {
             Alu::MultiplyHighSignedUnsigned => Expr::bin(
                 BinOp::Sub,
                 Expr::bin(BinOp::MulHigh, a.clone(), b.clone()),
-                Expr::bin(BinOp::And, Expr::bin(BinOp::Sar, a, Expr::constant(63)), b),
+                Expr::bin(BinOp::And, Expr::bin(BinOp::Sar, a, Expr::number(63)), b),
             ),
             Alu::Divide => Expr::bin(BinOp::DivS, a, b),
             Alu::DivideUnsigned => Expr::bin(BinOp::DivU, a, b),
@@ -368,7 +361,7 @@ impl<'a> Lifter<'a> {
     }
 
     fn link(&mut self, register: u8, next: u64) {
-        self.write(register, Expr::constant(next));
+        self.write(register, Expr::number(next));
     }
 
     fn call(&mut self, target: Option<u64>, through: Option<Expr>) {
@@ -426,11 +419,11 @@ impl<'a> Lifter<'a> {
             Op::FloatBinary { op, precision: p } => {
                 let p = precision(p);
                 let (a, b) = (Self::read_float(rs1, p), Self::read_float(rs2, p));
-                let sign = Expr::constant(match p {
+                let sign = Expr::number(match p {
                     Precision::Single => 0x8000_0000,
                     Precision::Double => 0x8000_0000_0000_0000,
                 });
-                let magnitude = Expr::constant(match p {
+                let magnitude = Expr::number(match p {
                     Precision::Single => 0x7fff_ffff,
                     Precision::Double => 0x7fff_ffff_ffff_ffff,
                 });
@@ -831,7 +824,7 @@ impl<'a> Lifter<'a> {
         let inputs = if reads_only {
             Vec::new()
         } else if immediate {
-            vec![Expr::constant(u64::from(rs1))]
+            vec![Expr::number(u64::from(rs1))]
         } else {
             vec![self.operand(rs1)]
         };
@@ -869,11 +862,11 @@ impl<'a> Lifter<'a> {
         } = *instruction;
         match op {
             Op::Lui => {
-                self.write(rd, Expr::constant(imm as u64));
+                self.write(rd, Expr::number(imm as u64));
             }
             Op::Auipc => {
                 let value = self.destination(pc, imm);
-                self.write(rd, Expr::constant(value));
+                self.write(rd, Expr::number(value));
             }
             Op::Jal | Op::Jalr => return self.jump(step, pc),
             Op::Branch(branch) => {
@@ -885,15 +878,12 @@ impl<'a> Lifter<'a> {
                     Branch::LessUnsigned => Cond::Cc,
                     Branch::GreaterEqualUnsigned => Cond::Cs,
                 };
-                self.out.stmts.push(Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond,
-                        lhs: self.operand(rs1),
-                        rhs: self.operand(rs2),
-                        target: self.destination(pc, imm),
-                    },
-                });
+                self.out.stmts.push(Stmt::brif(
+                    cond,
+                    self.operand(rs1),
+                    self.operand(rs2),
+                    self.destination(pc, imm),
+                ));
                 return true;
             }
             Op::Load { width, signed } => {
@@ -918,13 +908,13 @@ impl<'a> Lifter<'a> {
             }
             Op::Immediate { op, .. } if self.narrow() => {
                 let value = match op {
-                    Alu::Add if rs1 == 0 => Expr::constant(imm as u64 & WORD),
+                    Alu::Add if rs1 == 0 => Expr::number(imm as u64 & WORD),
                     Alu::Add if matches!(slot(rs1), Some(SP | S0)) => {
-                        Expr::bin(BinOp::Add, self.read(rs1), Expr::constant(imm as u64))
+                        Expr::bin(BinOp::Add, self.read(rs1), Expr::number(imm as u64))
                     }
                     Alu::Add if imm == 0 => self.read(rs1),
                     Alu::Add => offset_by(self.read(rs1), imm),
-                    _ => narrow_alu(op, self.operand(rs1), Expr::constant(imm as u64 & WORD)),
+                    _ => narrow_alu(op, self.operand(rs1), Expr::number(imm as u64 & WORD)),
                 };
                 self.write(rd, value);
             }
@@ -939,7 +929,7 @@ impl<'a> Lifter<'a> {
                 let value = if word && op == Alu::Add && imm == 0 {
                     sign_extend_word(self.read(rs1))
                 } else {
-                    self.alu(op, word, self.read(rs1), Expr::constant(imm as u64))
+                    self.alu(op, word, self.read(rs1), Expr::number(imm as u64))
                 };
                 self.write(rd, value);
             }

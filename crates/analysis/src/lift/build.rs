@@ -7,8 +7,9 @@ use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 
 use super::carry::{self, Carried, Exit, drop_unread_compare_operands, finish_block};
+use super::execution::{self, Mode};
 use super::machine::{Decoded, Machine};
-use super::{Summaries, arm32, calls, constants, execution, exits};
+use super::{Summaries, arm32, calls, constants, exits};
 
 /// Fills in what an instruction's statements leave open: the registers an unsupported
 /// instruction may write, and unknown flags where the lifter did not say.
@@ -65,40 +66,40 @@ fn end<M: Machine>(
     finish_block(exit, isa, start, stmts, carried, exits)
 }
 
+/// What a function is lifted for, and with what knowledge of the rest of the program.
+#[derive(Clone, Copy)]
+pub(super) struct Request<'a> {
+    pub(super) program: &'a Program,
+    pub(super) summaries: Summaries<'a>,
+    /// Block starts the branches alone do not show.
+    pub(super) extra_targets: &'a FxHashSet<u64>,
+    pub(super) mode: Mode,
+}
+
 pub(super) type Decoder<'a, I> = &'a dyn Fn(&[u8], u64) -> (Vec<Decoded<I>>, Option<String>);
 
 /// The function's blocks, lifted again with the code its branches out
 /// continue in, which is no tail call, until no more such code turns up.
 pub(super) fn lift_continuing<M: Machine>(
-    program: &Program,
-    summaries: Summaries<'_>,
+    request: Request<'_>,
     machine: impl Fn() -> M,
     addr: u64,
     bytes: &[u8],
     decode: Decoder<'_, M::Instruction>,
-    extra_targets: &FxHashSet<u64>,
 ) -> Result<Vec<Block>, LiftError> {
-    let image = program.image();
+    let image = request.program.image();
     let mut pulled = exits::ContinuedCode::new();
     loop {
         let (decoded, stop) =
             decode_with_fragments(image, &machine(), addr, bytes, decode, &pulled);
-        let (mut blocks, more) = match build_carrying(
-            program,
-            summaries,
-            &machine,
-            addr,
-            &decoded,
-            stop,
-            extra_targets,
-        ) {
-            Ok(result) => result,
-            Err(error) => return Err(error),
-        };
+        let (mut blocks, more) = build_carrying(request, &machine, addr, &decoded, stop)?;
         let known = pulled.len();
         pulled.extend(more);
         if pulled.len() == known {
-            machine().finish(&mut blocks);
+            match request.mode {
+                Mode::Analysis => machine().finish(&mut blocks),
+                Mode::Execution => execution::drop_unknown_results(&mut blocks),
+            }
             return Ok(blocks);
         }
     }
@@ -145,28 +146,19 @@ fn decode_with_fragments<M: Machine>(
 /// hold, then again with what is found until the flags the blocks leave are those the
 /// blocks after them began with.
 fn build_carrying<M: Machine>(
-    program: &Program,
-    summaries: Summaries<'_>,
+    request: Request<'_>,
     machine: impl Fn() -> M,
     start: u64,
     decoded: &[Decoded<M::Instruction>],
     stop: Option<String>,
-    extra_targets: &FxHashSet<u64>,
 ) -> Result<(Vec<Block>, exits::ContinuedCode), LiftError> {
-    let image = program.image();
+    let image = request.program.image();
+    let extra_targets = request.extra_targets;
     let mut carried = Carried::default();
     let mut first = true;
     loop {
-        let (blocks, exits, pulled) = build(
-            program,
-            summaries,
-            machine(),
-            start,
-            decoded,
-            stop.clone(),
-            extra_targets,
-            &carried,
-        )?;
+        let (blocks, exits, pulled) =
+            build(request, machine(), start, decoded, stop.clone(), &carried)?;
         let mut next = carry::flags(image.isa, &blocks, &exits, extra_targets, &carried);
         if first {
             // Constants matter to a second lift only where a call through a
@@ -198,20 +190,20 @@ fn build_carrying<M: Machine>(
 
 type BuiltBlocks = (Vec<Block>, FxHashMap<u64, Exit>, exits::ContinuedCode);
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Block construction needs the decoded instructions, branch targets, and incoming machine state together."
-)]
 fn build<M: Machine>(
-    program: &Program,
-    summaries: Summaries<'_>,
+    request: Request<'_>,
     mut machine: M,
     start: u64,
     decoded: &[Decoded<M::Instruction>],
     stop: Option<String>,
-    extra_targets: &FxHashSet<u64>,
     carried: &Carried,
 ) -> Result<BuiltBlocks, LiftError> {
+    let Request {
+        program,
+        summaries,
+        extra_targets,
+        mode,
+    } = request;
     let image = program.image();
     let mut exits = FxHashMap::default();
     let mut ends = FxHashMap::default();
@@ -281,6 +273,9 @@ fn build<M: Machine>(
         }
         let from = machine.out().stmts.len();
         machine.out().flags.written = false;
+        if mode == Mode::Execution {
+            machine.out().stmts.push(execution::marker(d.pc));
+        }
         let mut ended = machine.step(&d.instruction, d.pc);
         let origin = machine.origin(&d.instruction, d.pc);
         finish_instruction(&mut machine, &d.instruction, from);
@@ -309,6 +304,9 @@ fn build<M: Machine>(
                 &mut exits,
             ));
             for (mut extra, exit) in machine.take_extra_blocks() {
+                if mode == Mode::Execution {
+                    extra.stmts.insert(0, execution::marker(d.pc));
+                }
                 calls.enter(extra.start, carried.constants.get(&extra.start));
                 calls.settle(program, summaries, &mut extra.stmts, 0);
                 blocks.push(finish_block(
@@ -376,7 +374,12 @@ fn build<M: Machine>(
     );
     if image.isa == Isa::I386 {
         // What a pointer's type says of a call is not known here.
-        let named = |target: Option<u64>| Some(usize::from(summaries(target?).further_from));
+        let named = |target: Option<u64>| {
+            let target = target?;
+            let convention = super::convention_of(program, target);
+            let taken = summaries(target).arguments;
+            Some(taken.map_or(0, |arguments| arguments.counted(convention)))
+        };
         let own = super::convention_of(program, start);
         let size = image
             .functions

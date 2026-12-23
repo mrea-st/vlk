@@ -15,7 +15,7 @@ fn spilled_pointer_evidence_requires_the_native_width() {
                 kind: StmtKind::Call(Call {
                     target: Some(0x1000),
                     args: Some(vec![Expr::Load {
-                        addr: Box::new(Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::Const(8))),
+                        addr: Box::new(Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(8))),
                         width: 8,
                         signed: false,
                     }]),
@@ -41,7 +41,7 @@ fn pointer_parameters_retype_spilled_words_without_integer_uses() {
     for integer_use in [false, true] {
         let isa = Isa::X86_64;
         let sp = vlk_arch::arch::stack_pointer(isa);
-        let slot = Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::Const(8));
+        let slot = Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(8));
         let mut stmts = vec![
             Stmt::store(slot.clone(), Expr::reg(7, 64), 8),
             Stmt {
@@ -54,7 +54,7 @@ fn pointer_parameters_retype_spilled_words_without_integer_uses() {
                             width: 8,
                             signed: false,
                         },
-                        Expr::Const(7),
+                        Expr::number(7),
                     ]),
                     clobbers: Some(Default::default()),
                     ..Call::new(vlk_types::types::CallKind::Invoke, Convention::GoAmd64)
@@ -97,7 +97,7 @@ fn a_slot_copied_to_a_signed_one_is_signed() {
         Expr::bin(
             BinOp::Add,
             Expr::reg(vlk_arch::arch::stack_pointer(Isa::AArch64), 64),
-            Expr::Const(offset as u64),
+            Expr::number(offset as u64),
         )
     };
     let load = |offset| Expr::Load {
@@ -115,9 +115,9 @@ fn a_slot_copied_to_a_signed_one_is_signed() {
     };
     let signs = |last: Expr| {
         let stmts = vec![
-            store(-8, Expr::Const(0xffff_ffc8)),
-            store(-12, Expr::Const(0xffff_ff80)),
-            store(-16, Expr::Const(0x8000_0000)),
+            store(-8, Expr::number(0xffff_ffc8)),
+            store(-12, Expr::number(0xffff_ff80)),
+            store(-16, Expr::number(0x8000_0000)),
             Stmt::assign(
                 RegRef {
                     index: VARIABLE_BASE,
@@ -128,7 +128,10 @@ fn a_slot_copied_to_a_signed_one_is_signed() {
             store(-20, Expr::reg(VARIABLE_BASE, 32)),
             Stmt {
                 at: None,
-                kind: StmtKind::Ret { value: last },
+                kind: StmtKind::Ret {
+                    released: None,
+                    value: last,
+                },
             },
         ];
         let ir = FunctionIr::single_block(Isa::AArch64, stmts);
@@ -146,12 +149,14 @@ fn a_slot_copied_to_a_signed_one_is_signed() {
     let read = signs(Expr::bin(BinOp::Add, load(-12), load(-20)));
     assert_eq!(read.get(&-12), None, "read without a sign");
     assert_eq!(read.get(&-8), None, "copied to a slot of no known sign");
-    let below = |offset| Expr::Select {
-        cond: Cond::Cc,
-        lhs: Box::new(load(offset)),
-        rhs: Box::new(Expr::Const(0xffff_fff0)),
-        then: Box::new(extended(-20)),
-        els: Box::new(Expr::Const(0)),
+    let below = |offset| {
+        Expr::choice(
+            Cond::Cc,
+            load(offset),
+            Expr::number(0xffff_fff0),
+            extended(-20),
+            Expr::number(0),
+        )
     };
     for slot in [-8, -12] {
         let compared = signs(below(slot));

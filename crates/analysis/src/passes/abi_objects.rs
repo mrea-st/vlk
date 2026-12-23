@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use super::stack_origins::{address, contains_origin};
+use vlk_ir::ir::memory::address;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 use vlk_types::types::Extension;
 
@@ -12,6 +12,8 @@ use vlk_types::types::Extension;
 pub enum Source {
     Register(u16),
     Stack(i64),
+    /// The address is in the stack slot there.
+    StackAddress(i64),
 }
 
 pub struct Object {
@@ -165,6 +167,16 @@ fn prepare_inner(ir: &mut FunctionIr, objects: &[Object]) -> Option<Vec<Binding>
         {
             return None;
         }
+        if let Source::StackAddress(slot) = object.source {
+            let start = Origin::Object {
+                index,
+                offset: 0,
+                wrap: None,
+            };
+            if entry.slots.insert(slot, start).is_some() {
+                return None;
+            }
+        }
         if let Source::Stack(offset) = object.source {
             let Some(end) = offset.checked_add(object.size as i64) else {
                 return None;
@@ -173,7 +185,7 @@ fn prepare_inner(ir: &mut FunctionIr, objects: &[Object]) -> Option<Vec<Binding>
                 Source::Stack(start) => {
                     start < end && offset < start.saturating_add(other.size as i64)
                 }
-                Source::Register(_) => false,
+                Source::Register(_) | Source::StackAddress(_) => false,
             }) {
                 return None;
             }
@@ -229,6 +241,11 @@ fn prepare_inner(ir: &mut FunctionIr, objects: &[Object]) -> Option<Vec<Binding>
             match object.source {
                 Source::Register(register) => Expr::reg(register, pointer),
                 Source::Stack(offset) => address(sp, offset),
+                Source::StackAddress(slot) => Expr::Load {
+                    addr: Box::new(address(sp, slot)),
+                    width: pointer / 8,
+                    signed: false,
+                },
             },
         )
     });
@@ -249,8 +266,8 @@ fn narrow_loads(ir: &mut FunctionIr, objects: &[Object], entries: &[Option<State
             && let Some(&(_, start, size, extended)) = words.iter().find(|word| word.0 == at)
         {
             if start != at {
-                let below = std::mem::replace(addr.as_mut(), Expr::Const(0));
-                **addr = Expr::bin(BinOp::Add, below, Expr::Const((start - at) as u64));
+                let below = std::mem::replace(addr.as_mut(), Expr::number(0));
+                **addr = Expr::bin(BinOp::Add, below, Expr::number((start - at) as u64));
             }
             *width = size;
             *signed = extended;
@@ -389,7 +406,7 @@ fn transfer(stmt: &Stmt, state: &mut State) {
             origin(value, state)
         } else if state.narrow && dest.width == 32 {
             origin(value, state).map(Origin::truncated)
-        } else if contains_origin(value, state) {
+        } else if vlk_ir::ir::visit::reads_any(value, |register| state.contains_key(&register)) {
             Some(Origin::Unknown)
         } else {
             None
@@ -416,15 +433,17 @@ fn origin(expr: &Expr, state: &State) -> Option<Origin> {
             op: BinOp::And,
             lhs,
             rhs,
-        } if state.narrow && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => {
+            ..
+        } if state.narrow && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) => {
             origin(lhs, state).map(Origin::truncated)
         }
         Expr::Bin {
             op: BinOp::Add,
             lhs,
             rhs,
+            ..
         } => match (lhs.as_ref(), rhs.as_ref()) {
-            (value, Expr::Const(offset)) | (Expr::Const(offset), value) => {
+            (value, Expr::Const(offset, _)) | (Expr::Const(offset, _), value) => {
                 let Some(base_origin) = origin(value, state) else {
                     return None;
                 };
@@ -436,8 +455,9 @@ fn origin(expr: &Expr, state: &State) -> Option<Origin> {
             op: BinOp::Sub,
             lhs,
             rhs,
+            ..
         } => match rhs.as_ref() {
-            Expr::Const(offset) => {
+            Expr::Const(offset, _) => {
                 let Some(left_origin) = origin(lhs, state) else {
                     return None;
                 };
@@ -630,11 +650,11 @@ fn rewrite_address(
                 let cut = Expr::bin(
                     BinOp::And,
                     address(register, wrap),
-                    Expr::Const(0xffff_ffff),
+                    Expr::number(0xffff_ffff),
                 );
                 match offset - wrap {
                     0 => cut,
-                    rest => Expr::bin(BinOp::Add, cut, Expr::Const(rest as u64)),
+                    rest => Expr::bin(BinOp::Add, cut, Expr::number(rest as u64)),
                 }
             }
             _ => address(register, offset),

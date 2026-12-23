@@ -15,15 +15,12 @@ fn graph(blocks: &[(u64, Option<Stmt>)]) -> Cfg {
 }
 
 fn branch(target: u64) -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: crate::ir::Cond::Eq,
-            lhs: Expr::reg(0, 64),
-            rhs: Expr::Const(0),
-            target,
-        },
-    }
+    Stmt::brif(
+        crate::ir::Cond::Eq,
+        Expr::reg(0, 64),
+        Expr::number(0),
+        target,
+    )
 }
 
 #[test]
@@ -90,21 +87,14 @@ fn edges_keep_their_order_and_unknown_ones_are_told_apart() {
     let table = |open| Stmt {
         at: None,
         kind: StmtKind::Switch {
+            width: 64,
             index: Expr::reg(0, 64),
             cases: vec![(0, 16), (1, 8), (2, 16)],
             default: Some(8),
             open,
         },
     };
-    let outside = Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: crate::ir::Cond::Eq,
-            lhs: Expr::reg(0, 64),
-            rhs: Expr::Const(0),
-            target: 99,
-        },
-    };
+    let outside = Stmt::brif(crate::ir::Cond::Eq, Expr::reg(0, 64), Expr::number(0), 99);
     let indirect = Stmt::jump(Expr::reg(0, 64));
     for (last, successors, leaves) in [
         (table(false), vec![2, 1, 2, 1], false),
@@ -125,14 +115,13 @@ fn edges_keep_their_order_and_unknown_ones_are_told_apart() {
 
 #[test]
 fn a_branch_before_the_end_of_its_block_leads_where_no_edge_does() {
-    let branch = |target| Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: crate::ir::Cond::Eq,
-            lhs: Expr::reg(0, 64),
-            rhs: Expr::Const(0),
+    let branch = |target| {
+        Stmt::brif(
+            crate::ir::Cond::Eq,
+            Expr::reg(0, 64),
+            Expr::number(0),
             target,
-        },
+        )
     };
     for target in [0, 99] {
         let blocks = [Block {
@@ -233,13 +222,13 @@ fn opaque_protected_blocks_keep_the_exception_edge() {
         },
         Block {
             start: 8,
-            stmts: vec![Stmt::ret(Expr::Const(0))],
+            stmts: vec![Stmt::ret(Expr::number(0))],
         },
     ];
     assert_eq!(Cfg::new(&blocks, &[(8, vec![(0, 8)])]).landing_pads(0), [1]);
     let known = [Block {
         start: 0,
-        stmts: vec![Stmt::store(Expr::Const(0), Expr::Const(0), 8)],
+        stmts: vec![Stmt::store(Expr::number(0), Expr::number(0), 8)],
     }];
     let cfg = Cfg::new(&known, &[(8, vec![(0, 8)])]);
     assert!(cfg.landing_pads(0).is_empty() && !cfg.leaves(0));
@@ -260,7 +249,7 @@ fn a_repeated_start_names_its_first_block() {
 }
 
 fn ret() -> Stmt {
-    Stmt::ret(Expr::Const(0))
+    Stmt::ret(Expr::number(0))
 }
 
 fn jump(target: u64) -> Stmt {
@@ -359,15 +348,7 @@ fn live_registers_flow_back_through_writes_calls_and_opaque_blocks() {
             stmts: vec![
                 assign(temp, Expr::reg(2, 64)),
                 assign(1, Expr::reg(temp, 64)),
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond: crate::ir::Cond::Eq,
-                        lhs: Expr::reg(3, 64),
-                        rhs: Expr::Const(0),
-                        target: 16,
-                    },
-                },
+                Stmt::brif(crate::ir::Cond::Eq, Expr::reg(3, 64), Expr::number(0), 16),
             ],
         },
         Block {
@@ -388,7 +369,11 @@ fn live_registers_flow_back_through_writes_calls_and_opaque_blocks() {
             stmts: vec![call(), ret()],
         },
     ];
-    let (live, leaving) = super::live_in_and_out(&ir);
+    let live = super::live_in(&ir);
+    let liveness = super::Liveness::of(&ir);
+    let leaving: Vec<FxHashSet<u16>> = (0..ir.blocks.len())
+        .map(|block| liveness.at_end(block).registers().collect())
+        .collect();
     let everything: FxHashSet<u16> = super::liveness::Registers::of(&ir)
         .ascending
         .into_iter()
@@ -402,8 +387,6 @@ fn live_registers_flow_back_through_writes_calls_and_opaque_blocks() {
     assert_eq!(leaving[0], &live[1] | &live[2]);
     assert_eq!(leaving[1], everything);
     assert!(leaving[2].is_empty());
-    assert_eq!(super::live_in(&ir), live);
-    assert_eq!(super::live_out(&ir), leaving);
 }
 
 #[test]
@@ -414,7 +397,7 @@ fn a_landing_pad_reads_what_the_call_found() {
                 index: 19,
                 width: 64,
             },
-            Expr::Const(value),
+            Expr::number(value),
         )
     };
     let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
@@ -439,6 +422,8 @@ fn a_landing_pad_reads_what_the_call_found() {
         before.push(live.contains(19));
     }
     assert_eq!(before, [false, false, true, false]);
+    let read = |from| liveness.read_after(0, &ir.blocks[0].stmts, from, 19);
+    assert_eq!([0, 1, 2, 3].map(read), [false, true, false, false]);
 }
 
 #[test]
@@ -450,7 +435,7 @@ fn an_open_graph_leads_from_a_jump_to_anywhere_to_every_block() {
         },
         Block {
             start: 8,
-            stmts: vec![Stmt::ret(Expr::Const(0))],
+            stmts: vec![Stmt::ret(Expr::number(0))],
         },
         Block {
             start: 16,
@@ -465,7 +450,7 @@ fn an_open_graph_leads_from_a_jump_to_anywhere_to_every_block() {
     let call = Stmt::unsupported("may unwind").with_origin(Some(0));
     let blocks = [Block {
         start: 0,
-        stmts: vec![call, Stmt::ret(Expr::Const(0))],
+        stmts: vec![call, Stmt::ret(Expr::number(0))],
     }];
     let cfg = Cfg::open(&blocks, &[(0x100, vec![(0, 4)])]);
     assert_eq!(

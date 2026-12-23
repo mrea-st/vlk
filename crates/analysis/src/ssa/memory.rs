@@ -4,8 +4,9 @@
 use rustc_hash::FxHashMap;
 
 use super::Ssa;
+use vlk_ir::ir::memory::{MayWrite, may_write};
 use vlk_ir::ir::semantics::{mask, sign_extend};
-use vlk_ir::ir::{BinOp, Block, Expr, Stmt, StmtKind, VALUE_BASE};
+use vlk_ir::ir::{BinOp, Block, Expr, Stmt, StmtKind, VALUE_BASE, cfg};
 
 /// A sum of values, each times a factor, and a constant, modulo the size of the address
 /// space.
@@ -128,7 +129,7 @@ impl Sums {
                 .map(|sum| Sum::default().plus(&sum, factor, self.bits)))
         };
         match expr {
-            Expr::Const(value) => Ok(Some(Sum {
+            Expr::Const(value, _) => Ok(Some(Sum {
                 terms: Vec::new(),
                 constant: value & mask(self.bits),
             })),
@@ -139,6 +140,7 @@ impl Sums {
                 op: op @ (BinOp::Add | BinOp::Sub),
                 lhs,
                 rhs,
+                ..
             } => {
                 let (Some(lhs), Some(rhs)) = (self.sum(lhs)?, self.sum(rhs)?) else {
                     return Ok(None);
@@ -146,10 +148,10 @@ impl Sums {
                 let factor = if *op == BinOp::Add { 1 } else { u64::MAX };
                 Ok(Some(lhs.plus(&rhs, factor, self.bits)))
             }
-            Expr::Bin { op, lhs, rhs } => match (op, rhs.as_ref()) {
-                (BinOp::Mul, Expr::Const(factor)) => scaled(lhs, *factor),
-                (BinOp::Shl, Expr::Const(by)) if *by < 64 => scaled(lhs, 1 << by),
-                (BinOp::And, Expr::Const(kept)) if kept & mask(self.bits) == mask(self.bits) => {
+            Expr::Bin { op, lhs, rhs, .. } => match (op, rhs.as_ref()) {
+                (BinOp::Mul, Expr::Const(factor, _)) => scaled(lhs, *factor),
+                (BinOp::Shl, Expr::Const(by, _)) if *by < 64 => scaled(lhs, 1 << by),
+                (BinOp::And, Expr::Const(kept, _)) if kept & mask(self.bits) == mask(self.bits) => {
                     self.sum(lhs)
                 }
                 _ => Ok(None),
@@ -254,15 +256,13 @@ impl Memory {
     }
 
     fn solve(&mut self, ssa: &Ssa, blocks: &[Block]) -> Vec<Option<Held>> {
-        vlk_ir::ir::cfg::forward_meet(
-            blocks,
-            &ssa.cfg.successors,
-            [(0, Held::default())],
-            |block, position, stmt, held| {
-                let mut stmt = stmt.clone();
-                self.step(&mut stmt, block, position, held);
+        let mut analysis = cfg::analysis(
+            |held: &mut Held, at: cfg::Place, stmt| {
+                self.step(&mut stmt.clone(), at.block, at.position, held);
             },
-        )
+            cfg::agree,
+        );
+        cfg::forward(&mut analysis, blocks, &ssa.cfg, [(0, Held::default())])
     }
 
     fn replace(&mut self, ssa: &mut Ssa, original: &[Block]) {
@@ -315,10 +315,14 @@ impl Memory {
                     constant,
                 });
             }
-            StmtKind::Call(_) | StmtKind::Machine { .. } | StmtKind::Unsupported { .. } => {
-                held.clear()
-            }
-            _ => {}
+            _ => match may_write(stmt) {
+                MayWrite::Bytes(addr, width) => {
+                    let place = self.place(addr, width, &mut site);
+                    held.retain(|other, _| self.apart(*other, place));
+                }
+                MayWrite::Anything => held.clear(),
+                MayWrite::Nothing => {}
+            },
         }
         None
     }
@@ -358,7 +362,9 @@ impl Memory {
             }
         };
         *expr = match value {
-            Expr::Const(value) if signed => Expr::Const(sign_extend(value, u32::from(bits)) as u64),
+            Expr::Const(value, _) if signed => {
+                Expr::number(sign_extend(value, u32::from(bits)) as u64)
+            }
             value if signed && bits < 64 => Expr::SignExtend {
                 value: Box::new(value),
                 width,
@@ -493,13 +499,14 @@ impl Memory {
 fn low(value: &Expr, width: u8) -> Option<Expr> {
     let bits = u32::from(width) * 8;
     match value {
-        Expr::Const(value) => Some(Expr::Const(value & mask(bits.min(64)))),
+        Expr::Const(value, _) => Some(Expr::number(value & mask(bits.min(64)))),
         Expr::Reg { index, width } => Some(Expr::reg(*index, (*width).min(bits.min(64) as u8))),
         Expr::Bin {
             op: BinOp::And,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(kept) if bits <= 64 && kept & mask(bits) == mask(bits)) => {
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(kept, _) if bits <= 64 && kept & mask(bits) == mask(bits)) => {
             low(lhs, width)
         }
         _ => None,

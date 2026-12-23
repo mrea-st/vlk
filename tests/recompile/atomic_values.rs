@@ -8,7 +8,7 @@ fn atomic_add(ordering: Ordering) -> Stmt {
             width: 8,
             ordering,
         },
-        vec![Expr::reg(7, 64), Expr::Const(1)],
+        vec![Expr::reg(7, 64), Expr::number(1)],
         vec![RegRef {
             index: VARIABLE_BASE + 1,
             width: 64,
@@ -49,7 +49,7 @@ fn printed_private_values_cross_atomics_without_moving_shared_loads() {
     .enumerate()
     {
         let sp = vlk::arch::stack_pointer(Isa::X86_64);
-        let slot = Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const((-8i64) as u64));
+        let slot = Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number((-8i64) as u64));
         let load = |addr: Expr| Expr::Load {
             addr: Box::new(addr),
             width: 8,
@@ -121,7 +121,7 @@ fn printed_private_values_cross_atomics_without_moving_shared_loads() {
                         index: VARIABLE_BASE,
                         width: 64,
                     },
-                    load(Expr::Const(0x3000_0000_0000)),
+                    load(Expr::number(0x3000_0000_0000)),
                 ),
                 atomic_add(ordering),
                 Stmt::ret(Expr::reg(VARIABLE_BASE, 64)),
@@ -144,7 +144,7 @@ fn printed_private_values_cross_atomics_without_moving_shared_loads() {
             "*g = 41; if ({name}(g, 0) != 41 || *g != 42) return 4;\n"
         ));
     }
-    let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const((-8i64) as u64));
+    let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number((-8i64) as u64));
     let mut barrier = atomic_add(Ordering::SeqCst);
     let StmtKind::Machine { outputs, .. } = &mut barrier.kind else {
         unreachable!()
@@ -219,7 +219,7 @@ fn printed_private_values_cross_atomics_without_moving_shared_loads() {
 #[test]
 fn incoming_and_atomic_frame_slots_are_not_forwarded() {
     for offset in [-8i64, 8] {
-        let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(offset as u64));
+        let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(offset as u64));
         let mut barrier = atomic_add(Ordering::SeqCst);
         if offset < 0 {
             let StmtKind::Machine { inputs, .. } = &mut barrier.kind else {

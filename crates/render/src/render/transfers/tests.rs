@@ -5,7 +5,7 @@ use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::{CType, Param};
 
 fn address(offset: u64) -> Expr {
-    Expr::bin(BinOp::Add, Expr::reg(0, 64), Expr::Const(offset))
+    Expr::bin(BinOp::Add, Expr::reg(0, 64), Expr::number(offset))
 }
 
 #[test]
@@ -48,9 +48,9 @@ fn fill_ir(isa: Isa, name: &str, first: u8, second: u8, offset: u64) -> Function
     let mut ir = FunctionIr::single_block(
         isa,
         vec![
-            Stmt::store(address(0), Expr::Const(0xabababababababab), first),
-            Stmt::store(address(offset), Expr::Const(0xabababababababab), second),
-            Stmt::ret(Expr::Const(0)),
+            Stmt::store(address(0), Expr::number(0xabababababababab), first),
+            Stmt::store(address(offset), Expr::number(0xabababababababab), second),
+            Stmt::ret(Expr::number(0)),
         ],
     );
     ir.name = Some(name.to_owned());
@@ -79,7 +79,7 @@ fn terminated_literal_stores_compile_and_preserve_all_bytes() {
                 else {
                     unreachable!()
                 };
-                *stored = Expr::Const(value);
+                *stored = Expr::number(value);
             }
             if reverse {
                 ir.blocks[0].stmts.swap(0, 1)
@@ -109,7 +109,7 @@ fn terminated_literal_stores_compile_and_preserve_all_bytes() {
                 else {
                     unreachable!()
                 };
-                *stored = Expr::Const(value);
+                *stored = Expr::number(value);
             }
             let rendered = render_with_dependencies(&ir, &[], &Symbols::default(), &[]);
             let expected = if (0x20..0x7f).contains(&byte) || byte == 9 {
@@ -188,7 +188,7 @@ fn stores_that_are_no_fill_or_string_stay_separate() {
             let mut ir = fill_ir(isa, "bytes", 1, 1, 0);
             for (position, (offset, value, width)) in stores.into_iter().enumerate() {
                 ir.blocks[0].stmts[position] =
-                    Stmt::store(address(offset), Expr::Const(value), width);
+                    Stmt::store(address(offset), Expr::number(value), width);
             }
             let rendered = render_with_dependencies(&ir, &[], &Symbols::default(), &[]);
             assert!(
@@ -259,7 +259,11 @@ fn overlapping_fills_print_compile_and_execute_for_both_architectures() {
                     width: 64,
                 },
                 Expr::Load {
-                    addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::Const(offset))),
+                    addr: Box::new(Expr::bin(
+                        BinOp::Add,
+                        Expr::reg(1, 64),
+                        Expr::number(offset),
+                    )),
                     width: 8,
                     signed: false,
                 },
@@ -272,7 +276,7 @@ fn overlapping_fills_print_compile_and_execute_for_both_architectures() {
                 8,
             ));
         }
-        statements.push(Stmt::ret(Expr::Const(0)));
+        statements.push(Stmt::ret(Expr::number(0)));
         ir.blocks[0].stmts = statements;
         let rendered = render_with_dependencies(&ir, &[], &Symbols::default(), &[]);
         assert!(

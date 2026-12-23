@@ -175,7 +175,7 @@ fn with_kept_named(
                     index: *register,
                     width: 64,
                 },
-                Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(*address as u64)),
+                Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(*address as u64)),
             )
         });
         entry.stmts.splice(0..0, assigned);
@@ -229,6 +229,10 @@ fn unplaced(objects: &FrameObjects, state: &FrameAddresses, stmt: &Stmt) -> Opti
         vlk_ir::ir::visit::statement_loads(stmt)
             .into_iter()
             .map(|(addr, width)| (addr, u64::from(width))),
+    );
+    reached.extend(
+        stmt.plain_machine_memory()
+            .map(|(addr, accessed)| (addr, u64::from(accessed.bytes))),
     );
     reached.extend(given(objects, stmt));
     for (addr, bytes) in reached {
@@ -289,6 +293,7 @@ fn unplaced(objects: &FrameObjects, state: &FrameAddresses, stmt: &Stmt) -> Opti
             ..
         } => inputs
             .iter()
+            .skip(usize::from(stmt.plain_machine_memory().is_some()))
             .any(|input| !state.outside(input))
             .then_some("a machine instruction is given a frame address"),
         _ => None,
@@ -339,6 +344,10 @@ fn outside(
         vlk_ir::ir::visit::statement_loads(stmt)
             .into_iter()
             .map(|(addr, width)| (addr, u64::from(width))),
+    );
+    reached.extend(
+        stmt.plain_machine_memory()
+            .map(|(addr, accessed)| (addr, u64::from(accessed.bytes))),
     );
     reached.extend(given(objects, stmt));
     reached.into_iter().find_map(|(addr, bytes)| {

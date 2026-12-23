@@ -139,7 +139,7 @@ fn saved_virtual_target_is_not_reloaded_after_a_store() {
         position..position,
         [
             Stmt::assign(saved, load),
-            Stmt::store(arg, Expr::Const(0), 8),
+            Stmt::store(arg, Expr::number(0), 8),
         ],
     );
     let code = vlk::render::render(&ir, &[], &symbols, &[]);

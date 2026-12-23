@@ -11,7 +11,7 @@ fn assign(index: u16, value: Expr) -> Stmt {
 }
 
 fn store(index: u16, width: u8) -> Stmt {
-    Stmt::store(Expr::reg(index, 64), Expr::Const(7), width)
+    Stmt::store(Expr::reg(index, 64), Expr::number(7), width)
 }
 
 fn pointers() -> FunctionIr {
@@ -20,19 +20,19 @@ fn pointers() -> FunctionIr {
         vec![
             assign(
                 FIRST,
-                Expr::bin(BinOp::Add, Expr::reg(0, 64), Expr::Const(8)),
+                Expr::bin(BinOp::Add, Expr::reg(0, 64), Expr::number(8)),
             ),
             store(FIRST, 8),
             assign(
                 SECOND,
-                Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::Const(16)),
+                Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::number(16)),
             ),
             assign(
                 SECOND,
-                Expr::bin(BinOp::Add, Expr::reg(SECOND, 64), Expr::Const(8)),
+                Expr::bin(BinOp::Add, Expr::reg(SECOND, 64), Expr::number(8)),
             ),
             store(SECOND, 8),
-            Stmt::ret(Expr::Const(0)),
+            Stmt::ret(Expr::number(0)),
         ],
     );
     ir.params = ["src", "dst"]
@@ -122,7 +122,11 @@ fn different_element_widths_and_integer_values_stay_separate() {
     ir.blocks[0].stmts[4] = store(SECOND, 1);
     assert_separate(ir);
     let mut ir = pointers();
-    ir.blocks[0].stmts[5] = Stmt::ret(Expr::bin(BinOp::Mul, Expr::reg(SECOND, 64), Expr::Const(2)));
+    ir.blocks[0].stmts[5] = Stmt::ret(Expr::bin(
+        BinOp::Mul,
+        Expr::reg(SECOND, 64),
+        Expr::number(2),
+    ));
     assert_separate(ir);
 }
 
@@ -180,12 +184,12 @@ fn full_width_masks_and_merges_cannot_reuse_declared_structure_pointers() {
         });
         ir.value_types = [(FIRST, ty.clone()), (SECOND, ty)].into_iter().collect();
         let value = if mask == 0xffff_ffff {
-            Expr::bin(BinOp::And, Expr::reg(SECOND, 64), Expr::Const(mask))
+            Expr::bin(BinOp::And, Expr::reg(SECOND, 64), Expr::number(mask))
         } else {
             Expr::bin(
                 BinOp::Or,
-                Expr::bin(BinOp::And, Expr::reg(SECOND, 64), Expr::Const(!mask)),
-                Expr::Const(mask),
+                Expr::bin(BinOp::And, Expr::reg(SECOND, 64), Expr::number(!mask)),
+                Expr::number(mask),
             )
         };
         ir.blocks[0].stmts[3] = assign(SECOND, value);
@@ -229,7 +233,7 @@ fn exception_edges_and_unknown_control_flow_prevent_reuse() {
         ir.blocks[0].stmts.insert(2, call(Some(Vec::new())));
         ir.blocks.push(vlk_ir::ir::Block {
             start: 0x20,
-            stmts: vec![store(FIRST, 8), Stmt::ret(Expr::Const(0))],
+            stmts: vec![store(FIRST, 8), Stmt::ret(Expr::number(0))],
         });
         ir.landing_pads.push((pad, vec![(0, 0x10)]));
         assert_separate(ir);

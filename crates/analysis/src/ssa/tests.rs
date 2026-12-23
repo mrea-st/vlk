@@ -58,14 +58,14 @@ fn all_call_outputs_keep_provenance_through_ssa_and_splitting() {
             output_registers
                 .iter()
                 .enumerate()
-                .fold(Expr::Const(0), |value, (at, register)| {
+                .fold(Expr::number(0), |value, (at, register)| {
                     Expr::bin(
                         BinOp::Add,
                         value,
                         Expr::bin(
                             BinOp::Mul,
                             Expr::reg(*register, 64),
-                            Expr::Const(at as u64 + 1),
+                            Expr::number(at as u64 + 1),
                         ),
                     )
                 });
@@ -145,7 +145,7 @@ fn canonical_call_aliases_preserve_both_readers_and_unnamed_inputs() {
             let mut ir = FunctionIr::single_block(
                 Isa::AArch64,
                 vec![
-                    assign(0, Expr::Const(initial)),
+                    assign(0, Expr::number(initial)),
                     output_call(
                         if changed { &[0] } else { &[] },
                         if changed { &[0] } else { &[] },
@@ -171,12 +171,12 @@ fn canonical_call_aliases_preserve_both_readers_and_unnamed_inputs() {
                 ir.blocks[0].stmts.push(call);
             }
             ir.blocks[0].stmts.extend([
-                Stmt::store(Expr::Const(observe), Expr::reg(0, 64), 8),
-                Stmt::store(Expr::Const(observe + 8), Expr::reg(named, 64), 8),
+                Stmt::store(Expr::number(observe), Expr::reg(0, 64), 8),
+                Stmt::store(Expr::number(observe + 8), Expr::reg(named, 64), 8),
                 Stmt::ret(Expr::bin(
                     BinOp::Add,
-                    Expr::bin(BinOp::Mul, Expr::reg(0, 64), Expr::Const(3)),
-                    Expr::bin(BinOp::Mul, Expr::reg(named, 64), Expr::Const(5)),
+                    Expr::bin(BinOp::Mul, Expr::reg(0, 64), Expr::number(3)),
+                    Expr::bin(BinOp::Mul, Expr::reg(named, 64), Expr::number(5)),
                 )),
             ]);
             let setup = setup(0x1234_5678, &[]);
@@ -299,8 +299,8 @@ fn preserved_call_output_keeps_its_producer_and_snapshots_crossed_destinations()
     let mut ir = FunctionIr::single_block(
         Isa::AArch64,
         vec![
-            assign(0, Expr::Const(0x1234)),
-            assign(1, Expr::Const(0xabcd)),
+            assign(0, Expr::number(0x1234)),
+            assign(1, Expr::number(0xabcd)),
             call,
             Stmt::ret(Expr::bin(BinOp::Sub, Expr::reg(0, 64), Expr::reg(1, 64))),
         ],
@@ -336,7 +336,7 @@ fn store(addr: Expr, value: Expr, width: u8) -> Stmt {
 }
 
 fn stack_at(offset: i64) -> Expr {
-    Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(offset as u64))
+    Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(offset as u64))
 }
 
 fn stack_load(offset: i64, width: u8) -> Expr {
@@ -451,7 +451,8 @@ fn entry_demands_cover_every_bit_the_function_reads() {
         single(Stmt {
             at: None,
             kind: StmtKind::Switch {
-                index: Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::Const(mask)),
+                width: 64,
+                index: Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::number(mask)),
                 cases: vec![(0, 0), (1, 0)],
                 default: None,
                 open: false,
@@ -538,7 +539,7 @@ fn entry_demands_cover_every_bit_the_function_reads() {
             FunctionIr::single_block(
                 Isa::X86_64,
                 vec![
-                    store(Expr::Const(0x1000), Expr::reg(0, 64), 8),
+                    store(Expr::number(0x1000), Expr::reg(0, 64), 8),
                     ret(Expr::SignExtend {
                         value: Box::new(Expr::reg(1, 64)),
                         width: 2,
@@ -553,13 +554,13 @@ fn entry_demands_cover_every_bit_the_function_reads() {
             FunctionIr::single_block(
                 Isa::X86_64,
                 vec![
-                    store(Expr::Const(0x1000), Expr::reg(0, 64), 1),
+                    store(Expr::number(0x1000), Expr::reg(0, 64), 1),
                     Stmt::assign(
                         RegRef {
                             index: 0,
                             width: 32,
                         },
-                        Expr::Const(0x1_0000_0005),
+                        Expr::number(0x1_0000_0005),
                     ),
                     ret(Expr::reg(0, 64)),
                 ],
@@ -602,6 +603,7 @@ fn entry_demands_cover_every_bit_the_function_reads() {
             single(Stmt {
                 at: None,
                 kind: StmtKind::Switch {
+                    width: 64,
                     index: Expr::reg(0, 64),
                     cases: Vec::new(),
                     default: None,
@@ -631,16 +633,8 @@ fn entry_demands_cover_every_bit_the_function_reads() {
                     (
                         0x10,
                         vec![
-                            assign(0, Expr::bin(BinOp::Add, Expr::reg(0, 64), Expr::Const(1))),
-                            Stmt {
-                                at: None,
-                                kind: StmtKind::Brif {
-                                    cond: Cond::Ne,
-                                    lhs: Expr::reg(0, 8),
-                                    rhs: Expr::reg(1, 8),
-                                    target: 0x10,
-                                },
-                            },
+                            assign(0, Expr::bin(BinOp::Add, Expr::reg(0, 64), Expr::number(1))),
+                            Stmt::brif(Cond::Ne, Expr::reg(0, 8), Expr::reg(1, 8), 0x10),
                         ],
                     ),
                     (0x20, vec![ret(Expr::reg(0, 64))]),
@@ -669,7 +663,7 @@ fn entry_demands_cover_every_bit_the_function_reads() {
         ),
         (
             "a spill never read".into(),
-            spill_then(Expr::Const(0)),
+            spill_then(Expr::number(0)),
             vec![u64::MAX],
             Some(vec![(7, 0)]),
         ),
@@ -729,7 +723,7 @@ fn entry_demands_cover_every_bit_the_function_reads() {
             spill_then(byte(Expr::bin(
                 BinOp::Add,
                 Expr::reg(4, 32),
-                Expr::Const((-8i64) as u64),
+                Expr::number((-8i64) as u64),
             ))),
             vec![u64::MAX],
             Some(vec![(7, 0xffff_ffff)]),
@@ -753,7 +747,7 @@ fn entry_demands_cover_every_bit_the_function_reads() {
                 0,
                 assign(
                     4,
-                    Expr::bin(BinOp::Sub, Expr::reg(4, 64), Expr::Const(i64::MIN as u64)),
+                    Expr::bin(BinOp::Sub, Expr::reg(4, 64), Expr::number(i64::MIN as u64)),
                 ),
             ),
             vec![u64::MAX],
@@ -783,15 +777,8 @@ fn entry_demands_cover_every_bit_the_function_reads() {
             "a spill read where one path moved the frame".into(),
             {
                 let mut ir = spill_then(stack_load(-8, 1));
-                ir.blocks[0].stmts[1] = Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond: Cond::Eq,
-                        lhs: Expr::reg(8, 64),
-                        rhs: Expr::Const(0),
-                        target: 0x20,
-                    },
-                };
+                ir.blocks[0].stmts[1] =
+                    Stmt::brif(Cond::Eq, Expr::reg(8, 64), Expr::number(0), 0x20);
                 with_blocks(
                     ir,
                     vec![
@@ -809,7 +796,7 @@ fn entry_demands_cover_every_bit_the_function_reads() {
                 Isa::X86_64,
                 vec![
                     store(stack_at(-8), stack_load(-16, 1), 4),
-                    ret(Expr::Const(0)),
+                    ret(Expr::number(0)),
                 ],
             ),
             vec![u64::MAX],
@@ -841,7 +828,7 @@ fn entry_demands_cover_every_bit_the_function_reads() {
                 vec![
                     store(stack_at(-8), Expr::reg(7, 64), 8),
                     with_args(Some(vec![stack_load(-8, 4)])),
-                    ret(Expr::Const(0)),
+                    ret(Expr::number(0)),
                 ],
             ),
             vec![u64::MAX],
@@ -870,13 +857,13 @@ fn entry_demands_cover_every_bit_the_function_reads() {
     for count in [0, 1, 63, 64, 65, 127] {
         rows.push((
             format!("a right shift by {count} in a select arm"),
-            single(ret(Expr::Select {
-                cond: Cond::Eq,
-                lhs: Box::new(Expr::reg(1, 8)),
-                rhs: Box::new(Expr::Const(0)),
-                then: Box::new(Expr::bin(BinOp::Shr, Expr::reg(0, 64), Expr::Const(count))),
-                els: Box::new(Expr::reg(2, 64)),
-            })),
+            single(ret(Expr::choice(
+                Cond::Eq,
+                Expr::reg(1, 8),
+                Expr::number(0),
+                Expr::bin(BinOp::Shr, Expr::reg(0, 64), Expr::number(count)),
+                Expr::reg(2, 64),
+            ))),
             vec![0xf],
             Some(vec![(0, 0xf << (count & 63)), (1, 0xff), (2, 0xf)]),
         ));
@@ -911,8 +898,8 @@ fn reads(stmt: &Stmt) -> rustc_hash::FxHashSet<u16> {
 
 #[test]
 fn a_partial_write_reads_only_the_kept_bits_something_reads() {
-    let keep = |kept: Expr, mask: u64| Expr::bin(BinOp::And, kept, Expr::Const(mask));
-    let byte_over = |kept: Expr| Expr::bin(BinOp::Or, keep(kept, !0xff), Expr::Const(4));
+    let keep = |kept: Expr, mask: u64| Expr::bin(BinOp::And, kept, Expr::number(mask));
+    let byte_over = |kept: Expr| Expr::bin(BinOp::Or, keep(kept, !0xff), Expr::number(4));
     let stored = |value: Expr, width: u8| {
         FunctionIr::single_block(
             Isa::X86_64,
@@ -936,16 +923,16 @@ fn a_partial_write_reads_only_the_kept_bits_something_reads() {
                         keep(Expr::reg(2, 64), !0x800),
                     ),
                 ),
-                ret(Expr::Select {
-                    cond: Cond::Ne,
-                    lhs: Box::new(keep(
-                        Expr::bin(BinOp::Shr, Expr::reg(11, 64), Expr::Const(read)),
+                ret(Expr::choice(
+                    Cond::Ne,
+                    keep(
+                        Expr::bin(BinOp::Shr, Expr::reg(11, 64), Expr::number(read)),
                         1,
-                    )),
-                    rhs: Box::new(Expr::Const(0)),
-                    then: Box::new(Expr::Const(1)),
-                    els: Box::new(Expr::Const(0)),
-                }),
+                    ),
+                    Expr::number(0),
+                    Expr::number(1),
+                    Expr::number(0),
+                )),
             ],
         )
     };
@@ -970,7 +957,7 @@ fn a_partial_write_reads_only_the_kept_bits_something_reads() {
         (
             "kept address bits under a byte store",
             stored(
-                byte_over(Expr::bin(BinOp::Sub, Expr::reg(4, 64), Expr::Const(24))),
+                byte_over(Expr::bin(BinOp::Sub, Expr::reg(4, 64), Expr::number(24))),
                 1,
             ),
             &[(4, false)],
@@ -1035,8 +1022,8 @@ fn byte_after_call(clobbers: Option<vlk_types::types::Registers>) -> FunctionIr 
                 RCX,
                 Expr::bin(
                     BinOp::Or,
-                    Expr::bin(BinOp::And, Expr::reg(RCX, 64), Expr::Const(!0xff)),
-                    Expr::Const(1),
+                    Expr::bin(BinOp::And, Expr::reg(RCX, 64), Expr::number(!0xff)),
+                    Expr::number(1),
                 ),
             ),
             ret(Expr::reg(RCX, 64)),
@@ -1055,8 +1042,8 @@ fn byte_in_a_second_result(taken: bool, convention: vlk_types::types::Convention
                 RDX,
                 Expr::bin(
                     BinOp::Or,
-                    Expr::bin(BinOp::And, Expr::reg(RDX, 64), Expr::Const(!0xff)),
-                    Expr::Const(1),
+                    Expr::bin(BinOp::And, Expr::reg(RDX, 64), Expr::number(!0xff)),
+                    Expr::number(1),
                 ),
             ),
             ret(Expr::apply(
@@ -1084,7 +1071,7 @@ fn vfp_results() -> FunctionIr {
         vec![
             assign(
                 D0,
-                Expr::bin(BinOp::And, Expr::reg(D0 + 1, 64), Expr::Const(0xffff_ffff)),
+                Expr::bin(BinOp::And, Expr::reg(D0 + 1, 64), Expr::number(0xffff_ffff)),
             ),
             assign(D0 + 1, Expr::reg(D0, 64)),
             ret(Expr::apply(
@@ -1275,20 +1262,12 @@ fn call_results_moved_on_go_to_their_variables_unless_that_changes_a_read() {
 /// x = 0; loop: x = x + 1; if x != n goto loop; return x
 fn counting_loop() -> FunctionIr {
     let x = Expr::reg(0, 64);
-    let mut ir = FunctionIr::single_block(Isa::X86_64, vec![assign(0, Expr::Const(0))]);
+    let mut ir = FunctionIr::single_block(Isa::X86_64, vec![assign(0, Expr::number(0))]);
     ir.blocks.push(Block {
         start: 0x10,
         stmts: vec![
-            assign(0, Expr::bin(BinOp::Add, x.clone(), Expr::Const(1))),
-            Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: Cond::Ne,
-                    lhs: x.clone(),
-                    rhs: Expr::reg(7, 64),
-                    target: 0x10,
-                },
-            },
+            assign(0, Expr::bin(BinOp::Add, x.clone(), Expr::number(1))),
+            Stmt::brif(Cond::Ne, x.clone(), Expr::reg(7, 64), 0x10),
         ],
     });
     ir.blocks.push(Block {
@@ -1303,20 +1282,17 @@ fn loop_back_to_the_entry() -> FunctionIr {
     let rax = Expr::reg(0, 64);
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
-        vec![Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: Cond::Eq,
-                lhs: Expr::reg(7, 64),
-                rhs: Expr::Const(0),
-                target: 0x20,
-            },
-        }],
+        vec![Stmt::brif(
+            Cond::Eq,
+            Expr::reg(7, 64),
+            Expr::number(0),
+            0x20,
+        )],
     );
     ir.blocks.push(Block {
         start: 0x10,
         stmts: vec![
-            assign(0, Expr::bin(BinOp::Add, rax.clone(), Expr::Const(1))),
+            assign(0, Expr::bin(BinOp::Add, rax.clone(), Expr::number(1))),
             Stmt::branch(0),
         ],
     });
@@ -1467,7 +1443,7 @@ fn variadic_stack_arguments_follow_the_call_kind() {
         let mut ir = FunctionIr::single_block(
             Isa::X86_64,
             vec![
-                assign(7, Expr::Const(0x4000)),
+                assign(7, Expr::number(0x4000)),
                 Stmt {
                     at: None,
                     kind: StmtKind::Call(Call {
@@ -1480,7 +1456,7 @@ fn variadic_stack_arguments_follow_the_call_kind() {
                         ..Call::new(kind, vlk_types::types::Convention::SysV)
                     }),
                 },
-                Stmt::ret(Expr::Const(0)),
+                Stmt::ret(Expr::number(0)),
             ],
         );
         // The pass names no argument a call that names none would not pass:
@@ -1506,7 +1482,7 @@ fn variadic_stack_arguments_follow_the_call_kind() {
         assert_eq!(args.len(), 7);
         let stack = Expr::reg(4, 64);
         let wanted = Expr::Load {
-            addr: Box::new(Expr::bin(BinOp::Add, stack, Expr::Const(expected))),
+            addr: Box::new(Expr::bin(BinOp::Add, stack, Expr::number(expected))),
             width: 8,
             signed: false,
         };
@@ -1531,14 +1507,14 @@ fn scratch_call_reads_name_vector_data_in_a_float_argument_register() {
         }),
     };
     let load = |offset: u64| Expr::Load {
-        addr: Box::new(Expr::Const(0x4000 + offset)),
+        addr: Box::new(Expr::number(0x4000 + offset)),
         width: 8,
         signed: false,
     };
     let block = |value: Expr| {
         FunctionIr::single_block(
             Isa::X86_64,
-            vec![assign(18, value), call(), Stmt::ret(Expr::Const(0))],
+            vec![assign(18, value), call(), Stmt::ret(Expr::number(0))],
         )
     };
     let lanes = block(Expr::Apply {
@@ -1571,7 +1547,7 @@ fn vector_data_joined_with_a_returned_float_may_be_a_float_argument() {
         }),
     };
     let load = |offset: u64| Expr::Load {
-        addr: Box::new(Expr::Const(0x4000 + offset)),
+        addr: Box::new(Expr::number(0x4000 + offset)),
         width: 8,
         signed: false,
     };
@@ -1582,20 +1558,17 @@ fn vector_data_joined_with_a_returned_float_may_be_a_float_argument() {
                 vec![
                     assign(18, load(0)),
                     assign(19, load(8)),
-                    Stmt {
-                        at: None,
-                        kind: StmtKind::Brif {
-                            cond: vlk_ir::ir::Cond::Eq,
-                            lhs: Expr::reg(1, 64),
-                            rhs: Expr::Const(0),
-                            target: 0x30,
-                        },
-                    },
+                    Stmt::brif(
+                        vlk_ir::ir::Cond::Eq,
+                        Expr::reg(1, 64),
+                        Expr::number(0),
+                        0x30,
+                    ),
                 ],
             ),
             vec![
                 (0x20, vec![other]),
-                (0x30, vec![call(false, Vec::new()), ret(Expr::Const(0))]),
+                (0x30, vec![call(false, Vec::new()), ret(Expr::number(0))]),
             ],
         )
     };
@@ -1610,7 +1583,7 @@ fn vector_data_joined_with_a_returned_float_may_be_a_float_argument() {
         }],
     ));
     assert!(super::split::scratch_call_reads(&returned).is_empty());
-    let kept = joined(assign(1, Expr::Const(0)));
+    let kept = joined(assign(1, Expr::number(0)));
     assert_eq!(
         super::split::scratch_call_reads(&kept).get(&(0x30, 0)),
         Some(&[18].into_iter().collect())
@@ -1643,6 +1616,7 @@ fn a_register_a_landing_pad_takes_from_a_throwing_call_keeps_its_name() {
     let returned = |at: u64| Stmt {
         at: Some(at),
         kind: StmtKind::Ret {
+            released: None,
             value: Expr::reg(0, 64),
         },
     };
@@ -1692,7 +1666,7 @@ fn a_call_through_rax_reads_it_as_scratch_once_a_variable_holds_the_address() {
             assign(
                 0,
                 Expr::Load {
-                    addr: Box::new(Expr::Const(0x4000)),
+                    addr: Box::new(Expr::number(0x4000)),
                     width: 8,
                     signed: false,
                 },
@@ -1707,7 +1681,7 @@ fn a_call_through_rax_reads_it_as_scratch_once_a_variable_holds_the_address() {
                     )
                 }),
             },
-            Stmt::ret(Expr::Const(0)),
+            Stmt::ret(Expr::number(0)),
         ],
     );
     assert_eq!(
@@ -1726,7 +1700,7 @@ fn a_function_with_more_definitions_than_values_is_left_out() {
     let limit = usize::from(u16::MAX - vlk_ir::ir::VALUE_BASE);
     for count in [limit - 16, limit + 2] {
         let mut stmts: Vec<Stmt> = (0..count)
-            .map(|step| assign(1, Expr::Const(step as u64)))
+            .map(|step| assign(1, Expr::number(step as u64)))
             .collect();
         stmts.push(Stmt::ret(Expr::reg(1, 64)));
         let ir = FunctionIr::single_block(Isa::AArch64, stmts);
@@ -1762,15 +1736,12 @@ fn what_a_call_returns_in_rax_stays_for_the_next_call_of_unknown_arguments() {
             Isa::X86_64,
             vec![
                 call(None, vec![returned]),
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond: vlk_ir::ir::Cond::Ge,
-                        lhs: Expr::reg(0, 64),
-                        rhs: Expr::Const(0),
-                        target: 0x30,
-                    },
-                },
+                Stmt::brif(
+                    vlk_ir::ir::Cond::Ge,
+                    Expr::reg(0, 64),
+                    Expr::number(0),
+                    0x30,
+                ),
             ],
         ),
         vec![
@@ -1779,16 +1750,16 @@ fn what_a_call_returns_in_rax_stays_for_the_next_call_of_unknown_arguments() {
                 vec![
                     call(
                         Some(Expr::Load {
-                            addr: Box::new(Expr::Const(0x4000)),
+                            addr: Box::new(Expr::number(0x4000)),
                             width: 8,
                             signed: false,
                         }),
                         Vec::new(),
                     ),
-                    ret(Expr::Const(0)),
+                    ret(Expr::number(0)),
                 ],
             ),
-            (0x30, vec![ret(Expr::Const(0))]),
+            (0x30, vec![ret(Expr::number(0))]),
         ],
     );
     assert!(super::split::scratch_call_reads(&ir).is_empty());
@@ -1812,7 +1783,10 @@ fn entry_demands_count_the_reads_of_landing_pads() {
     };
     let returned = |value: Expr, at: u64| Stmt {
         at: Some(at),
-        kind: StmtKind::Ret { value },
+        kind: StmtKind::Ret {
+            released: None,
+            value,
+        },
     };
     let mut ir = with_blocks(
         FunctionIr::single_block(
@@ -1830,7 +1804,7 @@ fn entry_demands_count_the_reads_of_landing_pads() {
             (
                 0x20,
                 vec![returned(
-                    Expr::bin(BinOp::And, Expr::reg(19, 64), Expr::Const(0xff)),
+                    Expr::bin(BinOp::And, Expr::reg(19, 64), Expr::number(0xff)),
                     0x20,
                 )],
             ),

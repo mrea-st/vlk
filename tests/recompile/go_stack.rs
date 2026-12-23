@@ -15,7 +15,7 @@ fn go_return_slot_and_frame_address_compile_and_run() {
         ),
         (
             "argument_frame",
-            Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(8)),
+            Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(8)),
         ),
     ] {
         let mut ir = synthetic_ir(name, vec![], CType::U64, vec![Stmt::ret(value)]);

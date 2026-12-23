@@ -1,7 +1,7 @@
 use super::{Phi, Ssa, build, explicit_reads, lower_with, named, rename_reads};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
-use vlk_ir::ir::cfg::{Dominators, live_in};
+use vlk_ir::ir::cfg::{Cfg, Dominators, live_in};
 use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind, VALUE_BASE};
 
 #[derive(Clone, Copy)]
@@ -55,7 +55,8 @@ fn congruence_classes(ssa: &Ssa, needed: &FxHashSet<u16>, scope: UpdateScope) ->
                 op: vlk_ir::ir::BinOp::Add | vlk_ir::ir::BinOp::Sub,
                 lhs,
                 rhs,
-            } if matches!(rhs.as_ref(), Expr::Const(_)) => note_address(lhs, values),
+                ..
+            } if matches!(rhs.as_ref(), Expr::Const(..)) => note_address(lhs, values),
             _ => {}
         }
     }
@@ -118,8 +119,9 @@ fn congruence_classes(ssa: &Ssa, needed: &FxHashSet<u16>, scope: UpdateScope) ->
                         op: vlk_ir::ir::BinOp::Add | vlk_ir::ir::BinOp::Sub,
                         lhs,
                         rhs,
+                        ..
                     } if pointer => {
-                        matches!((lhs.as_ref(), rhs.as_ref()), (Expr::Reg { index, width }, Expr::Const(_)) if *width == dest.width && ssa.register_of(*index) == origin)
+                        matches!((lhs.as_ref(), rhs.as_ref()), (Expr::Reg { index, width }, Expr::Const(..)) if *width == dest.width && ssa.register_of(*index) == origin)
                     }
                     Expr::Bin { .. } if origin < vlk_ir::ir::VARIABLE_BASE && !pointer => true,
                     _ => false,
@@ -199,6 +201,7 @@ fn vector_values(ssa: &Ssa) -> FxHashSet<u16> {
                     op: vlk_ir::ir::BinOp::Add | vlk_ir::ir::BinOp::Sub | vlk_ir::ir::BinOp::Mul,
                     lhs,
                     rhs,
+                    ..
                 } = value
                 {
                     lanes = true;
@@ -357,18 +360,11 @@ fn lane_operands(
 
 fn address_difference(low: &Expr, high: &Expr) -> Option<i64> {
     fn split(addr: &Expr) -> (Option<&Expr>, i64) {
-        match addr {
-            Expr::Const(offset) => (None, *offset as i64),
-            Expr::Bin {
-                op: vlk_ir::ir::BinOp::Add,
-                lhs,
-                rhs,
-            } => match rhs.as_ref() {
-                Expr::Const(offset) => (Some(lhs), *offset as i64),
-                _ => (Some(addr), 0),
-            },
-            _ => (Some(addr), 0),
+        if let Expr::Const(offset, _) = addr {
+            return (None, *offset as i64);
         }
+        let (base, offset) = vlk_ir::ir::memory::split_offset(addr);
+        (Some(base), offset)
     }
     let (low_base, low_offset) = split(low);
     let (high_base, high_offset) = split(high);
@@ -724,10 +720,11 @@ fn values_landing_pads_find(ir: &FunctionIr, ssa: &Ssa) -> Vec<u16> {
     if ir.landing_pads.is_empty() {
         return found;
     }
-    let edges = vlk_ir::ir::cfg::all_edges(&ir.blocks, &ir.landing_pads);
+    let cfg = Cfg::of(ir);
     let live = live_in(ir);
-    for (block, edges) in edges.iter().enumerate() {
-        if edges.exceptional.is_empty() {
+    for block in 0..cfg.len() {
+        let pads = cfg.landing_pads(block);
+        if pads.is_empty() {
             continue;
         }
         let stmts = &ir.blocks[block].stmts;
@@ -741,17 +738,13 @@ fn values_landing_pads_find(ir: &FunctionIr, ssa: &Ssa) -> Vec<u16> {
             .map(|value| ssa.register_of(value))
             .chain(stmts[first..].iter().flat_map(Stmt::call_clobbers))
             .collect();
-        for register in late.into_iter().filter(|register| {
-            edges
-                .exceptional
-                .iter()
-                .any(|pad| live[*pad].contains(register))
-        }) {
+        for register in late
+            .into_iter()
+            .filter(|register| pads.iter().any(|pad| live[*pad].contains(register)))
+        {
             found.extend(value_on_exit(ssa, block, register));
             found.extend(
-                edges
-                    .exceptional
-                    .iter()
+                pads.iter()
                     .flat_map(|pad| &ssa.phis[*pad])
                     .map(|phi| phi.value)
                     .filter(|value| ssa.register_of(*value) == register),
@@ -819,7 +812,7 @@ fn held_across_calls(
     if held.is_empty() {
         return None;
     }
-    let successors = vlk_ir::ir::cfg::block_successors(&ir.blocks);
+    let successors = Cfg::normal(&ir.blocks).successors;
     // Per block on entry: the variable in the register, `Some(None)` when
     // paths disagree or none was written.
     let mut entry: Vec<Option<Option<u16>>> = vec![None; ir.blocks.len()];

@@ -5,16 +5,15 @@ fn assign(index: u16, value: Expr) -> Stmt {
     Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
+/// `assign` as the lifter makes it, from the instruction at `at`.
+fn step(at: u64, index: u16, value: Expr) -> Stmt {
+    let mut stmt = assign(index, value);
+    stmt.set_origin(Some(at));
+    stmt
+}
+
 fn branch(cond: Cond, lhs: Expr, rhs: Expr, target: u64) -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond,
-            lhs,
-            rhs,
-            target,
-        },
-    }
+    Stmt::brif(cond, lhs, rhs, target)
 }
 
 #[test]
@@ -48,18 +47,21 @@ fn printed_counted_loops_match_bounds_and_exits() {
                 stmts: vec![branch(
                     if signed { Cond::Le } else { Cond::Eq },
                     bound(),
-                    Expr::Const(initial),
+                    Expr::number(initial),
                     50,
                 )],
             },
             Block {
                 start: 10,
-                stmts: vec![assign(i, Expr::Const(initial)), assign(sum, Expr::Const(0))],
+                stmts: vec![
+                    assign(i, Expr::number(initial)),
+                    assign(sum, Expr::number(0)),
+                ],
             },
             Block {
                 start: 20,
                 stmts: if early {
-                    vec![branch(Cond::Eq, counter(), Expr::Const(3), 40)]
+                    vec![branch(Cond::Eq, counter(), Expr::number(3), 40)]
                 } else {
                     Vec::new()
                 },
@@ -68,7 +70,7 @@ fn printed_counted_loops_match_bounds_and_exits() {
                 start: 30,
                 stmts: vec![
                     assign(sum, Expr::bin(BinOp::Add, total(), counter())),
-                    assign(i, Expr::bin(BinOp::Add, counter(), Expr::Const(1))),
+                    step(31, i, Expr::bin(BinOp::Add, counter(), Expr::number(1))),
                     branch(
                         if signed { Cond::Lt } else { Cond::Ne },
                         counter(),
@@ -83,7 +85,7 @@ fn printed_counted_loops_match_bounds_and_exits() {
             },
             Block {
                 start: 50,
-                stmts: vec![Stmt::ret(Expr::Const(0))],
+                stmts: vec![Stmt::ret(Expr::number(0))],
             },
         ];
         let inputs = if wrap {
@@ -115,17 +117,17 @@ fn printed_counted_loops_match_bounds_and_exits() {
     ir.blocks = vec![
         Block {
             start: 0,
-            stmts: vec![assign(sum, Expr::Const(0)), assign(i, bound())],
+            stmts: vec![assign(sum, Expr::number(0)), assign(i, bound())],
         },
         Block {
             start: 10,
-            stmts: vec![branch(Cond::Eq, counter(), Expr::Const(0), 30)],
+            stmts: vec![branch(Cond::Eq, counter(), Expr::number(0), 30)],
         },
         Block {
             start: 20,
             stmts: vec![
                 assign(sum, Expr::bin(BinOp::Add, total(), counter())),
-                assign(i, Expr::bin(BinOp::Sub, counter(), Expr::Const(1))),
+                step(21, i, Expr::bin(BinOp::Sub, counter(), Expr::number(1))),
                 Stmt::branch(10),
             ],
         },
@@ -193,7 +195,7 @@ fn printed_compound_updates_preserve_arithmetic_and_shift_counts() {
         ("masked_sub_update", BinOp::Sub, "-="),
         ("masked_mul_update", BinOp::Mul, "*="),
     ] {
-        let mask = |value| Expr::bin(BinOp::And, value, Expr::Const(0xffff_ffff));
+        let mask = |value| Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff));
         let ir = synthetic_ir(
             name,
             vec![
@@ -251,16 +253,16 @@ fn printed_do_loop_keeps_a_distinct_entry_guard() {
     ir.blocks = vec![
         Block {
             start: 0,
-            stmts: vec![branch(Cond::Lt, Expr::reg(7, 64), Expr::Const(0), 40)],
+            stmts: vec![branch(Cond::Lt, Expr::reg(7, 64), Expr::number(0), 40)],
         },
         Block {
             start: 10,
-            stmts: vec![assign(i, Expr::Const(0))],
+            stmts: vec![assign(i, Expr::number(0))],
         },
         Block {
             start: 20,
             stmts: vec![
-                assign(i, Expr::bin(BinOp::Add, Expr::reg(i, 64), Expr::Const(1))),
+                assign(i, Expr::bin(BinOp::Add, Expr::reg(i, 64), Expr::number(1))),
                 branch(Cond::Lt, Expr::reg(i, 64), Expr::reg(7, 64), 20),
             ],
         },
@@ -270,7 +272,7 @@ fn printed_do_loop_keeps_a_distinct_entry_guard() {
         },
         Block {
             start: 40,
-            stmts: vec![Stmt::ret(Expr::Const(0))],
+            stmts: vec![Stmt::ret(Expr::number(0))],
         },
     ];
     let candidate = printed_candidate(ir, vec![vec![0], vec![1], vec![2], vec![u64::MAX]]);
@@ -292,11 +294,11 @@ fn printed_continue_paths_update_the_counter_once() {
         CType::U64,
         Vec::new(),
     );
-    let step = || assign(i, Expr::bin(BinOp::Add, Expr::reg(i, 64), Expr::Const(1)));
+    let step = || assign(i, Expr::bin(BinOp::Add, Expr::reg(i, 64), Expr::number(1)));
     ir.blocks = vec![
         Block {
             start: 0,
-            stmts: vec![assign(sum, Expr::Const(0)), assign(i, Expr::Const(0))],
+            stmts: vec![assign(sum, Expr::number(0)), assign(i, Expr::number(0))],
         },
         Block {
             start: 10,
@@ -304,7 +306,7 @@ fn printed_continue_paths_update_the_counter_once() {
         },
         Block {
             start: 20,
-            stmts: vec![branch(Cond::Eq, Expr::reg(i, 64), Expr::Const(1), 40)],
+            stmts: vec![branch(Cond::Eq, Expr::reg(i, 64), Expr::number(1), 40)],
         },
         Block {
             start: 30,
@@ -348,18 +350,18 @@ fn printed_guarded_initialization_stays_conditional() {
         Block {
             start: 0,
             stmts: vec![
-                assign(i, Expr::Const(9)),
-                branch(Cond::Eq, Expr::reg(7, 64), Expr::Const(0), 30),
+                assign(i, Expr::number(9)),
+                branch(Cond::Eq, Expr::reg(7, 64), Expr::number(0), 30),
             ],
         },
         Block {
             start: 10,
-            stmts: vec![assign(i, Expr::Const(0))],
+            stmts: vec![assign(i, Expr::number(0))],
         },
         Block {
             start: 20,
             stmts: vec![
-                assign(i, Expr::bin(BinOp::Add, Expr::reg(i, 64), Expr::Const(1))),
+                assign(i, Expr::bin(BinOp::Add, Expr::reg(i, 64), Expr::number(1))),
                 branch(Cond::Ne, Expr::reg(7, 64), Expr::reg(i, 64), 20),
             ],
         },
@@ -396,11 +398,11 @@ fn printed_guarded_unsigned_do_countdown_preserves_zero() {
     ir.blocks = vec![
         Block {
             start: 0,
-            stmts: vec![branch(Cond::Eq, Expr::reg(7, 64), Expr::Const(0), 40)],
+            stmts: vec![branch(Cond::Eq, Expr::reg(7, 64), Expr::number(0), 40)],
         },
         Block {
             start: 10,
-            stmts: vec![assign(sum, Expr::Const(0)), assign(i, Expr::reg(7, 64))],
+            stmts: vec![assign(sum, Expr::number(0)), assign(i, Expr::reg(7, 64))],
         },
         Block {
             start: 20,
@@ -409,8 +411,8 @@ fn printed_guarded_unsigned_do_countdown_preserves_zero() {
                     sum,
                     Expr::bin(BinOp::Add, Expr::reg(sum, 64), Expr::reg(i, 64)),
                 ),
-                assign(i, Expr::bin(BinOp::Sub, Expr::reg(i, 64), Expr::Const(1))),
-                branch(Cond::Ne, Expr::reg(i, 64), Expr::Const(0), 20),
+                assign(i, Expr::bin(BinOp::Sub, Expr::reg(i, 64), Expr::number(1))),
+                branch(Cond::Ne, Expr::reg(i, 64), Expr::number(0), 20),
             ],
         },
         Block {
@@ -419,7 +421,7 @@ fn printed_guarded_unsigned_do_countdown_preserves_zero() {
         },
         Block {
             start: 40,
-            stmts: vec![Stmt::ret(Expr::Const(0))],
+            stmts: vec![Stmt::ret(Expr::number(0))],
         },
     ];
     let candidate = printed_candidate(ir, vec![vec![0], vec![1], vec![2], vec![7]]);
@@ -437,7 +439,7 @@ fn printed_stack_shifts_keep_the_stored_width() {
     let mut candidates = Vec::new();
     for width in [1, 2, 4, 8] {
         for (op, symbol) in [(BinOp::Shl, "<<="), (BinOp::Shr, ">>=")] {
-            let address = Expr::bin(BinOp::Sub, Expr::reg(4, 64), Expr::Const(8));
+            let address = Expr::bin(BinOp::Sub, Expr::reg(4, 64), Expr::number(8));
             let loaded = Expr::Load {
                 addr: Box::new(address.clone()),
                 width,
@@ -461,7 +463,7 @@ fn printed_stack_shifts_keep_the_stored_width() {
                         kind: StmtKind::Store {
                             addr: address,
                             width,
-                            value: Expr::bin(op, loaded.clone(), Expr::Const(1)),
+                            value: Expr::bin(op, loaded.clone(), Expr::number(1)),
                         },
                     },
                     Stmt::ret(loaded),

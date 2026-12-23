@@ -34,13 +34,15 @@ pub(super) fn address_terms<'e>(
             op: BinOp::And,
             lhs,
             rhs,
-        } if pointer == 4 && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => {
+            ..
+        } if pointer == 4 && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) => {
             address_terms(lhs, negative, pointer, out);
         }
         Expr::Bin {
             op: BinOp::Add,
             lhs,
             rhs,
+            ..
         } => {
             address_terms(lhs, negative, pointer, out);
             address_terms(rhs, negative, pointer, out);
@@ -49,7 +51,8 @@ pub(super) fn address_terms<'e>(
             op: BinOp::Sub,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(_)) => {
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(..)) => {
             address_terms(lhs, negative, pointer, out);
             address_terms(rhs, !negative, pointer, out);
         }
@@ -66,12 +69,12 @@ fn terms_mut(expr: &mut Expr, pointer: u8) -> Vec<&mut Expr> {
             op: BinOp::And,
             rhs,
             ..
-        } if pointer == 4 && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => 1,
+        } if pointer == 4 && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) => 1,
         Expr::Bin {
             op: BinOp::Sub,
             rhs,
             ..
-        } if matches!(rhs.as_ref(), Expr::Const(_)) => 1,
+        } if matches!(rhs.as_ref(), Expr::Const(..)) => 1,
         _ => return vec![expr],
     };
     visit::children_mut(expr)
@@ -83,14 +86,14 @@ fn terms_mut(expr: &mut Expr, pointer: u8) -> Vec<&mut Expr> {
 
 /// `expr` as an index and the constant it is scaled by.
 fn scaled(expr: &Expr) -> Option<(&Expr, u64)> {
-    let Expr::Bin { op, lhs, rhs } = expr else {
+    let Expr::Bin { op, lhs, rhs, .. } = expr else {
         return None;
     };
     match (op, lhs.as_ref(), rhs.as_ref()) {
-        (BinOp::Mul, index, Expr::Const(scale)) | (BinOp::Mul, Expr::Const(scale), index) => {
+        (BinOp::Mul, index, Expr::Const(scale, _)) | (BinOp::Mul, Expr::Const(scale, _), index) => {
             Some((index, *scale))
         }
-        (BinOp::Shl, index, Expr::Const(shift)) if *shift < 32 => Some((index, 1 << shift)),
+        (BinOp::Shl, index, Expr::Const(shift, _)) if *shift < 32 => Some((index, 1 << shift)),
         _ => None,
     }
 }
@@ -111,6 +114,7 @@ fn repeated(value: &Expr) -> Option<(&Expr, u64)> {
         op: BinOp::Add,
         lhs,
         rhs,
+        ..
     } = value
     else {
         return None;
@@ -128,8 +132,8 @@ pub(super) fn summed_constant(expr: &Expr) -> u64 {
     let mut terms = Vec::new();
     visit::sum_terms(expr, false, &mut terms);
     terms.iter().fold(0u64, |sum, (term, negative)| match term {
-        Expr::Const(value) if *negative => sum.wrapping_sub(*value),
-        Expr::Const(value) => sum.wrapping_add(*value),
+        Expr::Const(value, _) if *negative => sum.wrapping_sub(*value),
+        Expr::Const(value, _) => sum.wrapping_add(*value),
         _ => sum,
     })
 }
@@ -226,7 +230,7 @@ impl Holders<'_> {
         let mut constant = 0u64;
         let mut within_indexes = 0u64;
         for (term, negative) in terms {
-            if let Expr::Const(value) = term {
+            if let Expr::Const(value, _) = term {
                 constant = if negative {
                     constant.wrapping_sub(*value)
                 } else {
@@ -511,12 +515,9 @@ impl Indexes {
                     .iter()
                     .all(|register| !reads.contains(register))
                     && !(memory
-                        && matches!(
-                            &stmt.kind,
-                            StmtKind::Store { .. }
-                                | StmtKind::Call(_)
-                                | StmtKind::Unsupported { .. }
-                                | StmtKind::Machine { .. }
+                        && !matches!(
+                            vlk_ir::ir::memory::may_write(stmt),
+                            vlk_ir::ir::memory::MayWrite::Nothing
                         ))
             })
         } else {
@@ -605,7 +606,7 @@ fn put_back<'i>(
         };
         match found {
             Some((index, scale)) => {
-                *part = Expr::bin(BinOp::Mul, index.clone(), Expr::Const(scale));
+                *part = Expr::bin(BinOp::Mul, index.clone(), Expr::number(scale));
                 changed = true;
             }
             None => changed |= put_back(part, holders, index_of),
@@ -1091,16 +1092,34 @@ fn memory_accesses(ir: &FunctionIr) -> Vec<MemoryAccess> {
     // itself, reads a signed field.
     let signs = crate::analysis::typing::SignEvidence::of(ir);
     for (at, stmt) in positions(ir) {
-        let accessed = match &stmt.kind {
-            StmtKind::Store { addr, width, .. } => Some((addr, *width)),
-            _ => stmt.machine_memory(),
-        };
-        accesses.extend(accessed.map(|(addr, width)| MemoryAccess {
-            addr: addr.clone(),
-            at,
-            width,
-            signed: None,
-        }));
+        if let StmtKind::Store { addr, width, .. } = &stmt.kind {
+            accesses.push(MemoryAccess {
+                addr: addr.clone(),
+                at,
+                width: *width,
+                signed: None,
+            });
+        }
+        if let Some((addr, accessed)) = stmt.machine_memory() {
+            // Lanes side by side are touched as the slots of a whole vector are.
+            let width = if accessed.element == accessed.bytes {
+                accessed.bytes
+            } else {
+                accessed.bytes.min(8)
+            };
+            for offset in (0..accessed.bytes).step_by(usize::from(width.max(1))) {
+                accesses.push(MemoryAccess {
+                    addr: if offset == 0 {
+                        addr.clone()
+                    } else {
+                        Expr::bin(BinOp::Add, addr.clone(), Expr::number(offset.into()))
+                    },
+                    at,
+                    width,
+                    signed: None,
+                });
+            }
+        }
         let compared = matches!(
             &stmt.kind,
             StmtKind::Brif {

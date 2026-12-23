@@ -13,12 +13,16 @@ pub fn information(dies: &[u8]) -> Vec<u8> {
 }
 
 pub fn image(information: &[u8], abbreviations: &[u8]) -> Image {
-    let mut bytes = Vec::new();
-    let mut sections = Vec::new();
-    for (name, data) in [
+    image_of(&[
         (".debug_info", information),
         (".debug_abbrev", abbreviations),
-    ] {
+    ])
+}
+
+pub fn image_of(contents: &[(&str, &[u8])]) -> Image {
+    let mut bytes = Vec::new();
+    let mut sections = Vec::new();
+    for &(name, data) in contents {
         sections.push(crate::loader::Section {
             name: name.to_owned(),
             vaddr: 0,

@@ -155,7 +155,7 @@ fn narrow_reads(expr: &mut Expr, state: &State, slots: &[Slot], big_endian: bool
     let addr = if skipped == 0 {
         addr.as_ref().clone()
     } else {
-        Expr::bin(BinOp::Add, addr.as_ref().clone(), Expr::Const(skipped))
+        Expr::bin(BinOp::Add, addr.as_ref().clone(), Expr::number(skipped))
     };
     let value = Expr::Load {
         addr: Box::new(addr),
@@ -167,7 +167,7 @@ fn narrow_reads(expr: &mut Expr, state: &State, slots: &[Slot], big_endian: bool
         Expr::bin(
             BinOp::And,
             value,
-            Expr::Const(vlk_ir::ir::semantics::mask(u32::from(bits))),
+            Expr::number(vlk_ir::ir::semantics::mask(u32::from(bits))),
         )
     } else {
         value

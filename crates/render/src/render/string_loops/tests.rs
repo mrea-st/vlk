@@ -20,7 +20,7 @@ fn example_ir(name: &str, offset: u64, width: u8, fill: Option<u64>, n: u64) -> 
     let mut step = vec![Stmt::store(
         Expr::reg(7, 64),
         match fill {
-            Some(value) => Expr::Const(value),
+            Some(value) => Expr::number(value),
             None => Expr::Load {
                 addr: Box::new(Expr::reg(6, 64)),
                 width,
@@ -35,13 +35,13 @@ fn example_ir(name: &str, offset: u64, width: u8, fill: Option<u64>, n: u64) -> 
             Expr::bin(
                 BinOp::Add,
                 Expr::reg(index, 64),
-                Expr::Const(u64::from(width)),
+                Expr::number(u64::from(width)),
             ),
         ));
     }
     step.push(assign(
         1,
-        Expr::bin(BinOp::Sub, Expr::reg(1, 64), Expr::Const(1)),
+        Expr::bin(BinOp::Sub, Expr::reg(1, 64), Expr::number(1)),
     ));
     step.push(Stmt::branch(10));
     ir.blocks = vec![
@@ -51,23 +51,15 @@ fn example_ir(name: &str, offset: u64, width: u8, fill: Option<u64>, n: u64) -> 
                 assign(6, Expr::reg(2, 64)),
                 assign(
                     7,
-                    Expr::bin(BinOp::Add, Expr::reg(2, 64), Expr::Const(offset)),
+                    Expr::bin(BinOp::Add, Expr::reg(2, 64), Expr::number(offset)),
                 ),
-                assign(1, Expr::Const(n)),
+                assign(1, Expr::number(n)),
                 Stmt::branch(10),
             ],
         },
         Block {
             start: 10,
-            stmts: vec![Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: Cond::Eq,
-                    lhs: Expr::reg(1, 64),
-                    rhs: Expr::Const(0),
-                    target: 30,
-                },
-            }],
+            stmts: vec![Stmt::brif(Cond::Eq, Expr::reg(1, 64), Expr::number(0), 30)],
         },
         Block {
             start: 20,
@@ -277,12 +269,12 @@ fn uncertain_aliases_backward_steps_and_overflow_keep_the_loop() {
             1 => ir.blocks[0].stmts[1] = assign(7, Expr::reg(3, 64)),
             2 => {
                 ir.blocks[2].stmts[1] =
-                    assign(6, Expr::bin(BinOp::Sub, Expr::reg(6, 64), Expr::Const(1)))
+                    assign(6, Expr::bin(BinOp::Sub, Expr::reg(6, 64), Expr::number(1)))
             }
             3 => ir = example_ir("copy", 32, 8, None, u64::MAX),
             _ => {
                 ir.blocks[0].stmts.insert(1, assign(2, Expr::reg(3, 64)));
-                ir.blocks[0].stmts.insert(2, assign(3, Expr::Const(0)));
+                ir.blocks[0].stmts.insert(2, assign(3, Expr::number(0)));
             }
         }
         let code = crate::render::render(&ir, &[], &Default::default(), &[]);
@@ -303,7 +295,7 @@ fn object_provenance_preserves_printed_copy_behavior() {
     ] {
         let mut ir = example_ir(name, 32, 1, None, 8);
         let sp = vlk_arch::arch::stack_pointer(ir.isa);
-        let frame = |offset| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset));
+        let frame = |offset| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset));
         let mut prefix = Vec::new();
         if kind < 3 {
             ir.params.clear();
@@ -319,7 +311,7 @@ fn object_provenance_preserves_printed_copy_behavior() {
             for i in 0..48u64 {
                 prefix.push(Stmt::store(
                     frame(i.wrapping_sub(64)),
-                    Expr::Const(i + 1),
+                    Expr::number(i + 1),
                     1,
                 ));
             }
@@ -337,7 +329,7 @@ fn object_provenance_preserves_printed_copy_behavior() {
                     at: None,
                     kind: StmtKind::Call(Call {
                         target: Some(0x1000),
-                        args: Some(vec![Expr::Const(8)]),
+                        args: Some(vec![Expr::number(8)]),
                         outputs: vec![vlk_ir::ir::CallOutput {
                             register: 0,
                             dest: RegRef {
@@ -362,8 +354,8 @@ fn object_provenance_preserves_printed_copy_behavior() {
             }
         } else if kind == 3 {
             ir.params.clear();
-            prefix.push(assign(6, Expr::Const(0x2000)));
-            prefix.push(assign(7, Expr::Const(0x2100)));
+            prefix.push(assign(6, Expr::number(0x2000)));
+            prefix.push(assign(7, Expr::number(0x2100)));
         } else {
             ir.params.push(Param {
                 index: 3,
@@ -376,7 +368,7 @@ fn object_provenance_preserves_printed_copy_behavior() {
         prefix.extend(ir.blocks[0].stmts[2..].iter().cloned());
         ir.blocks[0].stmts = prefix;
         ir.blocks[3].stmts = vec![Stmt::ret(Expr::Load {
-            addr: Box::new(Expr::bin(BinOp::Sub, Expr::reg(7, 64), Expr::Const(1))),
+            addr: Box::new(Expr::bin(BinOp::Sub, Expr::reg(7, 64), Expr::number(1))),
             width: 1,
             signed: false,
         })];
@@ -467,14 +459,14 @@ fn allocation_ranges_and_pointer_age_limit_copy_folding() {
             kind: StmtKind::Call(Call {
                 target: Some(0x1000),
                 args: Some(vec![
-                    Expr::Const(size),
-                    Expr::Const(if name == "calloc" && size == u64::MAX {
+                    Expr::number(size),
+                    Expr::number(if name == "calloc" && size == u64::MAX {
                         2
                     } else {
                         1
                     }),
-                    Expr::Const(1),
-                    Expr::Const(size),
+                    Expr::number(1),
+                    Expr::number(size),
                 ]),
                 outputs: vec![vlk_ir::ir::CallOutput {
                     register: 0,
@@ -509,22 +501,19 @@ fn allocation_ranges_and_pointer_age_limit_copy_folding() {
         }
         prefix.push(assign(
             7,
-            Expr::bin(BinOp::Add, Expr::reg(output, 64), Expr::Const(offset)),
+            Expr::bin(BinOp::Add, Expr::reg(output, 64), Expr::number(offset)),
         ));
         prefix.extend(ir.blocks[0].stmts[2..].iter().cloned());
         ir.blocks[0].stmts = prefix;
         let tail = ir.blocks[0]
             .stmts
             .split_off(if interrupted { 3 } else { 2 });
-        ir.blocks[0].stmts.push(Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: Cond::Eq,
-                lhs: Expr::reg(output, 64),
-                rhs: Expr::Const(0),
-                target: 40,
-            },
-        });
+        ir.blocks[0].stmts.push(Stmt::brif(
+            Cond::Eq,
+            Expr::reg(output, 64),
+            Expr::number(0),
+            40,
+        ));
         ir.blocks.insert(
             1,
             Block {

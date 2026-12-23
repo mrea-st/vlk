@@ -216,7 +216,7 @@ fn standalone_shapes_require_valid_runtime_types() {
                     addr: Box::new(Expr::bin(
                         BinOp::Add,
                         Expr::reg(7, 64),
-                        Expr::Const(index as u64 * 8),
+                        Expr::number(index as u64 * 8),
                     )),
                     width: 8,
                     signed: false,
@@ -286,7 +286,7 @@ fn printed_shapes_and_record_layout_compile_with_exact_offsets() {
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![Stmt::ret(Expr::Load {
-            addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(56))),
+            addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(56))),
             width: 8,
             signed: false,
         })],

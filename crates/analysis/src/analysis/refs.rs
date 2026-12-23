@@ -260,7 +260,7 @@ impl Found<'_> {
             });
         let first_arguments = args.iter().enumerate().take(64);
         for (position, arg) in first_arguments {
-            let Expr::Const(addr) = arg else {
+            let Expr::Const(addr, _) = arg else {
                 continue;
             };
             if pointers & 1 << position == 0 {
@@ -356,7 +356,7 @@ impl Found<'_> {
 fn relocated_constants(ir: &FunctionIr, program: &Program) -> FxHashSet<u64> {
     let image = program.image();
     let mut constants = FxHashSet::default();
-    if image.relocated_addresses.is_empty() && image.relocated_distances.is_empty() {
+    if image.relocated.addresses.is_empty() && image.relocated.distances.is_empty() {
         return constants;
     }
     let size = image
@@ -366,7 +366,8 @@ fn relocated_constants(ir: &FunctionIr, program: &Program) -> FxHashSet<u64> {
         .unwrap_or(super::UNKNOWN_SIZE);
     let fields = || {
         image
-            .relocated_addresses
+            .relocated
+            .addresses
             .range(ir.addr..ir.addr.saturating_add(size))
     };
     constants.extend(
@@ -375,7 +376,8 @@ fn relocated_constants(ir: &FunctionIr, program: &Program) -> FxHashSet<u64> {
             .filter(|address| *address <= SMALL_CONSTANT),
     );
     let distances = image
-        .relocated_distances
+        .relocated
+        .distances
         .range(ir.addr..ir.addr.saturating_add(size))
         .next();
     if constants.is_empty() && distances.is_none() {
@@ -399,9 +401,9 @@ fn relocated_constants(ir: &FunctionIr, program: &Program) -> FxHashSet<u64> {
             let Some(word) = crate::lift::arm32_literal_address(image, at) else {
                 continue;
             };
-            if image.relocated_addresses.contains_key(&word) {
+            if image.relocated.addresses.contains_key(&word) {
                 relocated.insert(at);
-            } else if image.relocated_distances.contains(&word)
+            } else if image.relocated.distances.contains(&word)
                 && let StmtKind::Assign { dest, .. } = &stmt.kind
                 && let Some(distance) = image.read_vaddr(word, 4)
             {
@@ -533,7 +535,7 @@ fn follow_numbers(
         .then(|| crate::lift::arm32_literal_address(image, at))
         .flatten();
     let word = literal
-        .filter(|word| !image.relocated_fields.contains(word))
+        .filter(|word| !image.relocated.fields.contains(word))
         .and_then(|word| image.read_vaddr(word, 4))
         .map(|bytes| image.value(bytes));
     // A MIPS branch is lifted with the instruction in its delay slot, which holds the
@@ -545,9 +547,10 @@ fn follow_numbers(
     let held = if mips && end - at == 8 { at + 4 } else { at };
     // A field may hold another operand of the instruction than the number.
     let fields: Vec<Option<u64>> = image
-        .relocated_fields
+        .relocated
+        .fields
         .range(held..end)
-        .map(|field| image.relocated_addresses.get(field).copied())
+        .map(|field| image.relocated.addresses.get(field).copied())
         .collect();
     let number = |value: &u64| {
         candidates.contains(value)
@@ -630,7 +633,7 @@ pub fn addresses(references: &[Reference]) -> std::collections::BTreeSet<u64> {
 pub fn functions(ir: &FunctionIr, image: &Image) -> BTreeSet<u64> {
     fn whole(value: &Expr, out: &mut Vec<u64>) {
         match value {
-            Expr::Const(value) => out.push(*value),
+            Expr::Const(value, _) => out.push(*value),
             Expr::Select { then, els, .. } => {
                 whole(then, out);
                 whole(els, out);
@@ -714,10 +717,11 @@ fn constant_pairs(
     length: &Expr,
 ) -> Vec<(u64, u64)> {
     match (pointer, length) {
-        (Expr::Const(pointer), Expr::Const(length)) => vec![(*pointer, *length)],
+        (Expr::Const(pointer, _), Expr::Const(length, _)) => vec![(*pointer, *length)],
         (
             Expr::Select {
                 cond,
+                width,
                 lhs,
                 rhs,
                 then,
@@ -725,18 +729,19 @@ fn constant_pairs(
             },
             Expr::Select {
                 cond: length_cond,
+                width: length_width,
                 lhs: length_lhs,
                 rhs: length_rhs,
                 then: length_then,
                 els: length_els,
             },
-        ) if (cond, lhs, rhs) == (length_cond, length_lhs, length_rhs) => [
+        ) if (cond, width, lhs, rhs) == (length_cond, length_width, length_lhs, length_rhs) => [
             (then.as_ref(), length_then.as_ref()),
             (els.as_ref(), length_els.as_ref()),
         ]
         .into_iter()
         .filter_map(|pair| match pair {
-            (Expr::Const(pointer), Expr::Const(length)) => Some((*pointer, *length)),
+            (Expr::Const(pointer, _), Expr::Const(length, _)) => Some((*pointer, *length)),
             _ => None,
         })
         .collect(),
@@ -802,7 +807,7 @@ fn reaching_pairs(
 fn last_constant(stmts: &[Stmt], register: u16) -> Option<Option<u64>> {
     stmts.iter().rev().find_map(|stmt| match &stmt.kind {
         StmtKind::Assign { dest, value, .. } if dest.index == register => Some(match value {
-            Expr::Const(value) => Some(*value),
+            Expr::Const(value, _) => Some(*value),
             _ => None,
         }),
         StmtKind::Call(_)
@@ -857,7 +862,7 @@ fn sized_string(
 }
 
 fn expr_constants(expr: &Expr, address: &impl Fn(u64) -> bool, out: &mut Vec<u64>) {
-    if let Expr::Const(value) = expr
+    if let Expr::Const(value, _) = expr
         && address(*value)
     {
         out.push(*value);
@@ -982,22 +987,19 @@ mod tests {
                     index: register,
                     width: 8,
                 },
-                Expr::Const(value),
+                Expr::number(value),
             )
         };
         let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
         ir.blocks = vec![
             vlk_ir::ir::Block {
                 start: 0,
-                stmts: vec![Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond: vlk_ir::ir::Cond::Eq,
-                        lhs: Expr::reg(0, 64),
-                        rhs: Expr::Const(0),
-                        target: 0x20,
-                    },
-                }],
+                stmts: vec![Stmt::brif(
+                    vlk_ir::ir::Cond::Eq,
+                    Expr::reg(0, 64),
+                    Expr::number(0),
+                    0x20,
+                )],
             },
             vlk_ir::ir::Block {
                 start: 0x10,
@@ -1011,7 +1013,7 @@ mod tests {
                 start: 0x30,
                 stmts: vec![
                     call(INTERNAL, vec![Expr::reg(17, 64), Expr::reg(18, 64)]),
-                    Stmt::ret(Expr::Const(0)),
+                    Stmt::ret(Expr::number(0)),
                 ],
             },
         ];
@@ -1024,12 +1026,14 @@ mod tests {
             .map(|reference| (reference.addr, reference.text))
             .collect();
         assert_eq!(found, expected);
-        let select = |then: u64, els: u64| Expr::Select {
-            cond: vlk_ir::ir::Cond::Eq,
-            lhs: Box::new(Expr::reg(0, 64)),
-            rhs: Box::new(Expr::Const(0)),
-            then: Box::new(Expr::Const(then)),
-            els: Box::new(Expr::Const(els)),
+        let select = |then: u64, els: u64| {
+            Expr::choice(
+                vlk_ir::ir::Cond::Eq,
+                Expr::reg(0, 64),
+                Expr::number(0),
+                Expr::number(then),
+                Expr::number(els),
+            )
         };
         let found = texts(
             &program,
@@ -1057,7 +1061,7 @@ mod tests {
                 index: 0,
                 width: 64,
             },
-            Expr::Const(value),
+            Expr::number(value),
         )
     }
 
@@ -1097,9 +1101,12 @@ mod tests {
                     vec![
                         call(
                             UNKNOWN_IMPORT,
-                            vec![Expr::Const(0), Expr::Const(d), Expr::Const(5)],
+                            vec![Expr::number(0), Expr::number(d), Expr::number(5)],
                         ),
-                        call(UNKNOWN_IMPORT, vec![Expr::Const(d + TAIL), Expr::Const(6)]),
+                        call(
+                            UNKNOWN_IMPORT,
+                            vec![Expr::number(d + TAIL), Expr::number(6)],
+                        ),
                     ]
                 },
                 &[(0, FULL), (TAIL, UNLOCK)],
@@ -1112,9 +1119,12 @@ mod tests {
                     vec![
                         call(
                             UNKNOWN_IMPORT,
-                            vec![Expr::Const(0), Expr::Const(d), Expr::Const(5)],
+                            vec![Expr::number(0), Expr::number(d), Expr::number(5)],
                         ),
-                        call(UNKNOWN_IMPORT, vec![Expr::Const(d + TAIL), Expr::Const(10)]),
+                        call(
+                            UNKNOWN_IMPORT,
+                            vec![Expr::number(d + TAIL), Expr::number(10)],
+                        ),
                     ]
                 },
                 &[(TAIL, UNLOCK)],
@@ -1125,7 +1135,7 @@ mod tests {
                 "a pointer passed with its length names that many bytes",
                 &[None],
                 both,
-                |d| vec![call(INTERNAL, vec![Expr::Const(d), Expr::Const(5)])],
+                |d| vec![call(INTERNAL, vec![Expr::number(d), Expr::number(5)])],
                 &[(0, FIVE)],
             ),
             (
@@ -1134,8 +1144,8 @@ mod tests {
                 high,
                 |d| {
                     vec![
-                        call(SETLOCALE, vec![Expr::Const(6), Expr::Const(d + TAIL)]),
-                        call(INTERNAL, vec![Expr::Const(d + TAIL), Expr::Const(6)]),
+                        call(SETLOCALE, vec![Expr::number(6), Expr::number(d + TAIL)]),
+                        call(INTERNAL, vec![Expr::number(d + TAIL), Expr::number(6)]),
                     ]
                 },
                 &[(TAIL, UNLOCK)],
@@ -1144,14 +1154,14 @@ mod tests {
                 "C reads a literal a function takes to its zero byte",
                 c,
                 high,
-                |d| vec![call(INTERNAL, vec![Expr::Const(d), Expr::Const(5)])],
+                |d| vec![call(INTERNAL, vec![Expr::number(d), Expr::number(5)])],
                 &[(0, FULL)],
             ),
             (
                 "C reads a literal an import takes to its zero byte",
                 c,
                 high,
-                |d| vec![call(UNKNOWN_IMPORT, vec![Expr::Const(d), Expr::Const(5)])],
+                |d| vec![call(UNKNOWN_IMPORT, vec![Expr::number(d), Expr::number(5)])],
                 &[(0, FULL)],
             ),
             (
@@ -1160,8 +1170,8 @@ mod tests {
                 low,
                 |d| {
                     vec![
-                        call(INTERNAL, vec![Expr::Const(d), Expr::Const(5)]),
-                        call(INTERNAL, vec![Expr::Const(d + TAIL), Expr::Const(10)]),
+                        call(INTERNAL, vec![Expr::number(d), Expr::number(5)]),
+                        call(INTERNAL, vec![Expr::number(d + TAIL), Expr::number(10)]),
                     ]
                 },
                 &[(TAIL, UNLOCK)],
@@ -1172,8 +1182,11 @@ mod tests {
                 low,
                 |d| {
                     vec![
-                        call(UNKNOWN_IMPORT, vec![Expr::Const(d), Expr::Const(5)]),
-                        call(UNKNOWN_IMPORT, vec![Expr::Const(d + TAIL), Expr::Const(10)]),
+                        call(UNKNOWN_IMPORT, vec![Expr::number(d), Expr::number(5)]),
+                        call(
+                            UNKNOWN_IMPORT,
+                            vec![Expr::number(d + TAIL), Expr::number(10)],
+                        ),
                     ]
                 },
                 &[(TAIL, UNLOCK)],
@@ -1182,14 +1195,14 @@ mod tests {
                 "Rust and Go read a literal a function takes to its length",
                 rust_go,
                 both,
-                |d| vec![call(INTERNAL, vec![Expr::Const(d), Expr::Const(5)])],
+                |d| vec![call(INTERNAL, vec![Expr::number(d), Expr::number(5)])],
                 &[(0, FIVE)],
             ),
             (
                 "Rust and Go read a literal an import takes to its length",
                 rust_go,
                 both,
-                |d| vec![call(UNKNOWN_IMPORT, vec![Expr::Const(d), Expr::Const(5)])],
+                |d| vec![call(UNKNOWN_IMPORT, vec![Expr::number(d), Expr::number(5)])],
                 &[(0, FIVE)],
             ),
             (
@@ -1198,8 +1211,8 @@ mod tests {
                 low,
                 |d| {
                     vec![
-                        call(UNKNOWN_IMPORT, vec![Expr::Const(d), Expr::Const(5)]),
-                        call(INTERNAL, vec![Expr::Const(d + TAIL), Expr::Const(3)]),
+                        call(UNKNOWN_IMPORT, vec![Expr::number(d), Expr::number(5)]),
+                        call(INTERNAL, vec![Expr::number(d + TAIL), Expr::number(3)]),
                     ]
                 },
                 &[(TAIL, Some("unl"))],
@@ -1226,9 +1239,9 @@ mod tests {
                     vec![
                         call(
                             SETLOCALE,
-                            vec![Expr::Const(6), Expr::Const(d + ONE_CHARACTER)],
+                            vec![Expr::number(6), Expr::number(d + ONE_CHARACTER)],
                         ),
-                        call(SETLOCALE, vec![Expr::Const(6), Expr::Const(d + EMPTY)]),
+                        call(SETLOCALE, vec![Expr::number(6), Expr::number(d + EMPTY)]),
                     ]
                 },
                 &[(ONE_CHARACTER, Some("C")), (EMPTY, Some(""))],
@@ -1237,7 +1250,7 @@ mod tests {
                 "an undeclared short run of text is as likely other data",
                 &[None],
                 high,
-                |d| vec![call(UNKNOWN_IMPORT, vec![Expr::Const(d + ONE_CHARACTER)])],
+                |d| vec![call(UNKNOWN_IMPORT, vec![Expr::number(d + ONE_CHARACTER)])],
                 &[(ONE_CHARACTER, None)],
             ),
             (
@@ -1259,7 +1272,7 @@ mod tests {
                 "Rust and Go keep a pointer a function takes alone an address",
                 rust_go,
                 high,
-                |d| vec![call(INTERNAL, vec![Expr::Const(d + TAIL)])],
+                |d| vec![call(INTERNAL, vec![Expr::number(d + TAIL)])],
                 &[(TAIL, None)],
             ),
             (
@@ -1269,10 +1282,10 @@ mod tests {
                 |d| {
                     vec![
                         assign(d),
-                        call(INTERNAL, vec![Expr::Const(d), Expr::Const(5)]),
+                        call(INTERNAL, vec![Expr::number(d), Expr::number(5)]),
                         call(
                             SETLOCALE,
-                            vec![Expr::Const(6), Expr::Const(d + ONE_CHARACTER)],
+                            vec![Expr::number(6), Expr::number(d + ONE_CHARACTER)],
                         ),
                     ]
                 },
@@ -1299,7 +1312,7 @@ mod tests {
     fn returned(data: u64, length: u64) -> Stmt {
         Stmt::ret(Expr::Apply {
             op: vlk_ir::ir::Operation::Results,
-            args: vec![Expr::Const(data), Expr::Const(length)],
+            args: vec![Expr::number(data), Expr::number(length)],
         })
     }
 
@@ -1402,10 +1415,10 @@ mod tests {
                 },
             );
             // mov edi, 0x40
-            image.relocated_addresses.insert(1, data);
+            image.relocated.addresses.insert(1, data);
             texts(
                 &Program::new(image),
-                vec![call(0x20, vec![Expr::Const(data)])],
+                vec![call(0x20, vec![Expr::number(data)])],
             )
         };
         let first = "%s: failed to unlock %s\n".to_owned();

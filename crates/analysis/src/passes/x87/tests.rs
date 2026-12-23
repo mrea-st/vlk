@@ -71,15 +71,12 @@ fn read(place: usize, of: Precision, to: Precision) -> Expr {
 }
 
 fn branch(target: u64) -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: vlk_ir::ir::Cond::Eq,
-            lhs: Expr::reg(0, 64),
-            rhs: Expr::constant(0),
-            target,
-        },
-    }
+    Stmt::brif(
+        vlk_ir::ir::Cond::Eq,
+        Expr::reg(0, 64),
+        Expr::number(0),
+        target,
+    )
 }
 
 #[test]
@@ -99,7 +96,7 @@ fn a_place_is_read_as_the_float_it_was_widened_from() {
 #[test]
 fn a_place_every_way_gives_a_float_of_one_precision_is_read_as_it() {
     let a = Expr::reg(1, 64);
-    let one = || pair(0, Expr::constant(1 << 63), Expr::constant(0x3fff));
+    let one = || pair(0, Expr::number(1 << 63), Expr::number(0x3fff));
     let joined = |first: [Stmt; 2], second: [Stmt; 2]| {
         returned(vec![
             block(0, first.into_iter().chain([branch(16)])),
@@ -128,11 +125,7 @@ fn a_place_every_way_gives_a_float_of_one_precision_is_read_as_it() {
     else {
         unreachable!()
     };
-    let tenth = pair(
-        0,
-        Expr::constant(0xcccc_cccc_cccc_cccd),
-        Expr::constant(0x3ffb),
-    );
+    let tenth = pair(0, Expr::number(0xcccc_cccc_cccc_cccd), Expr::number(0x3ffb));
     assert_eq!(joined(widened(0, Double, &a), tenth), pair_read);
     assert_eq!(
         joined(widened(0, Double, &a), widened(0, Single, &a)),
@@ -156,7 +149,7 @@ fn a_place_written_otherwise_is_no_float_known() {
             writes: Some(vec![st(0, false), st(0, true)]),
         },
     };
-    let top = assign(st(0, true), Expr::constant(0x3fff));
+    let top = assign(st(0, true), Expr::number(0x3fff));
     for written in [unmodeled, top] {
         let stmts = widened(0, Double, &a)
             .into_iter()
@@ -173,12 +166,12 @@ fn a_write_of_each_register_of_the_stack_goes_where_nothing_reads_it() {
     for &read in &registers {
         let mut stmts: Vec<Stmt> = registers
             .iter()
-            .map(|&register| assign(register, Expr::Const(1)))
+            .map(|&register| assign(register, Expr::number(1)))
             .collect();
         let ret = Stmt::ret(Expr::reg(read, 64));
         stmts.push(ret.clone());
         let mut blocks = vec![Block { start: 0, stmts }];
         super::drop_unread(&mut blocks);
-        assert_eq!(blocks[0].stmts, [assign(read, Expr::Const(1)), ret]);
+        assert_eq!(blocks[0].stmts, [assign(read, Expr::number(1)), ret]);
     }
 }

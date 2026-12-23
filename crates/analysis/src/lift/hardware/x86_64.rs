@@ -518,7 +518,7 @@ fn prepare_case(seed: u64, info: &mut InstructionInfoFactory) -> Option<Prepared
 #[test]
 fn lifted_instructions_match_the_processor() {
     let Some(runner) = runner() else {
-        eprintln!("no compiler for x86-64 here; the comparison did not run");
+        vlk_base::skip_test("the x86-64 hardware check: no compiler");
         return;
     };
     let mut info = InstructionInfoFactory::new();
@@ -529,6 +529,7 @@ fn lifted_instructions_match_the_processor() {
             continue;
         };
         let Some(ir) = lifted(Isa::X86_64, [case.body.as_slice(), &[0xc3]].concat()) else {
+            findings.unknown += 1;
             continue;
         };
         if let Some(name) = unsupported(&ir) {
@@ -622,9 +623,11 @@ fn lifted_instructions_match_the_processor() {
                 0xc3,
             ];
             let Some(ir) = lifted(Isa::X86_64, [case.body.as_slice(), &tail].concat()) else {
+                findings.unknown += 1;
                 continue;
             };
             if branches_on_unknown_flags(&ir) {
+                findings.unknown += 1;
                 continue;
             }
             if let Some(differ) = condition_differs(&ir, &case.registers, expected) {
@@ -642,7 +645,7 @@ fn lifted_instructions_match_the_processor() {
             }
         }
     }
-    findings.assert_agreement();
+    findings.assert_agreement(0);
 }
 
 /// The registers memory cases address through, pointing into the middle
@@ -796,7 +799,7 @@ fn gpr(register: Register) -> Option<(u16, u8)> {
 #[test]
 fn lifted_memory_operands_match_the_processor() {
     let Some(runner) = runner() else {
-        eprintln!("no compiler for x86-64 here; the comparison did not run");
+        vlk_base::skip_test("the x86-64 hardware check: no compiler");
         return;
     };
     let mut info = InstructionInfoFactory::new();
@@ -811,6 +814,7 @@ fn lifted_memory_operands_match_the_processor() {
         // known ones.
         let code = [compare(seed), instruction].concat();
         let Some(ir) = lifted(Isa::X86_64, [code.as_slice(), &[0xc3]].concat()) else {
+            findings.unknown += 1;
             continue;
         };
         if let Some(name) = unsupported(&ir) {
@@ -839,7 +843,7 @@ fn lifted_memory_operands_match_the_processor() {
         prepared.push((code, decoded, ir));
     }
     compare_with_memory(runner, &prepared, &cases, &mut findings);
-    findings.assert_agreement();
+    findings.assert_agreement(0);
 }
 
 /// Notes where a lifted instruction leaves the registers or the memory of its case other
@@ -1042,7 +1046,7 @@ fn vector_instructions_match_the_processor() {
         only_from_registers.is_empty(),
         "not lifted from memory: {only_from_registers:?}"
     );
-    findings.assert_agreement();
+    findings.assert_agreement(0);
 }
 
 #[test]

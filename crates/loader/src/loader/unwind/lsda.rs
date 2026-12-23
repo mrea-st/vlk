@@ -56,14 +56,36 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// How many call sites and actions the exception tables of the image may give
+/// How many call sites and actions the exception tables of an image may give
 /// together. Each takes bytes of its own unless functions or call sites share
 /// tables, which a file can do so often that the regions fill the memory.
-pub(crate) fn most_rows(image: &Image) -> usize {
-    image.bytes.len().max(1 << 16)
+#[derive(Debug)]
+pub(crate) struct Rows {
+    left: usize,
+    pub exceeded: bool,
 }
 
-pub fn read(image: &Image, lsda: u64, function: u64, left: &mut usize) -> Vec<Region> {
+impl Rows {
+    pub fn of(image: &Image) -> Self {
+        Self::new(image.bytes.len().max(1 << 16))
+    }
+
+    pub fn new(left: usize) -> Self {
+        Self {
+            left,
+            exceeded: false,
+        }
+    }
+
+    pub fn take(&mut self, count: usize) -> Option<()> {
+        let left = self.left.checked_sub(count);
+        self.exceeded |= left.is_none();
+        self.left = left?;
+        Some(())
+    }
+}
+
+pub fn read(image: &Image, lsda: u64, function: u64, rows: &mut Rows) -> Vec<Region> {
     let mut regions = Vec::new();
     let Some(mut reader) = Reader::new(image, lsda) else {
         return regions;
@@ -127,10 +149,9 @@ pub fn read(image: &Image, lsda: u64, function: u64, left: &mut usize) -> Vec<Re
         ) else {
             break;
         };
-        let Some(rest) = left.checked_sub(1) else {
+        if rows.take(1).is_none() {
             break;
-        };
-        *left = rest;
+        }
         if pad == 0 || size == 0 {
             continue;
         }
@@ -169,7 +190,7 @@ pub fn read(image: &Image, lsda: u64, function: u64, left: &mut usize) -> Vec<Re
                 type_table,
                 type_encoding as u8,
                 &mut region,
-                left,
+                rows,
             );
         }
         regions.push(region);
@@ -184,11 +205,10 @@ fn decode_actions(
     types: Option<u64>,
     encoding: u8,
     region: &mut Region,
-    left: &mut usize,
+    rows: &mut Rows,
 ) {
     let mut visited = BTreeSet::new();
-    while let Some(rest) = left.checked_sub(1) {
-        *left = rest;
+    while rows.take(1).is_some() {
         if at < actions || types.is_some_and(|end| at >= end) || !visited.insert(at) {
             break;
         }
@@ -295,12 +315,12 @@ mod malformed {
             vec![0xff, 0xff, 1, 0xff],
             vec![0xff, 0xff, 1, 4, 0xff, 0xff, 0xff, 0xff],
         ] {
-            assert!(read(&image(bytes), 0x1000, 0x1000, &mut 64).is_empty());
+            assert!(read(&image(bytes), 0x1000, 0x1000, &mut Rows::new(64)).is_empty());
         }
         let mut bytes = vec![0xff, 0xff, 1, 4, 0, 1, 1, 1, 0, 0x7f];
         bytes.resize(32, 0);
         let image = image(bytes);
-        let regions = read(&image, 0x1000, 0x1000, &mut 64);
+        let regions = read(&image, 0x1000, 0x1000, &mut Rows::new(64));
         assert_eq!(regions.len(), 1);
         assert!(regions[0].cleanup);
         assert!(regions[0].catches.is_empty());
@@ -314,13 +334,13 @@ mod malformed {
         bytes.extend([1, 1].repeat(4096));
         bytes.extend([0, 0]);
         let image = image(bytes);
-        let mut left = most_rows(&image);
-        let rows = left;
-        let regions = read(&image, 0x1000, 0x1000, &mut left);
+        let mut rows = Rows::of(&image);
+        let most = rows.left;
+        let regions = read(&image, 0x1000, 0x1000, &mut rows);
         assert_eq!(regions[0].catches.len(), 4096);
         let catches: usize = regions.iter().map(|region| region.catches.len()).sum();
-        assert!(catches <= rows);
-        assert_eq!(left, 0);
+        assert!(catches <= most);
+        assert!(rows.exceeded);
     }
 
     #[test]

@@ -4,13 +4,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use gimli::{AttributeValue, Dwarf, EndianSlice, RunTimeEndian, Unit};
 
 use super::{
-    FunctionTypes, Types, aggregate_size, attribute, attribute_offset, attribute_string,
-    byte_count, definitions_with_sources, layout, plausible_type, source_id, type_name,
+    FunctionTypes, Types, Value, attribute, attribute_offset, byte_count, definitions_with_sources,
+    layout, name_of, plausible_type, source_id, type_name,
 };
 use crate::loader::Image;
 use vlk_types::types::abi::TypeLayout;
-use vlk_types::types::calls::{CallDeclaration, CallType, FunctionSource, TypeGraph, TypeSource};
-use vlk_types::types::{Abi, AbiIssue, CType};
+use vlk_types::types::calls::{CallDeclaration, CallType, TypeGraph, TypeSource};
+use vlk_types::types::{Abi, AbiIssue};
 
 pub type Answer = Result<Option<Arc<CallDeclaration>>, AbiIssue>;
 
@@ -37,7 +37,9 @@ pub struct CallUnit {
     pub graph: Arc<TypeGraph>,
 }
 
-fn call_entry<'a>(
+/// Where a function is entered, and the ranges of its code where the entry lists them,
+/// as it does for one whose cold part is split off.
+pub(super) fn call_entry<'a>(
     dwarf: &Dwarf<EndianSlice<'a, RunTimeEndian>>,
     unit: &Unit<EndianSlice<'a, RunTimeEndian>>,
     entry: &gimli::DebuggingInformationEntry<EndianSlice<'a, RunTimeEndian>>,
@@ -199,64 +201,31 @@ fn call_function_types(
         None | Some(AttributeValue::CallingConvention(gimli::DW_CC_normal)) => {}
         _ => return Err(AbiIssue::UnsupportedProfile),
     }
-    let type_attribute = call_attribute(unit, &origins, gimli::DW_AT_type)?;
-    let result = match type_attribute {
-        None => None,
-        Some(AttributeValue::UnitRef(offset)) => Some(offset),
-        _ => return Err(AbiIssue::UnknownLayout),
+    // The type the entry and its origins give, which has to be of this unit.
+    let type_of = |origins: &[_]| {
+        call_attribute(unit, origins, gimli::DW_AT_type)?
+            .map(|ty| super::referred(ty).ok_or(AbiIssue::UnknownLayout))
+            .transpose()
     };
-    let ret = match result {
-        None => Some(CType::Void),
-        Some(offset) => type_name(dwarf, unit, offset, 16).filter(plausible_type),
-    };
-    let ret_layout = result
-        .map(|offset| layout::read(unit, offset, 16))
-        .transpose();
-    let ret_aggregate_size = result.and_then(|offset| aggregate_size(unit, offset, 16));
+    let ret = type_of(&origins)?.map(|ty| Value::of(dwarf, unit, ty));
     let (children, variadic) = call_parameters(unit, &origins)?;
-    let mut params = Vec::new();
     let mut parameters = Vec::new();
-    let mut param_layouts = Vec::new();
-    let mut param_aggregate_sizes = Vec::new();
     for offset in children {
         let origins = call_origins(unit, offset)?;
-        let type_attribute = call_attribute(unit, &origins, gimli::DW_AT_type)?;
-        let Some(AttributeValue::UnitRef(offset)) = type_attribute else {
-            return Err(AbiIssue::UnknownLayout);
-        };
-        let name = origins.iter().find_map(|offset| {
-            unit.entry(*offset)
-                .ok()
-                .and_then(|entry| attribute(&entry, gimli::DW_AT_name))
-                .and_then(|value| attribute_string(dwarf, unit, value))
-        });
-        params.push((
-            name,
-            type_name(dwarf, unit, offset, 16).filter(plausible_type),
-        ));
-        parameters.push(source_id(unit, offset));
-        param_layouts.push(layout::read(unit, offset, 16));
-        param_aggregate_sizes.push(aggregate_size(unit, offset, 16));
+        let ty = type_of(&origins)?.ok_or(AbiIssue::UnknownLayout)?;
+        let name = origins
+            .iter()
+            .find_map(|offset| name_of(dwarf, unit, &unit.entry(*offset).ok()?));
+        parameters.push((name, Value::of(dwarf, unit, ty)));
     }
     let function = source_id(unit, entry.offset()).ok_or(AbiIssue::UnknownLayout)?;
-    Ok(FunctionTypes {
-        param_function_results: Vec::new(),
-        params,
+    Ok(FunctionTypes::declared(
+        function,
         ret,
-        ret_aggregate_size,
-        param_aggregate_sizes,
+        parameters,
         variadic,
-        locals: Vec::new(),
-        registers: Vec::new(),
-        param_layouts,
-        ret_layout,
-        abi: Ok(abi),
-        source: FunctionSource {
-            function,
-            parameters,
-            result: result.and_then(|offset| source_id(unit, offset)),
-        },
-    })
+        Ok(abi),
+    ))
 }
 
 pub fn call_index(image: &Image) -> Result<CallIndex, AbiIssue> {
@@ -277,11 +246,7 @@ pub fn call_index(image: &Image) -> Result<CallIndex, AbiIssue> {
 fn dwarf_call_index(image: &Image) -> Result<CallIndex, AbiIssue> {
     let dwarf = super::load(image);
     let mut found = CallIndex::default();
-    let mut units = dwarf.units();
-    while let Ok(Some(header)) = units.next() {
-        let Ok(unit) = dwarf.unit(header) else {
-            continue;
-        };
+    for unit in super::units(&dwarf) {
         let mut declared = CallIndex::default();
         if add_declarations(&dwarf, &unit, &mut declared).is_some() {
             for (address, sources) in declared.addresses {
@@ -338,7 +303,7 @@ fn call_dimensions(
     entry: &gimli::DebuggingInformationEntry<EndianSlice<'_, RunTimeEndian>>,
     source: &TypeLayout,
 ) -> Result<Vec<u64>, AbiIssue> {
-    let vlk_types::types::abi::LayoutKind::Array { element, count } = &source.kind else {
+    let vlk_types::types::abi::LayoutKind::Array { element, .. } = &source.kind else {
         return Err(AbiIssue::UnknownLayout);
     };
     if !matches!(
@@ -354,50 +319,24 @@ fn call_dimensions(
     {
         return Err(AbiIssue::UnknownLayout);
     }
-    let mut dimensions = Vec::new();
-    let mut product = 1u64;
-    for child in &unit.children(entry.offset())? {
-        if child.tag() != gimli::DW_TAG_subrange_type {
-            continue;
-        }
-        if dimensions.len() >= 256
-            || attribute(child, gimli::DW_AT_abstract_origin).is_some()
-            || attribute(child, gimli::DW_AT_specification).is_some()
-            || attribute(child, gimli::DW_AT_byte_stride).is_some()
-            || attribute(child, gimli::DW_AT_bit_stride).is_some()
-        {
-            return Err(AbiIssue::UnknownLayout);
-        }
-        let lower_bound = attribute(child, gimli::DW_AT_lower_bound)
-            .map(|value| byte_count(value).ok_or(AbiIssue::UnknownLayout))
-            .transpose()?;
-        let lower = lower_bound.unwrap_or(0);
-        if lower != 0 {
-            return Err(AbiIssue::UnsupportedType);
-        }
-        let count = attribute(child, gimli::DW_AT_count)
-            .map(|value| byte_count(value).ok_or(AbiIssue::UnknownLayout))
-            .transpose()?;
-        let upper_bound = attribute(child, gimli::DW_AT_upper_bound)
-            .map(|value| byte_count(value).ok_or(AbiIssue::UnknownLayout))
-            .transpose()?;
-        let upper = upper_bound
-            .map(|value| value.checked_add(1).ok_or(AbiIssue::UnknownLayout))
-            .transpose()?;
-        if count
-            .zip(upper)
-            .is_some_and(|(count, upper)| count != upper)
-        {
-            return Err(AbiIssue::UnknownLayout);
-        }
-        let length = count.or(upper).ok_or(AbiIssue::UnknownLayout)?;
-        product = product.checked_mul(length).ok_or(AbiIssue::UnknownLayout)?;
-        dimensions.push(length);
-    }
-    if dimensions.is_empty() || product != *count {
+    let plain = |child: &gimli::DebuggingInformationEntry<EndianSlice<'_, RunTimeEndian>>| {
+        [
+            gimli::DW_AT_abstract_origin,
+            gimli::DW_AT_specification,
+            gimli::DW_AT_byte_stride,
+            gimli::DW_AT_bit_stride,
+        ]
+        .into_iter()
+        .all(|name| attribute(child, name).is_none())
+    };
+    let children = unit.children(entry.offset())?;
+    let mut ranges = children
+        .iter()
+        .filter(|child| child.tag() == gimli::DW_TAG_subrange_type);
+    if !ranges.all(plain) {
         return Err(AbiIssue::UnknownLayout);
     }
-    Ok(dimensions)
+    layout::dimensions(unit, entry.offset())
 }
 
 fn call_enumerators(
@@ -416,9 +355,7 @@ fn call_enumerators(
         {
             return Err(AbiIssue::UnknownLayout);
         }
-        let name = attribute(child, gimli::DW_AT_name)
-            .and_then(|value| attribute_string(dwarf, unit, value))
-            .ok_or(AbiIssue::UnknownLayout)?;
+        let name = name_of(dwarf, unit, child).ok_or(AbiIssue::UnknownLayout)?;
         let value = match attribute(child, gimli::DW_AT_const_value) {
             Some(AttributeValue::Sdata(value)) => i128::from(value),
             Some(value) => {
@@ -441,27 +378,14 @@ pub fn call_unit(image: &Image, source: u64) -> Result<CallUnit, AbiIssue> {
 
 fn dwarf_call_unit(image: &Image, source: u64) -> Result<CallUnit, AbiIssue> {
     let dwarf = super::load(image);
-    let mut units = dwarf.units();
-    while let Some(header) = units.next().map_err(|_| AbiIssue::UnknownLayout)? {
-        if header
-            .offset()
-            .to_debug_info_offset(&header)
-            .and_then(|offset| u64::try_from(offset.0).ok())
-            != Some(source)
-        {
-            continue;
-        }
-        let unit = dwarf.unit(header).map_err(|_| AbiIssue::UnknownLayout)?;
-        let unit = Types::of_unit(unit);
-        let mut found = CallUnit::default();
-        let supported = unit_functions(image, &dwarf, &unit, &mut found.functions)?;
-        if !supported {
-            return Ok(found);
-        }
+    let unit = usize::try_from(source).ok();
+    let unit = unit.and_then(|unit| super::unit_at(&dwarf, unit));
+    let unit = Types::of_unit(unit.ok_or(AbiIssue::UnknownLayout)?);
+    let mut found = CallUnit::default();
+    if unit_functions(image, &dwarf, &unit, &mut found.functions)? {
         found.graph = Arc::new(type_graph(image, &dwarf, &unit)?);
-        return Ok(found);
     }
-    Err(AbiIssue::UnknownLayout)
+    Ok(found)
 }
 
 /// Adds to `functions` the declared types of each function of the unit that
@@ -590,8 +514,7 @@ fn call_type(
     }
     Ok(CallType {
         tag: entry.tag().0,
-        name: attribute(entry, gimli::DW_AT_name)
-            .and_then(|value| attribute_string(dwarf, unit, value)),
+        name: name_of(dwarf, unit, entry),
         spelling: type_name(dwarf, unit, entry.offset(), 16).filter(plausible_type),
         size: attribute(entry, gimli::DW_AT_byte_size).and_then(byte_count),
         encoding: match attribute(entry, gimli::DW_AT_encoding) {
@@ -628,8 +551,7 @@ fn member_types(
             Some(AttributeValue::UnitRef(offset)) => {
                 let source = source_id(unit, offset).ok_or(AbiIssue::UnknownLayout)?;
                 references.push(source);
-                let name = attribute(child, gimli::DW_AT_name)
-                    .and_then(|value| attribute_string(dwarf, unit, value));
+                let name = name_of(dwarf, unit, child);
                 members.push((name, source));
                 complete &= attribute(child, gimli::DW_AT_abstract_origin).is_none()
                     && attribute(child, gimli::DW_AT_specification).is_none();

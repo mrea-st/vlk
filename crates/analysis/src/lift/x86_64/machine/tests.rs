@@ -82,6 +82,9 @@ fn source(instruction: MachineInstruction, inputs: &[u64]) -> Result<Vec<u64>, &
         MachineInstruction::Atomic { .. }
         | MachineInstruction::Fence(_)
         | MachineInstruction::X86Fence { .. } => panic!("memory order is no external state"),
+        MachineInstruction::LoadLanes { .. } | MachineInstruction::StoreLanes { .. } => {
+            panic!("a masked access is no external state")
+        }
         MachineInstruction::X87Word { .. } => vec![0x37f],
         MachineInstruction::VaStart(_) | MachineInstruction::VaArg(_) => {
             panic!("argument lists are plain statements")
@@ -157,7 +160,7 @@ fn arithmetic_and_direction_flags_are_explicit_values() {
         (0, 1, 0x95),
         (0x8000_0000_0000_0000, 1, 0x814),
     ] {
-        let result = Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::constant(0x8d5));
+        let result = Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::number(0x8d5));
         let mut ir = lift(&code, result);
         assert_eq!(returned(&ir, &[(7, left), (6, right)]), flags);
         crate::passes::optimize(&mut ir);
@@ -171,7 +174,7 @@ fn arithmetic_and_direction_flags_are_explicit_values() {
     // push rdi; popfq; seto al; ret
     let mut ir = lift(
         &[0x57, 0x9d, 0x0f, 0x90, 0xc0, 0xc3],
-        Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::constant(0xff)),
+        Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::number(0xff)),
     );
     assert_eq!(returned(&ir, &[(7, 0xa02)]), 1);
     crate::passes::optimize(&mut ir);
@@ -217,7 +220,7 @@ fn reads_are_ordered_and_other_machine_instructions_preserve_flags() {
         .concat();
         let mut ir = lift(
             &code,
-            Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::constant(0xff)),
+            Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::number(0xff)),
         );
         let inputs = [(0, 7), (1, 3), (7, 0), (6, 1)];
         assert_eq!(returned(&ir, &inputs), 1);
@@ -268,7 +271,7 @@ fn printed_intrinsics_compile_and_cpuid_matches_hardware() {
             Expr::bin(
                 BinOp::Or,
                 Expr::reg(0, 64),
-                Expr::bin(BinOp::Shl, Expr::reg(2, 64), Expr::constant(32)),
+                Expr::bin(BinOp::Shl, Expr::reg(2, 64), Expr::number(32)),
             )
         } else {
             Expr::reg(result, 64)

@@ -1,4 +1,5 @@
-use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::frame::Frame;
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_program::program::Program;
 
 use super::summary;
@@ -21,7 +22,7 @@ pub(super) fn name_indirect_result(ir: &mut FunctionIr) -> Option<u16> {
         Expr::Reg { index, .. } => *index == first,
         Expr::Bin { lhs, rhs, .. } => {
             matches!(lhs.as_ref(), Expr::Reg { index, .. } if *index == first)
-                && matches!(rhs.as_ref(), Expr::Const(_))
+                && matches!(rhs.as_ref(), Expr::Const(..))
         }
         _ => false,
     };
@@ -107,6 +108,31 @@ pub(super) fn drop_unread_indirect_result(ir: &mut FunctionIr, program: &Program
 /// offset gives.
 type Derived = std::collections::BTreeMap<u16, Option<i64>>;
 
+/// Where in the result memory `expr` points, when it is derived from its address.
+fn origin(expr: &Expr, state: &Derived) -> Option<Option<i64>> {
+    let (base, offset) = match expr {
+        Expr::Reg { index, width: 64 } => return state.get(index).copied(),
+        Expr::Bin { op, lhs, rhs, .. } => match (op, lhs.as_ref(), rhs.as_ref()) {
+            (BinOp::Add, base, Expr::Const(by, _)) | (BinOp::Add, Expr::Const(by, _), base) => {
+                (base, Some(*by as i64))
+            }
+            (BinOp::Sub, base, Expr::Const(by, _)) => (base, (*by as i64).checked_neg()),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let start = origin(base, state)?;
+    Some(
+        start
+            .zip(offset)
+            .and_then(|(start, by)| start.checked_add(by)),
+    )
+}
+
+fn contains_origin(expr: &Expr, state: &Derived) -> bool {
+    vlk_ir::ir::visit::reads_any(expr, |register| state.contains_key(&register))
+}
+
 /// What a function returning a structure in memory its caller provides does
 /// with that memory: the register the address arrives in, how many bytes
 /// past it the function itself reads or writes, and the calls it passes the
@@ -127,7 +153,6 @@ pub fn result_memory(
     ir: &FunctionIr,
     written: &dyn Fn(&Stmt, usize) -> Option<u64>,
 ) -> Option<ResultMemory> {
-    use crate::passes::stack_origins::{contains_origin, origin};
     use vlk_ir::ir::cfg;
     if ir.isa != vlk_base::target::Isa::AArch64
         || !ir.stack_params.is_empty()
@@ -277,7 +302,7 @@ fn loads(
     reach: &mut impl FnMut(i64, u64) -> Option<()>,
 ) -> Option<()> {
     if let Expr::Load { addr, width, .. } = expr
-        && let Some(offset) = crate::passes::stack_origins::origin(addr, state)
+        && let Some(offset) = origin(addr, state)
     {
         reach(offset?, u64::from(*width))?;
     }
@@ -291,7 +316,6 @@ fn loads(
 /// computed from it derives from it, and a call given it, among the argument
 /// registers where its arguments are unknown, may return it.
 fn derive(stmt: &Stmt, state: &mut Derived) {
-    use crate::passes::stack_origins::{contains_origin, origin};
     let derived = match &stmt.kind {
         StmtKind::Assign { dest, value, .. } => match origin(value, state) {
             Some(offset) if dest.width == 64 => Some(vec![(dest.index, offset)]),
@@ -329,48 +353,41 @@ fn derive(stmt: &Stmt, state: &mut Derived) {
 /// callee's. The address is the last argument, a place in the caller's
 /// frame; reads stop at the first byte the caller writes past `from`.
 pub fn result_reads(ir: &FunctionIr, calls: &dyn Fn(&Stmt) -> bool, from: u64) -> u64 {
-    use crate::passes::stack_origins::{origin, origins, transfer};
-    let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let Some(entries) = origins(ir, &std::collections::BTreeMap::from([(sp, Some(0))])) else {
-        return 0;
-    };
     let mut buffers = Vec::new();
     let mut stored: Vec<(i64, i64)> = Vec::new();
     let mut read: Vec<(i64, i64)> = Vec::new();
-    for (block, entry) in ir.blocks.iter().zip(&entries) {
-        let Some(mut state) = entry.clone() else {
-            continue;
-        };
-        for stmt in &block.stmts {
-            if let StmtKind::Call(Call {
-                args: Some(args), ..
-            }) = &stmt.kind
-            {
-                let result = args.len().checked_sub(1).filter(|_| calls(stmt));
-                for (position, arg) in args.iter().enumerate() {
-                    let Some(Some(start)) = origin(arg, &state) else {
-                        continue;
-                    };
-                    if Some(position) == result {
-                        buffers.push(start);
-                    } else {
-                        // Memory another call is given may be written up to
-                        // the frame's top.
-                        stored.push((start, 0));
-                    }
+    Frame::of(ir).visit(&ir.blocks, |state, _, stmt| {
+        if let StmtKind::Call(Call {
+            args: Some(args), ..
+        }) = &stmt.kind
+        {
+            let result = args.len().checked_sub(1).filter(|_| calls(stmt));
+            for (position, arg) in args.iter().enumerate() {
+                let Some(start) = state.stack(arg) else {
+                    continue;
+                };
+                if Some(position) == result {
+                    buffers.push(start);
+                } else {
+                    // Memory another call is given may be written up to the frame's top.
+                    stored.push((start, 0));
                 }
             }
-            if let StmtKind::Store { addr, width, .. } = &stmt.kind
-                && let Some(Some(start)) = origin(addr, &state)
-            {
-                stored.push((start, start + i64::from(*width)));
-            }
-            for operand in stmt.operands() {
-                frame_loads(operand, &state, &mut read);
-            }
-            transfer(stmt, &mut state);
         }
-    }
+        let bytes = |addr: &Expr, width: u8| {
+            let start = state.stack(addr)?;
+            Some((start, start.checked_add(i64::from(width))?))
+        };
+        if let StmtKind::Store { addr, width, .. } = &stmt.kind {
+            stored.extend(bytes(addr, *width));
+        }
+        let loads = vlk_ir::ir::visit::statement_loads(stmt);
+        read.extend(
+            loads
+                .into_iter()
+                .filter_map(|(addr, width)| bytes(addr, width)),
+        );
+    });
     let mut most = 0;
     for start in buffers {
         let Some(base) = start.checked_add(i64::try_from(from).unwrap_or(i64::MAX)) else {
@@ -393,21 +410,6 @@ pub fn result_reads(ir: &FunctionIr, calls: &dyn Fn(&Stmt) -> bool, from: u64) -
         }
     }
     most
-}
-
-fn frame_loads(
-    expr: &Expr,
-    state: &crate::passes::stack_origins::Origins,
-    out: &mut Vec<(i64, i64)>,
-) {
-    if let Expr::Load { addr, width, .. } = expr
-        && let Some(Some(start)) = crate::passes::stack_origins::origin(addr, state)
-    {
-        out.push((start, start + i64::from(*width)));
-    }
-    for child in vlk_ir::ir::visit::children(expr) {
-        frame_loads(child, state, out);
-    }
 }
 
 /// The most callers whose reads size a result; past them only the callee's
@@ -434,14 +436,14 @@ pub fn settle(program: &Program, functions: &mut [crate::analysis::Analysis], ro
             return None;
         };
         let (name, _) = crate::lift::pairs32::callee_name(image, *target)?;
-        let buffer = vlk_prototypes::prototypes::effects::lookup(name.trim_start_matches('_'))?
+        let buffer = vlk_prototypes::prototypes::effects::lookup(name)?
             .buffer
             .as_ref()?;
         if !buffer.arguments.contains(&position) {
             return None;
         }
         match args.get(buffer.size_argument) {
-            Some(Expr::Const(size)) => Some(*size),
+            Some(Expr::Const(size, _)) => Some(*size),
             _ => None,
         }
     };
@@ -528,7 +530,7 @@ pub fn settle(program: &Program, functions: &mut [crate::analysis::Analysis], ro
         let ir = &mut analysis.ir;
         if let (Some(size), Some(memory)) = (sizes.get(&ir.addr), memories.get(&ir.addr)) {
             return_by_value(ir, memory.register, size.1);
-        } else if let Some((register, ty)) = declared_result(ir)
+        } else if let Some((register, ty)) = declared_memory_result(ir)
             && result_memory(ir, &written).is_some()
         {
             if let Some(param) = ir.params.iter_mut().find(|param| param.index == register) {
@@ -597,7 +599,7 @@ pub fn settle(program: &Program, functions: &mut [crate::analysis::Analysis], ro
 
 /// The register and type of the structure a declaration returns in memory
 /// its caller passes, where the declaration's own plan does not print it.
-fn declared_result(ir: &FunctionIr) -> Option<(u16, vlk_types::types::CType)> {
+fn declared_memory_result(ir: &FunctionIr) -> Option<(u16, vlk_types::types::CType)> {
     let signature = ir.declared_signature.as_ref()?;
     let result = signature.abi.as_ref().ok()?.result.as_ref()?;
     let vlk_types::types::Passing::Indirect {

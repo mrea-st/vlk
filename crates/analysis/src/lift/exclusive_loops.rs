@@ -64,7 +64,7 @@ impl Values {
             if let Some(value) = self.0.get(index) {
                 let value = value.clone()?;
                 *expr = if *width < 64 {
-                    Expr::bin(BinOp::And, value, Expr::constant(mask(u32::from(*width))))
+                    Expr::bin(BinOp::And, value, Expr::number(mask(u32::from(*width))))
                 } else {
                     value
                 };
@@ -228,7 +228,7 @@ impl Loop {
             Update::Once(op, mut operands) => {
                 operands.insert(0, self.address);
                 let once = atomic(op, order, operands, self.loaded);
-                (once, None, Expr::constant(0))
+                (once, None, Expr::number(0))
             }
             Update::Compare => {
                 let StmtKind::Machine { inputs, .. } =
@@ -326,13 +326,13 @@ fn retries(stmts: &[Stmt], status: u16, start: u64) -> bool {
             .zip(values.read(rhs))
             .is_some_and(|(lhs, rhs)| {
                 let (cond, lhs, rhs) = test(*cond, lhs, rhs);
-                cond == Cond::Ne && rhs == Expr::Const(0) && *low(&lhs, 1) == Expr::reg(status, 64)
+                cond == Cond::Ne && rhs == Expr::number(0) && *low(&lhs, 1) == Expr::reg(status, 64)
             })
 }
 
 /// The comparison that decides a test of its truth value against zero.
 fn test(cond: Cond, lhs: Expr, rhs: Expr) -> (Cond, Expr, Expr) {
-    if rhs == Expr::Const(0)
+    if rhs == Expr::number(0)
         && matches!(cond, Cond::Eq | Cond::Ne)
         && let Expr::Select {
             cond: inner,
@@ -340,8 +340,9 @@ fn test(cond: Cond, lhs: Expr, rhs: Expr) -> (Cond, Expr, Expr) {
             rhs: right,
             then,
             els,
+            ..
         } = low(&lhs, 1)
-        && (then.as_ref(), els.as_ref()) == (&Expr::Const(1), &Expr::Const(0))
+        && (then.as_ref(), els.as_ref()) == (&Expr::number(1), &Expr::number(0))
     {
         let inner = if cond == Cond::Ne {
             *inner
@@ -360,7 +361,8 @@ fn low(expr: &Expr, bits: u32) -> &Expr {
             op: BinOp::And,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(kept) if kept & mask(bits) == mask(bits)) => {
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(kept, _) if kept & mask(bits) == mask(bits)) => {
             low(lhs, bits)
         }
         Expr::SignExtend { value, width } if u32::from(*width) * 8 >= bits => low(value, bits),
@@ -426,7 +428,7 @@ impl Old {
         if !self.read_in(new) {
             return Some((AtomicOp::Exchange, new.clone()));
         }
-        let Expr::Bin { op, lhs, rhs } = new else {
+        let Expr::Bin { op, lhs, rhs, .. } = new else {
             return None;
         };
         let op = match op {

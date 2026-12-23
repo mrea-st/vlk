@@ -108,7 +108,7 @@ pub(super) fn apply(ir: &mut FunctionIr, program: &Program) {
     let Some(prototype) = declaration(program, ir.addr) else {
         return;
     };
-    ir.ret_type = prototype.ret.clone();
+    ir.ret_type = pairs32::passed_as(&prototype.ret, ir.float_abi);
     let Some((params, stack)) =
         typing::place_each(&named(prototype), false, ir.isa, abi_of(program, ir.addr))
     else {

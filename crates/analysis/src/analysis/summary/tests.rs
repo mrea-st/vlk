@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use vlk_base::target::Isa;
 use vlk_loader::loader::{Function, Image};
-use vlk_program::program::Summary;
+use vlk_program::program::{Further, Summary};
 
 #[test]
 fn dependent_parts_run_once_after_all_their_callees() {
@@ -94,7 +94,8 @@ fn summary_body_splits_exception_boundaries_and_agrees_with_main_stack_recovery(
         &repeated_seen.expect("cached signature").signature
     ));
     assert_eq!(signature.stack, vec![0]);
-    assert_eq!(summary.stack, 1);
+    let arguments = summary.arguments.expect("known arguments");
+    assert_eq!((arguments.values.len(), arguments.pieces().count()), (1, 1));
     let main =
         super::super::lift_function(&program, &program.image().functions[&0]).expect("main lift");
     assert_eq!(
@@ -284,8 +285,8 @@ fn raw_stack_summary_agrees_with_callee_and_caller_inputs() {
             Convention::GoAbi0
         );
         let summary = super::summary(program, callee);
-        assert_eq!(summary.stack, 1);
-        assert_eq!(summary.stack_widths[0], 0);
+        let arguments = summary.arguments.expect("known arguments");
+        assert!(arguments.stack(Convention::GoAbi0).eq([(0, 8)]));
         let lookup = |target| super::summary(program, target);
         let raw = super::body(program, callee, &lookup).expect("raw callee");
         assert!(raw.iter().any(|block| matches!(
@@ -311,7 +312,7 @@ fn raw_stack_summary_agrees_with_callee_and_caller_inputs() {
         assert_eq!(
             arguments,
             &vec![Expr::Load {
-                addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(0))),
+                addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(0))),
                 width: 8,
                 signed: false,
             }]
@@ -321,7 +322,9 @@ fn raw_stack_summary_agrees_with_callee_and_caller_inputs() {
     assert_eq!(full.ir.stack_params.len(), 1);
     assert_eq!(full.ir.stack_params[0].offset, 8);
     assert_eq!(full.ir.stack_params[0].size, 8);
-    assert_eq!(super::summary(binary.program(), callee).stack, 1);
+    let arguments = super::summary(binary.program(), callee).arguments;
+    let arguments = arguments.expect("known arguments");
+    assert_eq!(arguments.stack(Convention::GoAbi0).count(), 1);
     let caller = binary.analysis(caller, None).expect("caller analysis");
     let arguments = caller
         .ir
@@ -342,7 +345,7 @@ fn raw_stack_summary_agrees_with_callee_and_caller_inputs() {
         &[Expr::bin(
             BinOp::Add,
             Expr::reg(4, 64),
-            Expr::Const((-24_i64) as u64),
+            Expr::number((-24_i64) as u64),
         )]
     );
 }
@@ -400,9 +403,11 @@ fn known_go_runtime_summaries() {
             .iter()
             .copied()
             .collect();
-        assert_eq!(summary.arity, Some(arity), "{name}");
-        assert_eq!(summary.floats, Some(0), "{name}");
-        assert_eq!(summary.stack, stack, "{name}");
+        let arguments = summary.arguments.expect("known arguments");
+        let called = crate::lift::convention_of(&program, addr);
+        assert_eq!(arguments.count_in(called.arguments()), arity, "{name}");
+        assert_eq!(arguments.count_in(called.float_arguments()), 0, "{name}");
+        assert_eq!(arguments.stack(called).count(), stack, "{name}");
         assert_eq!(
             summary.clobbers,
             Some(clobbers.unwrap_or(convention)),
@@ -483,7 +488,8 @@ fn an_argument_is_found_all_the_way_around_a_long_cycle() {
     let program = cycle_of_twelve();
     for index in 0..12 {
         let summary = super::summary(&program, index * 8);
-        assert_eq!(summary.arity, Some(4), "function {index}");
+        let arguments = summary.arguments.expect("known arguments");
+        assert_eq!(arguments.values.len(), 4, "function {index}");
         assert!(!summary.noreturn, "function {index}");
     }
 }
@@ -510,5 +516,49 @@ fn summaries_that_a_deadline_interrupts_are_not_kept() {
     assert_eq!(
         format!("{:?}", bounded.ir.blocks),
         format!("{:?}", unbounded.ir.blocks)
+    );
+}
+
+/// int f(int n, ...), which adds the next `int` to `n`, by clang -O2.
+#[test]
+fn a_variadic_function_that_reads_no_float_tells_its_callers() {
+    let code = vec![
+        0x48, 0x83, 0xec, 0x58, 0x41, 0x89, 0xc2, 0x89, 0xf8, 0x48, 0x89, 0x74, 0x24, 0xa8, 0x48,
+        0x89, 0x54, 0x24, 0xb0, 0x48, 0x89, 0x4c, 0x24, 0xb8, 0x4c, 0x89, 0x44, 0x24, 0xc0, 0x4c,
+        0x89, 0x4c, 0x24, 0xc8, 0x45, 0x84, 0xd2, 0x74, 0x27, 0x0f, 0x29, 0x44, 0x24, 0xd0, 0x0f,
+        0x29, 0x4c, 0x24, 0xe0, 0x0f, 0x29, 0x54, 0x24, 0xf0, 0x0f, 0x29, 0x1c, 0x24, 0x0f, 0x29,
+        0x64, 0x24, 0x10, 0x0f, 0x29, 0x6c, 0x24, 0x20, 0x0f, 0x29, 0x74, 0x24, 0x30, 0x0f, 0x29,
+        0x7c, 0x24, 0x40, 0x48, 0x8d, 0x4c, 0x24, 0xa0, 0x48, 0x89, 0x4c, 0x24, 0x90, 0x48, 0x8d,
+        0x4c, 0x24, 0x60, 0x48, 0x89, 0x4c, 0x24, 0x88, 0x48, 0xb9, 0x08, 0x00, 0x00, 0x00, 0x30,
+        0x00, 0x00, 0x00, 0x48, 0x89, 0x4c, 0x24, 0x80, 0xba, 0x08, 0x00, 0x00, 0x00, 0x48, 0x83,
+        0xfa, 0x28, 0x77, 0x13, 0xb9, 0x08, 0x00, 0x00, 0x00, 0x48, 0x03, 0x4c, 0x24, 0x90, 0x83,
+        0xc2, 0x08, 0x89, 0x54, 0x24, 0x80, 0xeb, 0x0e, 0x48, 0x8b, 0x4c, 0x24, 0x88, 0x48, 0x8d,
+        0x51, 0x08, 0x48, 0x89, 0x54, 0x24, 0x88, 0x03, 0x01, 0x48, 0x83, 0xc4, 0x58, 0xc3,
+    ];
+    let size = code.len() as u64;
+    let mut image = Image::from_code(Isa::X86_64, 0x1000, code);
+    image.functions.insert(
+        0x1000,
+        Function {
+            addr: 0x1000,
+            size: Some(size),
+            size_estimated: false,
+            name: Some("add".to_owned()),
+            aliases: Vec::new(),
+            library: None,
+            sources: Vec::new(),
+        },
+    );
+    let program = vlk_program::program::Program::new(image);
+    let arguments = super::summary(&program, 0x1000)
+        .arguments
+        .expect("known arguments");
+    assert_eq!(arguments.values.len(), 1);
+    assert_eq!(
+        arguments.further,
+        Some(Further {
+            integers: true,
+            floats: false,
+        })
     );
 }

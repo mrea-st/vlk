@@ -755,6 +755,78 @@ pub(super) struct MipsTable {
     pub outside_calls: Vec<(u64, u64)>,
 }
 
+/// The entries of a table being built, each found again by what it holds.
+struct Entries {
+    address: u64,
+    width: u64,
+    held: Vec<u64>,
+    values: FxHashMap<u64, u64>,
+    symbols: FxHashMap<object::SymbolIndex, u64>,
+    imports: Vec<(u64, String)>,
+}
+
+impl Entries {
+    fn new(address: u64, width: u64) -> Self {
+        Self {
+            address,
+            width,
+            held: Vec::new(),
+            values: FxHashMap::default(),
+            symbols: FxHashMap::default(),
+            imports: Vec::new(),
+        }
+    }
+
+    fn next(&self) -> u64 {
+        self.address
+            .wrapping_add(self.held.len() as u64 * self.width)
+    }
+
+    /// The address of the entry that holds `value`.
+    fn value(&mut self, value: u64) -> u64 {
+        let next = self.next();
+        *self.values.entry(value).or_insert_with(|| {
+            self.held.push(value);
+            next
+        })
+    }
+
+    /// That of the entry for `symbol`, which holds its address where the object defines
+    /// it, and otherwise stands for an import.
+    fn symbol(&mut self, symbol: &object::Symbol<'_, '_>, defined: Option<u64>) -> u64 {
+        let next = self.next();
+        *self.symbols.entry(symbol.index()).or_insert_with(|| {
+            self.held.push(defined.unwrap_or(0));
+            if defined.is_none()
+                && let Ok(name) = symbol.name()
+            {
+                self.imports.push((next, name.to_owned()));
+            }
+            next
+        })
+    }
+
+    fn finish(self, big: bool, global_pointer: u64, outside_calls: Vec<(u64, u64)>) -> MipsTable {
+        let width = self.width as usize;
+        let bytes = self.held.iter().flat_map(|value| {
+            let (big_end, little_end) = (value.to_be_bytes(), value.to_le_bytes());
+            let bytes = if big {
+                &big_end[8 - width..]
+            } else {
+                &little_end[..width]
+            };
+            bytes.to_vec()
+        });
+        MipsTable {
+            address: self.address,
+            bytes: bytes.collect(),
+            global_pointer,
+            imports: self.imports,
+            outside_calls,
+        }
+    }
+}
+
 /// The addends are in the instructions; the high half of an address takes the low
 /// half's addend with it, from the relocation that follows.
 pub(super) fn apply_mips(
@@ -776,12 +848,9 @@ pub(super) fn apply_mips(
     }
     let address = end_of_sections(file, bases, 16)?;
     let global_pointer = address;
-    let mut entries: Vec<u64> = Vec::new();
-    let mut pages: FxHashMap<u64, usize> = FxHashMap::default();
-    let mut symbols: FxHashMap<object::SymbolIndex, usize> = FxHashMap::default();
-    let mut imports = Vec::new();
+    let mut entries = Entries::new(address, 4);
     let mut outside_calls = Vec::new();
-    let displacement = |index: usize| (index * 4) as u32 & 0xffff;
+    let displacement = |entry: u64| entry.wrapping_sub(global_pointer) as u32;
     let with_low = |word: u32, low: u32| word & 0xffff_0000 | low & 0xffff;
     let big = !file.is_little_endian();
     let read = |bytes: &[u8], place: usize| {
@@ -852,11 +921,7 @@ pub(super) fn apply_mips(
                         };
                         let page = value.wrapping_add(0x8000) & !0xffff;
                         let field = if entry {
-                            let index = *pages.entry(page).or_insert_with(|| {
-                                entries.push(page);
-                                entries.len() - 1
-                            });
-                            displacement(index)
+                            displacement(entries.value(page))
                         } else {
                             (page >> 16) as u32
                         };
@@ -876,17 +941,8 @@ pub(super) fn apply_mips(
                 // The entry of a symbol other modules may define holds
                 // its address, or stands for an import.
                 R_MIPS_GOT16 | R_MIPS_CALL16 => {
-                    let index = *symbols.entry(index).or_insert_with(|| {
-                        entries.push(defined.unwrap_or(0));
-                        let slot = address.wrapping_add((entries.len() as u64 - 1) * 4);
-                        if defined.is_none()
-                            && let Ok(name) = symbol.name()
-                        {
-                            imports.push((slot, name.to_owned()));
-                        }
-                        entries.len() - 1
-                    });
-                    write(bytes.to_mut(), place, with_low(word, displacement(index)));
+                    let entry = displacement(entries.symbol(&symbol, defined));
+                    write(bytes.to_mut(), place, with_low(word, entry));
                 }
                 R_MIPS_PCHI16 if let Some(target) = placed => {
                     pc_waiting.push((place, pc, target));
@@ -919,16 +975,8 @@ pub(super) fn apply_mips(
                     if let Some(target) = target {
                         let value = target.wrapping_add_signed(addend);
                         write(bytes.to_mut(), place, with_pc_offset(word, form, pc, value));
-                    } else if r_type == R_MIPS_PC26_S2
-                        && let Ok(name) = symbol.name()
-                    {
-                        let index = *symbols.entry(index).or_insert_with(|| {
-                            entries.push(0);
-                            let slot = address.wrapping_add((entries.len() as u64 - 1) * 4);
-                            imports.push((slot, name.to_owned()));
-                            entries.len() - 1
-                        });
-                        outside_calls.push((pc, address.wrapping_add(index as u64 * 4)));
+                    } else if r_type == R_MIPS_PC26_S2 && symbol.name().is_ok() {
+                        outside_calls.push((pc, entries.symbol(&symbol, None)));
                     } else {
                         continue;
                     }
@@ -938,16 +986,10 @@ pub(super) fn apply_mips(
                         let value = target.wrapping_add(u64::from(word & 0x03ff_ffff) << 2);
                         let field = (value >> 2) as u32 & 0x03ff_ffff;
                         write(bytes.to_mut(), place, word & 0xfc00_0000 | field);
-                    } else if let Ok(name) = symbol.name() {
+                    } else if symbol.name().is_ok() {
                         // The instruction cannot hold a symbol another
                         // module defines: an entry stands for it.
-                        let index = *symbols.entry(index).or_insert_with(|| {
-                            entries.push(0);
-                            let slot = address.wrapping_add((entries.len() as u64 - 1) * 4);
-                            imports.push((slot, name.to_owned()));
-                            entries.len() - 1
-                        });
-                        outside_calls.push((pc, address.wrapping_add(index as u64 * 4)));
+                        outside_calls.push((pc, entries.symbol(&symbol, None)));
                     }
                 }
                 R_MIPS_PC16 => {
@@ -981,22 +1023,7 @@ pub(super) fn apply_mips(
             unresolved.remove(&pc);
         }
     }
-    Some(MipsTable {
-        address,
-        bytes: entries
-            .iter()
-            .flat_map(|entry| {
-                if big {
-                    (*entry as u32).to_be_bytes()
-                } else {
-                    (*entry as u32).to_le_bytes()
-                }
-            })
-            .collect(),
-        global_pointer,
-        imports,
-        outside_calls,
-    })
+    Some(entries.finish(big, global_pointer, outside_calls))
 }
 
 /// What a dynamic loader writes for a relocation.

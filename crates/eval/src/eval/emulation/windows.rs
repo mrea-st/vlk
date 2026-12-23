@@ -395,7 +395,7 @@ impl Runner<'_> {
             .or_else(|| {
                 let slot = match through {
                     Some(Expr::Load { addr, .. }) => match addr.as_ref() {
-                        Expr::Const(slot) => Some(*slot),
+                        Expr::Const(slot, _) => Some(*slot),
                         _ => None,
                     },
                     _ => original,
@@ -538,7 +538,7 @@ impl Runner<'_> {
             .and_then(|address| vlk_analysis::lift::callee_cleanup(self.program, address))
             .or_else(|| match through {
                 Some(Expr::Load { addr, .. }) => match addr.as_ref() {
-                    Expr::Const(slot) => self
+                    Expr::Const(slot, _) => self
                         .program
                         .image()
                         .imports

@@ -61,7 +61,7 @@ fn macho_names_strip_one_prefix_only_when_safe() {
         assert_eq!(symbols.functions[&address], expected);
         let mut ir = vlk_ir::ir::FunctionIr::single_block(
             vlk_base::target::Isa::AArch64,
-            vec![vlk_ir::ir::Stmt::ret(vlk_ir::ir::Expr::Const(1))],
+            vec![vlk_ir::ir::Stmt::ret(vlk_ir::ir::Expr::number(1))],
         );
         ir.addr = address;
         ir.ret_type = vlk_types::types::CType::I32;
@@ -78,7 +78,7 @@ fn macho_names_strip_one_prefix_only_when_safe() {
     let mut ir = vlk_ir::ir::FunctionIr::single_block(
         vlk_base::target::Isa::AArch64,
         vec![vlk_ir::ir::Stmt::ret(vlk_ir::ir::Expr::Load {
-            addr: Box::new(vlk_ir::ir::Expr::Const(8)),
+            addr: Box::new(vlk_ir::ir::Expr::number(8)),
             width: 32,
             signed: true,
         })],

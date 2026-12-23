@@ -123,7 +123,7 @@ pub(super) fn lift(
             acquire &= !matches!(ops[1], Operand::Register(_, 31));
             // `ldclr` clears the bits the source has.
             let source = match op {
-                AtomicOp::And => Expr::bin(BinOp::Xor, source, Expr::constant(u64::MAX)),
+                AtomicOp::And => Expr::bin(BinOp::Xor, source, Expr::number(u64::MAX)),
                 _ => source,
             };
             (ops[2], Some(ops[1]), vec![source])

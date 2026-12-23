@@ -50,7 +50,7 @@ pub(super) fn mask_slot(register: Register) -> Option<u16> {
 /// does with those above it.
 pub(super) fn clear_from(lifter: &mut Lifter, number: u16, part: usize) {
     for part in part..8 {
-        lifter.assign(slot(number, part), 64, Expr::constant(0));
+        lifter.assign(slot(number, part), 64, Expr::number(0));
     }
 }
 
@@ -249,7 +249,7 @@ impl<'a> Form<'a> {
         values[0] = if bits == 64 {
             value
         } else {
-            let kept = Expr::constant(!mask(bits));
+            let kept = Expr::number(!mask(bits));
             let kept = Expr::bin(BinOp::And, values[0].clone(), kept);
             Expr::bin(BinOp::Or, kept, value)
         };
@@ -288,17 +288,17 @@ impl<'a> Form<'a> {
         let selected = Expr::bin(
             BinOp::Shr,
             Expr::reg(mask, 64),
-            Expr::constant(part as u64 * u64::from(64 / bits)),
+            Expr::number(part as u64 * u64::from(64 / bits)),
         );
         if bits == 64 {
-            let chosen = Expr::bin(BinOp::And, selected, Expr::constant(1));
-            return Expr::Select {
-                cond: Cond::Ne,
-                lhs: Box::new(chosen),
-                rhs: Box::new(Expr::constant(0)),
-                then: Box::new(value),
-                els: Box::new(if self.zeroing { Expr::constant(0) } else { old }),
-            };
+            let chosen = Expr::bin(BinOp::And, selected, Expr::number(1));
+            return Expr::choice(
+                Cond::Ne,
+                chosen,
+                Expr::number(0),
+                value,
+                if self.zeroing { Expr::number(0) } else { old },
+            );
         }
         let lanes = Expr::apply(Operation::LaneMask(bits as u8), vec![selected]);
         let kept = Expr::bin(BinOp::And, value, lanes.clone());
@@ -315,16 +315,16 @@ impl<'a> Form<'a> {
     /// The opmask, or every lane where there is none.
     pub(super) fn selected(&self) -> Expr {
         self.mask
-            .map_or(Expr::constant(u64::MAX), |mask| Expr::reg(mask, 64))
+            .map_or(Expr::number(u64::MAX), |mask| Expr::reg(mask, 64))
     }
 }
 
 pub(super) fn offset(address: &Expr, bytes: usize) -> Expr {
-    Expr::bin(BinOp::Add, address.clone(), Expr::constant(bytes as u64))
+    Expr::bin(BinOp::Add, address.clone(), Expr::number(bytes as u64))
 }
 
 pub(super) fn low_bits(value: Expr, bits: u32) -> Expr {
-    Expr::bin(BinOp::And, value, Expr::constant(mask(bits)))
+    Expr::bin(BinOp::And, value, Expr::number(mask(bits)))
 }
 
 /// Lane `index` of `bits` of a list of slots.
@@ -334,7 +334,7 @@ pub(super) fn lane(parts: &[Expr], index: usize, bits: u32) -> Expr {
     let value = Expr::bin(
         BinOp::Shr,
         parts[index / per_part].clone(),
-        Expr::constant(shift),
+        Expr::number(shift),
     );
     if bits == 64 {
         value
@@ -353,10 +353,10 @@ pub(super) fn packed(lanes: Vec<Expr>, bits: u32) -> Vec<Expr> {
                 .enumerate()
                 .map(|(index, lane)| {
                     let shift = index as u64 * u64::from(bits);
-                    Expr::bin(BinOp::Shl, lane.clone(), Expr::constant(shift))
+                    Expr::bin(BinOp::Shl, lane.clone(), Expr::number(shift))
                 })
                 .reduce(|all, lane| Expr::bin(BinOp::Or, all, lane))
-                .unwrap_or(Expr::constant(0))
+                .unwrap_or(Expr::number(0))
         })
         .collect()
 }

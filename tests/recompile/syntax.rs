@@ -6,7 +6,7 @@ fn reference_text_cannot_end_a_comment() {
         "reference_comment",
         vec![],
         CType::U64,
-        vec![Stmt::ret(Expr::Const(7))],
+        vec![Stmt::ret(Expr::number(7))],
     );
     let reference = vlk::analysis::refs::Reference {
         addr: 0x2000,
@@ -34,13 +34,17 @@ fn mixed_global_array_views_keep_byte_offsets() {
             Stmt {
                 at: None,
                 kind: StmtKind::Store {
-                    addr: Expr::Const(0x2000),
+                    addr: Expr::number(0x2000),
                     width: 8,
-                    value: Expr::Const(0x8877665544332211),
+                    value: Expr::number(0x8877665544332211),
                 },
             },
             Stmt::ret(Expr::Load {
-                addr: Box::new(Expr::bin(BinOp::Add, Expr::Const(0x2000), Expr::reg(7, 64))),
+                addr: Box::new(Expr::bin(
+                    BinOp::Add,
+                    Expr::number(0x2000),
+                    Expr::reg(7, 64),
+                )),
                 width: 4,
                 signed: false,
             }),
@@ -65,13 +69,13 @@ fn global_accesses_wider_than_debug_objects_keep_neighboring_bytes() {
             Stmt {
                 at: None,
                 kind: StmtKind::Store {
-                    addr: Expr::Const(0x2000),
+                    addr: Expr::number(0x2000),
                     width: 4,
-                    value: Expr::Const(0x1234),
+                    value: Expr::number(0x1234),
                 },
             },
             Stmt::ret(Expr::Load {
-                addr: Box::new(Expr::Const(0x2000)),
+                addr: Box::new(Expr::number(0x2000)),
                 width: 8,
                 signed: false,
             }),
@@ -125,7 +129,7 @@ fn named_globals_are_shared_by_standalone_and_combined_functions() {
         ..Default::default()
     };
     let load = Expr::Load {
-        addr: Box::new(Expr::Const(0x2000)),
+        addr: Box::new(Expr::number(0x2000)),
         width: 4,
         signed: false,
     };
@@ -136,9 +140,9 @@ fn named_globals_are_shared_by_standalone_and_combined_functions() {
             stmts.push(Stmt {
                 at: None,
                 kind: StmtKind::Store {
-                    addr: Expr::Const(0x2000),
+                    addr: Expr::number(0x2000),
                     width: 4,
-                    value: Expr::bin(BinOp::Add, load.clone(), Expr::Const(1)),
+                    value: Expr::bin(BinOp::Add, load.clone(), Expr::number(1)),
                 },
             });
         }
@@ -181,8 +185,8 @@ fn inferred_global_arrays_have_no_invented_bound() {
         vec![Stmt::ret(Expr::Load {
             addr: Box::new(Expr::bin(
                 BinOp::Add,
-                Expr::Const(0x2000),
-                Expr::bin(BinOp::Mul, Expr::reg(7, 64), Expr::Const(4)),
+                Expr::number(0x2000),
+                Expr::bin(BinOp::Mul, Expr::reg(7, 64), Expr::number(4)),
             )),
             width: 4,
             signed: false,
@@ -267,7 +271,7 @@ fn recompile_binds_the_target_entry_stack_pointer() {
             vec![Stmt::ret(Expr::bin(
                 BinOp::Add,
                 Expr::reg(vlk::arch::stack_pointer(isa), 64),
-                Expr::Const(24),
+                Expr::number(24),
             ))],
         );
         ir.isa = isa;
@@ -280,8 +284,8 @@ fn recompile_binds_the_target_entry_stack_pointer() {
 
 #[test]
 fn nested_negation_preserves_tokens_and_values() {
-    let value = Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::Const(4));
-    let negate = |value| Expr::bin(BinOp::Sub, Expr::Const(0), value);
+    let value = Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::number(4));
+    let negate = |value| Expr::bin(BinOp::Sub, Expr::number(0), value);
     let ir = synthetic_ir(
         "nested_negation",
         vec![Param {
@@ -355,7 +359,7 @@ fn typed_global_objects_preserve_signed_bits_and_stores() {
             vec![],
             CType::U64,
             vec![Stmt::ret(Expr::Load {
-                addr: Box::new(Expr::Const(0x2000)),
+                addr: Box::new(Expr::number(0x2000)),
                 width: 4,
                 signed,
             })],
@@ -408,8 +412,8 @@ fn typed_global_struct_arrays_preserve_field_offsets() {
         vec![Stmt::ret(Expr::Load {
             addr: Box::new(Expr::bin(
                 BinOp::Add,
-                Expr::Const(0x2008),
-                Expr::bin(BinOp::Mul, Expr::reg(7, 64), Expr::Const(24)),
+                Expr::number(0x2008),
+                Expr::bin(BinOp::Mul, Expr::reg(7, 64), Expr::number(24)),
             )),
             width: 8,
             signed: false,
@@ -469,13 +473,13 @@ fn typed_global_struct_arrays_preserve_field_offsets() {
                     value: Box::new(Expr::reg(7, 32)),
                     width: 4,
                 },
-                Expr::Const(24),
+                Expr::number(24),
             ),
         ),
         Stmt::ret(Expr::Load {
             addr: Box::new(Expr::bin(
                 BinOp::Add,
-                Expr::Const(0x2008),
+                Expr::number(0x2008),
                 Expr::reg(vlk::ir::VARIABLE_BASE, 64),
             )),
             width: 8,
@@ -515,7 +519,7 @@ fn float_register_integer_reads_preserve_bits() {
         vec![Stmt::ret(Expr::bin(
             BinOp::Shr,
             Expr::reg(7, 64),
-            Expr::Const(47),
+            Expr::number(47),
         ))],
     );
     let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
@@ -537,7 +541,7 @@ fn nonfinite_float_literals_preserve_bits() {
             name,
             vec![],
             CType::Named("double".into()),
-            vec![Stmt::ret(Expr::Const(bits))],
+            vec![Stmt::ret(Expr::number(bits))],
         );
         let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
         assert!(!code.contains("NaN"), "{code}");
@@ -564,7 +568,7 @@ fn stack_pointer_reads_use_explicit_target_state() {
         ir.blocks[0].stmts.push(Stmt::ret(Expr::bin(
             BinOp::And,
             Expr::reg(vlk::arch::stack_pointer(isa), 64),
-            Expr::Const(255),
+            Expr::number(255),
         )));
         let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
         assert!(code.contains("= vlk_entry_stack_pointer();"), "{code}");
@@ -611,12 +615,12 @@ fn byte_offsets_convert_to_the_destination_pointer_type() {
 
 #[test]
 fn pointer_values_used_as_stack_indices_are_integer_offsets() {
-    let stack = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const((-16i64) as u64));
+    let stack = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number((-16i64) as u64));
     let mut statements: Vec<_> = (0..8)
         .map(|offset| {
             Stmt::store(
-                Expr::bin(BinOp::Add, stack.clone(), Expr::Const(offset)),
-                Expr::Const(if offset == 3 { 73 } else { 0 }),
+                Expr::bin(BinOp::Add, stack.clone(), Expr::number(offset)),
+                Expr::number(if offset == 3 { 73 } else { 0 }),
                 1,
             )
         })
@@ -676,7 +680,7 @@ fn stack_pointer_assignments_keep_pointer_bits() {
                 },
                 Expr::reg(7, 64),
             ),
-            Stmt::ret(Expr::bin(BinOp::And, Expr::reg(4, 64), Expr::Const(255))),
+            Stmt::ret(Expr::bin(BinOp::And, Expr::reg(4, 64), Expr::number(255))),
         ],
     );
     let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
@@ -722,6 +726,7 @@ fn branches_outside_the_function_use_a_target_adapter() {
         vec![Stmt {
             at: None,
             kind: StmtKind::Switch {
+                width: 64,
                 index: Expr::reg(7, 64),
                 cases: vec![(1, 0x1234)],
                 default: Some(4),
@@ -731,7 +736,7 @@ fn branches_outside_the_function_use_a_target_adapter() {
     );
     ir.blocks.push(Block {
         start: 4,
-        stmts: vec![Stmt::ret(Expr::Const(42))],
+        stmts: vec![Stmt::ret(Expr::number(42))],
     });
     let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
     assert!(!code.contains("goto L_1234"), "{code}");
@@ -751,7 +756,7 @@ fn a_system_call_leaves_what_the_instruction_does() {
         let call = Stmt {
             at: None,
             kind: StmtKind::Call(Call {
-                args: Some(vec![Expr::Const(3), Expr::Const(42)]),
+                args: Some(vec![Expr::number(3), Expr::number(42)]),
                 outputs,
                 ..Call::new(vlk::types::CallKind::Syscall, convention)
             }),
@@ -767,13 +772,13 @@ fn a_system_call_leaves_what_the_instruction_does() {
     let result_or_failure = |outputs: &[vlk::ir::CallOutput]| {
         let (value, failed) = (&outputs[0], outputs.last().expect("a failure register"));
         let value = Expr::reg(value.dest.index, 64);
-        Expr::Select {
-            cond: Cond::Ne,
-            lhs: Box::new(Expr::reg(failed.dest.index, failed.dest.width)),
-            rhs: Box::new(Expr::Const(0)),
-            then: Box::new(Expr::bin(BinOp::Add, value.clone(), Expr::Const(1000))),
-            els: Box::new(value),
-        }
+        Expr::choice(
+            Cond::Ne,
+            Expr::reg(failed.dest.index, failed.dest.width),
+            Expr::number(0),
+            Expr::bin(BinOp::Add, value.clone(), Expr::number(1000)),
+            value,
+        )
     };
     let negated = printed("negated", Isa::X86_64, Convention::SyscallX86, result);
     assert!(
@@ -781,7 +786,7 @@ fn a_system_call_leaves_what_the_instruction_does() {
         "{negated}"
     );
     let unread = printed("unread", Isa::X86_64, Convention::SyscallX86, |_| {
-        Expr::Const(0)
+        Expr::number(0)
     });
     assert!(!unread.contains("vlk_syscall_result"), "{unread}");
     let mut code = format!("{negated}{unread}");
@@ -871,12 +876,12 @@ fn taken_callees_accept_arguments_and_return_values() {
                     index: vlk::ir::VARIABLE_BASE,
                     width: 64,
                 },
-                Expr::Const(0x1234_5678_9abc_def0),
+                Expr::number(0x1234_5678_9abc_def0),
             ),
             call(
                 Convention::SysV,
                 Some(0x1234_5678_9abc_def0),
-                Some(vec![Expr::Const(73)]),
+                Some(vec![Expr::number(73)]),
                 vlk::ir::fallback_call_outputs(Convention::SysV, vlk::target::Isa::X86_64, None),
                 None,
             ),
@@ -1366,7 +1371,7 @@ fn printed_stack_aggregate_initializers_preserve_every_byte() {
         ] {
             let sp = vlk::arch::stack_pointer(isa);
             let at =
-                |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64));
+                |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
             let load = |offset, width| Expr::Load {
                 addr: Box::new(at(offset)),
                 width,
@@ -1405,7 +1410,7 @@ fn printed_stack_aggregate_initializers_preserve_every_byte() {
                         } else if matches!(case, "dependent" | "adjusted_dependent") && part == 1 {
                             load(-16, 1)
                         } else if case == "division" && part == 1 {
-                            Expr::bin(BinOp::DivU, Expr::reg(argument, 64), Expr::Const(2))
+                            Expr::bin(BinOp::DivU, Expr::reg(argument, 64), Expr::number(2))
                         } else {
                             Expr::reg(argument, 64)
                         },
@@ -1418,7 +1423,7 @@ fn printed_stack_aggregate_initializers_preserve_every_byte() {
                     kind: StmtKind::Store {
                         addr: at(-8),
                         width: 1,
-                        value: Expr::Const(7),
+                        value: Expr::number(7),
                     },
                 });
             }
@@ -1431,7 +1436,7 @@ fn printed_stack_aggregate_initializers_preserve_every_byte() {
                         kind: StmtKind::Store {
                             addr: at(-15),
                             width: 1,
-                            value: Expr::Const(9),
+                            value: Expr::number(9),
                         },
                     },
                 );
@@ -1454,7 +1459,7 @@ fn printed_stack_aggregate_initializers_preserve_every_byte() {
                 None,
             ));
             stmts.push(Stmt::ret(
-                union_read.map_or(Expr::Const(0), |(offset, width)| load(offset, width)),
+                union_read.map_or(Expr::number(0), |(offset, width)| load(offset, width)),
             ));
             let mut ir = synthetic_ir(
                 &format!(
@@ -1580,15 +1585,7 @@ fn standalone_recursive_calls_convert_pointer_arguments_to_integer_parameters() 
             ty: CType::U64,
         }],
         CType::U64,
-        vec![Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: Cond::Eq,
-                lhs: Expr::reg(7, 64),
-                rhs: Expr::Const(0),
-                target: 32,
-            },
-        }],
+        vec![Stmt::brif(Cond::Eq, Expr::reg(7, 64), Expr::number(0), 32)],
     );
     ir.value_types
         .insert(pointer, CType::pointer_to(CType::U64));
@@ -1600,7 +1597,7 @@ fn standalone_recursive_calls_convert_pointer_arguments_to_integer_parameters() 
                     index: pointer,
                     width: 64,
                 },
-                Expr::bin(BinOp::Sub, Expr::reg(7, 64), Expr::Const(1)),
+                Expr::bin(BinOp::Sub, Expr::reg(7, 64), Expr::number(1)),
             ),
             call(
                 Convention::SysV,
@@ -1612,13 +1609,13 @@ fn standalone_recursive_calls_convert_pointer_arguments_to_integer_parameters() 
             Stmt::ret(Expr::bin(
                 BinOp::Add,
                 Expr::reg(0, 64),
-                Expr::bin(BinOp::Add, Expr::reg(pointer, 64), Expr::Const(1)),
+                Expr::bin(BinOp::Add, Expr::reg(pointer, 64), Expr::number(1)),
             )),
         ],
     });
     ir.blocks.push(Block {
         start: 32,
-        stmts: vec![Stmt::ret(Expr::Const(0))],
+        stmts: vec![Stmt::ret(Expr::number(0))],
     });
     let symbols = vlk::render::Symbols {
         functions: [(0, "recursive_count".into())].into_iter().collect(),
@@ -1659,15 +1656,7 @@ fn standalone_recursive_narrow_returns_zero_extend_before_wide_uses() {
             ty: CType::U64,
         }],
         CType::I32,
-        vec![Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: Cond::Eq,
-                lhs: Expr::reg(7, 64),
-                rhs: Expr::Const(0),
-                target: 32,
-            },
-        }],
+        vec![Stmt::brif(Cond::Eq, Expr::reg(7, 64), Expr::number(0), 32)],
     );
     ir.blocks.push(Block {
         start: 16,
@@ -1678,17 +1667,17 @@ fn standalone_recursive_narrow_returns_zero_extend_before_wide_uses() {
                 Some(vec![Expr::bin(
                     BinOp::Sub,
                     Expr::reg(7, 64),
-                    Expr::Const(1),
+                    Expr::number(1),
                 )]),
                 vlk::ir::fallback_call_outputs(Convention::SysV, vlk::target::Isa::X86_64, None),
                 None,
             ),
-            Stmt::ret(Expr::bin(BinOp::Shr, Expr::reg(0, 64), Expr::Const(32))),
+            Stmt::ret(Expr::bin(BinOp::Shr, Expr::reg(0, 64), Expr::number(32))),
         ],
     });
     ir.blocks.push(Block {
         start: 32,
-        stmts: vec![Stmt::ret(Expr::Const(0xffffffff))],
+        stmts: vec![Stmt::ret(Expr::number(0xffffffff))],
     });
     let symbols = vlk::render::Symbols {
         functions: [(0, "recursive_narrow".into())].into_iter().collect(),

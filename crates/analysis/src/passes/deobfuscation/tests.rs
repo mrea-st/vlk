@@ -15,41 +15,41 @@ fn identities_are_proved_at_every_integer_width() {
         let mut identities = vec![raw_bin(
             BinOp::And,
             x.clone(),
-            raw_bin(BinOp::Xor, x.clone(), Expr::Const(u64::MAX)),
+            raw_bin(BinOp::Xor, x.clone(), Expr::number(u64::MAX)),
         )];
         for op in [BinOp::Add, BinOp::Sub] {
             for offset in [1, 3, u64::MAX] {
                 let product = raw_bin(
                     BinOp::Mul,
                     x.clone(),
-                    raw_bin(op, x.clone(), Expr::Const(offset)),
+                    raw_bin(op, x.clone(), Expr::number(offset)),
                 );
-                identities.push(raw_bin(BinOp::And, product.clone(), Expr::Const(1)));
-                identities.push(raw_bin(BinOp::ModU, product, Expr::Const(2)));
+                identities.push(raw_bin(BinOp::And, product.clone(), Expr::number(1)));
+                identities.push(raw_bin(BinOp::ModU, product, Expr::number(2)));
             }
         }
         for op in [BinOp::Add, BinOp::Sub] {
-            let odd = raw_bin(BinOp::Or, Expr::reg(1, 64), Expr::Const(1));
+            let odd = raw_bin(BinOp::Or, Expr::reg(1, 64), Expr::number(1));
             let product = raw_bin(BinOp::Mul, x.clone(), raw_bin(op, x.clone(), odd));
             for (reduction, divisor) in [(BinOp::And, 1), (BinOp::ModU, 2)] {
                 proofs.expression(
                     format!("constant-predicate/{bits}/{op:?}/{reduction:?}/odd-offset"),
-                    &raw_bin(reduction, product.clone(), Expr::Const(divisor)),
-                    &Expr::Const(0),
+                    &raw_bin(reduction, product.clone(), Expr::number(divisor)),
+                    &Expr::number(0),
                     64,
                 );
             }
         }
         for (index, value) in identities.iter().enumerate() {
-            assert_eq!(algebraic(value.clone()), Expr::Const(0), "{value:?}");
+            assert_eq!(algebraic(value.clone()), Expr::number(0), "{value:?}");
             proofs.expression(
                 format!("constant-predicate/{bits}/{index}"),
                 value,
-                &Expr::Const(0),
+                &Expr::number(0),
                 64,
             );
             for cond in smt::CONDITIONS {
-                let width = vlk_ir::ir::semantics::operand_width(value, &Expr::Const(1));
+                let width = vlk_ir::ir::semantics::operand_width(value, &Expr::number(1));
                 let after = vlk_ir::ir::semantics::holds(cond, 0, 1, width);
                 proofs.predicate(
                     format!("constant-predicate/{bits}/{index}/{cond:?}"),
@@ -71,11 +71,11 @@ fn uncertain_or_faulting_expressions_remain() {
             raw_bin(
                 BinOp::Mul,
                 x.clone(),
-                raw_bin(BinOp::Add, x.clone(), Expr::Const(offset)),
+                raw_bin(BinOp::Add, x.clone(), Expr::number(offset)),
             ),
-            Expr::Const(1),
+            Expr::number(1),
         );
-        assert_ne!(algebraic(bit), Expr::Const(0));
+        assert_ne!(algebraic(bit), Expr::number(0));
     }
     for value in [
         Expr::Load {
@@ -83,13 +83,13 @@ fn uncertain_or_faulting_expressions_remain() {
             width: 4,
             signed: false,
         },
-        raw_bin(BinOp::DivU, x.clone(), Expr::Const(0)),
-        raw_bin(BinOp::ModS, x, Expr::Const(0)),
+        raw_bin(BinOp::DivU, x.clone(), Expr::number(0)),
+        raw_bin(BinOp::ModS, x, Expr::number(0)),
     ] {
-        let complement = raw_bin(BinOp::Xor, value.clone(), Expr::Const(u64::MAX));
+        let complement = raw_bin(BinOp::Xor, value.clone(), Expr::number(u64::MAX));
         assert_ne!(
             algebraic(raw_bin(BinOp::And, value, complement)),
-            Expr::Const(0)
+            Expr::number(0)
         );
     }
 }
@@ -109,35 +109,29 @@ fn dispatcher(value: Expr) -> FunctionIr {
     ir.blocks = vec![
         Block {
             start: 0,
-            stmts: vec![assign(Expr::Const(11))],
+            stmts: vec![assign(Expr::number(11))],
         },
         Block {
             start: 10,
-            stmts: vec![Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: Cond::Eq,
-                    lhs: Expr::reg(VARIABLE_BASE, 32),
-                    rhs: Expr::Const(11),
-                    target: 40,
-                },
-            }],
+            stmts: vec![Stmt::brif(
+                Cond::Eq,
+                Expr::reg(VARIABLE_BASE, 32),
+                Expr::number(11),
+                40,
+            )],
         },
         Block {
             start: 20,
-            stmts: vec![Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: Cond::Eq,
-                    lhs: Expr::reg(VARIABLE_BASE, 32),
-                    rhs: Expr::Const(29),
-                    target: 50,
-                },
-            }],
+            stmts: vec![Stmt::brif(
+                Cond::Eq,
+                Expr::reg(VARIABLE_BASE, 32),
+                Expr::number(29),
+                50,
+            )],
         },
         Block {
             start: 30,
-            stmts: vec![Stmt::ret(Expr::Const(0))],
+            stmts: vec![Stmt::ret(Expr::number(0))],
         },
         Block {
             start: 40,
@@ -145,7 +139,7 @@ fn dispatcher(value: Expr) -> FunctionIr {
         },
         Block {
             start: 50,
-            stmts: vec![Stmt::ret(Expr::Const(7))],
+            stmts: vec![Stmt::ret(Expr::number(7))],
         },
     ];
     ir
@@ -161,7 +155,7 @@ fn unknown_transition_keeps_the_entire_dispatcher() {
 
 #[test]
 fn constant_transition_removes_dispatcher_tests() {
-    let mut ir = dispatcher(Expr::Const(29));
+    let mut ir = dispatcher(Expr::number(29));
     assert_eq!(dispatcher::remove(&mut ir), 2);
     assert!(
         !ir.blocks
@@ -173,16 +167,16 @@ fn constant_transition_removes_dispatcher_tests() {
 
 #[test]
 fn truncated_state_and_changed_select_operands_are_handled_safely() {
-    let mut ir = dispatcher(Expr::Const(0x1_0000_001d));
+    let mut ir = dispatcher(Expr::number(0x1_0000_001d));
     assert_eq!(dispatcher::remove(&mut ir), 2);
     assert!(ir.blocks.iter().any(|block| block.start == 50));
-    let select = Expr::Select {
-        cond: Cond::Eq,
-        lhs: Box::new(Expr::reg(VARIABLE_BASE + 1, 32)),
-        rhs: Box::new(Expr::Const(0)),
-        then: Box::new(Expr::Const(29)),
-        els: Box::new(Expr::Const(11)),
-    };
+    let select = Expr::choice(
+        Cond::Eq,
+        Expr::reg(VARIABLE_BASE + 1, 32),
+        Expr::number(0),
+        Expr::number(29),
+        Expr::number(11),
+    );
     let mut ir = dispatcher(select);
     ir.blocks[4].stmts.insert(
         1,
@@ -191,7 +185,7 @@ fn truncated_state_and_changed_select_operands_are_handled_safely() {
                 index: VARIABLE_BASE + 1,
                 width: 32,
             },
-            Expr::Const(1),
+            Expr::number(1),
         ),
     );
     let before = format!("{ir:?}");
@@ -201,38 +195,39 @@ fn truncated_state_and_changed_select_operands_are_handled_safely() {
 
 #[test]
 fn unresolved_edges_and_exception_handlers_keep_the_dispatcher() {
-    let mut ir = dispatcher(Expr::Const(29));
+    let mut ir = dispatcher(Expr::number(29));
     ir.blocks[4].stmts[1] = Stmt::branch(999);
     assert_eq!(dispatcher::remove(&mut ir), 0);
-    let mut ir = dispatcher(Expr::Const(29));
+    let mut ir = dispatcher(Expr::number(29));
     ir.landing_pads.push((40, vec![(0, 10)]));
     assert_eq!(dispatcher::remove(&mut ir), 0);
 }
 
 #[test]
 fn a_select_that_reads_its_destination_keeps_the_dispatcher() {
-    let mut ir = dispatcher(Expr::Select {
-        cond: Cond::Eq,
-        lhs: Box::new(Expr::reg(VARIABLE_BASE, 32)),
-        rhs: Box::new(Expr::Const(11)),
-        then: Box::new(Expr::Const(29)),
-        els: Box::new(Expr::Const(11)),
-    });
+    let mut ir = dispatcher(Expr::choice(
+        Cond::Eq,
+        Expr::reg(VARIABLE_BASE, 32),
+        Expr::number(11),
+        Expr::number(29),
+        Expr::number(11),
+    ));
     assert_eq!(dispatcher::remove(&mut ir), 0);
 }
 
 #[test]
 fn switch_dispatchers_and_fallthrough_choices_are_recovered() {
-    let mut ir = dispatcher(Expr::Select {
-        cond: Cond::Eq,
-        lhs: Box::new(Expr::reg(7, 32)),
-        rhs: Box::new(Expr::Const(0)),
-        then: Box::new(Expr::Const(29)),
-        els: Box::new(Expr::Const(37)),
-    });
+    let mut ir = dispatcher(Expr::choice(
+        Cond::Eq,
+        Expr::reg(7, 32),
+        Expr::number(0),
+        Expr::number(29),
+        Expr::number(37),
+    ));
     ir.blocks[1].stmts = vec![Stmt {
         at: None,
         kind: StmtKind::Switch {
+            width: 64,
             index: Expr::reg(VARIABLE_BASE, 32),
             cases: vec![(11, 40), (29, 50)],
             default: Some(30),
@@ -266,16 +261,8 @@ fn constants_stay_known_where_no_branch_goes() {
         Block {
             start: 0,
             stmts: vec![
-                assign(Expr::Const(5)),
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond: Cond::Eq,
-                        lhs: Expr::reg(7, 64),
-                        rhs: Expr::Const(0),
-                        target: 20,
-                    },
-                },
+                assign(Expr::number(5)),
+                Stmt::brif(Cond::Eq, Expr::reg(7, 64), Expr::number(0), 20),
             ],
         },
         Block {

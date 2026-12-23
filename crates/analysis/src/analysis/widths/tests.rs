@@ -29,15 +29,7 @@ fn variables_take_the_bits_their_readers_need() {
         signed: false,
     };
     let store = |value, width| Stmt::store(Expr::reg(7, 64), value, width);
-    let compared = |value| Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: vlk_ir::ir::Cond::Eq,
-            lhs: value,
-            rhs: Expr::reg(6, 64),
-            target: 0x1000,
-        },
-    };
+    let compared = |value| Stmt::brif(vlk_ir::ir::Cond::Eq, value, Expr::reg(6, 64), 0x1000);
     let read = |bits, extended| Some(Narrow::Read { bits, extended });
     let zero_extended = |mask| {
         vec![
@@ -45,7 +37,7 @@ fn variables_take_the_bits_their_readers_need() {
             store(
                 Expr::bin(
                     BinOp::Or,
-                    Expr::bin(BinOp::And, Expr::reg(V1, 64), Expr::Const(mask)),
+                    Expr::bin(BinOp::And, Expr::reg(V1, 64), Expr::number(mask)),
                     Expr::reg(2, 64),
                 ),
                 8,
@@ -57,13 +49,13 @@ fn variables_take_the_bits_their_readers_need() {
         (
             "a counter masked to 32 bits, stored as 32 and returned",
             vec![
-                assign(V1, Expr::Const(0)),
+                assign(V1, Expr::number(0)),
                 assign(
                     V1,
                     Expr::bin(
                         BinOp::And,
-                        Expr::bin(BinOp::Add, Expr::reg(V1, 64), Expr::Const(1)),
-                        Expr::Const(0xffff_ffff),
+                        Expr::bin(BinOp::Add, Expr::reg(V1, 64), Expr::number(1)),
+                        Expr::number(0xffff_ffff),
                     ),
                 ),
                 store(Expr::reg(V1, 64), 4),
@@ -112,7 +104,10 @@ fn variables_take_the_bits_their_readers_need() {
             "a 32-bit load shifted into the high half",
             vec![
                 assign(V1, load32()),
-                store(Expr::bin(BinOp::Shl, Expr::reg(V1, 64), Expr::Const(32)), 8),
+                store(
+                    Expr::bin(BinOp::Shl, Expr::reg(V1, 64), Expr::number(32)),
+                    8,
+                ),
             ],
             vec![(V1, None)],
         ),
@@ -121,7 +116,7 @@ fn variables_take_the_bits_their_readers_need() {
             "a shift of a value read at 32 bits",
             vec![
                 assign(V1, load32()),
-                store(Expr::bin(BinOp::Shl, Expr::reg(V1, 32), Expr::Const(2)), 8),
+                store(Expr::bin(BinOp::Shl, Expr::reg(V1, 32), Expr::number(2)), 8),
             ],
             vec![(V1, read(32, false))],
         ),
@@ -140,7 +135,7 @@ fn an_index_added_to_a_pointer_is_read_whole() {
     let ir = function(vec![Stmt::ret(Expr::bin(
         BinOp::And,
         Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::reg(V1, 64)),
-        Expr::Const(0xffff_ffff),
+        Expr::number(0xffff_ffff),
     ))]);
     let ints = [V1].into_iter().collect();
     let pointers = [7].into_iter().collect();
@@ -165,16 +160,16 @@ fn an_address_takes_a_whole_pointer_however_small() {
     // from where the image is loaded: no narrower type holds its address.
     let ir = |addresses: &[u64]| {
         let mut ir = function(vec![
-            assign(V1, Expr::Const(0x8764)),
+            assign(V1, Expr::number(0x8764)),
             assign(
                 V2,
-                Expr::Select {
-                    cond: vlk_ir::ir::Cond::Eq,
-                    lhs: Box::new(Expr::reg(2, 64)),
-                    rhs: Box::new(Expr::Const(0)),
-                    then: Box::new(Expr::Const(0x879e)),
-                    els: Box::new(Expr::Const(0x8764)),
-                },
+                Expr::choice(
+                    vlk_ir::ir::Cond::Eq,
+                    Expr::reg(2, 64),
+                    Expr::number(0),
+                    Expr::number(0x879e),
+                    Expr::number(0x8764),
+                ),
             ),
             Stmt::store(Expr::reg(0, 64), Expr::reg(V1, 64), 8),
             Stmt::store(Expr::reg(1, 64), Expr::reg(V2, 64), 8),

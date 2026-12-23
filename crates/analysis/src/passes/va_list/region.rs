@@ -7,6 +7,7 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::passes::frame_slots::apart;
 use vlk_ir::ir::cfg::{self, Cfg, UnusedStarts};
 use vlk_ir::ir::va_list::Arg;
 use vlk_ir::ir::{BinOp, Block, Expr, FunctionIr, MachineInstruction, RegRef, Stmt, StmtKind};
@@ -138,10 +139,6 @@ fn loop_entries(ir: &FunctionIr, list: &List, block: usize, slots: &[Option<Slot
     entries
 }
 
-fn overlap((start, size): (i64, u8), (other, width): (i64, u8)) -> bool {
-    start < other + i64::from(width) && other < start + i64::from(size)
-}
-
 /// The slots of the frame that hold a constant or a frame address as each
 /// block starts, on whatever way it is reached.
 fn constant_slots(ir: &FunctionIr, list: &List) -> Vec<Option<Slots>> {
@@ -165,11 +162,11 @@ fn step_slots(known: &mut Slots, stmt: &Stmt, list: &List, big_endian: bool) {
                 known.clear();
                 return;
             };
-            known.retain(|slot, _| !overlap(*slot, (at, *width)));
+            known.retain(|slot, _| apart(*slot, (at, *width)));
             let value = match value {
-                Expr::Const(value) => {
+                Expr::Const(value, _) => {
                     let mask = vlk_ir::ir::semantics::mask(u32::from(*width) * 8);
-                    Some(Expr::Const(value & mask))
+                    Some(Expr::number(value & mask))
                 }
                 value => slot(value, list.sp).map(|offset| address(list.sp, offset)),
             };
@@ -310,7 +307,7 @@ fn states(ir: &FunctionIr, classes: &[List], entry: &Entry, class: usize) -> Vec
 
 /// The region from `entry` to the nearest place where one can end.
 fn find(ir: &FunctionIr, classes: &[List], entry: &Entry) -> Option<Region> {
-    let live_out = cfg::live_out(ir);
+    let liveness = cfg::Liveness::of(ir);
     // A run that has loaded an argument need not go on into the next one, so
     // it is told apart by further counts only where that is not enough.
     [false, true].into_iter().find_map(|further| {
@@ -321,11 +318,10 @@ fn find(ir: &FunctionIr, classes: &[List], entry: &Entry) -> Option<Region> {
                 .iter()
                 .map(|run| Some((run, run.points.iter().find(|point| point.at == end)?)))
                 .collect::<Option<_>>()?;
-            let mut live = live_out[end.0].clone();
-            for stmt in ir.blocks[end.0].stmts[end.1..].iter().rev() {
-                let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
-                live.retain(|register| !writes.contains(register));
-                live.extend(reads);
+            let mut live = liveness.at_end(end.0);
+            let after = ir.blocks[end.0].stmts.iter().enumerate().skip(end.1);
+            for (position, stmt) in after.rev() {
+                live.before(position, stmt);
             }
             let start = Progress::new(&ends);
             ordered(ir, classes, entry, &ends, &live, start, &mut Vec::new())
@@ -450,7 +446,7 @@ fn step(ir: &FunctionIr, list: &List, state: &mut State, stmt: &Stmt) -> Option<
     match known.kind {
         StmtKind::Assign { dest, value, .. } if matches!(dest.width, 32 | 64) => {
             let value = if dest.width == 32 {
-                list.low_word(value)
+                list.cut_to_word(value)
             } else {
                 value
             };
@@ -461,12 +457,12 @@ fn step(ir: &FunctionIr, list: &List, state: &mut State, stmt: &Stmt) -> Option<
         } => {
             let at = (slot(&addr, list.sp)?, width);
             let fields = list.fields();
-            if !fields.contains(&at) && fields.iter().any(|field| overlap(*field, at)) {
+            if !fields.contains(&at) && fields.iter().any(|field| !apart(*field, at)) {
                 return None;
             }
             let value = match value {
-                Expr::Const(value) => {
-                    Expr::Const(value & vlk_ir::ir::semantics::mask(u32::from(width) * 8))
+                Expr::Const(value, _) => {
+                    Expr::number(value & vlk_ir::ir::semantics::mask(u32::from(width) * 8))
                 }
                 value => value,
             };
@@ -475,31 +471,23 @@ fn step(ir: &FunctionIr, list: &List, state: &mut State, stmt: &Stmt) -> Option<
         StmtKind::Br { target, .. } => return Some(Flow::To(block(target))),
         StmtKind::Brif {
             cond,
-            lhs: Expr::Const(left),
-            rhs: Expr::Const(right),
+            width,
+            lhs: Expr::Const(left, _),
+            rhs: Expr::Const(right, _),
             target,
-            ..
         } => {
-            let StmtKind::Brif { lhs, rhs, .. } = &stmt.kind else {
-                return None;
-            };
-            let bits = vlk_ir::ir::semantics::operand_width(lhs, rhs);
-            if vlk_ir::ir::semantics::holds(cond, left, right, bits) {
+            if vlk_ir::ir::semantics::holds(cond, left, right, u32::from(width)) {
                 return Some(Flow::To(block(target)));
             }
         }
         StmtKind::Switch {
-            index: Expr::Const(index),
+            index: Expr::Const(index, _),
             cases,
             default,
             open: false,
-            ..
+            width,
         } => {
-            let target = cases
-                .iter()
-                .find(|(case, _)| *case as u64 == index)
-                .map(|(_, target)| *target)
-                .or(default)?;
+            let target = vlk_ir::ir::semantics::case_taken(index, width, &cases, default)?;
             return Some(Flow::To(block(target)));
         }
         _ => return None,
@@ -602,7 +590,7 @@ impl Progress {
 /// it takes two registers.
 fn loads(list: &List, place: &Expr, width: u8, big_endian: bool) -> Vec<(Expr, u8)> {
     if list.pair {
-        let low = super::add(place.clone(), Expr::Const(4));
+        let low = super::add(place.clone(), Expr::number(4));
         return vec![(place.clone(), 4), (low, 4)];
     }
     vec![(list.argument_address(place, width, big_endian), width)]
@@ -615,7 +603,7 @@ fn ordered(
     classes: &[List],
     entry: &Entry,
     ends: &[(&Run, &Point)],
-    live: &FxHashSet<u16>,
+    live: &cfg::Live<'_>,
     progress: Progress,
     reads: &mut Vec<Read>,
 ) -> Option<Region> {
@@ -666,7 +654,7 @@ fn name_arguments(
         if let [high, low] = parts.as_slice() {
             let whole = Expr::bin(
                 BinOp::Or,
-                Expr::bin(BinOp::Shl, load(high, false), Expr::Const(32)),
+                Expr::bin(BinOp::Shl, load(high, false), Expr::number(32)),
                 load(low, false),
             );
             super::replace_expr(expr, &whole, &named(false));
@@ -685,7 +673,7 @@ fn agreed(
     classes: &[List],
     entry: &Entry,
     ends: &[(&Run, &Point)],
-    live: &FxHashSet<u16>,
+    live: &cfg::Live<'_>,
     progress: &Progress,
     reads: &[Read],
 ) -> Option<Region> {
@@ -747,7 +735,7 @@ fn agreed(
     let mut registers: Vec<u16> = ends
         .iter()
         .flat_map(|(_, point)| point.state.regs.keys().copied())
-        .filter(|register| live.contains(register) && !seeded(*register))
+        .filter(|register| live.contains(*register) && !seeded(*register))
         .collect();
     registers.sort_unstable();
     registers.dedup();
@@ -810,7 +798,8 @@ fn agreed(
                 op: BinOp::And,
                 lhs,
                 rhs,
-            } if width == 32 && *rhs == Expr::Const(0xffff_ffff) => *lhs,
+                ..
+            } if width == 32 && *rhs == Expr::number(0xffff_ffff) => *lhs,
             value => value,
         };
         let dest = RegRef {

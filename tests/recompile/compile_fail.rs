@@ -117,7 +117,7 @@ fn printed_vector_operations_define_their_helpers() {
 fn printed_stack_address_with_low_bits_set_reaches_the_local() {
     let sp = vlk::arch::stack_pointer(Isa::AArch64);
     let address =
-        |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64));
+        |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
     let mut ir = synthetic_ir(
         "frame_bits",
         vec![Param {
@@ -129,7 +129,7 @@ fn printed_stack_address_with_low_bits_set_reaches_the_local() {
         vec![
             Stmt::store(address(-24), Expr::reg(0, 64), 8),
             Stmt::ret(Expr::Load {
-                addr: Box::new(Expr::bin(BinOp::Or, address(-32), Expr::Const(8))),
+                addr: Box::new(Expr::bin(BinOp::Or, address(-32), Expr::number(8))),
                 width: 8,
                 signed: false,
             }),

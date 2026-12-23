@@ -72,22 +72,19 @@ fn wrapping_locals_keep_unsigned_bits_for_every_architecture() {
                             index: counter,
                             width,
                         },
-                        Expr::Const(0),
+                        Expr::number(0),
                     ),
                     Stmt::branch(1),
                 ],
             },
             Block {
                 start: 1,
-                stmts: vec![Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond: Cond::Eq,
-                        lhs: Expr::reg(counter, width),
-                        rhs: Expr::reg(6, width),
-                        target: 3,
-                    },
-                }],
+                stmts: vec![Stmt::brif(
+                    Cond::Eq,
+                    Expr::reg(counter, width),
+                    Expr::reg(6, width),
+                    3,
+                )],
             },
             Block {
                 start: 2,
@@ -97,24 +94,16 @@ fn wrapping_locals_keep_unsigned_bits_for_every_architecture() {
                             index: value,
                             width,
                         },
-                        Expr::bin(BinOp::Add, Expr::reg(value, width), Expr::Const(1)),
+                        Expr::bin(BinOp::Add, Expr::reg(value, width), Expr::number(1)),
                     ),
                     Stmt::assign(
                         RegRef {
                             index: counter,
                             width,
                         },
-                        Expr::bin(BinOp::Add, Expr::reg(counter, width), Expr::Const(1)),
+                        Expr::bin(BinOp::Add, Expr::reg(counter, width), Expr::number(1)),
                     ),
-                    Stmt {
-                        at: None,
-                        kind: StmtKind::Brif {
-                            cond: Cond::Ne,
-                            lhs: Expr::reg(counter, width),
-                            rhs: Expr::reg(6, width),
-                            target: 2,
-                        },
-                    },
+                    Stmt::brif(Cond::Ne, Expr::reg(counter, width), Expr::reg(6, width), 2),
                 ],
             },
             Block {
@@ -189,7 +178,7 @@ fn unsigned_parameter_arithmetic_matches_machine_bits_for_every_architecture() {
                 vec![Stmt::ret(Expr::bin(
                     operator,
                     Expr::reg(7, width),
-                    Expr::Const(right),
+                    Expr::number(right),
                 ))],
             );
             ir.isa = isa;
@@ -251,13 +240,13 @@ fn returned_address_copies_keep_pointer_types() {
                             index: VARIABLE_BASE,
                             width: 64,
                         },
-                        Expr::Select {
-                            cond: Cond::Ne,
-                            lhs: Box::new(Expr::reg(5, 64)),
-                            rhs: Box::new(Expr::Const(0)),
-                            then: Box::new(Expr::reg(7, 64)),
-                            els: Box::new(Expr::reg(6, 64)),
-                        },
+                        Expr::choice(
+                            Cond::Ne,
+                            Expr::reg(5, 64),
+                            Expr::number(0),
+                            Expr::reg(7, 64),
+                            Expr::reg(6, 64),
+                        ),
                     ),
                     Stmt::assign(
                         RegRef {
@@ -266,7 +255,7 @@ fn returned_address_copies_keep_pointer_types() {
                         },
                         pointer.clone(),
                     ),
-                    Stmt::store(copy, Expr::Const(0x807f_ff01_8000_ffff), width),
+                    Stmt::store(copy, Expr::number(0x807f_ff01_8000_ffff), width),
                     Stmt::ret(pointer),
                 ],
             );
@@ -301,7 +290,7 @@ fn byte_accesses_through_wide_pointer_offsets_keep_one_conversion() {
     for isa in [Isa::X86_64, Isa::I386, Isa::AArch64, Isa::Arm32] {
         for signed in [false, true] {
             for offset in [1, 3, 7, 9, 15] {
-                let address = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(offset));
+                let address = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(offset));
                 let mut ir = synthetic_ir(
                     &format!("byte_offset_{isa:?}_{signed}_{offset}"),
                     vec![Param {
@@ -311,7 +300,7 @@ fn byte_accesses_through_wide_pointer_offsets_keep_one_conversion() {
                     }],
                     CType::U64,
                     vec![
-                        Stmt::store(address.clone(), Expr::Const(0x80), 1),
+                        Stmt::store(address.clone(), Expr::number(0x80), 1),
                         Stmt::ret(Expr::Load {
                             addr: Box::new(address),
                             width: 1,
@@ -358,13 +347,13 @@ fn selected_scalar_pointers_keep_access_width_and_sign() {
     let mut candidates = Vec::new();
     for width in [1, 2, 4, 8] {
         for signed in [false, true] {
-            let address = Expr::Select {
-                cond: Cond::Ne,
-                lhs: Box::new(Expr::reg(5, 64)),
-                rhs: Box::new(Expr::Const(0)),
-                then: Box::new(Expr::reg(7, 64)),
-                els: Box::new(Expr::reg(6, 64)),
-            };
+            let address = Expr::choice(
+                Cond::Ne,
+                Expr::reg(5, 64),
+                Expr::number(0),
+                Expr::reg(7, 64),
+                Expr::reg(6, 64),
+            );
             let ir = synthetic_ir(
                 &format!("selected_pointer_{width}_{signed}"),
                 vec![
@@ -386,7 +375,7 @@ fn selected_scalar_pointers_keep_access_width_and_sign() {
                 ],
                 CType::U64,
                 vec![
-                    Stmt::store(address.clone(), Expr::Const(0x807f_ff01_8000_ffff), width),
+                    Stmt::store(address.clone(), Expr::number(0x807f_ff01_8000_ffff), width),
                     Stmt::ret(Expr::Load {
                         addr: Box::new(address),
                         width,
@@ -423,13 +412,13 @@ fn selected_global_addresses_keep_the_requested_access_width() {
         }],
         CType::U64,
         vec![Stmt::ret(Expr::Load {
-            addr: Box::new(Expr::Select {
-                cond: Cond::Ne,
-                lhs: Box::new(Expr::reg(7, 64)),
-                rhs: Box::new(Expr::Const(0)),
-                then: Box::new(Expr::Const(0x3000_0000_0000)),
-                els: Box::new(Expr::Const(0x3000_0000_0008)),
-            }),
+            addr: Box::new(Expr::choice(
+                Cond::Ne,
+                Expr::reg(7, 64),
+                Expr::number(0),
+                Expr::number(0x3000_0000_0000),
+                Expr::number(0x3000_0000_0008),
+            )),
             width: 8,
             signed: false,
         })],
@@ -491,8 +480,8 @@ fn integers_stored_to_a_pointer_a_header_declares_are_converted() {
         }],
         CType::Void,
         vec![
-            Stmt::store(Expr::Const(0x2000), Expr::reg(7, 64), 8),
-            Stmt::ret(Expr::Const(0)),
+            Stmt::store(Expr::number(0x2000), Expr::reg(7, 64), 8),
+            Stmt::ret(Expr::number(0)),
         ],
     );
     let symbols = vlk::render::Symbols {
@@ -635,12 +624,12 @@ fn mixed_width_pointer_variables_use_bytes_without_changing_accesses() {
                             index: VARIABLE_BASE,
                             width: 64,
                         },
-                        Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(8)),
+                        Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(8)),
                     ),
-                    Stmt::store(pointer.clone(), Expr::Const(0x807f_ff01_8000_ffff), width),
+                    Stmt::store(pointer.clone(), Expr::number(0x807f_ff01_8000_ffff), width),
                     Stmt::store(
-                        Expr::bin(BinOp::Add, pointer.clone(), Expr::Const(1)),
-                        Expr::Const(0x80),
+                        Expr::bin(BinOp::Add, pointer.clone(), Expr::number(1)),
+                        Expr::number(0x80),
                         1,
                     ),
                     Stmt::ret(Expr::Load {
@@ -673,7 +662,7 @@ fn address_integer_spills_keep_pointer_offsets_and_integer_reads() {
     for isa in [Isa::X86_64, Isa::AArch64] {
         let sp = vlk::arch::stack_pointer(isa);
         for offset in [0, 8, 16] {
-            let slot = Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::Const(8));
+            let slot = Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(8));
             let address = Expr::bin(
                 BinOp::Add,
                 Expr::Load {
@@ -681,7 +670,7 @@ fn address_integer_spills_keep_pointer_offsets_and_integer_reads() {
                     width: 8,
                     signed: false,
                 },
-                Expr::Const(offset),
+                Expr::number(offset),
             );
             let mut ir = synthetic_ir(
                 &format!("address_spill_{isa:?}_{offset}"),
@@ -717,7 +706,7 @@ fn address_integer_spills_keep_pointer_offsets_and_integer_reads() {
             candidates.push(candidate);
         }
 
-        let slot = Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::Const(8));
+        let slot = Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(8));
         let address = Expr::bin(
             BinOp::Add,
             Expr::Load {
@@ -725,7 +714,7 @@ fn address_integer_spills_keep_pointer_offsets_and_integer_reads() {
                 width: 8,
                 signed: false,
             },
-            Expr::Const(8),
+            Expr::number(8),
         );
         let mut ir = synthetic_ir(
             &format!("address_spill_store_{isa:?}"),
@@ -737,7 +726,7 @@ fn address_integer_spills_keep_pointer_offsets_and_integer_reads() {
             CType::U64,
             vec![
                 Stmt::store(slot, Expr::reg(7, 64), 8),
-                Stmt::store(address.clone(), Expr::Const(0x1122_3344_5566_7788), 8),
+                Stmt::store(address.clone(), Expr::number(0x1122_3344_5566_7788), 8),
                 Stmt::ret(Expr::Load {
                     addr: Box::new(address),
                     width: 8,
@@ -759,7 +748,7 @@ fn address_integer_spills_keep_pointer_offsets_and_integer_reads() {
         );
         candidates.push(candidate);
 
-        let slot = Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::Const(8));
+        let slot = Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(8));
         let address = Expr::bin(
             BinOp::Add,
             Expr::Load {
@@ -767,7 +756,7 @@ fn address_integer_spills_keep_pointer_offsets_and_integer_reads() {
                 width: 8,
                 signed: false,
             },
-            Expr::Const(8),
+            Expr::number(8),
         );
         let mut ir = synthetic_ir(
             &format!("address_spill_atomic_{isa:?}"),
@@ -785,7 +774,7 @@ fn address_integer_spills_keep_pointer_offsets_and_integer_reads() {
                         width: 8,
                         ordering: Ordering::SeqCst,
                     },
-                    vec![address, Expr::Const(1)],
+                    vec![address, Expr::number(1)],
                     vec![RegRef {
                         index: VARIABLE_BASE,
                         width: 64,
@@ -808,7 +797,7 @@ fn address_integer_spills_keep_pointer_offsets_and_integer_reads() {
         );
         candidates.push(candidate);
 
-        let slot = Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::Const(8));
+        let slot = Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(8));
         let address = Expr::bin(
             BinOp::Add,
             Expr::Load {
@@ -816,7 +805,7 @@ fn address_integer_spills_keep_pointer_offsets_and_integer_reads() {
                 width: 8,
                 signed: false,
             },
-            Expr::Const(8),
+            Expr::number(8),
         );
         let mut ir = synthetic_ir(
             &format!("address_spill_integer_read_{isa:?}"),
@@ -846,7 +835,7 @@ fn address_integer_spills_keep_pointer_offsets_and_integer_reads() {
                         width: 8,
                         signed: false,
                     },
-                    Expr::bin(BinOp::Shr, Expr::reg(VARIABLE_BASE, 64), Expr::Const(1)),
+                    Expr::bin(BinOp::Shr, Expr::reg(VARIABLE_BASE, 64), Expr::number(1)),
                 )),
             ],
         );
@@ -899,8 +888,8 @@ fn anonymous_data_offsets_keep_integer_address_arithmetic() {
         for signed in [false, true] {
             let address = Expr::bin(
                 BinOp::Add,
-                Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(32)),
-                Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::Const(8)),
+                Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(32)),
+                Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::number(8)),
             );
             let ir = synthetic_ir(
                 &format!("anonymous_offset_{width}_{signed}"),
@@ -1022,22 +1011,22 @@ fn printed_local_types_preserve_byte_values_and_integer_uses() {
     for (name, definition, result) in [
         (
             "byte_local",
-            Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::Const(255)),
+            Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::number(255)),
             local.clone(),
         ),
         (
             "shift_local",
-            Expr::bin(BinOp::Xor, Expr::reg(7, 64), Expr::Const(1)),
+            Expr::bin(BinOp::Xor, Expr::reg(7, 64), Expr::number(1)),
             Expr::bin(BinOp::Shl, local.clone(), Expr::reg(6, 64)),
         ),
         (
             "logical_shift_local",
-            Expr::bin(BinOp::Xor, Expr::reg(7, 64), Expr::Const(1)),
-            Expr::bin(BinOp::Shr, local.clone(), Expr::Const(63)),
+            Expr::bin(BinOp::Xor, Expr::reg(7, 64), Expr::number(1)),
+            Expr::bin(BinOp::Shr, local.clone(), Expr::number(63)),
         ),
         (
             "narrow_read_wide_local",
-            Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::Const(255)),
+            Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::number(255)),
             Expr::bin(
                 BinOp::Add,
                 Expr::bin(BinOp::Shl, local.clone(), Expr::reg(6, 64)),
@@ -1046,19 +1035,19 @@ fn printed_local_types_preserve_byte_values_and_integer_uses() {
         ),
         (
             "wrapping_local",
-            Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::Const(0xffff_ffff)),
-            Expr::bin(BinOp::Add, local.clone(), Expr::Const(1)),
+            Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::number(0xffff_ffff)),
+            Expr::bin(BinOp::Add, local.clone(), Expr::number(1)),
         ),
         (
             "mixed_sign_local",
-            Expr::bin(BinOp::Xor, Expr::reg(7, 64), Expr::Const(1)),
-            Expr::Select {
-                cond: Cond::Lt,
-                lhs: Box::new(local.clone()),
-                rhs: Box::new(Expr::reg(6, 64)),
-                then: Box::new(Expr::bin(BinOp::Shr, local.clone(), Expr::Const(1))),
-                els: Box::new(Expr::bin(BinOp::Shl, local.clone(), Expr::Const(1))),
-            },
+            Expr::bin(BinOp::Xor, Expr::reg(7, 64), Expr::number(1)),
+            Expr::choice(
+                Cond::Lt,
+                local.clone(),
+                Expr::reg(6, 64),
+                Expr::bin(BinOp::Shr, local.clone(), Expr::number(1)),
+                Expr::bin(BinOp::Shl, local.clone(), Expr::number(1)),
+            ),
         ),
     ] {
         let ir = synthetic_ir(
@@ -1210,7 +1199,7 @@ fn tests_of_one_flag_print_as_what_the_flag_says() {
         for width in [8, 16, 32, 64] {
             for zero in [false, true] {
                 let rhs = if zero {
-                    Expr::Const(0)
+                    Expr::number(0)
                 } else {
                     Expr::reg(6, width)
                 };
@@ -1224,13 +1213,13 @@ fn tests_of_one_flag_print_as_what_the_flag_says() {
                         })
                         .to_vec(),
                     CType::U64,
-                    vec![Stmt::ret(Expr::Select {
+                    vec![Stmt::ret(Expr::choice(
                         cond,
-                        lhs: Box::new(Expr::reg(7, width)),
-                        rhs: Box::new(rhs),
-                        then: Box::new(Expr::Const(3)),
-                        els: Box::new(Expr::Const(5)),
-                    })],
+                        Expr::reg(7, width),
+                        rhs,
+                        Expr::number(3),
+                        Expr::number(5),
+                    ))],
                 );
                 candidates.push(printed_candidate(ir, inputs.clone()));
             }
@@ -1264,14 +1253,14 @@ fn printed_byte_load_locals_extend_every_value_exactly() {
             }],
             CType::U64,
             vec![
-                Stmt::store(Expr::Const(REGION), Expr::reg(7, 64), 1),
+                Stmt::store(Expr::number(REGION), Expr::reg(7, 64), 1),
                 Stmt::assign(
                     RegRef {
                         index: VARIABLE_BASE,
                         width: 64,
                     },
                     Expr::Load {
-                        addr: Box::new(Expr::Const(REGION)),
+                        addr: Box::new(Expr::number(REGION)),
                         width: 1,
                         signed,
                     },
@@ -1308,7 +1297,7 @@ fn printed_integer_shifts_and_pointer_choices_avoid_identity_casts() {
         .iter()
         .flat_map(|x| edges.iter().map(move |y| vec![*x, *y]))
         .collect();
-    let shifted = Expr::bin(BinOp::Shl, Expr::reg(7, 64), Expr::Const(8));
+    let shifted = Expr::bin(BinOp::Shl, Expr::reg(7, 64), Expr::number(8));
     let ir = synthetic_ir(
         "identity_shift",
         vec![
@@ -1327,7 +1316,7 @@ fn printed_integer_shifts_and_pointer_choices_avoid_identity_casts() {
         vec![Stmt::ret(Expr::bin(
             BinOp::DivU,
             shifted,
-            Expr::bin(BinOp::Or, Expr::reg(6, 64), Expr::Const(1)),
+            Expr::bin(BinOp::Or, Expr::reg(6, 64), Expr::number(1)),
         ))],
     );
     let candidate = printed_candidate(ir, inputs.clone());
@@ -1354,17 +1343,17 @@ fn printed_integer_shifts_and_pointer_choices_avoid_identity_casts() {
                 },
             ],
             ty,
-            vec![Stmt::ret(Expr::Select {
-                cond: Cond::Ne,
-                lhs: Box::new(Expr::reg(7, 64)),
-                rhs: Box::new(Expr::Const(0)),
-                then: Box::new(Expr::reg(7, 64)),
-                els: Box::new(if null {
-                    Expr::Const(0)
+            vec![Stmt::ret(Expr::choice(
+                Cond::Ne,
+                Expr::reg(7, 64),
+                Expr::number(0),
+                Expr::reg(7, 64),
+                if null {
+                    Expr::number(0)
                 } else {
                     Expr::reg(6, 64)
-                }),
-            })],
+                },
+            ))],
         );
         let candidate = printed_candidate(ir, inputs.clone());
         assert_eq!(
@@ -1384,7 +1373,7 @@ fn printed_byte_buffer_accesses_keep_signedness_and_wider_accesses() {
         Expr::bin(
             BinOp::Add,
             Expr::reg(4, 64),
-            Expr::Const(offset.wrapping_sub(64)),
+            Expr::number(offset.wrapping_sub(64)),
         )
     };
     let mut candidates = Vec::new();
@@ -1413,11 +1402,11 @@ fn printed_byte_buffer_accesses_keep_signedness_and_wider_accesses() {
                 call(
                     Convention::SysV,
                     Some(0x1000),
-                    Some(vec![slot(0), Expr::Const(0), Expr::Const(16)]),
+                    Some(vec![slot(0), Expr::number(0), Expr::number(16)]),
                     Vec::new(),
                     Some(Default::default()),
                 ),
-                Stmt::store(slot(0), Expr::Const(0), 2),
+                Stmt::store(slot(0), Expr::number(0), 2),
                 Stmt::store(slot(0), Expr::reg(7, 64), 1),
                 return_statement.clone(),
             ],
@@ -1430,7 +1419,7 @@ fn printed_byte_buffer_accesses_keep_signedness_and_wider_accesses() {
         assert!(code.contains("local_0.f_0."), "{code}");
         assert!(!code.contains("*(uint16_t *)"), "{code}");
         ir.blocks[0].stmts = (0..16)
-            .map(|offset| Stmt::store(slot(offset), Expr::Const(0), 1))
+            .map(|offset| Stmt::store(slot(offset), Expr::number(0), 1))
             .collect();
         ir.blocks[0]
             .stmts
@@ -1509,17 +1498,17 @@ fn plain_char_zero_tests_preserve_both_char_signs() {
         CType::U64,
         vec![
             Stmt::store(Expr::reg(7, 64), Expr::reg(6, 64), 1),
-            Stmt::ret(Expr::Select {
-                cond: Cond::Ne,
-                lhs: Box::new(Expr::Load {
+            Stmt::ret(Expr::choice(
+                Cond::Ne,
+                Expr::Load {
                     addr: Box::new(Expr::reg(7, 64)),
                     width: 1,
                     signed: false,
-                }),
-                rhs: Box::new(Expr::Const(0)),
-                then: Box::new(Expr::Const(1)),
-                els: Box::new(Expr::Const(0)),
-            }),
+                },
+                Expr::number(0),
+                Expr::number(1),
+                Expr::number(0),
+            )),
         ],
     );
     for sign in ["-fsigned-char", "-funsigned-char"] {
@@ -1534,7 +1523,7 @@ fn plain_char_zero_tests_preserve_both_char_signs() {
                 {
                     *cond = comparison;
                     if let Some(mask) = mask {
-                        **lhs = Expr::bin(BinOp::And, lhs.as_ref().clone(), Expr::Const(mask));
+                        **lhs = Expr::bin(BinOp::And, lhs.as_ref().clone(), Expr::number(mask));
                     }
                 }
                 let candidate =
@@ -1599,26 +1588,26 @@ fn printed_bitstream_ranges_preserve_bytes_shifts_and_wrapping() {
                         index: VARIABLE_BASE,
                         width: 64,
                     },
-                    Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::Const(mask)),
+                    Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::number(mask)),
                 ),
                 Stmt {
                     at: None,
                     kind: StmtKind::Store {
-                        addr: Expr::Const(REGION),
+                        addr: Expr::number(REGION),
                         width,
-                        value: Expr::bin(BinOp::Add, local.clone(), Expr::Const(1)),
+                        value: Expr::bin(BinOp::Add, local.clone(), Expr::number(1)),
                     },
                 },
                 Stmt::ret(Expr::bin(
                     BinOp::Or,
                     Expr::bin(BinOp::Shl, local.clone(), Expr::reg(6, 64)),
-                    Expr::Select {
-                        cond: Cond::Hi,
-                        lhs: Box::new(local),
-                        rhs: Box::new(Expr::Const(0x7f)),
-                        then: Box::new(Expr::Const(1)),
-                        els: Box::new(Expr::Const(0)),
-                    },
+                    Expr::choice(
+                        Cond::Hi,
+                        local,
+                        Expr::number(0x7f),
+                        Expr::number(1),
+                        Expr::number(0),
+                    ),
                 )),
             ],
         );
@@ -1660,7 +1649,7 @@ fn printed_integer_argument_parts_preserve_every_byte_and_sign() {
                         addr: Box::new(Expr::bin(
                             BinOp::Add,
                             Expr::reg(4, 64),
-                            Expr::Const(24 + offset),
+                            Expr::number(24 + offset),
                         )),
                         width,
                         signed,
@@ -1732,8 +1721,8 @@ fn simplified_selections_keep_the_comparison_width() {
     {
         let masked = Expr::bin(
             BinOp::And,
-            Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::Const(mask)),
-            Expr::Const(0xffff_ffff),
+            Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::number(mask)),
+            Expr::number(0xffff_ffff),
         );
         let ir = synthetic_ir(
             &format!("masked_selection_{index}"),
@@ -1743,17 +1732,17 @@ fn simplified_selections_keep_the_comparison_width() {
                 ty: CType::U64,
             }],
             CType::U64,
-            vec![Stmt::ret(Expr::Select {
+            vec![Stmt::ret(Expr::choice(
                 cond,
-                lhs: Box::new(if add == 0 {
+                if add == 0 {
                     masked
                 } else {
-                    Expr::bin(BinOp::Add, masked, Expr::Const(add))
-                }),
-                rhs: Box::new(Expr::Const(112)),
-                then: Box::new(Expr::Const(1)),
-                els: Box::new(Expr::Const(0)),
-            })],
+                    Expr::bin(BinOp::Add, masked, Expr::number(add))
+                },
+                Expr::number(112),
+                Expr::number(1),
+                Expr::number(0),
+            ))],
         );
         let mut simplified = ir.clone();
         vlk::passes::simplify::simplify(&mut simplified);
@@ -1775,7 +1764,7 @@ fn simplified_selections_keep_the_comparison_width() {
 fn simplified_branches_keep_zero_extended_bytes_positive() {
     let mut candidates = Vec::new();
     for width in [1, 2] {
-        let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const((-8i64) as u64));
+        let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number((-8i64) as u64));
         let mut ir = synthetic_ir(
             &format!("zero_extended_branch_{width}"),
             vec![Param {
@@ -1786,33 +1775,30 @@ fn simplified_branches_keep_zero_extended_bytes_positive() {
             CType::U64,
             vec![
                 Stmt::store(slot.clone(), Expr::reg(7, 64), width),
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond: Cond::Lt,
-                        lhs: Expr::bin(
+                Stmt::brif(
+                    Cond::Lt,
+                    Expr::bin(
+                        BinOp::And,
+                        Expr::bin(
                             BinOp::And,
-                            Expr::bin(
-                                BinOp::And,
-                                Expr::Load {
-                                    addr: Box::new(slot),
-                                    width,
-                                    signed: false,
-                                },
-                                Expr::Const(if width == 1 { 0xff } else { 0xffff }),
-                            ),
-                            Expr::Const(0xffff_ffff),
+                            Expr::Load {
+                                addr: Box::new(slot),
+                                width,
+                                signed: false,
+                            },
+                            Expr::number(if width == 1 { 0xff } else { 0xffff }),
                         ),
-                        rhs: Expr::Const(35),
-                        target: 0x20,
-                    },
-                },
+                        Expr::number(0xffff_ffff),
+                    ),
+                    Expr::number(35),
+                    0x20,
+                ),
             ],
         );
         for (start, value) in [(0x10, 1), (0x20, 2)] {
             ir.blocks.push(Block {
                 start,
-                stmts: vec![Stmt::ret(Expr::Const(value))],
+                stmts: vec![Stmt::ret(Expr::number(value))],
             });
         }
         let mut simplified = ir.clone();
@@ -1853,7 +1839,7 @@ fn signed_comparisons_keep_their_sign_with_unsigned_positive_operands() {
                     } else {
                         Expr::reg(7, bits)
                     };
-                    let positive = Expr::bin(BinOp::And, Expr::reg(6, bits), Expr::Const(255));
+                    let positive = Expr::bin(BinOp::And, Expr::reg(6, bits), Expr::number(255));
                     let (lhs, rhs) = if reversed {
                         (positive, negative)
                     } else {
@@ -1874,13 +1860,13 @@ fn signed_comparisons_keep_their_sign_with_unsigned_positive_operands() {
                             },
                         ],
                         CType::U64,
-                        vec![Stmt::ret(Expr::Select {
+                        vec![Stmt::ret(Expr::choice(
                             cond,
-                            lhs: Box::new(lhs),
-                            rhs: Box::new(rhs),
-                            then: Box::new(Expr::Const(1)),
-                            els: Box::new(Expr::Const(0)),
-                        })],
+                            lhs,
+                            rhs,
+                            Expr::number(1),
+                            Expr::number(0),
+                        ))],
                     );
                     candidates.push(printed_candidate(ir, inputs.clone()));
                 }
@@ -1916,7 +1902,7 @@ fn declared_destinations_supply_truncated_sign_extensions() {
                                 value: Box::new(Expr::reg(7, 64)),
                                 width: from,
                             },
-                            Expr::Const(mask),
+                            Expr::number(mask),
                         ))],
                     );
                     let candidate = printed_candidate(
@@ -1988,7 +1974,7 @@ fn unsigned_entry_copies_use_parameters_only_when_unchanged() {
                             index: register,
                             width: 64,
                         },
-                        Expr::bin(BinOp::Add, Expr::reg(register, 64), Expr::Const(1)),
+                        Expr::bin(BinOp::Add, Expr::reg(register, 64), Expr::number(1)),
                     ),
                 );
             }
@@ -2060,7 +2046,7 @@ fn high_products_convert_only_what_differs_in_type() {
                 };
                 let mut value = Expr::bin(op, Expr::reg(7, 64), Expr::reg(6, 64));
                 if shift != 0 {
-                    value = Expr::bin(BinOp::Shr, value, Expr::Const(shift));
+                    value = Expr::bin(BinOp::Shr, value, Expr::number(shift));
                 }
                 let candidate = printed_candidate(
                     synthetic_ir(
@@ -2116,7 +2102,7 @@ fn double_arithmetic_keeps_one_double_operand_and_integer_signedness() {
             },
             args: vec![Expr::Apply {
                 op: Operation::FloatDiv(Precision::Double),
-                args: vec![converted, Expr::Const(2.0f64.to_bits())],
+                args: vec![converted, Expr::number(2.0f64.to_bits())],
             }],
         };
         let candidate = printed_candidate(
@@ -2143,7 +2129,7 @@ fn double_arithmetic_keeps_one_double_operand_and_integer_signedness() {
             from: Precision::Single,
             to: Precision::Double,
         },
-        args: vec![Expr::Const(u64::from(value.to_bits()))],
+        args: vec![Expr::number(u64::from(value.to_bits()))],
     };
     let value = Expr::Apply {
         op: Operation::FloatToInt {
@@ -2271,8 +2257,8 @@ fn derived_structure_pointers_keep_validated_field_types() {
                             Expr::reg(7, 64),
                             Expr::bin(
                                 BinOp::Add,
-                                Expr::bin(BinOp::Mul, Expr::reg(6, 32), Expr::Const(8)),
-                                Expr::Const(offset),
+                                Expr::bin(BinOp::Mul, Expr::reg(6, 32), Expr::number(8)),
+                                Expr::number(offset),
                             ),
                         ),
                     ),
@@ -2287,7 +2273,7 @@ fn derived_structure_pointers_keep_validated_field_types() {
                             addr: Box::new(Expr::bin(
                                 BinOp::Add,
                                 Expr::reg(VARIABLE_BASE, 64),
-                                Expr::Const(4),
+                                Expr::number(4),
                             )),
                             width: 2,
                             signed: true,
@@ -2383,21 +2369,21 @@ fn aligned_byte_offsets_use_typed_pointers_only_for_proven_multiples() {
                             index: offset,
                             width: 64,
                         },
-                        initial.map_or(Expr::reg(6, 64), Expr::Const),
+                        initial.map_or(Expr::reg(6, 64), Expr::number),
                     ),
                     Stmt::assign(
                         RegRef {
                             index: count,
                             width: 64,
                         },
-                        Expr::Const(2),
+                        Expr::number(2),
                     ),
                     Stmt::assign(
                         RegRef {
                             index: sum,
                             width: 64,
                         },
-                        Expr::Const(0),
+                        Expr::number(0),
                     ),
                     Stmt::branch(1),
                 ],
@@ -2405,15 +2391,12 @@ fn aligned_byte_offsets_use_typed_pointers_only_for_proven_multiples() {
             ir.blocks.extend([
                 Block {
                     start: 1,
-                    stmts: vec![Stmt {
-                        at: None,
-                        kind: StmtKind::Brif {
-                            cond: Cond::Eq,
-                            lhs: Expr::reg(count, 64),
-                            rhs: Expr::Const(0),
-                            target: 3,
-                        },
-                    }],
+                    stmts: vec![Stmt::brif(
+                        Cond::Eq,
+                        Expr::reg(count, 64),
+                        Expr::number(0),
+                        3,
+                    )],
                 },
                 Block {
                     start: 2,
@@ -2442,14 +2425,14 @@ fn aligned_byte_offsets_use_typed_pointers_only_for_proven_multiples() {
                                 index: offset,
                                 width: 64,
                             },
-                            Expr::bin(BinOp::Add, Expr::reg(offset, 64), Expr::Const(stride)),
+                            Expr::bin(BinOp::Add, Expr::reg(offset, 64), Expr::number(stride)),
                         ),
                         Stmt::assign(
                             RegRef {
                                 index: count,
                                 width: 64,
                             },
-                            Expr::bin(BinOp::Sub, Expr::reg(count, 64), Expr::Const(1)),
+                            Expr::bin(BinOp::Sub, Expr::reg(count, 64), Expr::number(1)),
                         ),
                         Stmt::branch(1),
                     ],
@@ -2591,7 +2574,7 @@ fn float_conversions_give_the_defined_result_for_every_input() {
                     },
                     args: vec![Expr::reg(7, 16)],
                 },
-                Expr::Const(1.5f64.to_bits()),
+                Expr::number(1.5f64.to_bits()),
             ],
         }],
     };

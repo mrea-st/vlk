@@ -1,7 +1,7 @@
 use rustc_hash::FxHashMap;
 
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Operation, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Operation, Stmt};
 use vlk_types::types::{CType, Param, Precision};
 
 fn function(stmts: Vec<Stmt>, params: &[CType]) -> FunctionIr {
@@ -48,13 +48,7 @@ fn pointer() -> CType {
 }
 
 fn choice(then: Expr, els: Expr) -> Expr {
-    Expr::Select {
-        cond: Cond::Ne,
-        lhs: Box::new(Expr::reg(6, 64)),
-        rhs: Box::new(Expr::Const(0)),
-        then: Box::new(then),
-        els: Box::new(els),
-    }
+    Expr::choice(Cond::Ne, Expr::reg(6, 64), Expr::number(0), then, els)
 }
 
 /// Choices of 1 and 0 print as the test they make, masked or not; a test inside
@@ -62,31 +56,27 @@ fn choice(then: Expr, els: Expr) -> Expr {
 /// against 0 is the test itself on either side; and 0 on the left keeps its direction.
 #[test]
 fn truth_values_print_as_the_tests_they_are() {
-    let select = |cond, lhs, rhs, then, els| Expr::Select {
-        cond,
-        lhs: Box::new(lhs),
-        rhs: Box::new(rhs),
-        then: Box::new(Expr::Const(then)),
-        els: Box::new(Expr::Const(els)),
+    let select = |cond, lhs, rhs, then, els| {
+        Expr::choice(cond, lhs, rhs, Expr::number(then), Expr::number(els))
     };
     let mut rows = Vec::new();
     for (then, els, returned, scaled) in [
         (1, 0, &["return a0 == 0;"], &["return (a0 == 0) * 2;"]),
         (0, 1, &["return a0 != 0;"], &["return (a0 != 0) * 2;"]),
     ] {
-        let choice = select(Cond::Eq, Expr::reg(7, 32), Expr::Const(0), then, els);
+        let choice = select(Cond::Eq, Expr::reg(7, 32), Expr::number(0), then, els);
         let unchosen: &[&str] = &[" ? "];
         for (name, value, present, absent) in [
             ("a choice of 1 and 0", choice.clone(), returned, unchosen),
             (
                 "a masked choice of 1 and 0",
-                Expr::bin(BinOp::And, choice.clone(), Expr::Const(0xffff_ffff)),
+                Expr::bin(BinOp::And, choice.clone(), Expr::number(0xffff_ffff)),
                 returned,
                 unchosen,
             ),
             (
                 "a scaled choice of 1 and 0",
-                Expr::bin(BinOp::Mul, choice, Expr::Const(2)),
+                Expr::bin(BinOp::Mul, choice, Expr::number(2)),
                 scaled,
                 &[],
             ),
@@ -108,21 +98,25 @@ fn truth_values_print_as_the_tests_they_are() {
     ] {
         rows.push(Spelled {
             name: "a test in a bitwise operation",
-            value: Expr::bin(op, choice(Expr::Const(1), Expr::Const(0)), Expr::reg(7, 64)),
+            value: Expr::bin(
+                op,
+                choice(Expr::number(1), Expr::number(0)),
+                Expr::reg(7, 64),
+            ),
             params: vec![CType::U64, CType::U64],
             ret: CType::U64,
             present,
             absent: &[],
         });
     }
-    let boolean = choice(Expr::Const(1), Expr::Const(0));
+    let boolean = choice(Expr::number(1), Expr::number(0));
     for (cond, present) in [
         (Cond::Ne, &["return a1 != 0;"]),
         (Cond::Eq, &["return a1 == 0;"]),
     ] {
         for (lhs, rhs) in [
-            (boolean.clone(), Expr::Const(0)),
-            (Expr::Const(0), boolean.clone()),
+            (boolean.clone(), Expr::number(0)),
+            (Expr::number(0), boolean.clone()),
         ] {
             rows.push(Spelled {
                 name: "a truth value tested against 0",
@@ -136,7 +130,7 @@ fn truth_values_print_as_the_tests_they_are() {
     }
     rows.push(Spelled {
         name: "0 on the left of a relational test",
-        value: select(Cond::Lt, Expr::Const(0), Expr::reg(7, 64), 1, 0),
+        value: select(Cond::Lt, Expr::number(0), Expr::reg(7, 64), 1, 0),
         params: vec![CType::I64],
         ret: CType::U64,
         present: &["return 0 < a0;"],
@@ -151,8 +145,8 @@ fn operands_only_group_when_precedence_or_readability_needs_it() {
     let sum = Expr::bin(BinOp::Add, product, Expr::reg(2, 64));
     let text = returned(sum, &[CType::U64, CType::U64, CType::U64]);
     assert!(text.contains("return a0 * a1 + a2;"), "{text}");
-    let sum = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(1));
-    let text = returned(Expr::bin(BinOp::Shr, sum, Expr::Const(3)), &[CType::U64]);
+    let sum = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(1));
+    let text = returned(Expr::bin(BinOp::Shr, sum, Expr::number(3)), &[CType::U64]);
     assert!(text.contains("return (a0 + 0x1) >> 3;"), "{text}");
     let text = returned(
         Expr::SignExtend {
@@ -166,7 +160,7 @@ fn operands_only_group_when_precedence_or_readability_needs_it() {
 
 #[test]
 fn shift_update_uses_a_decimal_count() {
-    let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const((-8i64) as u64));
+    let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number((-8i64) as u64));
     let load = Expr::Load {
         addr: Box::new(slot.clone()),
         width: 8,
@@ -175,7 +169,11 @@ fn shift_update_uses_a_decimal_count() {
     let text = rendered(
         vec![
             Stmt::store(slot.clone(), Expr::reg(7, 64), 8),
-            Stmt::store(slot, Expr::bin(BinOp::Sar, load.clone(), Expr::Const(3)), 8),
+            Stmt::store(
+                slot,
+                Expr::bin(BinOp::Sar, load.clone(), Expr::number(3)),
+                8,
+            ),
             Stmt::ret(load),
         ],
         &[CType::U64],
@@ -186,7 +184,7 @@ fn shift_update_uses_a_decimal_count() {
 #[test]
 fn an_address_choice_still_recovers_the_named_address() {
     let text = global_returned(
-        choice(Expr::Const(0x1000), Expr::Const(0)),
+        choice(Expr::number(0x1000), Expr::number(0)),
         CType::U64,
         &[CType::U64, CType::U64],
     );
@@ -206,11 +204,11 @@ fn signed_global_reads_cast_the_unsigned_storage_at_the_access_width() {
         (8, "int64_t"),
     ] {
         for addr in [
-            Expr::Const(0x1000),
+            Expr::number(0x1000),
             Expr::bin(
                 BinOp::Add,
-                Expr::Const(0x1000),
-                Expr::bin(BinOp::Mul, Expr::reg(7, 64), Expr::Const(u64::from(width))),
+                Expr::number(0x1000),
+                Expr::bin(BinOp::Mul, Expr::reg(7, 64), Expr::number(u64::from(width))),
             ),
         ] {
             let value = Expr::Load {
@@ -242,7 +240,7 @@ fn covering_masks_keep_matching_float_results_in_float_consumers() {
                 Operation::FloatAdd(precision),
                 vec![Expr::reg(7, 64), Expr::reg(6, 64)],
             ),
-            Expr::Const(mask),
+            Expr::number(mask),
         );
         let text = global_returned(
             value,
@@ -257,7 +255,7 @@ fn covering_masks_keep_matching_float_results_in_float_consumers() {
 fn nested_masked_float_results_keep_precedence_and_fused_operations() {
     let float = CType::Named("float".to_owned());
     let params = [float.clone(), float.clone(), float.clone()];
-    let masked = |value| Expr::bin(BinOp::And, value, Expr::Const(0xffff_ffff));
+    let masked = |value| Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff));
     let source = Expr::apply(
         Operation::FloatSub(Precision::Single),
         vec![Expr::reg(6, 64), Expr::reg(7, 64)],
@@ -356,7 +354,7 @@ fn a_float_mask_view_rejects_changed_bits_and_precision() {
         (Precision::Single, Precision::Double, u64::MAX),
         (Precision::Double, Precision::Double, 0xffff_ffff),
     ] {
-        let value = Expr::bin(BinOp::And, float(source), Expr::Const(mask));
+        let value = Expr::bin(BinOp::And, float(source), Expr::number(mask));
         assert!(super::unmasked_float(&value, consumer).is_none());
     }
     let variable_mask = Expr::bin(BinOp::And, float(Precision::Single), Expr::reg(2, 64));
@@ -373,7 +371,7 @@ fn a_float_mask_view_rejects_changed_bits_and_precision() {
             },
             vec![Expr::reg(7, 64)],
         ),
-        Expr::Const(0xffff_ffff),
+        Expr::number(0xffff_ffff),
     );
     assert!(super::unmasked_float(&integer, Precision::Single).is_none());
 }
@@ -386,13 +384,21 @@ fn float_global_reads_use_float_views_for_scalar_and_indexed_addresses() {
     ] {
         let width = precision.bits() / 8;
         let scaled =
-            |index, factor| Expr::bin(BinOp::Mul, Expr::reg(index, 64), Expr::Const(factor));
+            |index, factor| Expr::bin(BinOp::Mul, Expr::reg(index, 64), Expr::number(factor));
         for addr in [
-            Expr::Const(0x1000),
-            Expr::bin(BinOp::Add, Expr::Const(0x1000), scaled(7, u64::from(width))),
+            Expr::number(0x1000),
             Expr::bin(
                 BinOp::Add,
-                Expr::bin(BinOp::Add, Expr::Const(0x1000), scaled(7, u64::from(width))),
+                Expr::number(0x1000),
+                scaled(7, u64::from(width)),
+            ),
+            Expr::bin(
+                BinOp::Add,
+                Expr::bin(
+                    BinOp::Add,
+                    Expr::number(0x1000),
+                    scaled(7, u64::from(width)),
+                ),
                 scaled(6, u64::from(width) * 2),
             ),
         ] {
@@ -404,7 +410,7 @@ fn float_global_reads_use_float_views_for_scalar_and_indexed_addresses() {
                         width,
                         signed: false,
                     },
-                    Expr::Const(one),
+                    Expr::number(one),
                 ],
             };
             let text = global_returned(
@@ -427,7 +433,7 @@ fn float_global_reads_use_float_views_for_scalar_and_indexed_addresses() {
 
 #[test]
 fn named_data_address_values_keep_the_address_and_arithmetic_immediates_stay_numeric() {
-    let address = global_returned(Expr::Const(0x1000), CType::U64, &[]);
+    let address = global_returned(Expr::number(0x1000), CType::U64, &[]);
     assert!(address.contains("extern uint8_t counter;"), "{address}");
     assert!(
         address.contains("return (uintptr_t)(&counter);"),
@@ -436,7 +442,7 @@ fn named_data_address_values_keep_the_address_and_arithmetic_immediates_stay_num
     assert!(!address.contains("void counter(void);"), "{address}");
 
     let arithmetic = global_returned(
-        Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(0x1000)),
+        Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(0x1000)),
         CType::U64,
         &[CType::U64],
     );
@@ -446,22 +452,22 @@ fn named_data_address_values_keep_the_address_and_arithmetic_immediates_stay_num
 
 #[test]
 fn global_indices_take_pointer_values_as_integer_addresses() {
-    let scaled = |index, factor| Expr::bin(BinOp::Mul, Expr::reg(index, 64), Expr::Const(factor));
+    let scaled = |index, factor| Expr::bin(BinOp::Mul, Expr::reg(index, 64), Expr::number(factor));
     for (addr, width, expected) in [
         (
-            Expr::bin(BinOp::Add, Expr::Const(0x1000), Expr::reg(7, 64)),
+            Expr::bin(BinOp::Add, Expr::number(0x1000), Expr::reg(7, 64)),
             1,
             "counter[(uintptr_t)a0]",
         ),
         (
-            Expr::bin(BinOp::Add, Expr::Const(0x1000), scaled(7, 4)),
+            Expr::bin(BinOp::Add, Expr::number(0x1000), scaled(7, 4)),
             4,
             "counter[(uintptr_t)a0]",
         ),
         (
             Expr::bin(
                 BinOp::Add,
-                Expr::bin(BinOp::Add, Expr::Const(0x1000), scaled(7, 4)),
+                Expr::bin(BinOp::Add, Expr::number(0x1000), scaled(7, 4)),
                 scaled(6, 8),
             ),
             4,
@@ -480,18 +486,18 @@ fn global_indices_take_pointer_values_as_integer_addresses() {
 
 #[test]
 fn flat_global_indices_keep_wide_products_and_sums_of_narrow_parameters() {
-    let scaled = |index, factor| Expr::bin(BinOp::Mul, Expr::reg(index, 32), Expr::Const(factor));
+    let scaled = |index, factor| Expr::bin(BinOp::Mul, Expr::reg(index, 32), Expr::number(factor));
     for addr in [
         Expr::bin(
             BinOp::Add,
-            Expr::bin(BinOp::Add, Expr::Const(0x1000), scaled(7, 8)),
+            Expr::bin(BinOp::Add, Expr::number(0x1000), scaled(7, 8)),
             scaled(6, 4),
         ),
         Expr::bin(
             BinOp::Add,
             Expr::bin(
                 BinOp::Add,
-                Expr::bin(BinOp::Add, Expr::Const(0x1000), scaled(7, 4)),
+                Expr::bin(BinOp::Add, Expr::number(0x1000), scaled(7, 4)),
                 scaled(6, 4),
             ),
             scaled(2, 4),
@@ -519,7 +525,7 @@ fn a_data_address_beside_a_scalar_pointer_stays_a_table() {
         signed: false,
     };
     let byte = load(
-        Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(0x1000)),
+        Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(0x1000)),
         1,
     );
     let text = global_returned(
@@ -530,14 +536,14 @@ fn a_data_address_beside_a_scalar_pointer_stays_a_table() {
     assert!(text.contains("counter"), "{text}");
     let row = Expr::bin(
         BinOp::Mul,
-        Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::Const(3)),
-        Expr::Const(8),
+        Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::number(3)),
+        Expr::number(8),
     );
     let word = load(
         Expr::bin(
             BinOp::Add,
             Expr::bin(BinOp::Add, Expr::reg(6, 64), row),
-            Expr::Const(0x1000),
+            Expr::number(0x1000),
         ),
         8,
     );
@@ -566,7 +572,7 @@ fn address_sums_and_differences_compute_on_unsigned_machine_addresses() {
         ),
         (
             BinOp::Sub,
-            Expr::Const(0x1000),
+            Expr::number(0x1000),
             Expr::reg(7, 64),
             "return 0x1000 - (uintptr_t)a0;",
         ),
@@ -582,31 +588,31 @@ fn offsets_preserve_pointer_arithmetic_in_bytes() {
         (
             BinOp::Add,
             Expr::reg(7, 64),
-            Expr::Const(4),
+            Expr::number(4),
             "return (uintptr_t)(a0 + 0x1);",
         ),
         (
             BinOp::Sub,
             Expr::reg(7, 64),
-            Expr::Const(4),
+            Expr::number(4),
             "return (uintptr_t)(a0 - 0x1);",
         ),
         (
             BinOp::Add,
-            Expr::Const(4),
+            Expr::number(4),
             Expr::reg(7, 64),
             "return (uintptr_t)(a0 + 0x1);",
         ),
         (
             BinOp::Add,
             Expr::reg(7, 64),
-            Expr::Const(1),
+            Expr::number(1),
             "return (uintptr_t)((uint8_t *)a0 + 0x1);",
         ),
         (
             BinOp::Add,
             Expr::reg(7, 64),
-            Expr::Const(u64::MAX),
+            Expr::number(u64::MAX),
             "return (uintptr_t)((uint8_t *)a0 - 0x1);",
         ),
     ] {
@@ -619,15 +625,15 @@ fn offsets_preserve_pointer_arithmetic_in_bytes() {
 fn a_pointer_selected_with_a_nonzero_integer_has_integer_arms() {
     for (value, expected) in [
         (
-            choice(Expr::reg(7, 64), Expr::Const(1)),
+            choice(Expr::reg(7, 64), Expr::number(1)),
             "return (a1 != 0 ? (uintptr_t)a0 : 1);",
         ),
         (
-            choice(Expr::Const(1), Expr::reg(7, 64)),
+            choice(Expr::number(1), Expr::reg(7, 64)),
             "return (a1 != 0 ? 1 : (uintptr_t)a0);",
         ),
         (
-            choice(Expr::reg(7, 64), Expr::Const(0)),
+            choice(Expr::reg(7, 64), Expr::number(0)),
             "return (uintptr_t)(a1 != 0 ? a0 : 0);",
         ),
     ] {
@@ -640,15 +646,15 @@ fn a_pointer_selected_with_a_nonzero_integer_has_integer_arms() {
 fn integer_operations_read_pointers_as_addresses() {
     for (value, expected) in [
         (
-            Expr::bin(BinOp::Sub, Expr::Const(0), Expr::reg(7, 64)),
+            Expr::bin(BinOp::Sub, Expr::number(0), Expr::reg(7, 64)),
             "return -(uintptr_t)a0;",
         ),
         (
-            Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::Const(7)),
+            Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::number(7)),
             "return (uintptr_t)a0 & 0x7;",
         ),
         (
-            Expr::bin(BinOp::Shl, Expr::Const(1), Expr::reg(7, 64)),
+            Expr::bin(BinOp::Shl, Expr::number(1), Expr::reg(7, 64)),
             "<< ((uintptr_t)a0 & 0x3f);",
         ),
         (
@@ -678,7 +684,7 @@ fn integer_operations_read_pointers_as_addresses() {
 #[test]
 fn a_narrow_pointer_register_read_stays_integer_during_arithmetic() {
     let text = returned(
-        Expr::bin(BinOp::Add, Expr::reg(7, 32), Expr::Const(1)),
+        Expr::bin(BinOp::Add, Expr::reg(7, 32), Expr::number(1)),
         &[pointer()],
     );
     assert!(text.contains("(uint32_t)(uintptr_t)a0"), "{text}");
@@ -687,7 +693,7 @@ fn a_narrow_pointer_register_read_stays_integer_during_arithmetic() {
 
 #[test]
 fn a_whole_pointer_local_load_is_an_address_but_a_partial_load_is_integer() {
-    let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const((-8i64) as u64));
+    let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number((-8i64) as u64));
     let loaded = |width| Expr::Load {
         addr: Box::new(slot.clone()),
         width,
@@ -698,14 +704,14 @@ fn a_whole_pointer_local_load_is_an_address_but_a_partial_load_is_integer() {
             Stmt::store(slot.clone(), Expr::reg(7, 64), 8),
             Stmt::store(
                 slot.clone(),
-                Expr::bin(BinOp::Add, loaded(8), Expr::Const(4)),
+                Expr::bin(BinOp::Add, loaded(8), Expr::number(4)),
                 8,
             ),
-            Stmt::store(loaded(8), Expr::Const(1), 1),
+            Stmt::store(loaded(8), Expr::number(1), 1),
         ]
     };
     let mut stmts = setup();
-    stmts.push(Stmt::ret(Expr::bin(BinOp::And, loaded(8), Expr::Const(7))));
+    stmts.push(Stmt::ret(Expr::bin(BinOp::And, loaded(8), Expr::number(7))));
     let text = rendered(stmts, &[CType::pointer_to(CType::int(1, false))]);
     assert!(text.contains("uint8_t *result;"), "{text}");
     assert!(text.contains("return (uintptr_t)result & 0x7;"), "{text}");
@@ -751,7 +757,7 @@ fn shifts_spell_their_counts_operands_and_masks() {
         rows.extend([
             Spelled {
                 name: "a count of 64",
-                value: shift(op, Expr::reg(7, 64), Expr::Const(64)),
+                value: shift(op, Expr::reg(7, 64), Expr::number(64)),
                 params: vec![CType::U64],
                 ret: CType::U64,
                 present: &["return a0;"],
@@ -770,7 +776,7 @@ fn shifts_spell_their_counts_operands_and_masks() {
                 value: shift(
                     op,
                     Expr::reg(7, 64),
-                    Expr::bin(BinOp::And, Expr::reg(6, 64), Expr::Const(31)),
+                    Expr::bin(BinOp::And, Expr::reg(6, 64), Expr::number(31)),
                 ),
                 params: vec![CType::U64, CType::U64],
                 ret: CType::U64,
@@ -784,8 +790,8 @@ fn shifts_spell_their_counts_operands_and_masks() {
             name: "a masked wrapping right shift",
             value: Expr::bin(
                 BinOp::And,
-                shift(BinOp::Shr, Expr::reg(7, 64), Expr::Const(count)),
-                Expr::Const(255),
+                shift(BinOp::Shr, Expr::reg(7, 64), Expr::number(count)),
+                Expr::number(255),
             ),
             params: vec![CType::U64],
             ret: CType::U64,
@@ -796,14 +802,14 @@ fn shifts_spell_their_counts_operands_and_masks() {
     let field = |op| {
         Expr::bin(
             BinOp::And,
-            shift(op, Expr::reg(7, 32), Expr::Const(4)),
-            Expr::Const(0xff),
+            shift(op, Expr::reg(7, 32), Expr::number(4)),
+            Expr::number(0xff),
         )
     };
     rows.extend([
         Spelled {
             name: "a wide logical count of a narrow operand",
-            value: shift(BinOp::Shr, Expr::reg(7, 32), Expr::Const(40)),
+            value: shift(BinOp::Shr, Expr::reg(7, 32), Expr::number(40)),
             params: vec![CType::U32],
             ret: CType::U64,
             present: &["return (uint64_t)a0 >> 40;"],
@@ -811,7 +817,7 @@ fn shifts_spell_their_counts_operands_and_masks() {
         },
         Spelled {
             name: "a wide arithmetic count of a narrow operand",
-            value: shift(BinOp::Sar, Expr::reg(7, 32), Expr::Const(40)),
+            value: shift(BinOp::Sar, Expr::reg(7, 32), Expr::number(40)),
             params: vec![CType::U32],
             ret: CType::U64,
             present: &["(int64_t)(int32_t)a0 >> 40", "return (uint32_t)"],
@@ -819,7 +825,7 @@ fn shifts_spell_their_counts_operands_and_masks() {
         },
         Spelled {
             name: "a left shift of a signed operand",
-            value: shift(BinOp::Shl, Expr::reg(7, 64), Expr::Const(1)),
+            value: shift(BinOp::Shl, Expr::reg(7, 64), Expr::number(1)),
             params: vec![CType::I64],
             ret: CType::U64,
             present: &["return (uint64_t)a0 << 1;"],
@@ -827,7 +833,7 @@ fn shifts_spell_their_counts_operands_and_masks() {
         },
         Spelled {
             name: "a left shift of a promoted byte",
-            value: shift(BinOp::Shl, Expr::reg(7, 8), Expr::Const(24)),
+            value: shift(BinOp::Shl, Expr::reg(7, 8), Expr::number(24)),
             params: vec![CType::int(1, false)],
             ret: CType::U32,
             present: &["return (uint64_t)a0 << 24;"],
@@ -835,7 +841,7 @@ fn shifts_spell_their_counts_operands_and_masks() {
         },
         Spelled {
             name: "a truncation the narrow reader drops anyway",
-            value: shift(BinOp::Shl, Expr::reg(7, 32), Expr::Const(1)),
+            value: shift(BinOp::Shl, Expr::reg(7, 32), Expr::number(1)),
             params: vec![CType::U64],
             ret: CType::U32,
             present: &["return a0 << 1;"],
@@ -843,7 +849,7 @@ fn shifts_spell_their_counts_operands_and_masks() {
         },
         Spelled {
             name: "a truncation the wide reader sees",
-            value: shift(BinOp::Shl, Expr::reg(7, 32), Expr::Const(1)),
+            value: shift(BinOp::Shl, Expr::reg(7, 32), Expr::number(1)),
             params: vec![CType::U64],
             ret: CType::U64,
             present: &["(uint32_t)a0"],
@@ -869,8 +875,8 @@ fn shifts_spell_their_counts_operands_and_masks() {
             name: "a logical shift whose new bits are read",
             value: Expr::bin(
                 BinOp::And,
-                shift(BinOp::Shr, Expr::reg(7, 32), Expr::Const(4)),
-                Expr::Const(0x1fff_ffff),
+                shift(BinOp::Shr, Expr::reg(7, 32), Expr::number(4)),
+                Expr::number(0x1fff_ffff),
             ),
             params: vec![CType::I32],
             ret: CType::U64,
@@ -883,7 +889,7 @@ fn shifts_spell_their_counts_operands_and_masks() {
 
 #[test]
 fn a_32_bit_address_local_computes_in_the_width_it_is_declared_with() {
-    let mask = |value| Expr::bin(BinOp::And, value, Expr::Const(0xffff_ffff));
+    let mask = |value| Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff));
     let load = |addr| Expr::Load {
         addr: Box::new(addr),
         width: 4,
@@ -896,8 +902,8 @@ fn a_32_bit_address_local_computes_in_the_width_it_is_declared_with() {
         },
         mask(Expr::bin(
             BinOp::Add,
-            Expr::bin(BinOp::Mul, Expr::reg(7, 64), Expr::Const(12)),
-            Expr::Const(8),
+            Expr::bin(BinOp::Mul, Expr::reg(7, 64), Expr::number(12)),
+            Expr::number(8),
         )),
     );
     let read = Stmt::ret(Expr::bin(
@@ -905,12 +911,12 @@ fn a_32_bit_address_local_computes_in_the_width_it_is_declared_with() {
         load(mask(Expr::bin(
             BinOp::Add,
             Expr::reg(0, 64),
-            Expr::Const(0xffff_fffc),
+            Expr::number(0xffff_fffc),
         ))),
         Expr::bin(
             BinOp::Add,
             load(Expr::reg(0, 64)),
-            Expr::bin(BinOp::Mul, Expr::reg(0, 64), Expr::Const(3)),
+            Expr::bin(BinOp::Mul, Expr::reg(0, 64), Expr::number(3)),
         ),
     ));
     let mut ir = function(vec![address, read], &[CType::U32]);
@@ -923,7 +929,7 @@ fn a_32_bit_address_local_computes_in_the_width_it_is_declared_with() {
 
 #[test]
 fn a_32_bit_addition_of_a_word_with_its_sign_bit_set_is_a_subtraction() {
-    let value = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(0xffff_fff0));
+    let value = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(0xffff_fff0));
     let mut ir = function(vec![Stmt::ret(value)], &[CType::U32]);
     ir.ret_type = CType::U32;
     let text = crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[]);
@@ -934,21 +940,18 @@ fn a_32_bit_addition_of_a_word_with_its_sign_bit_set_is_a_subtraction() {
 fn a_sign_bit_test_of_a_signed_variable_is_a_comparison_with_zero() {
     let test = |param: CType| {
         let mut ir = function(
-            vec![Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: Cond::Eq,
-                    lhs: Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::Const(0x8000_0000)),
-                    rhs: Expr::Const(0),
-                    target: 0x20,
-                },
-            }],
+            vec![Stmt::brif(
+                Cond::Eq,
+                Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::number(0x8000_0000)),
+                Expr::number(0),
+                0x20,
+            )],
             &[param],
         );
         for (start, value) in [(0x10, 0), (0x20, 1)] {
             ir.blocks.push(vlk_ir::ir::Block {
                 start,
-                stmts: vec![Stmt::ret(Expr::Const(value))],
+                stmts: vec![Stmt::ret(Expr::number(value))],
             });
         }
         crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[])
@@ -988,13 +991,13 @@ fn a_byte_pointer_less_a_variable_offset_needs_no_cast_to_its_own_type() {
 #[test]
 fn a_pointer_on_a_32_bit_target_compares_with_an_integer_at_its_width() {
     let mut ir = function(
-        vec![Stmt::ret(Expr::Select {
-            cond: Cond::Ne,
-            lhs: Box::new(Expr::reg(7, 32)),
-            rhs: Box::new(Expr::reg(6, 32)),
-            then: Box::new(Expr::Const(1)),
-            els: Box::new(Expr::Const(0)),
-        })],
+        vec![Stmt::ret(Expr::choice(
+            Cond::Ne,
+            Expr::reg(7, 32),
+            Expr::reg(6, 32),
+            Expr::number(1),
+            Expr::number(0),
+        ))],
         &[pointer(), CType::U32],
     );
     ir.isa = Isa::RiscV32;
@@ -1034,19 +1037,19 @@ fn narrow_integers_and_pointers_convert_through_uintptr_t() {
         vec![Stmt::ret(load(Expr::bin(
             BinOp::And,
             Expr::bin(BinOp::Add, Expr::reg(4, 32), Expr::reg(5, 32)),
-            Expr::Const(0xffff_ffff),
+            Expr::number(0xffff_ffff),
         )))],
         &[CType::U32, CType::U32],
         CType::U32,
     );
     assert!(text.contains("*(uint32_t *)(uintptr_t)(a0 + a1)"), "{text}");
-    let text = render(vec![Stmt::ret(load(Expr::Const(0x1000)))], &[], CType::U32);
+    let text = render(vec![Stmt::ret(load(Expr::number(0x1000)))], &[], CType::U32);
     assert!(!text.contains("(uintptr_t)"), "{text}");
     let text = render(
         vec![Stmt::ret(Expr::bin(
             BinOp::Add,
             Expr::reg(4, 32),
-            Expr::Const(1),
+            Expr::number(1),
         ))],
         &[CType::pointer_to(CType::U32)],
         CType::U32,
@@ -1063,10 +1066,10 @@ fn an_integer_operation_takes_the_bits_of_a_float() {
         vec![Expr::reg(7, 64), Expr::reg(6, 64)],
     );
     for (op, rhs) in [
-        (BinOp::And, Expr::Const(0xffff_ffff)),
-        (BinOp::And, Expr::Const(0x7fff_ffff)),
+        (BinOp::And, Expr::number(0xffff_ffff)),
+        (BinOp::And, Expr::number(0x7fff_ffff)),
         (BinOp::Xor, Expr::reg(2, 64)),
-        (BinOp::Shl, Expr::Const(32)),
+        (BinOp::Shl, Expr::number(32)),
     ] {
         let text = global_returned(
             Expr::bin(op, sum.clone(), rhs),

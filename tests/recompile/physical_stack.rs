@@ -96,7 +96,7 @@ fn recovered_stack_test_ir(name: &str, stmts: Vec<Stmt>) -> FunctionIr {
 
 #[test]
 fn printed_stack_bytes_preserve_read_write_order_and_slot_boundaries() {
-    let address = |offset| Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::Const(offset));
+    let address = |offset| Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::number(offset));
     let load = |offset, width| Expr::Load {
         addr: Box::new(address(offset)),
         width,
@@ -146,7 +146,7 @@ fn printed_stack_bytes_preserve_read_write_order_and_slot_boundaries() {
             }
             for part in 0..3 {
                 stmts.push(Stmt::store(
-                    Expr::Const(REGION + 0x1a00 + part * 8),
+                    Expr::number(REGION + 0x1a00 + part * 8),
                     load(part * 8, 8),
                     8,
                 ));
@@ -244,7 +244,7 @@ fn printed_stack_bytes_preserve_read_write_order_and_slot_boundaries() {
 
 #[test]
 fn printed_stack_cross_slot_scalar_views_preserve_bits_and_frame_locations() {
-    let address = |offset| Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::Const(offset));
+    let address = |offset| Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::number(offset));
     let load = |offset, width, signed| Expr::Load {
         addr: Box::new(address(offset)),
         width,
@@ -265,7 +265,7 @@ fn printed_stack_cross_slot_scalar_views_preserve_bits_and_frame_locations() {
                     load(7, 4, true),
                 ));
                 stmts.push(Stmt::store(
-                    Expr::Const(REGION + 0x1b00),
+                    Expr::number(REGION + 0x1b00),
                     Expr::reg(result, 64),
                     8,
                 ));
@@ -283,11 +283,11 @@ fn printed_stack_cross_slot_scalar_views_preserve_bits_and_frame_locations() {
                     },
                     Expr::Apply {
                         op: Operation::FloatLess(precision),
-                        args: vec![load(offset, width, false), Expr::Const(half)],
+                        args: vec![load(offset, width, false), Expr::number(half)],
                     },
                 ));
                 stmts.push(Stmt::store(
-                    Expr::Const(REGION + 0x1b00),
+                    Expr::number(REGION + 0x1b00),
                     Expr::Apply {
                         op: Operation::FloatNegate(precision),
                         args: vec![load(offset, width, false)],
@@ -322,11 +322,11 @@ fn printed_stack_cross_slot_scalar_views_preserve_bits_and_frame_locations() {
                         index: 31,
                         width: 64,
                     },
-                    Expr::bin(BinOp::Sub, Expr::reg(31, 64), Expr::Const(8)),
+                    Expr::bin(BinOp::Sub, Expr::reg(31, 64), Expr::number(8)),
                 ));
                 for (part, register) in [result, second].into_iter().enumerate() {
                     stmts.push(Stmt::store(
-                        Expr::Const(REGION + 0x1b00 + part as u64 * 8),
+                        Expr::number(REGION + 0x1b00 + part as u64 * 8),
                         Expr::reg(register, 64),
                         8,
                     ));
@@ -343,7 +343,7 @@ fn printed_stack_cross_slot_scalar_views_preserve_bits_and_frame_locations() {
         }
         for part in 0..3 {
             stmts.push(Stmt::store(
-                Expr::Const(REGION + 0x1a00 + part * 8),
+                Expr::number(REGION + 0x1a00 + part * 8),
                 load(part * 8, 8, false),
                 8,
             ));

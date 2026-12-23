@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 
 use super::{CType, FunctionIr, declaration, unused_signature, variables};
 use crate::render::symbols::FunctionSymbols;
+use crate::render::unit::Definition;
 
 pub(super) struct Input<'a> {
     pub(super) ir: &'a FunctionIr,
@@ -16,7 +17,12 @@ pub(super) struct Input<'a> {
     pub(super) call_returns_used: &'a FxHashMap<String, bool>,
 }
 
-pub(super) fn callees(input: &Input<'_>) -> String {
+/// `main` as the C runtime calls it.
+fn entry() -> Definition {
+    Definition::function("main", "int main(int, char **, char **);", None, [])
+}
+
+pub(super) fn callees(input: &Input<'_>) -> Vec<Definition> {
     let Input {
         ir,
         symbols,
@@ -41,7 +47,7 @@ pub(super) fn callees(input: &Input<'_>) -> String {
     };
     // The callees whose calls are printed with their declarations are
     // declared as their debug information declares them.
-    let mut declared_callees: FxHashMap<String, String> = ir
+    let mut declared_callees: FxHashMap<String, Definition> = ir
         .callees
         .iter()
         .filter_map(|(target, callee)| {
@@ -59,7 +65,7 @@ pub(super) fn callees(input: &Input<'_>) -> String {
             if let Some(header) = super::super::support::declaration_header(&callee, format)
                 && super::super::support::declared_alike(signature, format, &callee)
             {
-                return Some((callee, format!("#include <{header}>\n")));
+                return Some((callee, Definition::include(header)));
             }
             let named = crate::render::calls::composites::recovered(signature, ir);
             let params = if signature.params.is_empty() {
@@ -79,7 +85,14 @@ pub(super) fn callees(input: &Input<'_>) -> String {
                     .join(", ")
             };
             let prototype = declaration(&signature.ret, &format!("{callee}({params})"));
-            Some((callee, format!("{prototype};\n")))
+            let types = signature.params.iter().map(|(_, ty)| ty);
+            let declared = Definition::function(
+                &callee,
+                format!("{prototype};"),
+                Some(&signature.ret),
+                types,
+            );
+            Some((callee, declared))
         })
         .collect();
     for (callee, prototype) in &symbols.library_prototypes {
@@ -108,7 +121,7 @@ pub(super) fn callees(input: &Input<'_>) -> String {
         ) {
             Some(prototype) => super::super::support::prototype(callee, prototype, format),
             None => match super::super::support::declaration_header(callee, format) {
-                Some(header) => format!("#include <{header}>\n"),
+                Some(header) => Definition::include(header),
                 None => continue,
             },
         };
@@ -117,9 +130,9 @@ pub(super) fn callees(input: &Input<'_>) -> String {
     if !call_returns_used.contains_key("main")
         && let Some(prototype) = declared_callees.get_mut("main")
     {
-        *prototype = "int main(int, char **, char **);\n".to_owned();
+        *prototype = entry();
     }
-    let mut prototypes: String = taken
+    let mut prototypes: Vec<Definition> = taken
         .iter()
         .filter(|taken| {
             *taken != input.own
@@ -128,12 +141,13 @@ pub(super) fn callees(input: &Input<'_>) -> String {
         })
         .map(|taken| {
             if taken == "main" && !call_returns_used.contains_key("main") {
-                return "int main(int, char **, char **);\n".to_owned();
+                return entry();
             }
             let addresses = symbols.addresses(taken);
             let called = || addresses.iter().filter_map(|address| ir.callee(*address));
+            let undeclared = || crate::render::calls::undeclared_result(ir, &addresses);
             if let Some(types) = called().find_map(|callee| callee.import_arguments.as_ref()) {
-                let ty = returned(taken).unwrap_or(CType::U64);
+                let ty = returned(taken).unwrap_or_else(undeclared);
                 let params = if types.is_empty() {
                     "void".to_owned()
                 } else {
@@ -145,7 +159,12 @@ pub(super) fn callees(input: &Input<'_>) -> String {
                 };
                 let specified = declaration(&ty, &format!("{taken}({params})"));
                 let unspecified = declaration(&ty, &format!("{taken}()"));
-                return format!("#if defined(__x86_64__) && !defined(_WIN32)\n{unspecified};\n#else\n{specified};\n#endif\n");
+                return Definition::function(
+                    taken,
+                    format!("#if defined(__x86_64__) && !defined(_WIN32)\n{unspecified};\n#else\n{specified};\n#endif"),
+                    Some(&ty),
+                    types,
+                );
             }
             if let Some(types) = called().find_map(|callee| callee.unread.as_ref()) {
                 let several = called().any(|callee| callee.results.is_some());
@@ -153,7 +172,7 @@ pub(super) fn callees(input: &Input<'_>) -> String {
                     && types.ret == CType::Void
                     && call_returns_used.get(taken) == Some(&true);
                 let ret = if several || unknown {
-                    returned(taken).unwrap_or(CType::U64)
+                    returned(taken).unwrap_or_else(undeclared)
                 } else {
                     types.ret.clone()
                 };
@@ -163,12 +182,13 @@ pub(super) fn callees(input: &Input<'_>) -> String {
                     String::new()
                 };
                 let prototype = declaration(&ret, &format!("{taken}({parameters})"));
-                return format!("{prototype};\n");
+                let named = if parameters.is_empty() { &[][..] } else { &types.params };
+                return Definition::function(taken, format!("{prototype};"), Some(&ret), named);
             }
             if let Some((callee, types)) =
                 called().find_map(|callee| Some((callee, callee.arguments.as_ref()?)))
             {
-                let ret = returned(taken).unwrap_or(CType::U64);
+                let ret = returned(taken).unwrap_or_else(undeclared);
                 let ordered: Vec<CType> = match &callee.order {
                     Some(order)
                         if vlk_ir::ir::Passed::cover(order, types.len()) =>
@@ -196,29 +216,31 @@ pub(super) fn callees(input: &Input<'_>) -> String {
                     })
                     .collect();
                 let params = unused_signature(&ordered, &mut rustc_hash::FxHashSet::<String>::default());
-                return format!("{};\n", declaration(&ret, &format!("{taken}({params})")));
+                return Definition::function(
+                    taken,
+                    format!("{};", declaration(&ret, &format!("{taken}({params})"))),
+                    Some(&ret),
+                    &ordered,
+                );
             }
-            let further = called()
-                .find_map(|callee| callee.named_parameters.as_ref())
+            let named = called().find_map(|callee| callee.named_parameters.as_ref());
+            let further = named
                 .map_or(String::new(), |params| {
                     let named = params.iter().map(ToString::to_string);
                     named.chain(["...".to_owned()]).collect::<Vec<_>>().join(", ")
                 });
-            if call_returns_used.contains_key(taken)
+            let unknown = if call_returns_used.contains_key(taken)
                 || super::super::support::header_declares_import(taken, symbols)
             {
-                let ty = returned(taken).unwrap_or(CType::U64);
-                format!("{ty} {taken}({further});\n")
+                undeclared()
             } else {
-                let ty = returned(taken).unwrap_or(CType::Void);
-                format!("{ty} {taken}({further});\n")
-            }
+                CType::Void
+            };
+            let ty = returned(taken).unwrap_or(unknown);
+            let text = format!("{};", declaration(&ty, &format!("{taken}({further})")));
+            Definition::function(taken, text, Some(&ty), named.into_iter().flatten())
         })
         .collect();
-    let mut declared_callees: Vec<(String, String)> = declared_callees.into_iter().collect();
-    declared_callees.sort();
-    for (_, prototype) in declared_callees {
-        prototypes.push_str(&prototype);
-    }
+    prototypes.extend(declared_callees.into_values());
     prototypes
 }

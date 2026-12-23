@@ -61,13 +61,13 @@ fn a_register_compared_with_itself_is_not_read() {
         found
     };
     // carry ? 1 : 0 as `sbb` of a register and itself spreads it.
-    let spread = Expr::Select {
-        cond: vlk_ir::ir::Cond::Cc,
-        lhs: Box::new(Expr::reg(10, 64)),
-        rhs: Box::new(Expr::reg(10, 64)),
-        then: Box::new(Expr::reg(3, 64)),
-        els: Box::new(Expr::Const(0)),
-    };
+    let spread = Expr::choice(
+        vlk_ir::ir::Cond::Cc,
+        Expr::reg(10, 64),
+        Expr::reg(10, 64),
+        Expr::reg(3, 64),
+        Expr::number(0),
+    );
     assert_eq!(reads(&spread), [3]);
     let cleared = Expr::bin(vlk_ir::ir::BinOp::Xor, Expr::reg(9, 64), Expr::reg(9, 64));
     assert_eq!(reads(&cleared), [0u16; 0]);
@@ -78,23 +78,22 @@ fn a_register_compared_with_itself_is_not_read() {
 #[test]
 fn results_count_while_every_path_to_a_return_sets_them() {
     let returns = || Stmt::ret(Expr::reg(0, 64));
-    let branch = |target| Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: vlk_ir::ir::Cond::Eq,
-            lhs: Expr::reg(0, 64),
-            rhs: Expr::Const(0),
+    let branch = |target| {
+        Stmt::brif(
+            vlk_ir::ir::Cond::Eq,
+            Expr::reg(0, 64),
+            Expr::number(0),
             target,
-        },
+        )
     };
     let blocks = vec![
         Block {
             start: 0,
-            stmts: vec![assign(1, Expr::Const(7)), branch(0x20)],
+            stmts: vec![assign(1, Expr::number(7)), branch(0x20)],
         },
         Block {
             start: 0x10,
-            stmts: vec![assign(2, Expr::Const(8)), returns()],
+            stmts: vec![assign(2, Expr::number(8)), returns()],
         },
         Block {
             start: 0x20,
@@ -136,7 +135,7 @@ fn results_count_while_every_path_to_a_return_sets_them() {
     );
     let blocks = vec![Block {
         start: 0,
-        stmts: vec![returns(), assign(1, Expr::Const(7))],
+        stmts: vec![returns(), assign(1, Expr::number(7))],
     }];
     assert_eq!(
         super::returned::set_on_every_path(&blocks, &[1], 0, &mut |_| None, &mut |_| false, None),
@@ -150,7 +149,7 @@ fn explicit_return_assignment_is_not_an_incidental_result() {
     let ret = Stmt::ret(Expr::reg(vlk_arch::arch::RETURN, 64));
     let result = assign(vlk_arch::arch::RETURN, Expr::reg(8, 64));
     let store = Stmt::store(
-        Expr::Const(0x2000),
+        Expr::number(0x2000),
         Expr::reg(vlk_arch::arch::RETURN, 64),
         8,
     );
@@ -167,7 +166,7 @@ fn explicit_return_assignment_is_not_an_incidental_result() {
     // AArch64 stores zero from its zero register, and 32-bit ARM has none.
     for (isa, constant, explicit) in [(AArch64, 0, true), (AArch64, 1, false), (Arm32, 0, false)] {
         let stored = block(vec![
-            assign(vlk_arch::arch::RETURN, Expr::Const(constant)),
+            assign(vlk_arch::arch::RETURN, Expr::number(constant)),
             store.clone(),
             ret.clone(),
         ]);
@@ -212,7 +211,7 @@ fn a_result_is_read_only_before_the_register_is_written() {
         Fate::Read
     );
     assert_eq!(
-        after_call(vec![assign(0, Expr::Const(1)), ret.clone()]),
+        after_call(vec![assign(0, Expr::number(1)), ret.clone()]),
         Fate::Unused
     );
     assert_eq!(after_call(vec![ret]), Fate::Returned);
@@ -275,7 +274,7 @@ fn result_liveness_distinguishes_preserving_calls_and_named_destinations() {
 fn a_path_that_returns_without_setting_the_return_register_returns_nothing() {
     use vlk_types::types::Convention;
     let returns = || Stmt::ret(Expr::reg(vlk_arch::arch::RETURN, 64));
-    let sets = || assign(vlk_arch::arch::RETURN, Expr::Const(1));
+    let sets = || assign(vlk_arch::arch::RETURN, Expr::number(1));
     let call = |target| Stmt {
         at: None,
         kind: StmtKind::Call(Call {
@@ -304,15 +303,12 @@ fn a_path_that_returns_without_setting_the_return_register_returns_nothing() {
         vec![
             Block {
                 start: 0,
-                stmts: vec![Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond: vlk_ir::ir::Cond::Eq,
-                        lhs: Expr::reg(7, 64),
-                        rhs: Expr::Const(0),
-                        target: 0x20,
-                    },
-                }],
+                stmts: vec![Stmt::brif(
+                    vlk_ir::ir::Cond::Eq,
+                    Expr::reg(7, 64),
+                    Expr::number(0),
+                    0x20,
+                )],
             },
             Block {
                 start: 0x10,
@@ -362,7 +358,7 @@ fn a_path_that_returns_without_setting_the_return_register_returns_nothing() {
                 Stmt::ret(Expr::bin(
                     vlk_ir::ir::BinOp::And,
                     Expr::reg(vlk_arch::arch::RETURN, 64),
-                    Expr::Const(0xff),
+                    Expr::number(0xff),
                 )),
             ]),
             Convention::SysV,
@@ -512,7 +508,7 @@ fn a_go_result_holds_only_what_a_callee_returns_there() {
     assert_eq!(count(vec![call(0x2000), returns.clone()], 0), 2);
     assert_eq!(count(vec![call(0x3000), returns.clone()], 0), 3);
     assert_eq!(
-        count(vec![call(0x2000), assign(1, Expr::Const(4)), returns], 0),
+        count(vec![call(0x2000), assign(1, Expr::number(4)), returns], 0),
         3
     );
 }

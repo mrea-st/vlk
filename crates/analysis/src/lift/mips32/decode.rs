@@ -492,7 +492,7 @@ impl Variant {
         Self {
             big: image.byte_order() == Some(object::Endianness::Big),
             wide: image.isa == vlk_base::target::Isa::Mips64,
-            r6: image.mips_r6,
+            r6: image.mips.r6,
         }
     }
 }

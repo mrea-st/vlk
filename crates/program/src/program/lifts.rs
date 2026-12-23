@@ -56,7 +56,7 @@ impl Lifts {
         addr: u64,
         size: u64,
         targets: &FxHashSet<u64>,
-        same: impl Fn(u64, Summary) -> bool,
+        same: impl Fn(u64, &Summary) -> bool,
     ) -> Option<Lifted> {
         let kept = self
             .kept
@@ -70,7 +70,7 @@ impl Lifts {
             .find(|lift| {
                 lift.answers
                     .iter()
-                    .all(|(target, summary)| same(*target, *summary))
+                    .all(|(target, summary)| same(*target, summary))
             })
             .map(|lift| lift.blocks.clone())
     }

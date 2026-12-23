@@ -30,11 +30,16 @@ pub(super) fn single_use_loads(ir: &vlk_ir::ir::FunctionIr) -> FxHashSet<(u16, E
         return FxHashSet::default();
     }
     let mut eligible = FxHashMap::default();
-    let live_outs = vlk_ir::ir::cfg::live_out(ir);
-    for (block, live_out) in ir.blocks.iter().zip(live_outs) {
-        let mut counts: FxHashMap<_, usize> =
-            live_out.into_iter().map(|register| (register, 2)).collect();
-        for stmt in block.stmts.iter().rev() {
+    let liveness = vlk_ir::ir::cfg::Liveness::of(ir);
+    for (index, block) in ir.blocks.iter().enumerate() {
+        let mut counts: FxHashMap<_, usize> = liveness
+            .at_end(index)
+            .registers()
+            .map(|register| (register, 2))
+            .collect();
+        // Where each register is next written.
+        let mut written = FxHashMap::default();
+        for (position, stmt) in block.stmts.iter().enumerate().rev() {
             if let StmtKind::Assign {
                 dest,
                 value: value @ Expr::Load { width: 8, .. },
@@ -44,7 +49,11 @@ pub(super) fn single_use_loads(ir: &vlk_ir::ir::FunctionIr) -> FxHashSet<(u16, E
                 && (dest.index >= VARIABLE_BASE
                     || vlk_arch::arch::vector_half(ir.isa, dest.index).is_some())
             {
-                let once = !vlk_ir::ir::cfg::opaque(block) && counts.get(&dest.index) == Some(&1);
+                let end = written.get(&dest.index).copied();
+                let end = end.unwrap_or(block.stmts.len() - 1);
+                let once = !vlk_ir::ir::cfg::opaque(block)
+                    && counts.get(&dest.index) == Some(&1)
+                    && !liveness.unwound(index, position + 1..end + 1, dest.index);
                 // Identical loads can occur in separate blocks. Every such
                 // definition must qualify because structured output has no
                 // original statement addresses.
@@ -56,6 +65,7 @@ pub(super) fn single_use_loads(ir: &vlk_ir::ir::FunctionIr) -> FxHashSet<(u16, E
             let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
             for register in writes {
                 counts.remove(&register);
+                written.insert(register, position);
             }
             for register in reads {
                 let count = counts.entry(register).or_default();
@@ -79,11 +89,12 @@ fn is_pure_address(value: &Expr, ctx: &Ctx<'_>) -> bool {
     }
     match value {
         Expr::Reg { index, width: 64 } => *index != vlk_arch::arch::stack_pointer(ctx.isa),
-        Expr::Const(value) => !ctx.symbols.data.contains_key(value) && !ctx.is_data(*value, 1),
+        Expr::Const(value, _) => !ctx.symbols.data.contains_key(value) && !ctx.is_data(*value, 1),
         Expr::Bin {
             op: BinOp::Add | BinOp::Sub | BinOp::Mul,
             lhs,
             rhs,
+            ..
         } => is_pure_address(lhs, ctx) && is_pure_address(rhs, ctx),
         _ => false,
     }
@@ -91,7 +102,7 @@ fn is_pure_address(value: &Expr, ctx: &Ctx<'_>) -> bool {
 
 fn is_transfer_address(value: &Expr, bytes: u64, ctx: &Ctx<'_>) -> bool {
     // Adjacency in the image does not prove that named globals form one C object.
-    if matches!(value, Expr::Const(address)
+    if matches!(value, Expr::Const(address, _)
         if ctx.globals.containing(*address).is_some() || ctx.globals.target(*address).is_some())
     {
         return false;
@@ -99,7 +110,7 @@ fn is_transfer_address(value: &Expr, bytes: u64, ctx: &Ctx<'_>) -> bool {
     if let Some((_, remaining)) = ctx.place(value).and_then(|place| place.transfer.as_ref()) {
         return *remaining >= bytes;
     }
-    if let Expr::Const(value) = value {
+    if let Expr::Const(value, _) = value {
         return ctx.is_data(*value, bytes);
     }
     is_pure_address(value, ctx)
@@ -117,11 +128,11 @@ fn copy_address(value: &Expr, bytes: u64, view: View, ctx: &Ctx<'_>) -> Option<S
     if naming::member_pointer(value, ctx).is_some_and(|(_, width)| width < bytes) {
         return expr::member_bytes(value, ctx);
     }
-    if let Expr::Const(value) = value {
+    if let Expr::Const(value, _) = value {
         if bytes > view.width() {
             return Some(ctx.globals.array_pointer(*value, view));
         }
-        return naming::global_pointer(&Expr::Const(*value), view, ctx);
+        return naming::global_pointer(&Expr::number(*value), view, ctx);
     }
     let address = expr::pointer_operand(value, ctx);
     Some(if address.is_pointer() {
@@ -137,7 +148,7 @@ fn address_terms(value: &Expr) -> Option<(Vec<&Expr>, i64)> {
     let mut base = Vec::new();
     let mut offset = 0i64;
     for (term, negative) in terms {
-        if let Expr::Const(value) = term {
+        if let Expr::Const(value, _) = term {
             let next = if negative {
                 offset.checked_sub(*value as i64)
             } else {
@@ -281,7 +292,7 @@ fn string_copy(nodes: &[Node], ctx: &Ctx<'_>) -> Option<Transfer> {
             kind:
                 StmtKind::Store {
                     addr,
-                    value: Expr::Const(value),
+                    value: Expr::Const(value, _),
                     width,
                     ..
                 },
@@ -409,7 +420,7 @@ fn fill(nodes: &[Node], ctx: &Ctx<'_>) -> Option<Transfer> {
             kind:
                 StmtKind::Store {
                     addr,
-                    value: Expr::Const(value),
+                    value: Expr::Const(value, _),
                     width,
                     ..
                 },

@@ -107,7 +107,9 @@ pub(super) fn ranges(ir: &FunctionIr, frame: &Frame) -> Vec<(i64, i64)> {
             }
             let store = match &stmt.kind {
                 StmtKind::Store { addr, width, .. } => Some((addr, *width)),
-                _ => stmt.machine_memory(),
+                _ => stmt
+                    .machine_memory()
+                    .map(|(addr, accessed)| (addr, accessed.bytes)),
             };
             for (addr, bytes) in statement_loads(stmt).into_iter().chain(store) {
                 let Some(slot) = pointers.state(at).stack(addr) else {

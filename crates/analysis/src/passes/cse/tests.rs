@@ -14,7 +14,7 @@ fn assign(index: u16, value: Expr) -> Stmt {
 }
 
 fn repeated(input: u16, addend: u64) -> Expr {
-    let value = Expr::bin(BinOp::Add, Expr::reg(input, 64), Expr::Const(addend));
+    let value = Expr::bin(BinOp::Add, Expr::reg(input, 64), Expr::number(addend));
     Expr::bin(BinOp::Mul, value.clone(), value)
 }
 
@@ -23,13 +23,7 @@ fn twice(value: Expr) -> Expr {
 }
 
 fn choose(then: Expr, els: Expr) -> Expr {
-    Expr::Select {
-        cond: Cond::Eq,
-        lhs: Box::new(Expr::reg(7, 64)),
-        rhs: Box::new(Expr::Const(0)),
-        then: Box::new(then),
-        els: Box::new(els),
-    }
+    Expr::choice(Cond::Eq, Expr::reg(7, 64), Expr::number(0), then, els)
 }
 
 fn function(value: Expr) -> FunctionIr {
@@ -93,7 +87,7 @@ fn cse_preserves_an_existing_temporary_used_in_a_later_block() {
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![
-            assign(TEMP_BASE, Expr::Const(0xfedc_ba98_7654_3210)),
+            assign(TEMP_BASE, Expr::number(0xfedc_ba98_7654_3210)),
             assign(2, repeated(7, 1)),
             Stmt::branch(1),
         ],
@@ -127,7 +121,7 @@ fn cse_preserves_an_existing_temporary_used_in_a_later_block() {
 
 #[test]
 fn cse_processes_each_original_statement_once() {
-    let leaf = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(1));
+    let leaf = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(1));
     let product = Expr::bin(BinOp::Mul, leaf.clone(), leaf.clone());
     let value = Expr::bin(
         BinOp::Add,
@@ -155,7 +149,7 @@ fn cse_binds_a_repeated_subtree_once_rather_than_its_parts() {
     let address = Expr::bin(
         BinOp::Add,
         Expr::reg(7, 64),
-        Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::Const(8)),
+        Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::number(8)),
     );
     let load = Expr::Load {
         addr: Box::new(address.clone()),
@@ -167,10 +161,10 @@ fn cse_binds_a_repeated_subtree_once_rather_than_its_parts() {
         vec![
             Stmt::store(
                 address.clone(),
-                Expr::bin(BinOp::Or, load, Expr::Const(1)),
+                Expr::bin(BinOp::Or, load, Expr::number(1)),
                 8,
             ),
-            Stmt::ret(Expr::Const(0)),
+            Stmt::ret(Expr::number(0)),
         ],
     );
     cse(&mut ir);
@@ -281,7 +275,7 @@ fn temporary_slots_exclude_all_fixed_roles_and_actual_register_uses() {
     );
     ir.blocks.push(Block {
         start: 1,
-        stmts: vec![assign(TEMP_BASE + 4, Expr::Const(0))],
+        stmts: vec![assign(TEMP_BASE + 4, Expr::number(0))],
     });
     let pool = vlk_ir::ir::visit::unused_temporaries(&ir);
     assert!(pool.windows(2).all(|pair| pair[0] < pair[1]));
@@ -307,7 +301,7 @@ fn temporary_slots_exclude_all_fixed_roles_and_actual_register_uses() {
 
 #[test]
 fn cse_skips_fixed_slots_when_one_statement_needs_many_bindings() {
-    let value = (1..=70).fold(Expr::Const(0), |sum, addend| {
+    let value = (1..=70).fold(Expr::number(0), |sum, addend| {
         Expr::bin(BinOp::Add, sum, repeated(7, addend))
     });
     let original = FunctionIr::single_block(
@@ -360,13 +354,13 @@ fn cse_binds_out_of_an_arm_only_what_cannot_fault() {
         let operation = Expr::bin(op, Expr::reg(6, 64), Expr::reg(1, 64));
         rows.push((
             format!("{op:?} in the arm a nonzero condition selects"),
-            function(choose(Expr::Const(ANSWER), twice(operation.clone()))),
+            function(choose(Expr::number(ANSWER), twice(operation.clone()))),
             Vec::new(),
             vec![unselected, selected, failing],
         ));
         rows.push((
             format!("{op:?} in the arm a zero condition selects"),
-            function(choose(twice(operation), Expr::Const(ANSWER))),
+            function(choose(twice(operation), Expr::number(ANSWER))),
             Vec::new(),
             vec![
                 &[(7, 1), (6, 42), (1, 0)],
@@ -383,11 +377,11 @@ fn cse_binds_out_of_an_arm_only_what_cannot_fault() {
                     remainder,
                     bits: 64,
                 },
-                vec![Expr::Const(high), Expr::Const(low), Expr::reg(1, 64)],
+                vec![Expr::number(high), Expr::number(low), Expr::reg(1, 64)],
             );
             rows.push((
                 format!("a wide division of {high:#x}:{low:#x}, remainder {remainder}"),
-                function(choose(Expr::Const(ANSWER), twice(operation))),
+                function(choose(Expr::number(ANSWER), twice(operation))),
                 Vec::new(),
                 vec![
                     &[(7, 0), (1, 0)],
@@ -401,14 +395,14 @@ fn cse_binds_out_of_an_arm_only_what_cannot_fault() {
     rows.push((
         "a comparison of a division nested in an arm".into(),
         function(choose(
-            Expr::Const(ANSWER),
-            Expr::Select {
-                cond: Cond::Eq,
-                lhs: Box::new(twice(quotient.clone())),
-                rhs: Box::new(Expr::Const(12)),
-                then: Box::new(Expr::Const(3)),
-                els: Box::new(Expr::Const(5)),
-            },
+            Expr::number(ANSWER),
+            Expr::choice(
+                Cond::Eq,
+                twice(quotient.clone()),
+                Expr::number(12),
+                Expr::number(3),
+                Expr::number(5),
+            ),
         )),
         Vec::new(),
         vec![unselected, selected],
@@ -420,7 +414,7 @@ fn cse_binds_out_of_an_arm_only_what_cannot_fault() {
     };
     rows.push((
         "a load in an arm".into(),
-        function(choose(Expr::Const(ANSWER), twice(load))),
+        function(choose(Expr::number(ANSWER), twice(load))),
         Vec::new(),
         vec![
             &[(7, 0), (6, 0x3000_0000_2000)],
@@ -451,7 +445,7 @@ fn cse_binds_out_of_an_arm_only_what_cannot_fault() {
     ] {
         rows.push((
             format!("{operation:?} in an arm"),
-            function(choose(Expr::Const(ANSWER), twice(operation))),
+            function(choose(Expr::number(ANSWER), twice(operation))),
             Vec::new(),
             vec![
                 &[(7, 0), (6, 0xbff0_0000_0000_0000), (1, 0)],
@@ -460,31 +454,31 @@ fn cse_binds_out_of_an_arm_only_what_cannot_fault() {
         ));
     }
     for op in [BinOp::Add, BinOp::Mul, BinOp::Xor, BinOp::Shl] {
-        let operation = Expr::bin(op, Expr::reg(6, 64), Expr::Const(5));
+        let operation = Expr::bin(op, Expr::reg(6, 64), Expr::number(5));
         rows.push((
             format!("{op:?}, which cannot fault, in an arm"),
-            function(choose(twice(operation.clone()), Expr::Const(ANSWER))),
+            function(choose(twice(operation.clone()), Expr::number(ANSWER))),
             vec![operation],
             vec![&[(7, 0), (6, 3)], &[(7, 1), (6, u64::MAX)]],
         ));
     }
-    let selection = choose(Expr::Const(ANSWER), twice(quotient.clone()));
+    let selection = choose(Expr::number(ANSWER), twice(quotient.clone()));
     rows.push((
         "a whole select with a faulting arm it does not choose".into(),
         function(twice(selection.clone())),
         vec![selection],
         vec![unselected, selected],
     ));
-    let addition = Expr::bin(BinOp::Add, Expr::reg(6, 64), Expr::Const(1));
+    let addition = Expr::bin(BinOp::Add, Expr::reg(6, 64), Expr::number(1));
     rows.push((
         "a repeated comparison operand".into(),
-        function(Expr::Select {
-            cond: Cond::Eq,
-            lhs: Box::new(twice(addition.clone())),
-            rhs: Box::new(Expr::Const(8)),
-            then: Box::new(Expr::Const(ANSWER)),
-            els: Box::new(Expr::Const(5)),
-        }),
+        function(Expr::choice(
+            Cond::Eq,
+            twice(addition.clone()),
+            Expr::number(8),
+            Expr::number(ANSWER),
+            Expr::number(5),
+        )),
         vec![addition],
         vec![&[(6, 3)], &[(6, 4)]],
     ));
@@ -493,13 +487,13 @@ fn cse_binds_out_of_an_arm_only_what_cannot_fault() {
         function(Expr::bin(
             BinOp::Add,
             quotient.clone(),
-            choose(Expr::Const(5), quotient.clone()),
+            choose(Expr::number(5), quotient.clone()),
         )),
         vec![quotient],
         vec![&[(7, 0), (6, 42), (1, 7)], &[(7, 1), (6, 42), (1, 7)]],
     ));
     let narrow = Expr::bin(BinOp::DivU, Expr::reg(6, 32), Expr::reg(1, 32));
-    let wide_selected = choose(Expr::Const(ANSWER), twice(narrow));
+    let wide_selected = choose(Expr::number(ANSWER), twice(narrow));
     rows.push((
         "a wide constant beside a narrow division in the other arm".into(),
         function(twice(wide_selected)),
@@ -524,7 +518,7 @@ fn cse_binds_out_of_an_arm_only_what_cannot_fault() {
 #[test]
 fn conditional_division_survives_repeated_full_optimization() {
     let quotient = Expr::bin(BinOp::DivU, Expr::reg(6, 64), Expr::reg(1, 64));
-    let original = function(choose(Expr::Const(ANSWER), twice(quotient)));
+    let original = function(choose(Expr::number(ANSWER), twice(quotient)));
     let mut optimized = original.clone();
     crate::passes::optimize(&mut optimized);
     crate::passes::optimize(&mut optimized);
@@ -565,7 +559,7 @@ fn cse_binds_values_at_the_width_their_uses_read() {
         "a signed division of a constant expression".into(),
         twice(Expr::bin(
             BinOp::DivS,
-            Expr::bin(BinOp::Add, Expr::Const(0xffff_ffff), Expr::Const(0)),
+            Expr::bin(BinOp::Add, Expr::number(0xffff_ffff), Expr::number(0)),
             Expr::reg(2, 32),
         )),
         vec![(2, 2)],
@@ -580,13 +574,13 @@ fn cse_binds_values_at_the_width_their_uses_read() {
     ] {
         rows.push((
             format!("{op:?} of a narrow input that gives a wider value"),
-            twice(Expr::bin(op, Expr::reg(6, 32), Expr::Const(constant))),
+            twice(Expr::bin(op, Expr::reg(6, 32), Expr::number(constant))),
             vec![(6, input)],
             Vec::new(),
         ));
     }
     for (bits, mask, input) in [(8u8, 0xffu64, 0x80u64), (16, 0xffff, 0x8000)] {
-        let operand = Expr::bin(BinOp::And, Expr::reg(6, 64), Expr::Const(mask));
+        let operand = Expr::bin(BinOp::And, Expr::reg(6, 64), Expr::number(mask));
         rows.push((
             format!("a {bits}-bit mask under a {bits}-bit signed division"),
             twice(Expr::bin(BinOp::DivS, operand, Expr::reg(2, bits))),

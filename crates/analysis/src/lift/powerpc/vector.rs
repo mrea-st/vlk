@@ -23,15 +23,15 @@ fn second(register: u8) -> Expr {
 }
 
 fn invert(value: Expr) -> Expr {
-    Expr::bin(BinOp::Xor, value, Expr::constant(u64::MAX))
+    Expr::bin(BinOp::Xor, value, Expr::number(u64::MAX))
 }
 
 /// `value` with its words swapped.
 fn swap_words(value: Expr) -> Expr {
     Expr::bin(
         BinOp::Or,
-        Expr::bin(BinOp::Shl, value.clone(), Expr::constant(32)),
-        Expr::bin(BinOp::Shr, value, Expr::constant(32)),
+        Expr::bin(BinOp::Shl, value.clone(), Expr::number(32)),
+        Expr::bin(BinOp::Shr, value, Expr::number(32)),
     )
 }
 
@@ -122,12 +122,12 @@ impl Lifter<'_> {
                 Expr::bin(
                     BinOp::And,
                     self.indexed_address(instruction.ra(), instruction.rb()),
-                    Expr::constant(!15),
+                    Expr::number(!15),
                 )
             }
             _ => self.indexed_address(instruction.ra(), instruction.rb()),
         };
-        let next = self.fit(Expr::bin(BinOp::Add, addr.clone(), Expr::constant(8)));
+        let next = self.fit(Expr::bin(BinOp::Add, addr.clone(), Expr::number(8)));
         let load = |addr: &Expr, width, signed| Expr::Load {
             addr: Box::new(addr.clone()),
             width,
@@ -241,15 +241,15 @@ impl Lifter<'_> {
                     FloatArith::Select => {
                         let positive = apply(
                             Operation::FloatLessEqual(Precision::Double),
-                            vec![Expr::constant(0), first(a)],
+                            vec![Expr::number(0), first(a)],
                         );
-                        Expr::Select {
-                            cond: Cond::Ne,
-                            lhs: Box::new(positive),
-                            rhs: Box::new(Expr::constant(0)),
-                            then: Box::new(first(multiplier)),
-                            els: Box::new(first(b)),
-                        }
+                        Expr::choice(
+                            Cond::Ne,
+                            positive,
+                            Expr::number(0),
+                            first(multiplier),
+                            first(b),
+                        )
                     }
                     FloatArith::Reciprocal | FloatArith::ReciprocalSquareRoot => {
                         self.unsupported(instruction, pc, vec![doublewords(target).0]);
@@ -283,20 +283,20 @@ impl Lifter<'_> {
                 let single = self.hold(to_single(first(b)));
                 let both = Expr::bin(
                     BinOp::Or,
-                    Expr::bin(BinOp::Shl, single.clone(), Expr::constant(32)),
+                    Expr::bin(BinOp::Shl, single.clone(), Expr::number(32)),
                     single,
                 );
                 self.write_scalar(target, both, false);
             }
             Op::VectorScalarWord { to_word: false } => {
-                let single = Expr::bin(BinOp::Shr, first(b), Expr::constant(32));
+                let single = Expr::bin(BinOp::Shr, first(b), Expr::number(32));
                 self.write_scalar(target, to_double(single), false);
             }
             Op::VectorScalarCopySign => {
                 let value = Expr::bin(
                     BinOp::Or,
-                    Expr::bin(BinOp::And, first(a), Expr::constant(SIGN)),
-                    Expr::bin(BinOp::And, first(b), Expr::constant(!SIGN)),
+                    Expr::bin(BinOp::And, first(a), Expr::number(SIGN)),
+                    Expr::bin(BinOp::And, first(b), Expr::number(!SIGN)),
                 );
                 self.write_scalar(target, value, false);
             }
@@ -383,31 +383,27 @@ impl Lifter<'_> {
                         FloatTest::Greater => apply(Operation::FloatLess(p), vec![b, a]),
                         FloatTest::GreaterEqual => apply(Operation::FloatLessEqual(p), vec![b, a]),
                     };
-                    Expr::bin(BinOp::Sub, Expr::constant(0), holds)
+                    Expr::bin(BinOp::Sub, Expr::number(0), holds)
                 };
                 self.write_vector(xt, mask(first(xa), first(xb)), mask(second(xa), second(xb)));
                 if record {
                     let bit = |op, value: Expr| {
-                        Expr::bin(
-                            BinOp::And,
-                            Expr::bin(op, first(xt), value),
-                            Expr::constant(1),
-                        )
+                        Expr::bin(BinOp::And, Expr::bin(op, first(xt), value), Expr::number(1))
                     };
                     self.set_bit(24, bit(BinOp::And, second(xt)));
-                    self.set_bit(25, Expr::constant(0));
+                    self.set_bit(25, Expr::number(0));
                     self.set_bit(
                         26,
-                        Expr::bin(BinOp::Xor, bit(BinOp::Or, second(xt)), Expr::constant(1)),
+                        Expr::bin(BinOp::Xor, bit(BinOp::Or, second(xt)), Expr::number(1)),
                     );
-                    self.set_bit(27, Expr::constant(0));
+                    self.set_bit(27, Expr::number(0));
                 }
                 return;
             }
             Op::VectorFromInteger { unsigned, words } => {
                 let convert = |value: Expr| {
                     let value = if words {
-                        Expr::bin(BinOp::Shr, value, Expr::constant(32))
+                        Expr::bin(BinOp::Shr, value, Expr::number(32))
                     } else {
                         value
                     };
@@ -431,8 +427,8 @@ impl Lifter<'_> {
                     }
                     Expr::bin(
                         BinOp::Or,
-                        Expr::bin(BinOp::Shl, words[start / 2].clone(), Expr::constant(32)),
-                        Expr::bin(BinOp::Shr, words[start / 2 + 1].clone(), Expr::constant(32)),
+                        Expr::bin(BinOp::Shl, words[start / 2].clone(), Expr::number(32)),
+                        Expr::bin(BinOp::Shr, words[start / 2 + 1].clone(), Expr::number(32)),
                     )
                 };
                 (from(start), from(start + 2))
@@ -464,20 +460,20 @@ impl Lifter<'_> {
                 let source = if at < 64 { first(xb) } else { second(xb) };
                 let element = Expr::bin(
                     BinOp::Shr,
-                    Expr::bin(BinOp::Shl, source, Expr::constant(u64::from(at % 64))),
-                    Expr::constant(u64::from(64 - bits)),
+                    Expr::bin(BinOp::Shl, source, Expr::number(u64::from(at % 64))),
+                    Expr::number(u64::from(64 - bits)),
                 );
                 let value = self.hold(Expr::bin(
                     BinOp::Mul,
                     element,
-                    Expr::constant(ones_per_element(bits)),
+                    Expr::number(ones_per_element(bits)),
                 ));
                 (value.clone(), value)
             }
             Op::VectorSplatImmediate { bits } => {
                 let immediate = i64::from(i8::from_ne_bytes([instruction.ra() << 3]) >> 3) as u64;
                 let value = (immediate & (u64::MAX >> (64 - bits))) * ones_per_element(bits);
-                (Expr::constant(value), Expr::constant(value))
+                (Expr::number(value), Expr::number(value))
             }
             Op::VectorLanes { op, bits } => (
                 lanes(op, bits, first(xa), first(xb)),
@@ -536,16 +532,16 @@ impl Lifter<'_> {
                 let value = match bytes {
                     1 => apply(
                         Operation::Lanes(LaneOp::PopCount, 8),
-                        vec![self.operand(rs), Expr::constant(0)],
+                        vec![self.operand(rs), Expr::number(0)],
                     ),
                     4 if self.wide => {
                         let high = self.hold(count(
                             32,
-                            Expr::bin(BinOp::Shr, self.operand(rs), Expr::constant(32)),
+                            Expr::bin(BinOp::Shr, self.operand(rs), Expr::number(32)),
                         ));
                         Expr::bin(
                             BinOp::Or,
-                            Expr::bin(BinOp::Shl, high, Expr::constant(32)),
+                            Expr::bin(BinOp::Shl, high, Expr::number(32)),
                             count(32, self.operand(rs)),
                         )
                     }

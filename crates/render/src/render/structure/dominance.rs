@@ -77,9 +77,10 @@ impl<'a> Graph<'a> {
         let blocks = &ir.blocks;
         let count = blocks.len();
         let index = vlk_ir::ir::cfg::index(blocks);
-        let successors = vlk_ir::ir::cfg::Cfg::normal(blocks).successors;
+        let cfg = vlk_ir::ir::cfg::Cfg::normal(blocks);
+        let entry_reached = cfg.reached().to_vec();
+        let successors = cfg.successors;
         let (order, roots) = forest_order(&successors);
-        let entry_reached = vlk_ir::ir::cfg::reach(&successors);
         let forest = forest_dominators(&successors, &roots);
         // None for the blocks only the shared root dominates.
         let immediate_dominators: Vec<Option<usize>> = forest.idom[1..]
@@ -258,7 +259,7 @@ impl<'a> Graph<'a> {
             && self.blocks[block]
                 .stmts
                 .iter()
-                .all(|stmt| matches!(&stmt.kind, StmtKind::Trap))
+                .all(|stmt| matches!(&stmt.kind, StmtKind::Trap(_)))
     }
 
     fn in_loop(&self, header: usize, block: usize) -> bool {
@@ -369,9 +370,11 @@ impl<'a> Graph<'a> {
                 kind:
                     StmtKind::Brif {
                         cond,
+                        width,
                         lhs,
                         rhs,
                         target,
+                        ..
                     },
             }) => {
                 let Some(then) =
@@ -389,6 +392,7 @@ impl<'a> Graph<'a> {
                     None => Vec::new(),
                 };
                 out.push(Node::If {
+                    width: *width,
                     cond: *cond,
                     lhs: lhs.clone(),
                     rhs: rhs.clone(),
@@ -410,10 +414,12 @@ impl<'a> Graph<'a> {
                 at,
                 kind:
                     StmtKind::Switch {
+                        width,
                         index,
                         cases,
                         default,
                         open,
+                        ..
                     },
             }) => {
                 let mut arms: Vec<(Vec<i64>, u64)> = Vec::new();
@@ -454,6 +460,7 @@ impl<'a> Graph<'a> {
                     None => super::unknown_cases(*open),
                 };
                 out.push(Node::Switch {
+                    width: *width,
                     index: index.clone(),
                     arms: nodes,
                     default,
@@ -466,7 +473,7 @@ impl<'a> Graph<'a> {
                     ..
                 }
                 | Stmt {
-                    kind: StmtKind::Trap,
+                    kind: StmtKind::Trap(_),
                     ..
                 }
                 | Stmt {
@@ -556,7 +563,7 @@ impl<'a> Graph<'a> {
                         .all(|stmt| matches!(&stmt.kind, StmtKind::Assign { .. }))
             }
             Some(Stmt {
-                kind: StmtKind::Trap,
+                kind: StmtKind::Trap(_),
                 ..
             }) => {
                 stmts.len() <= 6
@@ -923,7 +930,7 @@ fn ends(nodes: &[Node]) -> bool {
                 ..
             }
             | Stmt {
-                kind: StmtKind::Trap,
+                kind: StmtKind::Trap(_),
                 ..
             }
             | Stmt {
@@ -989,6 +996,7 @@ fn flatten_exits(nodes: &mut Vec<Node>) {
             Node::If {
                 at,
                 cond,
+                width,
                 lhs,
                 rhs,
                 then,
@@ -1001,6 +1009,7 @@ fn flatten_exits(nodes: &mut Vec<Node>) {
                     (cond.invert(), els, then)
                 };
                 flat.push(Node::If {
+                    width,
                     cond,
                     lhs,
                     rhs,
@@ -1118,6 +1127,7 @@ fn do_while(body: &[Node]) -> Option<Node> {
         Node::If {
             at,
             cond,
+            width,
             lhs,
             rhs,
             then,
@@ -1130,6 +1140,7 @@ fn do_while(body: &[Node]) -> Option<Node> {
         && !mentions_continue(prefix)
     {
         return Some(Node::DoWhile {
+            width: *width,
             cond: cond.invert(),
             lhs: lhs.clone(),
             rhs: rhs.clone(),
@@ -1151,6 +1162,7 @@ fn do_while(body: &[Node]) -> Option<Node> {
     let Node::If {
         at,
         cond,
+        width,
         lhs,
         rhs,
         then,
@@ -1163,6 +1175,7 @@ fn do_while(body: &[Node]) -> Option<Node> {
         return None;
     }
     Some(Node::DoWhile {
+        width: *width,
         cond: *cond,
         lhs: lhs.clone(),
         rhs: rhs.clone(),
@@ -1197,6 +1210,7 @@ fn while_loop(body: &[Node]) -> Option<Node> {
     let Node::If {
         at,
         cond,
+        width,
         lhs,
         rhs,
         then,
@@ -1220,6 +1234,7 @@ fn while_loop(body: &[Node]) -> Option<Node> {
         stays.pop();
     }
     Some(Node::While {
+        width: *width,
         prefix: prefix.to_vec(),
         cond,
         lhs: lhs.clone(),

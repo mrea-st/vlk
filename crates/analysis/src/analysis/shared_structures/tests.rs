@@ -21,8 +21,8 @@ fn share(functions: &mut [&mut FunctionIr], data_ranges: &[(u64, u64)]) {
 
 fn put(register: u16, offset: u64, width: u8) -> Stmt {
     Stmt::store(
-        Expr::bin(BinOp::Add, Expr::reg(register, 64), Expr::Const(offset)),
-        Expr::Const(offset + 1),
+        Expr::bin(BinOp::Add, Expr::reg(register, 64), Expr::number(offset)),
+        Expr::number(offset + 1),
         width,
     )
 }
@@ -136,7 +136,7 @@ fn unknown_indirect_calls_and_offset_arguments_do_not_connect_types() {
             if indirect {
                 Expr::reg(7, 64)
             } else {
-                Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(8))
+                Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(8))
             },
         );
         if let StmtKind::Call(Call {
@@ -166,7 +166,7 @@ fn returned_pointers_and_same_global_connect_types() {
         if global {
             first.blocks[0]
                 .stmts
-                .push(Stmt::store(Expr::Const(0x1000), Expr::reg(7, 64), 8));
+                .push(Stmt::store(Expr::number(0x1000), Expr::reg(7, 64), 8));
             second.blocks[0].stmts.insert(
                 0,
                 Stmt::assign(
@@ -175,7 +175,7 @@ fn returned_pointers_and_same_global_connect_types() {
                         width: 64,
                     },
                     Expr::Load {
-                        addr: Box::new(Expr::Const(0x1000)),
+                        addr: Box::new(Expr::number(0x1000)),
                         width: 8,
                         signed: false,
                     },
@@ -211,9 +211,10 @@ fn same_static_address_connects_but_null_does_not() {
         let mut first = function(1, &[(0, 4), (8, 4)]);
         let mut second = function(2, &[(16, 8), (24, 4)]);
         let mut caller = function(3, &[]);
-        caller.blocks[0]
-            .stmts
-            .extend([call(1, Expr::Const(address)), call(2, Expr::Const(address))]);
+        caller.blocks[0].stmts.extend([
+            call(1, Expr::number(address)),
+            call(2, Expr::number(address)),
+        ]);
         share(&mut [&mut first, &mut second, &mut caller], &[(0x1000, 32)]);
         assert_eq!(first.params[0].ty == second.params[0].ty, address != 0);
     }
@@ -263,7 +264,7 @@ fn redefined_parameters_do_not_connect_other_functions() {
                 index: 7,
                 width: 64,
             },
-            Expr::Const(0),
+            Expr::number(0),
         ),
         call(2, Expr::reg(7, 64)),
     ]);
@@ -293,7 +294,7 @@ fn repeated_computed_pointer_arguments_share_the_pointed_to_type() {
     let mut first = function(1, &[(0, 4), (8, 4)]);
     let mut second = function(2, &[(16, 8), (24, 4)]);
     let mut caller = function(3, &[]);
-    let address = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(16));
+    let address = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(16));
     caller.blocks[0]
         .stmts
         .extend([call(1, address.clone()), call(2, address)]);
@@ -341,7 +342,7 @@ fn indexed_function(addr: u64, fields: &[(u64, u8)], scale: u64) -> FunctionIr {
             *addr = Expr::bin(
                 BinOp::Add,
                 addr.clone(),
-                Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::Const(scale)),
+                Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::number(scale)),
             );
         }
         ir.blocks[0].stmts.push(stmt);
@@ -605,7 +606,7 @@ fn repeated_field_loads_merge_only_observed_compatible_fields() {
                     width: 64,
                 },
                 Expr::Load {
-                    addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::Const(8))),
+                    addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(8))),
                     width: 8,
                     signed: false,
                 },
@@ -656,7 +657,7 @@ fn changing_field_bases_and_narrow_loads_do_not_connect_layouts() {
                     index: 7,
                     width: 32,
                 },
-                Expr::Const(0),
+                Expr::number(0),
             ));
         }
         let before = render(&ir);
@@ -770,7 +771,7 @@ fn frame_slot(offset: u64) -> Expr {
     Expr::bin(
         BinOp::Add,
         Expr::reg(4, 64),
-        Expr::Const(offset.wrapping_neg()),
+        Expr::number(offset.wrapping_neg()),
     )
 }
 
@@ -791,7 +792,7 @@ fn spill(offset: u64, value: Expr) -> Stmt {
 fn spilled_function(addr: u64, fields: &[(u64, u8)], signed: bool) -> FunctionIr {
     let mut stmts = vec![spill(8, Expr::reg(7, 64))];
     for (offset, width) in fields {
-        let field = Expr::bin(BinOp::Add, kept(8), Expr::Const(*offset));
+        let field = Expr::bin(BinOp::Add, kept(8), Expr::number(*offset));
         let value = Expr::Load {
             addr: Box::new(field.clone()),
             width: *width,
@@ -871,14 +872,14 @@ fn a_different_width_through_frame_slots_prevents_the_merge() {
 fn a_loaded_pointer_kept_in_a_slot_joins_the_callees_layout() {
     // s = strm->state; f(s): the slot holds no register, yet passes the pointer on.
     let state = Expr::Load {
-        addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(0x38))),
+        addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(0x38))),
         width: 8,
         signed: false,
     };
     let field = |offset: u64| {
         Stmt::store(
-            Expr::bin(BinOp::Add, kept(0x10), Expr::Const(offset)),
-            Expr::Const(0),
+            Expr::bin(BinOp::Add, kept(0x10), Expr::number(offset)),
+            Expr::number(0),
             4,
         )
     };
@@ -921,11 +922,11 @@ fn a_copy_read_only_at_an_index_takes_its_sources_fields() {
                     Expr::bin(
                         BinOp::Add,
                         Expr::reg(copy, 64),
-                        Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::Const(4)),
+                        Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::number(4)),
                     ),
-                    Expr::Const(0x24),
+                    Expr::number(0x24),
                 ),
-                Expr::Const(0),
+                Expr::number(0),
                 2,
             ),
             put(7, 0x10, 8),
@@ -1073,12 +1074,12 @@ fn functions_share_a_structure_where_pointers_have_32_bits() {
     let field = |offset: u64| {
         Expr::bin(
             BinOp::And,
-            Expr::bin(BinOp::Add, Expr::reg(0, 32), Expr::Const(offset)),
-            Expr::Const(0xffff_ffff),
+            Expr::bin(BinOp::Add, Expr::reg(0, 32), Expr::number(offset)),
+            Expr::number(0xffff_ffff),
         )
     };
     let function = |addr: u64, offsets: [u64; 2]| {
-        let stores = offsets.map(|offset| Stmt::store(field(offset), Expr::Const(offset), 4));
+        let stores = offsets.map(|offset| Stmt::store(field(offset), Expr::number(offset), 4));
         let mut ir = FunctionIr::single_block(Isa::Arm32, stores.to_vec());
         ir.addr = addr;
         ir.name = Some(format!("f{addr}"));

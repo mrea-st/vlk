@@ -110,8 +110,8 @@ fn table_loads_preserve_width_sign_and_memory_bounds() {
                 let expression = Expr::Load {
                     addr: Box::new(Expr::bin(
                         BinOp::Add,
-                        Expr::Const(base),
-                        Expr::bin(BinOp::Mul, Expr::reg(register, 64), Expr::Const(8)),
+                        Expr::number(base),
+                        Expr::bin(BinOp::Mul, Expr::reg(register, 64), Expr::number(8)),
                     )),
                     width,
                     signed,
@@ -149,8 +149,8 @@ fn table_loads_preserve_width_sign_and_memory_bounds() {
             let expression = Expr::Load {
                 addr: Box::new(Expr::bin(
                     BinOp::Add,
-                    Expr::Const(base),
-                    Expr::bin(BinOp::Mul, Expr::reg(register, 64), Expr::Const(stride)),
+                    Expr::number(base),
+                    Expr::bin(BinOp::Mul, Expr::reg(register, 64), Expr::number(stride)),
                 )),
                 width,
                 signed: false,

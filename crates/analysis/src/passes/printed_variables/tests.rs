@@ -22,7 +22,7 @@ fn of_two_equal_calls_only_the_protected_one_unwinds_into_the_handler() {
     original.blocks[0].start = 0x10;
     let handler = Block {
         start: 0x40,
-        stmts: vec![Stmt::ret(Expr::Const(0))],
+        stmts: vec![Stmt::ret(Expr::number(0))],
     };
     original.blocks.push(handler.clone());
     original.landing_pads = vec![(0x40, vec![(0x10, 0x18)])];
@@ -39,5 +39,84 @@ fn of_two_equal_calls_only_the_protected_one_unwinds_into_the_handler() {
 
     super::exception_edges(&original, &mut lowered);
 
-    assert_eq!(lowered.landing_pads, [(2, vec![(0, 1)])]);
+    assert_eq!(pads_reached(&lowered), [vec![2], vec![], vec![]]);
+}
+
+/// The landing pads the calls of each block unwind into.
+fn pads_reached(ir: &FunctionIr) -> Vec<Vec<usize>> {
+    vlk_ir::ir::cfg::Cfg::of(ir)
+        .unwinds
+        .iter()
+        .map(|unwinds| unwinds.iter().map(|unwind| unwind.pad).collect())
+        .collect()
+}
+
+#[test]
+fn a_call_that_stands_for_two_unwinds_into_the_handler_of_either() {
+    let block = |start, stmts| Block { start, stmts };
+    let mut original = FunctionIr::single_block(vlk_base::target::Isa::X86_64, Vec::new());
+    original.blocks = vec![
+        block(0x10, vec![call(0x10), Stmt::ret(Expr::number(0))]),
+        block(0x20, vec![call(0x20), Stmt::ret(Expr::number(0))]),
+        block(0x40, vec![Stmt::ret(Expr::number(0))]),
+    ];
+    original.landing_pads = vec![(0x40, vec![(0x20, 0x28)])];
+    let mut lowered = original.clone();
+    let mut shared = call(0x20);
+    shared.at = None;
+    lowered.blocks = vec![
+        block(0x1000, vec![shared, Stmt::ret(Expr::number(0))]),
+        block(0x40, vec![Stmt::ret(Expr::number(0))]),
+    ];
+
+    super::exception_edges(&original, &mut lowered);
+
+    assert_eq!(pads_reached(&lowered), [vec![1], vec![]]);
+}
+
+#[test]
+fn a_landing_pad_reads_the_variable_set_last_before_its_call() {
+    use vlk_ir::ir::{RegRef, VALUE_BASE, VARIABLE_BASE};
+
+    let variable = VARIABLE_BASE;
+    let set = |value| {
+        Stmt::assign(
+            RegRef {
+                index: variable,
+                width: 64,
+            },
+            Expr::number(value),
+        )
+    };
+    let show = || Stmt::store(Expr::number(0x5000), Expr::reg(variable, 64), 8);
+    let mut original = FunctionIr::single_block(
+        vlk_base::target::Isa::X86_64,
+        vec![
+            set(1),
+            show(),
+            set(2),
+            call(0x10),
+            Stmt::ret(Expr::number(0)),
+        ],
+    );
+    original.blocks[0].start = 0x10;
+    original.blocks.push(Block {
+        start: 0x40,
+        stmts: vec![Stmt::ret(Expr::reg(variable, 64))],
+    });
+    original.variable_registers.insert(variable, 3);
+    original.landing_pads = vec![(0x40, vec![(0x10, 0x18)])];
+    let mut lowered = original.clone();
+    lowered.blocks[0].start = 0x1000;
+    let mut locations = vec![(0, 0), (0, 2), (1, 0)];
+
+    let shown = super::split(&original, &mut lowered, &mut locations);
+
+    let written = |stmt: &Stmt| match &stmt.kind {
+        StmtKind::Assign { dest, .. } => dest.index,
+        _ => VALUE_BASE,
+    };
+    let (first, last) = (written(&shown[0].0), written(&shown[1].0));
+    assert_ne!(first, last);
+    assert_eq!(shown[2].0, Stmt::ret(Expr::reg(last, 64)));
 }

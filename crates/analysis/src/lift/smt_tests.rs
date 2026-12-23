@@ -35,11 +35,11 @@ fn return_address_calls_preserve_registers_memory_and_flags() {
             after.push(Stmt::ret(Expr::reg(observed, 64)));
             let address = Expr::bin(
                 BinOp::And,
-                Expr::bin(BinOp::Sub, Expr::reg(4, 64), Expr::Const(4)),
-                Expr::Const(0xffff_ffff),
+                Expr::bin(BinOp::Sub, Expr::reg(4, 64), Expr::number(4)),
+                Expr::number(0xffff_ffff),
             );
             let before = vec![
-                Stmt::store(address.clone(), Expr::Const(0x1005), 4),
+                Stmt::store(address.clone(), Expr::number(0x1005), 4),
                 Stmt::assign(
                     vlk_ir::ir::RegRef {
                         index: register,
@@ -56,7 +56,7 @@ fn return_address_calls_preserve_registers_memory_and_flags() {
                         index: 4,
                         width: 64,
                     },
-                    Expr::bin(BinOp::And, Expr::reg(4, 64), Expr::Const(0xffff_ffff)),
+                    Expr::bin(BinOp::And, Expr::reg(4, 64), Expr::number(0xffff_ffff)),
                 ),
                 Stmt::ret(Expr::reg(observed, 64)),
             ];
@@ -80,18 +80,18 @@ fn return_address_calls_preserve_registers_memory_and_flags() {
             .expect("comparison survives the call");
         let address = Expr::bin(
             BinOp::And,
-            Expr::bin(BinOp::Sub, Expr::reg(4, 64), Expr::Const(4)),
-            Expr::Const(0xffff_ffff),
+            Expr::bin(BinOp::Sub, Expr::reg(4, 64), Expr::number(4)),
+            Expr::number(0xffff_ffff),
         );
         let before = vec![
-            Stmt::store(address, Expr::Const(0x1008), 4),
-            Stmt::ret(Expr::Select {
-                cond: vlk_ir::ir::Cond::Lt,
-                lhs: Box::new(Expr::reg(0, 32)),
-                rhs: Box::new(Expr::Const(0)),
-                then: Box::new(Expr::Const(1)),
-                els: Box::new(Expr::Const(0)),
-            }),
+            Stmt::store(address, Expr::number(0x1008), 4),
+            Stmt::ret(Expr::choice(
+                vlk_ir::ir::Cond::Lt,
+                Expr::reg(0, 32),
+                Expr::number(0),
+                Expr::number(1),
+                Expr::number(0),
+            )),
         ];
         let before = FunctionIr::single_block(Isa::I386, before);
         let after = FunctionIr::single_block(Isa::I386, after[0].stmts.clone());
@@ -144,7 +144,7 @@ fn word_result_splitting_and_joining_preserve_all_bits() {
             },
             Expr::reg(0, 64),
         )];
-        after.extend(pairs32::split_remainder(high_first));
+        after.extend(pairs32::split_remainder((low, high)));
         after.push(Stmt::ret(pairs32::join(
             Expr::reg(low, 32),
             Expr::reg(high, 32),
@@ -165,12 +165,12 @@ fn rotations_and_byte_reversals_are_equivalent() {
         for right in [false, true] {
             for amount in [
                 Expr::reg(1, 64),
-                Expr::Const(0),
-                Expr::Const(1),
-                Expr::Const(u64::from(bits)),
-                Expr::Const(63),
-                Expr::Const(64),
-                Expr::Const(u64::MAX),
+                Expr::number(0),
+                Expr::number(1),
+                Expr::number(u64::from(bits)),
+                Expr::number(63),
+                Expr::number(64),
+                Expr::number(u64::MAX),
             ] {
                 let count = smt::term(&amount);
                 let input = smt::term(&x);
@@ -248,7 +248,7 @@ fn recovered_operands_and_partial_register_writes_are_equivalent() {
     let a = Expr::reg(0, 64);
     for written in [
         Expr::bin(BinOp::Add, a.clone(), a.clone()),
-        Expr::bin(BinOp::Mul, a.clone(), Expr::Const(3)),
+        Expr::bin(BinOp::Mul, a.clone(), Expr::number(3)),
     ] {
         assert_eq!(recover_operand(&a, &written, 0, 64), None, "{written:?}");
     }
@@ -275,7 +275,7 @@ fn recovered_operands_and_partial_register_writes_are_equivalent() {
                     Stmt::ret(Expr::bin(
                         BinOp::And,
                         recovered,
-                        Expr::Const(vlk_ir::ir::semantics::mask(u32::from(bits))),
+                        Expr::number(vlk_ir::ir::semantics::mask(u32::from(bits))),
                     )),
                 ],
             );
@@ -298,7 +298,7 @@ fn recovered_operands_and_partial_register_writes_are_equivalent() {
             lift(&program, 0, size, &FxHashSet::default()).expect("register move lifts");
         // BH is the second byte of RBX; the REX and wider encodings read RDI.
         let source = if code[0] == 0x88 {
-            Expr::bin(BinOp::Shr, Expr::reg(3, 64), Expr::Const(8))
+            Expr::bin(BinOp::Shr, Expr::reg(3, 64), Expr::number(8))
         } else {
             Expr::reg(7, 64)
         };
@@ -308,16 +308,16 @@ fn recovered_operands_and_partial_register_writes_are_equivalent() {
             Expr::bin(
                 BinOp::And,
                 source,
-                Expr::Const(vlk_ir::ir::semantics::mask(bits)),
+                Expr::number(vlk_ir::ir::semantics::mask(bits)),
             ),
-            Expr::Const(offset),
+            Expr::number(offset),
         );
         let value = if bits >= 32 {
             placed
         } else {
             Expr::bin(
                 BinOp::Or,
-                Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::Const(!mask)),
+                Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::number(!mask)),
                 placed,
             )
         };

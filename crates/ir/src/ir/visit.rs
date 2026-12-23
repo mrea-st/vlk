@@ -9,6 +9,7 @@ pub fn sum_terms<'e>(expr: &'e Expr, negative: bool, out: &mut Vec<(&'e Expr, bo
             op: BinOp::Add,
             lhs,
             rhs,
+            ..
         } => {
             sum_terms(lhs, negative, out);
             sum_terms(rhs, negative, out);
@@ -17,7 +18,8 @@ pub fn sum_terms<'e>(expr: &'e Expr, negative: bool, out: &mut Vec<(&'e Expr, bo
             op: BinOp::Sub,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(_)) => {
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(..)) => {
             sum_terms(lhs, negative, out);
             sum_terms(rhs, !negative, out);
         }
@@ -27,7 +29,7 @@ pub fn sum_terms<'e>(expr: &'e Expr, negative: bool, out: &mut Vec<(&'e Expr, bo
 
 pub fn children(expr: &Expr) -> impl IntoIterator<Item = &Expr> {
     // Unused places of the array.
-    let none = &Expr::Const(0);
+    let none = &Expr::Const(0, super::Origin::Number);
     let (operands, count, args): ([&Expr; 4], usize, &[Expr]) = match expr {
         Expr::Bin { lhs, rhs, .. } => ([lhs, rhs, none, none], 2, &[]),
         Expr::Select {
@@ -41,7 +43,7 @@ pub fn children(expr: &Expr) -> impl IntoIterator<Item = &Expr> {
             ([value, none, none, none], 1, &[])
         }
         Expr::Apply { args, .. } => ([none; 4], 0, args),
-        Expr::Reg { .. } | Expr::Const(_) => ([none; 4], 0, &[]),
+        Expr::Reg { .. } | Expr::Const(..) => ([none; 4], 0, &[]),
     };
     operands.into_iter().take(count).chain(args)
 }
@@ -88,7 +90,8 @@ pub fn unmasked(expr: &Expr, bits: u32) -> &Expr {
             op: super::BinOp::And,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(mask) if mask & kept == kept) => {
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(mask, _) if mask & kept == kept) => {
             unmasked(lhs, bits)
         }
         _ => expr,
@@ -131,7 +134,7 @@ pub fn children_mut(expr: &mut Expr) -> impl IntoIterator<Item = &mut Expr> {
             ([Some(value), None, None, None], &mut [])
         }
         Expr::Apply { args, .. } => ([None, None, None, None], args),
-        Expr::Reg { .. } | Expr::Const(_) => ([None, None, None, None], &mut []),
+        Expr::Reg { .. } | Expr::Const(..) => ([None, None, None, None], &mut []),
     };
     operands.into_iter().flatten().chain(args)
 }
@@ -141,14 +144,14 @@ pub fn children_mut(expr: &mut Expr) -> impl IntoIterator<Item = &mut Expr> {
 pub fn expr_width(expr: &Expr) -> Option<u8> {
     match expr {
         Expr::Reg { width, .. } => Some(*width),
-        Expr::Const(_) => None,
+        Expr::Const(..) => None,
         Expr::SignExtend { .. } => None,
         Expr::Load { width, .. } => Some(width.saturating_mul(8)),
         Expr::Bin {
             op: crate::ir::BinOp::And,
             rhs,
             ..
-        } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => Some(32),
+        } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) => Some(32),
         Expr::Bin { lhs, rhs, .. } => match (expr_width(lhs), expr_width(rhs)) {
             (Some(left), Some(right)) if left == right => Some(left),
             (Some(width), None) | (None, Some(width)) => Some(width),
@@ -185,6 +188,13 @@ pub fn reads_register(expr: &Expr, register: u16) -> bool {
     count_register(expr, register) != 0
 }
 
+/// Whether `expr` reads a register that is `wanted`.
+pub fn reads_any(expr: &Expr, wanted: impl Fn(u16) -> bool) -> bool {
+    let mut found = false;
+    for_each_expr_read(expr, &mut |register| found |= wanted(register));
+    found
+}
+
 pub fn replace_reads(stmt: &mut Stmt, values: &[(u16, Expr)]) {
     for operand in stmt.operands_mut() {
         *operand = substitute_values(operand.clone(), values);
@@ -196,9 +206,9 @@ fn read_at(value: &Expr, width: u8) -> Expr {
     let mask = crate::ir::semantics::mask(u32::from(width));
     match value {
         Expr::Reg { index, width: held } => Expr::reg(*index, width.min(*held)),
-        Expr::Const(value) => Expr::Const(value & mask),
+        Expr::Const(value, _) => Expr::number(value & mask),
         _ if crate::ir::semantics::width(value) <= u32::from(width) => value.clone(),
-        _ => Expr::bin(crate::ir::BinOp::And, value.clone(), Expr::Const(mask)),
+        _ => Expr::bin(crate::ir::BinOp::And, value.clone(), Expr::number(mask)),
     }
 }
 
@@ -209,9 +219,15 @@ pub fn substitute_values(expr: Expr, values: &[(u16, Expr)]) -> Expr {
             Some((_, value)) => read_at(value, width),
             None => Expr::Reg { index, width },
         },
-        Expr::Const(value) => Expr::Const(value),
-        Expr::Bin { op, lhs, rhs } => Expr::bin(
+        known @ Expr::Const(..) => known,
+        Expr::Bin {
             op,
+            width,
+            lhs,
+            rhs,
+        } => Expr::op(
+            op,
+            width,
             substitute_values(*lhs, values),
             substitute_values(*rhs, values),
         ),
@@ -230,17 +246,19 @@ pub fn substitute_values(expr: Expr, values: &[(u16, Expr)]) -> Expr {
         },
         Expr::Select {
             cond,
+            width,
             lhs,
             rhs,
             then,
             els,
-        } => Expr::Select {
+        } => Expr::select(
             cond,
-            lhs: Box::new(substitute_values(*lhs, values)),
-            rhs: Box::new(substitute_values(*rhs, values)),
-            then: Box::new(substitute_values(*then, values)),
-            els: Box::new(substitute_values(*els, values)),
-        },
+            width,
+            substitute_values(*lhs, values),
+            substitute_values(*rhs, values),
+            substitute_values(*then, values),
+            substitute_values(*els, values),
+        ),
         Expr::Apply { op, args } => Expr::Apply {
             op,
             args: args
@@ -496,10 +514,6 @@ pub fn unused_temporaries(ir: &super::FunctionIr) -> Vec<u16> {
     (super::TEMP_BASE..super::VARIABLE_BASE)
         .filter(|register| !used.contains(register))
         .collect()
-}
-
-pub fn assignment_at(statements: &[Stmt], position: usize) -> Option<(crate::ir::RegRef, &Expr)> {
-    statements.get(position).and_then(assignment)
 }
 
 pub fn assignment(stmt: &Stmt) -> Option<(crate::ir::RegRef, &Expr)> {

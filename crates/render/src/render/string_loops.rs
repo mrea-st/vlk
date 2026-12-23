@@ -7,7 +7,7 @@ fn advanced_register(stmt: &Stmt, size: u64) -> Option<RegRef> {
         return None;
     };
     if dest.width == 64
-        && *value == Expr::bin(BinOp::Add, Expr::reg(dest.index, 64), Expr::Const(size))
+        && *value == Expr::bin(BinOp::Add, Expr::reg(dest.index, 64), Expr::number(size))
     {
         Some(*dest)
     } else {
@@ -17,7 +17,7 @@ fn advanced_register(stmt: &Stmt, size: u64) -> Option<RegRef> {
 
 pub(super) fn render(
     init: &Stmt,
-    test: (Cond, &Expr, &Expr),
+    test: (Cond, u8, &Expr, &Expr),
     body: &[Node],
     preceding: &[Node],
     depth: usize,
@@ -31,7 +31,7 @@ pub(super) fn render(
     else {
         return None;
     };
-    if count.width != 64 || test != (Cond::Ne, &Expr::reg(count.index, 64), &Expr::Const(0)) {
+    if count.width != 64 || test != (Cond::Ne, 64, &Expr::reg(count.index, 64), &Expr::number(0)) {
         return None;
     }
     let Some((
@@ -44,9 +44,9 @@ pub(super) fn render(
     else {
         return None;
     };
-    let decrement = Expr::bin(BinOp::Sub, Expr::reg(count.index, 64), Expr::Const(1));
+    let decrement = Expr::bin(BinOp::Sub, Expr::reg(count.index, 64), Expr::number(1));
     if dest != count
-        || (*value != decrement && !(*initial == Expr::Const(1) && *value == Expr::Const(0)))
+        || (*value != decrement && !(*initial == Expr::number(1) && *value == Expr::number(0)))
     {
         return None;
     }
@@ -64,7 +64,7 @@ pub(super) fn render(
         return None;
     }
     let n = match initial {
-        Expr::Const(n) => Some(*n),
+        Expr::Const(n, _) => Some(*n),
         Expr::Reg { width: 64, .. } => None,
         _ => return None,
     };
@@ -73,7 +73,7 @@ pub(super) fn render(
             let Some(bytes) = n.checked_mul(u64::from(*width)) else {
                 return None;
             };
-            Expr::Const(bytes)
+            Expr::number(bytes)
         }
         None if *width == 1 => Expr::reg(count.index, 64),
         None => return None,
@@ -115,7 +115,7 @@ pub(super) fn render(
             width: loaded,
             ..
         } if loaded == width && pointers.len() == 2 => {
-            let Expr::Const(bytes) = bytes else {
+            let Expr::Const(bytes, _) = bytes else {
                 return None;
             };
             let Expr::Reg { index, width: 64 } = source.as_ref() else {
@@ -176,14 +176,14 @@ pub(super) fn render(
 fn fill_byte(value: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<String> {
     if width == 1 {
         return Some(match value {
-            Expr::Const(value) => format!("0x{:x}", value & 0xff),
+            Expr::Const(value, _) => format!("0x{:x}", value & 0xff),
             _ => format!(
                 "(uint8_t)({})",
                 super::stmt::stored_value(value, 8, ctx).text
             ),
         });
     }
-    let Expr::Const(pattern) = value else {
+    let Expr::Const(pattern, _) = value else {
         return None;
     };
     let byte = pattern & 0xff;
@@ -229,7 +229,7 @@ fn print_replacement(replacement: Replacement<'_>, depth: usize, ctx: &Ctx<'_>) 
                     "memset".to_owned()
                 },
                 bytes: match bytes {
-                    Expr::Const(bytes) => Some(bytes),
+                    Expr::Const(bytes, _) => Some(bytes),
                     _ => None,
                 },
             });
@@ -257,7 +257,7 @@ fn print_replacement(replacement: Replacement<'_>, depth: usize, ctx: &Ctx<'_>) 
     if n.is_none() {
         out.line(depth, "}", None);
     }
-    let last = Stmt::assign(count, Expr::Const(0));
+    let last = Stmt::assign(count, Expr::number(0));
     out.statement(depth, render_stmt(&last, ctx), None);
     out
 }

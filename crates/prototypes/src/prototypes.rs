@@ -386,7 +386,7 @@ pub fn pointer_slot(image: &Image, through: &vlk_ir::ir::Expr) -> Option<u64> {
     if *width != vlk_arch::arch::pointer_bytes(image.isa) {
         return None;
     }
-    let vlk_ir::ir::Expr::Const(slot) = addr.as_ref() else {
+    let vlk_ir::ir::Expr::Const(slot, _) = addr.as_ref() else {
         return None;
     };
     Some(*slot)

@@ -349,7 +349,7 @@ impl Binary {
         let stub = image
             .functions
             .get(&addr)
-            .filter(|function| function.sources.contains(&loader::NameSource::Plt))
+            .filter(|function| function.is_import_stub())
             .and_then(|function| function.name.as_ref());
         stub.or_else(|| image.imports.get(&addr))
             .map(String::as_str)
@@ -374,7 +374,7 @@ impl Binary {
         if let Some(found) = functions
             .clone()
             .filter(|f| names(f).any(|name| name == target))
-            .min_by_key(|f| f.sources.contains(&loader::NameSource::Plt))
+            .min_by_key(|f| f.is_import_stub())
         {
             return Ok(found);
         }

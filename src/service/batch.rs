@@ -525,9 +525,10 @@ impl Binary {
             .copied()
             .filter(|addr| {
                 !image.go_code(*addr)
-                    && image.functions.get(addr).is_some_and(|function| {
-                        !function.sources.contains(&crate::loader::NameSource::Plt)
-                    })
+                    && image
+                        .functions
+                        .get(addr)
+                        .is_some_and(|function| !function.is_import_stub())
             })
             .collect();
         let finished = AtomicUsize::new(0);

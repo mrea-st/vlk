@@ -88,8 +88,8 @@ pub(super) fn frame_offset(addr: &Expr, ctx: &Ctx<'_>) -> Option<i64> {
     let base = match addr {
         Expr::Reg { .. } => addr,
         Expr::Bin { lhs, rhs, .. } => match (lhs.as_ref(), rhs.as_ref()) {
-            (base @ Expr::Reg { .. }, Expr::Const(_))
-            | (Expr::Const(_), base @ Expr::Reg { .. }) => base,
+            (base @ Expr::Reg { .. }, Expr::Const(..))
+            | (Expr::Const(..), base @ Expr::Reg { .. }) => base,
             _ => return None,
         },
         _ => return None,
@@ -103,7 +103,7 @@ pub(super) fn frame_offset(addr: &Expr, ctx: &Ctx<'_>) -> Option<i64> {
 
 fn independent(value: &Expr, layout: &Aggregate, ctx: &Ctx<'_>) -> bool {
     match value {
-        Expr::Reg { .. } | Expr::Const(_) => true,
+        Expr::Reg { .. } | Expr::Const(..) => true,
         Expr::Bin {
             op: BinOp::DivS | BinOp::DivU | BinOp::ModS | BinOp::ModU,
             ..

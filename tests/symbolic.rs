@@ -334,16 +334,8 @@ fn nested_expressions_preserve_intermediate_values_and_widths() {
             .constrain(Cond::Eq, &x, &Term::constant(0xffff_ffff), 64)
             .unwrap();
         state.write_register(0, x).unwrap();
-        let sum = Expr::Bin {
-            op: BinOp::Add,
-            lhs: Box::new(Expr::reg(0, 32)),
-            rhs: Box::new(Expr::Const(1)),
-        };
-        let expression = Expr::Bin {
-            op: BinOp::Shr,
-            lhs: Box::new(sum),
-            rhs: Box::new(Expr::Const(32)),
-        };
+        let sum = Expr::unfolded(BinOp::Add, Expr::reg(0, 32), Expr::number(1));
+        let expression = Expr::unfolded(BinOp::Shr, sum, Expr::number(32));
         let result = state.expression(&binary, &expression).unwrap();
         assert_eq!(state.evaluate(&result, 1).unwrap(), [1]);
         state
@@ -351,17 +343,17 @@ fn nested_expressions_preserve_intermediate_values_and_widths() {
             .unwrap();
         let result = state.expression(&binary, &expression).unwrap();
         assert_eq!(state.evaluate(&result, 1).unwrap(), [1]);
-        let select = Expr::Select {
-            cond: Cond::Eq,
-            lhs: Box::new(Expr::Const(1)),
-            rhs: Box::new(Expr::Const(1)),
-            then: Box::new(Expr::Const(7)),
-            els: Box::new(Expr::Load {
-                addr: Box::new(Expr::Const(0)),
+        let select = Expr::choice(
+            Cond::Eq,
+            Expr::number(1),
+            Expr::number(1),
+            Expr::number(7),
+            Expr::Load {
+                addr: Box::new(Expr::number(0)),
                 width: 8,
                 signed: false,
-            }),
-        };
+            },
+        );
         let result = state.expression(&binary, &select).unwrap();
         assert_eq!(state.evaluate(&result, 1).unwrap(), [7]);
     }
@@ -486,11 +478,7 @@ fn scalar_terms_match_the_ir_evaluator_on_edge_inputs() {
                     .constrain(Cond::Eq, &y, &Term::constant(b), 64)
                     .unwrap();
                 for op in operations {
-                    let expression = Expr::Bin {
-                        op,
-                        lhs: Box::new(Expr::reg(0, width)),
-                        rhs: Box::new(Expr::reg(1, width)),
-                    };
+                    let expression = Expr::unfolded(op, Expr::reg(0, width), Expr::reg(1, width));
                     ir.blocks = vec![Block {
                         start: 0,
                         stmts: vec![Stmt::ret(expression.clone())],

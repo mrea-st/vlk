@@ -17,7 +17,7 @@ fn smt_normalized_pointers_preserve_assignments_and_addresses() {
     for phase in [1, size / 2, size - 1, u64::MAX, 1 << 63] {
         for delta in [0, size, size * 2, u64::MAX, 1 << 63] {
             let register = VARIABLE_BASE;
-            let before = raw_bin(BinOp::Add, Expr::reg(register, 64), Expr::Const(delta));
+            let before = raw_bin(BinOp::Add, Expr::reg(register, 64), Expr::number(delta));
             let mut ir = FunctionIr::single_block(isa, vec![]);
             ir.blocks = vec![vlk_ir::ir::Block {
                 start: 0,
@@ -36,14 +36,14 @@ fn smt_normalized_pointers_preserve_assignments_and_addresses() {
                         },
                         before.clone(),
                     ),
-                    Stmt::store(before.clone(), Expr::Const(0), 1),
+                    Stmt::store(before.clone(), Expr::number(0), 1),
                 ],
             }];
             let original = ir.blocks[0].stmts.clone();
             assert_eq!(normalize(&mut ir, &[(register, phase)]), vec![register]);
             let substitution = [(
                 register,
-                raw_bin(BinOp::Sub, Expr::reg(register, 64), Expr::Const(phase)),
+                raw_bin(BinOp::Sub, Expr::reg(register, 64), Expr::number(phase)),
             )];
             for (original, stmt) in original.iter().zip(&ir.blocks[0].stmts) {
                 let (value, assigned) = match &stmt.kind {
@@ -53,7 +53,7 @@ fn smt_normalized_pointers_preserve_assignments_and_addresses() {
                 };
                 let value = vlk_ir::ir::visit::substitute_values(value.clone(), &substitution);
                 let mut restored = if assigned {
-                    raw_bin(BinOp::Add, value, Expr::Const(phase))
+                    raw_bin(BinOp::Add, value, Expr::number(phase))
                 } else {
                     value
                 };
@@ -91,7 +91,7 @@ fn partial_reads_and_writes_keep_the_original_pointer() {
                             index: register,
                             width: 64,
                         },
-                        Expr::Const(0),
+                        Expr::number(0),
                     ),
                     Stmt::assign(
                         RegRef {
@@ -120,9 +120,9 @@ fn an_incoming_local_value_is_not_represented_as_an_element_pointer() {
                     index: register,
                     width: 64,
                 },
-                Expr::bin(BinOp::Add, Expr::reg(register, 64), Expr::Const(16)),
+                Expr::bin(BinOp::Add, Expr::reg(register, 64), Expr::number(16)),
             ),
-            Stmt::store(Expr::reg(register, 64), Expr::Const(0), 1),
+            Stmt::store(Expr::reg(register, 64), Expr::number(0), 1),
         ],
     );
     let before = format!("{:?}", ir.blocks);

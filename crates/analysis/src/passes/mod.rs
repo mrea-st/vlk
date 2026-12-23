@@ -23,7 +23,6 @@ pub mod read_once;
 pub mod signature;
 pub mod simplify;
 pub mod stack_bytes;
-pub mod stack_origins;
 pub mod va_list;
 pub mod widths;
 pub mod word_arithmetic;
@@ -72,6 +71,10 @@ pub(crate) fn checked_assuming<R>(
         debug_assert_eq!(control_within(ir), None, "before {site} at {:#x}", ir.addr);
         let result = run(ir);
         debug_assert_eq!(control_within(ir), None, "after {site} at {:#x}", ir.addr);
+        #[cfg(any(debug_assertions, feature = "validate"))]
+        if let Some(expr) = ir.misformed() {
+            panic!("{site} leaves an operation out of form: {expr:?}");
+        }
         result
     };
     #[cfg(feature = "validate")]

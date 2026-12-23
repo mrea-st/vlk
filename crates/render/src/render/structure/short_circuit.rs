@@ -5,7 +5,7 @@
 use rustc_hash::FxHashMap;
 
 use super::Node;
-use vlk_ir::ir::cfg::predecessor_counts;
+use vlk_ir::ir::cfg::Cfg;
 use vlk_ir::ir::{Cond, Expr, FunctionIr, Stmt, StmtKind};
 
 const MAX_TESTS: usize = 4;
@@ -49,6 +49,7 @@ fn guarded(node: &Node) -> Option<&[Node]> {
 fn guard(node: &Node) -> Option<Expr> {
     let Node::If {
         cond,
+        width,
         lhs,
         rhs,
         then,
@@ -57,9 +58,9 @@ fn guard(node: &Node) -> Option<Expr> {
     else {
         return None;
     };
-    let condition = truth(*cond, lhs, rhs);
+    let condition = truth(*cond, *width, lhs, rhs);
     Some(if then.is_empty() {
-        truth(Cond::Eq, &condition, &Expr::Const(0))
+        truth(Cond::Eq, 64, &condition, &Expr::number(0))
     } else {
         condition
     })
@@ -67,24 +68,19 @@ fn guard(node: &Node) -> Option<Expr> {
 
 fn combined_guard(first: Expr, second: Expr, body: &[Node], either: bool) -> Option<Node> {
     let (then, els) = if either {
-        (Expr::Const(1), second)
+        (Expr::number(1), second)
     } else {
-        (second, Expr::Const(0))
+        (second, Expr::number(0))
     };
-    let condition = Expr::Select {
-        cond: Cond::Ne,
-        lhs: Box::new(first),
-        rhs: Box::new(Expr::Const(0)),
-        then: Box::new(then),
-        els: Box::new(els),
-    };
+    let condition = Expr::select(Cond::Ne, 64, first, Expr::number(0), then, els);
     if comparison_count(&condition) > MAX_TESTS {
         return None;
     }
     Some(Node::If {
+        width: 64,
         cond: Cond::Ne,
         lhs: condition,
-        rhs: Expr::Const(0),
+        rhs: Expr::number(0),
         then: body.to_vec(),
         els: Vec::new(),
         at: None,
@@ -126,11 +122,11 @@ fn terminal_guards(first: &Node, second: &Node) -> Option<Node> {
         ) => same_statement(one, two),
         (
             Node::Stmt(Stmt {
-                kind: StmtKind::Trap,
+                kind: StmtKind::Trap(_),
                 ..
             }),
             Node::Stmt(Stmt {
-                kind: StmtKind::Trap,
+                kind: StmtKind::Trap(_),
                 ..
             }),
         )
@@ -194,15 +190,13 @@ pub(super) fn short_circuited(ir: &FunctionIr) -> Option<FunctionIr> {
     let mut ir = ir.clone();
     let mut changed = false;
     let mut block = 0;
-    let mut entries = predecessor_counts(&ir);
-    let mut index = block_positions(&ir);
+    let mut cfg = Cfg::of(&ir);
     while block < ir.blocks.len() {
-        match join(&ir, &entries, &index, block) {
+        match join(&ir, &cfg, block) {
             Some((stmt, removed)) => {
                 *ir.blocks[block].stmts.last_mut().expect("a test") = stmt;
                 ir.blocks.remove(removed);
-                entries = predecessor_counts(&ir);
-                index = block_positions(&ir);
+                cfg = Cfg::of(&ir);
                 changed = true;
                 // The joined test may complete the one before it in turn.
                 block = block.saturating_sub(1);
@@ -213,28 +207,25 @@ pub(super) fn short_circuited(ir: &FunctionIr) -> Option<FunctionIr> {
     changed.then_some(ir)
 }
 
-fn block_positions(ir: &FunctionIr) -> FxHashMap<u64, usize> {
-    vlk_ir::ir::cfg::index(&ir.blocks)
-}
-
 // These conditions read processor flags rather than compare the two values.
 fn value_comparison(cond: Cond) -> bool {
     !matches!(cond, Cond::Mi | Cond::Pl | Cond::Vs | Cond::Vc)
 }
 
-fn test(stmt: Option<&Stmt>) -> Option<(Cond, &Expr, &Expr, u64)> {
+fn test(stmt: Option<&Stmt>) -> Option<(Cond, u8, &Expr, &Expr, u64)> {
     match stmt {
         Some(Stmt {
             kind:
                 StmtKind::Brif {
                     cond,
+                    width,
                     lhs,
                     rhs,
                     target,
                     ..
                 },
             ..
-        }) if value_comparison(*cond) => Some((*cond, lhs, rhs, *target)),
+        }) if value_comparison(*cond) => Some((*cond, *width, lhs, rhs, *target)),
         _ => None,
     }
 }
@@ -242,32 +233,28 @@ fn test(stmt: Option<&Stmt>) -> Option<(Cond, &Expr, &Expr, u64)> {
 /// The test ending `block` joined with the block after it, or the one it
 /// branches to, when that one only tests and nothing else enters it: the
 /// new test and the position of the block it takes in.
-fn join(
-    ir: &FunctionIr,
-    entries: &FxHashMap<u64, usize>,
-    index: &FxHashMap<u64, usize>,
-    block: usize,
-) -> Option<(Stmt, usize)> {
-    let Some((first, lhs, rhs, taken)) = test(ir.blocks[block].stmts.last()) else {
+fn join(ir: &FunctionIr, cfg: &Cfg, block: usize) -> Option<(Stmt, usize)> {
+    let Some((first, width, lhs, rhs, taken)) = test(ir.blocks[block].stmts.last()) else {
         return None;
     };
     let starts = |position: usize| ir.blocks.get(position).map(|block| block.start);
     let Some(fallthrough) = starts(block + 1) else {
         return None;
     };
-    let position = |start: u64| index.get(&start).copied();
-    let same = |one: u64, other: u64| same_place(ir, index, one, other);
+    let position = |start: u64| cfg.index.get(&start).copied();
+    let same = |one: u64, other: u64| same_place(ir, &cfg.index, one, other);
     let first_test = || (first, lhs.clone(), rhs.clone());
     for second in [Some(block + 1), position(taken)].into_iter().flatten() {
         let candidate = &ir.blocks[second];
         if second == 0
             || second == block
-            || entries.get(&candidate.start) != Some(&1)
+            || cfg.entries(candidate.start) != 1
             || candidate.stmts.len() != 1
         {
             continue;
         }
-        let Some((cond, other_lhs, other_rhs, other)) = test(candidate.stmts.last()) else {
+        let Some((cond, other_width, other_lhs, other_rhs, other)) = test(candidate.stmts.last())
+        else {
             continue;
         };
         let Some(after) = starts(second + 1) else {
@@ -276,18 +263,18 @@ fn join(
         if [other, after].contains(&candidate.start) {
             continue;
         }
-        let holds = truth(cond, other_lhs, other_rhs);
-        let fails = truth(cond.invert(), other_lhs, other_rhs);
+        let holds = truth(cond, other_width, other_lhs, other_rhs);
+        let fails = truth(cond.invert(), other_width, other_lhs, other_rhs);
         let (test, then, els, target) = if second == block + 1 {
             if same(other, taken) {
                 // a || b goes where both go; otherwise on.
-                (first_test(), Expr::Const(1), holds, taken)
+                (first_test(), Expr::number(1), holds, taken)
             } else if same(after, taken) {
                 // !a && b goes where b goes; otherwise where both go.
                 (
                     (first.invert(), lhs.clone(), rhs.clone()),
                     holds,
-                    Expr::Const(0),
+                    Expr::number(0),
                     other,
                 )
             } else {
@@ -295,33 +282,19 @@ fn join(
             }
         } else if same(other, fallthrough) {
             // a && !b goes where b falls; otherwise on.
-            (first_test(), fails, Expr::Const(0), after)
+            (first_test(), fails, Expr::number(0), after)
         } else if same(after, fallthrough) {
             // a && b goes where b goes; otherwise on.
-            (first_test(), holds, Expr::Const(0), other)
+            (first_test(), holds, Expr::number(0), other)
         } else {
             continue;
         };
         let (cond, lhs, rhs) = test;
-        let joined = Expr::Select {
-            cond,
-            lhs: Box::new(lhs),
-            rhs: Box::new(rhs),
-            then: Box::new(then),
-            els: Box::new(els),
-        };
+        let joined = Expr::select(cond, width, lhs, rhs, then, els);
         if comparison_count(&joined) > MAX_TESTS {
             continue;
         }
-        let stmt = Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: Cond::Ne,
-                lhs: joined,
-                rhs: Expr::Const(0),
-                target,
-            },
-        };
+        let stmt = Stmt::branch_if(Cond::Ne, 64, joined, Expr::number(0), target);
         return Some((stmt, second));
     }
     None
@@ -365,7 +338,7 @@ fn same_place(ir: &FunctionIr, index: &FxHashMap<u64, usize>, one: u64, other: u
             Some(
                 [
                     Stmt {
-                        kind: StmtKind::Trap,
+                        kind: StmtKind::Trap(_),
                         ..
                     },
                 ],
@@ -373,7 +346,7 @@ fn same_place(ir: &FunctionIr, index: &FxHashMap<u64, usize>, one: u64, other: u
             Some(
                 [
                     Stmt {
-                        kind: StmtKind::Trap,
+                        kind: StmtKind::Trap(_),
                         ..
                     },
                 ],
@@ -426,24 +399,18 @@ pub(super) fn follow_branches(
 }
 
 /// A test as a truth value, one when it holds; a joined test already is one.
-fn truth(cond: Cond, lhs: &Expr, rhs: &Expr) -> Expr {
-    if cond == Cond::Ne && matches!(rhs, Expr::Const(0)) && is_truth(lhs) {
+fn truth(cond: Cond, width: u8, lhs: &Expr, rhs: &Expr) -> Expr {
+    if cond == Cond::Ne && matches!(rhs, Expr::Const(0, _)) && is_truth(lhs) {
         return lhs.clone();
     }
-    Expr::Select {
-        cond,
-        lhs: Box::new(lhs.clone()),
-        rhs: Box::new(rhs.clone()),
-        then: Box::new(Expr::Const(1)),
-        els: Box::new(Expr::Const(0)),
-    }
+    Expr::holds(cond, width, lhs.clone(), rhs.clone())
 }
 
 fn is_truth(expr: &Expr) -> bool {
     match expr {
         Expr::Select { then, els, .. } => [then, els]
             .into_iter()
-            .all(|value| matches!(value.as_ref(), Expr::Const(0 | 1)) || is_truth(value)),
+            .all(|value| matches!(value.as_ref(), Expr::Const(0 | 1, _)) || is_truth(value)),
         _ => false,
     }
 }

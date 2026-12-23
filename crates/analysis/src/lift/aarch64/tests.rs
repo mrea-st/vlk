@@ -345,7 +345,7 @@ fn sqdmulh_vectors_match_signed_saturating_products() {
 fn a_system_register_write_reads_the_register_its_word_names() {
     // msr dit, xzr; msr dit, x16; msr dit, x3
     for (word, expected) in [
-        (0xd51b_42bfu32, vlk_ir::ir::Expr::constant(0)),
+        (0xd51b_42bfu32, vlk_ir::ir::Expr::number(0)),
         (0xd51b_42b0, vlk_ir::ir::Expr::reg(16, 64)),
         (0xd51b_42a3, vlk_ir::ir::Expr::reg(3, 64)),
     ] {

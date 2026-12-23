@@ -5,7 +5,7 @@ use vlk_arch::arch::arm32::D0;
 use vlk_ir::ir::frame::{Address, Frame, State, Value};
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 use vlk_loader::loader::dwarf::FunctionTypes;
-use vlk_types::types::{Param, StackParam};
+use vlk_types::types::{CType, Param, StackParam};
 
 pub(super) fn type_temporaries(ir: &mut FunctionIr) {
     if vlk_arch::arch::pointer_bytes(ir.isa) != 4 {
@@ -13,8 +13,7 @@ pub(super) fn type_temporaries(ir: &mut FunctionIr) {
     }
     for (variable, register) in &ir.variable_registers {
         if pairs32::TEMPORARIES.contains(register) {
-            ir.value_types
-                .insert(*variable, vlk_types::types::CType::U64);
+            ir.value_types.insert(*variable, CType::U64);
         }
     }
 }
@@ -26,12 +25,12 @@ pub(super) fn place_parameters(types: &FunctionTypes, ir: &mut FunctionIr) {
     place_named_parameters(&types.params, ir);
 }
 
-/// Places the parameters of a declaration with composites as the ARM
-/// standard passes them: each register word of a composite is a parameter
+/// Places the parameters of a declaration with composites as a convention of
+/// 32-bit words passes them: each register word of a composite is a parameter
 /// of its own, and the address of a result returned in memory comes first.
 pub(super) fn place_composites(declared: &Declared, ir: &mut FunctionIr) {
     let types = &*declared.types;
-    let Some((placed, hidden)) = super::abi::arm32_arguments(types, ir.float_abi) else {
+    let Some((placed, address)) = super::abi::word_arguments(types, ir.float_abi) else {
         return;
     };
     let Some(params) = types
@@ -42,23 +41,25 @@ pub(super) fn place_composites(declared: &Declared, ir: &mut FunctionIr) {
     else {
         return;
     };
-    let pointer = hidden.then(|| {
+    let pointer = address.map(|register| {
         ir.params
             .iter()
-            .find(|param| param.index == 0)
+            .find(|param| param.index == register)
             .cloned()
             .unwrap_or_else(|| Param {
-                index: 0,
+                index: register,
                 name: "result".to_owned(),
-                ty: vlk_types::types::CType::U32,
+                ty: CType::U32,
             })
     });
-    // A word holding one whole scalar of the composite takes its type.
+    // A word holding one whole scalar of the composite takes its type, except where the
+    // scalar is in the high end of the word.
+    let high = ir.big_endian;
     let whole = |position: usize, offset: u64, bytes: u64| {
         let ty = types.params.get(position)?.1.as_ref()?;
         super::layouts::leaves(&declared.unit.members, ty, &[])?
             .into_iter()
-            .find(|leaf| leaf.offset == offset && leaf.width == bytes)
+            .find(|leaf| leaf.offset == offset && leaf.width == bytes && !(high && bytes < 4))
             .map(|leaf| leaf.ty)
     };
     place(&types.params, params, placed, &whole, ir);
@@ -67,23 +68,19 @@ pub(super) fn place_composites(declared: &Declared, ir: &mut FunctionIr) {
     }
 }
 
-pub(super) fn place_inferred(
-    params: Vec<vlk_types::types::CType>,
-    ret: vlk_types::types::CType,
-    ir: &mut FunctionIr,
-) {
+pub(super) fn place_inferred(params: Vec<CType>, ret: CType, ir: &mut FunctionIr) {
     place_inferred_parameters(params, ir);
     ir.ret_type = ret;
 }
 
-pub(super) fn place_inferred_parameters(params: Vec<vlk_types::types::CType>, ir: &mut FunctionIr) {
+pub(super) fn place_inferred_parameters(params: Vec<CType>, ir: &mut FunctionIr) {
     let named: Vec<_> = params.into_iter().map(|ty| (None, Some(ty))).collect();
     let (registers, stack) = (ir.params.clone(), ir.stack_params.clone());
     place_named_parameters(&named, ir);
     // The inference tells a word from a pair, not what a word holds: a word
     // read through as a pointer stays one.
     for param in &mut ir.params {
-        if param.ty == vlk_types::types::CType::U32
+        if param.ty == CType::U32
             && let Some(before) = registers
                 .iter()
                 .find(|before| before.index == param.index && before.ty.is_pointer())
@@ -92,7 +89,7 @@ pub(super) fn place_inferred_parameters(params: Vec<vlk_types::types::CType>, ir
         }
     }
     for param in &mut ir.stack_params {
-        if param.ty == vlk_types::types::CType::U32
+        if param.ty == CType::U32
             && let Some(before) = stack.iter().find(|before| {
                 before.offset == param.offset && before.size == param.size && before.ty.is_pointer()
             })
@@ -112,10 +109,7 @@ pub(super) fn named_float_abi(ir: &FunctionIr, variadic: bool) -> vlk_base::targ
     }
 }
 
-fn place_named_parameters(
-    parameters: &[(Option<String>, Option<vlk_types::types::CType>)],
-    ir: &mut FunctionIr,
-) {
+fn place_named_parameters(parameters: &[(Option<String>, Option<CType>)], ir: &mut FunctionIr) {
     let params: Option<Vec<_>> = parameters.iter().map(|(_, ty)| ty.clone()).collect();
     let Some(params) = params else { return };
     let abi = named_float_abi(ir, ir.variadic);
@@ -157,10 +151,10 @@ fn places_what_is_read(locations: &[(Location, bool)], ir: &FunctionIr) -> bool 
 }
 
 fn place(
-    parameters: &[(Option<String>, Option<vlk_types::types::CType>)],
-    params: Vec<vlk_types::types::CType>,
+    parameters: &[(Option<String>, Option<CType>)],
+    params: Vec<CType>,
     locations: Vec<Placed>,
-    whole: &dyn Fn(usize, u64, u64) -> Option<vlk_types::types::CType>,
+    whole: &dyn Fn(usize, u64, u64) -> Option<CType>,
     ir: &mut FunctionIr,
 ) {
     let mut registers = Vec::new();
@@ -179,61 +173,61 @@ fn place(
                     _ => None,
                 })
                 .collect(),
-            Placed::Scalar(..) => Vec::new(),
+            Placed::Scalar(..) | Placed::Address(_) => Vec::new(),
         })
         .collect();
-    let mut single =
-        |first: u8, name: String, ty: vlk_types::types::CType, registers: &mut Vec<Param>| {
-            let slot = D0 + u16::from(first / 2);
-            // A value alone in its double register is that register.
-            if first.is_multiple_of(2) && !singles.contains(&(first + 1)) {
-                registers.push(Param {
-                    index: slot,
-                    name,
-                    ty,
-                });
-                return;
-            }
-            let parameter = pairs32::SINGLE_PARAMETER_BASE + u16::from(first);
+    let mut single = |first: u8, name: String, ty: CType, registers: &mut Vec<Param>| {
+        let slot = D0 + u16::from(first / 2);
+        // A value alone in its double register is that register.
+        if first.is_multiple_of(2) && !singles.contains(&(first + 1)) {
             registers.push(Param {
-                index: parameter,
+                index: slot,
                 name,
                 ty,
             });
-            // Two floats share the register, the even one in its low half.
-            let single = Expr::bin(
-                BinOp::And,
-                Expr::reg(parameter, 64),
-                Expr::constant(0xffff_ffff),
-            );
-            let bits = if first % 2 == 1 {
-                Expr::bin(BinOp::Shl, single, Expr::constant(32))
-            } else {
-                single
-            };
-            let value = match floats.remove(&slot) {
-                Some(other) => Expr::bin(BinOp::Or, other, bits),
-                None => bits,
-            };
-            floats.insert(slot, value);
+            return;
+        }
+        let parameter = pairs32::SINGLE_PARAMETER_BASE + u16::from(first);
+        registers.push(Param {
+            index: parameter,
+            name,
+            ty,
+        });
+        // Two floats share the register, the even one in its low half.
+        let single = Expr::bin(
+            BinOp::And,
+            Expr::reg(parameter, 64),
+            Expr::number(0xffff_ffff),
+        );
+        let bits = if first % 2 == 1 {
+            Expr::bin(BinOp::Shl, single, Expr::number(32))
+        } else {
+            single
         };
+        let value = match floats.remove(&slot) {
+            Some(other) => Expr::bin(BinOp::Or, other, bits),
+            None => bits,
+        };
+        floats.insert(slot, value);
+    };
     for (position, (((name, _), ty), placed)) in
         parameters.iter().zip(params).zip(locations).enumerate()
     {
         let name = name.clone().unwrap_or_else(|| format!("a{position}"));
-        let (location, wide) = match placed {
-            Placed::Scalar(location, wide) => (location, wide),
+        let (location, wide, ty) = match placed {
+            Placed::Scalar(location, wide) => (location, wide, ty),
+            Placed::Address(location) => (location, false, CType::pointer_to(ty)),
             Placed::Composite(pieces) => {
                 // The words on the stack stay where the body reads them.
                 let words = pieces.iter().filter_map(|piece| {
                     let ty =
                         whole(position, piece.offset, piece.bytes).unwrap_or(if piece.bytes > 4 {
-                            vlk_types::types::CType::U64
+                            CType::U64
                         } else {
-                            vlk_types::types::CType::U32
+                            CType::U32
                         });
                     match piece.at {
-                        Word::Core(index) => Some((index, ty, None)),
+                        Word::Core(index) | Word::Whole(index) => Some((index, ty, None)),
                         Word::Single(first) => Some((0, ty, Some(first))),
                         Word::Double(number) => Some((D0 + u16::from(number), ty, None)),
                         Word::Stack(_) => None,
@@ -279,12 +273,12 @@ fn place(
                         Expr::bin(
                             BinOp::And,
                             Expr::reg(parameter, 64),
-                            Expr::constant(0xffff_ffff),
+                            Expr::number(0xffff_ffff),
                         ),
                     ));
                     reads.push((
                         high,
-                        Expr::bin(BinOp::Shr, Expr::reg(parameter, 64), Expr::constant(32)),
+                        Expr::bin(BinOp::Shr, Expr::reg(parameter, 64), Expr::number(32)),
                     ));
                 }
             }
@@ -300,7 +294,7 @@ fn place(
                     Expr::bin(
                         BinOp::And,
                         Expr::reg(parameter, 64),
-                        Expr::constant(0xffff_ffff),
+                        Expr::number(0xffff_ffff),
                     ),
                 ));
                 high_words.push((offset, parameter));
@@ -327,7 +321,7 @@ fn place(
     let setup: Vec<_> = reads
         .into_iter()
         .inspect(|(index, _)| {
-            ir.value_types.insert(*index, vlk_types::types::CType::U32);
+            ir.value_types.insert(*index, CType::U32);
         })
         .chain(floats)
         .map(|(index, value)| Stmt::assign(RegRef { index, width: 64 }, value))
@@ -368,11 +362,12 @@ fn narrow_parameter_loads(ir: &mut FunctionIr) {
             op: BinOp::And,
             lhs,
             rhs,
+            ..
         } = expr
         else {
             return;
         };
-        let Expr::Const(mask) = rhs.as_ref() else {
+        let Expr::Const(mask, _) = rhs.as_ref() else {
             return;
         };
         let Expr::Load { addr, width: 4, .. } = lhs.as_ref() else {
@@ -397,7 +392,7 @@ fn narrow_parameter_loads(ir: &mut FunctionIr) {
         // the mask, whose expression width equals the unsigned narrow load's width.
         let width = (bits / 8) as u8;
         let addr = if big_endian {
-            let skipped = Expr::constant(u64::from(4 - width));
+            let skipped = Expr::number(u64::from(4 - width));
             Expr::bin(BinOp::Add, addr.as_ref().clone(), skipped)
         } else {
             addr.as_ref().clone()
@@ -421,12 +416,12 @@ fn narrow_parameter_loads(ir: &mut FunctionIr) {
 /// `parameter`: a variable of its own, or where something else than whole loads
 /// and stores of it may reach the word, what the entry stores there.
 fn place_high_word(ir: &mut FunctionIr, offset: i64, parameter: u16) {
-    let high = Expr::bin(BinOp::Shr, Expr::reg(parameter, 64), Expr::constant(32));
+    let high = Expr::bin(BinOp::Shr, Expr::reg(parameter, 64), Expr::number(32));
     let frame = Frame::of(ir);
     let variable = ir.unused_variable();
     let (Some(variable), Some(stored)) = (variable, whole_accesses(ir, &frame, offset)) else {
         let sp = vlk_arch::arch::stack_pointer(ir.isa);
-        let place = Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::constant(offset as u64));
+        let place = Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
         ir.entry_statements().insert(0, Stmt::store(place, high, 4));
         return;
     };
@@ -449,7 +444,7 @@ fn place_high_word(ir: &mut FunctionIr, offset: i64, parameter: u16) {
         if let StmtKind::Store { addr, value, .. } = &stmt.kind
             && state.stack(addr) == Some(offset)
         {
-            let value = Expr::bin(BinOp::And, value.clone(), Expr::constant(0xffff_ffff));
+            let value = Expr::bin(BinOp::And, value.clone(), Expr::number(0xffff_ffff));
             *stmt = assign(value).with_origin(stmt.origin());
         }
     });
@@ -540,27 +535,23 @@ mod tests {
     use super::*;
     use vlk_base::target::Isa;
     use vlk_smt::smt::Proofs;
-    use vlk_types::types::CType;
 
     #[test]
     fn a_loop_from_the_entry_splits_its_wide_parameter_once() {
         let convention = vlk_types::types::Convention::O32;
         let [low, high] = [0, 1].map(|at| convention.arguments()[at]);
         let assign = |index, value| Stmt::assign(RegRef { index, width: 64 }, value);
-        let tripled = Expr::bin(BinOp::Mul, Expr::reg(low, 64), Expr::constant(3));
+        let tripled = Expr::bin(BinOp::Mul, Expr::reg(low, 64), Expr::number(3));
         let mut ir = FunctionIr::single_block(
             Isa::Mips32,
             vec![
                 assign(low, tripled),
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond: vlk_ir::ir::Cond::Ne,
-                        lhs: Expr::bin(BinOp::And, Expr::reg(low, 64), Expr::constant(8)),
-                        rhs: Expr::constant(0),
-                        target: 0,
-                    },
-                },
+                Stmt::brif(
+                    vlk_ir::ir::Cond::Ne,
+                    Expr::bin(BinOp::And, Expr::reg(low, 64), Expr::number(8)),
+                    Expr::number(0),
+                    0,
+                ),
             ],
         );
         ir.blocks.push(vlk_ir::ir::Block {
@@ -617,13 +608,13 @@ mod tests {
             };
             (value, stored)
         };
-        let word = |value| Expr::bin(BinOp::And, value, Expr::constant(0xffff_ffff));
+        let word = |value| Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff));
         let kept = result(vec![Stmt::ret(word(load()))]);
         assert_eq!(kept, (7, false));
         let changed = result(vec![
             Stmt::store(
                 Expr::reg(sp, 64),
-                Expr::bin(BinOp::Add, load(), Expr::constant(3)),
+                Expr::bin(BinOp::Add, load(), Expr::number(3)),
                 4,
             ),
             Stmt::ret(word(load())),
@@ -632,7 +623,7 @@ mod tests {
         let bytes = result(vec![Stmt::ret(loaded(1))]);
         assert_eq!(bytes, (7, true));
         let handed = result(vec![
-            Stmt::store(Expr::constant(0x5000), Expr::reg(sp, 64), 4),
+            Stmt::store(Expr::number(0x5000), Expr::reg(sp, 64), 4),
             Stmt::ret(word(load())),
         ]);
         assert_eq!(handed, (7, true));
@@ -653,8 +644,8 @@ mod tests {
                 Expr::bin(BinOp::Sub, Expr::reg(sp, 64), by),
             )
         };
-        for by in [Expr::Const(16), Expr::reg(10, 64)] {
-            let ret = Stmt::ret(Expr::Const(0));
+        for by in [Expr::number(16), Expr::reg(10, 64)] {
+            let ret = Stmt::ret(Expr::number(0));
             let mut ir = FunctionIr::single_block(Isa::RiscV32, vec![moved(by), ret]);
             ir.convention = vlk_types::types::Convention::Ilp32;
             place_named_parameters(&parameters, &mut ir);
@@ -683,13 +674,9 @@ mod tests {
                             width: 4,
                             signed: false,
                         },
-                        Expr::Const((1 << bits) - 1),
+                        Expr::number((1 << bits) - 1),
                     );
-                    let value = Expr::Bin {
-                        op: BinOp::Sar,
-                        lhs: Box::new(value),
-                        rhs: Box::new(Expr::Const(shift)),
-                    };
+                    let value = Expr::unfolded(BinOp::Sar, value, Expr::number(shift));
                     let mut ir = FunctionIr::single_block(isa, vec![Stmt::ret(value)]);
                     ir.big_endian = big_endian;
                     ir.stack_params.push(StackParam {

@@ -56,7 +56,7 @@ fn simplify_unchecked(ir: &mut FunctionIr) {
                 at,
                 kind:
                     StmtKind::BrIndirect {
-                        target: Expr::Const(target),
+                        target: Expr::Const(target, _),
                     },
             } = stmt
                 && starts.contains(&vlk_arch::arch::code_address(ir.isa, *target))
@@ -115,7 +115,8 @@ fn unmask_frame_address(expr: &mut Expr, sp: u16, low: bool) {
             op: BinOp::And,
             lhs,
             rhs,
-        } if **rhs == Expr::Const(WORD) => {
+            ..
+        } if **rhs == Expr::number(WORD) => {
             unmask_frame_address(lhs, sp, true);
             if frame_distance(lhs, sp)
                 .is_some_and(|distance| low || distance < NARROW_FRAME.unsigned_abs())
@@ -127,6 +128,7 @@ fn unmask_frame_address(expr: &mut Expr, sp: u16, low: bool) {
             op: BinOp::Add | BinOp::Sub,
             lhs,
             rhs,
+            ..
         } => {
             unmask_frame_address(lhs, sp, low);
             unmask_frame_address(rhs, sp, low);
@@ -143,6 +145,7 @@ fn frame_distance(expr: &Expr, sp: u16) -> Option<u64> {
             op: op @ (BinOp::Add | BinOp::Sub),
             lhs,
             rhs,
+            ..
         } => {
             let (distance, other) = match frame_distance(lhs, sp) {
                 Some(distance) => (distance, rhs),
@@ -150,7 +153,7 @@ fn frame_distance(expr: &Expr, sp: u16) -> Option<u64> {
                 None => return None,
             };
             let further = match other.as_ref() {
-                Expr::Const(by) => (*by as i64).unsigned_abs(),
+                Expr::Const(by, _) => (*by as i64).unsigned_abs(),
                 other => crate::ssa::ranges::of(other).hi,
             };
             Some(distance.saturating_add(further))
@@ -192,7 +195,7 @@ fn narrow_divisions(expr: &mut Expr, signs: &FxHashMap<(u16, u32), Expr>) {
         };
         of.is_some_and(|value| low_bits(value, bits) == low_bits(low, bits))
     } else {
-        *high == Expr::Const(0)
+        *high == Expr::number(0)
     };
     if !extends {
         return;
@@ -203,7 +206,7 @@ fn narrow_divisions(expr: &mut Expr, signs: &FxHashMap<(u16, u32), Expr>) {
         (false, false) => BinOp::DivU,
         (false, true) => BinOp::ModU,
     };
-    *expr = Expr::bin(op, low.clone(), divisor.clone());
+    *expr = Expr::op(op, bits as u8, low.clone(), divisor.clone());
 }
 
 /// The part of `expr` its low `bits` come from: without a mask that keeps them,
@@ -216,7 +219,7 @@ fn low_bits(expr: &Expr, bits: u32) -> &Expr {
             rhs,
             ..
         } => match rhs.as_ref() {
-            Expr::Const(mask) => Some(mask & low),
+            Expr::Const(mask, _) => Some(mask & low),
             _ => None,
         },
         _ => None,
@@ -231,6 +234,7 @@ fn low_bits(expr: &Expr, bits: u32) -> &Expr {
             op: BinOp::Or,
             lhs,
             rhs,
+            ..
         } if kept(lhs) == Some(0) => low_bits(rhs, bits),
         _ => expr,
     }
@@ -243,7 +247,8 @@ fn sign_copied(expr: &Expr, bits: u32) -> Option<&Expr> {
             op: BinOp::Sar,
             lhs,
             rhs,
-        } if **rhs == Expr::Const(u64::from(bits) - 1)
+            ..
+        } if **rhs == Expr::number(u64::from(bits) - 1)
             && vlk_ir::ir::semantics::width(lhs) == bits =>
         {
             Some(lhs)
@@ -300,7 +305,7 @@ fn simplify_stmt(stmt: &mut Stmt, constants: &mut FxHashMap<u16, u64>) {
     match &mut stmt.kind {
         StmtKind::Assign { dest, value, .. } => {
             simplify_expr(value, constants);
-            if let Expr::Const(value) = value {
+            if let Expr::Const(value, _) = value {
                 constants.insert(
                     dest.index,
                     *value & vlk_ir::ir::semantics::mask(u32::from(dest.width)),
@@ -317,42 +322,30 @@ fn simplify_stmt(stmt: &mut Stmt, constants: &mut FxHashMap<u16, u64>) {
             let kept = vlk_ir::ir::semantics::mask(u32::from(*width) * 8);
             read_in(value, kept);
         }
-        StmtKind::Brif { cond, lhs, rhs, .. } => {
-            let before = vlk_ir::ir::semantics::operand_width(lhs, rhs);
-            let original = (lhs.clone(), rhs.clone());
+        StmtKind::Brif {
+            cond,
+            width,
+            lhs,
+            rhs,
+            ..
+        } => {
             simplify_expr(lhs, constants);
             simplify_expr(rhs, constants);
-            if let Some(width) =
-                vlk_ir::ir::visit::expr_width(lhs).or_else(|| vlk_ir::ir::visit::expr_width(rhs))
-            {
-                cancel_round_trip(lhs, width);
-                cancel_round_trip(rhs, width);
-            }
-            // Dropping a mask can change which bit supplies the sign.
-            // Keep the comparison unless its result is unchanged or its
-            // constant can be extended to match the wider operand.
-            if vlk_ir::ir::semantics::operand_width(lhs, rhs) != before
-                && !super::copies::comparison_preserved(*cond, before, lhs, rhs)
-                && !widen_compared_constant(lhs, rhs, before)
-                && !widen_compared_constant(rhs, lhs, before)
-            {
-                (*lhs, *rhs) = original;
-            }
-            // A constant compares at the operands' width.
-            let bits = vlk_ir::ir::semantics::operand_width(lhs, rhs);
+            cancel_round_trip(lhs, *width);
+            cancel_round_trip(rhs, *width);
+            let bits = u32::from(*width);
             if bits < 64 {
                 for side in [&mut *lhs, &mut *rhs] {
-                    if let Expr::Const(value) = side {
+                    if let Expr::Const(value, _) = side {
                         *value &= vlk_ir::ir::semantics::mask(bits);
                     }
                 }
             }
             if matches!(cond, vlk_ir::ir::Cond::Eq | vlk_ir::ir::Cond::Ne) {
-                move_offset_across(lhs, rhs);
+                move_offset_across(lhs, rhs, *width);
             }
-            if let Some((tested, bits)) = shifted_bits_test(*cond, lhs, rhs) {
-                *cond = tested;
-                *lhs = bits;
+            if let Some((tested, at, bits)) = shifted_bits_test(*cond, *width, lhs, rhs) {
+                (*cond, *width, *lhs) = (tested, at, bits);
             }
         }
         StmtKind::BrIndirect { target, .. } => {
@@ -388,7 +381,7 @@ fn simplify_stmt(stmt: &mut Stmt, constants: &mut FxHashMap<u16, u64>) {
         }
         StmtKind::Br { .. }
         | StmtKind::BrifFlags { .. }
-        | StmtKind::Trap
+        | StmtKind::Trap(_)
         | StmtKind::ExceptionReturn => {}
     }
 }
@@ -403,9 +396,9 @@ fn read_in(expr: &mut Expr, kept: u64) {
             && !vlk_ir::ir::visit::reads_memory(part)
             && !vlk_ir::ir::visit::faults(part)
     };
-    while let Expr::Bin { op, lhs, rhs } = expr {
+    while let Expr::Bin { op, lhs, rhs, .. } = expr {
         let read = match (op, rhs.as_ref()) {
-            (BinOp::And, Expr::Const(mask)) if mask & kept == kept => lhs,
+            (BinOp::And, Expr::Const(mask, _)) if mask & kept == kept => lhs,
             (BinOp::Or, _) if outside(lhs) => rhs,
             (BinOp::Or, _) if outside(rhs) => lhs,
             _ => return,
@@ -417,7 +410,7 @@ fn read_in(expr: &mut Expr, kept: u64) {
 /// In a compare at `width` bits, `(a - b) + b` and `(a + b) - b` are `a`; a
 /// 32-bit mask on the inner result changes nothing at 32 bits.
 fn cancel_round_trip(expr: &mut Expr, width: u8) {
-    let Expr::Bin { op, lhs, rhs } = &*expr else {
+    let Expr::Bin { op, lhs, rhs, .. } = &*expr else {
         return;
     };
     let inverse = match op {
@@ -431,8 +424,9 @@ fn cancel_round_trip(expr: &mut Expr, width: u8) {
             op: BinOp::And,
             lhs: masked,
             rhs: mask,
+            ..
         } = inner
-        && matches!(mask.as_ref(), Expr::Const(0xffff_ffff))
+        && matches!(mask.as_ref(), Expr::Const(0xffff_ffff, _))
     {
         inner = masked;
     }
@@ -440,6 +434,7 @@ fn cancel_round_trip(expr: &mut Expr, width: u8) {
         op: inner_op,
         lhs: original,
         rhs: offset,
+        ..
     } = inner
         && *inner_op == inverse
         && offset == rhs
@@ -448,21 +443,22 @@ fn cancel_round_trip(expr: &mut Expr, width: u8) {
     }
 }
 
-/// `x + c == k` is `x == k - c` at the width of `x`, as is `x - c == k`
-/// with `k + c`.
-fn move_offset_across(lhs: &mut Expr, rhs: &mut Expr) {
+/// `x + c == k` is `x == k - c` at the `width` of the comparison, as is
+/// `x - c == k` with `k + c`.
+fn move_offset_across(lhs: &mut Expr, rhs: &mut Expr, width: u8) {
     let (
         Expr::Bin {
             op,
             lhs: inner,
             rhs: offset,
+            ..
         },
-        Expr::Const(k),
+        Expr::Const(k, _),
     ) = (&*lhs, &*rhs)
     else {
         return;
     };
-    let Expr::Const(displacement) = offset.as_ref() else {
+    let Expr::Const(displacement, _) = offset.as_ref() else {
         return;
     };
     let moved = match op {
@@ -470,10 +466,7 @@ fn move_offset_across(lhs: &mut Expr, rhs: &mut Expr) {
         BinOp::Sub => k.wrapping_add(*displacement),
         _ => return,
     };
-    let Some(width) = vlk_ir::ir::visit::expr_width(inner) else {
-        return;
-    };
-    *rhs = Expr::Const(moved & vlk_ir::ir::semantics::mask(u32::from(width)));
+    *rhs = Expr::number(moved).low(width);
     *lhs = inner.as_ref().clone();
 }
 
@@ -482,23 +475,20 @@ fn simplify_expr(expr: &mut Expr, constants: &FxHashMap<u16, u64>) {
         Expr::Reg { index, width } => {
             if let Some(value) = constants.get(index) {
                 let read = vlk_ir::ir::semantics::mask(u32::from(*width));
-                *expr = Expr::constant(value & read);
+                *expr = Expr::number(value & read);
             }
         }
-        Expr::Const(_) => {}
-        Expr::Bin { op, lhs, rhs } => {
-            let bits = vlk_ir::ir::semantics::operand_width(lhs, rhs);
-            let original = matches!(op, BinOp::Sar | BinOp::DivS | BinOp::ModS)
-                .then(|| (lhs.clone(), rhs.clone()));
+        Expr::Const(..) => {}
+        Expr::Bin {
+            op,
+            width,
+            lhs,
+            rhs,
+        } => {
             simplify_expr(lhs, constants);
             simplify_expr(rhs, constants);
-            if let Some(original) = original
-                && vlk_ir::ir::semantics::operand_width(lhs, rhs) != bits
-            {
-                // These operations take their sign from the operands' width.
-                (*lhs, *rhs) = original;
-            }
-            *expr = fold_offsets(algebraic(taken(expr)));
+            let operation = Expr::op(*op, *width, taken(lhs), taken(rhs));
+            *expr = fold_offsets(algebraic(operation));
         }
         Expr::Load { addr, .. } => simplify_expr(addr, constants),
         Expr::SignExtend { value, width } => {
@@ -507,18 +497,19 @@ fn simplify_expr(expr: &mut Expr, constants: &FxHashMap<u16, u64>) {
         }
         Expr::Select {
             cond,
+            width,
             lhs,
             rhs,
             then,
             els,
+            ..
         } => {
-            let bits = vlk_ir::ir::semantics::operand_width(lhs, rhs);
-            let original = (lhs.clone(), rhs.clone());
+            let bits = u32::from(*width);
             for part in [&mut *lhs, &mut *rhs, &mut *then, &mut *els] {
                 simplify_expr(part, constants);
             }
             let known = match (lhs.as_ref(), rhs.as_ref()) {
-                (Expr::Const(a), Expr::Const(b)) => {
+                (Expr::Const(a, _), Expr::Const(b, _)) => {
                     Some(vlk_ir::ir::semantics::holds(*cond, *a, *b, bits))
                 }
                 (Expr::Reg { .. }, _) if lhs == rhs => {
@@ -530,18 +521,14 @@ fn simplify_expr(expr: &mut Expr, constants: &FxHashMap<u16, u64>) {
                 *expr = taken(if holds { then } else { els });
                 return;
             }
-            if !super::copies::comparison_preserved(*cond, bits, lhs, rhs)
-                && !widen_compared_constant(lhs, rhs, bits)
-                && !widen_compared_constant(rhs, lhs, bits)
-            {
-                (*lhs, *rhs) = original;
-            }
-            if let Some((tested, bits)) = shifted_bits_test(*cond, lhs, rhs) {
+            if let Some((tested, at, bits)) = shifted_bits_test(*cond, *width, lhs, rhs) {
                 *cond = tested;
+                *width = at;
                 **lhs = bits;
             }
             for (alternative, holds) in [(then, true), (els, false)] {
-                **alternative = decided_alternative(*cond, lhs, rhs, taken(alternative), holds);
+                **alternative =
+                    decided_alternative(*cond, *width, lhs, rhs, taken(alternative), holds);
             }
         }
         Expr::Apply { args, .. } => {
@@ -555,7 +542,7 @@ fn simplify_expr(expr: &mut Expr, constants: &FxHashMap<u16, u64>) {
 
 /// `expr`, moved out of its place.
 fn taken(expr: &mut Expr) -> Expr {
-    std::mem::replace(expr, Expr::Const(0))
+    std::mem::replace(expr, Expr::number(0))
 }
 
 /// An operation on simplified arguments: its result where they are constants,
@@ -571,12 +558,12 @@ fn applied(expr: Expr) -> Expr {
     let values: Option<Vec<u64>> = args
         .iter()
         .map(|arg| match arg {
-            Expr::Const(value) => Some(*value),
+            Expr::Const(value, _) => Some(*value),
             _ => None,
         })
         .collect();
     match values.and_then(|values| vlk_ir::ir::semantics::fold(*op, &values)) {
-        Some(value) => Expr::constant(value),
+        Some(value) => Expr::number(value),
         None => counted_bits(&applied)
             .or_else(|| converted_word(&applied))
             .or_else(|| rounded_back(&applied))
@@ -596,6 +583,7 @@ fn reassembled(expr: &Expr) -> Option<Expr> {
                 op: BinOp::Or,
                 lhs,
                 rhs,
+                ..
             } => work.extend([lhs.as_ref(), rhs.as_ref()]),
             other => terms.push(other),
         }
@@ -617,8 +605,9 @@ fn reassembled(expr: &Expr) -> Option<Expr> {
                 op: BinOp::And,
                 lhs,
                 rhs,
+                ..
             } => {
-                let Expr::Const(mask) = rhs.as_ref() else {
+                let Expr::Const(mask, _) = rhs.as_ref() else {
                     return None;
                 };
                 let Some((low, ones)) = run(*mask) else {
@@ -630,24 +619,27 @@ fn reassembled(expr: &Expr) -> Option<Expr> {
                 op: BinOp::Shl,
                 lhs,
                 rhs,
+                ..
             } => {
                 let (
-                    Expr::Const(up),
+                    Expr::Const(up, _),
                     Expr::Bin {
                         op: BinOp::And,
                         lhs: inner,
                         rhs: mask,
+                        ..
                     },
                 ) = (rhs.as_ref(), lhs.as_ref())
                 else {
                     return None;
                 };
                 let (
-                    Expr::Const(mask),
+                    Expr::Const(mask, _),
                     Expr::Bin {
                         op: BinOp::Shr,
                         lhs: source,
                         rhs: down,
+                        ..
                     },
                 ) = (mask.as_ref(), inner.as_ref())
                 else {
@@ -656,13 +648,15 @@ fn reassembled(expr: &Expr) -> Option<Expr> {
                 let Some((0, ones)) = run(*mask) else {
                     return None;
                 };
-                (matches!(down.as_ref(), Expr::Const(down) if down == up) && *up < 64).then(|| {
-                    (
-                        source.as_ref().clone(),
-                        *up as u32,
-                        ones.min(64 - *up as u32),
-                    )
-                })
+                (matches!(down.as_ref(), Expr::Const(down, _) if down == up) && *up < 64).then(
+                    || {
+                        (
+                            source.as_ref().clone(),
+                            *up as u32,
+                            ones.min(64 - *up as u32),
+                        )
+                    },
+                )
             }
             _ => None,
         }
@@ -690,7 +684,7 @@ fn reassembled(expr: &Expr) -> Option<Expr> {
     Some(if covered >= 64 {
         source
     } else {
-        Expr::bin(BinOp::And, source, Expr::constant((1 << covered) - 1))
+        Expr::bin(BinOp::And, source, Expr::number((1 << covered) - 1))
     })
 }
 
@@ -711,7 +705,7 @@ fn counted_bits(expr: &Expr) -> Option<Expr> {
     let mut counts = Vec::new();
     for half in args {
         match half {
-            Expr::Const(0) => {}
+            Expr::Const(0, _) => {}
             Expr::Apply {
                 op: Operation::Lanes(LaneOp::PopCount, 8),
                 args,
@@ -773,13 +767,14 @@ fn converted_word(expr: &Expr) -> Option<Expr> {
             op: BinOp::Or,
             lhs: word,
             rhs: high,
+            ..
         },
-        Expr::Const(bias),
+        Expr::Const(bias, _),
     ] = args.as_slice()
     else {
         return None;
     };
-    if **high != Expr::Const(TWO_52) || !fits32(word) {
+    if **high != Expr::number(TWO_52) || !fits32(word) {
         return None;
     }
     let convert = |signed, value: &Expr| {
@@ -802,7 +797,8 @@ fn converted_word(expr: &Expr) -> Option<Expr> {
             op: BinOp::And,
             lhs,
             rhs,
-        } if **rhs == Expr::Const(0xffff_ffff) => lhs,
+            ..
+        } if **rhs == Expr::number(0xffff_ffff) => lhs,
         word => word,
     };
     match flipped {
@@ -810,11 +806,12 @@ fn converted_word(expr: &Expr) -> Option<Expr> {
             op: BinOp::Xor,
             lhs,
             rhs,
-        } if **rhs == Expr::Const(SIGN) => convert(true, lhs),
+            ..
+        } if **rhs == Expr::number(SIGN) => convert(true, lhs),
         // The bit was flipped where the word was set.
         word => convert(
             true,
-            &Expr::bin(BinOp::Xor, word.clone(), Expr::Const(SIGN)),
+            &Expr::bin(BinOp::Xor, word.clone(), Expr::number(SIGN)),
         ),
     }
 }
@@ -827,7 +824,8 @@ fn low32(expr: &Expr) -> &Expr {
             op: BinOp::And,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) && fits32(lhs) => lhs,
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) && fits32(lhs) => lhs,
         other => other,
     }
 }
@@ -838,14 +836,15 @@ fn fits32(expr: &Expr) -> bool {
 
 /// What gives the low 32 bits of `expr`, under masks to them and extensions
 /// from them.
-fn low_word(mut expr: &Expr) -> &Expr {
+fn word_source(mut expr: &Expr) -> &Expr {
     loop {
         expr = match expr {
             Expr::Bin {
                 op: BinOp::And,
                 lhs,
                 rhs,
-            } if **rhs == Expr::Const(WORD) => lhs,
+                ..
+            } if **rhs == Expr::number(WORD) => lhs,
             Expr::SignExtend { value, width: 4.. } => value,
             _ => return expr,
         }
@@ -855,7 +854,7 @@ fn low_word(mut expr: &Expr) -> &Expr {
 /// Whether `a` and `b` have the same low 32 bits, as a register and its low
 /// half do.
 fn same_word(a: &Expr, b: &Expr) -> bool {
-    match (low_word(a), low_word(b)) {
+    match (word_source(a), word_source(b)) {
         (
             Expr::Reg {
                 index: a,
@@ -874,21 +873,20 @@ fn same_word(a: &Expr, b: &Expr) -> bool {
 /// the low 32 bits count, `word`, through masks to them and extensions.
 fn multiple(expr: &Expr, word: bool) -> (&Expr, u64) {
     if word {
-        let low = low_word(expr);
+        let low = word_source(expr);
         if !std::ptr::eq(low, expr) {
             return multiple(low, word);
         }
     } else if !std::ptr::eq(low32(expr), expr) {
         return multiple(low32(expr), word);
     }
-    let Expr::Bin { op, lhs, rhs } = expr else {
+    let Expr::Bin { op, lhs, rhs, .. } = expr else {
         return (expr, 1);
     };
     let (value, factor) = match (op, lhs.as_ref(), rhs.as_ref()) {
-        (BinOp::Mul, value, Expr::Const(factor)) | (BinOp::Mul, Expr::Const(factor), value) => {
-            (value, *factor)
-        }
-        (BinOp::Shl, value, Expr::Const(amount)) => (value, 1u64 << (amount & 63)),
+        (BinOp::Mul, value, Expr::Const(factor, _))
+        | (BinOp::Mul, Expr::Const(factor, _), value) => (value, *factor),
+        (BinOp::Shl, value, Expr::Const(amount, _)) => (value, 1u64 << (amount & 63)),
         _ => return (expr, 1),
     };
     let (term, scale) = multiple(value, word);
@@ -901,11 +899,12 @@ fn shifted_back(expr: &Expr) -> Option<Expr> {
         op: BinOp::Shr,
         lhs,
         rhs,
+        ..
     } = expr
     else {
         return None;
     };
-    let Expr::Const(amount @ 0..64) = **rhs else {
+    let Expr::Const(amount @ 0..64, _) = **rhs else {
         return None;
     };
     let (term, scale) = multiple(lhs, false);
@@ -914,7 +913,7 @@ fn shifted_back(expr: &Expr) -> Option<Expr> {
     }
     crate::ssa::ranges::of(term).hi.checked_mul(scale)?;
     let left = amount.checked_sub(u64::from(scale.trailing_zeros()))?;
-    Some(Expr::bin(BinOp::Shr, term.clone(), Expr::Const(left)))
+    Some(Expr::bin(BinOp::Shr, term.clone(), Expr::number(left)))
 }
 
 /// The sum or difference of two multiples of one term as its multiple.
@@ -933,13 +932,12 @@ fn combined(op: BinOp, lhs: &Expr, rhs: &Expr, word: bool) -> Option<Expr> {
     if scale == 0 && vlk_ir::ir::visit::faults(term) {
         return None;
     }
-    Some(Expr::bin(BinOp::Mul, term.clone(), Expr::Const(scale)))
+    Some(Expr::bin(BinOp::Mul, term.clone(), Expr::number(scale)))
 }
 
 /// `x - (x / d) * d` as `x % d`. The product and the difference wrap alike in a division
 /// of 64 bits or, where only the low 32 bits count, `word`, of 32 or more, and so does the
-/// quotient of the least value by minus one, which leaves zero. An unsigned product is no
-/// more than `x`, so nothing wraps in a division of any width that holds `x`.
+/// quotient of the least value by minus one, which leaves zero.
 fn whole_remainder(op: BinOp, lhs: &Expr, rhs: &Expr, word: bool) -> Option<Expr> {
     let same = |a: &Expr, b: &Expr| {
         if word {
@@ -956,29 +954,26 @@ fn whole_remainder(op: BinOp, lhs: &Expr, rhs: &Expr, word: bool) -> Option<Expr
     };
     let counted = if word { WORD } else { u64::MAX };
     // The quotient, and whether the product is with its divisor.
-    let product = match if word { low_word(rhs) } else { low32(rhs) } {
+    let product = match if word { word_source(rhs) } else { low32(rhs) } {
         Expr::Bin {
             op: BinOp::Mul,
             lhs: a,
             rhs: b,
+            ..
         } if op == BinOp::Sub => [(a, b), (b, a)].into_iter().find_map(|(quotient, by)| {
-            let (_, _, divisor) = division(quotient)?;
+            let (.., divisor) = division(quotient)?;
             same(divisor, by).then_some(quotient.as_ref())
         }),
         _ => None,
     };
     let quotient = product.or_else(|| {
-        let (_, _, divisor) = division(quotient)?;
-        matches!(divisor, Expr::Const(by) if (by ^ scale) & counted == 0).then_some(quotient)
+        let (.., divisor) = division(quotient)?;
+        matches!(divisor, Expr::Const(by, _) if (by ^ scale) & counted == 0).then_some(quotient)
     })?;
-    let (signed, dividend, divisor) = division(quotient)?;
-    let width = vlk_ir::ir::semantics::operand_width(dividend, divisor);
-    let held =
-        |value: &Expr| crate::ssa::ranges::of(value).hi <= vlk_ir::ir::semantics::mask(width);
-    let wraps_alike = width >= if word { 32 } else { 64 };
+    let (signed, width, dividend, divisor) = division(quotient)?;
     // Each read of memory stays, as it may be volatile.
-    if !(wraps_alike || (!signed && held(lhs) && held(divisor)))
-        || matches!(divisor, Expr::Const(by) if by & counted == 0)
+    if width < if word { 32 } else { 64 }
+        || matches!(divisor, Expr::Const(by, _) if by & counted == 0)
         || !same(dividend, lhs)
         || vlk_ir::ir::visit::reads_memory(lhs)
         || vlk_ir::ir::visit::reads_memory(divisor)
@@ -986,17 +981,23 @@ fn whole_remainder(op: BinOp, lhs: &Expr, rhs: &Expr, word: bool) -> Option<Expr
         return None;
     }
     let remainder = if signed { BinOp::ModS } else { BinOp::ModU };
-    Some(Expr::bin(remainder, dividend.clone(), divisor.clone()))
+    Some(Expr::op(
+        remainder,
+        width,
+        dividend.clone(),
+        divisor.clone(),
+    ))
 }
 
-/// Whether the division `expr` is signed, its dividend and its divisor.
-fn division(expr: &Expr) -> Option<(bool, &Expr, &Expr)> {
+/// Whether the division `expr` is signed, its width, its dividend and its divisor.
+fn division(expr: &Expr) -> Option<(bool, u8, &Expr, &Expr)> {
     match expr {
         Expr::Bin {
             op: op @ (BinOp::DivS | BinOp::DivU),
+            width,
             lhs,
             rhs,
-        } => Some((*op == BinOp::DivS, lhs, rhs)),
+        } => Some((*op == BinOp::DivS, *width, lhs, rhs)),
         _ => None,
     }
 }
@@ -1004,31 +1005,32 @@ fn division(expr: &Expr) -> Option<(bool, &Expr, &Expr)> {
 /// Whether `expr` is zero whatever its registers hold: `x & ~x`, or the lowest bit of
 /// `x * (x + odd)`, whose factors are not both odd.
 fn cancels(expr: &Expr) -> bool {
-    let Expr::Bin { op, lhs, rhs } = expr else {
+    let Expr::Bin { op, lhs, rhs, .. } = expr else {
         return false;
     };
     let gone =
         |value: &Expr| !vlk_ir::ir::visit::reads_memory(value) && !vlk_ir::ir::visit::faults(value);
     let complement = |a: &Expr, b: &Expr| {
-        matches!(b, Expr::Bin { op: BinOp::Xor, lhs, rhs }
+        matches!(b, Expr::Bin { op: BinOp::Xor, lhs, rhs, .. }
             if lhs.as_ref() == a
-                && matches!(rhs.as_ref(), Expr::Const(mask)
+                && matches!(rhs.as_ref(), Expr::Const(mask, _)
                     if mask & mask.wrapping_add(1) == 0
                         && crate::ssa::ranges::of(a).hi <= *mask))
     };
     let odd_apart = |a: &Expr, b: &Expr| {
-        matches!(b, Expr::Bin { op: BinOp::Add | BinOp::Sub, lhs, rhs }
-            if lhs.as_ref() == a && matches!(rhs.as_ref(), Expr::Const(odd) if odd & 1 != 0))
+        matches!(b, Expr::Bin { op: BinOp::Add | BinOp::Sub, lhs, rhs, .. }
+            if lhs.as_ref() == a && matches!(rhs.as_ref(), Expr::Const(odd, _) if odd & 1 != 0))
     };
     let lowest_bit = matches!(
         (op, rhs.as_ref()),
-        (BinOp::And, Expr::Const(1)) | (BinOp::ModU, Expr::Const(2))
+        (BinOp::And, Expr::Const(1, _)) | (BinOp::ModU, Expr::Const(2, _))
     );
     match lhs.as_ref() {
         Expr::Bin {
             op: BinOp::Mul,
             lhs: a,
             rhs: b,
+            ..
         } if lowest_bit => (odd_apart(a, b) || odd_apart(b, a)) && gone(lhs),
         _ => *op == BinOp::And && (complement(lhs, rhs) || complement(rhs, lhs)) && gone(lhs),
     }
@@ -1040,8 +1042,10 @@ fn cancels(expr: &Expr) -> bool {
 fn combined_words(expr: &Expr) -> Option<Expr> {
     let Expr::Bin {
         op: op @ (BinOp::Add | BinOp::Sub),
+        width,
         lhs,
         rhs,
+        ..
     } = expr
     else {
         return None;
@@ -1055,8 +1059,9 @@ fn combined_words(expr: &Expr) -> Option<Expr> {
     if left.is_none() && right.is_none() {
         return None;
     }
-    Some(Expr::bin(
+    Some(Expr::op(
         *op,
+        *width,
         left.unwrap_or_else(|| lhs.as_ref().clone()),
         right.unwrap_or_else(|| rhs.as_ref().clone()),
     ))
@@ -1068,7 +1073,7 @@ fn combined_words(expr: &Expr) -> Option<Expr> {
 /// them, are the value. A mask that clears its low bits leaves those bits
 /// known: zero.
 fn on_undefined(expr: &Expr) -> Option<Expr> {
-    let Expr::Bin { op, lhs, rhs } = expr else {
+    let Expr::Bin { op, lhs, rhs, .. } = expr else {
         return None;
     };
     let undefined = |expr: &Expr| {
@@ -1082,8 +1087,10 @@ fn on_undefined(expr: &Expr) -> Option<Expr> {
     };
     match op {
         BinOp::And if undefined(lhs) || undefined(rhs) => match (lhs.as_ref(), rhs.as_ref()) {
-            (Expr::Const(mask), _) | (_, Expr::Const(mask)) if mask & mask.wrapping_add(1) != 0 => {
-                Some(Expr::Const(0))
+            (Expr::Const(mask, _), _) | (_, Expr::Const(mask, _))
+                if mask & mask.wrapping_add(1) != 0 =>
+            {
+                Some(Expr::number(0))
             }
             _ => Some(Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new())),
         },
@@ -1095,15 +1102,15 @@ fn on_undefined(expr: &Expr) -> Option<Expr> {
 }
 
 pub fn algebraic(expr: Expr) -> Expr {
-    let Expr::Bin { op, lhs, rhs } = &expr else {
+    let Expr::Bin { op, lhs, rhs, .. } = &expr else {
         return expr;
     };
     let whole = match op {
         BinOp::Add | BinOp::Sub => {
             combined(*op, lhs, rhs, false).or_else(|| whole_remainder(*op, lhs, rhs, false))
         }
-        BinOp::And if **rhs == Expr::Const(WORD) => {
-            combined_words(lhs).map(|sum| algebraic(Expr::bin(BinOp::And, sum, Expr::Const(WORD))))
+        BinOp::And if **rhs == Expr::number(WORD) => {
+            combined_words(lhs).map(|sum| algebraic(Expr::bin(BinOp::And, sum, Expr::number(WORD))))
         }
         BinOp::Mul | BinOp::Shl => scaled(&expr),
         BinOp::Shr => shifted_back(&expr),
@@ -1113,7 +1120,7 @@ pub fn algebraic(expr: Expr) -> Expr {
         return whole;
     }
     if cancels(&expr) {
-        return Expr::Const(0);
+        return Expr::number(0);
     }
     on_undefined(&expr)
         .or_else(|| match op {
@@ -1126,10 +1133,10 @@ pub fn algebraic(expr: Expr) -> Expr {
                     .filter(same_width)
                     .or_else(|| own_bits(lhs, rhs))
             }
-            BinOp::Add | BinOp::Sub if **rhs == Expr::Const(0) => Some(lhs.as_ref().clone()),
-            BinOp::Sub if **lhs == Expr::Const(0) => negated_twice(rhs),
+            BinOp::Add | BinOp::Sub if **rhs == Expr::number(0) => Some(lhs.as_ref().clone()),
+            BinOp::Sub if **lhs == Expr::number(0) => negated_twice(rhs),
             BinOp::Sub => distance(lhs, rhs),
-            BinOp::And if let Expr::Const(mask) = **rhs => masked(lhs, mask),
+            BinOp::And if let Expr::Const(mask, _) = **rhs => masked(lhs, mask),
             _ => None,
         })
         .unwrap_or(expr)
@@ -1141,7 +1148,7 @@ fn scaled(expr: &Expr) -> Option<Expr> {
         return None;
     };
     (multiple(lhs, false).1 != 1 && !std::ptr::eq(term, expr))
-        .then(|| Expr::bin(BinOp::Mul, term.clone(), Expr::Const(scale)))
+        .then(|| Expr::bin(BinOp::Mul, term.clone(), Expr::number(scale)))
 }
 
 /// `0 - (0 - x)`, left behind by the absolute-value and negate shapes.
@@ -1151,16 +1158,21 @@ fn negated_twice(rhs: &Expr) -> Option<Expr> {
             op: BinOp::Sub,
             lhs,
             rhs,
-        } if **lhs == Expr::Const(0) => Some(rhs.as_ref().clone()),
+            ..
+        } if **lhs == Expr::number(0) => Some(rhs.as_ref().clone()),
         _ => None,
     }
 }
 
-/// The distance between two places counted from one.
+/// The distance between two places counted from one. A negative one of narrow places has
+/// its sign elsewhere than a number has.
 fn distance(lhs: &Expr, rhs: &Expr) -> Option<Expr> {
     let ((base, start), (other, end)) = (split_offset(lhs), split_offset(rhs));
-    (base == other && !vlk_ir::ir::visit::reads_memory(base))
-        .then(|| Expr::Const(start.wrapping_sub(end) as u64))
+    let by = start.wrapping_sub(end);
+    (base == other
+        && !vlk_ir::ir::visit::reads_memory(base)
+        && (by >= 0 || vlk_ir::ir::semantics::width(base) == 64))
+        .then_some(Expr::number(by as u64))
 }
 
 /// `x | ((x >> k) & m) << k` sets only bits of `x` that `x` sets: `x`.
@@ -1169,17 +1181,20 @@ fn own_bits(lhs: &Expr, rhs: &Expr) -> Option<Expr> {
         op: BinOp::Shl,
         lhs: masked,
         rhs: back,
+        ..
     } = rhs
         && let Expr::Bin {
             op: BinOp::And,
             lhs: shifted,
             rhs: mask,
+            ..
         } = masked.as_ref()
-        && matches!(mask.as_ref(), Expr::Const(_))
+        && matches!(mask.as_ref(), Expr::Const(..))
         && let Expr::Bin {
             op: BinOp::Shr,
             lhs: value,
             rhs: out,
+            ..
         } = shifted.as_ref()
         && out == back
         && **value == *lhs
@@ -1191,7 +1206,7 @@ fn own_bits(lhs: &Expr, rhs: &Expr) -> Option<Expr> {
 
 /// `value & mask` without what the mask makes no difference to.
 fn masked(value: &Expr, mask: u64) -> Option<Expr> {
-    let and = |value, mask| Some(Expr::bin(BinOp::And, value, Expr::Const(mask)));
+    let and = |value, mask| Some(Expr::bin(BinOp::And, value, Expr::number(mask)));
     // `((r & keep) | v) & mask` with `keep & mask == 0` is `v & mask`: the
     // kept bits of a partial register write fall outside the mask.
     if matches!(value, Expr::Bin { op: BinOp::Or, .. }) {
@@ -1213,7 +1228,8 @@ fn masked(value: &Expr, mask: u64) -> Option<Expr> {
             op: BinOp::And,
             lhs: inner,
             rhs: inner_mask,
-        } if let Expr::Const(inner_mask) = **inner_mask => {
+            ..
+        } if let Expr::Const(inner_mask, _) = **inner_mask => {
             and(inner.as_ref().clone(), mask & inner_mask)
         }
         // The low 32 bits of a sum, difference, product or bitwise operation
@@ -1222,6 +1238,7 @@ fn masked(value: &Expr, mask: u64) -> Option<Expr> {
             op: op @ (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor),
             lhs,
             rhs,
+            ..
         } if mask == WORD => and(Expr::bin(*op, without_word(lhs), without_word(rhs)), WORD),
         _ => None,
     }
@@ -1235,7 +1252,8 @@ fn without_word(operand: &Expr) -> Expr {
             op: BinOp::And,
             lhs,
             rhs,
-        } if **rhs == Expr::Const(WORD) && !matches!(lhs.as_ref(), Expr::Reg { .. }) => {
+            ..
+        } if **rhs == Expr::number(WORD) && !matches!(lhs.as_ref(), Expr::Reg { .. }) => {
             lhs.as_ref().clone()
         }
         other => other.clone(),
@@ -1246,64 +1264,86 @@ fn without_word(operand: &Expr) -> Expr {
 /// displacement (`(sp - 0x20) + 8` becomes `sp - 0x18`), and subtracting a
 /// negative constant adds its magnitude.
 fn fold_offsets(expr: Expr) -> Expr {
-    let Expr::Bin { op, lhs, rhs } = expr else {
+    let Expr::Bin {
+        op,
+        width,
+        lhs,
+        rhs,
+        ..
+    } = expr
+    else {
         return expr;
     };
-    let Expr::Const(delta) = rhs.as_ref() else {
-        return Expr::Bin { op, lhs, rhs };
+    let Expr::Const(delta, _) = rhs.as_ref() else {
+        return Expr::op(op, width, *lhs, *rhs);
     };
     if op == BinOp::Sub && (*delta as i64) < 0 && *delta != i64::MIN as u64 {
         return fold_offsets(Expr::bin(
             BinOp::Add,
             *lhs,
-            Expr::constant(delta.wrapping_neg()),
+            Expr::number(delta.wrapping_neg()),
         ));
     }
     let Expr::Bin {
         op: inner_op,
         lhs: base,
         rhs: inner,
+        ..
     } = lhs.as_ref()
     else {
-        return Expr::Bin { op, lhs, rhs };
+        return Expr::op(op, width, *lhs, *rhs);
     };
-    let Expr::Const(offset) = inner.as_ref() else {
-        return Expr::Bin { op, lhs, rhs };
+    let Expr::Const(offset, _) = inner.as_ref() else {
+        return Expr::op(op, width, *lhs, *rhs);
     };
     // Two flips are one of the bits in which they differ.
     if op == BinOp::Xor && *inner_op == BinOp::Xor {
-        return Expr::bin(op, base.as_ref().clone(), Expr::constant(offset ^ delta));
+        return Expr::op(
+            op,
+            width,
+            base.as_ref().clone(),
+            Expr::number(offset ^ delta),
+        );
     }
     let outer = match op {
         BinOp::Add => *delta,
         BinOp::Sub => delta.wrapping_neg(),
-        _ => return Expr::Bin { op, lhs, rhs },
+        _ => return Expr::op(op, width, *lhs, *rhs),
     };
     let total = match inner_op {
         BinOp::Add => offset.wrapping_add(outer),
         BinOp::Sub => outer.wrapping_sub(*offset),
-        _ => return Expr::Bin { op, lhs, rhs },
+        _ => return Expr::op(op, width, *lhs, *rhs),
     };
-    Expr::bin(BinOp::Add, base.as_ref().clone(), Expr::constant(total))
+    Expr::bin(BinOp::Add, base.as_ref().clone(), Expr::number(total))
 }
 
 /// The alternative of a select comparing `lhs` with `rhs` by `cond` that it
 /// takes when the comparison is `holds`, with any select there making the
 /// same comparison, or its inverse, replaced by the alternative it then takes.
-fn decided_alternative(cond: Cond, lhs: &Expr, rhs: &Expr, alternative: Expr, holds: bool) -> Expr {
+fn decided_alternative(
+    cond: Cond,
+    width: u8,
+    lhs: &Expr,
+    rhs: &Expr,
+    alternative: Expr,
+    holds: bool,
+) -> Expr {
     match alternative {
         Expr::Select {
             cond: inner,
+            width: inner_width,
             lhs: inner_lhs,
             rhs: inner_rhs,
             then,
             els,
-        } if *inner_lhs == *lhs
+        } if inner_width == width
+            && *inner_lhs == *lhs
             && *inner_rhs == *rhs
             && (inner == cond || inner == cond.invert()) =>
         {
             let taken = if holds == (inner == cond) { then } else { els };
-            decided_alternative(cond, lhs, rhs, *taken, holds)
+            decided_alternative(cond, width, lhs, rhs, *taken, holds)
         }
         other => other,
     }
@@ -1313,20 +1353,21 @@ fn decided_alternative(cond: Cond, lhs: &Expr, rhs: &Expr, alternative: Expr, ho
 /// flags of a shift do, as a test of those bits before the shift: at width
 /// `w`, `(x << n) < 0` reads bit `w - 1 - n` of `x`, `(x << n & m) == 0` the
 /// bits `m >> n`, and `(x >> n & 1 << k) == 0` the bit `n + k`. Returns the
-/// condition and the masked `x` it compares with zero.
-fn shifted_bits_test(cond: Cond, lhs: &Expr, rhs: &Expr) -> Option<(Cond, Expr)> {
-    use vlk_ir::ir::semantics::{mask, operand_width};
-    if *rhs != Expr::Const(0) {
+/// condition, the width it compares at, which holds that bit, and the masked `x`.
+fn shifted_bits_test(cond: Cond, width: u8, lhs: &Expr, rhs: &Expr) -> Option<(Cond, u8, Expr)> {
+    use vlk_ir::ir::semantics::mask;
+    if *rhs != Expr::number(0) {
         return None;
     }
-    let bits = operand_width(lhs, rhs);
+    let bits = u32::from(width);
     let (shifted, kept) = match lhs {
         Expr::Bin {
             op: BinOp::And,
             lhs: shifted,
             rhs: kept,
+            ..
         } => match kept.as_ref() {
-            Expr::Const(kept) => (shifted.as_ref(), kept & mask(bits)),
+            Expr::Const(kept, _) => (shifted.as_ref(), kept & mask(bits)),
             _ => return None,
         },
         _ => (lhs, mask(bits)),
@@ -1335,11 +1376,12 @@ fn shifted_bits_test(cond: Cond, lhs: &Expr, rhs: &Expr) -> Option<(Cond, Expr)>
         op: op @ (BinOp::Shl | BinOp::Shr),
         lhs: value,
         rhs: count,
+        ..
     } = shifted
     else {
         return None;
     };
-    let Expr::Const(count @ 1..64) = **count else {
+    let Expr::Const(count @ 1..64, _) = **count else {
         return None;
     };
     let sign = 1 << (bits - 1);
@@ -1353,16 +1395,16 @@ fn shifted_bits_test(cond: Cond, lhs: &Expr, rhs: &Expr) -> Option<(Cond, Expr)>
         }
         _ => return None,
     };
-    let masked = Expr::bin(
-        BinOp::And,
-        narrow_read(value, bits, tested),
-        Expr::constant(tested),
-    );
-    // The comparison must read every tested bit.
-    if tested == 0 || tested & !mask(operand_width(&masked, rhs)) != 0 {
+    if tested == 0 {
         return None;
     }
-    Some((if set { Cond::Ne } else { Cond::Eq }, masked))
+    let width = if tested & !mask(bits) == 0 { width } else { 64 };
+    let masked = Expr::bin(
+        BinOp::And,
+        narrow_read(value, u32::from(width), tested),
+        Expr::number(tested),
+    );
+    Some((if set { Cond::Ne } else { Cond::Eq }, width, masked))
 }
 
 /// `value` where only the bits `tested` of it are read, at no more than the
@@ -1381,29 +1423,6 @@ fn narrow_read(value: &Expr, bits: u32, tested: u64) -> Expr {
         }
         value => value,
     }
-}
-
-/// Sign-extends the constant `constant` compares `value` with from `bits`
-/// to 64 bits, when `value` is a value of fewer bits read with its sign
-/// extended, which compares the same at either width; false otherwise.
-fn widen_compared_constant(value: &Expr, constant: &mut Expr, bits: u32) -> bool {
-    let narrow = match value {
-        Expr::Load {
-            width,
-            signed: true,
-            ..
-        }
-        | Expr::SignExtend { width, .. } => u32::from(*width) * 8,
-        _ => return false,
-    };
-    let Expr::Const(constant_value) = constant else {
-        return false;
-    };
-    if narrow >= bits || *constant_value & vlk_ir::ir::semantics::mask(bits) != *constant_value {
-        return false;
-    }
-    *constant_value = vlk_ir::ir::semantics::sign_extend(*constant_value, bits) as u64;
-    true
 }
 
 #[cfg(test)]
@@ -1439,8 +1458,8 @@ mod select_tests {
         ] {
             for (lhs, rhs, constants, a, b, bits) in [
                 (
-                    Expr::Const(1),
-                    Expr::Const(2),
+                    Expr::number(1),
+                    Expr::number(2),
                     FxHashMap::default(),
                     1,
                     2,
@@ -1448,7 +1467,7 @@ mod select_tests {
                 ),
                 (
                     Expr::reg(0, 8),
-                    Expr::Const(255),
+                    Expr::number(255),
                     FxHashMap::from_iter([(0, 127)]),
                     127,
                     255,
@@ -1463,44 +1482,34 @@ mod select_tests {
                     32,
                 ),
             ] {
-                let value = Expr::Select {
-                    cond,
-                    lhs: Box::new(lhs),
-                    rhs: Box::new(rhs),
-                    then: Box::new(Expr::Const(11)),
-                    els: Box::new(Expr::Const(22)),
-                };
+                let value = Expr::choice(cond, lhs, rhs, Expr::number(11), Expr::number(22));
                 let expected = if vlk_ir::ir::semantics::holds(cond, a, b, bits) {
                     11
                 } else {
                     22
                 };
-                assert_eq!(simplified(value, &constants), Expr::Const(expected));
+                assert_eq!(simplified(value, &constants), Expr::number(expected));
             }
         }
     }
 
     #[test]
     fn a_select_decides_selects_on_the_same_comparison_in_its_alternatives() {
-        let select = |cond, then, els| Expr::Select {
-            cond,
-            lhs: Box::new(Expr::reg(0, 32)),
-            rhs: Box::new(Expr::reg(1, 32)),
-            then: Box::new(then),
-            els: Box::new(els),
-        };
+        let select =
+            |cond, then, els| Expr::choice(cond, Expr::reg(0, 32), Expr::reg(1, 32), then, els);
         let constants = FxHashMap::default();
         for cond in [Cond::Eq, Cond::Lt, Cond::Hi] {
             for inner in [cond, cond.invert()] {
-                let taken = |holds: bool| Expr::Const(if holds == (inner == cond) { 1 } else { 2 });
-                let nested = || select(inner, Expr::Const(1), Expr::Const(2));
+                let taken =
+                    |holds: bool| Expr::number(if holds == (inner == cond) { 1 } else { 2 });
+                let nested = || select(inner, Expr::number(1), Expr::number(2));
                 assert_eq!(
-                    simplified(select(cond, Expr::Const(0), nested()), &constants),
-                    select(cond, Expr::Const(0), taken(false))
+                    simplified(select(cond, Expr::number(0), nested()), &constants),
+                    select(cond, Expr::number(0), taken(false))
                 );
                 assert_eq!(
-                    simplified(select(cond, nested(), Expr::Const(0)), &constants),
-                    select(cond, taken(true), Expr::Const(0))
+                    simplified(select(cond, nested(), Expr::number(0)), &constants),
+                    select(cond, taken(true), Expr::number(0))
                 );
             }
         }

@@ -13,6 +13,45 @@ pub(super) const PACGA_DEFINITION: &str = "#ifndef VLK_PACGA\n#define VLK_PACGA\
 /// a function the environment provides.
 pub(super) const EXCEPTION_RETURN_DEFINITION: &str = "#ifndef VLK_EXCEPTION_RETURN\n#define VLK_EXCEPTION_RETURN\n#if defined(__aarch64__)\nstatic inline __attribute__((noreturn)) void vlk_exception_return(void) {\n    __asm__ volatile (\"eret\");\n    __builtin_unreachable();\n}\n#else\n__attribute__((noreturn)) void vlk_exception_return(void);\n#endif\n#endif\n\n";
 
+fn slots(lanes: u8, bits: u8) -> usize {
+    (usize::from(lanes) * usize::from(bits)).div_ceil(64)
+}
+
+fn lanes_name(load: bool, lanes: u8, bits: u8) -> String {
+    let access = if load { "load" } else { "store" };
+    format!("vlk_{access}_lanes_{lanes}x{bits}")
+}
+
+/// The definition of the function a masked load or store calls.
+pub(super) fn lanes_definition(instruction: &MachineInstruction) -> Option<(String, String)> {
+    let (load, lanes, bits) = match *instruction {
+        MachineInstruction::LoadLanes { lanes, bits } => (true, lanes, bits),
+        MachineInstruction::StoreLanes { lanes, bits } => (false, lanes, bits),
+        _ => return None,
+    };
+    let name = lanes_name(load, lanes, bits);
+    let (slots, per_slot, bytes) = (slots(lanes, bits), 64 / bits, bits / 8);
+    let each = format!(
+        "    for (unsigned i = 0; i < {lanes}; ++i) {{\n        uint{bits}_t lane;\n        if (!((mask >> i) & 1)) continue;\n"
+    );
+    let body = if load {
+        format!(
+            "static inline void {name}(uint64_t *slots, const void *address, uint64_t mask) {{\n    for (unsigned i = 0; i < {slots}; ++i) slots[i] = 0;\n{each}        __builtin_memcpy(&lane, (const char *)address + i * {bytes}, {bytes});\n        slots[i / {per_slot}] |= (uint64_t)lane << (i % {per_slot} * {bits});\n    }}\n}}\n"
+        )
+    } else {
+        let parameters: String = (0..slots)
+            .map(|slot| format!(", uint64_t s{slot}"))
+            .collect();
+        let values: Vec<String> = (0..slots).map(|slot| format!("s{slot}")).collect();
+        format!(
+            "static inline void {name}(void *address, uint64_t mask{parameters}) {{\n    const uint64_t slots[{slots}] = {{{}}};\n{each}        lane = (uint{bits}_t)(slots[i / {per_slot}] >> (i % {per_slot} * {bits}));\n        __builtin_memcpy((char *)address + i * {bytes}, &lane, {bytes});\n    }}\n}}\n",
+            values.join(", ")
+        )
+    };
+    let body = super::support::guarded(&name, &body);
+    Some((name, body))
+}
+
 fn expected_in_output(inputs: &[Expr], outputs: &[RegRef], width: u8, ctx: &Ctx<'_>) -> bool {
     let [result] = outputs else {
         return false;
@@ -45,7 +84,7 @@ pub(super) fn render(
     let word = |index| render_word(&inputs[index], ctx);
     let address = || match &inputs[0] {
         // Keep fixed memory addresses even when they name strings or functions.
-        Expr::Const(_) | Expr::Select { .. } => input(0),
+        Expr::Const(..) | Expr::Select { .. } => input(0),
         _ => super::expr::render_value_at(&inputs[0], ctx, 64, false),
     };
     let output = |index: usize| ctx.register(outputs[index].index, outputs[index].width);
@@ -250,6 +289,28 @@ pub(super) fn render(
         MachineInstruction::Atomic { .. } => {
             return render_atomic(instruction, inputs, outputs, ctx, &mut reserved);
         }
+        MachineInstruction::LoadLanes { lanes, bits } => {
+            let loaded = super::vacant_name("lanes", &mut reserved);
+            let outputs: String = (0..outputs.len())
+                .map(|slot| format!(" {} = {loaded}[{slot}];", output(slot)))
+                .collect();
+            format!(
+                "{{ uint64_t {loaded}[{}]; {}({loaded}, (const void *)({}), {});{outputs} }}",
+                slots(lanes, bits),
+                lanes_name(true, lanes, bits),
+                address(),
+                word(1)
+            )
+        }
+        MachineInstruction::StoreLanes { lanes, bits } => {
+            let values: Vec<String> = (1..inputs.len()).map(word).collect();
+            format!(
+                "{}((void *)({}), {});",
+                lanes_name(false, lanes, bits),
+                address(),
+                values.join(", ")
+            )
+        }
         MachineInstruction::Cpuid => {
             let a = super::vacant_name("a", &mut reserved);
             let b = super::vacant_name("b", &mut reserved);
@@ -333,6 +394,7 @@ pub(super) fn in_condition(
     }
     let super::Node::If {
         cond: cond @ (Cond::Eq | Cond::Ne),
+        width: compared,
         lhs,
         rhs,
         ..
@@ -349,7 +411,7 @@ pub(super) fn in_condition(
         return None;
     };
     // Moving the operation into the test must not reorder another load.
-    if !matches!(other, Expr::Const(_) | Expr::Reg { .. }) {
+    if !matches!(other, Expr::Const(..) | Expr::Reg { .. }) {
         return None;
     }
     let Some(declared) = ctx.declared.get(&result.index) else {
@@ -361,10 +423,10 @@ pub(super) fn in_condition(
     if *op == AtomicOp::CompareExchange {
         // Success compares the width-truncated expected value. Only a
         // fitting constant makes that identical to the original test.
-        let Some(Expr::Const(expected)) = inputs.get(2) else {
+        let Some(Expr::Const(expected, _)) = inputs.get(2) else {
             return None;
         };
-        if other != &Expr::Const(*expected)
+        if other != &Expr::number(*expected)
             || (*width < 8 && *expected >> (u32::from(*width) * 8) != 0)
             || (!expected_in_output(inputs, outputs, *width, ctx)
                 && !ctx.read_once.contains(&result.index))
@@ -394,7 +456,10 @@ pub(super) fn in_condition(
         return None;
     };
     let expression = &assignment.value.text;
-    let first = format!("if ({}) {{", super::condition(*cond, lhs, rhs, ctx));
+    let first = format!(
+        "if ({}) {{",
+        super::condition(*cond, *compared, lhs, rhs, ctx)
+    );
     let Some(at) = super::calls::only_word(&first, &name) else {
         return None;
     };

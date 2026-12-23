@@ -444,12 +444,12 @@ fn lane_value(lane: Scalar, bits: u8) -> Expr {
     let value = Expr::bin(
         BinOp::Shr,
         half(lane.register),
-        Expr::constant(u64::from(lane.index) * u64::from(bits)),
+        Expr::number(u64::from(lane.index) * u64::from(bits)),
     );
     if bits == 64 {
         value
     } else {
-        Expr::bin(BinOp::And, value, Expr::constant(ones(u64::from(bits))))
+        Expr::bin(BinOp::And, value, Expr::number(ones(u64::from(bits))))
     }
 }
 
@@ -501,17 +501,11 @@ fn write(lifter: &mut Lifter<'_>, writes: Vec<(u8, Expr)>) {
 }
 
 fn select(cond: Cond, lhs: Expr, rhs: Expr, then: Expr, els: Expr) -> Expr {
-    Expr::Select {
-        cond,
-        lhs: Box::new(lhs),
-        rhs: Box::new(rhs),
-        then: Box::new(then),
-        els: Box::new(els),
-    }
+    Expr::choice(cond, lhs, rhs, then, els)
 }
 
 fn and(value: Expr, mask: u64) -> Expr {
-    Expr::bin(BinOp::And, value, Expr::constant(mask))
+    Expr::bin(BinOp::And, value, Expr::number(mask))
 }
 
 fn single(op: Operation, args: Vec<Expr>) -> Expr {
@@ -523,7 +517,7 @@ fn flushed(value: Expr) -> Expr {
     select(
         Cond::Eq,
         and(value.clone(), 0x7f80_0000),
-        Expr::constant(0),
+        Expr::number(0),
         and(value.clone(), SIGN),
         value,
     )
@@ -537,8 +531,8 @@ fn quieted(value: Expr) -> Expr {
             Operation::FloatUnordered(Precision::Single),
             vec![value.clone(), value.clone()],
         ),
-        Expr::constant(0),
-        Expr::constant(DEFAULT_NAN),
+        Expr::number(0),
+        Expr::number(DEFAULT_NAN),
         value,
     )
 }
@@ -572,11 +566,8 @@ fn product_or_nan(a: Expr, b: Expr) -> Expr {
     select(
         Cond::Cc,
         and(exact.clone(), 0x7fff_ffff_ffff_ffff),
-        Expr::constant(smallest_normal),
-        and(
-            Expr::bin(BinOp::Shr, exact.clone(), Expr::constant(32)),
-            SIGN,
-        ),
+        Expr::number(smallest_normal),
+        and(Expr::bin(BinOp::Shr, exact.clone(), Expr::number(32)), SIGN),
         single(
             Operation::FloatConvert {
                 from: Precision::Double,
@@ -621,7 +612,7 @@ fn fused(a: Expr, b: Expr, addend: Expr) -> Expr {
         double(Operation::FloatSub, addend, from_addend),
     );
     let magnitude = and(sum.clone(), 0x7fff_ffff_ffff_ffff);
-    let smallest_normal = || Expr::constant(0x3810_0000_0000_0000);
+    let smallest_normal = || Expr::number(0x3810_0000_0000_0000);
     let below = select(
         Cond::Eq,
         magnitude.clone(),
@@ -629,14 +620,14 @@ fn fused(a: Expr, b: Expr, addend: Expr) -> Expr {
         double(
             Operation::FloatLess,
             double(Operation::FloatMul, sum, error),
-            Expr::constant(0),
+            Expr::number(0),
         ),
         double(Operation::FloatLess, magnitude, smallest_normal()),
     );
     quieted(select(
         Cond::Ne,
         below,
-        Expr::constant(0),
+        Expr::number(0),
         and(rounded.clone(), SIGN),
         rounded,
     ))
@@ -651,9 +642,9 @@ fn step(constant: f32, halved: bool, a: Expr, b: Expr) -> Expr {
         select(
             Cond::Eq,
             and(value.clone(), mask),
-            Expr::constant(equal),
-            Expr::constant(1),
-            Expr::constant(0),
+            Expr::number(equal),
+            Expr::number(1),
+            Expr::number(0),
         )
     };
     let infinite = |value: &Expr| test(value, 0x7fff_ffff, 0x7f80_0000);
@@ -663,7 +654,7 @@ fn step(constant: f32, halved: bool, a: Expr, b: Expr) -> Expr {
         Expr::bin(BinOp::And, infinite(&a), zero(&b)),
         Expr::bin(BinOp::And, zero(&a), infinite(&b)),
     );
-    let float = |value: f32| Expr::constant(u64::from(value.to_bits()));
+    let float = |value: f32| Expr::number(u64::from(value.to_bits()));
     let difference = single(
         Operation::FloatSub(Precision::Single),
         vec![float(constant), product_or_nan(a, b)],
@@ -682,14 +673,14 @@ fn step(constant: f32, halved: bool, a: Expr, b: Expr) -> Expr {
     select(
         Cond::Ne,
         invalid,
-        Expr::constant(0),
+        Expr::number(0),
         float(special),
         quieted(value),
     )
 }
 
 fn truth(value: Expr) -> Expr {
-    Expr::bin(BinOp::Mul, value, Expr::constant(0xffff_ffff))
+    Expr::bin(BinOp::Mul, value, Expr::number(0xffff_ffff))
 }
 
 /// The larger, or smaller, of two flushed singles; of two zeros the
@@ -709,7 +700,7 @@ fn extreme(a: Expr, b: Expr, max: bool) -> Expr {
     let ordered = select(
         Cond::Ne,
         single(Operation::FloatLess(Precision::Single), vec![low, high]),
-        Expr::constant(0),
+        Expr::number(0),
         b.clone(),
         a.clone(),
     );
@@ -719,12 +710,12 @@ fn extreme(a: Expr, b: Expr, max: bool) -> Expr {
             Operation::FloatUnordered(Precision::Single),
             vec![a.clone(), b.clone()],
         ),
-        Expr::constant(0),
-        Expr::constant(DEFAULT_NAN),
+        Expr::number(0),
+        Expr::number(DEFAULT_NAN),
         select(
             Cond::Eq,
             and(Expr::bin(BinOp::Or, a, b), 0x7fff_ffff),
-            Expr::constant(0),
+            Expr::number(0),
             zeros,
             ordered,
         ),
@@ -739,7 +730,7 @@ fn singles(args: &[Expr], f: impl Fn(Vec<Expr>) -> Expr) -> Expr {
             .iter()
             .map(|arg| {
                 if high {
-                    Expr::bin(BinOp::Shr, arg.clone(), Expr::constant(32))
+                    Expr::bin(BinOp::Shr, arg.clone(), Expr::number(32))
                 } else {
                     and(arg.clone(), 0xffff_ffff)
                 }
@@ -749,7 +740,7 @@ fn singles(args: &[Expr], f: impl Fn(Vec<Expr>) -> Expr) -> Expr {
     Expr::bin(
         BinOp::Or,
         lane(false),
-        Expr::bin(BinOp::Shl, lane(true), Expr::constant(32)),
+        Expr::bin(BinOp::Shl, lane(true), Expr::number(32)),
     )
 }
 
@@ -777,11 +768,9 @@ fn float_lanes(op: Float, a: Expr, b: Expr, accumulator: Expr) -> Expr {
             Float::Max => extreme(a, b, true),
             Float::Min => extreme(a, b, false),
             Float::FusedMultiplyAdd => fused(a, b, accumulator),
-            Float::FusedMultiplySubtract => fused(
-                Expr::bin(BinOp::Xor, a, Expr::constant(SIGN)),
-                b,
-                accumulator,
-            ),
+            Float::FusedMultiplySubtract => {
+                fused(Expr::bin(BinOp::Xor, a, Expr::number(SIGN)), b, accumulator)
+            }
             Float::ReciprocalStep => step(2.0, false, a, b),
             Float::ReciprocalSquareRootStep => step(3.0, true, a, b),
         }
@@ -838,7 +827,7 @@ pub(super) fn lanes(op: Op, bits: u8, a: Expr, b: Expr, accumulator: Expr) -> Ex
             LaneOp::Equal,
             bits,
             Expr::bin(BinOp::And, a, b),
-            Expr::constant(0),
+            Expr::number(0),
         )),
         Op::AbsoluteDifference { signed, accumulate } => {
             let difference = absolute_difference(bits, signed, a, b);
@@ -896,7 +885,7 @@ pub(super) fn lanes(op: Op, bits: u8, a: Expr, b: Expr, accumulator: Expr) -> Ex
 }
 
 fn unary(op: Unary, bits: u8, value: Expr, accumulator: Expr) -> Expr {
-    let zero = || Expr::constant(0);
+    let zero = || Expr::number(0);
     let compare = |compare: Compare, value: Expr| match compare {
         Compare::Greater => lanewise(LaneOp::GreaterSigned, bits, value, zero()),
         Compare::GreaterEqual => lanewise(LaneOp::GreaterEqualSigned, bits, value, zero()),
@@ -904,8 +893,7 @@ fn unary(op: Unary, bits: u8, value: Expr, accumulator: Expr) -> Expr {
         Compare::LessEqual => lanewise(LaneOp::GreaterEqualSigned, bits, zero(), value),
         Compare::Less => lanewise(LaneOp::GreaterSigned, bits, zero(), value),
     };
-    let power =
-        |fraction: u8| Expr::constant(u64::from((2f32).powi(i32::from(fraction)).to_bits()));
+    let power = |fraction: u8| Expr::number(u64::from((2f32).powi(i32::from(fraction)).to_bits()));
     match op {
         Unary::Reverse { region } => reverse_lanes(value, bits, region),
         Unary::PairwiseAdd { signed, accumulate } => {
@@ -948,7 +936,7 @@ fn unary(op: Unary, bits: u8, value: Expr, accumulator: Expr) -> Expr {
                 ),
                 zero(),
             ),
-            Expr::constant(replicated(1, bits)),
+            Expr::number(replicated(1, bits)),
         ),
         Unary::CountLeadingZeros => lanewise(LaneOp::CountLeadingZeros, bits, value, zero()),
         Unary::PopCount => lanewise(LaneOp::PopCount, bits, value, zero()),
@@ -982,7 +970,7 @@ fn unary(op: Unary, bits: u8, value: Expr, accumulator: Expr) -> Expr {
             }
         }),
         Unary::FloatAbsolute => and(value, replicated(0x7fff_ffff, 32)),
-        Unary::FloatNegate => Expr::bin(BinOp::Xor, value, Expr::constant(replicated(SIGN, 32))),
+        Unary::FloatNegate => Expr::bin(BinOp::Xor, value, Expr::number(replicated(SIGN, 32))),
         // Scaling by a power of two is exact for these.
         Unary::ToFloat { signed, fraction } => singles(&[value], |lane| {
             let converted = single(
@@ -1071,11 +1059,11 @@ fn shifted(op: Shift, bits: u8, amount: u8, value: Expr, accumulator: Expr) -> E
             let limit = match (lanes.signed, lanes.unsigned) {
                 (true, false) => Expr::bin(
                     BinOp::Xor,
-                    Expr::constant(replicated(ones(u64::from(bits) - 1), bits)),
+                    Expr::number(replicated(ones(u64::from(bits) - 1), bits)),
                     signs(bits, value),
                 ),
                 (true, true) => complement(signs(bits, value)),
-                (false, _) => Expr::constant(u64::MAX),
+                (false, _) => Expr::number(u64::MAX),
             };
             Expr::bin(
                 BinOp::Or,
@@ -1116,7 +1104,7 @@ fn left_within(bits: u8, amount: u8, value: Expr, lanes: Saturation) -> Option<E
         LaneOp::Equal,
         bits,
         lane_shift(LaneOp::ShiftRight, bits, value, u64::from(below)),
-        Expr::constant(0),
+        Expr::number(0),
     ))
 }
 
@@ -1160,7 +1148,7 @@ fn shift_lanes(bits: u8, value: Expr, count: Expr, signed: bool) -> Expr {
 /// The shifted lanes plus the last bit a right shift drops, as VRSHL and
 /// VQRSHL round.
 fn rounded(bits: u8, value: Expr, count: Expr, signed: bool, shifted: Expr) -> Expr {
-    let one = Expr::constant(replicated(1, bits));
+    let one = Expr::number(replicated(1, bits));
     let last = shift_lanes(
         bits,
         value,
@@ -1194,11 +1182,11 @@ fn saturated(
     let limit = if signed {
         Expr::bin(
             BinOp::Xor,
-            Expr::constant(replicated(ones(u64::from(bits) - 1), bits)),
+            Expr::number(replicated(ones(u64::from(bits) - 1), bits)),
             signs(bits, value),
         )
     } else {
-        Expr::constant(u64::MAX)
+        Expr::number(u64::MAX)
     };
     Expr::bin(
         BinOp::Or,
@@ -1212,7 +1200,7 @@ fn shift_overflow(bits: u8, value: Expr, count: Expr, signed: bool, shifted: Exp
     let back = shift_lanes(
         bits,
         shifted,
-        lanewise(LaneOp::Sub, bits, Expr::constant(0), count.clone()),
+        lanewise(LaneOp::Sub, bits, Expr::number(0), count.clone()),
         signed,
     );
     Expr::bin(
@@ -1224,7 +1212,7 @@ fn shift_overflow(bits: u8, value: Expr, count: Expr, signed: bool, shifted: Exp
 
 /// All ones in the lanes where both sources hold the most negative value.
 fn both_minimum(bits: u8, a: Expr, b: Expr) -> Expr {
-    let minimum = || Expr::constant(replicated(1 << (u64::from(bits) - 1), bits));
+    let minimum = || Expr::number(replicated(1 << (u64::from(bits) - 1), bits));
     Expr::bin(
         BinOp::And,
         lanewise(LaneOp::Equal, bits, a, minimum()),
@@ -1277,7 +1265,7 @@ fn long_saturation(op: Long, bits: u8, a: Expr, b: Expr, accumulator: Expr) -> O
             LaneOp::Equal,
             wide,
             doubled(),
-            Expr::constant(replicated(ones(u64::from(wide) - 1), wide)),
+            Expr::number(replicated(ones(u64::from(wide) - 1), wide)),
         )
     };
     let accumulated = |saturating, wrapping| {
@@ -1304,14 +1292,14 @@ fn long_saturation(op: Long, bits: u8, a: Expr, b: Expr, accumulator: Expr) -> O
 /// The exclusive-or of the first source shifted left by each set bit of the
 /// second's low byte.
 fn polynomial_product(bits: u8, a: Expr, b: Expr) -> Expr {
-    (0..8).fold(Expr::constant(0), |product, bit| {
+    (0..8).fold(Expr::number(0), |product, bit| {
         let set = Expr::bin(
             BinOp::Mul,
             and(
-                Expr::bin(BinOp::Shr, b.clone(), Expr::constant(bit)),
+                Expr::bin(BinOp::Shr, b.clone(), Expr::number(bit)),
                 replicated(1, bits),
             ),
-            Expr::constant(ones(u64::from(bits))),
+            Expr::number(ones(u64::from(bits))),
         );
         Expr::bin(
             BinOp::Xor,
@@ -1360,20 +1348,20 @@ fn doubled(wide: u8, product: Expr) -> Expr {
         LaneOp::Equal,
         wide,
         doubled.clone(),
-        Expr::constant(replicated(1 << (u64::from(wide) - 1), wide)),
+        Expr::number(replicated(1 << (u64::from(wide) - 1), wide)),
     );
     Expr::bin(BinOp::Xor, doubled, overflow)
 }
 
 fn table_lookup(n: u8, length: u8, indices: Expr, destination: Option<Expr>) -> Expr {
-    (0..8).fold(Expr::constant(0), |result, byte| {
+    (0..8).fold(Expr::number(0), |result, byte| {
         let index = and(
-            Expr::bin(BinOp::Shr, indices.clone(), Expr::constant(8 * byte)),
+            Expr::bin(BinOp::Shr, indices.clone(), Expr::number(8 * byte)),
             255,
         );
-        let outside = destination.as_ref().map_or(Expr::constant(0), |value| {
+        let outside = destination.as_ref().map_or(Expr::number(0), |value| {
             and(
-                Expr::bin(BinOp::Shr, value.clone(), Expr::constant(8 * byte)),
+                Expr::bin(BinOp::Shr, value.clone(), Expr::number(8 * byte)),
                 255,
             )
         });
@@ -1382,14 +1370,14 @@ fn table_lookup(n: u8, length: u8, indices: Expr, destination: Option<Expr>) -> 
                 Expr::bin(
                     BinOp::Shr,
                     half(n + part),
-                    Expr::bin(BinOp::Mul, and(index.clone(), 7), Expr::constant(8)),
+                    Expr::bin(BinOp::Mul, and(index.clone(), 7), Expr::number(8)),
                 ),
                 255,
             );
             select(
                 Cond::Eq,
-                Expr::bin(BinOp::Shr, index.clone(), Expr::constant(3)),
-                Expr::constant(u64::from(part)),
+                Expr::bin(BinOp::Shr, index.clone(), Expr::number(3)),
+                Expr::number(u64::from(part)),
                 byte,
                 value,
             )
@@ -1397,7 +1385,7 @@ fn table_lookup(n: u8, length: u8, indices: Expr, destination: Option<Expr>) -> 
         Expr::bin(
             BinOp::Or,
             result,
-            Expr::bin(BinOp::Shl, value, Expr::constant(8 * byte)),
+            Expr::bin(BinOp::Shl, value, Expr::number(8 * byte)),
         )
     })
 }
@@ -1493,7 +1481,7 @@ fn narrow(op: Narrow, bits: u8, n: u8, m: u8) -> Expr {
                     LaneOp::MinUnsigned,
                     wide,
                     value,
-                    Expr::constant(replicated(ones(u64::from(bits)), wide)),
+                    Expr::number(replicated(ones(u64::from(bits)), wide)),
                 )
             })
         }
@@ -1514,7 +1502,7 @@ fn narrow(op: Narrow, bits: u8, n: u8, m: u8) -> Expr {
                         LaneOp::Add,
                         wide,
                         value,
-                        Expr::constant(replicated(1 << (bits - 1), wide)),
+                        Expr::number(replicated(1 << (bits - 1), wide)),
                     )
                 } else {
                     value
@@ -1531,13 +1519,13 @@ fn narrow(op: Narrow, bits: u8, n: u8, m: u8) -> Expr {
 fn half_convert(to_half: bool, d: u8, m: u8) -> Vec<(u8, Expr)> {
     let lane = |register: u8, index: u64, bits: u64| {
         and(
-            Expr::bin(BinOp::Shr, half(register), Expr::constant(index * bits)),
+            Expr::bin(BinOp::Shr, half(register), Expr::number(index * bits)),
             ones(bits),
         )
     };
-    let placed = |value: Expr, at: u64| Expr::bin(BinOp::Shl, value, Expr::constant(at));
+    let placed = |value: Expr, at: u64| Expr::bin(BinOp::Shl, value, Expr::number(at));
     if to_half {
-        let value = (0..4).fold(Expr::constant(0), |value, index| {
+        let value = (0..4).fold(Expr::number(0), |value, index| {
             let x = lane(m + (index / 2) as u8, index % 2, 32);
             let converted = select(
                 Cond::Ne,
@@ -1545,8 +1533,8 @@ fn half_convert(to_half: bool, d: u8, m: u8) -> Vec<(u8, Expr)> {
                     Operation::FloatUnordered(Precision::Single),
                     vec![x.clone(), x.clone()],
                 ),
-                Expr::constant(0),
-                Expr::constant(0x7e00),
+                Expr::number(0),
+                Expr::number(0x7e00),
                 single(Operation::FloatToHalf(Precision::Single), vec![flushed(x)]),
             );
             Expr::bin(BinOp::Or, value, placed(converted, 16 * index))
@@ -1555,7 +1543,7 @@ fn half_convert(to_half: bool, d: u8, m: u8) -> Vec<(u8, Expr)> {
     }
     (0..2)
         .map(|offset| {
-            let value = (0..2).fold(Expr::constant(0), |value, index| {
+            let value = (0..2).fold(Expr::number(0), |value, index| {
                 let x = lane(m, 2 * offset + index, 16);
                 let converted = quieted(single(Operation::HalfToFloat(Precision::Single), vec![x]));
                 Expr::bin(BinOp::Or, value, placed(converted, 32 * index))
@@ -1684,7 +1672,7 @@ impl Structures {
                 for structure in 0..self.structures {
                     for offset in 0..self.registers {
                         let register = self.register(structure, offset);
-                        let mut value = Expr::constant(0);
+                        let mut value = Expr::number(0);
                         for element in 0..elements {
                             let at = u64::from(
                                 ((offset * elements + element) * self.structures + structure)
@@ -1695,7 +1683,7 @@ impl Structures {
                                 value = Expr::bin(
                                     BinOp::Or,
                                     value,
-                                    Expr::bin(BinOp::Shl, load(at, bytes), Expr::constant(shift)),
+                                    Expr::bin(BinOp::Shl, load(at, bytes), Expr::number(shift)),
                                 );
                             } else {
                                 let lane = Scalar {
@@ -1721,7 +1709,7 @@ impl Structures {
                         let value = Expr::bin(
                             BinOp::Or,
                             kept,
-                            Expr::bin(BinOp::Shl, load(at, bytes), Expr::constant(shift)),
+                            Expr::bin(BinOp::Shl, load(at, bytes), Expr::number(shift)),
                         );
                         writes.push((register, value));
                     } else {
@@ -1745,7 +1733,7 @@ impl Structures {
         }
         let advance = match self.writeback {
             Writeback::None => return,
-            Writeback::Transfer => Expr::constant(self.transferred() as u64),
+            Writeback::Transfer => Expr::number(self.transferred() as u64),
             Writeback::Register(register) => Lifter::read(register, pc, thumb),
         };
         let base = address(self.base, 0, pc, thumb);
@@ -1785,7 +1773,7 @@ impl Instruction {
                         LaneOp::Equal,
                         bits,
                         half(m + offset),
-                        Expr::constant(replicated(1 << (u64::from(bits) - 1), bits)),
+                        Expr::number(replicated(1 << (u64::from(bits) - 1), bits)),
                     )
                 })
                 .collect()),
@@ -1844,9 +1832,9 @@ impl Instruction {
                 select(
                     Cond::Ne,
                     saturation,
-                    Expr::constant(0),
-                    Expr::constant(1),
-                    Expr::constant(0),
+                    Expr::number(0),
+                    Expr::number(1),
+                    Expr::number(0),
                 ),
             );
             lifter.out.preserve(Write::Register(QC, Some(&value)));
@@ -1983,8 +1971,8 @@ impl Instruction {
                 .map(|offset| {
                     let current = half(d + offset);
                     let value = match kind {
-                        Immediate::Move | Immediate::Not => Expr::constant(value),
-                        Immediate::Or => Expr::bin(BinOp::Or, current, Expr::constant(value)),
+                        Immediate::Move | Immediate::Not => Expr::number(value),
+                        Immediate::Or => Expr::bin(BinOp::Or, current, Expr::number(value)),
                         Immediate::Clear => and(current, value),
                     };
                     (d + offset, value)
@@ -2051,7 +2039,7 @@ impl Instruction {
                         Expr::bin(
                             BinOp::Shl,
                             and(Expr::reg(u16::from(core), 32), mask),
-                            Expr::constant(shift),
+                            Expr::number(shift),
                         ),
                     ),
                 )]

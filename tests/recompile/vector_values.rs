@@ -5,7 +5,7 @@ use vlk::ir::RegRef;
 fn printed_vector_members_preserve_order_and_partial_writes() {
     let low = vlk::ir::VARIABLE_BASE;
     let high = low + 1;
-    let address = |offset| Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(offset));
+    let address = |offset| Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(offset));
     let load = |offset| Expr::Load {
         addr: Box::new(address(offset)),
         width: 8,
@@ -42,16 +42,16 @@ fn printed_vector_members_preserve_order_and_partial_writes() {
                 },
                 Expr::bin(
                     BinOp::Or,
-                    Expr::bin(BinOp::And, Expr::reg(low, 64), Expr::Const(!0xff)),
-                    Expr::Const(0x5a),
+                    Expr::bin(BinOp::And, Expr::reg(low, 64), Expr::number(!0xff)),
+                    Expr::number(0x5a),
                 ),
             ),
             Stmt::store(address(0), Expr::reg(high, 64), 8),
             Stmt::store(address(16), Expr::reg(low, 64), 8),
             Stmt::ret(Expr::bin(
                 BinOp::Add,
-                Expr::bin(BinOp::And, Expr::reg(low, 64), Expr::Const(0xffff)),
-                Expr::bin(BinOp::And, Expr::reg(high, 64), Expr::Const(0xffff)),
+                Expr::bin(BinOp::And, Expr::reg(low, 64), Expr::number(0xffff)),
+                Expr::bin(BinOp::And, Expr::reg(high, 64), Expr::number(0xffff)),
             )),
         ],
     );

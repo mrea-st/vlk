@@ -15,7 +15,7 @@ fn a_table_pointer_dead_after_its_call_moves_into_the_target() {
                 width: 8,
                 signed: false,
             },
-            Expr::Const(offset),
+            Expr::number(offset),
         )),
         width: 8,
         signed: false,
@@ -75,7 +75,7 @@ fn a_table_pointer_of_32_bits_moves_into_the_target() {
         signed: false,
     };
     let object = || Expr::reg(VARIABLE_BASE + 1, 32);
-    let method = |table| load(Expr::bin(BinOp::Add, table, Expr::Const(8)));
+    let method = |table| load(Expr::bin(BinOp::Add, table, Expr::number(8)));
     let mut ir = FunctionIr::single_block(
         vlk_base::target::Isa::I386,
         vec![
@@ -94,7 +94,7 @@ fn a_table_pointer_of_32_bits_moves_into_the_target() {
                     ..Call::new(CallKind::Invoke, Convention::Cdecl)
                 }),
             },
-            Stmt::ret(Expr::Const(0)),
+            Stmt::ret(Expr::number(0)),
         ],
     );
     inline_target_loads(&mut ir, |_, _| false);
@@ -104,4 +104,46 @@ fn a_table_pointer_of_32_bits_moves_into_the_target() {
         if *through == method(load(object()))),
         "{stmts:?}"
     );
+}
+
+#[test]
+fn a_loaded_target_a_landing_pad_reads_stays() {
+    use vlk_ir::ir::{Block, RegRef, VARIABLE_BASE};
+    use vlk_types::types::Convention;
+
+    let target = || Expr::reg(VARIABLE_BASE, 64);
+    let assign = |value| {
+        Stmt::assign(
+            RegRef {
+                index: VARIABLE_BASE,
+                width: 64,
+            },
+            value,
+        )
+    };
+    let mut ir = FunctionIr::single_block(
+        vlk_base::target::Isa::AArch64,
+        vec![
+            assign(Expr::Load {
+                addr: Box::new(Expr::reg(0, 64)),
+                width: 8,
+                signed: false,
+            }),
+            Stmt {
+                at: None,
+                kind: StmtKind::Call(Call::through(target(), Convention::Aapcs64)),
+            },
+            assign(Expr::number(0)),
+            Stmt::ret(target()),
+        ],
+    );
+    ir.blocks.push(Block {
+        start: 0x40,
+        stmts: vec![Stmt::ret(target())],
+    });
+    ir.landing_pads = vec![(0x40, vec![(0, 0x10)])];
+
+    inline_target_loads(&mut ir, |_, _| false);
+
+    assert_eq!(ir.blocks[0].stmts.len(), 4, "{}", ir.render());
 }

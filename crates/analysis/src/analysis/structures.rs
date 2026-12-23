@@ -284,6 +284,7 @@ fn only_offset(ir: &FunctionIr, register: u16) -> bool {
                 op: BinOp::Add | BinOp::Sub,
                 lhs,
                 rhs,
+                ..
             } => whole(lhs, register, bits, true) && whole(rhs, register, bits, true),
             Expr::Load { addr, .. } => whole(addr, register, bits, true),
             other => vlk_ir::ir::visit::children(other)
@@ -313,7 +314,7 @@ pub fn index_constants(ir: &FunctionIr) -> FxHashMap<u16, u64> {
                 vlk_ir::ir::visit::sum_terms(value, false, &mut terms);
                 terms
                     .iter()
-                    .any(|(term, _)| !matches!(term, Expr::Const(_)))
+                    .any(|(term, _)| !matches!(term, Expr::Const(..)))
                     .then(|| summed_constant(value))
             })
             .flatten()
@@ -755,17 +756,17 @@ pub(crate) fn declare_split_variables(ir: &mut FunctionIr) {
 fn whole_elements(term: &Expr, size: u64) -> bool {
     match term {
         _ if size == 1 => true,
-        Expr::Const(value) => value.is_multiple_of(size),
+        Expr::Const(value, _) => value.is_multiple_of(size),
         Expr::Bin {
             op: BinOp::Mul,
             rhs,
             ..
-        } => matches!(rhs.as_ref(), Expr::Const(factor) if factor.is_multiple_of(size)),
+        } => matches!(rhs.as_ref(), Expr::Const(factor, _) if factor.is_multiple_of(size)),
         Expr::Bin {
             op: BinOp::Shl,
             rhs,
             ..
-        } => matches!(rhs.as_ref(), Expr::Const(shift)
+        } => matches!(rhs.as_ref(), Expr::Const(shift, _)
             if *shift < 64 && (1u64 << shift).is_multiple_of(size)),
         _ => false,
     }
@@ -801,7 +802,7 @@ pub(crate) fn declare_scalar_pointers(ir: &mut FunctionIr, types: &BTreeMap<u16,
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         match &stmt.kind {
             StmtKind::Assign {
-                value: Expr::Const(0),
+                value: Expr::Const(0, _),
                 ..
             } => {}
             StmtKind::Assign { dest, value, .. } => {
@@ -957,7 +958,9 @@ impl<'ir> DeclaredPointers<'ir> {
         address_terms(addr, false, pointer, &mut terms);
         let (base, offset) = match terms.as_slice() {
             [(base, false)] => (*base, 0),
-            [(base, false), (Expr::Const(offset), false)] => (*base, i64::try_from(*offset).ok()?),
+            [(base, false), (Expr::Const(offset, _), false)] => {
+                (*base, i64::try_from(*offset).ok()?)
+            }
             _ => return None,
         };
         let base = match base {
@@ -1001,7 +1004,7 @@ fn declared_variables(ir: &FunctionIr, slots: &BTreeMap<i64, CType>) -> FxHashMa
         matches!(
             &ir.blocks[block].stmts[position].kind,
             StmtKind::Assign {
-                value: Expr::Const(0),
+                value: Expr::Const(0, _),
                 ..
             }
         )

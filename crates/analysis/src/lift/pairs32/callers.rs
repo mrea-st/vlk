@@ -7,6 +7,8 @@ use std::sync::Arc;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_base::target::Isa;
+use vlk_ir::ir::cfg::Cfg;
+use vlk_ir::ir::frame::{Frame, Rules};
 use vlk_ir::ir::{BinOp, Call, Expr, Stmt, StmtKind};
 use vlk_program::program::Program;
 use vlk_program::program::pairs32::{CallEvidence, Calls};
@@ -92,7 +94,7 @@ impl State {
 
     fn eval(&self, expr: &Expr, results: &mut FxHashSet<u64>) -> Value {
         match expr {
-            Expr::Const(value) => Value::Constant(*value),
+            Expr::Const(value, _) => Value::Constant(*value),
             Expr::Reg { index, .. } => self.register(*index),
             Expr::Load { addr, width, .. } => {
                 let address = self.eval(addr, results);
@@ -102,7 +104,7 @@ impl State {
                 }
                 self.load(address, *width)
             }
-            Expr::Bin { op, lhs, rhs } => {
+            Expr::Bin { op, lhs, rhs, .. } => {
                 let left = self.eval(lhs, results);
                 let right = self.eval(rhs, results);
                 match (op, left, right) {
@@ -480,7 +482,7 @@ fn float_reads(
             }
             let (written, read) = match &stmt.kind {
                 StmtKind::Assign { dest, value, .. } => super::vfp::written(dest.index, value),
-                _ => (0, &Expr::Const(0)),
+                _ => (0, &Expr::number(0)),
             };
             let mut found = super::vfp::reads(read);
             if !matches!(&stmt.kind, StmtKind::Assign { .. }) {
@@ -704,31 +706,29 @@ fn lifted_calls(program: &Program, address: u64) -> Calls {
         high_first,
         ..State::default()
     };
-    // Only a complete straight-line body authorizes parameter changes. Branches can hide
-    // another call or a store between the two loads.
-    let complete = blocks.len() == 1
-        && blocks.first().is_some_and(|block| {
-            matches!(
-                block.stmts.last(),
-                Some(Stmt {
-                    kind: StmtKind::Ret { .. },
-                    ..
-                })
-            )
-        })
-        && !blocks[0].stmts.iter().any(|stmt| {
-            matches!(
-                &stmt.kind,
-                StmtKind::Unsupported { .. }
-                    | StmtKind::Machine { .. }
-                    | StmtKind::BrIndirect { .. }
-            )
-        });
+    let cfg = Cfg::normal(&blocks);
+    let entered_again = cfg.successors.iter().flatten().any(|&next| next == 0);
+    let convention = crate::lift::language_convention(image, function.addr);
+    let frame = Frame::new(&blocks, &cfg, Rules::new(image.isa, convention, None));
     let vfp = image.isa == Isa::Arm32
         && crate::lift::soft_float::float_abi_at(image, function.addr).in_registers(8);
-    let successors = vfp.then(|| vlk_ir::ir::cfg::Cfg::normal(&blocks).successors);
+    let successors = vfp.then_some(&cfg.successors);
     for (index, block) in blocks.iter().enumerate() {
-        let mut state = entry.clone();
+        // What the registers hold is known in full only as the function starts.
+        let mut state = if index == 0 && !entered_again {
+            entry.clone()
+        } else {
+            State {
+                registers: (0..convention.first_other_register())
+                    .filter_map(|register| {
+                        let offset = frame.entry(index)?.register(register).stack()?;
+                        Some((register, Value::Frame(offset)))
+                    })
+                    .collect(),
+                objects: entry.objects.clone(),
+                ..unknown.clone()
+            }
+        };
         for (position, stmt) in block.stmts.iter().enumerate() {
             state.serial += 1;
             match stmt {
@@ -781,7 +781,7 @@ fn lifted_calls(program: &Program, address: u64) -> Calls {
                         };
                         use_result(value, state.high_first, &mut out.high_results);
                     }
-                    let (pairs, sources) = if complete && convention.splits_wide_arguments() {
+                    let (pairs, sources) = if out.complete && convention.splits_wide_arguments() {
                         argument_pairs(image, &state, *kind, *convention)
                     } else {
                         (0, Vec::new())
@@ -797,7 +797,7 @@ fn lifted_calls(program: &Program, address: u64) -> Calls {
                     for (word, source) in sources {
                         evidence.sources[usize::from(word)].push(source);
                     }
-                    if let Some(successors) = &successors {
+                    if let Some(successors) = successors {
                         float_reads(
                             &blocks,
                             successors,

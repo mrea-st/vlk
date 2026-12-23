@@ -1,86 +1,4 @@
-use rustc_hash::FxHashSet;
-use std::fmt::Write as _;
-use std::fs;
-use std::path::Path;
-use std::process::Command;
-
-use vlk_eval::eval;
-use vlk_ir::ir::FunctionIr;
-
-const SYSTEM: &str = "alpine:3.20";
-
-fn compiler_available() -> bool {
-    let probe = Command::new("clang")
-        .args(["--target=powerpc-linux-gnu", "--print-supported-cpus"])
-        .output();
-    match probe {
-        Ok(output) if output.status.success() => true,
-        other => {
-            vlk_base::skip_test(format!(
-                "the PowerPC hardware check: no PowerPC compiler: {other:?}"
-            ));
-            false
-        }
-    }
-}
-
-fn compile(assembly: &Path, executable: &Path) {
-    let build = Command::new("clang")
-        .args([
-            "--target=powerpc-linux-gnu",
-            "-fno-pic",
-            "-fuse-ld=lld",
-            "-nostdlib",
-            "-static",
-            "-Wl,-e,_start",
-        ])
-        .arg(assembly)
-        .arg("-o")
-        .arg(executable)
-        .output()
-        .unwrap();
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
-}
-
-/// Runs the program under a user-mode emulator installed in a container;
-/// None when the container or the emulator cannot be had.
-fn run(directory: &Path, executable: &str) -> Option<Vec<u8>> {
-    if let Ok(output) = Command::new("qemu-ppc")
-        .arg(directory.join(executable))
-        .output()
-    {
-        assert!(
-            output.status.success(),
-            "qemu-ppc: {:?}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
-        );
-        return Some(output.stdout);
-    }
-    let output = Command::new("docker")
-        .args(["run", "--rm", "-v"])
-        .arg(format!("{}:/check:ro", directory.display()))
-        .args([
-            SYSTEM,
-            "sh",
-            "-c",
-            &format!("apk add -q --no-progress qemu-ppc >/dev/null 2>&1 && ulimit -c 0 && qemu-ppc /check/{executable}"),
-        ])
-        .output();
-    match output {
-        Ok(output) if output.status.success() => Some(output.stdout),
-        other => {
-            vlk_base::skip_test(format!(
-                "the PowerPC hardware check: no emulator: {other:?}"
-            ));
-            None
-        }
-    }
-}
+use super::pairs::{Defined, Family, Target, check};
 
 /// Clears the carry, overflow and summary overflow bits and the condition
 /// register, which a case may read.
@@ -370,116 +288,27 @@ const EDGES: [u32; 38] = [
 
 #[test]
 fn instructions_match_powerpc_linux() {
-    if !compiler_available() {
-        return;
-    }
-    let scratch =
-        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).join("target/powerpc-hardware");
-    fs::create_dir_all(&scratch).unwrap();
-    let cases = cases();
-    let size = cases.len() * EDGES.len() * EDGES.len() * 4;
-    let mut source = format!(
-        ".text\n.globl _start\n_start:\nlis 14, cases@ha\naddi 14, 14, cases@l\nlis 15, results@ha\naddi 15, 15, results@l\nli 16, {}\n",
-        cases.len()
-    );
-    writeln!(
-        source,
-        "each_case:\nlwz 17, 0(14)\nlis 18, edges@ha\naddi 18, 18, edges@l\nli 19, {count}\neach_left:\nlis 20, edges@ha\naddi 20, 20, edges@l\nli 21, {count}\neach_right:\nlwz 3, 0(18)\nlwz 4, 0(20)\nmtctr 17\nbctrl\nstw 3, 0(15)\naddi 15, 15, 4\naddi 20, 20, 4\naddi 21, 21, -1\ncmpwi 21, 0\nbne each_right\naddi 18, 18, 4\naddi 19, 19, -1\ncmpwi 19, 0\nbne each_left\naddi 14, 14, 4\naddi 16, 16, -1\ncmpwi 16, 0\nbne each_case\nlis 15, results@ha\naddi 15, 15, results@l\nlis 16, {size}@h\nori 16, 16, {size}@l\nwrite_more:\nli 0, 4\nli 3, 1\nmr 4, 15\nmr 5, 16\nsc\nbso done\ncmpwi 3, 0\nble done\nadd 15, 15, 3\nsubf 16, 3, 16\ncmpwi 16, 0\nbne write_more\ndone:\nli 0, 1\nli 3, 0\nsc",
-        count = EDGES.len()
-    )
-    .unwrap();
-    for (index, code) in cases.iter().enumerate() {
-        writeln!(
-            source,
-            ".balign 4\n.type case_{index}, @function\ncase_{index}:\n{code}\nblr\n.size case_{index}, .-case_{index}"
-        )
-        .unwrap();
-    }
-    source.push_str(".section .rodata\n.balign 4\ncases:\n");
-    for index in 0..cases.len() {
-        writeln!(source, ".long case_{index}").unwrap();
-    }
-    source.push_str("edges:\n");
-    for edge in EDGES {
-        writeln!(source, ".long {edge:#x}").unwrap();
-    }
-    writeln!(source, ".bss\n.balign 4\nresults: .space {size}").unwrap();
-    let assembly = scratch.join("cases.s");
-    let executable = scratch.join("cases.elf");
-    fs::write(&assembly, source).unwrap();
-    compile(&assembly, &executable);
-    let Some(output) = run(&scratch, "cases.elf") else {
-        return;
+    let target = Target {
+        name: "powerpc",
+        family: Family::PowerPc,
+        triple: "--target=powerpc-linux-gnu",
+        flags: &["-fno-pic"],
+        emulator: "qemu-ppc",
+        processor: None,
+        word: 4,
+        big_endian: true,
     };
-    assert_eq!(output.len(), size);
-    let program = vlk_program::program::Program::new(crate::lift::load(&executable).unwrap());
-    let (results, remainder) = output.as_chunks::<4>();
-    assert!(remainder.is_empty());
-    let mut results = results.iter();
-    let mut compared = 0;
-    let mut undefined = 0;
-    let mut differences = Vec::new();
-    for (index, code) in cases.iter().enumerate() {
-        let name = format!("case_{index}");
-        let function = program
-            .image()
-            .functions
-            .values()
-            .find(|function| function.name.as_deref() == Some(&name))
-            .unwrap();
-        let mut ir = FunctionIr::single_block(program.image().isa, Vec::new());
-        ir.big_endian = true;
-        ir.blocks = match super::lift(
-            &program,
-            function.addr,
-            function.size.unwrap(),
-            &FxHashSet::default(),
-        ) {
-            Ok(blocks) => blocks,
-            Err(error) => panic!("{code}: not lifted: {error}"),
-        };
-        assert_eq!(super::unsupported(&ir), None, "{code}: {}", ir.render());
-        let mut reported = false;
-        for left in EDGES {
-            for right in EDGES {
-                let expected = u32::from_be_bytes(*results.next().unwrap());
-                // The processor leaves the result of a division by zero,
-                // and of the lowest number by minus one, undefined.
-                if code.contains("divw")
-                    && (right == 0 || (left == 0x8000_0000 && right == u32::MAX))
-                {
-                    undefined += 1;
-                    continue;
-                }
-                let registers = [
-                    (0, u64::from(left)),
-                    (1, u64::from(right)),
-                    (vlk_arch::arch::powerpc::SP, 0x7fff_0000),
-                ];
-                match eval::run(&ir, &super::setup(&registers)) {
-                    eval::Outcome::Return { value, .. } if value as u32 == expected => {
-                        compared += 1
-                    }
-                    outcome => {
-                        if !reported {
-                            reported = true;
-                            differences.push(format!(
-                                "{code}\n  ({left:#x}, {right:#x}): processor {expected:#x}, IR {outcome:?}\n{}",
-                                ir.render()
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    assert!(
-        differences.is_empty(),
-        "{} cases differ\n\n{}",
-        differences.len(),
-        differences.join("\n\n")
-    );
-    eprintln!(
-        "{compared} PowerPC Linux results agree; {undefined} are divisions the processor leaves undefined"
+    let cases = cases();
+    check(
+        &target,
+        &cases,
+        &EDGES.map(u64::from),
+        |index, left, right| {
+            // The processor leaves the result of a division by zero, and of the lowest number
+            // by minus one, undefined.
+            let undefined = cases[index].contains("divw")
+                && (right == 0 || left == 0x8000_0000 && right == u64::from(u32::MAX));
+            (!undefined).then_some(Defined::Bits(u64::from(u32::MAX)))
+        },
     );
 }

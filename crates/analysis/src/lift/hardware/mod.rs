@@ -14,6 +14,7 @@ mod i386;
 mod mips32;
 mod mips64;
 mod mips_r6;
+mod pairs;
 mod powerpc;
 mod powerpc64;
 mod riscv32;
@@ -222,6 +223,9 @@ struct Findings {
     tried: usize,
     /// Encodings the decoder accepts but the processor does not run.
     undefined: usize,
+    /// Cases whose code was not lifted, or whose condition reads flags the
+    /// lifter does not know.
+    unknown: usize,
 }
 
 impl Findings {
@@ -233,7 +237,9 @@ impl Findings {
         kinds.entry(kind).or_insert_with(|| (0, example())).0 += 1;
     }
 
-    fn assert_agreement(&self) {
+    /// Fails where a case differs, or where the lifter knows too little of more
+    /// than `most_unknown` cases to compare them.
+    fn assert_agreement(&self, most_unknown: usize) {
         let shown = |kinds: &BTreeMap<String, (usize, String)>| {
             kinds
                 .iter()
@@ -251,9 +257,14 @@ impl Findings {
             shown(&self.conditions),
             self.unsupported,
         );
+        assert!(
+            self.unknown <= most_unknown,
+            "{} cases could not be compared",
+            self.unknown
+        );
         eprintln!(
-            "{} cases agree, {} not run; unsupported: {:?}",
-            self.tried, self.undefined, self.unsupported
+            "{} cases agree, {} not run, {} not known; unsupported: {:?}",
+            self.tried, self.undefined, self.unknown, self.unsupported
         );
     }
 }
@@ -292,14 +303,6 @@ const I386: Platform = Platform {
     machine: "i686",
     emulator: "qemu-i386",
     native_on_x86_64: true,
-};
-
-const RISCV64: Platform = Platform {
-    docker: "linux/riscv64",
-    image: "alpine:3.20",
-    machine: "riscv64",
-    emulator: "qemu-riscv64",
-    native_on_x86_64: false,
 };
 
 impl Platform {
@@ -341,17 +344,13 @@ impl Platform {
         }
     }
 
-    /// Runs the program, failing the check when it runs longer than
-    /// `RUN_LIMIT`: a guest that faults can leave the emulator in a container
-    /// waiting forever.
     fn run(
         &self,
         runner: &Runner,
         directory: &std::path::Path,
         executable: &str,
     ) -> std::process::Output {
-        use std::process::{Command, Stdio};
-        use std::time::Instant;
+        use std::process::Command;
 
         let path = directory.join(executable);
         let container = format!(
@@ -359,7 +358,7 @@ impl Platform {
             std::process::id(),
             executable.replace(|c: char| !c.is_ascii_alphanumeric(), "-")
         );
-        let mut command = match runner {
+        let command = match runner {
             Runner::Native => Command::new(&path),
             Runner::Emulator => {
                 let mut command = Command::new(self.emulator);
@@ -383,43 +382,60 @@ impl Platform {
                 command
             }
         };
-        let mut child = command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("the runner was available");
-        let read = |mut pipe: Box<dyn std::io::Read + Send>| {
-            std::thread::spawn(move || {
-                let mut bytes = Vec::new();
-                pipe.read_to_end(&mut bytes).map(|_| bytes)
-            })
-        };
-        let stdout = read(Box::new(child.stdout.take().unwrap()));
-        let stderr = read(Box::new(child.stderr.take().unwrap()));
-        let start = Instant::now();
-        let status = loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                break status;
-            }
-            if start.elapsed() > RUN_LIMIT {
-                if matches!(runner, Runner::Docker) {
-                    let _ = Command::new("docker").args(["kill", &container]).output();
-                }
-                let _ = child.kill();
-                let _ = child.wait();
-                let stderr = stderr.join().unwrap().unwrap_or_default();
-                panic!(
-                    "{executable} ran longer than {RUN_LIMIT:?}: {}",
-                    String::from_utf8_lossy(&stderr)
-                );
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        };
-        std::process::Output {
-            status,
-            stdout: stdout.join().unwrap().unwrap(),
-            stderr: stderr.join().unwrap().unwrap(),
-        }
+        output_within_limit(
+            command,
+            matches!(runner, Runner::Docker).then_some(container.as_str()),
+        )
+        .expect("the runner was available")
     }
+}
+
+/// Runs `command`, in `container` when it starts one, and fails the check when it takes
+/// longer than `RUN_LIMIT`: a guest that faults can leave the emulator in a container
+/// waiting forever.
+fn output_within_limit(
+    mut command: std::process::Command,
+    container: Option<&str>,
+) -> std::io::Result<std::process::Output> {
+    use std::process::Stdio;
+
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let read = |mut pipe: Box<dyn std::io::Read + Send>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            pipe.read_to_end(&mut bytes).map(|_| bytes)
+        })
+    };
+    let stdout = read(Box::new(child.stdout.take().unwrap()));
+    let stderr = read(Box::new(child.stderr.take().unwrap()));
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if start.elapsed() > RUN_LIMIT {
+            if let Some(container) = container {
+                let _ = std::process::Command::new("docker")
+                    .args(["kill", container])
+                    .output();
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            let stderr = stderr.join().unwrap().unwrap_or_default();
+            panic!(
+                "{command:?} ran longer than {RUN_LIMIT:?}: {}",
+                String::from_utf8_lossy(&stderr)
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: stdout.join().unwrap()?,
+        stderr: stderr.join().unwrap()?,
+    })
 }

@@ -131,7 +131,7 @@ impl Tables<'_> {
                 let end = blocks[own].stmts.len() - 1;
                 let (index, read_at) =
                     read_index(&mut graph, block, end, shifted.as_ref(), &index)?;
-                let (_, offset, bits) = shifted.unwrap_or((Expr::Const(0), 0, 64));
+                let (_, offset, bits) = shifted.unwrap_or((Expr::number(0), 0, 64));
                 Some(Recovered {
                     block_start: blocks[own].start,
                     index,
@@ -276,7 +276,7 @@ fn read_index(
         };
         let value = graph.readable(value, block, at).or_else(|| {
             let index = graph.readable(index, block, at)?;
-            Some(Expr::bin(BinOp::Sub, index, Expr::Const(*offset)))
+            Some(Expr::bin(BinOp::Sub, index, Expr::number(*offset)))
         })?;
         Some((low_bits(value, *bits), at))
     })
@@ -292,7 +292,7 @@ fn low_bits(expr: Expr, bits: u32) -> Expr {
     if widest <= mask(bits) {
         expr
     } else {
-        Expr::bin(BinOp::And, expr, Expr::Const(mask(bits)))
+        Expr::bin(BinOp::And, expr, Expr::number(mask(bits)))
     }
 }
 
@@ -333,6 +333,7 @@ pub fn apply(blocks: &mut [Block], recovered: &[Recovered]) {
         block.stmts.push(Stmt {
             at,
             kind: StmtKind::Switch {
+                width: 64,
                 index,
                 cases: entry.cases.clone(),
                 default: entry.default,
@@ -352,7 +353,8 @@ pub(super) fn drop_data(
     if recovered.is_empty() {
         return;
     }
-    let Some(seen) = vlk_ir::ir::cfg::reachable(blocks, landing_pads) else {
+    let cfg = vlk_ir::ir::cfg::Cfg::new(blocks, landing_pads);
+    let Some(seen) = cfg.reached_within() else {
         return;
     };
     let mut index = 0;

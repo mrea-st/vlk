@@ -10,7 +10,7 @@ fn at(offset: i64) -> Expr {
     Expr::bin(
         BinOp::Add,
         Expr::reg(vlk_arch::arch::stack_pointer(ISA), 64),
-        Expr::Const(offset as u64),
+        Expr::number(offset as u64),
     )
 }
 
@@ -71,7 +71,7 @@ fn decided(before: Vec<Stmt>, after: Vec<Stmt>) -> (Vec<Expr>, bool) {
 fn registers(count: usize) -> Vec<Stmt> {
     Convention::Aapcs32.arguments()[..count]
         .iter()
-        .map(|register| set(*register, Expr::Const(1)))
+        .map(|register| set(*register, Expr::number(1)))
         .collect()
 }
 
@@ -91,11 +91,11 @@ fn stored_words_follow_the_registers() {
     let stores = |offsets: &[i64]| {
         offsets
             .iter()
-            .map(|offset| store(*offset, Expr::Const(5)))
+            .map(|offset| store(*offset, Expr::number(5)))
             .collect::<Vec<_>>()
     };
     let read = set(4, word(4));
-    let address = Stmt::store(Expr::Const(0x3000), at(4), 4);
+    let address = Stmt::store(Expr::number(0x3000), at(4), 4);
     let link = store(0, Expr::reg(14, 32));
     for (what, before, after, expected) in [
         (
@@ -189,7 +189,7 @@ fn a_variable_nothing_reads_leaves_the_count_open() {
         {
             *at = Some(at_address);
         }
-        let waiting = set(6, Expr::bin(BinOp::Add, Expr::reg(5, 64), Expr::Const(1)));
+        let waiting = set(6, Expr::bin(BinOp::Add, Expr::reg(5, 64), Expr::number(1)));
         let mut rest = vec![waiting, word];
         rest.push(set(register, Expr::reg(6, 64)));
         rest.extend(registers(4).into_iter().skip(1));
@@ -202,8 +202,8 @@ fn a_variable_nothing_reads_leaves_the_count_open() {
 fn a_word_stored_through_a_copy_of_the_stack_pointer_is_passed() {
     let through = |offset: u64| {
         Stmt::store(
-            Expr::bin(BinOp::Add, Expr::reg(5, 64), Expr::Const(offset)),
-            Expr::Const(7),
+            Expr::bin(BinOp::Add, Expr::reg(5, 64), Expr::number(offset)),
+            Expr::number(7),
             4,
         )
     };
@@ -211,12 +211,12 @@ fn a_word_stored_through_a_copy_of_the_stack_pointer_is_passed() {
         set(5, at(0)),
         through(0),
         through(4),
-        set(5, Expr::Const(0)),
+        set(5, Expr::number(0)),
     ];
     assert_eq!(passed(with(registers(4), copied), vec![]).len(), 6);
     // A later call may write through one it is passed.
     let copied = vec![set(5, at(0)), through(0)];
-    let next = vec![Stmt::store(Expr::Const(0x3000), Expr::reg(5, 32), 4)];
+    let next = vec![Stmt::store(Expr::number(0x3000), Expr::reg(5, 32), 4)];
     assert_eq!(passed(with(registers(4), copied), next).len(), 4);
 }
 
@@ -231,7 +231,7 @@ fn a_store_is_the_functions_own_where_a_load_may_see_it() {
     };
     let cfg = Cfg::normal(&[Block {
         start: 0,
-        stmts: vec![Stmt::ret(Expr::Const(0))],
+        stmts: vec![Stmt::ret(Expr::number(0))],
     }]);
     let loaded = |accesses: &[(usize, i64, u8, bool)]| {
         let accesses: Vec<Access> = accesses.iter().map(access).collect();

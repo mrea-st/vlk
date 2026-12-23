@@ -153,7 +153,8 @@ fn restored(stmt: &Stmt) -> Option<(u16, &Expr, u8)> {
             op: BinOp::And,
             lhs,
             rhs,
-        } if matches!((lhs.as_ref(), rhs.as_ref()), (Expr::Load { width, .. }, Expr::Const(kept))
+            ..
+        } if matches!((lhs.as_ref(), rhs.as_ref()), (Expr::Load { width, .. }, Expr::Const(kept, _))
             if !kept & vlk_ir::ir::semantics::mask(8 * u32::from(*width)) == 0) =>
         {
             lhs
@@ -637,44 +638,6 @@ pub(super) fn check(
     Some(dead(application, sp, &removed))
 }
 
-/// The address a machine instruction reads or writes memory at and the most bytes it
-/// reaches there, or no address where it reaches no memory; none for one that is not known
-/// to stay within so many bytes.
-fn machine_access(stmt: &Stmt) -> Option<Option<(&Expr, u8)>> {
-    use vlk_ir::ir::MachineInstruction as Machine;
-    let StmtKind::Machine {
-        instruction,
-        inputs,
-        ..
-    } = &stmt.kind
-    else {
-        return None;
-    };
-    match instruction {
-        Machine::Atomic { width, .. } | Machine::ArmExclusive { width, .. } => {
-            // Two values lie side by side.
-            Some(Some((inputs.first()?, width.checked_mul(2)?)))
-        }
-        Machine::ArmCacheZero | Machine::VaStart(_) | Machine::VaArg(_) => None,
-        Machine::ArmSystem { .. }
-        | Machine::RiscvCsr { .. }
-        | Machine::MipsFloatControl { .. }
-        | Machine::ArmFloatStatus { .. }
-        | Machine::RiscvRounded { .. }
-        | Machine::X87Word { .. }
-        | Machine::Fence(_)
-        | Machine::X86Fence { .. }
-        | Machine::ArmBarrier { .. }
-        | Machine::ArmPacGeneric
-        | Machine::Cpuid
-        | Machine::Xgetbv
-        | Machine::Rdtsc
-        | Machine::Rdtscp
-        | Machine::ReadFlags
-        | Machine::WriteFlags => Some(None),
-    }
-}
-
 /// The places to go on from after the statement at `number` of block
 /// `current`: the blocks it may branch to, and whether the block ends
 /// with it. An error for a statement the walk does not follow.
@@ -706,7 +669,7 @@ fn follow(
         }
     }
     match &stmt.kind {
-        StmtKind::Ret { .. } | StmtKind::Trap | StmtKind::ExceptionReturn => Ok(true),
+        StmtKind::Ret { .. } | StmtKind::Trap(_) | StmtKind::ExceptionReturn => Ok(true),
         StmtKind::Br { target, .. } => {
             let Some(next) = index.get(target) else {
                 return Err(out);
@@ -730,7 +693,9 @@ fn follow(
             }
             Ok(true)
         }
-        StmtKind::Machine { .. } if machine_access(stmt).is_some() => Ok(false),
+        StmtKind::Machine { .. } if stmt.machine_access() != vlk_ir::ir::MachineAccess::Unknown => {
+            Ok(false)
+        }
         StmtKind::BrifFlags { .. }
         | StmtKind::BrIndirect { .. }
         | StmtKind::Machine { .. }
@@ -892,8 +857,12 @@ impl Walk<'_> {
                     .iter()
                     .any(|&(read, bytes)| overlap(start, width, read, bytes));
                 // One at an address the frame's do not name reaches no slot, as a load.
-                let accessed = matches!(machine_access(stmt), Some(Some((addr, bytes)))
-                    if frame.slot(addr, at).is_some_and(|slot| overlap(start, width, slot, bytes)));
+                let accessed = stmt.machine_memory().is_some_and(|(addr, accessed)| {
+                    accessed.reads
+                        && frame
+                            .slot(addr, at)
+                            .is_some_and(|slot| overlap(start, width, slot, accessed.bytes))
+                });
                 if loaded || accessed {
                     return Err("a removed store is read");
                 }

@@ -61,7 +61,7 @@ fn variadic(isa: Isa, convention: Convention, body: Vec<Stmt>) -> FunctionIr {
         }
     }
     stmts.extend(body);
-    stmts.push(Stmt::ret(Expr::Const(0)));
+    stmts.push(Stmt::ret(Expr::number(0)));
     let mut ir = FunctionIr::single_block(isa, stmts);
     ir.convention = convention;
     ir.variadic = true;
@@ -192,15 +192,7 @@ fn a_pointer_list_is_handed_on_when_nothing_else_sees_it() {
         start,
         stmts: vec![
             print(load(LIST)),
-            Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: vlk_ir::ir::Cond::Ne,
-                    lhs: format.clone(),
-                    rhs: Expr::Const(0),
-                    target: start,
-                },
-            },
+            Stmt::brif(vlk_ir::ir::Cond::Ne, format.clone(), Expr::number(0), start),
         ],
     });
     looping.blocks.push(vlk_ir::ir::Block {
@@ -218,7 +210,7 @@ fn a_list_passed_as_a_copy_needs_every_field_copied() {
         at(isa, 0),
         at(isa, 0),
         at(isa, -208),
-        Expr::Const(0xffff_ff80_ffff_ffc8),
+        Expr::number(0xffff_ff80_ffff_ffc8),
     ];
     let body = |left_out: Option<usize>| {
         let mut body: Vec<Stmt> = fields
@@ -301,7 +293,7 @@ fn a_list_on_the_stack_starts_past_the_named_parameters() {
             vec![
                 word(-8, at(isa, passed)),
                 call(isa, PRINT, vec![format, at(isa, passed)]),
-                Stmt::ret(Expr::Const(0)),
+                Stmt::ret(Expr::number(0)),
             ],
         );
         ir.convention = Convention::Cdecl;
@@ -331,7 +323,7 @@ fn a_list_reached_through_a_register_is_handed_on_once_its_address_is_named() {
         at(isa, 0),
         at(isa, 0),
         at(isa, -208),
-        Expr::Const(0xffff_ff80_ffff_ffc8),
+        Expr::number(0xffff_ff80_ffff_ffc8),
     ];
     let mut body = vec![Stmt::assign(
         RegRef {
@@ -376,20 +368,12 @@ fn a_list_starts_before_the_loop_a_function_starts_with() {
         vec![
             Stmt::store(at(isa, -8), at(isa, 8), 4),
             call(isa, PRINT, vec![format, at(isa, 8)]),
-            Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: vlk_ir::ir::Cond::Ne,
-                    lhs: Expr::reg(3, 32),
-                    rhs: Expr::Const(0),
-                    target: 0,
-                },
-            },
+            Stmt::brif(vlk_ir::ir::Cond::Ne, Expr::reg(3, 32), Expr::number(0), 0),
         ],
     );
     ir.blocks.push(vlk_ir::ir::Block {
         start: 1,
-        stmts: vec![Stmt::ret(Expr::Const(0))],
+        stmts: vec![Stmt::ret(Expr::number(0))],
     });
     ir.convention = Convention::Cdecl;
     ir.variadic = true;

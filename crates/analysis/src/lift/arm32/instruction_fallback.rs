@@ -352,17 +352,17 @@ impl Instruction {
                     let high = Expr::bin(
                         BinOp::Shl,
                         Expr::reg(u16::from(addend), 32),
-                        Expr::constant(32),
+                        Expr::number(32),
                     );
                     let op = if subtract { BinOp::Sub } else { BinOp::Add };
                     product = Expr::bin(op, high, product);
                 }
                 if round {
-                    product = Expr::bin(BinOp::Add, product, Expr::constant(0x8000_0000));
+                    product = Expr::bin(BinOp::Add, product, Expr::number(0x8000_0000));
                 }
                 lifter.assign(
                     destination,
-                    Expr::bin(BinOp::Shr, product, Expr::constant(32)),
+                    Expr::bin(BinOp::Shr, product, Expr::number(32)),
                 );
             }
             Self::Divide {
@@ -410,7 +410,7 @@ impl Instruction {
                 let kept = Expr::bin(
                     BinOp::And,
                     Expr::reg(u16::from(destination), 32),
-                    Expr::constant(!field & 0xffff_ffff),
+                    Expr::number(!field & 0xffff_ffff),
                 );
                 let value = match source {
                     Some(source) => Expr::bin(
@@ -421,9 +421,9 @@ impl Instruction {
                             Expr::bin(
                                 BinOp::Shl,
                                 Expr::reg(u16::from(source), 32),
-                                Expr::constant(u64::from(start)),
+                                Expr::number(u64::from(start)),
                             ),
-                            Expr::constant(field),
+                            Expr::number(field),
                         ),
                     ),
                     None => kept,
@@ -450,20 +450,20 @@ impl Instruction {
                             Expr::bin(
                                 BinOp::Shr,
                                 Expr::reg(u16::from(addend), 32),
-                                Expr::constant(u64::from(lane) * 16),
+                                Expr::number(u64::from(lane) * 16),
                             ),
                             byte,
                         ),
                         None => byte,
                     };
-                    Expr::bin(BinOp::And, sum, Expr::constant(0xffff))
+                    Expr::bin(BinOp::And, sum, Expr::number(0xffff))
                 };
                 lifter.assign(
                     destination,
                     Expr::bin(
                         BinOp::Or,
                         half(0),
-                        Expr::bin(BinOp::Shl, half(1), Expr::constant(16)),
+                        Expr::bin(BinOp::Shl, half(1), Expr::number(16)),
                     ),
                 );
             }
@@ -480,10 +480,10 @@ impl Instruction {
                         value: Box::new(source),
                         width: 4,
                     };
-                    let amount = Expr::constant(u64::from(shift.min(31)));
+                    let amount = Expr::number(u64::from(shift.min(31)));
                     (Expr::bin(BinOp::Sar, signed, amount), 0xffff)
                 } else {
-                    let amount = Expr::constant(u64::from(shift));
+                    let amount = Expr::number(u64::from(shift));
                     (Expr::bin(BinOp::Shl, source, amount), 0xffff_0000)
                 };
                 lifter.assign(
@@ -493,9 +493,9 @@ impl Instruction {
                         Expr::bin(
                             BinOp::And,
                             Expr::reg(u16::from(kept), 32),
-                            Expr::constant(!mask & 0xffff_ffff),
+                            Expr::number(!mask & 0xffff_ffff),
                         ),
-                        Expr::bin(BinOp::And, moved, Expr::constant(mask)),
+                        Expr::bin(BinOp::And, moved, Expr::number(mask)),
                     ),
                 );
             }

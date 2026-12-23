@@ -193,7 +193,7 @@ pub(super) fn call_names(symbols: &super::Symbols) -> impl Fn(&Stmt) -> Option<S
             return None;
         };
         match through {
-            Some(Expr::Load { addr, width: 8, .. }) if let Expr::Const(slot) = addr.as_ref() => {
+            Some(Expr::Load { addr, width: 8, .. }) if let Expr::Const(slot, _) = addr.as_ref() => {
                 symbols.import_name(slot).cloned()
             }
             None => target

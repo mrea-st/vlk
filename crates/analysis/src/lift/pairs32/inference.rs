@@ -2,7 +2,6 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Call, Cond, Expr, Stmt, StmtKind};
-use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 use vlk_program::program::pairs32::Declaration;
 use vlk_types::types::{CType, Convention, Precision};
@@ -26,10 +25,7 @@ pub(crate) fn declaration(program: &Program, address: u64, depth: u8) -> Option<
     let Some(function) = image.functions.get(&address) else {
         return None;
     };
-    if function
-        .sources
-        .contains(&vlk_loader::loader::NameSource::Plt)
-    {
+    if function.is_import_stub() {
         let (params, ret) = crate::analysis::import_arguments::declared_by_calls(program, address)?;
         return Some(Declaration {
             params,
@@ -115,8 +111,8 @@ enum Operand {
 impl Operand {
     fn of(expr: &Expr, state: &State) -> Option<Self> {
         match word_of(expr) {
-            Expr::Const(0) => Some(Self::Zero),
-            Expr::Const(value) => Some(Self::Constant(*value as u32)),
+            Expr::Const(0, _) => Some(Self::Zero),
+            Expr::Const(value, _) => Some(Self::Constant(*value as u32)),
             Expr::Reg { index, .. } => state.registers.get(index)?.held,
             _ => None,
         }
@@ -142,11 +138,12 @@ impl Sum {
             rhs,
             then,
             els,
+            ..
         } = word_of(carry)
         else {
             return None;
         };
-        if (then.as_ref(), els.as_ref()) != (&Expr::Const(1), &Expr::Const(0)) {
+        if (then.as_ref(), els.as_ref()) != (&Expr::number(1), &Expr::number(0)) {
             return None;
         }
         let (op, rhs) = match (cond, rhs.as_ref()) {
@@ -156,15 +153,16 @@ impl Sum {
                     op: BinOp::Xor,
                     lhs: value,
                     rhs: ones,
+                    ..
                 },
-            ) if **ones == Expr::Const(0xffff_ffff) => (BinOp::Add, value.as_ref()),
-            (Cond::Hi, Expr::Const(value)) => {
-                let constant = Expr::Const(!value & 0xffff_ffff);
+            ) if **ones == Expr::number(0xffff_ffff) => (BinOp::Add, value.as_ref()),
+            (Cond::Hi, Expr::Const(value, _)) => {
+                let constant = Expr::number(!value & 0xffff_ffff);
                 return Self::of(BinOp::Add, lhs, &constant, state);
             }
             // Nothing but zero is below one.
-            (Cond::Eq, Expr::Const(0)) => {
-                return Self::of(BinOp::Sub, lhs, &Expr::Const(1), state);
+            (Cond::Eq, Expr::Const(0, _)) => {
+                return Self::of(BinOp::Sub, lhs, &Expr::number(1), state);
             }
             (Cond::Cs | Cond::Cc, rhs) => (BinOp::Sub, rhs),
             _ => return None,
@@ -314,6 +312,10 @@ struct State {
     /// The single registers s0 to s15 written so far, one bit each.
     floats_written: u16,
     results: Results,
+    /// The registers that hold on some path the argument word they brought, one bit each.
+    arrived: u64,
+    /// What the branches taken since the last store or call compared.
+    conditions: Vec<Condition>,
 }
 
 /// What the singles s0 to s7 hold, one bit each, where a result would be.
@@ -331,6 +333,15 @@ struct Results {
 }
 
 impl Results {
+    fn meet(self, other: Self) -> Self {
+        Self {
+            written: self.written & other.written,
+            whole: self.whole & other.whole,
+            unread: self.unread | other.unread,
+            core: self.core || other.core,
+        }
+    }
+
     fn read(&mut self, (singles, doubles): (u16, u16)) {
         self.unread &= !((singles | doubles) as u8);
     }
@@ -378,6 +389,102 @@ impl Results {
 }
 
 impl State {
+    /// The state on the edge from block `index`, at whose end it is, to block
+    /// `next`; none where an earlier branch on the same values excludes it.
+    fn along(&self, blocks: &[vlk_ir::ir::Block], index: usize, next: usize) -> Option<Self> {
+        let mut state = self.clone();
+        if let Some(Stmt {
+            kind:
+                StmtKind::Brif {
+                    cond,
+                    lhs,
+                    rhs,
+                    target,
+                    ..
+                },
+            ..
+        }) = blocks[index].stmts.last()
+            && blocks
+                .get(index + 1)
+                .is_none_or(|block| block.start != *target)
+        {
+            let taken = blocks[next].start == *target;
+            let lhs = vlk_ir::ir::visit::substitute_values(lhs.clone(), &self.expressions);
+            let rhs = vlk_ir::ir::visit::substitute_values(rhs.clone(), &self.expressions);
+            let excluded = self.conditions.iter().any(|condition| {
+                condition.lhs == lhs
+                    && condition.rhs == rhs
+                    && ((*cond == condition.cond && taken != condition.taken)
+                        || (*cond == condition.cond.invert() && taken == condition.taken))
+            });
+            if excluded {
+                return None;
+            }
+            let condition = Condition {
+                cond: *cond,
+                lhs,
+                rhs,
+                taken,
+            };
+            if !state.conditions.contains(&condition) {
+                state.conditions.push(condition);
+            }
+        }
+        Some(state)
+    }
+
+    /// After a store through an address that may point into the frame.
+    fn forget_stack(&mut self) {
+        self.unknown_stack = true;
+        for value in self.stack.values_mut() {
+            *value = Value::default();
+        }
+    }
+
+    /// Writes the low `width` bytes of `value` to the stack at `offset`.
+    fn store(&mut self, offset: i64, value: Value, width: u8) -> Option<()> {
+        let end = offset.checked_add(i64::from(width))?;
+        if matches!(width, 4 | 8) {
+            // A word that begins inside the stored bytes or reaches into them
+            // no longer holds what it did.
+            for (at, held) in &mut self.stack {
+                if *at < end && offset < at.saturating_add(4) {
+                    *held = Value::default();
+                }
+            }
+            for (word, at) in (0..).zip((offset..end).step_by(4)) {
+                let value = match value.wide_words.filter(|_| width == 8) {
+                    Some(first) => Value::input(first + word),
+                    None => value,
+                };
+                self.stack.insert(at, value);
+            }
+            return Some(());
+        }
+        for byte in 0..width {
+            let address = offset + i64::from(byte);
+            let slot = address & !3;
+            let stored = self.stack.get(&slot).copied().unwrap_or_default();
+            let shift = (address & 3) as u32 * 8;
+            let known = value
+                .bits()
+                .checked_shr(u32::from(byte) * 8)
+                .unwrap_or_default()
+                & 0xff;
+            let known_bits = (stored.bits() & !(0xff << shift)) | (known << shift);
+            self.stack.insert(
+                slot,
+                Value {
+                    inputs: stored.inputs | value.inputs,
+                    known: known_bits & 0xffff_ffff == 0xffff_ffff,
+                    known_bits,
+                    ..Value::default()
+                },
+            );
+        }
+        Some(())
+    }
+
     fn invalidate_call_registers(&mut self, convention: vlk_types::types::Convention) {
         for register in convention.clobbered() {
             self.registers.remove(register);
@@ -385,7 +492,7 @@ impl State {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Condition {
     cond: Cond,
     lhs: Expr,
@@ -393,10 +500,24 @@ struct Condition {
     taken: bool,
 }
 
-struct CallEffects {
+/// What the calls and the returns of the function show.
+#[derive(Default)]
+struct Observed {
+    /// Whether the result of some call is unknown.
     partial: bool,
-    narrow: bool,
+    narrow_call: bool,
+    /// The low and the high result word at each return.
+    returns: Vec<(Value, Value)>,
+    /// Whether each return leaves in the result registers the two words of
+    /// one 64-bit value.
+    paired: Vec<bool>,
+    /// Whether the function wrote both result registers before each return.
+    written: Vec<bool>,
 }
+
+/// The ids of values that two paths meet as, apart from those of sums and
+/// products, which count the statements.
+const JOINED: u32 = 1 << 31;
 
 struct Evidence {
     isa: Isa,
@@ -408,7 +529,8 @@ struct Evidence {
     parameter_pairs: u64,
     /// The pairs a carry from one word into the next proves.
     carry_pairs: u64,
-    /// The last id given to a sum or a product.
+    /// The last id given to a sum or a product. Each statement counts from its
+    /// own number, so that it gives the same ids each time.
     values: u32,
     /// The number of each computed value whose low 32 bits its operands'
     /// low 32 bits give.
@@ -419,7 +541,7 @@ struct Evidence {
     /// The ids of the products.
     products: FxHashSet<u32>,
     /// The operands of the bitwise operations computed.
-    bitwise: Vec<(BinOp, Value, Value)>,
+    bitwise: FxHashMap<u32, (BinOp, Value, Value)>,
     /// Where the VFP variant of the ARM standard passes floats in float
     /// registers.
     floats: Option<Floats>,
@@ -478,9 +600,118 @@ impl Evidence {
         0
     }
 
+    /// What the stack holds at `offset` where the function wrote nothing: one
+    /// of its arguments, past the return address.
+    fn unwritten(&self, offset: i64, state: &State) -> Value {
+        let first = super::stack_first(self.isa);
+        if state.unknown_stack || offset < first || offset - first >= 128 {
+            return Value::default();
+        }
+        let registers = i64::from(super::register_words(self.convention));
+        let mut value = Value::input(((offset - first) / 4 + registers) as u32);
+        if (offset - first) % 4 != 0 {
+            value.word = None;
+        }
+        value
+    }
+
+    /// What is known where two paths meet at block `index`. Registers that
+    /// hold the halves of one value on both paths, a computed one on either,
+    /// hold the halves of the value they meet as.
+    fn meet(&self, index: usize, one: &State, other: &State) -> State {
+        let mut registers: FxHashMap<u16, Value> = one
+            .registers
+            .iter()
+            .filter_map(|(register, value)| {
+                Some((*register, value.merge(*other.registers.get(register)?)))
+            })
+            .collect();
+        let extended = |low: &Value, high: &Value| low.held.is_some() && low.held == high.sign_of;
+        let halves = |low: &Value, high: &Value| {
+            self.halves(low, high)
+                || extended(low, high)
+                || low.constant.is_some() && high.constant.is_some()
+        };
+        let computed = |low: &Value, high: &Value| {
+            low.low_of.is_some()
+                || low.call.is_some()
+                || low.bitwise.is_some()
+                || extended(low, high)
+        };
+        let mut numbers: Vec<u16> = registers.keys().copied().collect();
+        numbers.sort_unstable();
+        for &low in &numbers {
+            let (Some(low_one), Some(low_other)) =
+                (one.registers.get(&low), other.registers.get(&low))
+            else {
+                continue;
+            };
+            if registers[&low].low_of.is_some() {
+                continue;
+            }
+            let high = numbers.iter().copied().find(|high| {
+                *high != low
+                    && registers[high].high_of.is_none()
+                    && halves(low_one, &one.registers[high])
+                    && halves(low_other, &other.registers[high])
+                    && (computed(low_one, &one.registers[high])
+                        || computed(low_other, &other.registers[high]))
+            });
+            if let Some(high) = high {
+                let id = JOINED | (index as u32) << 10 | u32::from(low);
+                if let Some(value) = registers.get_mut(&low) {
+                    value.low_of = Some(id);
+                }
+                if let Some(value) = registers.get_mut(&high) {
+                    value.high_of = Some(id);
+                    value.high = true;
+                }
+            }
+        }
+        let held = |state: &State, offset: i64| {
+            state
+                .stack
+                .get(&offset)
+                .copied()
+                .unwrap_or_else(|| self.unwritten(offset, state))
+        };
+        let stack = one
+            .stack
+            .keys()
+            .chain(other.stack.keys())
+            .map(|offset| (*offset, held(one, *offset).merge(held(other, *offset))))
+            .collect();
+        State {
+            registers,
+            stack,
+            expressions: one
+                .expressions
+                .iter()
+                .filter(|expression| other.expressions.contains(expression))
+                .cloned()
+                .collect(),
+            sums: one
+                .sums
+                .iter()
+                .filter(|sum| other.sums.contains(sum))
+                .cloned()
+                .collect(),
+            unknown_stack: one.unknown_stack || other.unknown_stack,
+            floats_written: one.floats_written & other.floats_written,
+            results: one.results.meet(other.results),
+            arrived: one.arrived | other.arrived,
+            conditions: one
+                .conditions
+                .iter()
+                .filter(|condition| other.conditions.contains(condition))
+                .cloned()
+                .collect(),
+        }
+    }
+
     fn eval(&mut self, expr: &Expr, state: &State) -> Value {
         let value = match expr {
-            Expr::Const(value) => Value::constant(*value),
+            Expr::Const(value, _) => Value::constant(*value),
             Expr::Reg { index, .. } => state.registers.get(index).copied().unwrap_or_default(),
             Expr::Load { addr, width: 8, .. } => {
                 let load = |address| Expr::Load {
@@ -490,7 +721,7 @@ impl Evidence {
                 };
                 let low = self.eval(&load(*addr.clone()), state);
                 let high = self.eval(
-                    &load(Expr::bin(BinOp::Add, *addr.clone(), Expr::constant(4))),
+                    &load(Expr::bin(BinOp::Add, *addr.clone(), Expr::number(4))),
                     state,
                 );
                 Value {
@@ -510,8 +741,9 @@ impl Evidence {
                                 op: BinOp::Add,
                                 lhs,
                                 rhs,
+                                ..
                             } => match rhs.as_ref() {
-                                Expr::Const(offset) => (word_of(lhs), *offset as i64),
+                                Expr::Const(offset, _) => (word_of(lhs), *offset as i64),
                                 _ => (word_of(addr), 0),
                             },
                             address => (address, 0),
@@ -559,24 +791,14 @@ impl Evidence {
                         ..Value::default()
                     }
                 } else {
-                    if state.unknown_stack {
-                        return Value::default();
+                    let mut value = self.unwritten(offset, state);
+                    if *width != 4 {
+                        value.word = None;
                     }
-                    let first = super::stack_first(self.isa);
-                    let registers = i64::from(super::register_words(self.convention));
-                    if offset < first || offset - first >= 128 {
-                        return Value::default();
-                    }
-                    {
-                        let mut value = Value::input(((offset - first) / 4 + registers) as u32);
-                        if *width != 4 || (offset - first) % 4 != 0 {
-                            value.word = None;
-                        }
-                        value
-                    }
+                    value
                 }
             }
-            Expr::Bin { op, lhs, rhs } => {
+            Expr::Bin { op, lhs, rhs, .. } => {
                 let left = self.eval(lhs, state);
                 let right = self.eval(rhs, state);
                 let mut value = self.binary(op, left, right);
@@ -604,6 +826,7 @@ impl Evidence {
                 rhs,
                 then,
                 els,
+                ..
             } => {
                 let a = self.eval(lhs, state);
                 let b = self.eval(rhs, state);
@@ -620,6 +843,7 @@ impl Evidence {
                             op: BinOp::Add | BinOp::Sub,
                             lhs,
                             rhs,
+                            ..
                         } => vec![lhs.as_ref(), rhs.as_ref()],
                         other => vec![other],
                     })
@@ -647,7 +871,8 @@ impl Evidence {
                     )
                     && matches!(
                         (then.as_ref(), els.as_ref()),
-                        (Expr::Const(1), Expr::Const(0)) | (Expr::Const(0), Expr::Const(1))
+                        (Expr::Const(1, _), Expr::Const(0, _))
+                            | (Expr::Const(0, _), Expr::Const(1, _))
                     )
                 {
                     value.carry = true;
@@ -672,6 +897,154 @@ impl Evidence {
         };
         self.reads |= value.inputs;
         value
+    }
+
+    /// Follows one statement of the function.
+    fn step(
+        &mut self,
+        program: &Program,
+        stmt: &Stmt,
+        state: &mut State,
+        observed: &mut Observed,
+        depth: u8,
+    ) -> Option<()> {
+        if self.floats.is_some() {
+            self.float_statement(stmt, state);
+        }
+        match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } => {
+                let expression =
+                    vlk_ir::ir::visit::substitute_values(value.clone(), &state.expressions);
+                state.expressions.retain(|(register, expression)| {
+                    *register != dest.index
+                        && vlk_ir::ir::visit::count_register(expression, dest.index) == 0
+                });
+                let mut pending = vec![&expression];
+                let mut count = 0;
+                while let Some(expr) = pending.pop() {
+                    count += 1;
+                    if count > 64 {
+                        break;
+                    }
+                    pending.extend(vlk_ir::ir::visit::children(expr));
+                }
+                if count <= 64 && vlk_ir::ir::visit::count_register(&expression, dest.index) == 0 {
+                    state.expressions.push((dest.index, expression));
+                }
+                state.conditions.retain(|condition| {
+                    vlk_ir::ir::visit::count_register(&condition.lhs, dest.index) == 0
+                        && vlk_ir::ir::visit::count_register(&condition.rhs, dest.index) == 0
+                });
+                self.assigned(dest.index, value, state);
+                if dest.index < 32 {
+                    state.arrived &= !(1 << dest.index);
+                    let word = state
+                        .registers
+                        .get(&dest.index)
+                        .and_then(|value| value.word);
+                    if word.is_some_and(|word| {
+                        word < u32::from(super::register_words(self.convention))
+                            && super::argument_register(self.convention, word as u16) == dest.index
+                    }) {
+                        state.arrived |= 1 << dest.index;
+                    }
+                }
+            }
+            StmtKind::Store {
+                addr, value, width, ..
+            } => {
+                state.conditions.clear();
+                state.expressions.clear();
+                let address = self.eval(addr, state);
+                let value = self.eval(value, state);
+                match address.frame {
+                    Some(offset) if matches!(width, 4 | 8) => {
+                        state.store(offset, value, *width)?;
+                    }
+                    Some(offset) => {
+                        self.used |= address.inputs | value.inputs;
+                        state.store(offset, value, *width)?;
+                    }
+                    None => {
+                        self.used |= address.inputs | value.inputs;
+                        if address.constant.is_none() {
+                            state.forget_stack();
+                        }
+                    }
+                }
+            }
+            StmtKind::Call(_) => {
+                state.conditions.clear();
+                state.expressions.clear();
+                state.sums.clear();
+                state.arrived = 0;
+                let (unknown, narrow) = self.call(program, stmt, state, depth)?;
+                observed.partial |= unknown;
+                observed.narrow_call |= narrow;
+            }
+            StmtKind::Ret { .. } => {
+                // r0 is no result where a float is.
+                if state.results.written & 1 == 0 || state.results.core {
+                    self.used |= state.registers.get(&0).copied().unwrap_or_default().inputs;
+                }
+                let (low, high) = super::result_registers(program.image());
+                let (low_value, high_value) = (
+                    state.registers.get(&low).copied().unwrap_or_default(),
+                    state.registers.get(&high).copied().unwrap_or_default(),
+                );
+                let expression = |register| {
+                    state
+                        .expressions
+                        .iter()
+                        .find(|(written, _)| *written == register)
+                        .map(|(_, expression)| expression)
+                };
+                let (first, second) = if self.high_first {
+                    (high_value, low_value)
+                } else {
+                    (low_value, high_value)
+                };
+                // Two argument words in the result registers are one
+                // value loaded from the stack; words that arrived in
+                // registers may only have been left where they came.
+                let loaded = first.word.is_some_and(|word| {
+                    word >= u32::from(super::register_words(self.convention))
+                        && second.word == Some(word + 1)
+                }) || first
+                    .place
+                    .zip(second.place)
+                    .is_some_and(|(first, second)| {
+                        first.0 == second.0 && first.1.checked_add(4) == Some(second.1)
+                    })
+                    || expression(low)
+                        .zip(expression(high))
+                        .is_some_and(|(low, high)| loaded_pair(low, high, self.high_first));
+                observed.paired.push(
+                    loaded
+                        || low_value
+                            .low_of
+                            .is_some_and(|id| high_value.high_of == Some(id))
+                        || low_value.held.is_some() && low_value.held == high_value.sign_of
+                        // A call's result nothing touched.
+                        || (low_value.bitwise.is_some() || low_value.call.is_some())
+                            && self.halves(&low_value, &high_value),
+                );
+                observed
+                    .written
+                    .push([low, high].into_iter().all(|register| {
+                        state.registers.contains_key(&register)
+                            && state.arrived >> register & 1 == 0
+                    }));
+                observed.returns.push((low_value, high_value));
+            }
+            StmtKind::Brif { lhs, rhs, .. } => {
+                let a = self.eval(lhs, state);
+                let b = self.eval(rhs, state);
+                self.used |= a.inputs | b.inputs;
+            }
+            _ => {}
+        }
+        Some(())
     }
 
     /// The number of the low word of `left op right`.
@@ -699,7 +1072,7 @@ impl Evidence {
         self.hold(value, state);
         let carried = Sum::carried_by(value, state);
         let computed = match word_of(value) {
-            Expr::Bin { op, lhs, rhs } => {
+            Expr::Bin { op, lhs, rhs, .. } => {
                 Sum::of(*op, lhs, rhs, state).map(|sum| (sum, self.eval(lhs, state).low_of))
             }
             _ => None,
@@ -804,8 +1177,8 @@ impl Evidence {
     /// operation computes from such words.
     fn halves(&self, low: &Value, high: &Value) -> bool {
         if let (Some(low), Some(high)) = (low.bitwise, high.bitwise) {
-            let (op, a, b) = &self.bitwise[low as usize];
-            let (other, c, d) = &self.bitwise[high as usize];
+            let (op, a, b) = &self.bitwise[&low];
+            let (other, c, d) = &self.bitwise[&high];
             let both = |c, d| {
                 let constant =
                     |low: &Value, high: &Value| low.constant.is_some() && high.constant.is_some();
@@ -837,13 +1210,15 @@ impl Evidence {
                 .is_some_and(|word| starts & (1 << word) != 0 && second.word == Some(word + 1))
     }
 
+    /// The state after a call, whether its result is unknown, and whether it
+    /// takes and returns single words alone.
     fn call(
         &mut self,
         program: &Program,
         stmt: &Stmt,
         state: &mut State,
         depth: u8,
-    ) -> Option<CallEffects> {
+    ) -> Option<(bool, bool)> {
         let image = program.image();
         let StmtKind::Call(Call {
             target,
@@ -885,10 +1260,7 @@ impl Evidence {
             state.invalidate_call_registers(*convention);
             state.floats_written = u16::MAX;
             state.results = Results::returned(None, 0);
-            return Some(CallEffects {
-                partial: true,
-                narrow: false,
-            });
+            return Some((true, false));
         };
         let abi = target.map_or(image.float_abi, |target| {
             crate::lift::soft_float::float_abi_at(image, target)
@@ -1000,8 +1372,8 @@ impl Evidence {
         {
             value.narrow = true;
         }
-        let runtime = runtime_result(image, *target);
-        if runtime == Some(RuntimeResult::WordRemainder) {
+        let runtime = super::RuntimeDivision::of(image, *target);
+        if runtime == Some(super::RuntimeDivision::Word) {
             state.registers.insert(
                 1,
                 Value {
@@ -1015,29 +1387,21 @@ impl Evidence {
         if ret.is_none() {
             state.registers.remove(&0);
         }
-        if runtime == Some(RuntimeResult::WideRemainder) {
-            state.registers.insert(
-                2,
-                Value {
-                    inputs,
-                    known: true,
-                    ..Value::default()
-                },
-            );
-            state.registers.insert(
-                3,
-                Value {
-                    inputs,
-                    known: true,
-                    high: true,
-                    ..Value::default()
-                },
-            );
+        if runtime == Some(super::RuntimeDivision::Wide) {
+            let (low, high) = super::remainder_registers(image);
+            for register in [low, high] {
+                state.registers.insert(
+                    register,
+                    Value {
+                        inputs,
+                        known: true,
+                        high: register == high,
+                        ..Value::default()
+                    },
+                );
+            }
         }
-        Some(CallEffects {
-            partial: ret.is_none(),
-            narrow,
-        })
+        Some((ret.is_none(), narrow))
     }
 
     /// What a statement tells of the floats the function takes and returns.
@@ -1283,14 +1647,13 @@ impl Evidence {
         if *op == BinOp::Mul {
             self.products.extend(fresh);
         }
-        let bitwise = (matches!(op, BinOp::And | BinOp::Or | BinOp::Xor)
-            && !word_mask
-            && constant.is_none()
-            && self.bitwise.len() < 0x4000)
-            .then(|| {
-                self.bitwise.push((*op, left, right));
-                self.bitwise.len() as u32 - 1
-            });
+        let bitwise =
+            (matches!(op, BinOp::And | BinOp::Or | BinOp::Xor) && !word_mask && constant.is_none())
+                .then(|| {
+                    self.values += 1;
+                    self.bitwise.insert(self.values, (*op, left, right));
+                    self.values
+                });
         let (low_of, product, high_of) = match op {
             BinOp::Mul => (fresh, fresh, None),
             BinOp::Add | BinOp::Sub => (fresh, None, right.carry_of.filter(|_| carry)),
@@ -1392,7 +1755,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         numbers: FxHashMap::default(),
         carried: FxHashSet::default(),
         products: FxHashSet::default(),
-        bitwise: Vec::new(),
+        bitwise: FxHashMap::default(),
         floats: (image.isa == Isa::Arm32
             && crate::lift::soft_float::float_abi_at(image, address).in_registers(8))
         .then(Floats::default),
@@ -1406,269 +1769,76 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
             ..Value::default()
         },
     );
-    let (low, high) = super::result_registers(image);
     for index in 0..super::register_words(convention) {
         entry.registers.insert(
             super::argument_register(convention, index),
             Value::input(u32::from(index)),
         );
+        entry.arrived |= 1 << super::argument_register(convention, index);
     }
+    let first_statements: Vec<usize> = blocks
+        .iter()
+        .scan(0, |count, block| {
+            let first = *count;
+            *count += block.stmts.len();
+            Some(first)
+        })
+        .collect();
+    let mut entries: Vec<Option<State>> = vec![None; blocks.len()];
+    entries[0] = Some(entry);
     let successors = vlk_ir::ir::cfg::Cfg::normal(&blocks).successors;
-    let mut pending = vec![(0, entry, FxHashSet::default(), Vec::<Condition>::new())];
-    let mut returns = Vec::new();
-    // Whether each return leaves in the result registers the two words of
-    // one 64-bit value.
-    let mut paired = Vec::new();
-    // Whether the function wrote both result registers before each return.
-    let mut written = Vec::new();
-    let mut visited = 0;
-    let mut narrow_call = false;
-    // Whether not every path was followed to its return.
-    let mut truncated = blocks.len() > 64;
-    let mut partial = truncated;
-    let mut seen = FxHashSet::default();
-    while let Some((index, mut state, mut path, mut conditions)) = pending.pop() {
-        visited += 1;
-        if visited > 4096 {
-            truncated = true;
-            partial = true;
-            break;
+    let follow = |evidence: &mut Evidence, index: usize, state: &State, observed: &mut Observed| {
+        let mut state = state.clone();
+        for (position, stmt) in blocks[index].stmts.iter().enumerate() {
+            evidence.values = ((first_statements[index] + position) as u32) << 12;
+            evidence.step(program, stmt, &mut state, observed, depth)?;
         }
-        if !path.insert(index) {
-            partial = true;
+        Some(state)
+    };
+    let mut pending = std::collections::BTreeSet::from([0]);
+    while let Some(index) = pending.pop_first() {
+        let Some(state) = entries[index].clone() else {
             continue;
-        }
-        if blocks.len() > 64 && !seen.insert(index) {
-            continue;
-        }
-        let block = &blocks[index];
-        for stmt in &block.stmts {
-            if evidence.floats.is_some() {
-                evidence.float_statement(stmt, &mut state);
-            }
-            match &stmt.kind {
-                StmtKind::Assign { dest, value, .. } => {
-                    let expression =
-                        vlk_ir::ir::visit::substitute_values(value.clone(), &state.expressions);
-                    state.expressions.retain(|(register, expression)| {
-                        *register != dest.index
-                            && vlk_ir::ir::visit::count_register(expression, dest.index) == 0
-                    });
-                    let mut pending = vec![&expression];
-                    let mut count = 0;
-                    while let Some(expr) = pending.pop() {
-                        count += 1;
-                        if count > 64 {
-                            break;
-                        }
-                        pending.extend(vlk_ir::ir::visit::children(expr));
-                    }
-                    if count <= 64
-                        && vlk_ir::ir::visit::count_register(&expression, dest.index) == 0
-                    {
-                        state.expressions.push((dest.index, expression));
-                    }
-                    conditions.retain(|condition| {
-                        vlk_ir::ir::visit::count_register(&condition.lhs, dest.index) == 0
-                            && vlk_ir::ir::visit::count_register(&condition.rhs, dest.index) == 0
-                    });
-                    evidence.assigned(dest.index, value, &mut state);
-                }
-                StmtKind::Store {
-                    addr,
-                    value,
-                    width: 8,
-                    ..
-                } => {
-                    conditions.clear();
-                    state.expressions.clear();
-                    let address = evidence.eval(addr, &state);
-                    let value = evidence.eval(value, &state);
-                    if let Some(offset) = address.frame {
-                        let Some(high_offset) = offset.checked_add(4) else {
-                            return None;
-                        };
-                        if let Some(word) = value.wide_words {
-                            state.stack.insert(offset, Value::input(word));
-                            state.stack.insert(high_offset, Value::input(word + 1));
-                        } else {
-                            state.stack.insert(offset, value);
-                            state.stack.insert(high_offset, value);
-                        }
-                    } else {
-                        evidence.used |= address.inputs | value.inputs;
-                    }
-                }
-                StmtKind::Store {
-                    addr,
-                    value,
-                    width: 4,
-                    ..
-                } => {
-                    conditions.clear();
-                    state.expressions.clear();
-                    let address = evidence.eval(addr, &state);
-                    let value = evidence.eval(value, &state);
-                    if let Some(offset) = address.frame {
-                        state.stack.insert(offset, value);
-                    } else {
-                        evidence.used |= address.inputs | value.inputs;
-                    }
-                }
-                StmtKind::Store {
-                    addr, value, width, ..
-                } => {
-                    if !matches!(width, 1 | 2) {
-                        return None;
-                    }
-                    conditions.clear();
-                    state.expressions.clear();
-                    let address = evidence.eval(addr, &state);
-                    let value = evidence.eval(value, &state);
-                    evidence.used |= address.inputs | value.inputs;
-                    let Some(offset) = address.frame else {
-                        if address.constant.is_none() {
-                            state.unknown_stack = true;
-                            for value in state.stack.values_mut() {
-                                *value = Value::default();
-                            }
-                        }
-                        continue;
-                    };
-                    for byte in 0..*width {
-                        let Some(address) = offset.checked_add(i64::from(byte)) else {
-                            return None;
-                        };
-                        let slot = address & !3;
-                        let stored = state.stack.get(&slot).copied().unwrap_or_default();
-                        let shift = (address & 3) as u32 * 8;
-                        let known = (value.bits() >> (u32::from(byte) * 8)) & 0xff;
-                        let known_bits = (stored.bits() & !(0xff << shift)) | (known << shift);
-                        state.stack.insert(
-                            slot,
-                            Value {
-                                inputs: stored.inputs | value.inputs,
-                                known: known_bits & 0xffff_ffff == 0xffff_ffff,
-                                known_bits,
-                                ..Value::default()
-                            },
-                        );
-                    }
-                }
-                StmtKind::Call(_) => {
-                    conditions.clear();
-                    state.expressions.clear();
-                    state.sums.clear();
-                    let Some(effects) = evidence.call(program, stmt, &mut state, depth) else {
-                        return None;
-                    };
-                    partial |= effects.partial;
-                    narrow_call |= effects.narrow;
-                }
-                StmtKind::Ret { .. } => {
-                    // r0 is no result where a float is.
-                    if state.results.written & 1 == 0 || state.results.core {
-                        evidence.used |=
-                            state.registers.get(&0).copied().unwrap_or_default().inputs;
-                    }
-                    let (low_value, high_value) = (
-                        state.registers.get(&low).copied().unwrap_or_default(),
-                        state.registers.get(&high).copied().unwrap_or_default(),
-                    );
-                    let expression = |register| {
-                        state
-                            .expressions
-                            .iter()
-                            .find(|(written, _)| *written == register)
-                            .map(|(_, expression)| expression)
-                    };
-                    let (first, second) = if evidence.high_first {
-                        (high_value, low_value)
-                    } else {
-                        (low_value, high_value)
-                    };
-                    // Two argument words in the result registers are one
-                    // value loaded from the stack; words that arrived in
-                    // registers may only have been left where they came.
-                    let loaded = first.word.is_some_and(|word| {
-                        word >= u32::from(super::register_words(evidence.convention))
-                            && second.word == Some(word + 1)
-                    }) || first.place.zip(second.place).is_some_and(
-                        |(first, second)| {
-                            first.0 == second.0 && first.1.checked_add(4) == Some(second.1)
-                        },
-                    ) || expression(low)
-                        .zip(expression(high))
-                        .is_some_and(|(low, high)| loaded_pair(low, high, evidence.high_first));
-                    paired.push(
-                        loaded
-                            || low_value
-                                .low_of
-                                .is_some_and(|id| high_value.high_of == Some(id))
-                            || low_value.bitwise.is_some()
-                                && evidence.halves(&low_value, &high_value)
-                            || low_value.held.is_some() && low_value.held == high_value.sign_of
-                            // A call's result nothing touched.
-                            || low_value.call.is_some()
-                                && evidence.halves(&low_value, &high_value),
-                    );
-                    written.push([low, high].into_iter().all(|register| {
-                        state.registers.get(&register).is_some_and(|value| {
-                            value.word.is_none_or(|word| {
-                                word >= u32::from(super::register_words(convention))
-                                    || super::argument_register(convention, word as u16) != register
-                            })
-                        })
-                    }));
-                    returns.push((low_value, high_value));
-                }
-                StmtKind::Brif { lhs, rhs, .. } => {
-                    let a = evidence.eval(lhs, &state);
-                    let b = evidence.eval(rhs, &state);
-                    evidence.used |= a.inputs | b.inputs;
-                }
-                _ => {}
-            }
-        }
+        };
+        let left = follow(&mut evidence, index, &state, &mut Observed::default())?;
         for &next in &successors[index] {
-            let mut next_conditions = conditions.clone();
-            if let Some(Stmt {
-                kind:
-                    StmtKind::Brif {
-                        cond,
-                        lhs,
-                        rhs,
-                        target,
-                        ..
-                    },
-                ..
-            }) = block.stmts.last()
-                && blocks
-                    .get(index + 1)
-                    .is_none_or(|block| block.start != *target)
-            {
-                let taken = blocks[next].start == *target;
-                let lhs = vlk_ir::ir::visit::substitute_values(lhs.clone(), &state.expressions);
-                let rhs = vlk_ir::ir::visit::substitute_values(rhs.clone(), &state.expressions);
-                let contradicts = conditions.iter().any(|condition| {
-                    condition.lhs == lhs
-                        && condition.rhs == rhs
-                        && ((*cond == condition.cond && taken != condition.taken)
-                            || (*cond == condition.cond.invert() && taken == condition.taken))
-                });
-                if contradicts {
-                    continue;
-                }
-                next_conditions.push(Condition {
-                    cond: *cond,
-                    lhs,
-                    rhs,
-                    taken,
-                });
+            let Some(reached) = left.along(&blocks, index, next) else {
+                continue;
+            };
+            let met = match &entries[next] {
+                None => reached,
+                Some(known) => evidence.meet(next, known, &reached),
+            };
+            if entries[next].as_ref() != Some(&met) {
+                entries[next] = Some(met);
+                pending.insert(next);
             }
-            pending.push((next, state.clone(), path.clone(), next_conditions));
         }
     }
+    // What the statements show counts only from what is known in the end.
+    evidence = Evidence {
+        used: 0,
+        reads: 0,
+        pairs: 0,
+        parameter_pairs: 0,
+        carry_pairs: 0,
+        carried: FxHashSet::default(),
+        floats: evidence.floats.map(|_| Floats::default()),
+        ..evidence
+    };
+    let mut observed = Observed::default();
+    for (index, entry) in entries.iter().enumerate() {
+        if let Some(entry) = entry {
+            follow(&mut evidence, index, entry, &mut observed)?;
+        }
+    }
+    let Observed {
+        partial,
+        narrow_call,
+        returns,
+        paired,
+        written,
+    } = observed;
     if evidence.reads >> 16 != 0 || evidence.pairs & (evidence.pairs << 1) != 0 {
         return None;
     }
@@ -1688,8 +1858,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
     }
     let changes_high =
         image.isa != Isa::Arm32 || returns.iter().any(|(_, high)| high.word != Some(1));
-    let ret = if !truncated
-        && !returns.is_empty()
+    let ret = if !returns.is_empty()
         && changes_high
         && returns
             .iter()
@@ -1789,7 +1958,8 @@ fn word_of(expr: &Expr) -> &Expr {
             op: BinOp::And,
             lhs,
             rhs,
-        } if **rhs == Expr::Const(0xffff_ffff) => lhs,
+            ..
+        } if **rhs == Expr::number(0xffff_ffff) => lhs,
         other => other,
     }
 }
@@ -1808,8 +1978,9 @@ fn loaded_pair(low: &Expr, high: &Expr, high_first: bool) -> bool {
                 op: BinOp::Add,
                 lhs,
                 rhs,
+                ..
             } => match rhs.as_ref() {
-                Expr::Const(offset) => (word(lhs), *offset as i64),
+                Expr::Const(offset, _) => (word(lhs), *offset as i64),
                 _ => (word(addr), 0),
             },
             address => (address, 0),
@@ -1996,23 +2167,6 @@ fn float_declaration(
         ret,
         homogeneous,
     })
-}
-
-#[derive(PartialEq)]
-enum RuntimeResult {
-    WordRemainder,
-    WideRemainder,
-}
-
-fn runtime_result(image: &Image, target: Option<u64>) -> Option<RuntimeResult> {
-    let name = target
-        .and_then(|target| image.functions.get(&target))
-        .and_then(|function| function.name.as_deref());
-    match name {
-        Some("__aeabi_idivmod" | "__aeabi_uidivmod") => Some(RuntimeResult::WordRemainder),
-        Some("__aeabi_ldivmod" | "__aeabi_uldivmod") => Some(RuntimeResult::WideRemainder),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

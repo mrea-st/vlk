@@ -7,6 +7,7 @@ use vlk_arch::arch::x86::X87_RESULT;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Call, CallOutput, Expr, RegRef, Stmt, StmtKind, Table, Via};
 use vlk_loader::loader::Image;
+use vlk_program::program::{Arguments, Source};
 use vlk_types::types::abi::{LayoutKind, TypeLayout};
 use vlk_types::types::{
     Abi, AbiLocation, CType, CallKind, Convention, Passing, Precision, RegisterClass, Registers,
@@ -95,10 +96,10 @@ pub(super) fn stack_moved(isa: Isa, bytes: u16) -> Stmt {
     let moved = Expr::bin(
         BinOp::Add,
         Expr::reg(sp, 64),
-        Expr::constant(u64::from(bytes)),
+        Expr::number(u64::from(bytes)),
     );
     let value = if vlk_arch::arch::pointer_bytes(isa) == 4 {
-        Expr::bin(BinOp::And, moved, Expr::constant(0xffff_ffff))
+        Expr::bin(BinOp::And, moved, Expr::number(0xffff_ffff))
     } else {
         moved
     };
@@ -120,7 +121,7 @@ pub(super) struct Calls {
 
 fn slot_word(slot: u64, isa: Isa) -> Expr {
     Expr::Load {
-        addr: Box::new(Expr::Const(slot)),
+        addr: Box::new(Expr::number(slot)),
         width: vlk_arch::arch::pointer_bytes(isa),
         signed: false,
     }
@@ -158,7 +159,7 @@ impl Calls {
                 self.known
                     .registers
                     .get(register)
-                    .map(|value| (*register, Expr::Const(*value)))
+                    .map(|value| (*register, Expr::number(*value)))
             })
             .collect();
         let stmt = &mut stmts[index];
@@ -184,7 +185,7 @@ impl Calls {
                 value: assigned, ..
             } => {
                 if let Some(constant) = value(&self.known, assigned, image, &self.rules) {
-                    *assigned = Expr::Const(constant);
+                    *assigned = Expr::number(constant);
                 } else if let Expr::Load { addr, width, .. } = low_word(assigned)
                     && *width == vlk_arch::arch::pointer_bytes(image.isa)
                     && let Some(address) = value(&self.known, addr, image, &self.rules)
@@ -192,11 +193,11 @@ impl Calls {
                     if *width == 4
                         && let Some(entry) = image.fixed_table_entry(address)
                     {
-                        *assigned = Expr::Const(entry);
+                        *assigned = Expr::number(entry);
                     } else if image.imports.contains_key(&address) {
                         let slot = slot_word(address, image.isa);
                         *assigned = if *width == 4 {
-                            Expr::bin(BinOp::And, slot, Expr::Const(0xffff_ffff))
+                            Expr::bin(BinOp::And, slot, Expr::number(0xffff_ffff))
                         } else {
                             slot
                         };
@@ -231,7 +232,7 @@ impl Calls {
                         if *width == vlk_arch::arch::pointer_bytes(image.isa) =>
                     {
                         match addr.as_ref() {
-                            Expr::Const(slot) if image.imports.contains_key(slot) => Some(*slot),
+                            Expr::Const(slot, _) if image.imports.contains_key(slot) => Some(*slot),
                             _ => None,
                         }
                     }
@@ -335,7 +336,7 @@ impl Calls {
             made.push(Stmt::trap());
         } else if let (CallKind::Invoke, Some(target)) = (kind, target) {
             made.extend(cleanup(program, target));
-            made.extend(super::stack_results(program, summaries, target));
+            made.extend(super::stored_stack_results(program, summaries, target));
         }
         if !ends {
             let widened = widened_result(&made[0]);
@@ -363,14 +364,12 @@ impl Calls {
             if tail_ends {
                 // A jump to a function that does not return
                 // ends in it, not in a return to the caller.
-                *after = Stmt {
-                    at,
-                    kind: StmtKind::Trap,
-                };
+                *after = Stmt::trap().with_origin(at);
             } else if through_known {
                 *after = Stmt {
                     at,
                     kind: StmtKind::Ret {
+                        released: None,
                         value: returned(image.isa),
                     },
                 };
@@ -449,23 +448,33 @@ pub(super) fn count_formats(
     {
         return;
     }
-    let begins = super::constants::entries(image, blocks, extra_targets, rules);
-    let further = |stmt: &Stmt| {
-        matches!(&stmt.kind, StmtKind::Call(Call { args: None, .. }))
-            && crate::lift::called(image, stmt)
-                .is_some_and(|callee| counted_by_call(summaries(callee)))
-    };
     let holds = blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .any(|stmt| further(stmt) || unread_arguments(image, summaries, stmt).next().is_some())
+        .any(|stmt| {
+            takes_further(image, summaries, stmt)
+                || unread_arguments(image, summaries, stmt).next().is_some()
+        })
         .then(|| Held::at_entries(program, summaries, convention, blocks));
     let counts = counts_floats_in(convention);
     let handed = blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .any(further)
+        .any(|stmt| takes_further(image, summaries, stmt))
         .then(|| Handed::new(program, blocks));
+    let formatted = |stmt: &Stmt| {
+        matches!(
+            &stmt.kind,
+            StmtKind::Call(Call {
+                through: Some(Expr::Reg { .. }),
+                ..
+            })
+        ) || format_prototype(image, stmt, None).is_some_and(|called| called.format.is_some())
+    };
+    if holds.is_none() && !blocks.iter().any(|block| block.stmts.iter().any(formatted)) {
+        return;
+    }
+    let begins = super::constants::entries(image, blocks, extra_targets, rules);
     for (position, block) in blocks.iter_mut().enumerate() {
         let mut known = begins.get(&block.start).cloned().unwrap_or_default();
         // The slots whose words registers were loaded from, where the
@@ -513,7 +522,7 @@ pub(super) fn count_formats(
                 loaded.insert(
                     dest.index,
                     Expr::Load {
-                        addr: Box::new(Expr::Const(address)),
+                        addr: Box::new(Expr::number(address)),
                         width: *width,
                         signed: *signed,
                     },
@@ -554,16 +563,18 @@ fn counts_floats_in(convention: Convention) -> Option<u16> {
 /// keeps the bits above it.
 fn low_byte(value: &Expr) -> Option<u8> {
     match value {
-        Expr::Const(value) => Some(*value as u8),
+        Expr::Const(value, _) => Some(*value as u8),
         Expr::Bin {
             op: BinOp::Or,
             lhs,
             rhs,
+            ..
         } => Some(low_byte(lhs)? | low_byte(rhs)?),
         Expr::Bin {
             op: BinOp::And,
             lhs,
             rhs,
+            ..
         } => match (low_byte(lhs), low_byte(rhs)) {
             (Some(0), _) | (_, Some(0)) => Some(0),
             (lhs, rhs) => Some(lhs? & rhs?),
@@ -612,11 +623,7 @@ impl Held {
         blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .any(|stmt| {
-                matches!(&stmt.kind, StmtKind::Call(Call { args: None, .. }))
-                    && crate::lift::called(image, stmt)
-                        .is_some_and(|callee| counted_by_call(summaries(callee)))
-            })
+            .any(|stmt| takes_further(image, summaries, stmt))
             .then(|| Self::at_entries(program, summaries, convention, blocks))
     }
 
@@ -668,58 +675,12 @@ impl Held {
     }
 }
 
-/// Whether each call of the function tells how many arguments it passes.
-fn counted_by_call(summary: vlk_program::program::Summary) -> bool {
-    summary.further_from != 0 || summary.floats.is_some_and(|floats| floats != 0)
-}
-
-/// The registers of the arguments of an import that takes floats at some positions,
-/// in the order of the positions. Under o32 the positions are the words the leading
-/// floats take.
-fn by_position(summary: vlk_program::program::Summary, abi: Abi) -> Vec<u16> {
-    let positions = summary.float_positions;
-    if abi.convention == Convention::O32 {
-        let floats = abi.convention.float_arguments().iter();
-        let integers = abi
-            .convention
-            .arguments()
-            .iter()
-            .take(usize::from(summary.further_from))
-            .skip(positions.trailing_ones() as usize);
-        return floats
-            .take(summary.floats.unwrap_or(0))
-            .chain(integers)
-            .copied()
-            .collect();
-    }
-    let last = u16::BITS - positions.leading_zeros();
-    let layouts: Vec<TypeLayout> = (0..last.max(u32::from(summary.further_from)))
-        .map(|position| TypeLayout {
-            size: 8,
-            alignment: Some(8),
-            kind: if positions.checked_shr(position).unwrap_or(0) & 1 == 0 {
-                LayoutKind::Integer
-            } else {
-                LayoutKind::Float(Precision::Double)
-            },
-            trivial: true,
-        })
-        .collect();
-    let Ok(placed) = abi.place(&layouts, None, None) else {
-        return Vec::new();
-    };
-    placed
-        .arguments
-        .iter()
-        .filter_map(|value| match &value.passing {
-            Passing::Direct(pieces) => pieces.first(),
-            Passing::Indirect { .. } => None,
-        })
-        .filter_map(|piece| match piece.location {
-            AbiLocation::Register(register) => Some(register),
-            AbiLocation::Stack(_) => None,
-        })
-        .collect()
+/// Whether the arguments of the call `stmt` are still to be counted.
+fn takes_further(image: &Image, summaries: Summaries<'_>, stmt: &Stmt) -> bool {
+    matches!(&stmt.kind, StmtKind::Call(Call { args: None, .. }))
+        && crate::lift::called(image, stmt)
+            .and_then(|callee| summaries(callee).arguments)
+            .is_some_and(|arguments| arguments.counted_by_call())
 }
 
 /// Counts the arguments of the calls that became calls to functions of the program
@@ -746,7 +707,7 @@ pub(crate) fn count_further_arguments(
             });
             if let StmtKind::Assign {
                 dest,
-                value: Expr::Const(value),
+                value: Expr::Const(value, _),
                 ..
             } = &mut stmt.kind
             {
@@ -769,27 +730,25 @@ fn unread_arguments<'a>(
             convention,
             args: Some(args),
             ..
-        }) if !named_variadic(image, *target) => {
-            let summary = summaries(*target);
-            summary.inputs.map(|inputs| {
-                let registers = convention.arguments();
-                let named = match summary.further_from {
-                    0 => registers.len(),
-                    named => registers.len().min(usize::from(named)),
-                };
-                let declared = summary.declared.unwrap_or_default();
+        }) if !named_variadic(image, *target) => summaries(*target).arguments.and_then(|taken| {
+            let read = taken.read?;
+            let declared = taken.source == Source::Declared;
+            let registers = convention.arguments();
+            Some(
                 args.iter()
                     .enumerate()
                     .filter_map(move |(position, arg)| match arg {
                         Expr::Reg { index, .. }
-                            if registers[..named].contains(index) && !inputs.contains(*index) =>
+                            if registers.contains(index)
+                                && !read.contains(*index)
+                                && taken.registers().any(|register| register == *index) =>
                         {
-                            Some((position, *index, declared.contains(*index)))
+                            Some((position, *index, declared))
                         }
                         _ => None,
-                    })
-            })
-        }
+                    }),
+            )
+        }),
         _ => None,
     };
     found.into_iter().flatten()
@@ -813,7 +772,7 @@ fn drop_unset(
     }) = &mut call.kind
     {
         for position in unset {
-            args[position] = Expr::constant(0);
+            args[position] = Expr::number(0);
         }
     }
 }
@@ -947,11 +906,16 @@ fn count_further(
         return;
     };
     let registers = convention.arguments();
-    let summary = summaries(target);
-    let named = usize::from(summary.further_from);
-    if !counted_by_call(summary) || registers.is_empty() {
+    let Some(taken) = summaries(target)
+        .arguments
+        .filter(|arguments| arguments.counted_by_call())
+    else {
+        return;
+    };
+    if registers.is_empty() {
         return;
     }
+    let named = taken.counted(*convention);
     let sets_past = |registers: &[u16], count: usize| {
         registers[count..]
             .iter()
@@ -964,37 +928,43 @@ fn count_further(
         None => image.imports.contains_key(&target),
     };
     if import {
+        let float_registers = convention.float_arguments();
+        let floats = taken.count_in(float_registers);
         // An ARM call takes its floats from the declaration its import gets.
-        if summary.floats.unwrap_or(0) > convention.float_arguments().len() {
+        if taken
+            .registers()
+            .any(|register| !registers.contains(&register) && !float_registers.contains(&register))
+        {
             return;
         }
-        if summary.float_positions != 0 {
-            let passed = by_position(summary, image.abi(*convention));
+        let by_position =
+            convention.counts_floats_with_integers() || *convention == Convention::O32;
+        if by_position && floats != 0 {
             if held.set.iter().all(|register| {
-                passed.contains(&register)
-                    || !registers.contains(&register)
-                        && !convention.float_arguments().contains(&register)
+                taken.registers().any(|passed| passed == register)
+                    || !registers.contains(&register) && !float_registers.contains(&register)
             }) {
+                let word = vlk_arch::arch::pointer_bytes(image.isa) * 8;
+                let width = |register| {
+                    if registers.contains(&register) {
+                        word
+                    } else {
+                        64
+                    }
+                };
                 *args = Some(
-                    passed
-                        .iter()
-                        .map(|register| {
-                            let width = if registers.contains(register) {
-                                vlk_arch::arch::pointer_bytes(image.isa) * 8
-                            } else {
-                                64
-                            };
-                            Expr::reg(*register, width)
-                        })
+                    taken
+                        .registers()
+                        .map(|register| Expr::reg(register, width(register)))
                         .collect(),
                 );
                 *floats_named = true;
             }
         } else if !sets_past(registers, named) {
             *args = arguments(*kind, *convention, image.isa, Some(named), 0);
-            let floats = summary
-                .floats
-                .filter(|floats| !sets_past(convention.float_arguments(), *floats));
+            let known = taken.further.is_none_or(|further| !further.floats);
+            let floats =
+                Some(floats).filter(|floats| known && !sets_past(float_registers, *floats));
             *floats_named = append_float_arguments(args, *convention, floats);
         }
         return;
@@ -1055,7 +1025,7 @@ fn count_further(
     if convention.counts_floats_apart() {
         let registers = convention.float_arguments();
         let floats = match (*convention, held.count, last_set(registers)) {
-            _ if summary.skips_further_floats => 0,
+            _ if taken.further.is_some_and(|further| !further.floats) => 0,
             (Convention::SysV, Some(count), _) => usize::from(count),
             (_, Some(0), _) => 0,
             // At least one is passed, set here or not.
@@ -1196,6 +1166,45 @@ pub(crate) fn arguments(
     Some(args)
 }
 
+/// The arguments a call of a function that takes `taken` passes, and at least `words` words
+/// on the stack.
+fn passed(
+    kind: CallKind,
+    convention: Convention,
+    isa: Isa,
+    taken: &Arguments,
+    words: usize,
+) -> Option<Vec<Expr>> {
+    kind.push_bytes(isa, convention)?;
+    let word = vlk_arch::arch::pointer_bytes(isa);
+    // The callee may read only the low bytes of a slot. Go's assembly ABI packs its
+    // arguments; elsewhere a caller passes at least an `int`.
+    let least = if convention.go_assembly() { 1 } else { 4 };
+    let mut stack: Vec<(i64, u8)> = taken.stack(convention).collect();
+    stack.extend((stack.len()..words).map(|slot| (slot as i64 * i64::from(word), word)));
+    let (integers, others): (Vec<u16>, Vec<u16>) = taken
+        .registers()
+        .partition(|register| convention.arguments().contains(register));
+    let mut args: Vec<Expr> = integers
+        .into_iter()
+        .map(|register| Expr::reg(register, word * 8))
+        .collect();
+    if convention.stack_arguments().is_some() {
+        for (offset, bytes) in stack {
+            let mut argument = stack_argument(kind, convention, isa, offset)?;
+            if let Expr::Load { width, .. } = &mut argument {
+                *width = bytes.max(least);
+            }
+            args.push(argument);
+        }
+    }
+    args.extend(others.into_iter().map(|register| {
+        let float = convention.float_arguments().contains(&register);
+        Expr::reg(register, if float { 64 } else { word * 8 })
+    }));
+    Some(args)
+}
+
 /// The word `offset` bytes into the arguments a call passes on the stack.
 fn stack_argument(kind: CallKind, convention: Convention, isa: Isa, offset: i64) -> Option<Expr> {
     let offset = kind.stack_offset(
@@ -1207,7 +1216,7 @@ fn stack_argument(kind: CallKind, convention: Convention, isa: Isa, offset: i64)
         addr: Box::new(Expr::bin(
             BinOp::Add,
             Expr::reg(vlk_arch::arch::stack_pointer(isa), 64),
-            Expr::Const(offset as u64),
+            Expr::number(offset as u64),
         )),
         width: vlk_arch::arch::pointer_bytes(isa),
         signed: false,
@@ -1281,7 +1290,7 @@ fn passed_value(isa: Isa, kind: CallKind, abi: Abi, value: &ValueAbi) -> Option<
             addr: Box::new(Expr::bin(
                 BinOp::Add,
                 Expr::reg(vlk_arch::arch::stack_pointer(isa), 64),
-                Expr::Const(kind.stack_offset(isa, abi.convention, offset)? as u64),
+                Expr::number(kind.stack_offset(isa, abi.convention, offset)? as u64),
             )),
             width: word,
             signed: false,
@@ -1413,7 +1422,10 @@ fn placed_call(
     let known = target.filter(|_| !variadic).map(summaries);
     // The callee's code shows how many arguments it names, not how many a
     // call passes.
-    let summary = known.filter(|summary| summary.further_from == 0);
+    let taken = known
+        .as_ref()
+        .and_then(|summary| summary.arguments.as_deref())
+        .filter(|arguments| !arguments.counted_by_call());
     let cleanup_slots = if convention == Convention::Stdcall {
         target
             .and_then(|target| crate::lift::callee_cleanup(program, target))
@@ -1422,101 +1434,19 @@ fn placed_call(
     } else {
         None
     };
-    let arity = summary.and_then(|summary| summary.arity).or(cleanup_slots);
-    let stack = summary
-        .map_or(0, |summary| summary.stack)
-        .max(cleanup_slots.unwrap_or(0));
-    let mut args = arguments(kind, convention, image.isa, arity, stack);
-    // The callee may read only the low bytes of a slot. Go's assembly ABI packs its
-    // arguments; elsewhere a caller passes at least an `int`.
-    if let (Some(args), Some(summary)) = (&mut args, summary) {
-        let least = if convention.go_assembly() { 1 } else { 4 };
-        let widths = args.iter_mut().filter_map(|arg| match arg {
-            Expr::Load { width, .. } => Some(width),
-            _ => None,
-        });
-        for (width, read) in widths.zip(summary.stack_widths) {
-            if read != 0 {
-                *width = read.max(least);
-            }
-        }
-    }
-    let floats_named = append_float_arguments(
-        &mut args,
-        convention,
-        summary.and_then(|summary| summary.floats),
-    );
-    if let (Some(args), Some(inputs)) = (&mut args, summary.and_then(|summary| summary.inputs)) {
-        let passed = inputs.union(
-            summary
-                .and_then(|summary| summary.declared)
-                .unwrap_or_default(),
-        );
-        let floats = summary
-            .and_then(|summary| summary.floats)
-            .is_some_and(|floats| floats != 0);
-        if matches!(convention, Convention::N64 | Convention::Win64) && floats {
-            // Each argument has its place, in the general register of that
-            // place or the float one.
-            let float_registers = convention.float_arguments();
-            let in_float = |position: usize| {
-                float_registers
-                    .get(position)
-                    .is_some_and(|register| passed.contains(*register))
-                    && !passed.contains(convention.arguments()[position])
-            };
-            args.retain(|arg| {
-                let Expr::Reg { index, .. } = arg else {
-                    return true;
-                };
-                let place = |registers: &[u16]| registers.iter().position(|r| r == index);
-                match (place(convention.arguments()), place(float_registers)) {
-                    (Some(position), _) => !in_float(position),
-                    (_, Some(position)) => in_float(position),
-                    _ => true,
-                }
-            });
-        } else if matches!(convention, Convention::O32 | Convention::Elfv2) && floats {
-            // A float argument takes the place of general registers, which
-            // then hold no argument: the call passes only what is read.
-            args.retain(|arg| {
-                !matches!(arg, Expr::Reg { index, .. }
-                    if convention.arguments().contains(index) && !passed.contains(*index))
-            });
-        }
-    }
-    if (image.isa == vlk_base::target::Isa::I386
-        || target
-            .and_then(|target| image.functions.get(&target))
-            .is_some_and(|function| {
-                function
-                    .sources
-                    .contains(&vlk_loader::loader::NameSource::Call)
-            }))
-        && let (Some(args), Some(inputs)) = (&mut args, summary.and_then(|summary| summary.inputs))
-    {
-        for register in inputs.iter() {
-            if register < 16
-                && register != vlk_arch::arch::stack_pointer(image.isa)
-                && !convention.arguments().contains(&register)
-            {
-                args.push(Expr::reg(
-                    register,
-                    if image.isa == vlk_base::target::Isa::I386 {
-                        32
-                    } else {
-                        64
-                    },
-                ));
-            }
-        }
-    }
+    let mut args = match (taken, cleanup_slots) {
+        (Some(taken), slots) => passed(kind, convention, image.isa, taken, slots.unwrap_or(0)),
+        (None, slots) => arguments(kind, convention, image.isa, slots, 0),
+    };
+    let floats_named = args.is_some() && taken.is_some();
     if let (Some(register), Some(args)) = (convention.indirect_result(), &mut args)
-        && summary.is_some_and(|summary| summary.indirect_result)
+        && known
+            .as_ref()
+            .is_some_and(|summary| summary.indirect_result)
     {
         args.push(Expr::reg(register, 64));
     }
-    let mut clobbers = known.and_then(|summary| summary.clobbers);
+    let mut clobbers = known.as_ref().and_then(|summary| summary.clobbers);
     let mut outputs = vlk_ir::ir::fallback_call_outputs(convention, image.isa, clobbers);
     if let Some(output) = x87_result(image, known.as_ref()) {
         if let Some(clobbers) = &mut clobbers {
@@ -1555,20 +1485,7 @@ pub(crate) fn pointer_target(image: &Image, through: &Expr) -> Option<u64> {
         return None;
     }
     let word = vlk_arch::arch::pointer_bytes(image.isa);
-    let Some(bytes) = image.read_vaddr(slot, u64::from(word)) else {
-        return None;
-    };
-    let target = if word == 4 {
-        let Ok(bytes) = bytes.try_into() else {
-            return None;
-        };
-        u64::from(u32::from_le_bytes(bytes))
-    } else {
-        let Ok(bytes) = bytes.try_into() else {
-            return None;
-        };
-        u64::from_le_bytes(bytes)
-    };
+    let target = image.value(image.read_vaddr(slot, u64::from(word))?);
     image.functions.contains_key(&target).then_some(target)
 }
 
@@ -1622,17 +1539,12 @@ pub(crate) fn call_through_as(
         .and_then(|name| vlk_prototypes::prototypes::for_image(name, image))
         .is_some_and(|prototype| prototype.variadic);
     let summary = import_called(image, &through).filter(|_| !variadic);
-    let arity = summary.as_ref().and_then(|summary| summary.arity);
-    let stack = summary.as_ref().map_or(0, |summary| summary.stack);
-    let mut args = arguments(kind, convention, image.isa, arity, stack);
-    let floats_named = append_float_arguments(
-        &mut args,
-        convention,
-        summary
-            .as_ref()
-            .and_then(|summary| summary.floats)
-            .filter(|count| *count != 0),
-    );
+    let taken = summary
+        .as_ref()
+        .and_then(|summary| summary.arguments.as_deref());
+    let args = taken.and_then(|taken| passed(kind, convention, image.isa, taken, 0));
+    let floats_named = args.is_some()
+        && taken.is_some_and(|taken| taken.count_in(convention.float_arguments()) != 0);
     let mut outputs = vlk_ir::ir::fallback_call_outputs(convention, image.isa, None);
     outputs.extend(x87_result(image, summary.as_ref()));
     Stmt {

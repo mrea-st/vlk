@@ -4,7 +4,7 @@ use super::{Facts, Known, Rules, apply, entries};
 use crate::lift::calls::bare;
 use vlk_arch::arch::mips32::{FP, GP, SP};
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Block, Cond, Expr, RegRef, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Block, Cond, Expr, RegRef, Stmt};
 use vlk_loader::loader::Image;
 use vlk_types::types::CallKind;
 
@@ -33,7 +33,7 @@ fn assign(index: u16, value: Expr) -> Stmt {
 }
 
 fn slot(offset: u64) -> Expr {
-    Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::Const(offset))
+    Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::number(offset))
 }
 
 fn store(addr: Expr, value: Expr) -> Stmt {
@@ -65,8 +65,8 @@ fn straight_line_code_keeps_the_values_it_can_prove() {
         (
             "an assignment makes its register known or unknown",
             vec![
-                assign(1, Expr::Const(0x40)),
-                assign(2, Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::Const(8))),
+                assign(1, Expr::number(0x40)),
+                assign(2, Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::number(8))),
                 assign(1, load(Expr::reg(5, 64))),
             ],
             &[(2, Some(0x48)), (1, None), (T9, Some(START))][..],
@@ -74,7 +74,7 @@ fn straight_line_code_keeps_the_values_it_can_prove() {
         (
             "a word stored in the frame is read back",
             vec![
-                assign(1, Expr::Const(0x5a_4c90)),
+                assign(1, Expr::number(0x5a_4c90)),
                 store(slot(16), Expr::reg(1, 64)),
                 assign(2, load(slot(16))),
                 assign(3, load(slot(20))),
@@ -85,8 +85,8 @@ fn straight_line_code_keeps_the_values_it_can_prove() {
             "a 32-bit address kept to its width names the same slot",
             vec![
                 store(
-                    Expr::bin(BinOp::And, slot(16), Expr::Const(0xffff_ffff)),
-                    Expr::Const(0x99),
+                    Expr::bin(BinOp::And, slot(16), Expr::number(0xffff_ffff)),
+                    Expr::number(0x99),
                 ),
                 assign(2, load(slot(16))),
             ],
@@ -95,19 +95,42 @@ fn straight_line_code_keeps_the_values_it_can_prove() {
         (
             "a word stored over another is not known",
             vec![
-                store(slot(16), Expr::Const(1)),
+                store(slot(16), Expr::number(1)),
                 store(slot(16), Expr::reg(9, 64)),
                 assign(2, load(slot(16))),
             ],
             &[(2, None)],
         ),
         (
+            "a byte stored into a word leaves none of it known",
+            vec![
+                store(slot(16), Expr::number(0x1234)),
+                store(slot(20), Expr::number(5)),
+                Stmt::store(slot(17), Expr::number(7), 1),
+                assign(2, load(slot(16))),
+                assign(3, load(slot(20))),
+            ],
+            &[(2, None), (3, Some(5))],
+        ),
+        (
+            "a word stored across two leaves neither known",
+            vec![
+                store(slot(16), Expr::number(1)),
+                store(slot(20), Expr::number(2)),
+                store(slot(18), Expr::number(3)),
+                assign(2, load(slot(16))),
+                assign(3, load(slot(20))),
+                assign(4, load(slot(18))),
+            ],
+            &[(2, None), (3, None), (4, Some(3))],
+        ),
+        (
             "moving the stack pointer forgets its slots",
             vec![
-                store(slot(16), Expr::Const(1)),
+                store(slot(16), Expr::number(1)),
                 assign(
                     SP,
-                    Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::Const(32)),
+                    Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::number(32)),
                 ),
                 assign(2, load(slot(16))),
             ],
@@ -119,10 +142,10 @@ fn straight_line_code_keeps_the_values_it_can_prove() {
             // slot's address.
             "a call keeps what its convention keeps",
             vec![
-                assign(GP, Expr::Const(0x5a_4c90)),
-                assign(S0, Expr::Const(0x40)),
-                assign(2, Expr::Const(0x41)),
-                store(slot(16), Expr::Const(7)),
+                assign(GP, Expr::number(0x5a_4c90)),
+                assign(S0, Expr::number(0x40)),
+                assign(2, Expr::number(0x41)),
+                store(slot(16), Expr::number(7)),
                 call(),
                 assign(3, load(slot(16))),
             ],
@@ -138,8 +161,8 @@ fn straight_line_code_keeps_the_values_it_can_prove() {
             // may write from there on.
             "a call may write the frame from an address the code took",
             vec![
-                store(slot(16), Expr::Const(7)),
-                store(slot(32), Expr::Const(8)),
+                store(slot(16), Expr::number(7)),
+                store(slot(32), Expr::number(8)),
                 assign(2, slot(24)),
                 call(),
                 assign(3, load(slot(16))),
@@ -150,8 +173,8 @@ fn straight_line_code_keeps_the_values_it_can_prove() {
         (
             "a saved register read back from the frame keeps its value",
             vec![
-                assign(S0, Expr::Const(0x40)),
-                assign(1, Expr::Const(0x41)),
+                assign(S0, Expr::number(0x40)),
+                assign(1, Expr::number(0x41)),
                 assign(S0, load(slot(20))),
                 assign(1, load(slot(24))),
             ],
@@ -174,15 +197,7 @@ fn block(start: u64, stmts: Vec<Stmt>) -> Block {
 }
 
 fn branch(register: u16, target: u64) -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: Cond::Eq,
-            lhs: Expr::reg(register, 64),
-            rhs: Expr::Const(0),
-            target,
-        },
-    }
+    Stmt::brif(Cond::Eq, Expr::reg(register, 64), Expr::number(0), target)
 }
 
 fn jump(target: u64) -> Stmt {
@@ -197,12 +212,12 @@ fn a_block_begins_with_what_the_blocks_before_it_agree_on() {
         block(
             0x1000,
             vec![
-                assign(1, Expr::Const(5)),
-                assign(2, Expr::Const(6)),
+                assign(1, Expr::number(5)),
+                assign(2, Expr::number(6)),
                 branch(9, 0x1020),
             ],
         ),
-        block(0x1010, vec![assign(2, Expr::Const(7)), jump(0x1020)]),
+        block(0x1010, vec![assign(2, Expr::number(7)), jump(0x1020)]),
         block(0x1020, vec![assign(3, Expr::reg(1, 64))]),
     ];
     let begins = entries(&image, &blocks, &FxHashSet::default(), &rules);
@@ -218,10 +233,10 @@ fn a_fixed_register_is_known_in_every_block() {
     // gp is set in the second block; the third is a jump table's case and
     // the fourth has no branch leading to it.
     let blocks = vec![
-        block(0x1000, vec![assign(1, Expr::Const(5))]),
+        block(0x1000, vec![assign(1, Expr::number(5))]),
         block(
             0x1010,
-            vec![assign(GP, Expr::Const(0x5a_4c90)), jump(0x1040)],
+            vec![assign(GP, Expr::number(0x5a_4c90)), jump(0x1040)],
         ),
         block(0x1020, vec![jump(0x1040)]),
         block(0x1030, vec![jump(0x1040)]),
@@ -240,7 +255,7 @@ fn a_fixed_register_is_known_in_every_block() {
     let mut differing = blocks;
     differing[2]
         .stmts
-        .insert(0, assign(GP, Expr::Const(0x5b_0000)));
+        .insert(0, assign(GP, Expr::number(0x5b_0000)));
     let begins = entries(&image, &differing, &cases, &rules);
     assert!(
         begins
@@ -254,8 +269,8 @@ fn a_word_the_first_block_stores_stays_where_nothing_can_change_it() {
     let (program, rules) = (vlk_program::program::Program::new(image()), rules());
     let image = program.image();
     let first = vec![
-        store(slot(16), Expr::Const(7)),
-        store(slot(20), Expr::Const(8)),
+        store(slot(16), Expr::number(7)),
+        store(slot(20), Expr::number(8)),
     ];
     let read = |blocks: &[Block]| {
         let begins = entries(image, blocks, &FxHashSet::from_iter([0x1020]), &rules);
@@ -289,7 +304,7 @@ fn a_word_the_first_block_stores_stays_where_nothing_can_change_it() {
     let mut moved = blocks;
     moved[3].stmts.push(assign(
         SP,
-        Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::Const(32)),
+        Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::number(32)),
     ));
     assert_eq!(read(&moved), (None, None));
 }
@@ -299,11 +314,14 @@ fn a_fixed_register_a_block_changes_unknowably_is_not_kept() {
     let (image, rules) = (image(), rules());
     // gp is set once, then stepped in a loop: no one value holds it.
     let blocks = vec![
-        block(0x1000, vec![assign(GP, Expr::Const(0x5a_4c90))]),
+        block(0x1000, vec![assign(GP, Expr::number(0x5a_4c90))]),
         block(
             0x1010,
             vec![
-                assign(GP, Expr::bin(BinOp::Add, Expr::reg(GP, 64), Expr::Const(4))),
+                assign(
+                    GP,
+                    Expr::bin(BinOp::Add, Expr::reg(GP, 64), Expr::number(4)),
+                ),
                 branch(1, 0x1010),
             ],
         ),
@@ -323,14 +341,10 @@ fn a_fixed_register_a_block_changes_unknowably_is_not_kept() {
 #[test]
 fn a_value_is_computed_in_the_width_of_its_operands() {
     let known = follow(&[
-        assign(1, Expr::Const(0x8000_0000)),
+        assign(1, Expr::number(0x8000_0000)),
         assign(
             2,
-            Expr::Bin {
-                op: BinOp::Sar,
-                lhs: Box::new(Expr::reg(1, 32)),
-                rhs: Box::new(Expr::Const(4)),
-            },
+            Expr::unfolded(BinOp::Sar, Expr::reg(1, 32), Expr::number(4)),
         ),
         assign(
             3,

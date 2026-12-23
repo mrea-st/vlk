@@ -1,6 +1,6 @@
 use super::function::declarations::Declaration;
 use super::lines::{Body, Code, Line};
-use super::variables::WordSearch;
+use super::variables::{Mentions, WordSearch};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// The blocks around each line, by the lines that open them.
@@ -166,22 +166,36 @@ pub(super) fn fold(declarations: &mut Vec<Declaration>, body: &mut Body) {
 
 /// Removes constant assignments to scalar locals whose values and addresses are unused.
 pub(super) fn drop_unused_constants(body: &mut Body, names: impl Iterator<Item = String>) {
-    for name in names {
-        let search = WordSearch::new(&name);
-        let assigns = |code: &Code| {
-            matches!(code, Code::Assignment(assignment, comment)
-                if assignment.target == name
-                    && assignment.operator.is_none()
-                    && assignment.value.is_literal()
-                    && comment.is_empty())
-        };
-        if body
-            .lines
-            .iter()
-            .all(|line| assigns(&line.code) || !search.contains(&line.code.text()))
+    let names: FxHashSet<String> = names.collect();
+    let assigned = |line: &Line| match &line.code {
+        Code::Assignment(assignment, comment)
+            if assignment.operator.is_none()
+                && assignment.value.is_literal()
+                && comment.is_empty()
+                && names.contains(&assignment.target) =>
         {
-            body.lines.retain(|line| !assigns(&line.code));
+            Some(assignment.target.clone())
         }
+        _ => None,
+    };
+    let mut unused = FxHashSet::default();
+    let mut rest = String::new();
+    for line in &body.lines {
+        match assigned(line) {
+            Some(name) => {
+                unused.insert(name);
+            }
+            None => {
+                rest.push_str(&line.code.text());
+                rest.push('\n');
+            }
+        }
+    }
+    let mentions = Mentions::new(&rest);
+    unused.retain(|name| !mentions.contains(name));
+    if !unused.is_empty() {
+        body.lines
+            .retain(|line| assigned(line).is_none_or(|name| !unused.contains(&name)));
     }
 }
 

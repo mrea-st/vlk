@@ -5,12 +5,12 @@
 use std::ops::RangeInclusive;
 
 use vlk_loader::loader::Image;
-use vlk_program::program::{Summary, Undecided};
+use vlk_program::program::{Arguments, Undecided};
 use vlk_types::types::{
     AbiLocation, CType, Convention, Passing, Precision, split_parameters, without_generics,
 };
 
-use super::{Register, Site, count, float_registers};
+use super::{Register, Site, at_positions, count, count_floats, float_registers, leading, least};
 
 pub(super) struct Named {
     params: Vec<CType>,
@@ -27,7 +27,7 @@ struct Taken {
 
 /// What a name and the calls of its function tell together.
 pub(super) struct Settled {
-    pub summary: Summary,
+    pub arguments: Arguments,
     /// How many more integer registers the function may read, where the name bounds them.
     further: Option<usize>,
 }
@@ -149,34 +149,31 @@ impl Named {
         let most = found.last().map_or(before, |(before, _)| before);
         let registers = |taken: &[usize]| taken.iter().max().map_or(0, |last| last + 1);
         let integers = registers(&taken.integers);
+        let float_registers = float_registers(image, convention);
         if self.variadic {
             let shown = count(sites.iter().map(|site| site.integers.as_slice())).unwrap_or(0);
+            let floats = count(sites.iter().map(|site| site.floats.as_slice()));
+            let registers = leading(
+                convention,
+                float_registers,
+                integers.max(shown),
+                floats.unwrap_or(0),
+            );
             return Some(Settled {
-                summary: Summary {
-                    floats: count(sites.iter().map(|site| site.floats.as_slice())),
-                    further_from: integers.max(shown) as u8,
-                    ..Summary::default()
-                },
+                arguments: least(convention, registers, floats.is_none()),
                 further: None,
             });
         }
-        let mut summary = Summary {
-            floats: Some(taken.floats.len()),
-            further_from: integers as u8,
-            ..Summary::default()
-        };
-        if convention.counts_floats_with_integers() {
+        let arguments = if convention.counts_floats_with_integers() {
             let params = self.with(before);
-            let positions = params.iter().take(convention.arguments().len());
-            summary.further_from = positions.len() as u8;
-            summary.float_positions = positions
-                .enumerate()
-                .filter(|(_, ty)| ty.is_sse_float())
-                .fold(0, |positions, (at, _)| positions | 1 << at);
-            summary.floats = Some(summary.float_positions.count_ones() as usize);
-        }
+            let floats = params.iter().map(CType::is_sse_float);
+            at_positions(convention, float_registers, floats)
+        } else {
+            let registers = leading(convention, float_registers, integers, taken.floats.len());
+            least(convention, registers, false)
+        };
         Some(Settled {
-            summary,
+            arguments,
             further: Some(most - before),
         })
     }
@@ -194,11 +191,11 @@ impl Settled {
         let Some(further) = self.further else {
             return shown();
         };
-        let from = usize::from(self.summary.further_from);
+        let from = self.arguments.counted(convention);
         let counted = if convention.counts_floats_with_integers() {
             0
         } else {
-            self.summary.floats.unwrap_or(0)
+            count_floats(&self.arguments)
         };
         let next = || site.integers.iter().enumerate().skip(from).take(further);
         matches!(

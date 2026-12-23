@@ -31,7 +31,7 @@ impl Found<'_> {
 
     fn walk(&mut self, expr: &Expr, ranges: &Ranges, block: usize) {
         let Expr::Load { addr, width, .. } = expr else {
-            if let Expr::Const(value) = expr
+            if let Expr::Const(value, _) = expr
                 && self.constant(*value)
             {
                 self.unbounded.insert(*value);
@@ -46,7 +46,7 @@ impl Found<'_> {
         let mut base = None;
         for (term, negative) in terms {
             match term {
-                Expr::Const(value) if !negative && base.is_none() && self.constant(*value) => {
+                Expr::Const(value, _) if !negative && base.is_none() && self.constant(*value) => {
                     base = Some(*value);
                 }
                 _ => self.walk(term, ranges, block),
@@ -141,7 +141,7 @@ pub(super) fn constant_tables(ir: &FunctionIr, image: &Image) -> Vec<ConstantTab
 mod tests {
     use super::*;
     use vlk_base::target::Isa;
-    use vlk_ir::ir::{BinOp, Block, Cond, Stmt, StmtKind};
+    use vlk_ir::ir::{BinOp, Block, Cond, Stmt};
     use vlk_loader::loader::Section;
 
     const DATA: u64 = 0x2000;
@@ -167,7 +167,7 @@ mod tests {
     }
 
     fn index() -> Expr {
-        Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::Const(0xffff_ffff))
+        Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::number(0xffff_ffff))
     }
 
     fn load(addr: Expr, width: u8) -> Expr {
@@ -182,17 +182,9 @@ mod tests {
     fn guarded(last: u64, value: Expr) -> FunctionIr {
         let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
         let blocks = [
-            vec![Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: Cond::Hi,
-                    lhs: index(),
-                    rhs: Expr::Const(last),
-                    target: 0x20,
-                },
-            }],
+            vec![Stmt::brif(Cond::Hi, index(), Expr::number(last), 0x20)],
             vec![Stmt::ret(value)],
-            vec![Stmt::ret(Expr::Const(0))],
+            vec![Stmt::ret(Expr::number(0))],
         ];
         ir.blocks = blocks
             .into_iter()
@@ -206,7 +198,7 @@ mod tests {
     }
 
     fn at(offset: Expr) -> Expr {
-        Expr::bin(BinOp::Add, Expr::Const(DATA), offset)
+        Expr::bin(BinOp::Add, Expr::number(DATA), offset)
     }
 
     #[test]
@@ -221,7 +213,7 @@ mod tests {
                 values: vec![1, 2, 3, 4, 5, 6, 7],
             }]
         );
-        let scaled = Expr::bin(BinOp::Shl, index(), Expr::Const(2));
+        let scaled = Expr::bin(BinOp::Shl, index(), Expr::number(2));
         let words = guarded(2, load(at(scaled), 4));
         assert_eq!(
             constant_tables(&words, &image),
@@ -242,7 +234,7 @@ mod tests {
         let unaligned = guarded(2, load(at(index()), 4));
         let address_kept = guarded(
             6,
-            Expr::bin(BinOp::Add, load(at(index()), 1), Expr::Const(DATA)),
+            Expr::bin(BinOp::Add, load(at(index()), 1), Expr::number(DATA)),
         );
         let read_twice = guarded(
             6,

@@ -20,38 +20,44 @@ pub(super) fn ranges(image: &Image) -> FxHashMap<u64, (i64, i64)> {
     ranges
 }
 
-/// From the list Go keeps for printing arguments in a traceback: one offset and size
-/// per register-passed word. A list cut short, as a long one is, tells nothing.
+/// The most bytes Go writes for the list of a function's arguments: ten arguments of two
+/// bytes, each up to five deep in structures, and the end.
+const LONGEST_LIST: u64 = (5 * 3 + 2) * 10 + 1;
+
 pub(super) fn argument_registers(image: &Image) -> FxHashMap<u64, usize> {
     let mut counts = FxHashMap::default();
     // FUNCDATA_ArgInfo is entry five.
     function_data(image, 5, |address, _, data| {
-        let mut count = 0;
-        let mut at = data;
-        loop {
-            let Some(byte) = crate::loader::image_reads::bounded_bytes(image, at, 1) else {
-                return;
-            };
-            at += 1;
-            match byte[0] {
-                // The end of the list.
-                0xff => break,
-                // The start and the end of a structure or an array.
-                0xfe | 0xfd => {}
-                // Arguments left out, or one too far to describe.
-                0xfc | 0xfb => return,
-                _ => {
-                    count += 1;
-                    at += 1;
-                }
-            }
-            if count > 64 {
-                return;
-            }
+        let list = image
+            .section_at(data)
+            .map(|section| section.vaddr.saturating_add(section.size) - data)
+            .and_then(|left| image.read_vaddr(data, left.min(LONGEST_LIST)));
+        if let Some(count) = list.and_then(listed_registers) {
+            counts.insert(address, count);
         }
-        counts.insert(address, count);
     });
     counts
+}
+
+/// From the list Go keeps for printing arguments in a traceback: one offset and size
+/// per register-passed word. A list cut short, as a long one is, tells nothing.
+fn listed_registers(list: &[u8]) -> Option<usize> {
+    let mut count = 0;
+    let mut list = list.iter();
+    loop {
+        match list.next()? {
+            // The end of the list.
+            0xff => return Some(count),
+            // The start and the end of a structure or an array.
+            0xfe | 0xfd => {}
+            // Arguments left out, or one too far to describe.
+            0xfc | 0xfb => return None,
+            _ => {
+                list.next()?;
+                count += 1;
+            }
+        }
+    }
 }
 
 /// Calls `visit` for each function that has the entry `index` of Go's
@@ -120,6 +126,20 @@ fn function_data(image: &Image, index: u8, mut visit: impl FnMut(u64, i32, u64))
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_list_of_arguments_counts_only_where_it_is_whole() {
+        for (list, count) in [
+            (&[0, 8, 0xfe, 8, 8, 16, 1, 0xfd, 0xff][..], Some(3)),
+            (&[0xff], Some(0)),
+            (&[0, 8, 0xfc, 0xff], None),
+            (&[0, 8, 0xfb, 0xff], None),
+            (&[0, 8], None),
+            (&[0], None),
+        ] {
+            assert_eq!(super::listed_registers(list), count, "{list:x?}");
+        }
+    }
+
+    #[test]
     fn unsupported_or_truncated_tables_do_not_claim_spill_storage() {
         let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
             .join("tests/fixtures/go_probe");
@@ -137,7 +157,7 @@ mod tests {
                 2 => section.size = 4,
                 _ => image.isa = vlk_base::target::Isa::Arm32,
             }
-            image.go_module = Default::default();
+            image.go_facts.module = Default::default();
             assert!(super::ranges(&image).is_empty(), "mutation {mutation}");
         }
     }

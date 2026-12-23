@@ -138,24 +138,22 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
                 width: extension.bits / 8,
             }
         } else {
-            Expr::Bin {
-                op: vlk_ir::ir::BinOp::And,
-                lhs: Box::new(Expr::SignExtend {
+            Expr::bin(
+                vlk_ir::ir::BinOp::And,
+                Expr::SignExtend {
                     value: Box::new(low),
                     width: extension.bits / 8,
-                }),
-                rhs: Box::new(Expr::Const(vlk_ir::ir::semantics::mask(u32::from(
-                    extension.width,
-                )))),
-            }
+                },
+                Expr::number(vlk_ir::ir::semantics::mask(u32::from(extension.width))),
+            )
         };
-        let difference = Expr::Bin {
-            op: vlk_ir::ir::BinOp::Sub,
-            lhs: Box::new(Expr::reg(index, extension.width)),
-            rhs: Box::new(extended),
-        };
-        found.push((difference.clone(), Expr::Const(0)));
-        found.push((Expr::Const(0), difference));
+        let difference = Expr::bin(
+            vlk_ir::ir::BinOp::Sub,
+            Expr::reg(index, extension.width),
+            extended,
+        );
+        found.push((difference.clone(), Expr::number(0)));
+        found.push((Expr::number(0), difference));
     }
     let mut seen: FxHashSet<Candidate> = found.iter().cloned().collect();
     // A partial write keeps the register's bits under a mask, which may agree
@@ -168,11 +166,11 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
     {
         if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
             for mask in kept_masks(value, dest.index) {
-                let kept = Expr::Bin {
-                    op: vlk_ir::ir::BinOp::And,
-                    lhs: Box::new(Expr::reg(dest.index, 64)),
-                    rhs: Box::new(Expr::Const(mask)),
-                };
+                let kept = Expr::bin(
+                    vlk_ir::ir::BinOp::And,
+                    Expr::reg(dest.index, 64),
+                    Expr::number(mask),
+                );
                 let pair = (kept.clone(), kept);
                 if seen.insert(pair.clone()) {
                     found.push(pair);
@@ -194,12 +192,12 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
         }
     }
     for (index, bits) in ranges {
-        let high = Expr::Bin {
-            op: vlk_ir::ir::BinOp::Shr,
-            lhs: Box::new(Expr::reg(index, 64)),
-            rhs: Box::new(Expr::Const(u64::from(bits))),
-        };
-        for pair in [(high.clone(), Expr::Const(0)), (Expr::Const(0), high)] {
+        let high = Expr::bin(
+            vlk_ir::ir::BinOp::Shr,
+            Expr::reg(index, 64),
+            Expr::number(u64::from(bits)),
+        );
+        for pair in [(high.clone(), Expr::number(0)), (Expr::number(0), high)] {
             if seen.insert(pair.clone()) {
                 found.push(pair);
             }
@@ -371,7 +369,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
         for stmt in &block.stmts {
             if let StmtKind::Assign { dest, value, .. } = &stmt.kind
                 && dest.width == 64
-                && matches!(value, Expr::Const(_))
+                && matches!(value, Expr::Const(..))
                 && replaced.contains(&dest.index)
             {
                 push((Expr::reg(dest.index, 64), value.clone()));
@@ -396,7 +394,8 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
                         op: vlk_ir::ir::BinOp::And,
                         lhs,
                         rhs,
-                    } if let (Expr::Reg { index, .. }, Expr::Const(mask)) =
+                        ..
+                    } if let (Expr::Reg { index, .. }, Expr::Const(mask, _)) =
                         (lhs.as_ref(), rhs.as_ref())
                         && mask.wrapping_add(1).is_power_of_two() =>
                     {
@@ -519,10 +518,12 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
                         op: vlk_ir::ir::BinOp::And,
                         lhs,
                         rhs,
+                        ..
                     },
                 ..
             } = &stmt.kind
-                && let (Expr::Reg { index, .. }, Expr::Const(mask)) = (lhs.as_ref(), rhs.as_ref())
+                && let (Expr::Reg { index, .. }, Expr::Const(mask, _)) =
+                    (lhs.as_ref(), rhs.as_ref())
                 && !others.contains(stmt)
             {
                 sources.insert((*index, *mask));
@@ -558,7 +559,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
                         op: vlk_ir::ir::BinOp::And,
                         rhs,
                         ..
-                    } => matches!(rhs.as_ref(), Expr::Const(_)),
+                    } => matches!(rhs.as_ref(), Expr::Const(..)),
                     Expr::Load {
                         width,
                         signed: false,
@@ -603,10 +604,12 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
             _ => None,
         })
         .collect();
-    let masked = |register: u16, mask: u64| Expr::Bin {
-        op: vlk_ir::ir::BinOp::And,
-        lhs: Box::new(Expr::reg(register, 64)),
-        rhs: Box::new(Expr::Const(mask)),
+    let masked = |register: u16, mask: u64| {
+        Expr::bin(
+            vlk_ir::ir::BinOp::And,
+            Expr::reg(register, 64),
+            Expr::number(mask),
+        )
     };
     for (a, b) in pairs {
         for pair in [
@@ -639,14 +642,15 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
         .flat_map(|block| &block.stmts)
     {
         if let StmtKind::Brif { cond, lhs, rhs, .. } = &stmt.kind
-            && let Expr::Const(limit) = rhs
+            && let Expr::Const(limit, _) = rhs
             && let Some((index, low)) = match lhs {
                 Expr::Reg { index, width: 64 } => Some((index, false)),
                 Expr::Bin {
                     op: vlk_ir::ir::BinOp::And,
                     lhs,
                     rhs,
-                } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => match lhs.as_ref() {
+                    ..
+                } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) => match lhs.as_ref() {
                     Expr::Reg { index, width: 64 } => Some((index, true)),
                     _ => None,
                 },
@@ -755,7 +759,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
                 let address = Expr::bin(
                     vlk_ir::ir::BinOp::Add,
                     Expr::reg(*sp, 64),
-                    Expr::Const(offset.wrapping_sub(*at) as u64),
+                    Expr::number(offset.wrapping_sub(*at) as u64),
                 );
                 let pair = if side == 0 {
                     (Expr::reg(register, 64), address)
@@ -769,26 +773,28 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
         }
     }
     for (register, kind, limit, low) in bounded {
-        let within = || Expr::Select {
-            cond: match kind {
-                UNSIGNED_AT_MOST => Cond::Ls,
-                AT_MOST => Cond::Le,
-                _ => Cond::Ge,
-            },
-            lhs: Box::new(if low {
-                Expr::Bin {
-                    op: vlk_ir::ir::BinOp::And,
-                    lhs: Box::new(Expr::reg(register, 64)),
-                    rhs: Box::new(Expr::Const(0xffff_ffff)),
-                }
-            } else {
-                Expr::reg(register, 64)
-            }),
-            rhs: Box::new(Expr::Const(limit)),
-            then: Box::new(Expr::Const(1)),
-            els: Box::new(Expr::Const(0)),
+        let within = || {
+            Expr::choice(
+                match kind {
+                    UNSIGNED_AT_MOST => Cond::Ls,
+                    AT_MOST => Cond::Le,
+                    _ => Cond::Ge,
+                },
+                if low {
+                    Expr::bin(
+                        vlk_ir::ir::BinOp::And,
+                        Expr::reg(register, 64),
+                        Expr::number(0xffff_ffff),
+                    )
+                } else {
+                    Expr::reg(register, 64)
+                },
+                Expr::number(limit),
+                Expr::number(1),
+                Expr::number(0),
+            )
         };
-        for pair in [(within(), Expr::Const(1)), (Expr::Const(1), within())] {
+        for pair in [(within(), Expr::number(1)), (Expr::number(1), within())] {
             if seen.insert(pair.clone()) {
                 found.push(pair);
             }
@@ -805,8 +811,8 @@ fn decided_branches(application: &Application, push: &mut impl FnMut(Candidate))
         matches!(
             &stmt.kind,
             StmtKind::Brif {
-                lhs: Expr::Const(_),
-                rhs: Expr::Const(_),
+                lhs: Expr::Const(..),
+                rhs: Expr::Const(..),
                 ..
             }
         )
@@ -859,8 +865,9 @@ fn decided_branches(application: &Application, push: &mut impl FnMut(Candidate))
                 op: vlk_ir::ir::BinOp::Add | vlk_ir::ir::BinOp::Sub,
                 lhs,
                 rhs,
+                ..
             } = value
-            && let (Expr::Reg { index, width: 64 }, Expr::Const(_)) = (lhs.as_ref(), rhs.as_ref())
+            && let (Expr::Reg { index, width: 64 }, Expr::Const(..)) = (lhs.as_ref(), rhs.as_ref())
             && *index != dest.index
             && *index != sp
             && (compared.contains(index) || compared.contains(&dest.index))
@@ -870,7 +877,14 @@ fn decided_branches(application: &Application, push: &mut impl FnMut(Candidate))
         }
     }
     for stmt in stmts() {
-        let StmtKind::Brif { cond, lhs, rhs, .. } = &stmt.kind else {
+        let StmtKind::Brif {
+            cond,
+            width,
+            lhs,
+            rhs,
+            ..
+        } = &stmt.kind
+        else {
             continue;
         };
         let mut read = BTreeSet::new();
@@ -880,14 +894,8 @@ fn decided_branches(application: &Application, push: &mut impl FnMut(Candidate))
             continue;
         }
         for cond in [*cond, cond.invert()] {
-            let holds = Expr::Select {
-                cond,
-                lhs: Box::new(lhs.clone()),
-                rhs: Box::new(rhs.clone()),
-                then: Box::new(Expr::Const(1)),
-                els: Box::new(Expr::Const(0)),
-            };
-            push((holds, Expr::Const(1)));
+            let holds = Expr::holds(cond, *width, lhs.clone(), rhs.clone());
+            push((holds, Expr::number(1)));
         }
     }
 }
@@ -901,8 +909,9 @@ pub(super) fn register_widths(expr: &Expr, widths: &mut BTreeMap<u16, BTreeSet<u
             op: vlk_ir::ir::BinOp::And,
             lhs,
             rhs,
+            ..
         } => {
-            if let Expr::Const(mask) = rhs.as_ref()
+            if let Expr::Const(mask, _) = rhs.as_ref()
                 && let Some(bits) = [8u8, 16, 32]
                     .into_iter()
                     .find(|&bits| *mask == (1u64 << bits) - 1)
@@ -922,7 +931,7 @@ pub(super) fn register_widths(expr: &Expr, widths: &mut BTreeMap<u16, BTreeSet<u
 fn settable(expr: &Expr, bounds: &BTreeMap<u16, u64>) -> u64 {
     use vlk_ir::ir::semantics::mask;
     match expr {
-        Expr::Const(value) => mask(64 - value.leading_zeros()),
+        Expr::Const(value, _) => mask(64 - value.leading_zeros()),
         Expr::Reg { index, width } => {
             mask(u32::from(*width)) & bounds.get(index).copied().unwrap_or(u64::MAX)
         }
@@ -935,6 +944,7 @@ fn settable(expr: &Expr, bounds: &BTreeMap<u16, u64>) -> u64 {
             op: vlk_ir::ir::BinOp::And,
             lhs,
             rhs,
+            ..
         } => settable(lhs, bounds) & settable(rhs, bounds),
         _ => u64::MAX,
     }
@@ -990,8 +1000,9 @@ fn low_masks(expr: &Expr, found: &mut BTreeSet<(u16, u32)>) {
         op: vlk_ir::ir::BinOp::And,
         lhs,
         rhs,
+        ..
     } = expr
-        && let (Expr::Reg { index, .. }, Expr::Const(mask)) = (lhs.as_ref(), rhs.as_ref())
+        && let (Expr::Reg { index, .. }, Expr::Const(mask, _)) = (lhs.as_ref(), rhs.as_ref())
         && mask & mask.wrapping_add(1) == 0
         && (1..8).contains(&mask.count_ones())
     {
@@ -1010,8 +1021,9 @@ fn kept_masks(expr: &Expr, register: u16) -> Vec<u64> {
         op: vlk_ir::ir::BinOp::And,
         lhs,
         rhs,
+        ..
     } = expr
-        && let (Expr::Reg { index, width: 64 }, Expr::Const(mask)) = (lhs.as_ref(), rhs.as_ref())
+        && let (Expr::Reg { index, width: 64 }, Expr::Const(mask, _)) = (lhs.as_ref(), rhs.as_ref())
         && *index == register
         && mask & mask.wrapping_add(1) != 0
     {
@@ -1036,6 +1048,7 @@ pub(super) fn demand(expr: &Expr, bits: u8, widths: &mut BTreeMap<u16, BTreeSet<
             op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor,
             lhs,
             rhs,
+            ..
         } => {
             demand(lhs, bits, widths);
             demand(rhs, bits, widths);
@@ -1053,11 +1066,11 @@ pub(super) fn kept(value: Expr, width: u8) -> Expr {
     if width >= 64 {
         return value;
     }
-    Expr::Bin {
-        op: vlk_ir::ir::BinOp::And,
-        lhs: Box::new(value),
-        rhs: Box::new(Expr::Const((1u64 << width) - 1)),
-    }
+    Expr::bin(
+        vlk_ir::ir::BinOp::And,
+        value,
+        Expr::number((1u64 << width) - 1),
+    )
 }
 
 #[derive(Default)]
@@ -1153,7 +1166,7 @@ impl Written {
                 && self
                     .stores
                     .iter()
-                    .all(|(addr, width)| vlk_ir::ir::memory::loads_avoid(expr, addr, *width, None)))
+                    .all(|(addr, width)| vlk_ir::ir::memory::loads_avoid(expr, addr, *width)))
     }
 
     /// The registers of the addresses are unwritten, so a load and a store at constant

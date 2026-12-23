@@ -13,6 +13,8 @@ pub mod variadic;
 
 use std::fmt;
 
+use vlk_arch::arch::DataModel;
+
 pub use convention::{CallKind, Convention, EntryAlignment, Extension};
 pub use names::{short_name, split_parameters, structure_prefix, without_generics};
 pub use placement::Abi;
@@ -88,7 +90,39 @@ pub struct ValueAbi {
     pub passing: Passing,
 }
 
+impl AbiPiece {
+    /// The bytes before the piece in the memory order of the word that holds it, one of
+    /// `word` bytes.
+    #[must_use]
+    pub fn start(&self, word: u64, big_endian: bool) -> u64 {
+        match self.location {
+            _ if !big_endian => 0,
+            AbiLocation::Register(_) => word.saturating_sub(u64::from(self.low) + self.bytes),
+            AbiLocation::Stack(offset) => offset.rem_euclid(word as i64) as u64,
+        }
+    }
+}
+
 impl ValueAbi {
+    /// A value of `bytes` bytes that is no structure, all of it in one place.
+    #[must_use]
+    pub fn scalar(location: AbiLocation, bytes: u64, class: Option<RegisterClass>) -> Self {
+        Self {
+            aggregate: false,
+            size: bytes,
+            alignment: bytes.next_power_of_two(),
+            defined_bits: vec![(0, bytes * 8)],
+            passing: Passing::Direct(vec![AbiPiece {
+                location,
+                low: 0,
+                copy: None,
+                object_offset: 0,
+                bytes,
+                class,
+            }]),
+        }
+    }
+
     /// The bytes from the start of the value to the end of its last defined bit.
     #[must_use]
     pub fn defined_bytes(&self) -> u64 {
@@ -396,8 +430,16 @@ impl CType {
         }
     }
 
+    /// The width and sign of an integer type where `long` and a pointer have
+    /// 64 bits.
     #[must_use]
     pub fn integer(&self) -> Option<(u32, bool)> {
+        self.integer_in(DataModel::LP64)
+    }
+
+    #[must_use]
+    pub fn integer_in(&self, model: DataModel) -> Option<(u32, bool)> {
+        let pointer = u32::from(model.pointer) * 8;
         match self {
             CType::Int { bytes, signed } => Some((u32::from(*bytes) * 8, *signed)),
             CType::Named(name) => {
@@ -409,7 +451,7 @@ impl CType {
                     && let Some((sign, digits)) = word.split_at_checked(1)
                     && matches!(sign, "u" | "i")
                     && let Some(bits) = match digits {
-                        "size" => Some(64),
+                        "size" => Some(pointer),
                         digits => digits
                             .parse()
                             .ok()
@@ -425,14 +467,14 @@ impl CType {
                     ) || word.starts_with("uint")
                 });
                 if let [word] = words.as_slice()
-                    && let Some(known) = typedef_integer(word)
+                    && let Some(known) = typedef_integer(word, model)
                 {
                     return Some(known);
                 }
                 let bits = match words.as_slice() {
-                    ["size_t" | "ssize_t" | "uintptr_t" | "intptr_t" | "ptrdiff_t"] => 64,
+                    ["size_t" | "ssize_t" | "uintptr_t" | "intptr_t" | "ptrdiff_t"] => pointer,
                     _ => {
-                        let Some(size) = scalar_size(name) else {
+                        let Some(size) = scalar_size(name, model) else {
                             return None;
                         };
                         u32::from(size) * 8
@@ -451,7 +493,7 @@ impl CType {
         };
         match target.as_ref() {
             CType::Int { bytes, .. } => Some(*bytes),
-            CType::Named(name) => scalar_size(name),
+            CType::Named(name) => scalar_size(name, DataModel::LP64),
             _ => None,
         }
     }
@@ -547,20 +589,25 @@ pub fn fixed_width_integer(name: &str) -> Option<CType> {
     named.then(|| CType::int(bytes.unwrap_or(4), !unsigned))
 }
 
-/// The width and sign of the system's integer typedefs, as Linux and macOS
-/// on 64-bit machines define them. `mode_t` is 16 bits on macOS, but a
-/// register passes it extended to 32.
-fn typedef_integer(name: &str) -> Option<(u32, bool)> {
+/// The width and sign of the system's integer typedefs. `mode_t` is 16 bits on
+/// macOS, but a register passes it extended to 32. `time_t` has 64 bits on
+/// 64-bit Windows, where `long` has 32.
+fn typedef_integer(name: &str, model: DataModel) -> Option<(u32, bool)> {
+    let (pointer, long) = (u32::from(model.pointer) * 8, u32::from(model.long) * 8);
     Some(match name {
-        "off_t" | "time_t" | "clock_t" | "intmax_t" => (64, true),
-        "pthread_t" | "nfds_t" | "uintmax_t" => (64, false),
+        "intmax_t" => (64, true),
+        "uintmax_t" => (64, false),
+        "off_t" | "clock_t" => (long, true),
+        "nfds_t" => (long, false),
+        "time_t" => (pointer, true),
+        "pthread_t" => (pointer, false),
         "pid_t" | "clockid_t" => (32, true),
         "uid_t" | "gid_t" | "mode_t" | "useconds_t" | "socklen_t" | "in_addr_t" => (32, false),
         _ => return None,
     })
 }
 
-fn scalar_size(name: &str) -> Option<u8> {
+fn scalar_size(name: &str, model: DataModel) -> Option<u8> {
     let words: Vec<&str> = name
         .split_whitespace()
         .filter(|word| !matches!(*word, "const" | "volatile" | "signed" | "unsigned"))
@@ -569,7 +616,8 @@ fn scalar_size(name: &str) -> Option<u8> {
         ["char"] | ["_Bool"] | ["bool"] => 1,
         ["short"] | ["short", "int"] => 2,
         ["int"] | ["float"] => 4,
-        ["long"] | ["long", "int"] | ["long", "long"] | ["long", "long", "int"] | ["double"] => 8,
+        ["long"] | ["long", "int"] => model.long,
+        ["long", "long"] | ["long", "long", "int"] | ["double"] => 8,
         [] => 4,
         [other] => {
             let Some(width_text) = other

@@ -16,11 +16,11 @@ fn set(register: u16, value: Expr) -> Stmt {
 }
 
 fn past(register: u16, offset: i64) -> Expr {
-    Expr::Bin {
-        op: BinOp::Add,
-        lhs: Box::new(Expr::reg(register, 64)),
-        rhs: Box::new(Expr::Const(offset as u64)),
-    }
+    Expr::unfolded(
+        BinOp::Add,
+        Expr::reg(register, 64),
+        Expr::number(offset as u64),
+    )
 }
 
 fn load(addr: Expr) -> Expr {
@@ -36,23 +36,11 @@ fn store(addr: Expr, value: Expr) -> Stmt {
 }
 
 fn less(lhs: Expr, op: BinOp, rhs: Expr) -> Expr {
-    Expr::Bin {
-        op,
-        lhs: Box::new(lhs),
-        rhs: Box::new(rhs),
-    }
+    Expr::unfolded(op, lhs, rhs)
 }
 
 fn branch(target: u64) -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: Cond::Eq,
-            lhs: Expr::reg(1, 64),
-            rhs: Expr::Const(0),
-            target,
-        },
-    }
+    Stmt::brif(Cond::Eq, Expr::reg(1, 64), Expr::number(0), target)
 }
 
 fn function(blocks: Vec<Vec<Stmt>>) -> FunctionIr {
@@ -113,7 +101,7 @@ fn the_stack_pointer_is_followed_through_what_sets_it() {
             "a rounding the alignment on entry fixes",
             vec![set(
                 SP,
-                less(Expr::reg(SP, 64), BinOp::And, Expr::Const(-16i64 as u64)),
+                less(Expr::reg(SP, 64), BinOp::And, Expr::number(-16i64 as u64)),
             )],
             Some(-8),
         ),
@@ -121,7 +109,7 @@ fn the_stack_pointer_is_followed_through_what_sets_it() {
             "a rounding finer than that",
             vec![set(
                 SP,
-                less(Expr::reg(SP, 64), BinOp::And, Expr::Const(-32i64 as u64)),
+                less(Expr::reg(SP, 64), BinOp::And, Expr::number(-32i64 as u64)),
             )],
             None,
         ),
@@ -140,7 +128,7 @@ fn the_stack_pointer_is_followed_through_what_sets_it() {
 fn paths_that_disagree_leave_a_register_that_may_point() {
     let ir = function(vec![
         vec![set(2, past(SP, -8)), branch(0x20)],
-        vec![set(2, Expr::Const(0)), set(3, Expr::Const(1))],
+        vec![set(2, Expr::number(0)), set(3, Expr::number(1))],
         vec![],
     ]);
     let state = end(&ir);
@@ -167,12 +155,12 @@ fn a_saved_register_is_known_when_it_is_read_back() {
         offset: 0,
     });
     assert_eq!(restored(vec![]), entry);
-    let elsewhere = store(Expr::reg(3, 64), Expr::Const(0));
+    let elsewhere = store(Expr::reg(3, 64), Expr::number(0));
     assert_eq!(restored(vec![elsewhere.clone()]), entry);
     // Once the address of a slot is stored elsewhere, any store may write it.
     let given = store(Expr::reg(3, 64), past(SP, 0));
     assert_eq!(restored(vec![given, elsewhere]), Value::MayPoint);
-    let over = store(past(FP, 4), Expr::Const(0));
+    let over = store(past(FP, 4), Expr::number(0));
     assert_eq!(restored(vec![over]), Value::Outside);
 }
 
@@ -231,10 +219,10 @@ fn a_call_sees_an_address_a_slot_holds_once_one_has_left_the_function() {
         stmts.push(set(9, load(past(SP, 8))));
         end(&function(vec![stmts])).register(9)
     };
-    let nothing = || sysv(Some(vec![Expr::Const(1)]));
+    let nothing = || sysv(Some(vec![Expr::number(1)]));
     let address = Value::At(Address::stack(-48));
     assert_eq!(kept(vec![nothing()]), address);
-    let global = || Expr::Const(0x4000);
+    let global = || Expr::number(0x4000);
     for (what, between) in [
         ("an argument", vec![sysv(Some(vec![past(SP, 32)]))]),
         (
@@ -269,6 +257,7 @@ fn an_unknown_case_brings_what_was_known_at_its_switch() {
         let switch = Stmt {
             at: None,
             kind: StmtKind::Switch {
+                width: 64,
                 index: Expr::reg(0, 64),
                 cases: vec![(0, 0x10)],
                 default: None,

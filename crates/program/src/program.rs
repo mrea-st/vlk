@@ -1,3 +1,4 @@
+mod arguments;
 mod facts;
 mod lifts;
 mod memo;
@@ -6,6 +7,7 @@ mod summary;
 
 use vlk_loader::loader::Image;
 
+pub use arguments::{Arguments, Further, Source};
 pub use facts::{
     Facts, I386, I386Inputs, I386Scan, ImportArguments, Kinds, ResultUse, ResultsShown, Undecided,
     VirtualTables,

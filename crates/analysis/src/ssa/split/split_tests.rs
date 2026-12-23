@@ -33,16 +33,8 @@ fn counting_loop(start: Stmt) -> FunctionIr {
     function(vec![
         vec![assign(0, rsi.clone()), start],
         vec![
-            assign(RSI, Expr::bin(BinOp::Add, rsi.clone(), Expr::Const(1))),
-            Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: Cond::Ne,
-                    lhs: rsi.clone(),
-                    rhs: Expr::reg(0, 64),
-                    target: 0x10,
-                },
-            },
+            assign(RSI, Expr::bin(BinOp::Add, rsi.clone(), Expr::number(1))),
+            Stmt::brif(Cond::Ne, rsi.clone(), Expr::reg(0, 64), 0x10),
         ],
         vec![Stmt::ret(rsi)],
     ])
@@ -50,7 +42,7 @@ fn counting_loop(start: Stmt) -> FunctionIr {
 
 #[test]
 fn a_counter_reusing_a_dead_parameter_is_a_variable_of_its_own() {
-    let mut ir = counting_loop(assign(RSI, Expr::Const(0)));
+    let mut ir = counting_loop(assign(RSI, Expr::number(0)));
     split_variables(&mut ir, &[RSI]);
     let variable = Expr::reg(VARIABLE_BASE, 64);
     assert!(
@@ -70,11 +62,11 @@ fn a_counter_reusing_a_dead_parameter_is_a_variable_of_its_own() {
 fn a_named_local_splits_again_when_its_phi_is_gone() {
     let variable = VARIABLE_BASE;
     let mut ir = function(vec![vec![
-        assign(variable, Expr::Const(7)),
+        assign(variable, Expr::number(7)),
         Stmt::store(Expr::reg(RSI, 64), Expr::reg(variable, 64), 8),
         assign(
             variable,
-            Expr::bin(BinOp::Add, Expr::reg(RSI, 64), Expr::Const(8)),
+            Expr::bin(BinOp::Add, Expr::reg(RSI, 64), Expr::number(8)),
         ),
         Stmt::ret(Expr::Load {
             addr: Box::new(Expr::reg(variable, 64)),
@@ -104,7 +96,7 @@ fn disconnected_reads_keep_the_first_defined_local_name() {
     let variable = VARIABLE_BASE;
     let mut ir = function(vec![
         vec![
-            assign(variable, Expr::Const(7)),
+            assign(variable, Expr::number(7)),
             Stmt::ret(Expr::reg(variable, 64)),
         ],
         vec![Stmt::ret(Expr::reg(variable, 64))],
@@ -118,7 +110,7 @@ fn disconnected_reads_keep_the_first_defined_local_name() {
 #[test]
 fn a_parameter_the_loop_updates_keeps_its_register() {
     // The loop starts from the parameter itself.
-    let mut ir = counting_loop(assign(1, Expr::Const(0)));
+    let mut ir = counting_loop(assign(1, Expr::number(0)));
     let before = ir.render();
     split_variables(&mut ir, &[RSI]);
     assert_eq!(ir.render(), before);
@@ -129,7 +121,7 @@ fn a_parameter_the_loop_updates_keeps_its_register() {
 fn copy_through_xmm0(both_halves: bool) -> FunctionIr {
     const XMM0: u16 = 18;
     let at =
-        |base: u16, offset: u64| Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::Const(offset));
+        |base: u16, offset: u64| Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(offset));
     let load = |addr: Expr| Expr::Load {
         addr: Box::new(addr),
         width: 8,
@@ -159,7 +151,7 @@ fn copy_through_xmm0(both_halves: bool) -> FunctionIr {
             )
         }),
     });
-    stmts.push(Stmt::ret(Expr::Const(0)));
+    stmts.push(Stmt::ret(Expr::number(0)));
     let mut ir = function(vec![stmts]);
     split_variables(&mut ir, &[XMM0, XMM0 + 1]);
     ir
@@ -190,13 +182,13 @@ fn a_variable_that_divides_leaves_its_type_to_neither_part() {
     let (both, whole) = (VARIABLE_BASE, VARIABLE_BASE + 1);
     let store = |value: Expr| Stmt::store(Expr::reg(4, 64), value, 8);
     let mut ir = function(vec![vec![
-        assign(both, Expr::Const(5)),
+        assign(both, Expr::number(5)),
         store(Expr::reg(both, 64)),
         assign(both, Expr::reg(RSI, 64)),
         assign(whole, Expr::reg(RSI, 64)),
         store(Expr::reg(both, 64)),
         store(Expr::reg(whole, 64)),
-        Stmt::ret(Expr::Const(0)),
+        Stmt::ret(Expr::number(0)),
     ]]);
     let text = CType::pointer_to(CType::int(1, true));
     for variable in [both, whole] {

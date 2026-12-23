@@ -75,7 +75,7 @@ impl List {
 
     fn counter(&self, offset: i64) -> Expr {
         let bits = u32::from(self.layout.list.descriptor().counter) * 8;
-        Expr::Const(offset as u64 & vlk_ir::ir::semantics::mask(bits))
+        Expr::number(offset as u64 & vlk_ir::ir::semantics::mask(bits))
     }
 
     /// The register count an argument starts at from count `offset`: a
@@ -127,24 +127,24 @@ impl List {
         let argument = match alignment {
             Some(alignment) => Expr::bin(
                 BinOp::And,
-                add(stack, Expr::Const(alignment as u64 - 1)),
-                Expr::Const(
+                add(stack, Expr::number(alignment as u64 - 1)),
+                Expr::number(
                     !(alignment as u64 - 1)
                         & vlk_ir::ir::semantics::mask(u32::from(descriptor.pointer) * 8),
                 ),
             ),
             None => stack,
         };
-        let next = add(argument.clone(), Expr::Const(size as u64));
+        let next = add(argument.clone(), Expr::number(size as u64));
         (argument, next)
     }
 
     /// The low 32 bits of `value`: all of an address on a 32-bit machine.
-    fn low_word(&self, value: Expr) -> Expr {
+    fn cut_to_word(&self, value: Expr) -> Expr {
         if self.layout.list.descriptor().pointer == 4 && address_like(&value, self.sp) {
             return value;
         }
-        Expr::bin(BinOp::And, value, Expr::Const(0xffff_ffff))
+        Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff))
     }
 
     fn argument_width(&self, width: u8) -> bool {
@@ -162,7 +162,7 @@ impl List {
     fn argument_address(&self, slot: &Expr, width: u8, big_endian: bool) -> Expr {
         let size = self.stack_slot().0;
         match size - i64::from(width) {
-            padding if big_endian && padding > 0 => add(slot.clone(), Expr::Const(padding as u64)),
+            padding if big_endian && padding > 0 => add(slot.clone(), Expr::number(padding as u64)),
             _ => slot.clone(),
         }
     }
@@ -196,7 +196,7 @@ impl List {
 }
 
 fn address(sp: u16, offset: i64) -> Expr {
-    Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64))
+    Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64))
 }
 
 fn slot(expr: &Expr, sp: u16) -> Option<i64> {
@@ -206,8 +206,9 @@ fn slot(expr: &Expr, sp: u16) -> Option<i64> {
             op: BinOp::Add,
             lhs,
             rhs,
+            ..
         } => {
-            let Expr::Const(offset) = rhs.as_ref() else {
+            let Expr::Const(offset, _) = rhs.as_ref() else {
                 return None;
             };
             let Some(base) = slot(lhs, sp) else {
@@ -228,13 +229,15 @@ fn address_like(expr: &Expr, sp: u16) -> bool {
             op: BinOp::Add,
             lhs,
             rhs,
-        } => matches!(rhs.as_ref(), Expr::Const(_)) && address_like(lhs, sp),
+            ..
+        } => matches!(rhs.as_ref(), Expr::Const(..)) && address_like(lhs, sp),
         Expr::Bin {
             op: BinOp::And,
             lhs,
             rhs,
+            ..
         } => {
-            matches!(rhs.as_ref(), Expr::Const(mask)
+            matches!(rhs.as_ref(), Expr::Const(mask, _)
                 if *mask <= 0xffff_ffff && (!mask & 0xffff_ffff) & ((!mask & 0xffff_ffff) + 1) == 0)
                 && address_like(lhs, sp)
         }
@@ -243,17 +246,18 @@ fn address_like(expr: &Expr, sp: u16) -> bool {
 }
 
 fn add(lhs: Expr, rhs: Expr) -> Expr {
-    if matches!(lhs, Expr::Const(_)) && !matches!(rhs, Expr::Const(_)) {
+    if matches!(lhs, Expr::Const(..)) && !matches!(rhs, Expr::Const(..)) {
         return add(rhs, lhs);
     }
     if let Expr::Bin {
         op: BinOp::Add,
         lhs: base,
         rhs: offset,
+        ..
     } = &lhs
-        && let (Expr::Const(a), Expr::Const(b)) = (offset.as_ref(), &rhs)
+        && let (Expr::Const(a, _), Expr::Const(b, _)) = (offset.as_ref(), &rhs)
     {
-        return Expr::bin(BinOp::Add, *base.clone(), Expr::Const(a.wrapping_add(*b)));
+        return Expr::bin(BinOp::Add, *base.clone(), Expr::number(a.wrapping_add(*b)));
     }
     Expr::bin(BinOp::Add, lhs, rhs)
 }
@@ -294,14 +298,14 @@ impl State {
             };
             if offset >= start
                 && read_end <= end
-                && let Expr::Const(value) = value
+                && let Expr::Const(value, _) = value
             {
                 let shift = if self.big_endian {
                     (end - read_end) * 8
                 } else {
                     (offset - start) * 8
                 };
-                return Some(Expr::Const(
+                return Some(Expr::number(
                     (value >> shift) & vlk_ir::ir::semantics::mask(u32::from(width) * 8),
                 ));
             }
@@ -328,7 +332,7 @@ impl State {
 
     fn eval(&mut self, expr: &Expr, list: &List) -> Option<Expr> {
         match expr {
-            Expr::Const(_) => Some(expr.clone()),
+            Expr::Const(..) => Some(expr.clone()),
             // A call takes the list as it stands, whatever it holds.
             list if vlk_ir::ir::va_list::is_list(list) => Some(list.clone()),
             Expr::Reg { index, width } => {
@@ -341,30 +345,35 @@ impl State {
                     .cloned()
                     .unwrap_or_else(|| expr.clone());
                 if *width == 32
-                    && let Expr::Const(value) = value
+                    && let Expr::Const(value, _) = value
                 {
-                    return Some(Expr::Const(value & 0xffff_ffff));
+                    return Some(Expr::number(value & 0xffff_ffff));
                 }
                 Some(if *width == 32 {
-                    list.low_word(value)
+                    list.cut_to_word(value)
                 } else {
                     value
                 })
             }
-            Expr::Bin { op, lhs, rhs } => {
+            Expr::Bin {
+                op,
+                width,
+                lhs,
+                rhs,
+            } => {
                 let Some(lhs) = self.eval(lhs, list) else {
                     return None;
                 };
                 let Some(rhs) = self.eval(rhs, list) else {
                     return None;
                 };
-                if *op == BinOp::And && rhs == Expr::Const(0xffff_ffff) {
-                    return Some(list.low_word(lhs));
+                if *op == BinOp::And && rhs == Expr::number(0xffff_ffff) {
+                    return Some(list.cut_to_word(lhs));
                 }
                 let value = if *op == BinOp::Add {
                     add(lhs, rhs)
                 } else {
-                    Expr::bin(*op, lhs, rhs)
+                    Expr::op(*op, *width, lhs, rhs)
                 };
                 Some(
                     if self.bits != 0 && reads_any(&value, &self.symbols, STACK) {
@@ -376,16 +385,18 @@ impl State {
             }
             Expr::Select {
                 cond,
+                width,
                 lhs,
                 rhs,
                 then,
                 els,
+                ..
             } => {
-                let bits = vlk_ir::ir::semantics::operand_width(lhs, rhs);
-                let Some(Expr::Const(left)) = self.eval(lhs, list) else {
+                let bits = u32::from(*width);
+                let Some(Expr::Const(left, _)) = self.eval(lhs, list) else {
                     return None;
                 };
-                let Some(Expr::Const(right)) = self.eval(rhs, list) else {
+                let Some(Expr::Const(right, _)) = self.eval(rhs, list) else {
                     return None;
                 };
                 let chosen = if vlk_ir::ir::semantics::holds(*cond, left, right, bits) {
@@ -403,10 +414,9 @@ impl State {
                     return None;
                 };
                 match value {
-                    Expr::Const(value) => Some(Expr::Const(vlk_ir::ir::semantics::sign_extend(
-                        value,
-                        u32::from(*width) * 8,
-                    ) as u64)),
+                    Expr::Const(value, _) => Some(Expr::number(
+                        vlk_ir::ir::semantics::sign_extend(value, u32::from(*width) * 8) as u64,
+                    )),
                     _ => Some(Expr::SignExtend {
                         value: Box::new(value),
                         width: *width,
@@ -430,8 +440,8 @@ impl State {
                         width: *width,
                         signed: *signed,
                     });
-                    if *signed && let Expr::Const(value) = value {
-                        return Some(Expr::Const(vlk_ir::ir::semantics::sign_extend(
+                    if *signed && let Expr::Const(value, _) = value {
+                        return Some(Expr::number(vlk_ir::ir::semantics::sign_extend(
                             value,
                             u32::from(*width) * 8,
                         ) as u64));
@@ -1340,7 +1350,7 @@ fn find_arguments_from(expr: &mut Expr, register: u16, first: i64, sp: u16) {
             let start = Expr::reg(register, 64);
             *expr = match offset - first {
                 0 => start,
-                past => add(start, Expr::Const(past as u64)),
+                past => add(start, Expr::number(past as u64)),
             };
         }
         Some(_) => {}
@@ -1738,7 +1748,7 @@ fn initial_state(
                         .eval(value, &dummy)
                         .unwrap_or(Expr::reg(UNKNOWN, 64));
                     let value = match dest.width {
-                        32 => dummy.low_word(value),
+                        32 => dummy.cut_to_word(value),
                         64 => value,
                         _ => return None,
                     };
@@ -1907,7 +1917,7 @@ fn canonical(expr: &Expr, bits: u32) -> Expr {
         let term = if coefficient == 1 {
             atom
         } else {
-            Expr::bin(BinOp::Mul, atom, Expr::Const(coefficient))
+            Expr::bin(BinOp::Mul, atom, Expr::number(coefficient))
         };
         sum = Some(match sum {
             None => term,
@@ -1915,9 +1925,9 @@ fn canonical(expr: &Expr, bits: u32) -> Expr {
         });
     }
     match (sum, form.constant) {
-        (None, constant) => Expr::Const(constant),
+        (None, constant) => Expr::number(constant),
         (Some(sum), 0) => sum,
-        (Some(sum), constant) => Expr::bin(BinOp::Add, sum, Expr::Const(constant)),
+        (Some(sum), constant) => Expr::bin(BinOp::Add, sum, Expr::number(constant)),
     }
 }
 
@@ -1940,12 +1950,14 @@ fn loop_seed(ir: &FunctionIr, list: &List, header: usize) -> Option<Seed> {
         return None;
     };
     let dominates = |a: usize, b: usize| cfg.dominators().dominates(a, b);
-    let touches_field = |stmt: &Stmt| match &stmt.kind {
-        StmtKind::Store { addr, width, .. } => slot(addr, list.sp).is_none_or(|offset| {
-            offset < field + i64::from(word) && offset + i64::from(*width) > field
-        }),
-        StmtKind::Call(_) | StmtKind::Machine { .. } | StmtKind::Unsupported { .. } => true,
-        _ => false,
+    let touches_field = |stmt: &Stmt| match vlk_ir::ir::memory::may_write(stmt) {
+        vlk_ir::ir::memory::MayWrite::Bytes(addr, width) => {
+            slot(addr, list.sp).is_none_or(|offset| {
+                offset < field + i64::from(word) && offset + i64::from(width) > field
+            })
+        }
+        vlk_ir::ir::memory::MayWrite::Anything => true,
+        vlk_ir::ir::memory::MayWrite::Nothing => false,
     };
     let stores: Vec<(usize, usize)> = body
         .iter()
@@ -2094,10 +2106,10 @@ fn loop_seed(ir: &FunctionIr, list: &List, header: usize) -> Option<Seed> {
         value = Expr::bin(
             BinOp::Sub,
             value,
-            Expr::bin(BinOp::Mul, atom.clone(), Expr::Const(*coefficient)),
+            Expr::bin(BinOp::Mul, atom.clone(), Expr::number(*coefficient)),
         );
     }
-    value = Expr::bin(BinOp::Sub, value, Expr::Const(previous));
+    value = Expr::bin(BinOp::Sub, value, Expr::number(previous));
     Some(Seed {
         values: vec![(register, canonical(&value, bits))],
         symbols,
@@ -2174,11 +2186,11 @@ impl Held {
             return load;
         }
         let past = vlk_ir::ir::semantics::sign_extend(self.past, self.bits());
-        let moved = Expr::bin(BinOp::Add, load, Expr::Const(past as u64));
+        let moved = Expr::bin(BinOp::Add, load, Expr::number(past as u64));
         if self.bits() == 64 {
             moved
         } else {
-            Expr::bin(BinOp::And, moved, Expr::Const(self.mask()))
+            Expr::bin(BinOp::And, moved, Expr::number(self.mask()))
         }
     }
 }
@@ -2207,8 +2219,8 @@ fn held(expr: &Expr, list: &List, known: &Known) -> Option<(Held, bool)> {
             let width = u32::from(*width);
             (width >= held.bits()).then_some((held, exact.is_some() || width == held.bits()))
         }
-        Expr::Bin { op, lhs, rhs } => {
-            let Expr::Const(constant) = **rhs else {
+        Expr::Bin { op, lhs, rhs, .. } => {
+            let Expr::Const(constant, _) = **rhs else {
                 return None;
             };
             let (held, exact) = held(lhs, list, known)?;
@@ -2338,25 +2350,6 @@ fn read_from_list(ir: &mut FunctionIr, list: &List) {
             {
                 replace_held(operand, kept, list, &known);
             }
-            if let (
-                Stmt {
-                    kind: StmtKind::Brif { cond, lhs, rhs, .. },
-                    ..
-                },
-                Stmt {
-                    kind:
-                        StmtKind::Brif {
-                            lhs: left,
-                            rhs: right,
-                            ..
-                        },
-                    ..
-                },
-            ) = (&*stmt, &original)
-                && !same_comparison(*cond, (left, right), (lhs, rhs))
-            {
-                *stmt = original.clone();
-            }
             step_held(&original, list, addressed, &mut known);
         }
         leaving.push(known);
@@ -2440,35 +2433,6 @@ fn replace_held(expr: &mut Expr, kept: u64, list: &List, known: &Known) {
     for (child, kept) in vlk_ir::ir::visit::children_mut(expr).into_iter().zip(below) {
         replace_held(child, kept, list, known);
     }
-    // A signed operation reads the sign at its operands' width.
-    let same = match (&*expr, &original) {
-        (
-            Expr::Select { cond, lhs, rhs, .. },
-            Expr::Select {
-                lhs: left,
-                rhs: right,
-                ..
-            },
-        ) => same_comparison(*cond, (left, right), (lhs, rhs)),
-        (
-            Expr::Bin {
-                op: BinOp::Sar | BinOp::DivS | BinOp::ModS,
-                ..
-            },
-            _,
-        ) => vlk_ir::ir::semantics::width(expr) == vlk_ir::ir::semantics::width(&original),
-        _ => true,
-    };
-    if !same {
-        *expr = original;
-    }
-}
-
-/// Whether `cond` of `after` holds where it does of `before`, whose operands
-/// have the same values.
-fn same_comparison(cond: vlk_ir::ir::Cond, before: (&Expr, &Expr), after: (&Expr, &Expr)) -> bool {
-    let bits = vlk_ir::ir::semantics::operand_width(before.0, before.1);
-    super::copies::comparison_preserved(cond, bits, after.0, after.1)
 }
 
 /// Whether `expr` uses an address in the list for more than a load from it.
@@ -2542,9 +2506,9 @@ fn word(addr: Expr) -> Expr {
 /// The address four bytes past `addr`, in the two forms a 32-bit machine
 /// computes it.
 fn next_word(addr: &Expr) -> [Expr; 2] {
-    let next = Expr::bin(BinOp::Add, addr.clone(), Expr::Const(4));
+    let next = Expr::bin(BinOp::Add, addr.clone(), Expr::number(4));
     [
-        Expr::bin(BinOp::And, next.clone(), Expr::Const(0xffff_ffff)),
+        Expr::bin(BinOp::And, next.clone(), Expr::number(0xffff_ffff)),
         next,
     ]
 }
@@ -2611,15 +2575,17 @@ fn join_word_pair(
                 op: BinOp::And,
                 lhs,
                 rhs,
-            } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => lhs.as_ref(),
+                ..
+            } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) => lhs.as_ref(),
             low => low,
         };
         if let Expr::Bin {
             op: BinOp::Add,
             lhs,
             rhs,
+            ..
         } = low
-            && matches!(rhs.as_ref(), Expr::Const(4))
+            && matches!(rhs.as_ref(), Expr::Const(4, _))
         {
             candidates.push((lhs.as_ref().clone(), vec![lhs.as_ref().clone()], false));
         }
@@ -2653,8 +2619,8 @@ fn join_word_pair(
                 return;
             };
             let value = Expr::reg(joined, 64);
-            let high_word = Expr::bin(BinOp::Shr, value.clone(), Expr::Const(32));
-            let low_word = Expr::bin(BinOp::And, value, Expr::Const(0xffff_ffff));
+            let high_word = Expr::bin(BinOp::Shr, value.clone(), Expr::number(32));
+            let low_word = Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff));
             let stmts = &mut ir.blocks[block].stmts;
             for stmt in &mut stmts[position..=last] {
                 for operand in stmt.operands_mut() {
@@ -2674,7 +2640,7 @@ fn join_word_pair(
                         },
                         value: Expr::bin(
                             BinOp::Or,
-                            Expr::bin(BinOp::Shl, word(high), Expr::Const(32)),
+                            Expr::bin(BinOp::Shl, word(high), Expr::number(32)),
                             word(low),
                         ),
                     },
@@ -2766,8 +2732,8 @@ fn normalize_frame(
         normalize_frame(child, sp, entry);
     }
     let (alignment, narrow) = entry;
-    if let Expr::Bin { op, lhs, rhs } = expr
-        && let Expr::Const(constant) = rhs.as_ref()
+    if let Expr::Bin { op, lhs, rhs, .. } = expr
+        && let Expr::Const(constant, _) = rhs.as_ref()
         && let Some(offset) = slot(lhs, sp)
     {
         match op {

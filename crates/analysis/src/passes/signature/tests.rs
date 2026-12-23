@@ -21,7 +21,8 @@ fn passed_on_under_a_landing_pad(argument: Expr) -> FunctionIr {
     let returned = |at: u64| Stmt {
         at: Some(at),
         kind: StmtKind::Ret {
-            value: Expr::Const(0),
+            released: None,
+            value: Expr::number(0),
         },
     };
     let mut ir = FunctionIr::single_block(Isa::AArch64, vec![call, returned(0x4)]);
@@ -48,7 +49,7 @@ fn a_float_parameter_read_as_a_float_stays_one_under_a_landing_pad() {
 
 #[test]
 fn a_float_parameter_no_call_names_stays_one() {
-    let mut ir = passed_on_under_a_landing_pad(Expr::Const(1));
+    let mut ir = passed_on_under_a_landing_pad(Expr::number(1));
     let StmtKind::Call(Call { floats_named, .. }) = &mut ir.blocks[0].stmts[0].kind else {
         unreachable!("the function begins with its call");
     };
@@ -62,7 +63,7 @@ fn a_single_read_past_its_bits_under_a_landing_pad_is_a_whole_register() {
     let mut ir = passed_on_under_a_landing_pad(Expr::bin(
         vlk_ir::ir::BinOp::Shr,
         Expr::reg(V0, 64),
-        Expr::Const(1),
+        Expr::number(1),
     ));
     ir.params[0].ty = CType::Named("float".into());
     super::physical_float_parameters(&mut ir, &super::Prototypes::default());
@@ -85,7 +86,7 @@ fn a_float_passed_on_whole_to_a_callee_taking_a_float_stays_one() {
                     if at == position {
                         Expr::reg(V0, 64)
                     } else {
-                        Expr::Const(0)
+                        Expr::number(0)
                     }
                 })
                 .collect(),

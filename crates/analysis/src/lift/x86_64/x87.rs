@@ -171,7 +171,7 @@ pub(super) fn lift_x87(lifter: &mut Lifter, instruction: &Instruction) -> Option
             } else {
                 (BinOp::And, 0x7fff)
             };
-            let top = Expr::bin(op, top, Expr::constant(bits));
+            let top = Expr::bin(op, top, Expr::number(bits));
             assign(&mut lifter.out.stmts, st(0, true), top);
             Some(())
         }
@@ -429,8 +429,8 @@ fn compared(lifter: &mut Lifter, instruction: &Instruction, live: u16) -> Option
         // C0, C2 and C3 of the relation lie over the carry, parity and zero
         // flags. The status word keeps those of the last other comparison.
         let relation = lifter.out.hold(relation);
-        let byte = Expr::bin(BinOp::Shr, relation, Expr::constant(8));
-        lifter.set_flags(super::Flags::stored(byte, Some(Expr::constant(0))));
+        let byte = Expr::bin(BinOp::Shr, relation, Expr::number(8));
+        lifter.set_flags(super::Flags::stored(byte, Some(Expr::number(0))));
     } else {
         lifter.out.preserve(Write::Register(X87_STATUS, None));
         assign(&mut lifter.out.stmts, X87_STATUS, relation);
@@ -452,7 +452,7 @@ fn stored_control(lifter: &mut Lifter, instruction: &Instruction) -> Option<()> 
 /// Stores the status word: the last comparison, and what else the unit holds.
 fn stored_status(lifter: &mut Lifter, instruction: &Instruction) -> Option<()> {
     let compared = vlk_ir::ir::RELATIONS[3];
-    let others = Expr::constant(0xffff & !compared);
+    let others = Expr::number(0xffff & !compared);
     let word = Expr::bin(BinOp::And, read_word(lifter, true), others);
     let value = Expr::bin(BinOp::Or, Expr::reg(X87_STATUS, 64), word);
     if instruction.op0_kind() == OpKind::Memory {
@@ -507,7 +507,7 @@ fn widened(precision: Precision, value: &Expr) -> Extended {
 }
 
 fn constant(significand: u64, top: u64) -> Extended {
-    (Expr::constant(significand), Expr::constant(top))
+    (Expr::number(significand), Expr::number(top))
 }
 
 fn held_registers(index: u16) -> (u16, u16) {
@@ -611,7 +611,7 @@ fn memory(address: Expr) -> Extended {
         addr: Box::new(Expr::bin(
             vlk_ir::ir::BinOp::Add,
             address.clone(),
-            Expr::constant(offset),
+            Expr::number(offset),
         )),
         width,
         signed: false,
@@ -644,7 +644,7 @@ fn stored(lifter: &mut Lifter, instruction: &Instruction) -> Option<()> {
         None => return None,
     };
     for (offset, value, width) in stores {
-        let address = Expr::bin(BinOp::Add, address.clone(), Expr::constant(offset));
+        let address = Expr::bin(BinOp::Add, address.clone(), Expr::number(offset));
         lifter.out.store(address, value, width);
     }
     Some(())

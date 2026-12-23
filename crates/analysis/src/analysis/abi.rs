@@ -105,37 +105,43 @@ pub(crate) fn places(types: &FunctionTypes, abi: Abi) -> Result<SignatureAbi, Ab
     abi.place(&arguments, named, result.as_ref())
 }
 
-/// Where the ARM standard places each parameter of the declaration, and
-/// whether the result comes back in memory at an address passed first.
-pub(crate) fn arm32_arguments(
+/// Where a convention of 32-bit words places each parameter of the
+/// declaration, and the register that passes the address of a result returned
+/// in memory.
+pub(crate) fn word_arguments(
     types: &FunctionTypes,
     floats: vlk_base::target::FloatAbi,
-) -> Option<(Vec<crate::lift::pairs32::Placed>, bool)> {
+) -> Option<(Vec<crate::lift::pairs32::Placed>, Option<u16>)> {
     let abi = types
         .abi
         .ok()
-        .filter(|abi| abi.convention == Convention::Aapcs32 && !types.variadic)?;
+        .filter(|abi| abi.convention.splits_wide_arguments() && !types.variadic)?;
     let signature = places(types, Abi { floats, ..abi }).ok()?;
-    let hidden = signature
-        .result
-        .is_some_and(|result| matches!(result.passing, Passing::Indirect { .. }));
+    let address = match signature.result.map(|result| result.passing) {
+        Some(Passing::Indirect { pointer, .. }) => match pointer {
+            AbiLocation::Register(register) => Some(register),
+            AbiLocation::Stack(_) => return None,
+        },
+        _ => None,
+    };
     let placed = signature
         .arguments
         .iter()
-        .map(|value| crate::lift::pairs32::Placed::of(Convention::Aapcs32, value))
+        .map(|value| crate::lift::pairs32::Placed::of(abi.convention, value))
         .collect::<Option<_>>()?;
-    Some((placed, hidden))
+    Some((placed, address))
 }
 
-/// The 32-bit ARM places as the function's code reads them: a float alone
-/// in its double register from that register, one sharing it as a parameter
-/// of its own, and a structure on the stack word by word.
-fn arm32_pieces(signature: &mut SignatureAbi) {
+/// The places of a convention of 32-bit words as the function's code reads
+/// them: a structure on the stack word by word, and on ARM a float alone in its
+/// double register from that register, one sharing it as a parameter of its own.
+fn word_pieces(signature: &mut SignatureAbi) {
     use crate::lift::pairs32::SINGLE_PARAMETER_BASE;
     use vlk_arch::arch::arm32::D0;
+    let arm = signature.convention == Convention::Aapcs32;
     let single = |piece: &AbiPiece| match piece.location {
         AbiLocation::Register(register)
-            if piece.class == Some(RegisterClass::Simd) && piece.bytes == 4 =>
+            if arm && piece.class == Some(RegisterClass::Simd) && piece.bytes == 4 =>
         {
             Some((register - D0) * 2 + u16::from(piece.low / 4))
         }
@@ -208,10 +214,13 @@ pub(crate) fn composite_result(
     target: u64,
 ) -> Option<std::sync::Arc<DeclaredSignature>> {
     let image = program.image();
-    if image.isa == vlk_base::target::Isa::Arm32 || image.go_code(target) {
+    if image.go_code(target)
+        || image
+            .platform_abi()
+            .map_or(true, |abi| abi.convention.splits_wide_arguments())
+    {
         return None;
     }
-    image.platform_abi().ok()?;
     program.facts().composite_results.get_or(target, || {
         vlk_loader::loader::dwarf::function_types(image, target)
             .and_then(|types| read_composite_result(image, &types))
@@ -288,14 +297,18 @@ fn passed_words(abi: &SignatureAbi) -> usize {
 }
 
 /// The declaration of the function at `target` where it returns a structure or union,
-/// and on 32-bit ARM also where it takes one, whose words a call passing `args` passes.
+/// and where words have 32 bits also where it takes one, whose words a call passing
+/// `args` passes.
 pub(crate) fn callee_composite(
     program: &vlk_program::program::Program,
     target: u64,
     args: Option<&[vlk_ir::ir::Expr]>,
 ) -> Option<DeclaredSignature> {
     let image = program.image();
-    if image.isa == vlk_base::target::Isa::Arm32 {
+    if image
+        .platform_abi()
+        .is_ok_and(|abi| abi.convention.splits_wide_arguments())
+    {
         let types = crate::lift::pairs32::function_types(program, target)
             .filter(|types| has_aggregate(types))?;
         let abi = crate::lift::soft_float::declared_float_abi(image, target, types.variadic);
@@ -334,8 +347,8 @@ fn declared(types: &FunctionTypes, abi: Result<Abi, AbiIssue>) -> DeclaredSignat
         {
             return Err(AbiIssue::UnsupportedType);
         }
-        if abi.convention == Convention::Aapcs32 {
-            arm32_pieces(&mut signature);
+        if abi.convention.splits_wide_arguments() {
+            word_pieces(&mut signature);
         }
         Ok(signature)
     });

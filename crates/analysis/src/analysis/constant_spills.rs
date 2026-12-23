@@ -1,6 +1,6 @@
 //! Constant frame values kept across calls that cannot write the caller's memory.
 
-use crate::passes::frame_slots::frame_slot;
+use crate::passes::frame_slots::{apart, frame_slot};
 use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_program::program::Program;
 
@@ -28,7 +28,7 @@ pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
             matches!(
                 &stmt.kind,
                 StmtKind::Store {
-                    value: Expr::Const(_),
+                    value: Expr::Const(..),
                     ..
                 }
             )
@@ -76,20 +76,8 @@ pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
                     .all(|target| super::summary::summary(program, *target).writes_only_frame);
                 preserved.then_some(calls.len())
             };
-            if let StmtKind::Brif { cond, lhs, rhs, .. } = &mut stmt.kind {
-                let bits = vlk_ir::ir::semantics::operand_width(lhs, rhs);
-                let original = (lhs.clone(), rhs.clone());
-                let replaced = replace(lhs, sp, &mut pending, &mut preserved)
-                    | replace(rhs, sp, &mut pending, &mut preserved);
-                if crate::passes::copies::comparison_preserved(*cond, bits, lhs, rhs) {
-                    changed |= replaced;
-                } else {
-                    (*lhs, *rhs) = original;
-                }
-            } else {
-                for operand in stmt.operands_mut() {
-                    changed |= replace(operand, sp, &mut pending, &mut preserved);
-                }
+            for operand in stmt.operands_mut() {
+                changed |= replace(operand, sp, &mut pending, &mut preserved);
             }
             if matches!(&mut stmt.kind, StmtKind::Call(_)) {
                 let frame = frames.next().flatten();
@@ -115,7 +103,7 @@ pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
                                 .is_some_and(|end| end <= offset)
                     });
                     if matches!(width, 1 | 2 | 4 | 8)
-                        && let Expr::Const(value) = value
+                        && let Expr::Const(value, _) = value
                     {
                         pending.push(StoredConstant {
                             offset,
@@ -185,13 +173,10 @@ fn forward_unshared(ir: &mut FunctionIr) -> bool {
                 stores.push((offset, *width));
                 // A load of the first block before the store would read
                 // what the slot held on entry.
-                if let Expr::Const(value) = value
+                if let Expr::Const(value, _) = value
                     && index == 0
                     && *width == bytes
-                    && !uses
-                        .loads
-                        .iter()
-                        .any(|load| overlap(*load, (offset, bytes)))
+                    && !uses.loads.iter().any(|load| !apart(*load, (offset, bytes)))
                 {
                     constants.push((offset, *value));
                 }
@@ -215,7 +200,7 @@ fn forward_unshared(ir: &mut FunctionIr) -> bool {
     constants.retain(|(offset, _)| {
         let slot = (*offset, bytes);
         offset + i64::from(bytes) <= uses.given.min(0)
-            && stores.iter().filter(|store| overlap(**store, slot)).count() == 1
+            && stores.iter().filter(|store| !apart(**store, slot)).count() == 1
     });
     if constants.is_empty() {
         return false;
@@ -255,8 +240,9 @@ impl FrameUses {
             op: BinOp::And,
             lhs,
             rhs,
+            ..
         } = expr
-            && **rhs == Expr::Const(0xffff_ffff)
+            && **rhs == Expr::number(0xffff_ffff)
         {
             return self.of(lhs, sp);
         }
@@ -283,17 +269,13 @@ impl FrameUses {
     }
 }
 
-fn overlap((one, width): (i64, u8), (other, size): (i64, u8)) -> bool {
-    one < other + i64::from(size) && other < one + i64::from(width)
-}
-
 fn read_constants(expr: &mut Expr, bytes: u8, constants: &[(i64, u64)], sp: u16) -> bool {
     if let Expr::Load { addr, width, .. } = expr
         && *width == bytes
         && let Some(offset) = frame_slot(addr, 0, sp)
         && let Some((_, value)) = constants.iter().find(|(slot, _)| *slot == offset)
     {
-        *expr = Expr::Const(value & vlk_ir::ir::semantics::mask(u32::from(bytes) * 8));
+        *expr = Expr::number(value & vlk_ir::ir::semantics::mask(u32::from(bytes) * 8));
         return true;
     }
     let mut changed = false;
@@ -312,32 +294,9 @@ fn replace(
     if pending.is_empty() {
         return false;
     }
-    let guarded = match expr {
-        Expr::Select { lhs, rhs, .. }
-        | Expr::Bin {
-            op: BinOp::Sar | BinOp::DivS | BinOp::ModS,
-            lhs,
-            rhs,
-        } => Some((vlk_ir::ir::semantics::operand_width(lhs, rhs), expr.clone())),
-        _ => None,
-    };
-
     let mut changed = false;
     for child in vlk_ir::ir::visit::children_mut(expr) {
         changed |= replace(child, sp, pending, preserved);
-    }
-    if let Some((bits, original)) = guarded {
-        let preserved = match expr {
-            Expr::Select { cond, lhs, rhs, .. } => {
-                crate::passes::copies::comparison_preserved(*cond, bits, lhs, rhs)
-            }
-            Expr::Bin { lhs, rhs, .. } => bits == vlk_ir::ir::semantics::operand_width(lhs, rhs),
-            _ => unreachable!("replacing children keeps the expression's operation"),
-        };
-        if !preserved {
-            *expr = original;
-            return false;
-        }
     }
     if let Expr::Load {
         addr,
@@ -357,7 +316,7 @@ fn replace(
         stored.first_call = first_call;
         let bits = u32::from(*width).saturating_mul(8);
         let value = stored.value & vlk_ir::ir::semantics::mask(bits);
-        *expr = Expr::Const(if *signed {
+        *expr = Expr::number(if *signed {
             vlk_ir::ir::semantics::sign_extend(value, bits) as u64
         } else {
             value
@@ -375,7 +334,7 @@ pub(super) fn writes_only_frame(program: &Program, address: u64, blocks: &[Block
         .iter()
         .flat_map(|block| &block.stmts)
         .all(|stmt| match &stmt.kind {
-            StmtKind::Store { addr, .. } => !matches!(addr, Expr::Const(_)),
+            StmtKind::Store { addr, .. } => !matches!(addr, Expr::Const(..)),
             StmtKind::Assign { .. }
             | StmtKind::Brif { .. }
             | StmtKind::Br { .. }
@@ -465,7 +424,7 @@ mod tests {
     fn a_frame_constant_is_kept_only_across_callees_that_write_their_own_frame() {
         use vlk_base::target::Isa;
         let sp = vlk_arch::arch::stack_pointer(Isa::X86_64);
-        let slot = || Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(8));
+        let slot = || Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(8));
         let rows: [(&str, &[u8], bool); 3] = [
             ("mov eax, 1; ret", &[0xb8, 1, 0, 0, 0, 0xc3], true),
             ("push rbx; pop rbx; ret", &[0x53, 0x5b, 0xc3], true),
@@ -502,9 +461,9 @@ mod tests {
                             index: sp,
                             width: 64,
                         },
-                        Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::Const(16)),
+                        Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(16)),
                     ),
-                    Stmt::store(slot(), Expr::Const(5), width),
+                    Stmt::store(slot(), Expr::number(5), width),
                     Stmt {
                         at: None,
                         kind: StmtKind::Call(Call {
@@ -533,7 +492,7 @@ mod tests {
                     _ => None,
                 });
             assert_eq!(
-                returned == Some(&Expr::Const(5)),
+                returned == Some(&Expr::number(5)),
                 forwarded,
                 "{name} {width}: {returned:?}"
             );
@@ -542,12 +501,12 @@ mod tests {
 
     #[test]
     fn constant_loads_keep_signed_operation_and_selection_widths() {
-        use vlk_ir::ir::Cond;
+        use vlk_ir::ir::{Cond, semantics::mask};
 
         let sp = vlk_arch::arch::stack_pointer(vlk_base::target::Isa::X86_64);
         for width in [1, 2, 4] {
             let load = Expr::Load {
-                addr: Box::new(Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::Const(8))),
+                addr: Box::new(Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(8))),
                 width,
                 signed: false,
             };
@@ -557,22 +516,27 @@ mod tests {
                 value: vlk_ir::ir::semantics::mask(u32::from(width) * 8),
                 first_call: 0,
             }];
-            for op in [BinOp::Sar, BinOp::DivS, BinOp::ModS] {
-                let mut expr = Expr::bin(op, load.clone(), Expr::Const(2));
-                let original = expr.clone();
-                assert!(!replace(&mut expr, sp, &mut pending, &mut |_| Some(0)));
-                assert_eq!(expr, original);
+            let value = |expr: &Expr| vlk_ir::ir::semantics::evaluate(expr, &|_| None);
+            let bits = u32::from(width) * 8;
+            // -1 >> 1, -1 / 2 and -1 % 2 of the stored width.
+            for (op, by, expected) in [
+                (BinOp::Sar, 1, u64::MAX),
+                (BinOp::DivS, 2, 0),
+                (BinOp::ModS, 2, u64::MAX),
+            ] {
+                let mut expr = Expr::bin(op, load.clone(), Expr::number(by));
+                assert!(replace(&mut expr, sp, &mut pending, &mut |_| Some(0)));
+                assert_eq!(value(&expr), Some(expected & mask(bits)), "{op:?}");
             }
-            let mut expr = Expr::Select {
-                cond: Cond::Ge,
-                lhs: Box::new(load),
-                rhs: Box::new(Expr::Const(0)),
-                then: Box::new(Expr::Const(1)),
-                els: Box::new(Expr::Const(0)),
-            };
-            let original = expr.clone();
-            assert!(!replace(&mut expr, sp, &mut pending, &mut |_| Some(0)));
-            assert_eq!(expr, original);
+            let mut expr = Expr::choice(
+                Cond::Ge,
+                load,
+                Expr::number(0),
+                Expr::number(1),
+                Expr::number(0),
+            );
+            assert!(replace(&mut expr, sp, &mut pending, &mut |_| Some(0)));
+            assert_eq!(value(&expr), Some(0));
         }
     }
 
@@ -587,18 +551,15 @@ mod tests {
         assert!(!closed_control_flow(&blocks));
         blocks.push(Block {
             start: 32,
-            stmts: vec![Stmt::ret(Expr::Const(0))],
+            stmts: vec![Stmt::ret(Expr::number(0))],
         });
         assert!(closed_control_flow(&blocks));
-        blocks[1].stmts = vec![Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: vlk_ir::ir::Cond::Eq,
-                lhs: Expr::Const(0),
-                rhs: Expr::Const(0),
-                target: 16,
-            },
-        }];
+        blocks[1].stmts = vec![Stmt::brif(
+            vlk_ir::ir::Cond::Eq,
+            Expr::number(0),
+            Expr::number(0),
+            16,
+        )];
         assert!(!closed_control_flow(&blocks));
     }
 
@@ -607,14 +568,15 @@ mod tests {
     fn a_constant_below_every_address_given_away_is_read_after_a_call() {
         use vlk_base::target::Isa;
         let sp = vlk_arch::arch::stack_pointer(Isa::I386);
-        let at = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64));
+        let at =
+            |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
         let store = |offset, value| Stmt::store(at(offset), value, 4);
         let load = |offset| Expr::Load {
             addr: Box::new(at(offset)),
             width: 4,
             signed: false,
         };
-        let masked = Expr::bin(BinOp::And, at(-8), Expr::Const(0xffff_ffff));
+        let masked = Expr::bin(BinOp::And, at(-8), Expr::number(0xffff_ffff));
         let indexed = Expr::bin(BinOp::Add, at(-8), Expr::reg(1, 64));
         for (name, before, after, read) in [
             ("a local above", store(-28, masked), None, true),
@@ -623,7 +585,7 @@ mod tests {
             (
                 "stored to again",
                 store(-28, at(-8)),
-                Some(store(-16, Expr::Const(1))),
+                Some(store(-16, Expr::number(1))),
                 false,
             ),
         ] {
@@ -638,7 +600,7 @@ mod tests {
                     )
                 }),
             };
-            let mut stmts = vec![store(-16, Expr::Const(0x2000)), before, call];
+            let mut stmts = vec![store(-16, Expr::number(0x2000)), before, call];
             stmts.extend(after);
             stmts.push(Stmt::ret(load(-16)));
             let mut ir = FunctionIr::single_block(Isa::I386, stmts);
@@ -650,7 +612,7 @@ mod tests {
             else {
                 panic!("{name}");
             };
-            assert_eq!(*value == Expr::Const(0x2000), read, "{name}");
+            assert_eq!(*value == Expr::number(0x2000), read, "{name}");
         }
     }
 }

@@ -9,7 +9,7 @@ pub(super) const OUTPUT: u16 = vlk_ir::ir::temporaries::X86_OUTPUTS;
 
 /// The processor's flags register, for flags no instruction here set.
 pub(super) fn read_flags(lifter: &mut Lifter<'_>) -> Expr {
-    let inputs = vec![Expr::constant(0), Expr::constant(0)];
+    let inputs = vec![Expr::number(0), Expr::number(0)];
     let [flags] = run(lifter, MachineInstruction::ReadFlags, inputs);
     flags
 }
@@ -45,7 +45,7 @@ pub(super) fn lift(lifter: &mut Lifter<'_>, mnemonic: Mnemonic) -> Option<()> {
         }
         Mnemonic::Pushf | Mnemonic::Pushfd | Mnemonic::Pushfq => {
             let mut known = 1 << 10;
-            let mut bits = Expr::bin(BinOp::Shl, Expr::reg(DIRECTION, 64), Expr::constant(10));
+            let mut bits = Expr::bin(BinOp::Shl, Expr::reg(DIRECTION, 64), Expr::number(10));
             for (test, bit) in [
                 (lifter.test(Cond::Cc), 0),
                 (lifter.out.ask(PARITY, |flags| flags.parity(true)), 2),
@@ -54,12 +54,12 @@ pub(super) fn lift(lifter: &mut Lifter<'_>, mnemonic: Mnemonic) -> Option<()> {
                 (lifter.test(Cond::Mi), 7),
                 (lifter.test(Cond::Vs), 11),
             ] {
-                if let Some(value) = test.select(Expr::constant(1 << bit), Expr::constant(0)) {
+                if let Some(value) = test.select(Expr::number(1 << bit), Expr::number(0)) {
                     known |= 1 << bit;
                     bits = Expr::bin(BinOp::Or, bits, value);
                 }
             }
-            let inputs = vec![Expr::constant(known), bits];
+            let inputs = vec![Expr::number(known), bits];
             let [flags] = run(lifter, MachineInstruction::ReadFlags, inputs);
             stack_adjust(lifter, -i64::from(bytes));
             lifter.out.store(Lifter::read_reg(RSP, 64), flags, bytes);
@@ -69,8 +69,8 @@ pub(super) fn lift(lifter: &mut Lifter<'_>, mnemonic: Mnemonic) -> Option<()> {
             let [flags] = run(lifter, MachineInstruction::WriteFlags, inputs);
             stack_adjust(lifter, i64::from(bytes));
             let bit = |bit| {
-                let shifted = Expr::bin(BinOp::Shr, flags.clone(), Expr::constant(bit));
-                Expr::bin(BinOp::And, shifted, Expr::constant(1))
+                let shifted = Expr::bin(BinOp::Shr, flags.clone(), Expr::number(bit));
+                Expr::bin(BinOp::And, shifted, Expr::number(1))
             };
             lifter.set_flags(Flags::stored(flags.clone(), Some(bit(11))));
             lifter.assign(DIRECTION, 64, bit(10));
@@ -99,7 +99,7 @@ fn run<const N: usize>(
 
 /// Puts the halves of `value` in edx and eax.
 fn split(lifter: &mut Lifter<'_>, value: Expr) {
-    let high = Expr::bin(BinOp::Shr, value.clone(), Expr::constant(32));
+    let high = Expr::bin(BinOp::Shr, value.clone(), Expr::number(32));
     lifter.assign(RAX, 32, value);
     lifter.assign(RDX, 32, high);
 }

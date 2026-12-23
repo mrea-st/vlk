@@ -104,6 +104,12 @@ pub(super) enum Writes {
     /// frame only its bases reach, a store below the entry stack pointer writes no byte
     /// that an address outside the frame reaches.
     Frame(i64, i64),
+    /// The `width` bytes `offset` past a base term.
+    Span {
+        base: String,
+        offset: u64,
+        width: u8,
+    },
     /// Every byte but those `kept` keeps past each side's `stack`, offset `origin` from
     /// the entry where known: a call, an atomic, a barrier, or a store through an
     /// address outside a frame only its bases reach.
@@ -214,7 +220,7 @@ impl Side {
         };
         Place {
             constant: match addr {
-                Expr::Const(at) => Some(*at),
+                Expr::Const(at, _) => Some(*at),
                 _ => None,
             },
             base: script.define(BITS, base),
@@ -549,6 +555,20 @@ impl Side {
             (Writes::Frame(start, end), Some(offset)) => offset < *start || offset >= *end,
             (Writes::Frame(_, end), None) => *end <= 0 && load.outside,
             (
+                Writes::Span {
+                    base,
+                    offset,
+                    width,
+                },
+                _,
+            ) => {
+                let past = load
+                    .offset
+                    .wrapping_add(u64::from(byte))
+                    .wrapping_sub(*offset);
+                load.base == *base && past & mask(self.pointer_bits) >= u64::from(*width)
+            }
+            (
                 Writes::Keeps {
                     origin: [Some(old), Some(new)],
                     kept,
@@ -764,21 +784,10 @@ impl Side {
             };
         }
         self.memory = script.define(MEMORY, memory);
-        // In a frame only its bases reach, the bytes a store may write are told from others.
-        let writes = match (&self.stacks, place.frame) {
-            (Some(_), Some(start)) => Some(Writes::Frame(start, start + i64::from(width))),
-            (Some((sp, stack)), None) if place.outside => Some(Writes::Keeps {
-                sp: *sp,
-                stack: stack.clone(),
-                origin: [Some(0); 2],
-                kept: Kept::Below,
-            }),
-            _ => None,
-        };
         self.layers.borrow_mut().push(Layer {
             memory: self.memory.clone(),
             inner,
-            writes,
+            writes: self.writes(place),
             stored: Some(Stored {
                 base: place.base.clone(),
                 offset: place.offset,
@@ -787,6 +796,37 @@ impl Side {
                 within,
             }),
         });
+    }
+
+    /// Goes on with `memory`, which differs from what was held only in bytes of `place`.
+    pub(super) fn change(&mut self, place: &Place, memory: String) {
+        let span = Writes::Span {
+            base: place.base.clone(),
+            offset: place.offset,
+            width: place.width,
+        };
+        let writes = self.writes(place).unwrap_or(span);
+        self.layers.borrow_mut().push(Layer {
+            memory: memory.clone(),
+            inner: std::mem::replace(&mut self.memory, memory),
+            writes: Some(writes),
+            stored: None,
+        });
+    }
+
+    /// The bytes a write of `place` may change, told from others in a frame only its bases
+    /// reach.
+    fn writes(&self, place: &Place) -> Option<Writes> {
+        match (&self.stacks, place.frame) {
+            (Some(_), Some(start)) => Some(Writes::Frame(start, start + i64::from(place.width))),
+            (Some((sp, stack)), None) if place.outside => Some(Writes::Keeps {
+                sp: *sp,
+                stack: stack.clone(),
+                origin: [Some(0); 2],
+                kept: Kept::Below,
+            }),
+            _ => None,
+        }
     }
 }
 

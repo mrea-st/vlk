@@ -14,34 +14,17 @@ pub fn functions(image: &Image) -> FxHashMap<u64, usize> {
         return found;
     }
     let dwarf = super::load(image);
-    let mut units = dwarf.units();
-    while let Ok(Some(header)) = units.next() {
-        let Ok(unit) = dwarf.unit(header) else {
+    for (unit, functions) in &super::Subprograms::of(image, &dwarf).units {
+        let Some(unit) = super::unit_at(&dwarf, *unit) else {
             continue;
         };
-        let mut entries = unit.entries();
-        let mut function = None;
-        while let Ok(Some(entry)) = entries.next_dfs() {
-            if function.is_some_and(|(depth, _, _)| entry.depth() <= depth) {
-                function = None;
-            }
-            if entry.tag() == gimli::DW_TAG_subprogram {
-                function = super::resolve_low(&dwarf, &unit, entry)
-                    .map(|address| (entry.depth(), address, 0usize));
-            }
-            if entry.tag() == gimli::DW_TAG_formal_parameter
-                && let Some((depth, _, count)) = &mut function
-                && entry.depth() == *depth + 1
-            {
-                *count = count.saturating_add(1);
-            }
-            if entry.tag() == gimli::DW_TAG_unspecified_parameters
-                && let Some((depth, address, count)) = function
-                && entry.depth() == depth + 1
+        for &(address, entry) in functions {
+            let (parameters, variadic) = super::parameter_entries(&unit, entry);
+            if variadic
                 && image.functions.contains_key(&address)
                 && found
-                    .insert(address, count)
-                    .is_some_and(|previous| previous != count)
+                    .insert(address, parameters.len())
+                    .is_some_and(|previous| previous != parameters.len())
             {
                 conflicts.insert(address);
             }

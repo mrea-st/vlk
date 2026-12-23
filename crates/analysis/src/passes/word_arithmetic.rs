@@ -5,6 +5,7 @@
 //! after the other.
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_ir::ir::memory::{disjoint, loads_avoid};
 use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Stmt, StmtKind};
 
 const WORD: u64 = 0xffff_ffff;
@@ -209,7 +210,8 @@ fn address(expr: &Expr) -> &Expr {
             op: BinOp::And,
             lhs,
             rhs,
-        } if **rhs == Expr::Const(WORD) && !matches!(lhs.as_ref(), Expr::Reg { .. }) => lhs,
+            ..
+        } if **rhs == Expr::number(WORD) && !matches!(lhs.as_ref(), Expr::Reg { .. }) => lhs,
         _ => expr,
     }
 }
@@ -237,17 +239,6 @@ fn in_address(addr: &Expr, value: u16) -> bool {
     }
 }
 
-/// Whether the `width` bytes at `access` lie outside the `bytes` bytes at
-/// `addr`, both offsets from one base.
-fn outside(access: &Expr, width: u8, addr: &Expr, bytes: u8) -> bool {
-    use vlk_ir::ir::memory::split_offset;
-    let (base, offset) = split_offset(address(addr));
-    let (other, at) = split_offset(address(access));
-    other == base
-        && (at.wrapping_sub(offset) >= i64::from(bytes)
-            || offset.wrapping_sub(at) >= i64::from(width))
-}
-
 /// Whether `stmt` leaves the `bytes` bytes at `addr` as they are.
 fn leaves(stmt: &Stmt, addr: &Expr, bytes: u8) -> bool {
     match &stmt.kind {
@@ -255,7 +246,7 @@ fn leaves(stmt: &Stmt, addr: &Expr, bytes: u8) -> bool {
             addr: stored,
             width,
             ..
-        } => outside(stored, *width, addr, bytes),
+        } => disjoint(stored, *width, addr, bytes),
         _ => !writes_memory(stmt),
     }
 }
@@ -263,11 +254,10 @@ fn leaves(stmt: &Stmt, addr: &Expr, bytes: u8) -> bool {
 /// Whether `stmt` neither reads nor writes the `bytes` bytes at `addr`.
 fn apart(stmt: &Stmt, addr: &Expr, bytes: u8) -> bool {
     leaves(stmt, addr, bytes)
-        && stmt.operands().into_iter().all(|operand| {
-            vlk_ir::ir::visit::loads(operand)
-                .iter()
-                .all(|(access, width)| outside(access, *width, addr, bytes))
-        })
+        && stmt
+            .operands()
+            .into_iter()
+            .all(|operand| loads_avoid(operand, addr, bytes))
 }
 
 /// Whether `stmt` may change memory or not go on to the next statement:
@@ -348,12 +338,14 @@ impl Words {
                     op: BinOp::And,
                     lhs,
                     rhs,
-                } if **rhs == Expr::Const(WORD) => expr = lhs,
+                    ..
+                } if **rhs == Expr::number(WORD) => expr = lhs,
                 Expr::Bin {
                     op: BinOp::And,
                     lhs,
                     rhs,
-                } if **lhs == Expr::Const(WORD) => expr = rhs,
+                    ..
+                } if **lhs == Expr::number(WORD) => expr = rhs,
                 // A truth value is the same at any width.
                 Expr::Reg { index, width } => match self.definitions.get(index) {
                     Some((assigned, value))
@@ -496,7 +488,7 @@ impl Words {
                                 if crate::analysis::value_width::value_width_in(low, &self.widths)
                                     > 32
                                 {
-                                    Expr::bin(BinOp::And, low.clone(), Expr::constant(WORD))
+                                    Expr::bin(BinOp::And, low.clone(), Expr::number(WORD))
                                 } else {
                                     low.clone()
                                 };
@@ -587,11 +579,12 @@ impl Words {
             op: BinOp::And,
             lhs,
             rhs,
+            ..
         } = expr
         {
             expr = match (lhs.as_ref(), rhs.as_ref()) {
-                (_, Expr::Const(WORD)) => lhs,
-                (Expr::Const(WORD), _) => rhs,
+                (_, Expr::Const(WORD, _)) => lhs,
+                (Expr::Const(WORD, _), _) => rhs,
                 _ => break,
             };
         }
@@ -603,8 +596,8 @@ impl Words {
                     None,
                 ),
             },
-            Expr::Const(value) => LowWord::Value(Expr::Const(value & WORD), None),
-            Expr::Bin { op, lhs, rhs } if word_operation(*op) => {
+            Expr::Const(value, _) => LowWord::Value(Expr::number(value & WORD), None),
+            Expr::Bin { op, lhs, rhs, .. } if word_operation(*op) => {
                 let (first, second) = (self.number(lhs), self.number(rhs));
                 if commutative(*op) && second < first {
                     LowWord::Operation(*op, second, first)
@@ -687,6 +680,7 @@ impl Search<'_> {
                 op: BinOp::Add,
                 lhs,
                 rhs,
+                ..
             } => {
                 let mut terms = self.terms(lhs, negative);
                 terms.extend(self.terms(rhs, negative));
@@ -696,12 +690,13 @@ impl Search<'_> {
                 op: BinOp::Sub,
                 lhs,
                 rhs,
+                ..
             } => {
                 let mut terms = self.terms(lhs, negative);
                 terms.extend(self.terms(rhs, !negative));
                 terms
             }
-            Expr::Const(0) => Vec::new(),
+            Expr::Const(0, _) => Vec::new(),
             _ => vec![Term {
                 negative,
                 expr: expr.clone(),
@@ -724,27 +719,31 @@ impl Search<'_> {
                     op: BinOp::Xor,
                     lhs,
                     rhs,
-                } if **rhs == Expr::Const(WORD) => {
+                    ..
+                } if **rhs == Expr::number(WORD) => {
                     ones -= one;
                     subtracted.extend(self.terms(lhs, !term.negative));
                 }
                 Expr::Select {
                     cond: cond @ (Cond::Cs | Cond::Ls),
+                    width,
                     lhs,
                     rhs,
                     then,
                     els,
-                } if (then.as_ref(), els.as_ref()) == (&Expr::Const(1), &Expr::Const(0)) => {
+                    ..
+                } if (then.as_ref(), els.as_ref()) == (&Expr::number(1), &Expr::number(0)) => {
                     ones += one;
                     subtracted.push(Term {
                         negative: !term.negative,
-                        expr: Expr::Select {
-                            cond: cond.invert(),
-                            lhs: lhs.clone(),
-                            rhs: rhs.clone(),
-                            then: then.clone(),
-                            els: els.clone(),
-                        },
+                        expr: Expr::select(
+                            cond.invert(),
+                            *width,
+                            *lhs.clone(),
+                            *rhs.clone(),
+                            *then.clone(),
+                            *els.clone(),
+                        ),
                     });
                 }
                 _ => subtracted.push(term.clone()),
@@ -786,6 +785,7 @@ impl Search<'_> {
                 op: op @ (BinOp::Add | BinOp::Sub),
                 lhs,
                 rhs,
+                ..
             } => {
                 let difference = *op == BinOp::Sub;
                 let first = self.derive(lhs, negative, words, wants)?;
@@ -805,8 +805,9 @@ impl Search<'_> {
                 op: BinOp::Shl,
                 lhs,
                 rhs,
-            } if matches!(rhs.as_ref(), Expr::Const(1..=31)) => {
-                let Expr::Const(amount) = rhs.as_ref() else {
+                ..
+            } if matches!(rhs.as_ref(), Expr::Const(1..=31, _)) => {
+                let Expr::Const(amount, _) = rhs.as_ref() else {
                     return None;
                 };
                 let mut inner = Vec::new();
@@ -922,10 +923,12 @@ impl Search<'_> {
     ) -> bool {
         let Expr::Select {
             cond,
+            width,
             lhs,
             rhs,
             then,
             els,
+            ..
         } = self.words.view(term)
         else {
             return false;
@@ -934,10 +937,10 @@ impl Search<'_> {
         let word = |expr: &Expr| {
             crate::analysis::value_width::value_width_in(expr, &self.words.widths) <= 32
         };
-        let width = vlk_ir::ir::semantics::operand_width(lhs, rhs);
+        let width = u32::from(*width);
         if width < 32
             || (width > 32 && !(word(lhs) && word(rhs)))
-            || (then.as_ref(), els.as_ref()) != (&Expr::Const(1), &Expr::Const(0))
+            || (then.as_ref(), els.as_ref()) != (&Expr::number(1), &Expr::number(0))
         {
             return false;
         }
@@ -993,15 +996,15 @@ impl Search<'_> {
         if let Some(part) = simple(expr) {
             return Some(part);
         }
-        let Expr::Bin { op, lhs, rhs } = words.view(expr) else {
+        let Expr::Bin { op, lhs, rhs, .. } = words.view(expr) else {
             return None;
         };
         let pair = (simple(lhs), simple(rhs));
         match (op, difference) {
             (BinOp::Xor, _) => {
-                let inverted = if words.view(rhs) == &Expr::Const(WORD) {
+                let inverted = if words.view(rhs) == &Expr::number(WORD) {
                     pair.0
-                } else if words.view(lhs) == &Expr::Const(WORD) {
+                } else if words.view(lhs) == &Expr::number(WORD) {
                     pair.1
                 } else {
                     None
@@ -1057,7 +1060,8 @@ impl Search<'_> {
                 op: BinOp::Shl,
                 lhs,
                 rhs,
-            } if **rhs == Expr::Const(amount) => Some(lhs.as_ref().clone()),
+                ..
+            } if **rhs == Expr::number(amount) => Some(lhs.as_ref().clone()),
             _ => None,
         };
         let down = |expr: &Expr| match words_of.view(expr) {
@@ -1065,8 +1069,9 @@ impl Search<'_> {
                 op: BinOp::Shr,
                 lhs,
                 rhs,
+                ..
             } => {
-                **rhs == Expr::Const(32 - amount)
+                **rhs == Expr::number(32 - amount)
                     && crate::analysis::value_width::value_width_in(lhs, &words_of.widths) <= 32
                     && words_of.same(lhs, shifted)
             }
@@ -1091,6 +1096,7 @@ impl Search<'_> {
                 op: BinOp::Or,
                 lhs,
                 rhs,
+                ..
             } = words_of.view(&terms[index].expr)
             {
                 let parts = [(lhs, rhs), (rhs, lhs)];
@@ -1122,7 +1128,7 @@ impl Search<'_> {
             }
         }
         // The shifted word has no high word of its own.
-        inner_matches(self, &Expr::Const(0), highs)
+        inner_matches(self, &Expr::number(0), highs)
     }
 
     /// The 64-bit value whose low word is `low` and whose high word is
@@ -1150,7 +1156,8 @@ impl Search<'_> {
                 op: BinOp::Shr,
                 lhs,
                 rhs,
-            } if **rhs == Expr::Const(32)
+                ..
+            } if **rhs == Expr::number(32)
                 && vlk_ir::ir::semantics::width(&whole) == 64
                 && **lhs == whole =>
             {
@@ -1160,7 +1167,8 @@ impl Search<'_> {
                 op: BinOp::Sar,
                 lhs,
                 rhs,
-            } if **rhs == Expr::Const(31)
+                ..
+            } if **rhs == Expr::number(31)
                 && vlk_ir::ir::semantics::width(lhs) == 32
                 && words.same(lhs, low) =>
             {
@@ -1169,8 +1177,8 @@ impl Search<'_> {
                     width: 4,
                 })
             }
-            Expr::Const(word) => match view {
-                Expr::Const(value) => Some(Expr::constant(value & WORD | (word & WORD) << 32)),
+            Expr::Const(word, _) => match view {
+                Expr::Const(value, _) => Some(Expr::number(value & WORD | (word & WORD) << 32)),
                 _ => None,
             },
             _ => None,
@@ -1181,26 +1189,27 @@ impl Search<'_> {
     /// word found for it, or with zeros.
     fn build(&self, tree: &Tree, words: &[Expr], highs: &[Option<Expr>]) -> Expr {
         match tree {
-            Tree::Op(op, first, second) => Expr::bin(
+            Tree::Op(op, first, second) => Expr::op(
                 *op,
+                64,
                 self.build(first, words, highs),
                 self.build(second, words, highs),
             ),
             Tree::Shl(shifted, amount) => Expr::bin(
                 BinOp::Shl,
                 self.build(shifted, words, highs),
-                Expr::constant(*amount),
+                Expr::number(*amount),
             ),
             Tree::Word(slot) => highs[*slot].clone().unwrap_or_else(|| {
                 let low = &words[*slot];
                 match self.words.view(low) {
-                    Expr::Const(value) => Expr::constant(value & WORD),
+                    Expr::Const(value, _) => Expr::number(value & WORD),
                     _ if crate::analysis::value_width::value_width_in(low, &self.words.widths)
                         <= 32 =>
                     {
                         low.clone()
                     }
-                    _ => Expr::bin(BinOp::And, low.clone(), Expr::constant(WORD)),
+                    _ => Expr::bin(BinOp::And, low.clone(), Expr::number(WORD)),
                 }
             }),
         }
@@ -1213,6 +1222,7 @@ fn joined_words(expr: &Expr) -> Option<(&Expr, &Expr)> {
         op: BinOp::Or,
         lhs,
         rhs,
+        ..
     } = expr
     else {
         return None;
@@ -1223,7 +1233,8 @@ fn joined_words(expr: &Expr) -> Option<(&Expr, &Expr)> {
                 op: BinOp::Shl,
                 lhs,
                 rhs,
-            } if **rhs == Expr::Const(32) => Some(lhs.as_ref()),
+                ..
+            } if **rhs == Expr::number(32) => Some(lhs.as_ref()),
             _ => None,
         }
     }
@@ -1240,7 +1251,7 @@ fn truth(expr: &Expr) -> bool {
         Expr::Select { then, els, .. }
             if matches!(
                 (then.as_ref(), els.as_ref()),
-                (Expr::Const(0 | 1), Expr::Const(0 | 1))
+                (Expr::Const(0 | 1, _), Expr::Const(0 | 1, _))
             )
     )
 }

@@ -7,21 +7,15 @@ use super::steps::written_float;
 use super::{
     HELD, Lifter, SWAPPED, Step, WORD, apply, links_only, low, precision, sign_extend, text,
 };
-use vlk_ir::ir::{BinOp, Cond, Expr, Operation, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Cond, Expr, Operation, Stmt};
 use vlk_types::types::Precision;
 
 fn choose(test: Expr, then: Expr, els: Expr) -> Expr {
-    Expr::Select {
-        cond: Cond::Ne,
-        lhs: Box::new(test),
-        rhs: Box::new(Expr::constant(0)),
-        then: Box::new(then),
-        els: Box::new(els),
-    }
+    Expr::choice(Cond::Ne, test, Expr::number(0), then, els)
 }
 
 fn bit0(value: Expr) -> Expr {
-    Expr::bin(BinOp::And, value, Expr::constant(1))
+    Expr::bin(BinOp::And, value, Expr::number(1))
 }
 
 /// The fraction bits of a precision, and the ones of its exponent.
@@ -44,18 +38,18 @@ fn signaling(p: Precision, value: &Expr) -> Expr {
     let (fraction, _) = layout(p);
     let quiet = Expr::bin(
         BinOp::And,
-        Expr::bin(BinOp::Shr, value.clone(), Expr::constant(fraction - 1)),
-        Expr::constant(1),
+        Expr::bin(BinOp::Shr, value.clone(), Expr::number(fraction - 1)),
+        Expr::number(1),
     );
     Expr::bin(
         BinOp::And,
         nan(p, value),
-        Expr::truth(Cond::Eq, quiet, Expr::constant(0)),
+        Expr::truth(Cond::Eq, quiet, Expr::number(0)),
     )
 }
 
 fn default_nan(p: Precision) -> Expr {
-    Expr::constant(match p {
+    Expr::number(match p {
         Precision::Single => 0x7fc0_0000,
         Precision::Double => 0x7ff8_0000_0000_0000,
     })
@@ -113,8 +107,8 @@ fn class(p: Precision, value: &Expr) -> Expr {
     let field = |shift: u64, mask: u64| {
         Expr::bin(
             BinOp::And,
-            Expr::bin(BinOp::Shr, value.clone(), Expr::constant(shift)),
-            Expr::constant(mask),
+            Expr::bin(BinOp::Shr, value.clone(), Expr::number(shift)),
+            Expr::number(mask),
         )
     };
     let sign = field(
@@ -124,14 +118,13 @@ fn class(p: Precision, value: &Expr) -> Expr {
     let exponent = field(fraction_bits, exponent_ones);
     let fraction = field(0, (1 << fraction_bits) - 1);
     let quiet = field(fraction_bits - 1, 1);
-    let is = |field: &Expr, constant: u64| {
-        Expr::truth(Cond::Eq, field.clone(), Expr::constant(constant))
-    };
+    let is =
+        |field: &Expr, constant: u64| Expr::truth(Cond::Eq, field.clone(), Expr::number(constant));
     let signed = |negative: u64| {
         choose(
             sign.clone(),
-            Expr::constant(1 << negative),
-            Expr::constant(1 << (negative + 4)),
+            Expr::number(1 << negative),
+            Expr::number(1 << (negative + 4)),
         )
     };
     choose(
@@ -139,7 +132,7 @@ fn class(p: Precision, value: &Expr) -> Expr {
         choose(
             is(&fraction, 0),
             signed(2),
-            choose(quiet, Expr::constant(2), Expr::constant(1)),
+            choose(quiet, Expr::number(2), Expr::number(1)),
         ),
         choose(
             is(&exponent, 0),
@@ -186,14 +179,14 @@ impl Lifter<'_> {
             Op::AddPc { aligned } => {
                 let address = pc.wrapping_add(imm as u64) & self.addresses();
                 let address = if aligned { address & !0xffff } else { address };
-                self.write(rt, Expr::constant(address));
+                self.write(rt, Expr::number(address));
                 self.ends[usize::from(rt)] = (rt != 0).then_some((address & 3) as u8);
             }
             Op::LoadPc { bytes, signed } => {
                 let base = if bytes == 8 { pc & !7 } else { pc };
                 let address = base.wrapping_add(imm as u64) & self.addresses();
                 let value = Expr::Load {
-                    addr: Box::new(Expr::constant(address)),
+                    addr: Box::new(Expr::number(address)),
                     width: bytes,
                     signed: signed && self.wide,
                 };
@@ -220,20 +213,20 @@ impl Lifter<'_> {
             Op::ShiftAdd { double } => {
                 let value = Expr::bin(
                     BinOp::Add,
-                    Expr::bin(BinOp::Shl, self.read(rs), Expr::constant(imm as u64)),
+                    Expr::bin(BinOp::Shl, self.read(rs), Expr::number(imm as u64)),
                     self.read(rt),
                 );
                 let value = if double { value } else { self.word(value) };
                 self.write(rd, value);
             }
             Op::SelectZero { zero } => {
-                let value = Expr::Select {
-                    cond: if zero { Cond::Eq } else { Cond::Ne },
-                    lhs: Box::new(self.read(rt)),
-                    rhs: Box::new(Expr::constant(0)),
-                    then: Box::new(self.read(rs)),
-                    els: Box::new(Expr::constant(0)),
-                };
+                let value = Expr::choice(
+                    if zero { Cond::Eq } else { Cond::Ne },
+                    self.read(rt),
+                    Expr::number(0),
+                    self.read(rs),
+                    Expr::number(0),
+                );
                 self.write(rd, value);
             }
             Op::Product {
@@ -242,7 +235,7 @@ impl Lifter<'_> {
                 double: false,
             } => {
                 let value = if high {
-                    Expr::bin(BinOp::Shr, self.product(rs, rt, signed), Expr::constant(32))
+                    Expr::bin(BinOp::Shr, self.product(rs, rt, signed), Expr::number(32))
                 } else {
                     Expr::bin(BinOp::Mul, self.read(rs), self.read(rt))
                 };
@@ -297,8 +290,8 @@ impl Lifter<'_> {
                     let shift = imm as u64 * 8;
                     Expr::bin(
                         BinOp::Or,
-                        Expr::bin(BinOp::Shl, first, Expr::constant(shift)),
-                        Expr::bin(BinOp::Shr, second, Expr::constant(bits - shift)),
+                        Expr::bin(BinOp::Shl, first, Expr::number(shift)),
+                        Expr::bin(BinOp::Shr, second, Expr::number(bits - shift)),
                     )
                 };
                 let value = if double { value } else { self.word(value) };
@@ -322,13 +315,13 @@ impl Lifter<'_> {
                         BinOp::Or,
                         Expr::bin(
                             BinOp::And,
-                            Expr::bin(BinOp::Shr, value.clone(), Expr::constant(shift)),
-                            Expr::constant(mask),
+                            Expr::bin(BinOp::Shr, value.clone(), Expr::number(shift)),
+                            Expr::number(mask),
                         ),
                         Expr::bin(
                             BinOp::Shl,
-                            Expr::bin(BinOp::And, value, Expr::constant(mask)),
-                            Expr::constant(shift),
+                            Expr::bin(BinOp::And, value, Expr::number(mask)),
+                            Expr::number(shift),
                         ),
                     );
                     if shift == 4 {
@@ -356,12 +349,12 @@ impl Lifter<'_> {
                 let p = precision(double);
                 let test = self.float_condition(condition, p, fs, ft);
                 let test = if condition & 16 != 0 {
-                    Expr::truth(Cond::Eq, test, Expr::constant(0))
+                    Expr::truth(Cond::Eq, test, Expr::number(0))
                 } else {
                     test
                 };
                 let ones = if double { u64::MAX } else { WORD };
-                let value = choose(test, Expr::constant(ones), Expr::constant(0));
+                let value = choose(test, Expr::number(ones), Expr::number(0));
                 self.write_float(fd, p, value);
             }
             Op::FloatChoose { choice, double } => {
@@ -374,13 +367,13 @@ impl Lifter<'_> {
                     ),
                     FloatChoice::Zero => choose(
                         bit0(self.read_float(ft, p)),
-                        Expr::constant(0),
+                        Expr::number(0),
                         self.read_float(fs, p),
                     ),
                     FloatChoice::NotZero => choose(
                         bit0(self.read_float(ft, p)),
                         self.read_float(fs, p),
-                        Expr::constant(0),
+                        Expr::number(0),
                     ),
                 };
                 self.write_float(fd, p, value);
@@ -439,8 +432,8 @@ impl Lifter<'_> {
             Compare::Greater => (Cond::Gt, a, b),
             Compare::Below => (Cond::Cc, a, b),
             Compare::AboveEqual => (Cond::Cs, a, b),
-            Compare::Overflow => (Cond::Ne, overflows(a, b, self.wide), Expr::constant(0)),
-            Compare::NoOverflow => (Cond::Eq, overflows(a, b, self.wide), Expr::constant(0)),
+            Compare::Overflow => (Cond::Ne, overflows(a, b, self.wide), Expr::number(0)),
+            Compare::NoOverflow => (Cond::Eq, overflows(a, b, self.wide), Expr::number(0)),
         }
     }
 
@@ -455,19 +448,11 @@ impl Lifter<'_> {
         };
         let (cond, lhs, rhs) = self.compare(compare, instruction.rs, instruction.rt);
         if link {
-            self.write(31, Expr::constant(next));
+            self.write(31, Expr::number(next));
             let from = self.out.stmts.len();
             return self.call_when(pc, next, (cond, lhs, rhs), from, target);
         }
-        self.out.stmts.push(Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond,
-                lhs,
-                rhs,
-                target,
-            },
-        });
+        self.out.stmts.push(Stmt::brif(cond, lhs, rhs, target));
         true
     }
 
@@ -475,10 +460,10 @@ impl Lifter<'_> {
     pub(super) fn compact_jump(&mut self, instruction: &Instruction, pc: u64, link: bool) -> bool {
         let target = text::target(instruction, pc);
         if link {
-            self.write(31, Expr::constant(pc.wrapping_add(4)));
+            self.write(31, Expr::number(pc.wrapping_add(4)));
         }
         let outside = self.image.outside_calls.get(&pc).map(|slot| Expr::Load {
-            addr: Box::new(Expr::constant(*slot)),
+            addr: Box::new(Expr::number(*slot)),
             width: if self.wide { 8 } else { 4 },
             signed: false,
         });
@@ -527,7 +512,7 @@ impl Lifter<'_> {
             } else {
                 through
             };
-            self.write(31, Expr::constant(pc.wrapping_add(4)));
+            self.write(31, Expr::number(pc.wrapping_add(4)));
             self.call(None, Some(through));
             return false;
         }
@@ -558,14 +543,11 @@ impl Lifter<'_> {
             tested
         };
         self.delay_slot(step, pc);
-        self.out.stmts.push(Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: if set { Cond::Ne } else { Cond::Eq },
-                lhs,
-                rhs: Expr::constant(0),
-                target,
-            },
-        });
+        self.out.stmts.push(Stmt::brif(
+            if set { Cond::Ne } else { Cond::Eq },
+            lhs,
+            Expr::number(0),
+            target,
+        ));
     }
 }

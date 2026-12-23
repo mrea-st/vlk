@@ -160,7 +160,7 @@ fn names_at_the_end_of_the_table_are_bounded() {
         assert_eq!(functions.len(), 1);
         assert_eq!(functions[0].name.as_deref(), Some("main.work"));
         write_word(&mut image, ".data", 16, &9u64.to_le_bytes());
-        image.go_module = Default::default();
+        image.go_facts.module = Default::default();
         assert!(super::functions(&image).is_empty());
     }
 }
@@ -221,7 +221,7 @@ fn the_table_is_found_among_other_constants() {
         .find(|section| section.name == ".gopclntab")
         .unwrap();
     section.name = ".rdata".to_owned();
-    image.go_module = Default::default();
+    image.go_facts.module = Default::default();
     assert!(count > 1000);
     assert_eq!(super::functions(&image).len(), count);
 }

@@ -3,10 +3,11 @@
 use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::{CType, CallKind};
 
+use super::unit::{Definition, Definitions};
 use super::{Symbols, declaration};
 use vlk_types::types::sanitize;
 
-pub(super) fn render(ir: &FunctionIr, symbols: &Symbols) -> Option<String> {
+pub(super) fn render(ir: &FunctionIr, symbols: &Symbols) -> Option<(Definitions, String)> {
     let [block] = ir.blocks.as_slice() else {
         return None;
     };
@@ -29,7 +30,7 @@ pub(super) fn render(ir: &FunctionIr, symbols: &Symbols) -> Option<String> {
     else {
         return None;
     };
-    let Expr::Const(slot) = addr.as_ref() else {
+    let Expr::Const(slot, _) = addr.as_ref() else {
         return None;
     };
     let Some(import) = symbols.import_name(slot) else {
@@ -62,12 +63,14 @@ pub(super) fn render(ir: &FunctionIr, symbols: &Symbols) -> Option<String> {
     }
     params.push("...".to_owned());
     let signature = declaration(&prototype.ret, &format!("{name}({})", params.join(", ")));
+    let mut definitions = Definitions::default();
+    definitions.name(&prototype.params);
     let counterpart = vlk_prototypes::prototypes::va_list_counterpart(&target);
     let (Some((counterpart, header)), Some(last)) = (counterpart, names.last()) else {
-        return Some(format!(
-            "{signature}; /* Forwards all arguments to {target}. */\n"
-        ));
+        let code = format!("{signature}; /* Forwards all arguments to {target}. */\n");
+        return Some((definitions, code));
     };
+    definitions.extend(["stdarg.h", header].map(Definition::include));
     let mut code = format!("{signature} {{\n    va_list args;\n    va_start(args, {last});\n");
     let arguments = names.join(", ");
     if prototype.ret == CType::Void {
@@ -81,10 +84,7 @@ pub(super) fn render(ir: &FunctionIr, symbols: &Symbols) -> Option<String> {
         ));
     }
     code.push_str("}\n");
-    Some(format!(
-        "{}{code}",
-        super::prelude::section(&format!("#include <stdarg.h>\n#include <{header}>\n"))
-    ))
+    Some((definitions, code))
 }
 
 #[cfg(test)]

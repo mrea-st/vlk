@@ -1,12 +1,12 @@
-//! What the function reaches through frame addresses it keeps in frame slots and
-//! loads back: a pointer into an object may reach all of it, so the slots reached
-//! from one address are one object.
+//! What the function reaches through frame addresses it keeps in registers and frame
+//! slots: a pointer into an object may reach all of it, so the slots reached from one
+//! address are one object.
 
 use std::collections::BTreeMap;
 
+use vlk_ir::ir::cfg::Place;
+use vlk_ir::ir::frame::{Frame, State};
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
-
-use crate::passes::stack_origins::{Origins, origin, transfer};
 
 /// The frame addresses a value may point from, with how far past each it points,
 /// or `None` where that is not one constant.
@@ -33,15 +33,16 @@ fn merge(into: &mut Held, from: &Held) -> bool {
 
 struct Kept<'a> {
     ir: &'a FunctionIr,
+    sp: u16,
     /// The bytes of an address.
     pointer: u8,
-    entries: &'a [Option<Origins>],
+    frame: &'a Frame,
     /// What each slot may hold, wherever in the function it is read.
     slots: BTreeMap<i64, Held>,
 }
 
 impl Kept<'_> {
-    fn held(&self, value: &Expr, state: &Origins, registers: &BTreeMap<u16, Held>) -> Held {
+    fn held(&self, value: &Expr, state: &State, registers: &BTreeMap<u16, Held>) -> Held {
         let past = |value: &Expr, delta: Option<i64>| -> Held {
             self.held(value, state, registers)
                 .into_iter()
@@ -57,16 +58,17 @@ impl Kept<'_> {
             Expr::Reg { index, width } if *width >= self.pointer * 8 => {
                 registers.get(index).cloned().unwrap_or_default()
             }
-            Expr::Load { addr, width, .. } if *width == self.pointer => origin(addr, state)
-                .flatten()
+            Expr::Load { addr, width, .. } if *width == self.pointer => state
+                .stack(addr)
                 .and_then(|slot| self.slots.get(&slot).cloned())
                 .unwrap_or_default(),
             Expr::Bin {
                 op: BinOp::Add,
                 lhs,
                 rhs,
+                ..
             } => match (lhs.as_ref(), rhs.as_ref()) {
-                (value, Expr::Const(delta)) | (Expr::Const(delta), value) => {
+                (value, Expr::Const(delta, _)) | (Expr::Const(delta, _), value) => {
                     past(value, Some(*delta as i64))
                 }
                 _ => {
@@ -79,8 +81,9 @@ impl Kept<'_> {
                 op: BinOp::Sub,
                 lhs,
                 rhs,
+                ..
             } => match rhs.as_ref() {
-                Expr::Const(delta) => past(lhs, (*delta as i64).checked_neg()),
+                Expr::Const(delta, _) => past(lhs, (*delta as i64).checked_neg()),
                 _ => past(lhs, None),
             },
             // A 32-bit address keeps its value under a mask of its bits.
@@ -88,7 +91,8 @@ impl Kept<'_> {
                 op: BinOp::And,
                 lhs,
                 rhs,
-            } if self.pointer == 4 && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => {
+                ..
+            } if self.pointer == 4 && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) => {
                 self.held(lhs, state, registers)
             }
             Expr::Select { then, els, .. } => {
@@ -100,23 +104,46 @@ impl Kept<'_> {
         }
     }
 
+    /// What `value` points from, itself a frame address or computed from a kept one.
+    fn addresses(&self, value: &Expr, state: &State, registers: &BTreeMap<u16, Held>) -> Held {
+        let held = self.held(value, state, registers);
+        match state.stack(value) {
+            Some(address) if held.is_empty() && address < 0 => Held::from([(address, Some(0))]),
+            _ => held,
+        }
+    }
+
+    /// The addresses in `value` that its result no longer tells, but may still point from.
+    fn lost(&self, value: &Expr, state: &State, registers: &BTreeMap<u16, Held>, found: &mut Held) {
+        if matches!(value, Expr::Load { .. }) || !self.addresses(value, state, registers).is_empty()
+        {
+            return;
+        }
+        for child in vlk_ir::ir::visit::children(value) {
+            merge(found, &self.addresses(child, state, registers));
+            self.lost(child, state, registers, found);
+        }
+    }
+
     /// Calls `visit` on each statement reached with what the registers hold before it.
     fn walk(
         &self,
         registers: &[BTreeMap<u16, Held>],
-        mut visit: impl FnMut(&Stmt, &Origins, &BTreeMap<u16, Held>),
+        mut visit: impl FnMut(&Stmt, &State, &BTreeMap<u16, Held>),
         mut leave: impl FnMut(usize, BTreeMap<u16, Held>),
     ) {
-        for (position, block) in self.ir.blocks.iter().enumerate() {
-            let Some(mut state) = self.entries.get(position).cloned().flatten() else {
+        for (block, code) in self.ir.blocks.iter().enumerate() {
+            let Some(mut state) = self.frame.entry(block).cloned() else {
                 continue;
             };
-            let mut registers = registers[position].clone();
-            for stmt in &block.stmts {
+            let mut registers = registers[block].clone();
+            for (position, stmt) in code.stmts.iter().enumerate() {
                 visit(stmt, &state, &registers);
                 let assigned = match &stmt.kind {
-                    StmtKind::Assign { dest, value, .. } if dest.width >= self.pointer * 8 => {
-                        Some((dest.index, self.held(value, &state, &registers)))
+                    StmtKind::Assign { dest, value, .. }
+                        if dest.width >= self.pointer * 8 && dest.index != self.sp =>
+                    {
+                        Some((dest.index, self.addresses(value, &state, &registers)))
                     }
                     _ => None,
                 };
@@ -126,9 +153,9 @@ impl Kept<'_> {
                 if let Some((dest, held)) = assigned.filter(|(_, held)| !held.is_empty()) {
                     registers.insert(dest, held);
                 }
-                transfer(stmt, &mut state);
+                state.step(Place { block, position }, stmt);
             }
-            leave(position, registers);
+            leave(block, registers);
         }
     }
 
@@ -147,9 +174,9 @@ impl Kept<'_> {
                         addr, value, width, ..
                     } = &stmt.kind
                         && *width == self.pointer
-                        && let Some(Some(slot)) = origin(addr, state)
+                        && let Some(slot) = state.stack(addr)
                     {
-                        stored.push((slot, self.held(value, state, registers)));
+                        stored.push((slot, self.addresses(value, state, registers)));
                     }
                 },
                 |position, registers| left.push((position, registers)),
@@ -179,39 +206,16 @@ impl Kept<'_> {
 /// where an object starting at a slot ends when nothing says how far it is reached.
 pub(super) fn ranges(
     ir: &FunctionIr,
-    entries: &[Option<Origins>],
+    frame: &Frame,
     end_of: &dyn Fn(i64) -> i64,
 ) -> Vec<(i64, i64)> {
     let mut kept = Kept {
         ir,
+        sp: vlk_arch::arch::stack_pointer(ir.isa),
         pointer: vlk_arch::arch::pointer_bytes(ir.isa),
-        entries,
+        frame,
         slots: BTreeMap::new(),
     };
-    for (block, entry) in ir.blocks.iter().zip(entries) {
-        let Some(mut state) = entry.clone() else {
-            continue;
-        };
-        for stmt in &block.stmts {
-            if let StmtKind::Store {
-                addr, value, width, ..
-            } = &stmt.kind
-                && *width == kept.pointer
-                && let Some(Some(slot)) = origin(addr, &state)
-                && let Some(Some(address)) = origin(value, &state)
-                && address < 0
-            {
-                merge(
-                    kept.slots.entry(slot).or_default(),
-                    &Held::from([(address, Some(0))]),
-                );
-            }
-            transfer(stmt, &mut state);
-        }
-    }
-    if kept.slots.is_empty() {
-        return Vec::new();
-    }
     let registers = kept.solve();
     let mut ranges = Vec::new();
     let mut reach = |held: Held, width: Option<u8>| {
@@ -228,11 +232,24 @@ pub(super) fn ranges(
             }
         }
     };
+    let mut escaped = Held::new();
     kept.walk(
         &registers,
         |stmt, state, registers| {
-            if let StmtKind::Store { addr, width, .. } = &stmt.kind {
-                reach(kept.held(addr, state, registers), Some(*width));
+            match &stmt.kind {
+                StmtKind::Store {
+                    addr, value, width, ..
+                } => {
+                    reach(kept.held(addr, state, registers), Some(*width));
+                    if state.stack(addr).is_none() {
+                        merge(&mut escaped, &kept.addresses(value, state, registers));
+                    }
+                    kept.lost(value, state, registers, &mut escaped);
+                }
+                StmtKind::Assign { value, .. } => {
+                    kept.lost(value, state, registers, &mut escaped);
+                }
+                _ => {}
             }
             if let StmtKind::Call(Call {
                 args: Some(args), ..
@@ -252,6 +269,8 @@ pub(super) fn ranges(
         },
         |_, _| {},
     );
+    // Whoever has such an address may reach all of the object it points into.
+    ranges.extend(escaped.into_keys().map(|start| (start, end_of(start))));
     ranges.sort_unstable();
     ranges.dedup();
     ranges

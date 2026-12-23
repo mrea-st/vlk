@@ -28,8 +28,8 @@ fn conditional_break_keeps_the_branch_origin() {
         tail.push(Stmt {
             at: Some(0x1040 + offset * 4),
             kind: StmtKind::Store {
-                addr: Expr::bin(BinOp::Add, Expr::reg(6, 64), Expr::Const(offset * 4)),
-                value: Expr::Const(offset),
+                addr: Expr::bin(BinOp::Add, Expr::reg(6, 64), Expr::number(offset * 4)),
+                value: Expr::number(offset),
                 width: 4,
             },
         });
@@ -37,21 +37,17 @@ fn conditional_break_keeps_the_branch_origin() {
     tail.push(Stmt {
         at: Some(0x1060),
         kind: StmtKind::Ret {
+            released: None,
             value: Expr::reg(7, 64),
         },
     });
     ir.blocks = vec![
         Block {
             start: 0x1000,
-            stmts: vec![Stmt {
-                at: Some(0x1005),
-                kind: StmtKind::Brif {
-                    cond: Cond::Eq,
-                    lhs: Expr::reg(7, 64),
-                    rhs: Expr::Const(0),
-                    target: 0x1040,
-                },
-            }],
+            stmts: vec![
+                Stmt::brif(Cond::Eq, Expr::reg(7, 64), Expr::number(0), 0x1040)
+                    .with_origin(Some(0x1005)),
+            ],
         },
         Block {
             start: 0x1010,
@@ -60,19 +56,12 @@ fn conditional_break_keeps_the_branch_origin() {
                     at: Some(0x1010),
                     kind: StmtKind::Store {
                         addr: Expr::reg(6, 64),
-                        value: Expr::Const(1),
+                        value: Expr::number(1),
                         width: 4,
                     },
                 },
-                Stmt {
-                    at: Some(0x1015),
-                    kind: StmtKind::Brif {
-                        cond: Cond::Eq,
-                        lhs: Expr::reg(7, 64),
-                        rhs: Expr::Const(7),
-                        target: 0x1040,
-                    },
-                },
+                Stmt::brif(Cond::Eq, Expr::reg(7, 64), Expr::number(7), 0x1040)
+                    .with_origin(Some(0x1015)),
             ],
         },
         Block {
@@ -85,7 +74,7 @@ fn conditional_break_keeps_the_branch_origin() {
                             index: 7,
                             width: 64,
                         },
-                        value: Expr::bin(BinOp::Sub, Expr::reg(7, 64), Expr::Const(1)),
+                        value: Expr::bin(BinOp::Sub, Expr::reg(7, 64), Expr::number(1)),
                     },
                 },
                 Stmt {
@@ -136,7 +125,8 @@ fn zero_and_maximum_origins_survive_rendering_and_unknown_stays_absent() {
             vec![Stmt {
                 at,
                 kind: StmtKind::Ret {
-                    value: Expr::Const(7),
+                    released: None,
+                    value: Expr::number(7),
                 },
             }],
         );
@@ -162,7 +152,7 @@ fn zero_and_maximum_origins_survive_rendering_and_unknown_stays_absent() {
 
 #[test]
 fn rendering_ends_with_an_error_once_its_deadline_passed() {
-    let ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(Expr::Const(7))]);
+    let ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(Expr::number(7))]);
     let symbols = Symbols::default();
     let deadline = std::time::Instant::now() - std::time::Duration::from_secs(1);
     let rendered = crate::render::function::render_with_symbols(

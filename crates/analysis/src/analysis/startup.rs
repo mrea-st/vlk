@@ -68,9 +68,9 @@ fn passed_main(program: &Program) -> Option<u64> {
 /// The address `argument` is, or the image holds where it is read from.
 fn address(image: &Image, argument: &Expr) -> Option<u64> {
     match argument {
-        Expr::Const(address) => Some(*address),
+        Expr::Const(address, _) => Some(*address),
         Expr::Load { addr, width, .. } => match addr.as_ref() {
-            Expr::Const(slot) if !image.imports.contains_key(slot) => {
+            Expr::Const(slot, _) if !image.imports.contains_key(slot) => {
                 word(image, *slot, u64::from(*width))
             }
             _ => None,

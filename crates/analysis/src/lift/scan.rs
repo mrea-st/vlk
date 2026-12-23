@@ -61,7 +61,7 @@ impl Scan for AArch64 {
     }
 
     fn opens(&self, bytes: &[u8]) -> bool {
-        read_word(bytes, 0).is_some_and(|word| !aarch64::is_padding(word))
+        read_word(bytes, 0).is_some_and(aarch64::opens)
     }
 
     fn startup_main(&self, image: &Image) -> Option<u64> {

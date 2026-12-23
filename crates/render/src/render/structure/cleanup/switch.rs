@@ -1,6 +1,7 @@
 use crate::render::structure::Node;
 use crate::render::structure::node::{breaks_out, ends, jumps, leaves, merge_origins, read_counts};
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_ir::ir::visit::unmasked;
 use vlk_ir::ir::{Call, Cond, Expr, Stmt, StmtKind};
 
 /// Places a continuation in the case that reaches it, letting the other
@@ -305,6 +306,7 @@ fn same_body(left: &[Node], right: &[Node], merge_calls: bool) -> bool {
                 (
                     Node::If {
                         cond,
+                        width,
                         lhs,
                         rhs,
                         then,
@@ -313,6 +315,7 @@ fn same_body(left: &[Node], right: &[Node], merge_calls: bool) -> bool {
                     },
                     Node::If {
                         cond: other_cond,
+                        width: other_width,
                         lhs: other_lhs,
                         rhs: other_rhs,
                         then: other_then,
@@ -321,6 +324,7 @@ fn same_body(left: &[Node], right: &[Node], merge_calls: bool) -> bool {
                     },
                 ) => {
                     cond == other_cond
+                        && width == other_width
                         && lhs == other_lhs
                         && rhs == other_rhs
                         && same_body(then, other_then, merge_calls)
@@ -328,19 +332,22 @@ fn same_body(left: &[Node], right: &[Node], merge_calls: bool) -> bool {
                 }
                 (
                     Node::Switch {
+                        width,
                         index,
                         arms,
                         default,
                         ..
                     },
                     Node::Switch {
+                        width: other_width,
                         index: other_index,
                         arms: other_arms,
                         default: other_default,
                         ..
                     },
                 ) => {
-                    index == other_index
+                    width == other_width
+                        && index == other_index
                         && arms.len() == other_arms.len()
                         && arms.iter().zip(other_arms).all(
                             |((values, body), (other_values, other_body))| {
@@ -527,9 +534,9 @@ fn share_case_prefixes(node: &Node) -> Option<Node> {
     use crate::render::structure::merge_exits::comparable_statement;
 
     let Node::Switch {
+        width,
         index: index @ Expr::Reg {
-            index: register,
-            width,
+            index: register, ..
         },
         arms,
         default: Some(default),
@@ -611,9 +618,10 @@ fn share_case_prefixes(node: &Node) -> Option<Node> {
         if let Some(lower) = lower {
             if !body.is_empty() {
                 tail.push(Node::If {
+                    width: *width,
                     cond: Cond::Hi,
                     lhs: index.clone(),
-                    rhs: Expr::Const(lower as u64),
+                    rhs: Expr::number(lower as u64),
                     then: body,
                     els: Vec::new(),
                     at: None,
@@ -625,9 +633,10 @@ fn share_case_prefixes(node: &Node) -> Option<Node> {
         lower = Some(last);
     }
     Some(Node::If {
+        width: *width,
         cond: Cond::Ls,
         lhs: index.clone(),
-        rhs: Expr::Const((expected - 1) as u64),
+        rhs: Expr::number((expected - 1) as u64),
         then: tail,
         els: Vec::new(),
         at: None,
@@ -671,29 +680,11 @@ fn absorb_bounds_check(nodes: &mut Vec<Node>, index: usize, reads: &FxHashMap<u1
     else {
         return false;
     };
-    let (base, offset) = match unmasked(value) {
-        Expr::Bin {
-            op: vlk_ir::ir::BinOp::Sub,
-            lhs,
-            rhs,
-        } => match rhs.as_ref() {
-            Expr::Const(k) => (lhs.as_ref(), *k),
-            _ => return false,
-        },
-        Expr::Bin {
-            op: vlk_ir::ir::BinOp::Add,
-            lhs,
-            rhs,
-        } => match rhs.as_ref() {
-            Expr::Const(k) => (lhs.as_ref(), k.wrapping_neg()),
-            _ => return false,
-        },
-        _ => return false,
-    };
     let Node::If {
         cond,
+        width: tested,
         lhs,
-        rhs: Expr::Const(bound),
+        rhs: Expr::Const(bound, _),
         then,
         els,
         ..
@@ -701,7 +692,7 @@ fn absorb_bounds_check(nodes: &mut Vec<Node>, index: usize, reads: &FxHashMap<u1
     else {
         return false;
     };
-    if !matches!(narrowed(lhs), Expr::Reg { index: tested, .. } if tested == dest.index) {
+    if !matches!(narrowed(lhs, *tested), Expr::Reg { index, .. } if index == dest.index) {
         return false;
     }
     // The values that take the switch: `v <= last`.
@@ -714,6 +705,7 @@ fn absorb_bounds_check(nodes: &mut Vec<Node>, index: usize, reads: &FxHashMap<u1
     };
     let [
         Node::Switch {
+            width,
             index: switched,
             arms,
             default: None,
@@ -723,7 +715,30 @@ fn absorb_bounds_check(nodes: &mut Vec<Node>, index: usize, reads: &FxHashMap<u1
     else {
         return false;
     };
-    if narrowed(switched) != narrowed(base) || breaks_out(outside) {
+    let read = narrowed(switched, *width);
+    // The difference must tell every value the switch does.
+    let (base, offset) = match unmasked(value, vlk_ir::ir::semantics::width(&read)) {
+        Expr::Bin {
+            op: vlk_ir::ir::BinOp::Sub,
+            lhs,
+            rhs,
+            ..
+        } => match rhs.as_ref() {
+            Expr::Const(k, _) => (lhs.as_ref(), *k),
+            _ => return false,
+        },
+        Expr::Bin {
+            op: vlk_ir::ir::BinOp::Add,
+            lhs,
+            rhs,
+            ..
+        } => match rhs.as_ref() {
+            Expr::Const(k, _) => (lhs.as_ref(), k.wrapping_neg()),
+            _ => return false,
+        },
+        _ => return false,
+    };
+    if read != narrowed(base, *tested) || breaks_out(outside) {
         return false;
     }
     let first = offset as i64;
@@ -737,6 +752,7 @@ fn absorb_bounds_check(nodes: &mut Vec<Node>, index: usize, reads: &FxHashMap<u1
         return false;
     }
     let switch = Node::Switch {
+        width: *width,
         index: switched.clone(),
         arms: arms.clone(),
         default: Some(outside.clone()),
@@ -751,28 +767,18 @@ fn absorb_bounds_check(nodes: &mut Vec<Node>, index: usize, reads: &FxHashMap<u1
     true
 }
 
-/// `expr` without a mask that keeps all of its value's low bits.
-fn unmasked(expr: &Expr) -> &Expr {
-    match expr {
+/// What a comparison at `at` bits reads of `expr`; a register read through a mask of its
+/// low bits, as the read of that many bits it is: `x0 & 0xffffffff` and `w0` read the same.
+fn narrowed(expr: &Expr, at: u8) -> Expr {
+    let expr = expr.clone().low(at);
+    match &expr {
         Expr::Bin {
             op: vlk_ir::ir::BinOp::And,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(0xff | 0xffff | 0xffff_ffff)) => lhs,
-        _ => expr,
-    }
-}
-
-/// A register read whole or through a mask of its low bits, as the read
-/// of that many bits it is: `x0 & 0xffffffff` and `w0` read the same.
-fn narrowed(expr: &Expr) -> Expr {
-    match expr {
-        Expr::Bin {
-            op: vlk_ir::ir::BinOp::And,
-            lhs,
-            rhs,
+            ..
         } => match (lhs.as_ref(), rhs.as_ref()) {
-            (Expr::Reg { index, width }, Expr::Const(mask @ (0xff | 0xffff | 0xffff_ffff)))
+            (Expr::Reg { index, width }, Expr::Const(mask @ (0xff | 0xffff | 0xffff_ffff), _))
                 if u32::from(*width) >= mask.count_ones() =>
             {
                 Expr::Reg {
@@ -780,9 +786,9 @@ fn narrowed(expr: &Expr) -> Expr {
                     width: mask.count_ones() as u8,
                 }
             }
-            _ => expr.clone(),
+            _ => expr,
         },
-        _ => expr.clone(),
+        _ => expr,
     }
 }
 
@@ -792,8 +798,9 @@ fn narrowed(expr: &Expr) -> Expr {
 fn absorb_equality(nodes: &mut Vec<Node>, index: usize) -> bool {
     let Node::If {
         cond,
+        width: tested,
         lhs,
-        rhs: Expr::Const(value),
+        rhs: Expr::Const(value, _),
         then,
         els,
         ..
@@ -820,6 +827,7 @@ fn absorb_equality(nodes: &mut Vec<Node>, index: usize) -> bool {
         }
     };
     let Node::Switch {
+        width,
         index: switched,
         arms,
         default,
@@ -829,7 +837,7 @@ fn absorb_equality(nodes: &mut Vec<Node>, index: usize) -> bool {
         return false;
     };
     let value = *value as i64;
-    if narrowed(switched) != narrowed(lhs)
+    if narrowed(switched, *width) != narrowed(lhs, *tested)
         || !(0..1 << 31).contains(&value)
         || !leaves(taken)
         || breaks_out(taken)
@@ -844,6 +852,7 @@ fn absorb_equality(nodes: &mut Vec<Node>, index: usize) -> bool {
         .unwrap_or(arms.len());
     arms.insert(at, (vec![value], taken.clone()));
     let joined = Node::Switch {
+        width: *width,
         index: switched.clone(),
         arms,
         default: default.clone(),

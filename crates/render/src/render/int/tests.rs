@@ -22,7 +22,7 @@ fn shift_width_bounds_cover_evaluated_results() {
         let source_mask = vlk_ir::ir::semantics::mask(width);
         for amount in [0, 1, 31, 32, 40, 63, 64, 65, 127, 128, u64::MAX] {
             for op in [BinOp::Shl, BinOp::Shr] {
-                let expr = Expr::bin(op, Expr::reg(7, 64), Expr::Const(amount));
+                let expr = Expr::bin(op, Expr::reg(7, 64), Expr::number(amount));
                 let bound = value_width_in(&expr, &known);
                 if width == 8
                     && let Some(&expected) = exact.get(&(op, amount))
@@ -263,7 +263,7 @@ fn a_variable_fits_in_the_bits_its_values_range_over() {
                     width: 2,
                     signed: false,
                 },
-                Expr::Const(0x100),
+                Expr::number(0x100),
             ),
         )],
     );

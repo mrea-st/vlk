@@ -21,7 +21,7 @@ fn narrow_writes(blocks: &[Block], narrow_return: NarrowReturn<'_>) -> FxHashMap
                         ..
                     },
                 ..
-            } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => Some(dest.index),
+            } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) => Some(dest.index),
             StmtKind::Call(Call {
                 target: Some(target),
                 ..
@@ -76,7 +76,7 @@ pub fn specialize_widths(
                 let expr = expr.clone();
                 fn visit(expr: &Expr, reads: &mut FxHashMap<u16, Vec<u8>>) {
                     match expr {
-                        Expr::Const(_) => {}
+                        Expr::Const(..) => {}
                         Expr::Reg { index, width } => {
                             reads.entry(*index).or_default().push(*width);
                         }
@@ -85,13 +85,14 @@ pub fn specialize_widths(
                             lhs,
                             rhs,
                             ..
-                        } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => match lhs.as_ref()
-                        {
-                            Expr::Reg { index, .. } => {
-                                reads.entry(*index).or_default().push(32);
+                        } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) => {
+                            match lhs.as_ref() {
+                                Expr::Reg { index, .. } => {
+                                    reads.entry(*index).or_default().push(32);
+                                }
+                                other => visit(other, reads),
                             }
-                            other => visit(other, reads),
-                        },
+                        }
                         Expr::Bin { lhs, rhs, .. } => {
                             visit(lhs, reads);
                             visit(rhs, reads);
@@ -152,8 +153,9 @@ pub fn specialize_widths(
                     op: BinOp::And,
                     lhs,
                     rhs,
+                    ..
                 } = value
-                && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff))
+                && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _))
             {
                 *value = (**lhs).clone();
             }
@@ -192,7 +194,7 @@ fn extended_word(value: &Expr, words: &rustc_hash::FxHashSet<u16>) -> bool {
     use vlk_ir::ir::{BinOp, Operation};
     match value {
         Expr::SignExtend { width, .. } => *width <= 4,
-        Expr::Const(value) => *value as i64 == i64::from(*value as i32),
+        Expr::Const(value, _) => *value as i64 == i64::from(*value as i32),
         Expr::Load { width, signed, .. } => (*signed && *width <= 4) || *width <= 2,
         Expr::Reg { index, width: 64 } => words.contains(index),
         Expr::Select { then, els, .. } => extended_word(then, words) && extended_word(els, words),
@@ -200,7 +202,7 @@ fn extended_word(value: &Expr, words: &rustc_hash::FxHashSet<u16>) -> bool {
             op: BinOp::And,
             rhs,
             ..
-        } => matches!(rhs.as_ref(), Expr::Const(mask) if *mask <= 0x7fff_ffff),
+        } => matches!(rhs.as_ref(), Expr::Const(mask, _) if *mask <= 0x7fff_ffff),
         Expr::Apply { op, .. } => matches!(
             op,
             Operation::FloatEqual(_)
@@ -215,89 +217,80 @@ fn extended_word(value: &Expr, words: &rustc_hash::FxHashSet<u16>) -> bool {
 /// `value` with the sign extensions from 32 bits dropped that its low 32
 /// bits do not depend on: under sums, products, bitwise operations and the
 /// shifted operand of a left shift.
-fn low_word(value: Expr) -> Expr {
+fn without_extensions(value: Expr) -> Expr {
     use vlk_ir::ir::BinOp;
     match value {
-        Expr::SignExtend { value, width: 4 } => low_word(*value),
-        Expr::Bin { op, lhs, rhs }
-            if matches!(
-                op,
-                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor
-            ) =>
+        Expr::SignExtend { value, width: 4 } => without_extensions(*value),
+        Expr::Bin {
+            op,
+            width,
+            lhs,
+            rhs,
+            ..
+        } if matches!(
+            op,
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor
+        ) =>
         {
-            Expr::Bin {
+            Expr::op(
                 op,
-                lhs: Box::new(low_word(*lhs)),
-                rhs: Box::new(low_word(*rhs)),
-            }
+                width,
+                without_extensions(*lhs),
+                without_extensions(*rhs),
+            )
         }
         Expr::Bin {
             op: BinOp::Shl,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(count) if *count < 32) => Expr::Bin {
-            op: BinOp::Shl,
-            lhs: Box::new(low_word(*lhs)),
-            rhs,
-        },
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(count, _) if *count < 32) => {
+            Expr::bin(BinOp::Shl, without_extensions(*lhs), *rhs)
+        }
         Expr::Select {
             cond,
+            width,
             lhs,
             rhs,
             then,
             els,
-        } => Expr::Select {
+            ..
+        } => Expr::select(
             cond,
-            lhs,
-            rhs,
-            then: Box::new(low_word(*then)),
-            els: Box::new(low_word(*els)),
-        },
+            width,
+            *lhs,
+            *rhs,
+            without_extensions(*then),
+            without_extensions(*els),
+        ),
         other => other,
     }
 }
 
-/// The operand of a comparison of sign-extended words, as a 32-bit value:
-/// comparing the words gives what comparing their extensions gives.
-fn compared_word(value: &Expr) -> Option<Expr> {
-    use vlk_ir::ir::BinOp;
+/// Whether `value` is the sign extension of its low 32 bits.
+fn extends_word(value: &Expr) -> bool {
     match value {
-        Expr::SignExtend { value, width: 4 } => Some(match value.as_ref() {
-            Expr::Reg { width: 32, .. } => (**value).clone(),
-            other => Expr::Bin {
-                op: BinOp::And,
-                lhs: Box::new(low_word(other.clone())),
-                rhs: Box::new(Expr::Const(0xffff_ffff)),
-            },
-        }),
-        Expr::Const(value) if *value as i64 == i64::from(*value as i32) => {
-            Some(Expr::Const(value & 0xffff_ffff))
-        }
-        _ => None,
+        Expr::SignExtend { width: 4, .. } => true,
+        Expr::Const(value, _) => *value as i64 == i64::from(*value as i32),
+        _ => false,
     }
 }
 
-fn compare_words(cond: vlk_ir::ir::Cond, lhs: &mut Expr, rhs: &mut Expr) {
+/// Compares two sign-extended words as the words: that orders them as their extensions
+/// are ordered, though their difference may not have the sign it has at 64 bits.
+fn compare_words(cond: vlk_ir::ir::Cond, width: &mut u8, lhs: &mut Expr, rhs: &mut Expr) {
     use vlk_ir::ir::Cond;
-    if !matches!(
-        cond,
-        Cond::Eq
-            | Cond::Ne
-            | Cond::Lt
-            | Cond::Ge
-            | Cond::Gt
-            | Cond::Le
-            | Cond::Cc
-            | Cond::Cs
-            | Cond::Hi
-            | Cond::Ls
-    ) || !(matches!(lhs, Expr::SignExtend { .. }) || matches!(rhs, Expr::SignExtend { .. }))
-    {
-        return;
+    let differs = matches!(cond, Cond::Mi | Cond::Pl | Cond::Vs | Cond::Vc);
+    if *width == 64 && !differs && extends_word(lhs) && extends_word(rhs) {
+        *width = 32;
     }
-    if let (Some(left), Some(right)) = (compared_word(lhs), compared_word(rhs)) {
-        *lhs = left;
-        *rhs = right;
+    if *width == 32 {
+        for side in [lhs, rhs] {
+            *side = match std::mem::replace(side, Expr::number(0)) {
+                constant @ Expr::Const(..) => constant.low(32),
+                other => without_extensions(other),
+            };
+        }
     }
 }
 
@@ -311,12 +304,14 @@ fn rewrite_words(expr: &Expr, words: &rustc_hash::FxHashSet<u16>) -> Expr {
             }),
             width: 4,
         },
-        Expr::Reg { .. } | Expr::Const(_) => expr.clone(),
-        Expr::Bin { op, lhs, rhs } => Expr::Bin {
-            op: *op,
-            lhs: Box::new(again(lhs)),
-            rhs: Box::new(again(rhs)),
-        },
+        Expr::Reg { .. } | Expr::Const(..) => expr.clone(),
+        Expr::Bin {
+            op,
+            width,
+            lhs,
+            rhs,
+            ..
+        } => Expr::op(*op, *width, again(lhs), again(rhs)),
         Expr::Load {
             addr,
             width,
@@ -329,26 +324,26 @@ fn rewrite_words(expr: &Expr, words: &rustc_hash::FxHashSet<u16>) -> Expr {
         Expr::SignExtend { value, width } => {
             let value = again(value);
             Expr::SignExtend {
-                value: Box::new(if *width == 4 { low_word(value) } else { value }),
+                value: Box::new(if *width == 4 {
+                    without_extensions(value)
+                } else {
+                    value
+                }),
                 width: *width,
             }
         }
         Expr::Select {
             cond,
+            width,
             lhs,
             rhs,
             then,
             els,
+            ..
         } => {
-            let (mut lhs, mut rhs) = (again(lhs), again(rhs));
-            compare_words(*cond, &mut lhs, &mut rhs);
-            Expr::Select {
-                cond: *cond,
-                lhs: Box::new(lhs),
-                rhs: Box::new(rhs),
-                then: Box::new(again(then)),
-                els: Box::new(again(els)),
-            }
+            let (mut width, mut lhs, mut rhs) = (*width, again(lhs), again(rhs));
+            compare_words(*cond, &mut width, &mut lhs, &mut rhs);
+            Expr::select(*cond, width, lhs, rhs, again(then), again(els))
         }
         Expr::Apply { op, args } => Expr::Apply {
             op: *op,
@@ -442,15 +437,21 @@ pub fn narrow_extended_words(ir: &mut FunctionIr) -> rustc_hash::FxHashSet<u16> 
         match &mut stmt.kind {
             StmtKind::Assign { dest, value, .. } if words.contains(&dest.index) => {
                 dest.width = 32;
-                *value = match low_word(std::mem::replace(value, Expr::Const(0))) {
-                    Expr::Const(value) => Expr::Const(value & 0xffff_ffff),
+                *value = match without_extensions(std::mem::replace(value, Expr::number(0))) {
+                    Expr::Const(value, _) => Expr::number(value & 0xffff_ffff),
                     other => other,
                 };
             }
             StmtKind::Store { value, width, .. } if *width <= 4 => {
-                *value = low_word(std::mem::replace(value, Expr::Const(0)));
+                *value = without_extensions(std::mem::replace(value, Expr::number(0)));
             }
-            StmtKind::Brif { cond, lhs, rhs, .. } => compare_words(*cond, lhs, rhs),
+            StmtKind::Brif {
+                cond,
+                width,
+                lhs,
+                rhs,
+                ..
+            } => compare_words(*cond, width, lhs, rhs),
             _ => {}
         }
     }
@@ -467,8 +468,9 @@ fn rewrite_read_masks(
         op: BinOp::And,
         lhs,
         rhs,
+        ..
     } = expr
-        && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff))
+        && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _))
         && let Expr::Reg { index, .. } = lhs.as_ref()
         && registers_used_only_at_32_bits.contains(index)
     {
@@ -478,8 +480,15 @@ fn rewrite_read_masks(
         };
     }
     match expr {
-        Expr::Bin { op, lhs, rhs } => Expr::bin(
+        Expr::Bin {
+            op,
+            width,
+            lhs,
+            rhs,
+            ..
+        } => Expr::op(
             *op,
+            *width,
             rewrite_read_masks(lhs, registers_used_only_at_32_bits),
             rewrite_read_masks(rhs, registers_used_only_at_32_bits),
         ),
@@ -498,17 +507,20 @@ fn rewrite_read_masks(
         },
         Expr::Select {
             cond,
+            width,
             lhs,
             rhs,
             then,
             els,
-        } => Expr::Select {
-            cond: *cond,
-            lhs: Box::new(rewrite_read_masks(lhs, registers_used_only_at_32_bits)),
-            rhs: Box::new(rewrite_read_masks(rhs, registers_used_only_at_32_bits)),
-            then: Box::new(rewrite_read_masks(then, registers_used_only_at_32_bits)),
-            els: Box::new(rewrite_read_masks(els, registers_used_only_at_32_bits)),
-        },
+            ..
+        } => Expr::select(
+            *cond,
+            *width,
+            rewrite_read_masks(lhs, registers_used_only_at_32_bits),
+            rewrite_read_masks(rhs, registers_used_only_at_32_bits),
+            rewrite_read_masks(then, registers_used_only_at_32_bits),
+            rewrite_read_masks(els, registers_used_only_at_32_bits),
+        ),
         Expr::Apply { op, args } => Expr::Apply {
             op: *op,
             args: args

@@ -30,10 +30,7 @@ pub(super) fn apply(
     // gp at the table's start reaches the table after it and the small
     // data before it, which a linker would place after the table instead.
     let global_pointer = address;
-    let mut entries: Vec<u64> = Vec::new();
-    let mut values: FxHashMap<u64, usize> = FxHashMap::default();
-    let mut symbols: FxHashMap<object::SymbolIndex, usize> = FxHashMap::default();
-    let mut imports = Vec::new();
+    let mut entries = super::Entries::new(address, 8);
     let mut outside_calls = Vec::new();
     let big = !file.is_little_endian();
     let read = |bytes: &[u8], place: usize| {
@@ -51,8 +48,6 @@ pub(super) fn apply(
             );
         }
     };
-    let entry_field =
-        |index: usize| (address.wrapping_add(index as u64 * 8)).wrapping_sub(global_pointer);
     for section in file.sections() {
         let Some(base) = bases.get(&section.index()).copied() else {
             continue;
@@ -79,23 +74,11 @@ pub(super) fn apply(
             // through the table, may be another module's.
             let placed = defined.or_else(|| externals.places.get(&index).copied());
             let value = placed.unwrap_or(0).wrapping_add_signed(relocation.addend());
-            let mut table_entry = |entries: &mut Vec<u64>, imports: &mut Vec<(u64, String)>| {
+            let table_entry = |entries: &mut super::Entries| {
                 if defined.is_some() {
-                    *values.entry(value).or_insert_with(|| {
-                        entries.push(value);
-                        entries.len() - 1
-                    })
+                    entries.value(value)
                 } else {
-                    *symbols.entry(index).or_insert_with(|| {
-                        entries.push(0);
-                        if let Ok(name) = symbol.name() {
-                            imports.push((
-                                address.wrapping_add((entries.len() as u64 - 1) * 8),
-                                name.to_owned(),
-                            ));
-                        }
-                        entries.len() - 1
-                    })
+                    entries.symbol(&symbol, None)
                 }
             };
             let types = [0, 8, 16].map(|shift| RelocationType(r_type.0 >> shift & 0xff));
@@ -116,16 +99,13 @@ pub(super) fn apply(
                     write_field(bytes, place, field);
                 }
                 [R_MIPS_GOT_DISP | R_MIPS_CALL16, R_MIPS_NONE, R_MIPS_NONE] => {
-                    let index = table_entry(&mut entries, &mut imports);
-                    write_field(bytes, place, entry_field(index));
+                    let entry = table_entry(&mut entries);
+                    write_field(bytes, place, entry.wrapping_sub(global_pointer));
                 }
                 [R_MIPS_GOT_PAGE, R_MIPS_NONE, R_MIPS_NONE] if defined.is_some() => {
                     let page = value.wrapping_add(0x8000) & !0xffff;
-                    let index = *values.entry(page).or_insert_with(|| {
-                        entries.push(page);
-                        entries.len() - 1
-                    });
-                    write_field(bytes, place, entry_field(index));
+                    let entry = entries.value(page);
+                    write_field(bytes, place, entry.wrapping_sub(global_pointer));
                 }
                 [R_MIPS_GOT_OFST | R_MIPS_LO16, R_MIPS_NONE, R_MIPS_NONE] if placed.is_some() => {
                     write_field(bytes, place, value);
@@ -182,8 +162,7 @@ pub(super) fn apply(
                             write(bytes.to_mut(), place, field);
                         }
                     } else if r_type == super::R_MIPS_PC26_S2 {
-                        let index = table_entry(&mut entries, &mut imports);
-                        outside_calls.push((pc, address.wrapping_add(index as u64 * 8)));
+                        outside_calls.push((pc, table_entry(&mut entries)));
                     } else {
                         continue;
                     }
@@ -197,8 +176,7 @@ pub(super) fn apply(
                     } else {
                         // The instruction cannot hold a symbol another
                         // module defines: an entry stands for it.
-                        let index = table_entry(&mut entries, &mut imports);
-                        outside_calls.push((pc, address.wrapping_add(index as u64 * 8)));
+                        outside_calls.push((pc, table_entry(&mut entries)));
                     }
                 }
                 _ => continue,
@@ -206,20 +184,5 @@ pub(super) fn apply(
             unresolved.remove(&pc);
         }
     }
-    Some(MipsTable {
-        address,
-        bytes: entries
-            .iter()
-            .flat_map(|entry| {
-                if big {
-                    entry.to_be_bytes()
-                } else {
-                    entry.to_le_bytes()
-                }
-            })
-            .collect(),
-        global_pointer,
-        imports,
-        outside_calls,
-    })
+    Some(entries.finish(big, global_pointer, outside_calls))
 }

@@ -255,3 +255,41 @@ fn mips_code_opens_with_any_word_but_the_zero_padding() {
     assert!(mips.opens(&0x2402_00ccu32.to_le_bytes()));
     assert!(!mips.opens(&[0x27, 0xbd]));
 }
+
+#[test]
+fn aarch64_functions_begin_with_the_instruction_that_guards_them() {
+    const PACIASP: u32 = 0xd503_233f;
+    const PACIBSP: u32 = 0xd503_237f;
+    const BTI_C: u32 = 0xd503_245f;
+    const BTI_J: u32 = 0xd503_249f;
+    const NOP: u32 = 0xd503_201f;
+    const RET: u32 = 0xd65f_03c0;
+    // The branch at 0x14 goes to 0x10, after the first instruction of its
+    // function.
+    let code = words(&[
+        PACIASP,
+        RET,
+        NOP,
+        PACIBSP,
+        0x5280_0000,
+        0xb4ff_ffe0,
+        RET,
+        BTI_C,
+        RET,
+    ]);
+    assert_eq!(
+        aarch64::function_starts(&code, 0, &Default::default()),
+        [0xc, 0x1c]
+    );
+    let scan = scan(Isa::AArch64).expect("scan");
+    for (word, opens) in [
+        (PACIASP, true),
+        (PACIBSP, true),
+        (BTI_C, true),
+        (BTI_J, false),
+        (NOP, false),
+        (0, false),
+    ] {
+        assert_eq!(scan.opens(&word.to_le_bytes()), opens, "{word:#x}");
+    }
+}

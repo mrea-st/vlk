@@ -120,18 +120,22 @@ impl Answer {
                 }
             }
         }
-        let narrow = vlk::arch::pointer_bytes(ir.isa) == 4;
-        let pair = narrow
+        let narrow = vlk::arch::pointer_bytes(ir.isa) == 4
             && registers
                 .first()
                 .is_some_and(|register| vlk::arch::register_bits(ir.isa, *register) == 32);
+        // A call may leave both registers changed where only the first is the result.
+        let wide = matches!(ty, "int64_t" | "uint64_t")
+            || ty.contains("long long")
+            || float == Some(Precision::Double);
+        let pair = narrow && wide;
         registers.truncate(1 + usize::from(pair));
         if ir.big_endian {
             registers.reverse();
         }
         let mask = match ty {
             "bool" | "_Bool" => 1,
-            _ if pair && registers.len() == 1 => 0xffff_ffff,
+            _ if narrow && registers.len() == 1 => 0xffff_ffff,
             _ => u64::MAX,
         };
         Self {
@@ -345,8 +349,6 @@ impl eval::Observer for Noted<'_> {
         if self.ordinal > NOTED {
             return;
         }
-        let top = eval::stack_top(self.ir.isa);
-        let stack = top - vlk::arch::STACK_SPAN..top + vlk::arch::STACK_SPAN;
         let widths = self.widths.get(&at);
         let arguments: Vec<(u32, u64)> = call
             .arguments
@@ -358,7 +360,9 @@ impl eval::Observer for Noted<'_> {
                 (bits, value & low_bits(bits))
             })
             .collect();
-        self.local |= arguments.iter().any(|(_, value)| stack.contains(value));
+        self.local |= arguments
+            .iter()
+            .any(|(_, value)| eval::in_stack(*value, self.ir.isa));
         self.calls.push(Called {
             target: call.target.unwrap_or_default(),
             arguments,

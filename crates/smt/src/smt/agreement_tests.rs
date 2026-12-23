@@ -222,31 +222,31 @@ fn expression(random: &mut Random, depth: u32) -> Expr {
                 width: random.pick(&[8, 16, 32, 64]),
             }
         } else {
-            Expr::Const(random.value())
+            Expr::number(random.value())
         };
     }
     match random.below(8) {
-        0..=3 => Expr::Bin {
-            op: random.pick(&BINARY),
-            lhs: Box::new(expression(random, depth - 1)),
-            rhs: Box::new(expression(random, depth - 1)),
-        },
+        0..=3 => Expr::unfolded(
+            random.pick(&BINARY),
+            expression(random, depth - 1),
+            expression(random, depth - 1),
+        ),
         4 => Expr::SignExtend {
             value: Box::new(expression(random, depth - 1)),
             width: random.pick(&[1, 2, 4]),
         },
-        5 => Expr::Select {
-            cond: random.pick(&super::CONDITIONS),
-            lhs: Box::new(expression(random, depth - 1)),
-            rhs: Box::new(expression(random, depth - 1)),
-            then: Box::new(expression(random, depth - 1)),
-            els: Box::new(expression(random, depth - 1)),
-        },
-        6 if random.below(2) == 0 => Expr::Bin {
-            op: BinOp::And,
-            lhs: Box::new(expression(random, depth - 1)),
-            rhs: Box::new(Expr::Const(random.pick(&[0xff, 0xffff, 0xffff_ffff]))),
-        },
+        5 => Expr::choice(
+            random.pick(&super::CONDITIONS),
+            expression(random, depth - 1),
+            expression(random, depth - 1),
+            expression(random, depth - 1),
+            expression(random, depth - 1),
+        ),
+        6 if random.below(2) == 0 => Expr::unfolded(
+            BinOp::And,
+            expression(random, depth - 1),
+            Expr::number(random.pick(&[0xff, 0xffff, 0xffff_ffff])),
+        ),
         _ => {
             let op = operation(random);
             let args = (0..op.arity().expect("a fixed count"))
@@ -778,7 +778,7 @@ fn constant_operations_agree_with_the_interpreter() {
             check(
                 Expr::Apply {
                     op,
-                    args: args.into_iter().map(Expr::Const).collect(),
+                    args: args.into_iter().map(Expr::number).collect(),
                 },
                 expected,
             );
@@ -790,8 +790,8 @@ fn constant_operations_agree_with_the_interpreter() {
         for a in [0, 1, mask / 2, mask / 2 + 1, mask, u64::MAX] {
             for b in [0, 1, 2, 63, 64, mask, u64::MAX] {
                 for op in BINARY {
-                    let (a, b) = (Expr::Const(a), Expr::Const(b));
-                    if let Expr::Const(expected) = Expr::bin(op, a.clone(), b.clone()) {
+                    let (a, b) = (Expr::number(a), Expr::number(b));
+                    if let Expr::Const(expected, _) = Expr::bin(op, a.clone(), b.clone()) {
                         check(super::raw_bin(op, a, b), expected);
                     }
                 }

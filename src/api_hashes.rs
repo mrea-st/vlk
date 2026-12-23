@@ -162,7 +162,7 @@ impl<'a> Flow<'a> {
                 {
                     (value, Usage::Stored)
                 }
-                StmtKind::Ret { value } => (value, Usage::Returned),
+                StmtKind::Ret { value, .. } => (value, Usage::Returned),
                 _ => continue,
             };
             if let Some((_, arguments)) = self.address_from_call(value, ir.isa) {
@@ -200,8 +200,9 @@ impl<'a> Flow<'a> {
                     op: BinOp::And,
                     lhs,
                     rhs,
+                    ..
                 } => {
-                    let Expr::Const(bits) = rhs.as_ref() else {
+                    let Expr::Const(bits, _) = rhs.as_ref() else {
                         return (value, mask);
                     };
                     mask &= bits;
@@ -243,12 +244,18 @@ impl<'a> Flow<'a> {
         }
         let (value, mask) = self.comparison_source_and_mask(value);
         match value {
-            Expr::Const(value) => Some(*value & mask),
-            Expr::Bin { op, lhs, rhs } => {
+            Expr::Const(value, _) => Some(*value & mask),
+            Expr::Bin {
+                op,
+                width,
+                lhs,
+                rhs,
+                ..
+            } => {
                 let lhs = self.constant(lhs, remaining)?;
                 let rhs = self.constant(rhs, remaining)?;
-                match Expr::bin(*op, Expr::Const(lhs), Expr::Const(rhs)) {
-                    Expr::Const(value) => Some(value & mask),
+                match Expr::op(*op, *width, Expr::number(lhs), Expr::number(rhs)) {
+                    Expr::Const(value, _) => Some(value & mask),
                     _ => None,
                 }
             }
@@ -453,7 +460,7 @@ impl Search<'_> {
                 let (hashed, hashed_mask) = flow.comparison_source_and_mask(hashed);
                 let (wanted, wanted_mask) = flow.comparison_source_and_mask(wanted);
                 let Some(parameter) = parameter_position(wanted, &resolver)
-                    .filter(|_| !matches!(hashed, Expr::Const(_)))
+                    .filter(|_| !matches!(hashed, Expr::Const(..)))
                 else {
                     continue;
                 };
@@ -653,10 +660,24 @@ fn raw_call_arguments(
         .saturating_sub(callee.params.len());
     let summaries = |called| {
         if called == target {
+            let summary = crate::analysis::summary(program, called);
             crate::program::Summary {
-                arity: Some(callee.params.len()),
-                stack: stack_count,
-                ..crate::analysis::summary(program, called)
+                arguments: summary.arguments.map(|known| {
+                    let convention = callee.convention;
+                    let floats: Vec<u16> = known
+                        .registers()
+                        .filter(|register| convention.float_arguments().contains(register))
+                        .collect();
+                    let count = callee.params.len().min(convention.arguments().len());
+                    let all = crate::program::Arguments::leading(convention, count, stack_count);
+                    std::sync::Arc::new(crate::program::Arguments {
+                        source: known.source,
+                        read: known.read,
+                        further: known.further,
+                        ..all.with_floats(&floats)
+                    })
+                }),
+                ..summary
             }
         } else {
             crate::analysis::summary(program, called)
@@ -997,7 +1018,7 @@ mod tests {
 
     #[test]
     fn constant_arguments_keep_read_widths_and_masks() {
-        let value = Expr::Const(0x1234_5678_9abc_def0);
+        let value = Expr::number(0x1234_5678_9abc_def0);
         let flow = Flow {
             assignments: FxHashMap::from_iter([(1, (&value, 64))]),
             calls: FxHashMap::default(),
@@ -1015,7 +1036,7 @@ mod tests {
                 Some(expected)
             );
         }
-        let masked = Expr::bin(BinOp::And, Expr::reg(1, 64), Expr::Const(0xff));
+        let masked = Expr::bin(BinOp::And, Expr::reg(1, 64), Expr::number(0xff));
         assert_eq!(flow.constant(&masked, &mut 128), Some(0xf0));
         assert_eq!(flow.constant(&masked, &mut 0), None);
         let flow = Flow {

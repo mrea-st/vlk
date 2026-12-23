@@ -87,7 +87,7 @@ pub(super) fn op(op: BinOp, a: Expr, b: Expr) -> Expr {
 }
 
 pub(super) fn by(operation: BinOp, a: Expr, b: u64) -> Expr {
-    op(operation, a, Expr::Const(b))
+    op(operation, a, Expr::number(b))
 }
 
 fn extended(value: Expr, bits: u8) -> Expr {
@@ -141,7 +141,7 @@ fn divisors(ir: &FunctionIr) -> Vec<(BinOp, u64)> {
             rhs,
             ..
         } = expr
-            && let Expr::Const(divisor) = rhs.as_ref()
+            && let Expr::Const(divisor, _) = rhs.as_ref()
         {
             found.push((*op, *divisor));
         }
@@ -292,7 +292,7 @@ pub(super) fn signed_quotients(divisor: i64, bits: u8) -> Vec<(Vec<Stmt>, Expr)>
         let finish = |biased: Expr| {
             let quotient = by(BinOp::Sar, biased, shift);
             if divisor < 0 {
-                op(BinOp::Sub, Expr::Const(0), quotient)
+                op(BinOp::Sub, Expr::number(0), quotient)
             } else {
                 quotient
             }
@@ -304,13 +304,13 @@ pub(super) fn signed_quotients(divisor: i64, bits: u8) -> Vec<(Vec<Stmt>, Expr)>
                 assign(
                     3,
                     register,
-                    Expr::Select {
-                        cond: Cond::Lt,
-                        lhs: Box::new(x.clone()),
-                        rhs: Box::new(Expr::Const(0)),
-                        then: Box::new(Expr::reg(2, register)),
-                        els: Box::new(x.clone()),
-                    },
+                    Expr::choice(
+                        Cond::Lt,
+                        x.clone(),
+                        Expr::number(0),
+                        Expr::reg(2, register),
+                        x.clone(),
+                    ),
                 ),
                 assign(4, register, finish(Expr::reg(3, register))),
             ],
@@ -554,7 +554,7 @@ fn nothing_but_quotients_becomes_a_division() {
                     None,
                     Some(by(BinOp::Shr, x.clone(), 63)),
                     Some(by(BinOp::Shr, Expr::reg(1, 64), 63)),
-                    Some(Expr::Const(1)),
+                    Some(Expr::number(1)),
                     Some(x.clone()),
                 ] {
                     let mut stmts = vec![assign(1, 64, main.clone())];
@@ -690,7 +690,7 @@ fn a_multiplier_set_before_a_loop_is_known_in_it() {
     let mut ir = returned(Vec::new(), Expr::reg(1, 64));
     let exit = std::mem::take(&mut ir.blocks[0].stmts);
     ir.blocks = vec![
-        block(0, vec![assign(5, 64, Expr::Const(0xcccc_cccc_cccc_cccd))]),
+        block(0, vec![assign(5, 64, Expr::number(0xcccc_cccc_cccc_cccd))]),
         block(
             4,
             vec![
@@ -700,15 +700,7 @@ fn a_multiplier_set_before_a_loop_is_known_in_it() {
                     op(BinOp::MulHigh, Expr::reg(0, 64), Expr::reg(5, 64)),
                 ),
                 assign(0, 64, by(BinOp::Shr, Expr::reg(1, 64), 3)),
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond: Cond::Ne,
-                        lhs: Expr::reg(0, 64),
-                        rhs: Expr::Const(0),
-                        target: 4,
-                    },
-                },
+                Stmt::brif(Cond::Ne, Expr::reg(0, 64), Expr::number(0), 4),
             ],
         ),
         block(8, exit),
@@ -847,13 +839,7 @@ fn a_dividend_less_its_rounded_multiple_is_a_signed_remainder() {
     // t = x + 7; q = x >= 0 ? x : t; x - (q & ~7), where t wraps for the last negatives.
     for bits in [32u8, 64] {
         let x = || Expr::reg(0, bits);
-        let rounded = Expr::Select {
-            cond: Cond::Ge,
-            lhs: Box::new(x()),
-            rhs: Box::new(Expr::Const(0)),
-            then: Box::new(x()),
-            els: Box::new(Expr::reg(1, bits)),
-        };
+        let rounded = Expr::choice(Cond::Ge, x(), Expr::number(0), x(), Expr::reg(1, bits));
         let ir = returned(
             vec![
                 assign(1, bits, by(BinOp::Add, x(), 7)),

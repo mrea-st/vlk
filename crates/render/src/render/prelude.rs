@@ -407,6 +407,11 @@ pub fn combine_owned(code: String) -> String {
     combine_from(code)
 }
 
+/// `support` and `code` after it, whose calls pass what its functions take.
+pub(super) fn conform(support: &str, code: &str) -> String {
+    calls::conform_after(support, code)
+}
+
 fn combine_from(code: impl AsRef<str>) -> String {
     // Each step's text is dropped once the next is made: the output of
     // every function of a large binary is combined in one piece.

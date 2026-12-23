@@ -30,7 +30,7 @@ fn integer_runtime_results_used_as_pointers_are_typed_once() {
         vec![
             call(0x1000, vec![], Some(result)),
             call(0x2000, vec![Expr::reg(result, 64)], None),
-            Stmt::ret(Expr::Const(0)),
+            Stmt::ret(Expr::number(0)),
         ],
     );
     ir.callee_mut(0x2000).arguments = Some(vec![CType::pointer_to(CType::Void)]);
@@ -87,16 +87,13 @@ fn runtime_pointer_return_variables_keep_their_pointer_type() {
         );
         ir.isa = isa;
         ir.convention = convention;
-        ir.blocks[0].stmts.push(Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: Cond::Eq,
-                lhs: Expr::reg(result, 64),
-                rhs: Expr::Const(0),
-                target: 8,
-            },
-        });
-        for (start, value) in [(4, Expr::reg(result, 64)), (8, Expr::Const(0))] {
+        ir.blocks[0].stmts.push(Stmt::brif(
+            Cond::Eq,
+            Expr::reg(result, 64),
+            Expr::number(0),
+            8,
+        ));
+        for (start, value) in [(4, Expr::reg(result, 64)), (8, Expr::number(0))] {
             ir.blocks.push(Block {
                 start,
                 stmts: vec![Stmt::ret(value)],
@@ -132,7 +129,7 @@ fn go_spilled_pointer_arguments_preserve_full_and_partial_writes() {
     for isa in [Isa::X86_64, Isa::AArch64] {
         for partial in [false, true] {
             let sp = vlk::arch::stack_pointer(isa);
-            let slot = Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::Const(8));
+            let slot = Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(8));
             let load = Expr::Load {
                 addr: Box::new(slot.clone()),
                 width: 8,
@@ -140,7 +137,7 @@ fn go_spilled_pointer_arguments_preserve_full_and_partial_writes() {
             };
             let mut stmts = vec![Stmt::store(slot.clone(), Expr::reg(0, 64), 8)];
             if partial {
-                stmts.push(Stmt::store(slot, Expr::Const(0x5a), 1));
+                stmts.push(Stmt::store(slot, Expr::number(0x5a), 1));
             }
             for count in [1, 2] {
                 stmts.push(call(
@@ -150,7 +147,7 @@ fn go_spilled_pointer_arguments_preserve_full_and_partial_writes() {
                         Convention::Aapcs64
                     },
                     Some(0x1000),
-                    Some(vec![load.clone(), Expr::Const(count)]),
+                    Some(vec![load.clone(), Expr::number(count)]),
                     Vec::new(),
                     Some(Default::default()),
                 ));

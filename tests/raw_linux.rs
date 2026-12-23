@@ -189,7 +189,7 @@ fn raw_assembly_discovers_call_only_helper_and_explores_stdin() {
         .collect();
     assert_eq!(
         system_calls,
-        [&[0, 0, input, 128].map(Expr::Const)[..]],
+        [&[0, 0, input, 128].map(Expr::number)[..]],
         "{code}"
     );
     assert!(code.contains("__builtin_memset"), "{code}");

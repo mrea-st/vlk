@@ -23,12 +23,12 @@ fn write_lane(lifter: &mut Lifter, (slot, shift, bits): (u16, u64, u64), value: 
     let value = if bits == 64 {
         value
     } else {
-        let kept = Expr::constant(!(ones << shift));
-        let lane = Expr::bin(BinOp::And, value, Expr::constant(ones));
+        let kept = Expr::number(!(ones << shift));
+        let lane = Expr::bin(BinOp::And, value, Expr::number(ones));
         Expr::bin(
             BinOp::Or,
             Expr::bin(BinOp::And, Expr::reg(slot, 64), kept),
-            Expr::bin(BinOp::Shl, lane, Expr::constant(shift)),
+            Expr::bin(BinOp::Shl, lane, Expr::number(shift)),
         )
     };
     let dest = RegRef {
@@ -40,7 +40,7 @@ fn write_lane(lifter: &mut Lifter, (slot, shift, bits): (u16, u64, u64), value: 
 
 pub(super) fn lift_move(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
     use a64::Opcode as O;
-    let zero = || Expr::constant(0);
+    let zero = || Expr::number(0);
     let [to, from, ..] = ins.operands;
     match ins.opcode {
         O::FMOV | O::DUP | O::UMOV | O::SMOV | O::INS | O::MOVI | O::MVNI => {}
@@ -53,14 +53,14 @@ pub(super) fn lift_move(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
         let half = match from {
             Operand::ImmediateDouble(value) => {
                 let pattern = pattern(value, precision(dest.bits.into())?);
-                Expr::constant(replicated(pattern, dest.bits))
+                Expr::number(replicated(pattern, dest.bits))
             }
             Operand::ImmShift(..) | Operand::ImmShiftMSL(..) => {
                 let lane = immediate_lane(from, ins.opcode == O::MVNI, dest.bits)?;
-                Expr::constant(replicated(lane, dest.bits))
+                Expr::number(replicated(lane, dest.bits))
             }
             // The pattern of a whole half.
-            Operand::Imm64(value) if value == 0 || dest.bits == 64 => Expr::constant(value),
+            Operand::Imm64(value) if value == 0 || dest.bits == 64 => Expr::number(value),
             _ if ins.opcode == O::DUP => {
                 let value = match lane(from) {
                     Some(source) => lane_value(source),
@@ -84,9 +84,9 @@ pub(super) fn lift_move(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
     if let Some((slot, bits)) = simd(to) {
         let value = match from {
             Operand::SIMDRegister(..) => lifter.read_simd(simd(from)?.0, bits),
-            Operand::ImmediateDouble(value) if bits == 16 => Expr::constant(half_immediate(value)?),
-            Operand::ImmediateDouble(value) => Expr::constant(pattern(value, precision(bits)?)),
-            Operand::Imm64(value) => Expr::constant(value),
+            Operand::ImmediateDouble(value) if bits == 16 => Expr::number(half_immediate(value)?),
+            Operand::ImmediateDouble(value) => Expr::number(pattern(value, precision(bits)?)),
+            Operand::Imm64(value) => Expr::number(value),
             Operand::SIMDRegisterElementsLane(..) => {
                 lane_value(lane(from).filter(|source| source.2 == u64::from(bits))?)
             }

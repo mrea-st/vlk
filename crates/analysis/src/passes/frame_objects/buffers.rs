@@ -3,11 +3,12 @@ use std::ops::Bound;
 
 use super::ArgumentReach;
 use rustc_hash::FxHashMap;
+use vlk_ir::ir::cfg::Place;
+use vlk_ir::ir::frame::Frame;
 use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 
 use super::FrameAccess;
 use crate::passes::frame_slots::Displacements;
-use crate::passes::stack_origins::{Origins, origin, transfer};
 
 /// What is known of the bytes that start at a frame offset.
 #[derive(Default)]
@@ -16,6 +17,8 @@ struct Slot {
     widths: Vec<u8>,
     buffer: bool,
     indexed: bool,
+    /// The address is taken with no index added.
+    whole: bool,
     saved: bool,
 }
 
@@ -32,6 +35,7 @@ impl Slots {
             if *width == 0 {
                 slot.buffer = true;
                 slot.indexed |= *signed == Some(false);
+                slot.whole |= signed.is_none();
             } else if !slot.widths.contains(width) {
                 slot.widths.push(*width);
             }
@@ -49,15 +53,6 @@ impl Slots {
             .map(|(at, _)| *at)
     }
 
-    /// Whether a slot after `start` and before `end` is accessed.
-    pub fn any_between(&self, start: i64, end: i64) -> bool {
-        start < end
-            && self
-                .0
-                .range((Bound::Excluded(start), Bound::Excluded(end)))
-                .any(|(_, slot)| slot.accessed())
-    }
-
     /// Where the buffer at `slot` ends. A slot above is an element of it when it is a whole
     /// number of elements away and accessed at the element's width, or 4, 8 or 16 bytes at
     /// a time as an initializer is copied. Another slot, a buffer, a saved register or the
@@ -70,6 +65,28 @@ impl Slots {
             .range((Bound::Excluded(slot), Bound::Excluded(0)))
             .find(|(at, other)| other.bounds(crossing) || other.foreign(slot, **at, element))
             .map_or(0, |(at, _)| *at)
+    }
+
+    /// Whether an index added to `slot` may stay in an object that starts there: its address
+    /// is taken whole, and it has room for more than a scalar.
+    pub fn names_object(&self, slot: i64) -> bool {
+        self.0.get(&slot).is_some_and(|at| at.whole)
+            && self.end(slot, None, false).saturating_sub(slot) > 8
+    }
+
+    /// The nearest slots below and above `slot` whose address is taken whole, with no
+    /// saved register between.
+    pub fn beside(&self, slot: i64) -> (Option<i64>, Option<i64>) {
+        fn nearest<'a>(mut slots: impl Iterator<Item = (&'a i64, &'a Slot)>) -> Option<i64> {
+            slots
+                .find(|(_, slot)| slot.saved || slot.whole)
+                .filter(|(_, slot)| !slot.saved)
+                .map(|(at, _)| *at)
+        }
+        (
+            nearest(self.0.range(..slot).rev()),
+            nearest(self.0.range((Bound::Excluded(slot), Bound::Excluded(0)))),
+        )
     }
 
     /// Where an indexed buffer at `slot` starts, whose index may be negative: the slots
@@ -169,7 +186,7 @@ fn returned_bytes(ir: &FunctionIr, stmt: &Stmt) -> Option<i64> {
 /// not known ends at `end_of` its start.
 pub(super) fn buffer_extents(
     ir: &FunctionIr,
-    entries: &[Option<Origins>],
+    frame: &Frame,
     call_names: &dyn Fn(&Stmt) -> Option<String>,
     end_of: &dyn Fn(i64) -> i64,
 ) -> (FxHashMap<i64, i64>, Vec<ArgumentReach>) {
@@ -179,26 +196,20 @@ pub(super) fn buffer_extents(
     // slot's value, loaded directly or through a register, as far as one
     // passed directly does.
     let mut kept: FxHashMap<i64, Vec<i64>> = FxHashMap::default();
-    for (position, block) in ir.blocks.iter().enumerate() {
-        let Some(mut state) = entries.get(position).cloned().flatten() else {
-            continue;
-        };
-        for stmt in &block.stmts {
-            if let StmtKind::Store { addr, value, .. } = &stmt.kind
-                && let Some(Some(slot)) = origin(addr, &state)
-                && let Some(Some(address)) = origin(value, &state)
-            {
-                kept.entry(slot).or_default().push(address);
-            }
-            transfer(stmt, &mut state);
+    frame.visit(&ir.blocks, |state, _, stmt| {
+        if let StmtKind::Store { addr, value, .. } = &stmt.kind
+            && let Some(slot) = state.stack(addr)
+            && let Some(address) = state.stack(value)
+        {
+            kept.entry(slot).or_default().push(address);
         }
-    }
-    for (position, block) in ir.blocks.iter().enumerate() {
-        let Some(mut state) = entries.get(position).cloned().flatten() else {
+    });
+    for (index, block) in ir.blocks.iter().enumerate() {
+        let Some(mut state) = frame.entry(index).cloned() else {
             continue;
         };
         let mut loaded: FxHashMap<u16, i64> = FxHashMap::default();
-        for stmt in &block.stmts {
+        for (position, stmt) in block.stmts.iter().enumerate() {
             if let Stmt {
                 at,
                 kind:
@@ -208,12 +219,12 @@ pub(super) fn buffer_extents(
             } = stmt
             {
                 let name = call_names(stmt);
-                let name = name.as_deref().map(|name| name.trim_start_matches('_'));
                 let buffer = name
+                    .as_deref()
                     .and_then(vlk_prototypes::prototypes::effects::lookup)
                     .and_then(|effects| effects.buffer.as_ref());
                 let size = buffer.and_then(|buffer| match args.get(buffer.size_argument) {
-                    Some(Expr::Const(size)) => i64::try_from(*size).ok(),
+                    Some(Expr::Const(size, _)) => i64::try_from(*size).ok(),
                     _ => None,
                 });
                 let returned = returned_bytes(ir, stmt);
@@ -237,13 +248,13 @@ pub(super) fn buffer_extents(
                         });
                     }
                     let holder = match arg {
-                        Expr::Load { addr, .. } => origin(addr, &state).flatten(),
+                        Expr::Load { addr, .. } => state.stack(addr),
                         Expr::Reg { index, .. } => loaded.get(index).copied(),
                         _ => None,
                     };
-                    let buffers = match origin(arg, &state) {
-                        Some(Some(slot)) => vec![slot],
-                        _ => holder
+                    let buffers = match state.stack(arg) {
+                        Some(slot) => vec![slot],
+                        None => holder
                             .and_then(|holder| kept.get(&holder).cloned())
                             .unwrap_or_default(),
                     };
@@ -268,7 +279,7 @@ pub(super) fn buffer_extents(
                 StmtKind::Assign {
                     value: Expr::Load { addr, .. },
                     ..
-                } => origin(addr, &state).flatten(),
+                } => state.stack(addr),
                 _ => None,
             };
             vlk_ir::ir::visit::for_each_write(stmt, |register| {
@@ -284,7 +295,8 @@ pub(super) fn buffer_extents(
             {
                 loaded.insert(dest.index, holder);
             }
-            transfer(stmt, &mut state);
+            let block = index;
+            state.step(Place { block, position }, stmt);
         }
     }
     (extents, reaches)

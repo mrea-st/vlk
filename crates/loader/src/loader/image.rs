@@ -179,6 +179,37 @@ pub(super) struct ImportNames {
     dlls: rustc_hash::FxHashSet<String>,
 }
 
+/// What sets the code of a MIPS image apart.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Mips {
+    /// MIPS code for the IEEE 754-2008 NaN mode, which release 6 always
+    /// uses: a NaN converts to zero and other invalid values to the nearest
+    /// limit, where legacy code gets the greatest value for all of them.
+    pub nan2008: bool,
+    /// MIPS release 6 code, whose encodings reuse those of instructions
+    /// the release removed.
+    pub r6: bool,
+    /// MIPS32 code whose float registers each hold a double, as release 6
+    /// and some release 2 code has, rather than half of one.
+    pub wide_floats: bool,
+}
+
+/// What relocations put into the code of an object.
+#[derive(Debug, Default)]
+pub struct Relocated {
+    /// The addresses, but for those of branches, that relocations put into the code of an
+    /// object, keyed by the relocated field. The sections of an object start low, where the
+    /// value alone does not tell an address from a number. Those of MIPS and PowerPC start
+    /// higher, and their relocations are not listed.
+    pub addresses: BTreeMap<u64, u64>,
+    /// Every field in the code of an object that a relocation fills, branches and those of
+    /// MIPS and PowerPC included.
+    pub fields: BTreeSet<u64>,
+    /// The words beside the ARM code of an object that relocations make the distance to an
+    /// address from an instruction that adds its own.
+    pub distances: BTreeSet<u64>,
+}
+
 #[derive(Debug)]
 pub struct Image {
     /// Architectures and byte ranges in a universal Mach-O file.
@@ -214,16 +245,7 @@ pub struct Image {
     /// symbols tell instructions from data.
     pub arm_be8: bool,
     pub float_abi: vlk_base::target::FloatAbi,
-    /// MIPS code for the IEEE 754-2008 NaN mode, which release 6 always
-    /// uses: a NaN converts to zero and other invalid values to the nearest
-    /// limit, where legacy code gets the greatest value for all of them.
-    pub mips_nan2008: bool,
-    /// MIPS release 6 code, whose encodings reuse those of instructions
-    /// the release removed.
-    pub mips_r6: bool,
-    /// MIPS32 code whose float registers each hold a double, as release 6
-    /// and some release 2 code has, rather than half of one.
-    pub mips_wide_floats: bool,
+    pub mips: Mips,
     /// The bits x87 arithmetic keeps when a function starts, where the image tells.
     pub x87_precision: Option<super::x87::X87Precision>,
     pub entry: Option<u64>,
@@ -256,9 +278,8 @@ pub struct Image {
     pub fragments: BTreeMap<u64, u64>,
     /// The debug-information declarations of callees, read on demand.
     pub call_declarations: dwarf::calls::Declarations,
-    /// The debug-information subprograms by entry address, each as the
-    /// offsets of its unit and of its entry, in the order the units list
-    /// them. Built on first use.
+    /// The functions the debug information describes, in the order the units
+    /// list them. Built on first use.
     pub(crate) subprograms: std::sync::OnceLock<dwarf::Subprograms>,
     /// The debug-information types of functions by address, read on first
     /// use. They depend on the function's name, so renaming one clears them.
@@ -282,17 +303,7 @@ pub struct Image {
     pub relocations: BTreeMap<u64, u64>,
     /// Names from relocations in executable sections, keyed by the relocated field.
     pub relocation_symbols: BTreeMap<u64, String>,
-    /// The addresses, but for those of branches, that relocations put into the code of an
-    /// object, keyed by the relocated field. The sections of an object start low, where the
-    /// value alone does not tell an address from a number. Those of MIPS and PowerPC start
-    /// higher, and their relocations are not listed.
-    pub relocated_addresses: BTreeMap<u64, u64>,
-    /// Every field in the code of an object that a relocation fills, branches and those of
-    /// MIPS and PowerPC included.
-    pub relocated_fields: BTreeSet<u64>,
-    /// The words beside the ARM code of an object that relocations make the distance to an
-    /// address from an instruction that adds its own.
-    pub relocated_distances: BTreeSet<u64>,
+    pub relocated: Relocated,
     /// The relocations of an object that were not applied, by the address of the
     /// field each patches, which does not hold what it does in a linked image.
     pub unresolved_relocations: BTreeMap<u64, String>,
@@ -318,23 +329,21 @@ pub struct Image {
     /// functions have been analyzed.
     pub landing_pads: BTreeMap<u64, Vec<(u64, u64)>>,
     pub exception_handlers: Vec<seh::Handler>,
-    /// The base of a PE image, and the file range of its exception directory.
-    pub(crate) exception_directory: std::sync::OnceLock<Option<(u64, std::ops::Range<usize>)>>,
+    /// What the relative addresses of the format count from: the base of a PE image, the
+    /// start of the text segment of a Mach-O one.
+    pub(super) base: u64,
+    /// The place of a PE image's exception directory in the file.
+    pub(super) exception_directory: Option<std::ops::Range<usize>>,
     /// The image carries a Go pclntab, so its functions follow the Go ABI.
     pub go: bool,
-    pub(crate) go_module: std::sync::OnceLock<Option<go::Module>>,
+    pub(crate) go_facts: go::Facts,
     pub go_types: std::sync::OnceLock<go::types::Types>,
     /// The evidence of the source languages of the image's code. Built on
     /// first use.
     pub languages: std::sync::OnceLock<super::language::Languages>,
     /// The contents of the sections the file keeps compressed, as Go's
-    /// linker does its debug information, by name. Built on first use.
-    pub(crate) uncompressed: std::sync::OnceLock<FxHashMap<String, Compressed>>,
-    pub(crate) go_stack_spills: std::sync::OnceLock<FxHashMap<u64, (i64, i64)>>,
-    pub(crate) go_argument_registers: std::sync::OnceLock<FxHashMap<u64, usize>>,
-    /// The integer registers the results of each Go function its debug
-    /// information describes fill. Built on first use.
-    pub(crate) go_results: std::sync::OnceLock<FxHashMap<u64, usize>>,
+    /// linker does its debug information, by name.
+    pub(super) uncompressed: FxHashMap<String, Compressed>,
     /// The stack argument byte sizes stored in Go's pclntab, by function entry.
     pub go_argument_sizes: std::sync::OnceLock<FxHashMap<u64, u32>>,
     pub classes: std::sync::OnceLock<classes::Classes>,
@@ -532,9 +541,7 @@ impl Image {
             constant_sections: Vec::new(),
             arm_be8: false,
             float_abi: vlk_base::target::FloatAbi::default(),
-            mips_nan2008: false,
-            mips_r6: false,
-            mips_wide_floats: false,
+            mips: Mips::default(),
             x87_precision: matches!(isa, Isa::I386 | Isa::X86_64)
                 .then_some(super::x87::X87Precision::Extended),
             byte_order: match isa {
@@ -579,12 +586,9 @@ impl Image {
             subprograms: Default::default(),
             function_types: Default::default(),
             outside_calls: Default::default(),
-            go_module: Default::default(),
+            go_facts: Default::default(),
             local_stubs: Default::default(),
             go_types: Default::default(),
-            go_stack_spills: Default::default(),
-            go_argument_registers: Default::default(),
-            go_results: Default::default(),
             go_argument_sizes: Default::default(),
             global_functions: Default::default(),
             stack_rows: Default::default(),
@@ -597,12 +601,11 @@ impl Image {
             landing_pads: BTreeMap::new(),
             exception_regions: Vec::new(),
             exception_handlers: Vec::new(),
-            exception_directory: Default::default(),
+            base: 0,
+            exception_directory: None,
             relocations: BTreeMap::new(),
             relocation_symbols: BTreeMap::new(),
-            relocated_addresses: BTreeMap::new(),
-            relocated_fields: BTreeSet::new(),
-            relocated_distances: BTreeSet::new(),
+            relocated: Relocated::default(),
             unresolved_relocations: BTreeMap::new(),
             unread: Default::default(),
             relocatable: false,
@@ -722,11 +725,7 @@ impl Image {
     }
 
     pub fn section_data(&self, name: &str) -> Option<&[u8]> {
-        if let Some(section) = self
-            .uncompressed
-            .get_or_init(|| compressed_sections(&self.bytes))
-            .get(name)
-        {
+        if let Some(section) = self.uncompressed.get(name) {
             return section.data(&self.bytes);
         }
         let section = self.sections.iter().find(|section| section.name == name)?;
@@ -977,30 +976,33 @@ impl Compressed {
     }
 }
 
-/// The sections `bytes` stores compressed, as ELF allows for those not
+/// The sections the file stores compressed, as ELF allows for those not
 /// loaded, by name.
-fn compressed_sections(bytes: &[u8]) -> FxHashMap<String, Compressed> {
+pub(super) fn compressed_sections(
+    file: &object::File,
+    unread: &mut super::Unread,
+) -> FxHashMap<String, Compressed> {
     use object::{Object, ObjectSection};
     let mut left = MAX_UNCOMPRESSED;
     let mut found = FxHashMap::default();
-    let Ok(file) = object::File::parse(bytes) else {
-        return found;
-    };
     for section in file.sections() {
-        let Ok(range) = section.compressed_file_range() else {
+        let (Ok(range), Ok(name)) = (section.compressed_file_range(), section.name()) else {
             continue;
         };
-        if !expands_to(range.format, range.compressed_size, range.uncompressed_size) {
+        if range.format == object::CompressionFormat::None {
             continue;
         }
-        let Some(rest) = left.checked_sub(range.uncompressed_size) else {
+        let rest = left
+            .checked_sub(range.uncompressed_size)
+            .filter(|_| expands_to(range.format, range.compressed_size, range.uncompressed_size));
+        let Some(rest) = rest else {
+            let size = range.uncompressed_size;
+            unread.note("compressed sections", format!("{name}: {size} bytes"));
             continue;
         };
-        if let Ok(name) = section.name() {
-            left = rest;
-            let data = Default::default();
-            found.insert(name.to_owned(), Compressed { range, data });
-        }
+        left = rest;
+        let data = Default::default();
+        found.insert(name.to_owned(), Compressed { range, data });
     }
     found
 }

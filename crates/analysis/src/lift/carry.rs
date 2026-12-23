@@ -98,7 +98,7 @@ impl Form {
             Self::Zero => {
                 let zero = flags
                     .test(Cond::Eq, isa)
-                    .select(Expr::constant(1), Expr::constant(0))?;
+                    .select(Expr::number(1), Expr::number(0))?;
                 vec![(ZERO_CARRIED, zero)]
             }
         };
@@ -168,7 +168,7 @@ pub(super) fn condition_values(flags: &flags::Flags, isa: Isa) -> Option<(Expr, 
         (parity, _),
         (not_carry, _),
     ] = flags.byte_tests(isa);
-    let bit = |test: flags::Test| test.select(Expr::constant(1), Expr::constant(0));
+    let bit = |test: flags::Test| test.select(Expr::number(1), Expr::number(0));
     let (Some(negative), Some(zero), Some(not_carry), Some(overflow)) = (
         bit(negative),
         bit(zero),
@@ -181,8 +181,8 @@ pub(super) fn condition_values(flags: &flags::Flags, isa: Isa) -> Option<(Expr, 
         BinOp::Or,
         Expr::bin(
             BinOp::Or,
-            Expr::bin(BinOp::Shl, negative, Expr::constant(7)),
-            Expr::bin(BinOp::Shl, zero, Expr::constant(6)),
+            Expr::bin(BinOp::Shl, negative, Expr::number(7)),
+            Expr::bin(BinOp::Shl, zero, Expr::number(6)),
         ),
         not_carry,
     );
@@ -196,12 +196,12 @@ pub(super) fn condition_values(flags: &flags::Flags, isa: Isa) -> Option<(Expr, 
         byte = Expr::bin(
             BinOp::Or,
             byte,
-            Expr::bin(BinOp::Shl, parity, Expr::constant(2)),
+            Expr::bin(BinOp::Shl, parity, Expr::number(2)),
         );
         byte = Expr::bin(
             BinOp::Or,
             byte,
-            Expr::bin(BinOp::Shl, adjust, Expr::constant(4)),
+            Expr::bin(BinOp::Shl, adjust, Expr::number(4)),
         );
     }
     Some((byte, overflow))

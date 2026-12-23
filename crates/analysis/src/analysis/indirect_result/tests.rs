@@ -12,7 +12,7 @@ fn reg(index: u16) -> Expr {
 }
 
 fn at(base: Expr, offset: u64) -> Expr {
-    Expr::bin(BinOp::Add, base, Expr::Const(offset))
+    Expr::bin(BinOp::Add, base, Expr::number(offset))
 }
 
 fn store(addr: Expr, value: Expr, width: u8) -> Stmt {
@@ -41,7 +41,7 @@ fn call(target: u64, args: Vec<Expr>) -> Stmt {
 }
 
 fn ret() -> Stmt {
-    Stmt::ret(Expr::Const(0))
+    Stmt::ret(Expr::number(0))
 }
 
 /// A function taking a pointer in x0 and the result address in x8.
@@ -70,7 +70,7 @@ fn memory(ir: &FunctionIr) -> Option<ResultMemory> {
             args: Some(args),
             ..
         }) if position == 0 => match args.get(2) {
-            Some(Expr::Const(size)) => Some(*size),
+            Some(Expr::Const(size, _)) => Some(*size),
             _ => None,
         },
         _ => None,
@@ -81,8 +81,8 @@ fn memory(ir: &FunctionIr) -> Option<ResultMemory> {
 #[test]
 fn result_memory_spans_the_writes_through_the_address() {
     let ir = function(vec![
-        store(reg(X8), Expr::Const(1), 8),
-        store(at(reg(X8), 0x10), Expr::Const(2), 4),
+        store(reg(X8), Expr::number(1), 8),
+        store(at(reg(X8), 0x10), Expr::number(2), 4),
         ret(),
     ]);
     assert_eq!(memory(&ir).map(|memory| memory.extent), Some(0x14));
@@ -92,7 +92,7 @@ fn result_memory_spans_the_writes_through_the_address() {
 fn an_address_stored_to_memory_outlives_the_call() {
     let ir = function(vec![
         assign(X19, at(reg(X8), 8)),
-        store(Expr::Const(0x1000), reg(X19), 8),
+        store(Expr::number(0x1000), reg(X19), 8),
         ret(),
     ]);
     assert_eq!(memory(&ir), None);
@@ -115,23 +115,26 @@ fn an_address_kept_in_the_frame_does_not_outlive_the_call() {
     assert_eq!(
         spilled(vec![
             assign(X19, loaded()),
-            store(at(reg(X19), 0x10), Expr::Const(2), 4),
+            store(at(reg(X19), 0x10), Expr::number(2), 4),
         ]),
         Some(0x14)
     );
-    assert_eq!(spilled(vec![store(Expr::Const(0x1000), loaded(), 8)]), None);
+    assert_eq!(
+        spilled(vec![store(Expr::number(0x1000), loaded(), 8)]),
+        None
+    );
 }
 
 #[test]
 fn an_address_returned_outlives_the_call() {
-    let ir = function(vec![store(reg(X8), Expr::Const(1), 8), Stmt::ret(reg(X8))]);
+    let ir = function(vec![store(reg(X8), Expr::number(1), 8), Stmt::ret(reg(X8))]);
     assert_eq!(memory(&ir), None);
 }
 
 #[test]
 fn an_address_passed_to_memset_spans_what_it_fills() {
     let ir = function(vec![
-        call(0x100, vec![reg(X8), Expr::Const(0), Expr::Const(9)]),
+        call(0x100, vec![reg(X8), Expr::number(0), Expr::number(9)]),
         ret(),
     ]);
     let memory = memory(&ir).expect("a call may take the address");
@@ -141,7 +144,7 @@ fn an_address_passed_to_memset_spans_what_it_fills() {
 
 #[test]
 fn a_call_result_given_the_address_may_be_it() {
-    let mut called = call(0x100, vec![reg(X8), Expr::Const(0), Expr::Const(9)]);
+    let mut called = call(0x100, vec![reg(X8), Expr::number(0), Expr::number(9)]);
     if let StmtKind::Call(Call { outputs, .. }) = &mut called.kind {
         outputs.push(vlk_ir::ir::CallOutput {
             register: 0,
@@ -171,9 +174,9 @@ fn returned_from_a_call_of_unknown_arguments(kept: u16) -> FunctionIr {
     }
     function(vec![
         assign(kept, reg(X8)),
-        assign(X8, Expr::Const(0)),
+        assign(X8, Expr::number(0)),
         called,
-        store(Expr::Const(0x1000), reg(0), 8),
+        store(Expr::number(0x1000), reg(0), 8),
         ret(),
     ])
 }
@@ -196,9 +199,9 @@ fn an_address_passed_on_as_a_callees_result_is_recorded() {
 #[test]
 fn x8_a_callee_clobbers_is_no_longer_the_address() {
     let ir = function(vec![
-        store(reg(X8), Expr::Const(1), 8),
+        store(reg(X8), Expr::number(1), 8),
         call(0x200, vec![reg(0)]),
-        store(at(reg(X8), 0x20), Expr::Const(2), 8),
+        store(at(reg(X8), 0x20), Expr::number(2), 8),
         ret(),
     ]);
     assert_eq!(memory(&ir).map(|memory| memory.extent), Some(8));
@@ -209,7 +212,7 @@ fn an_address_kept_in_a_preserved_register_survives_calls() {
     let ir = function(vec![
         assign(X19, reg(X8)),
         call(0x200, vec![reg(0)]),
-        store(at(reg(X19), 0x18), Expr::Const(2), 8),
+        store(at(reg(X19), 0x18), Expr::number(2), 8),
         ret(),
     ]);
     assert_eq!(memory(&ir).map(|memory| memory.extent), Some(0x20));
@@ -223,7 +226,7 @@ fn a_caller_reads_of_result_bytes_it_never_writes_count() {
     let ir = FunctionIr::single_block(
         Isa::AArch64,
         vec![
-            store(at(reg(SP), (-0x10i64) as u64), Expr::Const(5), 8),
+            store(at(reg(SP), (-0x10i64) as u64), Expr::number(5), 8),
             call(0x300, vec![reg(0), buffer]),
             assign(
                 1,

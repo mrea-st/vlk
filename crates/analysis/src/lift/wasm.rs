@@ -146,13 +146,7 @@ fn precision(bits: u8) -> Precision {
 }
 
 fn choose(test: Expr, then: Expr, els: Expr) -> Expr {
-    Expr::Select {
-        cond: Cond::Ne,
-        lhs: Box::new(test),
-        rhs: Box::new(Expr::constant(0)),
-        then: Box::new(then),
-        els: Box::new(els),
-    }
+    Expr::choice(Cond::Ne, test, Expr::number(0), then, els)
 }
 
 /// The smaller or the larger of two floats: a NaN if either is one, and of
@@ -161,7 +155,7 @@ fn float_extreme(p: Precision, larger: bool, a: Expr, b: Expr) -> Expr {
     let unordered = Expr::apply(Operation::FloatUnordered(p), vec![a.clone(), b.clone()]);
     let less =
         |x: &Expr, y: &Expr| Expr::apply(Operation::FloatLess(p), vec![x.clone(), y.clone()]);
-    let canonical = Expr::constant(match p {
+    let canonical = Expr::number(match p {
         Precision::Single => 0x7fc0_0000,
         Precision::Double => 0x7ff8_0000_0000_0000,
     });
@@ -258,7 +252,7 @@ impl<'a> Lifter<'a> {
             .map(|(position, ty)| Expr::reg(position as u16, ty.bits()))
             .collect();
         match values.len() {
-            0 => Expr::constant(0),
+            0 => Expr::number(0),
             1 => values.remove(0),
             _ => Expr::apply(Operation::Results, values),
         }
@@ -309,22 +303,14 @@ impl<'a> Lifter<'a> {
         self.out.stmts.push(Stmt::branch(pc + 1));
         self.extra_block(
             pc + 1,
-            vec![Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: Cond::Eq,
-                    lhs: left.clone(),
-                    rhs: Expr::constant(0),
-                    target: next,
-                },
-            }],
+            vec![Stmt::brif(Cond::Eq, left.clone(), Expr::number(0), next)],
         );
         body.push(Stmt::assign(
             RegRef {
                 index: count,
                 width: 32,
             },
-            Expr::bin(BinOp::Sub, left, Expr::constant(1)),
+            Expr::bin(BinOp::Sub, left, Expr::number(1)),
         ));
         body.push(Stmt::branch(pc + 1));
         self.extra_block(pc + 2, body);
@@ -348,7 +334,7 @@ impl<'a> Lifter<'a> {
 
     fn address(&self, height: u32, offset: u64, whole: Whole) -> Expr {
         let bits = if whole == Whole::Yes { 64 } else { 32 };
-        Expr::bin(BinOp::Add, self.read(height, bits), Expr::constant(offset))
+        Expr::bin(BinOp::Add, self.read(height, bits), Expr::number(offset))
     }
 
     fn unsupported(&mut self, op: &Op, writes: Vec<u16>) {
@@ -380,7 +366,7 @@ impl<'a> Lifter<'a> {
                     let value = if index < *params {
                         Expr::reg(index as u16, ty.bits())
                     } else {
-                        Expr::constant(0)
+                        Expr::number(0)
                     };
                     self.assign(Self::local(index as u32), ty.bits(), value);
                 }
@@ -392,15 +378,12 @@ impl<'a> Lifter<'a> {
             }
             Op::Nop | Op::Block(_) | Op::Loop(_) | Op::Drop => false,
             Op::If(_) => {
-                self.out.stmts.push(Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond: Cond::Eq,
-                        lhs: self.read(h - 1, 32),
-                        rhs: Expr::constant(0),
-                        target: instruction.targets[0].address,
-                    },
-                });
+                self.out.stmts.push(Stmt::brif(
+                    Cond::Eq,
+                    self.read(h - 1, 32),
+                    Expr::number(0),
+                    instruction.targets[0].address,
+                ));
                 true
             }
             Op::Else | Op::Br(_) => {
@@ -420,26 +403,20 @@ impl<'a> Lifter<'a> {
                 let target = &instruction.targets[0];
                 let condition = self.read(h - 1, 32);
                 if target.address != u64::MAX && target.moves.is_empty() {
-                    self.out.stmts.push(Stmt {
-                        at: None,
-                        kind: StmtKind::Brif {
-                            cond: Cond::Ne,
-                            lhs: condition,
-                            rhs: Expr::constant(0),
-                            target: target.address,
-                        },
-                    });
+                    self.out.stmts.push(Stmt::brif(
+                        Cond::Ne,
+                        condition,
+                        Expr::number(0),
+                        target.address,
+                    ));
                 } else {
                     // The values move only where the branch is taken.
-                    self.out.stmts.push(Stmt {
-                        at: None,
-                        kind: StmtKind::Brif {
-                            cond: Cond::Eq,
-                            lhs: condition,
-                            rhs: Expr::constant(0),
-                            target: instruction.next,
-                        },
-                    });
+                    self.out.stmts.push(Stmt::brif(
+                        Cond::Eq,
+                        condition,
+                        Expr::number(0),
+                        instruction.next,
+                    ));
                     let stmts = self.branch(target, h - 1);
                     self.extra_block(pc + 1, stmts);
                 }
@@ -468,6 +445,7 @@ impl<'a> Lifter<'a> {
                 self.out.stmts.push(Stmt {
                     at: None,
                     kind: StmtKind::Switch {
+                        width: 32,
                         index: self.read(h - 1, 32),
                         cases: addresses
                             .into_iter()
@@ -572,7 +550,7 @@ impl<'a> Lifter<'a> {
                     self.assign(SP, width, value);
                 } else {
                     self.out.stmts.push(Stmt::store(
-                        Expr::constant(Module::global_address(*global)),
+                        Expr::number(Module::global_address(*global)),
                         value,
                         width / 8,
                     ));
@@ -620,23 +598,23 @@ impl<'a> Lifter<'a> {
                 false
             }
             Op::I32Const(value) => {
-                self.set(h, 32, Expr::constant(i64::from(*value) as u64));
+                self.set(h, 32, Expr::number(i64::from(*value) as u64));
                 false
             }
             Op::I64Const(value) => {
-                self.set(h, 64, Expr::constant(*value as u64));
+                self.set(h, 64, Expr::number(*value as u64));
                 false
             }
             Op::F32Const(bits) => {
-                self.set(h, 32, Expr::constant(u64::from(*bits)));
+                self.set(h, 32, Expr::number(u64::from(*bits)));
                 false
             }
             Op::F64Const(bits) => {
-                self.set(h, 64, Expr::constant(*bits));
+                self.set(h, 64, Expr::number(*bits));
                 false
             }
             Op::RefNull => {
-                self.set(h, 64, Expr::constant(0));
+                self.set(h, 64, Expr::number(0));
                 false
             }
             Op::RefFunc(function) => {
@@ -645,21 +623,18 @@ impl<'a> Lifter<'a> {
                     .functions
                     .get(*function as usize)
                     .map_or(0, |(_, address)| *address);
-                self.set(h, 64, Expr::constant(address));
+                self.set(h, 64, Expr::number(address));
                 false
             }
             Op::RefIsNull => {
-                let value = Expr::truth(Cond::Eq, self.read(h - 1, 64), Expr::constant(0));
+                let value = Expr::truth(Cond::Eq, self.read(h - 1, 64), Expr::number(0));
                 self.set(h - 1, 32, value);
                 false
             }
             Op::Numeric(opcode) => {
                 if let Whole::Offset { base, offset } = whole {
-                    let value = Expr::bin(
-                        BinOp::Add,
-                        self.read(base, 64),
-                        Expr::constant(offset as u64),
-                    );
+                    let value =
+                        Expr::bin(BinOp::Add, self.read(base, 64), Expr::number(offset as u64));
                     self.set(h - 2, 64, value);
                 } else {
                     self.numeric(*opcode, h);
@@ -679,10 +654,10 @@ impl<'a> Lifter<'a> {
                 if !found.mutable
                     && let Some(value) = found.value =>
             {
-                Expr::constant(value)
+                Expr::number(value)
             }
             _ => Expr::Load {
-                addr: Box::new(Expr::constant(Module::global_address(global))),
+                addr: Box::new(Expr::number(Module::global_address(global))),
                 width: width / 8,
                 signed: false,
             },
@@ -713,7 +688,7 @@ impl<'a> Lifter<'a> {
         let (width, value) = match opcode {
             0x45 | 0x50 => {
                 let bits = if opcode == 0x45 { 32 } else { 64 };
-                (32, Expr::truth(Cond::Eq, a(bits), Expr::constant(0)))
+                (32, Expr::truth(Cond::Eq, a(bits), Expr::number(0)))
             }
             0x46..=0x4f => (32, compare(conditions[usize::from(opcode - 0x46)], 32)),
             0x51..=0x5a => (32, compare(conditions[usize::from(opcode - 0x51)], 64)),
@@ -728,7 +703,7 @@ impl<'a> Lifter<'a> {
                     1 => Expr::bin(
                         BinOp::Xor,
                         apply(Operation::FloatEqual(p), &x, &y),
-                        Expr::constant(1),
+                        Expr::number(1),
                     ),
                     2 => apply(Operation::FloatLess(p), &x, &y),
                     3 => apply(Operation::FloatLess(p), &y, &x),
@@ -749,8 +724,7 @@ impl<'a> Lifter<'a> {
             0x6a..=0x78 | 0x7c..=0x8a => {
                 let bits = if opcode < 0x7c { 32 } else { 64 };
                 let (x, y) = (a(bits), b(bits));
-                let count =
-                    || Expr::bin(BinOp::And, y.clone(), Expr::constant(u64::from(bits) - 1));
+                let count = || Expr::bin(BinOp::And, y.clone(), Expr::number(u64::from(bits) - 1));
                 let value = match (opcode - 0x6a) % 0x12 {
                     0 => Expr::bin(BinOp::Add, x, y),
                     1 => Expr::bin(BinOp::Sub, x, y),
@@ -799,8 +773,8 @@ impl<'a> Lifter<'a> {
                     5 => float_extreme(p, true, x, y),
                     _ => Expr::bin(
                         BinOp::Or,
-                        Expr::bin(BinOp::And, x, Expr::constant(sign - 1)),
-                        Expr::bin(BinOp::And, y, Expr::constant(sign)),
+                        Expr::bin(BinOp::And, x, Expr::number(sign - 1)),
+                        Expr::bin(BinOp::And, y, Expr::number(sign)),
                     ),
                 };
                 (bits, value)
@@ -904,30 +878,30 @@ impl<'a> Lifter<'a> {
                 let step = self.slot(h);
                 let reg = |index| Expr::reg(index, 32);
                 let add = |lhs, rhs| Expr::bin(BinOp::Add, lhs, rhs);
-                let last = Expr::bin(BinOp::Sub, reg(count), Expr::constant(1));
-                let descent = Expr::constant(u64::from(u32::MAX));
+                let last = Expr::bin(BinOp::Sub, reg(count), Expr::number(1));
+                let descent = Expr::number(u64::from(u32::MAX));
                 self.assign(
                     step,
                     32,
-                    Expr::Select {
-                        cond: Cond::Hi,
-                        lhs: Box::new(reg(destination)),
-                        rhs: Box::new(reg(source)),
-                        then: Box::new(descent.clone()),
-                        els: Box::new(Expr::constant(1)),
-                    },
+                    Expr::choice(
+                        Cond::Hi,
+                        reg(destination),
+                        reg(source),
+                        descent.clone(),
+                        Expr::number(1),
+                    ),
                 );
                 for index in [source, destination] {
                     self.assign(
                         index,
                         32,
-                        Expr::Select {
-                            cond: Cond::Eq,
-                            lhs: Box::new(reg(step)),
-                            rhs: Box::new(descent.clone()),
-                            then: Box::new(add(reg(index), last.clone())),
-                            els: Box::new(reg(index)),
-                        },
+                        Expr::choice(
+                            Cond::Eq,
+                            reg(step),
+                            descent.clone(),
+                            add(reg(index), last.clone()),
+                            reg(index),
+                        ),
                     );
                 }
                 let load = Expr::Load {
@@ -965,7 +939,7 @@ impl<'a> Lifter<'a> {
                                 index: destination,
                                 width: 32,
                             },
-                            Expr::bin(BinOp::Add, reg(destination), Expr::constant(1)),
+                            Expr::bin(BinOp::Add, reg(destination), Expr::number(1)),
                         ),
                     ],
                 );

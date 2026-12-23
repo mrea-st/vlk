@@ -1,6 +1,4 @@
-use super::{
-    Types, attribute, attribute_string, plausible_type, resolve_low, type_name, type_size,
-};
+use super::{Types, attribute, name_of, plausible_type, type_name, type_of, type_size};
 use crate::loader::Image;
 use gimli::{AttributeValue, Dwarf, EndianSlice, Operation, Register, RunTimeEndian, Unit};
 use vlk_base::target::Isa;
@@ -225,7 +223,7 @@ fn code_range<'a>(
     unit: &Unit<Reader<'a>>,
     function: &gimli::DebuggingInformationEntry<Reader<'a>>,
 ) -> Option<(u64, u64)> {
-    let start = resolve_low(dwarf, unit, function)?;
+    let start = super::calls::call_entry(dwarf, unit, function).ok()?.0?;
     let range = super::die_ranges(dwarf, unit, function)?.next().ok()??;
     (range.begin == start && range.end > start).then_some((start, range.end))
 }
@@ -298,12 +296,10 @@ pub fn read<'a>(
         ) {
             continue;
         }
-        let Some(name) = attribute(entry, gimli::DW_AT_name)
-            .and_then(|value| attribute_string(dwarf, unit, value))
-        else {
+        let Some(name) = name_of(dwarf, unit, entry) else {
             continue;
         };
-        let Some(AttributeValue::UnitRef(ty)) = attribute(entry, gimli::DW_AT_type) else {
+        let Some(ty) = type_of(entry) else {
             continue;
         };
         let Some(size) = type_size(unit, ty, 16).filter(|size| *size > 0) else {

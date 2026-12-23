@@ -7,7 +7,7 @@ use super::side::{Kept, Layer, Place, Side, Writes, undefined_count};
 use super::{Application, Assumption, Candidate, Compared, Shared};
 use super::{entry, poison};
 use crate::{BITS, MEMORY, Script, registers_read, shape};
-use vlk_ir::ir::memory::{CallReach, call_reach, sp_offset};
+use vlk_ir::ir::memory::{CallReach, MayWrite, call_reach, may_write, sp_offset};
 use vlk_ir::ir::{Call, Cond, Expr, RegRef, Stmt, StmtKind};
 use vlk_smt::smt::{Value, condition, constant, low};
 
@@ -326,7 +326,7 @@ fn stack_words(
                     addr: Box::new(Expr::bin(
                         vlk_ir::ir::BinOp::Add,
                         Expr::reg(sp, 64),
-                        Expr::Const((first + past) as u64),
+                        Expr::number((first + past) as u64),
                     )),
                     width: *width,
                     signed: false,
@@ -761,6 +761,7 @@ pub(super) fn run(
                     kind:
                         StmtKind::Brif {
                             cond,
+                            width,
                             lhs,
                             rhs,
                             target: address,
@@ -772,6 +773,7 @@ pub(super) fn run(
                     kind:
                         StmtKind::Brif {
                             cond: new_cond,
+                            width: new_width,
                             lhs: new_lhs,
                             rhs: new_rhs,
                             ..
@@ -779,8 +781,15 @@ pub(super) fn run(
                     ..
                 },
             ) => {
-                let old = truth(&mut script, &mut before, *cond, lhs, rhs);
-                let new = truth(&mut script, &mut after, *new_cond, new_lhs, new_rhs);
+                let old = truth(&mut script, &mut before, *cond, *width, lhs, rhs);
+                let new = truth(
+                    &mut script,
+                    &mut after,
+                    *new_cond,
+                    *new_width,
+                    new_lhs,
+                    new_rhs,
+                );
                 if !same(&before, &after, &old, &new) {
                     obligations.push((
                         what.clone(),
@@ -826,6 +835,7 @@ pub(super) fn run(
                 Stmt {
                     kind:
                         StmtKind::Switch {
+                            width,
                             index,
                             cases,
                             default,
@@ -847,8 +857,8 @@ pub(super) fn run(
                     &mut script,
                     &mut before,
                     &mut after,
-                    index,
-                    new_index,
+                    &index.clone().low(*width),
+                    &new_index.clone().low(*width),
                     64,
                     false,
                     &mut obligations,
@@ -857,7 +867,11 @@ pub(super) fn run(
                 after.assume(&mut script, &new.defined);
                 let mut others = Vec::new();
                 for (number, address) in cases {
-                    let test = format!("(= {} {})", old.term, constant(*number as u64));
+                    let test = format!(
+                        "(= {} {})",
+                        old.term,
+                        constant(vlk_ir::ir::semantics::case(*number, *width))
+                    );
                     let taken = script.define("Bool", format!("(and {path} {test})"));
                     edges.push((target(*address)?, taken, before.clone(), after.clone()));
                     others.push(format!("(not {test})"));
@@ -946,11 +960,11 @@ pub(super) fn run(
             }
             (
                 Stmt {
-                    kind: StmtKind::Trap,
+                    kind: StmtKind::Trap(_),
                     ..
                 },
                 Stmt {
-                    kind: StmtKind::Trap,
+                    kind: StmtKind::Trap(_),
                     ..
                 },
             ) => {
@@ -1336,7 +1350,7 @@ pub(super) fn run(
                                 &Expr::bin(
                                     vlk_ir::ir::BinOp::Add,
                                     stack,
-                                    Expr::Const(*pushed_args),
+                                    Expr::number(*pushed_args),
                                 ),
                                 &[],
                             );
@@ -1377,6 +1391,7 @@ pub(super) fn run(
                     ..
                 },
             ) => {
+                let mut given = Vec::new();
                 for (old, new) in inputs.iter().zip(new_inputs) {
                     let (a, b) = compare(
                         &mut script,
@@ -1390,6 +1405,7 @@ pub(super) fn run(
                     );
                     before.assume(&mut script, &a.defined);
                     after.assume(&mut script, &b.defined);
+                    given.push(a.term);
                 }
                 for output in outputs {
                     let term = script.havoc(BITS);
@@ -1399,44 +1415,56 @@ pub(super) fn run(
                         poison::set(&mut before, &mut after, output.index, &constant(0));
                     }
                 }
-                let memory = script.havoc(MEMORY);
-                // The frame is kept below where each side's stack pointer
-                // was on entry.
-                if let Some(sp) = application.private_frame
-                    && let Some(frames) = &application.frames
-                    && let (Some(old_offset), Some(new_offset)) =
-                        (frames.before[index][at_old], frames.after[index][at_new])
-                    && vlk_ir::ir::memory::memory_ordering_barrier(old_stmt)
-                {
-                    let stack = (
-                        format!(
-                            "(bvsub {} {})",
-                            before.term(&mut script, sp),
-                            constant(old_offset as u64)
-                        ),
-                        format!(
-                            "(bvsub {} {})",
-                            after.term(&mut script, sp),
-                            constant(new_offset as u64)
-                        ),
-                    );
-                    before.layers.borrow_mut().push(Layer {
-                        memory: memory.clone(),
-                        inner: before.memory.clone(),
-                        writes: Some(Writes::Keeps {
-                            sp: (sp, pointer_bits),
-                            stack,
-                            origin: [
-                                stack_origin(&before, sp, old_offset),
-                                stack_origin(&after, sp, new_offset),
-                            ],
-                            kept: Kept::Below,
-                        }),
-                        stored: None,
-                    });
+                // The inputs are the same on both sides, so both go on with one memory.
+                match may_write(old_stmt) {
+                    MayWrite::Nothing => {}
+                    MayWrite::Bytes(addr, bytes) => {
+                        let place = before.place(&mut script, addr, &given[0], bytes);
+                        let memory = script.havoc(MEMORY);
+                        before.change(&place, memory);
+                        after.memory.clone_from(&before.memory);
+                    }
+                    MayWrite::Anything => {
+                        let memory = script.havoc(MEMORY);
+                        // The frame is kept below where each side's stack pointer
+                        // was on entry.
+                        if let Some(sp) = application.private_frame
+                            && let Some(frames) = &application.frames
+                            && let (Some(old_offset), Some(new_offset)) =
+                                (frames.before[index][at_old], frames.after[index][at_new])
+                            && vlk_ir::ir::memory::memory_ordering_barrier(old_stmt)
+                        {
+                            let stack = (
+                                format!(
+                                    "(bvsub {} {})",
+                                    before.term(&mut script, sp),
+                                    constant(old_offset as u64)
+                                ),
+                                format!(
+                                    "(bvsub {} {})",
+                                    after.term(&mut script, sp),
+                                    constant(new_offset as u64)
+                                ),
+                            );
+                            before.layers.borrow_mut().push(Layer {
+                                memory: memory.clone(),
+                                inner: before.memory.clone(),
+                                writes: Some(Writes::Keeps {
+                                    sp: (sp, pointer_bits),
+                                    stack,
+                                    origin: [
+                                        stack_origin(&before, sp, old_offset),
+                                        stack_origin(&after, sp, new_offset),
+                                    ],
+                                    kept: Kept::Below,
+                                }),
+                                stored: None,
+                            });
+                        }
+                        before.memory.clone_from(&memory);
+                        after.memory = memory;
+                    }
                 }
-                before.memory.clone_from(&memory);
-                after.memory = memory;
             }
             (
                 Stmt {
@@ -2002,8 +2030,15 @@ pub(super) fn through_copies(old: &[Stmt], position: usize, new: &Expr) -> Optio
 /// Whether `a` and `b` are the same apart from their children.
 fn same_node(a: &Expr, b: &Expr) -> bool {
     match (a, b) {
-        (Expr::Reg { .. }, Expr::Reg { .. }) | (Expr::Const(_), Expr::Const(_)) => a == b,
-        (Expr::Bin { op: a, .. }, Expr::Bin { op: b, .. }) => a == b,
+        (Expr::Reg { .. }, Expr::Reg { .. }) | (Expr::Const(..), Expr::Const(..)) => a == b,
+        (
+            Expr::Bin {
+                op: a, width: at, ..
+            },
+            Expr::Bin {
+                op: b, width: bt, ..
+            },
+        ) => (a, at) == (b, bt),
         (
             Expr::Load {
                 width: a,
@@ -2017,7 +2052,14 @@ fn same_node(a: &Expr, b: &Expr) -> bool {
             },
         ) => a == b && a_signed == b_signed,
         (Expr::SignExtend { width: a, .. }, Expr::SignExtend { width: b, .. }) => a == b,
-        (Expr::Select { cond: a, .. }, Expr::Select { cond: b, .. }) => a == b,
+        (
+            Expr::Select {
+                cond: a, width: at, ..
+            },
+            Expr::Select {
+                cond: b, width: bt, ..
+            },
+        ) => (a, at) == (b, bt),
         (
             Expr::Apply {
                 op: a,
@@ -2090,12 +2132,13 @@ pub(super) fn truth(
     script: &mut Script,
     side: &mut Side,
     cond: Cond,
+    width: u8,
     lhs: &Expr,
     rhs: &Expr,
 ) -> Value {
     let a = side.evaluate(script, lhs, &[]);
     let b = side.evaluate(script, rhs, &[]);
-    let bits = vlk_ir::ir::semantics::operand_width(lhs, rhs);
+    let bits = u32::from(width);
     Value {
         term: condition(cond, &a.term, &b.term, bits),
         defined: format!("(and {} {})", a.defined, b.defined),
@@ -2199,7 +2242,7 @@ pub(super) fn left_on_entry(
                     ended = true;
                 }
                 StmtKind::Ret { .. }
-                | StmtKind::Trap
+                | StmtKind::Trap(_)
                 | StmtKind::ExceptionReturn
                 | StmtKind::BrIndirect { .. } => ended = true,
                 _ => {}

@@ -264,6 +264,7 @@ impl CallerFrame {
                 op: vlk_ir::ir::BinOp::Add,
                 lhs,
                 rhs,
+                ..
             } => match (
                 self.argument_base(lhs, state, arguments),
                 self.argument_base(rhs, state, arguments),

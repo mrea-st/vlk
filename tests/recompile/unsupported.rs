@@ -100,7 +100,7 @@ fn printed_reverse_string_copies_preserve_memory() {
         ir.blocks = vlk::lift::lift(&program, 0, size, &Default::default()).unwrap();
         for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
             if let StmtKind::Ret { value, .. } = &mut stmt.kind {
-                *value = Expr::constant(0);
+                *value = Expr::number(0);
             }
         }
         let inputs = (0..trials::TRIALS)
@@ -594,16 +594,16 @@ fn printed_arm64_machine_loads_share_recovered_stack_storage() {
     .enumerate()
     {
         let pair = index == 1;
-        let address = Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::Const((-16i64) as u64));
+        let address = Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::number((-16i64) as u64));
         let mut ir = synthetic_ir(
             &format!("stack_machine_{index}"),
             vec![],
             CType::U64,
             vec![
-                Stmt::store(address.clone(), Expr::Const(42), 8),
+                Stmt::store(address.clone(), Expr::number(42), 8),
                 Stmt::store(
-                    Expr::bin(BinOp::Add, address.clone(), Expr::Const(8)),
-                    Expr::Const(43),
+                    Expr::bin(BinOp::Add, address.clone(), Expr::number(8)),
+                    Expr::number(43),
                     8,
                 ),
                 Stmt::machine(
@@ -657,7 +657,7 @@ fn printed_arm64_machine_memory_keeps_fixed_string_addresses() {
                     pair: false,
                     ordered: true,
                 },
-                vec![Expr::Const(REGION)],
+                vec![Expr::number(REGION)],
                 vec![RegRef {
                     index: TEMP_BASE,
                     width: 64,

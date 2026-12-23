@@ -14,7 +14,7 @@ pub(super) fn memory(operand: Operand) -> Option<Memory> {
         _ => Expr::bin(
             BinOp::Add,
             base.clone(),
-            Expr::constant(i64::from(offset) as u64),
+            Expr::number(i64::from(offset) as u64),
         ),
     };
     let register = |index| RegRef { index, width: 64 };
@@ -75,7 +75,7 @@ pub(super) fn lift_load(
 ) -> Option<()> {
     let mem = match ops[1] {
         Operand::PCOffset(offset) => Memory {
-            address: Expr::constant(pc.checked_add_signed(offset)?),
+            address: Expr::number(pc.checked_add_signed(offset)?),
             writeback: None,
         },
         operand => memory(operand)?,
@@ -117,13 +117,7 @@ pub(super) fn lift_pair(
     bytes: Option<u8>,
 ) -> Option<()> {
     let mem = memory(ops[2])?;
-    let after = |bytes: u8| {
-        Expr::bin(
-            BinOp::Add,
-            mem.address.clone(),
-            Expr::constant(bytes.into()),
-        )
-    };
+    let after = |bytes: u8| Expr::bin(BinOp::Add, mem.address.clone(), Expr::number(bytes.into()));
     if let (Some((first, bits)), Some((second, _))) = (simd(ops[0]), simd(ops[1])) {
         let second_address = after((bits / 8) as u8);
         match access {
@@ -182,12 +176,12 @@ pub(super) fn load(address: Expr, width: u8, signed: bool) -> Expr {
 /// The low and high halves `bits` of memory at `address` fill.
 pub(super) fn simd_load(address: &Expr, bits: u16) -> (Expr, Expr) {
     if bits == 128 {
-        let high = Expr::bin(BinOp::Add, address.clone(), Expr::constant(8));
+        let high = Expr::bin(BinOp::Add, address.clone(), Expr::number(8));
         (load(address.clone(), 8, false), load(high, 8, false))
     } else {
         (
             load(address.clone(), (bits / 8) as u8, false),
-            Expr::constant(0),
+            Expr::number(0),
         )
     }
 }

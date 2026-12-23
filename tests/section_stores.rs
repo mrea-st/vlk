@@ -203,7 +203,8 @@ fn abi_spills_and_stack_outputs_compile_and_match_memory() {
         let template = binary.analysis(address, None).unwrap().ir.clone();
         let sp = vlk::arch::stack_pointer(template.isa);
         let register = convention.arguments().first().copied().unwrap_or(0);
-        let at = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64));
+        let at =
+            |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
         let mut source =
             String::from("#include <stdint.h>\n#include <string.h>\nstatic uint8_t memory[64];\n");
         let mut checks = String::new();
@@ -234,7 +235,7 @@ fn abi_spills_and_stack_outputs_compile_and_match_memory() {
                                 signed: false,
                             }
                         } else {
-                            Expr::Const(0)
+                            Expr::number(0)
                         }),
                     ],
                 }];
@@ -384,11 +385,11 @@ fn stores_crossing_the_frame_boundary_keep_caller_bytes() {
                 start: address,
                 stmts: vec![
                     Stmt::store(
-                        Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset)),
+                        Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset)),
                         Expr::reg(0, 64),
                         width,
                     ),
-                    Stmt::ret(Expr::Const(0)),
+                    Stmt::ret(Expr::number(0)),
                 ],
             }];
             ir.name = Some(name.clone());

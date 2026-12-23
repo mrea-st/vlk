@@ -15,6 +15,10 @@ fn arm64_assembly_functions_that_reach_the_callers_frame_take_the_assembly_abi()
             .map(|function| function.addr)
             .unwrap()
     };
+    let taken = |name: &str| {
+        let summary = crate::analysis::summary::summary(&program, at(name));
+        summary.arguments.expect("known arguments")
+    };
     // Arguments on the stack, a result on the stack, and Go's register
     // ABI in assembly and in Go.
     for (name, convention) in [
@@ -27,7 +31,9 @@ fn arm64_assembly_functions_that_reach_the_callers_frame_take_the_assembly_abi()
         assert_eq!(convention_of(&program, at(name)), convention, "{name}");
     }
     assert_eq!(
-        crate::analysis::summary::summary(&program, at("runtime.usleep")).stack,
+        taken("runtime.usleep")
+            .stack(convention_of(&program, at("runtime.usleep")))
+            .count(),
         1
     );
     // The goroutine in x28 survives an assembly call, except one whose
@@ -42,8 +48,7 @@ fn arm64_assembly_functions_that_reach_the_callers_frame_take_the_assembly_abi()
     assert!(!changes_g("runtime.systemstack"));
     // The function table gives bootstrapRand no argument bytes: calls
     // pass it nothing, whatever registers its body reads.
-    let random = crate::analysis::summary::summary(&program, at("runtime.bootstrapRand"));
-    assert_eq!((random.arity, random.floats), (Some(0), Some(0)));
+    assert_eq!(taken("runtime.bootstrapRand").registers().count(), 0);
     let nanotime = at("runtime.nanotime1");
     assert_eq!(
         crate::analysis::summary::summary(&program, nanotime).stack_results[0],

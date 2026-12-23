@@ -2,6 +2,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_ir::ir::cfg::{Cfg, Forward, Place, common, forward, opaque, visit};
 use vlk_ir::ir::def_use::Definitions;
+use vlk_ir::ir::memory::{MayWrite, may_write};
 use vlk_ir::ir::visit::{collect_reads, statement_reads_register, statement_writes_register};
 use vlk_ir::ir::{Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
 use vlk_types::types::CType;
@@ -246,15 +247,15 @@ fn declared_integer(ir: &FunctionIr, addr: &Expr, width: u8, sp: u16) -> bool {
 /// Whether `stmt` may change `register` or what `load` reads.
 fn changes(stmt: &Stmt, register: u16, load: &Expr) -> bool {
     statement_writes_register(stmt, register)
-        || match &stmt.kind {
-            StmtKind::Store { addr, width, .. } => {
+        || match may_write(stmt) {
+            MayWrite::Bytes(addr, width) => {
                 crate::passes::memory::split_offset(addr)
                     .1
-                    .checked_add(i64::from(*width))
+                    .checked_add(i64::from(width))
                     .is_none()
-                    || !crate::passes::memory::loads_avoid(load, addr, *width, None)
+                    || !crate::passes::memory::loads_avoid(load, addr, width)
             }
-            StmtKind::Call(_) | StmtKind::Machine { .. } | StmtKind::Unsupported { .. } => true,
-            _ => false,
+            MayWrite::Anything => true,
+            MayWrite::Nothing => false,
         }
 }

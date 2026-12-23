@@ -2,6 +2,7 @@
 //! library function `syscall` returns: -1, with the error in `errno`, where it failed.
 
 use crate::render::support::guarded;
+use crate::render::unit::Definition;
 use vlk_analysis::analysis::pointer_results;
 use vlk_ir::ir::{Call, CallOutput, Stmt, StmtKind};
 use vlk_types::types::Convention;
@@ -54,7 +55,7 @@ pub(in crate::render) fn structure(named: impl Fn(&str) -> bool) -> Option<usize
 }
 
 /// The definitions of the functions among these that the output has `named`.
-pub(in crate::render) fn definitions(named: impl Fn(&str) -> bool) -> String {
+pub(in crate::render) fn definitions(named: impl Fn(&str) -> bool) -> Vec<Definition> {
     let bodies = [
         (
             RESULT,
@@ -72,14 +73,13 @@ pub(in crate::render) fn definitions(named: impl Fn(&str) -> bool) -> String {
 ",
         ),
     ];
-    let defined: String = bodies
+    let mut defined: Vec<Definition> = bodies
         .into_iter()
         .filter(|(name, _)| named(name))
-        .map(|(name, body)| guarded(name, body))
+        .map(|(name, body)| Definition::helper(guarded(name, body).trim_end()))
         .collect();
-    if defined.is_empty() {
-        defined
-    } else {
-        format!("#include <errno.h>\n\n{defined}")
+    if !defined.is_empty() {
+        defined.push(Definition::include("errno.h"));
     }
+    defined
 }

@@ -185,11 +185,7 @@ impl Image {
 fn unit_languages(image: &Image) -> Vec<(u64, u64, Language)> {
     let dwarf = dwarf::load(image);
     let mut found = Vec::new();
-    let mut headers = dwarf.units();
-    while let Ok(Some(header)) = headers.next() {
-        let Ok(unit) = dwarf.unit(header) else {
-            continue;
-        };
+    for unit in dwarf::units(&dwarf) {
         let mut entries = unit.entries();
         let Ok(Some(root)) = entries.next_dfs() else {
             continue;

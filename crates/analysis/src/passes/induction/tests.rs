@@ -25,7 +25,7 @@ fn add(lhs: Expr, rhs: Expr) -> Expr {
 }
 
 fn constant(value: u64) -> Expr {
-    Expr::Const(value)
+    Expr::number(value)
 }
 
 fn assign(index: u16, width: u8, value: Expr) -> Stmt {
@@ -33,15 +33,7 @@ fn assign(index: u16, width: u8, value: Expr) -> Stmt {
 }
 
 fn brif(cond: Cond, lhs: Expr, rhs: Expr, target: u64) -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond,
-            lhs,
-            rhs,
-            target,
-        },
-    }
+    Stmt::brif(cond, lhs, rhs, target)
 }
 
 fn ret(value: Expr) -> Stmt {
@@ -386,12 +378,18 @@ fn symbolic(counter: u16) -> BTreeMap<u16, String> {
     BTreeMap::from([(counter, "r60".to_string())])
 }
 
-fn condition(cond: Cond, lhs: &Expr, rhs: &Expr, registers: &BTreeMap<u16, String>) -> String {
+fn condition(
+    cond: Cond,
+    width: u8,
+    lhs: &Expr,
+    rhs: &Expr,
+    registers: &BTreeMap<u16, String>,
+) -> String {
     smt::condition(
         cond,
         &smt::value(lhs, registers).term,
         &smt::value(rhs, registers).term,
-        operand_width(lhs, rhs),
+        u32::from(width),
     )
 }
 
@@ -493,21 +491,23 @@ fn smt_the_counted_test_matches_the_pointer_test() {
         let after = rewritten(&before);
         let (counted, bound, counter, width) = loop_test(&after);
         let registers = symbolic(counter);
-        let Some(cond) = before
-            .blocks
-            .iter()
-            .find_map(|block| match block.stmts.last() {
-                Some(Stmt {
-                    kind:
-                        StmtKind::Brif {
-                            lhs: Expr::Reg { index, .. },
-                            cond,
-                            ..
-                        },
-                    ..
-                }) if *index == POINTER => Some(*cond),
-                _ => None,
-            })
+        let Some((cond, compared)) =
+            before
+                .blocks
+                .iter()
+                .find_map(|block| match block.stmts.last() {
+                    Some(Stmt {
+                        kind:
+                            StmtKind::Brif {
+                                lhs: Expr::Reg { index, .. },
+                                cond,
+                                width,
+                                ..
+                            },
+                        ..
+                    }) if *index == POINTER => Some((*cond, *width)),
+                    _ => None,
+                })
         else {
             panic!("{name}: no pointer test");
         };
@@ -517,8 +517,8 @@ fn smt_the_counted_test_matches_the_pointer_test() {
             start.clone(),
             Expr::bin(BinOp::Mul, count.clone(), constant(step)),
         );
-        let old = condition(cond, &pointer, &end, &registers);
-        let new = condition(cond, &counted, &bound, &registers);
+        let old = condition(cond, compared, &pointer, &end, &registers);
+        let new = condition(cond, compared, &counted, &bound, &registers);
         let count_term = smt::value(&count, &registers).term;
         let bound_term = smt::value(&bound, &registers).term;
         let range = format!(
@@ -545,7 +545,7 @@ fn smt_the_counted_test_matches_the_pointer_test() {
             &format!("(and {range} {old})"),
             &format!(
                 "(and {range} {})",
-                condition(cond, &counted, &early, &registers)
+                condition(cond, compared, &counted, &early, &registers)
             ),
         );
     }

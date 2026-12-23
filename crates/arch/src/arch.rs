@@ -121,8 +121,6 @@ pub mod riscv64 {
     pub const S0: u16 = 15;
     /// f0; each float register is one slot.
     pub const F0: u16 = 32;
-    /// fa0, the first float argument and result.
-    pub const FA0: u16 = F0 + 10;
 
     /// The slot of integer register `number`; None for x0, which is zero.
     #[must_use]
@@ -593,6 +591,19 @@ pub struct DataModel {
 }
 
 impl DataModel {
+    /// That of Linux on machines of 64-bit words.
+    pub const LP64: Self = Self {
+        pointer: 8,
+        long: 8,
+        long_double: 16,
+    };
+    /// That of Linux on machines of 32-bit words.
+    pub const ILP32: Self = Self {
+        pointer: 4,
+        long: 4,
+        long_double: 8,
+    };
+
     #[must_use]
     pub fn of(isa: Isa, format: vlk_base::target::Format) -> Self {
         use vlk_base::target::Format;

@@ -88,7 +88,7 @@ impl Jump<'_> {
         }
         let address = self.wrap(self.fact(&read.address, false).singleton()?);
         let entry = self.image.fixed_table_entry(address)?;
-        Some((Expr::Const(entry), 64))
+        Some((Expr::number(entry), 64))
     }
 
     /// The values `expr` comes from that nothing assigns.
@@ -189,7 +189,7 @@ impl Jump<'_> {
             return Some(Indexed {
                 base: sum.constant,
                 scale: 1,
-                index: Expr::Const(0),
+                index: Expr::number(0),
             });
         };
         if sum
@@ -208,7 +208,7 @@ impl Jump<'_> {
         });
         let times = |term: &Expr, factor: u64| match factor / scale {
             1 => term.clone(),
-            times => Expr::bin(BinOp::Mul, term.clone(), Expr::Const(times)),
+            times => Expr::bin(BinOp::Mul, term.clone(), Expr::number(times)),
         };
         let index = rest
             .iter()
@@ -227,7 +227,7 @@ impl Jump<'_> {
         if factor == 0 {
             return;
         }
-        if let Expr::Bin { op, lhs, rhs } = expr {
+        if let Expr::Bin { op, lhs, rhs, .. } = expr {
             match (op, lhs.as_ref(), rhs.as_ref()) {
                 (BinOp::Add, lhs, rhs) => {
                     self.add(lhs, factor, sum);
@@ -237,13 +237,13 @@ impl Jump<'_> {
                     self.add(lhs, factor, sum);
                     return self.add(rhs, factor.wrapping_neg(), sum);
                 }
-                (BinOp::Mul, value, Expr::Const(times)) => {
+                (BinOp::Mul, value, Expr::Const(times, _)) => {
                     return self.add(value, factor.wrapping_mul(*times), sum);
                 }
-                (BinOp::Shl, value, Expr::Const(by)) if *by < 64 => {
+                (BinOp::Shl, value, Expr::Const(by, _)) if *by < 64 => {
                     return self.add(value, factor << by, sum);
                 }
-                (BinOp::And, value, Expr::Const(kept)) => {
+                (BinOp::And, value, Expr::Const(kept, _)) => {
                     // The bits of the value that reach the address.
                     let reaching = mask(self.bits() - factor.trailing_zeros());
                     let low = kept.wrapping_add(1).is_power_of_two();
@@ -254,12 +254,13 @@ impl Jump<'_> {
                         op: BinOp::Shl,
                         lhs: value,
                         rhs,
+                        ..
                     } = value
-                        && let Expr::Const(by) = rhs.as_ref()
+                        && let Expr::Const(by, _) = rhs.as_ref()
                         && *by < 64
                     {
                         let part =
-                            Expr::bin(BinOp::And, value.as_ref().clone(), Expr::Const(kept >> by));
+                            Expr::bin(BinOp::And, value.as_ref().clone(), Expr::number(kept >> by));
                         return self.add(&part, factor << by, sum);
                     }
                 }
@@ -269,13 +270,14 @@ impl Jump<'_> {
                         op: BinOp::Shl,
                         lhs: value,
                         rhs: up,
+                        ..
                     },
-                    Expr::Const(down),
-                ) if let Expr::Const(up) = up.as_ref()
+                    Expr::Const(down, _),
+                ) if let Expr::Const(up, _) = up.as_ref()
                     && down <= up
                     && *up < 64 =>
                 {
-                    let kept = Expr::Const(u64::MAX >> up);
+                    let kept = Expr::number(u64::MAX >> up);
                     let part = Expr::bin(BinOp::And, value.as_ref().clone(), kept);
                     return self.add(&part, factor << (up - down), sum);
                 }
@@ -283,7 +285,7 @@ impl Jump<'_> {
             }
         }
         match expr {
-            Expr::Const(value) => {
+            Expr::Const(value, _) => {
                 sum.constant = self.wrap(sum.constant.wrapping_add(value.wrapping_mul(factor)));
             }
             Expr::SignExtend { value, width }
@@ -350,14 +352,16 @@ impl Jump<'_> {
         let mut found = None;
         loop {
             let (inner, width) = match value {
-                Expr::Bin { op, lhs, rhs } => match (op, *rhs) {
-                    (BinOp::And, Expr::Const(kept)) if kept.wrapping_add(1).is_power_of_two() => {
+                Expr::Bin { op, lhs, rhs, .. } => match (op, *rhs) {
+                    (BinOp::And, Expr::Const(kept, _))
+                        if kept.wrapping_add(1).is_power_of_two() =>
+                    {
                         (*lhs, kept.count_ones())
                     }
-                    (BinOp::And, Expr::Const(kept)) if kept & mask(bits) == mask(bits) => {
+                    (BinOp::And, Expr::Const(kept, _)) if kept & mask(bits) == mask(bits) => {
                         (*lhs, bits)
                     }
-                    (BinOp::Add | BinOp::Sub, Expr::Const(by)) => {
+                    (BinOp::Add | BinOp::Sub, Expr::Const(by, _)) => {
                         offset = if op == BinOp::Add {
                             offset.wrapping_add(by)
                         } else {
@@ -393,7 +397,8 @@ fn part(term: &Expr) -> Option<(u16, u8)> {
             op: BinOp::And,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(_)) => match lhs.as_ref() {
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(..)) => match lhs.as_ref() {
             Expr::Reg { index, width } => Some((*index, *width)),
             _ => None,
         },

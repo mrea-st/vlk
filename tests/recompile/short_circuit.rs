@@ -10,33 +10,30 @@ fn argument_register(position: usize) -> Expr {
 
 pub(super) fn sc_load(address: u64) -> Expr {
     Expr::Load {
-        addr: Box::new(Expr::Const(address)),
+        addr: Box::new(Expr::number(address)),
         width: 8,
         signed: false,
     }
 }
 
 pub(super) fn sc_store(address: u64, value: Expr) -> Stmt {
-    Stmt::store(Expr::Const(address), value, 8)
+    Stmt::store(Expr::number(address), value, 8)
 }
 
 fn increment_counter() -> Stmt {
     sc_store(
         SC_COUNTER,
-        Expr::bin(BinOp::Add, sc_load(SC_COUNTER), Expr::Const(1)),
+        Expr::bin(BinOp::Add, sc_load(SC_COUNTER), Expr::number(1)),
     )
 }
 
 fn conditional_branch(test: &(Cond, Expr, Expr), invert: bool, target: u64) -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: if invert { test.0.invert() } else { test.0 },
-            lhs: test.1.clone(),
-            rhs: test.2.clone(),
-            target,
-        },
-    }
+    Stmt::brif(
+        if invert { test.0.invert() } else { test.0 },
+        test.1.clone(),
+        test.2.clone(),
+        target,
+    )
 }
 
 pub(super) fn sc_ir(name: &str, types: Vec<CType>, blocks: Vec<Block>) -> FunctionIr {
@@ -64,7 +61,7 @@ fn short_circuit_pair_candidate(
     or: bool,
     inputs: Vec<Vec<u64>>,
 ) -> Candidate {
-    prefix.push(sc_store(SC_COUNTER, Expr::Const(0)));
+    prefix.push(sc_store(SC_COUNTER, Expr::number(0)));
     prefix.push(conditional_branch(&first, !or, 0x30));
     let blocks = vec![
         Block {
@@ -78,7 +75,7 @@ fn short_circuit_pair_candidate(
         Block {
             start: 0x20,
             stmts: if or {
-                vec![Stmt::ret(Expr::Const(0))]
+                vec![Stmt::ret(Expr::number(0))]
             } else {
                 vec![increment_counter()]
             },
@@ -86,7 +83,7 @@ fn short_circuit_pair_candidate(
         Block {
             start: 0x30,
             stmts: vec![Stmt::ret(if or {
-                Expr::Const(7)
+                Expr::number(7)
             } else {
                 sc_load(SC_COUNTER)
             })],
@@ -137,8 +134,8 @@ fn assert_expected_outcomes(candidate: &Candidate, expected: &[(u64, u64)]) {
 
 #[test]
 fn printed_short_circuit_conditions_keep_order_and_effects() {
-    let nonzero = |position| (Cond::Ne, argument_register(position), Expr::Const(0));
-    let division = || Expr::bin(BinOp::DivU, Expr::Const(100), argument_register(0));
+    let nonzero = |position| (Cond::Ne, argument_register(position), Expr::number(0));
+    let division = || Expr::bin(BinOp::DivU, Expr::number(100), argument_register(0));
     let mut candidates = Vec::new();
     let truth_inputs: Vec<Vec<u64>> = [0, 1, 2, u64::MAX]
         .into_iter()
@@ -194,7 +191,7 @@ fn printed_short_circuit_conditions_keep_order_and_effects() {
                     Block {
                         start: 0,
                         stmts: vec![
-                            sc_store(SC_COUNTER, Expr::Const(0)),
+                            sc_store(SC_COUNTER, Expr::number(0)),
                             conditional_branch(
                                 &nonzero(0),
                                 false,
@@ -255,9 +252,9 @@ fn printed_short_circuit_conditions_keep_order_and_effects() {
             (
                 if or { Cond::Eq } else { Cond::Ne },
                 argument_register(0),
-                Expr::Const(0),
+                Expr::number(0),
             ),
-            (Cond::Hi, division(), Expr::Const(10)),
+            (Cond::Hi, division(), Expr::number(10)),
             or,
             divisors.into_iter().map(|value| vec![value]).collect(),
         );
@@ -283,8 +280,8 @@ fn printed_short_circuit_conditions_keep_order_and_effects() {
         "short_guarded_load",
         vec![CType::pointer_to(CType::U64), CType::U64],
         vec![
-            sc_store(SC_LEFT, Expr::Const(0x1234)),
-            sc_store(SC_RIGHT, Expr::Const(0)),
+            sc_store(SC_LEFT, Expr::number(0x1234)),
+            sc_store(SC_RIGHT, Expr::number(0)),
         ],
         nonzero(1),
         (
@@ -294,7 +291,7 @@ fn printed_short_circuit_conditions_keep_order_and_effects() {
                 width: 8,
                 signed: false,
             },
-            Expr::Const(0x1234),
+            Expr::number(0x1234),
         ),
         false,
         vec![
@@ -315,17 +312,17 @@ fn printed_short_circuit_conditions_keep_order_and_effects() {
                 Block {
                     start: 0,
                     stmts: vec![
-                        sc_store(SC_COUNTER, Expr::Const(0)),
-                        sc_store(SC_LEFT, Expr::Const(0)),
+                        sc_store(SC_COUNTER, Expr::number(0)),
+                        sc_store(SC_LEFT, Expr::number(0)),
                         conditional_branch(&nonzero(0), true, 0x30),
                     ],
                 },
                 Block {
                     start: 0x10,
                     stmts: vec![
-                        sc_store(SC_LEFT, Expr::Const(1)),
+                        sc_store(SC_LEFT, Expr::number(1)),
                         conditional_branch(
-                            &(Cond::Ne, sc_load(SC_LEFT), Expr::Const(0)),
+                            &(Cond::Ne, sc_load(SC_LEFT), Expr::number(0)),
                             true,
                             0x30,
                         ),
@@ -354,7 +351,7 @@ fn printed_short_circuit_conditions_keep_order_and_effects() {
                 Block {
                     start: 0,
                     stmts: vec![
-                        sc_store(SC_COUNTER, Expr::Const(0)),
+                        sc_store(SC_COUNTER, Expr::number(0)),
                         conditional_branch(&nonzero(0), true, 0x20),
                     ],
                 },
@@ -421,7 +418,7 @@ fn printed_short_circuit_conditions_keep_order_and_effects() {
             sc_store(SC_LEFT, argument_register(0)),
             sc_store(SC_RIGHT, argument_register(1)),
         ],
-        (Cond::Eq, less(), Expr::Const(0)),
+        (Cond::Eq, less(), Expr::number(0)),
         nonzero(2),
         false,
         inputs,
@@ -441,11 +438,11 @@ fn printed_short_circuit_conditions_keep_order_and_effects() {
             sc_store(SC_LEFT, argument_register(0)),
             sc_store(SC_RIGHT, argument_register(1)),
         ],
-        (Cond::Eq, less(), Expr::Const(0)),
+        (Cond::Eq, less(), Expr::number(0)),
         (
             Cond::Hi,
-            Expr::bin(BinOp::DivU, Expr::Const(100), argument_register(2)),
-            Expr::Const(10),
+            Expr::bin(BinOp::DivU, Expr::number(100), argument_register(2)),
+            Expr::number(10),
         ),
         true,
         inputs,

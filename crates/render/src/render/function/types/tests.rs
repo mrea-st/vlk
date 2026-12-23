@@ -25,7 +25,10 @@ fn passed_on(outputs: Vec<CallOutput>, value: Expr) -> FunctionIr {
             call,
             Stmt {
                 at: Some(4),
-                kind: StmtKind::Ret { value },
+                kind: StmtKind::Ret {
+                    released: None,
+                    value,
+                },
             },
         ],
     )
@@ -44,25 +47,22 @@ fn a_register_a_call_may_change_holds_its_parameter_until_it_is_read_again() {
             width: 64,
         },
     };
-    assert!(!replaced(Vec::new(), Expr::Const(0)));
+    assert!(!replaced(Vec::new(), Expr::number(0)));
     assert!(replaced(Vec::new(), Expr::reg(PASSED, 64)));
-    assert!(replaced(vec![output], Expr::Const(0)));
+    assert!(replaced(vec![output], Expr::number(0)));
 }
 
 #[test]
 fn a_call_in_a_loop_replaces_a_parameter_the_next_turn_passes_again() {
-    let mut ir = passed_on(Vec::new(), Expr::Const(0));
+    let mut ir = passed_on(Vec::new(), Expr::number(0));
     let entry = ir.blocks[0].start;
     let after = ir.blocks[0].stmts.split_off(1);
-    ir.blocks[0].stmts.push(Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: vlk_ir::ir::Cond::Ne,
-            lhs: Expr::reg(0, 64),
-            rhs: Expr::Const(0),
-            target: entry,
-        },
-    });
+    ir.blocks[0].stmts.push(Stmt::brif(
+        vlk_ir::ir::Cond::Ne,
+        Expr::reg(0, 64),
+        Expr::number(0),
+        entry,
+    ));
     ir.blocks.push(vlk_ir::ir::Block {
         start: entry + 0x10,
         stmts: after,

@@ -6,11 +6,7 @@ use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 fn result_groups_keep_every_value_when_their_children_fold() {
     use vlk_ir::ir::{BinOp, Expr, FunctionIr, Operation, Stmt, StmtKind};
     for count in 1..=4 {
-        let sum = |last| Expr::Bin {
-            op: BinOp::Add,
-            lhs: Box::new(Expr::Const(last)),
-            rhs: Box::new(Expr::Const(4)),
-        };
+        let sum = |last| Expr::unfolded(BinOp::Add, Expr::number(last), Expr::number(4));
         let mut ir = FunctionIr::single_block(
             vlk_base::target::Isa::X86_64,
             vec![Stmt::ret(Expr::apply(
@@ -23,7 +19,7 @@ fn result_groups_keep_every_value_when_their_children_fold() {
             matches!(
                 &ir.blocks[0].stmts[0].kind,
                 StmtKind::Ret { value: Expr::Apply { op: Operation::Results, args }, .. }
-                    if *args == (0..count).map(|last| Expr::Const(last + 4)).collect::<Vec<_>>()
+                    if *args == (0..count).map(|last| Expr::number(last + 4)).collect::<Vec<_>>()
             ),
             "{}",
             ir.render()
@@ -40,7 +36,7 @@ fn stores_discard_preserved_register_bits_outside_the_access() {
                 let preserved = Expr::bin(
                     BinOp::And,
                     Expr::reg(3, 64),
-                    Expr::Const(!low | u64::from(overlap)),
+                    Expr::number(!low | u64::from(overlap)),
                 );
                 let incoming = Expr::reg(7, 64);
                 let value = if reversed {
@@ -51,9 +47,9 @@ fn stores_discard_preserved_register_bits_outside_the_access() {
                 let original = FunctionIr::single_block(
                     Isa::X86_64,
                     vec![
-                        Stmt::store(Expr::Const(0x1000), value, width),
+                        Stmt::store(Expr::number(0x1000), value, width),
                         Stmt::ret(Expr::Load {
-                            addr: Box::new(Expr::Const(0x1000)),
+                            addr: Box::new(Expr::number(0x1000)),
                             width,
                             signed: false,
                         }),
@@ -101,18 +97,18 @@ fn a_store_does_not_discard_a_real_wide_load_of_preserved_bits() {
         vec![Stmt {
             at: None,
             kind: StmtKind::Store {
-                addr: Expr::Const(0x1000),
+                addr: Expr::number(0x1000),
                 width: 1,
                 value: Expr::bin(
                     BinOp::Or,
                     Expr::bin(
                         BinOp::And,
                         Expr::Load {
-                            addr: Box::new(Expr::Const(0x2000)),
+                            addr: Box::new(Expr::number(0x2000)),
                             width: 8,
                             signed: false,
                         },
-                        Expr::Const(!0xff),
+                        Expr::number(!0xff),
                     ),
                     Expr::reg(7, 64),
                 ),
@@ -142,13 +138,13 @@ fn a_store_does_not_discard_a_real_wide_load_of_preserved_bits() {
 
 #[test]
 fn a_store_of_the_lower_word_drops_the_one_joined_above_it() {
-    let low = Expr::bin(BinOp::And, Expr::reg(3, 64), Expr::Const(0xffff_ffff));
+    let low = Expr::bin(BinOp::And, Expr::reg(3, 64), Expr::number(0xffff_ffff));
     let stored = |shift, width| {
-        let high = Expr::bin(BinOp::Shl, Expr::reg(7, 64), Expr::Const(shift));
+        let high = Expr::bin(BinOp::Shl, Expr::reg(7, 64), Expr::number(shift));
         let mut ir = FunctionIr::single_block(
             Isa::Arm32,
             vec![Stmt::store(
-                Expr::Const(0x1000),
+                Expr::number(0x1000),
                 Expr::bin(BinOp::Or, low.clone(), high),
                 width,
             )],
@@ -167,17 +163,17 @@ fn a_store_of_the_lower_word_drops_the_one_joined_above_it() {
 #[test]
 fn a_mask_drops_the_bits_a_partial_write_kept() {
     // ((rcx & ~0xff) | v) & 0xff is v & 0xff.
-    let value = Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::Const(0xff));
+    let value = Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::number(0xff));
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![Stmt::ret(Expr::bin(
             BinOp::And,
             Expr::bin(
                 BinOp::Or,
-                Expr::bin(BinOp::And, Expr::reg(1, 64), Expr::Const(!0xff)),
+                Expr::bin(BinOp::And, Expr::reg(1, 64), Expr::number(!0xff)),
                 value,
             ),
-            Expr::Const(0xff),
+            Expr::number(0xff),
         ))],
     );
 
@@ -200,8 +196,8 @@ fn folds_an_offset_from_a_subtracted_base() {
         Isa::AArch64,
         vec![Stmt::ret(Expr::bin(
             BinOp::Add,
-            Expr::bin(BinOp::Sub, Expr::reg(31, 64), Expr::Const(0x20)),
-            Expr::Const(8),
+            Expr::bin(BinOp::Sub, Expr::reg(31, 64), Expr::number(0x20)),
+            Expr::number(8),
         ))],
     );
 
@@ -213,7 +209,7 @@ fn folds_an_offset_from_a_subtracted_base() {
     let expected = Expr::bin(
         BinOp::Add,
         Expr::reg(31, 64),
-        Expr::Const(0x18u64.wrapping_neg()),
+        Expr::number(0x18u64.wrapping_neg()),
     );
     assert_eq!(*value, expected, "{}", ir.render());
 }
@@ -226,7 +222,7 @@ fn subtracting_a_negative_constant_adds_its_magnitude() {
         vec![Stmt::ret(Expr::bin(
             BinOp::Sub,
             Expr::reg(7, 64),
-            Expr::Const(0x80u64.wrapping_neg()),
+            Expr::number(0x80u64.wrapping_neg()),
         ))],
     );
 
@@ -235,7 +231,7 @@ fn subtracting_a_negative_constant_adds_its_magnitude() {
     let StmtKind::Ret { value, .. } = &ir.blocks[0].stmts[0].kind else {
         panic!("the return stays");
     };
-    let expected = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(0x80));
+    let expected = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(0x80));
     assert_eq!(*value, expected, "{}", ir.render());
 }
 
@@ -249,7 +245,7 @@ fn a_narrow_read_of_a_constant_keeps_its_low_bits() {
                     index: 8,
                     width: 64,
                 },
-                Expr::Const(0x1_0000_0001),
+                Expr::number(0x1_0000_0001),
             ),
             Stmt::ret(Expr::reg(8, 32)),
         ],
@@ -261,7 +257,7 @@ fn a_narrow_read_of_a_constant_keeps_its_low_bits() {
         matches!(
             &ir.blocks[0].stmts[1].kind,
             StmtKind::Ret {
-                value: Expr::Const(1),
+                value: Expr::Const(1, _),
                 ..
             }
         ),
@@ -279,13 +275,13 @@ fn folds_constant_register_uses() {
     let mut ir = FunctionIr::single_block(
         Isa::AArch64,
         vec![
-            Stmt::assign(x10, Expr::Const(0x5556)),
+            Stmt::assign(x10, Expr::number(0x5556)),
             Stmt::assign(
                 x10,
                 Expr::bin(
                     BinOp::Or,
-                    Expr::bin(BinOp::And, Expr::reg(10, 64), Expr::Const(0xffff_ffff)),
-                    Expr::Const(0x5555_0000),
+                    Expr::bin(BinOp::And, Expr::reg(10, 64), Expr::number(0xffff_ffff)),
+                    Expr::number(0x5555_0000),
                 ),
             ),
             Stmt::ret(Expr::reg(10, 64)),
@@ -303,7 +299,7 @@ fn word_load_from(base: u16, offset: u64) -> Expr {
         addr: Box::new(Expr::bin(
             BinOp::Add,
             Expr::reg(base, 64),
-            Expr::Const(offset),
+            Expr::number(offset),
         )),
         width: 4,
         signed: false,
@@ -311,7 +307,11 @@ fn word_load_from(base: u16, offset: u64) -> Expr {
 }
 
 fn joined_words(low: Expr, high: Expr) -> Expr {
-    Expr::bin(BinOp::Or, low, Expr::bin(BinOp::Shl, high, Expr::Const(32)))
+    Expr::bin(
+        BinOp::Or,
+        low,
+        Expr::bin(BinOp::Shl, high, Expr::number(32)),
+    )
 }
 
 /// A big-endian target holds the high word first; there only words on the
@@ -338,7 +338,7 @@ fn loads_of_adjacent_words_become_one_load_in_the_target_byte_order() {
         super::join_words(&mut ir);
         let expected = if joined {
             Expr::Load {
-                addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::Const(8))),
+                addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(8))),
                 width: 8,
                 signed: false,
             }
@@ -361,7 +361,7 @@ fn the_words_of_a_result_returned_in_memory_join_on_a_big_endian_target() {
     let assign = |index, value| Stmt::assign(RegRef { index, width: 64 }, value);
     let store = |base, offset, value| {
         Stmt::store(
-            Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::Const(offset)),
+            Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(offset)),
             value,
             4,
         )
@@ -374,7 +374,7 @@ fn the_words_of_a_result_returned_in_memory_join_on_a_big_endian_target() {
             store(
                 base,
                 8,
-                Expr::bin(BinOp::Shr, whole.clone(), Expr::Const(32)),
+                Expr::bin(BinOp::Shr, whole.clone(), Expr::number(32)),
             ),
             store(base, 12, whole),
         ];
@@ -410,14 +410,14 @@ fn the_words_of_a_result_returned_in_memory_join_on_a_big_endian_target() {
 
 #[test]
 fn adjacent_stores_of_the_words_of_one_value_become_one_store() {
-    let address = |offset| Expr::bin(BinOp::Add, Expr::reg(13, 64), Expr::Const(offset));
+    let address = |offset| Expr::bin(BinOp::Add, Expr::reg(13, 64), Expr::number(offset));
     let store = |offset, value| Stmt::store(address(offset), value, 4);
     let high = Stmt::assign(
         RegRef {
             index: 1,
             width: 32,
         },
-        Expr::bin(BinOp::Shr, Expr::reg(4, 64), Expr::Const(32)),
+        Expr::bin(BinOp::Shr, Expr::reg(4, 64), Expr::number(32)),
     );
     for (stores, big_endian, joined) in [
         (
@@ -451,14 +451,14 @@ fn adjacent_stores_of_the_words_of_one_value_become_one_store() {
             true,
         ),
         (
-            vec![store(8, Expr::Const(0)), store(12, Expr::Const(0))],
+            vec![store(8, Expr::number(0)), store(12, Expr::number(0))],
             false,
             false,
         ),
     ] {
         let mut ir = FunctionIr::single_block(
             Isa::Arm32,
-            [vec![high.clone()], stores, vec![Stmt::ret(Expr::Const(0))]].concat(),
+            [vec![high.clone()], stores, vec![Stmt::ret(Expr::number(0))]].concat(),
         );
         ir.big_endian = big_endian;
         super::join_words(&mut ir);
@@ -482,18 +482,12 @@ fn adjacent_stores_of_the_words_of_one_value_become_one_store() {
 
 #[test]
 fn a_word_of_a_register_holding_two_joined_words_reads_as_that_word() {
-    let word = |index| {
-        Expr::bin(
-            BinOp::And,
-            Expr::reg(index, 64),
-            Expr::constant(0xffff_ffff),
-        )
-    };
+    let word = |index| Expr::bin(BinOp::And, Expr::reg(index, 64), Expr::number(0xffff_ffff));
     let joined = |low: Expr, high: Expr| {
         Expr::bin(
             BinOp::Or,
             low,
-            Expr::bin(BinOp::Shl, high, Expr::constant(32)),
+            Expr::bin(BinOp::Shl, high, Expr::number(32)),
         )
     };
     let assign = |index, value| Stmt::assign(RegRef { index, width: 64 }, value);
@@ -501,10 +495,10 @@ fn a_word_of_a_register_holding_two_joined_words_reads_as_that_word() {
         BinOp::Add,
         Expr::bin(
             BinOp::Mul,
-            Expr::bin(BinOp::And, Expr::reg(64, 64), Expr::constant(0xffff_ffff)),
+            Expr::bin(BinOp::And, Expr::reg(64, 64), Expr::number(0xffff_ffff)),
             Expr::reg(64, 32),
         ),
-        Expr::bin(BinOp::Shr, Expr::reg(64, 64), Expr::constant(32)),
+        Expr::bin(BinOp::Shr, Expr::reg(64, 64), Expr::number(32)),
     );
     let ret = |value| Stmt::ret(value);
     let cases = [
@@ -521,7 +515,7 @@ fn a_word_of_a_register_holding_two_joined_words_reads_as_that_word() {
         (
             vec![
                 assign(64, joined(word(1), Expr::reg(2, 64))),
-                ret(Expr::bin(BinOp::Shr, Expr::reg(64, 64), Expr::constant(32))),
+                ret(Expr::bin(BinOp::Shr, Expr::reg(64, 64), Expr::number(32))),
             ],
             Some(word(2)),
         ),
@@ -531,11 +525,11 @@ fn a_word_of_a_register_holding_two_joined_words_reads_as_that_word() {
             vec![
                 assign(
                     64,
-                    Expr::bin(BinOp::Or, Expr::constant(0x4000_0000_0000_0000), word(1)),
+                    Expr::bin(BinOp::Or, Expr::number(0x4000_0000_0000_0000), word(1)),
                 ),
-                ret(Expr::bin(BinOp::Shr, Expr::reg(64, 64), Expr::constant(32))),
+                ret(Expr::bin(BinOp::Shr, Expr::reg(64, 64), Expr::number(32))),
             ],
-            Some(Expr::constant(0x4000_0000)),
+            Some(Expr::number(0x4000_0000)),
         ),
         (
             vec![
@@ -545,8 +539,8 @@ fn a_word_of_a_register_holding_two_joined_words_reads_as_that_word() {
                         BinOp::Or,
                         Expr::bin(
                             BinOp::And,
-                            Expr::bin(BinOp::Shl, word(2), Expr::constant(32)),
-                            Expr::constant(0xffff_ffff_0000_0000),
+                            Expr::bin(BinOp::Shl, word(2), Expr::number(32)),
+                            Expr::number(0xffff_ffff_0000_0000),
                         ),
                         Expr::Load {
                             addr: Box::new(Expr::reg(13, 64)),
@@ -555,7 +549,7 @@ fn a_word_of_a_register_holding_two_joined_words_reads_as_that_word() {
                         },
                     ),
                 ),
-                assign(3, Expr::constant(1)),
+                assign(3, Expr::number(1)),
                 ret(reads.clone()),
             ],
             Some(Expr::bin(
@@ -590,7 +584,7 @@ fn a_word_of_a_register_holding_two_joined_words_reads_as_that_word() {
                         word(2),
                     ),
                 ),
-                Stmt::store(Expr::reg(13, 64), Expr::constant(0), 4),
+                Stmt::store(Expr::reg(13, 64), Expr::number(0), 4),
                 ret(reads.clone()),
             ],
             None,
@@ -607,7 +601,7 @@ fn a_word_of_a_register_holding_two_joined_words_reads_as_that_word() {
         (
             vec![
                 assign(64, joined(word(1), word(2))),
-                assign(1, Expr::constant(5)),
+                assign(1, Expr::number(5)),
                 ret(reads),
             ],
             None,
@@ -644,25 +638,21 @@ fn a_word_of_a_register_holding_two_joined_words_reads_as_that_word() {
 fn comparisons_of_shifted_values_with_zero_test_the_bits_before_the_shift() {
     use super::shifted_bits_test;
     use vlk_ir::ir::Cond;
-    use vlk_ir::ir::semantics::{mask, operand_width};
+    use vlk_ir::ir::semantics::mask;
     use vlk_smt::smt::{self, Proofs};
     let available = Proofs::available();
     let mut proofs = Proofs::default();
     let mut rewritten = 0;
     for bits in [8u8, 16, 32, 64] {
-        let viewed = Expr::Bin {
-            op: BinOp::And,
-            lhs: Box::new(Expr::reg(0, 64)),
-            rhs: Box::new(Expr::constant(mask(u32::from(bits)))),
-        };
+        let viewed = Expr::unfolded(
+            BinOp::And,
+            Expr::reg(0, 64),
+            Expr::number(mask(u32::from(bits))),
+        );
         for value in [Expr::reg(0, bits), Expr::reg(0, 64), viewed] {
             for op in [BinOp::Shl, BinOp::Shr] {
                 for count in [1, 3, u64::from(bits) - 1, u64::from(bits), 63] {
-                    let shifted = Expr::Bin {
-                        op,
-                        lhs: Box::new(value.clone()),
-                        rhs: Box::new(Expr::constant(count)),
-                    };
+                    let shifted = Expr::unfolded(op, value.clone(), Expr::number(count));
                     let masks = [
                         None,
                         Some(mask(u32::from(bits))),
@@ -673,15 +663,18 @@ fn comparisons_of_shifted_values_with_zero_test_the_bits_before_the_shift() {
                     for kept in masks {
                         let lhs = match kept {
                             None => shifted.clone(),
-                            Some(kept) => Expr::Bin {
-                                op: BinOp::And,
-                                lhs: Box::new(shifted.clone()),
-                                rhs: Box::new(Expr::constant(kept)),
-                            },
+                            Some(kept) => {
+                                Expr::unfolded(BinOp::And, shifted.clone(), Expr::number(kept))
+                            }
                         };
-                        let zero = Expr::constant(0);
-                        for cond in [Cond::Lt, Cond::Ge, Cond::Eq, Cond::Ne, Cond::Gt] {
-                            let Some((tested, masked)) = shifted_bits_test(cond, &lhs, &zero)
+                        let zero = Expr::number(0);
+                        let conditions = [Cond::Lt, Cond::Ge, Cond::Eq, Cond::Ne, Cond::Gt];
+                        for (cond, width) in conditions
+                            .into_iter()
+                            .flat_map(|cond| [32, 64].map(|width| (cond, width)))
+                        {
+                            let Some((tested, at, masked)) =
+                                shifted_bits_test(cond, width, &lhs, &zero)
                             else {
                                 continue;
                             };
@@ -696,19 +689,19 @@ fn comparisons_of_shifted_values_with_zero_test_the_bits_before_the_shift() {
                                 continue;
                             }
                             let name = format!(
-                                "shifted bits/{bits}/{value:?}/{op:?}/{count}/{kept:?}/{cond:?}"
+                                "shifted bits/{bits}/{value:?}/{op:?}/{count}/{kept:?}/{cond:?}/{width}"
                             );
                             let before = smt::condition(
                                 cond,
                                 &smt::term(&lhs),
                                 &smt::term(&zero),
-                                operand_width(&lhs, &zero),
+                                u32::from(width),
                             );
                             let after = smt::condition(
                                 tested,
                                 &smt::term(&masked),
                                 &smt::term(&zero),
-                                operand_width(&masked, &zero),
+                                u32::from(at),
                             );
                             proofs.predicate(name.clone(), &before, &after);
                             proofs.counterexample(
@@ -718,7 +711,7 @@ fn comparisons_of_shifted_values_with_zero_test_the_bits_before_the_shift() {
                                     tested.invert(),
                                     &smt::term(&masked),
                                     &smt::term(&zero),
-                                    operand_width(&masked, &zero),
+                                    u32::from(at),
                                 ),
                             );
                         }
@@ -741,26 +734,14 @@ fn a_branch_on_the_sign_of_a_left_shift_tests_one_bit() {
         (Cond::Eq, Cond::Eq, 0x1ff),
         (Cond::Ne, Cond::Ne, 0x1ff),
     ] {
-        let shifted = Expr::Bin {
-            op: BinOp::And,
-            lhs: Box::new(Expr::Bin {
-                op: BinOp::Shl,
-                lhs: Box::new(Expr::reg(1, 64)),
-                rhs: Box::new(Expr::constant(23)),
-            }),
-            rhs: Box::new(Expr::constant(0xffff_ffff)),
-        };
+        let shifted = Expr::unfolded(
+            BinOp::And,
+            Expr::unfolded(BinOp::Shl, Expr::reg(1, 64), Expr::number(23)),
+            Expr::number(0xffff_ffff),
+        );
         let mut ir = FunctionIr::single_block(
             Isa::Arm32,
-            vec![Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond,
-                    lhs: shifted,
-                    rhs: Expr::constant(0),
-                    target: 0x100,
-                },
-            }],
+            vec![Stmt::brif(cond, shifted, Expr::number(0), 0x100)],
         );
         simplify(&mut ir);
         let StmtKind::Brif { cond, lhs, rhs, .. } = &ir.blocks[0].stmts[0].kind else {
@@ -769,32 +750,28 @@ fn a_branch_on_the_sign_of_a_left_shift_tests_one_bit() {
         assert_eq!(*cond, tested, "{}", ir.render());
         assert_eq!(
             *lhs,
-            Expr::bin(BinOp::And, Expr::reg(1, 32), Expr::constant(bit)),
+            Expr::bin(BinOp::And, Expr::reg(1, 32), Expr::number(bit)),
             "{}",
             ir.render()
         );
-        assert_eq!(*rhs, Expr::constant(0));
+        assert_eq!(*rhs, Expr::number(0));
     }
 }
 
 #[test]
 fn a_select_on_a_shifted_bit_tests_it_in_place() {
     // `(x >> 9 & 1) != 0 ? 3 : 5` tests bit 9 of x.
-    let select = Expr::Select {
-        cond: vlk_ir::ir::Cond::Ne,
-        lhs: Box::new(Expr::Bin {
-            op: BinOp::And,
-            lhs: Box::new(Expr::Bin {
-                op: BinOp::Shr,
-                lhs: Box::new(Expr::reg(0, 32)),
-                rhs: Box::new(Expr::constant(9)),
-            }),
-            rhs: Box::new(Expr::constant(1)),
-        }),
-        rhs: Box::new(Expr::constant(0)),
-        then: Box::new(Expr::constant(3)),
-        els: Box::new(Expr::constant(5)),
-    };
+    let select = Expr::choice(
+        vlk_ir::ir::Cond::Ne,
+        Expr::unfolded(
+            BinOp::And,
+            Expr::unfolded(BinOp::Shr, Expr::reg(0, 32), Expr::number(9)),
+            Expr::number(1),
+        ),
+        Expr::number(0),
+        Expr::number(3),
+        Expr::number(5),
+    );
     let mut ir = FunctionIr::single_block(Isa::Arm32, vec![Stmt::ret(select)]);
     let before = ir.clone();
     simplify(&mut ir);
@@ -807,7 +784,7 @@ fn a_select_on_a_shifted_bit_tests_it_in_place() {
     };
     assert_eq!(
         **lhs,
-        Expr::bin(BinOp::And, Expr::reg(0, 32), Expr::constant(0x200)),
+        Expr::bin(BinOp::And, Expr::reg(0, 32), Expr::number(0x200)),
         "{}",
         ir.render()
     );
@@ -822,21 +799,13 @@ fn a_select_on_a_shifted_bit_tests_it_in_place() {
 fn a_byte_written_into_an_undefined_register_keeps_its_value() {
     use vlk_ir::ir::Operation;
     let undefined = || Expr::apply(Operation::Undefined, Vec::new());
-    let mask = |value: Expr, mask: u64| Expr::Bin {
-        op: BinOp::And,
-        lhs: Box::new(value),
-        rhs: Box::new(Expr::Const(mask)),
-    };
+    let mask = |value: Expr, mask: u64| Expr::unfolded(BinOp::And, value, Expr::number(mask));
     // A byte write into a register a call left undefined: the byte is known.
-    let written = Expr::Bin {
-        op: BinOp::Or,
-        lhs: Box::new(mask(undefined(), !0xff)),
-        rhs: Box::new(Expr::Const(0)),
-    };
+    let written = Expr::unfolded(BinOp::Or, mask(undefined(), !0xff), Expr::number(0));
     let read = mask(written, 0xff);
-    assert_eq!(super::algebraic(super::algebraic(read)), Expr::Const(0));
-    assert_eq!(super::algebraic(mask(undefined(), !0xff)), Expr::Const(0));
-    assert_eq!(super::algebraic(mask(undefined(), 0xff00)), Expr::Const(0));
+    assert_eq!(super::algebraic(super::algebraic(read)), Expr::number(0));
+    assert_eq!(super::algebraic(mask(undefined(), !0xff)), Expr::number(0));
+    assert_eq!(super::algebraic(mask(undefined(), 0xff00)), Expr::number(0));
     // Masked to its low bits it stays undefined.
     for low in [0xff, 0xffff_ffff, u64::MAX] {
         assert_eq!(super::algebraic(mask(undefined(), low)), undefined());
@@ -846,7 +815,7 @@ fn a_byte_written_into_an_undefined_register_keeps_its_value() {
 #[test]
 fn a_store_of_what_its_stack_bytes_hold_goes() {
     let sp = vlk_arch::arch::stack_pointer(Isa::Arm32);
-    let at = |offset| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset));
+    let at = |offset| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset));
     let load = |addr: Expr, width| Expr::Load {
         addr: Box::new(addr),
         width,
@@ -873,8 +842,8 @@ fn a_store_of_what_its_stack_bytes_hold_goes() {
 fn a_double_made_of_an_integer_word_is_the_integer_converted() {
     use vlk_ir::ir::Operation;
     use vlk_types::types::Precision;
-    let flipped = |value: Expr| Expr::bin(BinOp::Xor, value, Expr::Const(0x8000_0000));
-    let low = |value: Expr| Expr::bin(BinOp::And, value, Expr::Const(0xffff_ffff));
+    let flipped = |value: Expr| Expr::bin(BinOp::Xor, value, Expr::number(0x8000_0000));
+    let low = |value: Expr| Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff));
     let x = Expr::reg(3, 32);
     let wide = Expr::reg(4, 64);
     let (two_52, signed_bias) = (0x4330_0000_0000_0000, 0x4330_0000_8000_0000);
@@ -908,7 +877,7 @@ fn a_double_made_of_an_integer_word_is_the_integer_converted() {
             Isa::PowerPc,
             vec![Stmt::ret(Expr::apply(
                 Operation::FloatSub(Precision::Double),
-                vec![joined_words(word, Expr::Const(high)), Expr::Const(bias)],
+                vec![joined_words(word, Expr::number(high)), Expr::number(bias)],
             ))],
         );
         let before = ir.clone();
@@ -959,18 +928,14 @@ fn a_double_made_of_an_integer_word_is_the_integer_converted() {
 #[test]
 fn flips_by_constants_are_one_flip() {
     let x = Expr::reg(3, 64);
-    let flip = |value: Expr, bits: u64| Expr::Bin {
-        op: BinOp::Xor,
-        lhs: Box::new(value),
-        rhs: Box::new(Expr::Const(bits)),
-    };
+    let flip = |value: Expr, bits: u64| Expr::unfolded(BinOp::Xor, value, Expr::number(bits));
     for (value, expected) in [
         (flip(flip(x.clone(), 0x8000_0000), 0x8000_0000), x.clone()),
         (flip(flip(x.clone(), 0xff), 0x0f), flip(x.clone(), 0xf0)),
         (flip(flip(flip(x.clone(), 1), 2), 3), x.clone()),
         (
-            flip(Expr::bin(BinOp::Add, x.clone(), Expr::Const(1)), 1),
-            flip(Expr::bin(BinOp::Add, x, Expr::Const(1)), 1),
+            flip(Expr::bin(BinOp::Add, x.clone(), Expr::number(1)), 1),
+            flip(Expr::bin(BinOp::Add, x, Expr::number(1)), 1),
         ),
     ] {
         let mut ir = FunctionIr::single_block(Isa::PowerPc, vec![Stmt::ret(value)]);
@@ -984,9 +949,9 @@ fn flips_by_constants_are_one_flip() {
 
 #[test]
 fn sums_of_multiples_of_one_term_are_its_multiple() {
-    let word = |expr| Expr::bin(BinOp::And, expr, Expr::constant(0xffff_ffff));
-    let shl = |expr, by| Expr::bin(BinOp::Shl, expr, Expr::constant(by));
-    let times = |expr, by| Expr::bin(BinOp::Mul, expr, Expr::constant(by));
+    let word = |expr| Expr::bin(BinOp::And, expr, Expr::number(0xffff_ffff));
+    let shl = |expr, by| Expr::bin(BinOp::Shl, expr, Expr::number(by));
+    let times = |expr, by| Expr::bin(BinOp::Mul, expr, Expr::number(by));
     let add = |a, b| Expr::bin(BinOp::Add, a, b);
     let sub = |a, b| Expr::bin(BinOp::Sub, a, b);
     let load = |width| Expr::Load {
@@ -1052,13 +1017,13 @@ fn sums_of_multiples_of_one_term_are_its_multiple() {
 #[test]
 fn a_remainder_is_taken_only_of_the_value_that_was_divided() {
     use super::{WORD, algebraic};
-    let mask = |expr| Expr::bin(BinOp::And, expr, Expr::Const(WORD));
+    let mask = |expr| Expr::bin(BinOp::And, expr, Expr::number(WORD));
     let less = |from: &Expr, divided: &Expr| {
-        let quotient = Expr::bin(BinOp::DivU, divided.clone(), Expr::Const(10));
+        let quotient = Expr::bin(BinOp::DivU, divided.clone(), Expr::number(10));
         Expr::bin(
             BinOp::Sub,
             from.clone(),
-            Expr::bin(BinOp::Mul, quotient, Expr::Const(10)),
+            Expr::bin(BinOp::Mul, quotient, Expr::number(10)),
         )
     };
     let (whole, half) = (Expr::reg(1, 64), Expr::reg(1, 32));
@@ -1081,7 +1046,7 @@ fn a_remainder_is_taken_only_of_the_value_that_was_divided() {
         (mask(whole), half),
     ] {
         let taken = algebraic(less(&from, &divided));
-        assert_eq!(taken, Expr::bin(BinOp::ModU, divided, Expr::Const(10)));
+        assert_eq!(taken, Expr::bin(BinOp::ModU, divided, Expr::number(10)));
     }
 }
 
@@ -1094,10 +1059,10 @@ fn a_jump_to_a_constant_block_is_a_branch_on_every_target() {
         Isa::Mips32,
         Isa::PowerPc,
     ] {
-        let mut ir = FunctionIr::single_block(isa, vec![Stmt::jump(Expr::Const(0x1000))]);
+        let mut ir = FunctionIr::single_block(isa, vec![Stmt::jump(Expr::number(0x1000))]);
         ir.blocks.push(vlk_ir::ir::Block {
             start: 0x1000,
-            stmts: vec![Stmt::ret(Expr::Const(0))],
+            stmts: vec![Stmt::ret(Expr::number(0))],
         });
         simplify(&mut ir);
         assert!(
@@ -1207,11 +1172,11 @@ fn a_power_of_two_shifted_back_out_is_one_shift() {
     let shifted = |value: Expr, factor: u64, amount: u64| {
         super::algebraic(Expr::bin(
             BinOp::Shr,
-            Expr::bin(BinOp::Mul, value, Expr::Const(factor)),
-            Expr::Const(amount),
+            Expr::bin(BinOp::Mul, value, Expr::number(factor)),
+            Expr::number(amount),
         ))
     };
-    let by = |value: Expr, amount: u64| Expr::bin(BinOp::Shr, value, Expr::Const(amount));
+    let by = |value: Expr, amount: u64| Expr::bin(BinOp::Shr, value, Expr::number(amount));
     let word = Expr::reg(0, 32);
     assert_eq!(shifted(word.clone(), 1 << 31, 32), by(word.clone(), 1));
     assert_eq!(shifted(word.clone(), 1 << 32, 32), word);
@@ -1221,14 +1186,14 @@ fn a_power_of_two_shifted_back_out_is_one_shift() {
         (word.clone(), 1 << 33, 40),
         (word, 8, 2),
     ] {
-        let product = Expr::bin(BinOp::Mul, value.clone(), Expr::Const(factor));
+        let product = Expr::bin(BinOp::Mul, value.clone(), Expr::number(factor));
         assert_eq!(shifted(value, factor, amount), by(product, amount));
     }
 }
 
 #[test]
 fn an_address_in_the_frame_of_a_32_bit_target_needs_no_mask() {
-    let bin = |op, value, by| Expr::bin(op, value, Expr::Const(by));
+    let bin = |op, value, by| Expr::bin(op, value, Expr::number(by));
     let word = |value| bin(BinOp::And, value, 0xffff_ffff);
     let load = |addr| Expr::Load {
         addr: Box::new(addr),
@@ -1289,10 +1254,19 @@ fn an_address_in_the_frame_of_a_32_bit_target_needs_no_mask() {
 #[test]
 fn the_distance_between_two_places_counted_from_one_is_a_number() {
     let at =
-        |base: u16, by: i64| Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::Const(by as u64));
+        |base: u16, by: i64| Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(by as u64));
     let distance = |from, to| super::algebraic(Expr::bin(BinOp::Sub, from, to));
-    assert_eq!(distance(at(4, -17), at(4, -20)), Expr::Const(3));
-    assert_eq!(distance(Expr::reg(4, 64), at(4, -20)), Expr::Const(20));
+    assert_eq!(distance(at(4, -17), at(4, -20)), Expr::number(3));
+    assert_eq!(distance(Expr::reg(4, 64), at(4, -20)), Expr::number(20));
+    let halved = |from: i64| {
+        let narrow = |by: i64| Expr::bin(BinOp::Add, Expr::reg(4, 32), Expr::number(by as u64));
+        let apart = Expr::bin(BinOp::Sub, narrow(from), narrow(8));
+        let mut value = Expr::bin(BinOp::Sar, apart, Expr::number(1));
+        super::simplify_expr(&mut value, &Default::default());
+        value
+    };
+    assert_eq!(halved(12), Expr::number(2));
+    assert!(!matches!(halved(4), Expr::Const(..)));
     let apart = Expr::bin(BinOp::Sub, at(4, -17), at(5, -20));
     assert_eq!(super::algebraic(apart.clone()), apart);
 }
@@ -1304,8 +1278,8 @@ fn a_masked_word_shifted_up_stays_a_shift() {
         width: 4,
         signed: false,
     };
-    let masked = Expr::bin(BinOp::And, load, Expr::Const(0xffff_ffff));
-    let shifted = Expr::bin(BinOp::Shl, masked, Expr::Const(32));
+    let masked = Expr::bin(BinOp::And, load, Expr::number(0xffff_ffff));
+    let shifted = Expr::bin(BinOp::Shl, masked, Expr::number(32));
     let simplified = super::algebraic(shifted);
     assert!(
         matches!(&simplified, Expr::Bin { op: BinOp::Shl, .. }),

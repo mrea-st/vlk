@@ -14,7 +14,7 @@ fn bin(op: BinOp, lhs: Expr, rhs: Expr) -> Expr {
 }
 
 fn at(base: u16, offset: i64) -> Expr {
-    bin(BinOp::Add, reg(base), Expr::constant(offset as u64))
+    bin(BinOp::Add, reg(base), Expr::number(offset as u64))
 }
 
 fn assign(index: u16, value: Expr) -> Stmt {
@@ -41,7 +41,7 @@ fn chosen(code: Vec<Stmt>) -> bool {
         assign(ESP, at(ESP, -4)),
         store(reg(ESP), reg(EBP)),
         assign(EBP, reg(ESP)),
-        assign(ESP, bin(BinOp::And, reg(ESP), Expr::Const(0xffff_fff8))),
+        assign(ESP, bin(BinOp::And, reg(ESP), Expr::number(0xffff_fff8))),
         assign(ESP, at(ESP, -16)),
     ];
     stmts.extend(code);
@@ -58,7 +58,7 @@ fn chosen(code: Vec<Stmt>) -> bool {
 
 #[test]
 fn an_alignment_is_chosen_where_nothing_depends_on_it() {
-    let masked = |mask| assign(EAX, bin(BinOp::And, at(ESP, 8), Expr::Const(mask)));
+    let masked = |mask| assign(EAX, bin(BinOp::And, at(ESP, 8), Expr::number(mask)));
     assert!(chosen(vec![assign(EAX, load(at(EBP, 8)))]));
     assert!(chosen(vec![store(at(ESP, 8), load(at(EBP, 8)))]));
     // The address of a local passed on, and its bits below the rounding.
@@ -78,7 +78,7 @@ fn no_alignment_is_chosen_where_a_result_shows_it() {
     // argument's.
     for mask in [15, 8, 0xffff_fff0] {
         for base in [ESP, EBP] {
-            let masked = bin(BinOp::And, at(base, 8), Expr::Const(mask));
+            let masked = bin(BinOp::And, at(base, 8), Expr::number(mask));
             assert!(!chosen(vec![assign(EAX, masked)]), "{base} {mask:#x}");
         }
     }
@@ -91,12 +91,12 @@ fn no_alignment_is_chosen_where_a_result_shows_it() {
         distance(load(at(ESP, 4))),
     ]));
     // Which of the two is lower.
-    let lower = Expr::Select {
-        cond: vlk_ir::ir::Cond::Eq,
-        lhs: Box::new(at(ESP, 8)),
-        rhs: Box::new(at(EBP, 8)),
-        then: Box::new(Expr::Const(1)),
-        els: Box::new(Expr::Const(0)),
-    };
+    let lower = Expr::choice(
+        vlk_ir::ir::Cond::Eq,
+        at(ESP, 8),
+        at(EBP, 8),
+        Expr::number(1),
+        Expr::number(0),
+    );
     assert!(!chosen(vec![assign(EAX, lower)]));
 }

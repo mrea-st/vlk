@@ -16,6 +16,7 @@ fn normal_predecessors_keep_repeated_edges_and_entry_backedges() {
             stmts: vec![Stmt {
                 at: None,
                 kind: StmtKind::Switch {
+                    width: 64,
                     index: Expr::reg(0, 64),
                     cases: vec![(0, 8), (1, 8), (2, 99)],
                     default: Some(16),
@@ -956,7 +957,7 @@ fn shared_target_lifts_recheck_callees_outside_the_cache_lock() {
         changed
             .iter()
             .flat_map(|block| &block.stmts)
-            .any(|stmt| matches!(&stmt.kind, StmtKind::Trap))
+            .any(|stmt| matches!(&stmt.kind, StmtKind::Trap(_)))
     );
     let again = super::lift_shared_with_targets(&program, 0, 6, &targets, &summaries)
         .expect("retained previous version");
@@ -970,7 +971,10 @@ fn forgetting_summarized_lifts_keeps_the_one_without_summaries() {
     let program = vlk_program::program::Program::new(Image::from_code(Isa::X86_64, 0, code));
     let unknown = |_| vlk_program::program::Summary::default();
     let summaries = |_| vlk_program::program::Summary {
-        arity: Some(2),
+        arguments: Some(
+            vlk_program::program::Arguments::leading(vlk_types::types::Convention::SysV, 2, 0)
+                .into(),
+        ),
         ..Default::default()
     };
     let plain = super::lift_shared(&program, 0, size, &unknown).unwrap();
@@ -1027,9 +1031,12 @@ fn caller_analysis_retains_the_lift_without_callee_summaries() {
         let program = vlk_program::program::Program::new(Image::from_code(isa, 0, code));
         let unknown = |_| vlk_program::program::Summary::default();
         let first = super::lift_shared(&program, 0, size, &unknown).unwrap();
+        let convention = super::language_convention(program.image(), 0);
         for arity in 0..5 {
             let summaries = |_| vlk_program::program::Summary {
-                arity: Some(arity),
+                arguments: Some(
+                    vlk_program::program::Arguments::leading(convention, arity, 0).into(),
+                ),
                 ..Default::default()
             };
             let cached = super::lift_shared(&program, 0, size, &summaries).unwrap();
@@ -1063,7 +1070,7 @@ fn first_call(
             sources: Vec::new(),
         },
     );
-    let blocks = super::lift_shared(&program, 0, len, &|_| summary).unwrap();
+    let blocks = super::lift_shared(&program, 0, len, &|_| summary.clone()).unwrap();
     let Some(Stmt {
         kind: StmtKind::Call(Call { kind, args, .. }),
         ..
@@ -1079,10 +1086,16 @@ fn first_call(
 
 #[test]
 fn unused_integer_positions_do_not_clear_floating_inputs() {
+    let convention = vlk_types::types::Convention::SysV;
     let summary = vlk_program::program::Summary {
-        arity: Some(1),
-        floats: Some(2),
-        inputs: Some(Default::default()),
+        arguments: Some(
+            vlk_program::program::Arguments {
+                read: Some(Default::default()),
+                ..vlk_program::program::Arguments::leading(convention, 1, 0)
+                    .with_floats(&convention.float_arguments()[..2])
+            }
+            .into(),
+        ),
         ..Default::default()
     };
     let (_, args) = first_call(
@@ -1092,11 +1105,7 @@ fn unused_integer_positions_do_not_clear_floating_inputs() {
     );
     assert_eq!(
         args,
-        Some(vec![
-            Expr::constant(0),
-            Expr::reg(18, 64),
-            Expr::reg(20, 64)
-        ])
+        Some(vec![Expr::number(0), Expr::reg(18, 64), Expr::reg(20, 64)])
     );
 }
 
@@ -1109,9 +1118,11 @@ fn tail_call_stack_arguments_are_read_past_the_return_address() {
         (vlk_base::target::Format::Pe, 4, 32, 40),
     ] {
         for (opcode, expected) in [(0xe8, invoke_offset), (0xe9, tail_offset)] {
+            let convention = vlk_types::types::Convention::of(Isa::X86_64, format, false);
             let summary = vlk_program::program::Summary {
-                arity: Some(count),
-                stack: 1,
+                arguments: Some(
+                    vlk_program::program::Arguments::leading(convention, count, 1).into(),
+                ),
                 ..Default::default()
             };
             let (_, args) = first_call(vec![opcode, 0x1b, 0, 0, 0, 0xc3], format, summary);
@@ -1121,7 +1132,7 @@ fn tail_call_stack_arguments_are_read_past_the_return_address() {
                 addr: Box::new(Expr::bin(
                     vlk_ir::ir::BinOp::Add,
                     Expr::reg(4, 64),
-                    Expr::Const(expected),
+                    Expr::number(expected),
                 )),
                 width: 8,
                 signed: false,
@@ -1428,11 +1439,7 @@ fn a_parity_branch_on_unknown_flags_reads_the_flags() {
         assert_eq!(*cond, expected);
         assert_eq!(
             *lhs,
-            Expr::bin(
-                BinOp::And,
-                Expr::reg(outputs[0].index, 64),
-                Expr::constant(4)
-            )
+            Expr::bin(BinOp::And, Expr::reg(outputs[0].index, 64), Expr::number(4))
         );
     }
 }
@@ -1537,7 +1544,7 @@ fn an_instruction_that_leaves_the_function_ends_its_block() {
         matches!(
             stmts[..],
             [Stmt {
-                kind: StmtKind::Trap,
+                kind: StmtKind::Trap(_),
                 ..
             }]
         ),
@@ -1566,7 +1573,7 @@ fn an_instruction_that_leaves_the_function_ends_its_block() {
         matches!(
             stmts[..],
             [Stmt {
-                kind: StmtKind::Trap,
+                kind: StmtKind::Trap(_),
                 ..
             }]
         ),

@@ -11,6 +11,7 @@ pub enum Node {
     If {
         at: Option<u64>,
         cond: Cond,
+        width: u8,
         lhs: Expr,
         rhs: Expr,
         then: Vec<Node>,
@@ -19,6 +20,7 @@ pub enum Node {
     DoWhile {
         at: Option<u64>,
         cond: Cond,
+        width: u8,
         lhs: Expr,
         rhs: Expr,
         body: Vec<Node>,
@@ -36,6 +38,7 @@ pub enum Node {
     /// A dispatch with the case bodies inlined.
     Switch {
         at: Option<u64>,
+        width: u8,
         index: Expr,
         arms: Vec<(Vec<i64>, Vec<Node>)>,
         default: Option<Vec<Node>>,
@@ -44,6 +47,7 @@ pub enum Node {
         at: Option<u64>,
         prefix: Vec<Node>,
         cond: Cond,
+        width: u8,
         lhs: Expr,
         rhs: Expr,
         body: Vec<Node>,
@@ -266,7 +270,7 @@ pub(in crate::render) fn ends(nodes: &[Node]) -> bool {
                 | StmtKind::Br { .. }
                 | StmtKind::BrIndirect { .. }
                 | StmtKind::Switch { .. }
-                | StmtKind::Trap
+                | StmtKind::Trap(_)
                 | StmtKind::ExceptionReturn
         ),
         Some(Node::Break { .. } | Node::Continue { .. }) => true,

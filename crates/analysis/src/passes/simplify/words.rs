@@ -22,14 +22,16 @@ fn half_of(expr: &Expr, words: &FxHashMap<u16, (Half, Expr)>) -> Option<(Half, E
             op: BinOp::And,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => {
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) => {
             half_of(lhs, words).or_else(|| Some((Half::Low, lhs.as_ref().clone())))
         }
         Expr::Bin {
             op: BinOp::Shr,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(32)) => Some((Half::High, lhs.as_ref().clone())),
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(32, _)) => Some((Half::High, lhs.as_ref().clone())),
         _ => None,
     }
     .filter(|(_, whole)| vlk_ir::ir::visit::expr_width(whole) == Some(64))
@@ -41,6 +43,7 @@ fn words_of(expr: &Expr) -> Option<(&Expr, &Expr)> {
         op: BinOp::Or,
         lhs,
         rhs,
+        ..
     } = expr
     else {
         return None;
@@ -49,11 +52,12 @@ fn words_of(expr: &Expr) -> Option<(&Expr, &Expr)> {
         op: BinOp::Shl,
         lhs: high,
         rhs: shift,
+        ..
     } = rhs.as_ref()
     else {
         return None;
     };
-    matches!(shift.as_ref(), Expr::Const(32)).then_some((lhs, high))
+    matches!(shift.as_ref(), Expr::Const(32, _)).then_some((lhs, high))
 }
 
 /// Reads a word of a register that holds two words joined, `low | high <<
@@ -61,11 +65,11 @@ fn words_of(expr: &Expr) -> Option<(&Expr, &Expr)> {
 pub(super) fn unpack(expr: &mut Expr, packed: &FxHashMap<u16, (Expr, Expr)>) {
     let word = match expr {
         Expr::Reg { index, width: 32 } => packed.get(index).map(|(low, _)| low),
-        Expr::Bin { op, lhs, rhs } => match (op, lhs.as_ref(), rhs.as_ref()) {
-            (BinOp::And, Expr::Reg { index, width: 64 }, Expr::Const(0xffff_ffff)) => {
+        Expr::Bin { op, lhs, rhs, .. } => match (op, lhs.as_ref(), rhs.as_ref()) {
+            (BinOp::And, Expr::Reg { index, width: 64 }, Expr::Const(0xffff_ffff, _)) => {
                 packed.get(index).map(|(low, _)| low)
             }
-            (BinOp::Shr, Expr::Reg { index, width: 64 }, Expr::Const(32)) => {
+            (BinOp::Shr, Expr::Reg { index, width: 64 }, Expr::Const(32, _)) => {
                 packed.get(index).map(|(_, high)| high)
             }
             _ => None,
@@ -87,12 +91,13 @@ fn joined_words(expr: &Expr) -> Option<(Expr, Expr)> {
     let or = |left: Expr, right: Expr| Expr::bin(BinOp::Or, left, right);
     match expr {
         _ if crate::analysis::value_width::value_width_in(expr, &FxHashMap::default()) <= 32 => {
-            Some((expr.clone(), Expr::constant(0)))
+            Some((expr.clone(), Expr::number(0)))
         }
         Expr::Bin {
             op: BinOp::Or,
             lhs,
             rhs,
+            ..
         } => {
             let (left, right) = (joined_words(lhs)?, joined_words(rhs)?);
             Some((or(left.0, right.0), or(left.1, right.1)))
@@ -101,24 +106,25 @@ fn joined_words(expr: &Expr) -> Option<(Expr, Expr)> {
             op: BinOp::Shl,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(32)) => {
-            Some((Expr::constant(0), lhs.as_ref().clone()))
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(32, _)) => {
+            Some((Expr::number(0), lhs.as_ref().clone()))
         }
         Expr::Bin {
             op: BinOp::And,
             lhs,
             rhs,
-        } if let Expr::Const(mask) = rhs.as_ref() => {
+            ..
+        } if let Expr::Const(mask, _) = rhs.as_ref() => {
             let (low, high) = joined_words(lhs)?;
             Some((
-                Expr::bin(BinOp::And, low, Expr::constant(mask & 0xffff_ffff)),
-                Expr::bin(BinOp::And, high, Expr::constant(mask >> 32)),
+                Expr::bin(BinOp::And, low, Expr::number(mask & 0xffff_ffff)),
+                Expr::bin(BinOp::And, high, Expr::number(mask >> 32)),
             ))
         }
-        Expr::Const(value) => Some((
-            Expr::constant(value & 0xffff_ffff),
-            Expr::constant(value >> 32),
-        )),
+        Expr::Const(value, _) => {
+            Some((Expr::number(value & 0xffff_ffff), Expr::number(value >> 32)))
+        }
         _ => None,
     }
 }
@@ -156,7 +162,7 @@ pub(super) fn record_packed(stmt: &Stmt, packed: &mut FxHashMap<u16, (Expr, Expr
     };
     let constants = FxHashMap::default();
     let word = |word: Expr| {
-        let mut word = Expr::bin(BinOp::And, word, Expr::Const(WORD));
+        let mut word = Expr::bin(BinOp::And, word, Expr::number(WORD));
         simplify_expr(&mut word, &constants);
         word
     };
@@ -321,8 +327,9 @@ impl Layout<'_> {
                 op: BinOp::And,
                 lhs,
                 rhs,
+                ..
             } = base
-            && **rhs == Expr::Const(WORD)
+            && **rhs == Expr::number(WORD)
         {
             let (inner, more) = split_offset(lhs);
             base = inner;
@@ -350,7 +357,7 @@ fn stored_word(stmt: &Stmt, words: &FxHashMap<u16, (Half, Expr)>) -> Option<(Wor
         return None;
     };
     let word = match value {
-        Expr::Const(word) => Word::Const(word & 0xffff_ffff),
+        Expr::Const(word, _) => Word::Const(word & 0xffff_ffff),
         _ => {
             let (half, whole) = half_of(value, words).or_else(|| {
                 (vlk_ir::ir::visit::expr_width(value) == Some(64))
@@ -405,7 +412,7 @@ fn join_stores(
                             .whole(low_addr, high_addr)
                             .is_some_and(|whole| wide.contains(whole)) =>
                     {
-                        Expr::Const(low | high << 32)
+                        Expr::number(low | high << 32)
                     }
                     _ => return None,
                 };

@@ -76,15 +76,11 @@ fn every_operation_keeps_the_values_it_can_produce() {
         // divisors by a constant are.
         let constant = right.len() == 1 && random.next().is_multiple_of(2);
         let rhs = if constant {
-            Expr::Const(right[0])
+            Expr::number(right[0])
         } else {
             Expr::reg(2, right_width)
         };
-        let expr = Expr::Bin {
-            op,
-            lhs: Box::new(Expr::reg(1, left_width)),
-            rhs: Box::new(rhs),
-        };
+        let expr = Expr::unfolded(op, Expr::reg(1, left_width), rhs);
         let facts = |index: u16| if index == 1 { left_fact } else { right_fact };
         let fact =
             expression(&expr, &|index, bits| Some(facts(index).truncate(bits))).expect("defined");
@@ -247,15 +243,7 @@ fn function(blocks: Vec<Vec<Stmt>>) -> FunctionIr {
 }
 
 fn brif(cond: Cond, lhs: Expr, rhs: Expr, target: u64) -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond,
-            lhs,
-            rhs,
-            target,
-        },
-    }
+    Stmt::brif(cond, lhs, rhs, target)
 }
 
 fn ret(value: Expr) -> Stmt {
@@ -301,46 +289,53 @@ fn run(ir: &FunctionIr, rdi: u64) -> vlk_eval::eval::Outcome {
 #[test]
 fn range_simplification_makes_only_the_changes_the_bounds_prove() {
     let none = Changes::default();
-    let truth = || Expr::Select {
-        cond: Cond::Lt,
-        lhs: Box::new(Expr::reg(RDI, 64)),
-        rhs: Box::new(Expr::Const(8)),
-        then: Box::new(Expr::Const(1)),
-        els: Box::new(Expr::Const(0)),
+    let truth = || {
+        Expr::choice(
+            Cond::Lt,
+            Expr::reg(RDI, 64),
+            Expr::number(8),
+            Expr::number(1),
+            Expr::number(0),
+        )
     };
     // if (truth cond 0) return 1; return 0;
     let tested = |cond: Cond, value: Expr| {
         function(vec![
-            vec![brif(cond, value, Expr::Const(0), 0x20)],
-            vec![ret(Expr::Const(0))],
-            vec![ret(Expr::Const(1))],
+            vec![brif(cond, value, Expr::number(0), 0x20)],
+            vec![ret(Expr::number(0))],
+            vec![ret(Expr::number(1))],
         ])
     };
     // if (rdi < bound) return value; return 0;
     let below = |bound: u64, value: Expr| {
         function(vec![
-            vec![brif(Cond::Cc, Expr::reg(RDI, 64), Expr::Const(bound), 0x20)],
-            vec![ret(Expr::Const(0))],
+            vec![brif(
+                Cond::Cc,
+                Expr::reg(RDI, 64),
+                Expr::number(bound),
+                0x20,
+            )],
+            vec![ret(Expr::number(0))],
             vec![ret(value)],
         ])
     };
     // if (rdi < 8) { if (lhs == (rdi & 0xffffffff) + 1) return 1; } return 0;
     let compared_with_a_mask = |lhs: Expr| {
         function(vec![
-            vec![brif(Cond::Cc, Expr::reg(RDI, 64), Expr::Const(8), 0x20)],
-            vec![ret(Expr::Const(0))],
+            vec![brif(Cond::Cc, Expr::reg(RDI, 64), Expr::number(8), 0x20)],
+            vec![ret(Expr::number(0))],
             vec![brif(
                 Cond::Eq,
                 lhs,
                 Expr::bin(
                     BinOp::Add,
-                    Expr::bin(BinOp::And, Expr::reg(RDI, 64), Expr::Const(0xffff_ffff)),
-                    Expr::Const(1),
+                    Expr::bin(BinOp::And, Expr::reg(RDI, 64), Expr::number(0xffff_ffff)),
+                    Expr::number(1),
                 ),
                 0x40,
             )],
-            vec![ret(Expr::Const(0))],
-            vec![ret(Expr::Const(1))],
+            vec![ret(Expr::number(0))],
+            vec![ret(Expr::number(1))],
         ])
     };
     let index = Expr::reg(RDI, 32);
@@ -349,18 +344,18 @@ fn range_simplification_makes_only_the_changes_the_bounds_prove() {
             "a mask the true edge of a bounds check makes redundant",
             below(
                 8,
-                Expr::bin(BinOp::And, Expr::reg(RDI, 64), Expr::Const(0xf)),
+                Expr::bin(BinOp::And, Expr::reg(RDI, 64), Expr::number(0xf)),
             ),
             Changes { masks: 1, ..none },
         ),
         (
             "a branch the bounds decide",
             function(vec![
-                vec![brif(Cond::Cc, Expr::reg(RDI, 64), Expr::Const(8), 0x20)],
-                vec![ret(Expr::Const(0))],
-                vec![brif(Cond::Hi, Expr::reg(RDI, 64), Expr::Const(9), 0x40)],
-                vec![ret(Expr::Const(2))],
-                vec![ret(Expr::Const(1))],
+                vec![brif(Cond::Cc, Expr::reg(RDI, 64), Expr::number(8), 0x20)],
+                vec![ret(Expr::number(0))],
+                vec![brif(Cond::Hi, Expr::reg(RDI, 64), Expr::number(9), 0x40)],
+                vec![ret(Expr::number(2))],
+                vec![ret(Expr::number(1))],
             ]),
             Changes {
                 branches: 1,
@@ -387,7 +382,7 @@ fn range_simplification_makes_only_the_changes_the_bounds_prove() {
             "a value that may be two tested greater than zero",
             tested(
                 Cond::Gt,
-                Expr::bin(BinOp::And, Expr::reg(RDI, 64), Expr::Const(3)),
+                Expr::bin(BinOp::And, Expr::reg(RDI, 64), Expr::number(3)),
             ),
             none,
         ),
@@ -420,25 +415,26 @@ fn range_simplification_makes_only_the_changes_the_bounds_prove() {
                         0,
                         Expr::bin(
                             BinOp::And,
-                            Expr::bin(BinOp::Sub, index.clone(), Expr::Const(10)),
-                            Expr::Const(0xffff_ffff),
+                            Expr::bin(BinOp::Sub, index.clone(), Expr::number(10)),
+                            Expr::number(0xffff_ffff),
                         ),
                     ),
-                    brif(Cond::Hi, Expr::reg(0, 32), Expr::Const(2), 0x50),
+                    brif(Cond::Hi, Expr::reg(0, 32), Expr::number(2), 0x50),
                 ],
                 vec![Stmt {
                     at: None,
                     kind: StmtKind::Switch {
+                        width: 64,
                         index,
                         cases: vec![(10, 0x20), (11, 0x30), (12, 0x40), (13, 0x40)],
                         default: Some(0x50),
                         open: false,
                     },
                 }],
-                vec![ret(Expr::Const(1))],
-                vec![ret(Expr::Const(2))],
-                vec![ret(Expr::Const(3))],
-                vec![ret(Expr::Const(0))],
+                vec![ret(Expr::number(1))],
+                vec![ret(Expr::number(2))],
+                vec![ret(Expr::number(3))],
+                vec![ret(Expr::number(0))],
             ]),
             Changes {
                 cases: 1,
@@ -449,15 +445,15 @@ fn range_simplification_makes_only_the_changes_the_bounds_prove() {
         (
             "the counter a counted loop leaves",
             function(vec![
-                vec![assign(0, Expr::Const(0))],
+                vec![assign(0, Expr::number(0))],
                 vec![
-                    assign(0, Expr::bin(BinOp::Add, Expr::reg(0, 64), Expr::Const(1))),
-                    brif(Cond::Cc, Expr::reg(0, 64), Expr::Const(10), 0x10),
+                    assign(0, Expr::bin(BinOp::Add, Expr::reg(0, 64), Expr::number(1))),
+                    brif(Cond::Cc, Expr::reg(0, 64), Expr::number(10), 0x10),
                 ],
                 vec![ret(Expr::bin(
                     BinOp::And,
                     Expr::reg(0, 64),
-                    Expr::Const(0xfff),
+                    Expr::number(0xfff),
                 ))],
             ]),
             Changes {
@@ -468,10 +464,10 @@ fn range_simplification_makes_only_the_changes_the_bounds_prove() {
         (
             "a bit known past its test",
             {
-                let bit = Expr::bin(BinOp::And, Expr::reg(RDI, 64), Expr::Const(1));
+                let bit = Expr::bin(BinOp::And, Expr::reg(RDI, 64), Expr::number(1));
                 function(vec![
-                    vec![brif(Cond::Eq, bit.clone(), Expr::Const(0), 0x20)],
-                    vec![ret(Expr::Const(5))],
+                    vec![brif(Cond::Eq, bit.clone(), Expr::number(0), 0x20)],
+                    vec![ret(Expr::number(5))],
                     vec![ret(bit)],
                 ])
             },
@@ -480,18 +476,23 @@ fn range_simplification_makes_only_the_changes_the_bounds_prove() {
         (
             "a mask under a signed byte comparison",
             function(vec![
-                vec![brif(Cond::Cc, Expr::reg(RDI, 64), Expr::Const(0x100), 0x20)],
-                vec![ret(Expr::Const(0))],
+                vec![brif(
+                    Cond::Cc,
+                    Expr::reg(RDI, 64),
+                    Expr::number(0x100),
+                    0x20,
+                )],
+                vec![ret(Expr::number(0))],
                 vec![brif(
                     Cond::Lt,
-                    Expr::bin(BinOp::And, Expr::reg(RDI, 64), Expr::Const(0xff)),
-                    Expr::Const(0),
+                    Expr::bin(BinOp::And, Expr::reg(RDI, 64), Expr::number(0xff)),
+                    Expr::number(0),
                     0x40,
                 )],
-                vec![ret(Expr::Const(0))],
-                vec![ret(Expr::Const(1))],
+                vec![ret(Expr::number(0))],
+                vec![ret(Expr::number(1))],
             ]),
-            none,
+            Changes { masks: 1, ..none },
         ),
         (
             "a sign extension of a value never negative",
@@ -510,12 +511,12 @@ fn range_simplification_makes_only_the_changes_the_bounds_prove() {
         (
             "a mask that gives a variable its width",
             function(vec![
-                vec![brif(Cond::Cc, Expr::reg(RDI, 64), Expr::Const(8), 0x20)],
-                vec![ret(Expr::Const(0))],
+                vec![brif(Cond::Cc, Expr::reg(RDI, 64), Expr::number(8), 0x20)],
+                vec![ret(Expr::number(0))],
                 vec![
                     assign(
                         0,
-                        Expr::bin(BinOp::And, Expr::reg(RDI, 64), Expr::Const(0xff)),
+                        Expr::bin(BinOp::And, Expr::reg(RDI, 64), Expr::number(0xff)),
                     ),
                     ret(Expr::reg(0, 64)),
                 ],
@@ -523,9 +524,9 @@ fn range_simplification_makes_only_the_changes_the_bounds_prove() {
             none,
         ),
         (
-            "a mask that sets the width of a comparison",
+            "a mask under a comparison of its width",
             compared_with_a_mask(Expr::reg(RDI, 32)),
-            none,
+            Changes { masks: 1, ..none },
         ),
         (
             "a mask compared with a 64-bit value",
@@ -541,15 +542,15 @@ fn range_simplification_makes_only_the_changes_the_bounds_prove() {
                         value: Box::new(Expr::reg(RDI, 32)),
                         width: 4,
                     },
-                    Expr::Const(0),
+                    Expr::number(0),
                     0x20,
                 )],
                 vec![ret(Expr::bin(
                     BinOp::And,
                     Expr::reg(RDI, 32),
-                    Expr::Const(0x7fff_ffff),
+                    Expr::number(0x7fff_ffff),
                 ))],
-                vec![ret(Expr::Const(0))],
+                vec![ret(Expr::number(0))],
             ]),
             Changes { masks: 1, ..none },
         ),
@@ -568,11 +569,11 @@ fn range_simplification_makes_only_the_changes_the_bounds_prove() {
 fn an_expression_alone_bounds_what_it_reads() {
     use super::of;
     let x = || Expr::reg(RDI, 64);
-    assert_eq!(of(&Expr::bin(BinOp::Shr, x(), Expr::Const(60))).hi, 0xf);
-    assert_eq!(of(&Expr::bin(BinOp::ModU, x(), Expr::Const(5))).hi, 4);
+    assert_eq!(of(&Expr::bin(BinOp::Shr, x(), Expr::number(60))).hi, 0xf);
+    assert_eq!(of(&Expr::bin(BinOp::ModU, x(), Expr::number(5))).hi, 4);
     assert_eq!(of(&Expr::reg(RDI, 8)).hi, 0xff);
     assert_eq!(
-        of(&Expr::bin(BinOp::Shl, Expr::reg(RDI, 8), Expr::Const(4))).possible(),
+        of(&Expr::bin(BinOp::Shl, Expr::reg(RDI, 8), Expr::number(4))).possible(),
         0xff0
     );
     assert_eq!(of(&x()), Fact::TOP);
@@ -581,11 +582,11 @@ fn an_expression_alone_bounds_what_it_reads() {
 #[test]
 fn a_bound_on_the_low_half_of_a_register_bounds_that_half_only() {
     // if ((uint32_t)rdi > 6) return 0; return (uint32_t)rdi + rdi;
-    let low = || Expr::bin(BinOp::And, Expr::reg(RDI, 64), Expr::Const(0xffff_ffff));
+    let low = || Expr::bin(BinOp::And, Expr::reg(RDI, 64), Expr::number(0xffff_ffff));
     let ir = function(vec![
-        vec![brif(Cond::Hi, low(), Expr::Const(6), 0x20)],
+        vec![brif(Cond::Hi, low(), Expr::number(6), 0x20)],
         vec![ret(low())],
-        vec![ret(Expr::Const(0))],
+        vec![ret(Expr::number(0))],
     ]);
     let ssa = crate::ssa::build(&ir).expect("ssa");
     let ranges = Ranges::solve(&ssa);
@@ -669,10 +670,10 @@ fn a_guarded_extended_argument_needs_no_mask() {
             BinOp::Add,
             Expr::bin(
                 BinOp::And,
-                Expr::bin(BinOp::Sub, Expr::reg(N, 64), Expr::Const(1)),
-                Expr::Const(0xffff_ffff),
+                Expr::bin(BinOp::Sub, Expr::reg(N, 64), Expr::number(1)),
+                Expr::number(0xffff_ffff),
             ),
-            Expr::Const(1),
+            Expr::number(1),
         )
     };
     let make = || {
@@ -683,12 +684,12 @@ fn a_guarded_extended_argument_needs_no_mask() {
                     value: Box::new(Expr::reg(N, 32)),
                     width: 4,
                 },
-                Expr::Const(0),
+                Expr::number(0),
                 0x30,
             )],
             vec![brif(Cond::Ne, Expr::reg(RDI, 64), bound(), 0x30)],
-            vec![ret(Expr::Const(1))],
-            vec![ret(Expr::Const(0))],
+            vec![ret(Expr::number(1))],
+            vec![ret(Expr::number(0))],
         ])
     };
     let mut ir = make();
@@ -702,8 +703,8 @@ fn a_guarded_extended_argument_needs_no_mask() {
         *rhs,
         Expr::bin(
             BinOp::Add,
-            Expr::bin(BinOp::Sub, Expr::reg(N, 64), Expr::Const(1)),
-            Expr::Const(1),
+            Expr::bin(BinOp::Sub, Expr::reg(N, 64), Expr::number(1)),
+            Expr::number(1),
         ),
         "{}",
         ir.render()
@@ -727,15 +728,20 @@ fn a_mask_in_a_compared_sum_goes_only_where_it_keeps_every_bit() {
             Expr::reg(RDX, 64),
         )
     };
-    let masked = || Expr::bin(BinOp::And, Expr::reg(RCX, 64), Expr::Const(0xff));
+    let masked = || Expr::bin(BinOp::And, Expr::reg(RCX, 64), Expr::number(0xff));
     // if (rcx < limit) { if (rdi <= rsi + (rcx & 0xff) + rdx) return 1; } return 0;
     let make = |limit: u64| {
         function(vec![
-            vec![brif(Cond::Cc, Expr::reg(RCX, 64), Expr::Const(limit), 0x20)],
-            vec![ret(Expr::Const(0))],
+            vec![brif(
+                Cond::Cc,
+                Expr::reg(RCX, 64),
+                Expr::number(limit),
+                0x20,
+            )],
+            vec![ret(Expr::number(0))],
             vec![brif(Cond::Ls, Expr::reg(RDI, 64), sum(masked()), 0x40)],
-            vec![ret(Expr::Const(0))],
-            vec![ret(Expr::Const(1))],
+            vec![ret(Expr::number(0))],
+            vec![ret(Expr::number(1))],
         ])
     };
     let mut ir = make(0x100);
@@ -803,10 +809,11 @@ fn a_switch_with_unknown_cases_may_lead_to_any_block_after_it() {
     for open in [false, true] {
         let mut ir = function(vec![
             vec![
-                assign(0, Expr::Const(1)),
+                assign(0, Expr::number(1)),
                 Stmt {
                     at: None,
                     kind: StmtKind::Switch {
+                        width: 64,
                         index: Expr::reg(1, 64),
                         cases: vec![(0, 0x10)],
                         default: Some(0x20),
@@ -814,15 +821,15 @@ fn a_switch_with_unknown_cases_may_lead_to_any_block_after_it() {
                     },
                 },
             ],
-            vec![assign(0, Expr::Const(2)), Stmt::branch(0x30)],
-            vec![ret(Expr::Const(0))],
+            vec![assign(0, Expr::number(2)), Stmt::branch(0x30)],
+            vec![ret(Expr::number(0))],
             vec![ret(Expr::reg(0, 64))],
         ]);
         simplify(&mut ir);
         let returned = if open {
             Expr::reg(0, 64)
         } else {
-            Expr::Const(2)
+            Expr::number(2)
         };
         assert_eq!(ir.blocks[3].stmts, [ret(returned)], "open: {open}");
     }
@@ -832,16 +839,21 @@ fn a_switch_with_unknown_cases_may_lead_to_any_block_after_it() {
 fn a_loop_counter_keeps_the_low_bits_its_step_leaves() {
     let counter = vlk_ir::ir::VARIABLE_BASE;
     for (start, step, low) in [
-        (Expr::Const(0), 32, Some((31u64, 0))),
-        (Expr::Const(5), 8, Some((2, 5))),
-        (Expr::Const(0), 1, None),
+        (Expr::number(0), 32, Some((31u64, 0))),
+        (Expr::number(5), 8, Some((2, 5))),
+        (Expr::number(0), 1, None),
         (Expr::reg(6, 64), 32, None),
     ] {
-        let next = Expr::bin(BinOp::Add, Expr::reg(counter, 64), Expr::Const(step));
+        let next = Expr::bin(BinOp::Add, Expr::reg(counter, 64), Expr::number(step));
         let ir = function(vec![
             vec![assign(counter, start)],
-            vec![brif(Cond::Eq, Expr::reg(7, 64), Expr::reg(counter, 64), 3)],
-            vec![assign(counter, next), Stmt::branch(1)],
+            vec![brif(
+                Cond::Eq,
+                Expr::reg(7, 64),
+                Expr::reg(counter, 64),
+                0x30,
+            )],
+            vec![assign(counter, next), Stmt::branch(0x10)],
             vec![ret(Expr::reg(counter, 64))],
         ]);
         let ssa = crate::ssa::build(&ir).expect("values");
@@ -864,7 +876,7 @@ fn a_loop_counter_keeps_the_low_bits_its_step_leaves() {
 
 #[test]
 fn a_bound_on_a_difference_and_its_constant_bounds_the_value() {
-    let sum = |op, value: Expr, by| Expr::bin(op, value, Expr::Const(by));
+    let sum = |op, value: Expr, by| Expr::bin(op, value, Expr::number(by));
     let word = |value| sum(BinOp::And, value, 0xffff_ffff);
     for wide in [true, false] {
         let part = |value| if wide { value } else { word(value) };
@@ -872,18 +884,15 @@ fn a_bound_on_a_difference_and_its_constant_bounds_the_value() {
         let ir = function(vec![
             vec![
                 assign(1, part(sum(BinOp::Sub, part(Expr::reg(0, 64)), 7))),
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond: Cond::Hi,
-                        lhs: part(sum(BinOp::Add, part(Expr::reg(1, 64)), 7)),
-                        rhs: Expr::Const(7),
-                        target: 0x20,
-                    },
-                },
+                Stmt::brif(
+                    Cond::Hi,
+                    part(sum(BinOp::Add, part(Expr::reg(1, 64)), 7)),
+                    Expr::number(7),
+                    0x20,
+                ),
             ],
             vec![ret(part(Expr::reg(0, 64)))],
-            vec![ret(Expr::Const(0))],
+            vec![ret(Expr::number(0))],
         ]);
         let ssa = crate::ssa::build(&ir).unwrap();
         let StmtKind::Ret { value, .. } = &ssa.ir.blocks[1].stmts[0].kind else {

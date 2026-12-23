@@ -51,8 +51,9 @@ pub(crate) fn collect_used(expr: &Expr, out: &mut FxHashSet<u16>) {
                 op: BinOp::Add,
                 lhs,
                 rhs,
+                ..
             } if matches!(lhs.as_ref(), Expr::Reg { .. })
-                && matches!(rhs.as_ref(), Expr::Const(_)) => {}
+                && matches!(rhs.as_ref(), Expr::Const(..)) => {}
             other => collect_used(other, out),
         },
         Expr::Reg { index, .. } => {
@@ -72,21 +73,6 @@ fn collect_used_by_target(through: &Expr, out: &mut FxHashSet<u16>) {
     match through {
         Expr::Load { addr, .. } => collect_used(addr, out),
         _ => collect_used(through, out),
-    }
-}
-
-/// Whether `register`, which holds `value`, holds where `call` goes, so that it is no
-/// argument: lifting names the slot of an import in both.
-pub(super) fn is_target(register: u16, value: &Expr, call: &Call) -> bool {
-    use crate::passes::memory::strip_mask;
-    match (&call.through, call.target) {
-        (Some(through), _) => {
-            let through = strip_mask(through);
-            matches!(through, Expr::Reg { index, .. } if *index == register)
-                || strip_mask(value) == through
-        }
-        (None, Some(target)) => *value == Expr::Const(target),
-        (None, None) => false,
     }
 }
 
@@ -129,7 +115,7 @@ fn constants_left(blocks: &[Block]) -> Vec<Constants> {
                 });
                 if let StmtKind::Assign {
                     dest,
-                    value: Expr::Const(value),
+                    value: Expr::Const(value, _),
                     ..
                 } = &stmt.kind
                 {
@@ -180,22 +166,17 @@ pub(super) fn consumed_writes(
     let stacked = stacked::decide(ir, program);
     let mut consumed = FxHashSet::default();
     for block in &ir.blocks {
-        let mut last: FxHashMap<u16, (u64, Option<&Expr>)> = FxHashMap::default();
+        let mut last: FxHashMap<u16, u64> = FxHashMap::default();
         for stmt in &block.stmts {
             let mut reads = FxHashSet::default();
             match stmt {
                 Stmt {
-                    kind: StmtKind::Call(call),
+                    kind: StmtKind::Call(Call { through, .. }),
                     ..
                 } => {
-                    if let Some(through) = &call.through {
+                    if let Some(through) = through {
                         collect_used_by_target(through, &mut reads);
                     }
-                    reads.extend(last.iter().filter_map(|(register, (_, value))| {
-                        value
-                            .is_some_and(|value| is_target(*register, value, call))
-                            .then_some(*register)
-                    }));
                 }
                 stmt => {
                     for operand in stmt.operands() {
@@ -204,7 +185,7 @@ pub(super) fn consumed_writes(
                 }
             }
             for read in reads {
-                if let Some((at, _)) = last.remove(&read) {
+                if let Some(at) = last.remove(&read) {
                     consumed.insert((at, read));
                 }
             }
@@ -213,12 +194,8 @@ pub(super) fn consumed_writes(
                 continue;
             }
             for register in vlk_ir::ir::visit::statement_writes(stmt) {
-                let value = match &stmt.kind {
-                    StmtKind::Assign { value, .. } => Some(value),
-                    _ => None,
-                };
                 match stmt.origin() {
-                    Some(at) => last.insert(register, (at, value)),
+                    Some(at) => last.insert(register, at),
                     None => last.remove(&register),
                 };
             }
@@ -253,6 +230,7 @@ pub(super) fn set_up_arguments(
 ) {
     let incoming = incoming_arguments(ir, declared.map(|declared| &*declared.types));
     let isa = ir.isa;
+    let own = ir.convention;
     // Only the operation of a system call is looked up in the blocks
     // before its own.
     let left = constants_left(&ir.blocks);
@@ -327,7 +305,7 @@ pub(super) fn set_up_arguments(
             let assigned = match &mut stmt.kind {
                 StmtKind::Assign {
                     dest,
-                    value: Expr::Const(value),
+                    value: Expr::Const(value, _),
                     ..
                 } => Some((dest.index, *value)),
                 _ => None,
@@ -466,7 +444,9 @@ pub(super) fn set_up_arguments(
                 && let Some(count) = at.as_ref().and_then(|at| untouched.get(at))
             {
                 *undecided = true;
-                *args = registers[..*count]
+                // How many are in place was counted in the registers of this function.
+                let in_place = if *convention == own { *count } else { 0 };
+                *args = registers[..in_place]
                     .iter()
                     .rposition(|register| parameters.contains(register))
                     .map(|last| {
@@ -509,7 +489,7 @@ fn in_entry_terms(
     touched: &FxHashSet<u16>,
 ) -> Option<Expr> {
     match expr {
-        Expr::Const(_) => Some(expr.clone()),
+        Expr::Const(..) => Some(expr.clone()),
         Expr::Reg { index, .. } => values
             .get(index)
             .cloned()
@@ -527,6 +507,7 @@ fn in_entry_terms(
             op: BinOp::Add,
             lhs,
             rhs,
+            ..
         } => Some(Expr::bin(
             BinOp::Add,
             in_entry_terms(lhs, values, touched)?,
@@ -565,7 +546,7 @@ fn declared_function(
         Expr::Reg { index, .. } => parameter(*index)?,
         Expr::Load { addr, width, .. } if *width == word => {
             let (base, offset) = match addr.as_ref() {
-                Expr::Const(address) => {
+                Expr::Const(address, _) => {
                     let (global, ty, _) =
                         declared.unit.globals.iter().find(|(global, _, size)| {
                             address
@@ -594,8 +575,9 @@ fn declared_function(
                     op: BinOp::Add,
                     lhs,
                     rhs,
+                    ..
                 } => match (lhs.as_ref(), rhs.as_ref()) {
-                    (Expr::Reg { index, .. }, Expr::Const(offset)) => (*index, *offset as i64),
+                    (Expr::Reg { index, .. }, Expr::Const(offset, _)) => (*index, *offset as i64),
                     _ => return None,
                 },
                 _ => return None,

@@ -14,14 +14,14 @@ pub(super) fn fold_constant_data(ir: &mut FunctionIr, image: &Image) {
             width,
             signed,
         } = expr
-            && let Expr::Const(address) = addr.as_ref()
+            && let Expr::Const(address, _) = addr.as_ref()
             && let Some(value) = constant(image, *address, *width).or_else(|| {
                 (*width == vlk_arch::arch::pointer_bytes(image.isa))
                     .then(|| image.fixed_table_entry(*address))
                     .flatten()
             })
         {
-            let value = Expr::constant(value);
+            let value = Expr::number(value);
             *expr = if *signed {
                 Expr::SignExtend {
                     value: Box::new(value),
@@ -96,7 +96,7 @@ mod tests {
 
     fn load(address: u64, width: u8, signed: bool) -> Expr {
         Expr::Load {
-            addr: Box::new(Expr::Const(address)),
+            addr: Box::new(Expr::number(address)),
             width,
             signed,
         }
@@ -120,19 +120,19 @@ mod tests {
         let image = data_image();
         assert_eq!(
             folded(&image, load(DATA, 8, false)),
-            Expr::constant(0x4433_2211_e85c_1e65)
+            Expr::number(0x4433_2211_e85c_1e65)
         );
         assert_eq!(
             folded(&image, load(DATA + 2, 2, true)),
             Expr::SignExtend {
-                value: Box::new(Expr::constant(0xe85c)),
+                value: Box::new(Expr::number(0xe85c)),
                 width: 2
             }
         );
         let sum = Expr::bin(BinOp::Add, load(DATA + 8, 4, false), Expr::reg(0, 64));
         assert_eq!(
             folded(&image, sum),
-            Expr::bin(BinOp::Add, Expr::constant(0xffff_ffff), Expr::reg(0, 64))
+            Expr::bin(BinOp::Add, Expr::number(0xffff_ffff), Expr::reg(0, 64))
         );
     }
 
@@ -144,7 +144,7 @@ mod tests {
             load(DATA + 16, 4, false),
             load(0x1000, 4, false),
             Expr::Load {
-                addr: Box::new(Expr::bin(BinOp::Add, Expr::Const(DATA), Expr::reg(0, 64))),
+                addr: Box::new(Expr::bin(BinOp::Add, Expr::number(DATA), Expr::reg(0, 64))),
                 width: 4,
                 signed: false,
             },
@@ -168,7 +168,7 @@ mod tests {
         );
         assert_eq!(
             folded(&imported, load(DATA, 2, false)),
-            Expr::constant(0x1e65)
+            Expr::number(0x1e65)
         );
     }
 }

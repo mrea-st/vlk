@@ -498,7 +498,7 @@ fn signed_word(value: Expr) -> Expr {
 
 fn halfword(register: u8, top: bool) -> Expr {
     let value = if top {
-        Expr::bin(BinOp::Shr, read(register), Expr::constant(16))
+        Expr::bin(BinOp::Shr, read(register), Expr::number(16))
     } else {
         read(register)
     };
@@ -509,18 +509,12 @@ fn halfword(register: u8, top: bool) -> Expr {
 }
 
 fn select(cond: Cond, lhs: Expr, rhs: Expr, then: Expr, els: Expr) -> Expr {
-    Expr::Select {
-        cond,
-        lhs: Box::new(lhs),
-        rhs: Box::new(rhs),
-        then: Box::new(then),
-        els: Box::new(els),
-    }
+    Expr::choice(cond, lhs, rhs, then, els)
 }
 
 /// A 64-bit signed value held between `low` and `high`.
 fn clamp(value: Expr, low: i64, high: i64) -> Expr {
-    let (low, high) = (Expr::constant(low as u64), Expr::constant(high as u64));
+    let (low, high) = (Expr::number(low as u64), Expr::number(high as u64));
     select(
         Cond::Gt,
         value.clone(),
@@ -540,11 +534,11 @@ fn range(signed: bool, bits: u8) -> (i64, i64) {
 }
 
 fn low_halfword(value: Expr) -> Expr {
-    Expr::bin(BinOp::And, value, Expr::constant(0xffff))
+    Expr::bin(BinOp::And, value, Expr::number(0xffff))
 }
 
 fn high_halfword(value: Expr) -> Expr {
-    Expr::bin(BinOp::And, value, Expr::constant(0xffff_0000))
+    Expr::bin(BinOp::And, value, Expr::number(0xffff_0000))
 }
 
 /// The lane mask where the exact sum or difference of `bits`-bit lanes sets
@@ -567,9 +561,9 @@ fn greater_equal(step: Step, signed: bool, bits: u8, a: Expr, b: Expr) -> Expr {
                 bits,
                 a,
                 b,
-                Expr::constant(0),
+                Expr::number(0),
             ),
-            Expr::constant(0),
+            Expr::number(0),
         ),
         // a + b carries exactly when a is above the complement of b.
         (Step::Add, false) => lanewise(LaneOp::GreaterUnsigned, bits, a, complement(b)),
@@ -593,7 +587,7 @@ fn parallel_lanes(arithmetic: Arithmetic, signed: bool, step: Step) -> Op {
 }
 
 fn set_ge(lifter: &mut Lifter<'_>, mask: Expr) {
-    let value = Expr::bin(BinOp::And, mask, Expr::constant(0xffff_ffff));
+    let value = Expr::bin(BinOp::And, mask, Expr::number(0xffff_ffff));
     lifter.out.preserve(Write::Register(GE, Some(&value)));
     lifter.out.stmts.push(Stmt::assign(
         RegRef {
@@ -610,7 +604,7 @@ fn q() -> Expr {
 
 /// The Q flag `q`, set where `exact` differs from what was `kept` of it.
 fn saturated(q: Expr, exact: Expr, kept: Expr) -> Expr {
-    select(Cond::Ne, exact, kept, Expr::constant(1), q)
+    select(Cond::Ne, exact, kept, Expr::number(1), q)
 }
 
 /// The Q flag set where the 64-bit signed `sum` does not fit 32 bits.
@@ -646,10 +640,10 @@ pub(super) fn set_status_flags(lifter: &mut Lifter<'_>, value: &Expr) {
         BinOp::Or,
         Expr::bin(
             BinOp::And,
-            Expr::bin(BinOp::Shr, value.clone(), Expr::constant(24)),
-            Expr::constant(0xc0),
+            Expr::bin(BinOp::Shr, value.clone(), Expr::number(24)),
+            Expr::number(0xc0),
         ),
-        Expr::bin(BinOp::Xor, bit(value, 29), Expr::constant(1)),
+        Expr::bin(BinOp::Xor, bit(value, 29), Expr::number(1)),
     );
     lifter.set_flags(Flags::stored(byte, Some(bit(value, 28))));
 }
@@ -657,8 +651,8 @@ pub(super) fn set_status_flags(lifter: &mut Lifter<'_>, value: &Expr) {
 fn bit(value: &Expr, index: u64) -> Expr {
     Expr::bin(
         BinOp::And,
-        Expr::bin(BinOp::Shr, value.clone(), Expr::constant(index)),
-        Expr::constant(1),
+        Expr::bin(BinOp::Shr, value.clone(), Expr::number(index)),
+        Expr::number(1),
     )
 }
 
@@ -710,7 +704,7 @@ impl Instruction {
                     Parallel::AddSubtractExchange | Parallel::SubtractAddExchange
                 );
                 let b = if exchanged {
-                    super::super::rotate(read(m), Expr::constant(16), 32, true)
+                    super::super::rotate(read(m), Expr::number(16), 32, true)
                 } else {
                     read(m)
                 };
@@ -720,7 +714,7 @@ impl Instruction {
                         bits,
                         a.clone(),
                         b.clone(),
-                        Expr::constant(0),
+                        Expr::number(0),
                     )
                 };
                 let flags = |step: Step| greater_equal(step, signed, bits, a.clone(), b.clone());
@@ -764,9 +758,9 @@ impl Instruction {
             } => {
                 // The shift is of the 32-bit register, whose result counts
                 // as signed.
-                let amount = Expr::constant(amount.into());
+                let amount = Expr::number(amount.into());
                 let value = match (arithmetic_shift, amount) {
-                    (_, Expr::Const(0)) => signed_word(read(n)),
+                    (_, Expr::Const(0, _)) => signed_word(read(n)),
                     (true, amount) => Expr::bin(BinOp::Sar, signed_word(read(n)), amount),
                     (false, amount) => signed_word(Expr::bin(BinOp::Shl, read(n), amount)),
                 };
@@ -777,7 +771,7 @@ impl Instruction {
             }
             Self::Saturate16 { signed, bits, d, n } => {
                 let (low, high) = range(signed, bits);
-                let bound = |value: i64| Expr::constant(replicated(value as u64 & 0xffff, 16));
+                let bound = |value: i64| Expr::number(replicated(value as u64 & 0xffff, 16));
                 let value = lanewise(LaneOp::MaxSigned, 16, read(n), bound(low));
                 let held = lanewise(LaneOp::MinSigned, 16, value, bound(high));
                 set_q(lifter, saturated(q(), read(n), held.clone()));
@@ -822,7 +816,7 @@ impl Instruction {
             }
             Self::MultiplyWord { d, n, m, a, m_top } => {
                 let product = Expr::bin(BinOp::Mul, signed_word(read(n)), halfword(m, m_top));
-                let mut value = Expr::bin(BinOp::Sar, product, Expr::constant(16));
+                let mut value = Expr::bin(BinOp::Sar, product, Expr::number(16));
                 if let Some(a) = a {
                     let sum = Expr::bin(BinOp::Add, value.clone(), signed_word(read(a)));
                     set_q(lifter, overflowed(sum));
@@ -847,7 +841,7 @@ impl Instruction {
                 lifter.assign_temp(value);
                 let total = Expr::reg(vlk_ir::ir::EXCHANGE, 64);
                 lifter.assign(low, total.clone());
-                lifter.assign(high, Expr::bin(BinOp::Shr, total, Expr::constant(32)));
+                lifter.assign(high, Expr::bin(BinOp::Shr, total, Expr::number(32)));
             }
             Self::DualMultiply {
                 d,
@@ -893,7 +887,7 @@ impl Instruction {
                 lifter.assign_temp(value);
                 let total = Expr::reg(vlk_ir::ir::EXCHANGE, 64);
                 lifter.assign(low, total.clone());
-                lifter.assign(high, Expr::bin(BinOp::Shr, total, Expr::constant(32)));
+                lifter.assign(high, Expr::bin(BinOp::Shr, total, Expr::number(32)));
             }
             Self::SumAbsoluteDifferences { d, n, m, a } => {
                 let mut value =
@@ -908,7 +902,7 @@ impl Instruction {
                     lifter
                         .out
                         .test(cond, Isa::Arm32)
-                        .select(Expr::constant(1), Expr::constant(0))
+                        .select(Expr::number(1), Expr::number(0))
                 };
                 let Some(flags) = [Cond::Mi, Cond::Eq, Cond::Cs, Cond::Vs]
                     .into_iter()
@@ -925,15 +919,15 @@ impl Instruction {
                 let ge = Expr::apply(Operation::SignBits(8), vec![Expr::reg(GE, 32)]);
                 let value = flags
                     .into_iter()
-                    .chain([Expr::bin(BinOp::And, q(), Expr::constant(1))])
+                    .chain([Expr::bin(BinOp::And, q(), Expr::number(1))])
                     .zip((27..32).rev())
                     .fold(
-                        Expr::bin(BinOp::Shl, ge, Expr::constant(16)),
+                        Expr::bin(BinOp::Shl, ge, Expr::number(16)),
                         |value, (flag, at)| {
                             Expr::bin(
                                 BinOp::Or,
                                 value,
-                                Expr::bin(BinOp::Shl, flag, Expr::constant(at)),
+                                Expr::bin(BinOp::Shl, flag, Expr::number(at)),
                             )
                         },
                     );
@@ -942,13 +936,13 @@ impl Instruction {
             Self::WriteStatus { source, flags, ge } => {
                 let value = match source {
                     Status::Register(n) => read(n),
-                    Status::Immediate(value) => Expr::constant(u64::from(value)),
+                    Status::Immediate(value) => Expr::number(u64::from(value)),
                 };
                 if ge {
                     let bits = Expr::bin(
                         BinOp::And,
-                        Expr::bin(BinOp::Shr, value.clone(), Expr::constant(16)),
-                        Expr::constant(15),
+                        Expr::bin(BinOp::Shr, value.clone(), Expr::number(16)),
+                        Expr::number(15),
                     );
                     set_ge(lifter, Expr::apply(Operation::LaneMask(8), vec![bits]));
                 }

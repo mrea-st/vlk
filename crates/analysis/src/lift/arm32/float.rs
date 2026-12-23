@@ -74,7 +74,7 @@ impl Register {
                 super::low(if self.number & 1 == 0 {
                     pair
                 } else {
-                    Expr::bin(BinOp::Shr, pair, Expr::constant(32))
+                    Expr::bin(BinOp::Shr, pair, Expr::number(32))
                 })
             }
         }
@@ -89,9 +89,9 @@ impl Register {
                 let kept = Expr::bin(
                     BinOp::And,
                     Expr::reg(index, 64),
-                    Expr::constant(!(0xffff_ffff << shift)),
+                    Expr::number(!(0xffff_ffff << shift)),
                 );
-                let changed = Expr::bin(BinOp::Shl, super::low(value), Expr::constant(shift));
+                let changed = Expr::bin(BinOp::Shl, super::low(value), Expr::number(shift));
                 (index, Expr::bin(BinOp::Or, kept, changed))
             }
         };
@@ -474,7 +474,7 @@ pub(super) fn expand_immediate(imm8: u8, precision: Precision) -> u64 {
 /// word-aligned address of this instruction plus 8 in A32 and 4 in T32.
 pub(super) fn address(base: u8, offset: i64, pc: u64, thumb: bool) -> Expr {
     let value = if base == 15 {
-        Expr::constant(u64::from(
+        Expr::number(u64::from(
             (pc as u32).wrapping_add(if thumb { 4 } else { 8 }) & !3,
         ))
     } else if matches!(base, 7 | 11 | 13) {
@@ -485,7 +485,7 @@ pub(super) fn address(base: u8, offset: i64, pc: u64, thumb: bool) -> Expr {
     if offset == 0 {
         return value;
     }
-    let addr = Expr::bin(BinOp::Add, value, Expr::constant(offset as u64));
+    let addr = Expr::bin(BinOp::Add, value, Expr::number(offset as u64));
     if matches!(base, 7 | 11 | 13) {
         addr
     } else {
@@ -524,14 +524,14 @@ fn read_status() -> [Stmt; 3] {
         ),
         flags(
             FPSCR_FLAGS,
-            Expr::bin(BinOp::And, status(), Expr::constant(0xf000_0000)),
+            Expr::bin(BinOp::And, status(), Expr::number(0xf000_0000)),
         ),
         flags(
             QC,
             Expr::bin(
                 BinOp::And,
-                Expr::bin(BinOp::Shr, status(), Expr::constant(27)),
-                Expr::constant(1),
+                Expr::bin(BinOp::Shr, status(), Expr::number(27)),
+                Expr::number(1),
             ),
         ),
     ]
@@ -689,7 +689,7 @@ impl Instruction {
                 };
                 d.write(lifter, value);
             }
-            Self::Immediate { d, bits } => d.write(lifter, Expr::constant(bits)),
+            Self::Immediate { d, bits } => d.write(lifter, Expr::number(bits)),
             Self::Convert { d, m } => d.write(
                 lifter,
                 apply(
@@ -752,7 +752,7 @@ impl Instruction {
                 let p = d.precision;
                 // Scaling by a power of two is exact here.
                 let scale = |exponent: i32| {
-                    Expr::constant(match p {
+                    Expr::number(match p {
                         Precision::Single => u64::from(2f32.powi(exponent).to_bits()),
                         Precision::Double => 2f64.powi(exponent).to_bits(),
                     })
@@ -783,11 +783,8 @@ impl Instruction {
                         integer
                     }
                 } else {
-                    let low = Expr::bin(
-                        BinOp::And,
-                        d.read(),
-                        Expr::constant(u64::MAX >> (64 - bits)),
-                    );
+                    let low =
+                        Expr::bin(BinOp::And, d.read(), Expr::number(u64::MAX >> (64 - bits)));
                     let integer = if signed {
                         Expr::SignExtend {
                             value: Box::new(low),
@@ -815,7 +812,7 @@ impl Instruction {
             }
             Self::Compare { d, m } => {
                 lifter.float_compared = true;
-                let right = m.map_or(Expr::constant(0), Register::read);
+                let right = m.map_or(Expr::number(0), Register::read);
                 for (index, value) in [(COMPARE_LEFT, d.read()), (COMPARE_RIGHT, right)] {
                     // Singles widen exactly, so every compare is of doubles.
                     let value = match d.precision {
@@ -839,15 +836,14 @@ impl Instruction {
                 // N, Z, C and V: 1000 for less, 0110 for equal, 0010 for
                 // greater and 0011 for unordered.
                 let (left, right) = (Expr::reg(COMPARE_LEFT, 64), Expr::reg(COMPARE_RIGHT, 64));
-                let holds = |op: fn(Precision) -> Operation, then: u64, els: Expr| Expr::Select {
-                    cond: Cond::Ne,
-                    lhs: Box::new(apply(
-                        op(Precision::Double),
-                        vec![left.clone(), right.clone()],
-                    )),
-                    rhs: Box::new(Expr::constant(0)),
-                    then: Box::new(Expr::constant(then)),
-                    els: Box::new(els),
+                let holds = |op: fn(Precision) -> Operation, then: u64, els: Expr| {
+                    Expr::choice(
+                        Cond::Ne,
+                        apply(op(Precision::Double), vec![left.clone(), right.clone()]),
+                        Expr::number(0),
+                        Expr::number(then),
+                        els,
+                    )
                 };
                 let flags = holds(
                     Operation::FloatUnordered,
@@ -855,11 +851,7 @@ impl Instruction {
                     holds(
                         Operation::FloatEqual,
                         0x6000_0000,
-                        holds(
-                            Operation::FloatLess,
-                            0x8000_0000,
-                            Expr::constant(0x2000_0000),
-                        ),
+                        holds(Operation::FloatLess, 0x8000_0000, Expr::number(0x2000_0000)),
                     ),
                 );
                 set(lifter, FPSCR_FLAGS, flags);
@@ -875,7 +867,7 @@ impl Instruction {
                 let flags = Expr::bin(
                     BinOp::And,
                     Expr::reg(FPSCR_FLAGS, 32),
-                    Expr::constant(0xf000_0000),
+                    Expr::number(0xf000_0000),
                 );
                 super::media::set_status_flags(lifter, &flags);
             }
@@ -958,7 +950,7 @@ impl Instruction {
                     vec![output],
                 ));
                 let masked =
-                    |index, mask| Expr::bin(BinOp::And, Expr::reg(index, 32), Expr::constant(mask));
+                    |index, mask| Expr::bin(BinOp::And, Expr::reg(index, 32), Expr::number(mask));
                 let value = Expr::bin(
                     BinOp::Or,
                     Expr::bin(
@@ -966,7 +958,7 @@ impl Instruction {
                         masked(STATUS, 0x07ff_ffff),
                         masked(FPSCR_FLAGS, 0xf000_0000),
                     ),
-                    Expr::bin(BinOp::Shl, masked(QC, 1), Expr::constant(27)),
+                    Expr::bin(BinOp::Shl, masked(QC, 1), Expr::number(27)),
                 );
                 lifter.assign(core, value);
             }
@@ -983,15 +975,15 @@ impl Instruction {
                 set(
                     lifter,
                     FPSCR_FLAGS,
-                    Expr::bin(BinOp::And, value.clone(), Expr::constant(0xf000_0000)),
+                    Expr::bin(BinOp::And, value.clone(), Expr::number(0xf000_0000)),
                 );
                 set(
                     lifter,
                     QC,
                     Expr::bin(
                         BinOp::And,
-                        Expr::bin(BinOp::Shr, value, Expr::constant(27)),
-                        Expr::constant(1),
+                        Expr::bin(BinOp::Shr, value, Expr::number(27)),
+                        Expr::number(1),
                     ),
                 );
                 lifter.float_compared = false;
@@ -1004,12 +996,8 @@ impl Instruction {
             } => {
                 let half = Expr::bin(
                     BinOp::And,
-                    Expr::bin(
-                        BinOp::Shr,
-                        m.read(),
-                        Expr::constant(if top { 16 } else { 0 }),
-                    ),
-                    Expr::constant(0xffff),
+                    Expr::bin(BinOp::Shr, m.read(), Expr::number(if top { 16 } else { 0 })),
+                    Expr::number(0xffff),
                 );
                 d.write(
                     lifter,
@@ -1028,8 +1016,8 @@ impl Instruction {
                     lifter,
                     Expr::bin(
                         BinOp::Or,
-                        Expr::bin(BinOp::And, d.read(), Expr::constant(kept)),
-                        Expr::bin(BinOp::Shl, half, Expr::constant(shift)),
+                        Expr::bin(BinOp::And, d.read(), Expr::number(kept)),
+                        Expr::bin(BinOp::Shl, half, Expr::number(shift)),
                     ),
                 );
             }
@@ -1052,7 +1040,7 @@ impl Instruction {
                 let (first, second) = match register.precision {
                     Precision::Double => (
                         super::low(register.read()),
-                        Expr::bin(BinOp::Shr, register.read(), Expr::constant(32)),
+                        Expr::bin(BinOp::Shr, register.read(), Expr::number(32)),
                     ),
                     Precision::Single => (register.read(), register.offset(1).read()),
                 };
@@ -1075,7 +1063,7 @@ impl Instruction {
                         Expr::bin(
                             BinOp::Or,
                             super::low(low),
-                            Expr::bin(BinOp::Shl, high, Expr::constant(32)),
+                            Expr::bin(BinOp::Shl, high, Expr::number(32)),
                         ),
                     ),
                     Precision::Single => {

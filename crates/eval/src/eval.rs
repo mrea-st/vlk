@@ -11,6 +11,7 @@ mod code;
 mod cxx;
 mod domain;
 pub mod emulation;
+mod lanes;
 mod library;
 mod nan;
 mod random;
@@ -19,7 +20,7 @@ mod stdio;
 pub(crate) mod symbolic;
 pub mod trials;
 
-use vlk_ir::ir::semantics::{holds, mask, operand_width, sign_extend};
+use vlk_ir::ir::semantics::{case_taken, holds, mask, sign_extend};
 use vlk_ir::ir::{self, Block, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 
 pub const STACK_TOP: u64 = 0x7fff_ff00_0000;
@@ -389,9 +390,11 @@ fn memory_outside_stack(
         .collect()
 }
 
-fn in_stack(addr: u64, isa: vlk_base::target::Isa) -> bool {
-    let top = stack_top(isa);
-    (top - vlk_arch::arch::STACK_SPAN..top + vlk_arch::arch::STACK_SPAN).contains(&addr)
+/// Whether an address is in the stack of a function that is run.
+#[must_use]
+pub fn in_stack(addr: u64, isa: vlk_base::target::Isa) -> bool {
+    let entry = entry_stack(isa);
+    (entry - vlk_arch::arch::STACK_SPAN..entry + vlk_arch::arch::STACK_SPAN).contains(&addr)
 }
 
 #[must_use]
@@ -645,7 +648,7 @@ impl Machine<'_> {
                 }
                 self.register(*index) & mask(u32::from(*width))
             }
-            Expr::Const(value) => *value,
+            Expr::Const(value, _) => *value,
             Expr::Load {
                 addr,
                 width,
@@ -663,12 +666,14 @@ impl Machine<'_> {
             }
             Expr::Select {
                 cond,
+                width,
                 lhs,
                 rhs,
                 then,
                 els,
+                ..
             } => {
-                let bits = operand_width(lhs, rhs);
+                let bits = u32::from(*width);
                 if holds(
                     *cond,
                     self.eval_resolved(lhs, resolved)?,
@@ -680,12 +685,18 @@ impl Machine<'_> {
                     self.eval_resolved(els, resolved)?
                 }
             }
-            Expr::Bin { op, lhs, rhs } => {
+            Expr::Bin {
+                op,
+                width,
+                lhs,
+                rhs,
+                ..
+            } => {
                 let (a, b) = (
                     self.eval_resolved(lhs, resolved)?,
                     self.eval_resolved(rhs, resolved)?,
                 );
-                let bits = operand_width(lhs, rhs);
+                let bits = u32::from(*width);
                 match vlk_ir::ir::semantics::scalar(*op, a, b, bits) {
                     Some(value) => value,
                     None => return Err("division by zero"),
@@ -767,12 +778,13 @@ impl Machine<'_> {
                     }
                     StmtKind::Brif {
                         cond,
+                        width,
                         lhs,
                         rhs,
                         target,
                         ..
                     } => {
-                        let bits = operand_width(lhs, rhs);
+                        let bits = u32::from(*width);
                         if holds(*cond, self.eval(lhs)?, self.eval(rhs)?, bits) {
                             next = match self.jump(*target, stmt.origin(), observe) {
                                 Flow::Block(index) => index,
@@ -811,18 +823,14 @@ impl Machine<'_> {
                         }
                     }
                     StmtKind::Switch {
+                        width,
                         index,
                         cases,
                         default,
                         ..
                     } => {
-                        let index = self.eval(index)? as i64;
-                        let Some(target) = cases
-                            .iter()
-                            .find(|(value, _)| *value == index)
-                            .map(|(_, target)| *target)
-                            .or(*default)
-                        else {
+                        let index = self.eval(index)?;
+                        let Some(target) = case_taken(index, *width, cases, *default) else {
                             return Err("switch without a matching case");
                         };
                         next = match self.jump(target, stmt.origin(), observe) {
@@ -919,7 +927,7 @@ impl Machine<'_> {
                     StmtKind::Ret { value, .. } => {
                         return Ok(Some(self.eval(value)?));
                     }
-                    StmtKind::Trap => return Ok(None),
+                    StmtKind::Trap(_) => return Ok(None),
                     StmtKind::ExceptionReturn => return Err("an exception return"),
                     StmtKind::Machine {
                         instruction,
@@ -1023,6 +1031,36 @@ impl Machine<'_> {
             }
             return Ok(());
         }
+        if let vlk_ir::ir::MachineInstruction::LoadLanes { lanes, bits }
+        | vlk_ir::ir::MachineInstruction::StoreLanes { lanes, bits } = *instruction
+        {
+            let mut args = Vec::new();
+            for input in inputs {
+                args.push(self.eval(input)?);
+            }
+            let [address, selected, slots @ ..] = args.as_slice() else {
+                return Err("invalid operands of a masked access");
+            };
+            let per_slot = 64 / bits;
+            let mut loaded = vec![0; outputs.len()];
+            for lane in (0..lanes).filter(|lane| selected >> lane & 1 == 1) {
+                let at = address.wrapping_add(u64::from(lane) * u64::from(bits / 8));
+                let slot = usize::from(lane / per_slot);
+                let shift = u32::from(lane % per_slot) * u32::from(bits);
+                if let Some(loaded) = loaded.get_mut(slot) {
+                    *loaded |= self.load(at, bits / 8) << shift;
+                } else if let Some(value) = slots.get(slot) {
+                    let value = value >> shift & mask(bits.into());
+                    self.store(at, value, bits / 8);
+                } else {
+                    return Err("a masked access lacks lanes");
+                }
+            }
+            for (dest, value) in outputs.iter().zip(loaded) {
+                self.assign(*dest, value);
+            }
+            return Ok(());
+        }
         let Some(source) = self.source else {
             return Err("machine state unavailable");
         };
@@ -1102,6 +1140,44 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_masked_access_touches_only_the_lanes_its_mask_selects() {
+        use vlk_ir::ir::MachineInstruction::{LoadLanes, StoreLanes};
+        let out = |index| RegRef { index, width: 64 };
+        let ir = FunctionIr::single_block(
+            vlk_base::target::Isa::X86_64,
+            vec![
+                Stmt::machine(
+                    LoadLanes { lanes: 3, bits: 32 },
+                    vec![Expr::number(0x5000), Expr::number(0b1101)],
+                    vec![out(0), out(1)],
+                ),
+                Stmt::machine(
+                    StoreLanes { lanes: 8, bits: 8 },
+                    vec![
+                        Expr::number(0x5008),
+                        Expr::number(0b1000_0010),
+                        Expr::number(0x1122_3344_5566_7788),
+                    ],
+                    Vec::new(),
+                ),
+                Stmt::ret(Expr::reg(0, 64)),
+            ],
+        );
+        let setup = Setup {
+            memory: &[
+                (0x5000, 0xaaaa_aaaa_bbbb_bbbb),
+                (0x5008, 0xcccc_cccc_dddd_dddd),
+            ],
+            ..Setup::default()
+        };
+        let (registers, memory) = state_after(&ir, &setup).expect("runs");
+        assert_eq!(registers[&0], 0xbbbb_bbbb);
+        assert_eq!(registers[&1], 0xdddd_dddd);
+        let stored: [u8; 8] = std::array::from_fn(|byte| memory[&(0x5008 + byte as u64)]);
+        assert_eq!(u64::from_le_bytes(stored), 0x11cc_cccc_dddd_77dd);
+    }
+
     /// Table 4-7 of the first volume of the manual, in the column of the x87
     /// unit, for each pair of kinds in both orders.
     #[test]
@@ -1131,10 +1207,10 @@ mod tests {
         let rounded = |(significand, top)| {
             Expr::apply(
                 RoundExtended(Double),
-                vec![Expr::Const(significand), Expr::Const(top)],
+                vec![Expr::number(significand), Expr::number(top)],
             )
         };
-        let quieted = |bits| Expr::apply(FloatQuiet(Double), vec![Expr::Const(bits)]);
+        let quieted = |bits| Expr::apply(FloatQuiet(Double), vec![Expr::number(bits)]);
         for op in [
             FloatAdd(Double),
             FloatSub(Double),
@@ -1187,7 +1263,11 @@ mod tests {
                             width: 4,
                             ordering: Ordering::SeqCst,
                         },
-                        vec![Expr::Const(0x5000), Expr::Const(9), Expr::Const(expected)],
+                        vec![
+                            Expr::number(0x5000),
+                            Expr::number(9),
+                            Expr::number(expected),
+                        ],
                         vec![RegRef {
                             index: 0,
                             width: 64,
@@ -1275,9 +1355,9 @@ mod tests {
             let ir = FunctionIr::single_block(
                 isa,
                 vec![
-                    Stmt::store(Expr::Const(0xffff_fffe), Expr::Const(0x1122_3344), 4),
+                    Stmt::store(Expr::number(0xffff_fffe), Expr::number(0x1122_3344), 4),
                     Stmt::ret(Expr::Load {
-                        addr: Box::new(Expr::Const(0)),
+                        addr: Box::new(Expr::number(0)),
                         width: 2,
                         signed: false,
                     }),

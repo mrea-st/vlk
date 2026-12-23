@@ -279,6 +279,30 @@ fn an_entry_without_a_name_or_a_type_declares_nothing() {
     assert_eq!(declared(0x1020), void);
 }
 
+#[test]
+fn a_function_with_a_part_split_off_has_its_types_where_it_is_entered() {
+    // 1: a unit; 2: a function, name and ranges (sec_offset); 3: an int.
+    let abbreviations = [
+        1, 0x11, 1, 0, 0, 2, 0x2e, 0, 0x03, 0x08, 0x55, 0x17, 0, 0, 3, 0x24, 0, 0x03, 0x08, 0x3e,
+        0x0b, 0x0b, 0x0b, 0, 0, 0,
+    ];
+    let mut dies = vec![1];
+    dies.extend(b"\x02split\0");
+    dies.extend(0u32.to_le_bytes());
+    dies.extend(b"\x03int\0\x05\x04\0");
+    let ranges: Vec<u8> = [0x1000u64, 0x1010, 0x3000, 0x3020, 0, 0]
+        .into_iter()
+        .flat_map(u64::to_le_bytes)
+        .collect();
+    let image = super::testing::image_of(&[
+        (".debug_info", &information(&dies)),
+        (".debug_abbrev", &abbreviations),
+        (".debug_ranges", &ranges),
+    ]);
+    assert!(super::function_types(&image, 0x1000).is_some());
+    assert!(super::function_types(&image, 0x3000).is_none());
+}
+
 /// Units with code at the given addresses; one whose third entry has no abbreviation
 /// where `damaged` says so.
 fn units(entries: &[(&str, u64, bool)]) -> crate::loader::Image {

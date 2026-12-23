@@ -30,7 +30,11 @@ pub struct Effects {
     pub naming: Option<Naming>,
 }
 
+/// The effects of the function `name`, whatever underscores or path its symbol has in
+/// front.
 pub fn lookup(name: &str) -> Option<&'static Effects> {
+    let name = name.strip_prefix("__rustc::").unwrap_or(name);
+    let name = name.trim_start_matches('_');
     EFFECTS
         .iter()
         .find_map(|(symbol, effects)| (*symbol == name).then_some(effects))
@@ -163,8 +167,9 @@ mod tests {
             assert_eq!(buffer.size_argument, 2);
             assert_eq!(effects.naming.is_some(), name == "memset");
         }
-        for name in ["unknown", "_malloc", "__rustc::__rust_alloc"] {
-            assert!(lookup(name).is_none());
+        assert!(lookup("unknown").is_none());
+        for name in ["_malloc", "__rustc::__rust_alloc", "_Znwm"] {
+            assert!(lookup(name).is_some_and(|effects| effects.allocation.is_some()));
         }
         let mut names = rustc_hash::FxHashSet::default();
         for (name, _) in EFFECTS {

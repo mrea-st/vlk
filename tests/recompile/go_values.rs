@@ -31,7 +31,7 @@ fn go_register_and_stack_shapes_compile_and_preserve_all_words() {
                         addr: Box::new(Expr::bin(
                             BinOp::Add,
                             Expr::reg(vlk::arch::stack_pointer(Isa::X86_64), 64),
-                            Expr::Const(8 + i as u64 * 8),
+                            Expr::number(8 + i as u64 * 8),
                         )),
                         width: 8,
                         signed: false,
@@ -54,9 +54,9 @@ fn go_register_and_stack_shapes_compile_and_preserve_all_words() {
                             Expr::bin(
                                 BinOp::Add,
                                 Expr::reg(vlk::arch::stack_pointer(Isa::X86_64), 64),
-                                Expr::Const(8),
+                                Expr::number(8),
                             ),
-                            Expr::Const(66),
+                            Expr::number(66),
                             1,
                         )
                     } else {
@@ -67,8 +67,8 @@ fn go_register_and_stack_shapes_compile_and_preserve_all_words() {
                             },
                             Expr::bin(
                                 BinOp::Or,
-                                Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::Const(!255u64)),
-                                Expr::Const(66),
+                                Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::number(!255u64)),
+                                Expr::number(66),
                             ),
                         )
                     },

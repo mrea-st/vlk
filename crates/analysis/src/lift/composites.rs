@@ -111,7 +111,7 @@ fn stack_word(
         addr: Box::new(Expr::bin(
             BinOp::Add,
             Expr::reg(vlk_arch::arch::stack_pointer(image.isa), 64),
-            Expr::Const(offset as u64),
+            Expr::number(offset as u64),
         )),
         width,
         signed: false,
@@ -127,15 +127,12 @@ fn piece_value(
 ) -> Option<Expr> {
     let big_endian = image.byte_order() == Some(object::Endianness::Big);
     match piece.location {
+        // A PowerPC register holds a float as a double.
         AbiLocation::Register(register)
             if piece.class == Some(RegisterClass::Simd)
-                && (piece.bytes == 8 || convention == Convention::Elfv2) =>
+                && (piece.bytes == 8 || image.isa.powerpc()) =>
         {
-            Some(super::pairs32::result_register(
-                convention,
-                register,
-                piece.bytes,
-            ))
+            Some(Expr::reg(register, 64))
         }
         AbiLocation::Register(register) if piece.class == Some(RegisterClass::Simd) => {
             Some(Expr::reg(register, piece.bytes as u8 * 8))

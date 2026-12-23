@@ -49,14 +49,14 @@ pub(super) fn body_variable_types(
     ir: &FunctionIr,
     interface: &Interface,
     symbols: &FunctionSymbols<'_>,
-    narrow_registers: &rustc_hash::FxHashSet<u16>,
+    registers_read_narrow: &rustc_hash::FxHashSet<u16>,
     float_return: Option<vlk_types::types::Precision>,
     incoming: Option<&stack_bytes::Plan>,
     logical: Option<&abi::Plan>,
 ) -> std::collections::BTreeMap<u16, CType> {
     let mut variable_types = vlk_analysis::analysis::variables::variable_types(
         ir,
-        narrow_registers,
+        registers_read_narrow,
         float_return,
         vlk_analysis::analysis::variables::MixedAccess::Bytes,
     );
@@ -107,19 +107,18 @@ fn replaced(
     if parameters.is_empty() {
         return found;
     }
-    let exits = vlk_ir::ir::cfg::live_out(ir);
-    for (block, mut live) in ir.blocks.iter().zip(exits) {
-        for stmt in block.stmts.iter().rev() {
-            let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
-            for register in writes {
+    let liveness = vlk_ir::ir::cfg::Liveness::of(ir);
+    for (index, block) in ir.blocks.iter().enumerate() {
+        let mut live = liveness.at_end(index);
+        for (position, stmt) in block.stmts.iter().enumerate().rev() {
+            for register in vlk_ir::ir::visit::statement_writes(stmt) {
                 let unnamed = matches!(&stmt.kind, StmtKind::Call(Call { outputs, .. })
                     if outputs.iter().all(|output| output.dest.index != register));
-                if parameters.contains(&register) && (!unnamed || live.contains(&register)) {
+                if parameters.contains(&register) && (!unnamed || live.contains(register)) {
                     found.insert(register);
                 }
-                live.remove(&register);
             }
-            live.extend(reads);
+            live.before(position, stmt);
         }
     }
     found
@@ -144,7 +143,7 @@ pub(super) fn type_machine_integers(
     ir: &FunctionIr,
     machine: &[(u16, String)],
     written_registers: &rustc_hash::FxHashSet<u16>,
-    narrow_registers: &rustc_hash::FxHashSet<u16>,
+    registers_read_narrow: &rustc_hash::FxHashSet<u16>,
     variable_types: &mut std::collections::BTreeMap<u16, CType>,
 ) {
     // The printer introduces reads of physical call results not present as IR operands.
@@ -164,7 +163,7 @@ pub(super) fn type_machine_integers(
     let machine_widths = vlk_analysis::analysis::widths::narrow_variables(
         ir,
         &machine_integers,
-        narrow_registers,
+        registers_read_narrow,
         &Default::default(),
     );
     for (index, width) in machine_widths {

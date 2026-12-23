@@ -137,7 +137,7 @@ mod tests {
             }),
         };
         // rax and rbx are the first two result registers.
-        let store = |register| Stmt::store(Expr::Const(0x5000), Expr::reg(register, 64), 8);
+        let store = |register| Stmt::store(Expr::number(0x5000), Expr::reg(register, 64), 8);
         let (both, first) = (through(12), through(13));
         let ir = FunctionIr::single_block(
             Isa::X86_64,
@@ -147,7 +147,7 @@ mod tests {
                 store(3),
                 first.clone(),
                 store(0),
-                Stmt::ret(Expr::Const(0)),
+                Stmt::ret(Expr::number(0)),
             ],
         );
         let counts = counts(&ir);

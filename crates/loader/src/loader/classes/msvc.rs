@@ -2,8 +2,6 @@
 
 use std::collections::BTreeMap;
 
-use object::Object;
-
 use super::{Base, Class, VirtualBase, Vtable};
 use crate::loader::Image;
 
@@ -38,15 +36,8 @@ pub(crate) fn type_name(image: &Image, address: u64) -> Option<String> {
 }
 
 pub fn read(image: &Image) -> Vec<Class> {
-    let Ok(file) = object::File::parse(image.bytes.as_slice()) else {
-        return Vec::new();
-    };
     let width = u64::from(vlk_arch::arch::pointer_bytes(image.isa));
-    let base = if width == 8 {
-        file.relative_address_base()
-    } else {
-        0
-    };
+    let base = if width == 8 { image.base } else { 0 };
     let mut classes = BTreeMap::<u64, Class>::new();
     for section in &image.sections {
         if !section.loaded || section.executable || !section.read_only {

@@ -296,7 +296,7 @@ pub(super) struct ParameterTypes {
 /// Whether `value` names memory that reads as a string, with a length after it that reaches
 /// past the string's end: a literal would not hold all of it.
 fn longer_than_literal(value: &Expr, next: Option<&Expr>, ctx: &Ctx<'_>) -> bool {
-    let (Expr::Const(address), Some(Expr::Const(length))) = (value, next) else {
+    let (Expr::Const(address, _), Some(Expr::Const(length, _))) = (value, next) else {
         return false;
     };
     ctx.strings
@@ -320,10 +320,11 @@ fn truth_value(value: &Expr, ty: &CType, ctx: &Ctx<'_>) -> Option<Printed> {
             op: vlk_ir::ir::BinOp::And,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(mask) if mask & 0xff == 0xff) => lhs,
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(mask, _) if mask & 0xff == 0xff) => lhs,
         _ => value,
     };
-    let low = Expr::bin(vlk_ir::ir::BinOp::And, low.clone(), Expr::constant(0xff));
+    let low = Expr::bin(vlk_ir::ir::BinOp::And, low.clone(), Expr::number(0xff));
     Some(print_value_at(&low, ctx, 64, false))
 }
 
@@ -414,7 +415,7 @@ fn prototype_argument(value: &Expr, ty: &CType, retyped: bool, ctx: &Ctx<'_>) ->
     // memory a library function takes untyped may extend beyond the terminator.
     let untyped = matches!(ty, CType::Pointer(target) if target.unqualified() == CType::Void);
     let preserve_address = (untyped || ty.is_pointer() && retyped)
-        && matches!(value, Expr::Const(address) if ctx.strings.contains_key(address));
+        && matches!(value, Expr::Const(address, _) if ctx.strings.contains_key(address));
     let printed = if preserve_address {
         print_address(value, ctx)
     } else {
@@ -450,7 +451,7 @@ fn extended_argument(
     let unsigned = whole
         && printed.ty == Int::U32
         && printed.exact >= 64
-        && !matches!(value, Expr::Const(_))
+        && !matches!(value, Expr::Const(..))
         && extension(&CType::U32).is_none_or(|extension| extension.width != 64 || extension.signed);
     if signed || unsigned {
         printed.cast(64, signed, 64)
@@ -467,7 +468,8 @@ fn conversions(
     convention: Convention,
     ctx: &Ctx<'_>,
 ) -> FxHashMap<usize, (Conversion, vlk_arch::arch::DataModel)> {
-    let Some(Expr::Const(address)) = prototype.format.and_then(|format| values.get(format)) else {
+    let Some(Expr::Const(address, _)) = prototype.format.and_then(|format| values.get(format))
+    else {
         return FxHashMap::default();
     };
     let Some(format) = ctx.strings.get(address) else {

@@ -3,7 +3,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_ir::ir::cfg::Cfg;
-use vlk_ir::ir::semantics::{mask, operand_width, sign_extend};
+use vlk_ir::ir::semantics::{mask, sign_extend};
 use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Stmt, StmtKind};
 
 /// The register `stmt` adds one to, and the width it keeps of the sum,
@@ -18,7 +18,10 @@ pub fn step(stmt: &Stmt) -> Option<(u16, u32)> {
             op: BinOp::And,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(kept) if *kept == mask(32)) => (lhs.as_ref(), 32),
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(kept, _) if *kept == mask(32)) => {
+            (lhs.as_ref(), 32)
+        }
         value => (value, 64),
     };
     let bits = bits.min(u32::from(dest.width));
@@ -27,7 +30,8 @@ pub fn step(stmt: &Stmt) -> Option<(u16, u32)> {
             op: BinOp::Add,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(1))
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(1, _))
             && matches!(lhs.as_ref(), Expr::Reg { index, width }
                 if *index == dest.index && u32::from(*width) >= bits)
             && matches!(bits, 32 | 64) =>
@@ -101,6 +105,17 @@ fn natural_loops(cfg: &Cfg) -> Vec<(usize, FxHashSet<usize>)> {
         .collect()
 }
 
+/// The test that ends a block, and the blocks it goes to: `taken` where the condition
+/// holds of the low `width` bits of the operands.
+struct Exit<'a> {
+    cond: Cond,
+    width: u32,
+    lhs: &'a Expr,
+    rhs: &'a Expr,
+    taken: usize,
+    next: usize,
+}
+
 /// What a compared operand holds: the counter, or another value.
 #[derive(Clone, Copy, PartialEq)]
 enum Side {
@@ -168,12 +183,12 @@ impl Counter<'_> {
                 StmtKind::Assign { dest, value, .. } => {
                     u32::from(dest.width) <= self.bits
                         || match value {
-                            Expr::Const(value) => *value <= limit,
+                            Expr::Const(value, _) => *value <= limit,
                             Expr::Bin {
                                 op: BinOp::And,
                                 rhs,
                                 ..
-                            } => matches!(rhs.as_ref(), Expr::Const(kept) if *kept <= limit),
+                            } => matches!(rhs.as_ref(), Expr::Const(kept, _) if *kept <= limit),
                             _ => false,
                         }
                 }
@@ -181,13 +196,13 @@ impl Counter<'_> {
             })
     }
 
-    /// The test that ends `block`: its condition, operands, where it goes
-    /// when the condition holds and where otherwise.
-    fn test(&self, block: usize) -> Option<(Cond, &Expr, &Expr, usize, usize)> {
+    /// The test that ends `block`.
+    fn test(&self, block: usize) -> Option<Exit<'_>> {
         let Some(Stmt {
             kind:
                 StmtKind::Brif {
                     cond,
+                    width,
                     lhs,
                     rhs,
                     target,
@@ -200,8 +215,15 @@ impl Counter<'_> {
         };
         let taken = self.cfg.index.get(target).copied()?;
         let next = block + 1;
-        let (cond, lhs, rhs) = compared(*cond, lhs, rhs)?;
-        (next < self.ir.blocks.len()).then_some((cond, lhs, rhs, taken, next))
+        let (cond, width, lhs, rhs) = compared(*cond, *width, lhs, rhs)?;
+        (next < self.ir.blocks.len()).then_some(Exit {
+            cond,
+            width: u32::from(width),
+            lhs,
+            rhs,
+            taken,
+            next,
+        })
     }
 
     fn side(&self, expr: &Expr) -> Side {
@@ -215,7 +237,14 @@ impl Counter<'_> {
     /// The condition that holds of the counter and `bound`, in that order,
     /// where the test of `block` goes to `to`.
     fn relation(&self, block: usize, to: usize) -> Option<(Cond, Expr)> {
-        let (cond, lhs, rhs, taken, next) = self.test(block)?;
+        let Exit {
+            cond,
+            width,
+            lhs,
+            rhs,
+            taken,
+            next,
+        } = self.test(block)?;
         if taken == next {
             return None;
         }
@@ -232,7 +261,6 @@ impl Counter<'_> {
             _ => None,
         }
         .filter(|(cond, bound)| {
-            let width = operand_width(lhs, rhs);
             match cond {
                 Cond::Lt => width == self.bits,
                 // Values that agree in the counter's bits agree in all.
@@ -328,7 +356,7 @@ impl Counter<'_> {
                     continue;
                 }
                 let StmtKind::Assign {
-                    value: Expr::Const(value),
+                    value: Expr::Const(value, _),
                     ..
                 } = &stmt.kind
                 else {
@@ -348,7 +376,7 @@ impl Counter<'_> {
     /// register nothing writes.
     fn invariant(&self, bound: &Expr) -> bool {
         match bound {
-            Expr::Const(_) => true,
+            Expr::Const(..) => true,
             Expr::Reg { index, .. } => !self
                 .ir
                 .blocks
@@ -362,7 +390,7 @@ impl Counter<'_> {
     /// The least signed value `bound` can hold where the loop is entered,
     /// as the tests on the way there show.
     fn lowest(&self, bound: &Expr, header: usize, body: &FxHashSet<usize>) -> Option<i64> {
-        if let Expr::Const(value) = bound {
+        if let Expr::Const(value, _) = bound {
             return Some(sign_extend(*value & mask(self.bits), self.bits));
         }
         let dominators = self.cfg.dominators();
@@ -370,8 +398,15 @@ impl Counter<'_> {
         let mut block = header;
         while let Some(parent) = dominators.idom[block] {
             if !body.contains(&parent)
-                && let Some((cond, lhs, rhs, taken, next)) = self.test(parent)
-                && operand_width(lhs, rhs) == self.bits
+                && let Some(Exit {
+                    cond,
+                    width,
+                    lhs,
+                    rhs,
+                    taken,
+                    next,
+                }) = self.test(parent)
+                && width == self.bits
             {
                 let toward = [taken, next].into_iter().find(|&to| {
                     to != parent
@@ -384,8 +419,8 @@ impl Counter<'_> {
                     _ => None,
                 };
                 let limit = match (cond, lhs == bound, rhs == bound, lhs, rhs) {
-                    (Some(cond), true, false, _, Expr::Const(value)) => Some((cond, *value)),
-                    (Some(cond), false, true, Expr::Const(value), _) => {
+                    (Some(cond), true, false, _, Expr::Const(value, _)) => Some((cond, *value)),
+                    (Some(cond), false, true, Expr::Const(value, _), _) => {
                         cond.swap().map(|cond| (cond, *value))
                     }
                     _ => None,
@@ -408,32 +443,39 @@ impl Counter<'_> {
 
 /// The comparison a test makes, seen through a flag it makes of one: a
 /// test of whether `cond ? 1 : 0` is zero.
-fn compared<'e>(cond: Cond, lhs: &'e Expr, rhs: &'e Expr) -> Option<(Cond, &'e Expr, &'e Expr)> {
+fn compared<'e>(
+    cond: Cond,
+    width: u8,
+    lhs: &'e Expr,
+    rhs: &'e Expr,
+) -> Option<(Cond, u8, &'e Expr, &'e Expr)> {
     let Expr::Select {
         cond: inner,
+        width: inner_width,
         lhs: left,
         rhs: right,
         then,
         els,
+        ..
     } = lhs
     else {
-        return Some((cond, lhs, rhs));
+        return Some((cond, width, lhs, rhs));
     };
     let holds = match (then.as_ref(), els.as_ref(), rhs, cond) {
-        (Expr::Const(1), Expr::Const(0), Expr::Const(0), Cond::Ne)
-        | (Expr::Const(0), Expr::Const(1), Expr::Const(0), Cond::Eq) => true,
-        (Expr::Const(1), Expr::Const(0), Expr::Const(0), Cond::Eq)
-        | (Expr::Const(0), Expr::Const(1), Expr::Const(0), Cond::Ne) => false,
+        (Expr::Const(1, _), Expr::Const(0, _), Expr::Const(0, _), Cond::Ne)
+        | (Expr::Const(0, _), Expr::Const(1, _), Expr::Const(0, _), Cond::Eq) => true,
+        (Expr::Const(1, _), Expr::Const(0, _), Expr::Const(0, _), Cond::Eq)
+        | (Expr::Const(0, _), Expr::Const(1, _), Expr::Const(0, _), Cond::Ne) => false,
         _ => return None,
     };
     let inner = if holds { *inner } else { inner.invert() };
-    Some((inner, left, right))
+    Some((inner, *inner_width, left, right))
 }
 
 /// Whether `expr` holds no bits above the low `bits`.
 fn narrow(expr: &Expr, bits: u32) -> bool {
     match expr {
-        Expr::Const(value) => *value <= mask(bits),
+        Expr::Const(value, _) => *value <= mask(bits),
         Expr::Reg { width, .. } => u32::from(*width) <= bits,
         _ => false,
     }

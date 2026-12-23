@@ -11,29 +11,21 @@ fn diamond() -> FunctionIr {
     ir.blocks = vec![
         Block {
             start: 0,
-            stmts: vec![Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: Cond::Eq,
-                    lhs: Expr::reg(0, 64),
-                    rhs: Expr::Const(0),
-                    target: 20,
-                },
-            }],
+            stmts: vec![Stmt::brif(Cond::Eq, Expr::reg(0, 64), Expr::number(0), 20)],
         },
         Block {
             start: 10,
             stmts: vec![
-                assign(1, Expr::Const(19)),
-                assign(2, Expr::Const(1)),
+                assign(1, Expr::number(19)),
+                assign(2, Expr::number(1)),
                 Stmt::branch(30),
             ],
         },
         Block {
             start: 20,
             stmts: vec![
-                assign(1, Expr::Const(19)),
-                assign(2, Expr::Const(8)),
+                assign(1, Expr::number(19)),
+                assign(2, Expr::number(8)),
                 Stmt::branch(30),
             ],
         },
@@ -60,11 +52,7 @@ fn sinks_interleaved_constants_but_preserves_observers() {
         Stmt::unsupported("unknown instruction"),
         assign(
             2,
-            Expr::Bin {
-                op: vlk_ir::ir::BinOp::DivU,
-                lhs: Box::new(Expr::Const(1)),
-                rhs: Box::new(Expr::reg(3, 64)),
-            },
+            Expr::unfolded(vlk_ir::ir::BinOp::DivU, Expr::number(1), Expr::reg(3, 64)),
         ),
         assign(
             2,
@@ -74,20 +62,12 @@ fn sinks_interleaved_constants_but_preserves_observers() {
                 signed: false,
             },
         ),
-        assign(1, Expr::Const(20)),
+        assign(1, Expr::number(20)),
     ] {
         let mut ir = diamond();
         ir.blocks[1].stmts[1] = observer;
         // Prevent prefix hoisting so this assertion isolates sinking.
-        ir.blocks[0].stmts[0] = Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: Cond::Eq,
-                lhs: Expr::reg(1, 64),
-                rhs: Expr::Const(0),
-                target: 20,
-            },
-        };
+        ir.blocks[0].stmts[0] = Stmt::brif(Cond::Eq, Expr::reg(1, 64), Expr::number(0), 20);
         assert!(super::share_assignments(&ir).is_none());
     }
 }
@@ -102,25 +82,9 @@ fn hoists_only_when_the_test_and_all_incoming_edges_allow_it() {
         &result.blocks[0].stmts[0],
         &ir.blocks[1].stmts[0]
     ));
-    ir.blocks[0].stmts[0] = Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: Cond::Eq,
-            lhs: Expr::reg(1, 64),
-            rhs: Expr::Const(0),
-            target: 20,
-        },
-    };
+    ir.blocks[0].stmts[0] = Stmt::brif(Cond::Eq, Expr::reg(1, 64), Expr::number(0), 20);
     assert!(share_assignments(&ir).is_none());
-    ir.blocks[0].stmts[0] = Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: Cond::Eq,
-            lhs: Expr::reg(0, 64),
-            rhs: Expr::Const(0),
-            target: 20,
-        },
-    };
+    ir.blocks[0].stmts[0] = Stmt::brif(Cond::Eq, Expr::reg(0, 64), Expr::number(0), 20);
     ir.blocks[3].stmts = vec![Stmt::branch(20)];
     assert!(share_assignments(&ir).is_none());
 }
@@ -163,6 +127,7 @@ fn switch_requires_every_target_and_counts_repeated_targets_once() {
     ir.blocks[0].stmts = vec![Stmt {
         at: None,
         kind: StmtKind::Switch {
+            width: 64,
             index: Expr::reg(0, 64),
             cases: vec![(0, 10), (1, 10), (2, 20)],
             default: Some(20),
@@ -184,30 +149,14 @@ fn switch_requires_every_target_and_counts_repeated_targets_once() {
 fn partial_writes_and_source_changes_block_sinking() {
     for width in [8, 16, 32, 64] {
         let mut ir = diamond();
-        ir.blocks[0].stmts = vec![Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: Cond::Eq,
-                lhs: Expr::reg(1, 64),
-                rhs: Expr::Const(0),
-                target: 20,
-            },
-        }];
-        ir.blocks[1].stmts[1] = Stmt::assign(RegRef { index: 1, width }, Expr::Const(20));
+        ir.blocks[0].stmts = vec![Stmt::brif(Cond::Eq, Expr::reg(1, 64), Expr::number(0), 20)];
+        ir.blocks[1].stmts[1] = Stmt::assign(RegRef { index: 1, width }, Expr::number(20));
         assert!(share_assignments(&ir).is_none());
     }
     let mut ir = diamond();
     for at in [1, 2] {
         ir.blocks[at].stmts[0] = assign(1, Expr::reg(2, 64));
     }
-    ir.blocks[0].stmts = vec![Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: Cond::Eq,
-            lhs: Expr::reg(1, 64),
-            rhs: Expr::Const(0),
-            target: 20,
-        },
-    }];
+    ir.blocks[0].stmts = vec![Stmt::brif(Cond::Eq, Expr::reg(1, 64), Expr::number(0), 20)];
     assert!(share_assignments(&ir).is_none());
 }

@@ -10,7 +10,7 @@ fn set(register: u16, value: u64) -> Stmt {
             index: register,
             width: 64,
         },
-        Expr::Const(value),
+        Expr::number(value),
     )
 }
 
@@ -22,7 +22,7 @@ impl Forward for Constants {
     fn step(&mut self, state: &mut Self::State, _: Place, stmt: &Stmt) {
         if let StmtKind::Assign {
             dest,
-            value: Expr::Const(value),
+            value: Expr::Const(value, _),
             ..
         } = &stmt.kind
         {
@@ -39,6 +39,7 @@ fn goto(targets: &[u64], open: bool) -> Stmt {
     Stmt {
         at: None,
         kind: StmtKind::Switch {
+            width: 64,
             index: Expr::reg(0, 64),
             cases: targets.iter().map(|target| (0, *target)).collect(),
             default: None,

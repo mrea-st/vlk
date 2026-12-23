@@ -48,7 +48,7 @@ struct Definition {
 
 fn anywhere_known() -> Expr {
     Expr::Load {
-        addr: Box::new(Expr::Const(0)),
+        addr: Box::new(Expr::number(0)),
         width: 8,
         signed: false,
     }
@@ -58,6 +58,7 @@ fn leading_to(index: Expr, targets: impl IntoIterator<Item = u64>) -> Stmt {
     Stmt {
         at: None,
         kind: StmtKind::Switch {
+            width: 64,
             index,
             cases: targets
                 .into_iter()
@@ -90,7 +91,7 @@ fn connected(image: &Image, blocks: &[Block], known: &Known, bits: u32) -> Vec<B
         else {
             continue;
         };
-        let index = Expr::bin(BinOp::And, target.clone(), Expr::Const(mask(bits)));
+        let index = Expr::bin(BinOp::And, target.clone(), Expr::number(mask(bits)));
         let jump = match known.get(&block.start) {
             Some(targets) => {
                 open |= targets.contains(&ANYWHERE_START);
@@ -101,6 +102,7 @@ fn connected(image: &Image, blocks: &[Block], known: &Known, bits: u32) -> Vec<B
                 Stmt {
                     at: None,
                     kind: StmtKind::Switch {
+                        width: 64,
                         index,
                         cases: Vec::new(),
                         default: Some(ANYWHERE_START),

@@ -4,17 +4,17 @@ use vlk_base::target::Isa;
 #[test]
 fn a_word_returned_from_the_frame_is_read_a_member_at_a_time() {
     let sp = vlk_arch::arch::stack_pointer(Isa::X86_64);
-    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64));
+    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
     let load = |addr: Expr, width: u8| Expr::Load {
         addr: Box::new(addr),
         width,
         signed: false,
     };
     let part = |offset: i64, shift: u64| {
-        let part = Expr::bin(BinOp::And, load(slot(offset), 4), Expr::Const(0xffff_ffff));
+        let part = Expr::bin(BinOp::And, load(slot(offset), 4), Expr::number(0xffff_ffff));
         match shift {
             0 => part,
-            shift => Expr::bin(BinOp::Shl, part, Expr::Const(shift)),
+            shift => Expr::bin(BinOp::Shl, part, Expr::number(shift)),
         }
     };
     let little = Expr::bin(BinOp::Or, part(-16, 0), part(-12, 32));
@@ -46,9 +46,9 @@ fn part(shift: u64, kept: u64) -> Expr {
     let word = if shift == 0 {
         word
     } else {
-        Expr::bin(BinOp::Shr, word, Expr::Const(shift))
+        Expr::bin(BinOp::Shr, word, Expr::number(shift))
     };
-    Expr::bin(BinOp::And, word, Expr::Const(kept))
+    Expr::bin(BinOp::And, word, Expr::number(kept))
 }
 
 /// The members of `struct { uint32_t a; uint16_t b; uint8_t c[2]; }` in one register.
@@ -61,7 +61,7 @@ fn members_of_differing_sizes_become_variables() {
         Isa::X86_64,
         vec![Stmt::ret(sum(
             sum(part(0, 0xffff_ffff), part(32, 0xffff)),
-            Expr::bin(BinOp::Shr, Expr::reg(7, 64), Expr::Const(56)),
+            Expr::bin(BinOp::Shr, Expr::reg(7, 64), Expr::number(56)),
         ))],
     );
     let variables = split(&mut ir, 7, 8, &PLACES).expect("whole members are read");

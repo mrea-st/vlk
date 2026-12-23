@@ -15,9 +15,9 @@ use std::cell::OnceCell;
 use crate::ssa::Ssa;
 use crate::ssa::ranges::{self, Fact, MAX_GUARD_DEPTH, Ranges};
 use rustc_hash::FxHashSet;
-use vlk_ir::ir::cfg::{Dominators, all_successors, live_in, opaque};
+use vlk_ir::ir::cfg::{Cfg, Dominators, live_in, opaque};
 use vlk_ir::ir::def_use::{Definitions, Reads};
-use vlk_ir::ir::semantics::{self, mask, operand_width};
+use vlk_ir::ir::semantics::{self, mask};
 use vlk_ir::ir::visit::{children_mut, reads_memory, statement_reads_register};
 use vlk_ir::ir::{
     BinOp, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind, VALUE_BASE, VARIABLE_BASE,
@@ -111,7 +111,7 @@ impl Affine {
 /// for it.
 pub fn affine(expr: &Expr, bits: u32) -> Affine {
     let form = match expr {
-        Expr::Const(value) => Affine::constant(*value),
+        Expr::Const(value, _) => Affine::constant(*value),
         Expr::Reg { index, width } if u32::from(*width) >= bits => {
             let narrowest = [8, 16, 32, 64]
                 .into_iter()
@@ -119,15 +119,15 @@ pub fn affine(expr: &Expr, bits: u32) -> Affine {
                 .unwrap_or(64);
             Affine::atom(Expr::reg(*index, narrowest))
         }
-        Expr::Bin { op, lhs, rhs } => match (op, lhs.as_ref(), rhs.as_ref()) {
+        Expr::Bin { op, lhs, rhs, .. } => match (op, lhs.as_ref(), rhs.as_ref()) {
             (BinOp::Add, _, _) => affine(lhs, bits).plus(affine(rhs, bits)),
             (BinOp::Sub, _, _) => affine(lhs, bits).minus(affine(rhs, bits), bits),
-            (BinOp::Mul, _, Expr::Const(factor)) => affine(lhs, bits).times(*factor),
-            (BinOp::Mul, Expr::Const(factor), _) => affine(rhs, bits).times(*factor),
-            (BinOp::Shl, _, Expr::Const(count)) if *count < 64 => {
+            (BinOp::Mul, _, Expr::Const(factor, _)) => affine(lhs, bits).times(*factor),
+            (BinOp::Mul, Expr::Const(factor, _), _) => affine(rhs, bits).times(*factor),
+            (BinOp::Shl, _, Expr::Const(count, _)) if *count < 64 => {
                 affine(lhs, bits).times(1 << count)
             }
-            (BinOp::And, _, Expr::Const(kept)) if kept & mask(bits) == mask(bits) => {
+            (BinOp::And, _, Expr::Const(kept, _)) if kept & mask(bits) == mask(bits) => {
                 affine(lhs, bits)
             }
             // `(y << a) >> b` with a >= b keeps the low 64 - a bits of y,
@@ -138,15 +138,16 @@ pub fn affine(expr: &Expr, bits: u32) -> Affine {
                     op: BinOp::Shl,
                     lhs: value,
                     rhs: up,
+                    ..
                 },
-                Expr::Const(down),
-            ) if let Expr::Const(up @ ..64) = up.as_ref()
+                Expr::Const(down, _),
+            ) if let Expr::Const(up @ ..64, _) = up.as_ref()
                 && up >= down =>
             {
                 let low = Expr::bin(
                     BinOp::And,
                     *value.clone(),
-                    Expr::Const(mask(64 - *up as u32)),
+                    Expr::number(mask(64 - *up as u32)),
                 );
                 affine(&low, bits).times(1 << (up - down))
             }
@@ -178,10 +179,10 @@ fn expression(form: &Affine, bits: u32) -> Expr {
             Expr::bin(
                 BinOp::Shl,
                 atom.clone(),
-                Expr::Const(u64::from(factor.trailing_zeros())),
+                Expr::number(u64::from(factor.trailing_zeros())),
             )
         } else {
-            Expr::bin(BinOp::Mul, atom.clone(), Expr::Const(factor))
+            Expr::bin(BinOp::Mul, atom.clone(), Expr::number(factor))
         }
     };
     let negative = |value: u64| value > half;
@@ -193,7 +194,7 @@ fn expression(form: &Affine, bits: u32) -> Expr {
             Some(sum) => Expr::bin(BinOp::Add, sum, term),
         });
     }
-    let mut sum = sum.unwrap_or(Expr::Const(0));
+    let mut sum = sum.unwrap_or(Expr::number(0));
     for (atom, coefficient) in form.terms.iter().filter(|(_, c)| negative(*c)) {
         let magnitude = coefficient.wrapping_neg() & mask(bits);
         sum = Expr::bin(BinOp::Sub, sum, scaled(atom, magnitude));
@@ -203,9 +204,9 @@ fn expression(form: &Affine, bits: u32) -> Expr {
         constant if negative(constant) => Expr::bin(
             BinOp::Sub,
             sum,
-            Expr::Const(constant.wrapping_neg() & mask(bits)),
+            Expr::number(constant.wrapping_neg() & mask(bits)),
         ),
-        constant => Expr::bin(BinOp::Add, sum, Expr::Const(constant)),
+        constant => Expr::bin(BinOp::Add, sum, Expr::number(constant)),
     }
 }
 
@@ -222,13 +223,11 @@ struct Graph {
 
 impl Graph {
     fn new(ir: &FunctionIr) -> Self {
-        let successors = all_successors(ir);
-        let predecessors = vlk_ir::ir::cfg::predecessors(&successors);
-        let dominators = Dominators::new(&successors, &predecessors);
+        let cfg = Cfg::of(ir);
         Self {
-            successors,
-            predecessors,
-            dominators,
+            dominators: Dominators::new(&cfg.successors, &cfg.predecessors),
+            successors: cfg.successors,
+            predecessors: cfg.predecessors,
         }
     }
 
@@ -337,6 +336,7 @@ fn candidates(ir: &FunctionIr) -> Vec<Rewrite> {
                 kind:
                     StmtKind::Brif {
                         cond: cond @ (Cond::Eq | Cond::Ne),
+                        width,
                         lhs,
                         rhs,
                         target,
@@ -360,8 +360,8 @@ fn candidates(ir: &FunctionIr) -> Vec<Rewrite> {
                 continue;
             }
             let exit = (block, ir.blocks[block].stmts.len() - 1);
-            rewrites.extend(facts.candidate(found, exit, lhs, rhs));
-            rewrites.extend(facts.candidate(found, exit, rhs, lhs));
+            rewrites.extend(facts.candidate(found, exit, u32::from(*width), lhs, rhs));
+            rewrites.extend(facts.candidate(found, exit, u32::from(*width), rhs, lhs));
         }
     }
     rewrites
@@ -404,7 +404,14 @@ impl Facts<'_> {
 
     /// The rewrite of the loop `found` that leaves by the test `exit`, of
     /// `compared` with `end`.
-    fn candidate(&self, found: &Loop, exit: Point, compared: &Expr, end: &Expr) -> Option<Rewrite> {
+    fn candidate(
+        &self,
+        found: &Loop,
+        exit: Point,
+        bits: u32,
+        compared: &Expr,
+        end: &Expr,
+    ) -> Option<Rewrite> {
         let Self {
             ir,
             graph,
@@ -413,7 +420,6 @@ impl Facts<'_> {
             live,
             ..
         } = self;
-        let bits = operand_width(compared, end);
         let form = affine(compared, bits);
         let [(Expr::Reg { index: stepped, .. }, 1)] = form.terms.as_slice() else {
             return None;
@@ -595,12 +601,12 @@ impl Facts<'_> {
             64
         };
         let bound = if bounded {
-            Expr::bin(BinOp::Add, exact, Expr::Const(first))
+            Expr::bin(BinOp::Add, exact, Expr::number(first))
         } else {
             Expr::bin(
                 BinOp::Add,
-                Expr::bin(BinOp::And, exact, Expr::Const(mask(count_bits))),
-                Expr::Const(first),
+                Expr::bin(BinOp::And, exact, Expr::number(mask(count_bits))),
+                Expr::number(first),
             )
         };
         let bound = simplified(bound);
@@ -646,20 +652,23 @@ fn simplified(expr: Expr) -> Expr {
             op: BinOp::Add,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(0)) => *lhs,
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(0, _)) => *lhs,
         Expr::Bin {
             op: BinOp::Add,
             lhs,
             rhs,
+            ..
         } => match (*lhs, *rhs) {
             (
                 Expr::Bin {
                     op: BinOp::Sub,
                     lhs: inner,
                     rhs: taken,
+                    ..
                 },
-                Expr::Const(added),
-            ) if matches!(taken.as_ref(), Expr::Const(t) if *t == added) => *inner,
+                Expr::Const(added, _),
+            ) if matches!(taken.as_ref(), Expr::Const(t, _) if *t == added) => *inner,
             (lhs, rhs) => Expr::bin(BinOp::Add, lhs, rhs),
         },
         other => other,
@@ -719,7 +728,7 @@ impl Context<'_> {
                     let inner = self.expand(value, point, depth + 1)?;
                     let kept = u32::from(dest.width.min(*width));
                     return Some(if kept < 64 {
-                        Expr::bin(BinOp::And, inner, Expr::Const(mask(kept)))
+                        Expr::bin(BinOp::And, inner, Expr::number(mask(kept)))
                     } else {
                         inner
                     });
@@ -803,7 +812,7 @@ impl Rewrite {
                         at: stmt.origin(),
                         kind: StmtKind::Assign {
                             dest: counter,
-                            value: Expr::bin(BinOp::Add, counted.clone(), Expr::Const(1)),
+                            value: Expr::bin(BinOp::Add, counted.clone(), Expr::number(1)),
                         },
                     }
                 } else if at == self.exit {
@@ -851,7 +860,7 @@ impl Rewrite {
                 ) => stmts.len() - 1,
                 _ => stmts.len(),
             };
-            stmts.insert(at, Stmt::assign(counter, Expr::Const(0)));
+            stmts.insert(at, Stmt::assign(counter, Expr::number(0)));
         }
         true
     }
@@ -863,10 +872,10 @@ impl Rewrite {
         let distance = if magnitude.is_power_of_two() {
             match magnitude.trailing_zeros() {
                 0 => counted,
-                shift => Expr::bin(BinOp::Shl, counted, Expr::Const(u64::from(shift))),
+                shift => Expr::bin(BinOp::Shl, counted, Expr::number(u64::from(shift))),
             }
         } else {
-            Expr::bin(BinOp::Mul, counted, Expr::Const(magnitude))
+            Expr::bin(BinOp::Mul, counted, Expr::number(magnitude))
         };
         let op = if self.step < 0 {
             BinOp::Sub
@@ -881,9 +890,10 @@ impl Rewrite {
                     op: offset @ (BinOp::Add | BinOp::Sub),
                     lhs,
                     rhs,
+                    ..
                 },
                 _,
-            )) if matches!(rhs.as_ref(), Expr::Const(_)) => {
+            )) if matches!(rhs.as_ref(), Expr::Const(..)) => {
                 Expr::bin(*offset, Expr::bin(op, *lhs.clone(), distance), *rhs.clone())
             }
             Some((value, _)) => Expr::bin(op, value.clone(), distance),
@@ -931,22 +941,22 @@ impl Rewrite {
                 *expr = if demanded & !mask(held.min(read)) == 0 && !wider {
                     value
                 } else if read <= held {
-                    Expr::bin(BinOp::And, value, Expr::Const(mask(read)))
+                    Expr::bin(BinOp::And, value, Expr::number(mask(read)))
                 } else if self.bounded && start >= self.modulus {
-                    Expr::bin(BinOp::And, value, Expr::Const(mask(self.modulus)))
+                    Expr::bin(BinOp::And, value, Expr::number(mask(self.modulus)))
                 } else {
                     return false;
                 };
                 true
             }
-            Expr::Bin { op, lhs, rhs } => {
+            Expr::Bin { op, lhs, rhs, .. } => {
                 let low = up_to_highest(demanded);
                 match (op, rhs.as_ref()) {
-                    (BinOp::And, Expr::Const(kept)) => {
+                    (BinOp::And, Expr::Const(kept, _)) => {
                         let kept = *kept;
                         self.replace(lhs, demanded & kept, counted)
                     }
-                    (BinOp::Shl, Expr::Const(count)) if *count < 64 => {
+                    (BinOp::Shl, Expr::Const(count, _)) if *count < 64 => {
                         let count = *count;
                         self.replace(lhs, up_to_highest(demanded >> count), counted)
                     }

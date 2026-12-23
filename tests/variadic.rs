@@ -241,7 +241,7 @@ fn uncertain_integer_layouts_keep_the_original_accesses() {
                 let mut changed = false;
                 for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
                     if let StmtKind::Brif {
-                        rhs: Expr::Const(limit),
+                        rhs: Expr::Const(limit, _),
                         ..
                     } = &mut stmt.kind
                         && *limit == 40
@@ -265,9 +265,9 @@ fn uncertain_integer_layouts_keep_the_original_accesses() {
                         width: 8,
                         ..
                     } = &mut stmt.kind
-                        && matches!(rhs.as_ref(), Expr::Const(8))
+                        && matches!(rhs.as_ref(), Expr::Const(8, _))
                     {
-                        **rhs = Expr::Const(16);
+                        **rhs = Expr::number(16);
                         changed = true;
                     }
                 }
@@ -277,7 +277,7 @@ fn uncertain_integer_layouts_keep_the_original_accesses() {
                 let mut changed = false;
                 for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
                     if let StmtKind::Store {
-                        value: Expr::Const(offset),
+                        value: Expr::Const(offset, _),
                         width: 4,
                         ..
                     } = &mut stmt.kind
@@ -305,7 +305,7 @@ fn uncertain_integer_layouts_keep_the_original_accesses() {
                 for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
                     if let StmtKind::Brif {
                         lhs: Expr::Bin { lhs, .. },
-                        rhs: Expr::Const(40),
+                        rhs: Expr::Const(40, _),
                         ..
                     } = &mut stmt.kind
                         && let Expr::Reg { width, .. } = lhs.as_mut()
@@ -483,7 +483,7 @@ fn optimized_integer_loops_require_exact_offset_and_stack_updates() {
     let symbols = vlk::render::callee_names(binary.program());
     assert!(vlk::render::render(&original, &[], &symbols, &[]).contains("va_arg("));
     let sp = vlk::arch::stack_pointer(original.isa);
-    let field = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64));
+    let field = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
     // The list keeps the next stack argument in its first word and the offset of the next
     // register, negative until they are used up, 24 bytes later.
     let (stack_field, offset_field) = (field(-32), field(-8));
@@ -510,7 +510,7 @@ fn optimized_integer_loops_require_exact_offset_and_stack_updates() {
     };
     let copies = |value: &Expr, register: u16| matches!(value, Expr::Reg { index, .. } if *index == register);
     let steps = |value: &Expr, register: u16| {
-        matches!(value, Expr::Bin { op: BinOp::Add, rhs, .. } if **rhs == Expr::Const(8))
+        matches!(value, Expr::Bin { op: BinOp::Add, rhs, .. } if **rhs == Expr::number(8))
             && reads(value, register)
     };
     for change in [
@@ -544,33 +544,33 @@ fn optimized_integer_loops_require_exact_offset_and_stack_updates() {
                         true
                     }
                     ("stack copy", StmtKind::Assign { value, .. }) if copies(value, stack) => {
-                        *value = Expr::Const(0);
+                        *value = Expr::number(0);
                         true
                     }
                     ("exhausted offset", StmtKind::Assign { value, .. })
                         if copies(value, offset) =>
                     {
-                        *value = Expr::Const(8);
+                        *value = Expr::number(8);
                         true
                     }
                     ("offset step", StmtKind::Assign { value, .. }) if steps(value, offset) => {
-                        *value = Expr::bin(BinOp::Add, value.clone(), Expr::Const(8));
+                        *value = Expr::bin(BinOp::Add, value.clone(), Expr::number(8));
                         true
                     }
                     ("stack step", StmtKind::Assign { value, .. }) if steps(value, stack) => {
-                        *value = Expr::bin(BinOp::Add, value.clone(), Expr::Const(8));
+                        *value = Expr::bin(BinOp::Add, value.clone(), Expr::number(8));
                         true
                     }
                     ("sign test", StmtKind::Brif { lhs, rhs, .. })
-                        if reads(lhs, offset) && *rhs == Expr::Const(0) =>
+                        if reads(lhs, offset) && *rhs == Expr::number(0) =>
                     {
-                        *rhs = Expr::Const(1);
+                        *rhs = Expr::number(1);
                         true
                     }
                     ("register limit", StmtKind::Brif { lhs, rhs, .. })
-                        if reads(lhs, offset) && *rhs == Expr::Const(0xffff_fff8) =>
+                        if reads(lhs, offset) && *rhs == Expr::number(0xffff_fff8) =>
                     {
-                        *rhs = Expr::Const(0xffff_fff0);
+                        *rhs = Expr::number(0xffff_fff0);
                         true
                     }
                     ("stack edge", StmtKind::Br { target, .. }) if stores_stack => {
@@ -580,13 +580,13 @@ fn optimized_integer_loops_require_exact_offset_and_stack_updates() {
                     ("argument use", StmtKind::Assign { value, .. })
                         if reads(value, stack) && vlk::ir::visit::reads_memory(value) =>
                     {
-                        *value = Expr::Select {
-                            cond: Cond::Eq,
-                            lhs: Box::new(Expr::Const(0)),
-                            rhs: Box::new(Expr::Const(1)),
-                            then: Box::new(value.clone()),
-                            els: Box::new(Expr::Const(0)),
-                        };
+                        *value = Expr::choice(
+                            Cond::Eq,
+                            Expr::number(0),
+                            Expr::number(1),
+                            value.clone(),
+                            Expr::number(0),
+                        );
                         true
                     }
                     _ => false,
@@ -650,9 +650,9 @@ fn uncertain_powerpc_layouts_keep_the_original_accesses() {
     use vlk::ir::{BinOp, Expr, Stmt, StmtKind};
     fn shifts(expr: &mut Expr, found: &mut bool) {
         match expr {
-            Expr::Bin { op, lhs, rhs } => {
-                if *op == BinOp::Shl && **rhs == Expr::Const(2) {
-                    **rhs = Expr::Const(3);
+            Expr::Bin { op, lhs, rhs, .. } => {
+                if *op == BinOp::Shl && **rhs == Expr::number(2) {
+                    **rhs = Expr::number(3);
                     *found = true;
                 }
                 shifts(lhs, found);
@@ -670,7 +670,7 @@ fn uncertain_powerpc_layouts_keep_the_original_accesses() {
     let symbols = vlk::render::callee_names(binary.program());
     assert!(vlk::render::render(&original, &[], &symbols, &[]).contains("va_arg("));
     let sp = vlk::arch::stack_pointer(original.isa);
-    let frame = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64));
+    let frame = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
     for mutation in 0..9 {
         let mut ir = original.clone();
         let mut changed = false;
@@ -681,7 +681,7 @@ fn uncertain_powerpc_layouts_keep_the_original_accesses() {
                     Stmt {
                         kind:
                             StmtKind::Store {
-                                value: Expr::Const(count @ 1),
+                                value: Expr::Const(count @ 1, _),
                                 width: 1,
                                 ..
                             },
@@ -693,7 +693,7 @@ fn uncertain_powerpc_layouts_keep_the_original_accesses() {
                     Stmt {
                         kind:
                             StmtKind::Store {
-                                value: Expr::Const(count @ 0),
+                                value: Expr::Const(count @ 0, _),
                                 width: 1,
                                 ..
                             },
@@ -705,7 +705,7 @@ fn uncertain_powerpc_layouts_keep_the_original_accesses() {
                     Stmt {
                         kind:
                             StmtKind::Store {
-                                value: Expr::Const(count @ 8),
+                                value: Expr::Const(count @ 8, _),
                                 width: 1,
                                 ..
                             },
@@ -738,8 +738,8 @@ fn uncertain_powerpc_layouts_keep_the_original_accesses() {
                             },
                         ..
                     },
-                ) if **rhs == Expr::Const(7) => {
-                    **rhs = Expr::Const(6);
+                ) if **rhs == Expr::number(7) => {
+                    **rhs = Expr::number(6);
                     changed = true;
                 }
                 (4, stmt) => {
@@ -763,8 +763,8 @@ fn uncertain_powerpc_layouts_keep_the_original_accesses() {
                             },
                         ..
                     },
-                ) if **rhs == Expr::Const(4) => {
-                    **rhs = Expr::Const(8);
+                ) if **rhs == Expr::number(4) => {
+                    **rhs = Expr::number(8);
                     changed = true;
                 }
                 (
@@ -885,15 +885,16 @@ fn uncertain_pointer_lists_keep_the_original_accesses() {
             op: BinOp::Add,
             lhs,
             rhs,
+            ..
         } = expr
         else {
             return false;
         };
         let based = matches!(lhs.as_ref(), Expr::Reg { index, .. } if *index == sp);
-        if based != frame || **rhs != Expr::Const(from) {
+        if based != frame || **rhs != Expr::number(from) {
             return false;
         }
-        **rhs = Expr::Const(to);
+        **rhs = Expr::number(to);
         true
     }
     /// Reads every four bytes loaded from outside the frame one byte on.
@@ -903,7 +904,7 @@ fn uncertain_pointer_lists_keep_the_original_accesses() {
                 if !matches!(addr.as_ref(), Expr::Bin { lhs, .. }
                     if matches!(lhs.as_ref(), Expr::Reg { index, .. } if *index == sp)) =>
             {
-                **addr = Expr::bin(BinOp::Add, *addr.clone(), Expr::Const(1));
+                **addr = Expr::bin(BinOp::Add, *addr.clone(), Expr::number(1));
                 true
             }
             Expr::Bin { lhs, rhs, .. } => misread(lhs, sp) | misread(rhs, sp),

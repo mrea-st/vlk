@@ -15,37 +15,33 @@ fn printed_forward_exits_preserve_loop_tests_and_shared_stores() {
             value,
         )
     };
-    let test = |cond, lhs, rhs, target| Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond,
-            lhs,
-            rhs,
-            target,
-        },
-    };
+    let test = |cond, lhs, rhs, target| Stmt::brif(cond, lhs, rhs, target);
     let mut candidates = Vec::new();
     for bottom_test in [false, true] {
         let mut blocks = vec![Block {
             start: 0,
             stmts: vec![
-                sc_store(SC_COUNTER, Expr::Const(0)),
-                sc_store(SC_COUNTER + 8, Expr::Const(0)),
-                assign(Expr::Const(0)),
-                test(Cond::Eq, Expr::reg(7, 64), Expr::Const(u64::MAX), 80),
+                sc_store(SC_COUNTER, Expr::number(0)),
+                sc_store(SC_COUNTER + 8, Expr::number(0)),
+                assign(Expr::number(0)),
+                test(Cond::Eq, Expr::reg(7, 64), Expr::number(u64::MAX), 80),
             ],
         }];
         let mut iteration = vec![
             sc_store(
                 SC_COUNTER,
-                Expr::bin(BinOp::Add, sc_load(SC_COUNTER), Expr::Const(1)),
+                Expr::bin(BinOp::Add, sc_load(SC_COUNTER), Expr::number(1)),
             ),
             test(Cond::Eq, value.clone(), Expr::reg(6, 64), 80),
         ];
-        let mut step = vec![assign(Expr::bin(BinOp::Add, value.clone(), Expr::Const(1)))];
+        let mut step = vec![assign(Expr::bin(
+            BinOp::Add,
+            value.clone(),
+            Expr::number(1),
+        ))];
         let count_test = sc_store(
             SC_COUNTER + 8,
-            Expr::bin(BinOp::Add, sc_load(SC_COUNTER + 8), Expr::Const(1)),
+            Expr::bin(BinOp::Add, sc_load(SC_COUNTER + 8), Expr::number(1)),
         );
         if bottom_test {
             blocks.push(Block {
@@ -77,7 +73,7 @@ fn printed_forward_exits_preserve_loop_tests_and_shared_stores() {
             for offset in 0..8 {
                 tail.push(sc_store(
                     SC_RIGHT + offset * 8,
-                    Expr::Const(constant + offset),
+                    Expr::number(constant + offset),
                 ));
             }
             tail.push(Stmt::ret(sc_load(SC_COUNTER)));
@@ -127,14 +123,13 @@ fn printed_forward_exit_preserves_values_from_another_entry() {
             value,
         )
     };
-    let test = |constant, target| Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: Cond::Eq,
-            lhs: Expr::reg(arguments[0], 64),
-            rhs: Expr::Const(constant),
+    let test = |constant, target| {
+        Stmt::brif(
+            Cond::Eq,
+            Expr::reg(arguments[0], 64),
+            Expr::number(constant),
             target,
-        },
+        )
     };
     let branch = || Stmt::branch(50);
     let mut ir = synthetic_ir(
@@ -161,11 +156,11 @@ fn printed_forward_exit_preserves_values_from_another_entry() {
         },
         Block {
             start: 10,
-            stmts: vec![assign(Expr::Const(7)), test(1, 50)],
+            stmts: vec![assign(Expr::number(7)), test(1, 50)],
         },
         Block {
             start: 20,
-            stmts: vec![assign(Expr::Const(9)), branch()],
+            stmts: vec![assign(Expr::number(9)), branch()],
         },
         Block {
             start: 30,
@@ -197,21 +192,14 @@ fn printed_shared_return_tail_preserves_stores() {
         width: 8,
         signed: false,
     };
-    let test = |constant, target| Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: Cond::Eq,
-            lhs: input.clone(),
-            rhs: Expr::Const(constant),
-            target,
-        },
-    };
+    let test =
+        |constant, target| Stmt::brif(Cond::Eq, input.clone(), Expr::number(constant), target);
     let store = |increment| Stmt {
         at: None,
         kind: StmtKind::Store {
             addr: pointer.clone(),
             width: 8,
-            value: Expr::bin(BinOp::Add, load.clone(), Expr::Const(increment)),
+            value: Expr::bin(BinOp::Add, load.clone(), Expr::number(increment)),
         },
     };
     let mut ir = synthetic_ir(
@@ -254,7 +242,7 @@ fn printed_shared_return_tail_preserves_stores() {
         },
         Block {
             start: 130,
-            stmts: vec![Stmt::ret(Expr::Const(99))],
+            stmts: vec![Stmt::ret(Expr::number(99))],
         },
     ];
     let candidate = printed_candidate(ir, (0..5).map(|input| vec![REGION, input]).collect());
@@ -267,15 +255,8 @@ fn printed_forward_exits_and_shared_conditional_returns() {
     let argument = Convention::SysV.arguments()[0];
     let value = Expr::reg(argument, 64);
     let branch = |target| Stmt::branch(target);
-    let test = |constant, target| Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: Cond::Eq,
-            lhs: value.clone(),
-            rhs: Expr::Const(constant),
-            target,
-        },
-    };
+    let test =
+        |constant, target| Stmt::brif(Cond::Eq, value.clone(), Expr::number(constant), target);
     let mut candidates = Vec::new();
     for nested in [false, true] {
         let mut ir = synthetic_ir(
@@ -298,7 +279,7 @@ fn printed_forward_exits_and_shared_conditional_returns() {
                     index: 0,
                     width: 64,
                 },
-                Expr::Const(constant),
+                Expr::number(constant),
             )
         };
         ir.blocks = vec![
@@ -343,7 +324,7 @@ fn printed_forward_exits_and_shared_conditional_returns() {
                 },
                 Block {
                     start: 70,
-                    stmts: vec![Stmt::ret(Expr::Const(19))],
+                    stmts: vec![Stmt::ret(Expr::number(19))],
                 },
             ]);
         }

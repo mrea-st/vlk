@@ -75,11 +75,12 @@ pub(crate) fn simplify(ir: &mut FunctionIr) -> (Simplification, bool) {
 // could fault even when its value cancels from the result.
 fn total(expr: &Expr) -> bool {
     match expr {
-        Expr::Const(_) | Expr::Reg { width: 1..=64, .. } => true,
+        Expr::Const(..) | Expr::Reg { width: 1..=64, .. } => true,
         Expr::Bin {
             op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor,
             lhs,
             rhs,
+            ..
         } => total(lhs) && total(rhs),
         _ => false,
     }

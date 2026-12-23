@@ -106,6 +106,7 @@ fn non_counting_step(value: &Expr, counter: &NamedPlace) -> bool {
             op: BinOp::And,
             lhs,
             rhs,
+            ..
         } if is_width_mask(rhs) => non_counting_step(lhs, counter),
         Expr::Bin {
             op: BinOp::Shr,
@@ -116,6 +117,7 @@ fn non_counting_step(value: &Expr, counter: &NamedPlace) -> bool {
             op: BinOp::Sub,
             lhs,
             rhs,
+            ..
         } => matches_place(lhs, counter) && shifted_counter(rhs, counter),
         _ => false,
     }
@@ -128,6 +130,7 @@ fn shifted_counter(expr: &Expr, counter: &NamedPlace) -> bool {
             op: BinOp::And,
             lhs,
             rhs,
+            ..
         } if is_width_mask(rhs) => shifted_counter(lhs, counter),
         Expr::Bin {
             op: BinOp::Shr,
@@ -156,7 +159,7 @@ fn matches_place(expr: &Expr, place: &NamedPlace) -> bool {
 }
 
 fn is_width_mask(expr: &Expr) -> bool {
-    matches!(expr, Expr::Const(mask)
+    matches!(expr, Expr::Const(mask, _)
         if *mask == u64::MAX || mask.checked_add(1).is_some_and(u64::is_power_of_two))
 }
 
@@ -204,6 +207,7 @@ fn named_place(expr: &Expr) -> Option<NamedPlace> {
             op: BinOp::And,
             lhs,
             rhs,
+            ..
         } if is_width_mask(rhs) => named_place(lhs),
         _ => None,
     }
@@ -295,7 +299,7 @@ pub(in crate::render) fn infer_with_nodes(
             .and_then(|address| symbols.original_or_printed_function_name(address))
             .or_else(|| match through {
                 Some(Expr::Load { addr, width: 8, .. }) => match addr.as_ref() {
-                    Expr::Const(slot) => symbols.import_name(slot),
+                    Expr::Const(slot, _) => symbols.import_name(slot),
                     _ => None,
                 },
                 _ => None,

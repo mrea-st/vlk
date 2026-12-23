@@ -22,7 +22,7 @@ fn identity_examples(bits: u8) -> Vec<(Expr, Expr)> {
     let sum = bin(
         BinOp::Add,
         xor.clone(),
-        bin(BinOp::Mul, and.clone(), Expr::Const(2)),
+        bin(BinOp::Mul, and.clone(), Expr::number(2)),
     );
     vec![
         (sum.clone(), bin(BinOp::Add, x.clone(), y.clone())),
@@ -30,7 +30,7 @@ fn identity_examples(bits: u8) -> Vec<(Expr, Expr)> {
             bin(
                 BinOp::Sub,
                 bin(BinOp::Add, x.clone(), y.clone()),
-                bin(BinOp::Mul, and.clone(), Expr::Const(2)),
+                bin(BinOp::Mul, and.clone(), Expr::number(2)),
             ),
             xor,
         ),
@@ -49,18 +49,18 @@ fn identity_examples(bits: u8) -> Vec<(Expr, Expr)> {
         (
             bin(
                 BinOp::Sub,
-                bin(BinOp::Mul, sum.clone(), Expr::Const(7)),
-                bin(BinOp::Mul, x.clone(), Expr::Const(7)),
+                bin(BinOp::Mul, sum.clone(), Expr::number(7)),
+                bin(BinOp::Mul, x.clone(), Expr::number(7)),
             ),
-            bin(BinOp::Mul, y.clone(), Expr::Const(7)),
+            bin(BinOp::Mul, y.clone(), Expr::number(7)),
         ),
         (
             bin(
                 BinOp::Add,
                 bin(BinOp::Sub, sum.clone(), x.clone()),
-                bin(BinOp::Sub, Expr::Const(42), y.clone()),
+                bin(BinOp::Sub, Expr::number(42), y.clone()),
             ),
-            Expr::Const(42),
+            Expr::number(42),
         ),
         (
             bin(
@@ -75,7 +75,7 @@ fn identity_examples(bits: u8) -> Vec<(Expr, Expr)> {
             bin(
                 BinOp::Mul,
                 bin(BinOp::Mul, y.clone(), x.clone()),
-                Expr::Const(2),
+                Expr::number(2),
             ),
         ),
         (
@@ -135,17 +135,17 @@ fn smt_all_three_variable_boolean_functions() {
     for bits in [8, 16, 32, 64] {
         let registers: Vec<_> = (0..3).map(|index| Expr::reg(index, bits)).collect();
         for table in 0u16..256 {
-            let mut before = Expr::Const(0);
+            let mut before = Expr::number(0);
             for assignment in 0..8 {
                 if table & (1 << assignment) == 0 {
                     continue;
                 }
-                let mut term = Expr::Const(u64::MAX);
+                let mut term = Expr::number(u64::MAX);
                 for (index, register) in registers.iter().enumerate() {
                     let literal = if assignment & (1 << index) != 0 {
                         register.clone()
                     } else {
-                        bin(BinOp::Xor, register.clone(), Expr::Const(u64::MAX))
+                        bin(BinOp::Xor, register.clone(), Expr::number(u64::MAX))
                     };
                     term = bin(BinOp::And, term, literal);
                 }
@@ -162,7 +162,7 @@ fn smt_all_three_variable_boolean_functions() {
                         (
                             index,
                             if assignment & (1 << index) == 0 {
-                                Expr::Const(0)
+                                Expr::number(0)
                             } else {
                                 Expr::reg(3, bits)
                             },
@@ -195,7 +195,7 @@ fn rejects_effects_limits_and_incorrect_coefficients() {
                 bin(
                     BinOp::Mul,
                     bin(BinOp::And, x.clone(), y.clone()),
-                    Expr::Const(coefficient),
+                    Expr::number(coefficient),
                 ),
             );
             let sum = bin(BinOp::Add, x.clone(), y.clone());
@@ -208,7 +208,7 @@ fn rejects_effects_limits_and_incorrect_coefficients() {
                 width: 8,
                 signed: false,
             },
-            bin(BinOp::DivU, x.clone(), Expr::Const(0)),
+            bin(BinOp::DivU, x.clone(), Expr::number(0)),
             Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new()),
         ] {
             let before = bin(
@@ -226,13 +226,13 @@ fn rejects_effects_limits_and_incorrect_coefficients() {
         let masked = bin(
             BinOp::And,
             identity_examples(bits).remove(0).0,
-            Expr::Const(0xff),
+            Expr::number(0xff),
         );
         assert!(replacement(&masked, /* preserve_width */ false).is_none());
     }
     let mut large = identity_examples(64).remove(0).0;
     for _ in 0..40 {
-        large = bin(BinOp::Add, large, Expr::Const(1));
+        large = bin(BinOp::Add, large, Expr::number(1));
     }
     assert!(replacement(&large, /* preserve_width */ false).is_none());
 }
@@ -249,8 +249,8 @@ fn smt_coefficients_shifts_complements_and_width_contexts() {
         for shift in [0, 1, 7, 8, 15, 16, 31, 32, 63, 64, 65, u64::MAX] {
             let before = bin(
                 BinOp::Sub,
-                bin(BinOp::Shl, sum.clone(), Expr::Const(shift)),
-                bin(BinOp::Shl, registers[0].clone(), Expr::Const(shift)),
+                bin(BinOp::Shl, sum.clone(), Expr::number(shift)),
+                bin(BinOp::Shl, registers[0].clone(), Expr::number(shift)),
             );
             let after = replacement(&before, /* preserve_width */ false).unwrap();
             proofs.expression(format!("mba/shift/{bits}/{shift}"), &before, &after, 64);
@@ -258,8 +258,8 @@ fn smt_coefficients_shifts_complements_and_width_contexts() {
         for coefficient in [0, 1, 2, 3, 7, 0x8000000000000000, u64::MAX] {
             let before = bin(
                 BinOp::Sub,
-                bin(BinOp::Mul, Expr::Const(coefficient), sum.clone()),
-                bin(BinOp::Mul, Expr::Const(coefficient), registers[0].clone()),
+                bin(BinOp::Mul, Expr::number(coefficient), sum.clone()),
+                bin(BinOp::Mul, Expr::number(coefficient), registers[0].clone()),
             );
             let after = replacement(&before, /* preserve_width */ false).unwrap();
             proofs.expression(
@@ -271,8 +271,8 @@ fn smt_coefficients_shifts_complements_and_width_contexts() {
         }
         let before = bin(
             BinOp::Add,
-            bin(BinOp::Xor, registers[0].clone(), Expr::Const(u64::MAX)),
-            bin(BinOp::Add, sum.clone(), Expr::Const(1)),
+            bin(BinOp::Xor, registers[0].clone(), Expr::number(u64::MAX)),
+            bin(BinOp::Add, sum.clone(), Expr::number(1)),
         );
         let after = replacement(&before, /* preserve_width */ false).unwrap();
         proofs.expression(format!("mba/complement/{bits}"), &before, &after, 64);
@@ -281,12 +281,12 @@ fn smt_coefficients_shifts_complements_and_width_contexts() {
             bin(
                 BinOp::Add,
                 registers[0].clone(),
-                bin(BinOp::Xor, registers[0].clone(), Expr::Const(u64::MAX)),
+                bin(BinOp::Xor, registers[0].clone(), Expr::number(u64::MAX)),
             ),
-            Expr::Const(1),
+            Expr::number(1),
         );
         let after = replacement(&before, /* preserve_width */ false).unwrap();
-        assert_eq!(after, Expr::Const(0));
+        assert_eq!(after, Expr::number(0));
         proofs.expression(
             format!("mba/complement-constant/{bits}"),
             &before,
@@ -294,7 +294,7 @@ fn smt_coefficients_shifts_complements_and_width_contexts() {
             64,
         );
         for op in [BinOp::Sar, BinOp::DivS, BinOp::ModS] {
-            let before = bin(op, identity_examples(bits).remove(5).0, Expr::Const(3));
+            let before = bin(op, identity_examples(bits).remove(5).0, Expr::number(3));
             let mut after = before.clone();
             rewrite(&mut after, /* preserve_width */ false);
             assert_eq!(
@@ -353,7 +353,7 @@ fn smt_rewrites_of_near_identities_keep_their_value() {
                 bin(
                     BinOp::Mul,
                     bin(BinOp::And, x.clone(), y.clone()),
-                    Expr::Const(coefficient),
+                    Expr::number(coefficient),
                 ),
             );
             let mut after = before.clone();
@@ -369,9 +369,9 @@ fn smt_rewrites_of_near_identities_keep_their_value() {
             let constant = bin(
                 BinOp::Add,
                 identity_examples(bits).remove(5).0,
-                Expr::Const((1u64 << (bits - 1)) - 42),
+                Expr::number((1u64 << (bits - 1)) - 42),
             );
-            let before = bin(BinOp::Sar, constant, Expr::Const(1));
+            let before = bin(BinOp::Sar, constant, Expr::number(1));
             let mut after = before.clone();
             rewrite(&mut after, /* preserve_width */ false);
             assert_eq!(
@@ -387,15 +387,15 @@ fn smt_rewrites_of_near_identities_keep_their_value() {
 #[test]
 fn scaled_complements_keep_array_index_structure() {
     for scale in [8, 16, 24, 32] {
-        let index = bin(BinOp::Xor, Expr::reg(1, 64), Expr::Const(u64::MAX));
+        let index = bin(BinOp::Xor, Expr::reg(1, 64), Expr::number(u64::MAX));
         let address = bin(
             BinOp::Add,
             bin(
                 BinOp::Add,
                 Expr::reg(0, 64),
-                bin(BinOp::Mul, index, Expr::Const(scale)),
+                bin(BinOp::Mul, index, Expr::number(scale)),
             ),
-            Expr::Const(8),
+            Expr::number(8),
         );
         let mut after = address.clone();
         assert_eq!(rewrite(&mut after, /* preserve_width */ false), 0);
@@ -407,12 +407,12 @@ fn scaled_complements_keep_array_index_structure() {
         bin(
             BinOp::Add,
             x.clone(),
-            bin(BinOp::Xor, x, Expr::Const(u64::MAX)),
+            bin(BinOp::Xor, x, Expr::number(u64::MAX)),
         ),
-        Expr::Const(1),
+        Expr::number(1),
     );
     assert_eq!(
         replacement(&constant, /* preserve_width */ false),
-        Some(Expr::Const(0))
+        Some(Expr::number(0))
     );
 }

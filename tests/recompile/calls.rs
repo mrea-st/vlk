@@ -117,7 +117,7 @@ static uint64_t output_callee(uint64_t value) {
         (
             "destination_argument",
             vec![output(0, first, 64), output(6, second, 32)],
-            Expr::bin(BinOp::Add, Expr::reg(first, 64), Expr::Const(1)),
+            Expr::bin(BinOp::Add, Expr::reg(first, 64), Expr::number(1)),
             false,
         ),
     ] {
@@ -289,15 +289,12 @@ fn printed_calls_share_snapshots_across_control_flow_and_recursion() {
             vec![call(0x1000, false), call(0x1000, true), returned.clone()],
         );
         if name == "branches" {
-            ir.blocks[0].stmts = vec![Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: Cond::Eq,
-                    lhs: Expr::reg(2, 64),
-                    rhs: Expr::Const(0),
-                    target: 0x20,
-                },
-            }];
+            ir.blocks[0].stmts = vec![Stmt::brif(
+                Cond::Eq,
+                Expr::reg(2, 64),
+                Expr::number(0),
+                0x20,
+            )];
             ir.blocks.extend([
                 Block {
                     start: 0x10,
@@ -317,7 +314,7 @@ fn printed_calls_share_snapshots_across_control_flow_and_recursion() {
                         index: counter,
                         width: 64,
                     },
-                    Expr::Const(2),
+                    Expr::number(2),
                 ),
             ];
             ir.blocks.extend([
@@ -330,17 +327,9 @@ fn printed_calls_share_snapshots_across_control_flow_and_recursion() {
                                 index: counter,
                                 width: 64,
                             },
-                            Expr::bin(BinOp::Sub, Expr::reg(counter, 64), Expr::Const(1)),
+                            Expr::bin(BinOp::Sub, Expr::reg(counter, 64), Expr::number(1)),
                         ),
-                        Stmt {
-                            at: None,
-                            kind: StmtKind::Brif {
-                                cond: Cond::Ne,
-                                lhs: Expr::reg(counter, 64),
-                                rhs: Expr::Const(0),
-                                target: 0x10,
-                            },
-                        },
+                        Stmt::brif(Cond::Ne, Expr::reg(counter, 64), Expr::number(0), 0x10),
                     ],
                 },
                 Block {
@@ -648,7 +637,7 @@ static __attribute__((noinline)) uint64_t width_callee(uint64_t value) {
                         args: Some(vec![Expr::bin(
                             BinOp::And,
                             Expr::reg(7, 64),
-                            Expr::Const(0xffff_ffff),
+                            Expr::number(0xffff_ffff),
                         )]),
                         floats_named: true,
                         outputs: vlk::ir::fallback_call_outputs(

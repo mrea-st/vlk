@@ -132,14 +132,15 @@ fn has_operator(expr: &Expr) -> bool {
             op: BinOp::And,
             lhs,
             rhs,
+            ..
         } => {
             !matches!(lhs.as_ref(), Expr::Reg { .. })
-                || !matches!(rhs.as_ref(), Expr::Const(0xff | 0xffff | 0xffff_ffff))
+                || !matches!(rhs.as_ref(), Expr::Const(0xff | 0xffff | 0xffff_ffff, _))
         }
         Expr::Bin { .. } | Expr::Select { .. } | Expr::SignExtend { .. } | Expr::Apply { .. } => {
             true
         }
-        Expr::Reg { .. } | Expr::Const(_) | Expr::Load { .. } => false,
+        Expr::Reg { .. } | Expr::Const(..) | Expr::Load { .. } => false,
     }
 }
 
@@ -161,7 +162,7 @@ fn binding_width(expr: &Expr) -> Option<u8> {
 /// integer arithmetic that cannot fault.
 fn safe_to_speculate(expr: &Expr) -> bool {
     match expr {
-        Expr::Reg { width: 1..=64, .. } | Expr::Const(_) => true,
+        Expr::Reg { width: 1..=64, .. } | Expr::Const(..) => true,
         Expr::SignExtend {
             width: 1..=8,
             value,
@@ -181,6 +182,7 @@ fn safe_to_speculate(expr: &Expr) -> bool {
                 | BinOp::Sar,
             lhs,
             rhs,
+            ..
         } => safe_to_speculate(lhs) && safe_to_speculate(rhs),
         Expr::Select {
             lhs,

@@ -135,8 +135,8 @@ impl<'a> Collector<'a> {
                         lhs: byte(lhs, &of),
                         rhs: byte(rhs, &of),
                         constant: match (lhs, rhs) {
-                            (_, Expr::Const(value)) => Some((*value, true)),
-                            (Expr::Const(value), _) => Some((*value, false)),
+                            (_, Expr::Const(value, _)) => Some((*value, true)),
+                            (Expr::Const(value, _), _) => Some((*value, false)),
                             _ => None,
                         },
                         exits,
@@ -400,13 +400,15 @@ fn byte(expr: &Expr, of: &dyn Fn(&Expr) -> Option<u16>) -> Option<Value> {
             op: BinOp::And,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(mask) if mask & 0xff == 0xff) => byte(lhs, of),
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(mask, _) if mask & 0xff == 0xff) => byte(lhs, of),
         Expr::Bin {
             op: op @ (BinOp::Add | BinOp::Sub),
             lhs,
             rhs,
+            ..
         } => {
-            let Expr::Const(constant) = rhs.as_ref() else {
+            let Expr::Const(constant, _) = rhs.as_ref() else {
                 return None;
             };
             let added = if *op == BinOp::Add {

@@ -8,7 +8,7 @@ fn an_o32_function_that_saves_its_last_registers_takes_further_arguments() {
     use vlk_arch::arch::mips32::SP;
     use vlk_ir::ir::{Block, RegRef};
     use vlk_types::types::Convention;
-    let slot = |offset: u64| Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::Const(offset));
+    let slot = |offset: u64| Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::number(offset));
     let assign = |register: u16, value: Expr| {
         Stmt::assign(
             RegRef {
@@ -22,7 +22,7 @@ fn an_o32_function_that_saves_its_last_registers_takes_further_arguments() {
     let take = |offset: u64| Stmt::ret(slot(offset));
     let open = assign(
         SP,
-        Expr::bin(BinOp::Sub, Expr::reg(SP, 64), Expr::Const(0x28)),
+        Expr::bin(BinOp::Sub, Expr::reg(SP, 64), Expr::number(0x28)),
     );
     let from = |stmts: Vec<Stmt>| {
         super::further_arguments(
@@ -71,7 +71,7 @@ fn an_o32_function_that_saves_its_last_registers_takes_further_arguments() {
     assert_eq!(later(vec![take(0x2c)]), 1);
     let close = assign(
         SP,
-        Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::Const(0x28)),
+        Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::number(0x28)),
     );
     assert_eq!(later(vec![close, take(0x2c)]), 0);
     assert_eq!(
@@ -96,7 +96,7 @@ fn an_o32_function_that_saves_its_last_registers_takes_further_arguments() {
     assert_eq!(
         from(vec![
             open,
-            assign(5, Expr::Const(0)),
+            assign(5, Expr::number(0)),
             save(3, 0x2c),
             save(4, 0x30),
             save(5, 0x34),
@@ -147,7 +147,7 @@ fn saves_from_register(from: u16) -> FunctionIr {
     let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
     let store = |register: u16, offset: i64| {
         Stmt::store(
-            Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64)),
+            Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64)),
             Expr::reg(register, 64),
             8,
         )
@@ -186,7 +186,7 @@ fn the_saved_registers_past_the_named_ones_are_the_further_arguments() {
         unreachable!()
     };
     let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
-    *addr = Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(-0xd0i64 as u64));
+    *addr = Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(-0xd0i64 as u64));
     *value = Expr::reg(1, 64);
     ir.blocks[0].stmts.insert(0, kept);
     super::mark_variadic(&mut ir);
@@ -236,7 +236,7 @@ fn a_call_that_reads_only_the_named_argument_keeps_the_saves_variadic() {
 /// address of the area; r3 is then read as the named parameter.
 fn powerpc_entry(area: i64, mutate: impl FnOnce(&mut Vec<Stmt>)) -> FunctionIr {
     let sp = vlk_arch::arch::stack_pointer(Isa::PowerPc);
-    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64));
+    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
     let store = |value: Expr, offset: i64, width: u8| Stmt::store(slot(offset), value, width);
     let convention = vlk_types::types::Convention::PowerPc;
     let mut stmts: Vec<Stmt> = convention
@@ -301,7 +301,7 @@ fn a_powerpc_register_save_area_holds_the_further_arguments() {
         *addr = Expr::bin(
             BinOp::Add,
             Expr::reg(vlk_arch::arch::stack_pointer(Isa::PowerPc), 64),
-            Expr::Const(-8i64 as u64),
+            Expr::number(-8i64 as u64),
         );
     });
     let saves = super::register_saves(&ir).unwrap();
@@ -325,12 +325,12 @@ fn a_powerpc_list_counts_the_named_registers_nothing_reads() {
             else {
                 unreachable!()
             };
-            *value = Expr::Const(0);
+            *value = Expr::number(0);
             stmts.insert(
                 0,
                 Stmt::store(
-                    Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(-12i64 as u64)),
-                    Expr::Const(count << 8),
+                    Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(-12i64 as u64)),
+                    Expr::number(count << 8),
                     2,
                 ),
             );
@@ -353,7 +353,7 @@ fn a_declared_powerpc_parameter_is_named_unread() {
         else {
             unreachable!()
         };
-        *value = Expr::Const(0);
+        *value = Expr::number(0);
     });
     assert!(super::register_saves(&ir).is_none());
     ir.variadic = true;
@@ -383,7 +383,7 @@ fn a_powerpc_save_area_needs_every_save_and_its_address_taken() {
         let StmtKind::Store { addr, .. } = &mut stmts[5].kind else {
             unreachable!()
         };
-        **addr_offset(addr) = Expr::Const((-0x70i64 + 24) as u64);
+        **addr_offset(addr) = Expr::number((-0x70i64 + 24) as u64);
     }));
     // A register written before it is stored holds no argument.
     reject(powerpc_entry(-0x70, |stmts| {
@@ -394,7 +394,7 @@ fn a_powerpc_save_area_needs_every_save_and_its_address_taken() {
                     index: 7,
                     width: 64,
                 },
-                Expr::Const(0),
+                Expr::number(0),
             ),
         );
     }));
@@ -407,7 +407,7 @@ fn a_powerpc_save_area_needs_every_save_and_its_address_taken() {
     // unoptimized function spills all of them.
     reject(powerpc_entry(-0x70, |stmts| {
         let ret = stmts.len() - 1;
-        stmts[ret] = Stmt::ret(Expr::Const(0));
+        stmts[ret] = Stmt::ret(Expr::number(0));
     }));
 }
 
@@ -422,7 +422,7 @@ fn addr_offset(addr: &mut Expr) -> &mut Box<Expr> {
 /// the caller's parameter save area, and the list starts at r5's.
 fn elfv2_entry(mutate: impl FnOnce(&mut Vec<Stmt>)) -> FunctionIr {
     let sp = vlk_arch::arch::stack_pointer(Isa::PowerPc64);
-    let slot = |offset: u64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset));
+    let slot = |offset: u64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset));
     let mut stmts: Vec<Stmt> = (2u16..8)
         .map(|register| {
             Stmt::store(
@@ -480,7 +480,7 @@ fn elfv2_saves_go_to_the_parameter_save_area() {
             let StmtKind::Store { addr, .. } = &mut stmts[3].kind else {
                 unreachable!()
             };
-            **addr_offset(addr) = Expr::Const(0x60);
+            **addr_offset(addr) = Expr::number(0x60);
         }))
         .is_none()
     );
@@ -493,7 +493,7 @@ fn elfv2_saves_go_to_the_parameter_save_area() {
                     Expr::bin(
                         BinOp::Add,
                         Expr::reg(sp, 64),
-                        Expr::Const(32 + 8 * u64::from(register)),
+                        Expr::number(32 + 8 * u64::from(register)),
                     ),
                     Expr::reg(register, 64),
                     8,
@@ -511,7 +511,7 @@ fn elfv2_saves_go_to_the_parameter_save_area() {
     let StmtKind::Store { value, .. } = &mut from_first.blocks[0].stmts[8].kind else {
         unreachable!()
     };
-    **addr_offset(value) = Expr::Const(32);
+    **addr_offset(value) = Expr::number(32);
     assert!(super::register_saves(&from_first).is_none());
     // A further register read elsewhere is a parameter.
     assert!(
@@ -531,7 +531,7 @@ fn pointer_entry((isa, format): (Isa, Format), mutate: impl FnOnce(&mut Vec<Stmt
     let convention = vlk_types::types::Convention::of(isa, format, false);
     let (area, word) = convention.variadic().unwrap().joined_saves().unwrap();
     let bits = word * 8;
-    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64));
+    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
     let arguments = convention.arguments();
     let mut stmts: Vec<Stmt> = (1..arguments.len())
         .map(|position| {
@@ -606,7 +606,7 @@ fn pointer_lists_start_in_an_area_the_stack_arguments_follow() {
                 let StmtKind::Store { addr, .. } = &mut stmts[last].kind else {
                     unreachable!()
                 };
-                let Expr::Const(offset) = addr_offset(addr).as_mut() else {
+                let Expr::Const(offset, _) = addr_offset(addr).as_mut() else {
                     unreachable!()
                 };
                 *offset += 1;
@@ -630,7 +630,7 @@ fn pointer_lists_start_in_an_area_the_stack_arguments_follow() {
                 let StmtKind::Store { value, .. } = &mut stmts[last + 1].kind else {
                     unreachable!()
                 };
-                let Expr::Const(offset) = addr_offset(value).as_mut() else {
+                let Expr::Const(offset, _) = addr_offset(value).as_mut() else {
                     unreachable!()
                 };
                 *offset = offset.wrapping_sub(u64::from(area.1));
@@ -648,7 +648,7 @@ fn pointer_lists_start_in_an_area_the_stack_arguments_follow() {
                             index: arguments[last + 1],
                             width: 32,
                         },
-                        Expr::Const(0),
+                        Expr::number(0),
                     ),
                 );
             }))
@@ -688,7 +688,7 @@ fn a_powerpc_argument_saved_from_its_copy_is_a_saved_argument() {
             let assign =
                 |value: Expr| Stmt::assign(vlk_ir::ir::RegRef { index: copy, width }, value);
             if changed {
-                stmts.insert(0, assign(Expr::Const(1)));
+                stmts.insert(0, assign(Expr::number(1)));
             }
             stmts.insert(0, assign(Expr::reg(0, read)));
         });
@@ -713,7 +713,7 @@ fn a_function_that_saves_its_registers_names_the_ones_before() {
     // The list keeps the end of the saved registers.
     ir.blocks[0]
         .stmts
-        .insert(0, Stmt::store(Expr::Const(0x4000), Expr::reg(sp, 64), 8));
+        .insert(0, Stmt::store(Expr::number(0x4000), Expr::reg(sp, 64), 8));
     assert_eq!(from(&ir), 3);
     for isa in [Isa::RiscV64, Isa::RiscV32, Isa::Arm32] {
         assert_eq!(
@@ -730,7 +730,7 @@ fn a_function_that_saves_its_registers_names_the_ones_before() {
     }
 
     let sp = vlk_arch::arch::stack_pointer(Isa::X86_64);
-    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64));
+    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
     let store = |addr: Expr, value: Expr| Stmt::store(addr, value, 8);
     let arguments = Convention::Win64.arguments();
     let mut home: Vec<Stmt> = (1..4)
@@ -751,7 +751,7 @@ fn a_function_that_saves_its_registers_names_the_ones_before() {
 #[test]
 fn a_list_of_stack_arguments_starts_after_the_last_one_read() {
     let sp = vlk_arch::arch::stack_pointer(Isa::I386);
-    let slot = |offset: u64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset));
+    let slot = |offset: u64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset));
     let word = |offset: u64| Expr::Load {
         addr: Box::new(slot(offset)),
         width: 4,
@@ -777,7 +777,7 @@ fn a_list_of_stack_arguments_starts_after_the_last_one_read() {
 /// has a `count`, the list `va_start` makes of them, with no floating-point argument read.
 fn counted(isa: Isa, named: usize, count: Option<u64>) -> FunctionIr {
     let sp = vlk_arch::arch::stack_pointer(isa);
-    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64));
+    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
     let store = |addr: Expr, value: Expr, width: u8| Stmt::store(addr, value, width);
     let mut ir = FunctionIr::single_block(isa, Vec::new());
     let arguments = ir.convention.arguments();
@@ -790,14 +790,14 @@ fn counted(isa: Isa, named: usize, count: Option<u64>) -> FunctionIr {
     if let Some(count) = count
         && isa == Isa::X86_64
     {
-        stmts.push(store(slot(list), Expr::Const(count), 4));
+        stmts.push(store(slot(list), Expr::number(count), 4));
         stmts.push(store(slot(list + 8), slot(8), 8));
         stmts.push(store(slot(list + 16), slot(area), 8));
     } else if let Some(count) = count {
         let end = area + 8 * arguments.len() as i64;
         stmts.push(store(slot(list), slot(end), 8));
         stmts.push(store(slot(list + 8), slot(end), 8));
-        stmts.push(store(slot(list + 24), Expr::Const(count), 4));
+        stmts.push(store(slot(list + 24), Expr::number(count), 4));
     }
     stmts.push(Stmt::ret(Expr::reg(arguments[0], 64)));
     ir.params = arguments
@@ -841,7 +841,7 @@ fn the_count_of_a_list_names_the_arguments_where_no_float_is_saved() {
 #[test]
 fn a_list_whose_count_of_a_kind_is_unread_takes_none_from_registers() {
     let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
-    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64));
+    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
     let store = |addr: Expr, value: Expr, width: u8| Stmt::store(addr, value, width);
     // The list is at -0x100: the stack, the ends of the saved registers,
     // and the two counts.
@@ -854,8 +854,8 @@ fn a_list_whose_count_of_a_kind_is_unread_takes_none_from_registers() {
                 store(slot(-0x100), slot(0), 8),
                 store(slot(-0xf8), slot(0), 8),
                 store(slot(-0xf0), slot(-0x40), 8),
-                store(slot(-0xe8), Expr::Const(-56_i64 as u64), 4),
-                store(slot(-0xe4), Expr::Const(-128_i64 as u64), 4),
+                store(slot(-0xe8), Expr::number(-56_i64 as u64), 4),
+                store(slot(-0xe4), Expr::number(-128_i64 as u64), 4),
                 Stmt::ret(read),
             ],
         );
@@ -914,7 +914,7 @@ fn a_list_whose_count_of_a_kind_is_unread_takes_none_from_registers() {
 #[test]
 fn an_apple_list_starts_where_the_caller_keeps_the_stack_arguments() {
     let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
-    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64));
+    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
     let store = |addr: Expr, value: Expr| Stmt::store(addr, value, 8);
     let from = |mut stmts: Vec<Stmt>, named: usize| {
         stmts.push(Stmt::ret(Expr::reg(0, 64)));
@@ -947,7 +947,7 @@ fn an_apple_list_starts_where_the_caller_keeps_the_stack_arguments() {
             width: 8,
             signed: false,
         },
-        Expr::Const(8),
+        Expr::number(8),
     );
     assert_eq!(from(vec![list(), store(slot(-0x18), next.clone())], 1), 1);
     let set =
@@ -970,7 +970,7 @@ fn a_local_a_landing_pad_passes_on_is_no_apple_list() {
     use vlk_types::types::{CallKind, Convention};
     let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
     let link = vlk_arch::arch::link_register(Isa::AArch64).expect("a link register");
-    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64));
+    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
     let moved = |offset: i64| {
         Stmt::assign(
             RegRef {
@@ -1025,7 +1025,7 @@ fn a_local_a_landing_pad_passes_on_is_no_apple_list() {
 #[test]
 fn a_named_parameter_nothing_reads_comes_before_the_further_arguments() {
     use vlk_types::types::Convention;
-    let mut ir = FunctionIr::single_block(Isa::AArch64, vec![Stmt::ret(Expr::Const(0))]);
+    let mut ir = FunctionIr::single_block(Isa::AArch64, vec![Stmt::ret(Expr::number(0))]);
     ir.convention = Convention::AppleArm64;
     let registers =
         |ir: &FunctionIr| -> Vec<u16> { ir.params.iter().map(|param| param.index).collect() };

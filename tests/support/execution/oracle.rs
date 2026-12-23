@@ -538,11 +538,11 @@ pub fn label(path: &Path, function: &vlk::loader::Function) -> String {
 const FRAME: u64 = 0x1_0000;
 
 fn framed(data: &Data, isa: Isa) -> Data {
-    let top = eval::stack_top(isa);
+    let entry = eval::entry_stack(isa);
     let mut ranges = data.ranges().to_vec();
     ranges.push(DataRange {
-        start: top - FRAME,
-        bytes: (top - FRAME..top)
+        start: entry - FRAME,
+        bytes: (entry - FRAME..entry)
             .map(|address| eval::hash(crate::support::execution::OTHER_SEED, address) as u8)
             .collect(),
         read_only: false,
@@ -1201,10 +1201,9 @@ fn case(
                 }),
         } = stmt
         {
-            let addressed = target
-                .and_then(|target| optimized.callee(target))
-                .is_some_and(|callee| callee.result_address && callee.composite.is_none());
-            // The address of the result, printed last, is in a register no
+            let callee = target.and_then(|target| optimized.callee(target));
+            let addressed = callee.is_some_and(|callee| callee.result_address);
+            // The address of the result, passed last, is in a register no
             // argument takes.
             let args = &args[..args.len() - usize::from(addressed && !args.is_empty())];
             let library = target
@@ -1212,13 +1211,22 @@ fn case(
                 .and_then(|name| vlk::prototypes::for_image(name, binary.image()))
                 .filter(|prototype| !prototype.variadic);
             let floats = convention.float_arguments();
-            let is_float =
-                |arg: &Expr| matches!(arg, Expr::Reg { index, .. } if floats.contains(index));
+            let types = callee.and_then(|callee| callee.arguments.as_ref());
+            let is_float = |(position, arg): &(usize, &Expr)| {
+                matches!(arg, Expr::Reg { index, .. } if floats.contains(index))
+                    || types
+                        .and_then(|types| types.get(*position))
+                        .is_some_and(|ty| ty.precision().is_some())
+            };
             let width = |arg: &Expr| vlk::ir::semantics::width(arg).min(64);
             let (integers, float_args): (Vec<&Expr>, Vec<&Expr>) = if *floats_named {
                 let named = match library {
                     Some(prototype) => args.len().saturating_sub(prototype.floats()),
-                    None => args.iter().take_while(|arg| !is_float(arg)).count(),
+                    None => args
+                        .iter()
+                        .enumerate()
+                        .take_while(|arg| !is_float(arg))
+                        .count(),
                 };
                 (
                     args[..named].iter().collect(),
@@ -1307,7 +1315,7 @@ fn case(
                     kind: StmtKind::Call(_),
                 },
                 Stmt {
-                    kind: StmtKind::Trap,
+                    kind: StmtKind::Trap(_),
                     ..
                 },
             ] => Some(*at),
@@ -1542,11 +1550,11 @@ fn store_result(lifted: &mut FunctionIr, pieces: &[AbiPiece]) -> Result<(), Stri
         };
         for at in 0..piece.bytes {
             stores.push(Stmt::store(
-                Expr::constant(RESULT + piece.object_offset + at),
+                Expr::number(RESULT + piece.object_offset + at),
                 Expr::bin(
                     vlk::ir::BinOp::Shr,
                     Expr::reg(register + (at / 8) as u16, 64),
-                    Expr::constant(8 * (at % 8)),
+                    Expr::number(8 * (at % 8)),
                 ),
                 1,
             ));
@@ -1558,7 +1566,7 @@ fn store_result(lifted: &mut FunctionIr, pieces: &[AbiPiece]) -> Result<(), Stri
             ..
         }) = block.stmts.last_mut()
         {
-            *value = Expr::constant(0);
+            *value = Expr::number(0);
             let at = block.stmts.len() - 1;
             block.stmts.splice(at..at, stores.iter().cloned());
         }
@@ -2258,6 +2266,8 @@ pub struct IrRun {
     /// The first stack byte it read that nothing wrote, as a callee the
     /// oracle stands in for would have through a pointer.
     pub undefined: Option<u64>,
+    /// The words of the result the machine code leaves as it was entered with.
+    pub unset: Vec<Range<u64>>,
     /// The pages, by `eval::TOUCHED_PAGE`, it read or wrote.
     pub touched: BTreeSet<u64>,
 }
@@ -2309,8 +2319,6 @@ pub fn interpret(
         }
     }
     let isa = case.lifted.isa;
-    let top = eval::stack_top(isa);
-    let stack = top - vlk::arch::STACK_SPAN..top + vlk::arch::STACK_SPAN;
     let integers = unit.convention.arguments();
     let floats = unit.convention.float_arguments();
     let offset = unit.convention.stack_arguments().unwrap_or(0) - unit.convention.pushed_by_call();
@@ -2360,7 +2368,7 @@ pub fn interpret(
                 let mut ended = false;
                 for at in 0..STRING as u64 {
                     let address = pointer.wrapping_add(at);
-                    if stack.contains(&address) && !state.written(address) {
+                    if eval::in_stack(address, isa) && !state.written(address) {
                         break;
                     }
                     let byte = state.byte(address);
@@ -2394,6 +2402,7 @@ pub fn interpret(
         calls,
         blocks,
         undefined,
+        unset: Vec::new(),
         touched,
     }
 }
@@ -2667,8 +2676,7 @@ impl Context<'_> {
     }
 
     fn ir_stack(&self, value: u64) -> bool {
-        let top = eval::stack_top(self.case.lifted.isa);
-        (top - vlk::arch::STACK_SPAN..top + vlk::arch::STACK_SPAN).contains(&value)
+        eval::in_stack(value, self.case.lifted.isa)
     }
 
     fn host_stack(&self, value: u64) -> bool {
@@ -2875,6 +2883,7 @@ fn compare_run(unit: &Unit, case: &Case, trial: &Trial, ir: &IrRun, c: &CRun) ->
         let defined = match &case.result {
             // The callee's own copy of a structure passed by address.
             _ if OBJECTS.contains(&address) => continue,
+            _ if ir.unset.iter().any(|word| word.contains(&address)) => continue,
             Some(object) if (RESULT..RESULT + object.abi.size).contains(&address) => {
                 object.defined(address - RESULT)
             }
@@ -3346,26 +3355,30 @@ fn same_run(unit: &Unit, case: &Case, a: &IrRun, b: &IrRun) -> bool {
         })
 }
 
-/// Whether the run only leaves `register`, which holds `value`, in a further
-/// word of the result: the machine code then leaves that word undefined, or it
-/// returns a parameter that is missing, and nothing tells which.
-fn left_in_result(
+/// The further word of the result where the machine code leaves `register` as
+/// it was entered with, `value` in the run `other`, and which is all that tells
+/// the two runs apart. The word is then undefined.
+fn unset_word(
     unit: &Unit,
     case: &Case,
     [run, other]: [&IrRun; 2],
     register: u16,
     value: u64,
-) -> bool {
-    let Some(Passing::Direct(pieces)) = case.result.as_ref().map(|result| &result.abi.passing)
-    else {
-        return false;
+) -> Option<Range<u64>> {
+    let Passing::Direct(pieces) = &case.result.as_ref()?.abi.passing else {
+        return None;
     };
-    let Some(place) = pieces.iter().skip(1).find_map(|piece| {
+    let place = pieces.iter().skip(1).find_map(|piece| {
         let at = RESULT + piece.object_offset;
         (piece.location == AbiLocation::Register(register)).then_some(at..at + piece.bytes)
-    }) else {
-        return false;
+    })?;
+    let Outcome::Return { memory, .. } = &other.outcome else {
+        return None;
     };
+    let kept = place
+        .clone()
+        .zip(value.to_le_bytes())
+        .all(|(address, byte)| memory.get(&address) == Some(&byte));
     let without = |run: &IrRun| {
         let mut run = run.clone();
         if let Outcome::Return { memory, .. } = &mut run.outcome {
@@ -3373,14 +3386,7 @@ fn left_in_result(
         }
         run
     };
-    let Outcome::Return { memory, .. } = &other.outcome else {
-        return false;
-    };
-    place
-        .clone()
-        .zip(value.to_le_bytes())
-        .all(|(address, byte)| memory.get(&address) == Some(&byte))
-        && same_run(unit, case, &without(run), &without(other))
+    (kept && same_run(unit, case, &without(run), &without(other))).then_some(place)
 }
 
 /// What the checks of one function found.
@@ -3726,7 +3732,7 @@ fn check_batch(
         let mut runs = Vec::new();
         let mut requests = String::new();
         for trial in &trials {
-            let run = interpret(unit, &unit.data, case, trial, &trial.registers, Flip::None);
+            let mut run = interpret(unit, &unit.data, case, trial, &trial.registers, Flip::None);
             // A trial the interpreter does not finish is not compared, so
             // the program does not run it.
             if matches!(run.outcome, Outcome::Unknown(_)) {
@@ -3735,7 +3741,7 @@ fn check_batch(
             }
             let unread =
                 |register: u16| !trial.registers.iter().any(|(index, _)| *index == register);
-            let mut left = false;
+            let mut unset = Vec::new();
             let hidden = unit
                 .convention
                 .arguments()
@@ -3753,9 +3759,10 @@ fn check_batch(
                     if same_run(unit, case, &run, &other) {
                         return false;
                     }
-                    let in_result = left_in_result(unit, case, [&run, &other], *register, value);
-                    left |= in_result;
-                    !in_result
+                    let word = unset_word(unit, case, [&run, &other], *register, value);
+                    let found = word.is_some();
+                    unset.extend(word);
+                    !found
                 });
             if let Some(register) = hidden {
                 difference.get_or_insert(format!(
@@ -3763,11 +3770,10 @@ fn check_batch(
                     trial.seed,
                     vlk::ir::reg_name(case.lifted.isa, register, 64)
                 ));
-            }
-            if hidden.is_some() || left {
                 runs.push((run, true, false, false));
                 continue;
             }
+            run.unset = unset;
             let mut others = trial.registers.clone();
             for register in &unit.others {
                 if !others.iter().any(|(index, _)| index == register) {

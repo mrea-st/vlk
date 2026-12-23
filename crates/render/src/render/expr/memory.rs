@@ -45,6 +45,7 @@ pub(super) fn byte_sum(value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
         op: BinOp::Add | BinOp::Sub,
         lhs,
         rhs,
+        ..
     } = value
     else {
         return None;
@@ -78,8 +79,8 @@ pub(super) fn byte_sum(value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
         .map(|(_, term)| term)
     {
         text.push_str(&match (term, negative) {
-            (Expr::Const(value), true) => format!(" - 0x{value:x}"),
-            (Expr::Const(value), false) if *value >= 1 << 63 => {
+            (Expr::Const(value, _), true) => format!(" - 0x{value:x}"),
+            (Expr::Const(value, _), false) if *value >= 1 << 63 => {
                 format!(" - 0x{:x}", value.wrapping_neg())
             }
             _ => format!(
@@ -107,7 +108,8 @@ fn address_base(addr: &Expr, ctx: &Ctx<'_>) -> Option<u16> {
             op: BinOp::Add,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(_)) => lhs.as_ref(),
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(..)) => lhs.as_ref(),
         base => base,
     };
     match base {
@@ -128,7 +130,8 @@ pub(in crate::render) fn unmasked_object_address<'a>(
                 op: BinOp::And,
                 lhs,
                 rhs,
-            } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff))
+                ..
+            } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _))
                 && (object_address(lhs, ctx)
                     || address_base(lhs, ctx)
                         .is_some_and(|base| ctx.pointer_types.contains_key(&base))) =>
@@ -148,20 +151,21 @@ pub(in crate::render) fn unmasked_object_address<'a>(
         op: BinOp::Add,
         lhs,
         rhs,
+        ..
     } = addr
-        && let Expr::Const(rest) = rhs.as_ref()
+        && let Expr::Const(rest, _) = rhs.as_ref()
         && let Some(inner) = cut(lhs, ctx)
     {
         let (base, start) = match inner {
             Expr::Bin { lhs, rhs, .. } => match (lhs.as_ref(), rhs.as_ref()) {
-                (base, Expr::Const(start)) => (base.clone(), *start),
+                (base, Expr::Const(start, _)) => (base.clone(), *start),
                 _ => return std::borrow::Cow::Borrowed(addr),
             },
             base => (base.clone(), 0),
         };
         return std::borrow::Cow::Owned(match start.wrapping_add(*rest) {
             0 => base,
-            offset => Expr::bin(BinOp::Add, base, Expr::Const(offset)),
+            offset => Expr::bin(BinOp::Add, base, Expr::number(offset)),
         });
     }
     std::borrow::Cow::Borrowed(addr)

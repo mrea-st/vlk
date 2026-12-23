@@ -47,7 +47,7 @@ fn statement(
         && let Some(named) = ir.callee(*target).and_then(|callee| callee.named_arguments)
         && let Some(format) = args.get(usize::from(named) - 1)
         && let Some(address) = match format {
-            Expr::Const(address) => Some(*address),
+            Expr::Const(address, _) => Some(*address),
             Expr::Reg { index, .. } => held.get(index).copied(),
             _ => None,
         }
@@ -66,7 +66,7 @@ fn statement(
             kind:
                 StmtKind::Assign {
                     dest,
-                    value: Expr::Const(value),
+                    value: Expr::Const(value, _),
                     ..
                 },
             ..
@@ -113,7 +113,7 @@ mod tests {
     fn set(index: u16, value: u64) -> Node {
         Node::Stmt(Stmt::assign(
             RegRef { index, width: 64 },
-            Expr::Const(value),
+            Expr::number(value),
         ))
     }
 
@@ -145,10 +145,11 @@ mod tests {
             ]
         };
         let mut nodes = vec![Node::If {
+            width: 64,
             at: None,
             cond: Cond::Eq,
             lhs: Expr::reg(9, 64),
-            rhs: Expr::Const(0),
+            rhs: Expr::number(0),
             then: vec![set(70, 0x100), Node::Stmt(call(four()))],
             els: vec![set(70, 0x200), Node::Stmt(call(four()))],
         }];
@@ -159,7 +160,7 @@ mod tests {
         nodes.push(Node::Stmt(call(four())));
         // A constant text that may be no format.
         let mut constant = four();
-        constant[0] = Expr::Const(0x100);
+        constant[0] = Expr::number(0x100);
         nodes.push(Node::Stmt(call(constant)));
         trim(&mut nodes, &ir, &strings);
         let Node::If { then, els, .. } = &nodes[0] else {

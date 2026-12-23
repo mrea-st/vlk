@@ -25,6 +25,7 @@ pub(crate) fn flatten_early_returns(nodes: &mut Vec<Node>) {
             Node::If {
                 at,
                 cond,
+                width,
                 lhs,
                 rhs,
                 then,
@@ -32,6 +33,7 @@ pub(crate) fn flatten_early_returns(nodes: &mut Vec<Node>) {
                 ..
             } if !els.is_empty() && terminates(&then) => {
                 flattened.push(Node::If {
+                    width,
                     cond,
                     lhs,
                     rhs,
@@ -118,7 +120,7 @@ pub(crate) fn inline_return_tails(nodes: &mut Vec<Node>) {
                         ..
                     }
                     | Stmt {
-                        kind: StmtKind::Trap,
+                        kind: StmtKind::Trap(_),
                         ..
                     }
                     | Stmt {
@@ -221,9 +223,11 @@ pub(crate) fn inline_return_tails(nodes: &mut Vec<Node>) {
                 kind:
                     StmtKind::Brif {
                         cond,
+                        width,
                         lhs,
                         rhs,
                         target,
+                        ..
                     },
             }) = &nodes[index]
             {
@@ -233,6 +237,7 @@ pub(crate) fn inline_return_tails(nodes: &mut Vec<Node>) {
                     continue;
                 };
                 nodes[index] = Node::If {
+                    width: *width,
                     cond: *cond,
                     lhs: lhs.clone(),
                     rhs: rhs.clone(),
@@ -359,14 +364,15 @@ pub(crate) fn return_known_constants(nodes: &mut Vec<Node>) {
                     ..
                 }) => {
                     let replaced = match value {
-                        Expr::Reg { index, .. } => known.get(index).map(|c| Expr::Const(*c)),
+                        Expr::Reg { index, .. } => known.get(index).map(|c| Expr::number(*c)),
                         Expr::Bin {
                             op: vlk_ir::ir::BinOp::And,
                             lhs,
                             rhs,
+                            ..
                         } => match (lhs.as_ref(), rhs.as_ref()) {
-                            (Expr::Reg { index, .. }, Expr::Const(mask)) => {
-                                known.get(index).map(|c| Expr::Const(c & mask))
+                            (Expr::Reg { index, .. }, Expr::Const(mask, _)) => {
+                                known.get(index).map(|c| Expr::number(c & mask))
                             }
                             _ => None,
                         },
@@ -382,7 +388,7 @@ pub(crate) fn return_known_constants(nodes: &mut Vec<Node>) {
                     });
                     if let StmtKind::Assign {
                         dest,
-                        value: Expr::Const(c),
+                        value: Expr::Const(c, _),
                         ..
                     } = &mut stmt.kind
                         && dest.index >= vlk_ir::ir::VARIABLE_BASE
@@ -434,7 +440,7 @@ pub(crate) fn return_known_constants(nodes: &mut Vec<Node>) {
 /// and those right before a return that does not read them.
 fn drop_unread(nodes: &mut Vec<Node>, read: &rustc_hash::FxHashSet<u16>) {
     nodes.retain(|node| {
-        !matches!(node, Node::Stmt(Stmt { kind: StmtKind::Assign { dest, value: vlk_ir::ir::Expr::Const(_), .. }, .. })
+        !matches!(node, Node::Stmt(Stmt { kind: StmtKind::Assign { dest, value: vlk_ir::ir::Expr::Const(..), .. }, .. })
             if dest.index >= vlk_ir::ir::VARIABLE_BASE && !read.contains(&dest.index))
     });
     let mut index = 0;
@@ -444,7 +450,7 @@ fn drop_unread(nodes: &mut Vec<Node>, read: &rustc_hash::FxHashSet<u16>) {
                 kind:
                     StmtKind::Assign {
                         dest,
-                        value: vlk_ir::ir::Expr::Const(_),
+                        value: vlk_ir::ir::Expr::Const(..),
                         ..
                     },
                 ..

@@ -142,15 +142,7 @@ impl Emitter {
         (cond, lhs, rhs): (Cond, Expr, Expr),
         mut stmts: Vec<Stmt>,
     ) {
-        self.stmts.push(Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: cond.invert(),
-                lhs,
-                rhs,
-                target: next,
-            },
-        });
+        self.stmts.push(Stmt::brif(cond.invert(), lhs, rhs, next));
         if !matches!(
             stmts.last(),
             Some(
@@ -158,7 +150,7 @@ impl Emitter {
                     kind: StmtKind::Ret { .. },
                     ..
                 } | Stmt {
-                    kind: StmtKind::Trap,
+                    kind: StmtKind::Trap(_),
                     ..
                 } | Stmt {
                     kind: StmtKind::BrIndirect { .. },
@@ -333,14 +325,16 @@ impl Emitter {
 /// `a` from the register that receives `a - b`, `a + b` or `0 - a`, when
 /// `b` does not read that register.
 pub(super) fn recover_operand(operand: &Expr, value: &Expr, index: u16, width: u8) -> Option<Expr> {
-    let Expr::Bin { op, lhs, rhs } = value else {
+    let Expr::Bin { op, lhs, rhs, .. } = value else {
         return None;
     };
-    if *op == vlk_ir::ir::BinOp::Sub && matches!(lhs.as_ref(), Expr::Const(0)) && **rhs == *operand
+    if *op == vlk_ir::ir::BinOp::Sub
+        && matches!(lhs.as_ref(), Expr::Const(0, _))
+        && **rhs == *operand
     {
         return Some(Expr::bin(
             vlk_ir::ir::BinOp::Sub,
-            Expr::constant(0),
+            Expr::number(0),
             Expr::reg(index, width),
         ));
     }

@@ -473,18 +473,18 @@ fn extended_result(application: &Application, kept: u32, narrowed: Narrowed) -> 
     let stmts = whole.after.iter_mut().flat_map(|block| &mut block.stmts);
     for stmt in stmts {
         if let vlk_ir::ir::StmtKind::Ret { value, .. } = &mut stmt.kind {
-            let returned = std::mem::replace(value, Expr::Const(0));
+            let returned = std::mem::replace(value, Expr::number(0));
             *value = if narrowed.signed {
                 Expr::SignExtend {
                     value: Box::new(returned),
                     width: kept.div_ceil(8) as u8,
                 }
             } else {
-                Expr::Bin {
-                    op: vlk_ir::ir::BinOp::And,
-                    lhs: Box::new(returned),
-                    rhs: Box::new(Expr::Const(vlk_ir::ir::semantics::mask(kept))),
-                }
+                Expr::bin(
+                    vlk_ir::ir::BinOp::And,
+                    returned,
+                    Expr::number(vlk_ir::ir::semantics::mask(kept)),
+                )
             };
         }
     }

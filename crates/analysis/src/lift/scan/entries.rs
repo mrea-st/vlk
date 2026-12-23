@@ -5,7 +5,7 @@ use vlk_base::target::Isa;
 use vlk_ir::ir::cfg::{self, Cfg};
 use vlk_ir::ir::visit::for_each_write;
 use vlk_ir::ir::{BinOp, Block, Call, Expr, Stmt, StmtKind};
-use vlk_loader::loader::{Image, NameSource};
+use vlk_loader::loader::Image;
 use vlk_program::program::{Program, Summary};
 
 use crate::analysis::navigation;
@@ -25,9 +25,10 @@ impl Held {
                 op: BinOp::And,
                 lhs,
                 rhs,
-            } if matches!(**rhs, Expr::Const(_)) => self.entry(lhs, entries),
+                ..
+            } if matches!(**rhs, Expr::Const(..)) => self.entry(lhs, entries),
             Expr::Load { addr, .. } => match navigation::resolve(addr, &self.constants) {
-                Expr::Const(entry) => entries.contains_key(&entry).then_some(entry),
+                Expr::Const(entry, _) => entries.contains_key(&entry).then_some(entry),
                 _ => None,
             },
             _ => None,
@@ -91,10 +92,7 @@ pub(super) fn called(image: &mut Image, entries: &BTreeMap<u64, String>) -> Vec<
     let mut program = Program::new(std::mem::replace(image, empty()));
     let mut found = FxHashSet::default();
     for function in program.image().functions.values() {
-        let Some(size) = function
-            .size
-            .filter(|_| !function.sources.contains(&NameSource::Plt))
-        else {
+        let Some(size) = function.size.filter(|_| !function.is_import_stub()) else {
             continue;
         };
         let Ok(blocks) = crate::lift::lift_unpaired(

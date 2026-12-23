@@ -23,14 +23,14 @@ pub(super) fn wide_divide(lifter: &mut Lifter, signed: bool, width: u8, divisor:
     };
     if width == 8 {
         let ax = Lifter::read_reg(RAX, 16);
-        let high = Expr::bin(BinOp::Shr, ax.clone(), Expr::constant(8));
-        let low = Expr::bin(BinOp::And, ax, Expr::constant(0xff));
+        let high = Expr::bin(BinOp::Shr, ax.clone(), Expr::number(8));
+        let low = Expr::bin(BinOp::And, ax, Expr::number(0xff));
         let quotient = divide(false, high.clone(), low.clone());
         let remainder = divide(true, high, low);
         // ax takes the remainder above the quotient.
         let joined = Expr::bin(
             BinOp::Or,
-            Expr::bin(BinOp::Shl, remainder, Expr::constant(8)),
+            Expr::bin(BinOp::Shl, remainder, Expr::number(8)),
             quotient,
         );
         lifter.assign(RAX, 16, joined);
@@ -83,12 +83,8 @@ pub(super) fn lift_exchange(lifter: &mut Lifter, instruction: &Instruction) -> O
         _ => {
             let expected = Lifter::read_reg(RAX, width);
             let old = hold(lifter, current);
-            let select = |then: Expr, els: Expr| Expr::Select {
-                cond: Cond::Eq,
-                lhs: Box::new(old.clone()),
-                rhs: Box::new(expected.clone()),
-                then: Box::new(then),
-                els: Box::new(els),
+            let select = |then: Expr, els: Expr| {
+                Expr::choice(Cond::Eq, old.clone(), expected.clone(), then, els)
             };
             write_destination(lifter, instruction, select(source, old.clone()))?;
             // The flags compare the accumulator with the old value.
@@ -109,13 +105,7 @@ pub(super) fn write_accumulator(lifter: &mut Lifter, old: Expr, expected: Expr, 
         lifter.assign(RAX, width, old);
         return;
     }
-    let accumulator = Expr::Select {
-        cond: Cond::Eq,
-        lhs: Box::new(old.clone()),
-        rhs: Box::new(expected),
-        then: Box::new(Expr::reg(RAX, 64)),
-        els: Box::new(old),
-    };
+    let accumulator = Expr::choice(Cond::Eq, old.clone(), expected, Expr::reg(RAX, 64), old);
     lifter.assign(RAX, 64, accumulator);
 }
 
@@ -129,9 +119,9 @@ pub(super) fn bit_string_word(address: Expr, bit: Expr, width: u8) -> Expr {
     let word = Expr::bin(
         BinOp::Sar,
         signed,
-        Expr::constant(u64::from((width * 8).trailing_zeros())),
+        Expr::number(u64::from((width * 8).trailing_zeros())),
     );
-    let offset = Expr::bin(BinOp::Mul, word, Expr::constant(u64::from(width)));
+    let offset = Expr::bin(BinOp::Mul, word, Expr::number(u64::from(width)));
     Expr::bin(BinOp::Add, address, offset)
 }
 
@@ -149,7 +139,7 @@ pub(super) fn lift_bits(lifter: &mut Lifter, instruction: &Instruction) -> Optio
         // value a bit wider.
         Mnemonic::Rcl | Mnemonic::Rcr => {
             let amount = shift_count(operand(instruction, 1)?, width);
-            if amount == Expr::constant(0) {
+            if amount == Expr::number(0) {
                 return shifted_by_zero(lifter, instruction, value);
             }
             let Some(carry) = lifter.carry() else {
@@ -158,21 +148,20 @@ pub(super) fn lift_bits(lifter: &mut Lifter, instruction: &Instruction) -> Optio
             let carry = hold(lifter, carry);
             let left = instruction.mnemonic() == Mnemonic::Rcl;
             let next = if left {
-                bit_at(&value, Expr::constant(bits - 2))
+                bit_at(&value, Expr::number(bits - 2))
             } else {
                 carry.clone()
             };
-            let overflow = (amount == Expr::constant(1))
+            let overflow = (amount == Expr::number(1))
                 .then(|| Expr::bin(BinOp::Xor, top_bit(&value, width), next));
             let count = match amount {
-                Expr::Const(count) if width < 32 => Expr::constant(count % (bits + 1)),
-                count if width < 32 => Expr::bin(BinOp::ModU, count, Expr::constant(bits + 1)),
+                Expr::Const(count, _) if width < 32 => Expr::number(count % (bits + 1)),
+                count if width < 32 => Expr::bin(BinOp::ModU, count, Expr::number(bits + 1)),
                 count => count,
             };
             let shifted = |op, value: Expr, by: Expr| Expr::bin(op, value, by);
-            let sub =
-                |a: u64, count: &Expr| Expr::bin(BinOp::Sub, Expr::constant(a), count.clone());
-            let one = || Expr::constant(1);
+            let sub = |a: u64, count: &Expr| Expr::bin(BinOp::Sub, Expr::number(a), count.clone());
+            let one = || Expr::number(1);
             let (towards, from) = if left {
                 (BinOp::Shl, BinOp::Shr)
             } else {
@@ -203,8 +192,8 @@ pub(super) fn lift_bits(lifter: &mut Lifter, instruction: &Instruction) -> Optio
             };
             let out = bit_at(&value, out_at);
             let (rotated, out) = match count {
-                Expr::Const(0) => (value, carry),
-                Expr::Const(_) => (rotated, out),
+                Expr::Const(0, _) => (value, carry),
+                Expr::Const(..) => (rotated, out),
                 count => (
                     unless_zero(&count, rotated, value),
                     unless_zero(&count, out, carry),
@@ -215,28 +204,25 @@ pub(super) fn lift_bits(lifter: &mut Lifter, instruction: &Instruction) -> Optio
         }
         Mnemonic::Rol | Mnemonic::Ror => {
             let amount = shift_count(operand(instruction, 1)?, width);
-            if amount == Expr::constant(0) {
+            if amount == Expr::number(0) {
                 return shifted_by_zero(lifter, instruction, value);
             }
             let right = instruction.mnemonic() == Mnemonic::Ror;
             // The carry is the last bit that went round: the top one of the result to
             // the right, the lowest to the left.
             let from = if right {
-                minus(amount.clone(), Expr::constant(1))
+                minus(amount.clone(), Expr::number(1))
             } else {
-                minus(Expr::constant(bits), amount.clone())
+                minus(Expr::number(bits), amount.clone())
             };
-            let out = bit_at(
-                &value,
-                Expr::bin(BinOp::And, from, Expr::constant(bits - 1)),
-            );
+            let out = bit_at(&value, Expr::bin(BinOp::And, from, Expr::number(bits - 1)));
             let next = if right { 0 } else { bits - 2 };
-            let overflow = (amount == Expr::constant(1)).then(|| {
-                let next = bit_at(&value, Expr::constant(next));
+            let overflow = (amount == Expr::number(1)).then(|| {
+                let next = bit_at(&value, Expr::number(next));
                 Expr::bin(BinOp::Xor, top_bit(&value, width), next)
             });
             let carry = match &amount {
-                Expr::Const(_) => Some(out),
+                Expr::Const(..) => Some(out),
                 _ if lifter
                     .earlier()
                     .is_some_and(|flags| flags.undefined() & CARRY != 0) =>
@@ -248,7 +234,7 @@ pub(super) fn lift_bits(lifter: &mut Lifter, instruction: &Instruction) -> Optio
                     .earlier()
                     .and_then(|flags| {
                         let carry = flags.test(Cond::Cc, Isa::X86_64);
-                        carry.select(Expr::constant(1), Expr::constant(0))
+                        carry.select(Expr::number(1), Expr::number(0))
                     })
                     .map(|carry| unless_zero(count, out, carry)),
             };
@@ -271,16 +257,16 @@ pub(super) fn lift_bits(lifter: &mut Lifter, instruction: &Instruction) -> Optio
             let value = word
                 .clone()
                 .map_or(value, |address| load_at(address, width / 8));
-            let bit = Expr::bin(BinOp::And, bit, Expr::constant(bits - 1));
+            let bit = Expr::bin(BinOp::And, bit, Expr::number(bits - 1));
             let tested = bit_at(&value, bit.clone());
             lifter.set_flags(Flags::bit_tested(tested, lifter.earlier()));
-            let single = Expr::bin(BinOp::Shl, Expr::constant(1), bit);
+            let single = Expr::bin(BinOp::Shl, Expr::number(1), bit);
             let changed = match instruction.mnemonic() {
                 Mnemonic::Bts => Expr::bin(BinOp::Or, value, single),
                 Mnemonic::Btr => Expr::bin(
                     BinOp::And,
                     value,
-                    Expr::bin(BinOp::Xor, single, Expr::constant(u64::MAX)),
+                    Expr::bin(BinOp::Xor, single, Expr::number(u64::MAX)),
                 ),
                 Mnemonic::Btc => Expr::bin(BinOp::Xor, value, single),
                 _ => return Some(()),
@@ -293,11 +279,11 @@ pub(super) fn lift_bits(lifter: &mut Lifter, instruction: &Instruction) -> Optio
         _ => {
             let (source, count) = (operand(instruction, 1)?, operand(instruction, 2)?);
             let count = shift_count(count, width);
-            if count == Expr::constant(0) {
+            if count == Expr::number(0) {
                 return shifted_by_zero(lifter, instruction, value);
             }
             // A count above the width leaves the result undefined.
-            if matches!(count, Expr::Const(count) if count > bits) {
+            if matches!(count, Expr::Const(count, _) if count > bits) {
                 return None;
             }
             let (towards, from) = match instruction.mnemonic() {
@@ -311,22 +297,22 @@ pub(super) fn lift_bits(lifter: &mut Lifter, instruction: &Instruction) -> Optio
                     Expr::bin(from, source.clone(), back),
                 )
             };
-            let back = minus(Expr::constant(bits), count.clone());
+            let back = minus(Expr::number(bits), count.clone());
             let joined = shifted(count.clone(), back.clone());
             let out = if towards == BinOp::Shl {
                 back
             } else {
-                minus(count.clone(), Expr::constant(1))
+                minus(count.clone(), Expr::number(1))
             };
             let flags = Flags::shift(truncated(joined.clone(), width), bit_at(&value, out));
             let (result, flags) = match &count {
-                Expr::Const(1) => {
+                Expr::Const(1, _) => {
                     let changed =
                         Expr::bin(BinOp::Xor, top_bit(&value, width), top_bit(&joined, width));
                     let overflow = Flags::overflow(changed);
                     (joined, Some(flags.keeping(OVERFLOW, Some(&overflow))))
                 }
-                Expr::Const(_) => (joined, Some(flags.without(OVERFLOW))),
+                Expr::Const(..) => (joined, Some(flags.without(OVERFLOW))),
                 count => (
                     unless_zero(count, joined, value),
                     // A count above the width leaves these undefined too.
@@ -384,7 +370,7 @@ pub(super) fn lift_mul_high(
         lifter.assign(RAX, 16, product);
         // ah against what al's sign (or zero) would put there.
         let ax = Lifter::read_reg(RAX, 16);
-        let low = Expr::bin(BinOp::And, ax.clone(), Expr::constant(0xff));
+        let low = Expr::bin(BinOp::And, ax.clone(), Expr::number(0xff));
         let expected = if signed {
             Expr::SignExtend {
                 value: Box::new(low),
@@ -396,7 +382,7 @@ pub(super) fn lift_mul_high(
         let lost = Expr::bin(
             BinOp::And,
             Expr::bin(BinOp::Xor, ax, expected),
-            Expr::constant(0xffff),
+            Expr::number(0xffff),
         );
         lifter.set_flags(Flags::product(lost));
         return Some(());
@@ -405,11 +391,7 @@ pub(super) fn lift_mul_high(
     lifter.assign(
         RDX,
         width,
-        Expr::bin(
-            BinOp::Shr,
-            product.clone(),
-            Expr::constant(u64::from(width)),
-        ),
+        Expr::bin(BinOp::Shr, product.clone(), Expr::number(u64::from(width))),
     );
     lifter.assign(RAX, width, product);
     lifter.set_flags(Flags::product(lost_high(RDX, RAX, width, signed)));
@@ -424,7 +406,7 @@ pub(super) fn signed_product_lost(a: &Expr, b: &Expr, width: u8) -> Expr {
         return Expr::bin(
             BinOp::Xor,
             Expr::bin(BinOp::MulHighS, a.clone(), b.clone()),
-            Expr::bin(BinOp::Sar, product, Expr::constant(63)),
+            Expr::bin(BinOp::Sar, product, Expr::number(63)),
         );
     }
     let extend = |value: Expr, bytes: u8| Expr::SignExtend {
@@ -437,7 +419,7 @@ pub(super) fn signed_product_lost(a: &Expr, b: &Expr, width: u8) -> Expr {
         extend(a.clone(), bytes),
         extend(b.clone(), bytes),
     );
-    let truncated = Expr::bin(BinOp::And, full.clone(), Expr::constant(mask(width.into())));
+    let truncated = Expr::bin(BinOp::And, full.clone(), Expr::number(mask(width.into())));
     Expr::bin(BinOp::Xor, full, extend(truncated, bytes))
 }
 
@@ -449,10 +431,10 @@ fn lost_high(high: u16, low: u16, width: u8, signed: bool) -> Expr {
         Expr::bin(
             BinOp::Sar,
             Lifter::read_reg(low, width),
-            Expr::constant(u64::from(width) - 1),
+            Expr::number(u64::from(width) - 1),
         )
     } else {
-        Expr::constant(0)
+        Expr::number(0)
     };
     let lost = Expr::bin(BinOp::Xor, high, expected);
     truncated(lost, width)
@@ -463,7 +445,7 @@ fn truncated(value: Expr, width: u8) -> Expr {
     if width == 64 {
         value
     } else {
-        Expr::bin(BinOp::And, value, Expr::constant(mask(width.into())))
+        Expr::bin(BinOp::And, value, Expr::number(mask(width.into())))
     }
 }
 
@@ -471,7 +453,7 @@ pub(super) fn binary(lifter: &mut Lifter, instruction: &Instruction, op: BinOp) 
     let (lhs, rhs) = (operand(instruction, 0)?, operand(instruction, 1)?);
     // `xor r, r` and `sub r, r` clear the register without depending on its value.
     let value = if matches!(op, BinOp::Xor | BinOp::Sub) && lhs == rhs {
-        Expr::constant(0)
+        Expr::number(0)
     } else {
         Expr::bin(op, lhs.clone(), rhs.clone())
     };
@@ -492,7 +474,7 @@ pub(super) fn shift(lifter: &mut Lifter, instruction: &Instruction, op: BinOp) -
     );
     let amount = shift_count(amount, width);
     let shifted = Expr::bin(op, value.clone(), amount.clone());
-    if amount == Expr::constant(0) {
+    if amount == Expr::number(0) {
         return shifted_by_zero(lifter, instruction, shifted);
     }
     let bits = u64::from(width);
@@ -500,25 +482,25 @@ pub(super) fn shift(lifter: &mut Lifter, instruction: &Instruction, op: BinOp) -
     // count of the width or more.
     let carry = if op == BinOp::Sar {
         Some(match &amount {
-            Expr::Const(count) => bit_at(&value, Expr::constant((count - 1).min(bits - 1))),
+            Expr::Const(count, _) => bit_at(&value, Expr::number((count - 1).min(bits - 1))),
             count => {
                 let extended = Expr::SignExtend {
                     value: Box::new(value.clone()),
                     width: width / 8,
                 };
-                bit_at(&extended, minus(count.clone(), Expr::constant(1)))
+                bit_at(&extended, minus(count.clone(), Expr::number(1)))
             }
         })
     } else {
         let within = match &amount {
-            Expr::Const(count) => *count < bits,
+            Expr::Const(count, _) => *count < bits,
             _ => width >= 32,
         };
         within.then(|| {
             let last = if op == BinOp::Shl {
-                minus(Expr::constant(bits), amount.clone())
+                minus(Expr::number(bits), amount.clone())
             } else {
-                minus(amount.clone(), Expr::constant(1))
+                minus(amount.clone(), Expr::number(1))
             };
             bit_at(&value, last)
         })
@@ -526,24 +508,24 @@ pub(super) fn shift(lifter: &mut Lifter, instruction: &Instruction, op: BinOp) -
     let flags = match carry {
         Some(carry) => Flags::shift(shifted.clone(), carry),
         None => {
-            let defined_below = !matches!(amount, Expr::Const(_));
+            let defined_below = !matches!(amount, Expr::Const(..));
             let undefined = if defined_below { 0 } else { CARRY };
-            Flags::shift(shifted.clone(), Expr::constant(0)).lacking(CARRY, undefined)
+            Flags::shift(shifted.clone(), Expr::number(0)).lacking(CARRY, undefined)
         }
     };
     let flags = match &amount {
-        Expr::Const(1) => {
+        Expr::Const(1, _) => {
             let overflow = match op {
                 BinOp::Shl => {
-                    let next = bit_at(&value, Expr::constant(bits - 2));
+                    let next = bit_at(&value, Expr::number(bits - 2));
                     Expr::bin(BinOp::Xor, top_bit(&value, width), next)
                 }
                 BinOp::Shr => top_bit(&value, width),
-                _ => Expr::constant(0),
+                _ => Expr::number(0),
             };
             Some(flags.keeping(OVERFLOW, Some(&Flags::overflow(overflow))))
         }
-        Expr::Const(_) => Some(flags.without(OVERFLOW)),
+        Expr::Const(..) => Some(flags.without(OVERFLOW)),
         count => flags.unless_zero(count.clone(), lifter.earlier()),
     };
     lifter.out.set_flags(flags);
@@ -570,11 +552,11 @@ fn rotated_flags(lifter: &mut Lifter, carry: Option<Expr>, overflow: Option<Expr
 
 fn bit_at(value: &Expr, index: Expr) -> Expr {
     let shifted = Expr::bin(BinOp::Shr, value.clone(), index);
-    Expr::bin(BinOp::And, shifted, Expr::constant(1))
+    Expr::bin(BinOp::And, shifted, Expr::number(1))
 }
 
 fn top_bit(value: &Expr, width: u8) -> Expr {
-    bit_at(value, Expr::constant(u64::from(width) - 1))
+    bit_at(value, Expr::number(u64::from(width) - 1))
 }
 
 fn minus(value: Expr, less: Expr) -> Expr {
@@ -583,13 +565,7 @@ fn minus(value: Expr, less: Expr) -> Expr {
 
 /// `then`, or `els` where `count` is zero.
 fn unless_zero(count: &Expr, then: Expr, els: Expr) -> Expr {
-    Expr::Select {
-        cond: Cond::Eq,
-        lhs: Box::new(count.clone()),
-        rhs: Box::new(Expr::constant(0)),
-        then: Box::new(els),
-        els: Box::new(then),
-    }
+    Expr::choice(Cond::Eq, count.clone(), Expr::number(0), els, then)
 }
 
 /// Leaves the destination as it was for a zero source (as processors do, though Intel
@@ -598,7 +574,7 @@ fn unless_zero(count: &Expr, then: Expr, els: Expr) -> Expr {
 pub(super) fn lift_count(lifter: &mut Lifter, instruction: &Instruction) -> Option<()> {
     let (source, width) = (operand(instruction, 1)?, operand_width(instruction, 1)?);
     let count = |op| Expr::apply(op, vec![source.clone()]);
-    let zero = || Expr::constant(0);
+    let zero = || Expr::number(0);
     let empty = Expr::truth(Cond::Eq, source.clone(), zero());
     let (value, flags) = match instruction.mnemonic() {
         Mnemonic::Tzcnt | Mnemonic::Lzcnt => {
@@ -634,17 +610,11 @@ pub(super) fn lift_count(lifter: &mut Lifter, instruction: &Instruction) -> Opti
             } else {
                 Expr::bin(
                     BinOp::Sub,
-                    Expr::constant(u64::from(width) - 1),
+                    Expr::number(u64::from(width) - 1),
                     count(Operation::CountLeadingZeros(width)),
                 )
             };
-            let value = Expr::Select {
-                cond: Cond::Eq,
-                lhs: Box::new(source.clone()),
-                rhs: Box::new(zero()),
-                then: Box::new(old),
-                els: Box::new(found),
-            };
+            let value = Expr::choice(Cond::Eq, source.clone(), zero(), old, found);
             lifter.set_flags(Flags::result(source.clone()).without(ALL & !ZERO));
             match whole {
                 Some(index) => lifter.assign(index, 64, value),
@@ -677,7 +647,7 @@ pub(super) fn with_carry(
     let carry = hold(lifter, carry);
     let (out, value) = if subtract {
         (
-            super::flags::borrow_out(&a, &b, carry.clone()),
+            super::flags::borrow_out(&a, &b, carry.clone(), width),
             Expr::bin(
                 BinOp::Sub,
                 Expr::bin(BinOp::Sub, a.clone(), b.clone()),
@@ -686,7 +656,7 @@ pub(super) fn with_carry(
         )
     } else {
         (
-            super::flags::carry_out(&a, &b, carry.clone(), u32::from(width)),
+            super::flags::carry_out(&a, &b, carry.clone(), width),
             Expr::bin(
                 BinOp::Add,
                 Expr::bin(BinOp::Add, a.clone(), b.clone()),
@@ -694,21 +664,17 @@ pub(super) fn with_carry(
             ),
         )
     };
-    let result = Expr::bin(
-        BinOp::And,
-        value.clone(),
-        Expr::constant(mask(width.into())),
-    );
-    let bit = |value, shift| Expr::bin(BinOp::Shl, value, Expr::constant(shift));
+    let result = Expr::bin(BinOp::And, value.clone(), Expr::number(mask(width.into())));
+    let bit = |value, shift| Expr::bin(BinOp::Shl, value, Expr::number(shift));
     let truth = Expr::truth;
     let sign = |value| {
         Expr::bin(
             BinOp::And,
-            Expr::bin(BinOp::Shr, value, Expr::constant(u64::from(width - 1))),
-            Expr::constant(1),
+            Expr::bin(BinOp::Shr, value, Expr::number(u64::from(width - 1))),
+            Expr::number(1),
         )
     };
-    let zero = truth(Cond::Eq, result.clone(), Expr::constant(0));
+    let zero = truth(Cond::Eq, result.clone(), Expr::number(0));
     let adjust = Expr::bin(
         BinOp::And,
         Expr::bin(
@@ -716,11 +682,11 @@ pub(super) fn with_carry(
             Expr::bin(BinOp::Xor, a.clone(), b.clone()),
             result.clone(),
         ),
-        Expr::constant(0x10),
+        Expr::number(0x10),
     );
     let parity = Flags::logic(result.clone())
         .parity(true)
-        .select(Expr::constant(4), Expr::constant(0))
+        .select(Expr::number(4), Expr::number(0))
         .expect("logical results define parity");
     let different = Expr::bin(BinOp::Xor, a.clone(), b);
     let overflow = sign(Expr::bin(
@@ -728,7 +694,7 @@ pub(super) fn with_carry(
         if subtract {
             different
         } else {
-            Expr::bin(BinOp::Xor, different, Expr::constant(u64::MAX))
+            Expr::bin(BinOp::Xor, different, Expr::number(u64::MAX))
         },
         Expr::bin(BinOp::Xor, a, result.clone()),
     ));
@@ -746,8 +712,8 @@ pub(super) fn lift_lahf(lifter: &mut Lifter, instruction: &Instruction) -> Optio
         flags
             .byte_tests(vlk_base::target::Isa::X86_64)
             .into_iter()
-            .try_fold(Expr::constant(2), |byte, (test, bit)| {
-                let value = test.select(Expr::constant(1 << bit), Expr::constant(0))?;
+            .try_fold(Expr::number(2), |byte, (test, bit)| {
+                let value = test.select(Expr::number(1 << bit), Expr::number(0))?;
                 Some(Expr::bin(BinOp::Or, byte, value))
             })
     });
@@ -757,8 +723,8 @@ pub(super) fn lift_lahf(lifter: &mut Lifter, instruction: &Instruction) -> Optio
     // The byte may read registers that keep the flags' operands, which
     // writing `rax` may move there.
     let byte = hold(lifter, byte);
-    let kept = Expr::bin(BinOp::And, Expr::reg(RAX, 64), Expr::constant(!0xff00));
-    let placed = Expr::bin(BinOp::Shl, byte, Expr::constant(8));
+    let kept = Expr::bin(BinOp::And, Expr::reg(RAX, 64), Expr::number(!0xff00));
+    let placed = Expr::bin(BinOp::Shl, byte, Expr::number(8));
     lifter.assign(RAX, 64, Expr::bin(BinOp::Or, kept, placed));
     Some(())
 }
@@ -785,8 +751,8 @@ pub(super) fn unknown_flags(
 fn shift_count(amount: Expr, width: u8) -> Expr {
     let bits = if width == 64 { 63 } else { 31 };
     match amount {
-        Expr::Const(count) => Expr::constant(count & bits),
-        amount => Expr::bin(BinOp::And, amount, Expr::constant(bits)),
+        Expr::Const(count, _) => Expr::number(count & bits),
+        amount => Expr::bin(BinOp::And, amount, Expr::number(bits)),
     }
 }
 
@@ -818,8 +784,8 @@ pub(super) fn stack_reads_before(value: Expr, delta: u64) -> Expr {
         Expr::Reg {
             index: RSP,
             width: 64,
-        } => Expr::bin(BinOp::Add, Lifter::read_reg(RSP, 64), Expr::constant(delta)),
-        Expr::Bin { op, lhs, rhs } => Expr::bin(
+        } => Expr::bin(BinOp::Add, Lifter::read_reg(RSP, 64), Expr::number(delta)),
+        Expr::Bin { op, lhs, rhs, .. } => Expr::bin(
             op,
             stack_reads_before(*lhs, delta),
             stack_reads_before(*rhs, delta),
@@ -839,6 +805,6 @@ pub(super) fn stack_reads_before(value: Expr, delta: u64) -> Expr {
 
 pub(super) fn stack_adjust(lifter: &mut Lifter, delta: i64) {
     let current = Lifter::read_reg(RSP, 64);
-    let value = Expr::bin(BinOp::Add, current, Expr::constant(delta as u64));
+    let value = Expr::bin(BinOp::Add, current, Expr::number(delta as u64));
     lifter.assign(RSP, lifter.word_bits(), value);
 }

@@ -49,11 +49,11 @@ fn printed_shifts_preserve_counts_widths_and_updates() {
                         &format!("{prefix}_{suffix}"),
                         params,
                         CType::U64,
-                        vec![Stmt::ret(Expr::Bin {
+                        vec![Stmt::ret(Expr::unfolded(
                             op,
-                            lhs: Box::new(source.clone()),
-                            rhs: Box::new(count.map_or_else(|| Expr::reg(6, 8), Expr::Const)),
-                        })],
+                            source.clone(),
+                            count.map_or_else(|| Expr::reg(6, 8), Expr::number),
+                        ))],
                     );
                     let inputs = counts
                         .iter()
@@ -83,11 +83,11 @@ fn printed_shifts_preserve_counts_widths_and_updates() {
                             },
                         ],
                         CType::U64,
-                        vec![Stmt::ret(Expr::Bin {
+                        vec![Stmt::ret(Expr::unfolded(
                             op,
-                            lhs: Box::new(source.clone()),
-                            rhs: Box::new(Expr::reg(6, 64)),
-                        })],
+                            source.clone(),
+                            Expr::reg(6, 64),
+                        ))],
                     );
                     scalar.push(printed_candidate(
                         ir,
@@ -116,7 +116,7 @@ fn printed_shifts_preserve_counts_widths_and_updates() {
                             kind: StmtKind::Store {
                                 addr: address.clone(),
                                 width: 8,
-                                value: Expr::Const(0x0123_4567_89ab_cdef),
+                                value: Expr::number(0x0123_4567_89ab_cdef),
                             },
                         },
                         Stmt {
@@ -124,20 +124,20 @@ fn printed_shifts_preserve_counts_widths_and_updates() {
                             kind: StmtKind::Store {
                                 addr: address.clone(),
                                 width: bytes,
-                                value: Expr::Const(raw),
+                                value: Expr::number(raw),
                             },
                         },
                         Stmt::store(
                             address.clone(),
-                            Expr::Bin {
+                            Expr::unfolded(
                                 op,
-                                lhs: Box::new(Expr::Load {
+                                Expr::Load {
                                     addr: Box::new(address.clone()),
                                     width: bytes,
                                     signed,
-                                }),
-                                rhs: Box::new(Expr::reg(6, 8)),
-                            },
+                                },
+                                Expr::reg(6, 8),
+                            ),
                             bytes,
                         ),
                         Stmt::ret(Expr::Load {
@@ -172,8 +172,8 @@ fn printed_shifts_preserve_counts_widths_and_updates() {
                 CType::U64,
                 vec![Stmt::ret(Expr::bin(
                     BinOp::And,
-                    Expr::bin(BinOp::Shr, Expr::reg(7, 64), Expr::Const(count)),
-                    Expr::Const(mask),
+                    Expr::bin(BinOp::Shr, Expr::reg(7, 64), Expr::number(count)),
+                    Expr::number(mask),
                 ))],
             );
             scalar.push(printed_candidate(
@@ -199,7 +199,7 @@ fn printed_shifts_preserve_counts_widths_and_updates() {
             vec![Stmt::ret(Expr::bin(
                 BinOp::Shl,
                 Expr::reg(7, 32),
-                Expr::Const(1),
+                Expr::number(1),
             ))],
         );
         scalar.push(printed_candidate(
@@ -236,14 +236,14 @@ fn printed_shifts_preserve_counts_widths_and_updates() {
             BinOp::Add,
             Expr::bin(
                 BinOp::Add,
-                Expr::Const(base),
+                Expr::number(base),
                 Expr::bin(
                     BinOp::And,
-                    Expr::bin(op, Expr::reg(7, 64), Expr::Const(amount)),
-                    Expr::Const(0xffff_ffff),
+                    Expr::bin(op, Expr::reg(7, 64), Expr::number(amount)),
+                    Expr::number(0xffff_ffff),
                 ),
             ),
-            Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::Const(8)),
+            Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::number(8)),
         );
         let ir = synthetic_ir(
             name,
@@ -266,11 +266,11 @@ fn printed_shifts_preserve_counts_widths_and_updates() {
                     kind: StmtKind::Store {
                         addr: address,
                         width: 1,
-                        value: Expr::Const(0x5a),
+                        value: Expr::number(0x5a),
                     },
                 },
                 Stmt::ret(Expr::Load {
-                    addr: Box::new(Expr::Const(REGION + 0x2000)),
+                    addr: Box::new(Expr::number(REGION + 0x2000)),
                     width: 8,
                     signed: false,
                 }),

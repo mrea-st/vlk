@@ -16,24 +16,16 @@ fn byte_at(addr: Expr) -> Expr {
             width: 1,
             signed: false,
         },
-        Expr::Const(0xffff_ffff),
+        Expr::number(0xffff_ffff),
     )
 }
 
 fn plus(register: u16, value: u64) -> Expr {
-    Expr::bin(BinOp::Add, Expr::reg(register, 64), Expr::Const(value))
+    Expr::bin(BinOp::Add, Expr::reg(register, 64), Expr::number(value))
 }
 
 fn brif(cond: Cond, lhs: Expr, rhs: Expr, target: u64) -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond,
-            lhs,
-            rhs,
-            target,
-        },
-    }
+    Stmt::brif(cond, lhs, rhs, target)
 }
 
 fn ret(value: Expr) -> Stmt {
@@ -107,7 +99,7 @@ fn types(blocks: &[Block], callee: Option<&str>) -> Vec<String> {
 fn scan(extra: Vec<Stmt>) -> Vec<Block> {
     let mut body = vec![assign(8, byte_at(Expr::reg(9, 64))), assign(9, plus(9, 1))];
     body.extend(extra);
-    body.push(brif(Cond::Ne, Expr::reg(8, 64), Expr::Const(0), 0x10));
+    body.push(brif(Cond::Ne, Expr::reg(8, 64), Expr::number(0), 0x10));
     looped(
         vec![assign(9, Expr::reg(0, 64))],
         body,
@@ -121,7 +113,7 @@ fn scan(extra: Vec<Stmt>) -> Vec<Block> {
 
 #[test]
 fn a_string_written_through_is_not_const() {
-    let write = store(plus(9, u64::MAX), Expr::Const(0x41), 1);
+    let write = store(plus(9, u64::MAX), Expr::number(0x41), 1);
     assert_eq!(types(&scan(vec![write]), None), ["char *"]);
 }
 
@@ -161,7 +153,7 @@ fn counted() -> Vec<Block> {
     vec![
         Block {
             start: 0,
-            stmts: vec![assign(2, Expr::Const(0)), assign(3, Expr::Const(0))],
+            stmts: vec![assign(2, Expr::number(0)), assign(3, Expr::number(0))],
         },
         Block {
             start: 0x10,
@@ -170,7 +162,7 @@ fn counted() -> Vec<Block> {
                     8,
                     byte_at(Expr::bin(BinOp::Add, Expr::reg(0, 64), Expr::reg(2, 64))),
                 ),
-                brif(Cond::Eq, Expr::reg(8, 64), Expr::Const(0), 0x20),
+                brif(Cond::Eq, Expr::reg(8, 64), Expr::number(0), 0x20),
             ],
         },
         Block {
@@ -198,16 +190,16 @@ fn tested_once() -> Vec<Block> {
             start: 0,
             stmts: vec![
                 assign(8, byte_at(Expr::reg(0, 64))),
-                brif(Cond::Eq, Expr::reg(8, 64), Expr::Const(0), 0x20),
+                brif(Cond::Eq, Expr::reg(8, 64), Expr::number(0), 0x20),
             ],
         },
         Block {
             start: 0x10,
-            stmts: vec![ret(Expr::Const(1))],
+            stmts: vec![ret(Expr::number(1))],
         },
         Block {
             start: 0x20,
-            stmts: vec![ret(Expr::Const(0))],
+            stmts: vec![ret(Expr::number(0))],
         },
     ]
 }
@@ -223,11 +215,11 @@ fn ranged(first: u64, count: u64) -> Vec<Block> {
                 Expr::bin(
                     BinOp::And,
                     plus(8, first.wrapping_neg()),
-                    Expr::Const(0xffff_ffff),
+                    Expr::number(0xffff_ffff),
                 ),
             ),
             assign(9, plus(9, 1)),
-            brif(Cond::Cc, Expr::reg(10, 64), Expr::Const(count), 0x10),
+            brif(Cond::Cc, Expr::reg(10, 64), Expr::number(count), 0x10),
         ],
         vec![ret(Expr::reg(9, 64))],
     )
@@ -239,7 +231,7 @@ fn compares(first: u64, second: u64) -> Vec<Block> {
     vec![
         Block {
             start: 0,
-            stmts: vec![assign(2, Expr::Const(0))],
+            stmts: vec![assign(2, Expr::number(0))],
         },
         Block {
             start: 0x10,
@@ -248,8 +240,8 @@ fn compares(first: u64, second: u64) -> Vec<Block> {
                     8,
                     byte_at(Expr::bin(BinOp::Add, Expr::reg(0, 64), Expr::reg(2, 64))),
                 ),
-                brif(Cond::Eq, Expr::reg(8, 64), Expr::Const(first), 0x40),
-                brif(Cond::Eq, Expr::reg(8, 64), Expr::Const(second), 0x20),
+                brif(Cond::Eq, Expr::reg(8, 64), Expr::number(first), 0x40),
+                brif(Cond::Eq, Expr::reg(8, 64), Expr::number(second), 0x20),
             ],
         },
         Block {
@@ -342,13 +334,13 @@ fn bytes_compared_with_or_copied_from_a_string_are_characters() {
     let blocks = vec![
         Block {
             start: 0,
-            stmts: vec![assign(4, Expr::Const(0))],
+            stmts: vec![assign(4, Expr::number(0))],
         },
         Block {
             start: 0x10,
             stmts: vec![
                 assign(8, byte_at(at(0))),
-                brif(Cond::Eq, Expr::reg(8, 64), Expr::Const(0), 0x40),
+                brif(Cond::Eq, Expr::reg(8, 64), Expr::number(0), 0x40),
             ],
         },
         Block {
@@ -356,7 +348,7 @@ fn bytes_compared_with_or_copied_from_a_string_are_characters() {
             stmts: vec![
                 brif(Cond::Ne, Expr::reg(8, 64), byte_at(at(1)), 0x40),
                 store(at(2), Expr::reg(8, 64), 1),
-                store(at(3), Expr::Const(0x2a), 1),
+                store(at(3), Expr::number(0x2a), 1),
                 assign(4, plus(4, 1)),
                 Stmt::branch(0x10),
             ],
@@ -377,10 +369,10 @@ fn a_prototype_const_pointer_loses_const_only_when_stored_through() {
     let handed = vec![call(vec![Expr::reg(0, 64)]), call(vec![Expr::reg(0, 64)])];
     let blocks = |mut stmts: Vec<Stmt>| {
         stmts.extend(handed.clone());
-        stmts.push(ret(Expr::Const(0)));
+        stmts.push(ret(Expr::number(0)));
         vec![Block { start: 0, stmts }]
     };
     assert_eq!(types(&blocks(Vec::new()), Some("strlen")), ["const char *"]);
-    let stored = store(Expr::reg(0, 64), Expr::Const(0), 1);
+    let stored = store(Expr::reg(0, 64), Expr::number(0), 1);
     assert_eq!(types(&blocks(vec![stored]), Some("strlen")), ["char *"]);
 }

@@ -105,8 +105,8 @@ impl Plan {
     }
 }
 
-/// The bits of the word holding `piece` that the value defines. A
-/// big-endian 64-bit register holds a structure's bytes from its top.
+/// The bits of the word holding `piece` that the value defines, a structure's
+/// first bytes the highest of them where `from_top`.
 fn mask(value: &ValueAbi, piece: &AbiPiece, from_top: bool) -> u64 {
     let start = piece.object_offset * 8;
     let end = start + piece.bytes * 8;
@@ -118,7 +118,7 @@ fn mask(value: &ValueAbi, piece: &AbiPiece, from_top: bool) -> u64 {
             let bits = high - low;
             let range = u64::MAX >> (64 - bits);
             mask |= if from_top && piece.class == Some(RegisterClass::Integer) {
-                range << (64 - bits - (low - start))
+                range << (u64::from(piece.low) * 8 + end - high)
             } else {
                 range << (low - start)
             };
@@ -219,13 +219,11 @@ fn validate(ir: &FunctionIr) -> Option<ValidatedAbi<'_>> {
         return None;
     };
     if signature.params.len() != abi.arguments.len()
-        || !abi
-            .arguments
-            .iter()
-            .chain(&abi.result)
-            .any(|value| value.aggregate || value.size > 8 && abi.convention != Convention::Aapcs32)
+        || !abi.arguments.iter().chain(&abi.result).any(|value| {
+            value.aggregate || value.size > 8 && !abi.convention.splits_wide_arguments()
+        })
         || signature.variadic
-        || (abi.convention != Convention::Aapcs32
+        || (!abi.convention.splits_wide_arguments()
             && ir
                 .blocks
                 .iter()
@@ -277,13 +275,11 @@ fn validate(ir: &FunctionIr) -> Option<ValidatedAbi<'_>> {
     if abi.result.as_ref().is_some_and(|value| matches!(&value.passing, Passing::Direct(pieces) if pieces.iter().any(|piece| !matches!(piece.location, AbiLocation::Register(_))))) {
         return None;
     }
-    let from_top = |value: &ValueAbi| {
-        ir.big_endian && value.aggregate && abi.convention != Convention::Aapcs32
-    };
+    let from_top = |value: &ValueAbi| ir.big_endian && value.aggregate;
     let return_masks: Vec<_> = match abi.result.as_ref().map(|value| (&value.passing, value)) {
         // The body returns a scalar as one value, whatever words carry it.
         Some((Passing::Direct(_), value))
-            if abi.convention == Convention::Aapcs32 && !value.aggregate =>
+            if abi.convention.splits_wide_arguments() && !value.aggregate =>
         {
             vec![u64::MAX >> (64 - value.size.min(8) * 8)]
         }
@@ -300,7 +296,7 @@ fn validate(ir: &FunctionIr) -> Option<ValidatedAbi<'_>> {
     let mut padded = FxHashSet::default();
     for value in &abi.arguments {
         // A scalar on a 32-bit target stays the parameter the body reads.
-        if abi.convention == Convention::Aapcs32 && !value.aggregate {
+        if abi.convention.splits_wide_arguments() && !value.aggregate {
             continue;
         }
         if let Passing::Direct(pieces) = &value.passing {
@@ -377,7 +373,7 @@ pub fn prepare(ir: &mut FunctionIr) -> Option<Plan> {
     let Ok(abi) = signature.abi.as_ref() else {
         unreachable!("ABI validation requires a supported signature");
     };
-    let words = abi.convention == Convention::Aapcs32;
+    let words = abi.convention.splits_wide_arguments();
     let arguments = &abi.arguments;
     let (mut storage, kept, fixed) = if words {
         words::storage(ir, &abi.arguments)?
@@ -417,7 +413,7 @@ pub fn prepare(ir: &mut FunctionIr) -> Option<Plan> {
         .iter()
         .filter_map(|object| match object.source {
             abi_objects::Source::Register(index) => Some(index),
-            abi_objects::Source::Stack(_) => None,
+            abi_objects::Source::Stack(_) | abi_objects::Source::StackAddress(_) => None,
         })
         .collect();
     if ir.params.iter().any(|param| {
@@ -610,6 +606,21 @@ fn stack_tail(value: &ValueAbi, pieces: &[AbiPiece]) -> Option<Option<abi_object
     }))
 }
 
+/// The object a caller passes the address of at `pointer`.
+fn in_memory(value: &ValueAbi, pointer: AbiLocation) -> abi_objects::Object {
+    abi_objects::Object {
+        offset: 0,
+        size: value.size,
+        defined_bits: value.defined_bits.clone(),
+        source: match pointer {
+            AbiLocation::Register(register) => abi_objects::Source::Register(register),
+            AbiLocation::Stack(slot) => abi_objects::Source::StackAddress(slot),
+        },
+        output: false,
+        extension: None,
+    }
+}
+
 /// The storage of each parameter; `None` where its stack pieces do not line
 /// up.
 fn parameter_storage(arguments: &[ValueAbi]) -> Option<Storage> {
@@ -638,17 +649,7 @@ fn parameter_storage(arguments: &[ValueAbi]) -> Option<Storage> {
                 }
             }
             Passing::Indirect { pointer, .. } => {
-                storage.objects.push(abi_objects::Object {
-                    offset: 0,
-                    size: value.size,
-                    defined_bits: value.defined_bits.clone(),
-                    source: match pointer {
-                        AbiLocation::Register(index) => abi_objects::Source::Register(*index),
-                        AbiLocation::Stack(_) => return None,
-                    },
-                    output: false,
-                    extension: None,
-                });
+                storage.objects.push(in_memory(value, *pointer));
                 storage.pointer_parameters.push(Some(parameter));
             }
         }

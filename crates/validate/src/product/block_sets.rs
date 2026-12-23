@@ -175,15 +175,12 @@ fn branches(stmt: &Stmt) -> bool {
 
 /// A branch to `target` that is always taken, or never.
 fn decided(target: u64, taken: bool) -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: if taken { Cond::Eq } else { Cond::Ne },
-            lhs: Expr::Const(0),
-            rhs: Expr::Const(0),
-            target,
-        },
-    }
+    Stmt::brif(
+        if taken { Cond::Eq } else { Cond::Ne },
+        Expr::number(0),
+        Expr::number(0),
+        target,
+    )
 }
 
 impl Pairing {
@@ -379,7 +376,7 @@ impl Pairing {
                 new.stmts.extend(assigned);
                 let mut switch = last.clone();
                 if let StmtKind::Switch { index, .. } = &mut switch.kind {
-                    *index = Expr::Const(number as u64);
+                    *index = Expr::number(number as u64);
                 }
                 new.stmts.push(switch);
                 Some(Pair {

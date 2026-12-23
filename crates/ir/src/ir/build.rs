@@ -2,8 +2,8 @@
 //! at, every constant where it comes from.
 
 use super::{
-    BinOp, Call, Cond, Expr, MachineInstruction, RegRef, Stmt, StmtKind, fallback_call_outputs,
-    semantics,
+    BinOp, Call, Cond, Expr, FunctionIr, MachineInstruction, RegRef, Stmt, StmtKind, Trap,
+    fallback_call_outputs, semantics, visit,
 };
 use vlk_types::types::{CallKind, Convention};
 
@@ -32,69 +32,91 @@ impl Expr {
     }
 
     #[must_use]
-    pub fn literal(value: u64, _origin: Origin) -> Self {
-        Expr::Const(value)
+    pub fn literal(value: u64, origin: Origin) -> Self {
+        Expr::Const(value, origin)
     }
 
-    /// `lhs op rhs` on the low `width` bits of each, the result cut to them and zeros
-    /// above it.
+    /// `lhs op rhs` on the low `width` bits of each, zeros above them in the result.
+    /// The result has the one form [`Expr::Bin`] states.
     #[must_use]
     pub fn op(op: BinOp, width: u8, lhs: Expr, rhs: Expr) -> Self {
         let bits = u32::from(width);
-        let cut = |expr: Expr| Expr::bin(BinOp::And, expr, Expr::Const(semantics::mask(bits)));
-        let (lhs, rhs) = match op {
-            BinOp::Sar | BinOp::DivS | BinOp::ModS => at_width(lhs, rhs, bits),
-            BinOp::Shr | BinOp::DivU | BinOp::ModU | BinOp::MulHigh | BinOp::MulHighS => {
-                (narrowed(lhs, bits), narrowed(rhs, bits))
-            }
-            BinOp::Shl => (lhs, narrowed(rhs, bits)),
-            _ => (lhs, rhs),
-        };
         if bits < 64 {
+            let extended = |value: Expr| Expr::SignExtend {
+                value: Box::new(value),
+                width: width / 8,
+            };
+            let high = |product| Expr::bin(BinOp::Shr, product, Expr::number(u64::from(bits)));
             match op {
+                BinOp::Sar | BinOp::DivS | BinOp::ModS => {}
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor => {
+                    return Expr::op(op, 64, lhs, rhs).low(width);
+                }
+                BinOp::Shl => return Expr::op(op, 64, lhs, rhs.low(width)).low(width),
+                BinOp::Shr | BinOp::DivU | BinOp::ModU => {
+                    return Expr::op(op, 64, lhs.low(width), rhs.low(width));
+                }
                 BinOp::MulHigh => {
-                    let product = Expr::bin(BinOp::Mul, lhs, rhs);
-                    return Expr::bin(BinOp::Shr, product, Expr::Const(u64::from(bits)));
+                    return high(Expr::bin(BinOp::Mul, lhs.low(width), rhs.low(width)));
                 }
                 BinOp::MulHighS => {
-                    let extended = |expr| Expr::SignExtend {
-                        value: Box::new(expr),
-                        width: width / 8,
-                    };
-                    let product = Expr::bin(BinOp::Mul, extended(lhs), extended(rhs));
-                    let high = Expr::bin(BinOp::Shr, product, Expr::Const(u64::from(bits)));
-                    return cut(high);
+                    return high(Expr::bin(BinOp::Mul, extended(lhs), extended(rhs))).low(width);
                 }
-                _ => {}
             }
         }
-        let fits = |expr: &Expr| match expr {
-            Expr::Const(value) => value & !semantics::mask(bits) == 0,
-            Expr::Reg { .. } | Expr::Load { .. } => semantics::width(expr) <= bits,
-            _ => false,
-        };
-        let within = bits >= 64
-            || match op {
-                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Shl => false,
-                BinOp::And => fits(&lhs) || fits(&rhs),
-                BinOp::Or | BinOp::Xor => fits(&lhs) && fits(&rhs),
-                _ => true,
-            };
-        if let (Expr::Const(a), Expr::Const(b)) = (&lhs, &rhs)
+        if let (Expr::Const(a, first), Expr::Const(b, second)) = (&lhs, &rhs)
             && let Some(value) = semantics::scalar(op, *a, *b, bits)
         {
-            return Expr::Const(value & semantics::mask(bits));
+            return Expr::Const(value, first.combined(op, *second, *b));
         }
-        let value = Expr::bin(op, lhs, rhs);
-        if within { value } else { cut(value) }
+        let gone =
+            |expr: &Expr| !crate::ir::visit::reads_memory(expr) && !crate::ir::visit::faults(expr);
+        match (op, &lhs, &rhs) {
+            (
+                BinOp::Shl
+                | BinOp::Shr
+                | BinOp::Sar
+                | BinOp::Add
+                | BinOp::Sub
+                | BinOp::Or
+                | BinOp::Xor,
+                _,
+                Expr::Const(0, _),
+            )
+            | (BinOp::Mul, _, Expr::Const(1, _)) => lhs.low(width),
+            (BinOp::Add | BinOp::Or | BinOp::Xor, Expr::Const(0, _), _) => rhs.low(width),
+            // As `sbb rdx, rdx` starts, whatever rdx holds.
+            (BinOp::Sub | BinOp::Xor, a, b) if a == b && gone(a) => Expr::number(0),
+            (BinOp::And | BinOp::Or, a, b) if a == b => lhs.low(width),
+            (BinOp::Mul, Expr::Const(0, _), other) | (BinOp::Mul, other, Expr::Const(0, _))
+                if gone(other) =>
+            {
+                Expr::number(0)
+            }
+            (
+                BinOp::And,
+                Expr::Bin {
+                    op: BinOp::And,
+                    rhs: inner,
+                    ..
+                },
+                Expr::Const(0xffff_ffff, _),
+            ) if matches!(inner.as_ref(), Expr::Const(0xffff_ffff, _)) => lhs,
+            _ => Expr::Bin {
+                op,
+                width,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            },
+        }
     }
 
     /// `then` where `cond` holds of the low `width` bits of `lhs` and `rhs`, else `els`.
     #[must_use]
     pub fn select(cond: Cond, width: u8, lhs: Expr, rhs: Expr, then: Expr, els: Expr) -> Self {
-        let (lhs, rhs) = at_width(lhs, rhs, u32::from(width));
         Expr::Select {
             cond,
+            width,
             lhs: Box::new(lhs),
             rhs: Box::new(rhs),
             then: Box::new(then),
@@ -105,50 +127,90 @@ impl Expr {
     /// One where `cond` holds of the low `width` bits of `lhs` and `rhs`, else zero.
     #[must_use]
     pub fn holds(cond: Cond, width: u8, lhs: Expr, rhs: Expr) -> Self {
-        Expr::select(cond, width, lhs, rhs, Expr::Const(1), Expr::Const(0))
+        Expr::select(cond, width, lhs, rhs, Expr::number(1), Expr::number(0))
     }
 
     /// The low `width` bits of the value, zeros above them.
     #[must_use]
     pub fn low(self, width: u8) -> Self {
-        narrowed(self, u32::from(width))
-    }
-}
-
-/// `expr` with zeros above its low `bits`.
-fn narrowed(expr: Expr, bits: u32) -> Expr {
-    match expr {
-        Expr::Const(value) => Expr::Const(value & semantics::mask(bits)),
-        _ if semantics::width(&expr) <= bits && !matches!(expr, Expr::Bin { .. }) => expr,
-        _ if bits >= 64 => expr,
-        _ => Expr::bin(BinOp::And, expr, Expr::Const(semantics::mask(bits))),
-    }
-}
-
-/// `lhs` and `rhs` so that an operation on them computes at `bits`.
-fn at_width(lhs: Expr, rhs: Expr, bits: u32) -> (Expr, Expr) {
-    let (lhs, rhs) = (narrowed(lhs, bits), narrowed(rhs, bits));
-    if semantics::operand_width(&lhs, &rhs) == bits {
-        return (lhs, rhs);
-    }
-    let whole = |expr: Expr| {
-        if bits >= 64 {
-            Expr::SignExtend {
-                value: Box::new(expr),
-                width: 8,
+        let bits = u32::from(width);
+        match self {
+            Expr::Const(value, origin) => {
+                let mask = semantics::mask(bits);
+                Expr::Const(
+                    value & mask,
+                    origin.combined(BinOp::And, Origin::Number, mask),
+                )
             }
-        } else {
+            Expr::Reg { width: read, .. } | Expr::Bin { width: read, .. } if read <= width => self,
+            Expr::Load {
+                width: read,
+                signed: false,
+                ..
+            } if u32::from(read) * 8 <= bits => self,
             Expr::Bin {
                 op: BinOp::And,
-                lhs: Box::new(expr),
-                rhs: Box::new(Expr::Const(semantics::mask(bits))),
+                ref rhs,
+                ..
+            } if matches!(rhs.as_ref(), Expr::Const(kept, _) if *kept <= semantics::mask(bits)) => {
+                self
             }
+            _ if bits >= 64 => self,
+            _ => Expr::Bin {
+                op: BinOp::And,
+                width: 64,
+                lhs: Box::new(self),
+                rhs: Box::new(Expr::number(semantics::mask(bits))),
+            },
         }
-    };
-    if matches!(lhs, Expr::Const(_)) {
-        (lhs, whole(rhs))
-    } else {
-        (whole(lhs), rhs)
+    }
+}
+
+impl BinOp {
+    /// Whether the operation reads its operands' sign at its width.
+    #[must_use]
+    pub fn reads_sign(self) -> bool {
+        matches!(self, BinOp::Sar | BinOp::DivS | BinOp::ModS)
+    }
+}
+
+impl FunctionIr {
+    /// An operation that does not have the form [`Expr::Bin`] states.
+    #[must_use]
+    pub fn misformed(&self) -> Option<&Expr> {
+        fn within(expr: &Expr) -> Option<&Expr> {
+            if let Expr::Bin { op, width, .. } = expr
+                && *width != 64
+                && !(op.reads_sign() && (1..64).contains(width))
+            {
+                return Some(expr);
+            }
+            visit::children(expr).into_iter().find_map(within)
+        }
+        self.blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .flat_map(Stmt::operands)
+            .find_map(within)
+    }
+}
+
+impl Origin {
+    /// Where `op` of a constant from here and `value`, from `other`, comes from.
+    fn combined(self, op: BinOp, other: Origin, value: u64) -> Origin {
+        // A mask that rounds down to a boundary, or keeps the word an address fits in.
+        let keeps =
+            value == 0xffff_ffff || (!value).wrapping_add(1).is_power_of_two() || value == u64::MAX;
+        match (op, self, other) {
+            (BinOp::Add | BinOp::Or, one, Origin::Number)
+            | (BinOp::Add | BinOp::Or, Origin::Number, one)
+            | (BinOp::Sub, one, Origin::Number) => one,
+            (BinOp::Add, Origin::Address, Origin::Unknown)
+            | (BinOp::Add, Origin::Unknown, Origin::Address)
+            | (BinOp::Sub, Origin::Address, Origin::Unknown) => Origin::Address,
+            (BinOp::And, one, Origin::Number) if keeps => one,
+            _ => Origin::Number,
+        }
     }
 }
 
@@ -168,14 +230,21 @@ impl Stmt {
     /// `rhs`.
     #[must_use]
     pub fn branch_if(cond: Cond, width: u8, lhs: Expr, rhs: Expr, target: u64) -> Self {
-        let (lhs, rhs) = at_width(lhs, rhs, u32::from(width));
         StmtKind::Brif {
             cond,
+            width,
             lhs,
             rhs,
             target,
         }
         .into()
+    }
+
+    /// A branch by a comparison as wide as the wider of its operands.
+    #[must_use]
+    pub fn brif(cond: Cond, lhs: Expr, rhs: Expr, target: u64) -> Self {
+        let width = semantics::comparison_width(&lhs, &rhs);
+        Stmt::branch_if(cond, width, lhs, rhs, target)
     }
 
     #[must_use]
@@ -196,12 +265,16 @@ impl Stmt {
 
     #[must_use]
     pub fn ret(value: Expr) -> Self {
-        StmtKind::Ret { value }.into()
+        StmtKind::Ret {
+            released: None,
+            value,
+        }
+        .into()
     }
 
     #[must_use]
     pub fn trap() -> Self {
-        StmtKind::Trap.into()
+        StmtKind::Trap(Trap::Other).into()
     }
 
     #[must_use]
@@ -245,6 +318,7 @@ impl Call {
             pushed_args: 0,
             stack_depth: 0,
             argument_bytes: None,
+            next: None,
             undecided: false,
         }
     }

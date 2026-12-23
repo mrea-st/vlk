@@ -2,7 +2,7 @@ use super::super::testing::{abbreviations, information, patch, reference};
 
 use gimli::SectionId;
 use vlk_base::target::Format;
-use vlk_types::types::Convention;
+use vlk_types::types::{CType, Convention};
 
 #[test]
 fn generated_member_recipes_preserve_existing_field_and_gap_choices() {

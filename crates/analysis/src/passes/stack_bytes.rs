@@ -4,9 +4,9 @@
 
 use std::collections::{BTreeSet, VecDeque};
 
-use super::stack_origins::address;
 use vlk_ir::ir::cfg::Place;
 use vlk_ir::ir::frame::{Frame, State};
+use vlk_ir::ir::memory::address;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 use vlk_types::types::CType;
 
@@ -307,8 +307,9 @@ fn restore_frame(expr: &mut Expr, register: u16, area: Area) {
             op: BinOp::Add,
             lhs,
             rhs,
+            ..
         } if is_array(lhs)
-            && let Expr::Const(offset) = rhs.as_ref() =>
+            && let Expr::Const(offset, _) = rhs.as_ref() =>
         {
             *offset as i64
         }

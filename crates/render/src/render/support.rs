@@ -1,4 +1,5 @@
 use super::function::code_names;
+use super::unit::{Definition, Definitions};
 use vlk_prototypes::prototypes::headers::{Declared, Platform, declared_on_both, header, needed};
 
 /// The definition `body` of the helper `name`, for code that may already hold it.
@@ -7,21 +8,19 @@ pub(super) fn guarded(name: &str, body: &str) -> String {
     format!("#ifndef {guard}\n#define {guard}\n{body}#endif\n\n")
 }
 
-pub(super) fn definitions(code: &str, platform: Platform) -> String {
+pub(super) fn definitions(
+    code: &str,
+    included: &Definitions,
+    platform: Platform,
+) -> Vec<Definition> {
     let names_in_code: rustc_hash::FxHashSet<&str> = code_names(code).collect();
-    let mut definitions = super::prelude::platform_mark(platform);
-    definitions.push_str("#include <stdint.h>\n\n");
-    let mut included: Vec<&str> = code
-        .lines()
-        .filter_map(|line| line.strip_prefix("#include <")?.strip_suffix('>'))
-        .chain(["stdint.h"])
-        .collect();
+    let mut included: Vec<&str> = included.headers().chain(["stdint.h"]).collect();
+    let known = included.len() - 1;
     for (names, header) in [
         (&["bool", "true", "false"][..], "stdbool.h"),
         (&["NULL"][..], "stddef.h"),
     ] {
         if names.iter().any(|name| names_in_code.contains(name)) {
-            definitions.push_str(&format!("#include <{header}>\n\n"));
             included.push(header);
         }
     }
@@ -47,7 +46,7 @@ pub(super) fn definitions(code: &str, platform: Platform) -> String {
         "ceilf",
     ] {
         if names_in_code.contains(name) {
-            definitions.push_str("#include <math.h>\n\n");
+            included.push("math.h");
             break;
         }
     }
@@ -61,11 +60,13 @@ pub(super) fn definitions(code: &str, platform: Platform) -> String {
     types.sort_unstable();
     for name in types {
         if let Some(header) = needed(platform, Declared::Type, name, included.iter().copied()) {
-            definitions.push_str(&format!("#include <{header}>\n\n"));
             included.push(header);
         }
     }
-    super::prelude::section(&definitions)
+    included[known..]
+        .iter()
+        .map(|header| Definition::include(header))
+        .collect()
 }
 
 /// Whether a system header declares `name`, a function the binary imports.
@@ -97,7 +98,7 @@ pub(super) fn prototype(
     name: &str,
     prototype: &vlk_prototypes::prototypes::Prototype,
     format: Option<vlk_base::target::Format>,
-) -> String {
+) -> Definition {
     // A header of one system alone would keep the code from compiling on the other.
     if let Some(header) = declaration_header(name, format)
         && declared_on_both(
@@ -107,16 +108,8 @@ pub(super) fn prototype(
             [header].into_iter(),
         )
     {
-        return format!("#include <{header}>\n");
+        return Definition::include(header);
     }
-    let mut records = Vec::new();
-    for ty in prototype.params.iter().chain([&prototype.ret]) {
-        if let Some(record) = vlk_prototypes::prototypes::record_name(ty) {
-            records.push(format!("{record}; "));
-        }
-    }
-    records.sort();
-    records.dedup();
     let mut params = prototype
         .params
         .iter()
@@ -130,7 +123,13 @@ pub(super) fn prototype(
     }
     // Parentheses keep function-like macros in host headers from expanding declarations.
     let text = super::declaration(&prototype.ret, &format!("({name})({params})"));
-    format!("{}{text};\n", records.concat())
+    Definition::function(
+        name,
+        format!("{text};"),
+        Some(&prototype.ret),
+        &prototype.params,
+    )
+    .typed()
 }
 
 /// The system header that declares the library function `name`.
@@ -171,33 +170,38 @@ pub(super) fn declared_alike(
 mod tests {
     use super::*;
 
-    fn includes(code: &str) -> Vec<String> {
-        definitions(code, Platform::Linux)
-            .lines()
-            .filter_map(|line| line.strip_prefix("#include <")?.strip_suffix('>'))
-            .map(str::to_owned)
+    fn includes(code: &str, included: &[&str]) -> Vec<String> {
+        let known = included.iter().map(|header| Definition::include(header));
+        definitions(code, &known.collect(), Platform::Linux)
+            .iter()
+            .filter_map(|definition| definition.text().strip_prefix("#include <"))
+            .filter_map(|header| Some(header.strip_suffix('>')?.to_owned()))
             .collect()
     }
 
     #[test]
     fn included_headers_declare_the_library_types_the_code_uses() {
-        let preluded = super::super::prelude::section("#include <signal.h>\n#include <wchar.h>\n");
-        let declared_by_prelude =
-            format!("{preluded}int f(sigset_t *mask, FILE *file, size_t n);\n");
-        for (code, expected) in [
+        let none = &[][..];
+        for (code, included, expected) in [
             (
                 "int f(fd_set *set, sigset_t *mask, pthread_cond_t *c);",
+                none,
                 &["stdint.h", "sys/types.h", "sys/select.h"][..],
             ),
-            ("int f(DIR *directory);", &["stdint.h", "dirent.h"]),
-            ("uint64_t f(size_t n);", &["stdint.h", "stddef.h"]),
-            (&declared_by_prelude, &["stdint.h"]),
+            ("int f(DIR *directory);", none, &["stdint.h", "dirent.h"]),
+            ("uint64_t f(size_t n);", none, &["stdint.h", "stddef.h"]),
+            (
+                "int f(sigset_t *mask, FILE *file, size_t n);",
+                &["signal.h", "wchar.h"],
+                &["stdint.h"],
+            ),
             (
                 "uint64_t f(uint64_t open, uint64_t stat) { return open + stat; }",
+                none,
                 &["stdint.h"],
             ),
         ] {
-            assert_eq!(includes(code), expected, "{code}");
+            assert_eq!(includes(code, included), expected, "{code}");
         }
     }
 

@@ -1,115 +1,8 @@
-use rustc_hash::FxHashSet;
-use std::fmt::Write as _;
-use std::fs;
-use std::path::Path;
-use std::process::Command;
+use super::pairs::{Defined, Family, Target, check};
 
-use vlk_eval::eval;
-use vlk_ir::ir::FunctionIr;
-
-const SYSTEM: &str = "alpine:3.20";
 const SINGLES: &str = "mtc1 $a0, $f0\nmtc1 $a1, $f2\n";
 const DOUBLES: &str = "mtc1 $a1, $f0\nmtc1 $a0, $f1\nmtc1 $a0, $f2\nmtc1 $a1, $f3\n";
 const WIDE_DOUBLES: &str = "mtc1 $a1, $f0\nmthc1 $a0, $f0\nmtc1 $a0, $f2\nmthc1 $a1, $f2\n";
-
-fn compiler_available() -> bool {
-    let probe = Command::new("clang")
-        .args(["--target=mipsel-linux-gnu", "--print-supported-cpus"])
-        .output();
-    match probe {
-        Ok(output) if output.status.success() => true,
-        other => {
-            vlk_base::skip_test(format!(
-                "the MIPS hardware check: no MIPS compiler: {other:?}"
-            ));
-            false
-        }
-    }
-}
-
-/// The programs the cases run in: little- or big-endian with legacy NaNs,
-/// or little-endian in the 2008 NaN mode.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Build {
-    Little,
-    Big,
-    Nan2008,
-}
-
-fn compile(assembly: &Path, executable: &Path, build: Build) {
-    let (big, nan2008) = (build == Build::Big, build == Build::Nan2008);
-    let build = Command::new("clang")
-        .args([
-            if big {
-                "--target=mips-linux-gnu"
-            } else {
-                "--target=mipsel-linux-gnu"
-            },
-            "-march=mips32r2",
-            "-mhard-float",
-            // The emulator runs code for the 2008 NaN mode on a processor
-            // whose float registers each hold a double.
-            if nan2008 { "-mfp64" } else { "-mfp32" },
-            if nan2008 {
-                "-mnan=2008"
-            } else {
-                "-mnan=legacy"
-            },
-            "-fno-pic",
-            "-mno-abicalls",
-            "-fuse-ld=lld",
-            "-nostdlib",
-            "-static",
-            "-Wl,-e,__start",
-        ])
-        .arg(assembly)
-        .arg("-o")
-        .arg(executable)
-        .output()
-        .unwrap();
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
-}
-
-/// Runs the program under a user-mode emulator installed in a container;
-/// None when the container or the emulator cannot be had.
-fn run(directory: &Path, executable: &str, big: bool) -> Option<Vec<u8>> {
-    let emulator = if big { "qemu-mips" } else { "qemu-mipsel" };
-    if let Ok(output) = Command::new(emulator)
-        .arg(directory.join(executable))
-        .output()
-    {
-        assert!(
-            output.status.success(),
-            "{emulator}: {:?}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
-        );
-        return Some(output.stdout);
-    }
-    let output = Command::new("docker")
-        .args(["run", "--rm", "-v"])
-        .arg(format!("{}:/check:ro", directory.display()))
-        .args([
-            SYSTEM,
-            "sh",
-            "-c",
-            &format!(
-                "apk add -q --no-progress {emulator} >/dev/null 2>&1 && {emulator} /check/{executable}"
-            ),
-        ])
-        .output();
-    match output {
-        Ok(output) if output.status.success() => Some(output.stdout),
-        other => {
-            vlk_base::skip_test(format!("the MIPS hardware check: no emulator: {other:?}"));
-            None
-        }
-    }
-}
 
 /// The cases: the code of each takes a0 and a1 and leaves its result in
 /// v0. Delay slots are written out.
@@ -381,171 +274,83 @@ fn conversions(case: &mut impl FnMut(&str), doubles: &str) {
     }
 }
 
+const LITTLE: Target = Target {
+    name: "mips32",
+    family: Family::Mips,
+    triple: "--target=mipsel-linux-gnu",
+    flags: &[
+        "-march=mips32r2",
+        "-mhard-float",
+        "-mfp32",
+        "-mnan=legacy",
+        "-fno-pic",
+        "-mno-abicalls",
+    ],
+    emulator: "qemu-mipsel",
+    processor: None,
+    word: 4,
+    big_endian: false,
+};
+
+fn matches(target: &Target, cases: &[String]) {
+    check(
+        target,
+        cases,
+        &EDGES.map(u64::from),
+        |index, left, right| {
+            // The processor leaves the result of dividing the lowest number by minus one
+            // undefined.
+            let overflows = cases[index].starts_with("div $")
+                && left == 0x8000_0000
+                && right == u64::from(u32::MAX);
+            (!overflows).then_some(Defined::Bits(u64::from(u32::MAX)))
+        },
+    );
+}
+
 #[test]
 fn instructions_match_mips_linux() {
-    if !compiler_available() {
-        return;
-    }
-    matches_mips_linux(Build::Little);
+    matches(&LITTLE, &cases());
 }
 
 #[test]
 fn instructions_match_big_endian_mips_linux() {
-    if !compiler_available() {
-        return;
-    }
-    matches_mips_linux(Build::Big);
+    let target = Target {
+        name: "mips32-big",
+        triple: "--target=mips-linux-gnu",
+        emulator: "qemu-mips",
+        big_endian: true,
+        ..LITTLE
+    };
+    matches(&target, &cases());
 }
 
 #[test]
 fn conversions_match_mips_linux_in_the_2008_nan_mode() {
-    if !compiler_available() {
-        return;
-    }
-    matches_mips_linux(Build::Nan2008);
-}
-
-fn matches_mips_linux(build: Build) {
-    let big = build == Build::Big;
-    let scratch = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).join(match build {
-        Build::Little => "target/mips32-hardware",
-        Build::Big => "target/mips32-hardware-big",
-        Build::Nan2008 => "target/mips32-hardware-nan2008",
-    });
-    fs::create_dir_all(&scratch).unwrap();
-    let cases = if build == Build::Nan2008 {
-        let mut cases = Vec::new();
-        let mut case = |code: &str| cases.push(code.to_owned());
-        conversions(&mut case, WIDE_DOUBLES);
-        for half in ["mfc1", "mfhc1"] {
-            case(&format!(
-                "mtc1 $a0, $f1\nmtc1 $a1, $f3\ncvt.d.w $f1, $f1\ncvt.d.w $f3, $f3\nadd.d $f5, $f1, $f3\n{half} $v0, $f5"
-            ));
-            case(&format!(
-                "mtc1 $a0, $f1\nmthc1 $a1, $f1\ncvt.d.l $f1, $f1\n{half} $v0, $f1"
-            ));
-        }
-        cases
-    } else {
-        cases()
+    let target = Target {
+        name: "mips32-nan2008",
+        // The emulator runs code for the 2008 NaN mode on a processor
+        // whose float registers each hold a double.
+        flags: &[
+            "-march=mips32r2",
+            "-mhard-float",
+            "-mfp64",
+            "-mnan=2008",
+            "-fno-pic",
+            "-mno-abicalls",
+        ],
+        ..LITTLE
     };
-    let size = cases.len() * EDGES.len() * EDGES.len() * 4;
-    let mut source = format!(
-        ".set noreorder\n.set noat\n.text\n.globl __start\n.ent __start\n__start:\nlui $s0, %hi(cases)\naddiu $s0, $s0, %lo(cases)\nlui $s1, %hi(results)\naddiu $s1, $s1, %lo(results)\nli $s2, {}\n",
-        cases.len()
-    );
-    writeln!(
-        source,
-        "each_case:\nlw $s3, 0($s0)\nlui $s4, %hi(edges)\naddiu $s4, $s4, %lo(edges)\nli $s5, {count}\neach_left:\nlui $s6, %hi(edges)\naddiu $s6, $s6, %lo(edges)\nli $s7, {count}\neach_right:\nlw $a0, 0($s4)\nlw $a1, 0($s6)\njalr $s3\nnop\nsw $v0, 0($s1)\naddiu $s1, $s1, 4\naddiu $s6, $s6, 4\naddiu $s7, $s7, -1\nbnez $s7, each_right\nnop\naddiu $s4, $s4, 4\naddiu $s5, $s5, -1\nbnez $s5, each_left\nnop\naddiu $s0, $s0, 4\naddiu $s2, $s2, -1\nbnez $s2, each_case\nnop\nlui $s1, %hi(results)\naddiu $s1, $s1, %lo(results)\nli $s2, {size}\nwrite_more:\nli $v0, 4004\nli $a0, 1\nmove $a1, $s1\nmove $a2, $s2\nsyscall\nbnez $a3, done\nnop\nblez $v0, done\nnop\naddu $s1, $s1, $v0\nsubu $s2, $s2, $v0\nbnez $s2, write_more\nnop\ndone:\nli $v0, 4001\nli $a0, 0\nsyscall\n.end __start",
-        count = EDGES.len()
-    )
-    .unwrap();
-    for (index, code) in cases.iter().enumerate() {
-        // A case that leaves by itself ends with its own return.
-        let returns = if code.contains("jr $ra") && !code.ends_with(':') {
-            ""
-        } else {
-            "jr $ra\nnop\n"
-        };
-        let tail = if code.contains("jr $ra") {
-            "jr $ra\nnop\n"
-        } else {
-            returns
-        };
-        writeln!(
-            source,
-            ".balign 4\n.type case_{index}, %function\ncase_{index}:\n{code}\n{tail}.size case_{index}, .-case_{index}"
-        )
-        .unwrap();
+    let mut cases = Vec::new();
+    let mut case = |code: &str| cases.push(code.to_owned());
+    conversions(&mut case, WIDE_DOUBLES);
+    for half in ["mfc1", "mfhc1"] {
+        case(&format!(
+            "mtc1 $a0, $f1\nmtc1 $a1, $f3\ncvt.d.w $f1, $f1\ncvt.d.w $f3, $f3\nadd.d $f5, $f1, $f3\n{half} $v0, $f5"
+        ));
+        case(&format!(
+            "mtc1 $a0, $f1\nmthc1 $a1, $f1\ncvt.d.l $f1, $f1\n{half} $v0, $f1"
+        ));
     }
-    source.push_str(".section .rodata\n.balign 4\ncases:\n");
-    for index in 0..cases.len() {
-        writeln!(source, ".word case_{index}").unwrap();
-    }
-    source.push_str("edges:\n");
-    for edge in EDGES {
-        writeln!(source, ".word {edge:#x}").unwrap();
-    }
-    writeln!(source, ".bss\n.balign 4\nresults: .space {size}").unwrap();
-    let assembly = scratch.join("cases.s");
-    let executable = scratch.join("cases.elf");
-    fs::write(&assembly, source).unwrap();
-    compile(&assembly, &executable, build);
-    let Some(output) = run(&scratch, "cases.elf", big) else {
-        return;
-    };
-    assert_eq!(output.len(), size);
-    let program = vlk_program::program::Program::new(crate::lift::load(&executable).unwrap());
-    let (results, remainder) = output.as_chunks::<4>();
-    assert!(remainder.is_empty());
-    let mut results = results.iter();
-    let mut compared = 0;
-    let mut undefined = 0;
-    let mut differences = Vec::new();
-    for (index, code) in cases.iter().enumerate() {
-        let name = format!("case_{index}");
-        let function = program
-            .image()
-            .functions
-            .values()
-            .find(|function| function.name.as_deref() == Some(&name))
-            .unwrap();
-        let mut ir = FunctionIr::single_block(program.image().isa, Vec::new());
-        ir.big_endian = big;
-        ir.blocks = match super::lift(
-            &program,
-            function.addr,
-            function.size.unwrap(),
-            &FxHashSet::default(),
-        ) {
-            Ok(blocks) => blocks,
-            Err(error) => panic!("{code}: not lifted: {error}"),
-        };
-        assert_eq!(super::unsupported(&ir), None, "{code}: {}", ir.render());
-        let mut reported = false;
-        for left in EDGES {
-            for right in EDGES {
-                let expected = if big {
-                    u32::from_be_bytes(*results.next().unwrap())
-                } else {
-                    u32::from_le_bytes(*results.next().unwrap())
-                };
-                // The processor leaves the result of dividing the lowest
-                // number by minus one undefined.
-                if code.starts_with("div $") && left == 0x8000_0000 && right == u32::MAX {
-                    undefined += 1;
-                    continue;
-                }
-                let registers = [
-                    (2, u64::from(left)),
-                    (3, u64::from(right)),
-                    (vlk_arch::arch::mips32::SP, 0x7fff_0000),
-                ];
-                match eval::run(&ir, &super::setup(&registers)) {
-                    eval::Outcome::Return { value, .. } if value as u32 == expected => {
-                        compared += 1
-                    }
-                    eval::Outcome::Unknown("division by zero") => undefined += 1,
-                    outcome => {
-                        if !reported {
-                            reported = true;
-                            differences.push(format!(
-                                "{code}\n  ({left:#x}, {right:#x}): processor {expected:#x}, IR {outcome:?}\n{}",
-                                ir.render()
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    assert!(
-        differences.is_empty(),
-        "{} cases differ\n\n{}",
-        differences.len(),
-        differences.join("\n\n")
-    );
-    eprintln!(
-        "{compared} MIPS Linux results agree; {undefined} are divisions the processor or the IR leaves undefined"
-    );
+    matches(&target, &cases);
 }

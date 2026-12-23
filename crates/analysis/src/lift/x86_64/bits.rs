@@ -11,13 +11,13 @@ use vlk_ir::ir::semantics::mask;
 pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> Option<()> {
     let width = operand_width(instruction, 0)?;
     let bits = u64::from(width);
-    let one = || Expr::constant(1);
-    let zero = || Expr::constant(0);
+    let one = || Expr::number(1);
+    let zero = || Expr::number(0);
     let binary = |op, lhs: &Expr, rhs: &Expr| Expr::bin(op, lhs.clone(), rhs.clone());
     let value = match instruction.mnemonic() {
         Mnemonic::Andn => {
             let (kept, source) = (operand(instruction, 1)?, operand(instruction, 2)?);
-            let inverted = Expr::bin(BinOp::Xor, kept, Expr::constant(mask(u32::from(width))));
+            let inverted = Expr::bin(BinOp::Xor, kept, Expr::number(mask(u32::from(width))));
             let value = Expr::bin(BinOp::And, inverted, source);
             let flags = Flags::logic_at(value.clone(), u32::from(width));
             lifter.set_flags(flags.without(PARITY | ADJUST));
@@ -48,11 +48,11 @@ pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> Option<()>
         // the source are zero.
         Mnemonic::Bextr => {
             let (source, control) = (operand(instruction, 1)?, operand(instruction, 2)?);
-            let start = binary(BinOp::And, &control, &Expr::constant(0xff));
+            let start = binary(BinOp::And, &control, &Expr::number(0xff));
             let length = Expr::bin(
                 BinOp::And,
-                Expr::bin(BinOp::Shr, control, Expr::constant(8)),
-                Expr::constant(0xff),
+                Expr::bin(BinOp::Shr, control, Expr::number(8)),
+                Expr::number(0xff),
             );
             let shifted = below(&start, bits, binary(BinOp::Shr, &source, &start), zero());
             let field = low_bits(shifted, &length, bits);
@@ -62,8 +62,8 @@ pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> Option<()>
         }
         Mnemonic::Bzhi => {
             let (source, index) = (operand(instruction, 1)?, operand(instruction, 2)?);
-            let index = Expr::bin(BinOp::And, index, Expr::constant(0xff));
-            let carry = Expr::truth(Cond::Cs, index.clone(), Expr::constant(bits));
+            let index = Expr::bin(BinOp::And, index, Expr::number(0xff));
+            let carry = Expr::truth(Cond::Cs, index.clone(), Expr::number(bits));
             result(lifter, instruction, low_bits(source, &index, bits), carry);
             return Some(());
         }
@@ -86,7 +86,7 @@ pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> Option<()>
             Expr::bin(
                 op,
                 source,
-                Expr::bin(BinOp::And, count, Expr::constant(bits - 1)),
+                Expr::bin(BinOp::And, count, Expr::number(bits - 1)),
             )
         }
         Mnemonic::Rorx => {
@@ -100,7 +100,7 @@ pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> Option<()>
                 (binary(BinOp::Mul, &a, &b), Expr::bin(BinOp::MulHigh, a, b))
             } else {
                 let product = Expr::bin(BinOp::Mul, a, b);
-                let high = binary(BinOp::Shr, &product, &Expr::constant(bits));
+                let high = binary(BinOp::Shr, &product, &Expr::number(bits));
                 (product, high)
             };
             let high = hold(lifter, high);
@@ -122,11 +122,11 @@ pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> Option<()>
 fn result(lifter: &mut Lifter, instruction: &Instruction, value: Expr, carry: Expr) {
     let width = operand_width(instruction, 0).map_or(64, u32::from);
     let value = if width < 64 {
-        Expr::bin(BinOp::And, value, Expr::constant(mask(width)))
+        Expr::bin(BinOp::And, value, Expr::number(mask(width)))
     } else {
         value
     };
-    let clear = Flags::overflow(Expr::constant(0));
+    let clear = Flags::overflow(Expr::number(0));
     let flags = Flags::shift(value.clone(), carry).without(PARITY | ADJUST);
     lifter.set_flags(flags.keeping(OVERFLOW, Some(&clear)));
     write_operand(lifter, instruction, 0, value);
@@ -134,21 +134,15 @@ fn result(lifter: &mut Lifter, instruction: &Instruction, value: Expr, carry: Ex
 
 /// `then` where the byte `index` is below `bits`, and `els` elsewhere.
 fn below(index: &Expr, bits: u64, then: Expr, els: Expr) -> Expr {
-    Expr::Select {
-        cond: Cond::Cc,
-        lhs: Box::new(index.clone()),
-        rhs: Box::new(Expr::constant(bits)),
-        then: Box::new(then),
-        els: Box::new(els),
-    }
+    Expr::choice(Cond::Cc, index.clone(), Expr::number(bits), then, els)
 }
 
 /// The low `count` bits of `value`, all of them where `count` is at least `bits`.
 fn low_bits(value: Expr, count: &Expr, bits: u64) -> Expr {
     let ones = Expr::bin(
         BinOp::Sub,
-        Expr::bin(BinOp::Shl, Expr::constant(1), count.clone()),
-        Expr::constant(1),
+        Expr::bin(BinOp::Shl, Expr::number(1), count.clone()),
+        Expr::number(1),
     );
     let kept = Expr::bin(BinOp::And, value.clone(), ones);
     below(count, bits, kept, value)

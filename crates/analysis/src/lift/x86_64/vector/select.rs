@@ -76,7 +76,7 @@ fn ternary(table: u8, sources: [&Expr; 3]) -> Expr {
                 .reduce(|x, y| Expr::bin(BinOp::And, x, y))
         })
         .reduce(|x, y| Expr::bin(BinOp::Or, x, y))
-        .unwrap_or(Expr::constant(0))
+        .unwrap_or(Expr::number(0))
 }
 
 /// `vpermb` takes the indices from the first source and the table from the second;
@@ -138,7 +138,7 @@ fn compress(form: &Form, lifter: &mut Lifter, bits: u32) -> Option<()> {
         .map(|(position, old)| {
             let mut args = vec![selected.clone()];
             args.extend(source.iter().cloned());
-            args.push(if form.zeroing { Expr::constant(0) } else { old });
+            args.push(if form.zeroing { Expr::number(0) } else { old });
             let op = Operation::Compress {
                 bits: bits as u8,
                 parts: form.parts as u8,
@@ -212,29 +212,29 @@ fn compare(form: &Form, lifter: &mut Lifter, relation: Relation, bits: u32) -> O
     let destination = mask_slot(form.ins.op0_register())?;
     let lanes = 64 / bits;
     let (a, b) = form.sources()?;
-    let mut result = Expr::constant(0);
+    let mut result = Expr::number(0);
     for (part, (x, y)) in a.into_iter().zip(b).enumerate() {
         let (x, y) = if relation.shared {
-            (Expr::bin(BinOp::And, x, y), Expr::constant(0))
+            (Expr::bin(BinOp::And, x, y), Expr::number(0))
         } else if relation.swapped {
             (y, x)
         } else {
             (x, y)
         };
-        let mut holds = relation.op.map_or(Expr::constant(0), |op| {
+        let mut holds = relation.op.map_or(Expr::number(0), |op| {
             Expr::apply(
                 Operation::SignBits(bits as u8),
                 vec![lanewise(op, bits as u8, x, y)],
             )
         });
         if relation.inverted {
-            holds = Expr::bin(BinOp::Xor, holds, Expr::constant(mask(lanes)));
+            holds = Expr::bin(BinOp::Xor, holds, Expr::number(mask(lanes)));
         }
-        let shift = Expr::constant(part as u64 * u64::from(lanes));
+        let shift = Expr::number(part as u64 * u64::from(lanes));
         result = Expr::bin(BinOp::Or, result, Expr::bin(BinOp::Shl, holds, shift));
     }
     let value = Expr::bin(BinOp::And, result, form.selected());
-    let every = Expr::constant(mask(form.parts as u32 * lanes));
+    let every = Expr::number(mask(form.parts as u32 * lanes));
     lifter.assign(destination, 64, Expr::bin(BinOp::And, value, every));
     Some(())
 }

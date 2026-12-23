@@ -20,7 +20,7 @@ fn count_from(expr: &mut Expr, list: u16, first: i64, sp: u16) -> Option<usize> 
             let start = Expr::reg(list, 64);
             *expr = match offset - first {
                 0 => start,
-                past => add(start, Expr::Const(past as u64)),
+                past => add(start, Expr::number(past as u64)),
             };
             Some(1)
         }

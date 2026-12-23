@@ -1,6 +1,5 @@
-//! Where meaning depends on width: an operand's width comes from its expression, and
-//! signed operations and comparisons act at the wider of their operands' widths, as the
-//! instruction they came from did.
+//! What an expression means: every operation and comparison acts on as many low bits of
+//! its operands as it says.
 
 mod extended;
 
@@ -28,7 +27,7 @@ pub fn sign_extend(value: u64, bits: u32) -> i64 {
 pub fn width(expr: &Expr) -> u32 {
     match expr {
         Expr::Reg { width, .. } => u32::from(*width),
-        Expr::Const(_) => 0,
+        Expr::Const(..) => 0,
         Expr::Load { width, signed, .. } => {
             if *signed {
                 64
@@ -41,13 +40,17 @@ pub fn width(expr: &Expr) -> u32 {
             op: BinOp::And,
             lhs,
             rhs,
+            ..
         } => match rhs.as_ref() {
             // A mask the width of a register reads that register's low part;
             // any other mask leaves the operation as wide as its operand, so
             // `x & 7` is not a 3-bit value whose top bit is a sign.
-            Expr::Const(value @ (0xff | 0xffff | 0xffff_ffff)) => value.count_ones(),
+            Expr::Const(value @ (0xff | 0xffff | 0xffff_ffff), _) => value.count_ones(),
             _ => width(lhs).max(width(rhs)),
         },
+        Expr::Bin {
+            width: bits @ ..64, ..
+        } => u32::from(*bits),
         Expr::Bin { lhs, rhs, .. } => width(lhs).max(width(rhs)),
         Expr::Select { then, els, .. } => width(then).max(width(els)),
         Expr::Apply { op, args } => match op {
@@ -110,6 +113,31 @@ pub fn operand_width(lhs: &Expr, rhs: &Expr) -> u32 {
     }
 }
 
+/// The width of a comparison no instruction gives one: that of the wider operand.
+pub fn comparison_width(lhs: &Expr, rhs: &Expr) -> u8 {
+    operand_width(lhs, rhs) as u8
+}
+
+/// What an index equals, in the `width` bits a switch reads of it, to take the case `number`.
+pub fn case(number: i64, width: u8) -> u64 {
+    number as u64 & mask(u32::from(width))
+}
+
+/// Where a switch on the low `width` bits of `index` goes.
+pub fn case_taken(
+    index: u64,
+    width: u8,
+    cases: &[(i64, u64)],
+    default: Option<u64>,
+) -> Option<u64> {
+    let index = index & mask(u32::from(width));
+    cases
+        .iter()
+        .find(|(number, _)| case(*number, width) == index)
+        .map(|(_, target)| *target)
+        .or(default)
+}
+
 pub fn holds(cond: Cond, a: u64, b: u64, bits: u32) -> bool {
     let (a, b) = (a & mask(bits), b & mask(bits));
     let (sa, sb) = (sign_extend(a, bits), sign_extend(b, bits));
@@ -153,7 +181,7 @@ pub fn evaluate_reading(
             };
             raw & mask(u32::from(*width))
         }
-        Expr::Const(value) => *value,
+        Expr::Const(value, _) => *value,
         Expr::Load { .. } => return load(expr),
         Expr::SignExtend { value, width } => {
             let Some(operand) = evaluate_reading(value, register, load) else {
@@ -163,12 +191,14 @@ pub fn evaluate_reading(
         }
         Expr::Select {
             cond,
+            width,
             lhs,
             rhs,
             then,
             els,
+            ..
         } => {
-            let bits = operand_width(lhs, rhs);
+            let bits = u32::from(*width);
             let Some(left) = evaluate_reading(lhs, register, load) else {
                 return None;
             };
@@ -197,48 +227,48 @@ pub fn evaluate_reading(
             };
             return fold(*op, &values);
         }
-        Expr::Bin { op, lhs, rhs } => {
+        Expr::Bin {
+            op,
+            width,
+            lhs,
+            rhs,
+        } => {
             let Some(a) = evaluate_reading(lhs, register, load) else {
                 return None;
             };
             let Some(b) = evaluate_reading(rhs, register, load) else {
                 return None;
             };
-            let bits = operand_width(lhs, rhs);
+            let bits = u32::from(*width);
             return scalar(*op, a, b, bits);
         }
     })
 }
 
+/// `op` on the low `bits` of `a` and `b`, zeros above them in the result. A shift
+/// counts by the low six bits of `b`.
 pub fn scalar(op: BinOp, a: u64, b: u64, bits: u32) -> Option<u64> {
-    Some(match op {
+    let (a, b) = (a & mask(bits), b & mask(bits));
+    let (sa, sb) = (sign_extend(a, bits), sign_extend(b, bits));
+    let value = match op {
         BinOp::Add => a.wrapping_add(b),
         BinOp::Sub => a.wrapping_sub(b),
         BinOp::Mul => a.wrapping_mul(b),
-        BinOp::MulHigh => ((u128::from(a) * u128::from(b)) >> 64) as u64,
-        BinOp::MulHighS => ((i128::from(a as i64) * i128::from(b as i64)) >> 64) as u64,
+        BinOp::MulHigh => ((u128::from(a) * u128::from(b)) >> bits) as u64,
+        BinOp::MulHighS => ((i128::from(sa) * i128::from(sb)) >> bits) as u64,
         BinOp::And => a & b,
         BinOp::Or => a | b,
         BinOp::Xor => a ^ b,
         BinOp::Shl => a.wrapping_shl(b as u32),
         BinOp::Shr => a.wrapping_shr(b as u32),
-        BinOp::Sar => (sign_extend(a, bits).wrapping_shr(b as u32) as u64) & mask(bits),
-        BinOp::DivU | BinOp::ModU if b == 0 => return None,
+        BinOp::Sar => sa.wrapping_shr(b as u32) as u64,
+        BinOp::DivU | BinOp::ModU | BinOp::DivS | BinOp::ModS if b == 0 => return None,
         BinOp::DivU => a / b,
         BinOp::ModU => a % b,
-        BinOp::DivS | BinOp::ModS => {
-            let (sa, sb) = (sign_extend(a, bits), sign_extend(b, bits));
-            if sb == 0 {
-                return None;
-            }
-            let result = if op == BinOp::DivS {
-                sa.wrapping_div(sb)
-            } else {
-                sa.wrapping_rem(sb)
-            };
-            result as u64 & mask(bits)
-        }
-    })
+        BinOp::DivS => sa.wrapping_div(sb) as u64,
+        BinOp::ModS => sa.wrapping_rem(sb) as u64,
+    };
+    Some(value & mask(bits))
 }
 
 /// `op` on constant arguments, unless the result is a NaN, whose bit pattern

@@ -9,8 +9,8 @@ use vlk_ir::ir::{Block, Expr, ExtendedOp, FunctionIr, Operation, RegRef, Stmt, S
 use vlk_types::types::Precision;
 
 mod comparisons;
-mod definitions;
 mod halves;
+mod sources;
 mod unread;
 
 pub use comparisons::settle_comparisons;
@@ -214,7 +214,7 @@ impl Written {
                 }
                 Source::Place(from)
             }
-            (Expr::Const(significand), Expr::Const(top)) => {
+            (Expr::Const(significand, _), Expr::Const(top, _)) => {
                 Source::Constant(PRECISIONS.map(|precision| {
                     let bits = apply(Operation::RoundExtended(precision), &[*significand, *top]);
                     (apply(Operation::ExtendSignificand(precision), &[bits]) == *significand
@@ -245,7 +245,7 @@ impl Written {
             Source::Place(from) => {
                 state[*from][index].then(|| Expr::reg(float(*from, precision), 64))
             }
-            Source::Constant(bits) => bits[index].map(Expr::constant),
+            Source::Constant(bits) => bits[index].map(Expr::number),
         }
     }
 
@@ -313,12 +313,12 @@ fn read(expr: &mut Expr, state: &State) {
 /// float holds it exactly.
 fn narrowed(significand: &Expr, top: &Expr) -> Option<(Precision, Expr)> {
     match (significand, top) {
-        (Expr::Const(significand), Expr::Const(top)) => {
+        (Expr::Const(significand, _), Expr::Const(top, _)) => {
             PRECISIONS.into_iter().find_map(|precision| {
                 let bits = apply(Operation::RoundExtended(precision), &[*significand, *top]);
                 (apply(Operation::ExtendSignificand(precision), &[bits]) == *significand
                     && apply(Operation::ExtendTop(precision), &[bits]) == *top)
-                    .then_some((precision, Expr::Const(bits)))
+                    .then_some((precision, Expr::number(bits)))
             })
         }
         (
@@ -348,19 +348,24 @@ pub fn on_floats(expr: &Expr) -> Option<Expr> {
             [
                 Expr::Select {
                     cond,
+                    width,
                     lhs,
                     rhs,
                     then,
                     els,
+                    ..
                 },
                 Expr::Select {
                     cond: other,
+                    width: same_width,
                     lhs: same_lhs,
                     rhs: same_rhs,
                     then: top_then,
                     els: top_els,
+                    ..
                 },
             ] if cond == other
+                && width == same_width
                 && lhs == same_lhs
                 && rhs == same_rhs
                 && narrowed(then, top_then).is_some()
@@ -370,13 +375,14 @@ pub fn on_floats(expr: &Expr) -> Option<Expr> {
                     let args = vec![significand.clone(), top.clone()];
                     Box::new(Expr::apply(Operation::RoundExtended(to), args))
                 };
-                Some(Expr::Select {
-                    cond: *cond,
-                    lhs: lhs.clone(),
-                    rhs: rhs.clone(),
-                    then: rounded(then, top_then),
-                    els: rounded(els, top_els),
-                })
+                Some(Expr::select(
+                    *cond,
+                    *width,
+                    *lhs.clone(),
+                    *rhs.clone(),
+                    *rounded(then, top_then),
+                    *rounded(els, top_els),
+                ))
             }
             [
                 Expr::Apply {
@@ -423,7 +429,7 @@ pub fn on_floats(expr: &Expr) -> Option<Expr> {
             let precision = if a.0 == b.0 { a.0 } else { Precision::Double };
             let at = |(from, value): (Precision, Expr)| match (from, value) {
                 (from, value) if from == precision => value,
-                (from, Expr::Const(bits)) => Expr::Const(apply(
+                (from, Expr::Const(bits, _)) => Expr::number(apply(
                     Operation::FloatConvert {
                         from,
                         to: precision,

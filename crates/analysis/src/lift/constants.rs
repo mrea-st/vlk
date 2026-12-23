@@ -79,14 +79,22 @@ fn slot(frame: &[u16], addr: &Expr, image: &Image) -> Option<Slot> {
             op: vlk_ir::ir::BinOp::Add,
             lhs,
             rhs,
+            ..
         } => match (lhs.as_ref(), rhs.as_ref()) {
-            (Expr::Reg { index, width: 64 }, Expr::Const(offset)) if frame.contains(index) => {
+            (Expr::Reg { index, width: 64 }, Expr::Const(offset, _)) if frame.contains(index) => {
                 Some((*index, *offset))
             }
             _ => None,
         },
         _ => None,
     }
+}
+
+/// Whether a store of `width` bytes at `stored` writes some of the word of `bytes` bytes
+/// at `slot`.
+fn overlaps(stored: Slot, width: u8, slot: Slot, bytes: u8) -> bool {
+    let distance = stored.1.wrapping_sub(slot.1) as i64;
+    stored.0 == slot.0 && -i64::from(width) < distance && distance < i64::from(bytes)
 }
 
 #[derive(Clone, Default)]
@@ -194,13 +202,14 @@ pub(super) fn apply(known: &mut Facts, stmt: &Stmt, image: &Image, rules: &Rules
         } if rules.folds => match slot(rules.frame, addr, image) {
             Some(slot) => {
                 let bytes = vlk_arch::arch::pointer_bytes(image.isa);
-                match value(known, stored, image, rules).filter(|_| *width == bytes) {
-                    Some(value) => known.slots.insert(
-                        slot,
-                        value & vlk_ir::ir::semantics::mask(u32::from(bytes) * 8),
-                    ),
-                    None => known.slots.remove(&slot),
-                };
+                let stored = value(known, stored, image, rules).filter(|_| *width == bytes);
+                known
+                    .slots
+                    .retain(|known, _| !overlaps(slot, *width, *known, bytes));
+                if let Some(value) = stored {
+                    let value = value & vlk_ir::ir::semantics::mask(u32::from(bytes) * 8);
+                    known.slots.insert(slot, value);
+                }
             }
             None if value(known, addr, image, rules).is_none() => known.forget_taken(),
             None => {}
@@ -318,6 +327,7 @@ pub(super) fn entries(
     // A word the first block stores in the frame stays there where no
     // later block stores to its slot, moves the register that addresses
     // it, or may write it through an address the code took.
+    let bytes = vlk_arch::arch::pointer_bytes(image.isa);
     let later = || blocks.iter().skip(1).flat_map(|block| &block.stmts);
     if let Some(Some(first)) = ends.first() {
         for (&(register, offset), value) in &first.slots {
@@ -326,8 +336,10 @@ pub(super) fn entries(
                     if dest.index == register && !frame_load(rules.frame, value))
             });
             let stored = later().any(|stmt| {
-                matches!(&stmt.kind, StmtKind::Store { addr, .. }
-                    if slot(rules.frame, addr, image) == Some((register, offset)))
+                matches!(&stmt.kind, StmtKind::Store { addr, width, .. }
+                if slot(rules.frame, addr, image).is_some_and(|stored| {
+                    overlaps(stored, *width, (register, offset), bytes)
+                }))
             });
             let reached = ends.iter().flatten().any(|known| {
                 known

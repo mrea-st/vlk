@@ -10,7 +10,7 @@ fn left_in(stmts: &[Stmt], register: u16) -> Option<u64> {
             kind:
                 StmtKind::Assign {
                     dest,
-                    value: Expr::Const(value),
+                    value: Expr::Const(value, _),
                     ..
                 },
             ..
@@ -46,7 +46,7 @@ pub(super) fn split_shared_calls(
                     kind: StmtKind::Ret { .. },
                     ..
                 } | Stmt {
-                    kind: StmtKind::Trap,
+                    kind: StmtKind::Trap(_),
                     ..
                 } | Stmt {
                     kind: StmtKind::ExceptionReturn,
@@ -64,7 +64,7 @@ pub(super) fn split_shared_calls(
             else {
                 return None;
             };
-            let named = usize::from(summaries(*target).further_from);
+            let named = summaries(*target).arguments?.counted(*convention);
             let register = convention.arguments().get(named.checked_sub(1)?)?;
             Some((at, *register))
         });
@@ -105,7 +105,7 @@ pub(super) fn split_shared_calls(
                     kind: StmtKind::Ret { .. },
                     ..
                 } | Stmt {
-                    kind: StmtKind::Trap,
+                    kind: StmtKind::Trap(_),
                     ..
                 } | Stmt {
                     kind: StmtKind::ExceptionReturn,
@@ -147,7 +147,7 @@ mod tests {
     use vlk_base::target::Isa;
     use vlk_ir::ir::{Block, Call, Cond, Expr, RegRef, Stmt, StmtKind};
     use vlk_loader::loader::Image;
-    use vlk_program::program::Summary;
+    use vlk_program::program::{Arguments, Further, Summary};
     use vlk_types::types::{CallKind, Convention};
 
     const START: u64 = 0x1000;
@@ -160,7 +160,15 @@ mod tests {
 
     fn summaries(target: u64) -> Summary {
         Summary {
-            further_from: u8::from(target == CALLEE),
+            arguments: (target == CALLEE).then(|| {
+                std::sync::Arc::new(Arguments {
+                    further: Some(Further {
+                        integers: true,
+                        floats: false,
+                    }),
+                    ..Arguments::leading(Convention::O32, 1, 0)
+                })
+            }),
             ..Summary::default()
         }
     }
@@ -171,7 +179,7 @@ mod tests {
                 index: Convention::O32.arguments()[0],
                 width: 64,
             },
-            Expr::Const(value),
+            Expr::number(value),
         )
     }
 
@@ -188,15 +196,12 @@ mod tests {
         vec![
             Block {
                 start: 0x100,
-                stmts: vec![Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond: Cond::Eq,
-                        lhs: Expr::reg(9, 64),
-                        rhs: Expr::Const(0),
-                        target: 0x120,
-                    },
-                }],
+                stmts: vec![Stmt::brif(
+                    Cond::Eq,
+                    Expr::reg(9, 64),
+                    Expr::number(0),
+                    0x120,
+                )],
             },
             Block {
                 start: 0x110,

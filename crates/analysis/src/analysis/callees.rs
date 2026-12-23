@@ -60,14 +60,22 @@ pub(super) fn record(ir: &mut FunctionIr, program: &Program) {
         let callee = callees.entry(target).or_default();
         callee.result_address |=
             args.is_some() && convention.indirect_result().is_some() && summary.indirect_result;
-        if matches!(convention, Convention::O32 | Convention::N64) && summary.further_from != 0 {
-            callee.named_arguments = Some(summary.further_from);
+        let named = summary
+            .arguments
+            .as_ref()
+            .map_or(0, |arguments| arguments.counted(*convention));
+        if matches!(convention, Convention::O32 | Convention::N64) && named != 0 {
+            callee.named_arguments = Some(named as u8);
         }
         if through.is_some() {
             continue;
         }
         if image.go_code(ir.addr) && *floats_named && convention.go_registers() {
-            callee.floats = summary.floats.filter(|floats| *floats > 0);
+            callee.floats = summary
+                .arguments
+                .as_ref()
+                .map(|arguments| arguments.count_in(convention.float_arguments()))
+                .filter(|floats| *floats > 0);
         }
         if seen.insert(target) {
             callee.lists_arguments = image.go_code(ir.addr)
@@ -83,7 +91,6 @@ pub(super) fn record(ir: &mut FunctionIr, program: &Program) {
     callees.retain(|_, callee| *callee != Callee::default());
     ir.callees = callees;
     define_composites(ir, program);
-    import_arguments::mark_undecided(program, ir);
 }
 
 /// The type of the float a function returns. One of the image with a known prototype is

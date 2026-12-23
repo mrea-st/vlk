@@ -14,8 +14,8 @@ pub(super) fn extend_shift(
 ) -> Expr {
     use a64::ShiftStyle as S;
     let width = register_bits(size);
-    let amount = Expr::constant(amount);
-    let zero_extended = |value, bits| Expr::bin(BinOp::And, value, Expr::constant(mask(bits)));
+    let amount = Expr::number(amount);
+    let zero_extended = |value, bits| Expr::bin(BinOp::And, value, Expr::number(mask(bits)));
     let sign_extended = |value, width| Expr::SignExtend {
         value: Box::new(value),
         width,
@@ -81,7 +81,7 @@ pub(super) fn lift_alu(
     let lhs = lifter.operand(ops[1], width)?;
     let mut rhs = lifter.operand(ops[2], width)?;
     if inverted {
-        rhs = Expr::bin(BinOp::Xor, rhs, Expr::constant(u64::MAX));
+        rhs = Expr::bin(BinOp::Xor, rhs, Expr::number(u64::MAX));
     }
     let value = Expr::bin(op, lhs.clone(), rhs.clone());
     if matches!(flags, FlagUpdate::Set) {
@@ -152,8 +152,8 @@ pub(super) fn lift_extract(lifter: &mut Lifter, ops: [Operand; 4]) -> Option<()>
     } else {
         Expr::bin(
             BinOp::Or,
-            Expr::bin(BinOp::Shr, low, Expr::constant(lsb)),
-            Expr::bin(BinOp::Shl, high, Expr::constant(width - lsb)),
+            Expr::bin(BinOp::Shr, low, Expr::number(lsb)),
+            Expr::bin(BinOp::Shl, high, Expr::number(width - lsb)),
         )
     };
     lifter.put(ops[0], value)
@@ -188,12 +188,12 @@ pub(super) fn lift_count(
             let neighbours = Expr::bin(
                 BinOp::Xor,
                 value.clone(),
-                Expr::bin(BinOp::Sar, value, Expr::constant(1)),
+                Expr::bin(BinOp::Sar, value, Expr::number(1)),
             );
             Expr::bin(
                 BinOp::Sub,
                 count(Operation::CountLeadingZeros(bits), neighbours),
-                Expr::constant(1),
+                Expr::number(1),
             )
         }
         _ => return None,
@@ -239,7 +239,7 @@ pub(super) fn lift_with_carry(
     );
     let carry = lifter
         .test(Cond::Cs)
-        .select(Expr::constant(1), Expr::constant(0));
+        .select(Expr::number(1), Expr::number(0));
     let Some(carry) = carry else {
         if matches!(flags, FlagUpdate::Set) {
             lifter.out.set_flags(None);
@@ -254,7 +254,7 @@ pub(super) fn lift_with_carry(
     // which keeping the new flags' operands overwrites.
     let carry = lifter.hold(carry);
     let value = if subtract {
-        let borrow = Expr::bin(BinOp::Xor, carry.clone(), Expr::constant(1));
+        let borrow = Expr::bin(BinOp::Xor, carry.clone(), Expr::number(1));
         Expr::bin(
             BinOp::Sub,
             Expr::bin(BinOp::Sub, a.clone(), b.clone()),
@@ -271,12 +271,7 @@ pub(super) fn lift_with_carry(
         lifter.out.set_flags(Some(if subtract {
             Flags::subtract_with_carry(a, b, carry)
         } else {
-            let bits = u32::from(width);
-            let result = match width {
-                64 => &value,
-                _ => &Expr::bin(BinOp::And, value.clone(), Expr::constant(mask(bits))),
-            };
-            super::flags::add_with_carry(&a, &b, carry, result, bits)
+            super::flags::add_with_carry(&a, &b, carry, &value.clone().low(width), width)
         }));
     }
     // The zero register as destination keeps only the flags, as
@@ -307,15 +302,15 @@ pub(super) fn lift_bitfield_insert(lifter: &mut Lifter, ops: [Operand; 4]) -> Op
         BinOp::Shl,
         Expr::bin(
             BinOp::And,
-            Expr::bin(BinOp::Shr, source, Expr::constant(from)),
-            Expr::constant(ones),
+            Expr::bin(BinOp::Shr, source, Expr::number(from)),
+            Expr::number(ones),
         ),
-        Expr::constant(to),
+        Expr::number(to),
     );
     let kept = Expr::bin(
         BinOp::And,
         old,
-        Expr::constant(!(ones << to) & mask(u32::from(bits))),
+        Expr::number(!(ones << to) & mask(u32::from(bits))),
     );
     lifter.put(ops[0], Expr::bin(BinOp::Or, kept, moved))
 }
@@ -338,7 +333,7 @@ pub(super) fn lift_mov(lifter: &mut Lifter, ops: [Operand; 4], invert: bool) -> 
     } else {
         value
     };
-    lifter.put(ops[0], Expr::constant(value))
+    lifter.put(ops[0], Expr::number(value))
 }
 
 pub(super) fn lift_movk(lifter: &mut Lifter, ops: [Operand; 4]) -> Option<()> {
@@ -351,9 +346,9 @@ pub(super) fn lift_movk(lifter: &mut Lifter, ops: [Operand; 4]) -> Option<()> {
     let keep = Expr::bin(
         BinOp::And,
         lifter.operand(ops[0], width)?,
-        Expr::constant(!(0xffff_u64 << shift) & mask(width.into())),
+        Expr::number(!(0xffff_u64 << shift) & mask(width.into())),
     );
-    let inserted = Expr::constant(value << shift);
+    let inserted = Expr::number(value << shift);
     lifter.put(ops[0], Expr::bin(BinOp::Or, keep, inserted))
 }
 
@@ -370,17 +365,17 @@ pub(super) fn lift_bitfield(lifter: &mut Lifter, ops: [Operand; 4], signed: bool
     );
     let value = if imms == width - 1 {
         let op = if signed { BinOp::Sar } else { BinOp::Shr };
-        Expr::bin(op, source, Expr::constant(immr))
+        Expr::bin(op, source, Expr::number(immr))
     } else if imms + 1 == immr {
-        Expr::bin(BinOp::Shl, source, Expr::constant(width - immr))
+        Expr::bin(BinOp::Shl, source, Expr::number(width - immr))
     } else if imms >= immr {
-        let low = Expr::bin(BinOp::Shr, source, Expr::constant(immr));
+        let low = Expr::bin(BinOp::Shr, source, Expr::number(immr));
         field(low, imms - immr + 1, width, signed)
     } else {
         Expr::bin(
             BinOp::Shl,
             field(source, imms + 1, width, signed),
-            Expr::constant(width - immr),
+            Expr::number(width - immr),
         )
     };
     lifter.put(ops[0], value)
@@ -389,7 +384,7 @@ pub(super) fn lift_bitfield(lifter: &mut Lifter, ops: [Operand; 4], signed: bool
 /// The low `bits` of `value`, extended to `width`.
 fn field(value: Expr, bits: u64, width: u64, signed: bool) -> Expr {
     if !signed {
-        return Expr::bin(BinOp::And, value, Expr::constant(mask(bits as u32)));
+        return Expr::bin(BinOp::And, value, Expr::number(mask(bits as u32)));
     }
     if matches!(bits, 8 | 16 | 32) {
         return Expr::SignExtend {
@@ -397,7 +392,7 @@ fn field(value: Expr, bits: u64, width: u64, signed: bool) -> Expr {
             width: (bits / 8) as u8,
         };
     }
-    let up = Expr::constant(width - bits);
+    let up = Expr::number(width - bits);
     Expr::bin(BinOp::Sar, Expr::bin(BinOp::Shl, value, up.clone()), up)
 }
 
@@ -412,7 +407,7 @@ pub(super) fn lift_variable_shift(
     let amount = Expr::bin(
         BinOp::And,
         lifter.operand(ops[2], width)?,
-        Expr::constant(u64::from(width) - 1),
+        Expr::number(u64::from(width) - 1),
     );
     let value = match op {
         Some(op) => Expr::bin(op, value, amount),
@@ -434,12 +429,12 @@ pub(super) fn lift_conditional_select(
     };
     let then = lifter.operand(ops[1], width)?;
     let other = lifter.operand(ops[2], width)?;
-    let ones = Expr::constant(mask(width.into()));
+    let ones = Expr::number(mask(width.into()));
     let els = match opcode {
         a64::Opcode::CSEL => other,
-        a64::Opcode::CSINC => Expr::bin(BinOp::Add, other, Expr::constant(1)),
+        a64::Opcode::CSINC => Expr::bin(BinOp::Add, other, Expr::number(1)),
         a64::Opcode::CSINV => Expr::bin(BinOp::Xor, other, ones),
-        a64::Opcode::CSNEG => Expr::bin(BinOp::Sub, Expr::constant(0), other),
+        a64::Opcode::CSNEG => Expr::bin(BinOp::Sub, Expr::number(0), other),
         _ => return None,
     };
     let test = lifter.test_code(code);
@@ -448,7 +443,7 @@ pub(super) fn lift_conditional_select(
     };
     // `cset` encodes the inverted condition with zero as the true value;
     // swap back so the condition matches the comparison.
-    if opcode != a64::Opcode::CSEL && then == Expr::Const(0) && els != Expr::Const(0) {
+    if opcode != a64::Opcode::CSEL && then == Expr::number(0) && els != Expr::number(0) {
         lifter.select(dest, test.invert(), els, then);
     } else {
         lifter.select(dest, test, then, els);

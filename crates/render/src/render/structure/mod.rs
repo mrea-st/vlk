@@ -355,16 +355,16 @@ fn indirect_entries(ir: &FunctionIr) -> rustc_hash::FxHashSet<u64> {
     if !indirect {
         return rustc_hash::FxHashSet::default();
     }
-    let seen = vlk_ir::ir::cfg::reach(&vlk_ir::ir::cfg::Cfg::normal(&ir.blocks).successors);
+    let cfg = vlk_ir::ir::cfg::Cfg::normal(&ir.blocks);
     ir.blocks
         .iter()
-        .zip(seen)
+        .zip(cfg.reached())
         .filter(|(block, seen)| {
-            !seen
+            !**seen
                 && !block
                     .stmts
                     .iter()
-                    .all(|stmt| matches!(&stmt.kind, StmtKind::Trap))
+                    .all(|stmt| matches!(&stmt.kind, StmtKind::Trap(_)))
         })
         .map(|(block, _)| block.start)
         .collect()
@@ -400,14 +400,16 @@ mod tests {
     fn shared_nested_effects_keep_only_matching_origins() {
         let body = |at| {
             vec![Node::If {
+                width: 64,
                 at: Some(0x10),
                 cond: Cond::Eq,
                 lhs: Expr::reg(0, 64),
-                rhs: Expr::Const(0),
+                rhs: Expr::number(0),
                 then: vec![Node::Stmt(Stmt {
                     at,
                     kind: StmtKind::Ret {
-                        value: Expr::Const(7),
+                        released: None,
+                        value: Expr::number(7),
                     },
                 })],
                 els: vec![Node::Break { at: Some(0x30) }],
@@ -428,9 +430,10 @@ mod tests {
         use std::slice;
 
         let conditional = |then, els| Node::If {
+            width: 64,
             cond: Cond::Eq,
             lhs: Expr::reg(0, 64),
-            rhs: Expr::Const(0),
+            rhs: Expr::number(0),
             then,
             els,
             at: None,
@@ -446,21 +449,24 @@ mod tests {
                 body: vec![Node::Break { at: None }],
             },
             Node::DoWhile {
+                width: 64,
                 cond: Cond::Eq,
                 lhs: Expr::reg(0, 64),
-                rhs: Expr::Const(0),
+                rhs: Expr::number(0),
                 body: vec![Node::Break { at: None }],
                 at: None,
             },
             Node::While {
+                width: 64,
                 prefix: vec![Node::Break { at: None }],
                 cond: Cond::Eq,
                 lhs: Expr::reg(0, 64),
-                rhs: Expr::Const(0),
+                rhs: Expr::number(0),
                 body: vec![Node::Break { at: None }],
                 at: None,
             },
             Node::Switch {
+                width: 64,
                 index: Expr::reg(0, 64),
                 arms: vec![(vec![0], vec![Node::Break { at: None }])],
                 default: Some(vec![Node::Break { at: None }]),
@@ -476,7 +482,7 @@ mod tests {
 
     #[test]
     fn fewer_jumps_never_cost_more_code_than_the_jumps_they_remove() {
-        let statement = |value| Node::Stmt(Stmt::ret(Expr::Const(value)));
+        let statement = |value| Node::Stmt(Stmt::ret(Expr::number(value)));
         let jump = || Node::Stmt(Stmt::branch(0x10));
         let best = vec![
             jump(),

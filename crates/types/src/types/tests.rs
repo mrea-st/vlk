@@ -203,3 +203,27 @@ fn iterates_set_bits_in_order() {
     );
     assert!(registers.contains(300) && !registers.contains(384));
 }
+
+#[test]
+fn integer_names_have_the_width_of_the_data_model() {
+    use vlk_arch::arch::DataModel;
+    use vlk_base::target::{Format, Isa};
+    let windows = DataModel::of(Isa::X86_64, Format::Pe);
+    for (name, expected) in [
+        ("long", [64, 32, 32]),
+        ("unsigned long int", [64, 32, 32]),
+        ("off_t", [64, 32, 32]),
+        ("size_t", [64, 32, 64]),
+        ("usize", [64, 32, 64]),
+        ("time_t", [64, 32, 64]),
+        ("long long", [64, 64, 64]),
+        ("uint64_t", [64, 64, 64]),
+        ("uintmax_t", [64, 64, 64]),
+        ("int", [32, 32, 32]),
+    ] {
+        let ty = CType::Named(name.to_owned());
+        let widths = [DataModel::LP64, DataModel::ILP32, windows]
+            .map(|model| ty.integer_in(model).expect("an integer").0);
+        assert_eq!(widths, expected, "{name}");
+    }
+}

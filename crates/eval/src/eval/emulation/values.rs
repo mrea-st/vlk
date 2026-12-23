@@ -47,7 +47,7 @@ impl Runner<'_> {
     pub(super) fn value_fact(&self, expression: &Expr) -> Result<Fact, Stop> {
         match expression {
             Expr::Reg { index, width } => self.register_fact(*index, u32::from(*width)),
-            Expr::Const(value) => Ok(Fact::constant(*value)),
+            Expr::Const(value, _) => Ok(Fact::constant(*value)),
             Expr::Load {
                 addr,
                 width,
@@ -58,7 +58,7 @@ impl Runner<'_> {
                     return self.recovery_load(address, *width, *signed);
                 }
                 let load = Expr::Load {
-                    addr: Box::new(Expr::Const(address)),
+                    addr: Box::new(Expr::number(address)),
                     width: *width,
                     signed: *signed,
                 };
@@ -69,14 +69,16 @@ impl Runner<'_> {
             }
             Expr::Select {
                 cond,
+                width,
                 lhs,
                 rhs,
                 then,
                 els,
+                ..
             } => {
                 let left = self.eval(lhs)?;
                 let right = self.eval(rhs)?;
-                if super::super::holds(*cond, left, right, super::super::operand_width(lhs, rhs)) {
+                if super::super::holds(*cond, left, right, u32::from(*width)) {
                     self.value_fact(then)
                 } else {
                     self.value_fact(els)
@@ -85,26 +87,23 @@ impl Runner<'_> {
             Expr::Apply { op, args } => {
                 let mut values = Vec::new();
                 for arg in args {
-                    values.push(Expr::Const(self.eval(arg)?));
+                    values.push(Expr::number(self.eval(arg)?));
                 }
                 Ok(Fact::constant(self.evaluate_concrete(&Expr::Apply {
                     op: *op,
                     args: values,
                 })?))
             }
-            Expr::Bin { op, lhs, rhs } => {
+            Expr::Bin {
+                op,
+                width,
+                lhs,
+                rhs,
+                ..
+            } => {
                 let left = self.value_fact(lhs)?;
                 let right = self.value_fact(rhs)?;
-                let bits = if matches!(op, BinOp::Sar | BinOp::DivS | BinOp::ModS) {
-                    super::super::operand_width(lhs, rhs) as u8
-                } else {
-                    64
-                };
-                let operation = Expr::Bin {
-                    op: *op,
-                    lhs: Box::new(Expr::reg(0, bits)),
-                    rhs: Box::new(Expr::reg(1, bits)),
-                };
+                let operation = Expr::op(*op, *width, Expr::reg(0, 64), Expr::reg(1, 64));
                 if let (Some(left), Some(right)) = (left.singleton(), right.singleton()) {
                     return match vlk_ir::ir::semantics::evaluate(&operation, &|index| {
                         Some(if index == 0 { left } else { right })

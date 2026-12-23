@@ -246,8 +246,8 @@ fn pushes_result(blocks: &[Block], sp: u16) -> bool {
 enum Held {
     #[default]
     Unknown,
-    /// Zero, which is zero in either precision.
-    Zero,
+    /// Zero, or what the caller passed: a value of either precision.
+    Either,
     Float(Precision),
 }
 
@@ -258,7 +258,7 @@ impl Held {
 
     fn join(self, other: Self) -> Self {
         match (self, other) {
-            (Held::Zero, held) | (held, Held::Zero) => held,
+            (Held::Either, held) | (held, Held::Either) => held,
             _ if self == other => self,
             _ => Held::Unknown,
         }
@@ -270,6 +270,8 @@ struct Written {
     float: bool,
     int: bool,
     float_last: bool,
+    /// Some path leaves the float register as the caller passed it.
+    entered: bool,
     held: Held,
 }
 
@@ -279,6 +281,7 @@ impl Written {
             float: self.float && other.float,
             int: self.int && other.int,
             float_last: self.float_last && other.float_last,
+            entered: self.entered || other.entered,
             held: self.held.join(other.held),
         }
     }
@@ -332,8 +335,9 @@ fn written_at_returns(
             StmtKind::Assign { dest, value, .. } if dest.index == slot => {
                 state.float = true;
                 state.float_last = true;
+                state.entered = false;
                 state.held = match value {
-                    Expr::Const(0) => Held::Zero,
+                    Expr::Const(0, _) => Held::Either,
                     _ => Held::of(written_precision(value, slot)),
                 };
             }
@@ -342,6 +346,7 @@ fn written_at_returns(
                 if written.contains(&slot) {
                     state.float = false;
                     state.float_last = false;
+                    state.entered = false;
                     state.held = Held::Unknown;
                 }
                 if written.contains(&vlk_arch::arch::RETURN) {
@@ -361,24 +366,44 @@ fn written_at_returns(
         },
         |known, other| cfg::replace(known, known.join(*other)),
     );
+    let passed = Written {
+        float: true,
+        entered: true,
+        held: Held::Either,
+        ..Written::default()
+    };
     let entries = cfg::forward_on_known_ways(
         &mut analysis,
         blocks,
         &cfg::Cfg::normal(blocks),
-        [(0, Written::default())],
+        [(0, passed)],
     );
     let mut returns = Vec::new();
+    let mut parameter = false;
     cfg::visit(&mut analysis, blocks, &entries, |state, _, stmt| {
         if matches!(&stmt.kind, StmtKind::Ret { .. }) {
             returns.push(*state);
+        } else if state.entered {
+            // A write of one half of the register reads the other only to keep it.
+            let merges = vlk_ir::ir::visit::statement_writes_register(stmt, slot);
+            parameter |= stmt.operands().into_iter().any(|operand| {
+                super::import_arguments::used_as(operand, slot).is_some()
+                    || !merges && vlk_ir::ir::visit::reads_register(operand, slot)
+            });
         }
     });
+    // Only a parameter is a value on the paths that leave it.
+    for state in &mut returns {
+        state.float &= parameter || !state.entered;
+    }
     returns
 }
 
 /// Every path to a return writes the float return register, and some path leaves
 /// the integer one as it came in or every path writes it first. On `AArch64` an
-/// untouched integer register is the first argument, which says nothing.
+/// untouched integer register is the first argument, which says nothing. Where a path
+/// returns the register as it was passed, the value another leaves there has to serve
+/// nothing else.
 pub(super) fn float_result_read(
     blocks: &[Block],
     image: &Image,
@@ -394,8 +419,9 @@ pub(super) fn float_result_read(
     }
     let returns = written_at_returns(blocks, image, slot, callee_float);
     let floats = !returns.is_empty() && returns.iter().all(|state| state.float);
-    let integer_unwritten_or_float_last =
-        returns.iter().all(|state| !state.int || state.float_last);
+    let integer_unwritten_or_float_last = returns
+        .iter()
+        .all(|state| !state.entered && (!state.int || state.float_last));
     let single = returns
         .iter()
         .any(|state| state.held == Held::Float(Precision::Single))
@@ -429,12 +455,13 @@ pub(super) fn written_precision(value: &Expr, slot: u16) -> Option<Precision> {
             op: BinOp::And | BinOp::Or,
             lhs,
             rhs,
+            ..
         } => {
             let kept = |side: &Expr| match side {
-                Expr::Const(_) => true,
+                Expr::Const(..) => true,
                 Expr::Bin { lhs, rhs, .. } => {
                     matches!(lhs.as_ref(), Expr::Reg { index, .. } if *index == slot)
-                        && matches!(rhs.as_ref(), Expr::Const(_))
+                        && matches!(rhs.as_ref(), Expr::Const(..))
                 }
                 _ => false,
             };

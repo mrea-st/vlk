@@ -67,7 +67,7 @@ pub fn slot_types<'p>(
                 } => {
                     if let Some(slot) = walk.local(addr) {
                         if *width == 8
-                            && (matches!(value, Expr::Const(_))
+                            && (matches!(value, Expr::Const(..))
                                 || matches!(value, Expr::Reg { index, .. } if literal_offsets.contains(index)))
                         {
                             constant_slots.insert(slot);
@@ -77,7 +77,7 @@ pub fn slot_types<'p>(
                                 .found
                                 .copies
                                 .push((Place::Slot(slot), Place::Register(*index, *width))),
-                            Expr::Const(bits) if *width == 4 && just_below_zero(*bits) => {
+                            Expr::Const(bits, _) if *width == 4 && just_below_zero(*bits) => {
                                 walk.found.negative.insert(slot);
                             }
                             _ => {
@@ -361,7 +361,8 @@ impl Walk<'_> {
                 op: BinOp::And,
                 lhs,
                 rhs,
-            } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => self.loaded(lhs),
+                ..
+            } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) => self.loaded(lhs),
             Expr::SignExtend { value, .. } => self.loaded(value),
             _ => None,
         }
@@ -408,7 +409,7 @@ impl Walk<'_> {
             Cond::Eq | Cond::Ne
                 if !operands
                     .iter()
-                    .any(|operand| matches!(operand, Expr::Const(0))) =>
+                    .any(|operand| matches!(operand, Expr::Const(0, _))) =>
             {
                 for operand in operands {
                     self.integer_use(operand);
@@ -454,7 +455,7 @@ impl Walk<'_> {
                 }
                 return;
             }
-            Expr::Bin { op, lhs, rhs } => match op {
+            Expr::Bin { op, lhs, rhs, .. } => match op {
                 BinOp::Add | BinOp::Sub => {
                     for operand in [lhs, rhs] {
                         if !address && let Some(slot) = self.loaded(operand) {
@@ -491,16 +492,18 @@ impl Walk<'_> {
                     op: BinOp::Add,
                     lhs,
                     rhs,
+                    ..
                 } => terms.extend([lhs.as_ref(), rhs.as_ref()]),
                 Expr::Bin {
                     op: BinOp::Sub,
                     lhs,
                     rhs,
-                } if matches!(rhs.as_ref(), Expr::Const(_)) => terms.push(lhs),
+                    ..
+                } if matches!(rhs.as_ref(), Expr::Const(..)) => terms.push(lhs),
                 Expr::Load { width: 8, .. } if let Some(slot) = self.loaded(term) => {
                     bases.push(slot);
                 }
-                Expr::Const(_)
+                Expr::Const(..)
                 | Expr::Bin {
                     op: BinOp::Mul | BinOp::Shl,
                     ..

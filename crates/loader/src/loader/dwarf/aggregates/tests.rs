@@ -461,3 +461,44 @@ fn structures_that_share_the_next_expand_to_a_limit() {
     assert_eq!(alignment("struct sb"), Some(4));
     assert_eq!(alignment("struct sn"), None);
 }
+
+/// `struct s { char a; int none[0]; int b; };`
+#[test]
+fn the_bytes_before_a_member_without_a_size_are_written_once() {
+    let abbreviations = [
+        1, 0x11, 1, 0, 0, 2, 0x24, 0, 0x03, 0x08, 0x0b, 0x0b, 0x3e, 0x0b, 0, 0, 3, 0x13, 1, 0x03,
+        0x08, 0x0b, 0x0b, 0, 0, 4, 0x0d, 0, 0x03, 0x08, 0x49, 0x13, 0x38, 0x0b, 0, 0, 5, 0x01, 1,
+        0x49, 0x13, 0, 0, 6, 0x21, 0, 0x37, 0x0b, 0, 0, 0,
+    ];
+    let header = 11;
+    let mut dies = vec![1];
+    let character = dies.len() + header;
+    dies.extend(b"\x02char\0\x01\x06");
+    let integer = dies.len() + header;
+    dies.extend(b"\x02int\0\x04\x05");
+    let array = dies.len() + header;
+    dies.push(5);
+    let element = reference(&mut dies);
+    dies.extend([6, 0, 0]);
+    dies.extend(b"\x03s\0\x08");
+    let mut types = vec![(element, integer)];
+    for (name, ty, at) in [("a", character, 0u8), ("none", array, 4), ("b", integer, 4)] {
+        dies.push(4);
+        dies.extend(name.as_bytes());
+        dies.push(0);
+        types.push((reference(&mut dies), ty));
+        dies.push(at);
+    }
+    dies.extend([0, 0]);
+    for (at, target) in types {
+        patch(&mut dies, at, target);
+    }
+    let image = super::super::testing::image(&information(&dies), &abbreviations);
+    let dwarf = super::super::load(&image);
+    let unit = super::Types::of_unit(super::super::units(&dwarf).next().unwrap());
+    let definitions = super::definitions(&dwarf, &unit, None);
+    assert_eq!(
+        definitions[0].members,
+        ["char a;", "uint8_t gap_0x1[0x3];", "int b;"]
+    );
+}

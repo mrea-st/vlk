@@ -242,7 +242,7 @@ fn register_constants(
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         if let StmtKind::Assign {
             dest,
-            value: Expr::Const(value),
+            value: Expr::Const(value, _),
             ..
         } = &stmt.kind
             && dest.index == register
@@ -439,7 +439,7 @@ impl Binary {
         let mut entry = None;
         let mut argument = |arg: &Expr| {
             let (value, values) = match arg {
-                Expr::Const(value) => (Some(*value), Some(vec![*value])),
+                Expr::Const(value, _) => (Some(*value), Some(vec![*value])),
                 Expr::Reg { index, width } => {
                     let entry = entry.get_or_insert_with(|| {
                         crate::ir::cfg::live_in(ir)

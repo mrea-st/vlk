@@ -33,7 +33,7 @@ fn data() -> Data {
 
 fn load(addr: u64, width: u8) -> Expr {
     Expr::Load {
-        addr: Box::new(Expr::Const(addr)),
+        addr: Box::new(Expr::number(addr)),
         width,
         signed: false,
     }
@@ -44,7 +44,7 @@ fn ret(value: Expr) -> Stmt {
 }
 
 fn store(addr: u64, value: u64, width: u8) -> Stmt {
-    Stmt::store(Expr::Const(addr), Expr::Const(value), width)
+    Stmt::store(Expr::number(addr), Expr::number(value), width)
 }
 
 fn returned(outcome: &Outcome) -> u64 {
@@ -99,7 +99,7 @@ fn a_store_to_read_only_data_traps() {
     for addr in [0x1000, 0x0ffd] {
         let ir = FunctionIr::single_block(
             ISA,
-            vec![store(0x3000, 1, 1), store(addr, 0, 4), ret(Expr::Const(0))],
+            vec![store(0x3000, 1, 1), store(addr, 0, 4), ret(Expr::number(0))],
         );
         let outcome = run_with_data(&ir, &setup(&[]), &data, &mut Unobserved);
         assert_eq!(
@@ -206,7 +206,7 @@ fn the_observer_sees_each_block_entered() {
     });
     ir.blocks.push(vlk_ir::ir::Block {
         start: 0x20,
-        stmts: vec![Stmt::ret(Expr::Const(1))],
+        stmts: vec![Stmt::ret(Expr::number(1))],
     });
     let mut blocks = Blocks(Vec::new());
     run_with_data(&ir, &setup(&[]), &data(), &mut blocks);
@@ -226,9 +226,9 @@ fn the_observer_sees_the_pages_touched() {
     let ir = FunctionIr::single_block(
         ISA,
         vec![
-            Stmt::store(Expr::Const(0x7ffe), Expr::Const(0), 4),
+            Stmt::store(Expr::number(0x7ffe), Expr::number(0), 4),
             Stmt::ret(Expr::Load {
-                addr: Box::new(Expr::Const(0x3_0010)),
+                addr: Box::new(Expr::number(0x3_0010)),
                 width: 1,
                 signed: false,
             }),

@@ -25,7 +25,7 @@ fn a_wrong_result_and_a_missing_store_are_reported() {
                     &format!("seven_{index}"),
                     Vec::new(),
                     CType::U64,
-                    vec![Stmt::ret(Expr::Const(7))],
+                    vec![Stmt::ret(Expr::number(7))],
                 ),
                 vec![Vec::new()],
             )
@@ -40,7 +40,7 @@ fn a_wrong_result_and_a_missing_store_are_reported() {
             candidates[0].code = right;
             candidates[0].ir.blocks[0]
                 .stmts
-                .insert(0, sc_store(REGION, Expr::Const(99)));
+                .insert(0, sc_store(REGION, Expr::number(99)));
             let wrong = check(&candidates, mode);
             assert_eq!(wrong.differing, 1);
             assert!(wrong.lines[0].contains("and memory"), "{:?}", wrong.lines);

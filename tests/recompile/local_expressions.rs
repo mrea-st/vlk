@@ -59,7 +59,7 @@ fn renderer_coalesces_copy_values() {
                         index: result,
                         width: 64,
                     },
-                    Expr::bin(BinOp::Add, Expr::reg(copy_last, 64), Expr::Const(0x101)),
+                    Expr::bin(BinOp::Add, Expr::reg(copy_last, 64), Expr::number(0x101)),
                 ),
                 Stmt::ret(Expr::reg(result, 64)),
             ],
@@ -97,15 +97,7 @@ fn adjacent_call_arguments_keep_output_dependencies() {
             },
         ],
         CType::U64,
-        vec![Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: Cond::Eq,
-                lhs: Expr::reg(6, 64),
-                rhs: Expr::Const(0),
-                target: 2,
-            },
-        }],
+        vec![Stmt::brif(Cond::Eq, Expr::reg(6, 64), Expr::number(0), 2)],
     );
     for start in [1, 2] {
         ir.blocks.push(Block {
@@ -116,7 +108,7 @@ fn adjacent_call_arguments_keep_output_dependencies() {
                         index: temporary,
                         width: 64,
                     },
-                    Expr::bin(BinOp::Xor, Expr::reg(7, 64), Expr::Const(start)),
+                    Expr::bin(BinOp::Xor, Expr::reg(7, 64), Expr::number(start)),
                 ),
                 call(
                     Convention::SysV,
@@ -202,11 +194,11 @@ fn adjacent_loads_fold_into_stores_without_crossing_memory_effects() {
                     },
                 )];
                 if intervening {
-                    stmts.push(Stmt::store(Expr::reg(6, 64), Expr::Const(7), stored));
+                    stmts.push(Stmt::store(Expr::reg(6, 64), Expr::number(7), stored));
                 }
                 stmts.extend([
                     Stmt::store(Expr::reg(6, 64), Expr::reg(VARIABLE_BASE, read), stored),
-                    Stmt::ret(Expr::Const(0)),
+                    Stmt::ret(Expr::number(0)),
                 ]);
                 let mut ir = synthetic_ir(
                     &format!(
@@ -280,15 +272,7 @@ fn adjacent_unsigned_values_fold_after_branch_variables_split() {
                 },
             ],
             CType::U64,
-            vec![Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: Cond::Eq,
-                    lhs: Expr::reg(2, 64),
-                    rhs: Expr::Const(0),
-                    target: 2,
-                },
-            }],
+            vec![Stmt::brif(Cond::Eq, Expr::reg(2, 64), Expr::number(0), 2)],
         );
         for start in [1, 2] {
             ir.blocks.push(Block {
@@ -302,7 +286,7 @@ fn adjacent_unsigned_values_fold_after_branch_variables_split() {
                         Expr::bin(
                             if shift { BinOp::Shr } else { BinOp::Xor },
                             Expr::reg(7, 64),
-                            Expr::Const(start),
+                            Expr::number(start),
                         ),
                     ),
                     Stmt::assign(
@@ -377,9 +361,9 @@ fn printed_volatile_integer_reads_keep_their_order() {
                         index: VARIABLE_BASE,
                         width: 64,
                     },
-                    Expr::bin(BinOp::Add, Expr::reg(6, 64), Expr::Const(1)),
+                    Expr::bin(BinOp::Add, Expr::reg(6, 64), Expr::number(1)),
                 ),
-                Stmt::store(Expr::reg(7, 64), Expr::Const(7), 8),
+                Stmt::store(Expr::reg(7, 64), Expr::number(7), 8),
                 Stmt::ret(Expr::reg(VARIABLE_BASE, 64)),
             ],
         ),
@@ -456,12 +440,12 @@ fn printed_masked_float_expressions_keep_their_assignment_conversion() {
                         BinOp::And,
                         Expr::Apply {
                             op: Operation::FloatAdd(Precision::Single),
-                            args: vec![Expr::Const(0x3f80_0000), Expr::reg(6, 64)],
+                            args: vec![Expr::number(0x3f80_0000), Expr::reg(6, 64)],
                         },
-                        Expr::Const(0xffff_ffff),
+                        Expr::number(0xffff_ffff),
                     ),
                 ),
-                Stmt::store(Expr::reg(7, 64), Expr::Const(7), 8),
+                Stmt::store(Expr::reg(7, 64), Expr::number(7), 8),
                 Stmt::ret(Expr::reg(VARIABLE_BASE, 64)),
             ],
         ),
@@ -509,9 +493,9 @@ fn printed_division_stays_before_memory_effects() {
                         index: VARIABLE_BASE,
                         width: 64,
                     },
-                    Expr::bin(BinOp::DivU, Expr::Const(100), Expr::reg(6, 64)),
+                    Expr::bin(BinOp::DivU, Expr::number(100), Expr::reg(6, 64)),
                 ),
-                Stmt::store(Expr::reg(7, 64), Expr::Const(7), 8),
+                Stmt::store(Expr::reg(7, 64), Expr::number(7), 8),
                 Stmt::ret(Expr::reg(VARIABLE_BASE, 64)),
             ],
         ),
@@ -564,7 +548,7 @@ fn printed_single_use_sign_extensions_keep_width_and_sign() {
                     value: Box::new(Expr::reg(7, 32)),
                     width: 4,
                 },
-                Expr::Const(24),
+                Expr::number(24),
             );
             let original = synthetic_ir(
                 &format!("signed_temporary_{width}_{op:?}"),
@@ -585,7 +569,7 @@ fn printed_single_use_sign_extensions_keep_width_and_sign() {
                     Stmt::ret(Expr::bin(
                         op,
                         Expr::reg(VARIABLE_BASE, width),
-                        Expr::Const(3),
+                        Expr::number(3),
                     )),
                 ],
             );
@@ -631,13 +615,13 @@ fn printed_immutable_integer_arguments_use_their_original_objects() {
                 panic!("an integer argument is passed directly");
             };
             pieces[0].bytes = u64::from(bytes);
-            let mask = Expr::Const(byte_mask(bytes));
+            let mask = Expr::number(byte_mask(bytes));
             ir.blocks[0].stmts = vec![Stmt::ret(Expr::bin(
                 BinOp::Xor,
                 Expr::bin(
                     BinOp::Shl,
                     Expr::bin(BinOp::And, Expr::reg(7, 64), mask.clone()),
-                    Expr::Const(17),
+                    Expr::number(17),
                 ),
                 Expr::bin(BinOp::And, Expr::reg(6, 64), mask),
             ))];
@@ -682,12 +666,12 @@ fn printed_widening_keeps_a_local_when_folding_adds_a_cast() {
                         index: VARIABLE_BASE,
                         width: 64,
                     },
-                    Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::Const(0xff)),
+                    Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::number(0xff)),
                 ),
                 Stmt::ret(Expr::bin(
                     BinOp::Shl,
                     Expr::reg(VARIABLE_BASE, 64),
-                    Expr::Const(40),
+                    Expr::number(40),
                 )),
             ],
         ),
@@ -743,7 +727,7 @@ fn printed_masked_load_returns_do_not_need_integer_temporaries() {
                         Stmt::ret(Expr::bin(
                             BinOp::And,
                             Expr::reg(VARIABLE_BASE, 64),
-                            Expr::Const(mask),
+                            Expr::number(mask),
                         )),
                     ],
                 );
@@ -798,18 +782,10 @@ fn parameter_copies_of_another_sign_fold_only_without_extra_conversions() {
                         index: 7,
                         width: 32,
                     },
-                    Expr::Const(5),
+                    Expr::number(5),
                 ));
             }
-            stmts.push(Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: Cond::Eq,
-                    lhs: Expr::reg(6, 64),
-                    rhs: Expr::Const(0),
-                    target: 2,
-                },
-            });
+            stmts.push(Stmt::brif(Cond::Eq, Expr::reg(6, 64), Expr::number(0), 2));
             let mut ir = synthetic_ir(
                 &format!("parameter_sign_{wide}_{overwritten}"),
                 vec![
@@ -838,7 +814,7 @@ fn parameter_copies_of_another_sign_fold_only_without_extra_conversions() {
             });
             ir.blocks.push(Block {
                 start: 2,
-                stmts: vec![Stmt::ret(Expr::Const(3))],
+                stmts: vec![Stmt::ret(Expr::number(3))],
             });
             let candidate = printed_candidate(
                 ir,

@@ -35,18 +35,14 @@ pub(super) fn lift(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
             OpKind::Memory => load_at(memory_address(ins)?, (bits / 8) as u8),
             _ => return None,
         };
-        Some(Expr::bin(BinOp::And, value, Expr::constant(width)))
+        Some(Expr::bin(BinOp::And, value, Expr::number(width)))
     };
     let write_mask = |lifter: &mut Lifter, value: Expr| -> Option<()> {
         let slot = mask_slot(ins.op0_register())?;
-        lifter.assign(
-            slot,
-            64,
-            Expr::bin(BinOp::And, value, Expr::constant(width)),
-        );
+        lifter.assign(slot, 64, Expr::bin(BinOp::And, value, Expr::number(width)));
         Some(())
     };
-    let not = |value: Expr| Expr::bin(BinOp::Xor, value, Expr::constant(width));
+    let not = |value: Expr| Expr::bin(BinOp::Xor, value, Expr::number(width));
     match ins.mnemonic() {
         Kmovb | Kmovw | Kmovd | Kmovq => {
             let value = read(1)?;
@@ -73,14 +69,14 @@ pub(super) fn lift(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
             let value = read(1)?;
             let count = u32::from(ins.immediate8());
             let shifted = if count >= bits {
-                Expr::constant(0)
+                Expr::number(0)
             } else {
                 let op = if matches!(ins.mnemonic(), Kshiftlb | Kshiftlw | Kshiftld | Kshiftlq) {
                     BinOp::Shl
                 } else {
                     BinOp::Shr
                 };
-                Expr::bin(op, value, Expr::constant(u64::from(count)))
+                Expr::bin(op, value, Expr::number(u64::from(count)))
             };
             write_mask(lifter, shifted)
         }
@@ -91,21 +87,17 @@ pub(super) fn lift(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
                 if matches!(ins.mnemonic(), Kortestb | Kortestw | Kortestd | Kortestq) {
                     let either = Expr::bin(BinOp::Or, a, b);
                     (
-                        Expr::truth(Cond::Eq, either.clone(), Expr::constant(0)),
-                        Expr::truth(Cond::Eq, either, Expr::constant(width)),
+                        Expr::truth(Cond::Eq, either.clone(), Expr::number(0)),
+                        Expr::truth(Cond::Eq, either, Expr::number(width)),
                     )
                 } else {
                     (
                         Expr::truth(
                             Cond::Eq,
                             Expr::bin(BinOp::And, a.clone(), b.clone()),
-                            Expr::constant(0),
+                            Expr::number(0),
                         ),
-                        Expr::truth(
-                            Cond::Eq,
-                            Expr::bin(BinOp::And, not(a), b),
-                            Expr::constant(0),
-                        ),
+                        Expr::truth(Cond::Eq, Expr::bin(BinOp::And, not(a), b), Expr::number(0)),
                     )
                 };
             // Zero in bit 6 and carry in bit 0, as `sahf` reads them;
@@ -113,9 +105,9 @@ pub(super) fn lift(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
             let byte = Expr::bin(
                 BinOp::Or,
                 carry,
-                Expr::bin(BinOp::Shl, zero, Expr::constant(6)),
+                Expr::bin(BinOp::Shl, zero, Expr::number(6)),
             );
-            lifter.set_flags(Flags::stored(byte, Some(Expr::constant(0))));
+            lifter.set_flags(Flags::stored(byte, Some(Expr::number(0))));
             Some(())
         }
         _ => {

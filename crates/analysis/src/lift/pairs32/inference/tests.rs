@@ -102,13 +102,13 @@ fn evidence() -> Evidence {
         numbers: FxHashMap::default(),
         carried: FxHashSet::default(),
         products: FxHashSet::default(),
-        bitwise: Vec::new(),
+        bitwise: FxHashMap::default(),
         floats: None,
     }
 }
 
 fn word(expr: Expr) -> Expr {
-    Expr::bin(BinOp::And, expr, Expr::constant(0xffff_ffff))
+    Expr::bin(BinOp::And, expr, Expr::number(0xffff_ffff))
 }
 
 fn load(address: Expr) -> Expr {
@@ -144,7 +144,7 @@ fn the_high_word_of_a_widening_product_belongs_to_its_low_word() {
         &word(Expr::bin(
             BinOp::Shr,
             Expr::reg(temporary, 64),
-            Expr::constant(32),
+            Expr::number(32),
         )),
         &state,
     );
@@ -155,7 +155,7 @@ fn the_high_word_of_a_widening_product_belongs_to_its_low_word() {
     assert_ne!(other.low_of, low.low_of);
     // A shift by anything else takes no word of it.
     let shifted = evidence.eval(
-        &Expr::bin(BinOp::Shr, Expr::reg(temporary, 64), Expr::constant(31)),
+        &Expr::bin(BinOp::Shr, Expr::reg(temporary, 64), Expr::number(31)),
         &state,
     );
     assert_eq!(shifted.high_of, None);
@@ -166,11 +166,7 @@ fn words_loaded_four_bytes_apart_through_one_value_are_placed_by_it() {
     let mut evidence = evidence();
     let state = arguments();
     let at = |evidence: &mut Evidence, base: u16, offset: u64| {
-        let address = Expr::bin(
-            BinOp::Add,
-            word(Expr::reg(base, 64)),
-            Expr::constant(offset),
-        );
+        let address = Expr::bin(BinOp::Add, word(Expr::reg(base, 64)), Expr::number(offset));
         evidence.eval(&load(word(address)), &state).place
     };
     let low = evidence.eval(&load(word(Expr::reg(0, 64))), &state).place;
@@ -186,7 +182,7 @@ fn words_loaded_four_bytes_apart_through_one_value_are_placed_by_it() {
     // The argument word the address is made of is used for the word loaded.
     assert_eq!(evidence.used & 1, 1);
     // Anything else computed from it was not loaded there.
-    let sum = Expr::bin(BinOp::Add, load(Expr::reg(0, 64)), Expr::constant(1));
+    let sum = Expr::bin(BinOp::Add, load(Expr::reg(0, 64)), Expr::number(1));
     assert_eq!(evidence.eval(&sum, &state).place, None);
 }
 
@@ -219,7 +215,7 @@ fn two_words_of_one_load_are_the_words_after_one_another() {
         word(load(word(Expr::bin(
             BinOp::Add,
             base(),
-            Expr::constant(offset),
+            Expr::number(offset),
         ))))
     };
     assert!(loaded_pair(&load(base()), &at(4), false));
@@ -232,7 +228,7 @@ fn two_words_of_one_load_are_the_words_after_one_another() {
     let elsewhere = word(load(Expr::bin(
         BinOp::Add,
         word(Expr::reg(2, 64)),
-        Expr::constant(4),
+        Expr::number(4),
     )));
     assert!(!loaded_pair(&load(base()), &elsewhere, false));
     // A narrower load is no word of a pair.
@@ -256,10 +252,10 @@ fn words_loaded_at_an_index_lie_beside_each_other() {
         word(Expr::bin(
             BinOp::Add,
             register(4),
-            Expr::bin(BinOp::Shl, register(index), Expr::constant(shift)),
+            Expr::bin(BinOp::Shl, register(index), Expr::number(shift)),
         ))
     };
-    let after = |address: Expr| load(word(Expr::bin(BinOp::Add, address, Expr::constant(4))));
+    let after = |address: Expr| load(word(Expr::bin(BinOp::Add, address, Expr::number(4))));
     let low = evidence.eval(&load(at(5, 3)), &state);
     let high = evidence.eval(&after(at(5, 3)), &state);
     let (first, second) = (low.place.unwrap(), high.place.unwrap());
@@ -280,7 +276,7 @@ fn a_carry_computed_from_the_operands_belongs_to_their_sum() {
     let (a, b) = (word(Expr::reg(4, 64)), word(Expr::reg(6, 64)));
     evidence.hold(&a, &mut state);
     evidence.hold(&b, &mut state);
-    let ones = Expr::constant(0xffff_ffff);
+    let ones = Expr::number(0xffff_ffff);
     let complement = |value: &Expr| Expr::bin(BinOp::Xor, value.clone(), ones.clone());
     let carried = |cond, lhs: &Expr, rhs: &Expr| {
         Sum::carried_by(&Expr::truth(cond, lhs.clone(), rhs.clone()), &state)
@@ -293,7 +289,7 @@ fn a_carry_computed_from_the_operands_belongs_to_their_sum() {
     let difference = carried(Cond::Cs, &b, &a).unwrap();
     assert!(difference.is(&of(BinOp::Sub, &b, &a)));
     assert!(!difference.is(&of(BinOp::Sub, &a, &b)));
-    let zero = Expr::Const(0);
+    let zero = Expr::number(0);
     let negation = carried(Cond::Cs, &zero, &a).unwrap();
     assert!(negation.is(&of(BinOp::Sub, &zero, &a)));
     // A comparison that tells no carry, or of something else than registers.
@@ -313,7 +309,7 @@ fn values(evidence: &mut Evidence, state: &mut State, statements: &[(u16, Expr)]
 #[test]
 fn a_carry_belongs_to_a_sum_whose_word_was_overwritten() {
     let register = |index| word(Expr::reg(index, 64));
-    let ones = || Expr::constant(0xffff_ffff);
+    let ones = || Expr::number(0xffff_ffff);
     let hi = |lhs, rhs| Expr::truth(Cond::Hi, lhs, Expr::bin(BinOp::Xor, rhs, ones()));
     // The word saved before the sum replaces it.
     let copied = [
@@ -374,7 +370,7 @@ fn a_bitwise_operation_on_the_words_of_two_values_makes_one() {
         );
         evidence.halves(&result[0], &result[1])
     };
-    let mask = |value| Expr::constant(value);
+    let mask = |value| Expr::number(value);
     assert!(both(BinOp::Xor, (10, register(12)), (11, register(13))));
     assert!(both(BinOp::Xor, (10, register(12)), (13, register(11))));
     assert!(both(BinOp::And, (10, mask(0xff)), (11, mask(0xf))));
@@ -401,7 +397,7 @@ fn a_carry_from_the_operands_joins_words_once_their_sum_is_computed() {
         let carry = Expr::truth(
             Cond::Hi,
             register(4),
-            Expr::bin(BinOp::Xor, register(6), Expr::constant(0xffff_ffff)),
+            Expr::bin(BinOp::Xor, register(6), Expr::number(0xffff_ffff)),
         );
         let carried = evidence.assigned(100, &carry, &mut state);
         assert!(carried.carry_of.is_some());
@@ -429,4 +425,65 @@ fn a_carry_from_the_operands_joins_words_once_their_sum_is_computed() {
     let mut compared = powerpc();
     words(&mut compared, false);
     assert_eq!(compared.carry_pairs, 0);
+}
+
+#[test]
+fn a_store_through_an_unknown_address_leaves_no_stack_word_known() {
+    for width in [1, 2, 4, 8] {
+        let mut evidence = evidence();
+        let mut state = arguments();
+        state.registers.insert(
+            4,
+            Value {
+                frame: Some(0),
+                known: true,
+                ..Value::default()
+            },
+        );
+        let program = vlk_program::program::Program::new(vlk_loader::loader::Image::from_code(
+            Isa::I386,
+            0,
+            vec![0xc3],
+        ));
+        let mut store = |addr: Expr, value: Expr, width: u8| {
+            let stmt = Stmt::store(addr, value, width);
+            evidence.step(&program, &stmt, &mut state, &mut Observed::default(), 0)
+        };
+        let slot = || Expr::bin(BinOp::Sub, Expr::reg(4, 64), Expr::number(8));
+        store(slot(), Expr::reg(0, 64), 4).expect("follows");
+        store(Expr::reg(1, 64), Expr::number(0), width).expect("follows");
+        assert_eq!(evidence.eval(&load(slot()), &state).word, None, "{width}");
+    }
+}
+
+#[test]
+fn the_halves_of_one_value_on_each_path_are_those_of_the_value_they_meet_as() {
+    let evidence = evidence();
+    let halves = |id| {
+        let mut state = State::default();
+        let low = Value {
+            low_of: Some(id),
+            ..Value::default()
+        };
+        let high = Value {
+            high_of: Some(id),
+            ..Value::default()
+        };
+        state.registers.insert(0, low);
+        state.registers.insert(2, high);
+        state
+    };
+    let met = evidence.meet(3, &halves(1), &halves(2));
+    assert!(met.registers[&0].low_of.is_some());
+    assert_eq!(met.registers[&0].low_of, met.registers[&2].high_of);
+    // What arrives first and what the loop computes: the first two argument words.
+    let met = evidence.meet(3, &arguments(), &halves(2));
+    assert_eq!(met.registers[&0].low_of, met.registers[&2].high_of);
+    assert!(met.registers[&0].low_of.is_some());
+    // The low word of one value and the high word of another.
+    let mut crossed = halves(1);
+    crossed.registers.insert(2, Value::default());
+    let met = evidence.meet(3, &crossed, &halves(2));
+    assert_eq!(met.registers[&0].low_of, None);
+    assert_eq!(evidence.meet(3, &met, &met), met);
 }

@@ -61,7 +61,7 @@ fn function(size: u64, returned: Expr) -> FunctionIr {
 fn an_entry_capture_copies_only_the_bytes_of_its_object() {
     let mut ir = function(
         1,
-        Expr::bin(vlk_ir::ir::BinOp::And, Expr::reg(7, 64), Expr::Const(0xff)),
+        Expr::bin(vlk_ir::ir::BinOp::And, Expr::reg(7, 64), Expr::number(0xff)),
     );
     let plan = prepare(&mut ir, &Symbols::default()).unwrap();
     assert_eq!(ir.params[0].ty, CType::U64);
@@ -112,7 +112,7 @@ fn a_partial_float_register_read_reinterprets_only_the_read_bits() {
             Expr::bin(
                 vlk_ir::ir::BinOp::And,
                 Expr::reg(first, 64),
-                Expr::Const(0xffff_ffff),
+                Expr::number(0xffff_ffff),
             )
         } else {
             Expr::reg(first, 32)
@@ -127,7 +127,7 @@ fn a_partial_float_register_read_reinterprets_only_the_read_bits() {
                 },
                 Expr::Apply {
                     op: Operation::FloatAdd(Precision::Double),
-                    args: vec![Expr::Const(pattern), Expr::Const(0)],
+                    args: vec![Expr::number(pattern), Expr::number(0)],
                 },
             ),
         );
@@ -141,7 +141,7 @@ fn a_partial_float_register_read_reinterprets_only_the_read_bits() {
                     },
                     Expr::Apply {
                         op: Operation::FloatAdd(Precision::Double),
-                        args: vec![read, Expr::Const(0)],
+                        args: vec![read, Expr::number(0)],
                     },
                 ),
             );
@@ -286,7 +286,7 @@ fn two_word_results_keep_both_words_in_a_valid_c_type() {
             8,
             Expr::Apply {
                 op: Operation::Results,
-                args: vec![Expr::Const(1), Expr::Const(2)],
+                args: vec![Expr::number(1), Expr::number(2)],
             },
         );
         let signature = ir.declared_signature.as_mut().unwrap();
@@ -328,7 +328,7 @@ fn two_word_results_keep_both_words_in_a_valid_c_type() {
 fn halves(big_endian: bool, op: vlk_ir::ir::BinOp) -> FunctionIr {
     let mut ir = FunctionIr::single_block(
         Isa::Arm32,
-        vec![Stmt::ret(Expr::bin(op, Expr::reg(0, 32), Expr::Const(16)))],
+        vec![Stmt::ret(Expr::bin(op, Expr::reg(0, 32), Expr::number(16)))],
     );
     ir.big_endian = big_endian;
     ir.params = vec![Param {

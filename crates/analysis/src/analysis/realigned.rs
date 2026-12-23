@@ -49,8 +49,9 @@ fn rounding(stmt: &Stmt, sp: u16) -> Option<u32> {
         op: BinOp::And,
         lhs,
         rhs,
+        ..
     } = value
-        && let Expr::Const(mask) = rhs.as_ref()
+        && let Expr::Const(mask, _) = rhs.as_ref()
     {
         let multiple = (*mask as u32).wrapping_neg();
         if dest.index == sp && multiple > 1 && multiple.is_power_of_two() {
@@ -182,11 +183,11 @@ impl Follow {
         let value = |expr: &Expr| self.value(expr, registers);
         Some(match expr {
             Expr::Reg { index, .. } => registers.get(index).copied().unwrap_or(Held::Other),
-            Expr::Const(_) => Held::Other,
+            Expr::Const(..) => Held::Other,
             Expr::Load { addr, .. } => self.saved.at(value(addr)?),
-            Expr::Bin { op, lhs, rhs } => {
+            Expr::Bin { op, lhs, rhs, .. } => {
                 let constant = match rhs.as_ref() {
-                    Expr::Const(constant) => Some(i64::from(*constant as u32 as i32)),
+                    Expr::Const(constant, _) => Some(i64::from(*constant as u32 as i32)),
                     _ => None,
                 };
                 match (op, value(lhs)?, value(rhs)?) {

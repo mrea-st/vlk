@@ -65,12 +65,13 @@ pub fn value_bits(ir: &FunctionIr) -> FxHashMap<u16, u32> {
 /// moved by an offset.
 pub(super) fn address(expr: &Expr, addresses: &std::collections::BTreeSet<u64>) -> bool {
     match expr {
-        Expr::Const(value) => addresses.contains(value),
+        Expr::Const(value, _) => addresses.contains(value),
         Expr::Select { then, els, .. } => address(then, addresses) || address(els, addresses),
         Expr::Bin {
             op: BinOp::Add | BinOp::Sub,
             lhs,
             rhs,
+            ..
         } => address(lhs, addresses) || address(rhs, addresses),
         _ => false,
     }
@@ -91,7 +92,7 @@ pub fn value_width_in(expr: &Expr, known: &FxHashMap<u16, u32>) -> u32 {
         Expr::Reg { index, width } => {
             u32::from(*width).min(known.get(index).copied().unwrap_or(64))
         }
-        Expr::Const(value) => 64 - value.leading_zeros(),
+        Expr::Const(value, _) => 64 - value.leading_zeros(),
         Expr::Load { width, signed, .. } => {
             if *signed {
                 64
@@ -107,27 +108,30 @@ pub fn value_width_in(expr: &Expr, known: &FxHashMap<u16, u32>) -> u32 {
                 64
             }
         }
-        Expr::Bin { op, lhs, rhs } => match op {
+        Expr::Bin {
+            op,
+            width,
+            lhs,
+            rhs,
+        } => match op {
             BinOp::And => bits(lhs).min(bits(rhs)),
             BinOp::Or | BinOp::Xor => bits(lhs).max(bits(rhs)),
             BinOp::Add => (bits(lhs).max(bits(rhs)) + 1).min(64),
             BinOp::Mul => (bits(lhs) + bits(rhs)).min(64),
             BinOp::Shl => match rhs.as_ref() {
-                Expr::Const(amount) => (bits(lhs) + (amount & 63) as u32).min(64),
+                Expr::Const(amount, _) => (bits(lhs) + (amount & 63) as u32).min(64),
                 _ => 64,
             },
             BinOp::Shr => match rhs.as_ref() {
-                Expr::Const(amount) => bits(lhs).saturating_sub((amount & 63) as u32),
+                Expr::Const(amount, _) => bits(lhs).saturating_sub((amount & 63) as u32),
                 _ => bits(lhs),
             },
             BinOp::DivU => bits(lhs),
             BinOp::ModU => bits(lhs).min(bits(rhs)),
-            // The IR keeps the signed result to the operands' width.
-            BinOp::Sar | BinOp::DivS | BinOp::ModS => {
-                vlk_ir::ir::semantics::operand_width(lhs, rhs)
-            }
+            BinOp::Sar | BinOp::DivS | BinOp::ModS => 64,
             BinOp::Sub | BinOp::MulHigh | BinOp::MulHighS => 64,
-        },
+        }
+        .min(u32::from(*width)),
         Expr::Select { then, els, .. } => bits(then).max(bits(els)),
         Expr::Apply { op, .. } => match op {
             Operation::CountLeadingZeros(_)

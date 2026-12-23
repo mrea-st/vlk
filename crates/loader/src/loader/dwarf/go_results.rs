@@ -20,7 +20,8 @@ pub fn result_registers(image: &Image, addr: u64) -> Option<usize> {
         return None;
     }
     image
-        .go_results
+        .go_facts
+        .results
         .get_or_init(|| read(image))
         .get(&addr)
         .copied()
@@ -40,13 +41,7 @@ fn read(image: &Image) -> FxHashMap<u64, usize> {
         _ => return found,
     };
     let dwarf = super::load(image);
-    let mut units = Vec::new();
-    let mut headers = dwarf.units();
-    while let Ok(Some(header)) = headers.next() {
-        if let Ok(unit) = dwarf.unit(header) {
-            units.push(Types::of_unit(unit));
-        }
-    }
+    let units: Vec<_> = super::units(&dwarf).map(Types::of_unit).collect();
     for (index, unit) in units.iter().enumerate() {
         let mut entries = unit.entries();
         let Ok(Some(root)) = entries.next_dfs() else {

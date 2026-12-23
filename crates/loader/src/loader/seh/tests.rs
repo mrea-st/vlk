@@ -28,7 +28,7 @@ fn bad_scope_rows_and_counts_preserve_later_tables() {
     ] {
         let mut image = fixture();
         write_word(&mut image, table + offset, value);
-        let handlers = read(&image, &unwind::frames(&image));
+        let handlers = read(&image, &unwind::frames(&image), &mut Rows::of(&image));
         assert!(
             handlers
                 .iter()
@@ -56,7 +56,7 @@ fn malformed_cpp_tables_are_bounded() {
         let mut image = crate::loader::load_file(&path).unwrap();
         let function_info_address = image.exception_handlers[0].data;
         write_word(&mut image, function_info_address + offset, u32::MAX);
-        let handlers = read(&image, &unwind::frames(&image));
+        let handlers = read(&image, &unwind::frames(&image), &mut Rows::of(&image));
         assert!(!handlers.is_empty());
         assert!(handlers.iter().all(|h| h.catches.is_empty()));
     }
@@ -90,7 +90,7 @@ fn cpp_tables_are_known_by_their_number_and_version_2_unwind_data_is_read() {
             image.bytes[offset] += 1;
         }
     }
-    let found: Vec<_> = read(&image, &unwind::frames(&image))
+    let found: Vec<_> = read(&image, &unwind::frames(&image), &mut Rows::of(&image))
         .into_iter()
         .map(|handler| (handler.function, handler.catches))
         .collect();
@@ -109,11 +109,50 @@ fn frames_that_share_a_table_give_a_limited_number_of_regions() {
         .map(|frame| (frame.start, frame.size))
         .collect();
     let handler = &image.exception_handlers[0];
-    let mut left = 1000;
+    let mut left = Rows::new(1000);
     let regions =
-        |left: &mut usize| cpp_regions(&image, base, handler.data, handler.function, &frames, left);
+        |left: &mut Rows| cpp_regions(&image, base, handler.data, handler.function, &frames, left);
     assert_eq!(regions(&mut left).len(), handler.regions.len());
     let total: usize = (0..1000).map(|_| regions(&mut left).len()).sum();
     assert!(total <= 1000);
     assert!(regions(&mut left).is_empty());
+    assert!(left.exceeded);
+}
+
+#[test]
+fn the_table_of_an_unknown_personality_is_not_read() {
+    let mut image = fixture();
+    let table = image.exception_handlers[0].data;
+    let address = image.exception_handlers[0].address;
+    image.functions.get_mut(&address).unwrap().name = Some("unknown_personality".to_owned());
+    let handlers = read(&image, &unwind::frames(&image), &mut Rows::of(&image));
+    assert!(handlers.iter().all(|h| h.scopes.is_empty()));
+    write_word(&mut image, table, u32::MAX);
+    let with_bad_count = read(&image, &unwind::frames(&image), &mut Rows::of(&image));
+    assert_eq!(with_bad_count.len(), handlers.len());
+}
+
+#[test]
+fn only_one_is_a_constant_filter() {
+    for value in [0, 1, u32::MAX] {
+        let mut image = fixture();
+        let table = image.exception_handlers[0].data;
+        write_word(&mut image, table + 12, value);
+        let frames = unwind::frames(&image);
+        let handlers = read(&image, &frames, &mut Rows::of(&image));
+        let filters: Vec<u32> = handlers[0].scopes.iter().map(|s| s.filter).collect();
+        assert_eq!(filters, if value == 1 { vec![1] } else { Vec::new() });
+        image.exception_handlers = handlers;
+        let filter_name = "seh_except__except_filter_0";
+        image
+            .functions
+            .retain(|_, f| f.name.as_deref() != Some(filter_name));
+        discover(&mut image, &frames);
+        assert!(
+            !image
+                .functions
+                .values()
+                .any(|f| f.name.as_deref() == Some(filter_name))
+        );
+    }
 }

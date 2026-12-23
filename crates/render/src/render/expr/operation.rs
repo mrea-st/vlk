@@ -13,6 +13,7 @@ pub(super) fn unmasked_float(expr: &Expr, precision: Precision) -> Option<&Expr>
         op: BinOp::And,
         lhs,
         rhs,
+        ..
     } = expr
     else {
         return None;
@@ -22,7 +23,7 @@ pub(super) fn unmasked_float(expr: &Expr, precision: Precision) -> Option<&Expr>
     };
     let kept = vlk_ir::ir::semantics::mask(u32::from(precision.bits()));
     (op.result_precision() == Some(precision)
-        && matches!(rhs.as_ref(), Expr::Const(mask) if mask & kept == kept))
+        && matches!(rhs.as_ref(), Expr::Const(mask, _) if mask & kept == kept))
     .then_some(lhs.as_ref())
 }
 
@@ -48,7 +49,7 @@ pub(crate) fn float(expr: &Expr, precision: Precision, ctx: &Ctx<'_>) -> Printed
         };
     }
     match expr {
-        Expr::Const(bits) => {
+        Expr::Const(bits, _) => {
             let number = match precision {
                 Precision::Double => f64::from_bits(*bits),
                 Precision::Single => f64::from(f32::from_bits(*bits as u32)),
@@ -87,9 +88,10 @@ pub(crate) fn float(expr: &Expr, precision: Precision, ctx: &Ctx<'_>) -> Printed
             op: BinOp::And,
             lhs,
             rhs,
+            ..
         } if precision == Precision::Single
             && matches!(lhs.as_ref(), Expr::Reg { .. })
-            && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) =>
+            && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) =>
         {
             float(lhs, precision, ctx)
         }
@@ -98,8 +100,9 @@ pub(crate) fn float(expr: &Expr, precision: Precision, ctx: &Ctx<'_>) -> Printed
             op: BinOp::Or,
             lhs,
             rhs,
+            ..
         } if precision == Precision::Single
-            && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff_0000_0000)) =>
+            && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff_0000_0000, _)) =>
         {
             float(lhs, precision, ctx)
         }
@@ -109,10 +112,12 @@ pub(crate) fn float(expr: &Expr, precision: Precision, ctx: &Ctx<'_>) -> Printed
         }
         Expr::Select {
             cond,
+            width,
             lhs,
             rhs,
             then,
             els,
+            ..
         } if [then, els]
             .into_iter()
             .any(|arm| is_float(arm, precision, ctx)) =>
@@ -120,7 +125,7 @@ pub(crate) fn float(expr: &Expr, precision: Precision, ctx: &Ctx<'_>) -> Printed
             value(
                 format!(
                     "({} ? {} : {})",
-                    super::condition(*cond, lhs, rhs, ctx),
+                    super::condition(*cond, *width, lhs, rhs, ctx),
                     float_operand(then, precision, ctx, 1, false),
                     float_operand(els, precision, ctx, 1, true)
                 ),
@@ -286,7 +291,7 @@ pub(super) fn operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> Printed 
             // Keep one double operand so C performs the operation in double.
             for index in 0..2 {
                 let other = &args[1 - index];
-                if (matches!(other, Expr::Const(_)) || is_float(other, precision, ctx))
+                if (matches!(other, Expr::Const(..)) || is_float(other, precision, ctx))
                     && let Some(value) = implicit_conversion(&args[index], precision, ctx)
                 {
                     operands[index] = value.within(strength, index == 1).text;
@@ -331,7 +336,7 @@ pub(super) fn operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> Printed 
             let operand = float_operand(&args[0], p, ctx, 12, false);
             // Two signs in a row would be a decrement.
             let text = match unmasked_float(&args[0], p).unwrap_or(&args[0]) {
-                Expr::Const(_)
+                Expr::Const(..)
                 | Expr::Apply {
                     op: Operation::FloatNegate(_),
                     ..
@@ -524,7 +529,7 @@ fn wide_division(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> Printed {
         format!("({dividend})")
     };
     let divisor = match &args[2] {
-        Expr::Const(value) if signed => signed_constant(*value, bits),
+        Expr::Const(value, _) if signed => signed_constant(*value, bits),
         divisor => part(divisor, signed),
     };
     // The IR holds a narrower result with zeros above it, where C extends a
@@ -576,10 +581,11 @@ pub(super) fn whole_load(expr: &Expr) -> Option<(&Expr, u8)> {
             op: BinOp::And,
             lhs,
             rhs,
+            ..
         } => {
             let (addr, width) = whole_load(lhs)?;
             let kept = vlk_ir::ir::semantics::mask(u32::from(width) * 8);
-            matches!(rhs.as_ref(), Expr::Const(mask) if mask & kept == kept)
+            matches!(rhs.as_ref(), Expr::Const(mask, _) if mask & kept == kept)
                 .then_some((addr, width))
         }
         _ => None,

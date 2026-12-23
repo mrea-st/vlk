@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn printed_members_preserve_declared_types_and_access_widths() {
-    let address = |offset| Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(offset));
+    let address = |offset| Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(offset));
     let load = |offset, width, signed| Expr::Load {
         addr: Box::new(address(offset)),
         width,
@@ -19,8 +19,8 @@ fn printed_members_preserve_declared_types_and_access_widths() {
         case(
             name,
             vec![
-                store(8, 8, Expr::Const(0x0123_4567_89ab_cdef)),
-                store(offset, width, Expr::Const(0xbeef)),
+                store(8, 8, Expr::number(0x0123_4567_89ab_cdef)),
+                store(offset, width, Expr::number(0xbeef)),
             ],
             load(8, 8, false),
         );
@@ -32,23 +32,23 @@ fn printed_members_preserve_declared_types_and_access_widths() {
     ] {
         case(
             name,
-            vec![store(offset, 4, Expr::Const(0x8123_4567))],
+            vec![store(offset, 4, Expr::number(0x8123_4567))],
             load(offset, 4, signed),
         );
     }
     case(
         "pointer_integer_bits",
-        vec![store(24, 8, Expr::Const(REGION + 0x4000))],
-        Expr::bin(BinOp::Xor, load(24, 8, false), Expr::Const(0x55)),
+        vec![store(24, 8, Expr::number(REGION + 0x4000))],
+        Expr::bin(BinOp::Xor, load(24, 8, false), Expr::number(0x55)),
     );
     case(
         "pointer_byte_arithmetic",
-        vec![store(24, 8, Expr::Const(REGION + 0x4000))],
-        Expr::bin(BinOp::Add, load(24, 8, false), Expr::Const(1)),
+        vec![store(24, 8, Expr::number(REGION + 0x4000))],
+        Expr::bin(BinOp::Add, load(24, 8, false), Expr::number(1)),
     );
     for (name, value) in [
-        ("pointer_integer_store", Expr::Const(0x8123_4567)),
-        ("pointer_null_store", Expr::Const(0)),
+        ("pointer_integer_store", Expr::number(0x8123_4567)),
+        ("pointer_null_store", Expr::number(0)),
         ("pointer_value_store", Expr::reg(6, 64)),
     ] {
         case(name, vec![store(24, 8, value)], load(24, 8, false));
@@ -56,19 +56,19 @@ fn printed_members_preserve_declared_types_and_access_widths() {
     case(
         "pointer_partial_store",
         vec![
-            store(24, 8, Expr::Const(REGION + 0x4000)),
-            store(25, 1, Expr::Const(0x80)),
+            store(24, 8, Expr::number(REGION + 0x4000)),
+            store(25, 1, Expr::number(0x80)),
         ],
         load(24, 8, false),
     );
     case(
         "pointer_partial_read",
-        vec![store(24, 8, Expr::Const(REGION + 0x4234))],
+        vec![store(24, 8, Expr::number(REGION + 0x4234))],
         load(24, 4, false),
     );
     case(
         "float_integer_read",
-        vec![store(32, 4, Expr::Const(u64::from(1.25_f32.to_bits())))],
+        vec![store(32, 4, Expr::number(u64::from(1.25_f32.to_bits())))],
         load(32, 4, false),
     );
     case(
@@ -79,7 +79,7 @@ fn printed_members_preserve_declared_types_and_access_widths() {
     case(
         "float_add_store",
         vec![
-            store(32, 4, Expr::Const(u64::from(1.25_f32.to_bits()))),
+            store(32, 4, Expr::number(u64::from(1.25_f32.to_bits()))),
             store(
                 32,
                 4,
@@ -87,7 +87,7 @@ fn printed_members_preserve_declared_types_and_access_widths() {
                     Operation::FloatAdd(Precision::Single),
                     vec![
                         load(32, 4, false),
-                        Expr::Const(u64::from(2.5_f32.to_bits())),
+                        Expr::number(u64::from(2.5_f32.to_bits())),
                     ],
                 ),
             ),
@@ -111,7 +111,7 @@ fn printed_members_preserve_declared_types_and_access_widths() {
                 width,
                 Expr::apply(
                     Operation::FloatAdd(precision),
-                    vec![Expr::Const(first), Expr::Const(second)],
+                    vec![Expr::number(first), Expr::number(second)],
                 ),
             )],
             load(offset, width, false),
@@ -119,7 +119,7 @@ fn printed_members_preserve_declared_types_and_access_widths() {
     }
     case(
         "boolean_raw_byte",
-        vec![store(36, 1, Expr::Const(2))],
+        vec![store(36, 1, Expr::number(2))],
         load(36, 1, false),
     );
     for (name, offset) in [
@@ -129,7 +129,7 @@ fn printed_members_preserve_declared_types_and_access_widths() {
     ] {
         case(
             name,
-            vec![store(offset, 8, Expr::Const(0x8123_4567_89ab_cdef))],
+            vec![store(offset, 8, Expr::number(0x8123_4567_89ab_cdef))],
             load(offset, 8, false),
         );
     }
@@ -290,10 +290,10 @@ fn printed_debug_structure_arrays_preserve_indices_and_widths() {
             Expr::reg(6, 64)
         };
         let stride = if case == 3 { 12 } else { 8 };
-        let product = Expr::bin(BinOp::Mul, index, Expr::Const(stride));
+        let product = Expr::bin(BinOp::Mul, index, Expr::number(stride));
         let product = if case == 2 {
             Expr::SignExtend {
-                value: Box::new(Expr::bin(BinOp::And, product, Expr::Const(0xffff_ffff))),
+                value: Box::new(Expr::bin(BinOp::And, product, Expr::number(0xffff_ffff))),
                 width: 4,
             }
         } else {
@@ -305,7 +305,7 @@ fn printed_debug_structure_arrays_preserve_indices_and_widths() {
             Expr::bin(
                 BinOp::Add,
                 product,
-                Expr::Const(if case == 5 { 3 } else { 4 }),
+                Expr::number(if case == 5 { 3 } else { 4 }),
             ),
         );
         let mut ir = synthetic_ir(
@@ -414,7 +414,7 @@ fn printed_debug_structure_arrays_preserve_indices_and_widths() {
             let count_addr = Expr::bin(
                 BinOp::Add,
                 Expr::reg(7, 64),
-                Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::Const(8)),
+                Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::number(8)),
             );
             ir.blocks[0]
                 .stmts
@@ -437,7 +437,7 @@ fn printed_debug_structure_arrays_preserve_indices_and_widths() {
                         signed: false,
                     },
                 ),
-                Expr::Const(0xffff_ffff),
+                Expr::number(0xffff_ffff),
             );
         }
         let mut inputs = Vec::new();
@@ -475,7 +475,7 @@ fn printed_debug_structure_arrays_preserve_indices_and_widths() {
             address_ir.blocks[0].stmts = vec![Stmt::ret(Expr::bin(
                 BinOp::Add,
                 Expr::reg(7, 64),
-                Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::Const(8)),
+                Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::number(8)),
             ))];
             let candidate = printed_candidate(address_ir, inputs.clone());
             assert!(
@@ -501,7 +501,7 @@ fn single_use_structure_addresses_preserve_printed_memory_reads() {
     let address = Expr::bin(
         BinOp::Add,
         Expr::reg(7, 64),
-        Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::Const(24)),
+        Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::number(24)),
     );
     let mut candidates = Vec::new();
     for case in 0..6 {
@@ -518,7 +518,7 @@ fn single_use_structure_addresses_preserve_printed_memory_reads() {
             addr: Box::new(Expr::bin(
                 BinOp::Add,
                 Expr::reg(variable, 64),
-                Expr::Const(8),
+                Expr::number(8),
             )),
             width: 8,
             signed: false,
@@ -536,7 +536,7 @@ fn single_use_structure_addresses_preserve_printed_memory_reads() {
                     index: 6,
                     width: 64,
                 },
-                Expr::Const(2),
+                Expr::number(2),
             ));
         }
         stmts.push(Stmt::ret(if case == 3 {
@@ -573,15 +573,12 @@ fn single_use_structure_addresses_preserve_printed_memory_reads() {
         );
         if case == 5 {
             let reader = ir.blocks[0].stmts.pop().expect("the return");
-            ir.blocks[0].stmts.push(Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: Cond::Eq,
-                    lhs: Expr::reg(6, 64),
-                    rhs: Expr::Const(0),
-                    target: 0x20,
-                },
-            });
+            ir.blocks[0].stmts.push(Stmt::brif(
+                Cond::Eq,
+                Expr::reg(6, 64),
+                Expr::number(0),
+                0x20,
+            ));
             ir.blocks.extend([
                 Block {
                     start: 0x10,
@@ -589,7 +586,7 @@ fn single_use_structure_addresses_preserve_printed_memory_reads() {
                 },
                 Block {
                     start: 0x20,
-                    stmts: vec![Stmt::ret(Expr::Const(0))],
+                    stmts: vec![Stmt::ret(Expr::number(0))],
                 },
             ]);
         }

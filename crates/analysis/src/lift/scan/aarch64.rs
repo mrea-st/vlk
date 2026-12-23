@@ -2,7 +2,8 @@ use vlk_loader::loader::Image;
 use vlk_loader::loader::discover::read_word;
 
 /// Function starts in a stripped `AArch64` image: the first non-padding
-/// instruction after a return, trap or tail call, unless a branch targets it.
+/// instruction after a return, trap or tail call, unless a branch targets it
+/// and it is not one that only begins functions.
 pub(super) fn function_starts(
     bytes: &[u8],
     base: u64,
@@ -19,7 +20,8 @@ pub(super) fn function_starts(
         };
         let padding = is_padding(word);
         if closed && !padding {
-            if !targets.contains(&(base + offset as u64)) {
+            let target = targets.contains(&(base + offset as u64));
+            if guards_entry(word) || opens(word) && !target {
                 starts.push(base + offset as u64);
             }
             closed = false;
@@ -39,7 +41,8 @@ pub(super) fn function_starts(
         } else if word & 0xffff_fc1f == 0xd61f_0000 {
             let previous = offset.checked_sub(4).and_then(|at| read_word(bytes, at));
             closed = !previous.is_some_and(|previous| table_dispatch(previous, word))
-                || read_word(bytes, offset + 4).is_none_or(is_padding);
+                || read_word(bytes, offset + 4)
+                    .is_none_or(|next| is_padding(next) || guards_entry(next));
         } else if let Some(target) = tail_jump(word, base + offset as u64) {
             let pc = base + offset as u64;
             // A branch to itself or one with a pending relocation is an
@@ -104,16 +107,21 @@ fn branch_targets(bytes: &[u8], base: u64) -> rustc_hash::FxHashSet<u64> {
     targets
 }
 
-pub(super) fn is_padding(word: u32) -> bool {
-    matches!(
-        word,
-        0xd503_201f // nop
-            | 0xd503_233f // paciasp
-            | 0xd503_237f // pacibsp
-            | 0xd503_245f // bti c
-            | 0xd503_249f // bti j
-            | 0x0000_0000
-    )
+/// `nop`, and the zero words between functions.
+fn is_padding(word: u32) -> bool {
+    matches!(word, 0xd503_201f | 0)
+}
+
+/// Whether `word` is `paciasp`, `pacibsp` or `bti c`, which code built with
+/// branch protection has first in a function.
+fn guards_entry(word: u32) -> bool {
+    matches!(word, 0xd503_233f | 0xd503_237f | 0xd503_245f)
+}
+
+/// Whether a function may begin with `word`: not with `bti j`, which marks
+/// where an indirect jump lands.
+pub(super) fn opens(word: u32) -> bool {
+    !is_padding(word) && word != 0xd503_249f
 }
 
 /// The address `AArch64` startup code passes to `__libc_start_main` as `main`.

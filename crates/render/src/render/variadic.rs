@@ -73,7 +73,7 @@ pub(super) fn takes_list(call: &Stmt, symbols: &super::FunctionSymbols<'_>) -> O
         return None;
     };
     let name = match (through, target) {
-        (Some(Expr::Load { addr, .. }), _) if let Expr::Const(slot) = addr.as_ref() => {
+        (Some(Expr::Load { addr, .. }), _) if let Expr::Const(slot, _) = addr.as_ref() => {
             symbols.import_name(slot)?.clone()
         }
         (None, Some(target)) if symbols.import_thunks.contains(target) => {

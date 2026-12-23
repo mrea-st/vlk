@@ -11,7 +11,8 @@ use vlk_ir::ir::{Call, FunctionIr, Stmt, StmtKind};
 use crate::passes::memory::{private_slot, spill_range};
 
 /// Removes the stores to the function's own part of the stack whose bytes no path reads
-/// before they are stored again or the function returns.
+/// before they are stored again or the function returns, but for those of a function that
+/// keeps further arguments.
 pub fn drop_dead_frame_stores(ir: &mut FunctionIr) {
     crate::passes::checked("passes::frame::drop_dead_frame_stores", ir, unchecked)
 }
@@ -35,6 +36,9 @@ struct Effect {
 }
 
 fn unchecked(ir: &mut FunctionIr) {
+    if ir.keeps_further_arguments {
+        return;
+    }
     let cfg = Cfg::of(ir);
     let frame = Frame::new(&ir.blocks, &cfg, Rules::of(ir));
     let spills = spill_range(ir);
@@ -127,7 +131,11 @@ impl Effect {
                     && after.escaped(),
             ..Self::default()
         };
-        for (addr, width) in statement_loads(stmt) {
+        let read = stmt
+            .machine_memory()
+            .filter(|(_, accessed)| accessed.reads)
+            .map(|(addr, accessed)| (addr, accessed.bytes));
+        for (addr, width) in statement_loads(stmt).into_iter().chain(read) {
             let at = state.value(addr);
             match at.in_frame() {
                 Some(at) => {

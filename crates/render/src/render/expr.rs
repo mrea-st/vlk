@@ -108,7 +108,7 @@ fn value_at(value: &Expr, ctx: &Ctx<'_>, bits: u32, integer: bool) -> Printed {
         return pointer(value, text, 12, ctx);
     }
     match value {
-        Expr::Const(address) if let Some(text) = ctx.strings.get(address) => Printed::pointer(
+        Expr::Const(address, _) if let Some(text) = ctx.strings.get(address) => Printed::pointer(
             format!(
                 "\"{}\"",
                 text.chars()
@@ -118,7 +118,7 @@ fn value_at(value: &Expr, ctx: &Ctx<'_>, bits: u32, integer: bool) -> Printed {
             13,
             Some(CType::Named("char".to_owned())),
         ),
-        Expr::Const(address)
+        Expr::Const(address, _)
             if (ctx.symbols.data.contains_key(address)
                 || ctx.symbols.import_slots.contains_key(address)
                 || ctx.globals.target(*address).is_some())
@@ -128,7 +128,7 @@ fn value_at(value: &Expr, ctx: &Ctx<'_>, bits: u32, integer: bool) -> Printed {
         }
         // Only a top-level constant becomes a function name: an immediate inside
         // arithmetic can coincidentally equal a function address.
-        Expr::Const(address)
+        Expr::Const(address, _)
             if *address != 0
                 && !ctx.number(*address)
                 // Small integers would match Thumb functions in the first page, but in
@@ -151,16 +151,17 @@ fn value_at(value: &Expr, ctx: &Ctx<'_>, bits: u32, integer: bool) -> Printed {
         // Each arm of a choice between addresses is a value of its own.
         Expr::Select {
             cond,
+            width,
             lhs,
             rhs,
             then,
             els,
-        } if matches!(then.as_ref(), Expr::Const(_))
-            && matches!(els.as_ref(), Expr::Const(_))
+        } if matches!(then.as_ref(), Expr::Const(..))
+            && matches!(els.as_ref(), Expr::Const(..))
             && logic(value, false, ctx).is_none() =>
         {
             selected(
-                (*cond, lhs, rhs),
+                (*cond, *width, lhs, rhs),
                 (then, print_value_at(then, ctx, bits, integer)),
                 (els, print_value_at(els, ctx, bits, integer)),
                 ctx,
@@ -205,7 +206,7 @@ fn integral_in(expr: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Pri
 }
 
 fn shift_count(expr: &Expr, ctx: &Ctx<'_>) -> (Printed, u32) {
-    if let Expr::Const(amount) = expr {
+    if let Expr::Const(amount, _) = expr {
         let amount = (amount & 63) as u32;
         return (constant(u64::from(amount), ConstantUse::Number), amount);
     }
@@ -218,7 +219,7 @@ fn shift_count(expr: &Expr, ctx: &Ctx<'_>) -> (Printed, u32) {
     }
 }
 
-fn shift(op: BinOp, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>, bits: u32) -> Printed {
+fn shift(op: BinOp, width: u32, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>, bits: u32) -> Printed {
     let (count, maximum) = shift_count(rhs, ctx);
     if op != BinOp::Sar && maximum == 0 {
         return integral(lhs, ctx, bits);
@@ -226,17 +227,16 @@ fn shift(op: BinOp, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>, bits: u32) -> Printed
     // Where the bits read stay below those a shift right by a constant
     // brings in, C's shift of either sign gives them.
     let either_sign = |value: &Printed| match rhs {
-        Expr::Const(amount) => {
-            let width = value.ty.bits;
-            *amount < u64::from(width)
-                && value.exact >= width
-                && vlk_ir::ir::semantics::width(lhs) <= width
-                && u64::from(bits) <= u64::from(width) - amount
+        Expr::Const(amount, _) => {
+            let held = value.ty.bits;
+            *amount < u64::from(held)
+                && value.exact >= held
+                && vlk_ir::ir::semantics::width(lhs) <= held
+                && u64::from(bits) <= u64::from(held) - amount
         }
         _ => false,
     };
     if op == BinOp::Sar {
-        let width = vlk_ir::ir::semantics::operand_width(lhs, rhs);
         let mut value = integral(lhs, ctx, width);
         if !value.ty.signed && value.ty.bits == width && either_sign(&value) {
             let ty = value.ty;
@@ -261,10 +261,10 @@ fn shift(op: BinOp, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>, bits: u32) -> Printed
     }
 
     let amount = match rhs {
-        Expr::Const(amount) if op == BinOp::Shl => (amount & 63) as u32,
+        Expr::Const(amount, _) if op == BinOp::Shl => (amount & 63) as u32,
         _ => 0,
     };
-    let read = if op == BinOp::Shl && matches!(rhs, Expr::Const(_)) {
+    let read = if op == BinOp::Shl && matches!(rhs, Expr::Const(..)) {
         bits.saturating_sub(amount)
     } else {
         64
@@ -272,7 +272,7 @@ fn shift(op: BinOp, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>, bits: u32) -> Printed
     // A signed value shifted right where only bits below those it brings
     // in are read is that value: the shift may stay arithmetic.
     if op == BinOp::Shr
-        && let Expr::Const(amount) = rhs
+        && let Expr::Const(amount, _) = rhs
         && let Some(read) = u32::try_from(*amount)
             .ok()
             .and_then(|amount| bits.checked_add(amount))
@@ -298,7 +298,7 @@ fn shift(op: BinOp, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>, bits: u32) -> Printed
             _ => !value.ty.signed || value_bits < value.ty.bits,
         };
     if !safe {
-        value = if matches!(lhs, Expr::Const(_)) {
+        value = if matches!(lhs, Expr::Const(..)) {
             widen(value, /* constant */ true, WidenSign::Unsigned)
         } else {
             let exact = converted(&value, Int::U64);
@@ -354,11 +354,12 @@ pub(crate) fn member_bytes(value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
         op: BinOp::Add,
         lhs,
         rhs,
+        ..
     } = value
     else {
         return None;
     };
-    let ((pointer, Expr::Const(offset)) | (Expr::Const(offset), pointer)) =
+    let ((pointer, Expr::Const(offset, _)) | (Expr::Const(offset, _), pointer)) =
         (lhs.as_ref(), rhs.as_ref())
     else {
         return None;
@@ -369,7 +370,7 @@ pub(crate) fn member_bytes(value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
 /// `printed`, the C of `value`, as the operand of a cast to a pointer. A constant
 /// converts as is.
 pub(crate) fn pointer_source(value: &Expr, printed: Printed) -> Printed {
-    if matches!(value, Expr::Const(_)) {
+    if matches!(value, Expr::Const(..)) {
         printed
     } else {
         printed.address_sized()
@@ -396,6 +397,7 @@ pub(super) fn integer_sum(expr: &Expr, ctx: &Ctx<'_>) -> Printed {
             op: BinOp::Add,
             lhs,
             rhs,
+            ..
         } => binary(
             BinOp::Add,
             (integer_sum(lhs, ctx), lhs),
@@ -452,7 +454,7 @@ fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Print
         Expr::Reg { index, width } => register(*index, *width, ctx),
         // An address page may start in code even when it addresses data
         // later in the page. Express the base through that data object.
-        Expr::Const(page)
+        Expr::Const(page, _)
             if ctx.isa == Isa::AArch64
                 && !ctx.number(*page)
                 && *page >= 0x1000
@@ -479,15 +481,16 @@ fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Print
         }
         // An address in the image's data stays hexadecimal: it names a place. Below a
         // page, as in an object whose sections start at zero, it is likely a number.
-        Expr::Const(value) if *value >= 0x1000 && ctx.is_data(*value, 1) => {
+        Expr::Const(value, _) if *value >= 0x1000 && ctx.is_data(*value, 1) => {
             constant(*value, ConstantUse::Hex)
         }
-        Expr::Const(value) => constant(*value, usage),
+        Expr::Const(value, _) => constant(*value, usage),
         Expr::Bin {
             op: BinOp::Sub,
             lhs,
             rhs,
-        } if matches!(lhs.as_ref(), Expr::Const(0)) => {
+            ..
+        } if matches!(lhs.as_ref(), Expr::Const(0, _)) => {
             // A value equal to the IR's and short of the sign bit negates
             // without overflow.
             let small = value_width(rhs, ctx);
@@ -526,7 +529,8 @@ fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Print
             op: BinOp::Xor,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(u64::MAX)) => {
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(u64::MAX, _)) => {
             // A signed value inverts its sign bits too, as the IR's 64 bits.
             let keeps = |inverted: &Printed| {
                 if inverted.ty.signed {
@@ -553,7 +557,8 @@ fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Print
             op: BinOp::And,
             lhs,
             rhs,
-        } if let Expr::Const(mask) = rhs.as_ref()
+            ..
+        } if let Expr::Const(mask, _) = rhs.as_ref()
             && mask.wrapping_add(1).is_power_of_two()
             && *mask != 0 =>
         {
@@ -563,11 +568,13 @@ fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Print
             op: op @ (BinOp::Add | BinOp::Sub),
             lhs,
             rhs,
+            ..
         } => arithmetic(value, *op, (lhs, rhs), ctx, bits, usage),
         Expr::Bin {
             op: op @ (BinOp::MulHigh | BinOp::MulHighS),
             lhs,
             rhs,
+            ..
         } => {
             let signed = *op == BinOp::MulHighS;
             high_product(lhs, rhs, signed, ctx).cast(64, signed, if signed { 64 } else { ALL })
@@ -576,16 +583,18 @@ fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Print
         // signed type of the operation's width unless it already is one.
         Expr::Bin {
             op: op @ (BinOp::DivS | BinOp::ModS),
+            width,
             lhs,
             rhs,
+            ..
         } => {
-            let width = vlk_ir::ir::semantics::operand_width(lhs, rhs);
+            let width = u32::from(*width);
             // A narrower signed value divides as its extension does, but
             // for the quotient of the least value by -1.
-            let narrower = matches!(rhs.as_ref(), Expr::Const(divisor)
+            let narrower = matches!(rhs.as_ref(), Expr::Const(divisor, _)
                 if vlk_ir::ir::semantics::sign_extend(*divisor, width) != -1);
             let side = |side: &Expr| match side {
-                Expr::Const(value) => signed_constant(*value, width),
+                Expr::Const(value, _) => signed_constant(*value, width),
                 _ => {
                     let printed = integral(side, ctx, width);
                     if printed.ty.signed
@@ -635,6 +644,7 @@ fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Print
             op: op @ (BinOp::DivU | BinOp::ModU),
             lhs,
             rhs,
+            ..
         } => {
             let (mut dividend, mut divisor) = (integral(lhs, ctx, ALL), integral(rhs, ctx, ALL));
             let whole = |dividend: &Printed, divisor: &Printed| {
@@ -642,7 +652,7 @@ fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Print
                 converted(dividend, ty).min(converted(divisor, ty))
             };
             if whole(&dividend, &divisor) < ALL && dividend.exact >= 64 && divisor.exact >= 64 {
-                if matches!(lhs.as_ref(), Expr::Const(_)) {
+                if matches!(lhs.as_ref(), Expr::Const(..)) {
                     divisor = widen(divisor, /* constant */ true, WidenSign::Unsigned);
                 } else {
                     dividend = widen(dividend, /* constant */ false, WidenSign::Unsigned);
@@ -659,20 +669,21 @@ fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Print
         }
         Expr::Bin {
             op: op @ (BinOp::Shl | BinOp::Shr | BinOp::Sar),
+            width,
             lhs,
             rhs,
-        } => shift(*op, lhs, rhs, ctx, bits),
-        Expr::Bin { op, lhs, rhs } => {
+        } => shift(*op, u32::from(*width), lhs, rhs, ctx, bits),
+        Expr::Bin { op, lhs, rhs, .. } => {
             // A mask reads no bits of the other side above its own.
             let read = match (op, lhs.as_ref(), rhs.as_ref()) {
-                (BinOp::And, Expr::Const(mask), _) | (BinOp::And, _, Expr::Const(mask)) => {
+                (BinOp::And, Expr::Const(mask, _), _) | (BinOp::And, _, Expr::Const(mask, _)) => {
                     bits.min(64 - mask.leading_zeros())
                 }
                 _ => bits,
             };
             let side = |side: &Expr| match side {
                 // A bitwise operation reads a constant as its bits.
-                Expr::Const(value) if matches!(op, BinOp::And | BinOp::Or | BinOp::Xor) => {
+                Expr::Const(value, _) if matches!(op, BinOp::And | BinOp::Or | BinOp::Xor) => {
                     constant(*value, ConstantUse::Bits)
                 }
                 _ => integral_in(side, ctx, read, usage),
@@ -725,6 +736,7 @@ fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Print
         .ranging(Range::Unsigned(1)),
         Expr::Select {
             cond,
+            width,
             lhs,
             rhs,
             then,
@@ -741,7 +753,7 @@ fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Print
                 }
             };
             selected(
-                (*cond, lhs, rhs),
+                (*cond, *width, lhs, rhs),
                 (then, arm(then)),
                 (els, arm(els)),
                 ctx,
@@ -806,12 +818,13 @@ fn arithmetic(
                 Printed::moved(operator, (base.clone(), index), target.clone())
             };
             return match index {
-                Expr::Const(0) => base,
+                Expr::Const(0, _) => base,
                 Expr::Bin {
                     op: BinOp::Sub,
                     lhs,
                     rhs,
-                } if matches!(lhs.as_ref(), Expr::Const(0)) => moved("-", &rhs),
+                    ..
+                } if matches!(lhs.as_ref(), Expr::Const(0, _)) => moved("-", &rhs),
                 index => moved("+", &index),
             };
         }
@@ -834,7 +847,7 @@ fn arithmetic(
             // The element facts of a pointer register describe its full
             // read, so a sum through a narrower one is a sum of addresses.
             printed.address_integer()
-        } else if pointer && matches!(expr, Expr::Const(_)) {
+        } else if pointer && matches!(expr, Expr::Const(..)) {
             print_in(expr, ctx, bits, ConstantUse::Hex)
         } else if pointer
             && vlk_arch::arch::pointer_bytes(ctx.isa) == 4
@@ -853,7 +866,7 @@ fn arithmetic(
     match (op, rhs) {
         // Only the low `bits` are read, so a constant with the sign bit of
         // their word set is a subtraction there.
-        (BinOp::Add, Expr::Const(value))
+        (BinOp::Add, Expr::Const(value, _))
             if *value >= 1 << 63 || (bits <= 32 && *value as u32 >= 1 << 31) =>
         {
             let magnitude = if bits <= 32 {
@@ -874,7 +887,7 @@ fn arithmetic(
 }
 
 fn selected(
-    (cond, lhs, rhs): (Cond, &Expr, &Expr),
+    (cond, width, lhs, rhs): (Cond, u8, &Expr, &Expr),
     (then, mut chosen): (&Expr, Printed),
     (els, mut other): (&Expr, Printed),
     ctx: &Ctx<'_>,
@@ -883,13 +896,13 @@ fn selected(
     let choice = |chosen: Printed, other: Printed| {
         format!(
             "({} ? {} : {})",
-            condition(cond, lhs, rhs, ctx),
+            condition(cond, width, lhs, rhs, ctx),
             chosen.within(1, false).text,
             other.within(1, true).text
         )
     };
-    let pointer = (chosen.is_pointer() || matches!(then, Expr::Const(0)))
-        && (other.is_pointer() || matches!(els, Expr::Const(0)))
+    let pointer = (chosen.is_pointer() || matches!(then, Expr::Const(0, _)))
+        && (other.is_pointer() || matches!(els, Expr::Const(0, _)))
         && (chosen.is_pointer() || other.is_pointer());
     if pointer {
         let target = match (&chosen.kind, &other.kind) {
@@ -911,8 +924,8 @@ fn selected(
         converted(then, ty).min(converted(els, ty))
     };
     if keeps(&chosen, &other) < bits && chosen.ty.common(other.ty).bits < 64 {
-        if matches!(then, Expr::Const(_)) {
-            other = widen(other, matches!(els, Expr::Const(_)), WidenSign::Preserve);
+        if matches!(then, Expr::Const(..)) {
+            other = widen(other, matches!(els, Expr::Const(..)), WidenSign::Preserve);
         } else {
             chosen = widen(chosen, /* constant */ false, WidenSign::Preserve);
         }
@@ -976,8 +989,8 @@ fn binary(
     if keeps(&lhs, &rhs) < bits && lhs.ty.common(rhs.ty).bits < 64 {
         let ty = lhs.ty.common(rhs.ty);
         let (constant_left, constant_right) = (
-            matches!(left, Expr::Const(_)),
-            matches!(right, Expr::Const(_)),
+            matches!(left, Expr::Const(..)),
+            matches!(right, Expr::Const(..)),
         );
         let widen_left = if constant_left == constant_right {
             converted(&lhs, ty) <= converted(&rhs, ty)
@@ -1008,7 +1021,7 @@ fn binary(
                 bits: ty.bits,
                 signed: false,
             };
-            if matches!(left, Expr::Const(_)) {
+            if matches!(left, Expr::Const(..)) {
                 let exact = converted(&rhs, unsigned);
                 rhs = rhs.cast(ty.bits, false, exact);
             } else {
@@ -1040,7 +1053,11 @@ fn widened(printed: Printed, expr: &Expr, bits: u32, keeps: impl Fn(&Printed) ->
     if keeps(&printed) >= bits || printed.ty.bits >= 64 {
         printed
     } else {
-        widen(printed, matches!(expr, Expr::Const(_)), WidenSign::Preserve)
+        widen(
+            printed,
+            matches!(expr, Expr::Const(..)),
+            WidenSign::Preserve,
+        )
     }
 }
 
@@ -1226,7 +1243,8 @@ pub(super) fn print_declared_value(
                     op: BinOp::And,
                     lhs,
                     rhs,
-                } if matches!(rhs.as_ref(), Expr::Const(bits) if bits & mask == mask) => lhs,
+                    ..
+                } if matches!(rhs.as_ref(), Expr::Const(bits, _) if bits & mask == mask) => lhs,
                 _ => break,
             };
         }
@@ -1237,6 +1255,7 @@ pub(super) fn print_declared_value(
             op: op @ (BinOp::MulHigh | BinOp::MulHighS),
             lhs,
             rhs,
+            ..
         } = value
     {
         return high_product(lhs, rhs, *op == BinOp::MulHighS, ctx);
@@ -1286,7 +1305,7 @@ fn high_product(lhs: &Expr, rhs: &Expr, signed: bool, ctx: &Ctx<'_>) -> Printed 
 }
 
 fn declared_constant(value: &Expr, printed: Printed, declared: Option<Declared>) -> Printed {
-    if let Expr::Const(value) = value
+    if let Expr::Const(value, _) = value
         && let Some(declared) = declared
         && !printed.is_pointer()
         && declared.integer

@@ -173,16 +173,16 @@ impl Facts {
     fn pointer(&self, value: &Expr) -> Option<Pointer> {
         match value {
             Expr::Reg { index, width: 64 } => self.values.get(index).copied(),
-            Expr::Const(offset) => Some(Pointer {
+            Expr::Const(offset, _) => Some(Pointer {
                 base: Base::Absolute,
                 offset: *offset,
                 created_at: 0,
             }),
-            Expr::Bin { op, lhs, rhs } if matches!(op, BinOp::Add | BinOp::Sub) => {
+            Expr::Bin { op, lhs, rhs, .. } if matches!(op, BinOp::Add | BinOp::Sub) => {
                 let Some(mut pointer) = self.pointer(lhs) else {
                     return None;
                 };
-                let Expr::Const(offset) = rhs.as_ref() else {
+                let Expr::Const(offset, _) = rhs.as_ref() else {
                     return None;
                 };
                 pointer.offset = if *op == BinOp::Add {
@@ -231,39 +231,26 @@ impl Facts {
 }
 
 pub(super) fn allocation_is_reallocated(name: &str) -> Option<bool> {
-    let name = name.strip_prefix("__rustc::").unwrap_or(name);
-    vlk_prototypes::prototypes::effects::lookup(name.trim_start_matches('_'))
+    vlk_prototypes::prototypes::effects::lookup(name)
         .and_then(|effects| effects.allocation)
         .map(|allocation| allocation.reallocated)
 }
 
 pub(super) fn frame_origins(ir: &vlk_ir::ir::FunctionIr) -> FxHashMap<u16, i64> {
-    use vlk_analysis::passes::stack_origins::{origins, transfer};
-    let entry =
-        std::collections::BTreeMap::from([(vlk_arch::arch::stack_pointer(ir.isa), Some(0))]);
-    let Some(entries) = origins(ir, &entry) else {
-        return FxHashMap::default();
-    };
     let mut found = FxHashMap::<u16, Option<i64>>::default();
-    for (block, entry) in ir.blocks.iter().zip(entries) {
-        let Some(mut state) = entry else {
-            continue;
-        };
-        for stmt in &block.stmts {
-            for index in vlk_ir::ir::visit::statement_reads(stmt) {
-                let offset = state.get(&index).copied().flatten();
-                found
-                    .entry(index)
-                    .and_modify(|previous| {
-                        if *previous != offset {
-                            *previous = None;
-                        }
-                    })
-                    .or_insert(offset);
-            }
-            transfer(stmt, &mut state);
+    vlk_ir::ir::frame::Frame::of(ir).visit(&ir.blocks, |state, _, stmt| {
+        for index in vlk_ir::ir::visit::statement_reads(stmt) {
+            let offset = state.register(index).stack();
+            found
+                .entry(index)
+                .and_modify(|previous| {
+                    if *previous != offset {
+                        *previous = None;
+                    }
+                })
+                .or_insert(offset);
         }
-    }
+    });
     found
         .into_iter()
         .filter_map(|(index, offset)| offset.map(|offset| (index, offset)))
@@ -282,10 +269,6 @@ fn allocation_size(name: &str, args: Option<&[Expr]>, facts: &Facts) -> Option<u
         }) => Some(offset),
         _ => None,
     };
-    let name = name
-        .strip_prefix("__rustc::")
-        .unwrap_or(name)
-        .trim_start_matches('_');
     use vlk_prototypes::prototypes::effects::{self, SizeRule};
     match effects::lookup(name)?.allocation?.size {
         SizeRule::Product(first, second) => match (constant(first), constant(second)) {
@@ -343,10 +326,10 @@ mod tests {
             values: FxHashMap::default(),
         };
         let args = [
-            Expr::Const(7),
-            Expr::Const(11),
-            Expr::Const(13),
-            Expr::Const(17),
+            Expr::number(7),
+            Expr::number(11),
+            Expr::number(13),
+            Expr::number(17),
         ];
         for (name, reallocated, size) in [
             ("___malloc", false, Some(7)),
@@ -362,7 +345,7 @@ mod tests {
         assert_eq!(allocation_is_reallocated("unknown"), None);
         assert_eq!(allocation_size("unknown", Some(&args), &facts), None);
         assert_eq!(allocation_size("malloc", None, &facts), None);
-        let overflow = [Expr::Const(u64::MAX), Expr::Const(2)];
+        let overflow = [Expr::number(u64::MAX), Expr::number(2)];
         assert_eq!(allocation_size("calloc", Some(&overflow), &facts), None);
     }
 }

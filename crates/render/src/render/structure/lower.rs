@@ -45,17 +45,17 @@ impl Lowering {
         });
     }
 
-    fn branch(&mut self, cond: Cond, lhs: &Expr, rhs: &Expr, target: u64, at: Option<u64>) {
+    fn branch(
+        &mut self,
+        cond: Cond,
+        width: u8,
+        lhs: &Expr,
+        rhs: &Expr,
+        target: u64,
+        at: Option<u64>,
+    ) {
         self.record_location();
-        self.push(Stmt {
-            at,
-            kind: StmtKind::Brif {
-                cond,
-                lhs: lhs.clone(),
-                rhs: rhs.clone(),
-                target,
-            },
-        });
+        self.push(Stmt::branch_if(cond, width, lhs.clone(), rhs.clone(), target).with_origin(at));
         let next = self.fresh_address();
         self.blocks.push(Block {
             start: next,
@@ -96,7 +96,7 @@ impl Lowering {
                     StmtKind::Call(_)
                     | StmtKind::Br { .. }
                     | StmtKind::Ret { .. }
-                    | StmtKind::Trap
+                    | StmtKind::Trap(_)
                     | StmtKind::ExceptionReturn
                     | StmtKind::BrIndirect { .. }
                     | StmtKind::Switch { .. } => self.leave(stmt.clone()),
@@ -116,6 +116,7 @@ impl Lowering {
             Node::Continue { at } => self.leave_to(repeat, *at),
             Node::If {
                 cond,
+                width,
                 lhs,
                 rhs,
                 then,
@@ -123,7 +124,7 @@ impl Lowering {
                 ..
             } => {
                 let (taken, join) = (self.fresh_address(), self.fresh_address());
-                self.branch(*cond, lhs, rhs, taken, node.origin());
+                self.branch(*cond, *width, lhs, rhs, taken, node.origin());
                 self.nodes(els, exit, repeat);
                 self.leave(Stmt::branch(join));
                 self.begin(taken);
@@ -140,6 +141,7 @@ impl Lowering {
             Node::While {
                 prefix,
                 cond,
+                width,
                 lhs,
                 rhs,
                 body,
@@ -148,13 +150,14 @@ impl Lowering {
                 let (header, after) = (self.fresh_address(), self.fresh_address());
                 self.begin(header);
                 self.nodes(prefix, Some(after), Some(header));
-                self.branch(cond.invert(), lhs, rhs, after, node.origin());
+                self.branch(cond.invert(), *width, lhs, rhs, after, node.origin());
                 self.nodes(body, Some(after), Some(header));
                 self.leave(Stmt::branch(header));
                 self.begin(after);
             }
             Node::DoWhile {
                 cond,
+                width,
                 lhs,
                 rhs,
                 body,
@@ -168,10 +171,11 @@ impl Lowering {
                 self.begin(header);
                 self.nodes(body, Some(after), Some(test));
                 self.begin(test);
-                self.branch(*cond, lhs, rhs, header, node.origin());
+                self.branch(*cond, *width, lhs, rhs, header, node.origin());
                 self.begin(after);
             }
             Node::Switch {
+                width,
                 index,
                 arms,
                 default,
@@ -191,6 +195,7 @@ impl Lowering {
                 self.leave(Stmt {
                     at: node.origin(),
                     kind: StmtKind::Switch {
+                        width: *width,
                         index: index.clone(),
                         cases,
                         default: Some(fallback.unwrap_or(after)),

@@ -32,7 +32,7 @@ pub fn comments(ir: &FunctionIr, image: &Image) -> String {
     let mut seen = FxHashSet::default();
     for statement in ir.blocks.iter().flat_map(|block| &block.stmts) {
         let StmtKind::Store {
-            value: Expr::Const(address),
+            value: Expr::Const(address, _),
             width,
             ..
         } = &statement.kind

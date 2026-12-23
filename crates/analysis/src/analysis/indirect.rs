@@ -192,8 +192,14 @@ impl Tracker<'_> {
     fn eval(&self, state: &State, expr: &Expr, site: (u32, u32), loads: &mut u32) -> Value {
         match expr {
             Expr::Reg { index, width } => self.narrow(state.reg(*index), *width),
-            Expr::Const(value) => Value::Const(*value, None),
-            Expr::Bin { op, lhs, rhs } => {
+            Expr::Const(value, _) => Value::Const(*value, None),
+            Expr::Bin {
+                op,
+                width,
+                lhs,
+                rhs,
+                ..
+            } => {
                 let a = self.eval(state, lhs, site, loads);
                 let b = self.eval(state, rhs, site, loads);
                 match (op, a, b) {
@@ -211,8 +217,8 @@ impl Tracker<'_> {
                         self.pointer_value(value)
                     }
                     (_, Value::Const(a, _), Value::Const(b, _)) => {
-                        match Expr::bin(*op, Expr::Const(a), Expr::Const(b)) {
-                            Expr::Const(value) => Value::Const(value, None),
+                        match Expr::op(*op, *width, Expr::number(a), Expr::number(b)) {
+                            Expr::Const(value, _) => Value::Const(value, None),
                             _ => Value::Unknown,
                         }
                     }
@@ -221,17 +227,19 @@ impl Tracker<'_> {
             }
             Expr::Select {
                 cond,
+                width,
                 lhs,
                 rhs,
                 then,
                 els,
+                ..
             } if self.program.image().isa == vlk_base::target::Isa::Arm32 => {
                 match (
                     self.eval(state, lhs, site, loads),
                     self.eval(state, rhs, site, loads),
                 ) {
                     (Value::Const(a, _), Value::Const(b, _)) => {
-                        let bits = vlk_ir::ir::semantics::operand_width(lhs, rhs);
+                        let bits = u32::from(*width);
                         let value = if vlk_ir::ir::semantics::holds(*cond, a, b, bits) {
                             then
                         } else {
@@ -248,7 +256,8 @@ impl Tracker<'_> {
                         op: BinOp::Add,
                         lhs,
                         rhs,
-                    } if let Expr::Const(offset) = rhs.as_ref() => {
+                        ..
+                    } if let Expr::Const(offset, _) = rhs.as_ref() => {
                         (self.eval(state, lhs, site, loads), *offset)
                     }
                     other => (self.eval(state, other, site, loads), 0),
@@ -314,7 +323,10 @@ impl Tracker<'_> {
                 ..
             } => {
                 if instruction.orders_memory()
-                    || instruction.access() != vlk_ir::ir::MachineAccess::None
+                    || !matches!(
+                        vlk_ir::ir::memory::may_write(stmt),
+                        vlk_ir::ir::memory::MayWrite::Nothing
+                    )
                 {
                     state.memory.clear();
                 }
@@ -501,8 +513,8 @@ fn read_only_word(image: &Image, addr: u64) -> Option<u64> {
     };
     if !section.read_only {
         if image.isa == vlk_base::target::Isa::Arm32
-            && let Some(Expr::Const(value)) =
-                crate::lift::arm32_literal(image, &Expr::Const(addr), 4, false)
+            && let Some(Expr::Const(value, _)) =
+                crate::lift::arm32_literal(image, &Expr::number(addr), 4, false)
         {
             return Some(value);
         }
@@ -835,7 +847,7 @@ fn closed_normal_flow(blocks: &[Block], edges: Edges) -> bool {
                         | StmtKind::BrIndirect { .. }
                         | StmtKind::Switch { .. }
                         | StmtKind::Ret { .. }
-                        | StmtKind::Trap
+                        | StmtKind::Trap(_)
                         | StmtKind::ExceptionReturn
                 )
             }) {
@@ -847,7 +859,7 @@ fn closed_normal_flow(blocks: &[Block], edges: Edges) -> bool {
                 })
             };
             match &last.kind {
-                StmtKind::Ret { .. } | StmtKind::Trap | StmtKind::ExceptionReturn => true,
+                StmtKind::Ret { .. } | StmtKind::Trap(_) | StmtKind::ExceptionReturn => true,
                 StmtKind::Br { target, .. } => known(*target),
                 StmtKind::Brif { target, .. } | StmtKind::BrifFlags { target, .. } => {
                     known(*target) && index + 1 < blocks.len()
@@ -930,6 +942,7 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
         };
         let (kind, convention) = (*kind, *convention);
         let through = through.clone();
+        let at = stmts[position].at;
         // The arguments the lifter placed are the call's, whichever
         // function it reaches.
         let placed = args.clone().map(|args| (args, *floats_named));
@@ -953,31 +966,33 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
             Decision::Direct(target, found) => {
                 let mut call = crate::lift::call(kind, program, &summaries, Some(target), target);
                 keep_placed(&mut call);
+                call.at = at;
                 if let StmtKind::Call(Call { via, .. }) = &mut call.kind {
                     *via = Some(Box::new(self::via(program, found, go)));
                 }
                 stmts[position] = call;
                 // A tail call's results go to this function's caller.
                 if kind == vlk_types::types::CallKind::Invoke {
-                    let results = crate::lift::stack_results(program, &summaries, target);
+                    let results = crate::lift::stored_stack_results(program, &summaries, target);
                     stmts.splice(position + 1..position + 1, results);
                     if summaries(target).noreturn {
                         stmts.truncate(position + 1);
                         stmts.push(Stmt::trap());
                     }
                 }
-                remove_call_target_assignments(stmts, position, &through);
+                remove_call_target_assignments(stmts, position, &through, false);
             }
             Decision::Import(slot) => {
                 let imported = Expr::Load {
-                    addr: Box::new(Expr::Const(slot)),
+                    addr: Box::new(Expr::number(slot)),
                     width: vlk_arch::arch::pointer_bytes(image.isa),
                     signed: false,
                 };
                 let mut call = crate::lift::call_through_as(kind, image, imported, convention);
                 keep_placed(&mut call);
+                call.at = at;
                 stmts[position] = call;
-                remove_call_target_assignments(stmts, position, &through);
+                remove_call_target_assignments(stmts, position, &through, true);
             }
             Decision::Slot(found) => {
                 let arity = common_arity(program, &found.candidates);
@@ -1002,28 +1017,109 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
     }
 }
 
+/// Where the calls through registers in `blocks` go that reach a known function or an
+/// import, named by its slot, by the block and the position of the call.
+pub(super) fn register_calls(
+    program: &Program,
+    blocks: &[Block],
+) -> FxHashMap<(usize, usize), u64> {
+    let image = program.image();
+    let through_register = |stmt: &Stmt| match &stmt.kind {
+        StmtKind::Call(Call {
+            target: None,
+            through: Some(through),
+            ..
+        }) => matches!(crate::passes::memory::strip_mask(through), Expr::Reg { .. }),
+        _ => false,
+    };
+    let mut targets = FxHashMap::default();
+    if !blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(through_register)
+    {
+        return targets;
+    }
+    let tracker = Tracker {
+        program,
+        sp: vlk_arch::arch::stack_pointer(image.isa),
+        loads: Default::default(),
+        constructors: false,
+        returns: None,
+    };
+    let entry = tracker.solve(blocks, &[]);
+    for (index, (block, state)) in blocks.iter().zip(entry).enumerate() {
+        let Some(mut state) = state else { continue };
+        for (position, stmt) in block.stmts.iter().enumerate() {
+            let site = (index as u32, position as u32);
+            if through_register(stmt)
+                && let StmtKind::Call(Call {
+                    through: Some(through),
+                    ..
+                }) = &stmt.kind
+            {
+                let target = match tracker.eval(&state, through, site, &mut 0) {
+                    Value::Import(slot) => Some(slot),
+                    Value::Const(target, _) => Some(image.code_address(target))
+                        .filter(|target| image.functions.contains_key(target)),
+                    _ => None,
+                };
+                targets.extend(target.map(|target| ((index, position), target)));
+            }
+            tracker.step(&mut state, stmt, site);
+        }
+    }
+    targets
+}
+
 fn common_arity(program: &Program, candidates: &[u64]) -> Option<usize> {
     let mut arity = None;
     for candidate in candidates {
         let summary = super::summary(program, *candidate);
-        if summary.stack != 0 || summary.floats.is_some_and(|floats| floats != 0) {
+        let arguments = summary.arguments?;
+        let registers = crate::lift::convention_of(program, *candidate).arguments();
+        let found = arguments.count_in(registers);
+        if arguments.further.is_some()
+            || arguments.values.len() != found
+            || arity.is_some_and(|known| known != found)
+        {
             return None;
         }
-        match (arity, summary.arity) {
-            (_, None) => return None,
-            (None, found) => arity = found,
-            (Some(known), Some(found)) if known != found => return None,
-            _ => {}
-        }
+        arity = Some(found);
     }
     arity
 }
 
 /// Drops the assignments that only computed the address of a call now direct, when
-/// nothing reads them before the call.
-fn remove_call_target_assignments(stmts: &mut Vec<Stmt>, mut position: usize, through: &Expr) {
+/// nothing reads them before the call. A call that does not name its arguments reads
+/// every argument register, but the one that held its target is no argument, nor is the
+/// one with the address of the table whose slot of an import, `imported`, that came from.
+fn remove_call_target_assignments(
+    stmts: &mut Vec<Stmt>,
+    mut position: usize,
+    through: &Expr,
+    imported: bool,
+) {
     let mut pending = FxHashSet::default();
     vlk_ir::ir::visit::collect_reads(through, &mut pending);
+    let unnamed = matches!(
+        &stmts[position].kind,
+        StmtKind::Call(Call { args: None, .. })
+    );
+    let table = |loaded: &Expr, into: &mut FxHashSet<u16>| {
+        if imported && let Expr::Load { addr, .. } = loaded {
+            vlk_ir::ir::visit::collect_reads(addr, into);
+        }
+    };
+    let mut no_arguments = FxHashSet::default();
+    let mut target = match crate::passes::memory::strip_mask(through) {
+        Expr::Reg { index, .. } => Some(*index),
+        loaded => {
+            table(loaded, &mut no_arguments);
+            None
+        }
+    };
+    no_arguments.extend(target);
     while let Some(register) = pending.iter().next().copied() {
         pending.remove(&register);
         let overwritten = match stmts[position + 1..]
@@ -1039,7 +1135,7 @@ fn remove_call_target_assignments(stmts: &mut Vec<Stmt>, mut position: usize, th
                         kind: StmtKind::Ret { .. },
                         ..
                     } | Stmt {
-                        kind: StmtKind::Trap,
+                        kind: StmtKind::Trap(_),
                         ..
                     } | Stmt {
                         kind: StmtKind::ExceptionReturn,
@@ -1061,11 +1157,16 @@ fn remove_call_target_assignments(stmts: &mut Vec<Stmt>, mut position: usize, th
         let StmtKind::Assign { value, .. } = &stmts[at].kind else {
             continue;
         };
-        let read_later = stmts[at + 1..=position]
+        let end = position + usize::from(!(unnamed && no_arguments.contains(&register)));
+        let read_later = stmts[at + 1..end]
             .iter()
             .any(|stmt| vlk_ir::ir::visit::statement_reads_register(stmt, register));
         if read_later {
             continue;
+        }
+        if target == Some(register) {
+            table(value, &mut no_arguments);
+            target = None;
         }
         vlk_ir::ir::visit::collect_reads(value, &mut pending);
         stmts.remove(at);

@@ -75,7 +75,7 @@ pub(crate) fn set_on_every_path(
             ..
         } => false,
         StmtKind::Assign {
-            value: Expr::Const(value),
+            value: Expr::Const(value, _),
             ..
         } => Some(*value) != leftover,
         StmtKind::Call(Call {
@@ -162,7 +162,10 @@ pub(crate) fn result_registers(
     let registers = convention.integer_results().to_vec();
     let taken = if convention.go_registers() {
         vlk_loader::loader::go::argument_registers(program.image(), addr)
-            .or_else(|| super::super::summary::summary(program, addr).arity)
+            .or_else(|| {
+                let arguments = super::super::summary::summary(program, addr).arguments?;
+                Some(arguments.count_in(convention.arguments()))
+            })
             .unwrap_or(registers.len())
     } else {
         usize::from(convention.arguments().contains(&RETURN))
@@ -175,7 +178,7 @@ pub(crate) fn result_registers(
 /// or a float, as its declaration, its type's method table or its own code
 /// tells. Nothing where none of them does. The second answer is whether
 /// the first leaned on a function `active` holds, still being decided.
-pub(crate) fn callee_results(
+pub(crate) fn integer_results_of(
     program: &Program,
     call: &Stmt,
     active: &mut FxHashSet<u64>,
@@ -268,7 +271,7 @@ fn own_results(program: &Program, addr: u64, active: &mut FxHashSet<u64>) -> (Op
                     &registers,
                     taken,
                     &mut |call| {
-                        let (results, provisional) = callee_results(program, call, active);
+                        let (results, provisional) = integer_results_of(program, call, active);
                         leaned |= provisional;
                         results
                     },

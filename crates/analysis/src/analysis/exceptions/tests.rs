@@ -37,7 +37,7 @@ fn add(register: u16, at: Option<u64>) -> Stmt {
                 index: register,
                 width: 64,
             },
-            value: Expr::bin(BinOp::Add, Expr::reg(register, 64), Expr::constant(1)),
+            value: Expr::bin(BinOp::Add, Expr::reg(register, 64), Expr::number(1)),
         },
     }
 }
@@ -46,6 +46,7 @@ fn returns(register: u16, at: u64) -> Stmt {
     Stmt {
         at: Some(at),
         kind: StmtKind::Ret {
+            released: None,
             value: Expr::reg(register, 64),
         },
     }
@@ -134,7 +135,7 @@ fn blocks_after_a_landing_pad_read_what_the_unwinder_left() {
         let mut blocks = vec![
             block(
                 0x10,
-                vec![set(0, Expr::constant(8)), call(0x10), Stmt::trap()],
+                vec![set(0, Expr::number(8)), call(0x10), Stmt::trap()],
             ),
             block(PAD, first),
             block(
@@ -153,6 +154,6 @@ fn blocks_after_a_landing_pad_read_what_the_unwinder_left() {
         [exception.clone(), unknown.clone(), selector]
     );
     // What the pad writes itself it does not receive.
-    let own = set(2, Expr::constant(1));
+    let own = set(2, Expr::number(1));
     assert_eq!(pad(vec![own.clone()]), [exception, unknown, own]);
 }

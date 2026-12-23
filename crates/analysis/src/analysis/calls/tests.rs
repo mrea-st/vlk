@@ -99,13 +99,13 @@ fn a_shared_prototype_requires_every_call_to_fit() {
         Image::from_code(Isa::AArch64, 0, Vec::new()),
         declaration_for(Convention::Aapcs64, 1),
     );
-    let good = call(vec![Expr::Const(1)]);
+    let good = call(vec![Expr::number(1)]);
     let ir = FunctionIr::single_block(Isa::AArch64, vec![good.clone()]);
     assert_eq!(printable_signatures(&program, &ir).len(), 1);
     for args in [
         None,
         Some(Vec::new()),
-        Some(vec![Expr::Const(1), Expr::Const(2)]),
+        Some(vec![Expr::number(1), Expr::number(2)]),
     ] {
         let mut bad = good.clone();
         if let StmtKind::Call(Call { args: values, .. }) = &mut bad.kind {
@@ -131,7 +131,7 @@ fn a_declared_32_bit_result_requires_a_proven_32_bit_machine_result() {
         pieces[0].bytes = 4;
     }
     let program = declaring(Image::from_code(Isa::AArch64, 0, Vec::new()), declaration);
-    let ir = FunctionIr::single_block(Isa::AArch64, vec![call(vec![Expr::Const(1)])]);
+    let ir = FunctionIr::single_block(Isa::AArch64, vec![call(vec![Expr::number(1)])]);
     program.facts().summaries.insert(0x1000, Default::default());
     assert!(printable_signatures(&program, &ir).is_empty());
     program.facts().summaries.insert(
@@ -166,12 +166,12 @@ fn a_function_address_used_as_a_value_takes_the_declared_prototype() {
             .into_keys()
             .collect::<Vec<_>>()
     };
-    assert_eq!(found(returning(Expr::Const(0x1000))), [0x1000]);
+    assert_eq!(found(returning(Expr::number(0x1000))), [0x1000]);
     // A constant that is no function's address names no prototype.
-    assert!(found(returning(Expr::Const(0x2000))).is_empty());
+    assert!(found(returning(Expr::number(0x2000))).is_empty());
     // A call that does not fit refuses the prototype for the address too.
     let mut stmts = vec![call(Vec::new())];
-    stmts.extend(returning(Expr::Const(0x1000)));
+    stmts.extend(returning(Expr::number(0x1000)));
     assert!(found(stmts).is_empty());
 }
 
@@ -181,7 +181,7 @@ fn a_call_of_the_function_itself_needs_its_definition_to_match_the_declaration()
         Image::from_code(Isa::AArch64, 0, Vec::new()),
         declaration_for(Convention::Aapcs64, 1),
     );
-    let mut ir = FunctionIr::single_block(Isa::AArch64, vec![call(vec![Expr::Const(1)])]);
+    let mut ir = FunctionIr::single_block(Isa::AArch64, vec![call(vec![Expr::number(1)])]);
     ir.addr = 0x1000;
     ir.params = vec![vlk_types::types::Param {
         index: 0,

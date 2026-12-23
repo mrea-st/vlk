@@ -4,24 +4,26 @@ use crate::render::int::{ALL, Int, Printed, converted, value_width};
 use vlk_ir::ir::{BinOp, Cond, Expr};
 use vlk_types::types::CType;
 
-pub(crate) fn condition(cond: Cond, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>) -> String {
+pub(crate) fn condition(cond: Cond, width: u8, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>) -> String {
     if matches!(cond, Cond::Eq | Cond::Ne)
-        && matches!(lhs, Expr::Const(0))
-        && !matches!(rhs, Expr::Const(0))
+        && matches!(lhs, Expr::Const(0, _))
+        && !matches!(rhs, Expr::Const(0, _))
     {
-        return condition(cond, rhs, lhs, ctx);
+        return condition(cond, width, rhs, lhs, ctx);
     }
+    let bits = u32::from(width);
     // A plain char is zero exactly when its byte is zero, with either sign.
     let zero_test = match lhs {
         Expr::Bin {
             op: BinOp::And,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(mask) if mask & 0xff == 0xff) => lhs.as_ref(),
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(mask, _) if mask & 0xff == 0xff) => lhs.as_ref(),
         _ => lhs,
     };
     if matches!(cond, Cond::Eq | Cond::Ne)
-        && matches!(rhs, Expr::Const(0))
+        && matches!(rhs, Expr::Const(0, _))
         && let Expr::Load { addr, width: 1, .. } = zero_test
         && (crate::render::naming::plain_char_access(addr, ctx)
             || crate::render::naming::member_access(addr, 1, ctx)
@@ -31,13 +33,14 @@ pub(crate) fn condition(cond: Cond, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>) -> St
         return format!("{value} {} 0", if cond == Cond::Eq { "==" } else { "!=" });
     }
     // A test of the sign bit of a signed variable is a comparison with zero.
-    if let (Cond::Ne | Cond::Eq, Expr::Const(0)) = (cond, rhs)
+    if let (Cond::Ne | Cond::Eq, Expr::Const(0, _)) = (cond, rhs)
         && let Expr::Bin {
             op: BinOp::And,
             lhs: value,
             rhs: mask,
+            ..
         } = lhs
-        && let (Expr::Reg { index, width }, Expr::Const(mask)) = (value.as_ref(), mask.as_ref())
+        && let (Expr::Reg { index, width }, Expr::Const(mask, _)) = (value.as_ref(), mask.as_ref())
         && let Some(bits) = [8u8, 16, 32, 64]
             .into_iter()
             .find(|bits| *bits <= *width && *mask == 1 << (bits - 1))
@@ -47,14 +50,14 @@ pub(crate) fn condition(cond: Cond, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>) -> St
             .is_some_and(|declared| declared.signed && declared.bits == u32::from(bits))
     {
         let signed = if cond == Cond::Eq { Cond::Ge } else { Cond::Lt };
-        return condition(signed, &Expr::reg(*index, bits), rhs, ctx);
+        return condition(signed, bits, &Expr::reg(*index, bits), rhs, ctx);
     }
-    if let (Cond::Ne | Cond::Eq, Expr::Const(0)) = (cond, rhs)
+    if let (Cond::Ne | Cond::Eq, Expr::Const(0, _)) = (cond, rhs)
         && let Some((text, _)) = logic(lhs, cond == Cond::Eq, ctx)
     {
         return text;
     }
-    if let (Cond::Ne | Cond::Eq, Expr::Const(0), Expr::Apply { op, args }) = (cond, rhs, lhs)
+    if let (Cond::Ne | Cond::Eq, Expr::Const(0, _), Expr::Apply { op, args }) = (cond, rhs, lhs)
         && is_comparison(*op)
     {
         let text = operation(*op, args, ctx).text;
@@ -67,17 +70,17 @@ pub(crate) fn condition(cond: Cond, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>) -> St
     if let Some(sign) = flag_word(cond, lhs, rhs) {
         let negative = matches!(cond, Cond::Mi | Cond::Vs);
         let sign_test = if negative { Cond::Lt } else { Cond::Ge };
-        return condition(sign_test, &sign, &Expr::Const(0), ctx);
+        return condition(sign_test, width, &sign, &Expr::number(0), ctx);
     }
     let strength = match cond {
         Cond::Eq | Cond::Ne => 7,
         _ => 8,
     };
-    let [mut a, mut b] = compared(cond, lhs, rhs, ctx);
+    let [mut a, mut b] = compared(cond, bits, lhs, rhs, ctx);
     // A value tested against the descriptor of a Go type, as a type switch
     // tests it, reads against the type's name.
     if matches!(cond, Cond::Eq | Cond::Ne)
-        && let Expr::Const(address) = rhs
+        && let Expr::Const(address, _) = rhs
         && ctx.symbols.go_types.contains(address)
         && let Some(name) = crate::render::naming::global_pointer(
             rhs,
@@ -92,7 +95,7 @@ pub(crate) fn condition(cond: Cond, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>) -> St
     // which takes the other along.
     let common = a.ty.common(b.ty);
     let below_sign = |printed: &crate::render::int::Printed, expr: &Expr| match expr {
-        Expr::Const(value) => *value >> (common.bits - 1) == 0,
+        Expr::Const(value, _) => *value >> (common.bits - 1) == 0,
         _ => {
             matches!(printed.range, crate::render::int::Range::Unsigned(bits) if bits < common.bits)
         }
@@ -101,7 +104,7 @@ pub(crate) fn condition(cond: Cond, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>) -> St
         && common.signed
         && !(below_sign(&a, lhs) && below_sign(&b, rhs))
     {
-        if matches!(lhs, Expr::Const(_)) {
+        if matches!(lhs, Expr::Const(..)) {
             b = b.clone().cast(common.bits, false, b.exact);
         } else {
             a = a.clone().cast(common.bits, false, a.exact);
@@ -113,7 +116,6 @@ pub(crate) fn condition(cond: Cond, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>) -> St
         && !common.signed
         && !(below_sign(&a, lhs) && below_sign(&b, rhs))
     {
-        let bits = vlk_ir::ir::semantics::operand_width(lhs, rhs);
         a = a.cast(bits, true, bits);
         b = b.cast(bits, true, bits);
     }
@@ -141,32 +143,24 @@ pub(crate) fn condition(cond: Cond, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>) -> St
 /// what is negative where the difference has the wrong sign.
 fn flag_word(cond: Cond, lhs: &Expr, rhs: &Expr) -> Option<Expr> {
     let difference = match rhs {
-        Expr::Const(0) => lhs.clone(),
+        Expr::Const(0, _) => lhs.clone(),
         _ => Expr::bin(BinOp::Sub, lhs.clone(), rhs.clone()),
     };
-    let word = match cond {
-        Cond::Mi | Cond::Pl => difference,
-        Cond::Vs | Cond::Vc => Expr::bin(
+    match cond {
+        Cond::Mi | Cond::Pl => Some(difference),
+        Cond::Vs | Cond::Vc => Some(Expr::bin(
             BinOp::And,
             Expr::bin(BinOp::Xor, lhs.clone(), rhs.clone()),
             Expr::bin(BinOp::Xor, lhs.clone(), difference),
-        ),
-        _ => return None,
-    };
-    let bits = vlk_ir::ir::semantics::operand_width(lhs, rhs);
-    Some(match bits {
-        8 | 16 | 32 => Expr::SignExtend {
-            value: Box::new(word),
-            width: (bits / 8) as u8,
-        },
-        _ => word,
-    })
+        )),
+        _ => None,
+    }
 }
 
 /// The index a switch compares with its case values, which it reads as an
 /// equality does.
-pub(crate) fn switch_index(index: &Expr, ctx: &Ctx<'_>) -> Printed {
-    let [index, _] = compared(Cond::Eq, index, &Expr::Const(0), ctx);
+pub(crate) fn switch_index(index: &Expr, width: u8, ctx: &Ctx<'_>) -> Printed {
+    let [index, _] = compared(Cond::Eq, u32::from(width), index, &Expr::number(0), ctx);
     index.address_integer()
 }
 
@@ -187,13 +181,12 @@ fn reading(cond: Cond) -> Reading {
 
 /// C compares at the type it converts both operands to; an operand it would read
 /// otherwise is cast to the type of the comparison's width and sign.
-fn compared(cond: Cond, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>) -> [Printed; 2] {
+fn compared(cond: Cond, bits: u32, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>) -> [Printed; 2] {
     let reading = reading(cond);
-    let bits = vlk_ir::ir::semantics::operand_width(lhs, rhs);
     let side = |side: &Expr| match side {
         // A signed comparison reads a constant with the top bit of the
         // operands' width set as the negative number it is.
-        Expr::Const(value)
+        Expr::Const(value, _)
             if reading == Reading::Signed
                 && *value & vlk_ir::ir::semantics::mask(bits) == *value
                 && (*value >> (bits - 1)) & 1 == 1 =>
@@ -223,7 +216,7 @@ fn compared(cond: Cond, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>) -> [Printed; 2] {
         && sides
             .iter()
             .zip(exprs)
-            .all(|(printed, expr)| printed.is_pointer() || matches!(expr, Expr::Const(0)))
+            .all(|(printed, expr)| printed.is_pointer() || matches!(expr, Expr::Const(0, _)))
     {
         for (index, expr) in exprs.iter().enumerate() {
             if sides[index].is_pointer()
@@ -252,7 +245,7 @@ fn compared(cond: Cond, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>) -> [Printed; 2] {
     if reading == Reading::Equal {
         for index in 0..2 {
             let bare = sides[index].uncast(bits);
-            if matches!(exprs[1 - index], Expr::Const(0))
+            if matches!(exprs[1 - index], Expr::Const(0, _))
                 && bare.kind == crate::render::int::ValueKind::Integer
                 && bare.exact >= bits
                 && (bare.signed_bits() <= bits || bare.unsigned_bits() <= bits)
@@ -326,7 +319,8 @@ fn reread(printed: &Printed, expr: &Expr, reading: Reading, bits: u32, ctx: &Ctx
             op: BinOp::And,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(mask) if *mask == vlk_ir::ir::semantics::mask(bits)) => {
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(mask, _) if *mask == vlk_ir::ir::semantics::mask(bits)) => {
             Some(lhs.as_ref())
         }
         _ => None,
@@ -365,33 +359,35 @@ pub(super) enum Joined {
 pub(super) fn logic(expr: &Expr, negate: bool, ctx: &Ctx<'_>) -> Option<(String, Joined)> {
     let Expr::Select {
         cond,
+        width,
         lhs,
         rhs,
         then,
         els,
+        ..
     } = expr
     else {
         return None;
     };
     let truth = |value: &Expr| match value {
-        Expr::Const(value @ (0 | 1)) => Some((*value == 1) != negate),
+        Expr::Const(value @ (0 | 1), _) => Some((*value == 1) != negate),
         _ => None,
     };
     // The select's own condition, itself perhaps a truth value against zero.
     let test = |holds: bool| -> (String, Joined) {
         let cond = if holds { *cond } else { cond.invert() };
         let (lhs, rhs) =
-            if matches!(cond, Cond::Eq | Cond::Ne) && matches!(lhs.as_ref(), Expr::Const(0)) {
+            if matches!(cond, Cond::Eq | Cond::Ne) && matches!(lhs.as_ref(), Expr::Const(0, _)) {
                 (rhs.as_ref(), lhs.as_ref())
             } else {
                 (lhs.as_ref(), rhs.as_ref())
             };
-        if let (Cond::Ne | Cond::Eq, Expr::Const(0)) = (cond, rhs)
+        if let (Cond::Ne | Cond::Eq, Expr::Const(0, _)) = (cond, rhs)
             && let Some(joined) = logic(lhs, cond == Cond::Eq, ctx)
         {
             return joined;
         }
-        (condition(cond, lhs, rhs, ctx), Joined::Single)
+        (condition(cond, *width, lhs, rhs, ctx), Joined::Single)
     };
     let within = |(text, joined): (String, Joined), join: Joined| {
         if joined == join || joined == Joined::Single {

@@ -5,7 +5,7 @@ fn slot(offset: i64) -> Expr {
     Expr::bin(
         BinOp::Add,
         Expr::reg(vlk::arch::stack_pointer(Isa::X86_64), 64),
-        Expr::Const(offset as u64),
+        Expr::number(offset as u64),
     )
 }
 
@@ -32,7 +32,7 @@ fn diamond(name: &str, width: u8, signed: bool) -> FunctionIr {
     let value = Expr::bin(
         BinOp::Xor,
         Expr::reg(a, 64),
-        Expr::Const(0x8123_4567_89ab_cdef),
+        Expr::number(0x8123_4567_89ab_cdef),
     );
     let mut ir = synthetic_ir(
         name,
@@ -58,15 +58,12 @@ fn diamond(name: &str, width: u8, signed: bool) -> FunctionIr {
             bytes: 8,
             signed: false,
         },
-        vec![Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: Cond::Eq,
-                lhs: Expr::reg(b, 64),
-                rhs: Expr::Const(0),
-                target: 0x20,
-            },
-        }],
+        vec![Stmt::brif(
+            Cond::Eq,
+            Expr::reg(b, 64),
+            Expr::number(0),
+            0x20,
+        )],
     );
     for start in [0x10, 0x20] {
         ir.blocks.push(Block {
@@ -148,16 +145,16 @@ fn printed_frame_join_values_keep_uncertain_reads() {
     assert_forwarded(&base, true);
     let mut constant = diamond("frame_boolean", 1, false);
     for block in &mut constant.blocks[1..3] {
-        block.stmts[0] = store(-8, Expr::Const(1), 1);
+        block.stmts[0] = store(-8, Expr::number(1), 1);
     }
     constant.blocks[3].stmts[0] =
-        Stmt::ret(Expr::bin(BinOp::And, load(-8, 1, false), Expr::Const(1)));
+        Stmt::ret(Expr::bin(BinOp::And, load(-8, 1, false), Expr::number(1)));
     let text = printed(&forward(&constant));
     assert!(text.contains("return 1;"), "{text}");
     let mut unreachable = base.clone();
     unreachable.blocks.push(Block {
         start: 0x40,
-        stmts: vec![store(-8, Expr::Const(7), 8), Stmt::branch(0x30)],
+        stmts: vec![store(-8, Expr::number(7), 8), Stmt::branch(0x30)],
     });
     assert_forwarded(&unreachable, true);
     for case in [
@@ -185,7 +182,7 @@ fn printed_frame_join_values_keep_uncertain_reads() {
         ir.name = Some(format!("frame_{case}"));
         let before_jump = ir.blocks[1].stmts.len() - 1;
         match case {
-            "different" => ir.blocks[1].stmts[0] = store(-8, Expr::Const(7), 8),
+            "different" => ir.blocks[1].stmts[0] = store(-8, Expr::number(7), 8),
             "uninitialized" => {
                 ir.blocks[1].stmts.remove(0);
             }
@@ -196,13 +193,13 @@ fn printed_frame_join_values_keep_uncertain_reads() {
             "partial" => ir.blocks[1].stmts[0] = store(-8, Expr::reg(a, 64), 4),
             "overlap" => ir.blocks[1]
                 .stmts
-                .insert(before_jump, store(-4, Expr::Const(7), 4)),
+                .insert(before_jump, store(-4, Expr::number(7), 4)),
             "redefined" | "narrow_write" => ir.blocks[1].stmts.insert(
                 before_jump,
                 assign(
                     a,
                     if case == "narrow_write" { 8 } else { 64 },
-                    Expr::Const(3),
+                    Expr::number(3),
                 ),
             ),
             "escape" => ir.blocks[1]
@@ -211,7 +208,7 @@ fn printed_frame_join_values_keep_uncertain_reads() {
             "call" => ir.blocks[1].stmts.insert(before_jump, unknown_call()),
             "unknown_store" => ir.blocks[1].stmts.insert(
                 before_jump,
-                Stmt::store(Expr::reg(a, 64), Expr::Const(3), 8),
+                Stmt::store(Expr::reg(a, 64), Expr::number(3), 8),
             ),
             "unsupported" => ir.blocks[1].stmts.insert(
                 before_jump,
@@ -237,7 +234,7 @@ fn printed_frame_join_values_keep_uncertain_reads() {
                 assign(
                     sp,
                     64,
-                    Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::Const(16)),
+                    Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(16)),
                 ),
             ),
             "dynamic_frame" => ir.blocks[1]
@@ -247,7 +244,7 @@ fn printed_frame_join_values_keep_uncertain_reads() {
                 ir.blocks[0]
                     .stmts
                     .insert(0, assign(fp, 64, Expr::reg(sp, 64)));
-                let address = Expr::bin(BinOp::Sub, Expr::reg(fp, 64), Expr::Const(8));
+                let address = Expr::bin(BinOp::Sub, Expr::reg(fp, 64), Expr::number(8));
                 for block in &mut ir.blocks[1..3] {
                     let StmtKind::Store { addr, .. } = &mut block.stmts[0].kind else {
                         unreachable!()
@@ -259,7 +256,7 @@ fn printed_frame_join_values_keep_uncertain_reads() {
                     assign(
                         fp,
                         64,
-                        Expr::bin(BinOp::Add, Expr::reg(fp, 64), Expr::Const(16)),
+                        Expr::bin(BinOp::Add, Expr::reg(fp, 64), Expr::number(16)),
                     ),
                 );
                 ir.blocks[3].stmts[0] = Stmt::ret(Expr::Load {
@@ -342,7 +339,7 @@ fn printed_frame_join_values_recompile_with_exact_widths_and_loops() {
         assign(
             sp,
             64,
-            Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::Const(16)),
+            Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(16)),
         ),
     );
     assert_forwarded(&moved, true);
@@ -351,7 +348,7 @@ fn printed_frame_join_values_recompile_with_exact_widths_and_loops() {
         let mut ir = diamond(&format!("frame_loop_{changes_value}"), 8, false);
         let initial = ir.blocks[1].stmts[0].clone();
         ir.blocks[0].stmts.insert(0, initial);
-        ir.blocks[1].stmts = vec![assign(b, 64, Expr::Const(0)), Stmt::branch(0)];
+        ir.blocks[1].stmts = vec![assign(b, 64, Expr::number(0)), Stmt::branch(0)];
         // Reenter the condition without rerunning the initializing store.
         let condition = ir.blocks[0].stmts.pop().unwrap();
         ir.blocks.insert(
@@ -364,7 +361,7 @@ fn printed_frame_join_values_recompile_with_exact_widths_and_loops() {
         ir.blocks[2].stmts[1] = Stmt::branch(8);
         ir.blocks[3].stmts = vec![Stmt::branch(0x30)];
         if changes_value {
-            ir.blocks[2].stmts.insert(0, store(-8, Expr::Const(7), 8));
+            ir.blocks[2].stmts.insert(0, store(-8, Expr::number(7), 8));
         }
         assert_forwarded(&ir, !changes_value);
         cases.push(ir);
@@ -372,13 +369,13 @@ fn printed_frame_join_values_recompile_with_exact_widths_and_loops() {
     let mut partial = diamond("frame_partial", 8, false);
     partial.blocks[1]
         .stmts
-        .insert(1, store(-4, Expr::Const(7), 4));
+        .insert(1, store(-4, Expr::number(7), 4));
     assert_forwarded(&partial, false);
     cases.push(partial);
     let mut changed = diamond("frame_changed", 8, false);
     changed.blocks[1]
         .stmts
-        .insert(1, assign(a, 64, Expr::Const(3)));
+        .insert(1, assign(a, 64, Expr::number(3)));
     assert_forwarded(&changed, false);
     cases.push(changed);
     for width in [1, 2, 4, 8] {
@@ -386,29 +383,26 @@ fn printed_frame_join_values_recompile_with_exact_widths_and_loops() {
         for condition in [false, true] {
             let mut ir = diamond(&format!("frame_constant_{width}_{condition}"), width, false);
             for block in &mut ir.blocks[1..3] {
-                block.stmts[0] = store(-8, Expr::Const(1u64 << (bits - 1)), width);
+                block.stmts[0] = store(-8, Expr::number(1u64 << (bits - 1)), width);
             }
             if condition {
-                ir.blocks[3].stmts = vec![Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond: Cond::Lt,
-                        lhs: load(-8, width, false),
-                        rhs: Expr::Const(0),
-                        target: 0x50,
-                    },
-                }];
+                ir.blocks[3].stmts = vec![Stmt::brif(
+                    Cond::Lt,
+                    load(-8, width, false),
+                    Expr::number(0),
+                    0x50,
+                )];
                 for (start, value) in [(0x40, 0), (0x50, 1)] {
                     ir.blocks.push(Block {
                         start,
-                        stmts: vec![Stmt::ret(Expr::Const(value))],
+                        stmts: vec![Stmt::ret(Expr::number(value))],
                     });
                 }
             } else {
                 ir.blocks[3].stmts = vec![Stmt::ret(Expr::bin(
                     BinOp::And,
-                    Expr::bin(BinOp::Sar, load(-8, width, false), Expr::Const(1)),
-                    Expr::Const(u64::MAX >> (64 - bits)),
+                    Expr::bin(BinOp::Sar, load(-8, width, false), Expr::number(1)),
+                    Expr::number(u64::MAX >> (64 - bits)),
                 ))];
             }
             let text = printed(&forward(&ir));
@@ -422,13 +416,13 @@ fn printed_frame_join_values_recompile_with_exact_widths_and_loops() {
     for block in &mut narrow.blocks[1..3] {
         block.stmts[0] = store(-8, Expr::reg(a, 8), 8);
     }
-    narrow.blocks[3].stmts[0] = Stmt::ret(Expr::Select {
-        cond: Cond::Lt,
-        lhs: Box::new(load(-8, 8, false)),
-        rhs: Box::new(Expr::Const(0)),
-        then: Box::new(Expr::Const(1)),
-        els: Box::new(Expr::Const(0)),
-    });
+    narrow.blocks[3].stmts[0] = Stmt::ret(Expr::choice(
+        Cond::Lt,
+        load(-8, 8, false),
+        Expr::number(0),
+        Expr::number(1),
+        Expr::number(0),
+    ));
     assert!(printed(&forward(&narrow)).contains("/* [sp"));
     cases.push(narrow);
     let mut inputs = Vec::new();
@@ -499,16 +493,16 @@ fn printed_frame_branch_comparisons_keep_direct_constants() {
 #[test]
 fn printed_local_offsets_preserve_operator_precedence() {
     let a = Expr::reg(7, 64);
-    let shift = Expr::bin(BinOp::Shl, a.clone(), Expr::Const(2));
-    let and = Expr::bin(BinOp::And, a.clone(), Expr::Const(1));
-    let or = Expr::bin(BinOp::Or, a.clone(), Expr::Const(1));
-    let select = Expr::Select {
-        cond: Cond::Eq,
-        lhs: Box::new(a),
-        rhs: Box::new(Expr::Const(0)),
-        then: Box::new(Expr::Const(2)),
-        els: Box::new(Expr::Const(0)),
-    };
+    let shift = Expr::bin(BinOp::Shl, a.clone(), Expr::number(2));
+    let and = Expr::bin(BinOp::And, a.clone(), Expr::number(1));
+    let or = Expr::bin(BinOp::Or, a.clone(), Expr::number(1));
+    let select = Expr::choice(
+        Cond::Eq,
+        a,
+        Expr::number(0),
+        Expr::number(2),
+        Expr::number(0),
+    );
     let sum = [shift.clone(), and.clone(), or.clone(), select.clone()]
         .into_iter()
         .reduce(|lhs, rhs| Expr::bin(BinOp::Add, lhs, rhs))
@@ -535,8 +529,8 @@ fn printed_local_offsets_preserve_operator_precedence() {
             }],
             CType::U64,
             vec![
-                store(-8, Expr::Const(0x8877_6655_4433_2211), 8),
-                Stmt::store(address.clone(), Expr::Const(0xa5), 1),
+                store(-8, Expr::number(0x8877_6655_4433_2211), 8),
+                Stmt::store(address.clone(), Expr::number(0xa5), 1),
                 Stmt::ret(Expr::bin(
                     BinOp::Xor,
                     load(-8, 8, false),
@@ -601,10 +595,10 @@ fn printed_promoted_slots_execute_joins_loops_and_alias_fallbacks() {
     looping.blocks[2].stmts = vec![
         store(
             -8,
-            Expr::bin(BinOp::Add, load(-8, 8, false), Expr::Const(7)),
+            Expr::bin(BinOp::Add, load(-8, 8, false), Expr::number(7)),
             8,
         ),
-        assign(b, 64, Expr::Const(0)),
+        assign(b, 64, Expr::number(0)),
         Stmt::branch(8),
     ];
     looping.blocks[3].stmts = vec![Stmt::branch(0x30)];
@@ -614,9 +608,9 @@ fn printed_promoted_slots_execute_joins_loops_and_alias_fallbacks() {
     snapshot.blocks[0].stmts.splice(
         0..0,
         [
-            store(0, Expr::Const(11), 8),
+            store(0, Expr::number(11), 8),
             assign(saved, 64, load(0, 8, false)),
-            store(0, Expr::Const(22), 8),
+            store(0, Expr::number(22), 8),
         ],
     );
     snapshot.blocks[3].stmts[0] = Stmt::ret(Expr::bin(
@@ -675,7 +669,7 @@ fn printed_promoted_slots_survive_recursive_calls() {
         *args = Some(vec![Expr::bin(
             BinOp::Sub,
             Expr::reg(7, 64),
-            Expr::Const(1),
+            Expr::number(1),
         )]);
         *floats_named = true;
     }
@@ -691,7 +685,7 @@ fn printed_promoted_slots_survive_recursive_calls() {
             assign(
                 sp,
                 64,
-                Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::Const(32)),
+                Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(32)),
             ),
             store(16, Expr::reg(7, 64), 8),
             invocation,
@@ -751,7 +745,7 @@ fn printed_call_slot_promotion_excludes_argument_and_escaping_slots() {
                 "stack" | "padding" => {
                     *args = Some(
                         (0..6)
-                            .map(|_| Expr::Const(0))
+                            .map(|_| Expr::number(0))
                             .chain([load(16, if case == "padding" { 4 } else { 8 }, false)])
                             .collect(),
                     )
@@ -760,7 +754,7 @@ fn printed_call_slot_promotion_excludes_argument_and_escaping_slots() {
                 "shadow" => *convention = Convention::Win64,
                 "go" => {
                     *convention = Convention::GoAmd64;
-                    *args = Some(vec![Expr::Const(0); 3]);
+                    *args = Some(vec![Expr::number(0); 3]);
                 }
                 _ => {}
             }
@@ -768,7 +762,7 @@ fn printed_call_slot_promotion_excludes_argument_and_escaping_slots() {
         let mut stmts = vec![assign(
             sp,
             if case == "narrow_sp" { 32 } else { 64 },
-            Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::Const(32)),
+            Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(32)),
         )];
         let offset = match case {
             "red_zone" => -8,
@@ -777,13 +771,13 @@ fn printed_call_slot_promotion_excludes_argument_and_escaping_slots() {
         };
         let width = if case == "padding" { 4 } else { 8 };
         if case == "padding" {
-            stmts.push(store(16, Expr::Const(3), 4));
+            stmts.push(store(16, Expr::number(3), 4));
         }
-        stmts.push(store(offset, Expr::Const(7), width));
+        stmts.push(store(offset, Expr::number(7), width));
         if case == "register" {
             stmts.push(assign(3, 64, slot(offset)));
         } else if case == "global" {
-            stmts.push(Stmt::store(Expr::Const(0x8000), slot(offset), 8));
+            stmts.push(Stmt::store(Expr::number(0x8000), slot(offset), 8));
         }
         stmts.extend([invocation, Stmt::ret(load(offset, width, false))]);
         let mut ir = synthetic_ir("frame_call_slot", Vec::new(), CType::U64, stmts);
@@ -812,7 +806,7 @@ fn printed_call_slots_execute_stack_arguments_and_address_writes() {
                 vec![slot(16)]
             } else {
                 (1..=6)
-                    .map(Expr::Const)
+                    .map(Expr::number)
                     .chain([load(0, 8, false)])
                     .collect()
             });
@@ -830,10 +824,10 @@ fn printed_call_slots_execute_stack_arguments_and_address_writes() {
                 assign(
                     sp,
                     64,
-                    Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::Const(32)),
+                    Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(32)),
                 ),
-                store(0, Expr::Const(7), 8),
-                store(16, Expr::Const(11), 8),
+                store(0, Expr::number(7), 8),
+                store(16, Expr::number(11), 8),
                 invocation,
                 Stmt::ret(Expr::bin(BinOp::Add, load(16, 8, false), Expr::reg(0, 64))),
             ],

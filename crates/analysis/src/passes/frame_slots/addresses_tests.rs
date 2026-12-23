@@ -8,7 +8,7 @@ const V1: u16 = VARIABLE_BASE;
 const V2: u16 = VARIABLE_BASE + 1;
 
 fn frame(offset: i64) -> Expr {
-    Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::Const(offset as u64))
+    Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::number(offset as u64))
 }
 
 fn assign(index: u16, value: Expr) -> Stmt {
@@ -38,8 +38,8 @@ fn addresses_a_register_carries_become_frame_addresses() {
         vec![
             assign(V1, frame(-32)),
             store(
-                Expr::bin(BinOp::Add, Expr::reg(V1, 64), Expr::Const(8)),
-                Expr::Const(7),
+                Expr::bin(BinOp::Add, Expr::reg(V1, 64), Expr::number(8)),
+                Expr::number(7),
             ),
             ret(load(frame(-24))),
         ],
@@ -48,7 +48,7 @@ fn addresses_a_register_carries_become_frame_addresses() {
     dce(&mut ir);
     assert_eq!(
         ir.blocks[0].stmts,
-        [store(frame(-24), Expr::Const(7)), ret(load(frame(-24)))]
+        [store(frame(-24), Expr::number(7)), ret(load(frame(-24)))]
     );
 }
 
@@ -80,14 +80,14 @@ fn a_spilled_frame_address_read_in_part_is_a_part_of_the_address() {
         store(frame(-8), frame(-16)),
         assign(
             V2,
-            Expr::bin(BinOp::And, load(frame(-8)), Expr::Const(0xff)),
+            Expr::bin(BinOp::And, load(frame(-8)), Expr::number(0xff)),
         ),
         ret(Expr::reg(V2, 64)),
     ];
     let mut ir = FunctionIr::single_block(Isa::X86_64, stmts.clone());
     name_addresses(&mut ir);
     dce(&mut ir);
-    stmts[1] = assign(V2, Expr::bin(BinOp::And, frame(-16), Expr::Const(0xff)));
+    stmts[1] = assign(V2, Expr::bin(BinOp::And, frame(-16), Expr::number(0xff)));
     assert_eq!(ir.blocks[0].stmts, stmts);
 }
 
@@ -124,7 +124,7 @@ fn a_spill_stays_where_an_address_in_the_frame_leaves_the_function() {
         ir.blocks[0].stmts.clone()
     };
     assert_eq!(
-        rebased(spilled(vec![Expr::Const(1)]))[2],
+        rebased(spilled(vec![Expr::number(1)]))[2],
         assign(V2, load(frame(-16)))
     );
     for (given, named) in [(frame(-48), frame(-48)), (load(frame(-8)), frame(-16))] {
@@ -139,8 +139,8 @@ fn a_frame_address_set_again_before_any_read_is_dropped() {
         vec![
             assign(V1, frame(-32)),
             store(
-                Expr::bin(BinOp::Add, Expr::reg(V1, 64), Expr::Const(8)),
-                Expr::Const(7),
+                Expr::bin(BinOp::Add, Expr::reg(V1, 64), Expr::number(8)),
+                Expr::number(7),
             ),
             assign(V1, load(frame(-24))),
             ret(Expr::reg(V1, 64)),
@@ -151,7 +151,7 @@ fn a_frame_address_set_again_before_any_read_is_dropped() {
     assert_eq!(
         ir.blocks[0].stmts,
         [
-            store(frame(-24), Expr::Const(7)),
+            store(frame(-24), Expr::number(7)),
             assign(V1, load(frame(-24))),
             ret(Expr::reg(V1, 64)),
         ]
@@ -166,7 +166,7 @@ fn overlapping_widths_and_reassigned_addresses_do_not_make_objects() {
             Expr::bin(
                 BinOp::Add,
                 Expr::reg(register, 64),
-                Expr::Const(offset as u64),
+                Expr::number(offset as u64),
             )
         };
         let given = assign(V1, at(sp, -32));
@@ -185,17 +185,17 @@ fn overlapping_widths_and_reassigned_addresses_do_not_make_objects() {
         );
         for (last, ranges) in [
             (None, vec![(-32, -8)]),
-            (Some(Stmt::store(at(sp, -28), Expr::Const(3), 4)), vec![]),
+            (Some(Stmt::store(at(sp, -28), Expr::number(3), 4)), vec![]),
             (Some(given.clone()), vec![]),
             (Some(exclusive), vec![]),
         ] {
             let mut stmts = vec![
                 given.clone(),
-                store(at(V1, 0), Expr::Const(1)),
-                store(at(V1, 16), Expr::Const(2)),
+                store(at(V1, 0), Expr::number(1)),
+                store(at(V1, 16), Expr::number(2)),
             ];
             stmts.extend(last);
-            stmts.push(ret(Expr::Const(0)));
+            stmts.push(ret(Expr::number(0)));
             let mut ir = FunctionIr::single_block(isa, stmts);
             name_addresses(&mut ir);
             assert_eq!(ir.pointed_ranges, ranges, "{}", ir.render());
@@ -205,16 +205,16 @@ fn overlapping_widths_and_reassigned_addresses_do_not_make_objects() {
 
 #[test]
 fn a_pointer_read_back_from_its_slot_holds_its_object_together() {
-    let field = |offset| Expr::bin(BinOp::Add, Expr::reg(0, 64), Expr::Const(offset));
+    let field = |offset| Expr::bin(BinOp::Add, Expr::reg(0, 64), Expr::number(offset));
     let through = |given: Expr| {
         let mut ir = FunctionIr::single_block(
             Isa::X86_64,
             vec![
                 store(frame(-8), frame(-32)),
                 assign(0, given.clone()),
-                store(Expr::reg(0, 64), Expr::Const(1)),
+                store(Expr::reg(0, 64), Expr::number(1)),
                 assign(0, given),
-                store(field(8), Expr::Const(2)),
+                store(field(8), Expr::number(2)),
                 ret(Expr::bin(BinOp::Add, load(frame(-32)), load(frame(-24)))),
             ],
         );

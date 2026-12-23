@@ -17,7 +17,7 @@ pub enum MixedAccess {
 pub fn types(ir: &FunctionIr) -> BTreeMap<u16, CType> {
     variable_types(
         ir,
-        &super::widths::narrow_registers(ir),
+        &super::widths::registers_read_narrow(ir),
         ir.held_result(),
         MixedAccess::Untyped,
     )
@@ -103,7 +103,7 @@ pub fn variable_types(
                         ..
                     },
                 ..
-            } if matches!(instruction.access(), vlk_ir::ir::MachineAccess::Bytes(_)) => {
+            } if matches!(instruction.access(), vlk_ir::ir::MachineAccess::Known(_)) => {
                 for value in inputs.iter().skip(1) {
                     integer_reads(value, &mut integer_copies);
                 }
@@ -194,8 +194,8 @@ pub fn variable_types(
                 }
             }
             StmtKind::Machine { outputs, .. } => {
-                if let Some((addr, width)) = stmt.machine_memory() {
-                    uses.address(addr, width);
+                if let Some((addr, accessed)) = stmt.machine_memory() {
+                    uses.address(addr, accessed.element);
                 }
                 for output in outputs {
                     uses.seen.insert(output.index);
@@ -453,6 +453,7 @@ fn compared_pointers(
                 op: BinOp::Add,
                 lhs,
                 rhs,
+                ..
             } => register(lhs) || register(rhs),
             other => register(other),
         }
@@ -583,6 +584,7 @@ fn derived_structure(ir: &FunctionIr, index: u16) -> Option<CType> {
         op: BinOp::Add,
         lhs,
         rhs,
+        ..
     } = unwrapped(value, pointer)
     else {
         return None;
@@ -599,18 +601,20 @@ fn derived_structure(ir: &FunctionIr, index: u16) -> Option<CType> {
 
 fn is_multiple_of_size(expr: &Expr, size: u64) -> bool {
     match expr {
-        Expr::Const(offset) => (*offset as i64).unsigned_abs().is_multiple_of(size),
+        Expr::Const(offset, _) => (*offset as i64).unsigned_abs().is_multiple_of(size),
         Expr::Bin {
             op: BinOp::Add | BinOp::Sub,
             lhs,
             rhs,
+            ..
         } => is_multiple_of_size(lhs, size) && is_multiple_of_size(rhs, size),
         Expr::Bin {
             op: BinOp::Mul,
             lhs,
             rhs,
+            ..
         } => match (lhs.as_ref(), rhs.as_ref()) {
-            (_, Expr::Const(scale)) | (Expr::Const(scale), _) => scale.is_multiple_of(size),
+            (_, Expr::Const(scale, _)) | (Expr::Const(scale, _), _) => scale.is_multiple_of(size),
             _ => false,
         },
         Expr::Bin {
@@ -618,7 +622,7 @@ fn is_multiple_of_size(expr: &Expr, size: u64) -> bool {
             rhs,
             ..
         } => {
-            matches!(rhs.as_ref(), Expr::Const(shift)
+            matches!(rhs.as_ref(), Expr::Const(shift, _)
                 if *shift < 64 && (1u64 << shift).is_multiple_of(size))
         }
         _ => false,
@@ -633,7 +637,7 @@ pub fn literal_offsets(ir: &FunctionIr) -> FxHashSet<u16> {
         .filter_map(|stmt| match &stmt.kind {
             StmtKind::Assign {
                 dest,
-                value: Expr::Const(value),
+                value: Expr::Const(value, _),
                 ..
             } if (-0xfff..0x1000).contains(&(*value as i64)) => Some(dest.index),
             _ => None,
@@ -779,7 +783,7 @@ pub fn field_pointers(ir: &FunctionIr, types: &BTreeMap<u16, CType>) -> FieldPoi
                         note(key, None);
                     } else if let Some(index) = whole_register(value, pointer) {
                         note(key, type_of(index));
-                    } else if !matches!(value, Expr::Const(0))
+                    } else if !matches!(value, Expr::Const(0, _))
                         // Neither a null pointer, which is any pointer, nor
                         // one stepped from the field's own value.
                         && !stepped(value, pointer, &|load| field(load).as_ref() == Some(&key))
@@ -856,8 +860,9 @@ fn field_of<'a>(
                 op: BinOp::Add,
                 lhs,
                 rhs,
+                ..
             } => match (lhs.as_ref(), rhs.as_ref()) {
-                (base, Expr::Const(offset)) => (base, *offset),
+                (base, Expr::Const(offset, _)) => (base, *offset),
                 _ => (addr, 0),
             },
             _ => (addr, 0),
@@ -923,7 +928,7 @@ fn held_fields(
                 StmtKind::Assign { dest, value, .. }
                     if dest.index == register && dest.width >= 8 * pointer =>
                 {
-                    if matches!(value, Expr::Const(0)) {
+                    if matches!(value, Expr::Const(0, _)) {
                         Value::Null
                     } else if let Some(index) = whole_register(value, pointer) {
                         Value::Copy(index)
@@ -1049,17 +1054,17 @@ fn read_through(
     let element = u64::from(width);
     // A value read at its start may point at the first field of a structure.
     let fits = !rest.is_empty() && rest.iter().all(|term| match term {
-        _ if width == 1 => !matches!(term, Expr::Const(_)),
+        _ if width == 1 => !matches!(term, Expr::Const(..)),
         Expr::Bin {
             op: BinOp::Mul,
             rhs,
             ..
-        } => matches!(rhs.as_ref(), Expr::Const(scale) if scale.is_multiple_of(element)),
+        } => matches!(rhs.as_ref(), Expr::Const(scale, _) if scale.is_multiple_of(element)),
         Expr::Bin {
             op: BinOp::Shl,
             rhs,
             ..
-        } => matches!(rhs.as_ref(), Expr::Const(shift) if *shift < 32 && (1u64 << shift).is_multiple_of(element)),
+        } => matches!(rhs.as_ref(), Expr::Const(shift, _) if *shift < 32 && (1u64 << shift).is_multiple_of(element)),
         _ => false,
     });
     fits.then(|| (key, CType::pointer_to(CType::int(width, false))))
@@ -1072,7 +1077,8 @@ fn stepped(value: &Expr, pointer: u8, loads: &dyn Fn(&Expr) -> bool) -> bool {
             op: BinOp::Add | BinOp::Sub,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(_)) => stepped(lhs, pointer, loads),
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(..)) => stepped(lhs, pointer, loads),
         value => pointer_load(value, pointer).is_some_and(loads),
     }
 }
@@ -1088,7 +1094,8 @@ fn stepped_pointer(
             op: BinOp::Add | BinOp::Sub,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(_)) => stepped_pointer(lhs, pointer, type_of),
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(..)) => stepped_pointer(lhs, pointer, type_of),
         value => whole_register(value, pointer)
             .and_then(type_of)
             .filter(CType::is_pointer),
@@ -1313,14 +1320,14 @@ impl Uses {
                     self.extended.entry(base).or_default().push(*signed);
                 }
             }
-            Expr::Bin { op, lhs, rhs } => {
+            Expr::Bin { op, lhs, rhs, .. } => {
                 if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
                     vlk_ir::ir::visit::collect_reads(lhs, &mut self.wrapping);
                     vlk_ir::ir::visit::collect_reads(rhs, &mut self.wrapping);
                 }
                 let upper = match (op, rhs.as_ref()) {
-                    (BinOp::Shr | BinOp::Sar, Expr::Const(shift)) => (32..64).contains(shift),
-                    (BinOp::And, Expr::Const(mask)) => *mask >> 32 != 0,
+                    (BinOp::Shr | BinOp::Sar, Expr::Const(shift, _)) => (32..64).contains(shift),
+                    (BinOp::And, Expr::Const(mask, _)) => *mask >> 32 != 0,
                     _ => false,
                 };
                 if upper && let Some(index) = copied(lhs) {
@@ -1375,7 +1382,8 @@ fn copied(expr: &Expr) -> Option<u16> {
             op: BinOp::And,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => match lhs.as_ref() {
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) => match lhs.as_ref() {
             Expr::Reg { index, .. } => Some(*index),
             _ => None,
         },
@@ -1389,8 +1397,9 @@ pub fn base(addr: &Expr) -> Option<u16> {
         op: BinOp::And,
         lhs,
         rhs,
+        ..
     } = addr
-        && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff))
+        && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _))
     {
         return base(lhs);
     }
@@ -1400,6 +1409,7 @@ pub fn base(addr: &Expr) -> Option<u16> {
                 op: BinOp::Add,
                 lhs,
                 rhs,
+                ..
             } => {
                 terms(lhs, out);
                 terms(rhs, out);
@@ -1408,7 +1418,8 @@ pub fn base(addr: &Expr) -> Option<u16> {
                 op: BinOp::Sub,
                 lhs,
                 rhs,
-            } if matches!(rhs.as_ref(), Expr::Const(_)) => terms(lhs, out),
+                ..
+            } if matches!(rhs.as_ref(), Expr::Const(..)) => terms(lhs, out),
             other => out.push(other),
         }
     }
@@ -1427,7 +1438,7 @@ pub fn base(addr: &Expr) -> Option<u16> {
     };
     let rest_are_offsets = found.iter().all(|term| match term {
         Expr::Reg { index, .. } => *index == register,
-        Expr::Const(_) => true,
+        Expr::Const(..) => true,
         Expr::Bin {
             op: BinOp::Mul | BinOp::Shl,
             ..
@@ -1452,11 +1463,11 @@ mod tests {
             vec![Expr::reg(value, 64), Expr::reg(value, 64)],
         );
         for upper in [
-            Expr::bin(BinOp::Shr, Expr::reg(value, 64), Expr::Const(32)),
+            Expr::bin(BinOp::Shr, Expr::reg(value, 64), Expr::number(32)),
             Expr::bin(
                 BinOp::And,
                 Expr::reg(value, 64),
-                Expr::Const(0xffff_ffff_0000_0000),
+                Expr::number(0xffff_ffff_0000_0000),
             ),
         ] {
             let ir = FunctionIr::single_block(
@@ -1570,17 +1581,14 @@ mod tests {
                         index: end,
                         width: 64,
                     },
-                    Expr::bin(BinOp::Add, Expr::reg(p, 64), Expr::Const(16)),
+                    Expr::bin(BinOp::Add, Expr::reg(p, 64), Expr::number(16)),
                 ),
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond: vlk_ir::ir::Cond::Ne,
-                        lhs: Expr::reg(p, 64),
-                        rhs: Expr::reg(end, 64),
-                        target: 0,
-                    },
-                },
+                Stmt::brif(
+                    vlk_ir::ir::Cond::Ne,
+                    Expr::reg(p, 64),
+                    Expr::reg(end, 64),
+                    0,
+                ),
             ];
             stmts.extend(also);
             let mut ir = FunctionIr::single_block(vlk_base::target::Isa::X86_64, stmts);
@@ -1592,7 +1600,7 @@ mod tests {
             variable_types(&ir, &FxHashSet::default(), None, MixedAccess::Untyped)[&end].clone()
         };
         assert_eq!(typed(Vec::new()), CType::pointer_to(CType::I32));
-        let counted = Stmt::ret(Expr::bin(BinOp::Shr, Expr::reg(end, 64), Expr::Const(2)));
+        let counted = Stmt::ret(Expr::bin(BinOp::Shr, Expr::reg(end, 64), Expr::number(2)));
         assert!(!typed(vec![counted]).is_pointer());
     }
 
@@ -1651,7 +1659,7 @@ mod tests {
     #[test]
     fn only_a_web_holding_a_shared_pointer_field_takes_its_type() {
         let field = || Expr::Load {
-            addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(8))),
+            addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(8))),
             width: 8,
             signed: false,
         };
@@ -1703,7 +1711,7 @@ mod tests {
     fn a_web_holding_a_pointer_field_null_and_its_copies_takes_the_field_type() {
         let assign = |index, value| Stmt::assign(vlk_ir::ir::RegRef { index, width: 64 }, value);
         let field = Expr::Load {
-            addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(8))),
+            addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(8))),
             width: 8,
             signed: false,
         };
@@ -1713,10 +1721,10 @@ mod tests {
             vec![
                 assign(first, field),
                 assign(second, Expr::reg(first, 64)),
-                assign(first, Expr::Const(0)),
+                assign(first, Expr::number(0)),
                 assign(first, Expr::reg(second, 64)),
                 assign(other, Expr::reg(first, 64)),
-                assign(other, Expr::Const(1)),
+                assign(other, Expr::number(1)),
             ],
         );
         ir.params.push(vlk_types::types::Param {

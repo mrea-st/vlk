@@ -7,7 +7,7 @@ fn address(offset: u64) -> Expr {
     if offset == 0 {
         Expr::reg(7, 64)
     } else {
-        Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(offset))
+        Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(offset))
     }
 }
 
@@ -34,7 +34,7 @@ fn rendered(ir: &FunctionIr) -> String {
 }
 
 fn store(offset: u64, width: u8, value: u64) -> Stmt {
-    Stmt::store(address(offset), Expr::Const(value), width)
+    Stmt::store(address(offset), Expr::number(value), width)
 }
 
 fn ret(value: Expr) -> Stmt {
@@ -143,7 +143,7 @@ fn a_structure_as_wide_as_its_one_member_is_read_by_the_member() {
         addr: Box::new(Expr::bin(
             BinOp::Add,
             Expr::reg(7, 64),
-            Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::Const(4)),
+            Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::number(4)),
         )),
         width: 4,
         signed: false,
@@ -265,7 +265,7 @@ fn member_load_extensions_use_the_declared_sign() {
 
 #[test]
 fn pointer_members_keep_integer_uses_and_offsets_in_bytes() {
-    let offset = || Expr::bin(BinOp::Add, load(0, 8), Expr::Const(1));
+    let offset = || Expr::bin(BinOp::Add, load(0, 8), Expr::number(1));
     for (pointee, value, expected) in [
         ("uint32_t", load(0, 8), "return (uintptr_t)p->value;"),
         (
@@ -324,10 +324,10 @@ fn float_fields_are_named_only_when_read_as_their_declared_precision() {
 
 #[test]
 fn integer_views_of_float_locals_keep_the_bits() {
-    let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const((-8i64) as u64));
+    let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number((-8i64) as u64));
     let float_sum = |precision, one| Expr::Apply {
         op: vlk_ir::ir::Operation::FloatAdd(precision),
-        args: vec![Expr::Const(one), Expr::Const(0)],
+        args: vec![Expr::number(one), Expr::number(0)],
     };
     let slot_load = || Expr::Load {
         addr: Box::new(slot.clone()),
@@ -344,7 +344,7 @@ fn integer_views_of_float_locals_keep_the_bits() {
         ),
         (
             "a partial store",
-            Some((1, Expr::Const(5))),
+            Some((1, Expr::number(5))),
             "*(uint8_t *)&local_0 = 5;",
         ),
     ] {
@@ -356,7 +356,7 @@ fn integer_views_of_float_locals_keep_the_bits() {
             stmts.push(store(width, value));
             stmts.push(ret(Expr::Apply {
                 op: vlk_ir::ir::Operation::FloatAdd(Precision::Single),
-                args: vec![slot_load(), Expr::Const(0)],
+                args: vec![slot_load(), Expr::number(0)],
             }));
             let mut ir = function(stmts);
             ir.ret_type = CType::Named("float".to_owned());
@@ -374,7 +374,7 @@ fn integer_views_of_float_locals_keep_the_bits() {
 
 #[test]
 fn aggregate_stack_parameters_keep_access_widths_and_unknown_offsets() {
-    let stack = |offset| Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(offset));
+    let stack = |offset| Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(offset));
     let mut ir = declared_member(
         vec![
             Stmt {
@@ -382,7 +382,7 @@ fn aggregate_stack_parameters_keep_access_widths_and_unknown_offsets() {
                 kind: StmtKind::Store {
                     addr: stack(13),
                     width: 1,
-                    value: Expr::Const(5),
+                    value: Expr::number(5),
                 },
             },
             Stmt::ret(Expr::Load {
@@ -420,11 +420,11 @@ fn a_float_read_of_aggregate_stack_storage_reinterprets_the_loaded_bits() {
             op: vlk_ir::ir::Operation::FloatAdd(Precision::Single),
             args: vec![
                 Expr::Load {
-                    addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(8))),
+                    addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(8))),
                     width: 4,
                     signed: false,
                 },
-                Expr::Const(0),
+                Expr::number(0),
             ],
         })],
         CType::U32,
@@ -452,9 +452,9 @@ fn a_float_read_of_aggregate_stack_storage_reinterprets_the_loaded_bits() {
 fn truncated_pointer_addresses_do_not_become_whole_pointer_members() {
     for addr in [
         Expr::reg(7, 32),
-        Expr::bin(BinOp::Add, Expr::reg(7, 32), Expr::Const(4)),
-        Expr::bin(BinOp::Add, Expr::Const(4), Expr::reg(7, 32)),
-        Expr::bin(BinOp::Sub, Expr::reg(7, 32), Expr::Const(4)),
+        Expr::bin(BinOp::Add, Expr::reg(7, 32), Expr::number(4)),
+        Expr::bin(BinOp::Add, Expr::number(4), Expr::reg(7, 32)),
+        Expr::bin(BinOp::Sub, Expr::reg(7, 32), Expr::number(4)),
     ] {
         let mut ir = declared_member(
             vec![Stmt::ret(Expr::Load {
@@ -565,7 +565,7 @@ fn member_addresses_name_the_members_they_reach() {
         stored(0x30, 0x10),
         stored(0x38, 0x28),
         store(0x28, 8, 1),
-        ret(Expr::Const(0)),
+        ret(Expr::number(0)),
     ]);
     let member = |offset: i64, name: &str, ty: CType, width: u64| Member {
         structure: "record".to_owned(),

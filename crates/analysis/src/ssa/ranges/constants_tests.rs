@@ -24,8 +24,8 @@ fn function(blocks: Vec<Vec<Stmt>>) -> FunctionIr {
 fn result_groups_preserve_later_pieces_and_propagate_each_constant() {
     for last in [2, 3] {
         let mut ir = function(vec![vec![
-            assign(0, Expr::Const(7)),
-            assign(1, Expr::Const(last)),
+            assign(0, Expr::number(7)),
+            assign(1, Expr::number(last)),
             Stmt::ret(Expr::apply(
                 Operation::Results,
                 vec![Expr::reg(0, 64), Expr::reg(1, 64)],
@@ -36,7 +36,7 @@ fn result_groups_preserve_later_pieces_and_propagate_each_constant() {
             matches!(
                 ir.blocks[0].stmts.last(),
                 Some(Stmt { kind: StmtKind::Ret { value: Expr::Apply { op: Operation::Results, args }, .. }, .. })
-                    if *args == vec![Expr::Const(7), Expr::Const(last)]
+                    if *args == vec![Expr::number(7), Expr::number(last)]
             ),
             "{}",
             ir.render()
@@ -47,13 +47,13 @@ fn result_groups_preserve_later_pieces_and_propagate_each_constant() {
 #[test]
 fn a_faulting_later_result_remains_observable() {
     let mut ir = function(vec![vec![
-        assign(0, Expr::Const(7)),
-        assign(1, Expr::Const(0)),
+        assign(0, Expr::number(7)),
+        assign(1, Expr::number(0)),
         Stmt::ret(Expr::apply(
             Operation::Results,
             vec![
                 Expr::reg(0, 64),
-                Expr::bin(BinOp::DivU, Expr::Const(1), Expr::reg(1, 64)),
+                Expr::bin(BinOp::DivU, Expr::number(1), Expr::reg(1, 64)),
             ],
         )),
     ]]);
@@ -95,22 +95,14 @@ fn a_faulting_later_result_remains_observable() {
 #[test]
 fn a_constant_set_before_a_loop_reaches_the_loop() {
     let mut ir = function(vec![
-        vec![assign(9, Expr::Const(0x100))],
+        vec![assign(9, Expr::number(0x100))],
         vec![
             Stmt::store(
-                Expr::bin(BinOp::Add, Expr::reg(9, 64), Expr::Const(4)),
+                Expr::bin(BinOp::Add, Expr::reg(9, 64), Expr::number(4)),
                 Expr::reg(8, 64),
                 4,
             ),
-            Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: Cond::Ne,
-                    lhs: Expr::reg(8, 64),
-                    rhs: Expr::Const(0),
-                    target: 0x10,
-                },
-            },
+            Stmt::brif(Cond::Ne, Expr::reg(8, 64), Expr::number(0), 0x10),
         ],
         vec![Stmt::ret(Expr::reg(0, 64))],
     ]);
@@ -119,7 +111,7 @@ fn a_constant_set_before_a_loop_reaches_the_loop() {
         matches!(
             &ir.blocks[1].stmts[0].kind,
             StmtKind::Store {
-                addr: Expr::Const(0x104),
+                addr: Expr::Const(0x104, _),
                 ..
             }
         ),
@@ -133,16 +125,8 @@ fn a_branch_a_constant_decides_keeps_one_side_out_of_the_join() {
     // x = 1; if (x == 1) goto set; x = rdi (never runs); set: return x
     let mut ir = function(vec![
         vec![
-            assign(0, Expr::Const(1)),
-            Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: Cond::Eq,
-                    lhs: Expr::reg(0, 64),
-                    rhs: Expr::Const(1),
-                    target: 0x20,
-                },
-            },
+            assign(0, Expr::number(1)),
+            Stmt::brif(Cond::Eq, Expr::reg(0, 64), Expr::number(1), 0x20),
         ],
         vec![assign(0, Expr::reg(7, 64))],
         vec![Stmt::ret(Expr::reg(0, 64))],
@@ -152,7 +136,7 @@ fn a_branch_a_constant_decides_keeps_one_side_out_of_the_join() {
         matches!(
             &ir.blocks[1].stmts[0].kind,
             StmtKind::Ret {
-                value: Expr::Const(1),
+                value: Expr::Const(1, _),
                 ..
             }
         ),
@@ -165,15 +149,15 @@ fn a_branch_a_constant_decides_keeps_one_side_out_of_the_join() {
 fn a_constant_under_a_comparison_keeps_the_comparison_width() {
     // x = 0x80000000; return (int32_t)x < 0 ? rdi : 0, which is rdi. As a constant
     // compared in 64 bits, x would not be negative.
-    let select = Expr::Select {
-        cond: Cond::Lt,
-        lhs: Box::new(Expr::reg(0, 32)),
-        rhs: Box::new(Expr::Const(0)),
-        then: Box::new(Expr::reg(7, 64)),
-        els: Box::new(Expr::Const(0)),
-    };
+    let select = Expr::choice(
+        Cond::Lt,
+        Expr::reg(0, 32),
+        Expr::number(0),
+        Expr::number(5),
+        Expr::number(0),
+    );
     let mut ir = function(vec![vec![
-        assign(0, Expr::Const(0x8000_0000)),
+        assign(0, Expr::number(0x8000_0000)),
         Stmt::ret(select),
     ]]);
     simplify(&mut ir);
@@ -202,25 +186,17 @@ fn assignment_width_is_kept_by_wide_consumers_and_constant_branches() {
         for raw in [0, 1, 0x100, 0x1_0000, 0x1_0000_0000, 1 << 63, u64::MAX] {
             let ir = function(vec![
                 vec![
-                    Stmt::assign(RegRef { index: 0, width }, Expr::Const(raw)),
-                    Stmt::store(Expr::Const(0x4000), Expr::reg(0, 64), 8),
+                    Stmt::assign(RegRef { index: 0, width }, Expr::number(raw)),
+                    Stmt::store(Expr::number(0x4000), Expr::reg(0, 64), 8),
                     assign(
                         1,
                         Expr::apply(Operation::PopCount(64), vec![Expr::reg(0, 64)]),
                     ),
-                    Stmt::store(Expr::Const(0x4008), Expr::reg(1, 64), 8),
-                    Stmt {
-                        at: None,
-                        kind: StmtKind::Brif {
-                            cond: Cond::Eq,
-                            lhs: Expr::reg(1, 64),
-                            rhs: Expr::Const(1),
-                            target: 0x20,
-                        },
-                    },
+                    Stmt::store(Expr::number(0x4008), Expr::reg(1, 64), 8),
+                    Stmt::brif(Cond::Eq, Expr::reg(1, 64), Expr::number(1), 0x20),
                 ],
-                vec![assign(2, Expr::Const(3)), Stmt::branch(0x30)],
-                vec![assign(2, Expr::Const(0)), Stmt::branch(0x30)],
+                vec![assign(2, Expr::number(3)), Stmt::branch(0x30)],
+                vec![assign(2, Expr::number(0)), Stmt::branch(0x30)],
                 vec![Stmt::ret(Expr::reg(2, 64))],
             ]);
             let truncated = (u128::from(raw) % (1u128 << width)) as u64;
@@ -303,20 +279,12 @@ fn a_landing_pad_joins_the_value_its_protected_call_leaves_behind_a_decided_bran
     // only normal path into the pad sets 3; the decided branch does not decide the pad edge.
     let mut ir = function(vec![
         vec![
-            assign(19, Expr::Const(7)),
+            assign(19, Expr::number(7)),
             protected_call(),
-            Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: Cond::Eq,
-                    lhs: Expr::reg(19, 64),
-                    rhs: Expr::Const(7),
-                    target: 0x20,
-                },
-            },
+            Stmt::brif(Cond::Eq, Expr::reg(19, 64), Expr::number(7), 0x20),
         ],
-        vec![Stmt::ret(Expr::Const(0))],
-        vec![assign(19, Expr::Const(3)), Stmt::branch(0x30)],
+        vec![Stmt::ret(Expr::number(0))],
+        vec![assign(19, Expr::number(3)), Stmt::branch(0x30)],
         vec![Stmt::ret(Expr::reg(19, 64))],
     ]);
     ir.landing_pads = vec![(0x30, vec![(0x0, 0x10)])];

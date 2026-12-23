@@ -1,25 +1,14 @@
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 use vlk_types::types::Registers;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+use super::Arguments;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Summary {
-    /// How many integer argument registers it reads, when known.
-    pub arity: Option<usize>,
-    /// How many floating-point argument registers it reads, when known.
-    pub floats: Option<usize>,
-    /// The incoming registers the body uses, excluding unused argument positions.
-    pub inputs: Option<Registers>,
-    /// The registers its declaration places parameters in, whether or not
-    /// the body uses them, where one is known that takes no structure.
-    #[serde(default)]
-    pub declared: Option<Registers>,
-    /// How many 8-byte arguments it reads past the registers.
-    pub stack: usize,
-    /// Whether the function is declared to take a structure in them.
-    pub stack_structure: bool,
-    /// How many bytes it reads of each of its first stack arguments, where
-    /// fewer than eight; zero where it reads all eight.
-    pub stack_widths: [u8; 16],
+    /// The arguments it takes, where anything tells them.
+    pub arguments: Option<Arc<Arguments>>,
     /// The results it writes past its stack arguments under Go's assembly
     /// ABI, in order: offset from the first argument, and width in bytes.
     /// A zero width ends them.
@@ -38,23 +27,6 @@ pub struct Summary {
     /// The registers it may return with changed, when every way out of it
     /// is known; the ones it saves and restores are not among them.
     pub clobbers: Option<Registers>,
-    /// How many integer arguments it names before the further ones it
-    /// takes, when its code shows that it takes further ones; else zero. Of
-    /// an import nothing declares, how many every call of it passes.
-    #[serde(default)]
-    pub further_from: u8,
-    /// Whether it takes no further integer argument in a register, as its
-    /// code shows where its list keeps the kinds apart.
-    #[serde(default)]
-    pub skips_further_integers: bool,
-    /// The same of the floats, of which it names none.
-    #[serde(default)]
-    pub skips_further_floats: bool,
-    /// The argument positions, from the lowest bit, an import nothing declares takes
-    /// floats at, under a convention that counts both kinds together.
-    #[serde(default)]
-    pub float_positions: u16,
-
     pub noreturn: bool,
     pub returned: Returned,
     /// It writes no memory but its own frame, calls nothing and always returns.

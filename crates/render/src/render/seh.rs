@@ -92,66 +92,39 @@ pub fn cpp_comments(regions: &[vlk_loader::loader::unwind::Region], function: u6
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vlk_loader::loader::Image;
-    use vlk_loader::loader::seh::{discover, read};
-    use vlk_loader::loader::unwind::frames;
+    use vlk_loader::loader::seh::Scope;
 
-    fn fixture() -> Image {
-        let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-            .join("tests/fixtures/seh.O2.dll");
-        vlk_analysis::lift::load(&path).unwrap()
-    }
-
-    fn write_word(image: &mut Image, address: u64, value: u32) {
-        let offset = image.virtual_offset(address).unwrap() as usize;
-        image.bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    fn handler(name: &str, scopes: Vec<Scope>) -> Handler {
+        Handler {
+            function: 0x1000,
+            address: 0x2000,
+            data: 0x3000,
+            name: Some(name.to_owned()),
+            scopes,
+            catches: Vec::new(),
+            regions: Vec::new(),
+        }
     }
 
     #[test]
-    fn unknown_personalities_are_not_read_as_scope_tables() {
-        let mut image = fixture();
-        let table = image.exception_handlers[0].data;
-        let address = image.exception_handlers[0].address;
-        image.functions.get_mut(&address).unwrap().name = Some("unknown_personality*/".to_owned());
-        let handlers = read(&image, &frames(&image));
-        assert!(handlers.iter().all(|h| h.scopes.is_empty()));
-        let output = comments(&handlers, handlers[0].function);
+    fn the_name_of_an_unknown_personality_is_not_printed() {
+        let output = comments(&[handler("unknown_personality*/", Vec::new())], 0x1000);
         assert!(!output.contains("unknown_personality"));
         assert!(output.contains("unknown (tables not decoded)"));
-        // The count is not interpreted for an unidentified personality.
-        write_word(&mut image, table, u32::MAX);
-        assert_eq!(read(&image, &frames(&image)).len(), handlers.len());
     }
 
     #[test]
-    fn only_one_is_a_constant_filter_and_invalid_filter_addresses_are_rejected() {
-        for value in [0, 1, u32::MAX] {
-            let mut image = fixture();
-            let table = image.exception_handlers[0].data;
-            let address = image.exception_handlers[0].function;
-            write_word(&mut image, table + 12, value);
-            let handlers = read(&image, &frames(&image));
-            let output = comments(&handlers, address);
-            if value == 1 {
-                assert_eq!(handlers[0].scopes[0].filter, 1);
-                assert!(output.contains("__except (1)"));
-            } else {
-                assert!(handlers[0].scopes.is_empty());
-                assert!(!output.contains("__except ("));
-            }
-            image.exception_handlers = handlers;
-            let filter_name = "seh_except__except_filter_0";
-            image
-                .functions
-                .retain(|_, f| f.name.as_deref() != Some(filter_name));
-            let found = frames(&image);
-            discover(&mut image, &found);
-            assert!(
-                !image
-                    .functions
-                    .values()
-                    .any(|f| f.name.as_deref() == Some(filter_name))
-            );
+    fn a_constant_filter_is_printed_as_one_and_another_by_its_address() {
+        for (filter, expected) in [(1, "__except (1)"), (0x40, "__except (filter at 0x1040)")] {
+            let scope = Scope {
+                begin: 0x1010,
+                end: 0x1020,
+                filter,
+                handler: 0x1000 + u64::from(filter),
+                target: Some(0x1030),
+            };
+            let output = comments(&[handler("__C_specific_handler", vec![scope])], 0x1000);
+            assert!(output.contains(expected), "{output}");
         }
     }
 }

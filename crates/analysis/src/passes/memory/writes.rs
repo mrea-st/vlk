@@ -2,8 +2,8 @@
 
 use vlk_ir::ir::cfg::Place;
 use vlk_ir::ir::frame::{Address, State, Value};
-use vlk_ir::ir::memory::{CallReach, call_reach, disjoint, memory_ordering_barrier};
-use vlk_ir::ir::{Expr, MachineAccess, Stmt, StmtKind};
+use vlk_ir::ir::memory::{CallReach, MayWrite, call_reach, disjoint, may_write};
+use vlk_ir::ir::{Expr, Stmt, StmtKind};
 use vlk_types::types::Convention;
 
 #[derive(Clone, Copy, Debug)]
@@ -41,14 +41,17 @@ impl<'a> Writes<'a> {
                 at: state.value(addr),
                 bytes: *width,
             },
-            StmtKind::Machine { instruction, .. }
-                if instruction.access() == MachineAccess::None
-                    && !memory_ordering_barrier(stmt) =>
-            {
-                Self::Nothing
-            }
             _ if vlk_ir::ir::va_list::is_list_access(stmt) => Self::Anything,
-            StmtKind::Machine { .. } if private() => Self::Shared,
+            StmtKind::Machine { .. } => match may_write(stmt) {
+                MayWrite::Nothing => Self::Nothing,
+                MayWrite::Bytes(addr, bytes) => Self::Bytes {
+                    addr,
+                    at: state.value(addr),
+                    bytes,
+                },
+                MayWrite::Anything if private() => Self::Shared,
+                MayWrite::Anything => Self::Anything,
+            },
             StmtKind::Call(_) if private() => {
                 let sp = state.stack_pointer();
                 let past = |addr: &Expr| {
@@ -61,9 +64,7 @@ impl<'a> Writes<'a> {
                     _ => Self::Anything,
                 }
             }
-            StmtKind::Call(_) | StmtKind::Machine { .. } | StmtKind::Unsupported { .. } => {
-                Self::Anything
-            }
+            StmtKind::Call(_) | StmtKind::Unsupported { .. } => Self::Anything,
             _ => Self::Nothing,
         }
     }
@@ -100,7 +101,7 @@ impl<'a> Writes<'a> {
                 at: place,
                 bytes: width,
             } => {
-                disjoint(addr, bytes, written, width, None)
+                disjoint(addr, bytes, written, width)
                     || place
                         .in_frame()
                         .is_some_and(|place| !at.may_point() && place.below_entry(width))

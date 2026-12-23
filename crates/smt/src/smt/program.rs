@@ -81,6 +81,7 @@ fn execute(ir: &FunctionIr, block: usize, mut state: State, mut path: Vec<usize>
             } => return execute(ir, target(*address), state, path),
             StmtKind::Brif {
                 cond,
+                width,
                 lhs,
                 rhs,
                 target: address,
@@ -88,12 +89,7 @@ fn execute(ir: &FunctionIr, block: usize, mut state: State, mut path: Vec<usize>
             } => {
                 let a = read(lhs);
                 let b = read(rhs);
-                let test = condition(
-                    *cond,
-                    &a.term,
-                    &b.term,
-                    vlk_ir::ir::semantics::operand_width(lhs, rhs),
-                );
+                let test = condition(*cond, &a.term, &b.term, u32::from(*width));
                 state.defined = format!("(and {} {} {})", state.defined, a.defined, b.defined);
                 let then = execute(ir, target(*address), state.clone(), path.clone());
                 let els = execute(ir, block + 1, state, path);
@@ -109,12 +105,13 @@ fn execute(ir: &FunctionIr, block: usize, mut state: State, mut path: Vec<usize>
                 };
             }
             StmtKind::Switch {
+                width,
                 index,
                 cases,
                 default,
                 ..
             } => {
-                let index = read(index);
+                let index = read(&index.clone().low(*width));
                 state.defined = format!("(and {} {})", state.defined, index.defined);
                 let mut result = match default {
                     Some(default) => execute(ir, target(*default), state.clone(), path.clone()),
@@ -128,7 +125,11 @@ fn execute(ir: &FunctionIr, block: usize, mut state: State, mut path: Vec<usize>
                 };
                 for (number, address) in cases {
                     let arm = execute(ir, target(*address), state.clone(), path.clone());
-                    let test = format!("(= {} {})", index.term, constant(*number as u64));
+                    let test = format!(
+                        "(= {} {})",
+                        index.term,
+                        constant(vlk_ir::ir::semantics::case(*number, *width))
+                    );
                     result.value.term =
                         format!("(ite {test} {} {})", arm.value.term, result.value.term);
                     result.value.defined = format!(
@@ -139,7 +140,7 @@ fn execute(ir: &FunctionIr, block: usize, mut state: State, mut path: Vec<usize>
                 }
                 return result;
             }
-            StmtKind::Trap => {
+            StmtKind::Trap(_) => {
                 return Returned {
                     value: Value {
                         term: constant(0),

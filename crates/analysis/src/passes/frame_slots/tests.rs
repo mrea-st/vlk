@@ -52,7 +52,7 @@ fn a_slot_is_the_stack_pointer_and_constants() {
             Some(frame)
         );
         for delta in [i64::MIN, -1, 0, 1, i64::MAX] {
-            let constant = Expr::Const(delta as u64);
+            let constant = Expr::number(delta as u64);
             for (address, slot) in [
                 (
                     Expr::bin(BinOp::Add, Expr::reg(sp, 64), constant.clone()),
@@ -70,15 +70,15 @@ fn a_slot_is_the_stack_pointer_and_constants() {
                 assert_eq!(super::frame_slot(&address, frame, sp), slot, "{address:?}");
             }
         }
-        for base in [Expr::reg(sp, 32), Expr::reg(0, 64), Expr::Const(0)] {
+        for base in [Expr::reg(sp, 32), Expr::reg(0, 64), Expr::number(0)] {
             assert_eq!(super::frame_slot(&base, frame, sp), None);
             for op in [BinOp::Add, BinOp::Sub] {
-                let address = Expr::bin(op, base.clone(), Expr::Const(8));
+                let address = Expr::bin(op, base.clone(), Expr::number(8));
                 assert_eq!(super::frame_slot(&address, frame, sp), None);
             }
         }
         for address in [
-            Expr::bin(BinOp::Sub, Expr::Const(8), Expr::reg(sp, 64)),
+            Expr::bin(BinOp::Sub, Expr::number(8), Expr::reg(sp, 64)),
             Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::reg(0, 64)),
         ] {
             assert_eq!(super::frame_slot(&address, frame, sp), None);
@@ -91,7 +91,7 @@ fn a_landing_pad_reads_its_call_sites_frame_through_the_frame_pointer() {
     const RSP: u16 = 4;
     const RBP: u16 = 5;
     let at = |base: u16, offset: i64| {
-        Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::Const(offset as u64))
+        Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(offset as u64))
     };
     let assign = |index, value| Stmt::assign(RegRef { index, width: 64 }, value);
     let call = Stmt {
@@ -131,7 +131,7 @@ fn a_landing_pad_reads_its_call_sites_frame_through_the_frame_pointer() {
                 },
             ),
             assign(RSP, at(RSP, 8)),
-            Stmt::ret(Expr::Const(0)),
+            Stmt::ret(Expr::number(0)),
         ],
     );
     ir.blocks.push(vlk_ir::ir::Block {
@@ -158,7 +158,7 @@ fn code_after_a_landing_pad_reads_the_frame_through_the_frame_pointer() {
     const RSP: u16 = 4;
     const RBP: u16 = 5;
     let at = |base: u16, offset: i64| {
-        Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::Const(offset as u64))
+        Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(offset as u64))
     };
     let assign = |index, value| Stmt::assign(RegRef { index, width: 64 }, value);
     let call = Stmt {
@@ -196,7 +196,7 @@ fn code_after_a_landing_pad_reads_the_frame_through_the_frame_pointer() {
                 },
             ),
             assign(RSP, at(RSP, 8)),
-            Stmt::ret(Expr::Const(0)),
+            Stmt::ret(Expr::number(0)),
         ],
     );
     // The pad at 0x40 goes on to 0x50, which only the pad reaches.
@@ -236,14 +236,19 @@ fn a_landing_pad_starts_in_the_frame_of_the_call_that_unwinds_into_it() {
                         index: sp,
                         width: 64,
                     },
-                    value: Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(-0x60_i64 as u64)),
+                    value: Expr::bin(
+                        BinOp::Add,
+                        Expr::reg(sp, 64),
+                        Expr::number(-0x60_i64 as u64),
+                    ),
                 },
             },
             invoke(Isa::AArch64, 0x8, 0),
             Stmt {
                 at: Some(0xc),
                 kind: StmtKind::Ret {
-                    value: Expr::Const(0),
+                    released: None,
+                    value: Expr::number(0),
                 },
             },
         ],
@@ -253,7 +258,8 @@ fn a_landing_pad_starts_in_the_frame_of_the_call_that_unwinds_into_it() {
         stmts: vec![Stmt {
             at: Some(0x40),
             kind: StmtKind::Ret {
-                value: Expr::Const(1),
+                released: None,
+                value: Expr::number(1),
             },
         }],
     });
@@ -291,7 +297,7 @@ fn a_landing_pad_takes_the_frame_of_every_call_less_the_arguments_pushed_for_it(
                 index: sp,
                 width: 64,
             },
-            value: Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(by as u64)),
+            value: Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(by as u64)),
         },
     };
     let function = |pushed_args| {
@@ -307,7 +313,8 @@ fn a_landing_pad_takes_the_frame_of_every_call_less_the_arguments_pushed_for_it(
                 Stmt {
                     at: Some(0x14),
                     kind: StmtKind::Ret {
-                        value: Expr::Const(0),
+                        released: None,
+                        value: Expr::number(0),
                     },
                 },
             ],
@@ -317,7 +324,8 @@ fn a_landing_pad_takes_the_frame_of_every_call_less_the_arguments_pushed_for_it(
             stmts: vec![Stmt {
                 at: Some(0x40),
                 kind: StmtKind::Ret {
-                    value: Expr::Const(1),
+                    released: None,
+                    value: Expr::number(1),
                 },
             }],
         });
@@ -374,24 +382,21 @@ fn a_conflict_found_in_the_last_sweep_reaches_the_blocks_after_it() {
                         index: sp,
                         width: 64,
                     },
-                    Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(-8_i64 as u64)),
+                    Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(-8_i64 as u64)),
                 ),
                 br(0x10),
             ],
         ),
         (
             0x40,
-            vec![Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: vlk_ir::ir::Cond::Ne,
-                    lhs: Expr::reg(0, 64),
-                    rhs: Expr::Const(0),
-                    target: 0x30,
-                },
-            }],
+            vec![Stmt::brif(
+                vlk_ir::ir::Cond::Ne,
+                Expr::reg(0, 64),
+                Expr::number(0),
+                0x30,
+            )],
         ),
-        (0x50, vec![Stmt::ret(Expr::Const(0))]),
+        (0x50, vec![Stmt::ret(Expr::number(0))]),
     ]
     .into_iter()
     .map(|(start, stmts)| vlk_ir::ir::Block { start, stmts })
@@ -412,7 +417,7 @@ fn a_stack_pointer_set_from_a_narrow_copy_moves_by_its_displacement() {
                     index: copy,
                     width: 32,
                 },
-                Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(-16i64 as u64)),
+                Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(-16i64 as u64)),
             ),
             Stmt::assign(
                 RegRef {
@@ -421,13 +426,13 @@ fn a_stack_pointer_set_from_a_narrow_copy_moves_by_its_displacement() {
                 },
                 Expr::reg(copy, 32),
             ),
-            Stmt::ret(Expr::Const(0)),
+            Stmt::ret(Expr::number(0)),
         ],
     );
     settle(&mut ir);
     assert_eq!(
         ir.blocks[0].stmts,
-        [Stmt::ret(Expr::Const(0),)],
+        [Stmt::ret(Expr::number(0),)],
         "{}",
         ir.render()
     );
@@ -440,12 +445,12 @@ fn a_stack_pointer_set_from_a_narrow_copy_moves_by_its_displacement() {
 fn a_saved_frame_pointer_goes_with_its_restore_where_a_local_escapes() {
     const ESP: u16 = 4;
     const EBP: u16 = 5;
-    let word = |expr| Expr::bin(BinOp::And, expr, Expr::Const(0xffff_ffff));
+    let word = |expr| Expr::bin(BinOp::And, expr, Expr::number(0xffff_ffff));
     let at = |base: u16, offset: i64| {
         word(Expr::bin(
             BinOp::Add,
             Expr::reg(base, 64),
-            Expr::Const(offset as u64),
+            Expr::number(offset as u64),
         ))
     };
     let assign = |index, value| Stmt::assign(RegRef { index, width: 64 }, value);
@@ -463,8 +468,8 @@ fn a_saved_frame_pointer_goes_with_its_restore_where_a_local_escapes() {
             assign(EBP, Expr::reg(ESP, 64)),
             assign(ESP, at(ESP, -8)),
             // The address of the local at -4(%ebp) goes to memory elsewhere.
-            store(at(EBP, -4), Expr::Const(5)),
-            store(Expr::Const(0x4000), at(EBP, -4)),
+            store(at(EBP, -4), Expr::number(5)),
+            store(Expr::number(0x4000), at(EBP, -4)),
             assign(0, load(at(EBP, -4))),
             assign(ESP, Expr::reg(EBP, 64)),
             assign(EBP, load(Expr::reg(ESP, 64))),
@@ -493,11 +498,7 @@ fn an_i386_frame_rounded_down_keeps_its_locals() {
     const EBP: u16 = 5;
     let assign = |index, value| Stmt::assign(RegRef { index, width: 64 }, value);
     let at = |base: u16, offset: i64| {
-        Expr::bin(
-            BinOp::Add,
-            Expr::reg(base, 64),
-            Expr::constant(offset as u64),
-        )
+        Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(offset as u64))
     };
     let store = |addr, value| Stmt::store(addr, value, 4);
     let load = |addr| Expr::Load {
@@ -511,7 +512,7 @@ fn an_i386_frame_rounded_down_keeps_its_locals() {
         assign(EBP, Expr::reg(ESP, 64)),
         assign(
             ESP,
-            Expr::bin(BinOp::And, Expr::reg(ESP, 64), Expr::Const(0xffff_fff8)),
+            Expr::bin(BinOp::And, Expr::reg(ESP, 64), Expr::number(0xffff_fff8)),
         ),
         assign(ESP, at(ESP, -8)),
         store(at(ESP, 4), Expr::reg(EAX, 64)),

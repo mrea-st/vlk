@@ -5,7 +5,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{ENTRY, Ssa};
 use vlk_ir::ir::cfg::Cfg;
-use vlk_ir::ir::semantics::{mask, operand_width, sign_extend, width};
+use vlk_ir::ir::semantics::{mask, sign_extend, width};
 use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Operation, Stmt, StmtKind, VALUE_BASE};
 use vlk_types::types::Precision;
 
@@ -396,7 +396,7 @@ pub fn expression(expr: &Expr, read: &dyn Fn(u16, u32) -> Option<Fact>) -> Optio
             Some(value) => value,
             None => return None,
         },
-        Expr::Const(value) => Fact::constant(*value),
+        Expr::Const(value, _) => Fact::constant(*value),
         Expr::Load {
             addr,
             width,
@@ -418,12 +418,14 @@ pub fn expression(expr: &Expr, read: &dyn Fn(u16, u32) -> Option<Fact>) -> Optio
         }
         Expr::Select {
             cond,
+            width,
             lhs,
             rhs,
             then,
             els,
+            ..
         } => {
-            let bits = operand_width(lhs, rhs);
+            let bits = u32::from(*width);
             let Some(left) = expression(lhs, read) else {
                 return None;
             };
@@ -459,31 +461,38 @@ pub fn expression(expr: &Expr, read: &dyn Fn(u16, u32) -> Option<Fact>) -> Optio
             op: BinOp::And,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(0xff | 0xffff | 0xffff_ffff)) => {
-            let Expr::Const(low) = rhs.as_ref() else {
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(0xff | 0xffff | 0xffff_ffff, _)) => {
+            let Expr::Const(low, _) = rhs.as_ref() else {
                 return None;
             };
             low_part(lhs, low.count_ones(), read)?
         }
-        Expr::Bin { op, lhs, rhs } => {
+        Expr::Bin {
+            op,
+            width,
+            lhs,
+            rhs,
+            ..
+        } => {
             let Some(a) = expression(lhs, read) else {
                 return None;
             };
             let Some(b) = expression(rhs, read) else {
                 return None;
             };
-            let bits = operand_width(lhs, rhs);
+            let bits = u32::from(*width);
             if let (Some(a), Some(b)) = (a.singleton(), b.singleton())
                 && let Some(value) = vlk_ir::ir::semantics::scalar(*op, a, b, bits)
             {
                 return Some(Fact::constant(value));
             }
-            match op {
+            let whole = match op {
                 BinOp::Add => a.plus(b),
                 BinOp::Sub => a.minus(b),
                 BinOp::Mul => a.times(b),
                 BinOp::MulHigh => {
-                    let high = |x: u64, y: u64| ((u128::from(x) * u128::from(y)) >> 64) as u64;
+                    let high = |x: u64, y: u64| ((u128::from(x) * u128::from(y)) >> bits) as u64;
                     Fact::range(high(a.lo, b.lo), high(a.hi, b.hi)).unwrap_or(Fact::TOP)
                 }
                 BinOp::MulHighS => Fact::TOP,
@@ -497,7 +506,6 @@ pub fn expression(expr: &Expr, read: &dyn Fn(u16, u32) -> Option<Fact>) -> Optio
                 BinOp::ModU => a.remainder(b),
                 BinOp::DivS | BinOp::ModS => {
                     // Operands that are never negative divide as unsigned ones.
-                    let (a, b) = (a.truncate(bits), b.truncate(bits));
                     let sign = 1u64 << (bits - 1);
                     match (a.hi < sign && b.hi < sign, op) {
                         (true, BinOp::DivS) => a.quotient(b),
@@ -505,7 +513,8 @@ pub fn expression(expr: &Expr, read: &dyn Fn(u16, u32) -> Option<Fact>) -> Optio
                         (false, _) => Fact::width(bits),
                     }
                 }
-            }
+            };
+            whole.truncate(bits)
         }
     })
 }
@@ -520,8 +529,11 @@ fn low_part(expr: &Expr, bits: u32, read: &dyn Fn(u16, u32) -> Option<Fact>) -> 
             op: BinOp::And,
             lhs,
             rhs,
+            ..
         } => match (lhs.as_ref(), rhs.as_ref()) {
-            (Expr::Reg { index, width }, Expr::Const(kept)) if kept & mask(bits) == mask(bits) => {
+            (Expr::Reg { index, width }, Expr::Const(kept, _))
+                if kept & mask(bits) == mask(bits) =>
+            {
                 (*index, *width)
             }
             _ => return Some(whole),
@@ -837,6 +849,7 @@ impl<'a> Ranges<'a> {
                 kind:
                     StmtKind::Brif {
                         cond,
+                        width,
                         lhs,
                         rhs,
                         target,
@@ -849,7 +862,7 @@ impl<'a> Ranges<'a> {
                     return Some(out);
                 }
                 let cond = if taken { *cond } else { cond.invert() };
-                let bits = operand_width(lhs, rhs);
+                let bits = u32::from(*width);
                 let Some(a) = self.eval(lhs, from, depth) else {
                     return None;
                 };
@@ -878,10 +891,12 @@ impl<'a> Ranges<'a> {
             Some(Stmt {
                 kind:
                     StmtKind::Switch {
+                        width,
                         index,
                         cases,
                         default,
                         open: false,
+                        ..
                     },
                 ..
             }) => {
@@ -891,12 +906,17 @@ impl<'a> Ranges<'a> {
                 let fact = cases
                     .iter()
                     .filter(|(_, target)| self.starts.get(target) == Some(&to))
-                    .map(|(case, _)| Fact::constant(*case as u64))
+                    .map(|(case, _)| Fact::constant(vlk_ir::ir::semantics::case(*case, *width)))
                     .reduce(Fact::join);
                 if let Some(fact) = fact {
-                    let Some(()) =
-                        self.constrain(index, 64, fact, value, MAX_DEFINITION_DEPTH, &mut out)
-                    else {
+                    let Some(()) = self.constrain(
+                        index,
+                        u32::from(*width),
+                        fact,
+                        value,
+                        MAX_DEFINITION_DEPTH,
+                        &mut out,
+                    ) else {
                         return None;
                     };
                 }
@@ -941,8 +961,9 @@ impl<'a> Ranges<'a> {
                 op: BinOp::And,
                 lhs,
                 rhs,
+                ..
             } => {
-                let Expr::Const(kept) = rhs.as_ref() else {
+                let Expr::Const(kept, _) = rhs.as_ref() else {
                     return Some(());
                 };
                 let kept = kept & mask(bits);
@@ -969,8 +990,9 @@ impl<'a> Ranges<'a> {
                 op: op @ (BinOp::Add | BinOp::Sub),
                 lhs,
                 rhs,
+                ..
             } => {
-                let Expr::Const(offset) = rhs.as_ref() else {
+                let Expr::Const(offset, _) = rhs.as_ref() else {
                     return Some(());
                 };
                 let back = |bound: u64| {
@@ -997,7 +1019,7 @@ impl<'a> Ranges<'a> {
                         BinOp::Add => further.wrapping_add(*offset),
                         _ => further.wrapping_sub(*offset),
                     };
-                    let sum = Expr::bin(BinOp::Add, inner.clone(), Expr::Const(offset));
+                    let sum = Expr::bin(BinOp::Add, inner.clone(), Expr::number(offset));
                     self.constrain(&sum, bits, constraint, value, definitions, out)?;
                 }
             }
@@ -1034,13 +1056,14 @@ impl<'a> Ranges<'a> {
             // Which of its two values a select is tells how its comparison came out.
             Expr::Select {
                 cond,
+                width,
                 lhs,
                 rhs,
                 then,
                 els,
             } => {
                 let may = |arm: &Expr| match arm {
-                    Expr::Const(arm) => constraint.contains(arm & mask(bits)),
+                    Expr::Const(arm, _) => constraint.contains(arm & mask(bits)),
                     _ => true,
                 };
                 let cond = match (may(then), may(els)) {
@@ -1049,7 +1072,7 @@ impl<'a> Ranges<'a> {
                     (false, true) => cond.invert(),
                     (false, false) => return None,
                 };
-                let bits = operand_width(lhs, rhs);
+                let bits = u32::from(*width);
                 let (Some(a), Some(b)) = (self.eval(lhs, 0, 0), self.eval(rhs, 0, 0)) else {
                     return None;
                 };
@@ -1092,7 +1115,7 @@ impl<'a> Ranges<'a> {
                     let (defined, assigned) = self.definitions.get(index)?;
                     expr = (*assigned >= bits).then_some(*defined)?;
                 }
-                Expr::Bin { op, lhs, rhs } if let Expr::Const(by) = rhs.as_ref() => {
+                Expr::Bin { op, lhs, rhs, .. } if let Expr::Const(by, _) = rhs.as_ref() => {
                     let by = match op {
                         BinOp::Add => *by,
                         BinOp::Sub => by.wrapping_neg(),
@@ -1119,7 +1142,8 @@ impl<'a> Ranges<'a> {
                 op: BinOp::And | BinOp::Add | BinOp::Sub,
                 lhs,
                 rhs,
-            } if matches!(rhs.as_ref(), Expr::Const(_)) => {
+                ..
+            } if matches!(rhs.as_ref(), Expr::Const(..)) => {
                 self.collect_constraint_values(lhs, definitions, out);
             }
             Expr::SignExtend { value, .. } => {
@@ -1190,6 +1214,7 @@ impl<'a> Ranges<'a> {
                 kind:
                     StmtKind::Brif {
                         cond,
+                        width,
                         lhs,
                         rhs,
                         target,
@@ -1204,7 +1229,7 @@ impl<'a> Ranges<'a> {
                     return Vec::new();
                 };
                 let target = self.starts.get(target).copied();
-                let skipped = match decide(*cond, a, b, operand_width(lhs, rhs)) {
+                let skipped = match decide(*cond, a, b, u32::from(*width)) {
                     Some(true) if target != Some(block + 1) => Some(block + 1),
                     Some(false) if target != Some(block + 1) => target,
                     _ => None,
@@ -1218,25 +1243,28 @@ impl<'a> Ranges<'a> {
             Some(Stmt {
                 kind:
                     StmtKind::Switch {
+                        width,
                         index,
                         cases,
                         default,
                         open,
+                        ..
                     },
                 ..
             }) => {
-                let Some(fact) = self.eval(index, block, MAX_GUARD_DEPTH) else {
+                let Some(fact) = self.eval(&index.clone().low(*width), block, MAX_GUARD_DEPTH)
+                else {
                     return Vec::new();
                 };
-                if *open && !covered(fact, cases) {
+                if *open && !covered(fact, *width, cases) {
                     return successors.clone();
                 }
                 let mut live: Vec<usize> = cases
                     .iter()
-                    .filter(|(case, _)| fact.contains(*case as u64))
+                    .filter(|(case, _)| fact.contains(vlk_ir::ir::semantics::case(*case, *width)))
                     .filter_map(|(_, target)| self.starts.get(target).copied())
                     .collect();
-                if !covered(fact, cases) {
+                if !covered(fact, *width, cases) {
                     live.extend(default.and_then(|default| self.starts.get(&default).copied()));
                 }
                 live.extend(successors.iter().filter(|next| self.pads.contains(next)));
@@ -1443,8 +1471,11 @@ impl<'a> Ranges<'a> {
     }
 }
 
-fn covered(fact: Fact, cases: &[(i64, u64)]) -> bool {
-    let values: FxHashSet<u64> = cases.iter().map(|(case, _)| *case as u64).collect();
+fn covered(fact: Fact, width: u8, cases: &[(i64, u64)]) -> bool {
+    let values: FxHashSet<u64> = cases
+        .iter()
+        .map(|(case, _)| vlk_ir::ir::semantics::case(*case, width))
+        .collect();
     fact.values().all(|value| values.contains(&value))
 }
 
@@ -1521,7 +1552,8 @@ fn rewrite_stmt(stmt: &mut Stmt, ranges: &Ranges, block: usize, changes: &mut Ch
             kind: StmtKind::Brif { cond, lhs, rhs, .. },
             ..
         } => {
-            rewrite_compared(lhs, rhs, ranges, block, changes);
+            rewrite(lhs, ranges, block, Width::Free, changes);
+            rewrite(rhs, ranges, block, Width::Free, changes);
             // A value that is one or zero is above zero when it is not
             // zero: the outcome of a comparison, tested as a signed number.
             let truth = || {
@@ -1529,7 +1561,7 @@ fn rewrite_stmt(stmt: &mut Stmt, ranges: &Ranges, block: usize, changes: &mut Ch
                     .eval(lhs, block, MAX_GUARD_DEPTH)
                     .is_some_and(|fact| fact.hi <= 1)
             };
-            if matches!(rhs, Expr::Const(0)) && matches!(cond, Cond::Gt | Cond::Le) && truth() {
+            if matches!(rhs, Expr::Const(0, _)) && matches!(cond, Cond::Gt | Cond::Le) && truth() {
                 *cond = if *cond == Cond::Gt {
                     Cond::Ne
                 } else {
@@ -1556,40 +1588,12 @@ fn rewrite_stmt(stmt: &mut Stmt, ranges: &Ranges, block: usize, changes: &mut Ch
     }
 }
 
-/// How much the width of an expression being rewritten matters.
+/// Whether what a variable is assigned may take its type from the expression, or only
+/// an operation of a width of its own reads it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Width {
-    /// An enclosing operation takes its width from it.
-    Kept,
-    /// The value's type is read from it, though no operation takes it.
     Typed,
-    /// Nothing reads it: it is compared with, or a part of what is
-    /// compared with, a 64-bit operand, so the comparison is 64 bits wide
-    /// whatever its width.
     Free,
-}
-
-/// Rewrites the two operands of a comparison, which is as wide as the
-/// wider of them: each one compared with a 64-bit operand may change its
-/// width, the second only if the first kept 64 bits.
-fn rewrite_compared(
-    lhs: &mut Expr,
-    rhs: &mut Expr,
-    ranges: &Ranges,
-    block: usize,
-    changes: &mut Changes,
-) {
-    let against = |other: &Expr| {
-        if width(other) >= 64 {
-            Width::Free
-        } else {
-            Width::Kept
-        }
-    };
-    let first = against(rhs);
-    rewrite(lhs, ranges, block, first, changes);
-    let second = against(lhs);
-    rewrite(rhs, ranges, block, second, changes);
 }
 
 /// Rewrites what a variable is assigned or the function returns, keeping
@@ -1600,27 +1604,30 @@ fn rewrite_value(value: &mut Expr, ranges: &Ranges, block: usize, changes: &mut 
         return;
     }
     let kept = |expr: &Expr| {
-        matches!(expr, Expr::Bin { op: BinOp::And, lhs, rhs }
+        matches!(expr, Expr::Bin { op: BinOp::And, lhs, rhs, .. }
             if matches!(lhs.as_ref(), Expr::Reg { .. })
-                && matches!(rhs.as_ref(), Expr::Const(keep) if [8, 16, 32].iter().any(|bits| *keep == !mask(*bits))))
+                && matches!(rhs.as_ref(), Expr::Const(keep, _) if [8, 16, 32].iter().any(|bits| *keep == !mask(*bits))))
     };
     match value {
         Expr::Bin {
             op: BinOp::And,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(0xff | 0xffff | 0xffff_ffff)) => {
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(0xff | 0xffff | 0xffff_ffff, _)) => {
             rewrite(lhs, ranges, block, Width::Typed, changes);
         }
         Expr::Bin {
             op: BinOp::Or,
             lhs,
             rhs,
+            ..
         } if kept(lhs) => rewrite_value(rhs, ranges, block, changes),
         Expr::Bin {
             op: BinOp::Or,
             lhs,
             rhs,
+            ..
         } if kept(rhs) => rewrite_value(lhs, ranges, block, changes),
         other => rewrite(other, ranges, block, Width::Typed, changes),
     }
@@ -1641,6 +1648,7 @@ fn terminate(
             kind:
                 StmtKind::Brif {
                     cond,
+                    width,
                     lhs,
                     rhs,
                     target,
@@ -1654,7 +1662,7 @@ fn terminate(
             ) else {
                 return;
             };
-            let Some(taken) = decide(*cond, a, b, operand_width(lhs, rhs)) else {
+            let Some(taken) = decide(*cond, a, b, u32::from(*width)) else {
                 return;
             };
             let target = *target;
@@ -1673,27 +1681,29 @@ fn terminate(
         Some(Stmt {
             kind:
                 StmtKind::Switch {
+                    width,
                     index,
                     cases,
                     default,
                     open,
+                    ..
                 },
             ..
         }) => {
-            let Some(fact) = ranges.eval(index, block, MAX_GUARD_DEPTH) else {
+            let Some(fact) = ranges.eval(&index.clone().low(*width), block, MAX_GUARD_DEPTH) else {
                 return;
             };
-            if *open && !covered(fact, cases) {
+            if *open && !covered(fact, *width, cases) {
                 return;
             }
             let kept: Vec<(i64, u64)> = cases
                 .iter()
                 .copied()
-                .filter(|(case, _)| fact.contains(*case as u64))
+                .filter(|(case, _)| fact.contains(vlk_ir::ir::semantics::case(*case, *width)))
                 .collect();
             // A default that cases lead to as well stays, so they read as it.
             let shared = kept.iter().any(|(_, target)| Some(*target) == *default);
-            let default_kept = if covered(fact, cases) && !shared {
+            let default_kept = if covered(fact, *width, cases) && !shared {
                 None
             } else {
                 *default
@@ -1736,7 +1746,7 @@ fn terminate(
 fn fold(expr: &mut Expr, ranges: &Ranges, block: usize, changes: &mut Changes) -> bool {
     if matches!(
         expr,
-        Expr::Const(_)
+        Expr::Const(..)
             | Expr::Apply {
                 op: Operation::Results,
                 ..
@@ -1746,7 +1756,7 @@ fn fold(expr: &mut Expr, ranges: &Ranges, block: usize, changes: &mut Changes) -
     }
     let folded = ranges.folded(expr, block);
     if let Some(value) = folded {
-        *expr = Expr::Const(value);
+        *expr = Expr::number(value);
         changes.constants += 1;
     }
     folded.is_some()
@@ -1755,25 +1765,20 @@ fn fold(expr: &mut Expr, ranges: &Ranges, block: usize, changes: &mut Changes) -
 /// Rewrites one expression, keeping its width as `context` asks.
 fn rewrite(expr: &mut Expr, ranges: &Ranges, block: usize, context: Width, changes: &mut Changes) {
     let outer = width(expr);
-    let sensitive = context == Width::Kept;
-    // What a part of the expression keeps: its width where `kept`, else
-    // what the expression keeps.
-    let part = |kept: bool| if kept { Width::Kept } else { context };
-    if !sensitive && fold(expr, ranges, block, changes) {
+    if fold(expr, ranges, block, changes) {
         return;
     }
     match expr {
         Expr::Reg { index, width } => {
-            if !sensitive
-                && let Some(value) = ranges
-                    .read(*index, u32::from(*width), block, MAX_GUARD_DEPTH)
-                    .and_then(Fact::singleton)
+            if let Some(value) = ranges
+                .read(*index, u32::from(*width), block, MAX_GUARD_DEPTH)
+                .and_then(Fact::singleton)
             {
-                *expr = Expr::Const(value);
+                *expr = Expr::number(value);
                 changes.constants += 1;
             }
         }
-        Expr::Const(_) => {}
+        Expr::Const(..) => {}
         Expr::Load { addr, .. } => rewrite(addr, ranges, block, Width::Typed, changes),
         Expr::SignExtend { value, width } => {
             rewrite(value, ranges, block, Width::Typed, changes);
@@ -1794,45 +1799,52 @@ fn rewrite(expr: &mut Expr, ranges: &Ranges, block: usize, context: Width, chang
                 changes.extensions += 1;
             }
         }
-        Expr::Bin { op, lhs, rhs } => {
-            let signed = matches!(op, BinOp::Sar | BinOp::DivS | BinOp::ModS);
-            let low_mask = *op == BinOp::And
-                && matches!(rhs.as_ref(), Expr::Const(value) if value.wrapping_add(1).is_power_of_two());
-            rewrite(
-                lhs,
-                ranges,
-                block,
-                part(signed || (sensitive && !low_mask)),
-                changes,
-            );
-            rewrite(rhs, ranges, block, part(signed || sensitive), changes);
+        Expr::Bin {
+            op,
+            width,
+            lhs,
+            rhs,
+            ..
+        } => {
+            let part = if matches!(op, BinOp::Sar | BinOp::DivS | BinOp::ModS) {
+                Width::Free
+            } else {
+                context
+            };
+            rewrite(lhs, ranges, block, part, changes);
+            rewrite(rhs, ranges, block, part, changes);
             if *op == BinOp::And
-                && let Expr::Const(kept) = rhs.as_ref()
+                && let Expr::Const(kept, _) = rhs.as_ref()
                 && let Some(fact) = ranges.eval(lhs, block, MAX_GUARD_DEPTH)
             {
-                if fact.possible() & !kept == 0 && (width(lhs) == outer || context == Width::Free) {
+                if fact.possible() & !kept == 0
+                    && (vlk_ir::ir::semantics::width(lhs) == outer || context == Width::Free)
+                {
                     *expr = (**lhs).clone();
                     changes.masks += 1;
                     return;
                 }
-                if fact.possible() & kept == 0 && !sensitive {
-                    *expr = Expr::Const(0);
+                if fact.possible() & kept == 0 {
+                    *expr = Expr::number(0);
                     changes.masks += 1;
                     return;
                 }
             }
-            if !sensitive && let (Expr::Const(_), Expr::Const(_)) = (lhs.as_ref(), rhs.as_ref()) {
-                *expr = Expr::bin(*op, (**lhs).clone(), (**rhs).clone());
+            if let (Expr::Const(..), Expr::Const(..)) = (lhs.as_ref(), rhs.as_ref()) {
+                *expr = Expr::op(*op, *width, (**lhs).clone(), (**rhs).clone());
             }
         }
         Expr::Select {
             cond,
+            width,
             lhs,
             rhs,
             then,
             els,
+            ..
         } => {
-            rewrite_compared(lhs, rhs, ranges, block, changes);
+            rewrite(lhs, ranges, block, Width::Free, changes);
+            rewrite(rhs, ranges, block, Width::Free, changes);
             rewrite(then, ranges, block, context, changes);
             rewrite(els, ranges, block, context, changes);
             // A choice the facts decide is the value chosen, as a branch
@@ -1840,7 +1852,7 @@ fn rewrite(expr: &mut Expr, ranges: &Ranges, block: usize, context: Width, chang
             if let (Some(a), Some(b)) = (
                 ranges.eval(lhs, block, MAX_GUARD_DEPTH),
                 ranges.eval(rhs, block, MAX_GUARD_DEPTH),
-            ) && let Some(holds) = decide(*cond, a, b, operand_width(lhs, rhs))
+            ) && let Some(holds) = decide(*cond, a, b, u32::from(*width))
             {
                 let chosen = if holds { then } else { els };
                 *expr = (**chosen).clone();

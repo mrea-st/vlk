@@ -13,7 +13,7 @@ pub(super) fn name(op: Operation) -> String {
 }
 
 /// The definitions of the functions `code` calls for the operations in `ir`.
-pub(super) fn definitions(ir: &FunctionIr, code: &str) -> String {
+pub(super) fn definitions(ir: &FunctionIr, code: &str) -> Vec<super::unit::Definition> {
     fn collect(expr: &Expr, found: &mut BTreeMap<String, String>) {
         if let Expr::Apply { op, .. } = expr
             && let Some(body) = definition(*op)
@@ -37,7 +37,7 @@ pub(super) fn definitions(ir: &FunctionIr, code: &str) -> String {
     found
         .into_iter()
         .filter(|(name, _)| called.contains(name.as_str()))
-        .map(|(_, body)| body)
+        .map(|(_, body)| super::unit::Definition::helper(body.trim_end()))
         .collect()
 }
 
@@ -241,7 +241,11 @@ mod tests {
         let value = Expr::apply(op, vec![Expr::reg(7, 64), Expr::reg(6, 64)]);
         let ir = FunctionIr::single_block(vlk_base::target::Isa::X86_64, vec![Stmt::ret(value)]);
         let name = super::name(op);
-        let definitions = super::definitions(&ir, &format!("return {name}(a0, a1);"));
+        let definitions: super::super::unit::Definitions =
+            super::definitions(&ir, &format!("return {name}(a0, a1);"))
+                .into_iter()
+                .collect();
+        let definitions = definitions.texts();
         assert!(
             definitions.contains(&format!("static inline uint32_t {name}(")),
             "{definitions}"

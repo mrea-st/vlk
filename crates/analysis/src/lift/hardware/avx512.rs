@@ -387,7 +387,7 @@ fn avx512_instructions_match_the_processor() {
             });
         }
     }
-    findings.assert_agreement();
+    findings.assert_agreement(0);
     assert!(findings.tried > 1000, "only {} cases ran", findings.tried);
 }
 

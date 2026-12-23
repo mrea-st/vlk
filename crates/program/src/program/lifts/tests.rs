@@ -1,4 +1,6 @@
 use super::*;
+use crate::program::Arguments;
+use vlk_types::types::Convention;
 
 fn blocks() -> Lifted {
     Ok(Arc::new(Vec::new()))
@@ -63,11 +65,12 @@ fn forgetting_a_function_drops_all_its_lifts_and_its_body() {
 #[test]
 fn few_lifts_of_a_function_are_kept_and_the_one_without_summaries_among_them() {
     let lifts = Lifts::default();
+    let taking = |arity: Option<usize>| Summary {
+        arguments: arity.map(|count| Arc::new(Arguments::leading(Convention::SysV, count, 0))),
+        ..Summary::default()
+    };
     let record = |arity: Option<usize>| {
-        let summary = Summary {
-            arity,
-            ..Summary::default()
-        };
+        let summary = taking(arity);
         let answers = vec![(0x2000, summary)];
         lifts
             .record(
@@ -87,7 +90,7 @@ fn few_lifts_of_a_function_are_kept_and_the_one_without_summaries_among_them() {
     let found = |arity: Option<usize>| {
         lifts
             .find(0x1000, 0x40, &targets(&[]), |_, summary| {
-                summary.arity == arity
+                *summary == taking(arity)
             })
             .map(|found| found.expect("lifted blocks"))
     };

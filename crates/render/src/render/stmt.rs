@@ -75,7 +75,7 @@ pub(super) fn conformed(
     }) {
         return Printed::opaque(format!("({address})"), 13).pointing(target);
     }
-    if matches!(value, Expr::Const(_)) && !printed.is_pointer() {
+    if matches!(value, Expr::Const(..)) && !printed.is_pointer() {
         printed = expr::print_address(value, ctx);
     }
     match (&printed.kind, &printed.form) {
@@ -91,7 +91,7 @@ pub(super) fn conformed(
             12,
             Some(target.as_ref().clone()),
         ),
-        _ if matches!(value, Expr::Const(0)) => printed,
+        _ if matches!(value, Expr::Const(0, _)) => printed,
         _ => expr::pointer_source(value, printed.address_integer().assigned(64)).pointing(target),
     }
 }
@@ -109,8 +109,8 @@ pub(super) fn value_precision(value: &Expr, ctx: &Ctx<'_>) -> Option<vlk_types::
 }
 
 pub(super) fn stored_value(value: &Expr, bits: u32, ctx: &Ctx<'_>) -> int::Printed {
-    if let Expr::Const(value) = value {
-        let value = Expr::Const(value & vlk_ir::ir::semantics::mask(bits));
+    if let Expr::Const(value, _) = value {
+        let value = Expr::number(value & vlk_ir::ir::semantics::mask(bits));
         return expr::print_value_at(&value, ctx, bits, false);
     }
     let Some(precision) = value_precision(value, ctx) else {
@@ -133,7 +133,7 @@ pub(super) fn narrow_write(index: u16, width: u8, value: String, ctx: &Ctx<'_>) 
 fn joined_members<'e>(
     value: &'e Expr,
     members: &[vlk_types::types::Member],
-    start: u64,
+    piece: &vlk_types::types::AbiPiece,
     word: u64,
     big_endian: bool,
 ) -> Option<Vec<&'e Expr>> {
@@ -143,6 +143,7 @@ fn joined_members<'e>(
                 op: BinOp::Or,
                 lhs,
                 rhs,
+                ..
             } => {
                 terms(lhs, out);
                 terms(rhs, out);
@@ -159,14 +160,15 @@ fn joined_members<'e>(
                 op: BinOp::Shl,
                 lhs,
                 rhs,
+                ..
             } => match rhs.as_ref() {
-                Expr::Const(shift) => (lhs.as_ref(), *shift),
+                Expr::Const(shift, _) => (lhs.as_ref(), *shift),
                 _ => return None,
             },
             term => (term, 0),
         };
         let place = members.iter().position(|member| {
-            let offset = member.offset as u64 - start;
+            let offset = piece.start(word, big_endian) + member.offset as u64 - piece.object_offset;
             let at = if big_endian {
                 word - offset - member.width
             } else {
@@ -180,7 +182,8 @@ fn joined_members<'e>(
                 op: BinOp::And,
                 lhs,
                 rhs,
-            } if **rhs == Expr::Const(vlk_ir::ir::semantics::mask(bits)) => lhs.as_ref(),
+                ..
+            } if **rhs == Expr::number(vlk_ir::ir::semantics::mask(bits)) => lhs.as_ref(),
             // The bits above the word are not returned.
             part if vlk_ir::ir::semantics::width(part) <= bits
                 || shift + u64::from(bits) == word * 8 =>
@@ -255,7 +258,7 @@ fn aggregate_return(value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
         .map(|(index, ((piece, _), value))| {
             let members = result.parts.get(index).filter(|parts| parts.len() > 1)?;
             let word = u64::from(abi.result_word(piece));
-            joined_members(value, members, piece.object_offset, word, abi.big_endian)
+            joined_members(value, members, piece, word, abi.big_endian)
         })
         .collect();
     let mut lines = vec!["{".to_owned()];
@@ -297,7 +300,8 @@ fn aggregate_return(value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
         {
             let word = u64::from(abi.result_word(piece));
             for member in members {
-                let offset = member.offset as u64 - piece.object_offset;
+                let offset =
+                    piece.start(word, abi.big_endian) + member.offset as u64 - piece.object_offset;
                 let shift = if abi.big_endian {
                     (word - offset - member.width) * 8
                 } else {
@@ -312,8 +316,14 @@ fn aggregate_return(value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
             }
             continue;
         }
+        let start = piece.start(u64::from(abi.result_word(piece)), abi.big_endian);
+        let from = if start == 0 {
+            format!("&{name}")
+        } else {
+            format!("(unsigned char *)&{name} + 0x{start:x}")
+        };
         lines.push(format!(
-            "    __builtin_memcpy((unsigned char *)&{} + 0x{:x}, &{name}, {});",
+            "    __builtin_memcpy((unsigned char *)&{} + 0x{:x}, {from}, {});",
             result.name, piece.object_offset, piece.bytes
         ));
     }
@@ -342,7 +352,7 @@ pub(super) fn assignment(stmt: &Stmt, ctx: &Ctx<'_>) -> Option<Assignment> {
     let plain = |target, text| Some(Assignment::plain(target, Printed::opaque(text, 0)));
     // A destination whose readers only use the low 32 bits takes its
     // 32-bit register name.
-    let target = if ctx.narrow_registers.contains(&dest.index)
+    let target = if ctx.registers_read_narrow.contains(&dest.index)
         && dest.index != 0
         && !ctx.wide_parameters.contains(&dest.index)
     {
@@ -396,9 +406,10 @@ pub(super) fn assignment(stmt: &Stmt, ctx: &Ctx<'_>) -> Option<Assignment> {
             op: BinOp::And,
             lhs,
             rhs,
+            ..
         } if pointer.is_some()
             && vlk_arch::arch::pointer_bytes(ctx.isa) == 4
-            && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff))
+            && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _))
             && expr::print(lhs, ctx, 64).is_pointer() =>
         {
             lhs.as_ref()
@@ -451,13 +462,14 @@ pub(super) fn render_stmt(stmt: &Stmt, ctx: &Ctx<'_>) -> Body {
         } => return Body::of(stores::render(addr, value, *width, ctx)),
         StmtKind::Brif {
             cond,
+            width,
             lhs,
             rhs,
             target,
             ..
         } => format!(
             "if ({}) {{ {} }}",
-            condition(*cond, lhs, rhs, ctx),
+            condition(*cond, *width, lhs, rhs, ctx),
             super::jumps::branch(*target, ctx)
         ),
         StmtKind::BrifFlags { cond, target, .. } => {
@@ -471,12 +483,14 @@ pub(super) fn render_stmt(stmt: &Stmt, ctx: &Ctx<'_>) -> Body {
         StmtKind::Br { target, .. } => super::jumps::branch(*target, ctx),
         StmtKind::BrIndirect { target, .. } => super::jumps::indirect(target, ctx),
         StmtKind::Switch {
+            width,
             index,
             cases,
             default,
             open,
+            ..
         } => {
-            let printed = expr::switch_index(index, ctx);
+            let printed = expr::switch_index(index, *width, ctx);
             let mut text = format!("switch ({}) {{\n", printed.text);
             let mut start = 0;
             while start < cases.len() {
@@ -580,7 +594,7 @@ pub(super) fn render_stmt(stmt: &Stmt, ctx: &Ctx<'_>) -> Body {
             ..
         } => return super::machine::render(*instruction, inputs, outputs, ctx),
         StmtKind::Unsupported { text, .. } => format!("/* unsupported: {text} */"),
-        StmtKind::Trap => "__builtin_trap();".to_owned(),
+        StmtKind::Trap(_) => "__builtin_trap();".to_owned(),
         StmtKind::ExceptionReturn => "vlk_exception_return();".to_owned(),
     };
     let mut body = Body::of_text(&text);

@@ -2,7 +2,7 @@ use super::*;
 use vlk::ir::{RegRef, VARIABLE_BASE};
 
 fn slot(offset: i64) -> Expr {
-    Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(offset as u64))
+    Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(offset as u64))
 }
 
 fn load(offset: i64) -> Expr {
@@ -14,7 +14,7 @@ fn load(offset: i64) -> Expr {
 }
 
 fn store(offset: i64, value: u64, width: u8) -> Stmt {
-    Stmt::store(slot(offset), Expr::Const(value), width)
+    Stmt::store(slot(offset), Expr::number(value), width)
 }
 
 #[test]
@@ -36,7 +36,7 @@ fn indexed_frame_accesses_convert_the_integer_address_directly() {
                     store(-56, 0xffff_8000_ffff_ff80, 8),
                     store(-48, 0x7fff_ffff_ffff_ff7f, 8),
                     store(-40, 0, 8),
-                    Stmt::store(address.clone(), Expr::Const(0x80), 1),
+                    Stmt::store(address.clone(), Expr::number(0x80), 1),
                     Stmt::ret(Expr::Load {
                         addr: Box::new(address),
                         width,
@@ -139,8 +139,8 @@ fn unused_frame_address_temporaries_disappear_after_rebasing() {
             ),
             Stmt::store(address.clone(), Expr::reg(7, 64), 8),
             Stmt::store(
-                Expr::bin(BinOp::Add, address.clone(), Expr::Const(7)),
-                Expr::Const(0x81),
+                Expr::bin(BinOp::Add, address.clone(), Expr::number(7)),
+                Expr::number(0x81),
                 1,
             ),
             Stmt::ret(Expr::Load {
@@ -202,15 +202,15 @@ fn printed_stack_arrays_preserve_call_and_indexed_writes() {
                     Expr::bin(
                         BinOp::Add,
                         Expr::reg(vlk::ir::VARIABLE_BASE, 64),
-                        Expr::Const(8),
+                        Expr::number(8),
                     )
                 } else if copy {
                     slot(destination)
                 } else {
                     slot(-192)
                 },
-                if copy { slot(-256) } else { Expr::Const(0x5a) },
-                Expr::Const(size as u64),
+                if copy { slot(-256) } else { Expr::number(0x5a) },
+                Expr::number(size as u64),
             ]),
             Vec::new(),
             Some(Default::default()),
@@ -281,7 +281,7 @@ fn printed_stack_arrays_preserve_call_and_indexed_writes() {
     let address = Expr::bin(
         BinOp::Add,
         slot(-160),
-        Expr::bin(BinOp::Shl, Expr::reg(index, 64), Expr::Const(2)),
+        Expr::bin(BinOp::Shl, Expr::reg(index, 64), Expr::number(2)),
     );
     let ir = synthetic_ir(
         "frame_index",
@@ -293,7 +293,7 @@ fn printed_stack_arrays_preserve_call_and_indexed_writes() {
         CType::U32,
         vec![
             store(-8, 0x12345678, 4),
-            Stmt::store(address.clone(), Expr::Const(0x3456789a), 4),
+            Stmt::store(address.clone(), Expr::number(0x3456789a), 4),
             Stmt::ret(Expr::bin(
                 BinOp::Xor,
                 Expr::Load {
@@ -340,7 +340,7 @@ fn printed_stack_struct_shares_overlapping_accesses_in_a_union() {
             call(
                 Convention::SysV,
                 Some(0x1000),
-                Some(vec![slot(-64), Expr::Const(0x5a), Expr::Const(32)]),
+                Some(vec![slot(-64), Expr::number(0x5a), Expr::number(32)]),
                 Vec::new(),
                 Some(Default::default()),
             ),
@@ -367,7 +367,7 @@ fn printed_stack_struct_shares_overlapping_accesses_in_a_union() {
 #[test]
 fn printed_register_save_top_keeps_the_adjacent_scalar_separate() {
     let address =
-        |offset: i64| Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::Const(offset as u64));
+        |offset: i64| Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::number(offset as u64));
     let mut saves = Vec::new();
     for (position, register) in Convention::Aapcs64.arguments().iter().enumerate().skip(1) {
         saves.push(Stmt::store(
@@ -390,12 +390,12 @@ fn printed_register_save_top_keeps_the_adjacent_scalar_separate() {
         call(
             Convention::Aapcs64,
             Some(0x1000),
-            Some(vec![address(-128), Expr::Const(0x5a), Expr::Const(64)]),
+            Some(vec![address(-128), Expr::number(0x5a), Expr::number(64)]),
             Vec::new(),
             Some(Default::default()),
         ),
-        Stmt::store(address(-64), Expr::Const(0x12345678), 4),
-        Stmt::store(address(-60), Expr::Const(0), 4),
+        Stmt::store(address(-64), Expr::number(0x12345678), 4),
+        Stmt::store(address(-60), Expr::number(0), 4),
         Stmt::assign(
             RegRef {
                 index: VARIABLE_BASE,
@@ -409,7 +409,7 @@ fn printed_register_save_top_keeps_the_adjacent_scalar_separate() {
                 addr: Box::new(Expr::bin(
                     BinOp::Sub,
                     Expr::reg(VARIABLE_BASE, 64),
-                    Expr::Const(4),
+                    Expr::number(4),
                 )),
                 width: 4,
                 signed: false,
@@ -442,9 +442,10 @@ fn printed_register_save_top_keeps_the_adjacent_scalar_separate() {
     assert!(!code.contains("&local_"), "{code}");
     ir.blocks[0].stmts.drain(..prefix + 1);
     for offset in (0..64).rev() {
-        ir.blocks[0]
-            .stmts
-            .insert(0, Stmt::store(address(-128 + offset), Expr::Const(0x5a), 1));
+        ir.blocks[0].stmts.insert(
+            0,
+            Stmt::store(address(-128 + offset), Expr::number(0x5a), 1),
+        );
     }
     let mut candidate = printed_candidate(ir, vec![vec![0]]);
     candidate.code = format!("#include <string.h>\n{code}");
@@ -482,7 +483,7 @@ fn printed_stack_unions_read_each_width_as_the_machine_does() {
             call(
                 Convention::SysV,
                 Some(0x1000),
-                Some(vec![slot(-64), Expr::Const(0x5a), Expr::Const(32)]),
+                Some(vec![slot(-64), Expr::number(0x5a), Expr::number(32)]),
                 Vec::new(),
                 Some(Default::default()),
             ),
@@ -534,7 +535,7 @@ fn printed_stack_index_held_in_a_pointer_variable_adds_as_an_integer() {
             call(
                 Convention::SysV,
                 Some(0x1000),
-                Some(vec![slot(-64), Expr::Const(0x5a), Expr::Const(32)]),
+                Some(vec![slot(-64), Expr::number(0x5a), Expr::number(32)]),
                 Vec::new(),
                 Some(Default::default()),
             ),
@@ -558,7 +559,7 @@ fn printed_stack_index_held_in_a_pointer_variable_adds_as_an_integer() {
 fn printed_stack_records_indexed_through_each_field_are_one_array() {
     // Two fields of a sixteen-byte record written at an index, and the
     // first read back through the second's address and another index.
-    let scaled = Expr::bin(BinOp::Mul, Expr::reg(7, 64), Expr::Const(16));
+    let scaled = Expr::bin(BinOp::Mul, Expr::reg(7, 64), Expr::number(16));
     let at = |offset: i64, index: Expr| Expr::bin(BinOp::Add, slot(offset), index);
     let mut ir = synthetic_ir(
         "frame_records",
@@ -569,14 +570,14 @@ fn printed_stack_records_indexed_through_each_field_are_one_array() {
         }],
         CType::U64,
         vec![
-            Stmt::store(at(-64, scaled.clone()), Expr::Const(0x1111), 8),
-            Stmt::store(at(-56, scaled.clone()), Expr::Const(0x2222), 8),
+            Stmt::store(at(-64, scaled.clone()), Expr::number(0x1111), 8),
+            Stmt::store(at(-56, scaled.clone()), Expr::number(0x2222), 8),
             Stmt::assign(
                 RegRef {
                     index: 6,
                     width: 64,
                 },
-                Expr::bin(BinOp::Sub, scaled, Expr::Const(8)),
+                Expr::bin(BinOp::Sub, scaled, Expr::number(8)),
             ),
             Stmt::ret(Expr::Load {
                 addr: Box::new(at(-56, Expr::reg(6, 64))),
@@ -586,22 +587,16 @@ fn printed_stack_records_indexed_through_each_field_are_one_array() {
         ],
     );
     let body = std::mem::take(&mut ir.blocks[0].stmts);
-    ir.blocks[0].stmts.push(Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: Cond::Hi,
-            lhs: Expr::reg(7, 64),
-            rhs: Expr::Const(3),
-            target: 2,
-        },
-    });
+    ir.blocks[0]
+        .stmts
+        .push(Stmt::brif(Cond::Hi, Expr::reg(7, 64), Expr::number(3), 2));
     ir.blocks.push(Block {
         start: 1,
         stmts: body,
     });
     ir.blocks.push(Block {
         start: 2,
-        stmts: vec![Stmt::ret(Expr::Const(0))],
+        stmts: vec![Stmt::ret(Expr::number(0))],
     });
     let candidate = printed_candidate(
         ir,
@@ -642,7 +637,7 @@ fn printed_stack_fields_of_a_region_read_at_an_index_see_its_writes() {
             call(
                 Convention::SysV,
                 Some(0x1000),
-                Some(vec![slot(-64), Expr::Const(0), Expr::Const(32)]),
+                Some(vec![slot(-64), Expr::number(0), Expr::number(32)]),
                 Vec::new(),
                 Some(Default::default()),
             ),
@@ -653,7 +648,7 @@ fn printed_stack_fields_of_a_region_read_at_an_index_see_its_writes() {
                 Expr::bin(
                     BinOp::Add,
                     slot(-64),
-                    Expr::bin(BinOp::Mul, Expr::reg(7, 64), Expr::Const(8)),
+                    Expr::bin(BinOp::Mul, Expr::reg(7, 64), Expr::number(8)),
                 ),
                 Expr::reg(7, 64),
                 8,
@@ -701,7 +696,7 @@ fn printed_stack_buffer_read_below_its_index_base_reaches_the_bytes_there() {
                 addr: Box::new(Expr::bin(
                     BinOp::Add,
                     slot(-9),
-                    Expr::bin(BinOp::Sub, Expr::Const(0), Expr::reg(7, 64)),
+                    Expr::bin(BinOp::Sub, Expr::number(0), Expr::reg(7, 64)),
                 )),
                 width: 1,
                 signed: false,
@@ -724,7 +719,7 @@ fn printed_frame_indices_keep_local_storage_when_also_used_in_global_addresses()
             store(-136, 0, 8),
             store(-124, 0x1234, 2),
             store(-122, 0x56, 1),
-            Stmt::assign(RegRef { index, width: 64 }, Expr::Const(2)),
+            Stmt::assign(RegRef { index, width: 64 }, Expr::number(2)),
             Stmt::branch(16),
         ],
     );
@@ -732,7 +727,7 @@ fn printed_frame_indices_keep_local_storage_when_also_used_in_global_addresses()
         start: 16,
         stmts: vec![
             Stmt::store(
-                Expr::bin(BinOp::Add, Expr::Const(REGION + 256), Expr::reg(index, 64)),
+                Expr::bin(BinOp::Add, Expr::number(REGION + 256), Expr::reg(index, 64)),
                 Expr::Load {
                     addr: Box::new(frame),
                     width: 1,
@@ -742,22 +737,14 @@ fn printed_frame_indices_keep_local_storage_when_also_used_in_global_addresses()
             ),
             Stmt::assign(
                 RegRef { index, width: 64 },
-                Expr::bin(BinOp::Sub, Expr::reg(index, 64), Expr::Const(1)),
+                Expr::bin(BinOp::Sub, Expr::reg(index, 64), Expr::number(1)),
             ),
-            Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: Cond::Ne,
-                    lhs: Expr::reg(index, 64),
-                    rhs: Expr::Const(u64::MAX),
-                    target: 16,
-                },
-            },
+            Stmt::brif(Cond::Ne, Expr::reg(index, 64), Expr::number(u64::MAX), 16),
         ],
     });
     ir.blocks.push(Block {
         start: 32,
-        stmts: vec![Stmt::ret(Expr::Const(7))],
+        stmts: vec![Stmt::ret(Expr::number(7))],
     });
     let candidate = printed_candidate(ir, vec![vec![]]);
     assert!(
@@ -776,9 +763,9 @@ fn printed_indexed_frame_bases_share_storage_across_adjacent_buffers() {
             Expr::bin(
                 BinOp::Add,
                 Expr::reg(base, 64),
-                Expr::bin(BinOp::Mul, Expr::reg(7, 64), Expr::Const(8)),
+                Expr::bin(BinOp::Mul, Expr::reg(7, 64), Expr::number(8)),
             ),
-            Expr::Const(offset),
+            Expr::number(offset),
         )),
         width: 8,
         signed: false,
@@ -818,7 +805,7 @@ fn printed_wrapping_frame_indices_add_as_integer_addresses() {
     let address = Expr::bin(
         BinOp::Add,
         Expr::reg(VARIABLE_BASE, 64),
-        Expr::bin(BinOp::Shl, Expr::reg(7, 64), Expr::Const(2)),
+        Expr::bin(BinOp::Shl, Expr::reg(7, 64), Expr::number(2)),
     );
     let ir = synthetic_ir(
         "wrapping_frame_index",
@@ -838,7 +825,7 @@ fn printed_wrapping_frame_indices_add_as_integer_addresses() {
                 },
                 slot(-60),
             ),
-            Stmt::store(address, Expr::Const(1), 4),
+            Stmt::store(address, Expr::number(1), 4),
             Stmt::ret(load(-64)),
         ],
     );
@@ -863,7 +850,7 @@ fn printed_stack_indexes_include_subtracted_terms() {
         addr: Box::new(Expr::bin(
             BinOp::Add,
             Expr::bin(BinOp::Sub, slot(-64), index.clone()),
-            Expr::bin(BinOp::Shl, index, Expr::Const(3)),
+            Expr::bin(BinOp::Shl, index, Expr::number(3)),
         )),
         width: 1,
         signed: false,
@@ -905,7 +892,7 @@ fn printed_stack_pointer_loops_share_backward_indexed_storage() {
                 index: count,
                 width: 64,
             },
-            Expr::Const(0),
+            Expr::number(0),
         ),
         Stmt::branch(16),
     ]);
@@ -916,9 +903,9 @@ fn printed_stack_pointer_loops_share_backward_indexed_storage() {
             Expr::bin(
                 BinOp::Add,
                 Expr::reg(pointer, 64),
-                Expr::Const(offset as u64),
+                Expr::number(offset as u64),
             ),
-            Expr::Const(0x1234),
+            Expr::number(0x1234),
             2,
         ));
     }
@@ -928,24 +915,16 @@ fn printed_stack_pointer_loops_share_backward_indexed_storage() {
                 index: pointer,
                 width: 64,
             },
-            Expr::bin(BinOp::Add, Expr::reg(pointer, 64), Expr::Const(2)),
+            Expr::bin(BinOp::Add, Expr::reg(pointer, 64), Expr::number(2)),
         ),
         Stmt::assign(
             RegRef {
                 index: count,
                 width: 64,
             },
-            Expr::bin(BinOp::Add, Expr::reg(count, 64), Expr::Const(1)),
+            Expr::bin(BinOp::Add, Expr::reg(count, 64), Expr::number(1)),
         ),
-        Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: Cond::Ne,
-                lhs: Expr::reg(count, 64),
-                rhs: Expr::Const(3),
-                target: 16,
-            },
-        },
+        Stmt::brif(Cond::Ne, Expr::reg(count, 64), Expr::number(3), 16),
     ]);
     ir.blocks.push(Block {
         start: 16,
@@ -1080,13 +1059,13 @@ fn frame_address_comparisons_include_the_end_but_exclude_caller_storage() {
                     },
                     slot(-32),
                 ),
-                Stmt::ret(Expr::Select {
-                    cond: Cond::Ne,
-                    lhs: Box::new(Expr::reg(VARIABLE_BASE, 64)),
-                    rhs: Box::new(slot(end)),
-                    then: Box::new(Expr::Const(1)),
-                    els: Box::new(Expr::Const(0)),
-                }),
+                Stmt::ret(Expr::choice(
+                    Cond::Ne,
+                    Expr::reg(VARIABLE_BASE, 64),
+                    slot(end),
+                    Expr::number(1),
+                    Expr::number(0),
+                )),
             ],
         );
         ir.value_types

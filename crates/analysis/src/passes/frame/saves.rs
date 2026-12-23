@@ -2,7 +2,7 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use vlk_arch::arch::{link_register, stack_pointer};
+use vlk_arch::arch::{link_register, stack_pointer, vector_half};
 use vlk_ir::ir::cfg::{Liveness, Place};
 use vlk_ir::ir::frame::{Address, Base, Frame, State, Value};
 use vlk_ir::ir::visit::{
@@ -77,12 +77,20 @@ fn elide(ir: &mut FunctionIr) {
             .filter(|touch| touch.used == Use::Restore(register))
             .map(|touch| touch.place)
             .collect();
+        let argument = ir.convention.arguments().contains(&register)
+            || match vector_half(ir.isa, register) {
+                Some(high) => ir
+                    .convention
+                    .float_arguments()
+                    .contains(&(register - u16::from(high))),
+                None => false,
+            };
         // A register that holds no parameter on entry is stored for nothing where nothing
         // loads it, as a push that only aligns the stack does. What one that a call may
         // change holds on entry is nothing a callee could be passed.
         let idle = restores.is_empty()
             && (passed || ir.convention.clobbers_register(None, register))
-            && !ir.convention.arguments().contains(&register)
+            && !argument
             && !ir.params.iter().any(|param| param.index == register);
         let last = |place: &Place| unread.contains(place) || returns_through(ir, *place, register);
         if !idle && !(!restores.is_empty() && restores.iter().all(last)) {
@@ -171,7 +179,10 @@ fn touches(ir: &FunctionIr, unread: &FxHashSet<Place>) -> Vec<Touch> {
             }
             _ => {}
         }
-        for (addr, width) in statement_loads(stmt) {
+        let reached = stmt
+            .machine_memory()
+            .map(|(addr, accessed)| (addr, accessed.bytes));
+        for (addr, width) in statement_loads(stmt).into_iter().chain(reached) {
             touch(addr, width, Use::Other);
         }
         // An address that is a value, not one that is loaded or stored through.
@@ -252,6 +263,7 @@ impl<'a> Sum<'a> {
             op: op @ (BinOp::Add | BinOp::Sub),
             lhs,
             rhs,
+            ..
         } = expr
             && value.in_frame().is_none()
         {

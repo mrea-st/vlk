@@ -5,7 +5,7 @@ use crate::ir::{AesRound, BinOp, Expr, Operation};
 fn undefined_values_are_not_evaluated_as_constants() {
     let value = Expr::apply(Operation::Undefined, Vec::new());
     assert_eq!(super::evaluate(&value, &|_| None), None);
-    let sum = Expr::bin(BinOp::Add, value, Expr::Const(0x44c));
+    let sum = Expr::bin(BinOp::Add, value, Expr::number(0x44c));
     assert_eq!(super::evaluate(&sum, &|_| None), None);
 }
 

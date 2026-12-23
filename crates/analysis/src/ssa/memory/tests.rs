@@ -10,7 +10,7 @@ fn set(index: u16, value: Expr) -> Stmt {
 }
 
 fn at(base: u16, offset: i64) -> Expr {
-    Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::Const(offset as u64))
+    Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(offset as u64))
 }
 
 fn load(addr: Expr) -> Expr {
@@ -51,9 +51,9 @@ fn assigned(ssa: &Ssa, block: usize, position: usize) -> Expr {
 fn loads_of_one_place_with_no_write_between_them_are_one_value() {
     let (ssa, memory) = named(vec![vec![
         set(1, load(at(0, 8))),
-        store(at(0, 16), Expr::Const(1)),
+        store(at(0, 16), Expr::number(1)),
         set(2, load(at(0, 8))),
-        store(at(3, 0), Expr::Const(1)),
+        store(at(3, 0), Expr::number(1)),
         set(4, load(at(0, 8))),
         set(5, load(at(0, 16))),
     ]]);
@@ -70,23 +70,15 @@ fn loads_of_one_place_with_no_write_between_them_are_one_value() {
 
 #[test]
 fn a_load_reads_what_every_path_stored() {
-    let branch = Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: Cond::Eq,
-            lhs: Expr::reg(1, 64),
-            rhs: Expr::Const(0),
-            target: 2,
-        },
-    };
+    let branch = Stmt::brif(Cond::Eq, Expr::reg(1, 64), Expr::number(0), 2);
     for (other, expected) in [(7, true), (8, false)] {
         let (ssa, _) = named(vec![
-            vec![store(at(SP, -8), Expr::Const(7)), branch.clone()],
-            vec![store(at(SP, -8), Expr::Const(other))],
+            vec![store(at(SP, -8), Expr::number(7)), branch.clone()],
+            vec![store(at(SP, -8), Expr::number(other))],
             vec![set(2, load(at(SP, -8)))],
         ]);
         assert_eq!(
-            assigned(&ssa, 2, 0) == Expr::Const(7),
+            assigned(&ssa, 2, 0) == Expr::number(7),
             expected,
             "{:?}",
             assigned(&ssa, 2, 0)
@@ -106,7 +98,7 @@ fn an_address_read_from_memory_is_followed() {
 
 #[test]
 fn a_slot_written_once_before_the_read_holds_the_constant_across_other_writes() {
-    let through = |register| store(at(register, 0), Expr::Const(1));
+    let through = |register| store(at(register, 0), Expr::number(1));
     let spilled = |stmts: Vec<Stmt>, read: usize| {
         let (ssa, memory) = named(vec![stmts]);
         let Expr::Reg { index, .. } = assigned(&ssa, 0, read) else {
@@ -114,7 +106,7 @@ fn a_slot_written_once_before_the_read_holds_the_constant_across_other_writes() 
         };
         memory.spilled(&ssa, index)
     };
-    let write = store(at(SP, -8), Expr::Const(0x4000));
+    let write = store(at(SP, -8), Expr::number(0x4000));
     let read = set(1, load(at(SP, -8)));
     assert_eq!(
         spilled(vec![write.clone(), through(3), read.clone()], 2),
@@ -122,7 +114,7 @@ fn a_slot_written_once_before_the_read_holds_the_constant_across_other_writes() 
     );
     // Written after the read, and written twice.
     assert_eq!(spilled(vec![read.clone(), write.clone()], 0), None);
-    let again = store(at(SP, -8), Expr::Const(0x5000));
+    let again = store(at(SP, -8), Expr::number(0x5000));
     assert_eq!(spilled(vec![write, again, through(3), read], 3), None);
 }
 
@@ -130,9 +122,9 @@ fn a_slot_written_once_before_the_read_holds_the_constant_across_other_writes() 
 fn memory_still_holds_a_value_until_it_is_written() {
     let (ssa, mut memory) = named(vec![vec![
         set(1, load(at(0, 0))),
-        set(2, Expr::Const(0)),
-        store(at(3, 0), Expr::Const(0)),
-        set(4, Expr::Const(0)),
+        set(2, Expr::number(0)),
+        store(at(3, 0), Expr::number(0)),
+        set(4, Expr::number(0)),
     ]]);
     let Expr::Reg { index, .. } = assigned(&ssa, 0, 0) else {
         panic!();

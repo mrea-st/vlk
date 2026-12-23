@@ -1,0 +1,247 @@
+//! Which registers and slots of the frame hold what a parameter was on entry.
+
+use rustc_hash::FxHashMap;
+
+use vlk_ir::ir::cfg::{Cfg, Forward, Place, agree, forward};
+use vlk_ir::ir::frame::{Address, Base, Frame, Rules, State as FrameState};
+use vlk_ir::ir::visit::for_each_write;
+use vlk_ir::ir::{BinOp, Block, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_types::types::Convention;
+
+use crate::passes::memory::writes::Writes;
+
+/// The low `bits` of what the parameter in the register `param` was on entry, and
+/// zeros above them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Held {
+    pub param: u16,
+    pub bits: u8,
+}
+
+impl Held {
+    fn low(self, bits: u8) -> Self {
+        Self {
+            bits: self.bits.min(bits),
+            ..self
+        }
+    }
+}
+
+/// Where a value can be copied to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Copy {
+    Register(u16),
+    Slot(Address),
+}
+
+/// What is known at a place of the function.
+#[derive(Clone)]
+pub(super) struct State {
+    pub frame: FrameState,
+    held: Known,
+}
+
+#[derive(Clone, Default)]
+struct Known {
+    registers: FxHashMap<u16, Held>,
+    /// Each with the bytes stored there.
+    slots: FxHashMap<Address, (u8, Held)>,
+}
+
+impl State {
+    pub fn register(&self, register: u16) -> Option<Held> {
+        self.held.registers.get(&register).copied()
+    }
+
+    /// The register or slot `expr` reads, with what it holds where `expr` reads no more
+    /// than was put there.
+    pub fn read(&self, expr: &Expr) -> Option<(Copy, Option<Held>)> {
+        self.held.read(expr, &self.frame)
+    }
+
+    /// What `expr` is of a parameter.
+    pub fn value(&self, expr: &Expr) -> Option<Held> {
+        self.held.value(expr, &self.frame)
+    }
+
+    fn step(&mut self, at: Place, stmt: &Stmt, convention: Convention) {
+        self.held.step(at, stmt, &self.frame, convention);
+        self.frame.step(at, stmt);
+    }
+}
+
+impl Known {
+    fn read(&self, expr: &Expr, frame: &FrameState) -> Option<(Copy, Option<Held>)> {
+        match expr {
+            Expr::Reg { index, .. } => {
+                Some((Copy::Register(*index), self.registers.get(index).copied()))
+            }
+            Expr::Load { addr, width, .. } => {
+                let at = frame.value(addr).in_frame()?;
+                let held = self.slots.get(&at).filter(|(bytes, _)| width <= bytes);
+                Some((Copy::Slot(at), held.map(|(_, held)| *held)))
+            }
+            _ => None,
+        }
+    }
+
+    fn value(&self, expr: &Expr, frame: &FrameState) -> Option<Held> {
+        match expr {
+            Expr::Reg { width, .. } => Some(self.read(expr, frame)?.1?.low(*width)),
+            Expr::Load { width, signed, .. } if !signed || *width == 8 => {
+                Some(self.read(expr, frame)?.1?.low(width * 8))
+            }
+            Expr::Bin {
+                op: BinOp::And,
+                lhs,
+                rhs,
+                ..
+            } => match rhs.as_ref() {
+                Expr::Const(mask @ (0xff | 0xffff | 0xffff_ffff), _) => {
+                    Some(self.value(lhs, frame)?.low(mask.count_ones() as u8))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn step(&mut self, at: Place, stmt: &Stmt, frame: &FrameState, convention: Convention) {
+        let assigned = match &stmt.kind {
+            StmtKind::Assign { dest, value } => self
+                .value(value, frame)
+                .map(|held| (dest.index, held.low(dest.width))),
+            _ => None,
+        };
+        let stored = match &stmt.kind {
+            StmtKind::Store { addr, value, width } => frame
+                .value(addr)
+                .in_frame()
+                .zip(self.value(value, frame))
+                .map(|(slot, held)| (slot, (*width, held.low(width.saturating_mul(8))))),
+            _ => None,
+        };
+        let writes = Writes::of(stmt, at, frame, convention);
+        // An address counted from where this statement set the stack pointer before, in a
+        // loop, is counted from elsewhere now.
+        self.slots.retain(|slot, (bytes, _)| {
+            writes.leaves(*slot, *bytes)
+                && !matches!(slot.base, Base::Moved { at: moved, .. } if moved == at)
+        });
+        for_each_write(stmt, |register| {
+            self.registers.remove(&register);
+        });
+        self.registers.extend(assigned);
+        self.slots.extend(stored);
+    }
+}
+
+/// What holds as each block is entered.
+pub(super) struct EntryValues {
+    frame: Frame,
+    convention: Convention,
+    entries: Vec<Option<Known>>,
+}
+
+struct Follow<'a> {
+    frame: &'a Frame,
+    convention: Convention,
+    /// What is known of the frame where the walk is.
+    state: Option<FrameState>,
+}
+
+impl Forward for Follow<'_> {
+    type State = Known;
+
+    fn step(&mut self, known: &mut Known, at: Place, stmt: &Stmt) {
+        if at.position == 0 {
+            self.state = self.frame.entry(at.block).cloned();
+        }
+        let state = self
+            .state
+            .as_mut()
+            .expect("a block that is entered has a frame");
+        known.step(at, stmt, state, self.convention);
+        state.step(at, stmt);
+    }
+
+    fn join(&self, known: &mut Known, other: &Known, _: usize) -> bool {
+        let registers = agree(&mut known.registers, &other.registers);
+        agree(&mut known.slots, &other.slots) || registers
+    }
+
+    fn unwind(&mut self, known: &mut Known, at: Place, call: &Stmt) {
+        if at.position == 0 {
+            self.state = self.frame.entry(at.block).cloned();
+        }
+        let state = self
+            .state
+            .as_ref()
+            .expect("a block that is entered has a frame");
+        known.step(at, call, state, self.convention);
+    }
+}
+
+impl EntryValues {
+    pub fn of(ir: &FunctionIr) -> Self {
+        let cfg = Cfg::with_unknown_cases(ir);
+        let frame = Frame::new(&ir.blocks, &cfg, Rules::of(ir));
+        let known = Known {
+            registers: ir
+                .params
+                .iter()
+                .map(|param| {
+                    let param = param.index;
+                    (param, Held { param, bits: 64 })
+                })
+                .collect(),
+            slots: FxHashMap::default(),
+        };
+        let mut follow = Follow {
+            frame: &frame,
+            convention: ir.convention,
+            state: None,
+        };
+        let entries = forward(&mut follow, &ir.blocks, &cfg, [(0, known)]);
+        Self {
+            frame,
+            convention: ir.convention,
+            entries,
+        }
+    }
+
+    fn entry(&self, block: usize) -> Option<State> {
+        Some(State {
+            frame: self.frame.entry(block)?.clone(),
+            held: self.entries[block].clone()?,
+        })
+    }
+
+    /// Gives `see` each statement a path from the entry leads to and what is known
+    /// before it.
+    pub fn visit(&self, blocks: &[Block], mut see: impl FnMut(&State, &Stmt)) {
+        for (block, body) in blocks.iter().enumerate() {
+            let Some(mut state) = self.entry(block) else {
+                continue;
+            };
+            for (position, stmt) in body.stmts.iter().enumerate() {
+                see(&state, stmt);
+                state.step(Place { block, position }, stmt, self.convention);
+            }
+        }
+    }
+
+    /// Lets `edit` change each statement [`Self::visit`] shows.
+    pub fn edit(&self, blocks: &mut [Block], mut edit: impl FnMut(&State, &mut Stmt)) {
+        for (block, body) in blocks.iter_mut().enumerate() {
+            let Some(mut state) = self.entry(block) else {
+                continue;
+            };
+            for (position, stmt) in body.stmts.iter_mut().enumerate() {
+                let before = stmt.clone();
+                edit(&state, stmt);
+                state.step(Place { block, position }, &before, self.convention);
+            }
+        }
+    }
+}

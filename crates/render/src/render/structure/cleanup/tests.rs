@@ -1,16 +1,15 @@
 use super::fold_exit_branches;
 use crate::render::structure::Node;
 use crate::render::structure::equivalence::assert_equivalent;
-use vlk_ir::ir::{Call, Cond, Expr, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Call, Cond, Expr, RegRef, Stmt, StmtKind};
 
 #[test]
 fn nested_forward_exits_preserve_return_values_and_memory() {
-    use vlk_ir::ir::BinOp;
-
     let guard = |register, then, els| Node::If {
+        width: 64,
         cond: Cond::Eq,
         lhs: Expr::reg(register, 64),
-        rhs: Expr::Const(0),
+        rhs: Expr::number(0),
         then,
         els,
         at: None,
@@ -22,7 +21,7 @@ fn nested_forward_exits_preserve_return_values_and_memory() {
     };
     let store = Node::Stmt(Stmt::store(
         Expr::reg(4, 64),
-        Expr::bin(BinOp::Add, load.clone(), Expr::Const(1)),
+        Expr::bin(BinOp::Add, load.clone(), Expr::number(1)),
         8,
     ));
     for depth in 1..=3 {
@@ -64,9 +63,10 @@ fn forward_exit_moves_only_the_skipped_path() {
         let jump = vec![Node::Stmt(Stmt::branch(20))];
         let mut nodes = vec![
             Node::If {
+                width: 64,
                 cond: Cond::Eq,
                 lhs: Expr::reg(0, 64),
-                rhs: Expr::Const(0),
+                rhs: Expr::number(0),
                 then: if reverse { Vec::new() } else { jump.clone() },
                 els: if reverse { jump } else { Vec::new() },
                 at: None,
@@ -93,9 +93,10 @@ fn forward_exit_moves_only_the_skipped_path() {
 fn forward_exit_preserves_another_entry() {
     let mut nodes = vec![
         Node::If {
+            width: 64,
             cond: Cond::Eq,
             lhs: Expr::reg(0, 64),
-            rhs: Expr::Const(0),
+            rhs: Expr::number(0),
             then: vec![Node::Stmt(Stmt::branch(20))],
             els: Vec::new(),
             at: None,
@@ -114,15 +115,17 @@ fn forward_exit_preserves_another_entry() {
 fn nested_terminal_exits_can_share_the_following_code() {
     let mut nodes = vec![
         Node::If {
+            width: 64,
             cond: Cond::Eq,
             lhs: Expr::reg(0, 64),
-            rhs: Expr::Const(0),
+            rhs: Expr::number(0),
             then: vec![Node::If {
+                width: 64,
                 cond: Cond::Eq,
                 lhs: Expr::reg(1, 64),
-                rhs: Expr::Const(0),
+                rhs: Expr::number(0),
                 then: vec![Node::Stmt(Stmt::branch(20))],
-                els: vec![Node::Stmt(Stmt::ret(Expr::Const(7)))],
+                els: vec![Node::Stmt(Stmt::ret(Expr::number(7)))],
                 at: None,
             }],
             els: Vec::new(),
@@ -144,18 +147,20 @@ fn nested_terminal_exits_can_share_the_following_code() {
 #[test]
 fn a_nested_exit_with_a_fallthrough_path_keeps_its_jump() {
     let nested = Node::If {
+        width: 64,
         cond: Cond::Eq,
         lhs: Expr::reg(1, 64),
-        rhs: Expr::Const(0),
+        rhs: Expr::number(0),
         then: vec![Node::Stmt(Stmt::branch(20))],
         els: Vec::new(),
         at: None,
     };
     let mut nodes = vec![
         Node::If {
+            width: 64,
             cond: Cond::Eq,
             lhs: Expr::reg(0, 64),
-            rhs: Expr::Const(0),
+            rhs: Expr::number(0),
             then: vec![nested],
             els: Vec::new(),
             at: None,
@@ -170,15 +175,12 @@ fn a_nested_exit_with_a_fallthrough_path_keeps_its_jump() {
 }
 
 fn branch(target: u64) -> Node {
-    Node::Stmt(Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: Cond::Eq,
-            lhs: Expr::reg(0, 64),
-            rhs: Expr::constant(0),
-            target,
-        },
-    })
+    Node::Stmt(Stmt::brif(
+        Cond::Eq,
+        Expr::reg(0, 64),
+        Expr::number(0),
+        target,
+    ))
 }
 
 #[test]
@@ -191,6 +193,7 @@ fn an_exit_from_a_nested_loop_stays_a_branch() {
             body: vec![branch(0x40)],
         },
         Node::Switch {
+            width: 64,
             index: Expr::reg(1, 64),
             arms: vec![(vec![0], vec![branch(0x40)])],
             default: None,
@@ -211,9 +214,10 @@ fn an_exit_from_a_nested_loop_stays_a_branch() {
 
 fn conditional_branch(then: Vec<Node>) -> Node {
     Node::If {
+        width: 64,
         cond: Cond::Ne,
         lhs: Expr::reg(0, 64),
-        rhs: Expr::constant(0),
+        rhs: Expr::number(0),
         then,
         els: Vec::new(),
         at: None,
@@ -239,7 +243,7 @@ fn call() -> Node {
 }
 
 fn return_node() -> Node {
-    Node::Stmt(Stmt::ret(Expr::constant(0)))
+    Node::Stmt(Stmt::ret(Expr::number(0)))
 }
 
 #[test]
@@ -304,6 +308,7 @@ fn nothing_after_a_switch_whose_cases_all_leave_is_printed() {
     let after = |arm: Vec<Node>, default| {
         let mut nodes = vec![
             Node::Switch {
+                width: 64,
                 index: Expr::reg(1, 64),
                 arms: vec![(vec![0], vec![return_node()]), (vec![1], arm)],
                 default,
@@ -348,6 +353,7 @@ fn a_loop_left_by_a_break_keeps_its_shape_and_what_follows() {
         Node::Forever {
             body: vec![
                 Node::Switch {
+                    width: 64,
                     index: Expr::reg(1, 64),
                     arms: vec![(vec![0], vec![Node::Break { at: None }])],
                     default: None,
@@ -369,10 +375,11 @@ fn a_loop_left_by_a_break_keeps_its_shape_and_what_follows() {
 fn a_continue_at_the_end_of_a_body_becomes_the_inverse_test() {
     // while (...) { f(); if (r0 != 0) continue; f(); }
     let mut nodes = vec![Node::While {
+        width: 64,
         prefix: Vec::new(),
         cond: Cond::Eq,
         lhs: Expr::reg(1, 64),
-        rhs: Expr::constant(0),
+        rhs: Expr::number(0),
         body: vec![
             call(),
             conditional_branch(vec![Node::Continue { at: None }]),
@@ -393,6 +400,7 @@ fn a_continue_at_the_end_of_a_body_becomes_the_inverse_test() {
 
 fn switch(arms: Vec<(Vec<i64>, Vec<Node>)>) -> Node {
     Node::Switch {
+        width: 64,
         index: Expr::reg(0, 32),
         arms,
         default: None,
@@ -415,12 +423,13 @@ fn a_bounds_check_around_a_full_switch_becomes_its_default() {
                     index: variable,
                     width: 64,
                 },
-                Expr::bin(vlk_ir::ir::BinOp::Sub, Expr::reg(0, 32), Expr::constant(10)),
+                Expr::bin(vlk_ir::ir::BinOp::Sub, Expr::reg(0, 32), Expr::number(10)),
             )),
             Node::If {
+                width: 64,
                 cond: Cond::Hi,
                 lhs: Expr::reg(variable, 64),
-                rhs: Expr::constant(1),
+                rhs: Expr::number(1),
                 then: vec![return_node()],
                 els: vec![switch(arms)],
                 at: None,
@@ -445,16 +454,79 @@ fn a_bounds_check_around_a_full_switch_becomes_its_default() {
 }
 
 #[test]
+fn a_bounds_check_of_the_low_byte_is_not_one_of_the_value_switched_on() {
+    // v = (w0 - 10) & 0xff; if (v > 1) return; else switch (w0) { 10, 11 }: 0x10a
+    // passes the check and reaches no case.
+    let variable = vlk_ir::ir::VARIABLE_BASE;
+    let shape = |mask: u64| {
+        vec![
+            Node::Stmt(Stmt::assign(
+                vlk_ir::ir::RegRef {
+                    index: variable,
+                    width: 64,
+                },
+                Expr::bin(
+                    vlk_ir::ir::BinOp::And,
+                    Expr::bin(vlk_ir::ir::BinOp::Sub, Expr::reg(0, 32), Expr::number(10)),
+                    Expr::number(mask),
+                ),
+            )),
+            Node::If {
+                width: vlk_ir::ir::semantics::comparison_width(
+                    &Expr::reg(variable, 64),
+                    &Expr::number(1),
+                ),
+                cond: Cond::Hi,
+                lhs: Expr::reg(variable, 64),
+                rhs: Expr::number(1),
+                then: vec![return_node()],
+                els: vec![switch(vec![
+                    (vec![10], vec![return_node()]),
+                    (vec![11], vec![return_node()]),
+                ])],
+                at: None,
+            },
+        ]
+    };
+    let mut nodes = shape(0xff);
+    super::absorb_switch_tests(&mut nodes);
+    assert!(
+        matches!(nodes.as_slice(), [_, Node::If { .. }]),
+        "{nodes:?}"
+    );
+    let mut nodes = shape(0xffff_ffff);
+    super::absorb_switch_tests(&mut nodes);
+    assert!(
+        matches!(
+            nodes.as_slice(),
+            [Node::Switch {
+                default: Some(_),
+                ..
+            }]
+        ),
+        "{nodes:?}"
+    );
+}
+
+#[test]
 fn a_test_for_one_more_value_becomes_a_case() {
     let mut nodes = vec![
         Node::If {
+            width: vlk_ir::ir::semantics::comparison_width(
+                &Expr::bin(
+                    vlk_ir::ir::BinOp::And,
+                    Expr::reg(0, 64),
+                    Expr::number(0xffff_ffff),
+                ),
+                &Expr::number(1),
+            ),
             cond: Cond::Eq,
             lhs: Expr::bin(
                 vlk_ir::ir::BinOp::And,
                 Expr::reg(0, 64),
-                Expr::constant(0xffff_ffff),
+                Expr::number(0xffff_ffff),
             ),
-            rhs: Expr::constant(1),
+            rhs: Expr::number(1),
             then: vec![return_node()],
             els: Vec::new(),
             at: None,
@@ -470,9 +542,10 @@ fn a_test_for_one_more_value_becomes_a_case() {
     // A test of the whole register is not one of its low half.
     let mut nodes = vec![
         Node::If {
+            width: 64,
             cond: Cond::Eq,
             lhs: Expr::reg(0, 64),
-            rhs: Expr::constant(1),
+            rhs: Expr::number(1),
             then: vec![return_node()],
             els: Vec::new(),
             at: None,
@@ -483,6 +556,80 @@ fn a_test_for_one_more_value_becomes_a_case() {
     assert_eq!(nodes.len(), 2);
 }
 
+/// Bits 32 and above decide what a comparison of the whole register does, and nothing of
+/// one of its low word.
+#[test]
+fn tests_of_another_width_stay_apart() {
+    let returns = |value| Node::Stmt(Stmt::ret(Expr::number(value)));
+    let test = |width, cond, bound, then| Node::If {
+        cond,
+        width,
+        lhs: Expr::reg(0, 64),
+        rhs: Expr::number(bound),
+        then,
+        els: Vec::new(),
+        at: None,
+    };
+    let switch = |width| Node::Switch {
+        width,
+        index: Expr::reg(0, 64),
+        arms: vec![(vec![1], vec![returns(11)])],
+        default: Some(vec![returns(12)]),
+        at: None,
+    };
+    let high = 1 << 32;
+    for (tested, switched) in [(32, 64), (64, 32), (32, 32), (64, 64)] {
+        let before = vec![
+            test(tested, Cond::Eq, 2, vec![returns(10)]),
+            switch(switched),
+        ];
+        let mut after = before.clone();
+        super::switch::absorb_switch_tests(&mut after);
+        assert_eq!(after.len(), if tested == switched { 1 } else { 2 });
+        assert_equivalent(
+            &format!("a test at {tested} before a switch at {switched}"),
+            &before,
+            &after,
+            &[(0, &[1, 2, 3, high + 1, high + 2])],
+        );
+    }
+    for (tested, looped) in [(64, 32), (32, 32), (64, 64)] {
+        let before = vec![
+            test(tested, Cond::Lt, 1, vec![returns(10)]),
+            Node::Stmt(Stmt::assign(
+                RegRef {
+                    index: 1,
+                    width: 64,
+                },
+                Expr::number(0),
+            )),
+            Node::DoWhile {
+                cond: Cond::Ne,
+                width: looped,
+                lhs: Expr::reg(1, 64),
+                rhs: Expr::reg(0, 64),
+                body: vec![Node::Stmt(Stmt::assign(
+                    RegRef {
+                        index: 1,
+                        width: 64,
+                    },
+                    Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::number(1)),
+                ))],
+                at: None,
+            },
+            Node::Stmt(Stmt::ret(Expr::reg(1, 64))),
+        ];
+        let mut after = before.clone();
+        super::undo_loop_inversion(&mut after);
+        let inverted = after.iter().any(|node| matches!(node, Node::While { .. }));
+        assert_eq!(
+            inverted,
+            tested == looped,
+            "tested at {tested}, looped at {looped}"
+        );
+    }
+}
+
 #[test]
 fn unreachable_exits_after_terminal_nested_switches_are_removed() {
     use vlk_base::target::Isa;
@@ -491,12 +638,12 @@ fn unreachable_exits_after_terminal_nested_switches_are_removed() {
     use vlk_types::types::Registers;
     let leaf = |value| {
         vec![
-            Stmt::store(Expr::Const(0x1000), Expr::Const(value), 8),
+            Stmt::store(Expr::number(0x1000), Expr::number(value), 8),
             Stmt {
                 at: None,
                 kind: StmtKind::Call(Call {
                     target: Some(0x5000 + value),
-                    args: Some(vec![Expr::Const(value)]),
+                    args: Some(vec![Expr::number(value)]),
                     outputs: vlk_ir::ir::fallback_call_outputs(
                         vlk_types::types::Convention::Aapcs64,
                         vlk_base::target::Isa::AArch64,
@@ -514,15 +661,12 @@ fn unreachable_exits_after_terminal_nested_switches_are_removed() {
     };
     let test = |start, register, value, target| Block {
         start,
-        stmts: vec![Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: Cond::Eq,
-                lhs: Expr::reg(register, 64),
-                rhs: Expr::Const(value),
-                target,
-            },
-        }],
+        stmts: vec![Stmt::brif(
+            Cond::Eq,
+            Expr::reg(register, 64),
+            Expr::number(value),
+            target,
+        )],
     };
     let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
     ir.blocks = vec![
@@ -559,12 +703,14 @@ fn unreachable_exits_after_terminal_nested_switches_are_removed() {
     let nodes = |stmts: Vec<Stmt>| stmts.into_iter().map(Node::Stmt).collect::<Vec<_>>();
     for exit in [Node::Break { at: None }, Node::Continue { at: None }] {
         let inner = Node::Switch {
+            width: 64,
             index: Expr::reg(1, 64),
             arms: vec![(vec![1], nodes(leaf(0x81))), (vec![2], nodes(leaf(0x82)))],
             default: Some(nodes(leaf(0x83))),
             at: None,
         };
         let before = vec![Node::Switch {
+            width: 64,
             index: Expr::reg(0, 64),
             arms: vec![
                 (vec![7], nodes(leaf(0x70))),
@@ -630,25 +776,27 @@ fn unreachable_exits_after_terminal_nested_switches_are_removed() {
 fn conditional_switch_breaks_keep_the_continuation_reachable() {
     let mut nodes = vec![
         Node::Switch {
+            width: 64,
             index: Expr::reg(0, 64),
             arms: vec![(
                 vec![1],
                 vec![
                     Node::If {
+                        width: 64,
                         cond: vlk_ir::ir::Cond::Eq,
                         lhs: Expr::reg(1, 64),
-                        rhs: Expr::Const(0),
+                        rhs: Expr::number(0),
                         then: vec![Node::Break { at: None }],
                         els: Vec::new(),
                         at: None,
                     },
-                    Node::Stmt(Stmt::ret(Expr::Const(0))),
+                    Node::Stmt(Stmt::ret(Expr::number(0))),
                 ],
             )],
-            default: Some(vec![Node::Stmt(Stmt::ret(Expr::Const(20)))]),
+            default: Some(vec![Node::Stmt(Stmt::ret(Expr::number(20)))]),
             at: None,
         },
-        Node::Stmt(Stmt::ret(Expr::Const(19))),
+        Node::Stmt(Stmt::ret(Expr::number(19))),
     ];
     assert!(!super::ends(&nodes[..1]));
     super::prune_unreachable(&mut nodes);
@@ -679,11 +827,13 @@ fn a_reachable_break_after_a_nonterminal_nested_switch_stays() {
     });
     let before = vec![
         Node::Switch {
+            width: 64,
             index: Expr::reg(0, 64),
             arms: vec![(
                 vec![7],
                 vec![
                     Node::Switch {
+                        width: 64,
                         index: Expr::reg(1, 64),
                         arms: vec![(vec![1], vec![returning_call, Node::Break { at: None }])],
                         default: Some(vec![Node::Stmt(Stmt::trap())]),
@@ -695,7 +845,7 @@ fn a_reachable_break_after_a_nonterminal_nested_switch_stays() {
             default: Some(vec![Node::Stmt(Stmt::trap())]),
             at: None,
         },
-        Node::Stmt(Stmt::ret(Expr::Const(42))),
+        Node::Stmt(Stmt::ret(Expr::number(42))),
     ];
     let mut after = before.clone();
     super::prune_unreachable(&mut after);
@@ -761,7 +911,7 @@ fn reachable_continues_and_label_entries_are_preserved() {
                 index: 2,
                 width: 64,
             },
-            Expr::Const(0),
+            Expr::number(0),
         )),
         Node::Forever {
             body: vec![
@@ -770,12 +920,13 @@ fn reachable_continues_and_label_entries_are_preserved() {
                         index: 2,
                         width: 64,
                     },
-                    Expr::bin(BinOp::Add, Expr::reg(2, 64), Expr::Const(1)),
+                    Expr::bin(BinOp::Add, Expr::reg(2, 64), Expr::number(1)),
                 )),
                 Node::If {
+                    width: 64,
                     cond: Cond::Cc,
                     lhs: Expr::reg(2, 64),
-                    rhs: Expr::Const(3),
+                    rhs: Expr::number(3),
                     then: vec![Node::Continue { at: None }],
                     els: vec![Node::Break { at: None }],
                     at: None,
@@ -816,9 +967,10 @@ fn reachable_continues_and_label_entries_are_preserved() {
     }
     let before = vec![
         Node::If {
+            width: 64,
             cond: Cond::Eq,
             lhs: Expr::reg(0, 64),
-            rhs: Expr::Const(1),
+            rhs: Expr::number(1),
             then: vec![Node::Stmt(Stmt::branch(0x100))],
             els: vec![Node::Stmt(Stmt::trap())],
             at: None,
@@ -826,8 +978,8 @@ fn reachable_continues_and_label_entries_are_preserved() {
         Node::Break { at: None },
         Node::Continue { at: None },
         Node::Label(0x100),
-        Node::Stmt(Stmt::store(Expr::Const(0x1000), Expr::Const(99), 8)),
-        Node::Stmt(Stmt::ret(Expr::Const(99))),
+        Node::Stmt(Stmt::store(Expr::number(0x1000), Expr::number(99), 8)),
+        Node::Stmt(Stmt::ret(Expr::number(99))),
     ];
     let mut after = before.clone();
     super::prune_unreachable(&mut after);
@@ -886,9 +1038,10 @@ fn statements_moved_before_a_label_let_earlier_exits_fold_too() {
     use vlk_ir::ir::BinOp;
 
     let guard = |register, then| Node::If {
+        width: 64,
         cond: Cond::Eq,
         lhs: Expr::reg(register, 64),
-        rhs: Expr::Const(0),
+        rhs: Expr::number(0),
         then,
         els: Vec::new(),
         at: None,
@@ -901,8 +1054,8 @@ fn statements_moved_before_a_label_let_earlier_exits_fold_too() {
     };
     let store = |offset| {
         Node::Stmt(Stmt::store(
-            Expr::bin(BinOp::Add, Expr::reg(3, 64), Expr::Const(offset)),
-            Expr::bin(BinOp::Add, load.clone(), Expr::Const(1)),
+            Expr::bin(BinOp::Add, Expr::reg(3, 64), Expr::number(offset)),
+            Expr::bin(BinOp::Add, load.clone(), Expr::number(1)),
             8,
         ))
     };
@@ -942,9 +1095,10 @@ fn shared_tail_cases() -> Vec<(&'static str, Vec<Node>)> {
     use vlk_ir::ir::BinOp;
 
     let test = |then, els| Node::If {
+        width: 64,
         cond: Cond::Eq,
         lhs: Expr::reg(0, 64),
-        rhs: Expr::Const(0),
+        rhs: Expr::number(0),
         then,
         els,
         at: Some(0x10),
@@ -954,7 +1108,7 @@ fn shared_tail_cases() -> Vec<(&'static str, Vec<Node>)> {
             at: Some(at),
             kind: StmtKind::Store {
                 addr: Expr::reg(3, 64),
-                value: Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::Const(value)),
+                value: Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::number(value)),
                 width: 8,
             },
         })
@@ -963,6 +1117,7 @@ fn shared_tail_cases() -> Vec<(&'static str, Vec<Node>)> {
         Node::Stmt(Stmt {
             at: Some(0x40),
             kind: StmtKind::Ret {
+                released: None,
                 value: Expr::Load {
                     addr: Box::new(Expr::reg(3, 64)),
                     width: 8,
@@ -1047,7 +1202,8 @@ fn shared_tails_stay_apart_where_they_differ_or_hold_a_label() {
         Node::Stmt(Stmt {
             at: Some(at),
             kind: StmtKind::Ret {
-                value: Expr::Const(value),
+                released: None,
+                value: Expr::number(value),
             },
         })
     };
@@ -1059,14 +1215,15 @@ fn shared_tails_stay_apart_where_they_differ_or_hold_a_label() {
                     index: 1,
                     width: 64,
                 },
-                value: Expr::Const(value),
+                value: Expr::number(value),
             },
         })
     };
     let test = |then, els| Node::If {
+        width: 64,
         cond: Cond::Eq,
         lhs: Expr::reg(0, 64),
-        rhs: Expr::Const(0),
+        rhs: Expr::number(0),
         then,
         els,
         at: None,

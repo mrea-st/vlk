@@ -371,6 +371,10 @@ impl Plan {
             .any(|capture| capture.register == register && capture.ty.integer().is_some())
     }
 
+    fn word(&self) -> u64 {
+        if self.words { 4 } else { 8 }
+    }
+
     /// The type the result's register words are declared with: those of
     /// a 32-bit target hold four bytes.
     pub fn result_word(&self, piece: &AbiPiece) -> u8 {
@@ -389,6 +393,10 @@ impl Plan {
             )
             .collect()
     }
+    pub fn param_types(&self) -> impl Iterator<Item = &CType> {
+        self.params.iter().map(|(_, ty)| ty)
+    }
+
     pub fn signature(&self) -> String {
         let params: Vec<_> = self
             .params
@@ -496,7 +504,9 @@ impl Plan {
                             }
                             None => access,
                         };
-                        let offset = member.offset as u64 - capture.piece.object_offset;
+                        let offset = capture.piece.start(word_bytes, self.big_endian)
+                            + member.offset as u64
+                            - capture.piece.object_offset;
                         let shift = if self.big_endian {
                             (word_bytes - offset - member.width) * 8
                         } else {
@@ -521,9 +531,15 @@ impl Plan {
                     capture.object, capture.piece.object_offset
                 )
             };
+            let start = capture.piece.start(self.word(), self.big_endian);
+            let word = if start == 0 {
+                format!("&{}", capture.name)
+            } else {
+                format!("(unsigned char *)&{} + 0x{start:x}", capture.name)
+            };
             declarations.push(format!(
-                "__builtin_memcpy(&{}, {address}, {});",
-                capture.name, capture.piece.bytes
+                "__builtin_memcpy({word}, {address}, {});",
+                capture.piece.bytes
             ));
         }
         for binding in &self.pointers {

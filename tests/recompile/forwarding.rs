@@ -11,14 +11,14 @@ fn thunk(isa: Isa, target: &str) -> (FunctionIr, vlk::render::Symbols) {
                 at: None,
                 kind: StmtKind::Call(Call {
                     through: Some(Expr::Load {
-                        addr: Box::new(Expr::Const(0x2000)),
+                        addr: Box::new(Expr::number(0x2000)),
                         width: if isa == Isa::I386 { 4 } else { 8 },
                         signed: false,
                     }),
                     ..Call::new(vlk::types::CallKind::Tail, convention)
                 }),
             },
-            Stmt::ret(Expr::Const(0)),
+            Stmt::ret(Expr::number(0)),
         ],
     );
     ir.isa = isa;
@@ -135,7 +135,7 @@ fn tail_calls_with_explicit_arguments_are_not_forwarding_thunks() {
     let StmtKind::Call(Call { args, .. }) = &mut ir.blocks[0].stmts[0].kind else {
         panic!("the test body starts with a call");
     };
-    *args = Some(vec![Expr::Const(0x3000), Expr::Const(7)]);
+    *args = Some(vec![Expr::number(0x3000), Expr::number(7)]);
     let code = vlk::render::render(&ir, &[], &symbols, &[]);
     assert!(!code.contains("va_start"), "{code}");
     assert!(code.contains("0x3000"), "{code}");

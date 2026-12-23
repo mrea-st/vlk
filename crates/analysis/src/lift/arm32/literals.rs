@@ -89,7 +89,7 @@ pub fn literal(image: &Image, addr: &Expr, width: u8, signed: bool) -> Option<Ex
     if !matches!(width, 1 | 2 | 4 | 8) {
         return None;
     }
-    let Expr::Const(address) = addr else {
+    let Expr::Const(address, _) = addr else {
         return None;
     };
     let Some(end) = address.checked_add(u64::from(width)) else {
@@ -118,11 +118,11 @@ pub fn literal(image: &Image, addr: &Expr, width: u8, signed: bool) -> Option<Ex
     }
     Some(if signed {
         Expr::SignExtend {
-            value: Box::new(Expr::constant(value)),
+            value: Box::new(Expr::number(value)),
             width,
         }
     } else {
-        Expr::constant(value)
+        Expr::number(value)
     })
 }
 

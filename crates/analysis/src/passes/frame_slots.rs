@@ -157,7 +157,7 @@ impl Naming<'_> {
             && let Some(distance) = value.number()
             && self.state.value(lhs).in_frame().is_some()
         {
-            *expr = Expr::Const(distance);
+            *expr = Expr::number(distance);
             return;
         }
         let address = matches!(expr, Expr::Load { .. });
@@ -192,13 +192,14 @@ fn address_only(expr: &Expr) -> bool {
             op: BinOp::And,
             rhs,
             ..
-        } if matches!(rhs.as_ref(), Expr::Const(mask) if *mask <= 0xffff_ffff) => true,
+        } if matches!(rhs.as_ref(), Expr::Const(mask, _) if *mask <= 0xffff_ffff) => true,
         Expr::Bin {
             op: BinOp::Add | BinOp::Sub | BinOp::And | BinOp::Or,
             lhs,
             rhs,
+            ..
         } => {
-            matches!(rhs.as_ref(), Expr::Const(by) if (*by as i64).unsigned_abs() < NARROW_FRAME.unsigned_abs())
+            matches!(rhs.as_ref(), Expr::Const(by, _) if (*by as i64).unsigned_abs() < NARROW_FRAME.unsigned_abs())
                 && address_only(lhs)
         }
         _ => false,
@@ -209,7 +210,7 @@ pub fn frame_address(sp: u16, offset: i64) -> Expr {
     if offset == 0 {
         Expr::reg(sp, 64)
     } else {
-        Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64))
+        Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64))
     }
 }
 
@@ -249,6 +250,12 @@ pub fn displacements(ir: &FunctionIr) -> Displacements {
         .collect()
 }
 
+/// Whether two places of the frame, each an offset and a width in bytes, share no byte.
+pub(crate) fn apart((one, bytes): (i64, u8), (other, other_bytes): (i64, u8)) -> bool {
+    use vlk_ir::ir::frame::Address;
+    Address::stack(one).apart(bytes, Address::stack(other), other_bytes)
+}
+
 /// The entry-frame offset of an address that is exactly `sp + k`, given the
 /// frame displacement at that point.
 pub fn frame_slot(expr: &Expr, frame: i64, sp: u16) -> Option<i64> {
@@ -257,9 +264,10 @@ pub fn frame_slot(expr: &Expr, frame: i64, sp: u16) -> Option<i64> {
             op: BinOp::Or,
             lhs,
             rhs,
+            ..
         } if sp == vlk_arch::arch::aarch64::SP => {
             let (base, mask) = match (lhs.as_ref(), rhs.as_ref()) {
-                (base, Expr::Const(mask)) | (Expr::Const(mask), base) if *mask < 16 => {
+                (base, Expr::Const(mask, _)) | (Expr::Const(mask, _), base) if *mask < 16 => {
                     (base, *mask)
                 }
                 _ => return None,
@@ -272,8 +280,9 @@ pub fn frame_slot(expr: &Expr, frame: i64, sp: u16) -> Option<i64> {
             op: BinOp::Add,
             lhs,
             rhs,
+            ..
         } => match (lhs.as_ref(), rhs.as_ref()) {
-            (base, Expr::Const(delta)) | (Expr::Const(delta), base) => {
+            (base, Expr::Const(delta, _)) | (Expr::Const(delta, _), base) => {
                 frame_slot(base, frame, sp).and_then(|offset| offset.checked_add(*delta as i64))
             }
             _ => None,
@@ -282,8 +291,9 @@ pub fn frame_slot(expr: &Expr, frame: i64, sp: u16) -> Option<i64> {
             op: BinOp::Sub,
             lhs,
             rhs,
+            ..
         } => match rhs.as_ref() {
-            Expr::Const(delta) => {
+            Expr::Const(delta, _) => {
                 frame_slot(lhs, frame, sp).and_then(|offset| offset.checked_sub(*delta as i64))
             }
             _ => None,

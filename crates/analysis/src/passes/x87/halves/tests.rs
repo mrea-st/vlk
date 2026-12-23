@@ -44,7 +44,7 @@ fn after(stmts: Vec<Stmt>) -> Stmt {
 #[test]
 fn a_variable_beside_the_other_half_is_its_value() {
     let [low, high] = doubled();
-    let load = assign(X, Expr::constant(7));
+    let load = assign(X, Expr::number(7));
     let whole = returned(rounded(low.clone(), high.clone()));
     let beside = returned(rounded(low.clone(), Expr::reg(HIGH, 64)));
     assert_eq!(
@@ -56,7 +56,7 @@ fn a_variable_beside_the_other_half_is_its_value() {
         whole
     );
     // The top half with its sign changed.
-    let negated = |high| Expr::bin(BinOp::Xor, high, Expr::constant(0x8000));
+    let negated = |high| Expr::bin(BinOp::Xor, high, Expr::number(0x8000));
     assert_eq!(
         after(vec![
             load.clone(),
@@ -74,7 +74,7 @@ fn a_variable_beside_the_other_half_is_its_value() {
     let changed = vec![
         load.clone(),
         assign(HIGH, high),
-        assign(X, Expr::constant(8)),
+        assign(X, Expr::number(8)),
         beside.clone(),
     ];
     assert_eq!(after(changed), beside);
@@ -85,14 +85,14 @@ fn a_variable_beside_the_other_half_is_its_value() {
 #[test]
 fn an_operand_a_loop_writes_again_is_not_the_one_read() {
     let [low, high] = doubled();
-    let store = Stmt::store(Expr::constant(0x2000), rounded(low, Expr::reg(HIGH, 64)), 8);
+    let store = Stmt::store(Expr::number(0x2000), rounded(low, Expr::reg(HIGH, 64)), 8);
     let load = Expr::Load {
-        addr: Box::new(Expr::constant(0x3000)),
+        addr: Box::new(Expr::number(0x3000)),
         width: 8,
         signed: false,
     };
     // The store reads the half that the round before computed.
-    let mut ir = FunctionIr::single_block(Isa::I386, vec![assign(9, Expr::constant(0))]);
+    let mut ir = FunctionIr::single_block(Isa::I386, vec![assign(9, Expr::number(0))]);
     ir.blocks.push(Block {
         start: 0x10,
         stmts: vec![assign(X, load), store.clone()],
@@ -112,7 +112,7 @@ fn a_half_read_through_a_copy_is_read_where_it_was_copied_from() {
     let pair = |low, high| returned(rounded(Expr::reg(low, 64), Expr::reg(high, 64)));
     let copy = HIGH + 1;
     let start = [
-        assign(X, Expr::constant(7)),
+        assign(X, Expr::number(7)),
         assign(LOW, low.clone()),
         assign(HIGH, high.clone()),
         assign(copy, Expr::reg(HIGH, 64)),

@@ -896,3 +896,42 @@ fn library_calls_pass_every_declared_argument() {
         }
     }
 }
+
+/// A register returned as it came in is a word where the function tests only its low half
+/// and no caller reads more of the result; the ABI says nothing of the upper half then.
+#[test]
+fn a_word_returned_as_it_came_in_is_a_word() {
+    for (file, address) in [
+        ("calls.aarch64.O2.stripped.elf", 0x2103dc),
+        ("calls.aarch64.O2.stripped.elf", 0x2103ec),
+        ("loops.aarch64.O2.stripped.elf", 0x21018c),
+    ] {
+        let mut binary = common::fixture(format!("metrics/{file}"));
+        let code = binary.decompile(address, None).unwrap();
+        assert!(code.contains("int32_t sub_"), "{file}:\n{code}");
+        assert!(!code.contains("int64_t sub_"), "{file}:\n{code}");
+    }
+    let source = |tested: &str, read: &str| {
+        format!(
+            "__asm__(\".text\\n.type f,%function\\nf: cbz {tested}, 1f\\n mov w0, #7\\n1: ret\\n.size f,.-f\\n\
+             .globl g\\n.type g,%function\\ng: stp x29, x30, [sp, #-32]!\\n str x19, [sp, #16]\\n mov x19, x1\\n bl f\\n \
+             str {read}, [x19]\\n ldr x19, [sp, #16]\\n ldp x29, x30, [sp], #32\\n ret\\n.size g,.-g\\n\");"
+        )
+    };
+    for (tested, read, word) in [("w0", "w0", true), ("w0", "x0", false), ("x0", "w0", false)] {
+        let Some(mut binary) = common::compiler::object(
+            "returned-as-it-came",
+            &["-target", "aarch64-linux-gnu", "-O2"],
+            &source(tested, read),
+        ) else {
+            return;
+        };
+        let address = binary.find("f").unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        assert_eq!(
+            code.contains("int32_t f("),
+            word,
+            "{tested} {read}:\n{code}"
+        );
+    }
+}

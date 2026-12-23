@@ -198,8 +198,9 @@ fn extended(significand: &Expr, top: &Expr) -> bool {
                 op: BinOp::Xor | BinOp::And,
                 lhs,
                 rhs,
+                ..
             },
-        ) if matches!(rhs.as_ref(), Expr::Const(0x8000 | 0x7fff)) => extended(significand, lhs),
+        ) if matches!(rhs.as_ref(), Expr::Const(0x8000 | 0x7fff, _)) => extended(significand, lhs),
         _ => false,
     }
 }
@@ -450,32 +451,38 @@ impl Uses<'_> {
                     op: BinOp::Xor,
                     lhs,
                     rhs,
+                    ..
                 },
-            ) if matches!(rhs.as_ref(), Expr::Const(0x8000)) => self.pair(significand, lhs),
+            ) if matches!(rhs.as_ref(), Expr::Const(0x8000, _)) => self.pair(significand, lhs),
             (
                 _,
                 Expr::Bin {
                     op: BinOp::And,
                     lhs,
                     rhs,
+                    ..
                 },
-            ) if matches!(rhs.as_ref(), Expr::Const(0x7fff)) => self.pair(significand, lhs),
+            ) if matches!(rhs.as_ref(), Expr::Const(0x7fff, _)) => self.pair(significand, lhs),
             (
                 Expr::Select {
                     cond,
+                    width,
                     lhs,
                     rhs,
                     then,
                     els,
+                    ..
                 },
                 Expr::Select {
                     cond: other,
+                    width: same_width,
                     lhs: same_lhs,
                     rhs: same_rhs,
                     then: top_then,
                     els: top_els,
+                    ..
                 },
-            ) if cond == other && lhs == same_lhs && rhs == same_rhs => {
+            ) if cond == other && width == same_width && lhs == same_lhs && rhs == same_rhs => {
                 self.expression(lhs);
                 self.expression(rhs);
                 self.pair(then, top_then);

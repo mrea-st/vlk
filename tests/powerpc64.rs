@@ -136,3 +136,35 @@ fn zero_words_between_functions_are_no_functions() {
         assert!(!starts.contains(&zero), "{zero:#x}: {starts:x?}");
     }
 }
+
+/// ELF v2 keeps a structure of less than a doubleword in the low end of its register, so
+/// a big-endian target finds its members there.
+#[test]
+fn big_endian_short_structures_are_read_at_the_low_end() {
+    let source = "struct pair { short a; short b; };\n\
+         struct bytes { char v[3]; };\n\
+         __attribute__((noinline)) int second(struct pair p) { return p.b; }\n\
+         __attribute__((noinline)) struct pair make(short a, short b) { struct pair p = { a, b }; return p; }\n\
+         __attribute__((noinline)) int last(struct bytes p) { return p.v[2]; }\n\
+         int use(short a) { return make(a, 7).b; }\n";
+    let flags = [
+        "--target=powerpc64-linux-musl",
+        "-O2",
+        "-g",
+        "-ffreestanding",
+    ];
+    let Some(mut binary) = common::compiler::object("powerpc64-short", &flags, source) else {
+        return;
+    };
+    let mut code = |name| common::printed(&mut binary, name);
+    for (name, expected) in [
+        ("second", "return p.b;"),
+        ("make", ".b = b;"),
+        ("use", "make(a, 7).b"),
+    ] {
+        let code = code(name);
+        assert!(code.contains(expected), "{name}: {code}");
+    }
+    let last = code("last");
+    assert!(last.contains("+ 0x5, &p, 3)"), "{last}");
+}

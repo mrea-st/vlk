@@ -866,7 +866,7 @@ impl State {
         expression: &Expr,
     ) -> Evaluation<Term> {
         match expression {
-            Expr::Const(value) => return Ok(Term::constant(*value)),
+            Expr::Const(value, _) => return Ok(Term::constant(*value)),
             Expr::Reg { index, width } => {
                 if !(1..=64).contains(width) {
                     return Err(invalid("invalid register width").into());
@@ -928,14 +928,16 @@ impl State {
             }
             Expr::Select {
                 cond,
+                width,
                 lhs,
                 rhs,
                 then,
                 els,
+                ..
             } => {
                 let a = self.eval(binary, lhs)?;
                 let b = self.eval(binary, rhs)?;
-                let bits = semantics::operand_width(lhs, rhs);
+                let bits = u32::from(*width);
                 self.require_defined(&a, bits)?;
                 self.require_defined(&b, bits)?;
                 if let (Some(a), Some(b)) = (a.concrete, b.concrete) {
@@ -1176,7 +1178,7 @@ impl State {
             };
             if let StmtKind::Assign {
                 dest,
-                value: Expr::Const(address),
+                value: Expr::Const(address, _),
                 ..
             } = &statement.kind
                 && dest.index == vlk_analysis::lift::execution::ADDRESS
@@ -1272,6 +1274,7 @@ impl State {
             }
             StmtKind::Brif {
                 cond,
+                width,
                 lhs,
                 rhs,
                 target,
@@ -1279,7 +1282,7 @@ impl State {
             } => {
                 let a = self.eval(binary, lhs)?;
                 let b = self.eval(binary, rhs)?;
-                let bits = semantics::operand_width(lhs, rhs);
+                let bits = u32::from(*width);
                 self.require_defined(&a, bits)?;
                 self.require_defined(&b, bits)?;
                 let test = smt::condition(*cond, &a.text, &b.text, bits);
@@ -1312,21 +1315,25 @@ impl State {
                 }
             }
             StmtKind::Switch {
+                width,
                 index,
                 cases,
                 default,
                 ..
             } => {
-                let index = self.eval(binary, index)?;
+                let index = self.eval(binary, &index.clone().low(*width))?;
                 let mut possible = Vec::new();
                 if let Some(value) = index.concrete {
-                    let case = cases.iter().find(|(case, _)| *case as u64 == value);
-                    let target = case.map(|&(_, target)| target).or(*default);
+                    let target = vlk_ir::ir::semantics::case_taken(value, *width, cases, *default);
                     possible.push((String::new(), target));
                 } else {
                     let mut others = Vec::new();
                     for &(value, target) in cases {
-                        let test = format!("(= {} {})", index.text, smt::constant(value as u64));
+                        let test = format!(
+                            "(= {} {})",
+                            index.text,
+                            smt::constant(vlk_ir::ir::semantics::case(value, *width))
+                        );
                         if self.possible(&test)? {
                             others.push(format!("(not {test})"));
                             possible.push((test, Some(target)));
@@ -1373,9 +1380,9 @@ impl State {
                 let target = match target {
                     Some(target) => *target,
                     None => match through {
-                        Some(expression @ Expr::Load { addr, .. }) if matches!(addr.as_ref(), Expr::Const(slot) if binary.image().imports.contains_key(slot)) =>
+                        Some(expression @ Expr::Load { addr, .. }) if matches!(addr.as_ref(), Expr::Const(slot, _) if binary.image().imports.contains_key(slot)) =>
                         {
-                            let Expr::Const(slot) = addr.as_ref() else {
+                            let Expr::Const(slot, _) = addr.as_ref() else {
                                 return Err(invalid("invalid import slot").into());
                             };
                             if self
@@ -1420,6 +1427,29 @@ impl State {
             }
             StmtKind::Machine {
                 instruction:
+                    instruction @ (vlk_ir::ir::MachineInstruction::LoadLanes { lanes, bits }
+                    | vlk_ir::ir::MachineInstruction::StoreLanes { lanes, bits }),
+                inputs,
+                outputs,
+            } => {
+                let mut args = Vec::with_capacity(inputs.len());
+                for input in inputs {
+                    let value = self.eval(binary, input)?;
+                    self.require_defined(&value, 64)?;
+                    args.push(value);
+                }
+                let stores = matches!(
+                    instruction,
+                    vlk_ir::ir::MachineInstruction::StoreLanes { .. }
+                );
+                let loaded = self.lanes(binary, stores, (*lanes, *bits), &args)?;
+                for (output, value) in outputs.iter().zip(loaded) {
+                    let value = self.low(&value, u32::from(output.width))?;
+                    self.registers.insert(output.index, value);
+                }
+            }
+            StmtKind::Machine {
+                instruction:
                     vlk_ir::ir::MachineInstruction::ArmSystem {
                         register: 0x5e82,
                         write,
@@ -1437,7 +1467,7 @@ impl State {
                     self.registers.insert(outputs[0].index, value);
                 }
             }
-            StmtKind::Trap => return Ok(Some(Step::Stopped(Stop::Trap))),
+            StmtKind::Trap(_) => return Ok(Some(Step::Stopped(Stop::Trap))),
             StmtKind::ExceptionReturn => {
                 return Ok(Some(Step::Stopped(Stop::ExceptionReturn)));
             }
@@ -1984,7 +2014,7 @@ impl State {
             let target = self.eval(
                 binary,
                 &Expr::Load {
-                    addr: Box::new(Expr::Const(stack)),
+                    addr: Box::new(Expr::number(stack)),
                     width: frame.pushed as u8,
                     signed: false,
                 },
@@ -2171,7 +2201,7 @@ fn record_branches(observations: &Rc<RefCell<BranchObservations>>, blocks: &[Blo
             match &statement.kind {
                 StmtKind::Assign {
                     dest,
-                    value: Expr::Const(value),
+                    value: Expr::Const(value, _),
                     ..
                 } if dest.index == vlk_analysis::lift::execution::ADDRESS => address = *value,
                 StmtKind::Brif { .. } | StmtKind::BrifFlags { .. } => {

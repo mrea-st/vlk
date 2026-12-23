@@ -344,7 +344,7 @@ fn only_a_write_to_a_read_only_status_register_traps() {
         let ir = lifted(code(&[word, RET]));
         let ends = matches!(
             ir.blocks[0].stmts.last().map(|stmt| &stmt.kind),
-            Some(StmtKind::Trap)
+            Some(StmtKind::Trap(_))
         );
         assert_eq!(ends, traps, "{word:#x}: {}", ir.render());
     }

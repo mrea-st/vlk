@@ -58,10 +58,7 @@ pub fn neighbors(program: &Program, analysis: &Analysis) -> Vec<u64> {
                 && super::summary::parameter_kinds(program, *target).pointers != 0);
         if pointer_dependency
             || stack_arguments
-            || (!image.go_code(*target)
-                && !function
-                    .sources
-                    .contains(&vlk_loader::loader::NameSource::Plt))
+            || (!image.go_code(*target) && !function.is_import_stub())
         {
             neighbors.insert(*target);
             if pointer_dependency
@@ -435,11 +432,10 @@ pub fn shared<E>(
         &mut functions,
         &|address| {
             image.go_code(address)
-                || image.functions.get(&address).is_some_and(|function| {
-                    function
-                        .sources
-                        .contains(&vlk_loader::loader::NameSource::Plt)
-                })
+                || image
+                    .functions
+                    .get(&address)
+                    .is_some_and(|function| function.is_import_stub())
         },
         &|address| crate::lift::pairs32::listed_as_declared(program, address),
     );
@@ -470,7 +466,7 @@ pub(super) fn mentioned(
     }
     while let Some(value) = operands.pop() {
         operands.extend(vlk_ir::ir::visit::children(value));
-        if let Expr::Const(address) = value
+        if let Expr::Const(address, _) = value
             && image.functions.contains_key(address)
         {
             found.insert(*address);
@@ -513,13 +509,9 @@ pub fn dependencies(program: &Program, root: &Analysis) -> BTreeSet<u64> {
             addresses.insert(target);
         }
         let summary = super::summary::summary(program, target);
-        if summary.arity.is_some_and(|count| count != 0)
-            || summary.floats.is_some_and(|count| count != 0)
-            || summary.stack != 0
+        if summary.arguments.is_some_and(|arguments| !arguments.none())
             || !image.functions.contains_key(&target)
-            || image.functions[&target]
-                .sources
-                .contains(&vlk_loader::loader::NameSource::Plt)
+            || image.functions[&target].is_import_stub()
         {
             continue;
         }

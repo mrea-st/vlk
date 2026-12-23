@@ -41,7 +41,7 @@ pub struct Arg {
 }
 
 fn offset(expr: &Expr, by: i64) -> Expr {
-    Expr::bin(BinOp::Add, expr.clone(), Expr::Const(by as u64))
+    Expr::bin(BinOp::Add, expr.clone(), Expr::number(by as u64))
 }
 
 fn load(addr: Expr, width: u8) -> Expr {
@@ -53,20 +53,14 @@ fn load(addr: Expr, width: u8) -> Expr {
 }
 
 fn select(cond: Cond, lhs: Expr, rhs: Expr, then: Expr, els: Expr) -> Expr {
-    Expr::Select {
-        cond,
-        lhs: Box::new(lhs),
-        rhs: Box::new(rhs),
-        then: Box::new(then),
-        els: Box::new(els),
-    }
+    Expr::choice(cond, lhs, rhs, then, els)
 }
 
 fn masked(value: Expr, mask: u64) -> Expr {
     if mask == u64::MAX {
         value
     } else {
-        Expr::bin(BinOp::And, value, Expr::Const(mask))
+        Expr::bin(BinOp::And, value, Expr::number(mask))
     }
 }
 
@@ -113,8 +107,8 @@ impl Start {
             let value = match guard {
                 Some(guard) => select(
                     Cond::Eq,
-                    Expr::bin(BinOp::And, guard.clone(), Expr::Const(0xff)),
-                    Expr::Const(0),
+                    Expr::bin(BinOp::And, guard.clone(), Expr::number(0xff)),
+                    Expr::number(0),
                     load(addr.clone(), 8),
                     value.clone(),
                 ),
@@ -136,7 +130,7 @@ impl Start {
             if let Some(field) = field {
                 stmts.push(store(
                     offset(list, *field),
-                    Expr::Const(count as u64),
+                    Expr::number(count as u64),
                     descriptor.counter,
                 ));
             }
@@ -188,16 +182,16 @@ impl Arg {
             Expr::bin(
                 BinOp::Add,
                 count.clone(),
-                Expr::bin(BinOp::And, count, Expr::Const(1)),
+                Expr::bin(BinOp::And, count, Expr::number(1)),
             ),
-            Expr::Const(0xff),
+            Expr::number(0xff),
         );
         let limit = descriptor.limits[0];
         let in_registers = |then: Expr, els: Expr| {
             select(
                 Cond::Cc,
                 aligned.clone(),
-                Expr::Const(limit as u64 - 1),
+                Expr::number(limit as u64 - 1),
                 then,
                 els,
             )
@@ -210,13 +204,13 @@ impl Arg {
                 Expr::bin(
                     BinOp::Mul,
                     aligned.clone(),
-                    Expr::Const(descriptor.slots[0].1 as u64),
+                    Expr::number(descriptor.slots[0].1 as u64),
                 ),
             ),
             mask,
         );
         let next = masked(
-            Expr::bin(BinOp::And, offset(&stack, 7), Expr::Const(!7)),
+            Expr::bin(BinOp::And, offset(&stack, 7), Expr::number(!7)),
             mask,
         );
         let past = offset(&next, 8);
@@ -243,7 +237,7 @@ impl Arg {
                     dest,
                     value: Expr::bin(
                         BinOp::Or,
-                        Expr::bin(BinOp::Shl, word(address.clone()), Expr::Const(32)),
+                        Expr::bin(BinOp::Shl, word(address.clone()), Expr::number(32)),
                         word(masked(offset(&address, 4), mask)),
                     ),
                 },
@@ -251,7 +245,7 @@ impl Arg {
             store(stack_at, in_registers(stack, past), descriptor.pointer),
             store(
                 count_at,
-                in_registers(offset(&aligned, 2), Expr::Const(limit as u64)),
+                in_registers(offset(&aligned, 2), Expr::number(limit as u64)),
                 descriptor.counter,
             ),
         ]
@@ -277,7 +271,7 @@ impl Arg {
                 Expr::bin(
                     BinOp::And,
                     offset(&stack, alignment - 1),
-                    Expr::Const(!(alignment as u64 - 1)),
+                    Expr::number(!(alignment as u64 - 1)),
                 ),
                 mask,
             ),
@@ -334,8 +328,8 @@ impl Arg {
                     select(
                         Cond::Lt,
                         count.clone(),
-                        Expr::Const(0),
-                        select(Cond::Le, taken.clone(), Expr::Const(0), then, els.clone()),
+                        Expr::number(0),
+                        select(Cond::Le, taken.clone(), Expr::number(0), then, els.clone()),
                         els,
                     )
                 };
@@ -344,7 +338,7 @@ impl Arg {
                     store(stack_at, in_registers(stack, past), descriptor.pointer),
                     store(
                         count_at,
-                        select(Cond::Lt, count.clone(), Expr::Const(0), taken, count),
+                        select(Cond::Lt, count.clone(), Expr::number(0), taken, count),
                         descriptor.counter,
                     ),
                 ]
@@ -356,7 +350,7 @@ impl Arg {
                         &Expr::bin(
                             BinOp::Add,
                             top,
-                            Expr::bin(BinOp::Mul, count.clone(), Expr::Const(scale as u64)),
+                            Expr::bin(BinOp::Mul, count.clone(), Expr::number(scale as u64)),
                         ),
                         bias,
                     ),
@@ -370,11 +364,11 @@ impl Arg {
                     _ => (
                         Cond::Cc,
                         descriptor.limits[class],
-                        Expr::Const(descriptor.limits[class] as u64),
+                        Expr::number(descriptor.limits[class] as u64),
                     ),
                 };
                 let in_registers = |then: Expr, els: Expr| {
-                    select(cond, count.clone(), Expr::Const(limit as u64), then, els)
+                    select(cond, count.clone(), Expr::number(limit as u64), then, els)
                 };
                 vec![
                     assign(in_registers(saved, argument)),

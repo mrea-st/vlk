@@ -43,25 +43,30 @@ pub(crate) fn operand_demand(expr: &Expr, needed: u64) -> Needs {
     const ALL: u64 = u64::MAX;
     // Those of the first operands, and those of all the others.
     let (first, others) = match expr {
-        Expr::Bin { op, lhs, rhs } => {
+        Expr::Bin {
+            op,
+            width,
+            lhs,
+            rhs,
+        } => {
             // A carry goes up only.
             let below = needed
                 .checked_ilog2()
                 .map_or(0, |highest| mask(highest + 1));
             match (op, lhs.as_ref(), rhs.as_ref()) {
-                (BinOp::And, _, Expr::Const(kept)) => ([needed & kept, 0], 0),
-                (BinOp::And, Expr::Const(kept), _) => ([0, needed & kept], 0),
+                (BinOp::And, _, Expr::Const(kept, _)) => ([needed & kept, 0], 0),
+                (BinOp::And, Expr::Const(kept, _), _) => ([0, needed & kept], 0),
                 (BinOp::And | BinOp::Or | BinOp::Xor, ..) => ([needed; 2], 0),
-                (BinOp::Shr, _, Expr::Const(count)) => ([needed << (count & 63), ALL], 0),
-                (BinOp::Shl, _, Expr::Const(count)) => ([needed >> (count & 63), ALL], 0),
+                (BinOp::Shr, _, Expr::Const(count, _)) => ([needed << (count & 63), ALL], 0),
+                (BinOp::Shl, _, Expr::Const(count, _)) => ([needed >> (count & 63), ALL], 0),
                 (BinOp::Add | BinOp::Sub | BinOp::Mul, ..) => ([below; 2], 0),
                 // A shift amount is needed whole.
                 (BinOp::Shl, ..) => ([below, ALL], 0),
-                _ => ([ALL; 2], 0),
+                _ => ([mask(u32::from(*width)); 2], 0),
             }
         }
         Expr::SignExtend { width, .. } => ([mask(u32::from(*width) * 8); 2], 0),
-        Expr::Select { .. } => ([ALL; 2], needed),
+        Expr::Select { width, .. } => ([mask(u32::from(*width)); 2], needed),
         Expr::Apply { op, .. } => {
             let bits = mask(
                 op.argument_precision()
@@ -69,7 +74,7 @@ pub(crate) fn operand_demand(expr: &Expr, needed: u64) -> Needs {
             );
             ([bits; 2], bits)
         }
-        Expr::Load { .. } | Expr::Reg { .. } | Expr::Const(_) => ([ALL; 2], 0),
+        Expr::Load { .. } | Expr::Reg { .. } | Expr::Const(..) => ([ALL; 2], 0),
     };
     first.into_iter().chain(std::iter::repeat(others))
 }
@@ -365,6 +370,39 @@ pub fn entry_demands(ir: &FunctionIr, returns: &[u64]) -> Option<FxHashMap<u16, 
     )
 }
 
+/// The bits observed of what the direct calls of `callee` leave in the return register,
+/// where `returned` are those observed of a value the function itself returns.
+pub fn result_demands(ir: &FunctionIr, callee: u64, returned: u64) -> Option<u64> {
+    if !demands_known(ir, &[returned]) {
+        return None;
+    }
+    let stores = private_store_demands(ir).unwrap_or_default();
+    let ssa = build(ir)?;
+    let demand = demanded_bits(&ssa, &[returned], &stores);
+    let mut observed = 0;
+    for (block, body) in ssa.ir.blocks.iter().enumerate() {
+        for (position, stmt) in body.stmts.iter().enumerate() {
+            if !matches!(&stmt.kind, StmtKind::Call(Call { target: Some(target), .. }) if *target == callee)
+            {
+                continue;
+            }
+            let left = ssa.implicit_writes.get(&(block, position));
+            let values = (stmt.primary_call_output().map(|output| output.dest.index))
+                .into_iter()
+                .chain(
+                    left.into_iter()
+                        .flatten()
+                        .filter(|(register, _)| *register == vlk_arch::arch::RETURN)
+                        .map(|(_, value)| *value),
+                );
+            for value in values {
+                observed |= demand.get(&value).copied().unwrap_or(0);
+            }
+        }
+    }
+    Some(observed)
+}
+
 /// The registers of `candidates` no bit of whose entry value is observed;
 /// None where [`entry_demands`] knows nothing.
 pub fn unobserved_on_entry(
@@ -377,12 +415,14 @@ pub fn unobserved_on_entry(
     }
     // Only a register live where the code starts can be read as it entered,
     // so most functions need no SSA form to tell.
-    let reached = vlk_ir::ir::cfg::reach(&vlk_ir::ir::cfg::all_successors(ir));
+    let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
     let read = vlk_ir::ir::cfg::live_in(ir)
         .into_iter()
-        .zip(reached)
+        .zip(cfg.reached())
         .enumerate()
-        .any(|(block, (live, reached))| (block == 0 || !reached) && !live.is_disjoint(&candidates));
+        .any(|(block, (live, reached))| {
+            (block == 0 || !*reached) && !live.is_disjoint(&candidates)
+        });
     if read {
         let demanded = entry_demands(ir, returns)?;
         candidates.retain(|register| demanded.get(register).copied().unwrap_or(0) == 0);
@@ -440,10 +480,10 @@ fn narrow_partial_writes_unchecked(ir: &mut FunctionIr) {
             rhs,
             ..
         } = value
-            && let Expr::Const(keep) = rhs.as_ref()
+            && let Expr::Const(keep, _) = rhs.as_ref()
             && needed & keep == 0
         {
-            *value = Expr::Const(0);
+            *value = Expr::number(0);
             changed = true;
             continue;
         }
@@ -451,18 +491,19 @@ fn narrow_partial_writes_unchecked(ir: &mut FunctionIr) {
             op: BinOp::Or,
             lhs,
             rhs,
+            ..
         } = value
         else {
             continue;
         };
         let kept = |expr: &Expr| match expr {
-            Expr::Const(keep) => Some(*keep),
+            Expr::Const(keep, _) => Some(*keep),
             Expr::Bin {
                 op: BinOp::And,
                 rhs,
                 ..
             } => match rhs.as_ref() {
-                Expr::Const(keep) => Some(*keep),
+                Expr::Const(keep, _) => Some(*keep),
                 _ => None,
             },
             _ => None,
@@ -475,7 +516,7 @@ fn narrow_partial_writes_unchecked(ir: &mut FunctionIr) {
         } else {
             continue;
         };
-        *value = std::mem::replace(written.as_mut(), Expr::Const(0));
+        *value = std::mem::replace(written.as_mut(), Expr::number(0));
         changed = true;
     }
     if changed {

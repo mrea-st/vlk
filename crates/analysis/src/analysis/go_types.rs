@@ -38,7 +38,7 @@ pub(super) fn apply(ir: &mut FunctionIr, image: &Image) {
         {
             continue;
         }
-        let (Some(Expr::Const(descriptor)), Some(output)) =
+        let (Some(Expr::Const(descriptor, _)), Some(output)) =
             (args.first(), stmt.primary_call_output())
         else {
             continue;

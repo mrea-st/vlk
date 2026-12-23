@@ -219,10 +219,10 @@ fn data_reads_writes_and_string_addresses_keep_their_access_kind() {
 
 #[test]
 fn narrow_register_reads_and_writes_do_not_reuse_a_full_address() {
-    let values = FxHashMap::from_iter([(0, Expr::Const(0x12345678))]);
+    let values = FxHashMap::from_iter([(0, Expr::number(0x12345678))]);
     assert_eq!(
         crate::analysis::navigation::resolve(&Expr::reg(0, 8), &values),
-        Expr::Const(0x78)
+        Expr::number(0x78)
     );
     // mov eax,0x1100; mov ah,0x12; mov byte ptr[rax],1; ret
     let mut code = vec![0xb8, 0x00, 0x11, 0, 0, 0xb4, 0x12, 0xc6, 0x00, 1, 0xc3];
@@ -333,7 +333,7 @@ fn address_constants_must_agree_on_all_predecessors() {
                 index: 0,
                 width: 64,
             },
-            Expr::Const(value),
+            Expr::number(value),
         )
     };
     let mut blocks = vec![
@@ -341,15 +341,7 @@ fn address_constants_must_agree_on_all_predecessors() {
             start: 0x10,
             stmts: vec![
                 assign(0x1100),
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond: Cond::Eq,
-                        lhs: Expr::reg(1, 64),
-                        rhs: Expr::Const(0),
-                        target: 0x30,
-                    },
-                },
+                Stmt::brif(Cond::Eq, Expr::reg(1, 64), Expr::number(0), 0x30),
             ],
         },
         Block {
@@ -362,7 +354,7 @@ fn address_constants_must_agree_on_all_predecessors() {
         },
     ];
     let entries = crate::analysis::navigation::constants(&blocks, &image);
-    assert_eq!(entries[2].get(&0), Some(&Expr::Const(0x1100)));
+    assert_eq!(entries[2].get(&0), Some(&Expr::number(0x1100)));
     blocks[1].stmts.insert(0, assign(0x1200));
     let entries = crate::analysis::navigation::constants(&blocks, &image);
     assert!(!entries[2].contains_key(&0));
@@ -382,7 +374,7 @@ fn tail_calls_do_not_propagate_addresses_to_the_next_block() {
                         index: 3,
                         width: 64,
                     },
-                    Expr::Const(0x1100),
+                    Expr::number(0x1100),
                 ),
                 Stmt {
                     at: None,

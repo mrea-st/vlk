@@ -55,15 +55,6 @@ impl ResultExtensions {
     pub fn is_empty(&self) -> bool {
         self.callees.is_empty() && self.sites.is_empty()
     }
-
-    /// Whether any call leaves a result sign-extended.
-    #[must_use]
-    pub fn any_signed(&self) -> bool {
-        self.callees
-            .values()
-            .chain(self.sites.values())
-            .any(|extension| extension.signed)
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -662,9 +653,18 @@ pub enum Expr {
         index: u16,
         width: u8,
     },
-    Const(u64),
+    Const(u64, Origin),
+    /// `lhs op rhs` on the low `width` bits of each, zeros above them in the result.
+    ///
+    /// Each value has one form. `Sar`, `DivS` and `ModS` read a sign at their width and
+    /// stand at any; every other operation stands at 64, with a mask around the operands
+    /// or the result that a narrower one cuts. So a rotate is the `Or` of two shifts, and
+    /// the high half of a 32-bit product a shift of the whole product: `MulHigh` and
+    /// `MulHighS` give the upper 64 of 128 bits only. [`Expr::op`] and [`Expr::bin`]
+    /// write this form from any width, and [`FunctionIr::misformed`] finds what breaks it.
     Bin {
         op: BinOp,
+        width: u8,
         lhs: Box<Expr>,
         rhs: Box<Expr>,
     },
@@ -677,8 +677,10 @@ pub enum Expr {
         value: Box<Expr>,
         width: u8,
     },
+    /// `then` where `cond` holds of the low `width` bits of `lhs` and `rhs`, else `els`.
     Select {
         cond: Cond,
+        width: u8,
         lhs: Box<Expr>,
         rhs: Box<Expr>,
         then: Box<Expr>,
@@ -707,20 +709,15 @@ impl Expr {
         {
             match lane {
                 LaneOp::Equal | LaneOp::GreaterEqualSigned | LaneOp::GreaterEqualUnsigned => {
-                    return Expr::Const(u64::MAX);
+                    return Expr::number(u64::MAX);
                 }
                 LaneOp::Sub | LaneOp::GreaterSigned | LaneOp::GreaterUnsigned => {
-                    return Expr::Const(0);
+                    return Expr::number(0);
                 }
                 _ => {}
             }
         }
         Expr::Apply { op, args }
-    }
-
-    #[must_use]
-    pub fn constant(value: u64) -> Self {
-        Expr::number(value)
     }
 
     #[must_use]
@@ -730,77 +727,40 @@ impl Expr {
 
     #[must_use]
     pub fn truth(cond: Cond, lhs: Expr, rhs: Expr) -> Self {
-        Expr::Select {
-            cond,
+        Expr::choice(cond, lhs, rhs, Expr::number(1), Expr::number(0))
+    }
+
+    /// The operation at the width its operands give it: a signed one at the wider of
+    /// theirs, any other whole.
+    #[must_use]
+    pub fn bin(op: BinOp, lhs: Expr, rhs: Expr) -> Self {
+        Expr::op(op, op.derived_width(&lhs, &rhs), lhs, rhs)
+    }
+
+    /// The operation as `bin` makes it but with nothing folded, for tests of what folds.
+    #[must_use]
+    pub fn unfolded(op: BinOp, lhs: Expr, rhs: Expr) -> Self {
+        Expr::Bin {
+            op,
+            width: op.derived_width(&lhs, &rhs),
             lhs: Box::new(lhs),
             rhs: Box::new(rhs),
-            then: Box::new(Expr::Const(1)),
-            els: Box::new(Expr::Const(0)),
         }
     }
 
+    /// A choice by a comparison as wide as the wider of its operands.
     #[must_use]
-    pub fn bin(op: BinOp, lhs: Expr, rhs: Expr) -> Self {
-        if let (Expr::Const(a), Expr::Const(b)) = (&lhs, &rhs)
-            && let Some(value) = semantics::scalar(op, *a, *b, 64)
-        {
-            return Expr::Const(value);
-        }
-        if matches!(op, BinOp::Shl | BinOp::Shr | BinOp::Sar) && matches!(rhs, Expr::Const(0)) {
-            if op == BinOp::Sar {
-                let bits = semantics::operand_width(&lhs, &rhs);
-                if bits < 64 {
-                    return Expr::bin(BinOp::And, lhs, Expr::Const(semantics::mask(bits)));
-                }
-            }
-            return lhs;
-        }
-        if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Or | BinOp::Xor)
-            && matches!(rhs, Expr::Const(0))
-        {
-            return lhs;
-        }
-        if matches!(op, BinOp::Add | BinOp::Or | BinOp::Xor) && matches!(lhs, Expr::Const(0)) {
-            return rhs;
-        }
-        // As `sbb rdx, rdx` starts, whatever rdx holds.
-        if matches!(op, BinOp::Sub | BinOp::Xor)
-            && lhs == rhs
-            && !crate::ir::visit::reads_memory(&lhs)
-            && !crate::ir::visit::faults(&lhs)
-        {
-            return Expr::Const(0);
-        }
-        if matches!(op, BinOp::And | BinOp::Or) && lhs == rhs {
-            return lhs;
-        }
-        if op == BinOp::Mul && matches!(rhs, Expr::Const(1)) {
-            return lhs;
-        }
-        if op == BinOp::Mul
-            && let (Expr::Const(0), other) | (other, Expr::Const(0)) = (&lhs, &rhs)
-            && !crate::ir::visit::reads_memory(other)
-            && !crate::ir::visit::faults(other)
-        {
-            return Expr::Const(0);
-        }
-        if op == BinOp::And
-            && matches!(rhs, Expr::Const(0xffff_ffff))
-            && matches!(
-                &lhs,
-                Expr::Bin {
-                    op: BinOp::And,
-                    rhs,
-                    ..
-                } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff))
-            )
-        {
-            return lhs;
-        }
-        Expr::Bin {
-            op,
-            lhs: Box::new(lhs),
-            rhs: Box::new(rhs),
+    pub fn choice(cond: Cond, lhs: Expr, rhs: Expr, then: Expr, els: Expr) -> Self {
+        let width = semantics::comparison_width(&lhs, &rhs);
+        Expr::select(cond, width, lhs, rhs, then, els)
+    }
+}
+
+impl BinOp {
+    fn derived_width(self, lhs: &Expr, rhs: &Expr) -> u8 {
+        match self {
+            op if op.reads_sign() => semantics::comparison_width(lhs, rhs),
+            _ => 64,
         }
     }
 }
@@ -1030,6 +990,13 @@ pub enum MachineInstruction {
         width: u8,
         ordering: Ordering,
     },
+    /// A load of `lanes` lanes of `bits`, side by side. The inputs are the address and a
+    /// mask, the outputs the 64-bit slots the lanes fill, the lowest first. Lane i is
+    /// read only where bit i of the mask is set, and is zero elsewhere.
+    LoadLanes { lanes: u8, bits: u8 },
+    /// The store of such lanes. The inputs are the address, the mask and the slots; lane
+    /// i is written only where bit i of the mask is set.
+    StoreLanes { lanes: u8, bits: u8 },
     /// EAX and ECX inputs; EAX, EBX, ECX and EDX outputs, in that order.
     Cpuid,
     /// ECX input; one 64-bit extended-control-register output.
@@ -1052,18 +1019,50 @@ pub enum MachineInstruction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MachineAccess {
     None,
-    /// So many bytes from the address that is its first input.
-    Bytes(u8),
+    Known(Accessed),
     Unknown,
+}
+
+/// What a machine instruction may access from the address that is its first input. It
+/// need not reach all of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Accessed {
+    pub bytes: u8,
+    /// The bytes of each value there.
+    pub element: u8,
+    pub reads: bool,
+    pub writes: bool,
 }
 
 impl MachineInstruction {
     #[must_use]
     pub fn access(&self) -> MachineAccess {
         match self {
-            Self::Atomic { width, .. } => MachineAccess::Bytes(*width),
-            Self::ArmExclusive { width, pair, .. } => {
-                MachineAccess::Bytes(width.saturating_mul(if *pair { 2 } else { 1 }))
+            Self::Atomic { op, width, .. } => MachineAccess::Known(Accessed {
+                bytes: *width,
+                element: *width,
+                reads: *op != AtomicOp::Store,
+                writes: *op != AtomicOp::Load,
+            }),
+            Self::ArmExclusive {
+                load, width, pair, ..
+            } => {
+                let bytes = width.saturating_mul(if *pair { 2 } else { 1 });
+                MachineAccess::Known(Accessed {
+                    bytes,
+                    element: bytes,
+                    reads: *load,
+                    writes: !*load,
+                })
+            }
+            Self::LoadLanes { lanes, bits } | Self::StoreLanes { lanes, bits } => {
+                let element = bits / 8;
+                MachineAccess::Known(Accessed {
+                    bytes: lanes.saturating_mul(element),
+                    element,
+                    reads: matches!(self, Self::LoadLanes { .. }),
+                    writes: matches!(self, Self::StoreLanes { .. }),
+                })
             }
             Self::ArmCacheZero | Self::VaStart(_) | Self::VaArg(_) => MachineAccess::Unknown,
             Self::ArmSystem { .. }
@@ -1114,6 +1113,8 @@ impl MachineInstruction {
             | Self::RiscvRounded { .. }
             | Self::X87Word { .. }
             | Self::ArmCacheZero
+            | Self::LoadLanes { .. }
+            | Self::StoreLanes { .. }
             | Self::ArmPacGeneric
             | Self::Cpuid
             | Self::Xgetbv
@@ -1246,8 +1247,10 @@ pub enum StmtKind {
         value: Expr,
         width: u8,
     },
+    /// A branch where `cond` holds of the low `width` bits of `lhs` and `rhs`.
     Brif {
         cond: Cond,
+        width: u8,
         lhs: Expr,
         rhs: Expr,
         target: u64,
@@ -1263,7 +1266,9 @@ pub enum StmtKind {
     BrIndirect {
         target: Expr,
     },
+    /// Goes where the case leads whose value the low `width` bits of `index` equal.
     Switch {
+        width: u8,
         index: Expr,
         cases: Vec<(i64, u64)>,
         default: Option<u64>,
@@ -1274,6 +1279,9 @@ pub enum StmtKind {
     Call(Call),
     Ret {
         value: Expr,
+        /// The bytes of stack arguments the instruction takes off beyond the return
+        /// address; none where no return instruction stands behind the statement.
+        released: Option<u16>,
     },
     /// An instruction the lifter does not model.
     Unsupported {
@@ -1283,11 +1291,18 @@ pub enum StmtKind {
         writes: Option<Vec<u16>>,
     },
     /// A trap the CPU cannot return from (`int3`, `ud2`, `brk`).
-    Trap,
+    Trap(Trap),
     /// A return from an exception (`eret`): control goes on where the
     /// exception was taken, from the state it saved, and never comes back
     /// to the code after it or reaches the function's caller.
     ExceptionReturn,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum Trap {
+    /// The one a debugger sets, which the system reports as such.
+    Breakpoint,
+    Other,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -1327,6 +1342,9 @@ pub struct Call {
     /// The bytes of arguments and results Go's function table gives a
     /// callee of its assembly ABI, all of which it may write.
     pub argument_bytes: Option<u32>,
+    /// The address of the instruction after the call; none for a call no instruction
+    /// makes.
+    pub next: Option<u64>,
 }
 
 impl Call {
@@ -1399,13 +1417,25 @@ impl Stmt {
         }
     }
 
-    /// The address and the number of the bytes a machine instruction accesses, when they
-    /// are known.
+    /// The address a machine instruction accesses memory from and what it may access
+    /// there, when they are known.
     #[must_use]
-    pub fn machine_memory(&self) -> Option<(&Expr, u8)> {
+    pub fn machine_memory(&self) -> Option<(&Expr, Accessed)> {
         match (&self.kind, self.machine_access()) {
-            (StmtKind::Machine { inputs, .. }, MachineAccess::Bytes(bytes)) => {
-                Some((inputs.first()?, bytes))
+            (StmtKind::Machine { inputs, .. }, MachineAccess::Known(accessed)) => {
+                Some((inputs.first()?, accessed))
+            }
+            _ => None,
+        }
+    }
+
+    /// The same for an instruction that does no more to memory than a load or a store:
+    /// it orders nothing for other threads.
+    #[must_use]
+    pub fn plain_machine_memory(&self) -> Option<(&Expr, Accessed)> {
+        match &self.kind {
+            StmtKind::Machine { instruction, .. } if !instruction.orders_memory() => {
+                self.machine_memory()
             }
             _ => None,
         }
@@ -1478,7 +1508,7 @@ impl Stmt {
         let (named, listed): ([Option<&Expr>; 2], &[Expr]) = match &self.kind {
             StmtKind::Machine { inputs, .. } => ([None, None], inputs),
             StmtKind::Assign { value, .. }
-            | StmtKind::Ret { value }
+            | StmtKind::Ret { value, .. }
             | StmtKind::BrIndirect { target: value }
             | StmtKind::Switch { index: value, .. } => ([Some(value), None], &[]),
             StmtKind::Store {
@@ -1498,7 +1528,7 @@ impl Stmt {
             StmtKind::BrifFlags { .. }
             | StmtKind::Br { .. }
             | StmtKind::Unsupported { .. }
-            | StmtKind::Trap
+            | StmtKind::Trap(_)
             | StmtKind::ExceptionReturn => ([None, None], &[]),
         };
         named.into_iter().flatten().chain(listed)
@@ -1531,7 +1561,7 @@ impl Stmt {
         let (named, listed): ([Option<&mut Expr>; 2], &mut [Expr]) = match &mut self.kind {
             StmtKind::Machine { inputs, .. } => ([None, None], inputs),
             StmtKind::Assign { value, .. }
-            | StmtKind::Ret { value }
+            | StmtKind::Ret { value, .. }
             | StmtKind::BrIndirect { target: value }
             | StmtKind::Switch { index: value, .. } => ([Some(value), None], &mut []),
             StmtKind::Store {
@@ -1551,7 +1581,7 @@ impl Stmt {
             StmtKind::BrifFlags { .. }
             | StmtKind::Br { .. }
             | StmtKind::Unsupported { .. }
-            | StmtKind::Trap
+            | StmtKind::Trap(_)
             | StmtKind::ExceptionReturn => ([None, None], &mut []),
         };
         named.into_iter().flatten().chain(listed)
@@ -1595,6 +1625,9 @@ pub struct FunctionIr {
     pub constant_tables: Vec<ConstantTable>,
     /// The debug info declares further, variadic, parameters.
     pub variadic: bool,
+    /// The code keeps arguments past the named ones for a list. What it stores for the list
+    /// is evidence of them, also where nothing reads it.
+    pub keeps_further_arguments: bool,
     pub ret_type: CType,
     pub accesses: Vec<Access>,
     pub members: Vec<Member>,
@@ -1726,6 +1759,7 @@ impl FunctionIr {
             saved_slots: Vec::new(),
             slot_types: Default::default(),
             frame_bottom: 0,
+            keeps_further_arguments: false,
             pointed_ranges: Vec::new(),
             entry_alignment: None,
             entry_extensions: Default::default(),

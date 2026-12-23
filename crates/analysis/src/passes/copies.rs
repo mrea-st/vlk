@@ -2,12 +2,13 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::passes::frame::reads_outside_frame;
 use crate::passes::memory::{crosses_barrier, loads_avoid, memory_ordering_barrier};
-use vlk_ir::ir::cfg::live_out;
+use vlk_ir::ir::cfg::Liveness;
+use vlk_ir::ir::memory::{MayWrite, may_write};
 use vlk_ir::ir::visit::{
     children, children_mut, collect_reads, count_register, deeper_than, expr_width, faults,
     reads_memory, statement_loads, statement_reads, statement_writes,
 };
-use vlk_ir::ir::{BinOp, Call, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
 use vlk_types::types::CType;
 
 mod available;
@@ -51,16 +52,7 @@ pub(crate) fn truncated(value: &Expr, width: u8) -> Expr {
     if width >= 64 || crate::ssa::ranges::of(value).hi <= mask {
         return value.clone();
     }
-    Expr::bin(BinOp::And, value.clone(), Expr::Const(mask))
-}
-
-pub(crate) fn comparison_preserved(cond: Cond, before: u32, lhs: &Expr, rhs: &Expr) -> bool {
-    let after = vlk_ir::ir::semantics::operand_width(lhs, rhs);
-    let mask = vlk_ir::ir::semantics::mask(before.min(after));
-    before == after
-        || (matches!(cond, Cond::Eq | Cond::Ne)
-            && crate::ssa::ranges::of(lhs).hi <= mask
-            && crate::ssa::ranges::of(rhs).hi <= mask)
+    Expr::bin(BinOp::And, value.clone(), Expr::number(mask))
 }
 
 /// Folds computed integer temporaries without removing pointer or register bindings.
@@ -154,13 +146,11 @@ fn fold(ir: &mut FunctionIr, moved: Moved, eligible: impl Fn(u16, &Expr) -> bool
     {
         return;
     }
-    let live_out = live_out(ir);
+    let liveness = Liveness::of(ir);
     let volatile = volatile_registers(ir);
     let params: FxHashSet<u16> = ir.params.iter().map(|param| param.index).collect();
     let private_frame = super::memory::fixed_private_frame(ir, sp);
-    let unwinds = !ir.landing_pads.is_empty();
     for (position, block) in ir.blocks.iter_mut().enumerate() {
-        let left = |register: u16| live_out[position].contains(&register);
         let mut uses = Uses::new(&block.stmts, sp);
         let mut gone = vec![false; block.stmts.len()];
         for (index, gone) in gone.iter_mut().enumerate() {
@@ -174,7 +164,7 @@ fn fold(ir: &mut FunctionIr, moved: Moved, eligible: impl Fn(u16, &Expr) -> bool
                 continue;
             }
             let (dest, value) = (*dest, truncated(value, dest.width));
-            let Some(reader) = uses.only_reader(index, dest.index, unwinds, &left) else {
+            let Some(reader) = uses.only_reader(index, dest.index, &liveness, position) else {
                 continue;
             };
             let mut sources = FxHashSet::default();
@@ -234,10 +224,11 @@ fn accesses_at(stmt: &Stmt, register: u16) -> usize {
             op: BinOp::Add,
             lhs,
             rhs,
+            ..
         } => {
             register < VARIABLE_BASE
                 && matches!(lhs.as_ref(), Expr::Reg { index, width: 64 } if *index == register)
-                && matches!(rhs.as_ref(), Expr::Const(_))
+                && matches!(rhs.as_ref(), Expr::Const(..))
         }
         _ => false,
     };
@@ -321,20 +312,21 @@ impl Uses {
     }
 
     /// The only statement that reads what `register` is given at `index`; none when what
-    /// comes after the block may read it as well. `left` tells what it may read.
+    /// comes after `block` may read it as well.
     fn only_reader(
         &self,
         index: usize,
         register: u16,
-        unwinds: bool,
-        left: &impl Fn(u16) -> bool,
+        liveness: &Liveness,
+        block: usize,
     ) -> Option<usize> {
         let next = within(Self::of(&self.writes, register), index + 1, self.count).first();
-        // A call between the two writes may leave for a landing pad.
-        if (next.is_none() || unwinds) && left(register) {
+        let end = next.map_or(self.count, |next| next + 1);
+        if next.is_none() && liveness.leaves(block, register)
+            || liveness.unwound(block, index + 1..end, register)
+        {
             return None;
         }
-        let end = next.map_or(self.count, |next| next + 1);
         if !within(&self.unmodeled, index + 1, end).is_empty() {
             return None;
         }
@@ -372,10 +364,10 @@ fn moves_past(value: &Expr, stmt: &Stmt, sp: u16, private_frame: bool) -> bool {
         return crosses_barrier(value, stmt, sp, private_frame);
     }
     !reads_memory(value)
-        || match &stmt.kind {
-            StmtKind::Store { addr, width, .. } => loads_avoid(value, addr, *width, None),
-            StmtKind::Call(_) | StmtKind::Machine { .. } | StmtKind::Unsupported { .. } => false,
-            _ => true,
+        || match may_write(stmt) {
+            MayWrite::Bytes(addr, width) => loads_avoid(value, addr, width),
+            MayWrite::Anything => false,
+            MayWrite::Nothing => true,
         }
 }
 
@@ -414,8 +406,8 @@ fn further_result_moves(
         )
 }
 
-/// Replaces the reads of `dest` in the statement with the value it holds. False where
-/// that would change a width or a sign, or where a call reads the register without
+/// Replaces the reads of `dest` in the statement with the value it holds. False where a
+/// read has another width than the value, or where a call reads the register without
 /// naming it; the statement is then of no use.
 pub fn substitute(stmt: &mut Stmt, dest: RegRef, value: &Expr) -> bool {
     let unnamed = |call: &Call| {
@@ -428,27 +420,17 @@ pub fn substitute(stmt: &mut Stmt, dest: RegRef, value: &Expr) -> bool {
     if matches!(&stmt.kind, StmtKind::Call(call) if unnamed(call)) {
         return false;
     }
-    let compared = match &mut stmt.kind {
-        StmtKind::Brif { lhs, rhs, .. } => vlk_ir::ir::semantics::operand_width(lhs, rhs),
-        _ => 0,
-    };
     let width = expr_width(value).unwrap_or(dest.width);
     for operand in stmt.operands_mut() {
         if !substitute_in(operand, dest.index, width, value) {
             return false;
         }
     }
-    if let StmtKind::Brif { cond, lhs, rhs, .. } = &mut stmt.kind
-        && !comparison_preserved(*cond, compared, lhs, rhs)
-    {
-        return false;
-    }
     true
 }
 
 /// Replaces the reads of `dest` in `expr` with its `value` of `width` bits. False where
-/// a read has another width than the value, or an operation would take its sign from
-/// another bit; `expr` is then of no use.
+/// a read has another width than the value; `expr` is then of no use.
 pub(crate) fn substitute_in(expr: &mut Expr, dest: u16, width: u8, value: &Expr) -> bool {
     let bits = |width: u8| vlk_ir::ir::semantics::mask(u32::from(width));
     let within = |operand: &mut Expr| substitute_in(operand, dest, width, value);
@@ -472,37 +454,18 @@ pub(crate) fn substitute_in(expr: &mut Expr, dest: u16, width: u8, value: &Expr)
             op: BinOp::And,
             lhs,
             rhs,
+            ..
         } if matches!((lhs.as_ref(), rhs.as_ref()),
-            (Expr::Reg { index, .. }, Expr::Const(_))
+            (Expr::Reg { index, .. }, Expr::Const(..))
                 if *index == dest) =>
         {
-            let (Expr::Reg { width: read, .. }, Expr::Const(mask)) = (lhs.as_ref(), rhs.as_ref())
+            let (Expr::Reg { width: read, .. }, Expr::Const(mask, _)) =
+                (lhs.as_ref(), rhs.as_ref())
             else {
                 return false;
             };
-            *expr = Expr::bin(BinOp::And, value.clone(), Expr::Const(mask & bits(*read)));
+            *expr = Expr::bin(BinOp::And, value.clone(), Expr::number(mask & bits(*read)));
             true
-        }
-        Expr::Bin { op, lhs, rhs } => {
-            let before = vlk_ir::ir::semantics::operand_width(lhs, rhs);
-            within(lhs)
-                && within(rhs)
-                && (!matches!(op, BinOp::Sar | BinOp::DivS | BinOp::ModS)
-                    || before == vlk_ir::ir::semantics::operand_width(lhs, rhs))
-        }
-        Expr::Select {
-            cond,
-            lhs,
-            rhs,
-            then,
-            els,
-        } => {
-            let before = vlk_ir::ir::semantics::operand_width(lhs, rhs);
-            within(lhs)
-                && within(rhs)
-                && within(then)
-                && within(els)
-                && comparison_preserved(*cond, before, lhs, rhs)
         }
         _ => children_mut(expr).into_iter().all(within),
     }

@@ -68,7 +68,7 @@ fn printed_masked_float_operands_preserve_result_bits() {
         let width = precision.bits() / 8;
         let inputs = (0..3)
             .map(|index| Expr::Load {
-                addr: Box::new(Expr::Const(REGION + 0x8000 + index * 8)),
+                addr: Box::new(Expr::number(REGION + 0x8000 + index * 8)),
                 width,
                 signed: false,
             })
@@ -80,7 +80,7 @@ fn printed_masked_float_operands_preserve_result_bits() {
                 vec![Expr::bin(
                     BinOp::And,
                     Expr::apply(Operation::FloatMulAdd(precision), vec![a, b, c]),
-                    Expr::Const(mask),
+                    Expr::number(mask),
                 )],
             )
         } else {
@@ -94,7 +94,7 @@ fn printed_masked_float_operands_preserve_result_bits() {
                             Operation::FloatMul(precision),
                             vec![Expr::apply(Operation::FloatSub(precision), vec![b, a]), c],
                         ),
-                        Expr::Const(mask),
+                        Expr::number(mask),
                     ),
                 ],
             )
@@ -115,7 +115,7 @@ fn printed_masked_float_operands_preserve_result_bits() {
             .map(|(index, &register)| Stmt {
                 at: None,
                 kind: StmtKind::Store {
-                    addr: Expr::Const(REGION + 0x8000 + index as u64 * 8),
+                    addr: Expr::number(REGION + 0x8000 + index as u64 * 8),
                     width,
                     value: Expr::reg(register, 64),
                 },
@@ -125,13 +125,13 @@ fn printed_masked_float_operands_preserve_result_bits() {
         stmts.push(Stmt {
             at: None,
             kind: StmtKind::Store {
-                addr: Expr::Const(result),
+                addr: Expr::number(result),
                 width,
                 value,
             },
         });
         stmts.push(Stmt::ret(Expr::Load {
-            addr: Box::new(Expr::Const(result)),
+            addr: Box::new(Expr::number(result)),
             width,
             signed: false,
         }));
@@ -355,7 +355,7 @@ fn printed_physical_vector_slots_preserve_integer_bits_and_float_views() {
             cases.push((
                 format!("read{width}"),
                 vec![
-                    set(low, 64, Expr::Const(full)),
+                    set(low, 64, Expr::number(full)),
                     Stmt::ret(Expr::reg(low, width)),
                 ],
                 expected,
@@ -365,8 +365,8 @@ fn printed_physical_vector_slots_preserve_integer_bits_and_float_views() {
             cases.push((
                 format!("write{width}"),
                 vec![
-                    set(low, 64, Expr::Const(u64::MAX)),
-                    set(low, width, Expr::Const(full)),
+                    set(low, 64, Expr::number(u64::MAX)),
+                    set(low, width, Expr::number(full)),
                     Stmt::ret(Expr::reg(low, 64)),
                 ],
                 expected,
@@ -375,9 +375,9 @@ fn printed_physical_vector_slots_preserve_integer_bits_and_float_views() {
         cases.push((
             "upper_zero".to_owned(),
             vec![
-                set(low + 1, 64, Expr::Const(u64::MAX)),
-                set(low, 64, Expr::Const(0xbc00)),
-                set(low + 1, 64, Expr::Const(0)),
+                set(low + 1, 64, Expr::number(u64::MAX)),
+                set(low, 64, Expr::number(0xbc00)),
+                set(low + 1, 64, Expr::number(0)),
                 Stmt::ret(Expr::bin(
                     BinOp::Xor,
                     Expr::reg(low, 64),
@@ -400,15 +400,15 @@ fn printed_physical_vector_slots_preserve_integer_bits_and_float_views() {
                 args: vec![Expr::reg(low, 64), Expr::reg(low + 2, 64)],
             };
             let sum = if precision == Precision::Single {
-                Expr::bin(BinOp::And, sum, Expr::Const(0xffff_ffff))
+                Expr::bin(BinOp::And, sum, Expr::number(0xffff_ffff))
             } else {
                 sum
             };
             cases.push((
                 format!("float{}", precision.bits()),
                 vec![
-                    set(low, 64, Expr::Const(first)),
-                    set(low + 2, 64, Expr::Const(second)),
+                    set(low, 64, Expr::number(first)),
+                    set(low + 2, 64, Expr::number(second)),
                     set(low + 4, 64, sum),
                     Stmt::ret(Expr::reg(low + 4, 64)),
                 ],
@@ -418,8 +418,8 @@ fn printed_physical_vector_slots_preserve_integer_bits_and_float_views() {
         cases.push((
             "typed_float".to_owned(),
             vec![
-                set(low, 64, Expr::Const(0x3fc0_0000)),
-                set(low + 2, 64, Expr::Const(0x4010_0000)),
+                set(low, 64, Expr::number(0x3fc0_0000)),
+                set(low + 2, 64, Expr::number(0x4010_0000)),
                 set(
                     vlk::ir::VARIABLE_BASE,
                     64,
@@ -436,14 +436,14 @@ fn printed_physical_vector_slots_preserve_integer_bits_and_float_views() {
         cases.push((
             "vector_lanes".to_owned(),
             vec![
-                set(low, 64, Expr::Const(u64::MAX)),
-                set(low + 1, 64, Expr::Const(0x8123_4567_89ab_cdef)),
+                set(low, 64, Expr::number(u64::MAX)),
+                set(low + 1, 64, Expr::number(0x8123_4567_89ab_cdef)),
                 set(
                     low + 2,
                     64,
                     Expr::Apply {
                         op: Operation::Lanes(vlk::ir::LaneOp::Add, 64),
-                        args: vec![Expr::reg(low, 64), Expr::Const(2)],
+                        args: vec![Expr::reg(low, 64), Expr::number(2)],
                     },
                 ),
                 Stmt::ret(Expr::bin(
@@ -529,7 +529,7 @@ fn printed_typed_float_parameters_interoperate_with_raw_vector_storage() {
                             index: low + 2,
                             width: 64,
                         },
-                        Expr::Const(second),
+                        Expr::number(second),
                     ),
                     Stmt::assign(
                         vlk::ir::RegRef {
@@ -614,7 +614,7 @@ fn printed_vector_entry_bits_and_numeric_patterns_do_not_acquire_new_meanings() 
                     index: low + 2,
                     width: 64,
                 },
-                Expr::Const(0),
+                Expr::number(0),
             )];
             let returned = if copied {
                 stmts.push(Stmt::assign(
@@ -643,7 +643,7 @@ fn printed_vector_entry_bits_and_numeric_patterns_do_not_acquire_new_meanings() 
                         index: low,
                         width: 64,
                     },
-                    Expr::Const(0x1234_5678_3fc0_0000),
+                    Expr::number(0x1234_5678_3fc0_0000),
                 ));
             }
             let value = if case == "read_then_overwritten" {
@@ -714,7 +714,7 @@ fn printed_vector_entry_bits_and_numeric_patterns_do_not_acquire_new_meanings() 
                         index: low,
                         width: 64,
                     },
-                    Expr::Const(0x1000),
+                    Expr::number(0x1000),
                 ),
                 Stmt::ret(Expr::reg(low, 64)),
             ],
@@ -797,7 +797,7 @@ fn printed_floating_returns_read_the_mutable_raw_vector_slot() {
                             index: low,
                             width: 64,
                         },
-                        Expr::Const(bits),
+                        Expr::number(bits),
                     ),
                     Stmt::ret(Expr::reg(low, width)),
                 ],
@@ -1075,37 +1075,37 @@ fn check_printed_unary_floating_negation(constants: bool) {
                 vec![
                     (
                         "negative_constant",
-                        negate(Expr::Const(negative)),
+                        negate(Expr::number(negative)),
                         positive,
                         positive,
                     ),
                     (
                         "double_negative_constant",
-                        negate(negate(Expr::Const(negative))),
+                        negate(negate(Expr::number(negative))),
                         positive,
                         negative,
                     ),
                     (
                         "positive_zero_constant",
-                        negate(Expr::Const(0)),
+                        negate(Expr::number(0)),
                         positive,
                         sign,
                     ),
                     (
                         "negative_zero_constant",
-                        negate(Expr::Const(sign)),
+                        negate(Expr::number(sign)),
                         positive,
                         0,
                     ),
                     (
                         "double_positive_zero_constant",
-                        negate(negate(Expr::Const(0))),
+                        negate(negate(Expr::number(0))),
                         positive,
                         0,
                     ),
                     (
                         "double_negative_zero_constant",
-                        negate(negate(Expr::Const(sign))),
+                        negate(negate(Expr::number(sign))),
                         positive,
                         sign,
                     ),
@@ -1284,7 +1284,7 @@ fn printed_readonly_floating_views_preserve_raw_reads_and_overwrites() {
                                 index: low,
                                 width: 64,
                             },
-                            Expr::Const(written),
+                            Expr::number(written),
                         ));
                         Expr::apply(
                             Operation::FloatAdd(precision),
@@ -1362,7 +1362,7 @@ fn printed_readonly_floating_views_preserve_raw_reads_and_overwrites() {
             CType::Named("float".to_owned()),
             vec![Stmt::ret(Expr::apply(
                 Operation::FloatAdd(Precision::Single),
-                vec![Expr::reg(low, 32), Expr::Const(0x4000_0000)],
+                vec![Expr::reg(low, 32), Expr::number(0x4000_0000)],
             ))],
         );
         ir.isa = isa;

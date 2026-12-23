@@ -60,6 +60,11 @@ pub fn prepare(ir: &FunctionIr, inputs: &Inputs<'_>) -> Prepared {
             super::va_list::recover(&mut folded, facts);
         }
         crate::analysis::variadic::drop_register_saves(&mut folded);
+        // Nothing looks for a list from here on.
+        if std::mem::take(&mut folded.keeps_further_arguments) {
+            super::frame::drop_dead_frame_stores(&mut folded);
+            super::dce::dce(&mut folded);
+        }
         super::parameters::fold_saved_parameters(&mut folded);
         folded
     });
@@ -114,7 +119,7 @@ fn prepared(mut ir: FunctionIr, inputs: &Inputs<'_>) -> Variant {
     let ret = plan.as_ref().map_or(&ir.ret_type, |plan| &plan.ret);
     let mut types: BTreeMap<u16, CType> = crate::analysis::variables::variable_types(
         &ir,
-        &crate::analysis::widths::narrow_registers(&ir),
+        &crate::analysis::widths::registers_read_narrow(&ir),
         ret.held(ir.isa, ir.float_abi).precision(),
         crate::analysis::variables::MixedAccess::Untyped,
     );

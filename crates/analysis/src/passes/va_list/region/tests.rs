@@ -24,7 +24,7 @@ fn classes() -> Vec<List> {
 }
 
 fn low(expr: Expr) -> Expr {
-    Expr::bin(BinOp::And, expr, Expr::Const(0xffff_ffff))
+    Expr::bin(BinOp::And, expr, Expr::number(0xffff_ffff))
 }
 
 /// A loop that adds up products of two integers. The first read of a turn
@@ -39,7 +39,7 @@ fn pairs(step: i64, result: Expr) -> FunctionIr {
             vec![
                 set(1, 8, read(field(0), 4)),
                 set(2, 8, read(field(16), 8)),
-                set(3, 8, Expr::Const(0)),
+                set(3, 8, Expr::number(0)),
                 set(4, 8, read(field(8), 8)),
                 jump(4),
             ],
@@ -240,7 +240,7 @@ fn a_slot_is_read_past_a_region_only_before_it_is_replaced() {
     let past = |ir: &FunctionIr| read_past(ir, list, (1, 0), (slot_at, 8));
     let replaced = put(at(0x40), value(1, 8), 8);
     let held = || read(at(0x40), 8);
-    let zero = || Expr::Const(0);
+    let zero = || Expr::number(0);
     assert!(!past(&loops(
         vec![replaced.clone(), set(2, 8, held())],
         zero()
@@ -263,11 +263,11 @@ fn a_slot_is_constant_where_every_way_leaves_the_same_in_it() {
             false,
             vec![
                 vec![
-                    put(field(0), Expr::Const(8), 4),
-                    put(field(4), Expr::Const(48), 4),
+                    put(field(0), Expr::number(8), 4),
+                    put(field(4), Expr::number(48), 4),
                 ],
                 turn,
-                vec![give(Expr::Const(0))],
+                vec![give(Expr::number(0))],
             ],
         )
     };
@@ -277,13 +277,13 @@ fn a_slot_is_constant_where_every_way_leaves_the_same_in_it() {
             .as_ref()
             .and_then(|slots| slots.get(&(at, 4)).cloned())
     };
-    assert_eq!(known(vec![again()], 0), Some(Expr::Const(8)));
+    assert_eq!(known(vec![again()], 0), Some(Expr::number(8)));
     // A turn of the loop moves one count and leaves the other.
-    let moved = || vec![put(field(0), Expr::Const(16), 4), again()];
+    let moved = || vec![put(field(0), Expr::number(16), 4), again()];
     assert_eq!(known(moved(), 0), None);
-    assert_eq!(known(moved(), 4), Some(Expr::Const(48)));
+    assert_eq!(known(moved(), 4), Some(Expr::number(48)));
     // A store to an unknown place may reach both.
-    let anywhere = vec![put(value(1, 8), Expr::Const(0), 4), again()];
+    let anywhere = vec![put(value(1, 8), Expr::number(0), 4), again()];
     assert_eq!(known(anywhere, 4), None);
 }
 
@@ -295,13 +295,13 @@ fn a_block_joins_the_only_one_before_it_without_losing_a_branch() {
         join_only_successor(&mut ir, start);
         ir
     };
-    let set_one = || set(1, 8, Expr::Const(1));
+    let set_one = || set(1, 8, Expr::number(1));
     // The block lies before the one that jumps to it.
     let ir = joined(
         vec![
             vec![jump(2)],
             vec![set_one(), give(value(1, 8))],
-            vec![set(2, 8, Expr::Const(2)), jump(1)],
+            vec![set(2, 8, Expr::number(2)), jump(1)],
         ],
         1,
     );
@@ -319,7 +319,7 @@ fn a_block_joins_the_only_one_before_it_without_losing_a_branch() {
         vec![
             vec![jump(2)],
             vec![set_one(), branch(Cond::Eq, value(1, 8), 0, 3)],
-            vec![set(2, 8, Expr::Const(2)), jump(1)],
+            vec![set(2, 8, Expr::number(2)), jump(1)],
             vec![give(value(1, 8))],
         ],
         1,

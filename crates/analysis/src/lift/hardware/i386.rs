@@ -83,7 +83,7 @@ fn integer_instructions_match_linux_i386() {
             .current_dir(&directory)
             .output();
         let Ok(output) = output else {
-            eprintln!("{program} unavailable; i386 processor comparison skipped");
+            vlk_base::skip_test(format!("the i386 hardware check: no {program}"));
             return;
         };
         assert!(

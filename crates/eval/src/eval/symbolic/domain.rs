@@ -91,6 +91,27 @@ impl State {
         crate::eval::atomics::execute(&mut domain, op, width, args, parts)
     }
 
+    /// Loads the lanes a mask selects, or stores them and gives nothing.
+    pub(super) fn lanes(
+        &mut self,
+        binary: &dyn crate::emulation::Executable,
+        stores: bool,
+        shape: (u8, u8),
+        args: &[Term],
+    ) -> Evaluation<Vec<Term>> {
+        let convention = self.convention;
+        let mut domain = Adapter {
+            state: self,
+            binary,
+            convention,
+        };
+        if stores {
+            crate::eval::lanes::store(&mut domain, shape, args)?;
+            return Ok(Vec::new());
+        }
+        crate::eval::lanes::load(&mut domain, shape, args)
+    }
+
     /// The result of an allocation function: no block of more than half the
     /// address space exists.
     fn allocate(
@@ -257,7 +278,7 @@ impl Domain for Adapter<'_, '_> {
         let value = self.state.eval(
             self.binary,
             &Expr::Load {
-                addr: Box::new(Expr::Const(address)),
+                addr: Box::new(Expr::number(address)),
                 width,
                 signed: false,
             },

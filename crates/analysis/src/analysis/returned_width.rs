@@ -8,6 +8,7 @@ use crate::ssa::ranges::{Fact, expression};
 use vlk_base::target::Isa;
 use vlk_ir::ir::semantics::{mask, width};
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, StmtKind};
+use vlk_program::program::Program;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Width {
@@ -100,7 +101,7 @@ fn upper(expr: &Expr, of: &dyn Fn(u16) -> Upper) -> Upper {
     };
     let computed = |upper: Upper| upper.join(Upper::COMPUTED);
     match expr {
-        Expr::Const(value) => {
+        Expr::Const(value, _) => {
             return match *value {
                 0..=0x7fff_ffff => Upper::NONE,
                 0x8000_0000..=0xffff_ffff => computed(Upper::ZERO.join(Upper::NEGATIVE)),
@@ -130,15 +131,17 @@ fn upper(expr: &Expr, of: &dyn Fn(u16) -> Upper) -> Upper {
         {
             Upper::SIGN
         }
-        Expr::Bin { op, lhs, rhs } => match (op, lhs.as_ref(), rhs.as_ref()) {
+        Expr::Bin { op, lhs, rhs, .. } => match (op, lhs.as_ref(), rhs.as_ref()) {
             // Such a constant changes nothing above the word.
-            (BinOp::And, kept, Expr::Const(number)) if number >> 31 == mask(33) => upper(kept, of),
-            (BinOp::Or | BinOp::Xor, kept, Expr::Const(0..=0x7fff_ffff)) => upper(kept, of),
+            (BinOp::And, kept, Expr::Const(number, _)) if number >> 31 == mask(33) => {
+                upper(kept, of)
+            }
+            (BinOp::Or | BinOp::Xor, kept, Expr::Const(0..=0x7fff_ffff, _)) => upper(kept, of),
             (BinOp::And | BinOp::Or | BinOp::Xor, lhs, rhs) => {
                 upper(lhs, of).combined(upper(rhs, of))
             }
             (BinOp::Sub, lhs, rhs) if fact(lhs) <= mask(31) && fact(rhs) <= mask(31) => Upper::SIGN,
-            (BinOp::Sar, _, Expr::Const(32..=63)) => Upper::SIGN,
+            (BinOp::Sar, _, Expr::Const(32..=63, _)) => Upper::SIGN,
             (BinOp::Sar | BinOp::DivS | BinOp::ModS, lhs, rhs)
                 if upper(lhs, of).is_int() && (*op == BinOp::Sar || upper(rhs, of).is_int()) =>
             {
@@ -224,8 +227,8 @@ fn reaching<'a>(ssa: &'a Ssa, narrow_return: &dyn Fn(u64) -> bool) -> Reaching<'
 fn steps(index: u16, value: &Expr, definitions: &FxHashMap<u16, Definition<'_>>) -> bool {
     matches!(
         value,
-        Expr::Bin { op: BinOp::Add | BinOp::Sub, lhs, rhs }
-            if matches!(rhs.as_ref(), Expr::Const(_))
+        Expr::Bin { op: BinOp::Add | BinOp::Sub, lhs, rhs, .. }
+            if matches!(rhs.as_ref(), Expr::Const(..))
                 && matches!(lhs.as_ref(), Expr::Reg { index: from, .. }
                     if matches!(definitions.get(from), Some(Definition::Joined(args)) if args.contains(&index)))
     )
@@ -307,6 +310,38 @@ pub fn returned_width(ir: &FunctionIr, narrow_return: &dyn Fn(u64) -> bool) -> O
         .map(|(_, (register, _))| *register)
         .collect();
     Some(Returned { width, entered })
+}
+
+/// `returned` as a word where it may be a register as it came in, the function tests that
+/// register or has a caller, and neither reads more than the low word. Only for an ABI that
+/// leaves the upper half of a word's register unspecified.
+pub fn with_words(program: &Program, ir: &FunctionIr, addr: u64, returned: Returned) -> Returned {
+    let extended = vlk_arch::arch::extends_words(ir.isa) || ir.isa == Isa::PowerPc64;
+    if returned.width == Width::Wide
+        || returned.entered.is_empty()
+        || extended
+        || vlk_arch::arch::pointer_bytes(ir.isa) != 8
+    {
+        return returned;
+    }
+    let read = |returned: u64| crate::ssa::entry_demands(ir, &[returned]);
+    let (Some(tested), Some(read)) = (read(0), read(mask(32))) else {
+        return returned;
+    };
+    let of = |demands: &FxHashMap<u16, u64>, register| demands.get(register).copied().unwrap_or(0);
+    let called = !super::results::callers(program, addr).is_empty();
+    let words = returned
+        .entered
+        .iter()
+        .all(|register| (of(&tested, register) != 0 || called) && of(&read, register) <= mask(32));
+    if words && !super::results::upper_half_read(program, addr) {
+        Returned {
+            width: Width::Word,
+            entered: Vec::new(),
+        }
+    } else {
+        returned
+    }
 }
 
 /// Whether some return gives an address the output names, such as that of a

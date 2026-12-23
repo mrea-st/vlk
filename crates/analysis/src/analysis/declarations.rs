@@ -171,14 +171,14 @@ pub fn import_argument_type(
     call: Option<&Stmt>,
 ) -> Option<CType> {
     match arg {
-        Expr::Const(value)
+        Expr::Const(value, _)
             if analysis.references.iter().any(|reference| {
                 reference.addr == *value && reference.pointer.is_none() && reference.text.is_some()
             }) =>
         {
             Some(CType::pointer_to(CType::Named("char".into())))
         }
-        Expr::Const(value)
+        Expr::Const(value, _)
             if image.section_at(*value).is_none()
                 && !image.functions.contains_key(value)
                 && !image.data_symbols.contains_key(value)
@@ -235,14 +235,14 @@ pub fn import_argument_type(
 
 fn unused_argument_type(image: &Image, analysis: &Analysis, value: &Expr) -> CType {
     let ir = &analysis.ir;
-    if let Expr::Const(address) = value
+    if let Expr::Const(address, _) = value
         && analysis.references.iter().any(|reference| {
             reference.addr == *address && reference.pointer.is_none() && reference.text.is_some()
         })
     {
         return CType::pointer_to(CType::Named("const void".into()));
     }
-    if let Expr::Const(address) = value {
+    if let Expr::Const(address, _) = value {
         if *address != 0
             && image
                 .functions

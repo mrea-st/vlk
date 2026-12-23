@@ -197,8 +197,7 @@ pub(super) fn role_names(
 /// slot, under the conventions whose bodies may address that slot.
 pub(super) fn return_slot_provider(
     ir: &FunctionIr,
-    shared: [&rustc_hash::FxHashSet<String>; 4],
-    reserved: &mut Vec<String>,
+    reserved: &mut super::super::names::Names<'_>,
 ) -> Option<String> {
     if ir.isa != vlk_base::target::Isa::X86_64
         || !matches!(
@@ -210,10 +209,7 @@ pub(super) fn return_slot_provider(
     {
         return None;
     }
-    let mut used = super::super::names::Names::over(shared, reserved.iter().cloned());
-    let provider = vacant_name("vlk_return_address_slot", &mut used);
-    reserved.push(provider.clone());
-    Some(provider)
+    Some(vacant_name("vlk_return_address_slot", reserved))
 }
 
 /// For each register a landing pad receives: its index, the call that
@@ -260,8 +256,8 @@ pub(super) fn entry_names<'a>(
     names
 }
 
-/// The names a new variable of the function may not take: those of its
-/// parameters, locals and registers, its own name and the words of its types. With them,
+/// The names nothing new in the function may take: those of its parameters, locals and
+/// registers, its own and its callees' names and the words of its types. With them,
 /// a name for each variable whose usual one is among the others.
 pub(super) fn variable_reservations<'a>(
     ir: &FunctionIr,
@@ -272,7 +268,7 @@ pub(super) fn variable_reservations<'a>(
     variable_types: &std::collections::BTreeMap<u16, CType>,
     logical: Option<&abi::Plan>,
 ) -> (super::super::names::Names<'a>, Vec<(u16, String)>) {
-    let mut machine_reserved = super::super::names::Names::over(
+    let mut reserved = super::super::names::Names::over(
         [
             &symbols.reserved_names,
             &symbols.shared().functions,
@@ -298,9 +294,9 @@ pub(super) fn variable_reservations<'a>(
             ),
     );
     if let Some(logical) = logical {
-        machine_reserved.extend(logical.reserved_names());
+        reserved.extend(logical.reserved_names());
     }
-    machine_reserved.insert(sanitize(
+    reserved.insert(sanitize(
         &symbols
             .functions
             .get(&ir.addr)
@@ -308,17 +304,35 @@ pub(super) fn variable_reservations<'a>(
             .or_else(|| ir.name.clone())
             .unwrap_or_else(|| format!("sub_{:x}", ir.addr)),
     ));
-    machine_reserved.extend(type_reservations(interface, variable_types, locals));
+    reserved.extend(type_reservations(interface, variable_types, locals));
     let (free, taken): (Vec<_>, Vec<_>) = variable_types
         .keys()
         .map(|index| (*index, vlk_ir::ir::reg_name(ir.isa, *index, 64)))
-        .partition(|(_, name)| !machine_reserved.contains(name));
-    machine_reserved.extend(free.into_iter().map(|(_, name)| name));
+        .partition(|(_, name)| !reserved.contains(name));
+    reserved.extend(free.into_iter().map(|(_, name)| name));
+    reserved.insert(vlk_ir::ir::reg_name(
+        ir.isa,
+        vlk_arch::arch::stack_pointer(ir.isa),
+        64,
+    ));
+    reserved.extend(
+        ir.blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .filter_map(|stmt| match &stmt.kind {
+                StmtKind::Call(Call {
+                    target: Some(target),
+                    through: None,
+                    ..
+                }) if !symbols.functions.contains_key(target) => Some(format!("sub_{target:x}")),
+                _ => None,
+            }),
+    );
     let renamed = taken
         .into_iter()
-        .map(|(index, name)| (index, vacant_name(&name, &mut machine_reserved)))
+        .map(|(index, name)| (index, vacant_name(&name, &mut reserved)))
         .collect();
-    (machine_reserved, renamed)
+    (reserved, renamed)
 }
 
 /// The source names of the variables that are the only one held in a
@@ -328,7 +342,7 @@ pub(super) fn debug_register_names(
     interface: &Interface,
     variable_types: &std::collections::BTreeMap<u16, CType>,
     names: &FxHashMap<u16, &str>,
-    machine_reserved: &mut super::super::names::Names<'_>,
+    reserved: &mut super::super::names::Names<'_>,
 ) -> Vec<(u16, String)> {
     let mut debug_names = Vec::new();
     for (register, source_name) in &ir.debug_registers {
@@ -362,7 +376,7 @@ pub(super) fn debug_register_names(
         } else {
             source_name.clone()
         };
-        debug_names.push((index, vacant_name(&base, machine_reserved)));
+        debug_names.push((index, vacant_name(&base, reserved)));
     }
     debug_names
 }
@@ -373,93 +387,26 @@ pub(super) fn machine_names(
     roles: &naming::roles::Roles,
     used_registers: std::collections::BTreeSet<u16>,
     names: &FxHashMap<u16, &str>,
-    machine_reserved: &mut super::super::names::Names<'_>,
+    reserved: &mut super::super::names::Names<'_>,
 ) -> Vec<(u16, String)> {
     used_registers
         .into_iter()
         .filter(|index| !names.contains_key(index))
         .map(|index| {
             let name = if let Some(name) = symbols.variable_names.get(&(ir.addr, index)) {
-                vacant_name(name, machine_reserved)
+                vacant_name(name, reserved)
             } else if (index == 14 && ir.convention == vlk_types::types::Convention::GoAmd64)
                 || (index == 28 && ir.convention == vlk_types::types::Convention::GoArm64)
             {
-                vacant_name("g", machine_reserved)
+                vacant_name("g", reserved)
             } else if let Some(role) = roles.register(index) {
-                vacant_name(role, machine_reserved)
+                vacant_name(role, reserved)
             } else {
-                variable_name(machine_reserved)
+                variable_name(reserved)
             };
             (index, name)
         })
         .collect()
-}
-
-/// The names used inside the function that a global or a call value may
-/// not take: its variables, locals, callees without a name of their own,
-/// its own name and the words of its types.
-pub(super) fn function_reservations(
-    ir: &FunctionIr,
-    interface: &Interface,
-    symbols: &FunctionSymbols<'_>,
-    names: &FxHashMap<u16, &str>,
-    locals: &Locals,
-    variable_types: &std::collections::BTreeMap<u16, CType>,
-    logical: Option<&abi::Plan>,
-) -> Vec<String> {
-    let mut reserved: Vec<String> = names
-        .values()
-        .map(|name| (*name).to_owned())
-        .chain(
-            locals
-                .declarations
-                .iter()
-                .flat_map(|local| local.named())
-                .map(|local| local.name.clone()),
-        )
-        .chain(
-            interface
-                .stack_params
-                .iter()
-                .map(|param| param.name.clone()),
-        )
-        .chain(
-            variable_types
-                .keys()
-                .map(|index| vlk_ir::ir::reg_name(ir.isa, *index, 64)),
-        )
-        .collect();
-    if let Some(logical) = logical {
-        reserved.extend(logical.reserved_names());
-    }
-    reserved.push(vlk_ir::ir::reg_name(
-        ir.isa,
-        vlk_arch::arch::stack_pointer(ir.isa),
-        64,
-    ));
-    reserved.push(sanitize(
-        &symbols
-            .functions
-            .get(&ir.addr)
-            .cloned()
-            .or_else(|| ir.name.clone())
-            .unwrap_or_else(|| format!("sub_{:x}", ir.addr)),
-    ));
-    reserved.extend(
-        ir.blocks
-            .iter()
-            .flat_map(|block| &block.stmts)
-            .filter_map(|stmt| match &stmt.kind {
-                StmtKind::Call(Call {
-                    target: Some(target),
-                    through: None,
-                    ..
-                }) if !symbols.functions.contains_key(target) => Some(format!("sub_{target:x}")),
-                _ => None,
-            }),
-    );
-    reserved.extend(type_reservations(interface, variable_types, locals));
-    reserved
 }
 
 /// Names a provider and a variable for each x86 segment base the body
@@ -467,8 +414,7 @@ pub(super) fn function_reservations(
 pub(super) fn name_segment_bases(
     ir: &FunctionIr,
     names: &FxHashMap<u16, &str>,
-    shared: [&rustc_hash::FxHashSet<String>; 4],
-    reserved: &mut Vec<String>,
+    reserved: &mut super::super::names::Names<'_>,
     declared_registers: &mut FxHashMap<u16, expr::Declared>,
 ) -> Vec<(SegmentBase, u16, String, String)> {
     let mut reads = rustc_hash::FxHashSet::default();
@@ -482,24 +428,17 @@ pub(super) fn name_segment_bases(
             }
         }
     }
-    let needed: Vec<_> = [
+    [
         (SegmentBase::Fs, vlk_arch::arch::x86::FS_BASE, "fs"),
         (SegmentBase::Gs, vlk_arch::arch::x86::GS_BASE, "gs"),
     ]
     .into_iter()
     .filter(|(_, index, _)| reads.contains(index) && !names.contains_key(index))
-    .collect();
-    let mut segment_bases = Vec::new();
-    if !needed.is_empty() {
-        let mut segment_reserved =
-            super::super::names::Names::over(shared, reserved.iter().cloned());
-        for (segment, index, base) in needed {
-            let provider = vacant_name(&format!("vlk_x86_{base}_base"), &mut segment_reserved);
-            let snapshot = vacant_name(&format!("{base}_base"), &mut segment_reserved);
-            reserved.extend([provider.clone(), snapshot.clone()]);
-            declared_registers.insert(index, declared(&CType::U64, false).expect("an integer"));
-            segment_bases.push((segment, index, provider, snapshot));
-        }
-    }
-    segment_bases
+    .map(|(segment, index, base)| {
+        let provider = vacant_name(&format!("vlk_x86_{base}_base"), reserved);
+        let snapshot = vacant_name(&format!("{base}_base"), reserved);
+        declared_registers.insert(index, declared(&CType::U64, false).expect("an integer"));
+        (segment, index, provider, snapshot)
+    })
+    .collect()
 }

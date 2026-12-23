@@ -9,6 +9,7 @@ use vlk_base::target::{Format, Isa};
 
 use super::discover::{self, Scan, estimate_sizes};
 use super::float_abi;
+use super::image::{Mips, Relocated, compressed_sections};
 use super::{
     Architecture, ArmMode, Function, Image, NameSource, RawOptions, Section, Unread, upsert,
 };
@@ -252,7 +253,9 @@ fn load_input(
     if !got.bytes.is_empty() {
         constant_sections.push(got.address..got.address.saturating_add(got.bytes.len() as u64));
     }
+    let uncompressed = compressed_sections(&file, &mut unread);
     let mut image = Image {
+        uncompressed,
         input_digest,
         debug_path: debug_path(path, bytes),
         slices,
@@ -282,16 +285,11 @@ fn load_input(
                 || matches!(file.flags(), object::FileFlags::Elf { e_flags, .. }
                     if e_flags.contains(object::elf::EF_ARM_BE8))),
         float_abi: float_abi::of(&file),
-        mips_nan2008: matches!(isa_of(file.architecture()), Isa::Mips32 | Isa::Mips64)
-            && matches!(file.flags(), object::FileFlags::Elf { e_flags, .. }
-                if e_flags.contains(object::elf::EF_MIPS_NAN2008)
-                    || matches!(e_flags.0 & 0xf000_0000, 0x9000_0000 | 0xa000_0000)),
-        mips_r6: matches!(isa_of(file.architecture()), Isa::Mips32 | Isa::Mips64)
-            && matches!(file.flags(), object::FileFlags::Elf { e_flags, .. }
-                if matches!(e_flags.0 & 0xf000_0000, 0x9000_0000 | 0xa000_0000)),
-        mips_wide_floats: float_abi::mips_wide_registers(&file),
+        mips: mips(&file),
         x87_precision: None,
         entry,
+        base: relative_base(&file),
+        exception_directory: seh::directory(&file),
         stripped,
         bytes: match relocated {
             std::borrow::Cow::Owned(bytes) => bytes::Bytes::Owned(bytes),
@@ -320,9 +318,11 @@ fn load_input(
         global_functions: global_functions(&file, &bases, arm),
         relocations,
         relocation_symbols,
-        relocated_addresses,
-        relocated_fields,
-        relocated_distances,
+        relocated: Relocated {
+            addresses: relocated_addresses,
+            fields: relocated_fields,
+            distances: relocated_distances,
+        },
         unresolved_relocations: unresolved,
         unread,
         relocatable: file.kind() == object::ObjectKind::Relocatable,
@@ -1323,9 +1323,14 @@ fn discover(image: &mut Image, file: &ObjFile, scan: Option<&'static dyn Scan>) 
     macho::add_functions(file, image);
     objc::read(image);
     swift::read(image);
-    image.exception_handlers = seh::read(image, &frames);
+    let mut rows = unwind::lsda::Rows::of(image);
+    image.exception_handlers = seh::read(image, &frames, &mut rows);
     seh::discover(image, &frames);
-    image.exception_regions = unwind::exception_regions(image);
+    image.exception_regions = unwind::exception_regions(image, &mut rows);
+    if rows.exceeded {
+        let cause = "functions share tables that give too many regions together";
+        image.unread.note("exception tables", cause.to_owned());
+    }
     for handler in &image.exception_handlers {
         image
             .exception_regions
@@ -1742,6 +1747,31 @@ fn symbol_name<'data, S: ObjectSymbol<'data>>(symbol: &S) -> Option<String> {
         .ok()
         .filter(|n| !n.is_empty())
         .map(str::to_owned)
+}
+
+fn mips(file: &ObjFile) -> Mips {
+    let object::FileFlags::Elf { e_flags, .. } = file.flags() else {
+        return Mips::default();
+    };
+    if !matches!(isa_of(file.architecture()), Isa::Mips32 | Isa::Mips64) {
+        return Mips::default();
+    }
+    let r6 = matches!(e_flags.0 & 0xf000_0000, 0x9000_0000 | 0xa000_0000);
+    Mips {
+        nan2008: r6 || e_flags.contains(object::elf::EF_MIPS_NAN2008),
+        r6,
+        wide_floats: float_abi::mips_wide_registers(file),
+    }
+}
+
+fn relative_base(file: &ObjFile) -> u64 {
+    match file {
+        ObjFile::MachO32(_) | ObjFile::MachO64(_) => file
+            .segments()
+            .find(|segment| segment.name() == Ok(Some("__TEXT")))
+            .map_or(0, |segment| segment.address()),
+        _ => file.relative_address_base(),
+    }
 }
 
 /// Where the debug information of a PE file is kept: the file its debug

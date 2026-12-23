@@ -1,10 +1,11 @@
 use rustc_hash::FxHashSet;
 
-use vlk_ir::ir::cfg::{Cfg, live_in_and_out, opaque};
+use vlk_ir::ir::cfg::{Cfg, live_in, opaque};
 
 use crate::passes::copies::{left_by_call, substitute, truncated, volatile_registers};
 use vlk_ir::ir::visit::{
-    children, collect_reads, count_register, expr_width, faults, reads_memory, statement_registers,
+    children, collect_reads, count_register, faults, for_each_write, reads_memory,
+    statement_reads_register, statement_writes_register,
 };
 use vlk_ir::ir::{
     BinOp, Call, Expr, FunctionIr, Operation, Stmt, StmtKind, TEMP_BASE, VALUE_BASE, VARIABLE_BASE,
@@ -70,25 +71,16 @@ pub fn frame_load_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
 fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads, declared: &FxHashSet<u16>) {
     let types = crate::analysis::variables::types(ir);
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let (mut live_in, mut live_out) = live_in_and_out(ir);
+    let mut live_in = live_in(ir);
     let volatile = volatile_registers(ir);
     let cfg = Cfg::of(ir);
-    let definitions = vlk_ir::ir::def_use::Definitions::new(&ir.blocks);
-    let kept = |index: u16, value: &Expr, ir: &FunctionIr| {
+    let kept = |index: u16, value: &Expr| {
         !(VARIABLE_BASE..VALUE_BASE).contains(&index)
             || types.get(&index).is_none_or(|ty| match ty {
-                CType::Int { .. } => false,
-                CType::Named(_)
-                    if unsigned_integer(ty)
-                        && integer_value(value, ir, &types, ty)
-                        && !faults(value) =>
-                {
-                    false
-                }
                 CType::Pointer(_) => {
                     ty.pointee_struct().is_some() && (reads_memory(value) || faults(value))
                 }
-                _ => true,
+                _ => ty.integer().is_none(),
             })
     };
     for block in 0..ir.blocks.len() {
@@ -103,7 +95,7 @@ fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads, declared: &FxHashSet<u16>)
             };
             if declared.contains(&dest.index)
                 || volatile.contains(&dest.index)
-                || kept(dest.index, value, ir)
+                || kept(dest.index, value)
             {
                 continue;
             }
@@ -113,7 +105,6 @@ fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads, declared: &FxHashSet<u16>)
                 &Paths {
                     cfg: &cfg,
                     live_in: &live_in,
-                    live_out: &live_out,
                 },
                 (block, index),
                 dest.index,
@@ -131,16 +122,12 @@ fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads, declared: &FxHashSet<u16>)
             }
             let mut folded = ir.blocks[at].stmts[reader].clone();
             if !substitute(&mut folded, dest, &value) {
-                if definitions.of(dest.index).len() != 1
-                    || !matches!(value, Expr::Load { .. } | Expr::Select { .. })
-                    || expr_width(&value) == Some(32)
-                    || crate::ssa::ranges::of(&value).hi
-                        > vlk_ir::ir::semantics::mask(u32::from(dest.width.min(32)))
-                {
+                // A wider read of a value of fewer bits reads its extension.
+                if crate::ssa::ranges::of(&value).hi > vlk_ir::ir::semantics::mask(32) {
                     continue;
                 }
                 folded = ir.blocks[at].stmts[reader].clone();
-                let extended = Expr::bin(BinOp::And, value.clone(), Expr::Const(0xffff_ffff));
+                let extended = Expr::bin(BinOp::And, value.clone(), Expr::number(0xffff_ffff));
                 if !substitute(&mut folded, dest, &extended) {
                     continue;
                 }
@@ -157,41 +144,14 @@ fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads, declared: &FxHashSet<u16>)
             while later != block {
                 live_in[later].extend(&sources);
                 later = cfg.predecessors[later][0];
-                live_out[later].extend(&sources);
             }
         }
-    }
-}
-
-fn unsigned_integer(ty: &CType) -> bool {
-    matches!(ty.integer(), Some((32 | 64, false))) && !ty.is_volatile()
-}
-
-fn integer_value(
-    expr: &Expr,
-    ir: &FunctionIr,
-    types: &std::collections::BTreeMap<u16, CType>,
-    expected: &CType,
-) -> bool {
-    match expr {
-        Expr::Reg { index, .. } => ir
-            .params
-            .iter()
-            .find(|param| param.index == *index)
-            .map(|param| &param.ty)
-            .or_else(|| types.get(index))
-            .is_some_and(|ty| unsigned_integer(ty) && ty.integer() == expected.integer()),
-        Expr::Load { .. } => false,
-        _ => children(expr)
-            .into_iter()
-            .all(|child| integer_value(child, ir, types, expected)),
     }
 }
 
 struct Paths<'a> {
     cfg: &'a Cfg,
     live_in: &'a [FxHashSet<u16>],
-    live_out: &'a [FxHashSet<u16>],
 }
 
 impl Paths<'_> {
@@ -228,13 +188,6 @@ fn reader(
     let (mut block, index) = def;
     let mut sources = FxHashSet::default();
     collect_reads(value, &mut sources);
-    if expr_width(value).is_none()
-        && !(matches!(value, Expr::Select { then, els, .. }
-            if matches!(then.as_ref(), Expr::Const(0 | 1))
-                && matches!(els.as_ref(), Expr::Const(0 | 1))))
-    {
-        return None;
-    }
     // A register a call before left a further result in reads better as
     // the variable it was copied to.
     if sources.contains(&dest)
@@ -251,26 +204,29 @@ fn reader(
     loop {
         let later_statements = ir.blocks[block].stmts.iter().enumerate().skip(start);
         for (position, stmt) in later_statements {
-            let (writes, read) = statement_registers(stmt);
-            if read.contains(&dest) {
+            if statement_reads_register(stmt, dest) {
                 if found.is_some() || count_operands(stmt, dest) != 1 {
                     return None;
                 }
                 found = Some((block, position));
             }
-            if writes.contains(&dest) {
-                return found;
+            if statement_writes_register(stmt, dest) {
+                let mut unwinds = paths.cfg.unwinds[block].iter();
+                return found
+                    .filter(|_| !unwinds.any(|unwind| paths.live_in[unwind.pad].contains(&dest)));
             }
             if found.is_some() {
                 continue;
             }
-            if writes.iter().any(|written| sources.contains(written)) {
+            let mut changed = false;
+            for_each_write(stmt, |written| changed |= sources.contains(&written));
+            if changed {
                 return None;
             }
             let quiet = match &stmt.kind {
                 StmtKind::Assign { value, .. } => !reads_memory(value) || frame_load,
                 StmtKind::Store { addr, width, .. } if frame_load => {
-                    super::memory::loads_avoid(value, addr, *width, None)
+                    super::memory::loads_avoid(value, addr, *width)
                 }
                 StmtKind::Br { .. } => true,
                 _ => false,
@@ -287,7 +243,8 @@ fn reader(
             _ => break,
         }
     }
-    found.filter(|_| !paths.live_out[block].contains(&dest))
+    let mut after = paths.cfg.successors[block].iter();
+    found.filter(|_| !after.any(|next| paths.live_in[*next].contains(&dest)))
 }
 
 /// How many times the expressions of `stmt` that a value may move into read
@@ -361,7 +318,7 @@ fn size(expr: &Expr, sp: u16) -> usize {
 
 fn depth(expr: &Expr, sp: u16) -> usize {
     match expr {
-        Expr::Reg { .. } | Expr::Const(_) => 0,
+        Expr::Reg { .. } | Expr::Const(..) => 0,
         _ if slot(expr, sp) => 0,
         _ if let Some(addr) = wrapped_address(expr) => 1 + depth(addr, sp),
         _ => {
@@ -387,7 +344,8 @@ fn wrapped_address(expr: &Expr) -> Option<&Expr> {
                 op: BinOp::And,
                 lhs,
                 rhs,
-            } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => Some(lhs),
+                ..
+            } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) => Some(lhs),
             _ => None,
         },
         _ => None,
@@ -404,9 +362,10 @@ fn slot(expr: &Expr, sp: u16) -> bool {
             op: BinOp::Add,
             lhs,
             rhs,
+            ..
         } => {
             matches!(lhs.as_ref(), Expr::Reg { index, .. } if *index == sp)
-                && matches!(rhs.as_ref(), Expr::Const(_))
+                && matches!(rhs.as_ref(), Expr::Const(..))
         }
         _ => false,
     }

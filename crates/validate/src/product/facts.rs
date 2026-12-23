@@ -47,7 +47,7 @@ pub(super) fn ends(stmt: &Stmt) -> bool {
             | StmtKind::BrIndirect { .. }
             | StmtKind::Switch { .. }
             | StmtKind::Ret { .. }
-            | StmtKind::Trap
+            | StmtKind::Trap(_)
             | StmtKind::ExceptionReturn
     )
 }
@@ -147,7 +147,7 @@ pub fn frame_private(blocks: &[Block], landing_pads: &[(u64, Vec<(u64, u64)>)], 
                 StmtKind::Brif { .. }
                 | StmtKind::Switch { .. }
                 | StmtKind::Br { .. }
-                | StmtKind::Trap
+                | StmtKind::Trap(_)
                 | StmtKind::ExceptionReturn => false,
             };
             if escapes {
@@ -313,13 +313,14 @@ fn reaching(
 /// The base and constant an address adds.
 fn split_address(addr: &Expr) -> (Option<&Expr>, i64) {
     match addr {
-        Expr::Const(offset) => (None, *offset as i64),
+        Expr::Const(offset, _) => (None, *offset as i64),
         Expr::Bin {
             op: vlk_ir::ir::BinOp::Add,
             lhs,
             rhs,
+            ..
         } => match rhs.as_ref() {
-            Expr::Const(offset) => (Some(lhs), *offset as i64),
+            Expr::Const(offset, _) => (Some(lhs), *offset as i64),
             _ => (Some(addr), 0),
         },
         _ => (Some(addr), 0),

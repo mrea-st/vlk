@@ -107,7 +107,7 @@ impl<'a> Lifter<'a> {
         if bits >= 64 {
             register
         } else {
-            Expr::bin(BinOp::And, register, Expr::constant((1 << bits) - 1))
+            Expr::bin(BinOp::And, register, Expr::number((1 << bits) - 1))
         }
     }
 
@@ -116,7 +116,7 @@ impl<'a> Lifter<'a> {
     /// the bits above it.
     fn write_simd(&mut self, slot: u16, bits: u16, (low, high): (Expr, Expr)) {
         let low = if bits < 64 {
-            Expr::bin(BinOp::And, low, Expr::constant((1 << bits) - 1))
+            Expr::bin(BinOp::And, low, Expr::number((1 << bits) - 1))
         } else {
             low
         };
@@ -146,14 +146,14 @@ impl<'a> Lifter<'a> {
                 high
             }
         } else {
-            Expr::constant(0)
+            Expr::number(0)
         };
         self.write_simd(slot, 128, (low, high));
     }
 
     fn simd_store(&mut self, slot: u16, bits: u16, address: &Expr) {
         if bits == 128 {
-            let high = Expr::bin(BinOp::Add, address.clone(), Expr::constant(8));
+            let high = Expr::bin(BinOp::Add, address.clone(), Expr::number(8));
             self.out.store(address.clone(), Expr::reg(slot, 64), 8);
             self.out.store(high, Expr::reg(slot + 1, 64), 8);
         } else {
@@ -185,9 +185,9 @@ impl<'a> Lifter<'a> {
                 .any(|&index| vlk_ir::ir::visit::reads_register(expr, index))
         };
         match earlier {
-            Test::Compare(cond, lhs, rhs) if kept(&lhs) || kept(&rhs) => {
-                let value = self.hold(Expr::truth(cond, lhs, rhs));
-                Test::Compare(Cond::Ne, value, Expr::constant(0))
+            Test::Compare(cond, width, lhs, rhs) if kept(&lhs) || kept(&rhs) => {
+                let value = self.hold(Expr::holds(cond, width, lhs, rhs));
+                super::flags::compared(Cond::Ne, value, Expr::number(0))
             }
             other => other,
         }
@@ -204,11 +204,11 @@ impl<'a> Lifter<'a> {
 
     fn read_reg(index: u16, width: u8) -> Expr {
         if index == 31 && width == 32 {
-            return Expr::constant(0);
+            return Expr::number(0);
         }
         let slot = Expr::reg(index, 64);
         if width == 32 {
-            Expr::bin(BinOp::And, slot, Expr::constant(0xffff_ffff))
+            Expr::bin(BinOp::And, slot, Expr::number(0xffff_ffff))
         } else {
             slot
         }
@@ -217,7 +217,7 @@ impl<'a> Lifter<'a> {
     fn assign(&mut self, dest: RegRef, value: Expr) {
         self.out.preserve(Write::Register(dest.index, Some(&value)));
         let value = if dest.width == 32 {
-            Expr::bin(BinOp::And, value, Expr::constant(0xffff_ffff))
+            Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff))
         } else {
             value
         };
@@ -242,7 +242,7 @@ impl<'a> Lifter<'a> {
 
     fn operand(&self, operand: Operand, width: u8) -> Option<Expr> {
         match operand {
-            Operand::Register(_, 31) => Some(Expr::constant(0)),
+            Operand::Register(_, 31) => Some(Expr::number(0)),
             Operand::Register(_, index) => Some(Self::read_reg(index, width)),
             Operand::RegisterOrSP(_, 31) => Some(Expr::reg(31, 64)),
             // A 32-bit operand reads only the register's low half.
@@ -253,14 +253,14 @@ impl<'a> Lifter<'a> {
                     Some(Self::read_reg(index, 32))
                 }
             }
-            Operand::Immediate(value) => Some(Expr::constant(value as u64)),
-            Operand::Imm16(value) => Some(Expr::constant(value as u64)),
-            Operand::Imm64(value) => Some(Expr::constant(value)),
-            Operand::ImmShift(value, shift) => Some(Expr::constant((value as u64) << shift)),
+            Operand::Immediate(value) => Some(Expr::number(value as u64)),
+            Operand::Imm16(value) => Some(Expr::number(value as u64)),
+            Operand::Imm64(value) => Some(Expr::number(value)),
+            Operand::ImmShift(value, shift) => Some(Expr::number((value as u64) << shift)),
             Operand::RegShift(style, amount, size, index) => {
                 let source = if size == SizeCode::X { 64 } else { 32 };
                 let value = if index == 31 {
-                    Expr::constant(0)
+                    Expr::number(0)
                 } else {
                     Self::read_reg(index, source)
                 };
@@ -274,12 +274,12 @@ impl<'a> Lifter<'a> {
                         | a64::ShiftStyle::SXTX
                 );
                 Some(if width == 32 && signed {
-                    Expr::bin(BinOp::And, extended, Expr::constant(0xffff_ffff))
+                    Expr::bin(BinOp::And, extended, Expr::number(0xffff_ffff))
                 } else {
                     extended
                 })
             }
-            Operand::PCOffset(offset) => Some(Expr::constant(offset as u64)),
+            Operand::PCOffset(offset) => Some(Expr::number(offset as u64)),
             // A vector operand, which the scalar handlers cannot express.
             _ => None,
         }
@@ -350,7 +350,7 @@ fn link(lifter: &mut Lifter, pc: u64) {
         index: LR,
         width: 64,
     };
-    lifter.assign(dest, Expr::constant(pc.wrapping_add(4)));
+    lifter.assign(dest, Expr::number(pc.wrapping_add(4)));
 }
 
 fn relative_target(operand: Operand, pc: u64) -> Option<u64> {
@@ -362,15 +362,12 @@ fn relative_target(operand: Operand, pc: u64) -> Option<u64> {
 
 /// A branch to `target` where `value` is, or is not, zero.
 fn branch_on_zero(lifter: &mut Lifter, value: Expr, target: u64, non_zero: bool) {
-    lifter.out.stmts.push(Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: if non_zero { Cond::Ne } else { Cond::Eq },
-            lhs: value,
-            rhs: Expr::constant(0),
-            target,
-        },
-    });
+    lifter.out.stmts.push(Stmt::brif(
+        if non_zero { Cond::Ne } else { Cond::Eq },
+        value,
+        Expr::number(0),
+        target,
+    ));
 }
 
 /// Whether an instruction names a vector register, whose forms of `add` and others
@@ -507,7 +504,7 @@ fn lift_instruction(lifter: &mut Lifter, instruction: &Instruction, pc: u64) -> 
             return Some(true);
         }
         O::TBZ | O::TBNZ => {
-            let bit = Expr::constant(1 << (immediate(operands[1])? & 63));
+            let bit = Expr::number(1 << (immediate(operands[1])? & 63));
             let value = Expr::bin(BinOp::And, lifter.operand(operands[0], 64)?, bit);
             let target = relative_target(operands[2], pc)?;
             branch_on_zero(lifter, value, target, instruction.opcode == O::TBNZ);
@@ -592,7 +589,7 @@ fn lift_instruction(lifter: &mut Lifter, instruction: &Instruction, pc: u64) -> 
                 pc
             };
             let address = base.wrapping_add_signed(offset);
-            lifter.put(operands[0], Expr::constant(address))?;
+            lifter.put(operands[0], Expr::number(address))?;
         }
         // Pointers carry no authentication codes in this model, so signing,
         // authenticating and stripping keep their values.

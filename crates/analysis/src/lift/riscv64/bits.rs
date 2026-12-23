@@ -199,30 +199,24 @@ impl Lifter<'_> {
         let a = self.operand(instruction.rs1);
         let a = if word { low(a) } else { a };
         let b = if second == Second::Amount {
-            Expr::constant(instruction.imm as u64)
+            Expr::number(instruction.imm as u64)
         } else {
             self.operand(instruction.rs2)
         };
-        let not = |value: Expr| Expr::bin(BinOp::Xor, value, Expr::constant(ones));
+        let not = |value: Expr| Expr::bin(BinOp::Xor, value, Expr::number(ones));
         let count = |value: Expr| match value {
-            Expr::Const(value) => Expr::constant(value & u64::from(bits - 1)),
-            value => Expr::bin(BinOp::And, value, Expr::constant(u64::from(bits - 1))),
+            Expr::Const(value, _) => Expr::number(value & u64::from(bits - 1)),
+            value => Expr::bin(BinOp::And, value, Expr::number(u64::from(bits - 1))),
         };
         let single = |b: Expr| match count(b) {
-            Expr::Const(amount) => Expr::constant(1 << amount),
-            amount => Expr::bin(BinOp::Shl, Expr::constant(1), amount),
+            Expr::Const(amount, _) => Expr::number(1 << amount),
+            amount => Expr::bin(BinOp::Shl, Expr::number(1), amount),
         };
         let shifted = |a: Expr, amount: u8| match amount {
             0 => a,
-            amount => Expr::bin(BinOp::Shl, a, Expr::constant(amount.into())),
+            amount => Expr::bin(BinOp::Shl, a, Expr::number(amount.into())),
         };
-        let select = |cond: Cond, a: Expr, b: Expr| Expr::Select {
-            cond,
-            lhs: Box::new(a.clone()),
-            rhs: Box::new(b.clone()),
-            then: Box::new(a),
-            els: Box::new(b),
-        };
+        let select = |cond: Cond, a: Expr, b: Expr| Expr::choice(cond, a.clone(), b.clone(), a, b);
         let value = match op {
             Bits::ShiftAdd(amount) => Expr::bin(BinOp::Add, shifted(a, amount), b),
             Bits::ShiftAddWord(0) if second == Second::None => low(a),
@@ -241,7 +235,7 @@ impl Lifter<'_> {
             Bits::Extract => Expr::bin(
                 BinOp::And,
                 Expr::bin(BinOp::Shr, a, count(b)),
-                Expr::constant(1),
+                Expr::number(1),
             ),
             Bits::Invert => Expr::bin(BinOp::Xor, a, single(b)),
             Bits::Set => Expr::bin(BinOp::Or, a, single(b)),
@@ -252,9 +246,9 @@ impl Lifter<'_> {
                 value: Box::new(a),
                 width: bytes,
             },
-            Bits::ZeroExtendHalf => Expr::bin(BinOp::And, a, Expr::constant(0xffff)),
+            Bits::ZeroExtendHalf => Expr::bin(BinOp::And, a, Expr::number(0xffff)),
             Bits::CombineBytes => {
-                let low = Expr::constant(0x7f7f_7f7f_7f7f_7f7f & ones);
+                let low = Expr::number(0x7f7f_7f7f_7f7f_7f7f & ones);
                 let carried = Expr::bin(
                     BinOp::Add,
                     Expr::bin(BinOp::And, a.clone(), low.clone()),
@@ -263,12 +257,12 @@ impl Lifter<'_> {
                 let tops = Expr::bin(
                     BinOp::And,
                     Expr::bin(BinOp::Or, carried, a),
-                    Expr::constant(0x8080_8080_8080_8080 & ones),
+                    Expr::number(0x8080_8080_8080_8080 & ones),
                 );
                 Expr::bin(
                     BinOp::Mul,
-                    Expr::bin(BinOp::Shr, tops, Expr::constant(7)),
-                    Expr::constant(0xff),
+                    Expr::bin(BinOp::Shr, tops, Expr::number(7)),
+                    Expr::number(0xff),
                 )
             }
             Bits::ReverseBytes => crate::lift::reverse_bytes(a, bits, bits / 8),

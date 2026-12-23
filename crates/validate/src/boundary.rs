@@ -4,7 +4,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use vlk_ir::ir::semantics::operand_width;
 use vlk_ir::ir::{
     BinOp, Block, Call, EXCEPTION, Expr, FunctionIr, Operation, SELECTOR, Stmt, StmtKind, TEMP_BASE,
 };
@@ -156,10 +155,11 @@ impl Walk<'_> {
                 op: op @ (BinOp::Add | BinOp::Sub),
                 lhs,
                 rhs,
+                ..
             } => {
                 let (value, by) = match (lhs.as_ref(), rhs.as_ref()) {
-                    (value, Expr::Const(by)) => (value, *by),
-                    (Expr::Const(by), value) if *op == BinOp::Add => (value, *by),
+                    (value, Expr::Const(by, _)) => (value, *by),
+                    (Expr::Const(by, _), value) if *op == BinOp::Add => (value, *by),
                     _ => return self.computed(expr, state),
                 };
                 let by = if self.pointer == 32 {
@@ -183,14 +183,16 @@ impl Walk<'_> {
                 op: BinOp::And,
                 lhs,
                 rhs,
-            } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => {
+                ..
+            } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) => {
                 narrowed(self.value(lhs, state), 32)
             }
             Expr::Bin {
                 op: BinOp::And,
                 lhs,
                 rhs,
-            } if let (Expr::Const(mask), Held::Entry(entry)) =
+                ..
+            } if let (Expr::Const(mask, _), Held::Entry(entry)) =
                 (rhs.as_ref(), self.value(lhs, state))
                 && entry.base == Base::Register(self.sp) =>
             {
@@ -347,7 +349,7 @@ fn leave(
                 ..
             } => return (ways, Some(state)),
             Stmt {
-                kind: StmtKind::Trap,
+                kind: StmtKind::Trap(_),
                 ..
             }
             | Stmt {
@@ -478,14 +480,22 @@ fn operands(expr: &Expr, bits: u32, pointer: u32, wanted: &mut Wanted) {
     let mut read = |expr: &Expr, bits| operands(expr, bits, pointer, wanted);
     match expr {
         Expr::Reg { index, width } => want(wanted, *index, bits.min(u32::from(*width))),
-        Expr::Const(_) => {}
+        Expr::Const(..) => {}
         _ if bits == 0 => {}
-        Expr::Bin { op, lhs, rhs } => {
-            let whole = operand_width(lhs, rhs);
+        Expr::Bin {
+            op,
+            width,
+            lhs,
+            rhs,
+            ..
+        } => {
+            let whole = u32::from(*width);
             match (op, rhs.as_ref()) {
-                (BinOp::And, Expr::Const(mask)) => read(lhs, bits.min(64 - mask.leading_zeros())),
-                (BinOp::Shl, Expr::Const(by)) => read(lhs, bits.saturating_sub(*by as u32 & 63)),
-                (BinOp::Shr | BinOp::Sar, Expr::Const(by)) => {
+                (BinOp::And, Expr::Const(mask, _)) => {
+                    read(lhs, bits.min(64 - mask.leading_zeros()))
+                }
+                (BinOp::Shl, Expr::Const(by, _)) => read(lhs, bits.saturating_sub(*by as u32 & 63)),
+                (BinOp::Shr | BinOp::Sar, Expr::Const(by, _)) => {
                     read(lhs, whole.min(bits.saturating_add(*by as u32 & 63)));
                 }
                 (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor, _) => {
@@ -505,13 +515,14 @@ fn operands(expr: &Expr, bits: u32, pointer: u32, wanted: &mut Wanted) {
         Expr::Load { addr, .. } => read(addr, pointer),
         Expr::SignExtend { value, width } => read(value, bits.min(u32::from(*width))),
         Expr::Select {
+            width,
             lhs,
             rhs,
             then,
             els,
             ..
         } => {
-            let whole = operand_width(lhs, rhs);
+            let whole = u32::from(*width);
             read(lhs, whole);
             read(rhs, whole);
             read(then, bits);
@@ -579,17 +590,19 @@ fn before(stmt: &Stmt, pointer: u32, wanted: &mut Wanted, found: &mut BTreeMap<u
             operands(value, u32::from(*width) * 8, pointer, wanted);
         }
         Stmt {
-            kind: StmtKind::Brif { lhs, rhs, .. },
+            kind: StmtKind::Brif {
+                width, lhs, rhs, ..
+            },
             ..
         } => {
-            let whole = operand_width(lhs, rhs);
+            let whole = u32::from(*width);
             operands(lhs, whole, pointer, wanted);
             operands(rhs, whole, pointer, wanted);
         }
         Stmt {
-            kind: StmtKind::Switch { index, .. },
+            kind: StmtKind::Switch { width, index, .. },
             ..
-        } => operands(index, 1, pointer, wanted),
+        } => operands(index, u32::from(*width), pointer, wanted),
         Stmt {
             kind: StmtKind::BrIndirect { target, .. },
             ..
@@ -632,7 +645,7 @@ fn before(stmt: &Stmt, pointer: u32, wanted: &mut Wanted, found: &mut BTreeMap<u
             ..
         }
         | Stmt {
-            kind: StmtKind::Trap,
+            kind: StmtKind::Trap(_),
             ..
         }
         | Stmt {

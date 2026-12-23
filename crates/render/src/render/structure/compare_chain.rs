@@ -1,4 +1,4 @@
-use vlk_ir::ir::visit::expr_width;
+use vlk_ir::ir::cfg::Cfg;
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
 
 /// An inclusive interval of case values.
@@ -8,6 +8,7 @@ type Range = (i64, i64);
 /// structuring the tree directly leaves a `goto` per case.
 pub struct ChainSwitch {
     pub block_start: u64,
+    pub width: u8,
     pub index: Expr,
     pub cases: Vec<(i64, u64)>,
     pub default: Option<u64>,
@@ -22,11 +23,12 @@ fn normalized(expr: &Expr) -> Expr {
         op: BinOp::And,
         lhs,
         rhs,
+        ..
     } = expr
     {
         match rhs.as_ref() {
-            Expr::Const(u64::MAX) => return normalized(lhs),
-            Expr::Const(0xffff_ffff) => {
+            Expr::Const(u64::MAX, _) => return normalized(lhs),
+            Expr::Const(0xffff_ffff, _) => {
                 if let Expr::Reg {
                     index,
                     width: 32 | 64,
@@ -41,8 +43,9 @@ fn normalized(expr: &Expr) -> Expr {
     expr.clone()
 }
 
-fn same_value(left: &Expr, right: &Expr) -> bool {
-    normalized(left) == normalized(right)
+/// What a comparison at `width` bits reads of `expr`.
+fn tested(expr: &Expr, width: u8) -> Expr {
+    normalized(&expr.clone().low(width))
 }
 
 fn incoming_comparison(
@@ -59,12 +62,13 @@ fn incoming_comparison(
         match &last.kind {
             StmtKind::Brif {
                 cond,
+                width,
                 lhs,
-                rhs: Expr::Const(k),
+                rhs: Expr::Const(k, _),
                 target,
                 ..
             } if (*target == destination_start || source + 1 == destination)
-                && same_value(lhs, value) =>
+                && tested(lhs, *width) == *value =>
             {
                 incoming.push((source, *cond, *k as i64, *target == destination_start));
             }
@@ -82,7 +86,7 @@ fn incoming_comparison(
 /// conditional edge, e.g. `x > 4` guarding a subtree that tests 5..9.
 fn incoming_interval(
     ir: &FunctionIr,
-    predecessors: &rustc_hash::FxHashMap<u64, usize>,
+    cfg: &Cfg,
     destination: usize,
     value: &Expr,
     lo: i64,
@@ -93,7 +97,7 @@ fn incoming_interval(
         None => return None,
     })
     .start;
-    if predecessors.get(&destination_start).copied().unwrap_or(0) != 1 {
+    if cfg.entries(destination_start) != 1 {
         return None;
     }
     let Some((cond, k, taken_edge)) =
@@ -225,6 +229,7 @@ impl ChainWalk<'_> {
         };
         let StmtKind::Brif {
             cond,
+            width,
             lhs,
             rhs,
             target,
@@ -233,10 +238,10 @@ impl ChainWalk<'_> {
         else {
             return None;
         };
-        let Expr::Const(k) = rhs else {
+        let Expr::Const(k, _) = rhs else {
             return None;
         };
-        if !same_value(lhs, &self.value) {
+        if tested(lhs, *width) != self.value {
             return None;
         }
         Some((*cond, *k as i64, *target))
@@ -251,7 +256,7 @@ impl ChainWalk<'_> {
             return None;
         };
         match &last_statement.kind {
-            StmtKind::Brif { lhs, .. } => Some(expr_width(lhs).map_or(64, u32::from)),
+            StmtKind::Brif { width, .. } => Some(u32::from(*width)),
             _ => None,
         }
     }
@@ -265,10 +270,16 @@ impl ChainWalk<'_> {
             let Some((cond, k, target)) = self.compare_at(at) else {
                 return None;
             };
-            at = if match holds(cond, value, k, bits) {
-                Some(value) => value,
-                None => return None,
-            } {
+            if matches!(
+                cond,
+                vlk_ir::ir::Cond::Mi
+                    | vlk_ir::ir::Cond::Pl
+                    | vlk_ir::ir::Cond::Vs
+                    | vlk_ir::ir::Cond::Vc
+            ) {
+                return None;
+            }
+            at = if vlk_ir::ir::semantics::holds(cond, value as u64, k as u64, bits) {
                 target
             } else {
                 match self.next_start(at) {
@@ -430,51 +441,21 @@ impl ChainWalk<'_> {
     }
 }
 
-/// Whether `cond` holds between `value` and `k`, both taken at `bits` bits.
-fn holds(cond: vlk_ir::ir::Cond, value: i64, k: i64, bits: u32) -> Option<bool> {
-    use vlk_ir::ir::Cond;
-    let shift = 64 - bits;
-    let (a, b) = (
-        (value as u64) << shift >> shift,
-        (k as u64) << shift >> shift,
-    );
-    let (sa, sb) = (
-        ((a << shift) as i64) >> shift,
-        ((b << shift) as i64) >> shift,
-    );
-    Some(match cond {
-        Cond::Eq => a == b,
-        Cond::Ne => a != b,
-        Cond::Lt => sa < sb,
-        Cond::Ge => sa >= sb,
-        Cond::Gt => sa > sb,
-        Cond::Le => sa <= sb,
-        Cond::Cc => a < b,
-        Cond::Cs => a >= b,
-        Cond::Hi => a > b,
-        Cond::Ls => a <= b,
-        Cond::Mi | Cond::Pl | Cond::Vs | Cond::Vc => return None,
-    })
-}
-
-fn equality_chain(
-    ir: &FunctionIr,
-    head: usize,
-    positions: &rustc_hash::FxHashMap<u64, usize>,
-    predecessors: &rustc_hash::FxHashMap<u64, usize>,
-) -> Option<ChainSwitch> {
+fn equality_chain(ir: &FunctionIr, head: usize, cfg: &Cfg) -> Option<ChainSwitch> {
+    let positions = &cfg.index;
     let Some(Stmt {
-        kind: StmtKind::Brif { lhs, .. },
+        kind: StmtKind::Brif { width, lhs, .. },
         ..
     }) = ir.blocks[head].stmts.last()
     else {
         return None;
     };
-    let value = normalized(lhs);
-    let Expr::Reg { width: 32 | 64, .. } = value else {
-        return None;
-    };
-    let Some(bits) = expr_width(&value) else {
+    let value = tested(lhs, *width);
+    let Expr::Reg {
+        width: bits @ (32 | 64),
+        ..
+    } = value
+    else {
         return None;
     };
     let mut at = head;
@@ -489,8 +470,9 @@ fn equality_chain(
             kind:
                 StmtKind::Brif {
                     cond,
+                    width,
                     lhs,
-                    rhs: Expr::Const(k),
+                    rhs: Expr::Const(k, _),
                     target,
                     ..
                 },
@@ -499,15 +481,13 @@ fn equality_chain(
         else {
             break block.start;
         };
-        if !matches!(cond, vlk_ir::ir::Cond::Eq | vlk_ir::ir::Cond::Ne) || normalized(lhs) != value
+        if !matches!(cond, vlk_ir::ir::Cond::Eq | vlk_ir::ir::Cond::Ne)
+            || tested(lhs, *width) != value
         {
             break block.start;
         }
         if blocks.len() == 256
-            || (at != head
-                && (at == 0
-                    || block.stmts.len() != 1
-                    || predecessors.get(&block.start) != Some(&1)))
+            || (at != head && (at == 0 || block.stmts.len() != 1 || cfg.entries(block.start) != 1))
             || (bits == 32 && *k > i32::MAX as u64)
         {
             return None;
@@ -547,6 +527,7 @@ fn equality_chain(
     }
     Some(ChainSwitch {
         block_start: ir.blocks[head].start,
+        width: bits,
         index: value,
         cases: cases.into_iter().collect(),
         default: Some(default),
@@ -569,24 +550,26 @@ fn chain_is_available(blocks: &[u64], head: u64, entry: u64, accepted: &[ChainSw
 /// Panics if an accepted switch has no cases despite requiring at least two.
 #[must_use]
 pub fn recover_chains(ir: &FunctionIr) -> Vec<ChainSwitch> {
-    let position = vlk_ir::ir::cfg::index(&ir.blocks);
-    let predecessor_counts = vlk_ir::ir::cfg::predecessor_counts(ir);
+    let cfg = Cfg::of(ir);
+    let position = &cfg.index;
     let mut out: Vec<ChainSwitch> = Vec::new();
     for (block_index, block) in ir.blocks.iter().enumerate() {
         let Some(Stmt {
-            kind: StmtKind::Brif { lhs, rhs, .. },
+            kind: StmtKind::Brif {
+                width, lhs, rhs, ..
+            },
             ..
         }) = block.stmts.last()
         else {
             continue;
         };
-        if !matches!(rhs, Expr::Const(_)) {
+        if !matches!(rhs, Expr::Const(..)) {
             continue;
         }
         if out.iter().any(|chain| chain.blocks.contains(&block.start)) {
             continue;
         }
-        if let Some(chain) = equality_chain(ir, block_index, &position, &predecessor_counts) {
+        if let Some(chain) = equality_chain(ir, block_index, &cfg) {
             if chain_is_available(&chain.blocks, chain.block_start, ir.blocks[0].start, &out) {
                 out.push(chain);
             }
@@ -594,8 +577,8 @@ pub fn recover_chains(ir: &FunctionIr) -> Vec<ChainSwitch> {
         }
         let mut walk = ChainWalk {
             ir,
-            position: &position,
-            value: lhs.clone(),
+            position,
+            value: tested(lhs, *width),
             cases: std::collections::BTreeMap::new(),
             default: None,
             blocks: Vec::new(),
@@ -607,7 +590,7 @@ pub fn recover_chains(ir: &FunctionIr) -> Vec<ChainSwitch> {
         if range_compare {
             let full_lo = lo.min(0);
             if let Some((entry_lo, entry_hi)) =
-                incoming_interval(ir, &predecessor_counts, block_index, lhs, full_lo, hi)
+                incoming_interval(ir, &cfg, block_index, lhs, full_lo, hi)
             {
                 lo = full_lo.max(entry_lo);
                 hi = hi.min(entry_hi);
@@ -652,10 +635,12 @@ pub fn recover_chains(ir: &FunctionIr) -> Vec<ChainSwitch> {
         {
             continue;
         }
-        if walk.blocks.iter().skip(1).any(|start| {
-            predecessor_counts.get(start).copied().unwrap_or(0) != 1
-                || ir.blocks[position[start]].stmts.len() != 1
-        }) {
+        if walk
+            .blocks
+            .iter()
+            .skip(1)
+            .any(|start| cfg.entries(*start) != 1 || ir.blocks[position[start]].stmts.len() != 1)
+        {
             continue;
         }
         let Some(default) = walk.verified_default(block.start, lo, hi) else {
@@ -677,7 +662,8 @@ pub fn recover_chains(ir: &FunctionIr) -> Vec<ChainSwitch> {
         }
         out.push(ChainSwitch {
             block_start: block.start,
-            index: normalized(lhs),
+            width: *width,
+            index: walk.value,
             cases: walk.cases.iter().map(|(k, v)| (*k, *v)).collect(),
             default: Some(default),
             blocks: walk.blocks,
@@ -701,6 +687,7 @@ pub fn apply_chains(ir: &mut FunctionIr, chains: &[ChainSwitch]) {
         ir.blocks[index].stmts.push(Stmt {
             at: None,
             kind: StmtKind::Switch {
+                width: chain.width,
                 index: chain.index.clone(),
                 cases: chain.cases.clone(),
                 default: chain.default,

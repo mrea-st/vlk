@@ -60,8 +60,8 @@ fn generic_comparisons_keep_declared_objects_on_the_focused_path() {
         }],
         CType::Void,
         vec![
-            Stmt::store(Expr::reg(7, 64), Expr::Const(1), 8),
-            Stmt::ret(Expr::Const(0)),
+            Stmt::store(Expr::reg(7, 64), Expr::number(1), 8),
+            Stmt::ret(Expr::number(0)),
         ],
     );
     memory.declared_signature = Some(DeclaredSignature {
@@ -155,7 +155,7 @@ fn printed_aggregate_capture_tracks_narrow_register_writes() {
                     index: 7,
                     width: 32,
                 },
-                Expr::Const(written),
+                Expr::number(written),
             ),
             Stmt::ret(Expr::bin(
                 BinOp::Xor,
@@ -184,7 +184,7 @@ fn printed_aggregate_capture_tracks_narrow_register_writes() {
                 index: 7,
                 width: 64,
             },
-            Expr::Const(written),
+            Expr::number(written),
         ),
         Stmt::ret(Expr::bin(
             BinOp::Xor,
@@ -215,7 +215,7 @@ fn printed_scalar_stack_parameter_views_preserve_loaded_values() {
             addr: Box::new(Expr::bin(
                 BinOp::Add,
                 Expr::reg(4, 64),
-                Expr::Const(24 + offset),
+                Expr::number(24 + offset),
             )),
             width,
             signed: kind == "i32",
@@ -223,11 +223,11 @@ fn printed_scalar_stack_parameter_views_preserve_loaded_values() {
         let value = match kind {
             "f32" => Expr::Apply {
                 op: Operation::FloatLess(Precision::Single),
-                args: vec![load, Expr::Const(u64::from(0.5f32.to_bits()))],
+                args: vec![load, Expr::number(u64::from(0.5f32.to_bits()))],
             },
             "f64" => Expr::Apply {
                 op: Operation::FloatLess(Precision::Double),
-                args: vec![load, Expr::Const(0.5f64.to_bits())],
+                args: vec![load, Expr::number(0.5f64.to_bits())],
             },
             _ => load,
         };
@@ -274,7 +274,7 @@ fn printed_scalar_stack_parameter_views_preserve_loaded_values() {
 
 #[test]
 fn printed_scalar_stack_parameter_stores_preserve_surrounding_bytes() {
-    let address = |offset| Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(offset));
+    let address = |offset| Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(offset));
     let load = |offset, width| Expr::Load {
         addr: Box::new(address(offset)),
         width,
@@ -285,7 +285,7 @@ fn printed_scalar_stack_parameter_stores_preserve_surrounding_bytes() {
         let mut stmts = vec![Stmt::store(address(25), load(24, width), width)];
         for (part, offset) in [16, 24, 32].into_iter().enumerate() {
             stmts.push(Stmt::store(
-                Expr::Const(REGION + 0x1800 + part as u64 * 8),
+                Expr::number(REGION + 0x1800 + part as u64 * 8),
                 load(offset, 8),
                 8,
             ));
@@ -450,7 +450,7 @@ fn printed_aggregate_unaligned_object_accesses_preserve_bits() {
             } else {
                 24 - u64::from(if kind.starts_with('i') { 8 } else { width }) - offset
             };
-            let address = |at| Expr::bin(BinOp::Add, Expr::reg(0, 64), Expr::Const(at));
+            let address = |at| Expr::bin(BinOp::Add, Expr::reg(0, 64), Expr::number(at));
             let load = |at, bytes, signed| Expr::Load {
                 addr: Box::new(address(at)),
                 width: bytes,
@@ -461,12 +461,12 @@ fn printed_aggregate_unaligned_object_accesses_preserve_bits() {
                     op: Operation::FloatAdd(Precision::Single),
                     args: vec![
                         load(source, 4, false),
-                        Expr::Const(u64::from(0.5f32.to_bits())),
+                        Expr::number(u64::from(0.5f32.to_bits())),
                     ],
                 },
                 "f64" => Expr::Apply {
                     op: Operation::FloatAdd(Precision::Double),
-                    args: vec![load(source, 8, false), Expr::Const((-0.25f64).to_bits())],
+                    args: vec![load(source, 8, false), Expr::number((-0.25f64).to_bits())],
                 },
                 _ => load(source, width, kind.starts_with('i')),
             };
@@ -695,14 +695,14 @@ fn printed_aggregate_parameter_names_preserve_execution() {
         }
         match case {
             "stack" => {
-                let address = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const((-8i64) as u64));
+                let address = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number((-8i64) as u64));
                 ir.blocks[0].stmts = vec![
                     Stmt {
                         at: None,
                         kind: StmtKind::Store {
                             addr: address.clone(),
                             width: 8,
-                            value: Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(1)),
+                            value: Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(1)),
                         },
                     },
                     Stmt::ret(Expr::bin(
@@ -723,7 +723,7 @@ fn printed_aggregate_parameter_names_preserve_execution() {
                             index: 7,
                             width: 32,
                         },
-                        Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(1)),
+                        Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(1)),
                     ),
                     Stmt::ret(Expr::bin(BinOp::Xor, Expr::reg(7, 64), Expr::reg(6, 64))),
                 ];
@@ -772,7 +772,7 @@ fn printed_aggregate_parameter_names_preserve_execution() {
 #[test]
 fn printed_indirect_aggregate_copy_keeps_external_stores_observable() {
     let pointer = CType::pointer_to(CType::int(1, false));
-    let address = |index, offset| Expr::bin(BinOp::Add, Expr::reg(index, 64), Expr::Const(offset));
+    let address = |index, offset| Expr::bin(BinOp::Add, Expr::reg(index, 64), Expr::number(offset));
     let load = |offset| Expr::Load {
         addr: Box::new(address(0, offset)),
         width: 8,
@@ -795,7 +795,7 @@ fn printed_indirect_aggregate_copy_keeps_external_stores_observable() {
         ],
         CType::U64,
         vec![
-            Stmt::store(address(0, 8), Expr::Const(written), 8),
+            Stmt::store(address(0, 8), Expr::number(written), 8),
             Stmt::store(
                 Expr::reg(1, 64),
                 Expr::bin(BinOp::Xor, load(0), load(16)),
@@ -1459,7 +1459,7 @@ pub(super) fn integer_object_ir(size: u64, aggregate_return: bool) -> FunctionIr
             Expr::bin(
                 BinOp::And,
                 Expr::reg(index, 64),
-                Expr::Const(byte_mask(piece.bytes as u8)),
+                Expr::number(byte_mask(piece.bytes as u8)),
             )
         })
         .collect();
@@ -1470,7 +1470,7 @@ pub(super) fn integer_object_ir(size: u64, aggregate_return: bool) -> FunctionIr
             Expr::bin(
                 BinOp::And,
                 Expr::bin(BinOp::Xor, value.clone(), Expr::reg(tail, 64)),
-                Expr::Const(byte_mask(piece.bytes as u8)),
+                Expr::number(byte_mask(piece.bytes as u8)),
             )
         })
         .collect();
@@ -1563,15 +1563,15 @@ pub(super) fn integer_object_ir(size: u64, aggregate_return: bool) -> FunctionIr
 #[test]
 fn aggregate_result_projection_observes_each_piece() {
     let values = vec![
-        Expr::bin(BinOp::Xor, Expr::reg(u16::MAX, 64), Expr::Const(0x1234)),
-        Expr::bin(BinOp::Add, Expr::reg(u16::MAX - 1, 64), Expr::Const(1)),
+        Expr::bin(BinOp::Xor, Expr::reg(u16::MAX, 64), Expr::number(0x1234)),
+        Expr::bin(BinOp::Add, Expr::reg(u16::MAX - 1, 64), Expr::number(1)),
     ];
     let ir = synthetic_ir(
         "aggregate_projection",
         Vec::new(),
         CType::Named("struct result".to_owned()),
         vec![
-            Stmt::store(Expr::Const(REGION + 0x100), Expr::Const(0x5a), 1),
+            Stmt::store(Expr::number(REGION + 0x100), Expr::number(0x5a), 1),
             Stmt::ret(Expr::Apply {
                 op: Operation::Results,
                 args: values.clone(),
@@ -1656,7 +1656,7 @@ fn aggregate_result_projection_keeps_unknown_loads_and_faults() {
             CType::U64,
             vec![Stmt::ret(Expr::Apply {
                 op: Operation::Results,
-                args: vec![Expr::Const(7), second],
+                args: vec![Expr::number(7), second],
             })],
         )
     };
@@ -1671,14 +1671,14 @@ fn aggregate_result_projection_keeps_unknown_loads_and_faults() {
         )
     };
     let address = REGION + 0x780;
-    let unknown = source(load(Expr::Const(address)));
+    let unknown = source(load(Expr::number(address)));
     let mut observed = Vec::new();
     for selected in 0..2 {
         let projected = project_result(&unknown, 2, selected, 8).unwrap();
         let StmtKind::Assign { value, .. } = &projected.blocks[0].stmts[1].kind else {
             panic!("the later load must still be evaluated")
         };
-        assert_eq!(value, &load(Expr::Const(address)));
+        assert_eq!(value, &load(Expr::number(address)));
         for seed in [11, 12] {
             let Outcome::Return { value, .. } = run(&projected, seed) else {
                 panic!("a hashed load still returns")
@@ -1698,7 +1698,11 @@ fn aggregate_result_projection_keeps_unknown_loads_and_faults() {
     }
     assert_ne!(observed[0], observed[1]);
 
-    let fault = source(load(Expr::bin(BinOp::DivU, Expr::Const(1), Expr::Const(0))));
+    let fault = source(load(Expr::bin(
+        BinOp::DivU,
+        Expr::number(1),
+        Expr::number(0),
+    )));
     assert_eq!(run(&fault, 1), Outcome::Unknown("division by zero"));
     for selected in 0..2 {
         let projected = project_result(&fault, 2, selected, 8).unwrap();
@@ -1712,7 +1716,7 @@ fn aggregate_result_projection_validates_returns_and_tail_width() {
         "aggregate_projection_tail",
         Vec::new(),
         CType::U64,
-        vec![Stmt::ret(Expr::Const(0xfedc_ba98_7654_3210))],
+        vec![Stmt::ret(Expr::number(0xfedc_ba98_7654_3210))],
     );
     for bytes in [1, 2, 3, 4, 5, 6, 7, 8] {
         let projected = project_result(&ir, 1, 0, bytes).unwrap();
@@ -1738,7 +1742,7 @@ fn aggregate_result_projection_validates_returns_and_tail_width() {
         start: 4,
         stmts: vec![Stmt::ret(Expr::Apply {
             op: Operation::Results,
-            args: vec![Expr::Const(1), Expr::Const(2)],
+            args: vec![Expr::number(1), Expr::number(2)],
         })],
     });
     assert!(project_result(&ir, 1, 0, 8).is_err());
@@ -1867,7 +1871,7 @@ fn aggregate_field_projection_rejects_unverified_objects() {
                     *addr = Expr::bin(
                         BinOp::Add,
                         sp,
-                        Expr::Const(match case {
+                        Expr::number(match case {
                             14 => 8,
                             15 => i64::MAX as u64,
                             _ => i64::MIN as u64,

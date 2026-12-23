@@ -515,8 +515,14 @@ fn calls_pass_the_old_link_target_and_the_stack_words_and_set_the_link() {
             .arm_modes
             .insert(0, if thumb { ArmMode::Thumb } else { ArmMode::Arm });
         let summary = |_| vlk_program::program::Summary {
-            arity: Some(4),
-            stack: 2,
+            arguments: Some(
+                vlk_program::program::Arguments::leading(
+                    vlk_types::types::Convention::Aapcs32,
+                    4,
+                    2,
+                )
+                .into(),
+            ),
             ..Default::default()
         };
         let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
@@ -529,7 +535,7 @@ fn calls_pass_the_old_link_target_and_the_stack_words_and_set_the_link() {
         )
         .unwrap();
         let sets_link = ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-            matches!(&stmt.kind, StmtKind::Assign { dest, value: Expr::Const(value), .. }
+            matches!(&stmt.kind, StmtKind::Assign { dest, value: Expr::Const(value, _), .. }
                 if dest.index == 14 && *value == link)
         });
         assert!(sets_link, "{name}\n{}", ir.render());
@@ -727,7 +733,7 @@ fn a_load_into_the_pc_jumps_through_the_loaded_word() {
         if literal.is_some() {
             assert!(
                 statements.iter().any(|stmt| matches!(&stmt.kind,
-                    StmtKind::Assign { dest, value: Expr::Const(0x1001), .. }
+                    StmtKind::Assign { dest, value: Expr::Const(0x1001, _), .. }
                         if dest.index == vlk_ir::ir::EXCHANGE)),
                 "{name}: {statements:?}"
             );

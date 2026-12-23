@@ -16,7 +16,7 @@ impl Plan {
     }
 
     pub fn address(&self, offset: usize) -> vlk_ir::ir::Expr {
-        vlk_analysis::passes::stack_origins::address(self.register(), offset as i64)
+        vlk_ir::ir::memory::address(self.register(), offset as i64)
     }
 
     pub fn declarations(&self, params: &[StackParam]) -> Vec<String> {

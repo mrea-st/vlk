@@ -1,3 +1,5 @@
+use crate::render::unit::Definition;
+
 use super::{CType, FunctionIr, FxHashMap, layouts, naming};
 
 /// A structure's definition: on one line when short, else a member a line. An array
@@ -152,7 +154,7 @@ pub(super) fn debug_definitions(
     code: &str,
     arrays: &FxHashMap<String, naming::Layout>,
     symbols: &crate::render::Symbols,
-) -> String {
+) -> Vec<Definition> {
     let named = |name: &str| {
         code.match_indices(name).any(|(at, _)| {
             !code[at + name.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
@@ -224,29 +226,6 @@ pub(super) fn debug_definitions(
             0,
         );
     }
-    let mut forwards = Vec::new();
-    for definition in &ordered {
-        if !definition
-            .members
-            .iter()
-            .any(|member| member.contains("(*"))
-        {
-            continue;
-        }
-        for member in &definition.members {
-            let words: Vec<&str> = member
-                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                .filter(|word| !word.is_empty())
-                .collect();
-            for pair in words.windows(2) {
-                if matches!(pair[0], "struct" | "union") {
-                    forwards.push(format!("{} {};\n", pair[0], pair[1]));
-                }
-            }
-        }
-    }
-    forwards.sort();
-    forwards.dedup();
     let layouts = layouts::Layouts {
         definitions: &ir.definitions,
         members: (ir.members.iter())
@@ -256,30 +235,25 @@ pub(super) fn debug_definitions(
         pointer: vlk_arch::arch::pointer_bytes(ir.isa),
         scalar: layouts::most_scalar_alignment(ir.isa, symbols.target_format),
     };
-    let declarations: String = ordered
+    ordered
         .iter()
         .filter(|definition| !symbols.user_definitions.contains(&definition.name))
         .map(|definition| {
             let (members, packed) = layouts.declared(definition);
             let text = defined(&definition.name, &members, packed);
-            if definition.name.starts_with("struct go_")
-                || symbols.library_records.declares(definition)
-                || code.contains("; /* address: 0x")
-            {
-                super::super::prelude::section(&format!("{text}\n"))
-            } else {
-                text
-            }
+            let types = (ir.members.iter())
+                .filter(|member| {
+                    definition.name.strip_prefix("struct ") == Some(member.structure.as_str())
+                })
+                .map(|member| &member.ty);
+            Definition::record(
+                &definition.name,
+                text.trim_end(),
+                definition.contains.iter().cloned(),
+            )
+            .holding(types)
         })
-        .collect();
-    if forwards.is_empty() {
-        declarations
-    } else {
-        format!(
-            "{}{declarations}",
-            super::super::prelude::section(&forwards.concat())
-        )
-    }
+        .collect()
 }
 
 pub(super) const MAX_INLINE_STRUCTURE_LENGTH: usize = 100;

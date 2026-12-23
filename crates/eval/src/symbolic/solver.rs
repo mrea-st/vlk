@@ -322,7 +322,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_solver_that_does_not_answer_is_given_up_at_the_deadline() {
-        let mut solver = Solver::command("sh -c 'echo sat; exec cat >/dev/null'").unwrap();
+        let mut solver =
+            Solver::command("sh -c 'echo sat; while read -r line; do :; done'").unwrap();
         let wait = std::time::Duration::from_millis(20);
         solver.limit(Some(Instant::now() + wait));
         assert!(matches!(

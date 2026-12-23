@@ -471,7 +471,7 @@ fn add_call_references(
         // Linkage stubs name the same import as their slot.
         // Keep the stub edge as well as the import use.
         if let Some(function) = image.functions.get(target)
-            && function.sources.contains(&crate::loader::NameSource::Plt)
+            && function.is_import_stub()
             && let Some(name) = &function.name
         {
             for slot in import_slots.get(name.as_str()).into_iter().flatten() {
@@ -480,9 +480,9 @@ fn add_call_references(
         }
     } else if let Some(through) = through {
         match &crate::analysis::navigation::resolve(through, values) {
-            Expr::Const(target) => add(*target, resolved),
+            Expr::Const(target, _) => add(*target, resolved),
             Expr::Load { addr, .. } => {
-                if let Expr::Const(slot) = addr.as_ref()
+                if let Expr::Const(slot, _) = addr.as_ref()
                     && image.imports.contains_key(slot)
                 {
                     add(*slot, resolved);
@@ -508,7 +508,7 @@ fn add_expression_references(
     add: &mut impl FnMut(u64, Kind),
 ) {
     match expr {
-        Expr::Const(addr)
+        Expr::Const(addr, _)
             if image.section_at(*addr).is_some() || image.imports.contains_key(addr) =>
         {
             add(*addr, kind)

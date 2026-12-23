@@ -1,12 +1,12 @@
 use vlk_ir::ir::{BinOp, Expr};
 
 pub(super) fn window(first: &Expr, next: Option<&Expr>, offset: u64) -> Expr {
-    let low = Expr::bin(BinOp::Shr, first.clone(), Expr::constant(offset));
+    let low = Expr::bin(BinOp::Shr, first.clone(), Expr::number(offset));
     match next {
         Some(next) if offset > 0 => Expr::bin(
             BinOp::Or,
             low,
-            Expr::bin(BinOp::Shl, next.clone(), Expr::constant(64 - offset)),
+            Expr::bin(BinOp::Shl, next.clone(), Expr::number(64 - offset)),
         ),
         _ => low,
     }
@@ -27,12 +27,12 @@ mod proofs {
             "a window crosses the half boundary"
         );
         kani::cover!(!following && offset == 0, "a window has no following half");
-        let first_expr = vlk_ir::ir::Expr::Const(first);
-        let next_expr = vlk_ir::ir::Expr::Const(next);
+        let first_expr = vlk_ir::ir::Expr::number(first);
+        let next_expr = vlk_ir::ir::Expr::number(next);
         let result = super::window(&first_expr, following.then_some(&next_expr), offset);
         let combined = u128::from(first) | if following { u128::from(next) << 64 } else { 0 };
         match result {
-            vlk_ir::ir::Expr::Const(value) => assert_eq!(value, (combined >> offset) as u64),
+            vlk_ir::ir::Expr::Const(value, _) => assert_eq!(value, (combined >> offset) as u64),
             _ => panic!("a window of constants must fold to a constant"),
         }
     }

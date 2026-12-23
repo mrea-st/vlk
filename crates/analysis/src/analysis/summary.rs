@@ -14,8 +14,10 @@ use vlk_base::deadline::passed;
 use vlk_base::error::{Error, Result};
 use vlk_ir::ir::{Block, Call, Stmt, StmtKind};
 use vlk_loader::loader::Image;
-use vlk_program::program::{Kinds, ParameterKinds, Program, Returned, Summary};
-use vlk_types::types::Registers;
+use vlk_program::program::{
+    Arguments, Further, Kinds, ParameterKinds, Program, Returned, Source, Summary,
+};
+use vlk_types::types::{AbiLocation, Convention, Passing, RegisterClass, Registers, ValueAbi};
 
 /// Functions of the Go and Rust runtimes that never return, which the
 /// analysis cannot always prove: they throw, panic or exit through code it
@@ -75,18 +77,27 @@ pub fn summary(program: &Program, addr: u64) -> Summary {
     let facts = &program.facts().summaries;
     facts.get(addr).unwrap_or_else(|| {
         if let Some(known) = known_runtime_summary(program, addr) {
-            facts.insert(addr, known);
+            facts.insert(addr, known.clone());
             return known;
         }
         if !program.image().functions.contains_key(&addr) {
             let entered =
                 of_slot(program, addr).unwrap_or_else(|| summary_for_interior_entry(program, addr));
-            facts.insert(addr, entered);
+            facts.insert(addr, entered.clone());
             return entered;
         }
         summarize(program, &[addr], Bodies::Kept, None).expect("no deadline to pass");
         facts.get(addr).unwrap_or_default()
     })
+}
+
+/// How many arguments the function at `addr` names where each call tells how many it
+/// passes, and else zero.
+pub(super) fn counted(program: &Program, addr: u64) -> usize {
+    let convention = crate::lift::convention_of(program, addr);
+    summary(program, addr)
+        .arguments
+        .map_or(0, |arguments| arguments.counted(convention))
 }
 
 /// The parameter kinds of the function at `addr`. Only the analysis of a
@@ -110,7 +121,7 @@ pub fn parameter_kinds(program: &Program, addr: u64) -> ParameterKinds {
             let initial = assumed(image, addr, /* cyclic */ false);
             let lookup = |target: u64| {
                 if target == addr {
-                    initial
+                    initial.clone()
                 } else if unanswered.binary_search(&target).is_ok() {
                     Summary::default()
                 } else {
@@ -202,7 +213,7 @@ fn known_runtime_summary(program: &Program, addr: u64) -> Option<Summary> {
         return None;
     };
     let convention = crate::lift::convention_of(program, addr);
-    let (arity, floats, noreturn, narrow_return, stack) = if name == "runtime.morestack_noctxt" {
+    let (integers, floats, noreturn, narrow_return, stack) = if name == "runtime.morestack_noctxt" {
         let stack = if convention == vlk_types::types::Convention::GoAbi0 {
             let Some(arg_size) = image
                 .go_argument_sizes
@@ -225,17 +236,17 @@ fn known_runtime_summary(program: &Program, addr: u64) -> Option<Summary> {
         } else {
             1
         };
-        (Some(0), Some(0), true, false, stack)
+        (0, 0, true, false, stack)
     } else if convention.go_registers() {
         match name {
-            "runtime.panicdivide" => (Some(0), Some(0), true, false, 0),
+            "runtime.panicdivide" => (0, 0, true, false, 0),
             _ if runtime_noreturn(name) => {
                 let Some(prototype) = super::runtime::declaration(program, addr) else {
                     return None;
                 };
                 (
-                    Some(prototype.fixed()),
-                    Some(prototype.floats()),
+                    prototype.fixed(),
+                    prototype.floats(),
                     true,
                     prototype.narrow_return(),
                     0,
@@ -246,8 +257,8 @@ fn known_runtime_summary(program: &Program, addr: u64) -> Option<Summary> {
                     return None;
                 };
                 (
-                    Some(prototype.fixed()),
-                    Some(prototype.floats()),
+                    prototype.fixed(),
+                    prototype.floats(),
                     false,
                     prototype.narrow_return(),
                     0,
@@ -258,11 +269,10 @@ fn known_runtime_summary(program: &Program, addr: u64) -> Option<Summary> {
     } else {
         return None;
     };
-    if arity.is_some_and(|arity| arity > convention.arguments().len())
-        || floats.is_some_and(|floats| floats > convention.float_arguments().len())
-    {
+    if integers > convention.arguments().len() {
         return None;
     }
+    let floats = convention.float_arguments().get(..floats)?;
     let clobbers = if name == "runtime.morestack_noctxt" {
         let mut clobbers = Registers::default();
         clobbers.insert(vlk_arch::arch::x86::RDX);
@@ -273,9 +283,10 @@ fn known_runtime_summary(program: &Program, addr: u64) -> Option<Summary> {
         convention.clobbered().iter().copied().collect()
     };
     Some(Summary {
-        arity,
-        floats,
-        stack,
+        arguments: Some(Arc::new(Arguments {
+            source: Source::Declared,
+            ..Arguments::leading(convention, integers, stack).with_floats(floats)
+        })),
         narrow_return,
         clobbers: Some(clobbers),
         noreturn,
@@ -295,14 +306,28 @@ pub fn needs_parameter_analysis(program: &Program, addr: u64) -> bool {
     // A float argument is printed as the float it is only when the
     // callee's parameter says which.
     if parameter_kinds(program, addr).promoted != Some(false)
-        || summary.stack_structure
-        || summary.floats.is_some_and(|count| count > 0)
+        || summary
+            .arguments
+            .is_some_and(|arguments| takes_float_or_structure(&arguments))
     {
         return true;
     }
     vlk_loader::loader::dwarf::has_promoted_parameters(image, addr)
         || matches!(super::calls::declaration(image, addr), Ok(Some(declaration))
             if declaration.signature.params.iter().any(|(_, ty)| vlk_types::types::promoted_parameter(ty)))
+}
+
+/// Whether it takes a float in a register or more than one word at once on the stack.
+fn takes_float_or_structure(arguments: &Arguments) -> bool {
+    arguments.further.is_some_and(|further| further.floats)
+        || arguments
+            .pieces()
+            .any(|piece| piece.class == Some(RegisterClass::Simd))
+        || arguments.values.iter().any(|value| {
+            matches!(&value.passing, Passing::Direct(pieces)
+                if matches!(pieces[0].location, AbiLocation::Stack(_))
+                    && (value.aggregate || pieces.len() > 1))
+        })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -668,9 +693,9 @@ fn settle_parts(
         settled
             .get(&target)
             .and_then(OnceLock::get)
-            .map(|(summary, _)| *summary)
+            .map(|(summary, _)| summary.clone())
             .or_else(|| program.facts().summaries.get(target))
-            .or_else(|| runtime.get(&target).copied())
+            .or_else(|| runtime.get(&target).cloned())
             .or_else(|| of_slot(program, target))
     };
     let work = |index: usize| {
@@ -774,7 +799,7 @@ fn settle(
         let unanswered = std::sync::Mutex::new(Vec::new());
         let lookup = |target| {
             if target == addr {
-                initial
+                initial.clone()
             } else {
                 outside(target).unwrap_or_else(|| {
                     unanswered.lock().expect("unanswered lock").push(target);
@@ -802,7 +827,7 @@ fn settle(
                 Kinds::Unknown(unanswered)
             }
         };
-        found = merge(initial, found);
+        found = merge(initial, found, crate::lift::convention_of(program, addr));
         if let Some(seen) = seen {
             found.returned = seen
                 .left(program, addr, &found)
@@ -842,7 +867,7 @@ fn settle(
             let lookup = |target: u64| {
                 let mut summary = current
                     .get(&target)
-                    .copied()
+                    .cloned()
                     .or_else(|| outside(target))
                     .unwrap_or_default();
                 if !image.go_code(target)
@@ -873,7 +898,8 @@ fn settle(
             }
             let gathered = kinds.get_mut(addr).expect("a member");
             *gathered = merge_kinds(*gathered, found_kinds.unwrap_or_default());
-            let merged = merge(current[addr], found);
+            let convention = crate::lift::convention_of(program, *addr);
+            let merged = merge(current[addr].clone(), found, convention);
             if merged != current[addr] {
                 next.extend(callers.get(addr).into_iter().flatten());
             }
@@ -898,13 +924,9 @@ fn settle(
         for (addr, left) in &left {
             let known = current[addr].returned;
             let found = known.join(
-                left.joined(word, |target| {
-                    current
-                        .get(&target)
-                        .copied()
-                        .or_else(|| outside(target))
-                        .unwrap_or_default()
-                        .returned
+                left.joined(word, |target| match current.get(&target) {
+                    Some(summary) => summary.returned,
+                    None => outside(target).unwrap_or_default().returned,
                 }),
                 word,
             );
@@ -923,11 +945,16 @@ fn settle(
 
 fn assumed(image: &Image, addr: u64, cyclic: bool) -> Summary {
     let named = by_name(image, addr);
-    let none = cyclic.then_some(0);
+    let none = || {
+        Arc::new(Arguments {
+            values: Vec::new(),
+            source: Source::Code,
+            read: Some(Registers::default()),
+            further: None,
+        })
+    };
     Summary {
-        arity: named.arity.or(none),
-        floats: named.floats.or(none),
-        inputs: cyclic.then_some(Registers::default()),
+        arguments: named.arguments.clone().or_else(|| cyclic.then(none)),
         narrow_return: true,
         ..named
     }
@@ -1044,46 +1071,19 @@ fn merge_kinds(current: ParameterKinds, next: ParameterKinds) -> ParameterKinds 
 }
 
 /// The least that holds both: every field only grows from one pass to the next.
-fn merge(current: Summary, next: Summary) -> Summary {
-    // How far the body reads each slot; zero, all of it, is the most.
-    let width = |slot: usize| {
-        let read = |summary: &Summary| {
-            (slot < summary.stack).then(|| match summary.stack_widths[slot] {
-                0 => u8::MAX,
-                width => width,
-            })
-        };
-        match read(&current).max(read(&next)) {
-            None | Some(u8::MAX) => 0,
-            Some(width) => width,
-        }
-    };
+fn merge(current: Summary, next: Summary, convention: Convention) -> Summary {
     Summary {
-        arity: match (current.arity, next.arity) {
-            (Some(a), Some(b)) => Some(a.max(b)),
+        arguments: match (current.arguments, next.arguments) {
+            (Some(a), Some(b)) => Some(Arc::new(
+                Arc::unwrap_or_clone(a).join(Arc::unwrap_or_clone(b), convention),
+            )),
             (a, b) => a.or(b),
         },
-        floats: match (current.floats, next.floats) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (a, b) => a.or(b),
-        },
-        inputs: match (current.inputs, next.inputs) {
-            (Some(a), Some(b)) => Some(a.union(b)),
-            (_, next) => next,
-        },
-        declared: next.declared.or(current.declared),
         noreturn: current.noreturn || next.noreturn,
-        stack: current.stack.max(next.stack),
-        stack_structure: current.stack_structure || next.stack_structure,
-        stack_widths: std::array::from_fn(width),
         stack_results: current.stack_results.max(next.stack_results),
         indirect_result: current.indirect_result || next.indirect_result,
         narrow_return: current.narrow_return && next.narrow_return,
         float_return: current.float_return.max(next.float_return),
-        further_from: current.further_from.max(next.further_from),
-        skips_further_integers: current.skips_further_integers && next.skips_further_integers,
-        skips_further_floats: current.skips_further_floats && next.skips_further_floats,
-        float_positions: current.float_positions | next.float_positions,
         clobbers: next.clobbers,
         returned: next.returned,
         writes_only_frame: next.writes_only_frame,
@@ -1149,68 +1149,46 @@ fn named(image: &Image, name: &str, imported: bool) -> Summary {
                     .in_registers(u64::from(precision.bits() / 8))
             })
     };
-    // On i386 the arity already counts the words on the stack.
-    let (stack, stack_widths) = prototype
-        .filter(|_| image.isa != vlk_base::target::Isa::I386)
-        .and_then(|prototype| {
-            let convention = vlk_types::types::Convention::of(image.isa, image.format, false);
-            let places = crate::lift::pairs32::scalar_places(
-                image.isa,
-                image.abi(convention),
-                &prototype.params,
-                None,
-            )?;
-            let words = places
-                .stack_bytes()
-                .div_ceil(u64::from(vlk_arch::arch::pointer_bytes(image.isa)));
-            let pieces = places
-                .arguments
-                .iter()
-                .zip(&prototype.params)
-                .flat_map(|(value, ty)| match &value.passing {
-                    vlk_types::types::Passing::Direct(pieces) => {
-                        pieces.iter().map(|piece| (piece, ty)).collect()
-                    }
-                    vlk_types::types::Passing::Indirect { .. } => Vec::new(),
-                });
-            let stacked: Vec<u8> = pieces
-                .filter(|(piece, _)| {
-                    matches!(piece.location, vlk_types::types::AbiLocation::Stack(_))
-                })
-                .map(|(piece, ty)| {
-                    let read = ty.integer().map_or(8, |(bits, _)| bits.div_ceil(8) as u8);
-                    read.min(piece.bytes as u8)
-                })
-                .collect();
-            // The caller leaves the bytes past a short argument undefined. A big-endian
-            // one is the last bytes of its word.
-            let widths = std::array::from_fn(|slot| match stacked.get(slot) {
-                Some(bytes) if !crate::lift::pairs32::high_first(image) && *bytes < 8 => *bytes,
-                _ => 0,
-            });
-            // A word that holds two arguments, or half of one, is not an argument.
-            (stacked.len() as u64 == words).then_some((stacked.len(), widths))
+    let arguments = prototype.map(|prototype| {
+        let convention = vlk_prototypes::prototypes::i386_import(image, name).map_or(
+            Convention::of(image.isa, image.format, false),
+            |properties| properties.0,
+        );
+        let floats = prototype.params.iter().filter(in_float_register).count();
+        let integers = prototype.params.len() - floats;
+        let float_registers = convention.float_arguments();
+        // On i386 those past the registers are words on the stack.
+        let i386 = image.isa == vlk_base::target::Isa::I386;
+        let in_registers = if i386 {
+            integers
+        } else {
+            integers.min(convention.arguments().len())
+        };
+        let mut arguments = Arguments::leading(convention, in_registers, 0);
+        if !i386 {
+            for (slot, width) in stacked(image, convention, prototype).iter().enumerate() {
+                arguments.push_stack(convention, slot, &[*width], false);
+            }
+        }
+        // A variadic function may read floating-point arguments its format string asks for.
+        let further = prototype.variadic.then_some(Further {
+            integers: true,
+            floats: true,
+        });
+        let floats = if prototype.variadic {
+            0
+        } else {
+            floats.min(float_registers.len())
+        };
+        Arc::new(Arguments {
+            source: Source::Declared,
+            further,
+            ..arguments.with_floats(&float_registers[..floats])
         })
-        .unwrap_or_default();
+    });
     Summary {
-        arity: prototype.map(|prototype| {
-            prototype
-                .params
-                .iter()
-                .filter(|ty| !in_float_register(ty))
-                .count()
-        }),
-        // A variadic function may read floating-point arguments its format
-        // string asks for.
-        floats: prototype
-            .filter(|prototype| !prototype.variadic)
-            .map(|prototype| prototype.params.iter().filter(in_float_register).count()),
-        inputs: None,
-        declared: None,
+        arguments,
         noreturn,
-        stack,
-        stack_structure: false,
-        stack_widths,
         stack_results: [(0, 0); 9],
         indirect_result: false,
         narrow_return: prototype.is_some_and(vlk_prototypes::prototypes::Prototype::narrow_return),
@@ -1219,12 +1197,54 @@ fn named(image: &Image, name: &str, imported: bool) -> Summary {
             .and_then(|prototype| prototype.ret.precision())
             .map_or(0, |precision| precision.bits() / 8),
         clobbers: None,
-        further_from: 0,
-        skips_further_integers: false,
-        skips_further_floats: false,
-        float_positions: 0,
         returned: prototype.map_or(Returned::Unknown, |prototype| of_type(&prototype.ret)),
         writes_only_frame: false,
+    }
+}
+
+/// The bytes a caller defines of each word of the stack the scalar parameters of
+/// `prototype` take, or none where one word holds two of them or half of one.
+fn stacked(
+    image: &Image,
+    convention: Convention,
+    prototype: &vlk_prototypes::prototypes::Prototype,
+) -> Vec<u8> {
+    let Some(places) = crate::lift::pairs32::scalar_places(
+        image.isa,
+        image.abi(convention),
+        &prototype.params,
+        None,
+    ) else {
+        return Vec::new();
+    };
+    let words = places
+        .stack_bytes()
+        .div_ceil(u64::from(vlk_arch::arch::pointer_bytes(image.isa)));
+    let pieces =
+        places
+            .arguments
+            .iter()
+            .zip(&prototype.params)
+            .flat_map(|(value, ty)| match &value.passing {
+                Passing::Direct(pieces) => pieces.iter().map(|piece| (piece, ty)).collect(),
+                Passing::Indirect { .. } => Vec::new(),
+            });
+    let stacked: Vec<u8> = pieces
+        .filter(|(piece, _)| matches!(piece.location, AbiLocation::Stack(_)))
+        .map(|(piece, ty)| {
+            let read = ty.integer().map_or(8, |(bits, _)| bits.div_ceil(8) as u8);
+            // A short argument of a big-endian target is the last bytes of its word.
+            if crate::lift::pairs32::high_first(image) {
+                0
+            } else {
+                read.min(piece.bytes as u8)
+            }
+        })
+        .collect();
+    if stacked.len() as u64 == words {
+        stacked
+    } else {
+        Vec::new()
     }
 }
 
@@ -1287,7 +1307,7 @@ fn recover_signature(
         return signature;
     }
     let mut returning_nothing = blocks.to_vec();
-    super::lifted::set_returns(&mut returning_nothing, &vlk_ir::ir::Expr::Const(0));
+    super::lifted::set_returns(&mut returning_nothing, &vlk_ir::ir::Expr::number(0));
     let without =
         signature::recover_for(program, function, &returning_nothing, landing_pads, typing);
     // Whether the callers read the result is asked only where it decides the
@@ -1364,10 +1384,10 @@ fn compute(
     // Without a prototype, only its callers tell what an import returns.
     let outside = || Summary {
         float_return: match super::x87_result::taken_by_callers(program, addr) {
-            Some(precision) if named.arity.is_none() => precision.bits() / 8,
+            Some(precision) if named.arguments.is_none() => precision.bits() / 8,
             _ => named.float_return,
         },
-        ..named
+        ..named.clone()
     };
     let Some(function) = image.functions.get(&addr) else {
         return (outside(), named_kinds, None);
@@ -1464,41 +1484,44 @@ fn compute(
     } else {
         Default::default()
     };
-    let summary = Summary {
-        arity: Some(
-            if declared_no_arguments {
-                0
-            } else {
-                count(convention.arguments())
-            }
-            .min(argument_bytes),
-        ),
-        floats: Some(count(convention.float_arguments()).min(argument_bytes)),
-        inputs: if go_runtime.is_some() {
-            None
+    let arguments = {
+        let integers = if declared_no_arguments {
+            0
         } else {
-            signature
-                .inputs
-                .map(|inputs| inputs.intersection(signature.arguments))
-        },
-        declared,
+            count(convention.arguments())
+        };
+        let floats = count(convention.float_arguments()).min(argument_bytes);
+        let stack = if runtime.is_some() && declared.is_some() {
+            declared_stack
+        } else {
+            signature.stack.len().max(declared_stack)
+        };
+        let read = signature
+            .inputs
+            .filter(|_| go_runtime.is_none())
+            .map(|inputs| inputs.intersection(signature.arguments));
+        taken(
+            program,
+            addr,
+            &signature,
+            Places {
+                integers: integers.min(argument_bytes),
+                floats,
+                stack,
+                declared: declared.map(|registers| (registers, declared_stack)),
+                read,
+            },
+            further,
+        )
+    };
+    let summary = Summary {
+        arguments: Some(Arc::new(arguments)),
         noreturn: named.noreturn
             || (!can_return(&blocks)
                 && !function
                     .name
                     .as_deref()
                     .is_some_and(|name| RETURNING_RUNTIME.contains(&name))),
-        stack: if runtime.is_some() && declared.is_some() {
-            declared_stack
-        } else {
-            signature.stack.len().max(declared_stack)
-        },
-        stack_structure: !signature.stack.is_empty()
-            && (signature.aggregate || signature.stack_pair),
-        stack_widths: std::array::from_fn(|slot| match signature.stack_widths.get(slot) {
-            Some(8) | None => 0,
-            Some(width) => *width,
-        }),
         stack_results: std::array::from_fn(|position| {
             match (
                 signature.stack_results.get(position),
@@ -1520,6 +1543,10 @@ fn compute(
                         &whole(image, addr, &blocks),
                         &|target| summaries(target).narrow_return,
                     )
+                    .map(|returned| {
+                        let ir = whole(image, addr, &blocks);
+                        super::returned_width::with_words(program, &ir, addr, returned)
+                    })
                     .is_some_and(|returned| {
                         returned.width == super::returned_width::Width::Word
                             && returned.entered.is_empty()
@@ -1544,10 +1571,6 @@ fn compute(
         clobbers: with_clobbers
             .then(|| clobbers_of(program, addr, &blocks))
             .flatten(),
-        further_from: further.from,
-        skips_further_integers: further.skips_integers,
-        skips_further_floats: further.skips_floats,
-        float_positions: 0,
         returned: Returned::Unknown,
         writes_only_frame: false,
     };
@@ -1560,6 +1583,96 @@ fn compute(
             typing,
         }),
     )
+}
+
+/// How many places of each kind the code or the declaration of a function gives arguments.
+struct Places {
+    integers: usize,
+    floats: usize,
+    stack: usize,
+    /// The registers and the words of the stack its declaration takes.
+    declared: Option<(Registers, usize)>,
+    read: Option<Registers>,
+}
+
+fn taken(
+    program: &Program,
+    addr: u64,
+    signature: &signature::Signature,
+    places: Places,
+    further: super::variadic::Further,
+) -> Arguments {
+    let image = program.image();
+    let convention = crate::lift::convention_of(program, addr);
+    let named = usize::from(further.from);
+    if named != 0 {
+        return Arguments {
+            read: places.read,
+            further: Some(Further {
+                integers: !further.skips_integers,
+                floats: convention.counts_floats_apart() && !further.skips_floats,
+            }),
+            ..Arguments::leading(convention, named, 0)
+        };
+    }
+    let mut arguments = Arguments::leading(convention, places.integers, 0);
+    // The first words of the stack may be one argument.
+    let together = if signature.stack.is_empty() {
+        0
+    } else if signature.aggregate {
+        signature.stack.len()
+    } else if signature.stack_pair {
+        2
+    } else {
+        0
+    }
+    .min(places.stack);
+    let width = |slot: usize| signature.stack_widths.get(slot).copied().unwrap_or(0);
+    if together != 0 {
+        let widths: Vec<u8> = (0..together).map(width).collect();
+        arguments.push_stack(convention, 0, &widths, signature.aggregate);
+    }
+    for slot in together..places.stack {
+        arguments.push_stack(convention, slot, &[width(slot)], false);
+    }
+    let mut arguments = arguments.with_floats(&convention.float_arguments()[..places.floats]);
+    if let Some(read) = places.read {
+        let declared = places
+            .declared
+            .map_or_else(Registers::default, |(all, _)| all);
+        arguments.choose_places(convention, read.union(declared));
+        let own = image.isa == vlk_base::target::Isa::I386
+            || image.functions.get(&addr).is_some_and(|function| {
+                function
+                    .sources
+                    .contains(&vlk_loader::loader::NameSource::Call)
+            });
+        let stack_pointer = vlk_arch::arch::stack_pointer(image.isa);
+        let others = read.iter().filter(|register| {
+            *register < 16
+                && *register != stack_pointer
+                && !convention.arguments().contains(register)
+        });
+        if own {
+            arguments.values.extend(others.map(|register| {
+                ValueAbi::scalar(
+                    AbiLocation::Register(register),
+                    convention.stack_slot_bytes() as u64,
+                    Some(RegisterClass::Integer),
+                )
+            }));
+        }
+    }
+    if let Some((registers, stack)) = places.declared
+        && places.stack <= stack
+        && arguments
+            .registers()
+            .all(|register| registers.contains(register))
+    {
+        arguments.source = Source::Declared;
+    }
+    arguments.read = places.read;
+    arguments
 }
 
 fn kinds_of(

@@ -25,12 +25,15 @@ pub(crate) fn fold_exit_branches(nodes: &mut [Node], exit: Option<u64>) {
                 kind:
                     StmtKind::Brif {
                         cond,
+                        width,
                         lhs,
                         rhs,
                         target,
+                        ..
                     },
             }) if *target == exit => {
                 *node = Node::If {
+                    width: *width,
                     cond: *cond,
                     lhs: lhs.clone(),
                     rhs: rhs.clone(),
@@ -66,13 +69,21 @@ pub(crate) fn fold_label_branches(nodes: &mut Vec<Node>) {
         if let Some(branch_at) = branch_at
             && let Node::Stmt(Stmt {
                 at,
-                kind: StmtKind::Brif { cond, lhs, rhs, .. },
+                kind:
+                    StmtKind::Brif {
+                        cond,
+                        width,
+                        lhs,
+                        rhs,
+                        ..
+                    },
             }) = nodes[branch_at].clone()
         {
             let body: Vec<Node> = nodes
                 .splice(branch_at + 1..label_at, std::iter::empty())
                 .collect();
             nodes[branch_at] = Node::If {
+                width,
                 cond: cond.invert(),
                 lhs,
                 rhs,
@@ -387,13 +398,16 @@ pub(crate) fn rewrite_loop_exits(nodes: &mut [Node], exit: Option<u64>, header: 
                 kind:
                     StmtKind::Brif {
                         cond,
+                        width,
                         lhs,
                         rhs,
                         target,
+                        ..
                     },
             }) => {
                 if Some(*target) == exit {
                     *node = Node::If {
+                        width: *width,
                         cond: *cond,
                         lhs: lhs.clone(),
                         rhs: rhs.clone(),
@@ -403,6 +417,7 @@ pub(crate) fn rewrite_loop_exits(nodes: &mut [Node], exit: Option<u64>, header: 
                     };
                 } else if Some(*target) == header {
                     *node = Node::If {
+                        width: *width,
                         cond: *cond,
                         lhs: lhs.clone(),
                         rhs: rhs.clone(),
@@ -442,7 +457,7 @@ pub(crate) fn prune_unreachable(nodes: &mut Vec<Node>) {
                     | StmtKind::BrIndirect { .. }
                     | StmtKind::Switch { .. }
                     | StmtKind::Ret { .. }
-                    | StmtKind::Trap
+                    | StmtKind::Trap(_)
                     | StmtKind::ExceptionReturn
             ) {
                 reachable = false;
@@ -520,6 +535,7 @@ pub(crate) fn shape_forever_loops(nodes: &mut Vec<Node>) {
             let rest = body.split_off(1);
             let Some(Node::If {
                 cond,
+                width,
                 lhs,
                 rhs,
                 mut then,
@@ -533,6 +549,7 @@ pub(crate) fn shape_forever_loops(nodes: &mut Vec<Node>) {
                 then.pop();
             }
             shaped.push(Node::While {
+                width,
                 prefix: Vec::new(),
                 cond,
                 lhs,
@@ -554,12 +571,18 @@ pub(crate) fn shape_forever_loops(nodes: &mut Vec<Node>) {
             let mut body = body;
             let tail = body.split_off(test + 1);
             let Some(Node::If {
-                cond, lhs, rhs, at, ..
+                cond,
+                width,
+                lhs,
+                rhs,
+                at,
+                ..
             }) = body.pop()
             else {
                 unreachable!("the test is an if");
             };
             shaped.push(Node::DoWhile {
+                width,
                 cond,
                 lhs,
                 rhs,
@@ -602,13 +625,19 @@ pub(crate) fn fold_trailing_continues(nodes: &mut [Node]) {
         }
         let tail = body.split_off(test + 1);
         let Some(Node::If {
-            cond, lhs, rhs, at, ..
+            cond,
+            width,
+            lhs,
+            rhs,
+            at,
+            ..
         }) = body.pop()
         else {
             unreachable!("the test is an if");
         };
         if !tail.is_empty() {
             body.push(Node::If {
+                width,
                 cond: cond.invert(),
                 lhs,
                 rhs,
@@ -638,9 +667,12 @@ pub(crate) fn undo_loop_inversion(nodes: &mut Vec<Node>) {
     invert_loops(nodes, &rustc_hash::FxHashSet::default());
 }
 
+/// A register as a comparison reads it: how many of its bits, and at which width.
+type Compared = (u16, u8, u8);
+
 /// The same, with `known` the registers an enclosing test leaves at least
 /// one.
-fn invert_loops(nodes: &mut Vec<Node>, known: &rustc_hash::FxHashSet<u16>) {
+fn invert_loops(nodes: &mut Vec<Node>, known: &rustc_hash::FxHashSet<Compared>) {
     use vlk_ir::ir::{BinOp, Cond, Expr};
     let register = |expr: &Expr| match expr {
         Expr::Reg { index, .. } => Some(*index),
@@ -648,14 +680,22 @@ fn invert_loops(nodes: &mut Vec<Node>, known: &rustc_hash::FxHashSet<u16>) {
             op: BinOp::And,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => match lhs.as_ref() {
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) => match lhs.as_ref() {
             Expr::Reg { index, .. } => Some(*index),
             _ => None,
         },
         _ => None,
     };
-    let below_one = |cond: &Cond, lhs: &Expr, rhs: &Expr| match (cond, register(lhs), rhs) {
-        (Cond::Lt, Some(n), Expr::Const(1)) | (Cond::Le, Some(n), Expr::Const(0)) => Some(n),
+    let compared = |expr: &Expr, at: u8| {
+        let read = match expr {
+            Expr::Reg { width, .. } => *width,
+            _ => 32,
+        };
+        register(expr).map(|index| (index, read.min(at), at))
+    };
+    let below_one = |cond: &Cond, lhs: Option<Compared>, rhs: &Expr| match (cond, lhs, rhs) {
+        (Cond::Lt, Some(n), Expr::Const(1, _)) | (Cond::Le, Some(n), Expr::Const(0, _)) => Some(n),
         _ => None,
     };
     let mut known = known.clone();
@@ -664,6 +704,7 @@ fn invert_loops(nodes: &mut Vec<Node>, known: &rustc_hash::FxHashSet<u16>) {
         // What a test that leaves here guarantees holds for what follows.
         if let Node::If {
             cond,
+            width,
             lhs,
             rhs,
             then,
@@ -672,7 +713,7 @@ fn invert_loops(nodes: &mut Vec<Node>, known: &rustc_hash::FxHashSet<u16>) {
         } = &nodes[index]
             && els.is_empty()
             && leaves(then)
-            && let Some(limit) = below_one(cond, lhs, rhs)
+            && let Some(limit) = below_one(cond, compared(lhs, *width), rhs)
         {
             known.insert(limit);
         }
@@ -680,17 +721,22 @@ fn invert_loops(nodes: &mut Vec<Node>, known: &rustc_hash::FxHashSet<u16>) {
             let mut inner = rustc_hash::FxHashSet::default();
             if !known.is_empty() {
                 let written = writes(child);
-                inner.extend(known.iter().filter(|register| !written.contains(register)));
+                inner.extend(
+                    known
+                        .iter()
+                        .filter(|(register, ..)| !written.contains(register)),
+                );
             }
             invert_loops(child, &inner);
         }
         if let Node::Stmt(stmt) = &nodes[index] {
             vlk_ir::ir::visit::for_each_write(stmt, |written| {
-                known.remove(&written);
+                known.retain(|(register, ..)| *register != written);
             });
         }
         let Node::DoWhile {
             cond: Cond::Ne,
+            width,
             lhs,
             rhs,
             body,
@@ -712,21 +758,21 @@ fn invert_loops(nodes: &mut Vec<Node>, known: &rustc_hash::FxHashSet<u16>) {
             continue;
         };
         let counter = dest.index;
-        let steps = matches!(value, Expr::Bin { op: BinOp::Add, lhs: base, rhs: one }
-            if register(base) == Some(counter) && matches!(one.as_ref(), Expr::Const(1)))
-            || matches!(value, Expr::Bin { op: BinOp::And, lhs: inner, rhs: mask }
-                if matches!(mask.as_ref(), Expr::Const(0xffff_ffff))
-                    && matches!(inner.as_ref(), Expr::Bin { op: BinOp::Add, lhs: base, rhs: one }
-                        if register(base) == Some(counter) && matches!(one.as_ref(), Expr::Const(1))));
-        let limit = match (register(lhs), register(rhs)) {
-            (Some(a), Some(b)) if a == counter => b,
-            (Some(a), Some(b)) if b == counter => a,
-            _ => u16::MAX,
+        let steps = matches!(value, Expr::Bin { op: BinOp::Add, lhs: base, rhs: one, .. }
+            if register(base) == Some(counter) && matches!(one.as_ref(), Expr::Const(1, _)))
+            || matches!(value, Expr::Bin { op: BinOp::And, lhs: inner, rhs: mask, .. }
+                if matches!(mask.as_ref(), Expr::Const(0xffff_ffff, _))
+                    && matches!(inner.as_ref(), Expr::Bin { op: BinOp::Add, lhs: base, rhs: one, .. }
+                        if register(base) == Some(counter) && matches!(one.as_ref(), Expr::Const(1, _))));
+        let limit = match (compared(lhs, *width), compared(rhs, *width)) {
+            (Some(a), Some(b)) if a.0 == counter => Some(b),
+            (Some(a), Some(b)) if b.0 == counter => Some(a),
+            _ => None,
         };
-        if !steps || limit == u16::MAX || !known.contains(&limit) {
+        let Some((limit, ..)) = limit.filter(|limit| steps && known.contains(limit)) else {
             index += 1;
             continue;
-        }
+        };
         let written = writes(rest);
         if written.contains(&counter) || written.contains(&limit) {
             index += 1;
@@ -740,7 +786,7 @@ fn invert_loops(nodes: &mut Vec<Node>, known: &rustc_hash::FxHashSet<u16>) {
                     kind: StmtKind::Assign { dest, value, .. },
                     ..
                 }) if dest.index == counter => {
-                    if matches!(value, Expr::Const(0)) {
+                    if matches!(value, Expr::Const(0, _)) {
                         start = Some(at);
                     }
                     break;
@@ -768,7 +814,12 @@ fn invert_loops(nodes: &mut Vec<Node>, known: &rustc_hash::FxHashSet<u16>) {
             continue;
         };
         let Node::DoWhile {
-            lhs, rhs, body, at, ..
+            width,
+            lhs,
+            rhs,
+            body,
+            at,
+            ..
         } = nodes[index].clone()
         else {
             index += 1;
@@ -780,6 +831,7 @@ fn invert_loops(nodes: &mut Vec<Node>, known: &rustc_hash::FxHashSet<u16>) {
             (rhs, lhs)
         };
         nodes[index] = Node::While {
+            width,
             prefix: Vec::new(),
             cond: Cond::Lt,
             lhs,

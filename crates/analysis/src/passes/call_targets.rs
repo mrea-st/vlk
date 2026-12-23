@@ -1,7 +1,5 @@
 //! Call targets loaded right before an indirect call, written into the call.
 
-use rustc_hash::FxHashSet;
-
 use vlk_base::target::Format;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::CType;
@@ -13,7 +11,8 @@ fn unmask(value: &Expr, pointer_width: u8) -> &Expr {
             op: BinOp::And,
             lhs,
             rhs,
-        } if pointer_width == 4 && **rhs == Expr::Const(0xffff_ffff) => lhs.as_ref(),
+            ..
+        } if pointer_width == 4 && **rhs == Expr::number(0xffff_ffff) => lhs.as_ref(),
         _ => value,
     }
 }
@@ -49,8 +48,9 @@ pub fn slot(through: &Expr, pointer_width: u8) -> Option<(&Expr, u64)> {
             op: BinOp::Add,
             lhs,
             rhs,
+            ..
         } => match rhs.as_ref() {
-            Expr::Const(offset) => Some((unmask(lhs, pointer_width), *offset)),
+            Expr::Const(offset, _) => Some((unmask(lhs, pointer_width), *offset)),
             _ => None,
         },
         base => Some((base, 0)),
@@ -70,7 +70,8 @@ pub fn receiver_type<'ir>(
             op: BinOp::And,
             lhs,
             rhs,
-        } if **rhs == Expr::Const(0xffff_ffff) => receiver_type(ir, lhs, depth - 1),
+            ..
+        } if **rhs == Expr::number(0xffff_ffff) => receiver_type(ir, lhs, depth - 1),
         Expr::Reg { index, width }
             if *width == 64 || *width == vlk_arch::arch::pointer_bytes(ir.isa) * 8 =>
         {
@@ -207,7 +208,7 @@ pub fn inline_target_loads(ir: &mut FunctionIr, keeps_target: impl Fn(&FunctionI
 fn inline_loads(ir: &mut FunctionIr, joins: impl Fn(&FunctionIr, &Stmt, &Expr) -> bool) {
     let width = vlk_arch::arch::pointer_bytes(ir.isa);
     let mut pairs = Vec::new();
-    let mut live_out = None;
+    let mut liveness = None;
     for (block_index, block) in ir.blocks.iter().enumerate() {
         for (position, pair) in block.stmts.windows(2).enumerate() {
             let [
@@ -253,14 +254,11 @@ fn inline_loads(ir: &mut FunctionIr, joins: impl Fn(&FunctionIr, &Stmt, &Expr) -
                 .call_outputs()
                 .iter()
                 .any(|output| output.dest.index == dest.index && output.dest.width == 64);
-            let live_out = live_out.get_or_insert_with(|| vlk_ir::ir::cfg::live_out(ir));
+            let liveness = liveness.get_or_insert_with(|| vlk_ir::ir::cfg::Liveness::of(ir));
             if vlk_ir::ir::visit::statement_reads_register(&without_target, dest.index)
-                || !(overwritten
-                    || dead_after(
-                        &block.stmts[position + 2..],
-                        dest.index,
-                        &live_out[block_index],
-                    ))
+                || liveness.unwound(block_index, position + 1..position + 2, dest.index)
+                || !overwritten
+                    && liveness.read_after(block_index, &block.stmts, position + 2, dest.index)
                 || !joins(ir, call, addr)
             {
                 continue;
@@ -277,29 +275,6 @@ fn inline_loads(ir: &mut FunctionIr, joins: impl Fn(&FunctionIr, &Stmt, &Expr) -
         }
         stmts.remove(position);
     }
-}
-
-/// Whether no statement after the call reads `register` before one writes all of it,
-/// nor a later block when the block leaves it as it is.
-fn dead_after(stmts: &[Stmt], register: u16, live_out: &FxHashSet<u16>) -> bool {
-    let whole = |stmt: &Stmt| match &stmt.kind {
-        StmtKind::Assign { dest, .. } => dest.index == register && dest.width == 64,
-        StmtKind::Call(_) => stmt
-            .call_outputs()
-            .iter()
-            .any(|output| output.dest.index == register && output.dest.width == 64),
-        _ => false,
-    };
-    for stmt in stmts {
-        let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
-        if reads.contains(&register) {
-            return false;
-        }
-        if writes.contains(&register) {
-            return whole(stmt);
-        }
-    }
-    !live_out.contains(&register)
 }
 
 #[cfg(test)]

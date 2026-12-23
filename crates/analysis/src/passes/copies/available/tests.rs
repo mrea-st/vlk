@@ -39,17 +39,9 @@ fn diamond() -> FunctionIr {
                     index: source,
                     width: 64,
                 },
-                Expr::bin(BinOp::Xor, Expr::reg(7, 64), Expr::Const(123)),
+                Expr::bin(BinOp::Xor, Expr::reg(7, 64), Expr::number(123)),
             ),
-            Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: vlk_ir::ir::Cond::Eq,
-                    lhs: Expr::reg(6, 64),
-                    rhs: Expr::Const(0),
-                    target: 2,
-                },
-            },
+            Stmt::brif(vlk_ir::ir::Cond::Eq, Expr::reg(6, 64), Expr::number(0), 2),
         ],
     );
     ir.params = vec![
@@ -133,17 +125,14 @@ fn loops_must_reestablish_copies_after_source_updates() {
                 index: VARIABLE_BASE,
                 width: 64,
             },
-            Expr::bin(BinOp::Add, Expr::reg(VARIABLE_BASE, 64), Expr::Const(1)),
+            Expr::bin(BinOp::Add, Expr::reg(VARIABLE_BASE, 64), Expr::number(1)),
         ),
-        Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: Cond::Ne,
-                lhs: Expr::reg(VARIABLE_BASE + 1, 64),
-                rhs: Expr::Const(0),
-                target: 3,
-            },
-        },
+        Stmt::brif(
+            Cond::Ne,
+            Expr::reg(VARIABLE_BASE + 1, 64),
+            Expr::number(0),
+            3,
+        ),
     ];
     assert!(redundant_copy_candidate(&ir).is_none());
 }
@@ -162,7 +151,7 @@ fn copy_chains_do_not_extend_source_lifetimes() {
                 index: source,
                 width: 64,
             },
-            Expr::bin(BinOp::Add, Expr::reg(source, 64), Expr::Const(1)),
+            Expr::bin(BinOp::Add, Expr::reg(source, 64), Expr::number(1)),
         ),
         Stmt::ret(Expr::bin(
             BinOp::Add,

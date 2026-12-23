@@ -161,7 +161,7 @@ impl Slot {
             }
             Slot::Sums(op) => Expr::apply(op, vec![x, y]),
             Slot::MixedProducts => {
-                let low = Expr::bin(BinOp::And, x.clone(), Expr::constant(replicated(0xff, 16)));
+                let low = Expr::bin(BinOp::And, x.clone(), Expr::number(replicated(0xff, 16)));
                 let high = lane_shift(LaneOp::ShiftRight, 16, x, 8);
                 let signed = |value| lane_shift(LaneOp::ShiftRightSigned, 16, value, 8);
                 let even = signed(lane_shift(LaneOp::ShiftLeft, 16, y.clone(), 8));
@@ -178,7 +178,7 @@ impl Slot {
                 let last = Expr::bin(
                     BinOp::And,
                     lane_shift(LaneOp::ShiftRight, 16, low.clone(), 14),
-                    Expr::constant(replicated(1, 16)),
+                    Expr::number(replicated(1, 16)),
                 );
                 let shifted = Expr::bin(
                     BinOp::Or,
@@ -189,20 +189,20 @@ impl Slot {
             }
             // The operation shifts right by a negative count.
             Slot::Variable { op, left } => {
-                let width = Expr::constant(replicated(bits.into(), bits));
+                let width = Expr::number(replicated(bits.into(), bits));
                 let count = lanewise(LaneOp::MinUnsigned, bits, y, width);
                 let count = if left {
                     count
                 } else {
-                    lanewise(LaneOp::Sub, bits, Expr::constant(0), count)
+                    lanewise(LaneOp::Sub, bits, Expr::number(0), count)
                 };
                 lanewise(op, bits, x, count)
             }
             Slot::Magnitude => {
-                let negated = lanewise(LaneOp::Sub, bits, Expr::constant(0), y.clone());
+                let negated = lanewise(LaneOp::Sub, bits, Expr::number(0), y.clone());
                 lanewise(LaneOp::MaxSigned, bits, y, negated)
             }
-            Slot::PopCount => lanewise(LaneOp::PopCount, bits, y, Expr::constant(0)),
+            Slot::PopCount => lanewise(LaneOp::PopCount, bits, y, Expr::number(0)),
         }
     }
 }
@@ -230,7 +230,7 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
         // An immediate, or the low 64 bits of a register, shifts every lane.
         let index = form.first + 1;
         let count = match form.ins.op_kind(index) {
-            OpKind::Immediate8 => Expr::constant(form.ins.immediate8().into()),
+            OpKind::Immediate8 => Expr::number(form.ins.immediate8().into()),
             _ => form.element(index, 8)?,
         };
         let shifted = values

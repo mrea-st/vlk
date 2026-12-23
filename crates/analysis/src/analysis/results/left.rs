@@ -143,9 +143,10 @@ fn partial<'a>(values: impl Iterator<Item = &'a Expr>) -> Option<u8> {
                 op: BinOp::And,
                 lhs: kept,
                 rhs,
+                ..
             } if matches!(kept.as_ref(), Expr::Reg { index: RETURN, .. }) => match rhs.as_ref() {
-                Expr::Const(0xffff_ffff_ffff_ff00) => 1,
-                Expr::Const(0xffff_ffff_ffff_0000) => 2,
+                Expr::Const(0xffff_ffff_ffff_ff00, _) => 1,
+                Expr::Const(0xffff_ffff_ffff_0000, _) => 2,
                 _ => return None,
             },
             _ => return None,
@@ -159,7 +160,7 @@ fn partial<'a>(values: impl Iterator<Item = &'a Expr>) -> Option<u8> {
 
 fn may_be_pointer(value: &Expr, frame: [u16; 2]) -> bool {
     match value {
-        Expr::Reg { .. } | Expr::Const(0) => true,
+        Expr::Reg { .. } | Expr::Const(0, _) => true,
         Expr::Select { then, els, .. } => may_be_pointer(then, frame) && may_be_pointer(els, frame),
         Expr::Load { addr, .. } => matches!(
             vlk_ir::ir::memory::split_offset(addr).0,

@@ -1,6 +1,7 @@
+use super::aggregates::{Aggregate, Part, parts};
 use super::{
-    Types, attribute, attribute_string, byte_count, member_offset, plausible_type, type_name,
-    type_size, untagged_aggregate,
+    Types, attribute, byte_count, member_offset, plausible_type, type_name, type_of,
+    untagged_aggregate,
 };
 use gimli::{AttributeValue, Dwarf, EndianSlice, RunTimeEndian, Unit};
 use vlk_types::types::abi::{LayoutField, LayoutKind, TypeLayout};
@@ -46,10 +47,7 @@ fn alignment(value: Option<AttributeValue<Reader<'_>>>) -> Result<Option<u64>, A
 fn type_offset(
     entry: &gimli::DebuggingInformationEntry<Reader<'_>>,
 ) -> Result<gimli::UnitOffset, AbiIssue> {
-    match attribute(entry, gimli::DW_AT_type) {
-        Some(AttributeValue::UnitRef(offset)) => Ok(offset),
-        _ => Err(AbiIssue::UnknownLayout),
-    }
+    type_of(entry).ok_or(AbiIssue::UnknownLayout)
 }
 
 pub fn read(
@@ -262,30 +260,39 @@ fn field_bit_offset(
 }
 
 pub(super) fn array_count(unit: &Types<'_>, offset: gimli::UnitOffset) -> Result<u64, AbiIssue> {
-    let mut count = None;
+    dimensions(unit, offset)?
+        .into_iter()
+        .try_fold(1u64, u64::checked_mul)
+        .ok_or(AbiIssue::UnknownLayout)
+}
+
+/// The length of each dimension of the array at `offset`, of which there is at least one.
+pub(super) fn dimensions(
+    unit: &Types<'_>,
+    offset: gimli::UnitOffset,
+) -> Result<Vec<u64>, AbiIssue> {
+    let mut lengths = Vec::new();
     for child in &unit.children(offset)? {
         if child.tag() != gimli::DW_TAG_subrange_type {
             continue;
         }
-        let lower = match attribute(child, gimli::DW_AT_lower_bound) {
-            Some(value) => byte_count(value).ok_or(AbiIssue::UnknownLayout)?,
-            None => 0,
+        let number = |name| {
+            attribute(child, name)
+                .map(|value| byte_count(value).ok_or(AbiIssue::UnknownLayout))
+                .transpose()
         };
-        let length = match attribute(child, gimli::DW_AT_count) {
-            Some(value) => byte_count(value),
-            None => attribute(child, gimli::DW_AT_upper_bound)
-                .and_then(byte_count)
-                .and_then(|upper| upper.checked_sub(lower))
-                .and_then(|n| n.checked_add(1)),
-        }
-        .ok_or(AbiIssue::UnknownLayout)?;
-        let total_count = count
-            .unwrap_or(1u64)
-            .checked_mul(length)
-            .ok_or(AbiIssue::UnknownLayout)?;
-        count = Some(total_count);
+        let lower = number(gimli::DW_AT_lower_bound)?.unwrap_or(0);
+        let length = match number(gimli::DW_AT_count)? {
+            Some(count) => Some(count),
+            None => number(gimli::DW_AT_upper_bound)?
+                .and_then(|upper| upper.checked_sub(lower)?.checked_add(1)),
+        };
+        lengths.push(length.ok_or(AbiIssue::UnknownLayout)?);
     }
-    count.ok_or(AbiIssue::UnknownLayout)
+    if lengths.is_empty() {
+        return Err(AbiIssue::UnknownLayout);
+    }
+    Ok(lengths)
 }
 
 pub(super) fn declaration(
@@ -430,8 +437,8 @@ fn generated_array(
     })
 }
 
-/// As the generated definition lays it out, with bytes for each range no declared
-/// member covers; a member it would place elsewhere than the source makes it incompatible.
+/// As the generated definition lays it out; a part it would place elsewhere than the
+/// source makes it incompatible.
 fn generated_aggregate(
     dwarf: &Dwarf<Reader<'_>>,
     unit: &Types<'_>,
@@ -441,125 +448,44 @@ fn generated_aggregate(
     padding: Padding,
     depth: usize,
 ) -> Result<TypeLayout, AbiIssue> {
+    let aggregate = Aggregate {
+        offset,
+        union,
+        size: original.size,
+        alignment: original.alignment,
+    };
+    let parts = parts(dwarf, unit, aggregate, padding, depth - 1).ok_or(AbiIssue::UnknownLayout)?;
     let mut fields = Vec::new();
-    let mut source_end = 0;
-    let mut generated_end = 0;
+    let mut end = 0u64;
     let mut natural_alignment = 1;
-    for child in &unit.children(offset)? {
-        if child.tag() != gimli::DW_TAG_member {
-            continue;
-        }
-        let byte_offset = if union {
-            0
-        } else {
-            member_offset(child).ok_or(AbiIssue::UnknownLayout)?
+    for part in parts {
+        let (at, layout) = match part {
+            Part::Field { at, layout, .. } => (at, layout?),
+            Part::Gap { at, width } => (at, bytes(width)),
         };
-        let offset = type_offset(child)?;
-        let width = type_size(unit, offset, 8).ok_or(AbiIssue::UnknownLayout)?;
-        if byte_offset < source_end {
+        if layout.size == 0 {
             continue;
         }
-        let named = attribute(child, gimli::DW_AT_name)
-            .and_then(|value| attribute_string(dwarf, unit, value));
-        let declared = named.and_then(|name| {
-            if type_name(dwarf, unit, offset, 8)
-                .filter(plausible_type)
-                .is_none()
-            {
-                return None;
-            }
-            attribute(child, gimli::DW_AT_bit_size)
-                .is_none()
-                .then(|| declaration(dwarf, unit, offset, &name, 16))
-                .flatten()
-        });
-        let field = if declared.is_some() {
-            generated(dwarf, unit, offset, padding, depth - 1)?
-        } else if union {
-            continue;
-        } else {
-            bytes(width.min(original.size.saturating_sub(byte_offset)))
-        };
-        if field.size == 0 {
-            continue;
-        }
-        if !union
-            && byte_offset > source_end
-            && !padding.implied(source_end, byte_offset, field.alignment)
-        {
-            let gap = bytes(byte_offset - source_end);
-            fields.push(LayoutField {
-                bit_offset: generated_end * 8,
-                bit_size: None,
-                layout: gap,
-                defined: true,
-            });
-            generated_end = generated_end
-                .checked_add(byte_offset - source_end)
-                .ok_or(AbiIssue::UnknownLayout)?;
-        }
-        let alignment = field.alignment.ok_or(AbiIssue::UnknownLayout)?;
+        let alignment = layout.alignment.ok_or(AbiIssue::UnknownLayout)?;
         natural_alignment = natural_alignment.max(alignment);
-        let placed = if union {
-            0
-        } else {
-            rounded(generated_end, alignment)?
-        };
-        if placed != byte_offset {
+        if !union && rounded(end, alignment)? != at {
             return Err(AbiIssue::IncompatibleDefinition);
         }
-        let field_end = placed
-            .checked_add(field.size)
-            .ok_or(AbiIssue::UnknownLayout)?;
-        generated_end = generated_end.max(field_end);
-        source_end = if union {
-            0
-        } else {
-            byte_offset
-                .checked_add(field.size)
-                .ok_or(AbiIssue::UnknownLayout)?
-        };
-        let placed_bits = placed.checked_mul(8).ok_or(AbiIssue::UnknownLayout)?;
+        let after = at.checked_add(layout.size);
+        end = end.max(after.ok_or(AbiIssue::UnknownLayout)?);
         fields.push(LayoutField {
-            bit_offset: placed_bits,
+            bit_offset: at.checked_mul(8).ok_or(AbiIssue::UnknownLayout)?,
             bit_size: None,
-            layout: field,
+            layout,
             defined: true,
         });
-    }
-    if union && fields.is_empty() {
-        fields.push(LayoutField {
-            bit_offset: 0,
-            bit_size: None,
-            layout: bytes(original.size),
-            defined: true,
-        });
-        generated_end = original.size;
-    } else if !union
-        && original.size > source_end
-        && !padding.implied(source_end, original.size, original.alignment)
-    {
-        let gap = bytes(original.size - source_end);
-        let gap_bit_offset = generated_end
-            .checked_mul(8)
-            .ok_or(AbiIssue::UnknownLayout)?;
-        fields.push(LayoutField {
-            bit_offset: gap_bit_offset,
-            bit_size: None,
-            layout: gap,
-            defined: true,
-        });
-        generated_end = generated_end
-            .checked_add(original.size - source_end)
-            .ok_or(AbiIssue::UnknownLayout)?;
     }
     let alignment = original.alignment.ok_or(AbiIssue::UnknownLayout)?;
     if alignment < natural_alignment {
         return Err(AbiIssue::IncompatibleDefinition);
     }
-    let rounded = rounded(generated_end, alignment)?;
     Ok(TypeLayout {
-        size: rounded,
+        size: rounded(end, alignment)?,
         alignment: Some(alignment),
         kind: if union {
             LayoutKind::Union(fields)

@@ -20,7 +20,7 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
         let bits = precision.bits();
         let value = form.element(index, bits / 8)?;
         Some(if ins.op_kind(index) == OpKind::Register && bits < 64 {
-            Expr::bin(BinOp::And, value, Expr::constant(mask(bits.into())))
+            Expr::bin(BinOp::And, value, Expr::number(mask(bits.into())))
         } else {
             value
         })
@@ -99,7 +99,7 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
         }
         Cmpsd | Vcmpsd | Cmpss | Vcmpss => {
             let holds = compared(precision, ins.immediate8(), first()?, second()?)?;
-            let ones = Expr::constant(mask(precision.bits().into()));
+            let ones = Expr::number(mask(precision.bits().into()));
             (Expr::bin(BinOp::Mul, holds, ones), precision)
         }
         _ => {

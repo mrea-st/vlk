@@ -31,39 +31,28 @@ fn printed_terminal_guards_keep_error_payloads_and_short_circuit_reads() {
                 stmts: vec![
                     Stmt::store(
                         pointer.clone(),
-                        Expr::bin(BinOp::And, input.clone(), Expr::Const(1)),
+                        Expr::bin(BinOp::And, input.clone(), Expr::number(1)),
                         8,
                     ),
-                    Stmt {
-                        at: None,
-                        kind: StmtKind::Brif {
-                            cond: Cond::Eq,
-                            lhs: input.clone(),
-                            rhs: Expr::Const(0),
-                            target: 30,
-                        },
-                    },
+                    Stmt::brif(Cond::Eq, input.clone(), Expr::number(0), 30),
                 ],
             },
             Block {
                 start: 10,
-                stmts: vec![Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond: Cond::Eq,
-                        lhs: Expr::Load {
-                            addr: Box::new(pointer.clone()),
-                            width: 8,
-                            signed: false,
-                        },
-                        rhs: Expr::Const(0),
-                        target: 40,
+                stmts: vec![Stmt::brif(
+                    Cond::Eq,
+                    Expr::Load {
+                        addr: Box::new(pointer.clone()),
+                        width: 8,
+                        signed: false,
                     },
-                }],
+                    Expr::number(0),
+                    40,
+                )],
             },
             Block {
                 start: 20,
-                stmts: vec![Stmt::ret(Expr::Const(0))],
+                stmts: vec![Stmt::ret(Expr::number(0))],
             },
         ];
         for (start, error) in [(30, 19), (40, if different { 20 } else { 19 })] {
@@ -72,11 +61,11 @@ fn printed_terminal_guards_keep_error_payloads_and_short_circuit_reads() {
                 stmts: vec![
                     Stmt::store(pointer.clone(), input.clone(), 8),
                     Stmt::store(
-                        Expr::bin(BinOp::Add, pointer.clone(), Expr::Const(8)),
-                        Expr::Const(error),
+                        Expr::bin(BinOp::Add, pointer.clone(), Expr::number(8)),
+                        Expr::number(error),
                         8,
                     ),
-                    Stmt::ret(Expr::Const(error)),
+                    Stmt::ret(Expr::number(error)),
                 ],
             });
         }
@@ -117,7 +106,7 @@ fn printed_identical_exits_preserve_constants_and_store_order() {
                 index: variable,
                 width: 64,
             },
-            Expr::Const(value),
+            Expr::number(value),
         )
     };
     for memory in [false, true] {
@@ -151,6 +140,7 @@ fn printed_identical_exits_preserve_constants_and_store_order() {
             stmts: vec![Stmt {
                 at: None,
                 kind: StmtKind::Switch {
+                    width: 64,
                     index: input.clone(),
                     cases: vec![(0, 10), (1, 20), (2, 30)],
                     default: Some(40),
@@ -166,7 +156,7 @@ fn printed_identical_exits_preserve_constants_and_store_order() {
                     kind: StmtKind::Store {
                         addr: pointer.clone(),
                         width: 8,
-                        value: Expr::bin(BinOp::Add, load.clone(), Expr::Const(start)),
+                        value: Expr::bin(BinOp::Add, load.clone(), Expr::number(start)),
                     },
                 });
             }
@@ -179,7 +169,7 @@ fn printed_identical_exits_preserve_constants_and_store_order() {
                         kind: StmtKind::Store {
                             addr: pointer.clone(),
                             width: 8,
-                            value: Expr::bin(op, load.clone(), Expr::Const(constant)),
+                            value: Expr::bin(op, load.clone(), Expr::number(constant)),
                         },
                     });
                 }
@@ -192,7 +182,11 @@ fn printed_identical_exits_preserve_constants_and_store_order() {
             stmts: vec![Stmt::ret(Expr::bin(
                 BinOp::Add,
                 Expr::reg(variable, 64),
-                if memory { load.clone() } else { Expr::Const(0) },
+                if memory {
+                    load.clone()
+                } else {
+                    Expr::number(0)
+                },
             ))],
         });
         let candidate = printed_candidate(
@@ -273,6 +267,7 @@ fn shared_width_errors_preserve_cursor_and_truncation() {
         stmts: vec![Stmt {
             at: None,
             kind: StmtKind::Switch {
+                width: 64,
                 index: width,
                 cases: vec![(1, 10), (2, 20), (4, 30), (8, 40)],
                 default: Some(50),
@@ -284,29 +279,26 @@ fn shared_width_errors_preserve_cursor_and_truncation() {
         ir.blocks.push(Block {
             start,
             stmts: vec![
-                assign(variable, Expr::Const(19)),
-                assign(variable + 1, Expr::Const(bytes)),
+                assign(variable, Expr::number(19)),
+                assign(variable + 1, Expr::number(bytes)),
                 Stmt::branch(100),
             ],
         });
     }
     ir.blocks.push(Block {
         start: 100,
-        stmts: vec![Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: Cond::Cc,
-                lhs: length,
-                rhs: Expr::reg(variable + 1, 64),
-                target: 200,
-            },
-        }],
+        stmts: vec![Stmt::brif(
+            Cond::Cc,
+            length,
+            Expr::reg(variable + 1, 64),
+            200,
+        )],
     });
     ir.blocks.push(Block {
         start: 110,
         stmts: vec![
             Stmt::store(pointer.clone(), Expr::reg(variable + 1, 64), 8),
-            Stmt::ret(Expr::Const(0)),
+            Stmt::ret(Expr::number(0)),
         ],
     });
     ir.blocks.push(Block {
@@ -352,15 +344,12 @@ fn shared_prefix_preserves_branch_input() {
         ir.blocks.clear();
         ir.blocks.push(Block {
             start: 0,
-            stmts: vec![Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: Cond::Eq,
-                    lhs: Expr::reg(argument, 64),
-                    rhs: Expr::Const(0),
-                    target: 20,
-                },
-            }],
+            stmts: vec![Stmt::brif(
+                Cond::Eq,
+                Expr::reg(argument, 64),
+                Expr::number(0),
+                20,
+            )],
         });
         for (start, add) in [(10, 1), (20, 2)] {
             ir.blocks.push(Block {
@@ -371,12 +360,12 @@ fn shared_prefix_preserves_branch_input() {
                             index: destination,
                             width: 64,
                         },
-                        Expr::Const(19),
+                        Expr::number(19),
                     ),
                     Stmt::ret(Expr::bin(
                         BinOp::Add,
                         Expr::reg(destination, 64),
-                        Expr::Const(add),
+                        Expr::number(add),
                     )),
                 ],
             });
@@ -426,12 +415,13 @@ fn shared_decoder_errors_preserve_all_switch_exits_and_cursor() {
         CType::U64,
         Vec::new(),
     );
-    let assign = |index, value| Stmt::assign(RegRef { index, width: 64 }, Expr::Const(value));
+    let assign = |index, value| Stmt::assign(RegRef { index, width: 64 }, Expr::number(value));
     ir.blocks = vec![Block {
         start: 0,
         stmts: vec![Stmt {
             at: None,
             kind: StmtKind::Switch {
+                width: 64,
                 index: Expr::reg(arguments[1], 64),
                 cases: vec![(1, 10), (2, 20), (4, 30), (8, 40)],
                 default: Some(50),
@@ -442,21 +432,18 @@ fn shared_decoder_errors_preserve_all_switch_exits_and_cursor() {
     for (start, bytes) in [(10, 1), (20, 2), (30, 4), (40, 8)] {
         ir.blocks.push(Block {
             start,
-            stmts: vec![Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: Cond::Cc,
-                    lhs: Expr::reg(arguments[2], 64),
-                    rhs: Expr::Const(bytes),
-                    target: 100,
-                },
-            }],
+            stmts: vec![Stmt::brif(
+                Cond::Cc,
+                Expr::reg(arguments[2], 64),
+                Expr::number(bytes),
+                100,
+            )],
         });
         ir.blocks.push(Block {
             start: start + 1,
             stmts: vec![
-                Stmt::store(pointer.clone(), Expr::Const(bytes), 8),
-                Stmt::ret(Expr::Const(0)),
+                Stmt::store(pointer.clone(), Expr::number(bytes), 8),
+                Stmt::ret(Expr::number(0)),
             ],
         });
     }

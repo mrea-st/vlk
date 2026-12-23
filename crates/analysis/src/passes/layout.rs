@@ -61,7 +61,7 @@ pub fn normalize_layout(ir: &mut FunctionIr) {
             })
             | Some(
                 Stmt {
-                    kind: StmtKind::Trap,
+                    kind: StmtKind::Trap(_),
                     ..
                 }
                 | Stmt {
@@ -118,7 +118,7 @@ pub fn normalize_layout(ir: &mut FunctionIr) {
                     ..
                 }
                 | Stmt {
-                    kind: StmtKind::Trap,
+                    kind: StmtKind::Trap(_),
                     ..
                 }
                 | Stmt {
@@ -153,18 +153,12 @@ mod tests {
     fn a_block_moved_last_still_reaches_its_fall_through() {
         // 0: if (x0 == 0) goto 0x30; 0x10: return; 0x20: if (x1 == 0) goto 0x10;
         // (falls through to) 0x30: goto 0x20. Depth-first order puts 0x20 last.
-        let brif = |register, target| Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: Cond::Eq,
-                lhs: Expr::reg(register, 64),
-                rhs: Expr::Const(0),
-                target,
-            },
+        let brif = |register, target| {
+            Stmt::brif(Cond::Eq, Expr::reg(register, 64), Expr::number(0), target)
         };
         let mut ir = FunctionIr::single_block(Isa::AArch64, vec![brif(0, 0x30)]);
         for (start, stmts) in [
-            (0x10, vec![Stmt::ret(Expr::Const(0))]),
+            (0x10, vec![Stmt::ret(Expr::number(0))]),
             (0x20, vec![brif(1, 0x10)]),
             (0x30, vec![Stmt::branch(0x20)]),
         ] {
@@ -198,7 +192,7 @@ mod tests {
     fn a_switch_stays_its_block_s_last_statement() {
         // 0: goto 0x20; 0x10: switch to 0x30 or 0x40; 0x20: goto 0x10; 0x30, 0x40: return.
         // Depth-first order puts 0x20 before 0x10, so the switch's old next block moves.
-        let ret = || Stmt::ret(Expr::Const(0));
+        let ret = || Stmt::ret(Expr::number(0));
         let br = |target| Stmt::branch(target);
         let mut ir = FunctionIr::single_block(Isa::AArch64, vec![br(0x20)]);
         for (start, stmts) in [
@@ -207,6 +201,7 @@ mod tests {
                 vec![Stmt {
                     at: None,
                     kind: StmtKind::Switch {
+                        width: 64,
                         index: Expr::reg(0, 64),
                         cases: vec![(0, 0x30)],
                         default: Some(0x40),

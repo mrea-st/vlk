@@ -16,7 +16,7 @@ pub(super) fn definite_writes(blocks: &[Block], writes: &[Vec<Registers>]) -> Op
     for stmt in blocks.iter().flat_map(|block| &block.stmts) {
         if let StmtKind::Assign {
             dest,
-            value: Expr::Const(0 | 1),
+            value: Expr::Const(0 | 1, _),
             ..
         } = &stmt.kind
         {
@@ -70,19 +70,21 @@ pub(super) fn definite_writes(blocks: &[Block], writes: &[Vec<Registers>]) -> Op
             if let Some((register, value)) = assigned {
                 constants.insert(register, value);
             }
-            if let StmtKind::Brif { cond, lhs, rhs, .. } = &stmt.kind {
+            if let StmtKind::Brif {
+                cond,
+                width,
+                lhs,
+                rhs,
+                ..
+            } = &stmt.kind
+            {
                 let value = |expr| {
                     vlk_ir::ir::semantics::evaluate(expr, &|register| {
                         constants.get(&register).copied()
                     })
                 };
                 if let (Some(a), Some(b)) = (value(lhs), value(rhs)) {
-                    branch = Some(vlk_ir::ir::semantics::holds(
-                        *cond,
-                        a,
-                        b,
-                        vlk_ir::ir::semantics::operand_width(lhs, rhs),
-                    ));
+                    branch = Some(vlk_ir::ir::semantics::holds(*cond, a, b, u32::from(*width)));
                 }
             }
         }

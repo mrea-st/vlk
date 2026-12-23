@@ -8,11 +8,7 @@ fn r(index: u16) -> Expr {
 }
 
 fn plus(index: u16, offset: i64) -> Expr {
-    Expr::Bin {
-        op: BinOp::Add,
-        lhs: Box::new(r(index)),
-        rhs: Box::new(Expr::Const(offset as u64)),
-    }
+    Expr::unfolded(BinOp::Add, r(index), Expr::number(offset as u64))
 }
 
 fn load(addr: Expr) -> Expr {
@@ -72,11 +68,7 @@ fn a_register_saved_and_reloaded_comes_back() {
 
 #[test]
 fn a_stack_pointer_rounded_down_comes_back_through_the_register_that_kept_it() {
-    let rounded = Expr::Bin {
-        op: BinOp::And,
-        lhs: Box::new(plus(4, -8)),
-        rhs: Box::new(Expr::Const(!63)),
-    };
+    let rounded = Expr::unfolded(BinOp::And, plus(4, -8), Expr::number(!63));
     let stmts = |restored: Expr| {
         vec![
             assign(10, 64, r(4)),
@@ -102,20 +94,12 @@ fn a_register_a_function_returns_in_or_changes_on_one_path_does_not_come_back() 
         [(3, Return::Unfollowed)]
     );
     assert_eq!(
-        left(vec![assign(3, 64, Expr::Const(1)), ret()]),
+        left(vec![assign(3, 64, Expr::number(1)), ret()]),
         [(3, Return::Changed)]
     );
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
-        vec![Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: vlk_ir::ir::Cond::Eq,
-                lhs: r(7),
-                rhs: Expr::Const(0),
-                target: 2,
-            },
-        }],
+        vec![Stmt::brif(vlk_ir::ir::Cond::Eq, r(7), Expr::number(0), 2)],
     );
     ir.blocks.push(Block {
         start: 1,

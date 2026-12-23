@@ -8,7 +8,7 @@ fn assign(register: u16, value: u64) -> Stmt {
             index: register,
             width: 64,
         },
-        Expr::Const(value),
+        Expr::number(value),
     )
 }
 
@@ -27,6 +27,7 @@ fn a_switch_keeps_what_one_of_its_cases_reads_and_drops_what_none_does() {
             Stmt {
                 at: None,
                 kind: StmtKind::Switch {
+                    width: 64,
                     index: Expr::reg(0, 64),
                     cases: vec![(0, 0x10), (1, 0x20)],
                     default: Some(0x20),

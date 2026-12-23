@@ -24,8 +24,8 @@ impl Structurer<'_> {
 
     /// A bottom-tested loop from this block to the first later block that
     /// branches back to it conditionally; nothing outside may jump inside.
-    fn bottom_latch(&self, index: usize, to: usize) -> Option<(usize, Cond, Expr, Expr)> {
-        let mut latch: Option<(usize, Cond, Expr, Expr)> = None;
+    fn bottom_latch(&self, index: usize, to: usize) -> Option<(usize, Cond, u8, Expr, Expr)> {
+        let mut latch: Option<(usize, Cond, u8, Expr, Expr)> = None;
         for position in index + 1..to {
             let Some(block) = self.blocks.get(position) else {
                 return None;
@@ -35,6 +35,7 @@ impl Structurer<'_> {
                     kind:
                         StmtKind::Brif {
                             cond,
+                            width,
                             lhs,
                             rhs,
                             target,
@@ -42,7 +43,7 @@ impl Structurer<'_> {
                         },
                     ..
                 }) if self.block_index(*target) == Some(index) => {
-                    latch = Some((position, *cond, lhs.clone(), rhs.clone()));
+                    latch = Some((position, *cond, *width, lhs.clone(), rhs.clone()));
                     break;
                 }
                 _ => {}
@@ -57,7 +58,7 @@ impl Structurer<'_> {
                 return None;
             }
         }
-        let Some((position, cond, lhs, rhs)) = latch else {
+        let Some((position, cond, width, lhs, rhs)) = latch else {
             return None;
         };
         let region = index..=position;
@@ -72,7 +73,7 @@ impl Structurer<'_> {
                 return None;
             }
         }
-        Some((position, cond, lhs, rhs))
+        Some((position, cond, width, lhs, rhs))
     }
 
     fn back_edge_latch(&self, index: usize, to: usize) -> Option<usize> {
@@ -98,7 +99,7 @@ impl Structurer<'_> {
                     ..
                 }) | Some(
                     Stmt {
-                        kind: StmtKind::Trap,
+                        kind: StmtKind::Trap(_),
                         ..
                     } | Stmt {
                         kind: StmtKind::ExceptionReturn,
@@ -296,7 +297,7 @@ impl Structurer<'_> {
                         ..
                     }
                     | Stmt {
-                        kind: StmtKind::Trap,
+                        kind: StmtKind::Trap(_),
                         ..
                     }
                     | Stmt {
@@ -372,7 +373,7 @@ impl Structurer<'_> {
                 continue;
             }
 
-            if let Some((latch, cond, lhs, rhs)) = self.bottom_latch(index, to) {
+            if let Some((latch, cond, width, lhs, rhs)) = self.bottom_latch(index, to) {
                 let mut body = self.statement_nodes(&block.stmts);
                 body.extend(self.emit(index + 1, latch));
                 // The latch's own statements run at the end of each pass.
@@ -380,6 +381,7 @@ impl Structurer<'_> {
                 let exit = self.blocks.get(latch + 1).map(|next| next.start);
                 rewrite_loop_exits(&mut body, exit, Some(block.start));
                 out.push(Node::DoWhile {
+                    width,
                     cond,
                     lhs,
                     rhs,
@@ -422,12 +424,21 @@ impl Structurer<'_> {
                     index += 1;
                 }
                 StmtKind::Switch {
+                    width,
                     index: value,
                     cases,
                     default,
                     open,
+                    ..
                 } => {
-                    index = self.emit_switch(index..to, value, cases, *default, *open, &mut out);
+                    index = self.emit_switch(
+                        index..to,
+                        (*width, value),
+                        cases,
+                        *default,
+                        *open,
+                        &mut out,
+                    );
                 }
                 _ => {
                     out.extend(self.statement_nodes(&block.stmts));
@@ -449,6 +460,7 @@ impl Structurer<'_> {
                 kind:
                     StmtKind::Brif {
                         cond,
+                        width,
                         lhs,
                         rhs,
                         target,
@@ -470,6 +482,7 @@ impl Structurer<'_> {
                 let exit = self.blocks.get(index + 1).map(|block| block.start);
                 rewrite_loop_exits(&mut body, exit, Some(block.start));
                 out.push(Node::DoWhile {
+                    width: *width,
                     cond: *cond,
                     lhs: lhs.clone(),
                     rhs: rhs.clone(),
@@ -506,6 +519,7 @@ impl Structurer<'_> {
                         Some(block.start),
                     );
                     out.push(Node::While {
+                        width: *width,
                         prefix,
                         cond: cond.invert(),
                         lhs,
@@ -522,6 +536,7 @@ impl Structurer<'_> {
                     out.extend(self.statement_nodes(&block.stmts[..block.stmts.len() - 1]));
                     let then = self.emit(fallthrough, destination);
                     out.push(Node::If {
+                        width: *width,
                         cond: cond.invert(),
                         lhs: lhs.clone(),
                         rhs: rhs.clone(),
@@ -544,6 +559,7 @@ impl Structurer<'_> {
                     let then = self.block_without_terminator(fallthrough);
                     let els = self.emit(destination, join);
                     out.push(Node::If {
+                        width: *width,
                         cond,
                         lhs: lhs.clone(),
                         rhs: rhs.clone(),
@@ -566,6 +582,7 @@ impl Structurer<'_> {
                     let then = self.emit(destination, fallthrough_join);
                     let els = self.emit(fallthrough, destination);
                     out.push(Node::If {
+                        width: *width,
                         cond: *cond,
                         lhs: lhs.clone(),
                         rhs: rhs.clone(),
@@ -596,6 +613,7 @@ impl Structurer<'_> {
                     let then = self.emit(destination, to);
                     let els = self.emit(fallthrough, destination);
                     out.push(Node::If {
+                        width: *width,
                         cond: *cond,
                         lhs: lhs.clone(),
                         rhs: rhs.clone(),
@@ -613,6 +631,7 @@ impl Structurer<'_> {
             {
                 out.extend(self.statement_nodes(&block.stmts[..block.stmts.len() - 1]));
                 out.push(Node::If {
+                    width: *width,
                     cond: *cond,
                     lhs: lhs.clone(),
                     rhs: rhs.clone(),
@@ -631,7 +650,7 @@ impl Structurer<'_> {
     fn emit_switch(
         &mut self,
         range: std::ops::Range<usize>,
-        value: &Expr,
+        (width, value): (u8, &Expr),
         cases: &[(i64, u64)],
         default: Option<u64>,
         open: bool,
@@ -731,6 +750,7 @@ impl Structurer<'_> {
         };
         rendered.sort_by_key(|(values, _)| values.first().copied().unwrap_or(0));
         out.push(Node::Switch {
+            width,
             index: value.clone(),
             arms: rendered,
             default: default_body,
@@ -747,7 +767,7 @@ impl Structurer<'_> {
                     kind: StmtKind::Ret { .. },
                     ..
                 } | Stmt {
-                    kind: StmtKind::Trap,
+                    kind: StmtKind::Trap(_),
                     ..
                 } | Stmt {
                     kind: StmtKind::ExceptionReturn,

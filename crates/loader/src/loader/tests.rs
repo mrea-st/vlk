@@ -178,7 +178,7 @@ fn the_addresses_relocations_put_into_code_are_known() {
     };
     let (text, data) = (section(".text"), section(".rodata"));
     assert_eq!(
-        image.relocated_addresses,
+        image.relocated.addresses,
         [(text + 1, data + 6), (text + 8, data)].into()
     );
 }
@@ -224,5 +224,5 @@ fn an_address_held_as_a_distance_from_the_table_is_known() {
             .expect(name)
             .vaddr
     });
-    assert_eq!(image.relocated_addresses, [(text + 2, data + 6)].into());
+    assert_eq!(image.relocated.addresses, [(text + 2, data + 6)].into());
 }

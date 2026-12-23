@@ -228,7 +228,7 @@ fn reused_storage_is_unrelated_until_the_printer_splits_it() {
         ty: vlk::types::CType::U64,
     };
     for (name, register, params, width, first) in [
-        ("variable", variable, Vec::new(), 64, Expr::Const(7)),
+        ("variable", variable, Vec::new(), 64, Expr::number(7)),
         (
             "narrow first write",
             variable,
@@ -236,14 +236,14 @@ fn reused_storage_is_unrelated_until_the_printer_splits_it() {
             32,
             Expr::reg(0, 32),
         ),
-        ("formal register", 6, vec![input], 64, Expr::Const(7)),
+        ("formal register", 6, vec![input], 64, Expr::number(7)),
     ] {
         let mut ir = function(vec![block(
             0,
             vec![
                 assign(register, width, first),
                 store(7, register),
-                assign(register, 64, Expr::Const(9)),
+                assign(register, 64, Expr::number(9)),
                 ret(Expr::reg(register, 64)),
             ],
         )]);
@@ -263,42 +263,31 @@ fn phis_join_the_values_that_meet_in_one_variable() {
     let branches = function(vec![
         block(
             0,
-            vec![Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: Cond::Ne,
-                    lhs: Expr::reg(6, 64),
-                    rhs: Expr::Const(0),
-                    target: 0x20,
-                },
-            }],
+            vec![Stmt::brif(
+                Cond::Ne,
+                Expr::reg(6, 64),
+                Expr::number(0),
+                0x20,
+            )],
         ),
         block(
             0x10,
-            vec![assign(variable, 64, Expr::Const(7)), Stmt::branch(0x30)],
+            vec![assign(variable, 64, Expr::number(7)), Stmt::branch(0x30)],
         ),
-        block(0x20, vec![assign(variable, 64, Expr::Const(9))]),
+        block(0x20, vec![assign(variable, 64, Expr::number(9))]),
         block(0x30, vec![ret(Expr::reg(variable, 64))]),
     ]);
     let counter = function(vec![
-        block(0, vec![assign(variable, 64, Expr::Const(0))]),
+        block(0, vec![assign(variable, 64, Expr::number(0))]),
         block(
             0x10,
             vec![
                 assign(
                     variable,
                     64,
-                    Expr::bin(BinOp::Add, Expr::reg(variable, 64), Expr::Const(1)),
+                    Expr::bin(BinOp::Add, Expr::reg(variable, 64), Expr::number(1)),
                 ),
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond: Cond::Ne,
-                        lhs: Expr::reg(variable, 64),
-                        rhs: Expr::reg(6, 64),
-                        target: 0x10,
-                    },
-                },
+                Stmt::brif(Cond::Ne, Expr::reg(variable, 64), Expr::reg(6, 64), 0x10),
             ],
         ),
         block(0x20, vec![ret(Expr::reg(variable, 64))]),
@@ -329,11 +318,11 @@ fn implicit_call_operands_keep_their_register_binding() {
     let found = webs(&function(vec![block(
         0,
         vec![
-            assign(8, 64, Expr::Const(0x2000)),
+            assign(8, 64, Expr::number(0x2000)),
             call.clone(),
-            assign(8, 64, Expr::Const(0x3000)),
+            assign(8, 64, Expr::number(0x3000)),
             call,
-            ret(Expr::Const(0)),
+            ret(Expr::number(0)),
         ],
     )]));
     assert!(found.unrelated.is_empty());

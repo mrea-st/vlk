@@ -163,6 +163,7 @@ fn compare_exchange(nodes: &[Node], depth: usize, out: &mut Body, ctx: &Ctx<'_>)
                             rhs: expected,
                             then: replacement,
                             els,
+                            ..
                         },
                     ..
                 },
@@ -270,7 +271,7 @@ fn counted_loop(
     {
         let StmtKind::Assign {
             dest,
-            value: Expr::Const(_),
+            value: Expr::Const(..),
             ..
         } = &init.kind
         else {
@@ -435,20 +436,22 @@ pub(super) fn via_comment(stmt: &Stmt, ctx: &Ctx<'_>) -> String {
 pub(super) fn render_node(node: &Node, depth: usize, out: &mut Body, ctx: &Ctx<'_>) {
     if let Node::If {
         cond,
+        width,
         lhs,
         rhs,
         then,
         els,
         at,
+        ..
     } = node
         && els.is_empty()
         && let [Node::Stmt(init), looped @ Node::DoWhile { .. }] = then.as_slice()
     {
-        let guard = Some((*cond, lhs, rhs));
+        let guard = Some((*cond, *width, lhs, rhs));
         if let Some(text) = loops::guarded_for_loop(init, looped, guard, &[], depth + 1, ctx) {
             out.line(
                 depth,
-                format!("if ({}) {{", condition(*cond, lhs, rhs, ctx)),
+                format!("if ({}) {{", condition(*cond, *width, lhs, rhs, ctx)),
                 *at,
             );
             out.append(text);
@@ -484,15 +487,17 @@ pub(super) fn render_node(node: &Node, depth: usize, out: &mut Body, ctx: &Ctx<'
         }
         Node::If {
             cond,
+            width,
             lhs,
             rhs,
             then,
             els,
             at,
+            ..
         } => {
             out.line(
                 depth,
-                format!("if ({}) {{", condition(*cond, lhs, rhs, ctx)),
+                format!("if ({}) {{", condition(*cond, *width, lhs, rhs, ctx)),
                 *at,
             );
             render_nodes(then, depth + 1, out, ctx);
@@ -501,17 +506,22 @@ pub(super) fn render_node(node: &Node, depth: usize, out: &mut Body, ctx: &Ctx<'
             while let [
                 Node::If {
                     cond,
+                    width,
                     lhs,
                     rhs,
                     then,
                     els: rest,
                     at,
+                    ..
                 },
             ] = els.as_slice()
             {
                 out.line(
                     depth,
-                    format!("}} else if ({}) {{", condition(*cond, lhs, rhs, ctx)),
+                    format!(
+                        "}} else if ({}) {{",
+                        condition(*cond, *width, lhs, rhs, ctx)
+                    ),
                     *at,
                 );
                 render_nodes(then, depth + 1, out, ctx);
@@ -526,6 +536,7 @@ pub(super) fn render_node(node: &Node, depth: usize, out: &mut Body, ctx: &Ctx<'
         // A switch whose cases only leave it runs its default when the value
         // is none of them.
         Node::Switch {
+            width,
             index,
             arms,
             default: Some(default),
@@ -547,8 +558,9 @@ pub(super) fn render_node(node: &Node, depth: usize, out: &mut Body, ctx: &Ctx<'
                 .map(|value| {
                     condition(
                         vlk_ir::ir::Cond::Ne,
+                        *width,
                         index,
-                        &Expr::Const(*value as u64),
+                        &Expr::number(*value as u64),
                         ctx,
                     )
                 })
@@ -558,12 +570,13 @@ pub(super) fn render_node(node: &Node, depth: usize, out: &mut Body, ctx: &Ctx<'
             out.line(depth, "}", None);
         }
         Node::Switch {
+            width,
             index,
             arms,
             default,
             at,
         } => {
-            let printed = expr::switch_index(index, ctx);
+            let printed = expr::switch_index(index, *width, ctx);
             out.line(depth, format!("switch ({}) {{", printed.text), *at);
             for (values, body) in arms {
                 for label in case_labels(values, printed.ty) {
@@ -581,7 +594,7 @@ pub(super) fn render_node(node: &Node, depth: usize, out: &mut Body, ctx: &Ctx<'
                     rhs,
                     ..
                 } => match **rhs {
-                    Expr::Const(mask) => {
+                    Expr::Const(mask, _) => {
                         let values: rustc_hash::FxHashSet<i64> = arms
                             .iter()
                             .flat_map(|(values, _)| values)
@@ -628,13 +641,15 @@ pub(super) fn render_node(node: &Node, depth: usize, out: &mut Body, ctx: &Ctx<'
         Node::While {
             prefix,
             cond,
+            width,
             lhs,
             rhs,
             body,
             at,
+            ..
         } => {
             if prefix.is_empty() {
-                let test = condition(*cond, lhs, rhs, ctx);
+                let test = condition(*cond, *width, lhs, rhs, ctx);
                 out.line(depth, format!("while ({test}) {{"), *at);
                 render_nodes(body, depth + 1, out, ctx);
             } else {
@@ -642,7 +657,10 @@ pub(super) fn render_node(node: &Node, depth: usize, out: &mut Body, ctx: &Ctx<'
                 render_nodes(prefix, depth + 1, out, ctx);
                 out.line(
                     depth + 1,
-                    format!("if ({}) break;", condition(cond.invert(), lhs, rhs, ctx)),
+                    format!(
+                        "if ({}) break;",
+                        condition(cond.invert(), *width, lhs, rhs, ctx)
+                    ),
                     *at,
                 );
                 render_nodes(body, depth + 1, out, ctx);
@@ -651,16 +669,18 @@ pub(super) fn render_node(node: &Node, depth: usize, out: &mut Body, ctx: &Ctx<'
         }
         Node::DoWhile {
             cond,
+            width,
             lhs,
             rhs,
             body,
             at,
+            ..
         } => {
             out.line(depth, "do {", None);
             render_nodes(body, depth + 1, out, ctx);
             out.line(
                 depth,
-                format!("}} while ({});", condition(*cond, lhs, rhs, ctx)),
+                format!("}} while ({});", condition(*cond, *width, lhs, rhs, ctx)),
                 *at,
             );
         }

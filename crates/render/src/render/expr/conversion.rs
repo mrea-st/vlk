@@ -49,7 +49,7 @@ fn bounds(expr: &Expr, precision: Precision, ctx: &Ctx<'_>) -> Option<(u64, u64)
         }
     };
     match expr {
-        Expr::Const(bits) => {
+        Expr::Const(bits, _) => {
             let bits = bits & mask(u32::from(precision.bits()));
             (!number(bits, precision).is_nan()).then_some((bits, bits))
         }

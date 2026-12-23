@@ -342,7 +342,7 @@ impl State {
     pub fn value(&self, expr: &Expr) -> Value {
         match expr {
             Expr::Reg { index, width } => self.narrowed(self.register(*index), *width),
-            Expr::Const(value) => Value::of_number(*value),
+            Expr::Const(value, _) => Value::of_number(*value),
             Expr::Load {
                 addr,
                 width,
@@ -372,9 +372,15 @@ impl State {
                 }
             }
             Expr::Select { then, els, .. } => self.value(then).or(self.value(els)),
-            Expr::Bin { op, lhs, rhs } => {
+            Expr::Bin {
+                op,
+                width,
+                lhs,
+                rhs,
+                ..
+            } => {
                 let (left, right) = (self.value(lhs), self.value(rhs));
-                self.binary(*op, left, right, semantics::operand_width(lhs, rhs))
+                self.binary(*op, left, right, u32::from(*width))
                     .unwrap_or(Value::unknown(left.may_point() || right.may_point()))
             }
             Expr::Apply { op, args } => {
@@ -469,12 +475,13 @@ impl State {
                     })
                     .collect();
                 let mut moved = false;
+                let read = self.stored && stmt.plain_machine_memory().is_some();
                 for_each_write(stmt, |register| {
                     moved |= register == self.rules.sp;
-                    self.set(register, Value::unknown(self.escaped));
+                    self.set(register, Value::unknown(self.escaped || read));
                 });
                 if moved {
-                    self.move_stack_pointer(at, Value::Outside, &Expr::Const(0));
+                    self.move_stack_pointer(at, Value::Outside, &Expr::number(0));
                 }
                 for (register, value) in kept {
                     self.set(register, value);
@@ -556,9 +563,12 @@ impl State {
     /// `stmt`, a call or a machine instruction, runs.
     fn leave(&mut self, stmt: &Stmt) {
         // A callee reads the registers its convention names besides the arguments.
+        // An address that is only read or written through stays here.
+        let through = usize::from(stmt.plain_machine_memory().is_some());
         let handed = stmt
             .operands()
             .into_iter()
+            .skip(through)
             .any(|operand| self.value(operand).may_point())
             || stmt
                 .unnamed_call_reads()
@@ -583,6 +593,17 @@ impl State {
         if self.escaped {
             self.stored = true;
             self.slots.clear();
+            return;
+        }
+        if let Some((addr, accessed)) = stmt.plain_machine_memory()
+            && accessed.writes
+        {
+            let addr = self.value(addr);
+            let reaches = addr == Value::MayPoint;
+            self.slots.retain(|slot, held| match addr.in_frame() {
+                Some(at) => slot.apart(held.bytes, at, accessed.bytes),
+                None => !reaches && slot.below_entry(held.bytes),
+            });
             return;
         }
         let StmtKind::Call(_) = &stmt.kind else {

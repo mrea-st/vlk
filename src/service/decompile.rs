@@ -78,7 +78,7 @@ impl Binary {
         let mut symbols = std::borrow::Cow::Borrowed(
             annotations.map_or(&self.symbols, |(_, prepared)| &prepared.symbols),
         );
-        let callee_results = crate::analysis::results::callee_results(&self.program, &ir);
+        let callee_results = crate::analysis::results::multiple_results(&self.program, &ir);
         for (target, count) in callee_results {
             ir.to_mut().callee_mut(target).results = Some(count);
         }

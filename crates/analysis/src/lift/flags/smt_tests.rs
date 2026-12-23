@@ -5,11 +5,11 @@ fn decided(test: Test) -> Option<String> {
     match test {
         Test::Always => Some("true".to_owned()),
         Test::Never => Some("false".to_owned()),
-        Test::Compare(cond, lhs, rhs) => Some(smt::condition(
+        Test::Compare(cond, width, lhs, rhs) => Some(smt::condition(
             cond,
             &smt::term(&lhs),
             &smt::term(&rhs),
-            operand_width(&lhs, &rhs),
+            u32::from(width),
         )),
         Test::Unknown => None,
     }
@@ -280,7 +280,7 @@ fn carry_borrow_and_conditional_flags_are_equivalent() {
         proofs.predicate(
             format!("carry out/{bits}"),
             &carried,
-            &smt::term(&carry_out(&a, &b, bit.clone(), u32::from(bits))),
+            &smt::term(&carry_out(&a, &b, bit.clone(), bits)),
         );
         let borrowed = format!(
             "(ite (bvult {aw} (bvadd {bw} {cw})) {} {})",
@@ -290,7 +290,7 @@ fn carry_borrow_and_conditional_flags_are_equivalent() {
         proofs.predicate(
             format!("borrow out/{bits}"),
             &borrowed,
-            &smt::term(&borrow_out(&a, &b, bit)),
+            &smt::term(&borrow_out(&a, &b, bit, bits)),
         );
     }
     for otherwise in 0..16 {
@@ -305,6 +305,7 @@ fn carry_borrow_and_conditional_flags_are_equivalent() {
             let mut flags = own.clone();
             flags.chosen = Some(Choice {
                 cond: chosen,
+                width: 32,
                 lhs: Expr::reg(2, 32),
                 rhs: Expr::reg(3, 32),
                 otherwise: Box::new(Flags::fixed(otherwise)),
@@ -646,7 +647,7 @@ fn flags_an_instruction_leaves_undefined_are_unknown() {
         "a kept flag is decided as it was"
     );
     // What it left undefined stays so under an instruction that keeps it.
-    let after = Flags::carry(Expr::constant(1)).keeping(ALL & !CARRY, Some(&tested));
+    let after = Flags::carry(Expr::number(1)).keeping(ALL & !CARRY, Some(&tested));
     for flags in [&tested, &after, &after.settled(isa)] {
         for cond in [Cond::Mi, Cond::Vs, Cond::Lt, Cond::Gt] {
             assert_eq!(

@@ -1,3 +1,4 @@
+use super::unit::Definition;
 use rustc_hash::FxHashSet;
 use std::collections::BTreeMap;
 
@@ -189,8 +190,8 @@ impl Tables {
         tables
     }
 
-    pub(super) fn declarations(&self, body: &str) -> String {
-        let mut out = String::new();
+    pub(super) fn declarations(&self, body: &str) -> Vec<Definition> {
+        let mut out = Vec::new();
         let word = self.word;
         let entry = super::type_of(word, false);
         for (key, (table, object)) in &self.views {
@@ -223,15 +224,33 @@ impl Tables {
             } else {
                 format!("uint64_t (*{method})()")
             };
-            out.push_str(&format!("struct {table} {{ {padding}{member}; }};\n"));
+            let result = self.signatures.get(key).map(|signature| &signature.ret);
+            out.push(
+                Definition::record(
+                    &format!("struct {table}"),
+                    format!("struct {table} {{ {padding}{member}; }};"),
+                    [],
+                )
+                .taking(
+                    self.signatures
+                        .get(key)
+                        .into_iter()
+                        .flat_map(|signature| signature.params.iter().map(|(_, ty)| ty))
+                        .chain(result),
+                ),
+            );
             if body.contains(&format!("struct {object} *")) {
                 let mut fields = format!("struct {table} *vtable;");
                 let mut end = i64::from(word);
+                let mut held = Vec::new();
                 if let Some(bases) = self.bases.get(object) {
                     for (index, (field, tag, offset)) in bases.iter().enumerate() {
-                        out.push_str(&format!(
-                            "struct {tag} {{ unsigned char bytes[{word}]; }};\n"
+                        out.push(Definition::record(
+                            &format!("struct {tag}"),
+                            format!("struct {tag} {{ unsigned char bytes[{word}]; }};"),
+                            [],
                         ));
+                        held.push(format!("struct {tag}"));
                         if *offset == 0 && index == 0 {
                             fields = format!(
                                 "union {{ struct {table} *vtable; struct {tag} {field}; }};"
@@ -248,7 +267,11 @@ impl Tables {
                         }
                     }
                 }
-                out.push_str(&format!("struct {object} {{ {fields} }};\n"));
+                out.push(Definition::record(
+                    &format!("struct {object}"),
+                    format!("struct {object} {{ {fields} }};"),
+                    held,
+                ));
             }
         }
         out
@@ -296,7 +319,8 @@ impl Tables {
                 op: BinOp::Add,
                 lhs,
                 rhs,
-            } if **rhs == Expr::Const(offset) => lhs.as_ref(),
+                ..
+            } if **rhs == Expr::number(offset) => lhs.as_ref(),
             base if offset == 0 => base,
             _ => return None,
         };

@@ -122,15 +122,15 @@ fn call_outputs_are_as_wide_as_the_registers_of_the_instruction_set() {
 
 #[test]
 fn constant_folding_wraps_like_the_hardware() {
-    let fold = |op, a: u64, b: u64| Expr::bin(op, Expr::Const(a), Expr::Const(b));
+    let fold = |op, a: u64, b: u64| Expr::bin(op, Expr::number(a), Expr::number(b));
     let min = i64::MIN as u64;
-    assert_eq!(fold(BinOp::DivS, min, u64::MAX), Expr::Const(min));
-    assert_eq!(fold(BinOp::ModS, min, u64::MAX), Expr::Const(0));
-    assert_eq!(fold(BinOp::Sar, min, 64), Expr::Const(min));
-    assert_eq!(fold(BinOp::MulHighS, u64::MAX, 1), Expr::Const(u64::MAX));
+    assert_eq!(fold(BinOp::DivS, min, u64::MAX), Expr::number(min));
+    assert_eq!(fold(BinOp::ModS, min, u64::MAX), Expr::number(0));
+    assert_eq!(fold(BinOp::Sar, min, 64), Expr::number(min));
+    assert_eq!(fold(BinOp::MulHighS, u64::MAX, 1), Expr::number(u64::MAX));
     assert_eq!(
         fold(BinOp::MulHigh, u64::MAX, u64::MAX),
-        Expr::Const(u64::MAX - 1)
+        Expr::number(u64::MAX - 1)
     );
 }
 
@@ -148,16 +148,16 @@ fn a_value_combined_with_itself_is_the_value() {
 fn a_product_with_zero_is_zero_unless_the_other_factor_may_fault() {
     let reg = Expr::reg(1, 32);
     assert_eq!(
-        Expr::bin(BinOp::Mul, Expr::Const(0), reg.clone()),
-        Expr::Const(0)
+        Expr::bin(BinOp::Mul, Expr::number(0), reg.clone()),
+        Expr::number(0)
     );
     assert_eq!(
-        Expr::bin(BinOp::Mul, reg.clone(), Expr::Const(0)),
-        Expr::Const(0)
+        Expr::bin(BinOp::Mul, reg.clone(), Expr::number(0)),
+        Expr::number(0)
     );
     let divided = Expr::bin(BinOp::DivU, reg.clone(), Expr::reg(2, 32));
     assert!(matches!(
-        Expr::bin(BinOp::Mul, divided, Expr::Const(0)),
+        Expr::bin(BinOp::Mul, divided, Expr::number(0)),
         Expr::Bin { .. }
     ));
     let loaded = Expr::Load {
@@ -166,7 +166,7 @@ fn a_product_with_zero_is_zero_unless_the_other_factor_may_fault() {
         signed: false,
     };
     assert!(matches!(
-        Expr::bin(BinOp::Mul, Expr::Const(0), loaded),
+        Expr::bin(BinOp::Mul, Expr::number(0), loaded),
         Expr::Bin { .. }
     ));
 }

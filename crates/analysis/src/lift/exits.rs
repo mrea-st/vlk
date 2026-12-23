@@ -135,7 +135,7 @@ pub(super) fn resolve_exits(
                     kind: StmtKind::Switch { .. },
                     ..
                 } | Stmt {
-                    kind: StmtKind::Trap,
+                    kind: StmtKind::Trap(_),
                     ..
                 } | Stmt {
                     kind: StmtKind::ExceptionReturn,

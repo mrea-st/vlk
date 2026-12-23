@@ -520,37 +520,32 @@ fn finite_compiler_comparisons_have_symbolic_memory_proofs() {
                     let mut before = binary.analysis(addr, None).unwrap().ir.clone();
                     let a = Expr::reg(before.params[0].index, 64);
                     let b = Expr::reg(before.params[1].index, 64);
-                    let mut value = Expr::Const(0);
+                    let mut value = Expr::number(0);
                     for offset in (0..3).rev() {
-                        let x = byte(Expr::bin(BinOp::Add, a.clone(), Expr::Const(offset)));
-                        let y = byte(Expr::bin(BinOp::Add, b.clone(), Expr::Const(offset)));
+                        let x = byte(Expr::bin(BinOp::Add, a.clone(), Expr::number(offset)));
+                        let y = byte(Expr::bin(BinOp::Add, b.clone(), Expr::number(offset)));
                         if terminated {
-                            value = Expr::Select {
-                                cond: Cond::Eq,
-                                lhs: Box::new(x.clone()),
-                                rhs: Box::new(Expr::Const(0)),
-                                then: Box::new(Expr::Const(0)),
-                                els: Box::new(value),
-                            };
+                            value = Expr::choice(
+                                Cond::Eq,
+                                x.clone(),
+                                Expr::number(0),
+                                Expr::number(0),
+                                value,
+                            );
                         }
-                        let different = Expr::Select {
-                            cond: Cond::Cc,
-                            lhs: Box::new(x.clone()),
-                            rhs: Box::new(y.clone()),
-                            then: Box::new(Expr::Const(u64::MAX)),
-                            els: Box::new(Expr::Const(1)),
-                        };
-                        value = Expr::Select {
-                            cond: Cond::Eq,
-                            lhs: Box::new(x),
-                            rhs: Box::new(y),
-                            then: Box::new(value),
-                            els: Box::new(different),
-                        };
+                        let different = Expr::choice(
+                            Cond::Cc,
+                            x.clone(),
+                            y.clone(),
+                            Expr::number(u64::MAX),
+                            Expr::number(1),
+                        );
+                        value = Expr::choice(Cond::Eq, x, y, value, different);
                     }
                     for stmt in before.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
                         if let StmtKind::Ret { value, .. } = &mut stmt.kind {
-                            *value = Expr::bin(BinOp::And, value.clone(), Expr::Const(0xffff_ffff));
+                            *value =
+                                Expr::bin(BinOp::And, value.clone(), Expr::number(0xffff_ffff));
                         }
                     }
                     let after = FunctionIr::single_block(
@@ -558,7 +553,7 @@ fn finite_compiler_comparisons_have_symbolic_memory_proofs() {
                         vec![Stmt::ret(Expr::bin(
                             BinOp::And,
                             value,
-                            Expr::Const(0xffff_ffff),
+                            Expr::number(0xffff_ffff),
                         ))],
                     );
                     proofs.function(

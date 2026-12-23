@@ -8,16 +8,16 @@ pub(super) const WORD: u64 = 0xffff_ffff;
 
 pub(super) fn low(value: Expr) -> Expr {
     match value {
-        Expr::Const(value) => Expr::constant(value & WORD),
-        value => Expr::bin(BinOp::And, value, Expr::constant(WORD)),
+        Expr::Const(value, _) => Expr::number(value & WORD),
+        value => Expr::bin(BinOp::And, value, Expr::number(WORD)),
     }
 }
 
 /// The low `bytes` of `value`, sign-extended.
 pub(super) fn sign_extend(value: Expr, bytes: u8) -> Expr {
-    if let Expr::Const(value) = value {
+    if let Expr::Const(value, _) = value {
         let past = 64 - 8 * u32::from(bytes);
-        return Expr::constant(((value << past) as i64 >> past) as u64);
+        return Expr::number(((value << past) as i64 >> past) as u64);
     }
     Expr::SignExtend {
         value: Box::new(value),
@@ -29,8 +29,8 @@ pub(super) fn sign_extend(value: Expr, bytes: u8) -> Expr {
 pub(super) fn offset_by(value: Expr, offset: i64) -> Expr {
     match offset {
         0 => value,
-        _ if offset < 0 => Expr::bin(BinOp::Sub, value, Expr::constant(offset.unsigned_abs())),
-        _ => Expr::bin(BinOp::Add, value, Expr::constant(offset as u64)),
+        _ if offset < 0 => Expr::bin(BinOp::Sub, value, Expr::number(offset.unsigned_abs())),
+        _ => Expr::bin(BinOp::Add, value, Expr::number(offset as u64)),
     }
 }
 

@@ -8,10 +8,10 @@ use crate::render::int::{ALL, Int, Printed};
 use crate::render::lines::Body;
 use crate::render::stmt::Assignment;
 use vlk_analysis::analysis::layouts::Leaf;
-use vlk_ir::ir::{Call, CallOutput, Expr, Stmt, StmtKind};
+use vlk_ir::ir::{Call, CallOutput, Expr, Operation, Stmt, StmtKind};
 use vlk_types::types::{
-    AbiLocation, AbiPiece, CType, Convention, DeclaredSignature, Passing, RegisterClass, ValueAbi,
-    type_of,
+    AbiLocation, AbiPiece, CType, Convention, DeclaredSignature, Passing, Precision, RegisterClass,
+    ValueAbi, type_of,
 };
 
 pub(super) fn signature<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<&'a DeclaredSignature> {
@@ -126,7 +126,7 @@ fn word_bytes(pieces: &[AbiPiece], convention: Convention, big_endian: bool) -> 
     if pieces.iter().any(|piece| {
         piece.bytes > 4
             || big_endian
-                && convention != Convention::Aapcs32
+                && !convention.splits_wide_arguments()
                 && piece.class != Some(RegisterClass::Simd)
     }) {
         8
@@ -173,7 +173,7 @@ fn aggregate(
                     return false;
                 };
                 let shift = if ctx.ir.big_endian {
-                    (word - offset - leaf.width) * 8
+                    (word - piece.start(word, true) - offset - leaf.width) * 8
                 } else {
                     offset * 8
                 };
@@ -203,9 +203,24 @@ fn aggregate(
             return format!("({ty}){{ {} }}", members.join(", "));
         }
     }
-    let words: Vec<_> = words
+    let words: Vec<_> = pieces
         .iter()
-        .map(|value| crate::render::expr::print_value_at(value, ctx, word as u32 * 8, false).text)
+        .zip(words.iter().copied())
+        .map(|(piece, value)| {
+            let single = (piece.bytes == 4 && in_float_register(std::slice::from_ref(piece)))
+                .then_some(Precision::Single)
+                .filter(|single| single.held(ctx.isa, ctx.ir.float_abi) != *single)
+                .map(|to| {
+                    let from = Precision::Double;
+                    Expr::apply(Operation::FloatConvert { from, to }, vec![value.clone()])
+                });
+            let value = single.as_ref().unwrap_or(value);
+            let text = crate::render::expr::print_value_at(value, ctx, word as u32 * 8, false).text;
+            match piece.start(word, ctx.ir.big_endian) * 8 {
+                0 => text,
+                shift => format!("({})({text}) << {shift}", type_of(word as u8, false)),
+            }
+        })
         .collect();
     format!(
         "((union {{ {} words[{}]; {}; }}){{ .words = {{ {} }} }}).value",
@@ -401,17 +416,16 @@ pub(super) fn returned(
             if holder != output.register {
                 continue;
             }
-            // A float is in the low bits of its register whatever the order.
-            let unused = (word - piece.bytes) * 8;
-            parts.push(
-                if ctx.ir.big_endian && unused != 0 && piece.class == Some(RegisterClass::Simd) {
-                    format!("{name}.words[{index}] >> {unused}")
-                } else if high {
-                    format!("(uint64_t){name}.words[{index}] << 32")
-                } else {
-                    format!("{name}.words[{index}]")
-                },
-            );
+            // A float is in the low bits of its register whatever the order, and so is a
+            // structure of less than a word under some conventions.
+            let unused = piece.start(word, ctx.ir.big_endian) * 8;
+            parts.push(if unused != 0 {
+                format!("{name}.words[{index}] >> {unused}")
+            } else if high {
+                format!("(uint64_t){name}.words[{index}] << 32")
+            } else {
+                format!("{name}.words[{index}]")
+            });
         }
         if parts.is_empty() {
             return None;

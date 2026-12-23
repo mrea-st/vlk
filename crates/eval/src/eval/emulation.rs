@@ -901,7 +901,7 @@ impl Runner<'_> {
             for statement in &block.stmts {
                 if let StmtKind::Assign {
                     dest,
-                    value: Expr::Const(address),
+                    value: Expr::Const(address, _),
                     ..
                 } = &statement.kind
                     && dest.index == vlk_analysis::lift::execution::ADDRESS
@@ -1063,12 +1063,13 @@ impl Runner<'_> {
             }
             StmtKind::Brif {
                 cond,
+                width,
                 lhs,
                 rhs,
                 target,
                 ..
             } => {
-                let bits = super::operand_width(lhs, rhs);
+                let bits = u32::from(*width);
                 if super::holds(*cond, self.eval(lhs)?, self.eval(rhs)?, bits) {
                     return Ok(Some(*target));
                 }
@@ -1078,18 +1079,14 @@ impl Runner<'_> {
                 return Ok(Some(self.eval(target)?));
             }
             StmtKind::Switch {
+                width,
                 index,
                 cases,
                 default,
                 ..
             } => {
-                let value = self.eval(index)? as i64;
-                match cases
-                    .iter()
-                    .find(|(case, _)| *case == value)
-                    .map(|(_, target)| *target)
-                    .or(*default)
-                {
+                let value = self.eval(index)?;
+                match vlk_ir::ir::semantics::case_taken(value, *width, cases, *default) {
                     Some(target) => return Ok(Some(target)),
                     None => return Err(Stop::Error("switch has no matching case".to_owned())),
                 }
@@ -1117,7 +1114,7 @@ impl Runner<'_> {
                     "an exception return, which a process cannot run".to_owned(),
                 ));
             }
-            StmtKind::Trap => {
+            StmtKind::Trap(_) => {
                 if self.windows.is_some()
                     && self
                         .x86_instruction()
@@ -1185,6 +1182,32 @@ impl Runner<'_> {
                 ..
             } => {
                 self.atomic(*op, *width, inputs, outputs)?;
+            }
+            StmtKind::Machine {
+                instruction:
+                    instruction @ (vlk_ir::ir::MachineInstruction::LoadLanes { lanes, bits }
+                    | vlk_ir::ir::MachineInstruction::StoreLanes { lanes, bits }),
+                inputs,
+                outputs,
+            } => {
+                let mut args = Vec::with_capacity(inputs.len());
+                for input in inputs {
+                    args.push(self.eval(input)?);
+                }
+                // The convention matters to parameters only.
+                let mut domain = self.domain(Convention::SysV, CallKind::Invoke);
+                let shape = (*lanes, *bits);
+                if matches!(
+                    instruction,
+                    vlk_ir::ir::MachineInstruction::StoreLanes { .. }
+                ) {
+                    super::lanes::store(&mut domain, shape, &args)?;
+                } else {
+                    let loaded = super::lanes::load(&mut domain, shape, &args)?;
+                    for (&dest, value) in outputs.iter().zip(loaded) {
+                        self.assign_fact(dest, Fact::constant(value));
+                    }
+                }
             }
             StmtKind::Machine {
                 instruction:
@@ -1364,7 +1387,7 @@ impl Runner<'_> {
                     return Err(Stop::Error("call target is unknown".to_owned()));
                 };
                 if let Expr::Load { addr, .. } = through
-                    && let Expr::Const(slot) = addr.as_ref()
+                    && let Expr::Const(slot, _) = addr.as_ref()
                     && self.program.image().imports.contains_key(slot)
                 {
                     *slot

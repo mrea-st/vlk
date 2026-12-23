@@ -104,19 +104,21 @@ fn step(value: &Expr, register: u16, width: u8) -> Option<u64> {
         }
     };
     match value {
-        Expr::Bin { op, lhs, rhs } => match (op, lhs.as_ref(), rhs.as_ref()) {
-            (BinOp::Add, Expr::Reg { index, width: read }, Expr::Const(constant))
-            | (BinOp::Add, Expr::Const(constant), Expr::Reg { index, width: read })
+        Expr::Bin { op, lhs, rhs, .. } => match (op, lhs.as_ref(), rhs.as_ref()) {
+            (BinOp::Add, Expr::Reg { index, width: read }, Expr::Const(constant, _))
+            | (BinOp::Add, Expr::Const(constant, _), Expr::Reg { index, width: read })
                 if *index == register && *read >= width =>
             {
                 Some(mask(*constant))
             }
-            (BinOp::Sub, Expr::Reg { index, width: read }, Expr::Const(constant))
+            (BinOp::Sub, Expr::Reg { index, width: read }, Expr::Const(constant, _))
                 if *index == register && *read >= width =>
             {
                 Some(mask(constant.wrapping_neg()))
             }
-            (BinOp::And, inner, Expr::Const(low)) if width < 64 && *low == (1u64 << width) - 1 => {
+            (BinOp::And, inner, Expr::Const(low, _))
+                if width < 64 && *low == (1u64 << width) - 1 =>
+            {
                 step(inner, register, width)
             }
             _ => None,
@@ -278,33 +280,25 @@ fn scaled(register: u16, factor: u64) -> Expr {
     if factor == 1 {
         read
     } else {
-        Expr::Bin {
-            op: BinOp::Mul,
-            lhs: Box::new(read),
-            rhs: Box::new(Expr::Const(factor)),
-        }
+        Expr::bin(BinOp::Mul, read, Expr::number(factor))
     }
 }
 
 fn sum(terms: Vec<Expr>) -> Expr {
     terms
         .into_iter()
-        .reduce(|sum, term| Expr::Bin {
-            op: BinOp::Add,
-            lhs: Box::new(sum),
-            rhs: Box::new(term),
-        })
-        .unwrap_or(Expr::Const(0))
+        .reduce(|sum, term| Expr::bin(BinOp::Add, sum, term))
+        .unwrap_or(Expr::number(0))
 }
 
 fn below(counter: &Expr, limit: &Expr, cond: Cond) -> Expr {
-    Expr::Select {
+    Expr::choice(
         cond,
-        lhs: Box::new(counter.clone()),
-        rhs: Box::new(limit.clone()),
-        then: Box::new(Expr::Const(1)),
-        els: Box::new(Expr::Const(0)),
-    }
+        counter.clone(),
+        limit.clone(),
+        Expr::number(1),
+        Expr::number(0),
+    )
 }
 
 pub(super) fn candidates(before: &[Block], after: &[Block]) -> Vec<Candidate> {
@@ -321,20 +315,16 @@ pub(super) fn candidates(before: &[Block], after: &[Block]) -> Vec<Candidate> {
         // Each side's expression on its own side of the pair.
         let pair = |on: usize, expr: Expr| -> Candidate {
             if on == 0 {
-                (expr, Expr::Const(0))
+                (expr, Expr::number(0))
             } else {
-                (Expr::Const(0), expr)
+                (Expr::number(0), expr)
             }
         };
         for (on, here) in sides.iter().enumerate() {
             // A definition the loop leaves alone.
             for (register, (value, width)) in &here.defined {
-                if here.kept(value) && !matches!(value, Expr::Const(_) | Expr::Reg { .. }) {
-                    let difference = Expr::Bin {
-                        op: BinOp::Sub,
-                        lhs: Box::new(Expr::reg(*register, 64)),
-                        rhs: Box::new(value.clone()),
-                    };
+                if here.kept(value) && !matches!(value, Expr::Const(..) | Expr::Reg { .. }) {
+                    let difference = Expr::bin(BinOp::Sub, Expr::reg(*register, 64), value.clone());
                     found.push(pair(on, kept(difference, *width)));
                 }
             }
@@ -360,9 +350,9 @@ pub(super) fn candidates(before: &[Block], after: &[Block]) -> Vec<Candidate> {
                     }
                     for holds in bounds {
                         found.push(if on == 0 {
-                            (holds, Expr::Const(1))
+                            (holds, Expr::number(1))
                         } else {
-                            (Expr::Const(1), holds)
+                            (Expr::number(1), holds)
                         });
                     }
                 }
@@ -409,27 +399,19 @@ pub(super) fn candidates(before: &[Block], after: &[Block]) -> Vec<Candidate> {
                             let negated = factor.wrapping_neg();
                             terms[c_on].push(scaled(c, negated));
                             terms[c_on].push(match initial {
-                                Expr::Const(initial) => Expr::Const(factor.wrapping_mul(*initial)),
-                                initial => Expr::Bin {
-                                    op: BinOp::Mul,
-                                    lhs: Box::new(initial.clone()),
-                                    rhs: Box::new(Expr::Const(factor)),
-                                },
+                                Expr::Const(initial, _) => {
+                                    Expr::number(factor.wrapping_mul(*initial))
+                                }
+                                initial => {
+                                    Expr::bin(BinOp::Mul, initial.clone(), Expr::number(factor))
+                                }
                             });
                             // `a - k*(c - initial) - b = 0`, the terms of each
                             // side summed apart: the old sum is the negated
                             // new one.
-                            terms[b_on].push(Expr::Bin {
-                                op: BinOp::Sub,
-                                lhs: Box::new(Expr::Const(0)),
-                                rhs: Box::new(b),
-                            });
+                            terms[b_on].push(Expr::bin(BinOp::Sub, Expr::number(0), b));
                             let [old, new] = terms;
-                            let new = Expr::Bin {
-                                op: BinOp::Sub,
-                                lhs: Box::new(Expr::Const(0)),
-                                rhs: Box::new(sum(new)),
-                            };
+                            let new = Expr::bin(BinOp::Sub, Expr::number(0), sum(new));
                             found.push((kept(sum(old), bits), kept(new, bits)));
                         }
                     }

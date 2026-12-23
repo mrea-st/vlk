@@ -36,12 +36,12 @@ fn vector_byte_sums_match_scalar_addition() {
         return;
     }
     let input = Expr::reg(0, 32);
-    let mut reference = Expr::Const(0);
+    let mut reference = Expr::number(0);
     for shift in [0, 8, 16, 24] {
         let byte = raw_bin(
             BinOp::And,
-            raw_bin(BinOp::Shr, input.clone(), Expr::Const(shift)),
-            Expr::Const(255),
+            raw_bin(BinOp::Shr, input.clone(), Expr::number(shift)),
+            Expr::number(255),
         );
         reference = raw_bin(BinOp::Add, reference, byte);
     }
@@ -53,13 +53,13 @@ fn vector_byte_sums_match_scalar_addition() {
         },
         vec![input.clone()],
     );
-    let arm_sum = Expr::apply(Operation::SumLanes(16), vec![widened, Expr::Const(0)]);
-    let interleaved = Expr::apply(Operation::InterleaveLow(8), vec![input, Expr::Const(0)]);
-    let high = raw_bin(BinOp::Shr, interleaved.clone(), Expr::Const(32));
+    let arm_sum = Expr::apply(Operation::SumLanes(16), vec![widened, Expr::number(0)]);
+    let interleaved = Expr::apply(Operation::InterleaveLow(8), vec![input, Expr::number(0)]);
+    let high = raw_bin(BinOp::Shr, interleaved.clone(), Expr::number(32));
     let duplicated = raw_bin(
         BinOp::Or,
         high.clone(),
-        raw_bin(BinOp::Shl, high, Expr::Const(32)),
+        raw_bin(BinOp::Shl, high, Expr::number(32)),
     );
     let pairs = Expr::apply(
         Operation::Lanes(LaneOp::Add, 16),
@@ -67,12 +67,12 @@ fn vector_byte_sums_match_scalar_addition() {
     );
     let shifted = Expr::apply(
         Operation::Lanes(LaneOp::ShiftRight, 32),
-        vec![pairs.clone(), Expr::Const(16)],
+        vec![pairs.clone(), Expr::number(16)],
     );
     let x86_sum = raw_bin(
         BinOp::And,
         Expr::apply(Operation::Lanes(LaneOp::Add, 16), vec![shifted, pairs]),
-        Expr::Const(65535),
+        Expr::number(65535),
     );
     let mut proofs = Proofs::default();
     proofs.expression("AArch64 byte sum", &arm_sum, &reference, 64);
@@ -81,26 +81,15 @@ fn vector_byte_sums_match_scalar_addition() {
 }
 
 fn branch(cond: Cond, lhs: Expr, rhs: Expr) -> FunctionIr {
-    let mut ir = FunctionIr::single_block(
-        Isa::X86_64,
-        vec![Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond,
-                lhs,
-                rhs,
-                target: 2,
-            },
-        }],
-    );
+    let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::brif(cond, lhs, rhs, 2)]);
     ir.blocks.extend([
         Block {
             start: 1,
-            stmts: vec![Stmt::ret(Expr::Const(0))],
+            stmts: vec![Stmt::ret(Expr::number(0))],
         },
         Block {
             start: 2,
-            stmts: vec![Stmt::ret(Expr::Const(1))],
+            stmts: vec![Stmt::ret(Expr::number(1))],
         },
     ]);
     ir
@@ -121,17 +110,17 @@ fn branch_offsets_and_round_trips_are_equivalent() {
                 } else {
                     BinOp::Add
                 };
-                let offset = Expr::Const(offset);
+                let offset = Expr::number(offset);
                 let inner = raw_bin(op, x.clone(), offset.clone());
                 for masked in [false, true] {
                     let inner = if masked {
-                        raw_bin(BinOp::And, inner.clone(), Expr::Const(0xffff_ffff))
+                        raw_bin(BinOp::And, inner.clone(), Expr::number(0xffff_ffff))
                     } else {
                         inner.clone()
                     };
                     let round_trip = raw_bin(inverse, inner, offset.clone());
                     for cond in CONDITIONS {
-                        let before = branch(cond, round_trip.clone(), Expr::Const(0x80));
+                        let before = branch(cond, round_trip.clone(), Expr::number(0x80));
                         let mut after = before.clone();
                         vlk_analysis::passes::simplify::simplify(&mut after);
                         proofs.function(
@@ -145,7 +134,7 @@ fn branch_offsets_and_round_trips_are_equivalent() {
                     let before = branch(
                         cond,
                         raw_bin(op, x.clone(), offset.clone()),
-                        Expr::Const(0xff),
+                        Expr::number(0xff),
                     );
                     let mut after = before.clone();
                     vlk_analysis::passes::simplify::simplify(&mut after);
@@ -175,7 +164,7 @@ fn subtracting_a_negative_constant_is_adding_its_magnitude() {
     for bits in [8, 16, 32, 64] {
         let x = Expr::reg(0, bits);
         for offset in [u64::MAX, 0x80u64.wrapping_neg(), 0xffff_ffff_8000_0000] {
-            let subtracted = raw_bin(BinOp::Sub, x.clone(), Expr::Const(offset));
+            let subtracted = raw_bin(BinOp::Sub, x.clone(), Expr::number(offset));
             let before = FunctionIr::single_block(
                 Isa::X86_64,
                 vec![
@@ -213,13 +202,13 @@ fn sums_substitutions_and_field_partitions_are_equivalent() {
         for offset in [0, 1, u64::MAX] {
             let before = raw_bin(
                 BinOp::Add,
-                raw_bin(BinOp::Sub, x.clone(), Expr::Const(offset)),
+                raw_bin(BinOp::Sub, x.clone(), Expr::number(offset)),
                 raw_bin(BinOp::Sub, y.clone(), x.clone()),
             );
             for negative in [false, true] {
                 let mut terms = Vec::new();
                 vlk_ir::ir::visit::sum_terms(&before, negative, &mut terms);
-                let mut after = Expr::Const(0);
+                let mut after = Expr::number(0);
                 for (value, subtract) in terms {
                     after = raw_bin(
                         if subtract { BinOp::Sub } else { BinOp::Add },
@@ -228,7 +217,7 @@ fn sums_substitutions_and_field_partitions_are_equivalent() {
                     );
                 }
                 let expected = if negative {
-                    raw_bin(BinOp::Sub, Expr::Const(0), before.clone())
+                    raw_bin(BinOp::Sub, Expr::number(0), before.clone())
                 } else {
                     before.clone()
                 };
@@ -241,8 +230,8 @@ fn sums_substitutions_and_field_partitions_are_equivalent() {
             }
             let replacement = raw_bin(
                 BinOp::And,
-                raw_bin(BinOp::Xor, y.clone(), Expr::Const(offset)),
-                Expr::Const(vlk_ir::ir::semantics::mask(u32::from(bits))),
+                raw_bin(BinOp::Xor, y.clone(), Expr::number(offset)),
+                Expr::number(vlk_ir::ir::semantics::mask(u32::from(bits))),
             );
             let mut registers = BTreeMap::new();
             registers.insert(0, term(&replacement));
@@ -261,12 +250,12 @@ fn sums_substitutions_and_field_partitions_are_equivalent() {
                     BinOp::Shl,
                     raw_bin(
                         BinOp::And,
-                        raw_bin(BinOp::Shr, x.clone(), Expr::Const(split)),
-                        Expr::Const(!mask >> split),
+                        raw_bin(BinOp::Shr, x.clone(), Expr::number(split)),
+                        Expr::number(!mask >> split),
                     ),
-                    Expr::Const(split),
+                    Expr::number(split),
                 ),
-                raw_bin(BinOp::And, x.clone(), Expr::Const(mask)),
+                raw_bin(BinOp::And, x.clone(), Expr::number(mask)),
             );
             let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(before.clone())]);
             vlk_analysis::passes::simplify::simplify(&mut ir);
@@ -300,14 +289,14 @@ fn stores_forwarding_and_fusion_are_equivalent() {
         let addr = raw_bin(
             BinOp::Add,
             Expr::reg(vlk_arch::arch::stack_pointer(Isa::X86_64), 64),
-            Expr::Const(0x10),
+            Expr::number(0x10),
         );
         let x = Expr::reg(0, 64);
         for stored in [
-            raw_bin(BinOp::And, x.clone(), Expr::Const(mask)),
+            raw_bin(BinOp::And, x.clone(), Expr::number(mask)),
             raw_bin(
                 BinOp::Or,
-                raw_bin(BinOp::And, Expr::reg(1, 64), Expr::Const(!mask)),
+                raw_bin(BinOp::And, Expr::reg(1, 64), Expr::number(!mask)),
                 x.clone(),
             ),
         ] {
@@ -333,7 +322,7 @@ fn stores_forwarding_and_fusion_are_equivalent() {
                     vec![
                         Stmt::store(addr.clone(), x.clone(), width),
                         Stmt::store(
-                            raw_bin(BinOp::Add, addr.clone(), Expr::Const(overlap)),
+                            raw_bin(BinOp::Add, addr.clone(), Expr::number(overlap)),
                             Expr::reg(1, 64),
                             1,
                         ),
@@ -417,25 +406,25 @@ fn cfg_propagation_and_demand_are_equivalent() {
             ("register", Expr::reg(3, 64)),
             (
                 "value",
-                raw_bin(BinOp::Sub, Expr::reg(5, 64), Expr::Const(24)),
+                raw_bin(BinOp::Sub, Expr::reg(5, 64), Expr::number(24)),
             ),
         ] {
             for cond in CONDITIONS {
                 for narrow in [false, true] {
                     let merged = raw_bin(
                         BinOp::Or,
-                        raw_bin(BinOp::And, kept.clone(), Expr::Const(!mask)),
-                        raw_bin(BinOp::And, Expr::reg(0, 64), Expr::Const(mask)),
+                        raw_bin(BinOp::And, kept.clone(), Expr::number(!mask)),
+                        raw_bin(BinOp::And, Expr::reg(0, 64), Expr::number(mask)),
                     );
                     let used = if narrow {
-                        raw_bin(BinOp::And, Expr::reg(3, 64), Expr::Const(mask))
+                        raw_bin(BinOp::And, Expr::reg(3, 64), Expr::number(mask))
                     } else {
                         Expr::reg(3, 64)
                     };
-                    let mut before = branch(cond, Expr::reg(0, bits), Expr::Const(0x80));
+                    let mut before = branch(cond, Expr::reg(0, bits), Expr::number(0x80));
                     before.blocks[0].stmts.insert(0, assign(3, 64, merged));
                     before.blocks[1].stmts =
-                        vec![assign(4, bits, Expr::Const(u64::MAX)), Stmt::branch(3)];
+                        vec![assign(4, bits, Expr::number(u64::MAX)), Stmt::branch(3)];
                     before.blocks[2].stmts = vec![assign(4, bits, used), Stmt::branch(3)];
                     before.blocks.push(Block {
                         start: 3,
@@ -467,7 +456,7 @@ fn cfg_propagation_and_demand_are_equivalent() {
                 raw_bin(
                     BinOp::And,
                     raw_bin(BinOp::Add, Expr::reg(0, 32), Expr::reg(1, 32)),
-                    Expr::Const(0xffff_ffff),
+                    Expr::number(0xffff_ffff),
                 ),
             ),
             Stmt::ret(Expr::reg(3, 64)),
@@ -492,23 +481,23 @@ fn quotient_arithmetic_and_range_masks_are_equivalent() {
     for bits in [8, 16, 32, 64] {
         let x = Expr::reg(0, bits);
         for divisor in [0, 1, 2, 3, 8, 17] {
-            let quotient = raw_bin(BinOp::DivU, x.clone(), Expr::Const(divisor));
+            let quotient = raw_bin(BinOp::DivU, x.clone(), Expr::number(divisor));
             let mut cases = vec![raw_bin(
                 BinOp::Sub,
                 x.clone(),
-                raw_bin(BinOp::Mul, quotient.clone(), Expr::Const(divisor)),
+                raw_bin(BinOp::Mul, quotient.clone(), Expr::number(divisor)),
             )];
             for shift in [1, 7, 16, 31] {
                 for masked in [false, true] {
                     let q = if masked {
-                        raw_bin(BinOp::And, quotient.clone(), Expr::Const(0xffff_ffff))
+                        raw_bin(BinOp::And, quotient.clone(), Expr::number(0xffff_ffff))
                     } else {
                         quotient.clone()
                     };
                     cases.push(raw_bin(
                         BinOp::Add,
                         q.clone(),
-                        raw_bin(BinOp::Shl, q, Expr::Const(shift)),
+                        raw_bin(BinOp::Shl, q, Expr::number(shift)),
                     ));
                 }
             }
@@ -538,8 +527,8 @@ fn quotient_arithmetic_and_range_masks_are_equivalent() {
         for (magic, shift) in [(0xaaaa_aaab, 33), (0xcccc_cccd, 34), (0x8080_8081, 39)] {
             let before = raw_bin(
                 BinOp::Shr,
-                raw_bin(BinOp::Mul, x.clone(), Expr::Const(magic)),
-                Expr::Const(shift),
+                raw_bin(BinOp::Mul, x.clone(), Expr::number(magic)),
+                Expr::number(shift),
             );
             let after = with_divisions(before.clone());
             if bits <= 32 {
@@ -568,20 +557,20 @@ fn a_value_less_its_quotient_times_the_divisor_is_its_remainder() {
     let mut proofs = Proofs::default();
     let x = Expr::reg(0, 64);
     let less = |divide, dividend: Expr, by, factor| {
-        let quotient = raw_bin(divide, dividend, Expr::Const(by));
-        let product = raw_bin(BinOp::Mul, quotient, Expr::Const(factor));
+        let quotient = raw_bin(divide, dividend, Expr::number(by));
+        let product = raw_bin(BinOp::Mul, quotient, Expr::number(factor));
         raw_bin(BinOp::Sub, x.clone(), product)
     };
     for (divide, modulo) in [(BinOp::DivS, BinOp::ModS), (BinOp::DivU, BinOp::ModU)] {
         for by in [8u64, 1 << 40] {
             let before = less(divide, x.clone(), by, by);
             let after = vlk_analysis::passes::simplify::algebraic(before.clone());
-            assert_eq!(after, raw_bin(modulo, x.clone(), Expr::Const(by)));
+            assert_eq!(after, raw_bin(modulo, x.clone(), Expr::number(by)));
             let name = format!("remainder/{divide:?}/{by:#x}");
             super::tests::check_rewrite(&mut proofs, &name, &before, &after);
         }
         let three = vlk_analysis::passes::simplify::algebraic(less(divide, x.clone(), 3, 3));
-        assert_eq!(three, raw_bin(modulo, x.clone(), Expr::Const(3)));
+        assert_eq!(three, raw_bin(modulo, x.clone(), Expr::number(3)));
         // Another divisor, and the quotient of the low half, stay.
         for before in [
             less(divide, x.clone(), 5, 3),
@@ -602,13 +591,13 @@ fn a_word_less_its_quotient_times_the_divisor_is_its_remainder() {
         return;
     }
     let mut proofs = Proofs::default();
-    let word = |expr| raw_bin(BinOp::And, expr, Expr::Const(0xffff_ffff));
+    let word = |expr| raw_bin(BinOp::And, expr, Expr::number(0xffff_ffff));
     let x = Expr::reg(0, 64);
     for (divide, modulo) in [(BinOp::DivS, BinOp::ModS), (BinOp::DivU, BinOp::ModU)] {
         for by in [3u64, 8, 0xffff_ffff] {
             for (kind, dividend) in [("word", Expr::reg(0, 32)), ("masked", word(x.clone()))] {
-                let quotient = raw_bin(divide, dividend, Expr::Const(by));
-                let product = raw_bin(BinOp::Mul, word(quotient.clone()), Expr::Const(by));
+                let quotient = raw_bin(divide, dividend, Expr::number(by));
+                let product = raw_bin(BinOp::Mul, word(quotient.clone()), Expr::number(by));
                 let mut forms = vec![(
                     "product",
                     word(raw_bin(BinOp::Sub, x.clone(), product.clone())),
@@ -625,13 +614,13 @@ fn a_word_less_its_quotient_times_the_divisor_is_its_remainder() {
                     value: Box::new(x.clone()),
                     width: 4,
                 };
-                let twice = raw_bin(BinOp::Mul, quotient.clone(), Expr::Const(2));
+                let twice = raw_bin(BinOp::Mul, quotient.clone(), Expr::number(2));
                 if by & 1 == 0 {
-                    let halves = raw_bin(BinOp::Mul, twice, Expr::Const(by / 2));
+                    let halves = raw_bin(BinOp::Mul, twice, Expr::number(by / 2));
                     forms.push(("halves", word(raw_bin(BinOp::Sub, extended, halves))));
                 }
                 if by == 8 {
-                    let shifted = raw_bin(BinOp::Shl, quotient, Expr::Const(3));
+                    let shifted = raw_bin(BinOp::Shl, quotient, Expr::number(3));
                     forms.push(("shift", word(raw_bin(BinOp::Sub, x.clone(), shifted))));
                 } else if by == 0xffff_ffff {
                     forms.push(("negative", word(raw_bin(BinOp::Add, x.clone(), quotient))));
@@ -649,22 +638,22 @@ fn a_word_less_its_quotient_times_the_divisor_is_its_remainder() {
         }
     }
     // The constant of a product whose high bits are a quotient, on either side.
-    let (value, magic) = (word(x), Expr::Const(0xcccc_cccd));
-    let tenth = raw_bin(BinOp::DivU, value.clone(), Expr::Const(10));
+    let (value, magic) = (word(x), Expr::number(0xcccc_cccd));
+    let tenth = raw_bin(BinOp::DivU, value.clone(), Expr::number(10));
     for product in [
         raw_bin(BinOp::Mul, magic.clone(), value.clone()),
         raw_bin(BinOp::Mul, value, magic),
     ] {
-        let high = raw_bin(BinOp::Shr, product, Expr::Const(35));
+        let high = raw_bin(BinOp::Shr, product, Expr::number(35));
         assert_eq!(with_divisions(high), tenth);
     }
     // Another divisor, and the quotient of a narrower value, stay.
     let kept = |bits, by| {
-        let quotient = raw_bin(BinOp::DivS, Expr::reg(0, bits), Expr::Const(5));
+        let quotient = raw_bin(BinOp::DivS, Expr::reg(0, bits), Expr::number(5));
         word(raw_bin(
             BinOp::Sub,
             Expr::reg(0, bits),
-            raw_bin(BinOp::Mul, quotient, Expr::Const(by)),
+            raw_bin(BinOp::Mul, quotient, Expr::number(by)),
         ))
     };
     for before in [kept(32, 3), kept(8, 5)] {
@@ -682,8 +671,8 @@ fn sums_of_multiples_of_one_term_are_equivalent() {
         return;
     }
     let mut proofs = Proofs::default();
-    let word = |expr| raw_bin(BinOp::And, expr, Expr::Const(0xffff_ffff));
-    let shl = |x: &Expr, by| raw_bin(BinOp::Shl, x.clone(), Expr::Const(by));
+    let word = |expr| raw_bin(BinOp::And, expr, Expr::number(0xffff_ffff));
+    let shl = |x: &Expr, by| raw_bin(BinOp::Shl, x.clone(), Expr::number(by));
     for bits in [8, 16, 32, 64] {
         let x = Expr::reg(0, bits);
         for op in [BinOp::Add, BinOp::Sub] {
@@ -714,7 +703,7 @@ fn sums_of_multiples_of_one_term_are_equivalent() {
     proofs.counterexample(
         "wrapped shift as a multiple".to_owned(),
         &super::term(&before),
-        &super::term(&raw_bin(BinOp::Mul, x, Expr::Const(5))),
+        &super::term(&raw_bin(BinOp::Mul, x, Expr::number(5))),
     );
     proofs.check();
 }
@@ -744,7 +733,7 @@ fn full_width_multiply_back_remainders_are_equivalent() {
             "{op:?}"
         );
         for divisor in [1, 2, 8, u64::MAX, 1 << 63] {
-            let before = multiplied_back(op, Expr::Const(divisor));
+            let before = multiplied_back(op, Expr::number(divisor));
             let after = vlk_analysis::passes::simplify::algebraic(before.clone());
             super::tests::check_rewrite(
                 &mut proofs,
@@ -783,14 +772,14 @@ fn full_width_power_of_two_reciprocals_are_equivalent() {
         let magic = 1u64 << 31;
         let before = raw_bin(
             BinOp::Shr,
-            raw_bin(BinOp::Mul, Expr::reg(0, 32), Expr::Const(magic)),
-            Expr::Const(shift),
+            raw_bin(BinOp::Mul, Expr::reg(0, 32), Expr::number(magic)),
+            Expr::number(shift),
         );
         let after = vlk_analysis::passes::simplify::algebraic(before.clone());
-        let expected = raw_bin(BinOp::Shr, Expr::reg(0, 32), Expr::Const(shift - 31));
+        let expected = raw_bin(BinOp::Shr, Expr::reg(0, 32), Expr::number(shift - 31));
         assert_eq!(after, expected, "the real reciprocal rewrite must match");
         proofs.expression(format!("full32 reciprocal/{shift}"), &before, &after, 64);
-        let wrong = raw_bin(BinOp::Shr, Expr::reg(0, 32), Expr::Const(shift - 32));
+        let wrong = raw_bin(BinOp::Shr, Expr::reg(0, 32), Expr::number(shift - 32));
         proofs.counterexample(
             format!("wrong reciprocal shift/{shift}"),
             &super::term(&after),
@@ -812,7 +801,7 @@ fn lane_averages_and_high_products_match_the_printed_formulas() {
         let ones =
             (0..64 / u32::from(bits)).fold(0, |out, lane| out | 1 << (lane * u32::from(bits)));
         let average = lanes(LaneOp::Average, bits, x.clone(), y.clone());
-        let half = |value: &Expr| lanes(LaneOp::ShiftRight, bits, value.clone(), Expr::Const(1));
+        let half = |value: &Expr| lanes(LaneOp::ShiftRight, bits, value.clone(), Expr::number(1));
         let formula = lanes(
             LaneOp::Add,
             bits,
@@ -820,7 +809,7 @@ fn lane_averages_and_high_products_match_the_printed_formulas() {
             raw_bin(
                 BinOp::And,
                 raw_bin(BinOp::Or, x.clone(), y.clone()),
-                Expr::Const(ones),
+                Expr::number(ones),
             ),
         );
         proofs.expression(format!("lane average/{bits}"), &average, &formula, 64);
@@ -828,7 +817,7 @@ fn lane_averages_and_high_products_match_the_printed_formulas() {
             LaneOp::Add,
             bits,
             lanes(LaneOp::Add, bits, x.clone(), y.clone()),
-            Expr::Const(ones),
+            Expr::number(ones),
         ));
         proofs.counterexample(
             format!("lane average without the carry/{bits}"),
@@ -860,21 +849,21 @@ fn private_frame_and_spill_rewrites_are_equivalent() {
         let sp = vlk_arch::arch::stack_pointer(isa);
         for bits in [32, 64] {
             for offset in [8, 16, 32] {
-                let slot = raw_bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset));
+                let slot = raw_bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset));
                 let mut before = FunctionIr::single_block(
                     isa,
                     vec![
                         assign(
                             sp,
                             64,
-                            raw_bin(BinOp::Sub, Expr::reg(sp, 64), Expr::Const(64)),
+                            raw_bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(64)),
                         ),
                         Stmt::store(slot.clone(), Expr::reg(0, 64), bits / 8),
                         assign(1, 64, load(slot, bits / 8, false)),
                         assign(
                             sp,
                             64,
-                            raw_bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(64)),
+                            raw_bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(64)),
                         ),
                         Stmt::ret(Expr::reg(1, 64)),
                     ],
@@ -900,7 +889,7 @@ fn private_frame_and_spill_rewrites_are_equivalent() {
                             raw_bin(
                                 BinOp::Add,
                                 Expr::reg(sp, 64),
-                                Expr::Const(offset.wrapping_neg()),
+                                Expr::number(offset.wrapping_neg()),
                             ),
                             Expr::reg(variable, 64),
                             bits / 8,
@@ -909,7 +898,7 @@ fn private_frame_and_spill_rewrites_are_equivalent() {
                             raw_bin(
                                 BinOp::Add,
                                 Expr::reg(sp, 64),
-                                Expr::Const(offset.wrapping_neg()),
+                                Expr::number(offset.wrapping_neg()),
                             ),
                             bits / 8,
                             false,
@@ -943,13 +932,13 @@ fn range_branches_and_switch_pruning_preserve_results() {
     for bits in [8, 16, 32] {
         let mask = vlk_ir::ir::semantics::mask(u32::from(bits));
         for cond in CONDITIONS {
-            let mut before = branch(cond, Expr::reg(3, bits), Expr::Const(mask + 1));
+            let mut before = branch(cond, Expr::reg(3, bits), Expr::number(mask + 1));
             before.blocks[0].stmts.insert(
                 0,
                 assign(
                     3,
                     bits,
-                    raw_bin(BinOp::And, Expr::reg(0, 64), Expr::Const(mask)),
+                    raw_bin(BinOp::And, Expr::reg(0, 64), Expr::number(mask)),
                 ),
             );
             let mut after = before.clone();
@@ -962,34 +951,34 @@ fn range_branches_and_switch_pruning_preserve_results() {
         for (name, value, cond, compared) in [
             (
                 "set bit",
-                raw_bin(BinOp::Or, Expr::reg(0, 64), Expr::Const(1)),
+                raw_bin(BinOp::Or, Expr::reg(0, 64), Expr::number(1)),
                 Cond::Eq,
                 0,
             ),
             (
                 "set bit, unequal",
-                raw_bin(BinOp::Or, Expr::reg(0, 64), Expr::Const(1)),
+                raw_bin(BinOp::Or, Expr::reg(0, 64), Expr::number(1)),
                 Cond::Ne,
                 0,
             ),
             (
                 "bound",
-                raw_bin(BinOp::And, Expr::reg(0, 64), Expr::Const(mask >> 1)),
+                raw_bin(BinOp::And, Expr::reg(0, 64), Expr::number(mask >> 1)),
                 Cond::Cs,
                 mask,
             ),
         ] {
-            let chosen = Expr::Select {
+            let chosen = Expr::choice(
                 cond,
-                lhs: Box::new(Expr::reg(3, bits)),
-                rhs: Box::new(Expr::Const(compared)),
-                then: Box::new(Expr::reg(1, 64)),
-                els: Box::new(Expr::reg(2, 64)),
-            };
+                Expr::reg(3, bits),
+                Expr::number(compared),
+                Expr::reg(1, 64),
+                Expr::reg(2, 64),
+            );
             let before = FunctionIr::single_block(
                 Isa::X86_64,
                 vec![
-                    assign(3, bits, raw_bin(BinOp::And, value, Expr::Const(mask))),
+                    assign(3, bits, raw_bin(BinOp::And, value, Expr::number(mask))),
                     Stmt::ret(chosen),
                 ],
             );
@@ -1003,8 +992,8 @@ fn range_branches_and_switch_pruning_preserve_results() {
             proofs.function(format!("range choice/{bits}/{name}"), &before, &after);
         }
         for value in [
-            Expr::Const(1),
-            raw_bin(BinOp::And, Expr::reg(0, 64), Expr::Const(1)),
+            Expr::number(1),
+            raw_bin(BinOp::And, Expr::reg(0, 64), Expr::number(1)),
         ] {
             let mut before = FunctionIr::single_block(
                 Isa::X86_64,
@@ -1013,6 +1002,7 @@ fn range_branches_and_switch_pruning_preserve_results() {
                     Stmt {
                         at: None,
                         kind: StmtKind::Switch {
+                            width: 64,
                             index: Expr::reg(3, 64),
                             cases: vec![(0, 1), (1, 2), (2, 3)],
                             default: Some(4),
@@ -1024,7 +1014,7 @@ fn range_branches_and_switch_pruning_preserve_results() {
             for index in 1..=4 {
                 before.blocks.push(Block {
                     start: index,
-                    stmts: vec![Stmt::ret(Expr::Const(index))],
+                    stmts: vec![Stmt::ret(Expr::number(index))],
                 });
             }
             let mut after = before.clone();
@@ -1063,13 +1053,13 @@ fn packed_lanes_match_scalar_saturation() {
             } else {
                 (1u64 << (narrow - 1)) - 1
             };
-            let mut reference = Expr::Const(0);
+            let mut reference = Expr::number(0);
             for index in 0..128 / u32::from(from) {
                 let source = Expr::reg(if index < 64 / u32::from(from) { 0 } else { 1 }, 64);
                 let shifted = raw_bin(
                     BinOp::Shr,
                     source,
-                    Expr::Const(u64::from(
+                    Expr::number(u64::from(
                         (index % (64 / u32::from(from))) * u32::from(from),
                     )),
                 );
@@ -1077,28 +1067,28 @@ fn packed_lanes_match_scalar_saturation() {
                     value: Box::new(shifted),
                     width: from / 8,
                 };
-                let upper = Expr::Select {
-                    cond: Cond::Gt,
-                    lhs: Box::new(lane.clone()),
-                    rhs: Box::new(Expr::Const(maximum)),
-                    then: Box::new(Expr::Const(maximum)),
-                    els: Box::new(lane.clone()),
-                };
-                let held = Expr::Select {
-                    cond: Cond::Lt,
-                    lhs: Box::new(lane),
-                    rhs: Box::new(Expr::Const(minimum)),
-                    then: Box::new(Expr::Const(minimum)),
-                    els: Box::new(upper),
-                };
-                let low = raw_bin(BinOp::And, held, Expr::Const((1u64 << narrow) - 1));
+                let upper = Expr::choice(
+                    Cond::Gt,
+                    lane.clone(),
+                    Expr::number(maximum),
+                    Expr::number(maximum),
+                    lane.clone(),
+                );
+                let held = Expr::choice(
+                    Cond::Lt,
+                    lane,
+                    Expr::number(minimum),
+                    Expr::number(minimum),
+                    upper,
+                );
+                let low = raw_bin(BinOp::And, held, Expr::number((1u64 << narrow) - 1));
                 reference = raw_bin(
                     BinOp::Or,
                     reference,
                     raw_bin(
                         BinOp::Shl,
                         low,
-                        Expr::Const(u64::from(index * u32::from(narrow))),
+                        Expr::number(u64::from(index * u32::from(narrow))),
                     ),
                 );
             }
@@ -1135,11 +1125,11 @@ fn caller_frame_stores_preserve_memory() {
                     vec![
                         assign(vlk_ir::ir::VARIABLE_BASE, 64, Expr::reg(input, 64)),
                         Stmt::store(
-                            raw_bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset)),
+                            raw_bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset)),
                             Expr::reg(vlk_ir::ir::VARIABLE_BASE, 64),
                             width,
                         ),
-                        Stmt::ret(Expr::Const(0)),
+                        Stmt::ret(Expr::number(0)),
                     ],
                 );
                 let mut after = before.clone();
@@ -1174,7 +1164,7 @@ fn abi_spill_removal_preserves_results_and_caller_memory() {
         (Isa::Arm32, Convention::Aapcs32, None, (-8_i64) as u64, 0),
     ] {
         let sp = vlk_arch::arch::stack_pointer(isa);
-        let address = |offset| raw_bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset));
+        let address = |offset| raw_bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset));
         for width in [1, 2, 4, 8] {
             for read in [false, true] {
                 let mut before = FunctionIr::single_block(
@@ -1190,7 +1180,7 @@ fn abi_spill_removal_preserves_results_and_caller_memory() {
                         Stmt::ret(if read {
                             load(address(slot), width, false)
                         } else {
-                            Expr::Const(0)
+                            Expr::number(0)
                         }),
                     ],
                 );
@@ -1204,7 +1194,7 @@ fn abi_spill_removal_preserves_results_and_caller_memory() {
                     let position = ir.blocks[0].stmts.len() - 1;
                     ir.blocks[0]
                         .stmts
-                        .insert(position, Stmt::store(address(slot), Expr::Const(0), width));
+                        .insert(position, Stmt::store(address(slot), Expr::number(0), width));
                 }
                 // Capture the result before clearing its backing slot.
                 for ir in [&mut before, &mut after] {
@@ -1242,45 +1232,39 @@ fn narrowed_extended_words_are_equivalent() {
         width: 4,
     };
     let r = |index: u16| Expr::reg(index, 64);
-    let truth = Expr::Select {
-        cond: Cond::Lt,
-        lhs: Box::new(r(0)),
-        rhs: Box::new(r(1)),
-        then: Box::new(Expr::Const(1)),
-        els: Box::new(Expr::Const(0)),
-    };
+    let truth = Expr::choice(Cond::Lt, r(0), r(1), Expr::number(1), Expr::number(0));
     let first = [
         word(raw_bin(BinOp::Add, r(0), r(1))),
         word(raw_bin(BinOp::Mul, r(0), r(1))),
-        word(raw_bin(BinOp::Shl, r(0), Expr::Const(3))),
+        word(raw_bin(BinOp::Shl, r(0), Expr::number(3))),
         load(r(0), 4, true),
         load(r(0), 2, false),
-        Expr::Const(-5i64 as u64),
+        Expr::number(-5i64 as u64),
         truth,
     ];
     let second = [
-        word(raw_bin(BinOp::Add, r(v), Expr::Const(1))),
+        word(raw_bin(BinOp::Add, r(v), Expr::number(1))),
         word(raw_bin(BinOp::Sub, r(v), r(2))),
-        word(raw_bin(BinOp::Xor, r(v), Expr::Const(0x8000_0000))),
+        word(raw_bin(BinOp::Xor, r(v), Expr::number(0x8000_0000))),
         word(raw_bin(
             BinOp::Shl,
             raw_bin(BinOp::Add, r(v), r(2)),
-            Expr::Const(31),
+            Expr::number(31),
         )),
         word(raw_bin(BinOp::Mul, r(v), r(v))),
-        word(raw_bin(BinOp::Shr, r(v), Expr::Const(4))),
+        word(raw_bin(BinOp::Shr, r(v), Expr::number(4))),
         r(v),
     ];
     let compared = [
         (r(v), r(w)),
         (r(w), r(v)),
-        (r(v), Expr::Const(0)),
-        (r(v), Expr::Const(5)),
-        (Expr::Const(u64::MAX), r(w)),
-        (r(w), Expr::Const(0x7fff_ffff)),
-        (r(v), Expr::Const(0xffff_ffff_8000_0000)),
+        (r(v), Expr::number(0)),
+        (r(v), Expr::number(5)),
+        (Expr::number(u64::MAX), r(w)),
+        (r(w), Expr::number(0x7fff_ffff)),
+        (r(v), Expr::number(0xffff_ffff_8000_0000)),
         // Not an extended word: the comparison stays as wide as it was.
-        (r(w), Expr::Const(0x8000_0000)),
+        (r(w), Expr::number(0x8000_0000)),
         (r(v), r(3)),
     ];
     let returned = [
@@ -1301,15 +1285,7 @@ fn narrowed_extended_words_are_equivalent() {
                     vec![
                         assign(v, 64, first.clone()),
                         assign(w, 64, second.clone()),
-                        Stmt {
-                            at: None,
-                            kind: StmtKind::Brif {
-                                cond,
-                                lhs: lhs.clone(),
-                                rhs: rhs.clone(),
-                                target: 2,
-                            },
-                        },
+                        Stmt::brif(cond, lhs.clone(), rhs.clone(), 2),
                     ],
                 );
                 before.blocks.extend([
@@ -1342,18 +1318,18 @@ fn a_double_made_of_an_integer_word_is_the_integer_converted() {
     }
     let mut proofs = Proofs::default();
     let x = Expr::reg(3, 32);
-    let flipped = raw_bin(BinOp::Xor, x.clone(), Expr::Const(0x8000_0000));
+    let flipped = raw_bin(BinOp::Xor, x.clone(), Expr::number(0x8000_0000));
     for (name, word, bias) in [
         ("unsigned", x.clone(), 0x4330_0000_0000_0000),
         ("signed", flipped, 0x4330_0000_8000_0000),
         ("signed, flipped before", x, 0x4330_0000_8000_0000),
     ] {
-        let joined = raw_bin(BinOp::Or, word, Expr::Const(0x4330_0000_0000_0000));
+        let joined = raw_bin(BinOp::Or, word, Expr::number(0x4330_0000_0000_0000));
         let before = FunctionIr::single_block(
             Isa::PowerPc,
             vec![Stmt::ret(Expr::apply(
                 vlk_ir::ir::Operation::FloatSub(vlk_types::types::Precision::Double),
-                vec![joined, Expr::Const(bias)],
+                vec![joined, Expr::number(bias)],
             ))],
         );
         let mut after = before.clone();
@@ -1370,7 +1346,7 @@ fn flips_by_constants_are_one_flip() {
         return;
     }
     let mut proofs = Proofs::default();
-    let flip = |value, bits| raw_bin(BinOp::Xor, value, Expr::Const(bits));
+    let flip = |value, bits| raw_bin(BinOp::Xor, value, Expr::number(bits));
     for (first, second) in [(0x8000_0000, 0x8000_0000), (0xff, 0x0f), (1, u64::MAX)] {
         let before = FunctionIr::single_block(
             Isa::PowerPc,
@@ -1422,7 +1398,7 @@ fn a_float_through_the_x87_stack_is_the_float_made_quiet() {
         let bits = Expr::bin(
             BinOp::And,
             a.clone(),
-            Expr::constant(vlk_ir::ir::semantics::mask(u32::from(precision.bits()))),
+            Expr::number(vlk_ir::ir::semantics::mask(u32::from(precision.bits()))),
         );
         wrong.function(
             format!("x87 stack, {precision:?}"),
@@ -1498,7 +1474,7 @@ fn comparisons_of_widened_floats_are_those_of_the_floats() {
         }
         // One, and minus zero, which a float holds.
         for constant in [[1 << 63, 0x3fff], [0, 0x8000]] {
-            let before = compared(op, x87_widened(Double, 1), constant.map(Expr::Const));
+            let before = compared(op, x87_widened(Double, 1), constant.map(Expr::number));
             let after = x87_simplified(&before);
             proofs.function(format!("{op:?} with a constant"), &before, &after);
         }
@@ -1506,7 +1482,7 @@ fn comparisons_of_widened_floats_are_those_of_the_floats() {
         let before = compared(
             op,
             x87_widened(Double, 1),
-            [u64::MAX, 0x3fff].map(Expr::Const),
+            [u64::MAX, 0x3fff].map(Expr::number),
         );
         let mut after = before.clone();
         vlk_analysis::passes::simplify::simplify(&mut after);
@@ -1588,12 +1564,8 @@ fn a_choice_of_widened_floats_is_made_between_the_floats() {
         let halves = conditions
             .into_iter()
             .zip(then.into_iter().zip(els))
-            .map(|(cond, (then, els))| Expr::Select {
-                cond,
-                lhs: Box::new(Expr::reg(6, 32)),
-                rhs: Box::new(Expr::constant(0)),
-                then: Box::new(then),
-                els: Box::new(els),
+            .map(|(cond, (then, els))| {
+                Expr::choice(cond, Expr::reg(6, 32), Expr::number(0), then, els)
             })
             .collect();
         x87_returned(Expr::apply(Operation::RoundExtended(to), halves))

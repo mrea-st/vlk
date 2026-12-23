@@ -1,7 +1,7 @@
 //! The two halves of an extended value where one is a variable and the other the
 //! expression it was computed as: written alike, they are seen to be one value.
 
-use super::definitions::{Definitions, Place};
+use super::sources::{Place, Sources};
 use rustc_hash::FxHashMap;
 use vlk_ir::ir::visit::{children, children_mut};
 use vlk_ir::ir::{BinOp, Expr, ExtendedOp, FunctionIr, Operation, Stmt, StmtKind};
@@ -66,23 +66,26 @@ fn other(half: &Expr) -> Option<Expr> {
         }
         Expr::Select {
             cond,
+            width,
             lhs,
             rhs,
             then,
             els,
-        } => Some(Expr::Select {
-            cond: *cond,
-            lhs: lhs.clone(),
-            rhs: rhs.clone(),
-            then: Box::new(other(then)?),
-            els: Box::new(other(els)?),
-        }),
+            ..
+        } => Some(Expr::select(
+            *cond,
+            *width,
+            *lhs.clone(),
+            *rhs.clone(),
+            other(then)?,
+            other(els)?,
+        )),
         _ => None,
     }
 }
 
 fn step(ir: &mut FunctionIr) -> bool {
-    let definitions = Definitions::of(ir);
+    let sources = Sources::of(ir);
     let mut totals = FxHashMap::default();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         count(stmt, &mut totals);
@@ -115,7 +118,7 @@ fn step(ir: &mut FunctionIr) -> bool {
             for (offset, stmt) in changed.iter_mut().enumerate() {
                 let at = (block, position + offset);
                 for operand in stmt.operands_mut() {
-                    any |= join(operand, &definitions, &whole, at, ir);
+                    any |= join(operand, &sources, &whole, at, ir);
                 }
             }
             if any {
@@ -147,7 +150,7 @@ fn count(stmt: &Stmt, counts: &mut FxHashMap<u16, usize>) {
 
 fn join(
     expr: &mut Expr,
-    definitions: &Definitions,
+    sources: &Sources,
     whole: &dyn Fn(u16) -> bool,
     at: Place,
     ir: &FunctionIr,
@@ -157,14 +160,13 @@ fn join(
         && let Expr::Apply { args, .. } = expr
     {
         for index in (0..args.len()).step_by(2) {
-            if let Some([low, high]) = uncopied(&args[index], &args[index + 1], definitions, at, ir)
-            {
+            if let Some([low, high]) = uncopied(&args[index], &args[index + 1], sources, at, ir) {
                 args[index] = low;
                 args[index + 1] = high;
                 changed = true;
                 continue;
             }
-            let Some(joined) = joined(&args[index], &args[index + 1], definitions, whole, at, ir)
+            let Some(joined) = joined(&args[index], &args[index + 1], sources, whole, at, ir)
             else {
                 continue;
             };
@@ -179,7 +181,7 @@ fn join(
         }
     }
     for child in children_mut(expr) {
-        changed |= join(child, definitions, whole, at, ir);
+        changed |= join(child, sources, whole, at, ir);
     }
     changed
 }
@@ -189,16 +191,16 @@ fn join(
 fn uncopied(
     low: &Expr,
     high: &Expr,
-    definitions: &Definitions,
+    sources: &Sources,
     at: Place,
     ir: &FunctionIr,
 ) -> Option<[Expr; 2]> {
     let source = |half: &Expr| {
-        let (_, value) = defined(half, definitions, at, ir)?;
+        let (_, value) = defined(half, sources, at, ir)?;
         matches!(value, Expr::Reg { width: 64, .. }).then(|| value.clone())
     };
     let copied = |half: &Expr| {
-        matches!(half, Expr::Reg { index, .. } if definitions.single.get(index)
+        matches!(half, Expr::Reg { index, .. } if sources.single.get(index)
             .is_some_and(|definition| matches!(definition.value, Expr::Reg { .. })))
     };
     match (source(low), source(high)) {
@@ -212,24 +214,24 @@ fn uncopied(
 /// The variable `expr` is, and what it was computed as, where that is still the same.
 fn defined<'a>(
     expr: &Expr,
-    definitions: &'a Definitions,
+    sources: &'a Sources,
     at: Place,
     ir: &FunctionIr,
 ) -> Option<(u16, &'a Expr)> {
     let Expr::Reg { index, width: 64 } = expr else {
         return None;
     };
-    let definition = definitions.single.get(index)?;
+    let definition = sources.single.get(index)?;
     let value = &definition.value;
     (definition.dest.width == 64
-        && definitions.unchanged(ir, std::slice::from_ref(value), definition.at, at))
+        && sources.unchanged(ir, std::slice::from_ref(value), definition.at, at))
     .then_some((*index, value))
 }
 
 fn joined(
     low: &Expr,
     high: &Expr,
-    definitions: &Definitions,
+    sources: &Sources,
     whole: &dyn Fn(u16) -> bool,
     at: Place,
     ir: &FunctionIr,
@@ -237,15 +239,17 @@ fn joined(
     // A change of the sign is made on the top half alone.
     if let Expr::Bin {
         op: op @ (BinOp::Xor | BinOp::And),
+        width,
         lhs,
         rhs,
+        ..
     } = high
-        && matches!(rhs.as_ref(), Expr::Const(0x8000 | 0x7fff))
+        && matches!(rhs.as_ref(), Expr::Const(0x8000 | 0x7fff, _))
     {
-        let [low, high] = joined(low, lhs, definitions, whole, at, ir)?;
-        return Some([low, Expr::bin(*op, high, rhs.as_ref().clone())]);
+        let [low, high] = joined(low, lhs, sources, whole, at, ir)?;
+        return Some([low, Expr::op(*op, *width, high, rhs.as_ref().clone())]);
     }
-    let defined = |half| defined(half, definitions, at, ir);
+    let defined = |half| defined(half, sources, at, ir);
     let values = match (defined(low), defined(high)) {
         (Some((low, significand)), Some((high, top))) if whole(low) && whole(high) => {
             [significand.clone(), top.clone()]

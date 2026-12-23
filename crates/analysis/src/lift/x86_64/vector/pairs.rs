@@ -53,8 +53,8 @@ fn pair(mnemonic: Mnemonic, a: Pair, b: Pair, immediate: u8) -> Option<(Pair, u3
         // The top bit of a byte of the control asks for zero, the low four number one.
         Pshufb | Vpshufb => {
             let chosen = |control| {
-                let control = Expr::bin(BinOp::And, control, Expr::constant(0x8f8f_8f8f_8f8f_8f8f));
-                looked_up(control, Expr::constant(0), a.iter().cloned())
+                let control = Expr::bin(BinOp::And, control, Expr::number(0x8f8f_8f8f_8f8f_8f8f));
+                looked_up(control, Expr::number(0), a.iter().cloned())
             };
             (b.map(chosen), 8)
         }
@@ -138,7 +138,7 @@ fn single(mnemonic: Mnemonic, source: Pair, immediate: u8) -> Option<(Pair, u32)
             ([low, high], 16)
         }
         Pslldq | Vpslldq | Psrldq | Vpsrldq => {
-            let zero = Expr::constant(0);
+            let zero = Expr::number(0);
             let [low, high] = source;
             let bits = 8 * order.min(16);
             let (parts, start) = if matches!(mnemonic, Psrldq | Vpsrldq) {

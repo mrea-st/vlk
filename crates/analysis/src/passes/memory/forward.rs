@@ -4,13 +4,13 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_ir::ir::cfg::{Cfg, Forward, Place, forward};
 use vlk_ir::ir::frame::{Address, Base, Frame, Rules, State, Value};
-use vlk_ir::ir::semantics::{mask, operand_width, width};
+use vlk_ir::ir::semantics::{mask, width};
 use vlk_ir::ir::visit::{collect_reads, for_each_write, loads, statement_loads};
-use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::Convention;
 
 use super::writes::Writes;
-use crate::passes::copies::{comparison_preserved, truncated};
+use crate::passes::copies::truncated;
 
 /// Replaces a load of the frame with the value stored there, on every path to it, with
 /// nothing between that may have written the bytes or changed the value:
@@ -160,7 +160,11 @@ fn unchecked(ir: &mut FunctionIr) {
     let entries = forward(&mut stores, &ir.blocks, &cfg, [(0, Vec::new())]);
     let mut slots: FxHashMap<Base, Vec<(Address, u8)>> = FxHashMap::default();
     frame.visit(&ir.blocks, |state, _, stmt| {
-        for (addr, bytes) in statement_loads(stmt) {
+        let read = stmt
+            .machine_memory()
+            .filter(|(_, accessed)| accessed.reads)
+            .map(|(addr, accessed)| (addr, accessed.bytes));
+        for (addr, bytes) in statement_loads(stmt).into_iter().chain(read) {
             if let Some(at) = state.value(addr).in_frame() {
                 slots.entry(at.base).or_default().push((at, bytes));
             }
@@ -187,12 +191,8 @@ fn unchecked(ir: &mut FunctionIr) {
                 state: stores.state(at),
                 big_endian,
             };
-            if let StmtKind::Brif { cond, lhs, rhs, .. } = &mut stmt.kind {
-                from.compare(*cond, lhs, rhs);
-            } else {
-                for operand in stmt.operands_mut() {
-                    from.forward(operand);
-                }
+            for operand in stmt.operands_mut() {
+                from.forward(operand);
             }
             stores.forget(&mut known, at, &original);
             // A value read from memory outside the frame moves only into the slot's one
@@ -241,7 +241,7 @@ pub(super) fn loaded(value: &Expr, bytes: u8, signed: bool) -> Expr {
 }
 
 fn low(value: Expr, bits: u8) -> Expr {
-    Expr::bin(BinOp::And, value, Expr::Const(mask(u32::from(bits))))
+    Expr::bin(BinOp::And, value, Expr::number(mask(u32::from(bits))))
 }
 
 struct Known<'a> {
@@ -251,16 +251,6 @@ struct Known<'a> {
 }
 
 impl Known<'_> {
-    fn compare(&self, cond: Cond, lhs: &mut Expr, rhs: &mut Expr) {
-        let bits = operand_width(lhs, rhs);
-        let original = (lhs.clone(), rhs.clone());
-        self.forward(lhs);
-        self.forward(rhs);
-        if !comparison_preserved(cond, bits, lhs, rhs) {
-            (*lhs, *rhs) = original;
-        }
-    }
-
     /// Replaces the loads in `expr` of bytes that are known.
     fn forward(&self, expr: &mut Expr) {
         match expr {
@@ -274,29 +264,6 @@ impl Known<'_> {
                 if let Some(value) = at.and_then(|at| self.load(at, *width, *signed)) {
                     *expr = value;
                 }
-            }
-            Expr::Bin { op, lhs, rhs } => {
-                // A signed operation reads the sign at its operands' width.
-                let original = matches!(op, BinOp::Sar | BinOp::DivS | BinOp::ModS)
-                    .then(|| (lhs.clone(), rhs.clone(), operand_width(lhs, rhs)));
-                self.forward(lhs);
-                self.forward(rhs);
-                if let Some((left, right, bits)) = original
-                    && operand_width(lhs, rhs) != bits
-                {
-                    (*lhs, *rhs) = (left, right);
-                }
-            }
-            Expr::Select {
-                cond,
-                lhs,
-                rhs,
-                then,
-                els,
-            } => {
-                self.compare(*cond, lhs, rhs);
-                self.forward(then);
-                self.forward(els);
             }
             _ => {
                 for child in vlk_ir::ir::visit::children_mut(expr) {
@@ -354,7 +321,7 @@ impl Known<'_> {
         let from = if origin == 0 {
             base.clone()
         } else {
-            Expr::bin(BinOp::Add, base.clone(), Expr::Const(origin as u64))
+            Expr::bin(BinOp::Add, base.clone(), Expr::number(origin as u64))
         };
         Some(Expr::Load {
             addr: Box::new(from),
@@ -370,14 +337,14 @@ impl Known<'_> {
     fn part(&self, at: Address, bytes: u8, signed: bool) -> Option<Expr> {
         let (stored, within) = self.holding(at)?;
         let above = i64::from(stored.bytes.checked_sub(bytes)?).checked_sub(within)?;
-        if above < 0 || !self.big_endian && !matches!(stored.value, Expr::Const(_)) {
+        if above < 0 || !self.big_endian && !matches!(stored.value, Expr::Const(..)) {
             return None;
         }
         let place = if self.big_endian { above } else { within };
         let part = Expr::bin(
             BinOp::Shr,
             stored.value.clone(),
-            Expr::Const(place as u64 * 8),
+            Expr::number(place as u64 * 8),
         );
         Some(extended(low(part, bytes * 8), bytes, signed))
     }
@@ -400,7 +367,7 @@ impl Known<'_> {
             let placed = if left == 0 {
                 part
             } else {
-                Expr::bin(BinOp::Shl, part, Expr::Const(u64::from(left) * 8))
+                Expr::bin(BinOp::Shl, part, Expr::number(u64::from(left) * 8))
             };
             joined = Some(match joined {
                 None => placed,

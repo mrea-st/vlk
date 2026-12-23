@@ -44,7 +44,7 @@ fn tokens(ir: &FunctionIr) -> Vec<String> {
                     expr_tokens(value, &mut out);
                     out.push("ret".to_owned());
                 }
-                StmtKind::Trap => out.push("trap".to_owned()),
+                StmtKind::Trap(_) => out.push("trap".to_owned()),
                 StmtKind::ExceptionReturn => out.push("eret".to_owned()),
                 StmtKind::Machine { instruction, .. } => {
                     out.push(format!("machine:{instruction:?}"))
@@ -63,8 +63,8 @@ fn tokens(ir: &FunctionIr) -> Vec<String> {
 fn expr_tokens(expr: &Expr, out: &mut Vec<String>) {
     match expr {
         Expr::Reg { .. } => out.push("reg".to_owned()),
-        Expr::Const(_) => out.push("imm".to_owned()),
-        Expr::Bin { op, lhs, rhs } => {
+        Expr::Const(..) => out.push("imm".to_owned()),
+        Expr::Bin { op, lhs, rhs, .. } => {
             expr_tokens(lhs, out);
             expr_tokens(rhs, out);
             out.push(operator(*op).to_owned());
@@ -83,6 +83,7 @@ fn expr_tokens(expr: &Expr, out: &mut Vec<String>) {
             rhs,
             then,
             els,
+            ..
         } => {
             expr_tokens(lhs, out);
             expr_tokens(rhs, out);

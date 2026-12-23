@@ -52,7 +52,7 @@ fn fold_copies(ir: &FunctionIr, nodes: &mut Vec<Node>, bits: u32, types: &BTreeM
         };
         if dest.index < vlk_ir::ir::VARIABLE_BASE
             || u32::from(dest.width) < bits
-            || !matches!(value, Expr::Reg { .. } | Expr::Const(_))
+            || !matches!(value, Expr::Reg { .. } | Expr::Const(..))
             || types
                 .get(&dest.index)
                 .is_some_and(|ty| ty.integer().is_none() || ty.is_volatile())
@@ -108,7 +108,8 @@ fn replace_returns(nodes: &mut [Node], register: u16, bits: u32, value: &Expr) -
                             op: BinOp::And,
                             lhs,
                             rhs,
-                        } if matches!(rhs.as_ref(), Expr::Const(mask)
+                            ..
+                        } if matches!(rhs.as_ref(), Expr::Const(mask, _)
                                 if mask & vlk_ir::ir::semantics::mask(bits)
                                     == vlk_ir::ir::semantics::mask(bits)) =>
                         {
@@ -198,6 +199,7 @@ fn walk(nodes: &mut Vec<Node>, sp: u16, bits: u32) {
                     _ => None,
                 },
                 kind: StmtKind::Ret {
+                    released: None,
                     value: value.clone(),
                 },
             });

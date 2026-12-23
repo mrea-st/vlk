@@ -15,12 +15,8 @@ pub fn function_types(image: &Image, address: u64) -> Option<Arc<FunctionTypes>>
         return None;
     };
     let dwarf = super::load(image);
-    let &(unit, entry) = super::subprograms_at(image, &dwarf, address).first()?;
-    let header = dwarf
-        .debug_info
-        .header_from_offset(gimli::DebugInfoOffset(unit))
-        .ok()?;
-    let unit = dwarf.unit(header).ok()?;
+    let &(unit, entry) = super::Subprograms::of(image, &dwarf).at(address).first()?;
+    let unit = super::Types::of_function(super::unit_at(&dwarf, unit)?);
     let Ok(origins) = super::calls::call_origins(&unit, entry) else {
         return None;
     };
@@ -33,26 +29,12 @@ pub fn function_types(image: &Image, address: u64) -> Option<Arc<FunctionTypes>>
             None | Some(AttributeValue::CallingConvention(gimli::DW_CC_normal)) => {}
             _ => return None,
         }
-        let Ok(mut tree) = unit.entries_tree(Some(origin.offset())) else {
+        let children = unit.children(origin.offset()).ok()?;
+        let of = |tag| children.iter().filter(move |child| child.tag() == tag);
+        if of(gimli::DW_TAG_unspecified_parameters).next().is_some() {
             return None;
-        };
-        let Ok(root) = tree.root() else {
-            return None;
-        };
-        let mut children = root.children();
-        let mut count = 0usize;
-        loop {
-            let child = match children.next() {
-                Ok(Some(child)) => child,
-                Ok(None) => break,
-                Err(_) => return None,
-            };
-            match child.entry().tag() {
-                gimli::DW_TAG_formal_parameter => count = count.saturating_add(1),
-                gimli::DW_TAG_unspecified_parameters => return None,
-                _ => {}
-            }
         }
+        let count = of(gimli::DW_TAG_formal_parameter).count();
         if count != types.params.len() {
             return None;
         }
@@ -66,7 +48,6 @@ pub fn function_types(image: &Image, address: u64) -> Option<Arc<FunctionTypes>>
     let Some(AttributeValue::UnitRef(result)) = result else {
         return None;
     };
-    let unit = super::Types::of_function(unit);
     let ret = super::type_name(&dwarf, &unit, result, 16)?;
     if !ret.is_pointer()
         && !ret

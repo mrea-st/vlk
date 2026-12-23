@@ -10,16 +10,16 @@ const INDEX: u16 = 0;
 /// `*CELL = *CELL * 8 + value`, so the order and number of runs show in memory.
 fn record(value: u64) -> Node {
     let cell = Expr::Load {
-        addr: Box::new(Expr::Const(CELL)),
+        addr: Box::new(Expr::number(CELL)),
         width: 8,
         signed: false,
     };
     Node::Stmt(Stmt::store(
-        Expr::Const(CELL),
+        Expr::number(CELL),
         Expr::bin(
             BinOp::Add,
-            Expr::bin(BinOp::Mul, cell, Expr::Const(8)),
-            Expr::Const(value),
+            Expr::bin(BinOp::Mul, cell, Expr::number(8)),
+            Expr::number(value),
         ),
         8,
     ))
@@ -53,13 +53,14 @@ fn call(outputs: Option<Registers>) -> Node {
 fn switch(width: u8, arms: Vec<(Vec<i64>, Vec<Node>)>, default: Option<Vec<Node>>) -> Vec<Node> {
     vec![
         Node::Switch {
+            width: 64,
             index: Expr::reg(INDEX, width),
             arms,
             default,
             at: None,
         },
         record(9),
-        Node::Stmt(Stmt::ret(Expr::Const(0))),
+        Node::Stmt(Stmt::ret(Expr::number(0))),
     ]
 }
 

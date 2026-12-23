@@ -49,7 +49,7 @@ pub(super) fn name(op: Operation) -> Option<String> {
 }
 
 /// The definitions of the helpers `code` calls for the conversions in `ir`.
-pub(super) fn definitions(ir: &FunctionIr, code: &str) -> String {
+pub(super) fn definitions(ir: &FunctionIr, code: &str) -> Vec<super::unit::Definition> {
     fn collect(expr: &Expr, found: &mut BTreeMap<String, Operation>) {
         if let Expr::Apply { op, .. } = expr
             && let Some(name) = name(*op)
@@ -67,13 +67,13 @@ pub(super) fn definitions(ir: &FunctionIr, code: &str) -> String {
         }
     }
     if found.is_empty() {
-        return String::new();
+        return Vec::new();
     }
     let called: rustc_hash::FxHashSet<&str> = super::function::code_names(code).collect();
     found
         .into_iter()
         .filter(|(name, _)| called.contains(name.as_str()))
-        .map(|(name, op)| definition(&name, op))
+        .map(|(name, op)| super::unit::Definition::helper(definition(&name, op).trim_end()))
         .collect()
 }
 

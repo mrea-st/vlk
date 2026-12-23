@@ -14,7 +14,7 @@ fn combined_vector_prelude_compiles_and_runs() {
             CType::U64,
             vec![Stmt::ret(Expr::Apply {
                 op: vlk::ir::Operation::Lanes(vlk::ir::LaneOp::Add, 32),
-                args: vec![Expr::reg(7, 64), Expr::Const(0x0000_0001_0000_0001)],
+                args: vec![Expr::reg(7, 64), Expr::number(0x0000_0001_0000_0001)],
             })],
         );
         let standalone = vlk::render::render(&ir, &[], &Default::default(), &[]);
@@ -77,7 +77,7 @@ fn table_operation_definitions_match_the_interpreter() {
     for (number, op) in operations.into_iter().enumerate() {
         for sample in 0..4 {
             let args: Vec<Expr> = (0..op.arity().expect("a fixed count"))
-                .map(|_| Expr::Const(next()))
+                .map(|_| Expr::number(next()))
                 .collect();
             let value = Expr::Apply { op, args };
             let expected = vlk::ir::semantics::evaluate(&value, &|_| None).expect("a value");

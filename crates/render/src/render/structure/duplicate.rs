@@ -20,7 +20,7 @@ pub(super) fn tail_duplicated(ir: &FunctionIr) -> Option<FunctionIr> {
             // Keep shared constant setup together instead of repeating it in each arm.
             && !(block.stmts.iter().filter(|stmt| matches!(&stmt.kind, StmtKind::Assign { .. })).count() >= 2
                 && block.stmts.iter().all(|stmt| {
-                    matches!(&stmt.kind, StmtKind::Assign { value: vlk_ir::ir::Expr::Const(_), .. }
+                    matches!(&stmt.kind, StmtKind::Assign { value: vlk_ir::ir::Expr::Const(..), .. }
                         | StmtKind::Br { .. })
                 }))
             && block.stmts.iter().enumerate().all(|(position, stmt)| {
@@ -136,15 +136,16 @@ pub(super) fn merged_checks(ir: &FunctionIr) -> Option<FunctionIr> {
     let original = ir;
     let starts = vlk_ir::ir::cfg::index(&ir.blocks);
     let settle = |target| super::short_circuit::follow_branches(ir, &starts, target);
-    // Each conditional exit as (cond, lhs, rhs, taken, otherwise), the
+    // Each conditional exit as (cond, width, lhs, rhs, taken, otherwise), the
     // condition put the way that compares smaller first.
-    type Exit = (Cond, Expr, Expr, u64, u64);
+    type Exit = (Cond, u8, Expr, Expr, u64, u64);
     let mut exits: Vec<(usize, Exit)> = Vec::new();
     for (position, block) in ir.blocks.iter().enumerate() {
         let Some(Stmt {
             kind:
                 StmtKind::Brif {
                     cond,
+                    width,
                     lhs,
                     rhs,
                     target,
@@ -164,9 +165,16 @@ pub(super) fn merged_checks(ir: &FunctionIr) -> Option<FunctionIr> {
             &stored_operand(&block.stmts, rhs),
         );
         let exit = if taken <= otherwise {
-            (*cond, lhs.clone(), rhs.clone(), taken, otherwise)
+            (*cond, *width, lhs.clone(), rhs.clone(), taken, otherwise)
         } else {
-            (cond.invert(), lhs.clone(), rhs.clone(), otherwise, taken)
+            (
+                cond.invert(),
+                *width,
+                lhs.clone(),
+                rhs.clone(),
+                otherwise,
+                taken,
+            )
         };
         exits.push((position, exit));
     }
@@ -184,7 +192,7 @@ pub(super) fn merged_checks(ir: &FunctionIr) -> Option<FunctionIr> {
         if same.len() < 2 {
             continue;
         }
-        let (cond, lhs, rhs, taken, otherwise) = exits[first].1.clone();
+        let (cond, width, lhs, rhs, taken, otherwise) = exits[first].1.clone();
         let check = next_copy;
         next_copy += 2;
         for member in &same {
@@ -196,15 +204,7 @@ pub(super) fn merged_checks(ir: &FunctionIr) -> Option<FunctionIr> {
         // The test falls into a jump to the other place.
         ir.blocks.push(vlk_ir::ir::Block {
             start: check,
-            stmts: vec![Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond,
-                    lhs,
-                    rhs,
-                    target: taken,
-                },
-            }],
+            stmts: vec![Stmt::branch_if(cond, width, lhs, rhs, taken)],
         });
         ir.blocks.push(vlk_ir::ir::Block {
             start: check + 1,
@@ -235,6 +235,7 @@ fn stored_operand(stmts: &[Stmt], operand: &Expr) -> Expr {
         op: BinOp::And,
         lhs: value,
         rhs: mask,
+        ..
     } = operand
     else {
         return operand.clone();
@@ -252,7 +253,7 @@ fn stored_operand(stmts: &[Stmt], operand: &Expr) -> Expr {
         else {
             continue;
         };
-        if **mask != Expr::Const(low_bytes(*width)) || stored != value.as_ref() {
+        if **mask != Expr::number(low_bytes(*width)) || stored != value.as_ref() {
             continue;
         }
         let mut read = FxHashSet::default();
@@ -266,9 +267,9 @@ fn stored_operand(stmts: &[Stmt], operand: &Expr) -> Expr {
                     width: written_width,
                     ..
                 } => {
-                    disjoint(addr, *width, written, *written_width, None)
-                        && loads_avoid(value, written, *written_width, None)
-                        && loads_avoid(addr, written, *written_width, None)
+                    disjoint(addr, *width, written, *written_width)
+                        && loads_avoid(value, written, *written_width)
+                        && loads_avoid(addr, written, *written_width)
                 }
                 StmtKind::Assign { .. } => vlk_ir::ir::visit::statement_writes(later)
                     .iter()
@@ -294,7 +295,7 @@ fn low_bytes(width: u8) -> u64 {
 }
 
 fn reached(ir: &FunctionIr) -> Vec<bool> {
-    vlk_ir::ir::cfg::reach(&vlk_ir::ir::cfg::Cfg::normal(&ir.blocks).successors)
+    vlk_ir::ir::cfg::Cfg::normal(&ir.blocks).reached().to_vec()
 }
 
 fn retarget(stmt: &mut Stmt, from: u64, to: u64) {
@@ -408,8 +409,8 @@ pub(super) fn threaded(ir: &FunctionIr) -> Option<FunctionIr> {
 /// later `if (i != n)` would go, making that test a join reachable only by a goto.
 /// Through the test again, the exit meets the other paths before it.
 pub(super) fn unthreaded(ir: &FunctionIr) -> Option<FunctionIr> {
-    use vlk_ir::ir::{Block, Cond, Expr};
-    type Test<'a> = (usize, Cond, &'a Expr, &'a Expr, u64, u64);
+    use vlk_ir::ir::Block;
+    type Test<'a> = (usize, Comparison<'a>, u64, u64);
     let tests: Vec<Test> = ir
         .blocks
         .iter()
@@ -420,6 +421,7 @@ pub(super) fn unthreaded(ir: &FunctionIr) -> Option<FunctionIr> {
                     kind:
                         StmtKind::Brif {
                             cond,
+                            width,
                             lhs,
                             rhs,
                             target,
@@ -432,7 +434,7 @@ pub(super) fn unthreaded(ir: &FunctionIr) -> Option<FunctionIr> {
                     return None;
                 };
                 let next = next.start;
-                Some((position, *cond, lhs, rhs, *target, next))
+                Some((position, (*cond, *width, lhs, rhs), *target, next))
             }
             _ => None,
         })
@@ -456,6 +458,7 @@ pub(super) fn unthreaded(ir: &FunctionIr) -> Option<FunctionIr> {
             kind:
                 StmtKind::Brif {
                     cond,
+                    width,
                     lhs,
                     rhs,
                     target,
@@ -469,19 +472,15 @@ pub(super) fn unthreaded(ir: &FunctionIr) -> Option<FunctionIr> {
         let Some(fallthrough) = ir.blocks.get(position + 1).map(|block| block.start) else {
             continue;
         };
-        let (cond, lhs, rhs, target) = (*cond, lhs.clone(), rhs.clone(), *target);
+        let (cond, width, lhs, rhs, target) = (*cond, *width, lhs.clone(), rhs.clone(), *target);
         for (edge, holds) in [(target, true), (fallthrough, false)] {
-            let again = tests
-                .iter()
-                .find(|(test, other, left, right, taken, otherwise)| {
-                    *test != position
-                        && settle(original.blocks[*test].start) != settle(edge)
-                        && implied((cond, &lhs, &rhs, holds), (*other, left, right)).is_some_and(
-                            |outcome| {
-                                settle(edge) == settle(if outcome { *taken } else { *otherwise })
-                            },
-                        )
-                });
+            let again = tests.iter().find(|(test, other, taken, otherwise)| {
+                *test != position
+                    && settle(original.blocks[*test].start) != settle(edge)
+                    && implied(((cond, width, &lhs, &rhs), holds), *other).is_some_and(|outcome| {
+                        settle(edge) == settle(if outcome { *taken } else { *otherwise })
+                    })
+            });
             let Some((test, ..)) = again else {
                 continue;
             };
@@ -530,47 +529,53 @@ pub(super) fn unthreaded(ir: &FunctionIr) -> Option<FunctionIr> {
     Some(ir)
 }
 
-type Fact<'a> = (
+type Comparison<'a> = (
     vlk_ir::ir::Cond,
+    u8,
     &'a vlk_ir::ir::Expr,
     &'a vlk_ir::ir::Expr,
-    bool,
 );
 
-/// What a test `(cond, lhs, rhs)` comes to where `fact` is known to hold or not: when the
+/// A comparison and whether it is known to hold.
+type Fact<'a> = (Comparison<'a>, bool);
+
+/// What `test` comes to where `fact` is known to hold or not: when the
 /// two compare the same values, or when the test's operands come to constants once each
 /// selection made on the fact's comparison takes the side the fact decides.
-fn implied(
-    fact: Fact<'_>,
-    test: (vlk_ir::ir::Cond, &vlk_ir::ir::Expr, &vlk_ir::ir::Expr),
-) -> Option<bool> {
+fn implied(fact: Fact<'_>, test: Comparison<'_>) -> Option<bool> {
     if let Some(outcome) = same_comparison(fact, test) {
         return Some(outcome);
     }
     use vlk_ir::ir::semantics;
-    let (cond, lhs, rhs) = test;
+    let (cond, width, lhs, rhs) = test;
     let value = |operand: &vlk_ir::ir::Expr| {
         let mut operand = operand.clone();
         decide(&mut operand, fact);
         semantics::evaluate(&operand, &|_| None)
     };
-    let bits = semantics::operand_width(lhs, rhs);
-    Some(semantics::holds(cond, value(lhs)?, value(rhs)?, bits))
+    Some(semantics::holds(
+        cond,
+        value(lhs)?,
+        value(rhs)?,
+        u32::from(width),
+    ))
 }
 
 /// Replaces each selection on the fact's comparison with the side it takes.
 fn decide(expr: &mut vlk_ir::ir::Expr, fact: Fact<'_>) {
     if let vlk_ir::ir::Expr::Select {
         cond,
+        width,
         lhs,
         rhs,
         then,
         els,
+        ..
     } = expr
-        && let Some(outcome) = same_comparison(fact, (*cond, lhs, rhs))
+        && let Some(outcome) = same_comparison(fact, (*cond, *width, lhs, rhs))
     {
         let side = if outcome { then } else { els };
-        *expr = std::mem::replace(side.as_mut(), vlk_ir::ir::Expr::Const(0));
+        *expr = std::mem::replace(side.as_mut(), vlk_ir::ir::Expr::number(0));
         decide(expr, fact);
         return;
     }
@@ -579,15 +584,12 @@ fn decide(expr: &mut vlk_ir::ir::Expr, fact: Fact<'_>) {
     }
 }
 
-fn same_comparison(
-    fact: Fact<'_>,
-    test: (vlk_ir::ir::Cond, &vlk_ir::ir::Expr, &vlk_ir::ir::Expr),
-) -> Option<bool> {
+fn same_comparison(fact: Fact<'_>, test: Comparison<'_>) -> Option<bool> {
     use vlk_ir::ir::Cond;
-    let (known, left, right, holds) = fact;
-    let (cond, lhs, rhs) = test;
+    let ((known, known_width, left, right), holds) = fact;
+    let (cond, width, lhs, rhs) = test;
     let flags = |cond: Cond| matches!(cond, Cond::Mi | Cond::Pl | Cond::Vs | Cond::Vc);
-    if flags(known) || flags(cond) {
+    if flags(known) || flags(cond) || width != known_width {
         return None;
     }
     let cond = if (lhs, rhs) == (left, right) {
@@ -628,26 +630,19 @@ mod tests {
     #[test]
     fn tail_copies_keep_source_order_and_refresh_edges_after_removal() {
         let branch = |target| Stmt::branch(target);
-        let store = |value| Stmt::store(Expr::reg(7, 64), Expr::Const(value), 8);
+        let store = |value| Stmt::store(Expr::reg(7, 64), Expr::number(value), 8);
         let switch = |first, second| Stmt {
             at: None,
             kind: StmtKind::Switch {
+                width: 64,
                 index: Expr::reg(0, 64),
                 cases: vec![(0, first), (1, first), (2, second)],
                 default: Some(8),
                 open: false,
             },
         };
-        let conditional = |target| Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: Cond::Eq,
-                lhs: Expr::reg(0, 64),
-                rhs: Expr::Const(0),
-                target,
-            },
-        };
-        let ret = Stmt::ret(Expr::Const(0));
+        let conditional = |target| Stmt::brif(Cond::Eq, Expr::reg(0, 64), Expr::number(0), target);
+        let ret = Stmt::ret(Expr::number(0));
         let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
         ir.blocks = vec![
             Block {
@@ -719,57 +714,68 @@ mod tests {
         use super::implied;
         let (a, b, c) = (Expr::reg(1, 64), Expr::reg(2, 64), Expr::reg(3, 64));
         // `a != b` is false: a and b are equal.
-        let equal = (Cond::Ne, &a, &b, false);
-        assert_eq!(implied(equal, (Cond::Cc, &a, &b)), Some(false));
-        assert_eq!(implied(equal, (Cond::Ls, &b, &a)), Some(true));
-        assert_eq!(implied(equal, (Cond::Ge, &a, &b)), Some(true));
+        let equal = ((Cond::Ne, 64, &a, &b), false);
+        assert_eq!(implied(equal, (Cond::Cc, 64, &a, &b)), Some(false));
+        assert_eq!(implied(equal, (Cond::Ls, 64, &b, &a)), Some(true));
+        assert_eq!(implied(equal, (Cond::Ge, 64, &a, &b)), Some(true));
         // `a < b` holding says nothing about whether they are equal the other way round.
-        assert_eq!(implied((Cond::Lt, &a, &b, true), (Cond::Le, &a, &b)), None);
-        assert_eq!(implied((Cond::Lt, &a, &b, false), (Cond::Eq, &a, &b)), None);
+        assert_eq!(
+            implied(((Cond::Lt, 64, &a, &b), true), (Cond::Le, 64, &a, &b)),
+            None
+        );
+        assert_eq!(
+            implied(((Cond::Lt, 64, &a, &b), false), (Cond::Eq, 64, &a, &b)),
+            None
+        );
+        // Equal in the low half is not equal.
+        let low = ((Cond::Ne, 32, &a, &b), false);
+        assert_eq!(implied(low, (Cond::Eq, 64, &a, &b)), None);
         // (a < b ? -1 : 1) & 0x80000000 == 0, as a three-way compare's sign test.
         let sign = |left: &Expr, right: &Expr| {
             Expr::bin(
                 vlk_ir::ir::BinOp::And,
-                Expr::Select {
-                    cond: Cond::Cc,
-                    lhs: Box::new(left.clone()),
-                    rhs: Box::new(right.clone()),
-                    then: Box::new(Expr::Const(0xffff_ffff)),
-                    els: Box::new(Expr::Const(0xffff_ffff_0000_0001)),
-                },
-                Expr::Const(0x8000_0000),
+                Expr::choice(
+                    Cond::Cc,
+                    left.clone(),
+                    right.clone(),
+                    Expr::number(0xffff_ffff),
+                    Expr::number(0xffff_ffff_0000_0001),
+                ),
+                Expr::number(0x8000_0000),
             )
         };
-        let zero = Expr::Const(0);
-        assert_eq!(implied(equal, (Cond::Eq, &sign(&a, &b), &zero)), Some(true));
+        let zero = Expr::number(0);
+        assert_eq!(
+            implied(equal, (Cond::Eq, 64, &sign(&a, &b), &zero)),
+            Some(true)
+        );
         // A selection on other values, or a value read elsewhere, stays unknown.
-        assert_eq!(implied(equal, (Cond::Eq, &sign(&a, &c), &zero)), None);
-        assert_eq!(implied(equal, (Cond::Eq, &sign(&a, &b), &c)), None);
+        assert_eq!(implied(equal, (Cond::Eq, 64, &sign(&a, &c), &zero)), None);
+        assert_eq!(implied(equal, (Cond::Eq, 64, &sign(&a, &b), &c)), None);
     }
 
     #[test]
     fn a_branch_past_a_three_way_compare_it_decided_goes_through_it_again() {
         // *r7 = r1; if (r1 != r2) goto test; goto join; test: if (sign of r1 <=> r2 is clear) goto join;
-        let test = |rhs: u16| Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: Cond::Eq,
-                lhs: Expr::bin(
+        let test = |rhs: u16| {
+            Stmt::brif(
+                Cond::Eq,
+                Expr::bin(
                     vlk_ir::ir::BinOp::And,
-                    Expr::Select {
-                        cond: Cond::Cc,
-                        lhs: Box::new(Expr::reg(1, 64)),
-                        rhs: Box::new(Expr::reg(rhs, 64)),
-                        then: Box::new(Expr::Const(0xffff_ffff)),
-                        els: Box::new(Expr::Const(1)),
-                    },
-                    Expr::Const(0x8000_0000),
+                    Expr::choice(
+                        Cond::Cc,
+                        Expr::reg(1, 64),
+                        Expr::reg(rhs, 64),
+                        Expr::number(0xffff_ffff),
+                        Expr::number(1),
+                    ),
+                    Expr::number(0x8000_0000),
                 ),
-                rhs: Expr::Const(0),
-                target: 40,
-            },
+                Expr::number(0),
+                40,
+            )
         };
-        let ret = |value| Stmt::ret(Expr::Const(value));
+        let ret = |value| Stmt::ret(Expr::number(value));
         let shape = |rhs| {
             let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
             ir.blocks = vec![
@@ -777,15 +783,7 @@ mod tests {
                     start: 0,
                     stmts: vec![
                         Stmt::store(Expr::reg(7, 64), Expr::reg(1, 64), 8),
-                        Stmt {
-                            at: None,
-                            kind: StmtKind::Brif {
-                                cond: Cond::Ne,
-                                lhs: Expr::reg(1, 64),
-                                rhs: Expr::reg(2, 64),
-                                target: 24,
-                            },
-                        },
+                        Stmt::brif(Cond::Ne, Expr::reg(1, 64), Expr::reg(2, 64), 24),
                     ],
                 },
                 Block {
@@ -825,23 +823,15 @@ mod tests {
     #[test]
     fn landing_pads_stay_where_exceptions_arrive() {
         let branch = |target| Stmt::branch(target);
-        let store = |value| Stmt::store(Expr::reg(7, 64), Expr::Const(value), 8);
-        let ret = Stmt::ret(Expr::Const(0));
+        let store = |value| Stmt::store(Expr::reg(7, 64), Expr::number(value), 8);
+        let ret = Stmt::ret(Expr::number(0));
         // Two landing pads jump to a third, which other calls reach, and the
         // entry branches to the first.
         let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
         ir.blocks = vec![
             Block {
                 start: 0,
-                stmts: vec![Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond: Cond::Eq,
-                        lhs: Expr::reg(0, 64),
-                        rhs: Expr::Const(0),
-                        target: 8,
-                    },
-                }],
+                stmts: vec![Stmt::brif(Cond::Eq, Expr::reg(0, 64), Expr::number(0), 8)],
             },
             Block {
                 start: 4,
@@ -875,34 +865,23 @@ mod tests {
     fn a_test_of_bytes_its_block_just_stored_merges_with_a_test_that_loads_them() {
         // A: *(u8 *)(r7 + 8) = r1; if ((r1 & 0xff) == 0xff) goto 40;
         // B: if (*(u8 *)(r7 + 8) == 0xff) goto 40;  both otherwise go to 48.
-        let slot = Expr::bin(vlk_ir::ir::BinOp::Add, Expr::reg(7, 64), Expr::Const(8));
+        let slot = Expr::bin(vlk_ir::ir::BinOp::Add, Expr::reg(7, 64), Expr::number(8));
         let shape = |between: Vec<Stmt>| {
             let mut stored = vec![Stmt::store(slot.clone(), Expr::reg(1, 64), 1)];
             stored.extend(between);
-            stored.push(Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: Cond::Eq,
-                    lhs: Expr::bin(vlk_ir::ir::BinOp::And, Expr::reg(1, 64), Expr::Const(0xff)),
-                    rhs: Expr::Const(0xff),
-                    target: 40,
-                },
-            });
+            stored.push(Stmt::brif(
+                Cond::Eq,
+                Expr::bin(vlk_ir::ir::BinOp::And, Expr::reg(1, 64), Expr::number(0xff)),
+                Expr::number(0xff),
+                40,
+            ));
             let jump = |target| Stmt::branch(target);
-            let ret = |value| Stmt::ret(Expr::Const(value));
+            let ret = |value| Stmt::ret(Expr::number(value));
             let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
             ir.blocks = vec![
                 Block {
                     start: 0,
-                    stmts: vec![Stmt {
-                        at: None,
-                        kind: StmtKind::Brif {
-                            cond: Cond::Eq,
-                            lhs: Expr::reg(0, 64),
-                            rhs: Expr::Const(0),
-                            target: 24,
-                        },
-                    }],
+                    stmts: vec![Stmt::brif(Cond::Eq, Expr::reg(0, 64), Expr::number(0), 24)],
                 },
                 Block {
                     start: 8,
@@ -914,19 +893,16 @@ mod tests {
                 },
                 Block {
                     start: 24,
-                    stmts: vec![Stmt {
-                        at: None,
-                        kind: StmtKind::Brif {
-                            cond: Cond::Eq,
-                            lhs: Expr::Load {
-                                addr: Box::new(slot.clone()),
-                                width: 1,
-                                signed: false,
-                            },
-                            rhs: Expr::Const(0xff),
-                            target: 40,
+                    stmts: vec![Stmt::brif(
+                        Cond::Eq,
+                        Expr::Load {
+                            addr: Box::new(slot.clone()),
+                            width: 1,
+                            signed: false,
                         },
-                    }],
+                        Expr::number(0xff),
+                        40,
+                    )],
                 },
                 Block {
                     start: 32,
@@ -950,14 +926,14 @@ mod tests {
                 if block.start >= COPY_ADDRESS_BASE
         )));
         // Once the byte or the stored value may have changed, the tests differ.
-        let overwritten = Stmt::store(Expr::reg(6, 64), Expr::Const(0), 1);
+        let overwritten = Stmt::store(Expr::reg(6, 64), Expr::number(0), 1);
         assert!(super::merged_checks(&shape(vec![overwritten])).is_none());
         let reassigned = Stmt::assign(
             vlk_ir::ir::RegRef {
                 index: 1,
                 width: 64,
             },
-            Expr::Const(0),
+            Expr::number(0),
         );
         assert!(super::merged_checks(&shape(vec![reassigned])).is_none());
     }

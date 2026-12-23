@@ -46,7 +46,7 @@ fn printed_constants_preserve_promotions_and_signed_values() {
                     vec![Stmt::ret(Expr::bin(
                         op,
                         Expr::reg(7, bits),
-                        Expr::Const(constant),
+                        Expr::number(constant),
                     ))],
                 );
                 let candidate = printed_candidate(ir, inputs.clone());
@@ -78,13 +78,13 @@ fn printed_constants_preserve_promotions_and_signed_values() {
                         ty: ty.clone(),
                     }],
                     CType::U64,
-                    vec![Stmt::ret(Expr::Select {
+                    vec![Stmt::ret(Expr::choice(
                         cond,
-                        lhs: Box::new(Expr::reg(7, bits)),
-                        rhs: Box::new(Expr::Const(constant)),
-                        then: Box::new(Expr::Const(1)),
-                        els: Box::new(Expr::Const(0)),
-                    })],
+                        Expr::reg(7, bits),
+                        Expr::number(constant),
+                        Expr::number(1),
+                        Expr::number(0),
+                    ))],
                 );
                 candidates.push(printed_candidate(ir, inputs.clone()));
             }
@@ -99,7 +99,7 @@ fn printed_constants_preserve_promotions_and_signed_values() {
             "signed_constant",
             vec![],
             ty,
-            vec![Stmt::ret(Expr::Const(constant))],
+            vec![Stmt::ret(Expr::number(constant))],
         );
         let candidate = printed_candidate(ir, vec![vec![]]);
         assert!(candidate.code.contains(expected), "{}", candidate.code);
@@ -143,7 +143,7 @@ fn printed_narrow_stores_discard_constant_upper_bits() {
             }],
             CType::U64,
             vec![
-                Stmt::store(Expr::reg(7, 64), Expr::Const(0x10000fffe), width),
+                Stmt::store(Expr::reg(7, 64), Expr::number(0x10000fffe), width),
                 Stmt::ret(Expr::Load {
                     addr: Box::new(Expr::reg(7, 64)),
                     width,
@@ -203,8 +203,8 @@ fn printed_partial_writes_drop_unobserved_constant_upper_bits() {
                 },
                 Expr::bin(
                     BinOp::Or,
-                    Expr::Const(0x100010000),
-                    Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::Const(0xffff)),
+                    Expr::number(0x100010000),
+                    Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::number(0xffff)),
                 ),
             ),
             Stmt::ret(Expr::SignExtend {

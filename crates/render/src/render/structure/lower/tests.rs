@@ -11,13 +11,13 @@ fn coalesced_copy_is_removed_from_the_rendered_statements() {
     let ir = FunctionIr::single_block(
         vlk_base::target::Isa::X86_64,
         vec![
-            assign(source, Expr::Const(19)),
+            assign(source, Expr::number(19)),
             assign(copy, Expr::reg(source, 64)),
             assign(copy_next, Expr::reg(copy, 64)),
             assign(copy_last, Expr::reg(copy_next, 64)),
             assign(
                 result,
-                Expr::bin(BinOp::Add, Expr::reg(copy_last, 64), Expr::Const(5)),
+                Expr::bin(BinOp::Add, Expr::reg(copy_last, 64), Expr::number(5)),
             ),
             Stmt::ret(Expr::reg(result, 64)),
         ],
@@ -74,22 +74,22 @@ mod hand_written {
         set(Expr::bin(
             BinOp::Add,
             Expr::reg(COUNTER, 64),
-            Expr::Const(1),
+            Expr::number(1),
         ))
     }
 
     /// `*CELL = *CELL * 8 + value`, so the order and number of runs show in memory.
     fn record(value: Expr) -> Stmt {
         let cell = Expr::Load {
-            addr: Box::new(Expr::Const(CELL)),
+            addr: Box::new(Expr::number(CELL)),
             width: 8,
             signed: false,
         };
         Stmt::store(
-            Expr::Const(CELL),
+            Expr::number(CELL),
             Expr::bin(
                 BinOp::Add,
-                Expr::bin(BinOp::Mul, cell, Expr::Const(8)),
+                Expr::bin(BinOp::Mul, cell, Expr::number(8)),
                 value,
             ),
             8,
@@ -105,15 +105,7 @@ mod hand_written {
     }
 
     fn brif(cond: Cond, rhs: Expr, target: u64) -> Stmt {
-        Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond,
-                lhs: Expr::reg(COUNTER, 64),
-                rhs,
-                target,
-            },
-        }
+        Stmt::brif(cond, Expr::reg(COUNTER, 64), rhs, target)
     }
 
     fn br(target: u64) -> Stmt {
@@ -165,6 +157,10 @@ mod hand_written {
         // while (++n, n < r0) record(n);
         let nodes = [
             Node::While {
+                width: vlk_ir::ir::semantics::comparison_width(
+                    &Expr::reg(COUNTER, 64),
+                    &Expr::reg(0, 64),
+                ),
                 at: None,
                 prefix: stmts(vec![step()]),
                 cond: Cond::Cc,
@@ -187,6 +183,10 @@ mod hand_written {
         // do { n++; if (n == 2) continue; record(n); } while (n != r0);
         let nodes = [
             Node::DoWhile {
+                width: vlk_ir::ir::semantics::comparison_width(
+                    &Expr::reg(COUNTER, 64),
+                    &Expr::reg(0, 64),
+                ),
                 at: None,
                 cond: Cond::Ne,
                 lhs: Expr::reg(COUNTER, 64),
@@ -194,10 +194,11 @@ mod hand_written {
                 body: vec![
                     Node::Stmt(step()),
                     Node::If {
+                        width: 64,
                         at: None,
                         cond: Cond::Eq,
                         lhs: Expr::reg(COUNTER, 64),
-                        rhs: Expr::Const(2),
+                        rhs: Expr::number(2),
                         then: vec![Node::Continue { at: None }],
                         els: Vec::new(),
                     },
@@ -207,7 +208,7 @@ mod hand_written {
             Node::Stmt(ret()),
         ];
         let expected = cfg(vec![
-            (0, vec![step(), brif(Cond::Eq, Expr::Const(2), 0x20)]),
+            (0, vec![step(), brif(Cond::Eq, Expr::number(2), 0x20)]),
             (0x10, vec![record(counter())]),
             (0x20, vec![brif(Cond::Ne, Expr::reg(0, 64), 0)]),
             (0x30, vec![ret()]),
@@ -220,21 +221,25 @@ mod hand_written {
         // switch (r0) { case 1: case 5: record(1); case 2: record(2); break;
         // case 3: record(3); default: record(4); } record(5);
         let switch = Node::Switch {
+            width: 64,
             at: None,
             index: Expr::reg(0, 64),
             arms: vec![
-                (vec![1, 5], stmts(vec![record(Expr::Const(1))])),
+                (vec![1, 5], stmts(vec![record(Expr::number(1))])),
                 (
                     vec![2],
-                    vec![Node::Stmt(record(Expr::Const(2))), Node::Break { at: None }],
+                    vec![
+                        Node::Stmt(record(Expr::number(2))),
+                        Node::Break { at: None },
+                    ],
                 ),
-                (vec![3], stmts(vec![record(Expr::Const(3))])),
+                (vec![3], stmts(vec![record(Expr::number(3))])),
             ],
-            default: Some(stmts(vec![record(Expr::Const(4))])),
+            default: Some(stmts(vec![record(Expr::number(4))])),
         };
         let nodes = [
             switch,
-            Node::Stmt(record(Expr::Const(5))),
+            Node::Stmt(record(Expr::number(5))),
             Node::Stmt(ret()),
         ];
         let expected = cfg(vec![
@@ -243,6 +248,7 @@ mod hand_written {
                 vec![Stmt {
                     at: None,
                     kind: StmtKind::Switch {
+                        width: 64,
                         index: Expr::reg(0, 64),
                         cases: vec![(1, 0x10), (5, 0x10), (2, 0x20), (3, 0x30)],
                         default: Some(0x40),
@@ -250,11 +256,11 @@ mod hand_written {
                     },
                 }],
             ),
-            (0x10, vec![record(Expr::Const(1))]),
-            (0x20, vec![record(Expr::Const(2)), br(0x50)]),
-            (0x30, vec![record(Expr::Const(3))]),
-            (0x40, vec![record(Expr::Const(4))]),
-            (0x50, vec![record(Expr::Const(5)), ret()]),
+            (0x10, vec![record(Expr::number(1))]),
+            (0x20, vec![record(Expr::number(2)), br(0x50)]),
+            (0x30, vec![record(Expr::number(3))]),
+            (0x40, vec![record(Expr::number(4))]),
+            (0x50, vec![record(Expr::number(5)), ret()]),
         ]);
         agree("switch", &expected, &nodes, &[0, 1, 2, 3, 4, 5, 6]);
         // Without a default, other values leave the switch with nothing done.
@@ -286,6 +292,7 @@ mod hand_written {
                 body: vec![
                     Node::Stmt(step()),
                     Node::Switch {
+                        width: 64,
                         at: None,
                         index: Expr::reg(COUNTER, 64),
                         arms: vec![
@@ -295,6 +302,10 @@ mod hand_written {
                         default: None,
                     },
                     Node::If {
+                        width: vlk_ir::ir::semantics::comparison_width(
+                            &Expr::reg(COUNTER, 64),
+                            &Expr::reg(0, 64),
+                        ),
                         at: None,
                         cond: Cond::Eq,
                         lhs: Expr::reg(COUNTER, 64),
@@ -315,6 +326,7 @@ mod hand_written {
                     Stmt {
                         at: None,
                         kind: StmtKind::Switch {
+                            width: 64,
                             index: Expr::reg(COUNTER, 64),
                             cases: vec![(1, 0), (2, 0x10)],
                             default: Some(0x10),

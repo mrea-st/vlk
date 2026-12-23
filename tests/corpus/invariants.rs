@@ -87,7 +87,7 @@ fn ir_runs_off_the_end(ir: &FunctionIr, reachable: &FxHashSet<usize>) -> bool {
                     kind: StmtKind::Ret { .. },
                     ..
                 } | Stmt {
-                    kind: StmtKind::Trap,
+                    kind: StmtKind::Trap(_),
                     ..
                 } | Stmt {
                     kind: StmtKind::ExceptionReturn,
@@ -124,7 +124,7 @@ fn falls_through(nodes: &[Node]) -> bool {
             &stmt.kind,
             StmtKind::Ret { .. }
                 | StmtKind::Call(_)
-                | StmtKind::Trap
+                | StmtKind::Trap(_)
                 | StmtKind::ExceptionReturn
                 | StmtKind::Br { .. }
                 | StmtKind::BrIndirect { .. }
@@ -191,7 +191,7 @@ fn reachable(ir: &FunctionIr) -> FxHashSet<usize> {
                     ..
                 }
                 | Stmt {
-                    kind: StmtKind::Trap,
+                    kind: StmtKind::Trap(_),
                     ..
                 }
                 | Stmt {
@@ -237,8 +237,8 @@ fn effect_comparison_ignores_origins_and_retains_memory_operands() {
     let original = Stmt {
         at: Some(0x10),
         kind: StmtKind::Store {
-            addr: vlk::ir::Expr::Const(0x1000),
-            value: vlk::ir::Expr::Const(7),
+            addr: vlk::ir::Expr::number(0x1000),
+            value: vlk::ir::Expr::number(7),
             width: 4,
         },
     };
@@ -255,18 +255,18 @@ fn effect_comparison_ignores_origins_and_retains_memory_operands() {
     let StmtKind::Store { value, .. } = &mut other.kind else {
         panic!("a store");
     };
-    *value = vlk::ir::Expr::Const(8);
+    *value = vlk::ir::Expr::number(8);
     assert_ne!(effect(&other), effect(&original));
     let StmtKind::Store { addr, value, .. } = &mut other.kind else {
         panic!("a store");
     };
-    *value = vlk::ir::Expr::Const(7);
-    *addr = vlk::ir::Expr::Const(0x2000);
+    *value = vlk::ir::Expr::number(7);
+    *addr = vlk::ir::Expr::number(0x2000);
     assert_ne!(effect(&other), effect(&original));
     let StmtKind::Store { addr, width, .. } = &mut other.kind else {
         panic!("a store");
     };
-    *addr = vlk::ir::Expr::Const(0x1000);
+    *addr = vlk::ir::Expr::number(0x1000);
     *width = 8;
     assert_ne!(effect(&other), effect(&original));
 }
@@ -315,7 +315,7 @@ fn dropped_effects(ir: &FunctionIr, nodes: &[Node], reachable: &FxHashSet<usize>
                     | StmtKind::Call(_)
                     | StmtKind::Machine { .. }
                     | StmtKind::Unsupported { .. }
-                    | StmtKind::Trap
+                    | StmtKind::Trap(_)
                     | StmtKind::ExceptionReturn
                     | StmtKind::Ret { .. }
             )
@@ -415,7 +415,7 @@ fn unassigned_reads(ir: &FunctionIr, isa: Isa) -> FxHashSet<u16> {
             | StmtKind::BrifFlags { .. }
             | StmtKind::Br { .. }
             | StmtKind::Unsupported { .. }
-            | StmtKind::Trap
+            | StmtKind::Trap(_)
             | StmtKind::ExceptionReturn => {}
         }
     }

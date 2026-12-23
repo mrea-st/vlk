@@ -42,7 +42,7 @@ fn read(held: &Held, offset: i64, width: u8, big_endian: bool) -> Option<Expr> {
     let mut bits = 0;
     for byte in (0..width).map(i64::from) {
         let at = offset + byte;
-        let (Place::Slot(start, size), Expr::Const(value)) = held
+        let (Place::Slot(start, size), Expr::Const(value, _)) = held
             .iter()
             .find(|(place, _)| overlaps(**place, at, at + 1))?
         else {
@@ -50,7 +50,7 @@ fn read(held: &Held, offset: i64, width: u8, big_endian: bool) -> Option<Expr> {
         };
         bits |= (value >> shift(at - start, *size) & 0xff) << shift(byte, width);
     }
-    Some(Expr::Const(bits))
+    Some(Expr::number(bits))
 }
 
 /// How the function addresses its frame.
@@ -67,9 +67,9 @@ fn value(held: &Held, expr: &Expr, frame: Frame) -> Option<Expr> {
         return Some(address(frame.sp, offset));
     }
     match expr {
-        Expr::Const(_) => Some(expr.clone()),
+        Expr::Const(..) => Some(expr.clone()),
         Expr::Reg { index, width } => match held.get(&Place::Register(*index))? {
-            Expr::Const(value) => Some(Expr::Const(value & mask(u32::from(*width)))),
+            Expr::Const(value, _) => Some(Expr::number(value & mask(u32::from(*width)))),
             address => (*width >= frame.address).then(|| address.clone()),
         },
         Expr::Load {
@@ -84,9 +84,10 @@ fn value(held: &Held, expr: &Expr, frame: Frame) -> Option<Expr> {
             op: BinOp::Add,
             lhs,
             rhs,
+            ..
         } => {
             let base = value(held, lhs, frame)?;
-            let Expr::Const(by) = value(held, rhs, frame)? else {
+            let Expr::Const(by, _) = value(held, rhs, frame)? else {
                 return None;
             };
             Some(address(
@@ -160,7 +161,7 @@ impl Search<'_> {
                 dest, value: new, ..
             } => {
                 let new = known(held, new).and_then(|new| match new {
-                    Expr::Const(new) => Some(Expr::Const(new & mask(u32::from(dest.width)))),
+                    Expr::Const(new, _) => Some(Expr::number(new & mask(u32::from(dest.width)))),
                     new => (dest.width >= self.frame().address).then_some(new),
                 });
                 match new {
@@ -209,7 +210,7 @@ impl Search<'_> {
                 }
                 if let Some(new) = new {
                     let new = match new {
-                        Expr::Const(new) => Expr::Const(new & mask(u32::from(*width) * 8)),
+                        Expr::Const(new, _) => Expr::number(new & mask(u32::from(*width) * 8)),
                         new => new,
                     };
                     held.insert(Place::Slot(at, *width), new);
@@ -432,19 +433,22 @@ fn bare(value: &Expr, list: &List) -> Expr {
             op: BinOp::And,
             lhs,
             rhs,
-        } if list.layout.list.descriptor().pointer == 4 && **rhs == Expr::Const(0xffff_ffff) => {
+            ..
+        } if list.layout.list.descriptor().pointer == 4 && **rhs == Expr::number(0xffff_ffff) => {
             bare(lhs, list)
         }
         Expr::Bin {
             op: BinOp::Add,
             lhs,
             rhs,
+            ..
         } => match super::add(bare(lhs, list), bare(rhs, list)) {
             Expr::Bin {
                 op: BinOp::Add,
                 lhs,
                 rhs,
-            } if *rhs == Expr::Const(0) => *lhs,
+                ..
+            } if *rhs == Expr::number(0) => *lhs,
             sum => sum,
         },
         value => value.clone(),
@@ -653,7 +657,7 @@ pub(super) fn recover(ir: &FunctionIr, layout: Variadic, facts: &Facts<'_>) -> O
                 return None;
             };
             let value = match value {
-                Expr::Const(value) => Expr::Const(value & mask(u32::from(*width) * 8)),
+                Expr::Const(value, _) => Expr::number(value & mask(u32::from(*width) * 8)),
                 value => address(sp, slot(value, sp)?),
             };
             Some((slot(addr, sp)?, *width, value))

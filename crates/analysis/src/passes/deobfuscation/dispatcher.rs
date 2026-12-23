@@ -108,6 +108,7 @@ fn resolve(
                 kind:
                     StmtKind::Brif {
                         cond,
+                        width,
                         lhs,
                         rhs,
                         target,
@@ -115,10 +116,9 @@ fn resolve(
                     },
                 ..
             }) => {
-                let width = vlk_ir::ir::semantics::operand_width(lhs, rhs);
                 let a = vlk_ir::ir::semantics::evaluate(lhs, &known)?;
                 let b = vlk_ir::ir::semantics::evaluate(rhs, &known)?;
-                if vlk_ir::ir::semantics::holds(*cond, a, b, width) {
+                if vlk_ir::ir::semantics::holds(*cond, a, b, u32::from(*width)) {
                     Some(*target)
                 } else {
                     fallthrough
@@ -127,6 +127,7 @@ fn resolve(
             Some(Stmt {
                 kind:
                     StmtKind::Switch {
+                        width,
                         index,
                         cases,
                         default,
@@ -135,8 +136,7 @@ fn resolve(
                 ..
             }) => {
                 let value = vlk_ir::ir::semantics::evaluate(index, &known)?;
-                let case = cases.iter().find(|(case, _)| *case as u64 == value);
-                case.map(|(_, target)| *target).or(*default)
+                vlk_ir::ir::semantics::case_taken(value, *width, cases, *default)
             }
             Some(Stmt {
                 kind: StmtKind::Br { target, .. },
@@ -152,7 +152,7 @@ fn resolve(
 
 fn constants(expr: &Expr) -> Option<Vec<u64>> {
     match expr {
-        Expr::Const(value) => Some(vec![*value]),
+        Expr::Const(value, _) => Some(vec![*value]),
         Expr::Select {
             then,
             els,
@@ -160,7 +160,7 @@ fn constants(expr: &Expr) -> Option<Vec<u64>> {
             rhs,
             ..
         } if super::total(lhs) && super::total(rhs) => match (then.as_ref(), els.as_ref()) {
-            (Expr::Const(a), Expr::Const(b)) => Some(vec![*a, *b]),
+            (Expr::Const(a, _), Expr::Const(b, _)) => Some(vec![*a, *b]),
             _ => None,
         },
         _ => None,
@@ -278,7 +278,7 @@ fn prove_transitions(
                 let mut value = value.clone();
                 let mask = vlk_ir::ir::semantics::mask(u32::from(dest.width));
                 match &mut value {
-                    Expr::Const(value) => *value &= mask,
+                    Expr::Const(value, _) => *value &= mask,
                     Expr::Select {
                         then,
                         els,
@@ -306,7 +306,7 @@ fn prove_transitions(
                             return None;
                         }
                         for arm in [then, els] {
-                            let Expr::Const(value) = arm.as_mut() else {
+                            let Expr::Const(value, _) = arm.as_mut() else {
                                 return None;
                             };
                             *value &= mask;
@@ -359,7 +359,14 @@ fn edit_blocks(ir: &FunctionIr, edits: &FxHashMap<usize, Transition>) -> Option<
     for (at, original) in ir.blocks.iter().enumerate() {
         let mut block = original.clone();
         if let Some(Transition { value, targets }) = edits.get(&at) {
-            if let Expr::Select { cond, lhs, rhs, .. } = value {
+            if let Expr::Select {
+                cond,
+                width,
+                lhs,
+                rhs,
+                ..
+            } = value
+            {
                 let resolved = targets.values().next()?;
                 if matches!(
                     block.stmts.last(),
@@ -370,15 +377,13 @@ fn edit_blocks(ir: &FunctionIr, edits: &FxHashMap<usize, Transition>) -> Option<
                 ) {
                     block.stmts.pop();
                 }
-                block.stmts.push(Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond: *cond,
-                        lhs: lhs.as_ref().clone(),
-                        rhs: rhs.as_ref().clone(),
-                        target: resolved[0],
-                    },
-                });
+                block.stmts.push(Stmt::branch_if(
+                    *cond,
+                    *width,
+                    lhs.as_ref().clone(),
+                    rhs.as_ref().clone(),
+                    resolved[0],
+                ));
                 blocks.push(block);
                 address = address.checked_add(1)?;
                 blocks.push(Block {

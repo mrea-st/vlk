@@ -29,7 +29,8 @@ pub(super) fn apply_call_return(ir: &mut FunctionIr, program: &Program) {
                 op: BinOp::Add | BinOp::Sub,
                 lhs,
                 rhs,
-            } if matches!(rhs.as_ref(), Expr::Const(_)) => match lhs.as_ref() {
+                ..
+            } if matches!(rhs.as_ref(), Expr::Const(..)) => match lhs.as_ref() {
                 Expr::Reg { index, .. } => (*index, true),
                 _ => return,
             },
@@ -92,7 +93,7 @@ pub(super) fn apply_call_return(ir: &mut FunctionIr, program: &Program) {
                     ..
                 }) = block.stmts.last_mut()
                 {
-                    *value = Expr::constant(0);
+                    *value = Expr::number(0);
                 }
             }
         }

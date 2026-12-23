@@ -37,11 +37,11 @@ fn stored_flags() -> Flags {
 }
 
 fn save_flags(flags: Option<&Flags>, isa: vlk_base::target::Isa) -> Vec<Stmt> {
-    let mut byte = Expr::constant(2);
+    let mut byte = Expr::number(2);
     let unknown = || Expr::reg(STRING_UNKNOWN, 64);
     if let Some(flags) = flags {
         for (test, bit) in flags.byte_tests(isa) {
-            let value = test.select(Expr::constant(1 << bit), Expr::constant(0));
+            let value = test.select(Expr::number(1 << bit), Expr::number(0));
             byte = Expr::bin(BinOp::Or, byte, value.unwrap_or_else(unknown));
         }
     } else {
@@ -51,7 +51,7 @@ fn save_flags(flags: Option<&Flags>, isa: vlk_base::target::Isa) -> Vec<Stmt> {
         .and_then(|flags| {
             flags
                 .test(Cond::Vs, isa)
-                .select(Expr::constant(1), Expr::constant(0))
+                .select(Expr::number(1), Expr::number(0))
         })
         .unwrap_or_else(unknown);
     vec![
@@ -104,7 +104,7 @@ pub(super) fn lift_string(lifter: &mut Lifter, ins: &Instruction) -> bool {
     };
     let narrow = |value| {
         if bits == 32 {
-            Expr::bin(BinOp::And, value, Expr::constant(0xffff_ffff))
+            Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff))
         } else {
             value
         }
@@ -119,13 +119,13 @@ pub(super) fn lift_string(lifter: &mut Lifter, ins: &Instruction) -> bool {
     for index in [rsi, rdi, rcx, RAX] {
         lifter.out.preserve(Write::Register(index, None));
     }
-    let increment = Expr::Select {
-        cond: Cond::Eq,
-        lhs: Box::new(Expr::reg(super::DIRECTION, 64)),
-        rhs: Box::new(Expr::constant(0)),
-        then: Box::new(Expr::constant(u64::from(size))),
-        els: Box::new(Expr::constant(0u64.wrapping_sub(u64::from(size)))),
-    };
+    let increment = Expr::choice(
+        Cond::Eq,
+        Expr::reg(super::DIRECTION, 64),
+        Expr::number(0),
+        Expr::number(u64::from(size)),
+        Expr::number(0u64.wrapping_sub(u64::from(size))),
+    );
     let advance = |index: u16| {
         Stmt::assign(
             RegRef { index, width: 64 },
@@ -184,69 +184,45 @@ pub(super) fn lift_string(lifter: &mut Lifter, ins: &Instruction) -> bool {
             if let StmtKind::Assign { dest, value } = stmt.kind {
                 lifter.out.stmts.push(Stmt::assign(
                     dest,
-                    Expr::Select {
-                        cond: Cond::Eq,
-                        lhs: Box::new(read(rcx)),
-                        rhs: Box::new(Expr::constant(0)),
-                        then: Box::new(value),
-                        els: Box::new(Expr::constant(0)),
-                    },
+                    Expr::choice(Cond::Eq, read(rcx), Expr::number(0), value, Expr::number(0)),
                 ));
             }
         }
         lifter.set_flags(stored_flags());
     }
-    lifter.out.stmts.push(Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: Cond::Eq,
-            lhs: read(rcx),
-            rhs: Expr::constant(0),
-            target: ins.next_ip(),
-        },
-    });
+    lifter.out.stmts.push(Stmt::brif(
+        Cond::Eq,
+        read(rcx),
+        Expr::number(0),
+        ins.next_ip(),
+    ));
     step.push(Stmt::assign(
         RegRef {
             index: rcx,
             width: 64,
         },
-        narrow(Expr::bin(BinOp::Sub, read(rcx), Expr::constant(1))),
+        narrow(Expr::bin(BinOp::Sub, read(rcx), Expr::number(1))),
     ));
     if comparing {
-        let keep = Expr::Select {
-            cond: if ins.has_repne_prefix() {
+        let keep = Expr::choice(
+            if ins.has_repne_prefix() {
                 Cond::Eq
             } else {
                 Cond::Ne
             },
-            lhs: Box::new(Expr::bin(
-                BinOp::And,
-                Expr::reg(STRING_FLAGS, 64),
-                Expr::constant(64),
-            )),
-            rhs: Box::new(Expr::constant(0)),
-            then: Box::new(read(rcx)),
-            els: Box::new(Expr::constant(0)),
-        };
-        step.push(Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: Cond::Ne,
-                lhs: keep,
-                rhs: Expr::constant(0),
-                target: ins.ip() + 1,
-            },
-        });
+            Expr::bin(BinOp::And, Expr::reg(STRING_FLAGS, 64), Expr::number(64)),
+            Expr::number(0),
+            read(rcx),
+            Expr::number(0),
+        );
+        step.push(Stmt::brif(Cond::Ne, keep, Expr::number(0), ins.ip() + 1));
     } else {
-        step.push(Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: Cond::Ne,
-                lhs: read(rcx),
-                rhs: Expr::constant(0),
-                target: ins.ip() + 1,
-            },
-        });
+        step.push(Stmt::brif(
+            Cond::Ne,
+            read(rcx),
+            Expr::number(0),
+            ins.ip() + 1,
+        ));
     }
     lifter.extra.push((
         Block {
@@ -294,11 +270,11 @@ mod tests {
                 for condition in CONDITIONS {
                     let before = flags
                         .test(condition, isa)
-                        .select(Expr::constant(1), Expr::constant(0))
+                        .select(Expr::number(1), Expr::number(0))
                         .expect("comparison condition is known");
                     let after = saved
                         .test(condition, isa)
-                        .select(Expr::constant(1), Expr::constant(0))
+                        .select(Expr::number(1), Expr::number(0))
                         .expect("saved condition is known");
                     proofs.expression(
                         format!("string comparison flags/{isa:?}/{bits}/{condition:?}"),

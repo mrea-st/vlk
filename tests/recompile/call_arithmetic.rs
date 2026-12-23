@@ -20,13 +20,13 @@ fn call_results_stay_before_memory_and_conditional_reads() {
             result.clone(),
             Expr::bin(BinOp::DivU, Expr::reg(7, 64), Expr::reg(6, 64)),
         ),
-        Expr::Select {
-            cond: Cond::Eq,
-            lhs: Box::new(Expr::reg(7, 64)),
-            rhs: Box::new(Expr::Const(0)),
-            then: Box::new(result),
-            els: Box::new(Expr::Const(0)),
-        },
+        Expr::choice(
+            Cond::Eq,
+            Expr::reg(7, 64),
+            Expr::number(0),
+            result,
+            Expr::number(0),
+        ),
     ] {
         let ir = synthetic_ir(
             "ordered",
@@ -70,7 +70,7 @@ fn printed_small_parameter_spills_reuse_the_parameter() {
     let mut candidates = Vec::new();
     for bytes in [1, 2] {
         for signed in [false, true] {
-            let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const((-16i64) as u64));
+            let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number((-16i64) as u64));
             let mut ir = synthetic_ir(
                 &format!("spill_{bytes}_{signed}"),
                 vec![Param {
@@ -109,7 +109,7 @@ fn printed_small_parameter_spills_reuse_the_parameter() {
 fn printed_small_spill_with_overlapping_store_keeps_its_bytes() {
     let mut candidates = Vec::new();
     for (case, offset) in [-16i64, -1].into_iter().enumerate() {
-        let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(offset as u64));
+        let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(offset as u64));
         let ir = synthetic_ir(
             &format!("overlapping_small_spill_{case}"),
             vec![Param {
@@ -124,9 +124,9 @@ fn printed_small_spill_with_overlapping_store_keeps_its_bytes() {
                     Expr::bin(
                         BinOp::Add,
                         Expr::reg(4, 64),
-                        Expr::Const((offset + 1) as u64),
+                        Expr::number((offset + 1) as u64),
                     ),
-                    Expr::Const(0x56),
+                    Expr::number(0x56),
                     1,
                 ),
                 Stmt::ret(Expr::Load {
@@ -157,15 +157,15 @@ fn printed_single_use_call_arithmetic_keeps_width_and_effects() {
             ("wide", Expr::reg(VARIABLE_BASE, 64)),
             (
                 "sum",
-                Expr::bin(BinOp::Add, Expr::reg(VARIABLE_BASE, width), Expr::Const(1)),
+                Expr::bin(BinOp::Add, Expr::reg(VARIABLE_BASE, width), Expr::number(1)),
             ),
             (
                 "product",
-                Expr::bin(BinOp::Mul, Expr::reg(VARIABLE_BASE, width), Expr::Const(3)),
+                Expr::bin(BinOp::Mul, Expr::reg(VARIABLE_BASE, width), Expr::number(3)),
             ),
             (
                 "shift",
-                Expr::bin(BinOp::Shr, Expr::reg(VARIABLE_BASE, width), Expr::Const(7)),
+                Expr::bin(BinOp::Shr, Expr::reg(VARIABLE_BASE, width), Expr::number(7)),
             ),
         ] {
             let name = format!("{suffix}_{width}");
@@ -244,7 +244,7 @@ fn printed_single_use_call_arithmetic_keeps_width_and_effects() {
 
 #[test]
 fn printed_frame_reads_stay_before_stores_that_change_their_bytes() {
-    let frame = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const((-8i64) as u64));
+    let frame = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number((-8i64) as u64));
     let mut ir = synthetic_ir(
         "read_before_store",
         vec![Param {
@@ -267,10 +267,10 @@ fn printed_frame_reads_stay_before_stores_that_change_their_bytes() {
                         width: 4,
                         signed: false,
                     },
-                    Expr::Const(0x4c40ecca),
+                    Expr::number(0x4c40ecca),
                 ),
             ),
-            Stmt::store(frame, Expr::Const(1), 4),
+            Stmt::store(frame, Expr::number(1), 4),
             Stmt::ret(Expr::reg(VARIABLE_BASE, 32)),
         ],
     );

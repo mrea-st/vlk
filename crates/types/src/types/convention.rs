@@ -477,7 +477,7 @@ impl Convention {
     /// The first register that is not one of the general registers, which hold 32 bits,
     /// of a 32-bit instruction set; 0 for the others.
     #[must_use]
-    pub fn narrow_registers(self) -> u16 {
+    pub fn first_other_register(self) -> u16 {
         match self {
             Self::Cdecl
             | Self::Stdcall
@@ -650,14 +650,6 @@ impl Convention {
             | Self::GoAbi0Arm64
             | Self::Wasm => &[],
         }
-    }
-
-    pub fn call_reads(self) -> impl Iterator<Item = u16> {
-        self.arguments()
-            .iter()
-            .chain(self.float_arguments())
-            .chain(self.call_extra())
-            .copied()
     }
 
     /// A register holding the address called (from `addressing`) is no vector count: a

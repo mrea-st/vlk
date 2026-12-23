@@ -15,7 +15,7 @@ fn assign(index: u16, value: Expr) -> Stmt {
 
 fn push(index: u16) -> [Stmt; 2] {
     [
-        assign(RSP, Expr::bin(BinOp::Sub, reg(RSP), Expr::Const(8))),
+        assign(RSP, Expr::bin(BinOp::Sub, reg(RSP), Expr::number(8))),
         Stmt::store(reg(RSP), reg(index), 8),
     ]
 }
@@ -30,7 +30,7 @@ fn pop(index: u16) -> [Stmt; 2] {
                 signed: false,
             },
         ),
-        assign(RSP, Expr::bin(BinOp::Add, reg(RSP), Expr::Const(8))),
+        assign(RSP, Expr::bin(BinOp::Add, reg(RSP), Expr::number(8))),
     ]
 }
 
@@ -64,7 +64,7 @@ fn a_float_register_saved_and_restored_as_two_words_is_kept() {
     // $f20 and $f21 are the two words of one register.
     const F20: u16 = vlk_arch::arch::mips32::F0 + 10;
     const WORD: u64 = 0xffff_ffff;
-    let slot = |offset: u64| Expr::bin(BinOp::Add, reg(SP), Expr::Const(offset));
+    let slot = |offset: u64| Expr::bin(BinOp::Add, reg(SP), Expr::number(offset));
     let store = |offset: u64, value: Expr| Stmt::store(slot(offset), value, 4);
     let load = |offset: u64| Expr::Load {
         addr: Box::new(slot(offset)),
@@ -91,16 +91,16 @@ fn a_float_register_saved_and_restored_as_two_words_is_kept() {
     // addiu $sp, $sp, 32; jr $ra
     let body = |restore_high: bool| {
         let mut stmts = vec![
-            assign(SP, Expr::bin(BinOp::Sub, reg(SP), Expr::Const(0x20))),
-            store(0x10, Expr::bin(BinOp::And, reg(F20), Expr::Const(WORD))),
-            store(0x14, Expr::bin(BinOp::Shr, reg(F20), Expr::Const(32))),
-            assign(F20, Expr::Const(0x3ff0_0000_0000_0000)),
+            assign(SP, Expr::bin(BinOp::Sub, reg(SP), Expr::number(0x20))),
+            store(0x10, Expr::bin(BinOp::And, reg(F20), Expr::number(WORD))),
+            store(0x14, Expr::bin(BinOp::Shr, reg(F20), Expr::number(32))),
+            assign(F20, Expr::number(0x3ff0_0000_0000_0000)),
             call.clone(),
             assign(
                 F20,
                 Expr::bin(
                     BinOp::Or,
-                    Expr::bin(BinOp::And, reg(F20), Expr::Const(!WORD)),
+                    Expr::bin(BinOp::And, reg(F20), Expr::number(!WORD)),
                     load(0x10),
                 ),
             ),
@@ -110,14 +110,14 @@ fn a_float_register_saved_and_restored_as_two_words_is_kept() {
                 F20,
                 Expr::bin(
                     BinOp::Or,
-                    Expr::bin(BinOp::And, reg(F20), Expr::Const(WORD)),
-                    Expr::bin(BinOp::Shl, load(0x14), Expr::Const(32)),
+                    Expr::bin(BinOp::And, reg(F20), Expr::number(WORD)),
+                    Expr::bin(BinOp::Shl, load(0x14), Expr::number(32)),
                 ),
             ));
         }
         stmts.push(assign(
             SP,
-            Expr::bin(BinOp::Add, reg(SP), Expr::Const(0x20)),
+            Expr::bin(BinOp::Add, reg(SP), Expr::number(0x20)),
         ));
         stmts.push(ret());
         clobbers(&[block(0x1000, stmts)], Convention::O32, SP).unwrap()
@@ -135,7 +135,7 @@ fn joined_flag_operands_do_not_expose_saved_register_slots() {
         let mut entry = push(RBP).to_vec();
         entry.push(assign(temporary, reg(RSP)));
         entry.push(Stmt::branch(0x1010));
-        let mut exit = vec![Stmt::store(reg(7), Expr::Const(19), 4)];
+        let mut exit = vec![Stmt::store(reg(7), Expr::number(19), 4)];
         exit.extend(pop(RBP));
         exit.push(ret());
         let blocks = [
@@ -143,16 +143,8 @@ fn joined_flag_operands_do_not_expose_saved_register_slots() {
             block(
                 0x1010,
                 vec![
-                    assign(temporary, Expr::Const(2)),
-                    Stmt {
-                        at: None,
-                        kind: StmtKind::Brif {
-                            cond: vlk_ir::ir::Cond::Eq,
-                            lhs: reg(0),
-                            rhs: Expr::Const(0),
-                            target: 0x1010,
-                        },
-                    },
+                    assign(temporary, Expr::number(2)),
+                    Stmt::brif(vlk_ir::ir::Cond::Eq, reg(0), Expr::number(0), 0x1010),
                 ],
             ),
             block(0x1020, exit),
@@ -179,8 +171,11 @@ fn a_call_below_a_block_of_unknown_size_keeps_the_saves_above_it() {
             ),
         ));
         stmts.push(call());
-        stmts.push(assign(RBX, Expr::Const(7)));
-        stmts.push(assign(RSP, Expr::bin(BinOp::Sub, reg(RBP), Expr::Const(8))));
+        stmts.push(assign(RBX, Expr::number(7)));
+        stmts.push(assign(
+            RSP,
+            Expr::bin(BinOp::Sub, reg(RBP), Expr::number(8)),
+        ));
         stmts.extend(pop(RBX));
         stmts.extend(pop(RBP));
         stmts.push(ret());
@@ -201,18 +196,18 @@ fn a_block_taken_on_one_path_only_keeps_the_saves_where_the_paths_meet() {
     let mut entry: Vec<Stmt> = push(RBP).into();
     entry.push(assign(RBP, reg(RSP)));
     entry.extend(push(RBX));
-    entry.push(Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: vlk_ir::ir::Cond::Eq,
-            lhs: reg(7),
-            rhs: Expr::Const(0),
-            target: 0x1020,
-        },
-    });
+    entry.push(Stmt::brif(
+        vlk_ir::ir::Cond::Eq,
+        reg(7),
+        Expr::number(0),
+        0x1020,
+    ));
     let taken = vec![assign(RSP, Expr::bin(BinOp::Sub, reg(RSP), reg(1)))];
-    let mut rest = vec![call(), assign(RBX, Expr::Const(7))];
-    rest.push(assign(RSP, Expr::bin(BinOp::Sub, reg(RBP), Expr::Const(8))));
+    let mut rest = vec![call(), assign(RBX, Expr::number(7))];
+    rest.push(assign(
+        RSP,
+        Expr::bin(BinOp::Sub, reg(RBP), Expr::number(8)),
+    ));
     rest.extend(pop(RBX));
     rest.extend(pop(RBP));
     rest.push(ret());
@@ -255,37 +250,29 @@ fn a_block_taken_page_by_page_keeps_the_saves_above_it() {
         entry.extend(push(RBX));
         entry.push(assign(
             RSP,
-            Expr::bin(BinOp::Sub, reg(RSP), Expr::Const(16)),
+            Expr::bin(BinOp::Sub, reg(RSP), Expr::number(16)),
         ));
         entry.push(assign(6, Expr::bin(BinOp::Sub, reg(RSP), reg(1))));
         let page = vec![
-            assign(RSP, Expr::bin(BinOp::Sub, reg(RSP), Expr::Const(0x1000))),
-            touch(add(reg(RSP), Expr::Const(0xff8))),
-            Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: vlk_ir::ir::Cond::Ne,
-                    lhs: reg(RSP),
-                    rhs: reg(6),
-                    target: 0x1020,
-                },
-            },
+            assign(RSP, Expr::bin(BinOp::Sub, reg(RSP), Expr::number(0x1000))),
+            touch(add(reg(RSP), Expr::number(0xff8))),
+            Stmt::brif(vlk_ir::ir::Cond::Ne, reg(RSP), reg(6), 0x1020),
         ];
         let mut rest = vec![
             assign(RSP, Expr::bin(BinOp::Sub, reg(RSP), reg(2))),
-            touch(add(add(reg(RSP), reg(2)), Expr::Const((-8i64) as u64))),
+            touch(add(add(reg(RSP), reg(2)), Expr::number((-8i64) as u64))),
             assign(
                 7,
                 Expr::bin(
                     BinOp::And,
-                    add(reg(RSP), Expr::Const(15)),
-                    Expr::Const((-16i64) as u64),
+                    add(reg(RSP), Expr::number(15)),
+                    Expr::number((-16i64) as u64),
                 ),
             ),
-            Stmt::store(add(reg(7), Expr::Const(by)), reg(0), 8),
+            Stmt::store(add(reg(7), Expr::number(by)), reg(0), 8),
             call(),
-            assign(RBX, Expr::Const(7)),
-            assign(RSP, Expr::bin(BinOp::Sub, reg(RBP), Expr::Const(8))),
+            assign(RBX, Expr::number(7)),
+            assign(RSP, Expr::bin(BinOp::Sub, reg(RBP), Expr::number(8))),
         ];
         rest.extend(pop(RBX));
         rest.extend(pop(RBP));
@@ -320,17 +307,11 @@ fn an_address_rising_through_a_loop_is_given_up_soon() {
     let step = |index: u16, by: i64| {
         assign(
             index,
-            Expr::bin(BinOp::Add, reg(index), Expr::Const(by as u64)),
+            Expr::bin(BinOp::Add, reg(index), Expr::number(by as u64)),
         )
     };
-    let again = |index: u16, target: u64| Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: vlk_ir::ir::Cond::Ne,
-            lhs: reg(index),
-            rhs: Expr::Const(0),
-            target,
-        },
+    let again = |index: u16, target: u64| {
+        Stmt::brif(vlk_ir::ir::Cond::Ne, reg(index), Expr::number(0), target)
     };
     let mut entry: Vec<Stmt> = push(RBP).into();
     entry.push(assign(RBP, reg(RSP)));
@@ -345,8 +326,8 @@ fn an_address_rising_through_a_loop_is_given_up_soon() {
         again(2, 0x1020),
     ];
     let mut rest = vec![
-        assign(RBX, Expr::Const(7)),
-        assign(RSP, Expr::bin(BinOp::Sub, reg(RBP), Expr::Const(8))),
+        assign(RBX, Expr::number(7)),
+        assign(RSP, Expr::bin(BinOp::Sub, reg(RBP), Expr::number(8))),
     ];
     rest.extend(pop(RBX));
     rest.extend(pop(RBP));
@@ -392,7 +373,7 @@ fn an_aligned_address_is_as_low_as_the_stack_pointer_is_aligned() {
         state.value(&Expr::bin(
             BinOp::And,
             reg(RSP),
-            Expr::Const((-16i64) as u64),
+            Expr::number((-16i64) as u64),
         ))
     };
     assert_eq!(aligned(1), Value::Beneath(-25));
@@ -404,11 +385,11 @@ fn a_constant_moves_an_address_down_at_the_width_of_the_registers() {
     let moved = |narrow: u16, held: Value| {
         let mut state = State::entry(RSP, narrow, 4);
         state.machine[usize::from(RSP)] = held;
-        state.value(&Expr::Bin {
-            op: BinOp::Add,
-            lhs: Box::new(reg(RSP)),
-            rhs: Box::new(Expr::Const(0xffff_fff8)),
-        })
+        state.value(&Expr::unfolded(
+            BinOp::Add,
+            reg(RSP),
+            Expr::number(0xffff_fff8),
+        ))
     };
     assert_eq!(moved(16, Value::Frame(-4)), Value::Frame(-12));
     assert_eq!(moved(16, Value::Beneath(-4)), Value::Beneath(-12));
@@ -433,8 +414,11 @@ fn a_lowered_stack_pointer_given_back_a_saved_value_stays_bounded() {
         },
     ));
     stmts.push(call());
-    stmts.push(assign(RBX, Expr::Const(7)));
-    stmts.push(assign(RSP, Expr::bin(BinOp::Sub, reg(RBP), Expr::Const(8))));
+    stmts.push(assign(RBX, Expr::number(7)));
+    stmts.push(assign(
+        RSP,
+        Expr::bin(BinOp::Sub, reg(RBP), Expr::number(8)),
+    ));
     stmts.extend(pop(RBX));
     stmts.extend(pop(RBP));
     stmts.push(ret());
@@ -447,7 +431,7 @@ fn cache_zeroing_invalidates_saved_registers_in_the_same_block() {
     let mut stmts = Vec::from(push(RBX));
     stmts.push(Stmt::machine(
         vlk_ir::ir::MachineInstruction::ArmCacheZero,
-        vec![Expr::bin(BinOp::Add, reg(RSP), Expr::Const(8))],
+        vec![Expr::bin(BinOp::Add, reg(RSP), Expr::number(8))],
         vec![],
     ));
     stmts.extend(pop(RBX));
@@ -464,7 +448,7 @@ fn atomic_add(addr: Expr) -> Stmt {
             width: 8,
             ordering: Ordering::SeqCst,
         },
-        vec![addr, Expr::Const(1)],
+        vec![addr, Expr::number(1)],
         Vec::new(),
     )
 }
@@ -480,8 +464,8 @@ fn writes_that_may_reach_a_save_slot_change_the_register() {
         }
         called
     };
-    let seven = || assign(RBX, Expr::Const(7));
-    let frame = |offset: u64, op: BinOp| assign(RSP, Expr::bin(op, reg(RSP), Expr::Const(offset)));
+    let seven = || assign(RBX, Expr::number(7));
+    let frame = |offset: u64, op: BinOp| assign(RSP, Expr::bin(op, reg(RSP), Expr::number(offset)));
     let store = |addr: Expr, value: Expr| Stmt::store(addr, value, 8);
     let load_rsi = assign(
         6,
@@ -506,7 +490,7 @@ fn writes_that_may_reach_a_save_slot_change_the_register() {
             "an atomic inside the save slot",
             vec![
                 seven(),
-                atomic_add(Expr::bin(BinOp::Add, reg(RSP), Expr::Const(4))),
+                atomic_add(Expr::bin(BinOp::Add, reg(RSP), Expr::number(4))),
             ],
             true,
         ),
@@ -539,7 +523,7 @@ fn writes_that_may_reach_a_save_slot_change_the_register() {
             "an atomic on other memory once a local's address escaped",
             vec![
                 frame(0x20, BinOp::Sub),
-                called(Some(vec![Expr::bin(BinOp::Add, reg(RSP), Expr::Const(8))])),
+                called(Some(vec![Expr::bin(BinOp::Add, reg(RSP), Expr::number(8))])),
                 seven(),
                 atomic_add(reg(0)),
                 frame(0x20, BinOp::Add),
@@ -551,7 +535,7 @@ fn writes_that_may_reach_a_save_slot_change_the_register() {
             vec![
                 frame(0x20, BinOp::Sub),
                 assign(0, Expr::bin(BinOp::Add, reg(RSP), reg(1))),
-                Stmt::store(reg(0), Expr::Const(0), 1),
+                Stmt::store(reg(0), Expr::number(0), 1),
                 seven(),
                 atomic_add(reg(7)),
                 frame(0x20, BinOp::Add),
@@ -563,7 +547,7 @@ fn writes_that_may_reach_a_save_slot_change_the_register() {
             vec![
                 store(reg(7), reg(RSP)),
                 load_rsi.clone(),
-                store(reg(6), Expr::Const(0)),
+                store(reg(6), Expr::number(0)),
             ],
             true,
         ),
@@ -585,16 +569,13 @@ fn writes_that_may_reach_a_save_slot_change_the_register() {
 #[test]
 fn a_save_slot_address_held_on_one_way_into_a_join_is_still_written_through() {
     let mut entry: Vec<_> = push(RBX).into();
-    entry.push(Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: vlk_ir::ir::Cond::Eq,
-            lhs: reg(0),
-            rhs: Expr::Const(0),
-            target: 0x1020,
-        },
-    });
-    let mut exit = vec![Stmt::store(reg(6), Expr::Const(0), 8)];
+    entry.push(Stmt::brif(
+        vlk_ir::ir::Cond::Eq,
+        reg(0),
+        Expr::number(0),
+        0x1020,
+    ));
+    let mut exit = vec![Stmt::store(reg(6), Expr::number(0), 8)];
     exit.extend(pop(RBX));
     exit.push(ret());
     let blocks = vec![
@@ -615,7 +596,7 @@ fn an_exposed_address_reaches_the_rest_of_its_object() {
     // Registers spilled above the return address, as Go spills its
     // arguments, are one object with the slot whose address a callee
     // gets: it may change them all.
-    let at = |offset: u64| Expr::bin(BinOp::Add, reg(RSP), Expr::Const(offset));
+    let at = |offset: u64| Expr::bin(BinOp::Add, reg(RSP), Expr::number(offset));
     let mut called = call();
     if let StmtKind::Call(Call { args, .. }) = &mut called.kind {
         *args = Some(vec![at(8)]);
@@ -643,15 +624,12 @@ fn joined_frame_pointers_keep_atomic_aliasing_conservative() {
     use vlk_ir::ir::{AtomicOp, MachineInstruction, Ordering};
 
     let mut entry: Vec<_> = push(RBX).into();
-    entry.push(Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: vlk_ir::ir::Cond::Eq,
-            lhs: reg(0),
-            rhs: Expr::Const(0),
-            target: 0x1020,
-        },
-    });
+    entry.push(Stmt::brif(
+        vlk_ir::ir::Cond::Eq,
+        reg(0),
+        Expr::number(0),
+        0x1020,
+    ));
     let mut exit = vec![
         Stmt::store(reg(7), reg(6), 8),
         Stmt::machine(
@@ -660,7 +638,7 @@ fn joined_frame_pointers_keep_atomic_aliasing_conservative() {
                 width: 8,
                 ordering: Ordering::SeqCst,
             },
-            vec![reg(7), Expr::Const(1)],
+            vec![reg(7), Expr::number(1)],
             Vec::new(),
         ),
     ];
@@ -671,7 +649,7 @@ fn joined_frame_pointers_keep_atomic_aliasing_conservative() {
         block(0x1010, vec![assign(6, reg(RSP)), Stmt::branch(0x1030)]),
         block(
             0x1020,
-            vec![assign(6, Expr::Const(0)), Stmt::branch(0x1030)],
+            vec![assign(6, Expr::number(0)), Stmt::branch(0x1030)],
         ),
         block(0x1030, exit),
     ];
@@ -685,7 +663,7 @@ fn joined_frame_pointers_keep_atomic_aliasing_conservative() {
 #[test]
 fn a_register_pushed_and_popped_back_is_kept() {
     let mut stmts: Vec<Stmt> = push(RBX).into();
-    stmts.push(assign(RBX, Expr::Const(7)));
+    stmts.push(assign(RBX, Expr::number(7)));
     stmts.push(assign(0, reg(RBX)));
     stmts.extend(pop(RBX));
     stmts.push(ret());
@@ -696,20 +674,17 @@ fn a_register_pushed_and_popped_back_is_kept() {
 #[test]
 fn a_register_restored_on_one_path_only_is_changed() {
     let mut first: Vec<Stmt> = push(RBX).into();
-    first.push(assign(RBX, Expr::Const(7)));
-    first.push(Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: vlk_ir::ir::Cond::Eq,
-            lhs: reg(7),
-            rhs: Expr::Const(0),
-            target: 0x1020,
-        },
-    });
+    first.push(assign(RBX, Expr::number(7)));
+    first.push(Stmt::brif(
+        vlk_ir::ir::Cond::Eq,
+        reg(7),
+        Expr::number(0),
+        0x1020,
+    ));
     let mut restoring: Vec<Stmt> = pop(RBX).into();
     restoring.push(ret());
     let leaving = vec![
-        assign(RSP, Expr::bin(BinOp::Add, reg(RSP), Expr::Const(8))),
+        assign(RSP, Expr::bin(BinOp::Add, reg(RSP), Expr::number(8))),
         ret(),
     ];
     let blocks = [
@@ -832,16 +807,19 @@ fn a_tagged_frame_address_handed_out_reaches_only_its_aligned_block() {
         let mut stmts: Vec<Stmt> = push(RBX).into();
         stmts.push(assign(
             RSP,
-            Expr::bin(BinOp::Sub, reg(RSP), Expr::Const(0x18)),
+            Expr::bin(BinOp::Sub, reg(RSP), Expr::number(0x18)),
         ));
-        stmts.push(assign(2, Expr::bin(BinOp::And, reg(7), Expr::Const(tag))));
+        stmts.push(assign(2, Expr::bin(BinOp::And, reg(7), Expr::number(tag))));
         stmts.push(assign(0, Expr::bin(BinOp::Or, reg(RSP), reg(2))));
-        stmts.push(assign(0, Expr::bin(BinOp::Add, reg(0), Expr::Const(delta))));
-        stmts.push(Stmt::store(Expr::Const(0x5000), reg(0), 8));
+        stmts.push(assign(
+            0,
+            Expr::bin(BinOp::Add, reg(0), Expr::number(delta)),
+        ));
+        stmts.push(Stmt::store(Expr::number(0x5000), reg(0), 8));
         stmts.push(call());
         stmts.push(assign(
             RSP,
-            Expr::bin(BinOp::Add, reg(RSP), Expr::Const(0x18)),
+            Expr::bin(BinOp::Add, reg(RSP), Expr::number(0x18)),
         ));
         stmts.extend(pop(RBX));
         stmts.push(ret());
@@ -865,28 +843,20 @@ fn an_address_stepping_down_from_below_a_save_never_reaches_it() {
         entry.push(assign(RBP, reg(RSP)));
         entry.push(assign(
             RSP,
-            Expr::bin(BinOp::Sub, reg(RSP), Expr::Const(0x80)),
+            Expr::bin(BinOp::Sub, reg(RSP), Expr::number(0x80)),
         ));
         entry.push(assign(
             8,
-            Expr::bin(BinOp::Add, reg(RBP), Expr::Const(start)),
+            Expr::bin(BinOp::Add, reg(RBP), Expr::number(start)),
         ));
         let step = vec![
             Stmt::store(
-                Expr::bin(BinOp::Add, reg(8), Expr::Const(u64::MAX)),
-                Expr::Const(0),
+                Expr::bin(BinOp::Add, reg(8), Expr::number(u64::MAX)),
+                Expr::number(0),
                 1,
             ),
-            assign(8, Expr::bin(BinOp::Sub, reg(8), Expr::Const(1))),
-            Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: vlk_ir::ir::Cond::Ne,
-                    lhs: reg(0),
-                    rhs: Expr::Const(0),
-                    target: 0x1010,
-                },
-            },
+            assign(8, Expr::bin(BinOp::Sub, reg(8), Expr::number(1))),
+            Stmt::brif(vlk_ir::ir::Cond::Ne, reg(0), Expr::number(0), 0x1010),
         ];
         let mut called = call();
         if let StmtKind::Call(Call { args, .. }) = &mut called.kind {
@@ -894,7 +864,7 @@ fn an_address_stepping_down_from_below_a_save_never_reaches_it() {
         }
         let mut exit = vec![
             called,
-            assign(RSP, Expr::bin(BinOp::Add, reg(RSP), Expr::Const(0x80))),
+            assign(RSP, Expr::bin(BinOp::Add, reg(RSP), Expr::number(0x80))),
         ];
         exit.extend(pop(RBP));
         exit.push(ret());

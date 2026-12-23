@@ -71,10 +71,10 @@ fn folded_calls_keep_the_temporary_integer_conversion() {
                             Expr::bin(
                                 BinOp::And,
                                 Expr::reg(VARIABLE_BASE, 64),
-                                Expr::Const(0xffff_ffff),
+                                Expr::number(0xffff_ffff),
                             )
                         },
-                        Expr::Const(match op {
+                        Expr::number(match op {
                             BinOp::Xor => u64::MAX,
                             BinOp::Sar => 63,
                             _ => 166,
@@ -227,13 +227,13 @@ fn fused_memory_updates_keep_truncation_and_memory_order() {
                         } else {
                             Expr::reg(0, 64)
                         },
-                        Expr::Const(0x100000001),
+                        Expr::number(0x100000001),
                     ),
-                    Expr::Const(0xffff_ffff),
+                    Expr::number(0xffff_ffff),
                 ),
             ));
             if intervening_store {
-                statements.push(Stmt::store(Expr::reg(7, 64), Expr::Const(0), 8));
+                statements.push(Stmt::store(Expr::reg(7, 64), Expr::number(0), 8));
             }
             statements.extend([
                 Stmt::store(Expr::reg(7, 64), Expr::reg(0, 64), 8),
@@ -265,12 +265,12 @@ fn fused_memory_updates_keep_truncation_and_memory_order() {
 
 #[test]
 fn indexed_stack_elements_share_storage_with_partial_reads() {
-    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(offset as u64));
+    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(offset as u64));
     let mut statements = Vec::new();
     for index in 0..10 {
         statements.push(Stmt::store(
             slot(-128 + index * 8),
-            Expr::Const(100 + index as u64),
+            Expr::number(100 + index as u64),
             8,
         ));
     }
@@ -278,7 +278,7 @@ fn indexed_stack_elements_share_storage_with_partial_reads() {
         addr: Box::new(Expr::bin(
             BinOp::Add,
             slot(-128),
-            Expr::bin(BinOp::Mul, Expr::reg(7, 64), Expr::Const(8)),
+            Expr::bin(BinOp::Mul, Expr::reg(7, 64), Expr::number(8)),
         )),
         width: 8,
         signed: false,
@@ -320,7 +320,7 @@ fn data_page_bases_use_the_data_address() {
         "data_page",
         vec![],
         CType::U64,
-        vec![Stmt::ret(Expr::Const(0x100001000))],
+        vec![Stmt::ret(Expr::number(0x100001000))],
     );
     ir.isa = Isa::AArch64;
     ir.convention = Convention::Aapcs64;

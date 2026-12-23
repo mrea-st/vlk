@@ -83,7 +83,7 @@ pub(crate) fn apply_width_types(
             let bits = ir.ret_type.integer().map_or(64, |(bits, _)| bits);
             returned.walk_demanded(value, low_bits(bits));
             // Widening a zero-extended constant must not turn it negative.
-            if matches!(value, vlk_ir::ir::Expr::Const(value) if *value > i32::MAX as u64
+            if matches!(value, vlk_ir::ir::Expr::Const(value, _) if *value > i32::MAX as u64
                 && *value <= u32::MAX as u64
                 && !(bits == 32 && *value >= SMALL_NEGATIVE))
             {
@@ -254,7 +254,7 @@ impl SignEvidence {
             Cond::Cc | Cond::Cs | Cond::Hi | Cond::Ls => {
                 self.note(false, &[lhs, rhs]);
                 for (value, bound) in [(lhs, rhs), (rhs, lhs)] {
-                    if matches!(bound, vlk_ir::ir::Expr::Const(_))
+                    if matches!(bound, vlk_ir::ir::Expr::Const(..))
                         && let vlk_ir::ir::Expr::Reg { index, .. } =
                             crate::passes::memory::strip_mask(value)
                     {
@@ -277,7 +277,7 @@ impl SignEvidence {
     fn walk_demanded(&mut self, expr: &vlk_ir::ir::Expr, demanded: u64) {
         use vlk_ir::ir::{BinOp, Expr};
         let shifted_in = |lhs: &Expr, rhs: &Expr| match rhs {
-            Expr::Const(count @ 1..64) => {
+            Expr::Const(count @ 1..64, _) => {
                 let width = vlk_ir::ir::semantics::width(lhs).clamp(1, 64);
                 let count = (*count as u32).min(width);
                 Some(demanded & (low_bits(width) & !low_bits(width - count)) != 0)
@@ -285,8 +285,8 @@ impl SignEvidence {
             _ => None,
         };
         match expr {
-            Expr::Bin { op, lhs, rhs } => {
-                if vlk_ir::ir::semantics::operand_width(lhs, rhs) >= 32 {
+            Expr::Bin { op, lhs, rhs, .. } => {
+                if !(1..32).contains(&vlk_ir::ir::semantics::width(expr)) {
                     match op {
                         BinOp::Add | BinOp::Sub | BinOp::Mul => {
                             self.wrap(lhs);
@@ -303,7 +303,7 @@ impl SignEvidence {
                     BinOp::Sar => self.note(true, &[lhs]),
                     // Shifting the top bit down tests the sign.
                     BinOp::Shr
-                        if !self.variables && matches!(rhs.as_ref(), Expr::Const(31 | 63)) =>
+                        if !self.variables && matches!(rhs.as_ref(), Expr::Const(31 | 63, _)) =>
                     {
                         self.note(true, &[lhs])
                     }
@@ -324,17 +324,17 @@ impl SignEvidence {
             return;
         }
         match expr {
-            Expr::Bin { op, lhs, rhs } => {
+            Expr::Bin { op, lhs, rhs, .. } => {
                 let (left, right) = match (op, rhs.as_ref()) {
-                    (BinOp::And, Expr::Const(mask)) => (demanded & mask, u64::MAX),
+                    (BinOp::And, Expr::Const(mask, _)) => (demanded & mask, u64::MAX),
                     (BinOp::Or | BinOp::Xor, _) => (demanded, demanded),
                     // Carries only move up.
                     (BinOp::Add | BinOp::Sub | BinOp::Mul, _) => {
                         let below = low_bits(64 - demanded.leading_zeros());
                         (below, below)
                     }
-                    (BinOp::Shl, Expr::Const(count @ 0..64)) => (demanded >> count, u64::MAX),
-                    (BinOp::Shr | BinOp::Sar, Expr::Const(count @ 0..64)) => {
+                    (BinOp::Shl, Expr::Const(count @ 0..64, _)) => (demanded >> count, u64::MAX),
+                    (BinOp::Shr | BinOp::Sar, Expr::Const(count @ 0..64, _)) => {
                         // An arithmetic shift copies the top bit into the bits it shifts in.
                         let width = vlk_ir::ir::semantics::width(lhs).clamp(1, 64);
                         let top = if *op == BinOp::Sar && shifted_in(lhs, rhs) == Some(true) {
@@ -370,7 +370,7 @@ impl SignEvidence {
                 op: BinOp::And,
                 rhs,
                 ..
-            } if matches!(rhs.as_ref(), Expr::Const(mask) if *mask < 1 << 31) => {}
+            } if matches!(rhs.as_ref(), Expr::Const(mask, _) if *mask < 1 << 31) => {}
             Expr::Reg { index, .. } => {
                 self.wrapping.insert(*index);
             }
@@ -392,6 +392,7 @@ fn computed_from(expr: &vlk_ir::ir::Expr, registers: &mut Vec<u16>) {
             op: BinOp::Add | BinOp::Sub | BinOp::Mul,
             lhs,
             rhs,
+            ..
         } => {
             computed_from(lhs, registers);
             computed_from(rhs, registers);
@@ -408,6 +409,7 @@ fn rotation(expr: &vlk_ir::ir::Expr) -> Option<(&vlk_ir::ir::Expr, &vlk_ir::ir::
         op: BinOp::Or,
         lhs,
         rhs,
+        ..
     } = expr
     else {
         return None;
@@ -420,17 +422,19 @@ fn rotation(expr: &vlk_ir::ir::Expr) -> Option<(&vlk_ir::ir::Expr, &vlk_ir::ir::
                     op: BinOp::Shr,
                     lhs: value,
                     rhs: down,
+                    ..
                 },
                 Expr::Bin {
                     op: BinOp::Shl,
                     lhs: other,
                     rhs: up,
+                    ..
                 },
             ) = (right.as_ref(), left.as_ref())
             else {
                 return None;
             };
-            let (Expr::Const(down), Expr::Const(up)) = (down.as_ref(), up.as_ref()) else {
+            let (Expr::Const(down, _), Expr::Const(up, _)) = (down.as_ref(), up.as_ref()) else {
                 return None;
             };
             (value == other
@@ -486,7 +490,6 @@ fn call_output_entry_demands(
 fn live_call_outputs(ir: &FunctionIr) -> LiveCallOutputs {
     use rustc_hash::FxHashSet;
     use vlk_ir::ir::cfg;
-    use vlk_ir::ir::visit::statement_registers;
     let mut outputs = FxHashSet::default();
     if !ir
         .blocks
@@ -499,18 +502,17 @@ fn live_call_outputs(ir: &FunctionIr) -> LiveCallOutputs {
     if !cfg::closed(&ir.blocks, &ir.landing_pads, cfg::Closure::Function) {
         return None;
     }
-    let outgoing = cfg::live_out(ir);
-    for ((block, body), mut live) in ir.blocks.iter().enumerate().zip(outgoing) {
+    let liveness = cfg::Liveness::of(ir);
+    for (block, body) in ir.blocks.iter().enumerate() {
+        let mut live = liveness.at_end(block);
         let reversed_statements = body.stmts.iter().enumerate().rev();
         for (position, stmt) in reversed_statements {
             for output in stmt.call_outputs() {
-                if live.contains(&output.dest.index) {
+                if live.contains(output.dest.index) {
                     outputs.insert((block, position, output.dest.index));
                 }
             }
-            let (writes, reads) = statement_registers(stmt);
-            live.retain(|register| writes.binary_search(register).is_err());
-            live.extend(reads);
+            live.before(position, stmt);
         }
     }
     Some(outputs)
@@ -713,11 +715,11 @@ pub(crate) fn scan_reads(
                 *reads_narrow = false;
             }
         }
-        Expr::Const(_) => {}
-        Expr::Bin { op, lhs, rhs } => {
+        Expr::Const(..) => {}
+        Expr::Bin { op, lhs, rhs, .. } => {
             // Everything under a mask within 32 bits reads at most 32 bits.
             if *op == BinOp::And
-                && matches!(rhs.as_ref(), Expr::Const(mask) if *mask <= 0xffff_ffff)
+                && matches!(rhs.as_ref(), Expr::Const(mask, _) if *mask <= 0xffff_ffff)
             {
                 scan_reads(lhs, register, true, reads_narrow, seen);
                 return;
@@ -774,7 +776,7 @@ fn masked_wide(value: &vlk_ir::ir::Expr) -> bool {
     if matches!(
         value,
         Expr::Bin { op: vlk_ir::ir::BinOp::And, rhs, .. }
-            if matches!(rhs.as_ref(), Expr::Const(mask) if *mask <= 0xffff_ffff)
+            if matches!(rhs.as_ref(), Expr::Const(mask, _) if *mask <= 0xffff_ffff)
     ) {
         return true;
     }
@@ -784,10 +786,10 @@ fn masked_wide(value: &vlk_ir::ir::Expr) -> bool {
 fn fits_32_bits(value: &vlk_ir::ir::Expr) -> bool {
     use vlk_ir::ir::Expr;
     match value {
-        Expr::Const(number) => (*number >> 32) == 0,
+        Expr::Const(number, _) => (*number >> 32) == 0,
         Expr::Reg { width, .. } => u32::from(*width) <= 32,
         Expr::Load { width, .. } => u32::from(*width) * 8 <= 32,
-        Expr::Bin { op, lhs, rhs } => match op {
+        Expr::Bin { op, lhs, rhs, .. } => match op {
             vlk_ir::ir::BinOp::And | vlk_ir::ir::BinOp::Or | vlk_ir::ir::BinOp::Xor => {
                 fits_32_bits(lhs) && fits_32_bits(rhs)
             }
@@ -839,7 +841,7 @@ pub(crate) fn apply_pointer_return_with(
 
     fn known(value: &Expr, types: &FxHashMap<u16, Pointer>, bits: u8) -> Option<Pointer> {
         match value {
-            Expr::Const(0) => Some(None),
+            Expr::Const(0, _) => Some(None),
             Expr::Reg { index, width } if *width == bits => types.get(index).cloned(),
             Expr::Select { then, els, .. } => {
                 joined(known(then, types, bits)?, known(els, types, bits)?)
@@ -981,7 +983,7 @@ pub(crate) fn apply_void_return(ir: &mut FunctionIr) {
                 }
                 StmtKind::BrifFlags { .. }
                 | StmtKind::Br { .. }
-                | StmtKind::Trap
+                | StmtKind::Trap(_)
                 | StmtKind::ExceptionReturn => {}
                 StmtKind::BrIndirect { target, .. } => {
                     used_elsewhere |= vlk_ir::ir::visit::reads_register(target, arch::RETURN)
@@ -1038,6 +1040,7 @@ pub(crate) fn apply_partial_return(ir: &mut FunctionIr) {
             op: BinOp::Or,
             lhs,
             rhs,
+            ..
         } = value
         else {
             return None;
@@ -1046,6 +1049,7 @@ pub(crate) fn apply_partial_return(ir: &mut FunctionIr) {
             op: BinOp::And,
             lhs: kept,
             rhs: keep,
+            ..
         } = lhs.as_ref()
         else {
             return None;
@@ -1054,8 +1058,8 @@ pub(crate) fn apply_partial_return(ir: &mut FunctionIr) {
             return None;
         }
         let bytes = match keep.as_ref() {
-            Expr::Const(0xffff_ffff_ffff_ff00) => 1,
-            Expr::Const(0xffff_ffff_ffff_0000) => 2,
+            Expr::Const(0xffff_ffff_ffff_ff00, _) => 1,
+            Expr::Const(0xffff_ffff_ffff_0000, _) => 2,
             _ => return None,
         };
         Some((rhs.as_ref().clone(), bytes))
@@ -1067,8 +1071,9 @@ pub(crate) fn apply_partial_return(ir: &mut FunctionIr) {
                 op: BinOp::And,
                 lhs,
                 rhs,
+                ..
             } => match (lhs.as_ref(), rhs.as_ref()) {
-                (Expr::Reg { index, .. }, Expr::Const(mask)) => Some((*index, *mask)),
+                (Expr::Reg { index, .. }, Expr::Const(mask, _)) => Some((*index, *mask)),
                 _ => None,
             },
             _ => None,
@@ -1139,7 +1144,7 @@ pub(crate) fn apply_partial_return(ir: &mut FunctionIr) {
         for value in values {
             // A small constant, as `xor eax, eax` makes, fits whatever
             // width the other returns show.
-            if matches!(value, Expr::Const(constant) if *constant <= 0xff) {
+            if matches!(value, Expr::Const(constant, _) if *constant <= 0xff) {
                 continue;
             }
             let Some((_, bytes)) = partial(value) else {
@@ -1165,9 +1170,9 @@ pub(crate) fn apply_partial_return(ir: &mut FunctionIr) {
         }) = block.stmts.last_mut()
         {
             if let Some((low, _)) = partial(value) {
-                *value = Expr::bin(BinOp::And, low, Expr::Const(mask));
+                *value = Expr::bin(BinOp::And, low, Expr::number(mask));
             } else if let Some((register, _)) = returned(value) {
-                *value = Expr::bin(BinOp::And, Expr::reg(register, 64), Expr::Const(mask));
+                *value = Expr::bin(BinOp::And, Expr::reg(register, 64), Expr::number(mask));
             }
         }
     }
@@ -1455,8 +1460,8 @@ fn return_low_byte(ir: &mut FunctionIr) {
     use vlk_ir::ir::{BinOp, Expr, StmtKind};
     for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         if let StmtKind::Ret { value, .. } = &mut stmt.kind {
-            let whole = std::mem::replace(value, Expr::Const(0));
-            *value = Expr::bin(BinOp::And, low_byte(whole), Expr::Const(0xff));
+            let whole = std::mem::replace(value, Expr::number(0));
+            *value = Expr::bin(BinOp::And, low_byte(whole), Expr::number(0xff));
         }
     }
 }
@@ -1469,18 +1474,21 @@ fn low_byte(expr: vlk_ir::ir::Expr) -> vlk_ir::ir::Expr {
             op: BinOp::And,
             lhs,
             rhs,
-        } if matches!(*rhs, Expr::Const(mask) if matches!(mask & 0xff, 0 | 0xff)) => {
-            if matches!(*rhs, Expr::Const(mask) if mask & 0xff == 0) {
-                Expr::Const(0)
+            ..
+        } if matches!(*rhs, Expr::Const(mask, _) if matches!(mask & 0xff, 0 | 0xff)) => {
+            if matches!(*rhs, Expr::Const(mask, _) if mask & 0xff == 0) {
+                Expr::number(0)
             } else {
                 low_byte(*lhs)
             }
         }
         Expr::Bin {
             op: op @ (BinOp::And | BinOp::Or | BinOp::Xor),
+            width,
             lhs,
             rhs,
-        } => Expr::bin(op, low_byte(*lhs), low_byte(*rhs)),
+            ..
+        } => Expr::op(op, width, low_byte(*lhs), low_byte(*rhs)),
         expr => expr,
     }
 }
@@ -1508,15 +1516,15 @@ pub(crate) fn apply_dwarf_types(
             return_low_byte(ir);
         }
     }
-    if ir.convention == vlk_types::types::Convention::Aapcs32
-        && !super::abi::aapcs32_words(types, ir.float_abi)
-    {
-        if super::abi::has_aggregate(types) {
+    if super::abi::has_aggregate(types) {
+        if ir.convention.splits_wide_arguments() {
             super::pairs32::place_composites(&declared, ir);
         }
         return;
     }
-    if super::abi::has_aggregate(types) {
+    if ir.convention == vlk_types::types::Convention::Aapcs32
+        && !super::abi::aapcs32_words(types, ir.float_abi)
+    {
         return;
     }
     // Only a declaration whose every parameter has a type the debug info
@@ -1551,7 +1559,8 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
             op: vlk_ir::ir::BinOp::And,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => match lhs.as_ref() {
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) => match lhs.as_ref() {
             Expr::Reg { index, .. } => Some(*index),
             _ => None,
         },
@@ -1586,7 +1595,7 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
             .map(|ty| ty.held(ir.isa, ir.float_abi))
             .collect();
         let fixed = types.len();
-        if let Some(Expr::Const(address)) = prototype.format.and_then(|format| args.get(format))
+        if let Some(Expr::Const(address, _)) = prototype.format.and_then(|format| args.get(format))
             && let Some(format) = crate::lift::format_string(image, *address)
         {
             types.extend(conversion_types(
@@ -1759,7 +1768,8 @@ fn constant_offset(expr: &vlk_ir::ir::Expr) -> Option<&vlk_ir::ir::Expr> {
             op: BinOp::Add | BinOp::Sub,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(_)) => Some(lhs),
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(..)) => Some(lhs),
         _ => None,
     }
 }

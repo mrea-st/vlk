@@ -43,8 +43,9 @@ fn sysv_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
                             op: BinOp::And,
                             lhs,
                             rhs,
+                            ..
                         },
-                    rhs: Expr::Const(0),
+                    rhs: Expr::Const(0, _),
                     target,
                     ..
                 },
@@ -57,7 +58,7 @@ fn sysv_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
                     ..
                 }
             )
-            && matches!(rhs.as_ref(), Expr::Const(0xff)) =>
+            && matches!(rhs.as_ref(), Expr::Const(0xff, _)) =>
         {
             let Some(slot) = index(*target) else {
                 return None;
@@ -224,7 +225,7 @@ fn counted_list(ir: &FunctionIr, saved: &dyn Fn(u16, u64) -> bool) -> Option<(us
         let end = slot(value, sp)?;
         let list = at.wrapping_sub(top);
         stores().find_map(|(at, value, width)| {
-            let Expr::Const(counts) = value else {
+            let Expr::Const(counts, _) = value else {
                 return None;
             };
             if at != list.wrapping_add(count) || !matches!(width, 4 | 8) {
@@ -431,7 +432,7 @@ fn powerpc_count(ir: &FunctionIr, area: u64) -> Option<usize> {
         stmts.iter().find_map(|stmt| match &stmt.kind {
             StmtKind::Store {
                 addr,
-                value: Expr::Const(count),
+                value: Expr::Const(count, _),
                 width,
                 ..
             } if slot(addr, sp) == Some(list) => {
@@ -524,6 +525,7 @@ pub(crate) fn further_arguments(
     ir.convention = convention;
     ir.blocks = blocks.to_vec();
     ir.landing_pads = landing_pads.to_vec();
+    ir.keeps_further_arguments = true;
     crate::passes::frame_slots::settle(&mut ir);
     if on_stack {
         return Further::past(stack_arguments_from(&ir));
@@ -727,8 +729,8 @@ fn apple_arguments_from(ir: &FunctionIr, named: usize, record: bool) -> u8 {
         })
         .collect();
     let past = |expr: &Expr| {
-        matches!(expr, Expr::Bin { op: BinOp::Add, lhs, rhs }
-            if matches!(rhs.as_ref(), Expr::Const(past) if (*past as i64) > 0)
+        matches!(expr, Expr::Bin { op: BinOp::Add, lhs, rhs, .. }
+            if matches!(rhs.as_ref(), Expr::Const(past, _) if (*past as i64) > 0)
                 && (from_list(lhs)
                     || matches!(lhs.as_ref(), Expr::Reg { index, .. } if holders.contains(index))))
     };
@@ -764,9 +766,10 @@ fn addresses_frame(isa: vlk_base::target::Isa, blocks: &[vlk_ir::ir::Block]) -> 
                 op: BinOp::Add,
                 lhs,
                 rhs,
+                ..
             } => {
                 matches!(lhs.as_ref(), Expr::Reg { index, .. } if *index == sp || *index == fp)
-                    && matches!(rhs.as_ref(), Expr::Const(_))
+                    && matches!(rhs.as_ref(), Expr::Const(..))
             }
             _ => false,
         }
@@ -823,8 +826,9 @@ fn slot(addr: &Expr, sp: u16) -> Option<u64> {
             op: BinOp::Add,
             lhs,
             rhs,
+            ..
         } => match (lhs.as_ref(), rhs.as_ref()) {
-            (Expr::Reg { index, .. }, Expr::Const(offset)) if *index == sp => Some(*offset),
+            (Expr::Reg { index, .. }, Expr::Const(offset, _)) if *index == sp => Some(*offset),
             _ => None,
         },
         _ => None,
@@ -875,7 +879,7 @@ fn with_direct_saves(ir: &FunctionIr) -> Option<FunctionIr> {
 /// Whether the function at `callee` is one of the program that takes
 /// further arguments.
 pub(crate) fn of_program(program: &super::Program, callee: u64) -> bool {
-    defined(program, callee) && super::summary::summary(program, callee).further_from != 0
+    defined(program, callee) && super::summary::counted(program, callee) != 0
 }
 
 /// Whether the program itself defines the function at `addr`.
@@ -888,7 +892,7 @@ pub(crate) fn defined(program: &super::Program, addr: u64) -> bool {
 /// saves no register for them, by the address of the first one it keeps.
 pub(crate) fn mark_stack_variadic(ir: &mut FunctionIr, program: &super::Program) {
     if !ir.variadic && matches!(ir.convention, Convention::AppleArm64 | Convention::Cdecl) {
-        let from = usize::from(super::summary::summary(program, ir.addr).further_from);
+        let from = super::summary::counted(program, ir.addr);
         if ir.convention == Convention::AppleArm64 {
             name_unread(ir, from);
         }

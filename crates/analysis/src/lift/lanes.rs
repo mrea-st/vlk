@@ -23,8 +23,8 @@ pub(super) fn replicate(value: Expr, bits: u8) -> Expr {
     let ones = replicated(1, bits);
     Expr::bin(
         BinOp::Mul,
-        Expr::bin(BinOp::And, value, Expr::constant(lane)),
-        Expr::constant(ones),
+        Expr::bin(BinOp::And, value, Expr::number(lane)),
+        Expr::number(ones),
     )
 }
 
@@ -32,7 +32,7 @@ pub(super) fn replicate(value: Expr, bits: u8) -> Expr {
 /// the last.
 pub(super) fn window(parts: &[Expr], start: u64) -> Expr {
     let (index, offset) = ((start / 64) as usize, start % 64);
-    parts.get(index).map_or(Expr::constant(0), |first| {
+    parts.get(index).map_or(Expr::number(0), |first| {
         super::windows::window(first, parts.get(index + 1), offset)
     })
 }
@@ -46,12 +46,12 @@ pub(super) fn lanewise(op: LaneOp, bits: u8, a: Expr, b: Expr) -> Expr {
 pub(super) fn lane_shift(op: LaneOp, bits: u8, value: Expr, count: u64) -> Expr {
     match op {
         LaneOp::ShiftLeft if bits == 64 && count < 64 => {
-            Expr::bin(BinOp::Shl, value, Expr::constant(count))
+            Expr::bin(BinOp::Shl, value, Expr::number(count))
         }
         LaneOp::ShiftRight if bits == 64 && count < 64 => {
-            Expr::bin(BinOp::Shr, value, Expr::constant(count))
+            Expr::bin(BinOp::Shr, value, Expr::number(count))
         }
-        _ => lanewise(op, bits, value, Expr::constant(count)),
+        _ => lanewise(op, bits, value, Expr::number(count)),
     }
 }
 
@@ -71,7 +71,7 @@ pub(super) fn rounding_shift(bits: u8, value: Expr, count: u64, signed: bool) ->
     let last = Expr::bin(
         BinOp::And,
         lane_shift(LaneOp::ShiftRight, bits, value, count - 1),
-        Expr::constant(replicated(1, bits)),
+        Expr::number(replicated(1, bits)),
     );
     lanewise(LaneOp::Add, bits, shifted, last)
 }
@@ -91,7 +91,7 @@ pub(super) fn absolute_difference(bits: u8, signed: bool, a: Expr, b: Expr) -> E
 }
 
 pub(super) fn complement(value: Expr) -> Expr {
-    Expr::bin(BinOp::Xor, value, Expr::constant(u64::MAX))
+    Expr::bin(BinOp::Xor, value, Expr::number(u64::MAX))
 }
 
 pub(super) fn reverse_lanes(half: Expr, bits: u8, part: u8) -> Expr {
@@ -101,10 +101,10 @@ pub(super) fn reverse_lanes(half: Expr, bits: u8, part: u8) -> Expr {
             let target = index - index % per_part + (per_part - 1 - index % per_part);
             let lane = Expr::bin(
                 BinOp::And,
-                Expr::bin(BinOp::Shr, half.clone(), Expr::constant(bits * index)),
-                Expr::constant(ones(bits)),
+                Expr::bin(BinOp::Shr, half.clone(), Expr::number(bits * index)),
+                Expr::number(ones(bits)),
             );
-            Expr::bin(BinOp::Shl, lane, Expr::constant(bits * target))
+            Expr::bin(BinOp::Shl, lane, Expr::number(bits * target))
         })
         .reduce(|all, lane| Expr::bin(BinOp::Or, all, lane))
         .unwrap_or(half)

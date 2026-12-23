@@ -191,9 +191,8 @@ pub(crate) fn stack_rows(image: &Image) -> Vec<StackRow> {
     rows
 }
 
-pub(crate) fn exception_regions(image: &Image) -> Vec<Region> {
-    let mut left = lsda::most_rows(image);
-    let mut regions = macho::regions(image, &mut left);
+pub(crate) fn exception_regions(image: &Image, rows: &mut lsda::Rows) -> Vec<Region> {
+    let mut regions = macho::regions(image, rows);
     let Some((eh_frame, bases)) = eh_frame_and_bases(image) else {
         return regions;
     };
@@ -208,7 +207,7 @@ pub(crate) fn exception_regions(image: &Image) -> Vec<Region> {
         let Some(gimli::Pointer::Direct(lsda)) = fde.lsda() else {
             continue;
         };
-        regions.extend(lsda::read(image, lsda, fde.initial_address(), &mut left));
+        regions.extend(lsda::read(image, lsda, fde.initial_address(), rows));
     }
     regions.sort_by_key(|region| {
         (

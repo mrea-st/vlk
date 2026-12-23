@@ -17,13 +17,13 @@ fn load(addr: Expr) -> Expr {
 
 #[test]
 fn repeated_value_expansion_stops_before_exhausting_memory() {
-    let value = Expr::Select {
-        cond: Cond::Eq,
-        lhs: Box::new(load(Expr::reg(1, 64))),
-        rhs: Box::new(Expr::Const(0)),
-        then: Box::new(Expr::reg(0, 64)),
-        els: Box::new(Expr::reg(0, 64)),
-    };
+    let value = Expr::choice(
+        Cond::Eq,
+        load(Expr::reg(1, 64)),
+        Expr::number(0),
+        Expr::reg(0, 64),
+        Expr::reg(0, 64),
+    );
     let nodes = vec![Node::Stmt(assign(0, value)); 64];
     let mut paths = Vec::new();
     assert!(execute(&nodes, State::default(), &mut paths, &mut { STATEMENTS }).is_none());
@@ -42,7 +42,7 @@ fn affine_states_and_unsigned_byte_classes_have_symbolic_proofs() {
             raw_bin(
                 BinOp::Add,
                 Expr::reg(0, 64),
-                raw_bin(BinOp::Add, Expr::reg(1, 64), Expr::Const(offset)),
+                raw_bin(BinOp::Add, Expr::reg(1, 64), Expr::number(offset)),
             ),
             Expr::reg(0, 64),
         );
@@ -145,7 +145,7 @@ fn scan(isa: Isa, pointer: bool) -> FunctionIr {
                     if pointer {
                         Expr::reg(2, 64)
                     } else {
-                        Expr::Const(0)
+                        Expr::number(0)
                     },
                 ),
                 Stmt::branch(10),
@@ -155,21 +155,13 @@ fn scan(isa: Isa, pointer: bool) -> FunctionIr {
             start: 10,
             stmts: vec![
                 assign(4, load(address)),
-                assign(3, Expr::bin(BinOp::Add, Expr::reg(3, 64), Expr::Const(1))),
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond: Cond::Ne,
-                        lhs: Expr::reg(4, 64),
-                        rhs: Expr::Const(0),
-                        target: 10,
-                    },
-                },
+                assign(3, Expr::bin(BinOp::Add, Expr::reg(3, 64), Expr::number(1))),
+                Stmt::brif(Cond::Ne, Expr::reg(4, 64), Expr::number(0), 10),
             ],
         },
         Block {
             start: 20,
-            stmts: vec![Stmt::ret(Expr::bin(BinOp::Sub, result, Expr::Const(1)))],
+            stmts: vec![Stmt::ret(Expr::bin(BinOp::Sub, result, Expr::number(1)))],
         },
     ];
     ir
@@ -237,7 +229,7 @@ fn a_search_that_code_follows_is_a_call_and_an_offset_from_it() {
     ir.blocks[2].stmts.insert(
         0,
         Stmt::store(
-            Expr::bin(BinOp::Add, Expr::reg(2, 64), Expr::Const(64)),
+            Expr::bin(BinOp::Add, Expr::reg(2, 64), Expr::number(64)),
             Expr::reg(3, 64),
             8,
         ),
@@ -251,28 +243,20 @@ fn a_search_that_code_follows_is_a_call_and_an_offset_from_it() {
 #[test]
 fn a_search_whose_first_byte_is_tested_before_the_loop_is_one_call() {
     let mut ir = scan(Isa::X86_64, false);
-    let test = |cond, addr, target| Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond,
-            lhs: load(addr),
-            rhs: Expr::Const(0),
-            target,
-        },
-    };
+    let test = |cond, addr, target| Stmt::brif(cond, load(addr), Expr::number(0), target);
     let next = Expr::bin(BinOp::Add, Expr::reg(2, 64), Expr::reg(3, 64));
     ir.blocks[0].stmts = vec![
-        assign(3, Expr::Const(0)),
+        assign(3, Expr::number(0)),
         test(Cond::Eq, Expr::reg(2, 64), 30),
     ];
     ir.blocks[1].stmts = vec![
-        assign(3, Expr::bin(BinOp::Add, Expr::reg(3, 64), Expr::Const(1))),
+        assign(3, Expr::bin(BinOp::Add, Expr::reg(3, 64), Expr::number(1))),
         test(Cond::Ne, next, 10),
     ];
     ir.blocks[2].stmts = vec![Stmt::ret(Expr::reg(3, 64))];
     ir.blocks.push(Block {
         start: 30,
-        stmts: vec![Stmt::ret(Expr::Const(0))],
+        stmts: vec![Stmt::ret(Expr::number(0))],
     });
     let rendered = rendered(&ir);
     assert_eq!(rendered.inline_functions.len(), 1, "{}", rendered.code);
@@ -290,15 +274,15 @@ fn different_steps_reads_and_writes_keep_the_loop() {
         match kind {
             1 => {
                 ir.blocks[1].stmts[1] =
-                    assign(3, Expr::bin(BinOp::Add, Expr::reg(3, 64), Expr::Const(2)))
+                    assign(3, Expr::bin(BinOp::Add, Expr::reg(3, 64), Expr::number(2)))
             }
             2 => {
                 ir.blocks[1].stmts[1] =
-                    assign(3, Expr::bin(BinOp::Sub, Expr::reg(3, 64), Expr::Const(1)))
+                    assign(3, Expr::bin(BinOp::Sub, Expr::reg(3, 64), Expr::number(1)))
             }
             3 => ir.blocks[1]
                 .stmts
-                .insert(0, Stmt::store(Expr::reg(2, 64), Expr::Const(0), 1)),
+                .insert(0, Stmt::store(Expr::reg(2, 64), Expr::number(0), 1)),
             4 => ir.blocks[1]
                 .stmts
                 .insert(0, assign(5, load(Expr::reg(2, 64)))),
@@ -349,17 +333,9 @@ fn different_steps_reads_and_writes_keep_the_loop() {
 #[test]
 fn a_comparison_decides_the_branch_after_it() {
     let byte = |register| load(Expr::reg(register, 64));
-    let jump = |cond, lhs, rhs, target| Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond,
-            lhs,
-            rhs,
-            target,
-        },
-    };
-    let returned = |value| Stmt::ret(Expr::Const(value));
-    let next = |register| assign(register, add(Expr::reg(register, 64), Expr::Const(1)));
+    let jump = |cond, lhs, rhs, target| Stmt::brif(cond, lhs, rhs, target);
+    let returned = |value| Stmt::ret(Expr::number(value));
+    let next = |register| assign(register, add(Expr::reg(register, 64), Expr::number(1)));
     let block = |start, stmts| Block { start, stmts };
     let mut ir = scan(Isa::X86_64, false);
     let mut other = ir.params[0].clone();
@@ -380,7 +356,7 @@ fn a_comparison_decides_the_branch_after_it() {
             vec![
                 next(2),
                 next(3),
-                jump(Cond::Ne, Expr::reg(4, 64), Expr::Const(0), 0),
+                jump(Cond::Ne, Expr::reg(4, 64), Expr::number(0), 0),
             ],
         ),
         block(20, vec![returned(7)]),
@@ -406,10 +382,10 @@ fn a_sign_extension_counts_the_bytes_it_keeps() {
     };
     for (value, width, expected) in [(8, 4, 8), (0x80, 1, -0x80), (0x8000_0000, 4, -0x8000_0000)] {
         let expected = expected as i64 as u64;
-        let value = extended(Expr::Const(value), width);
+        let value = extended(Expr::number(value), width);
         assert_eq!(
             evaluate(&value, &Values::new(), &mut Vec::new()),
-            Some(Expr::Const(expected))
+            Some(Expr::number(expected))
         );
     }
     let word = extended(Expr::reg(0, 64), 4);

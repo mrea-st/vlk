@@ -79,24 +79,14 @@ pub fn absorb_jump_table_cases(
     }
 }
 
-pub(super) fn stack_results(program: &Program, addr: u64) -> Vec<vlk_ir::ir::Expr> {
-    let image = program.image();
-    let convention = crate::lift::convention_of(program, addr);
-    let Some(start) = convention.stack_arguments() else {
-        return Vec::new();
-    };
-    let sp = vlk_arch::arch::stack_pointer(image.isa);
-    summary::summary(program, addr)
-        .stack_results
-        .iter()
-        .take_while(|(_, width)| *width != 0)
-        .map(|(offset, width)| vlk_ir::ir::Expr::Load {
-            addr: Box::new(vlk_ir::ir::Expr::bin(
-                vlk_ir::ir::BinOp::Add,
-                vlk_ir::ir::Expr::reg(sp, 64),
-                vlk_ir::ir::Expr::Const(start as u64 + u64::from(*offset)),
-            )),
-            width: *width,
+/// What `addr` returns on the stack under Go's assembly ABI, as it reads it.
+fn returned_on_stack(program: &Program, addr: u64) -> Vec<Expr> {
+    let convention = lift::convention_of(program, addr);
+    let sp = vlk_arch::arch::stack_pointer(program.image().isa);
+    lift::stack_result_places(&summary::summary(program, addr), convention, sp, 0)
+        .map(|(addr, width)| Expr::Load {
+            addr: Box::new(addr),
+            width,
             signed: false,
         })
         .collect()
@@ -109,6 +99,15 @@ pub(super) fn tail_calls_through_pointers(
     image: &Image,
     addr: u64,
 ) {
+    let jumps = |block: &vlk_ir::ir::Block| {
+        block
+            .stmts
+            .last()
+            .is_some_and(|stmt| matches!(&stmt.kind, StmtKind::BrIndirect { .. }))
+    };
+    if !blocks.iter().any(jumps) {
+        return;
+    }
     let convention = lift::language_convention(image, addr);
     let heights = crate::lift::stack_heights(blocks, image, addr);
     for (block, height) in blocks.iter_mut().zip(heights) {
@@ -133,7 +132,8 @@ pub(super) fn tail_calls_through_pointers(
                     op: vlk_ir::ir::BinOp::And,
                     lhs,
                     rhs,
-                } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff | 0xffff_fffe)) => {
+                    ..
+                } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff | 0xffff_fffe, _)) => {
                     copied = lhs;
                 }
                 Expr::Reg { index, .. } => {
@@ -297,7 +297,7 @@ fn settle_register_return(
             }
         };
     if declared == Some(&CType::Void) || ignored {
-        set_returns(blocks, &Expr::constant(0));
+        set_returns(blocks, &Expr::number(0));
     }
     if let Some(precision) = float {
         let convention = vlk_types::types::Convention::of(image.isa, image.format, false);
@@ -362,9 +362,9 @@ fn declared_return(binding: &SignatureAbi) -> Option<Expr> {
         Some(Passing::Indirect {
             returned_pointer, ..
         }) => Some(
-            returned_pointer.map_or_else(|| Expr::constant(0), |register| Expr::reg(register, 64)),
+            returned_pointer.map_or_else(|| Expr::number(0), |register| Expr::reg(register, 64)),
         ),
-        None => Some(Expr::constant(0)),
+        None => Some(Expr::number(0)),
     }
 }
 
@@ -590,7 +590,7 @@ fn add_returned_parameters(ir: &mut FunctionIr) {
     else {
         return;
     };
-    if binding.convention == vlk_types::types::Convention::Aapcs32 {
+    if binding.convention.splits_wide_arguments() {
         return;
     }
     fn registers(value: &ValueAbi) -> Vec<u16> {
@@ -686,7 +686,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     let declared = declared_result::declared_result(program, function.addr);
     // A function of Go's assembly ABI returns what it writes past its
     // arguments.
-    let stack_results = stack_results(program, function.addr);
+    let stack_results = returned_on_stack(program, function.addr);
     let RegisterReturn {
         float: float_return,
         extended,
@@ -699,9 +699,9 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         !stack_results.is_empty(),
         float_abi,
     );
-    // The ARM standard's scalar results are settled above.
+    // The scalar results of conventions of 32-bit words are settled above.
     if let Some(Ok(binding)) = declared_signature.as_ref().map(|signature| &signature.abi)
-        && (binding.convention != vlk_types::types::Convention::Aapcs32
+        && (!binding.convention.splits_wide_arguments()
             || binding.result.as_ref().is_some_and(|value| value.aggregate))
         && let Some(returned) = declared_return(binding)
     {
@@ -783,6 +783,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         saved_slots: Vec::new(),
         slot_types: Default::default(),
         frame_bottom: 0,
+        keeps_further_arguments: false,
         pointed_ranges: Vec::new(),
         entry_alignment: entry_alignment(program, function.addr),
         entry_extensions: Default::default(),
@@ -823,7 +824,7 @@ fn clear_direction(ir: &mut FunctionIr) {
             index: direction,
             width: 64,
         };
-        let clear = Stmt::assign(flag, Expr::constant(0));
+        let clear = Stmt::assign(flag, Expr::number(0));
         ir.entry_statements().insert(0, clear);
     }
 }

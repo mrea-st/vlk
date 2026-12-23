@@ -133,16 +133,16 @@ fn compile(target: &str, flags: &[&str], level: &str) -> Option<common::compiler
     common::compiler::object_file("aggregates32", &all, SOURCE)
 }
 
-/// Structures and unions passed to and returned from 32-bit ARM functions
-/// travel as the words their storage holds: in core registers, split
-/// between the last of them and the stack, in consecutive VFP registers
-/// for a homogeneous float aggregate in the VFP variant, or, for a result
-/// too large for r0, in memory at an address the caller passes. The
+/// Structures and unions passed to and returned from functions of targets of
+/// 32-bit words travel as the words their storage holds: in integer registers,
+/// split between the last of them and the stack, in floating-point registers
+/// where the convention has them for structures of floats, or in memory at an
+/// address the caller passes. The
 /// printed C declares the structures as the source does, and calls between
 /// the functions pass and receive them whole, computing what the source
 /// computes.
 #[test]
-fn arm_aggregates_pass_and_return_as_the_source_declares() {
+fn aggregates_pass_and_return_as_the_source_declares() {
     let expected = run(SOURCE);
     for (target, flags) in [
         (
@@ -161,6 +161,15 @@ fn arm_aggregates_pass_and_return_as_the_source_declares() {
             "thumbv7-unknown-linux-gnueabi",
             &["-mthumb", "-mfloat-abi=soft"],
         ),
+        (
+            "riscv32-unknown-linux-gnu",
+            &["-march=rv32gc", "-mabi=ilp32d"],
+        ),
+        (
+            "riscv32-unknown-linux-gnu",
+            &["-march=rv32imac", "-mabi=ilp32"],
+        ),
+        ("mipsel-unknown-linux-gnu", &["-mips32r2"]),
     ] {
         for level in ["-O0", "-O2"] {
             let tag = format!("{target}{}{level}", flags.join(""));
@@ -177,7 +186,7 @@ fn arm_aggregates_pass_and_return_as_the_source_declares() {
 /// The printed C, which reads the members of the structures, compiles for
 /// that target; this host reads memory the other way, so it cannot run it.
 #[test]
-fn big_endian_arm_aggregates_compile_for_their_target() {
+fn big_endian_aggregates_compile_for_their_target() {
     for (target, flags) in [
         (
             "armebv7a-unknown-linux-gnueabihf",
@@ -187,29 +196,33 @@ fn big_endian_arm_aggregates_compile_for_their_target() {
             "armebv7a-unknown-linux-gnueabi",
             &["-marm", "-mfloat-abi=soft"],
         ),
+        ("mips-unknown-linux-gnu", &["-mips32r2"]),
+        ("powerpc-unknown-linux-gnu", &[]),
     ] {
         for level in ["-O0", "-O2"] {
             let tag = format!("{target}{}{level}", flags.join(""));
-            let Some(object) = compile(target, flags, level) else {
+            let Some(mut object) = compile(target, flags, level) else {
                 continue;
             };
-            // The linker swaps the instructions to the little-endian order
-            // ARMv7 runs them in.
-            let linked = common::compiler::link(
-                "aggregates32-be",
-                &[
-                    "-m",
-                    "armelfb",
-                    "--be8",
-                    "--entry=0",
-                    "--unresolved-symbols=ignore-all",
-                ],
-                &[&object],
-            );
+            if target.starts_with("arm") {
+                // The linker swaps the instructions to the little-endian order
+                // ARMv7 runs them in.
+                object = common::compiler::link(
+                    "aggregates32-be",
+                    &[
+                        "-m",
+                        "armelfb",
+                        "--be8",
+                        "--entry=0",
+                        "--unresolved-symbols=ignore-all",
+                    ],
+                    &[&object],
+                );
+            }
             let target = format!("--target={target}");
             let mut all = vec![target.as_str(), "-ffreestanding"];
             all.extend(flags);
-            common::compiler::object_file("aggregates32-printed", &all, &printed(&linked, &tag));
+            common::compiler::object_file("aggregates32-printed", &all, &printed(&object, &tag));
         }
     }
 }

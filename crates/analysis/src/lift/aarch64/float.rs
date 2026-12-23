@@ -60,7 +60,7 @@ fn integer_conversion(opcode: a64::Opcode) -> Option<(bool, Rounding)> {
 }
 
 fn power_of_two(exponent: u64, precision: Precision) -> Expr {
-    Expr::constant(pattern(2f64.powi(exponent as i32), precision))
+    Expr::number(pattern(2f64.powi(exponent as i32), precision))
 }
 
 pub(super) fn pattern(value: f64, precision: Precision) -> u64 {
@@ -130,26 +130,26 @@ fn float_lanes(
         }
         let low = f(parts
             .iter()
-            .map(|part| Expr::bin(BinOp::And, part.clone(), Expr::constant(0xffff_ffff)))
+            .map(|part| Expr::bin(BinOp::And, part.clone(), Expr::number(0xffff_ffff)))
             .collect());
         if scalar {
             return low;
         }
         let high = f(parts
             .iter()
-            .map(|part| Expr::bin(BinOp::Shr, part.clone(), Expr::constant(32)))
+            .map(|part| Expr::bin(BinOp::Shr, part.clone(), Expr::number(32)))
             .collect());
         Expr::bin(
             BinOp::Or,
             low,
-            Expr::bin(BinOp::Shl, high, Expr::constant(32)),
+            Expr::bin(BinOp::Shl, high, Expr::number(32)),
         )
     };
     let low = half(|part| part.0.clone());
     let high = if full {
         half(|part| part.1.clone())
     } else {
-        Expr::constant(0)
+        Expr::number(0)
     };
     (low, high)
 }
@@ -181,7 +181,7 @@ fn shape(operand: Operand) -> Option<Shape> {
 
 fn source(operand: Operand) -> Option<(Expr, Expr)> {
     match operand {
-        Operand::SIMDRegister(..) => Some((Expr::reg(simd(operand)?.0, 64), Expr::constant(0))),
+        Operand::SIMDRegister(..) => Some((Expr::reg(simd(operand)?.0, 64), Expr::number(0))),
         operand => source_halves(operand),
     }
 }
@@ -199,7 +199,7 @@ pub(super) fn lift_float(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
     let compare = |lifter: &Lifter| {
         let (a, precision) = scalar(lifter, ops[0])?;
         let b = match ops[1] {
-            Operand::ImmediateDouble(_) => Expr::constant(0),
+            Operand::ImmediateDouble(_) => Expr::number(0),
             operand => scalar(lifter, operand)?.0,
         };
         Some(Flags::float_compare(a, b, precision))
@@ -224,7 +224,7 @@ pub(super) fn lift_float(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
             let dest = vector(ops[0]).filter(|dest| dest.bits == 32)?;
             let (low, high) = source(ops[1])?;
             let narrow = |double| convert(Precision::Double, Precision::Single, double);
-            let high = Expr::bin(BinOp::Shl, narrow(high), Expr::constant(32));
+            let high = Expr::bin(BinOp::Shl, narrow(high), Expr::number(32));
             let value = Expr::bin(BinOp::Or, narrow(low), high);
             write_narrow(lifter, dest, ins.opcode == O::FCVTN2, value);
             return Some(());
@@ -254,7 +254,7 @@ pub(super) fn lift_float(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
 }
 
 fn zero() -> Expr {
-    Expr::constant(0)
+    Expr::number(0)
 }
 
 fn convert(from: Precision, to: Precision, value: Expr) -> Expr {
@@ -376,7 +376,7 @@ fn lanes(ins: &Instruction, shape: &Shape) -> Option<(Expr, Expr)> {
                     O::FACGE => (Operation::FloatLessEqual(p), vec![abs(b), abs(a)]),
                     _ => (Operation::FloatLess(p), vec![abs(b), abs(a)]),
                 };
-                let ones = Expr::constant(mask(dest.bits.into()));
+                let ones = Expr::number(mask(dest.bits.into()));
                 Expr::bin(BinOp::Mul, Expr::apply(op, args), ones)
             })
         }
@@ -415,8 +415,8 @@ fn lanes(ins: &Instruction, shape: &Shape) -> Option<(Expr, Expr)> {
                     vec![a.0, a.1]
                 } else {
                     vec![
-                        Expr::bin(BinOp::And, a.0.clone(), Expr::constant(mask(32))),
-                        Expr::bin(BinOp::Shr, a.0, Expr::constant(32)),
+                        Expr::bin(BinOp::And, a.0.clone(), Expr::number(mask(32))),
+                        Expr::bin(BinOp::Shr, a.0, Expr::number(32)),
                     ]
                 };
                 (Expr::apply(op, pair), zero())
@@ -433,12 +433,8 @@ fn lanes(ins: &Instruction, shape: &Shape) -> Option<(Expr, Expr)> {
             let half = if ins.opcode == O::FCVTL2 { high } else { low };
             let widen = |single| convert(Precision::Single, Precision::Double, single);
             (
-                widen(Expr::bin(
-                    BinOp::And,
-                    half.clone(),
-                    Expr::constant(mask(32)),
-                )),
-                widen(Expr::bin(BinOp::Shr, half, Expr::constant(32))),
+                widen(Expr::bin(BinOp::And, half.clone(), Expr::number(mask(32)))),
+                widen(Expr::bin(BinOp::Shr, half, Expr::number(32))),
             )
         }
         _ => return None,

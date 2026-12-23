@@ -9,6 +9,7 @@ use rustc_hash::FxHashMap;
 use crate::lift::pairs32;
 use vlk_base::target::Isa;
 use vlk_ir::ir::frame::{Address, Rules};
+use vlk_ir::ir::visit::low_word;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_types::types::{CType, CallKind, Convention};
@@ -78,17 +79,6 @@ struct Pointers<'a> {
     abi: vlk_base::target::FloatAbi,
 }
 
-fn unmasked(expr: &Expr) -> &Expr {
-    match expr {
-        Expr::Bin {
-            op: BinOp::And,
-            lhs,
-            rhs,
-        } if **rhs == Expr::Const(0xffff_ffff) => unmasked(lhs),
-        _ => expr,
-    }
-}
-
 impl Pointers<'_> {
     fn entry(&self) -> State {
         let mut state = State {
@@ -134,7 +124,7 @@ impl Pointers<'_> {
     }
 
     fn eval(&self, expr: &Expr, state: &State) -> Option<Held> {
-        match unmasked(expr) {
+        match low_word(expr) {
             Expr::Reg { index, .. } if *index == self.rules.sp => state.frame.map(Held::Frame),
             Expr::Reg {
                 index,
@@ -144,8 +134,9 @@ impl Pointers<'_> {
                 op: op @ (BinOp::Add | BinOp::Sub),
                 lhs,
                 rhs,
+                ..
             } => {
-                let Expr::Const(delta) = rhs.as_ref() else {
+                let Expr::Const(delta, _) = rhs.as_ref() else {
                     return None;
                 };
                 // A sum is taken in 32 bits.
@@ -160,11 +151,12 @@ impl Pointers<'_> {
                 op: BinOp::And,
                 lhs,
                 rhs,
+                ..
             } => {
                 let Held::Frame(slot) = self.eval(lhs, state)? else {
                     return None;
                 };
-                let Expr::Const(mask) = rhs.as_ref() else {
+                let Expr::Const(mask, _) = rhs.as_ref() else {
                     return None;
                 };
                 self.rules
@@ -188,7 +180,7 @@ impl Pointers<'_> {
                 self.part(&local.ty, Some(slot - local.slot))
             });
         }
-        if let Expr::Const(address) = unmasked(address) {
+        if let Expr::Const(address, _) = low_word(address) {
             let (start, ty, _) = self.declared.unit.globals.iter().find(|(start, _, size)| {
                 address
                     .checked_sub(*start)
@@ -202,7 +194,7 @@ impl Pointers<'_> {
 
     /// What the address points into, with the offset where it is known.
     fn pointed(&self, address: &Expr, state: &State) -> Option<(CType, Option<i64>)> {
-        let address = unmasked(address);
+        let address = low_word(address);
         if let Some(Held::Typed(CType::Pointer(target))) = self.eval(address, state) {
             return Some((*target, Some(0)));
         }
@@ -210,11 +202,12 @@ impl Pointers<'_> {
             op: BinOp::Add,
             lhs,
             rhs,
+            ..
         } = address
         else {
             return None;
         };
-        if let Expr::Const(delta) = rhs.as_ref() {
+        if let Expr::Const(delta, _) = rhs.as_ref() {
             let delta = i64::from(*delta as u32 as i32);
             let (target, offset) = self.pointed(lhs, state)?;
             return Some((target, offset.map(|offset| offset + delta)));

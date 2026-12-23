@@ -453,7 +453,7 @@ fn show_results(ir: &mut FunctionIr, convention: Convention) {
                 .iter()
                 .find(|register| floats.contains(register) == float)?;
             Some(Stmt::store(
-                Expr::constant(place),
+                Expr::number(place),
                 Expr::reg(*register, 64),
                 8,
             ))

@@ -22,9 +22,9 @@ pub(super) fn initialize_go_registers(
             } if matches!(addr.as_ref(), vlk_ir::ir::Expr::Bin {
                     op: vlk_ir::ir::BinOp::Add,
                     lhs,
-                    rhs,
+                    rhs, ..
                 } if matches!(lhs.as_ref(), vlk_ir::ir::Expr::Reg { index: vlk_arch::arch::x86::FS_BASE, .. })
-                    && matches!(rhs.as_ref(), vlk_ir::ir::Expr::Const(0xffff_ffff_ffff_fff8))))
+                    && matches!(rhs.as_ref(), vlk_ir::ir::Expr::Const(0xffff_ffff_ffff_fff8, _))))
         });
     }
     let Some(first) = blocks.first_mut() else {
@@ -41,7 +41,7 @@ pub(super) fn initialize_go_registers(
                     index: half,
                     width: 64,
                 },
-                vlk_ir::ir::Expr::constant(0),
+                vlk_ir::ir::Expr::number(0),
             ),
         );
     }

@@ -44,11 +44,11 @@ pub(super) fn lane(operand: Operand) -> Option<(u16, u64, u64)> {
 }
 
 pub(super) fn lane_value((slot, shift, bits): (u16, u64, u64)) -> Expr {
-    let value = Expr::bin(BinOp::Shr, Expr::reg(slot, 64), Expr::constant(shift));
+    let value = Expr::bin(BinOp::Shr, Expr::reg(slot, 64), Expr::number(shift));
     if bits == 64 {
         value
     } else {
-        Expr::bin(BinOp::And, value, Expr::constant(mask(bits as u32)))
+        Expr::bin(BinOp::And, value, Expr::number(mask(bits as u32)))
     }
 }
 
@@ -68,7 +68,7 @@ impl Vector {
         let high = if self.full {
             Expr::reg(self.slot + 1, 64)
         } else {
-            Expr::constant(0)
+            Expr::number(0)
         };
         (Expr::reg(self.slot, 64), high)
     }
@@ -108,14 +108,14 @@ pub(super) fn immediate_lane(operand: Operand, complement: bool, bits: u8) -> Op
 pub(super) fn source_halves(operand: Operand) -> Option<(Expr, Expr)> {
     match operand {
         Operand::Immediate(0) | Operand::Imm64(0) | Operand::ImmediateDouble(0.0) => {
-            Some((Expr::constant(0), Expr::constant(0)))
+            Some((Expr::number(0), Expr::number(0)))
         }
         Operand::SIMDRegisterElementsLane(..) => {
             let source = lane(operand)?;
             let copied = Expr::bin(
                 BinOp::Mul,
                 lane_value(source),
-                Expr::constant(replicated(1, source.2 as u8)),
+                Expr::number(replicated(1, source.2 as u8)),
             );
             Some((copied.clone(), copied))
         }
@@ -148,22 +148,22 @@ pub(super) fn widened(
 pub(super) fn doubling_mul_high(a: Expr, b: Expr, bits: u8, rounded: bool) -> Expr {
     let wide = bits * 2;
     let a = widened(
-        (a, Expr::constant(0)),
+        (a, Expr::number(0)),
         VectorHalf::Lower,
         bits,
         /* signed */ true,
     );
     let b = widened(
-        (b, Expr::constant(0)),
+        (b, Expr::number(0)),
         VectorHalf::Lower,
         bits,
         /* signed */ true,
     );
-    let limit = Expr::constant(replicated((1u64 << (bits - 1)) - 1, wide));
+    let limit = Expr::number(replicated((1u64 << (bits - 1)) - 1, wide));
     let product = |a, b| {
         let mut multiplied = lanewise(LaneOp::Mul, wide, a, b);
         if rounded {
-            let half = Expr::constant(replicated(1 << (bits - 2), wide));
+            let half = Expr::number(replicated(1 << (bits - 2), wide));
             multiplied = lanewise(LaneOp::Add, wide, multiplied, half);
         }
         // Shifting the undoubled product avoids a 64-bit overflow at MIN * MIN.
@@ -203,7 +203,7 @@ pub(super) fn unzip(
     if full {
         (narrow(a.0, a.1), narrow(b.0, b.1))
     } else {
-        (narrow(a.0, b.0), Expr::constant(0))
+        (narrow(a.0, b.0), Expr::number(0))
     }
 }
 
@@ -224,6 +224,6 @@ pub(super) fn write_narrow(
             value,
         );
     } else {
-        lifter.write_simd(slot, 128, (value, Expr::constant(0)));
+        lifter.write_simd(slot, 128, (value, Expr::number(0)));
     }
 }

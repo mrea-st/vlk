@@ -32,7 +32,7 @@ fn copy_passes() -> [fn(&mut FunctionIr); 2] {
 
 fn stack_load(bytes: u8, signed: bool) -> Expr {
     Expr::Load {
-        addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(8))),
+        addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(8))),
         width: bytes,
         signed,
     }
@@ -71,40 +71,22 @@ fn returns(value: Expr) -> Stmt {
 
 /// `return cond ? 1 : 2` as a branch.
 fn branch_on(cond: Cond, lhs: Expr, rhs: Expr) -> FunctionIr {
-    let mut ir = with_copy(
-        stack_load(1, true),
-        32,
-        Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond,
-                lhs,
-                rhs,
-                target: 0x20,
-            },
-        },
-    );
+    let mut ir = with_copy(stack_load(1, true), 32, Stmt::brif(cond, lhs, rhs, 0x20));
     ir.blocks.extend([
         Block {
             start: 0x10,
-            stmts: vec![returns(Expr::Const(2))],
+            stmts: vec![returns(Expr::number(2))],
         },
         Block {
             start: 0x20,
-            stmts: vec![returns(Expr::Const(1))],
+            stmts: vec![returns(Expr::number(1))],
         },
     ]);
     ir
 }
 
 fn select(cond: Cond, lhs: Expr, rhs: Expr) -> Expr {
-    Expr::Select {
-        cond,
-        lhs: Box::new(lhs),
-        rhs: Box::new(rhs),
-        then: Box::new(Expr::Const(1)),
-        els: Box::new(Expr::Const(2)),
-    }
+    Expr::choice(cond, lhs, rhs, Expr::number(1), Expr::number(2))
 }
 
 /// A folded copy keeps the truncation its assignment made and the width
@@ -130,7 +112,7 @@ fn a_folded_copy_reads_as_the_assigned_register_did() {
         (
             "a sum read at 32 bits".into(),
             with_copy(
-                Expr::bin(BinOp::Add, stack_load(4, false), Expr::Const(1)),
+                Expr::bin(BinOp::Add, stack_load(4, false), Expr::number(1)),
                 64,
                 returns(v(32)),
             ),
@@ -144,7 +126,7 @@ fn a_folded_copy_reads_as_the_assigned_register_did() {
             with_copy(
                 stack_load(4, true),
                 64,
-                returns(Expr::bin(BinOp::And, v(8), Expr::Const(0xffff))),
+                returns(Expr::bin(BinOp::And, v(8), Expr::number(0xffff))),
             ),
             all,
             stack,
@@ -186,7 +168,7 @@ fn a_folded_copy_reads_as_the_assigned_register_did() {
         (
             "a byte compare read at 8 bits".into(),
             with_copy(
-                select(Cond::Lt, stack_load(4, true), Expr::Const(0)),
+                select(Cond::Lt, stack_load(4, true), Expr::number(0)),
                 32,
                 returns(v(8)),
             ),
@@ -206,8 +188,8 @@ fn a_folded_copy_reads_as_the_assigned_register_did() {
     ];
     for op in [BinOp::Sar, BinOp::DivS, BinOp::ModS] {
         for rhs in [
-            Expr::Const(3),
-            Expr::bin(BinOp::Add, Expr::reg(7, 8), Expr::Const(3)),
+            Expr::number(3),
+            Expr::bin(BinOp::Add, Expr::reg(7, 8), Expr::number(3)),
         ] {
             rows.push((
                 format!("a signed {op:?} by {rhs:?} of a sign-extended byte"),
@@ -220,8 +202,8 @@ fn a_folded_copy_reads_as_the_assigned_register_did() {
         }
     }
     for (cond, rhs) in [
-        (Cond::Lt, Expr::Const(0)),
-        (Cond::Eq, Expr::Const(0x1_ffff_ff80)),
+        (Cond::Lt, Expr::number(0)),
+        (Cond::Eq, Expr::number(0x1_ffff_ff80)),
     ] {
         rows.push((
             format!("a {cond:?} select on a sign-extended byte"),
@@ -252,8 +234,8 @@ fn a_folded_copy_reads_as_the_assigned_register_did() {
                 32,
                 returns(select(
                     cond,
-                    Expr::bin(BinOp::And, v(64), Expr::Const(4)),
-                    Expr::Const(0),
+                    Expr::bin(BinOp::And, v(64), Expr::number(4)),
+                    Expr::number(0),
                 )),
             ),
             all,
@@ -279,7 +261,7 @@ fn a_folded_copy_reads_as_the_assigned_register_did() {
         };
         rows.push((
             format!("a signed {bytes}-byte load from the frame read at 64 bits"),
-            signed_load(Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(8))),
+            signed_load(Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(8))),
             &[copy_propagate as Pass],
             stack,
             words.clone(),
@@ -302,7 +284,7 @@ fn a_folded_copy_reads_as_the_assigned_register_did() {
     }
     let sum = Expr::apply(
         Operation::FloatAdd(Precision::Single),
-        vec![Expr::Const(0x3f80_0000), Expr::Const(0x3f00_0000)],
+        vec![Expr::number(0x3f80_0000), Expr::number(0x3f00_0000)],
     );
     let mut float = with_copy(sum.clone(), 32, returns(v(32)));
     float.ret_type = CType::Named("float".to_owned());
@@ -360,7 +342,7 @@ fn load_truncation_retains_bits_without_changing_full_width_values() {
         let sign = 1u64 << (source_bits - 1);
         for signed in [false, true] {
             let value = Expr::Load {
-                addr: Box::new(Expr::Const(address)),
+                addr: Box::new(Expr::number(address)),
                 width: bytes,
                 signed,
             };
@@ -402,11 +384,11 @@ fn shifted_signed_loads_still_need_the_assignment_mask() {
             let value = Expr::bin(
                 BinOp::Shr,
                 Expr::Load {
-                    addr: Box::new(Expr::Const(address)),
+                    addr: Box::new(Expr::number(address)),
                     width: bytes,
                     signed: true,
                 },
-                Expr::Const(count),
+                Expr::number(count),
             );
             let before = FunctionIr::single_block(
                 Isa::X86_64,
@@ -491,7 +473,7 @@ fn copies_keep_a_precise_calls_preserved_output_source() {
                     index: 1,
                     width: 64,
                 },
-                Expr::Const(17),
+                Expr::number(17),
             ),
             Stmt {
                 at: None,
@@ -518,7 +500,7 @@ fn copies_keep_a_precise_calls_preserved_output_source() {
         ir = before.clone();
         pass(&mut ir);
         assert!(
-            matches!(ir.blocks[0].stmts.first(), Some(Stmt { kind: StmtKind::Assign { dest, value: Expr::Const(17), .. }, .. }) if dest.index == 1),
+            matches!(ir.blocks[0].stmts.first(), Some(Stmt { kind: StmtKind::Assign { dest, value: Expr::Const(17, _), .. }, .. }) if dest.index == 1),
             "{}",
             ir.render()
         );
@@ -559,7 +541,7 @@ fn a_consumer_that_redefines_the_copy_takes_it_whatever_reads_its_own_value() {
         }),
     };
     let mut ir = with_copy(
-        Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(1)),
+        Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(1)),
         64,
         call,
     );
@@ -569,7 +551,7 @@ fn a_consumer_that_redefines_the_copy_takes_it_whatever_reads_its_own_value() {
         matches!(
             ir.blocks[0].stmts.as_slice(),
             [Stmt { kind: StmtKind::Call(Call { args: Some(args), .. }), .. }, Stmt { kind: StmtKind::Ret { .. }, .. }]
-                if args[0] == Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(1))
+                if args[0] == Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(1))
         ),
         "{}",
         ir.render()
@@ -581,7 +563,7 @@ fn a_stack_pointer_move_stays_before_the_call_entered_with_it() {
     let isa = Isa::Mips32;
     let sp = vlk_arch::arch::stack_pointer(isa);
     let base = VARIABLE_BASE;
-    let slot = Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::Const(20));
+    let slot = Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(20));
     let ir = FunctionIr::single_block(
         isa,
         vec![
@@ -590,7 +572,7 @@ fn a_stack_pointer_move_stays_before_the_call_entered_with_it() {
                     index: sp,
                     width: 64,
                 },
-                Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(-32i64 as u64)),
+                Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(-32i64 as u64)),
             ),
             Stmt::assign(
                 RegRef {
@@ -645,35 +627,27 @@ fn a_comparison_result_moves_into_its_one_reader() {
     // x1 = *(x8 + 4) < x3 ? 1 : 0; if (x1 == 0) goto 0x10. A value with no width
     // of its own reads at the width of its register.
     for width in [64, 32] {
-        let flag = Expr::Select {
-            cond: Cond::Lt,
-            lhs: Box::new(Expr::Load {
-                addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(8, 64), Expr::Const(4))),
+        let flag = Expr::choice(
+            Cond::Lt,
+            Expr::Load {
+                addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(8, 64), Expr::number(4))),
                 width: 4,
                 signed: true,
-            }),
-            rhs: Box::new(Expr::reg(3, 64)),
-            then: Box::new(Expr::Const(1)),
-            els: Box::new(Expr::Const(0)),
-        };
+            },
+            Expr::reg(3, 64),
+            Expr::number(1),
+            Expr::number(0),
+        );
         let mut ir = FunctionIr::single_block(
             Isa::Mips64,
             vec![
                 Stmt::assign(RegRef { index: 1, width }, flag.clone()),
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond: Cond::Eq,
-                        lhs: Expr::reg(1, width),
-                        rhs: Expr::Const(0),
-                        target: 0x10,
-                    },
-                },
+                Stmt::brif(Cond::Eq, Expr::reg(1, width), Expr::number(0), 0x10),
             ],
         );
         ir.blocks.push(Block {
             start: 0x10,
-            stmts: vec![Stmt::ret(Expr::Const(0))],
+            stmts: vec![Stmt::ret(Expr::number(0))],
         });
         inline_local_copies(&mut ir);
         assert!(
@@ -689,7 +663,7 @@ fn a_comparison_result_moves_into_its_one_reader() {
 
 #[test]
 fn a_switch_counts_as_a_reader_of_the_value_it_chooses_by() {
-    let value = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(3));
+    let value = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(3));
     let named = || Expr::reg(VARIABLE_BASE, 64);
     let assign = |register: u16, value: Expr| {
         Stmt::assign(
@@ -703,6 +677,7 @@ fn a_switch_counts_as_a_reader_of_the_value_it_chooses_by() {
     let switch = |index: Expr| Stmt {
         at: None,
         kind: StmtKind::Switch {
+            width: 64,
             index,
             cases: vec![(0, 0x10)],
             default: Some(0x10),
@@ -715,7 +690,7 @@ fn a_switch_counts_as_a_reader_of_the_value_it_chooses_by() {
         if reads_twice {
             stmts.push(assign(
                 other,
-                Expr::bin(BinOp::Mul, named(), Expr::Const(5)),
+                Expr::bin(BinOp::Mul, named(), Expr::number(5)),
             ));
         }
         stmts.push(switch(named()));
@@ -725,7 +700,7 @@ fn a_switch_counts_as_a_reader_of_the_value_it_chooses_by() {
             stmts: vec![returns(if reads_twice {
                 Expr::reg(other, 64)
             } else {
-                Expr::Const(0)
+                Expr::number(0)
             })],
         });
         inline_local_copies(&mut ir);
@@ -746,7 +721,7 @@ fn an_argument_computed_from_its_own_register_stays_for_the_call_that_does_not_n
             index: rsi,
             width: 64,
         },
-        Expr::bin(BinOp::And, Expr::reg(rsi, 64), Expr::Const(0xff)),
+        Expr::bin(BinOp::And, Expr::reg(rsi, 64), Expr::number(0xff)),
     );
     let call = Stmt::from(Call {
         target: Some(0x1000),
@@ -761,7 +736,7 @@ fn an_argument_computed_from_its_own_register_stays_for_the_call_that_does_not_n
 
 #[test]
 fn the_address_of_an_updated_object_stays_in_the_accesses() {
-    let place = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(0x18));
+    let place = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(0x18));
     let named = Expr::reg(VARIABLE_BASE, 64);
     let update = |place: &Expr, added: &Expr| {
         let load = Expr::Load {
@@ -776,7 +751,7 @@ fn the_address_of_an_updated_object_stays_in_the_accesses() {
         copy_propagate(&mut ir);
         ir.blocks.remove(0).stmts
     };
-    let one = Expr::Const(1);
+    let one = Expr::number(1);
     assert_eq!(folded(update(&named, &one)), [update(&place, &one)]);
     // Read as a number as well, the sum keeps its name.
     assert_eq!(folded(update(&named, &named)).len(), 2);
@@ -785,7 +760,7 @@ fn the_address_of_an_updated_object_stays_in_the_accesses() {
 #[test]
 fn a_volatile_value_is_read_where_the_program_reads_it() {
     let (value, sum) = (6, VARIABLE_BASE);
-    let read = || Expr::bin(BinOp::Add, Expr::reg(value, 64), Expr::Const(1));
+    let read = || Expr::bin(BinOp::Add, Expr::reg(value, 64), Expr::number(1));
     let given = |value| {
         Stmt::assign(
             RegRef {
@@ -795,7 +770,7 @@ fn a_volatile_value_is_read_where_the_program_reads_it() {
             value,
         )
     };
-    let store = || Stmt::store(Expr::reg(7, 64), Expr::Const(7), 8);
+    let store = || Stmt::store(Expr::reg(7, 64), Expr::number(7), 8);
     let returned = |value| Stmt::ret(value);
     for (ty, moves) in [("volatile uint64_t", false), ("uint64_t", true)] {
         for between in [false, true] {
@@ -853,11 +828,11 @@ fn a_volatile_value_is_read_where_the_program_reads_it() {
 fn an_offset_moves_into_each_address_it_starts() {
     let register = 64;
     let word = |base: Expr, offset| Expr::Load {
-        addr: Box::new(Expr::bin(BinOp::Add, base, Expr::Const(offset))),
+        addr: Box::new(Expr::bin(BinOp::Add, base, Expr::number(offset))),
         width: 8,
         signed: false,
     };
-    let offset = || Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(16));
+    let offset = || Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(16));
     let base = || Expr::reg(register, 64);
     for (reader, moves) in [
         (

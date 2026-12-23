@@ -32,6 +32,11 @@ impl<'shared> Names<'shared> {
         }
     }
 
+    /// Those of the function itself, without the shared ones.
+    pub(crate) fn own(&self) -> impl Iterator<Item = &String> {
+        self.own.iter()
+    }
+
     pub(crate) fn contains(&self, name: &str) -> bool {
         self.own.contains(name) || self.shared.iter().any(|shared| shared.contains(name))
     }

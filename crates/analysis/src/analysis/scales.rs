@@ -20,16 +20,18 @@ pub(crate) fn register_scales(ir: &FunctionIr) -> FxHashMap<u16, u64> {
                 op: BinOp::Mul,
                 lhs,
                 rhs,
+                ..
             } => match (lhs.as_ref(), rhs.as_ref()) {
-                (index, Expr::Const(scale)) | (Expr::Const(scale), index) => (index, *scale),
+                (index, Expr::Const(scale, _)) | (Expr::Const(scale, _), index) => (index, *scale),
                 _ => continue,
             },
             Expr::Bin {
                 op: BinOp::Shl,
                 lhs,
                 rhs,
+                ..
             } => match rhs.as_ref() {
-                Expr::Const(shift) if *shift < 31 => (lhs.as_ref(), 1u64 << shift),
+                Expr::Const(shift, _) if *shift < 31 => (lhs.as_ref(), 1u64 << shift),
                 _ => continue,
             },
             _ => continue,

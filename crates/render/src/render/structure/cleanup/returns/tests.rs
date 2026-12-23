@@ -6,9 +6,10 @@ use vlk_ir::ir::{BinOp, Call, Cond, Expr, FunctionIr};
 
 fn guard(then: Vec<Node>, els: Vec<Node>) -> Node {
     Node::If {
+        width: 64,
         cond: Cond::Eq,
         lhs: Expr::reg(0, 64),
-        rhs: Expr::Const(0),
+        rhs: Expr::number(0),
         then,
         els,
         at: None,
@@ -25,7 +26,7 @@ fn increment() -> Node {
                 width: 8,
                 signed: false,
             },
-            Expr::Const(1),
+            Expr::number(1),
         ),
         8,
     ))
@@ -72,21 +73,24 @@ fn return_continuations_stop_at_loops_and_switch_cases() {
     for construct in [
         Node::Forever { body: body.clone() },
         Node::DoWhile {
+            width: 64,
             cond: Cond::Eq,
             lhs: Expr::reg(0, 64),
-            rhs: Expr::Const(0),
+            rhs: Expr::number(0),
             body: body.clone(),
             at: None,
         },
         Node::While {
+            width: 64,
             prefix: Vec::new(),
             cond: Cond::Eq,
             lhs: Expr::reg(0, 64),
-            rhs: Expr::Const(0),
+            rhs: Expr::number(0),
             body: body.clone(),
             at: None,
         },
         Node::Switch {
+            width: 64,
             index: Expr::reg(0, 64),
             arms: vec![(vec![0], body)],
             default: Some(vec![increment()]),
@@ -96,7 +100,7 @@ fn return_continuations_stop_at_loops_and_switch_cases() {
         let mut nodes = vec![
             Node::Stmt(Stmt::branch(10)),
             construct,
-            Node::Stmt(Stmt::ret(Expr::Const(0))),
+            Node::Stmt(Stmt::ret(Expr::number(0))),
         ];
         inline_return_tails(&mut nodes);
         assert!(matches!(
@@ -114,7 +118,7 @@ fn return_continuations_keep_the_total_copy_bound() {
     let tail = vec![Node::Label(10), increment()];
     let mut nodes = vec![Node::Stmt(Stmt::branch(10)), guard(tail, Vec::new())];
     nodes.extend(std::iter::repeat_with(increment).take(TAIL_STATEMENTS));
-    nodes.push(Node::Stmt(Stmt::ret(Expr::Const(0))));
+    nodes.push(Node::Stmt(Stmt::ret(Expr::number(0))));
     inline_return_tails(&mut nodes);
     assert!(matches!(
         nodes[0],
@@ -172,7 +176,7 @@ fn cleanup_chains_keep_cycles_and_oversized_expansions() {
     let mut nodes = vec![branch(10), Node::Label(20)];
     nodes.extend(std::iter::repeat_with(increment).take(TAIL_STATEMENTS));
     nodes.extend([
-        Node::Stmt(Stmt::ret(Expr::Const(0))),
+        Node::Stmt(Stmt::ret(Expr::number(0))),
         Node::Label(10),
         increment(),
         branch(20),
@@ -189,14 +193,14 @@ fn cleanup_chains_keep_cycles_and_oversized_expansions() {
     let mut scalar = vec![
         branch(10),
         Node::Label(20),
-        Node::Stmt(Stmt::ret(Expr::Const(0))),
+        Node::Stmt(Stmt::ret(Expr::number(0))),
         Node::Label(10),
         Node::Stmt(Stmt::assign(
             vlk_ir::ir::RegRef {
                 index: 0,
                 width: 64,
             },
-            Expr::Const(0),
+            Expr::number(0),
         )),
         branch(20),
     ];
@@ -222,9 +226,13 @@ fn partial_forward_exits_preserve_values_and_memory() {
                     (branch, Vec::new())
                 };
                 branch = vec![Node::If {
+                    width: vlk_ir::ir::semantics::comparison_width(
+                        &Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::number(1 << bit)),
+                        &Expr::number(0),
+                    ),
                     cond: Cond::Eq,
-                    lhs: Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::Const(1 << bit)),
-                    rhs: Expr::Const(0),
+                    lhs: Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::number(1 << bit)),
+                    rhs: Expr::number(0),
                     then,
                     els,
                     at: None,
@@ -353,11 +361,11 @@ fn printed_return_continuations_execute_the_shared_stores_once() {
         let mut unwind = vec![
             guard(vec![Node::Stmt(Stmt::branch(10))], Vec::new()),
             Node::Label(20),
-            call(0x1000, vec![Expr::reg(1, 64), Expr::Const(2)]),
+            call(0x1000, vec![Expr::reg(1, 64), Expr::number(2)]),
             call(0x2000, vec![Expr::reg(1, 64)]),
             Node::Stmt(Stmt::trap()),
             Node::Label(10),
-            call(0x1000, vec![Expr::reg(1, 64), Expr::Const(1)]),
+            call(0x1000, vec![Expr::reg(1, 64), Expr::number(1)]),
             Node::Stmt(Stmt::branch(20)),
         ];
         inline_return_tails(&mut unwind);
@@ -423,9 +431,13 @@ fn printed_return_continuations_execute_the_shared_stores_once() {
         source.push_str(&code);
         ir.name = Some(format!("forward_{index}"));
         let test = |mask, then| Node::If {
+            width: vlk_ir::ir::semantics::comparison_width(
+                &Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::number(mask)),
+                &Expr::number(0),
+            ),
             cond: Cond::Eq,
-            lhs: Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::Const(mask)),
-            rhs: Expr::Const(0),
+            lhs: Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::number(mask)),
+            rhs: Expr::number(0),
             then,
             els: Vec::new(),
             at: None,
@@ -455,14 +467,14 @@ fn printed_return_continuations_execute_the_shared_stores_once() {
                 vec![test(
                     2,
                     vec![
-                        call(0x1000, vec![Expr::reg(1, 64), Expr::Const(1)]),
+                        call(0x1000, vec![Expr::reg(1, 64), Expr::number(1)]),
                         Node::Stmt(Stmt::branch(40)),
                     ],
                 )],
             ),
-            call(0x1000, vec![Expr::reg(1, 64), Expr::Const(2)]),
+            call(0x1000, vec![Expr::reg(1, 64), Expr::number(2)]),
             Node::Label(40),
-            call(0x1000, vec![Expr::reg(1, 64), Expr::Const(3)]),
+            call(0x1000, vec![Expr::reg(1, 64), Expr::number(3)]),
             Node::Stmt(Stmt::ret(Expr::Load {
                 addr: Box::new(Expr::reg(1, 64)),
                 width: 8,
@@ -551,12 +563,13 @@ fn nested_label_invalidates_constants_after_the_branch() {
                 index: variable,
                 width: 64,
             },
-            Expr::Const(7),
+            Expr::number(7),
         )),
         Node::If {
+            width: 64,
             cond: Cond::Eq,
             lhs: Expr::reg(0, 64),
-            rhs: Expr::Const(0),
+            rhs: Expr::number(0),
             then: vec![Node::Label(10)],
             els: Vec::new(),
             at: None,
@@ -574,23 +587,16 @@ fn nested_label_invalidates_constants_after_the_branch() {
 
 #[test]
 fn conditional_jump_inlines_a_closed_return_tree() {
-    let return_node = || Node::Stmt(Stmt::ret(Expr::Const(1)));
+    let return_node = || Node::Stmt(Stmt::ret(Expr::number(1)));
     let mut nodes = vec![
-        Node::Stmt(Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: Cond::Eq,
-                lhs: Expr::reg(0, 64),
-                rhs: Expr::Const(0),
-                target: 10,
-            },
-        }),
+        Node::Stmt(Stmt::brif(Cond::Eq, Expr::reg(0, 64), Expr::number(0), 10)),
         return_node(),
         Node::Label(10),
         Node::If {
+            width: 64,
             cond: Cond::Eq,
             lhs: Expr::reg(1, 64),
-            rhs: Expr::Const(0),
+            rhs: Expr::number(0),
             then: vec![return_node()],
             els: vec![return_node()],
             at: None,
@@ -607,14 +613,15 @@ fn return_tree_with_an_internal_label_is_not_copied() {
         Node::Stmt(Stmt::branch(10)),
         Node::Label(10),
         Node::If {
+            width: 64,
             cond: Cond::Eq,
             lhs: Expr::reg(0, 64),
-            rhs: Expr::Const(0),
+            rhs: Expr::number(0),
             then: vec![Node::Label(20)],
             els: Vec::new(),
             at: None,
         },
-        Node::Stmt(Stmt::ret(Expr::Const(1))),
+        Node::Stmt(Stmt::ret(Expr::number(1))),
     ];
     inline_return_tails(&mut nodes);
     assert!(matches!(

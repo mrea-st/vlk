@@ -5,8 +5,8 @@
 use std::cell::Cell;
 
 use vlk_base::target::Isa;
-use vlk_ir::ir::semantics::{mask, operand_width};
-use vlk_ir::ir::{BinOp, Cond, Expr, Operation, Stmt, StmtKind};
+use vlk_ir::ir::semantics::{comparison_width, mask, width};
+use vlk_ir::ir::{BinOp, Cond, Expr, Operation, Stmt};
 use vlk_types::types::Precision;
 
 #[cfg(test)]
@@ -77,9 +77,9 @@ pub(super) struct Flags {
     pub chosen: Option<Choice>,
     /// The x86 flags `source` does not decide though its kind would.
     pub rest: Option<Rest>,
-    /// The width the operation computed at, when wider than its result reads:
+    /// The width the operation computed at, which may be more than its result reads:
     /// a 64-bit `ands` with `0xff` leaves a result whose sign bit is clear.
-    pub width: Option<u32>,
+    pub width: u8,
     /// The overflow, one or zero, that earlier flags set and these leave.
     pub kept_overflow: Option<Expr>,
     /// The incoming carry, one or zero, of a subtraction with carry.
@@ -89,6 +89,7 @@ pub(super) struct Flags {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Choice {
     pub cond: Cond,
+    pub width: u8,
     pub lhs: Expr,
     pub rhs: Expr,
     pub otherwise: Box<Flags>,
@@ -108,7 +109,8 @@ pub(super) struct Rest {
 pub(super) enum Test {
     Always,
     Never,
-    Compare(Cond, Expr, Expr),
+    /// A comparison of the low bits of two values, as many as the width says.
+    Compare(Cond, u8, Expr, Expr),
     /// The flags do not decide it.
     Unknown,
 }
@@ -140,22 +142,24 @@ impl Flags {
     }
 
     pub fn logic(result: Expr) -> Self {
-        Self::new(Source::Logic, result, Expr::constant(0))
+        Self::new(Source::Logic, result, Expr::number(0))
     }
 
     pub fn logic_at(result: Expr, width: u32) -> Self {
-        Self {
-            width: Some(width),
-            ..Self::logic(result)
-        }
+        Self::logic(result).at(width as u8)
+    }
+
+    /// These flags as an operation of `width` bits sets them.
+    pub fn at(self, width: u8) -> Self {
+        Self { width, ..self }
     }
 
     pub fn result(result: Expr) -> Self {
-        Self::new(Source::Result, result, Expr::constant(0))
+        Self::new(Source::Result, result, Expr::number(0))
     }
 
     pub fn zero(bit: Expr) -> Self {
-        Self::new(Source::Zero, bit, Expr::constant(0))
+        Self::new(Source::Zero, bit, Expr::number(0))
     }
 
     pub fn shift(result: Expr, carry: Expr) -> Self {
@@ -183,18 +187,18 @@ impl Flags {
             }
             Source::Stored { .. } => bit_set(&self.lhs, 2),
             Source::Difference | Source::Sum | Source::Logic | Source::Shift => {
-                let low = Expr::bin(BinOp::And, self.value(), Expr::constant(0xff));
+                let low = Expr::bin(BinOp::And, self.value(), Expr::number(0xff));
                 let folded = Expr::bin(
                     BinOp::And,
                     Expr::bin(
                         BinOp::Xor,
                         low.clone(),
-                        Expr::bin(BinOp::Shr, low, Expr::constant(4)),
+                        Expr::bin(BinOp::Shr, low, Expr::number(4)),
                     ),
-                    Expr::constant(0xf),
+                    Expr::number(0xf),
                 );
                 // Bit n of 0x9669 is set when n has an even count of ones.
-                bit_set(&Expr::bin(BinOp::Shr, Expr::constant(0x9669), folded), 0)
+                bit_set(&Expr::bin(BinOp::Shr, Expr::number(0x9669), folded), 0)
             }
             _ => Test::Unknown,
         });
@@ -238,12 +242,17 @@ impl Flags {
         if read & !choice.otherwise.undefined() == 0 {
             return own;
         }
-        let when = Test::Compare(choice.cond, choice.lhs.clone(), choice.rhs.clone());
+        let when = Test::Compare(
+            choice.cond,
+            choice.width,
+            choice.lhs.clone(),
+            choice.rhs.clone(),
+        );
         match ask(&choice.otherwise) {
             Test::Always => not(both(when, not(own))),
             Test::Never => both(when, own),
             other => {
-                let bit = |test: Test| test.select(Expr::constant(1), Expr::constant(0));
+                let bit = |test: Test| test.select(Expr::number(1), Expr::number(0));
                 let (Some(own), Some(other)) = (bit(own), bit(other)) else {
                     return Test::Unknown;
                 };
@@ -272,7 +281,7 @@ impl Flags {
         Self::new(
             Source::Stored { overflow: known },
             byte,
-            overflow.unwrap_or(Expr::constant(0)),
+            overflow.unwrap_or(Expr::number(0)),
         )
     }
 
@@ -291,13 +300,13 @@ impl Flags {
     pub fn carry_if_known(carry: Option<Expr>) -> Self {
         match carry {
             Some(carry) => Self::carry(carry),
-            None => Self::carry(Expr::constant(0)).lacking(CARRY, 0),
+            None => Self::carry(Expr::number(0)).lacking(CARRY, 0),
         }
     }
 
     /// The overflow alone, one or zero.
     pub fn overflow(bit: Expr) -> Self {
-        Self::stored(Expr::constant(0), Some(bit)).without(ALL & !OVERFLOW)
+        Self::stored(Expr::number(0), Some(bit)).without(ALL & !OVERFLOW)
     }
 
     /// These flags but `undefined`, which the manual says the instruction leaves so.
@@ -362,8 +371,9 @@ impl Flags {
         Some(Self {
             chosen: Some(Choice {
                 cond: Cond::Ne,
+                width: comparison_width(&count, &Expr::number(0)),
                 lhs: count,
-                rhs: Expr::constant(0),
+                rhs: Expr::number(0),
                 otherwise: Box::new(earlier?.clone()),
             }),
             ..self
@@ -405,16 +415,16 @@ impl Flags {
 
     /// The same flags as a stored byte and overflow.
     pub fn settled(&self, isa: Isa) -> Self {
-        let (mut byte, mut unknown) = (Expr::constant(0), 0);
+        let (mut byte, mut unknown) = (Expr::number(0), 0);
         for (test, bit) in self.byte_tests(isa) {
-            match test.select(Expr::constant(1 << bit), Expr::constant(0)) {
+            match test.select(Expr::number(1 << bit), Expr::number(0)) {
                 Some(value) => byte = Expr::bin(BinOp::Or, byte, value),
                 None => unknown |= 1 << bit,
             }
         }
         let overflow = self
             .test(Cond::Vs, isa)
-            .select(Expr::constant(1), Expr::constant(0));
+            .select(Expr::number(1), Expr::number(0));
         if overflow.is_none() {
             unknown |= OVERFLOW;
         }
@@ -422,25 +432,25 @@ impl Flags {
     }
 
     pub fn carry(bit: Expr) -> Self {
-        Self::new(Source::Carry, bit, Expr::constant(0))
+        Self::new(Source::Carry, bit, Expr::number(0))
     }
 
     pub fn carry_overflow(lost: Expr) -> Self {
-        Self::new(Source::CarryOverflow, lost, Expr::constant(0))
+        Self::new(Source::CarryOverflow, lost, Expr::number(0))
     }
 
     pub fn fixed(nzcv: u8) -> Self {
-        Self::new(Source::Fixed(nzcv), Expr::constant(0), Expr::constant(0))
+        Self::new(Source::Fixed(nzcv), Expr::number(0), Expr::number(0))
     }
 
     fn new(source: Source, lhs: Expr, rhs: Expr) -> Self {
         Self {
             source,
+            width: comparison_width(&lhs, &rhs),
             lhs,
             rhs,
             chosen: None,
             rest: None,
-            width: None,
             kept_overflow: None,
             carry_in: None,
         }
@@ -452,9 +462,10 @@ impl Flags {
         match earlier {
             Test::Always => Some(self),
             Test::Never => Some(Self::fixed(otherwise)),
-            Test::Compare(cond, lhs, rhs) => Some(Self {
+            Test::Compare(cond, width, lhs, rhs) => Some(Self {
                 chosen: Some(Choice {
                     cond,
+                    width,
                     lhs,
                     rhs,
                     otherwise: Box::new(Self::fixed(otherwise)),
@@ -480,20 +491,15 @@ impl Flags {
     }
 
     /// Every expression the flags read, with its width: a constant has that of the
-    /// operation, or else of what it is compared with.
+    /// operation or the comparison.
     pub fn operands_mut(&mut self) -> Vec<(&mut Expr, u8)> {
-        fn pair<'a>(
-            lhs: &'a mut Expr,
-            rhs: &'a mut Expr,
-            operation: Option<u32>,
-        ) -> [(&'a mut Expr, u8); 2] {
-            let both = operation.unwrap_or_else(|| operand_width(lhs, rhs));
+        fn pair<'a>(lhs: &'a mut Expr, rhs: &'a mut Expr, compared: u8) -> [(&'a mut Expr, u8); 2] {
             [lhs, rhs].map(|operand| {
                 let width = match vlk_ir::ir::semantics::width(operand) {
-                    0 => both,
-                    width => width,
+                    0 => compared,
+                    width => width as u8,
                 };
-                (operand, width as u8)
+                (operand, width)
             })
         }
         let mut operands = Vec::new();
@@ -501,7 +507,7 @@ impl Flags {
             operands.extend(pair(&mut self.lhs, &mut self.rhs, self.width));
         }
         if let Some(choice) = &mut self.chosen {
-            operands.extend(pair(&mut choice.lhs, &mut choice.rhs, None));
+            operands.extend(pair(&mut choice.lhs, &mut choice.rhs, choice.width));
             operands.extend(choice.otherwise.operands_mut());
         }
         // A flag is zero or one.
@@ -544,9 +550,10 @@ impl Flags {
 
     fn own_test(&self, cond: Cond, isa: Isa) -> Test {
         let (a, b) = (&self.lhs, &self.rhs);
-        let bits = operand_width(a, b);
-        let compare = |cond, lhs: &Expr, rhs: &Expr| Test::Compare(cond, lhs.clone(), rhs.clone());
-        let zero = Expr::constant(0);
+        let compare = |cond, lhs: &Expr, rhs: &Expr| {
+            Test::Compare(cond, self.width, lhs.clone(), rhs.clone())
+        };
+        let zero = Expr::number(0);
         match self.source {
             Source::Zero => match cond {
                 Cond::Eq => compare(Cond::Ne, a, &zero),
@@ -594,19 +601,19 @@ impl Flags {
                     )
                 };
                 match (cond, b) {
-                    (Cond::Mi, Expr::Const(0)) => compare(Cond::Lt, a, b),
-                    (Cond::Pl, Expr::Const(0)) => compare(Cond::Ge, a, b),
-                    (Cond::Mi, _) => Test::Compare(Cond::Lt, difference(), zero),
-                    (Cond::Pl, _) => Test::Compare(Cond::Ge, difference(), zero),
-                    (Cond::Vs, _) => Test::Compare(Cond::Lt, overflow(), zero),
-                    (Cond::Vc, _) => Test::Compare(Cond::Ge, overflow(), zero),
+                    (Cond::Mi, Expr::Const(0, _)) => compare(Cond::Lt, a, b),
+                    (Cond::Pl, Expr::Const(0, _)) => compare(Cond::Ge, a, b),
+                    (Cond::Mi, _) => Test::Compare(Cond::Lt, self.width, difference(), zero),
+                    (Cond::Pl, _) => Test::Compare(Cond::Ge, self.width, difference(), zero),
+                    (Cond::Vs, _) => Test::Compare(Cond::Lt, self.width, overflow(), zero),
+                    (Cond::Vc, _) => Test::Compare(Cond::Ge, self.width, overflow(), zero),
                     _ => compare(cond, a, b),
                 }
             }
             // The result reads narrower than the operation computed it: its
             // sign bit, that of the operation, is clear.
             Source::Logic
-                if self.width.is_some_and(|width| width > bits)
+                if u32::from(self.width) > width(a)
                     && matches!(
                         cond,
                         Cond::Mi | Cond::Pl | Cond::Lt | Cond::Ge | Cond::Gt | Cond::Le
@@ -620,7 +627,7 @@ impl Flags {
                 }
             }
             Source::Shift if !matches!(isa, Isa::I386 | Isa::X86_64) => {
-                shift_test(a, b, self.kept_overflow.as_ref(), cond)
+                shift_test(a, b, self.kept_overflow.as_ref(), self.width, cond)
             }
             Source::Logic | Source::Result | Source::Shift => {
                 let sign = |cond| match cond {
@@ -635,8 +642,8 @@ impl Flags {
                     Cond::Cs if self.source == Source::Shift => compare(Cond::Eq, b, &zero),
                     Cond::Hi | Cond::Ls if self.source == Source::Shift => {
                         let above = both(
-                            Test::Compare(Cond::Eq, b.clone(), zero.clone()),
-                            Test::Compare(Cond::Ne, a.clone(), zero),
+                            Test::Compare(Cond::Eq, self.width, b.clone(), zero.clone()),
+                            Test::Compare(Cond::Ne, self.width, a.clone(), zero),
                         );
                         if cond == Cond::Hi { above } else { not(above) }
                     }
@@ -655,9 +662,9 @@ impl Flags {
                     _ => Test::Never,
                 }
             }
-            Source::Sum => sum(a, b, bits, cond, isa),
+            Source::Sum => sum(a, b, self.width, cond, isa),
             Source::SubtractWithCarry => match &self.carry_in {
-                Some(carry) => subtract_with_carry(a, b, carry, bits, cond),
+                Some(carry) => subtract_with_carry(a, b, carry, self.width, cond),
                 None => Test::Unknown,
             },
         }
@@ -717,19 +724,24 @@ fn carry_is_borrow(isa: Isa) -> bool {
     matches!(isa, Isa::I386 | Isa::X86_64)
 }
 
+/// A comparison of a few bits, or of a truth value, whose width decides nothing.
+pub(super) fn compared(cond: Cond, lhs: Expr, rhs: Expr) -> Test {
+    Test::Compare(cond, comparison_width(&lhs, &rhs), lhs, rhs)
+}
+
 fn bit_set(value: &Expr, bit: u64) -> Test {
     let shifted = match bit {
         0 => value.clone(),
-        _ => Expr::bin(BinOp::Shr, value.clone(), Expr::constant(bit)),
+        _ => Expr::bin(BinOp::Shr, value.clone(), Expr::number(bit)),
     };
-    nonzero(&Expr::bin(BinOp::And, shifted, Expr::constant(1)))
+    nonzero(&Expr::bin(BinOp::And, shifted, Expr::number(1)))
 }
 
 fn nonzero(value: &Expr) -> Test {
     match value {
-        Expr::Const(0) => Test::Never,
-        Expr::Const(_) => Test::Always,
-        _ => Test::Compare(Cond::Ne, value.clone(), Expr::constant(0)),
+        Expr::Const(0, _) => Test::Never,
+        Expr::Const(..) => Test::Always,
+        _ => compared(Cond::Ne, value.clone(), Expr::number(0)),
     }
 }
 
@@ -737,26 +749,22 @@ fn nonzero(value: &Expr) -> Test {
 /// The borrow out, and the sign where it differs from the overflow, are
 /// those of the exact difference `a - b - borrow`: it is negative when `a`
 /// is below `b`, or equal to it with a borrow in.
-fn subtract_with_carry(a: &Expr, b: &Expr, carry: &Expr, bits: u32, cond: Cond) -> Test {
-    let zero = || Expr::constant(0);
+fn subtract_with_carry(a: &Expr, b: &Expr, carry: &Expr, width: u8, cond: Cond) -> Test {
+    let zero = || Expr::number(0);
     let result = Expr::bin(
         BinOp::Sub,
         Expr::bin(BinOp::Sub, a.clone(), b.clone()),
-        Expr::bin(BinOp::Xor, carry.clone(), Expr::constant(1)),
-    );
-    let result = if bits < 64 {
-        Expr::bin(BinOp::And, result, Expr::constant(mask(bits)))
-    } else {
-        result
-    };
-    let is_zero = || Test::Compare(Cond::Eq, result.clone(), zero());
+        Expr::bin(BinOp::Xor, carry.clone(), Expr::number(1)),
+    )
+    .low(width);
+    let is_zero = || Test::Compare(Cond::Eq, width, result.clone(), zero());
     let below = |cond| {
         let borrowed = both(
-            Test::Compare(Cond::Eq, a.clone(), b.clone()),
-            Test::Compare(Cond::Eq, carry.clone(), zero()),
+            Test::Compare(Cond::Eq, width, a.clone(), b.clone()),
+            Test::Compare(Cond::Eq, width, carry.clone(), zero()),
         );
         not(both(
-            not(Test::Compare(cond, a.clone(), b.clone())),
+            not(Test::Compare(cond, width, a.clone(), b.clone())),
             not(borrowed),
         ))
     };
@@ -765,6 +773,7 @@ fn subtract_with_carry(a: &Expr, b: &Expr, carry: &Expr, bits: u32, cond: Cond) 
     let overflow = || {
         Test::Compare(
             Cond::Lt,
+            width,
             Expr::bin(
                 BinOp::And,
                 Expr::bin(BinOp::Xor, a.clone(), b.clone()),
@@ -777,8 +786,8 @@ fn subtract_with_carry(a: &Expr, b: &Expr, carry: &Expr, bits: u32, cond: Cond) 
     match cond {
         Cond::Eq => is_zero(),
         Cond::Ne => not(is_zero()),
-        Cond::Mi => Test::Compare(Cond::Lt, result.clone(), zero()),
-        Cond::Pl => Test::Compare(Cond::Ge, result.clone(), zero()),
+        Cond::Mi => Test::Compare(Cond::Lt, width, result.clone(), zero()),
+        Cond::Pl => Test::Compare(Cond::Ge, width, result.clone(), zero()),
         Cond::Vs => overflow(),
         Cond::Vc => not(overflow()),
         Cond::Cc => below(Cond::Cc),
@@ -794,11 +803,11 @@ fn subtract_with_carry(a: &Expr, b: &Expr, carry: &Expr, bits: u32, cond: Cond) 
 
 /// `cond` after an ARM shift whose result is `result` and carry the bit
 /// `carry`, with the overflow left as `overflow` says.
-fn shift_test(result: &Expr, carry: &Expr, overflow: Option<&Expr>, cond: Cond) -> Test {
-    let zero = || Expr::constant(0);
-    let negative = || Test::Compare(Cond::Lt, result.clone(), zero());
-    let is_zero = || Test::Compare(Cond::Eq, result.clone(), zero());
-    let carry_set = || Test::Compare(Cond::Ne, carry.clone(), zero());
+fn shift_test(result: &Expr, carry: &Expr, overflow: Option<&Expr>, width: u8, cond: Cond) -> Test {
+    let zero = || Expr::number(0);
+    let negative = || Test::Compare(Cond::Lt, width, result.clone(), zero());
+    let is_zero = || Test::Compare(Cond::Eq, width, result.clone(), zero());
+    let carry_set = || Test::Compare(Cond::Ne, width, carry.clone(), zero());
     let above = || both(carry_set(), not(is_zero()));
     let Some(overflow) = overflow else {
         return match cond {
@@ -813,45 +822,44 @@ fn shift_test(result: &Expr, carry: &Expr, overflow: Option<&Expr>, cond: Cond) 
             _ => Test::Unknown,
         };
     };
-    let bits = operand_width(result, &zero());
     let sign = Expr::bin(
         BinOp::And,
         Expr::bin(
             BinOp::Shr,
             result.clone(),
-            Expr::constant(u64::from(bits - 1)),
+            Expr::number(u64::from(width - 1)),
         ),
-        Expr::constant(1),
+        Expr::number(1),
     );
-    let sign_is_overflow = || Test::Compare(Cond::Eq, sign.clone(), overflow.clone());
+    let sign_is_overflow = || Test::Compare(Cond::Eq, width, sign.clone(), overflow.clone());
     let greater = || both(not(is_zero()), sign_is_overflow());
     match cond {
-        Cond::Vs => Test::Compare(Cond::Ne, overflow.clone(), zero()),
-        Cond::Vc => Test::Compare(Cond::Eq, overflow.clone(), zero()),
+        Cond::Vs => Test::Compare(Cond::Ne, width, overflow.clone(), zero()),
+        Cond::Vc => Test::Compare(Cond::Eq, width, overflow.clone(), zero()),
         Cond::Ge => sign_is_overflow(),
         Cond::Lt => not(sign_is_overflow()),
         Cond::Gt => greater(),
         Cond::Le => not(greater()),
-        _ => shift_test(result, carry, None, cond),
+        _ => shift_test(result, carry, None, width, cond),
     }
 }
 
 fn stored_test(byte: &Expr, overflow: &Expr, known: bool, cond: Cond) -> Test {
-    let zero = || Expr::constant(0);
+    let zero = || Expr::number(0);
     let sign = || {
         Expr::bin(
             BinOp::And,
-            Expr::bin(BinOp::Shr, byte.clone(), Expr::constant(7)),
-            Expr::constant(1),
+            Expr::bin(BinOp::Shr, byte.clone(), Expr::number(7)),
+            Expr::number(1),
         )
     };
     // Neither carry nor zero: "above".
-    let above = Test::Compare(
+    let above = compared(
         Cond::Eq,
-        Expr::bin(BinOp::And, byte.clone(), Expr::constant(0x41)),
+        Expr::bin(BinOp::And, byte.clone(), Expr::number(0x41)),
         zero(),
     );
-    let sign_is_overflow = || Test::Compare(Cond::Eq, sign(), overflow.clone());
+    let sign_is_overflow = || compared(Cond::Eq, sign(), overflow.clone());
     let greater = || both(not(bit_set(byte, 6)), sign_is_overflow());
     match cond {
         Cond::Eq => bit_set(byte, 6),
@@ -873,10 +881,10 @@ fn stored_test(byte: &Expr, overflow: &Expr, known: bool, cond: Cond) -> Test {
 }
 
 fn holds(op: Operation, a: &Expr, b: &Expr) -> Test {
-    Test::Compare(
+    compared(
         Cond::Ne,
         Expr::apply(op, vec![a.clone(), b.clone()]),
-        Expr::constant(0),
+        Expr::number(0),
     )
 }
 
@@ -918,30 +926,30 @@ fn float_test(a: &Expr, b: &Expr, precision: Precision, cond: Cond, isa: Isa) ->
     }
 }
 
-fn sum(a: &Expr, b: &Expr, bits: u32, cond: Cond, isa: Isa) -> Test {
-    let all = mask(bits);
-    let lowest = 1u64 << (bits - 1);
+fn sum(a: &Expr, b: &Expr, width: u8, cond: Cond, isa: Isa) -> Test {
+    let all = mask(u32::from(width));
+    let lowest = 1u64 << (width - 1);
     let s = Expr::bin(BinOp::Add, a.clone(), b.clone());
-    if let Expr::Const(c) = b {
+    if let Expr::Const(c, _) = b {
         let c = c & all;
         // Adding zero carries nothing and cannot overflow: the flags are
         // those of a compare with zero where the carry is a borrow, and of
         // a logical result where it is not.
         if c == 0 {
             let flags = if carry_is_borrow(isa) {
-                Flags::difference(a.clone(), Expr::constant(0))
+                Flags::difference(a.clone(), Expr::number(0))
             } else {
                 Flags::logic(a.clone())
             };
-            return flags.test(cond, isa);
+            return flags.at(width).test(cond, isa);
         }
         // `a + c` against zero is `a` against `-c`, which fits unless `c`
         // is the lowest signed value.
         if c != lowest {
-            let negated = Expr::constant(c.wrapping_neg() & all);
+            let negated = Expr::number(c.wrapping_neg() & all);
             let cond = match (isa, cond) {
-                (_, Cond::Mi) => return Test::Compare(Cond::Lt, s, Expr::constant(0)),
-                (_, Cond::Pl) => return Test::Compare(Cond::Ge, s, Expr::constant(0)),
+                (_, Cond::Mi) => return Test::Compare(Cond::Lt, width, s, Expr::number(0)),
+                (_, Cond::Pl) => return Test::Compare(Cond::Ge, width, s, Expr::number(0)),
                 (_, Cond::Vs | Cond::Vc) => cond,
                 // On x86 the carry of a sum is set when `a >= -c`, which
                 // fails "above or equal" and "above".
@@ -950,19 +958,19 @@ fn sum(a: &Expr, b: &Expr, bits: u32, cond: Cond, isa: Isa) -> Test {
                 (_, other) => other,
             };
             if !matches!(cond, Cond::Vs | Cond::Vc) {
-                return Test::Compare(cond, a.clone(), negated);
+                return Test::Compare(cond, width, a.clone(), negated);
             }
         }
     }
-    let zero = || Expr::constant(0);
+    let zero = || Expr::number(0);
     let negated = match b {
-        Expr::Const(c) => Expr::constant(c.wrapping_neg() & all),
+        Expr::Const(c, _) => Expr::number(c.wrapping_neg() & all),
         _ => Expr::bin(BinOp::Sub, zero(), b.clone()),
     };
-    let is_zero = Test::Compare(Cond::Eq, a.clone(), negated);
+    let is_zero = Test::Compare(Cond::Eq, width, a.clone(), negated);
     // A carry out of the sum: `a > ~b`.
-    let inverted = Expr::bin(BinOp::Xor, b.clone(), Expr::constant(all));
-    let carry = Test::Compare(Cond::Hi, a.clone(), inverted);
+    let inverted = Expr::bin(BinOp::Xor, b.clone(), Expr::number(all));
+    let carry = Test::Compare(Cond::Hi, width, a.clone(), inverted);
     // The flags' carry: set by a carry on AArch64, clear on x86.
     let carry_flag = if carry_is_borrow(isa) {
         not(carry)
@@ -975,18 +983,19 @@ fn sum(a: &Expr, b: &Expr, bits: u32, cond: Cond, isa: Isa) -> Test {
         Expr::bin(BinOp::Xor, a.clone(), s.clone()),
         Expr::bin(BinOp::Xor, b.clone(), s.clone()),
     );
-    let overflow = Test::Compare(Cond::Lt, overflow_bits.clone(), zero());
+    let overflow = Test::Compare(Cond::Lt, width, overflow_bits.clone(), zero());
     // Sign equal to overflow: the sum before wrapping is not negative.
     let not_negative = Test::Compare(
         Cond::Ge,
+        width,
         Expr::bin(BinOp::Xor, s.clone(), overflow_bits),
         zero(),
     );
     match cond {
         Cond::Eq => is_zero,
         Cond::Ne => not(is_zero),
-        Cond::Mi => Test::Compare(Cond::Lt, s, zero()),
-        Cond::Pl => Test::Compare(Cond::Ge, s, zero()),
+        Cond::Mi => Test::Compare(Cond::Lt, width, s, zero()),
+        Cond::Pl => Test::Compare(Cond::Ge, width, s, zero()),
         Cond::Vs => overflow,
         Cond::Vc => not(overflow),
         Cond::Cs => carry_flag,
@@ -1001,9 +1010,9 @@ fn sum(a: &Expr, b: &Expr, bits: u32, cond: Cond, isa: Isa) -> Test {
 }
 
 /// One when `a + b + carry` carries out of `bits`, for a carry of one or zero.
-pub(super) fn carry_out(a: &Expr, b: &Expr, carry: Expr, bits: u32) -> Expr {
-    let inverted = Expr::bin(BinOp::Xor, b.clone(), Expr::constant(mask(bits)));
-    let beyond = |cond| truth(Test::Compare(cond, a.clone(), inverted.clone()));
+pub(super) fn carry_out(a: &Expr, b: &Expr, carry: Expr, width: u8) -> Expr {
+    let inverted = Expr::bin(BinOp::Xor, b.clone(), Expr::number(mask(u32::from(width))));
+    let beyond = |cond| truth(Test::Compare(cond, width, a.clone(), inverted.clone()));
     choose(carry, beyond(Cond::Cs), beyond(Cond::Hi))
 }
 
@@ -1015,20 +1024,20 @@ pub(super) fn add_with_carry(
     addend: &Expr,
     carry: Expr,
     result: &Expr,
-    bits: u32,
+    width: u8,
 ) -> Flags {
-    let carry = carry_out(a, addend, carry, bits);
-    let zero = Test::Compare(Cond::Eq, result.clone(), Expr::constant(0))
-        .select(Expr::constant(64), Expr::constant(0))
+    let carry = carry_out(a, addend, carry, width);
+    let zero = Test::Compare(Cond::Eq, width, result.clone(), Expr::number(0))
+        .select(Expr::number(64), Expr::number(0))
         .expect("a comparison is decided");
     let sign = Expr::bin(
         BinOp::And,
         Expr::bin(
             BinOp::Shr,
             result.clone(),
-            Expr::constant(u64::from(bits - 8)),
+            Expr::number(u64::from(width - 8)),
         ),
-        Expr::constant(128),
+        Expr::number(128),
     );
     // Overflow when both operands differ in sign from the result.
     let overflow = Expr::bin(
@@ -1038,35 +1047,29 @@ pub(super) fn add_with_carry(
             Expr::bin(BinOp::Xor, a.clone(), result.clone()),
             Expr::bin(BinOp::Xor, addend.clone(), result.clone()),
         ),
-        Expr::constant(u64::from(bits - 1)),
+        Expr::number(u64::from(width - 1)),
     );
     // The stored byte keeps the carry as x86 does, inverted.
     let byte = Expr::bin(
         BinOp::Or,
         Expr::bin(BinOp::Or, zero, sign),
-        Expr::bin(BinOp::Xor, carry, Expr::constant(1)),
+        Expr::bin(BinOp::Xor, carry, Expr::number(1)),
     );
     Flags::stored(byte, Some(overflow))
 }
 
 /// One when `a - b - borrow` borrows, for a borrow of one or zero.
-pub(super) fn borrow_out(a: &Expr, b: &Expr, borrow: Expr) -> Expr {
-    let below = |cond| truth(Test::Compare(cond, a.clone(), b.clone()));
+pub(super) fn borrow_out(a: &Expr, b: &Expr, borrow: Expr, width: u8) -> Expr {
+    let below = |cond| truth(Test::Compare(cond, width, a.clone(), b.clone()));
     choose(borrow, below(Cond::Ls), below(Cond::Cc))
 }
 
 fn choose(bit: Expr, then: Expr, els: Expr) -> Expr {
-    Expr::Select {
-        cond: Cond::Ne,
-        lhs: Box::new(bit),
-        rhs: Box::new(Expr::constant(0)),
-        then: Box::new(then),
-        els: Box::new(els),
-    }
+    Expr::choice(Cond::Ne, bit, Expr::number(0), then, els)
 }
 
 fn truth(test: Test) -> Expr {
-    test.select(Expr::constant(1), Expr::constant(0))
+    test.select(Expr::number(1), Expr::number(0))
         .expect("a decided test")
 }
 
@@ -1074,7 +1077,7 @@ fn not(test: Test) -> Test {
     match test {
         Test::Always => Test::Never,
         Test::Never => Test::Always,
-        Test::Compare(cond, lhs, rhs) => Test::Compare(cond.invert(), lhs, rhs),
+        Test::Compare(cond, width, lhs, rhs) => Test::Compare(cond.invert(), width, lhs, rhs),
         Test::Unknown => Test::Unknown,
     }
 }
@@ -1084,16 +1087,10 @@ fn both(first: Test, second: Test) -> Test {
         (Test::Never, _) | (_, Test::Never) => Test::Never,
         (Test::Always, other) | (other, Test::Always) => other,
         (Test::Unknown, _) | (_, Test::Unknown) => Test::Unknown,
-        (Test::Compare(c1, l1, r1), Test::Compare(c2, l2, r2)) => {
-            let inner = Expr::truth(c2, l2, r2);
-            let outer = Expr::Select {
-                cond: c1,
-                lhs: Box::new(l1),
-                rhs: Box::new(r1),
-                then: Box::new(inner),
-                els: Box::new(Expr::constant(0)),
-            };
-            Test::Compare(Cond::Ne, outer, Expr::constant(0))
+        (Test::Compare(c1, w1, l1, r1), Test::Compare(c2, w2, l2, r2)) => {
+            let inner = Expr::holds(c2, w2, l2, r2);
+            let outer = Expr::select(c1, w1, l1, r1, inner, Expr::number(0));
+            compared(Cond::Ne, outer, Expr::number(0))
         }
     }
 }
@@ -1104,7 +1101,7 @@ fn same(first: Test, second: Test) -> Test {
         (Test::Unknown, _) | (_, Test::Unknown) => Test::Unknown,
         (Test::Always, other) | (other, Test::Always) => other,
         (Test::Never, other) | (other, Test::Never) => not(other),
-        (first, second) => Test::Compare(Cond::Eq, truth(first), truth(second)),
+        (first, second) => compared(Cond::Eq, truth(first), truth(second)),
     }
 }
 
@@ -1112,8 +1109,11 @@ impl Test {
     pub fn select(self, then: Expr, els: Expr) -> Option<Expr> {
         // A test that a truth value is nonzero, choosing one or zero, is
         // that truth value.
-        if let (Test::Compare(Cond::Ne, value, Expr::Const(0)), Expr::Const(1), Expr::Const(0)) =
-            (&self, &then, &els)
+        if let (
+            Test::Compare(Cond::Ne, _, value, Expr::Const(0, _)),
+            Expr::Const(1, _),
+            Expr::Const(0, _),
+        ) = (&self, &then, &els)
             && is_truth(value)
         {
             return Some(value.clone());
@@ -1121,13 +1121,9 @@ impl Test {
         match self {
             Test::Always => Some(then),
             Test::Never => Some(els),
-            Test::Compare(cond, lhs, rhs) => Some(Expr::Select {
-                cond,
-                lhs: Box::new(lhs),
-                rhs: Box::new(rhs),
-                then: Box::new(then),
-                els: Box::new(els),
-            }),
+            Test::Compare(cond, width, lhs, rhs) => {
+                Some(Expr::select(cond, width, lhs, rhs, then, els))
+            }
             Test::Unknown => None,
         }
     }
@@ -1143,15 +1139,9 @@ impl Test {
         match self {
             Test::Always => Some(Stmt::branch(target)),
             Test::Never => None,
-            Test::Compare(cond, lhs, rhs) => Some(Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond,
-                    lhs,
-                    rhs,
-                    target,
-                },
-            }),
+            Test::Compare(cond, width, lhs, rhs) => {
+                Some(Stmt::branch_if(cond, width, lhs, rhs, target))
+            }
             Test::Unknown => Some(Stmt::branch_on_flags(cond, target)),
         }
     }
@@ -1179,7 +1169,7 @@ fn fixed_holds(cond: Cond, nzcv: u8) -> bool {
 
 fn is_truth(expr: &Expr) -> bool {
     match expr {
-        Expr::Const(0 | 1) => true,
+        Expr::Const(0 | 1, _) => true,
         Expr::Select { then, els, .. } => is_truth(then) && is_truth(els),
         _ => false,
     }
@@ -1190,7 +1180,7 @@ mod tests {
     use super::{Flags, Test, fixed_holds};
     use vlk_base::target::Isa;
     use vlk_eval::eval::hash;
-    use vlk_ir::ir::semantics::{evaluate, holds, mask, operand_width, sign_extend};
+    use vlk_ir::ir::semantics::{evaluate, holds, mask, sign_extend};
     use vlk_ir::ir::{Cond, Expr};
 
     const CONDITIONS: [Cond; 14] = [
@@ -1246,12 +1236,9 @@ mod tests {
         match test {
             Test::Always => Some(true),
             Test::Never => Some(false),
-            Test::Compare(cond, lhs, rhs) => Some(holds(
-                *cond,
-                value(lhs)?,
-                value(rhs)?,
-                operand_width(lhs, rhs),
-            )),
+            Test::Compare(cond, width, lhs, rhs) => {
+                Some(holds(*cond, value(lhs)?, value(rhs)?, u32::from(*width)))
+            }
             Test::Unknown => None,
         }
     }
@@ -1268,7 +1255,7 @@ mod tests {
                     } & mask(bits);
                     let (a, b) = (pick(1), pick(2));
                     let lhs = Expr::reg(0, bits as u8);
-                    for rhs in [Expr::reg(1, bits as u8), Expr::constant(b)] {
+                    for rhs in [Expr::reg(1, bits as u8), Expr::number(b)] {
                         for kind in 0..3u8 {
                             let flags = match kind {
                                 0 => Flags::difference(lhs.clone(), rhs.clone()),
@@ -1300,12 +1287,12 @@ mod tests {
             .expect("known");
         let test = flags.test(Cond::Eq, Isa::AArch64);
         let value = |registers: [u64; 4]| match &test {
-            Test::Compare(cond, lhs, rhs) => {
+            Test::Compare(cond, width, lhs, rhs) => {
                 let read = |expr: &Expr| {
                     evaluate(expr, &|index| registers.get(usize::from(index)).copied())
                         .expect("registers")
                 };
-                holds(*cond, read(lhs), read(rhs), operand_width(lhs, rhs))
+                holds(*cond, read(lhs), read(rhs), u32::from(*width))
             }
             other => panic!("{other:?}"),
         };

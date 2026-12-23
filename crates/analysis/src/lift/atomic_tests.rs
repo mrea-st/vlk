@@ -224,11 +224,7 @@ fn exchange_results_compare_failure_and_flags_survive_optimization() {
         (
             "cas_equal",
             vec![0xf0, 0x48, 0x0f, 0xb1, 0x37, 0x0f, 0x94, 0xc0, 0xc3],
-            Expr::bin(
-                vlk_ir::ir::BinOp::And,
-                Expr::reg(0, 64),
-                Expr::constant(255),
-            ),
+            Expr::bin(vlk_ir::ir::BinOp::And, Expr::reg(0, 64), Expr::number(255)),
             1,
             3,
         ),
@@ -262,11 +258,7 @@ fn exchange_results_compare_failure_and_flags_survive_optimization() {
         (
             "sub_zero",
             vec![0xf0, 0x48, 0x83, 0x2f, 5, 0x0f, 0x94, 0xc0, 0xc3],
-            Expr::bin(
-                vlk_ir::ir::BinOp::And,
-                Expr::reg(0, 64),
-                Expr::constant(255),
-            ),
+            Expr::bin(vlk_ir::ir::BinOp::And, Expr::reg(0, 64), Expr::number(255)),
             1,
             0,
         ),
@@ -375,7 +367,7 @@ fn a_compared_pair_of_registers_takes_what_memory_held() {
         Expr::bin(
             vlk_ir::ir::BinOp::And,
             Expr::reg(half, 64),
-            Expr::constant(vlk_ir::ir::semantics::mask(bits)),
+            Expr::number(vlk_ir::ir::semantics::mask(bits)),
         )
     };
     // caspal of x0 and x1 with x2 and x3 at x4, and the same on w registers; ret.
@@ -407,7 +399,7 @@ fn a_compared_pair_of_registers_takes_what_memory_held() {
                 step_limit: 100,
             };
             let at = |offset| Expr::Load {
-                addr: Box::new(Expr::constant(0x1000 + offset)),
+                addr: Box::new(Expr::number(0x1000 + offset)),
                 width: (bits / 8) as u8,
                 signed: false,
             };

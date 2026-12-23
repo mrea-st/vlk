@@ -41,13 +41,13 @@ fn field(base: u16, offset: u64) -> Expr {
     load(Expr::bin(
         BinOp::Add,
         Expr::reg(base, 64),
-        Expr::Const(offset),
+        Expr::number(offset),
     ))
 }
 
 #[test]
 fn allocated_frame_loads_cross_only_nonoverlapping_stores() {
-    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(offset as u64));
+    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(offset as u64));
     for (offset, bottom, moves) in [
         (-16, -64, true),
         (-28, -64, false),
@@ -58,7 +58,7 @@ fn allocated_frame_loads_cross_only_nonoverlapping_stores() {
             Isa::X86_64,
             vec![
                 assign(V1, load(slot(-32))),
-                Stmt::store(slot(offset), Expr::Const(7), 8),
+                Stmt::store(slot(offset), Expr::number(7), 8),
                 Stmt::ret(Expr::reg(V1, 64)),
             ],
         );
@@ -79,7 +79,7 @@ fn allocated_frame_loads_cross_only_nonoverlapping_stores() {
 
 #[test]
 fn allocated_frame_loads_stay_before_calls_and_atomics() {
-    let address = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const((-32i64) as u64));
+    let address = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number((-32i64) as u64));
     for barrier in [
         call(Vec::new()),
         Stmt::machine(
@@ -130,7 +130,7 @@ const POINTERS: [(u16, u64); 2] = [(7, 0x3000_0000_2000), (6, 0x3000_0000_3000)]
 /// no further.
 #[test]
 fn a_value_read_once_moves_only_past_what_cannot_change_it() {
-    let sum = Expr::bin(BinOp::Add, Expr::reg(V2, 64), Expr::Const(1));
+    let sum = Expr::bin(BinOp::Add, Expr::reg(V2, 64), Expr::number(1));
     let rows = [
         (
             "two loads into the call that reads them",
@@ -138,7 +138,7 @@ fn a_value_read_once_moves_only_past_what_cannot_change_it() {
                 assign(V1, field(7, 8)),
                 assign(V2, field(7, 16)),
                 call(vec![Expr::reg(V1, 64), Expr::reg(V2, 64)]),
-                ret(Expr::Const(0)),
+                ret(Expr::number(0)),
             ],
             true,
         ),
@@ -146,7 +146,7 @@ fn a_value_read_once_moves_only_past_what_cannot_change_it() {
             "a load past a store",
             vec![
                 assign(V1, field(7, 8)),
-                Stmt::store(Expr::reg(6, 64), Expr::Const(0), 8),
+                Stmt::store(Expr::reg(6, 64), Expr::number(0), 8),
                 ret(Expr::reg(V1, 64)),
             ],
             false,
@@ -173,7 +173,7 @@ fn a_value_read_once_moves_only_past_what_cannot_change_it() {
             "a sum past a write to what it reads",
             vec![
                 assign(V1, sum),
-                assign(V2, Expr::Const(5)),
+                assign(V2, Expr::number(5)),
                 ret(Expr::reg(V1, 64)),
             ],
             false,
@@ -183,7 +183,7 @@ fn a_value_read_once_moves_only_past_what_cannot_change_it() {
             vec![
                 assign(V1, field(7, 8)),
                 call(vec![Expr::reg(V1, 64), Expr::reg(V1, 64)]),
-                ret(Expr::Const(0)),
+                ret(Expr::number(0)),
             ],
             false,
         ),
@@ -208,37 +208,23 @@ fn a_value_read_once_moves_only_past_what_cannot_change_it() {
 
 /// `return cond ? 1 : 0` as a branch on the first statement's register.
 fn branching(first: Stmt, cond: Cond, lhs: Expr, rhs: Expr) -> FunctionIr {
-    let mut ir = FunctionIr::single_block(
-        Isa::X86_64,
-        vec![
-            first,
-            Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond,
-                    lhs,
-                    rhs,
-                    target: 0x20,
-                },
-            },
-        ],
-    );
+    let mut ir =
+        FunctionIr::single_block(Isa::X86_64, vec![first, Stmt::brif(cond, lhs, rhs, 0x20)]);
     ir.blocks.extend([
         Block {
             start: 0x10,
-            stmts: vec![ret(Expr::Const(0))],
+            stmts: vec![ret(Expr::number(0))],
         },
         Block {
             start: 0x20,
-            stmts: vec![ret(Expr::Const(1))],
+            stmts: vec![ret(Expr::number(1))],
         },
     ]);
     ir
 }
 
 /// A folded value keeps the truncation of its assignment, the width its
-/// reader read it at, and the width a signed operation or comparison acts
-/// at; where folding would change one, the value stays.
+/// reader read it at, and the width a signed operation or comparison acts at.
 #[test]
 fn a_folded_value_keeps_the_widths_its_assignment_and_readers_gave_it() {
     let address = 0x3000_0000_2000;
@@ -264,15 +250,8 @@ fn a_folded_value_keeps_the_widths_its_assignment_and_readers_gave_it() {
     let words = |values: &[u64]| -> Vec<Vec<(u64, u64)>> {
         values.iter().map(|word| vec![(address, *word)]).collect()
     };
-    /// A name, the function, its registers and memory words, and whether
-    /// the value folds into its reader.
-    type Row = (
-        String,
-        FunctionIr,
-        Vec<(u16, u64)>,
-        Vec<Vec<(u64, u64)>>,
-        bool,
-    );
+    /// A name, the function, and its registers and memory words.
+    type Row = (String, FunctionIr, Vec<(u16, u64)>, Vec<Vec<(u64, u64)>>);
     let mut rows: Vec<Row> = Vec::new();
     for signed in [false, true] {
         let mut ir = FunctionIr::single_block(
@@ -290,7 +269,6 @@ fn a_folded_value_keeps_the_widths_its_assignment_and_readers_gave_it() {
                 0x1234_5678_8000_0080,
                 0x1234_5678_ffff_ffff,
             ]),
-            true,
         ));
     }
     rows.push((
@@ -301,7 +279,6 @@ fn a_folded_value_keeps_the_widths_its_assignment_and_readers_gave_it() {
         ),
         vec![(7, address)],
         words(&[0x8000_0080]),
-        true,
     ));
     rows.push((
         "a sum assigned whole and read at 32 bits".into(),
@@ -317,7 +294,6 @@ fn a_folded_value_keeps_the_widths_its_assignment_and_readers_gave_it() {
         ),
         vec![(7, 0x8000_0000), (6, 0x8000_0000)],
         Vec::new(),
-        true,
     ));
     rows.push((
         "an arithmetic shift of a byte assigned at 32 bits".into(),
@@ -325,12 +301,11 @@ fn a_folded_value_keeps_the_widths_its_assignment_and_readers_gave_it() {
             Isa::X86_64,
             vec![
                 narrow(load(1, true)),
-                ret(Expr::bin(BinOp::Sar, Expr::reg(V1, 64), Expr::Const(1))),
+                ret(Expr::bin(BinOp::Sar, Expr::reg(V1, 64), Expr::number(1))),
             ],
         ),
         vec![(7, address)],
         words(&[5, 0x85, 0xff]),
-        false,
     ));
     for (cond, rhs) in [
         (Cond::Eq, 0xffff_ffff_ffff_ff85),
@@ -344,42 +319,36 @@ fn a_folded_value_keeps_the_widths_its_assignment_and_readers_gave_it() {
                 narrow(load(1, true)),
                 cond,
                 Expr::reg(V1, 64),
-                Expr::Const(rhs),
+                Expr::number(rhs),
             ),
             vec![(7, address)],
             words(&[0x85]),
-            false,
         ));
     }
-    for (rhs, folds) in [(0, true), (256, false)] {
+    for rhs in [0, 256] {
         rows.push((
             format!("a byte test against {rhs} of a whole word"),
             branching(
                 assign(V1, load(8, false)),
                 Cond::Eq,
-                Expr::bin(BinOp::And, Expr::reg(V1, 8), Expr::Const(4)),
-                Expr::Const(rhs),
+                Expr::bin(BinOp::And, Expr::reg(V1, 8), Expr::number(4)),
+                Expr::number(rhs),
             ),
             vec![(7, address)],
             words(&[0, 4, 256]),
-            folds,
         ));
     }
-    for (name, before, registers, memories, folds) in rows {
+    for (name, before, registers, memories) in rows {
         let mut after = before.clone();
         fold_values_read_once(&mut after);
-        if folds {
-            assert!(
-                !after.blocks[0]
-                    .stmts
-                    .iter()
-                    .any(|stmt| matches!(&stmt.kind, StmtKind::Assign { .. })),
-                "{name}: {}",
-                after.render()
-            );
-        } else {
-            assert_eq!(after.render(), before.render(), "{name}");
-        }
+        assert!(
+            !after.blocks[0]
+                .stmts
+                .iter()
+                .any(|stmt| matches!(&stmt.kind, StmtKind::Assign { .. })),
+            "{name}: {}",
+            after.render()
+        );
         let memories = if memories.is_empty() {
             vec![Vec::new()]
         } else {
@@ -407,20 +376,17 @@ fn a_tested_byte_moves_into_its_branch_in_the_block_after() {
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![assign(V1, byte.clone())]);
     ir.blocks.push(Block {
         start: 0x10,
-        stmts: vec![Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: Cond::Ne,
-                lhs: Expr::bin(BinOp::And, Expr::reg(V1, 64), Expr::Const(4)),
-                rhs: Expr::Const(0),
-                target: 0x20,
-            },
-        }],
+        stmts: vec![Stmt::brif(
+            Cond::Ne,
+            Expr::bin(BinOp::And, Expr::reg(V1, 64), Expr::number(4)),
+            Expr::number(0),
+            0x20,
+        )],
     });
     for start in [0x18, 0x20] {
         ir.blocks.push(Block {
             start,
-            stmts: vec![Stmt::ret(Expr::Const(start))],
+            stmts: vec![Stmt::ret(Expr::number(start))],
         });
     }
 
@@ -429,7 +395,7 @@ fn a_tested_byte_moves_into_its_branch_in_the_block_after() {
     assert!(ir.blocks[0].stmts.is_empty(), "{}", ir.render());
     assert!(
         matches!(&ir.blocks[1].stmts[0].kind, StmtKind::Brif { lhs, .. }
-            if *lhs == Expr::bin(BinOp::And, byte, Expr::Const(4))),
+            if *lhs == Expr::bin(BinOp::And, byte, Expr::number(4))),
         "{}",
         ir.render()
     );
@@ -461,10 +427,10 @@ fn a_load_moves_into_call_arguments_but_not_into_the_call_address() {
 fn a_value_that_a_declaration_gives_does_not_move() {
     let member = Expr::bin(
         BinOp::And,
-        Expr::bin(BinOp::Shr, Expr::reg(7, 64), Expr::Const(16)),
-        Expr::Const(0xff),
+        Expr::bin(BinOp::Shr, Expr::reg(7, 64), Expr::number(16)),
+        Expr::number(0xff),
     );
-    let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(-8i64 as u64));
+    let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(-8i64 as u64));
     let read = FunctionIr::single_block(
         Isa::X86_64,
         vec![assign(V1, member.clone()), Stmt::ret(Expr::reg(V1, 64))],
@@ -514,15 +480,45 @@ fn a_value_stays_where_what_moved_past_the_branch_reads_it() {
         assign(V1, argument.clone()),
         Cond::Eq,
         Expr::reg(0, 64),
-        Expr::Const(4),
+        Expr::number(4),
     );
     ir.blocks[0].stmts.splice(
         1..1,
         [assign(V2, Expr::reg(V1, 64)), call(vec![Expr::reg(V1, 64)])],
     );
     ir.blocks[1].stmts = vec![Stmt::ret(Expr::reg(V2, 64))];
-    ir.blocks[2].stmts = vec![Stmt::ret(Expr::Const(0))];
+    ir.blocks[2].stmts = vec![Stmt::ret(Expr::number(0))];
     fold_values_read_once(&mut ir);
     assert_eq!(ir.blocks[0].stmts[0], assign(V1, argument), "{ir:?}");
     assert_eq!(ir.blocks[1].stmts, [Stmt::ret(Expr::reg(V1, 64))]);
+}
+
+#[test]
+fn a_value_a_landing_pad_reads_stays() {
+    // v1 = x + 1; v2 = v1; f(); v1 = 0; return v1 + v2; the pad returns v1.
+    let next = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(1));
+    let sum = Expr::bin(BinOp::Add, Expr::reg(V1, 64), Expr::reg(V2, 64));
+    let mut ir = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![
+            assign(V1, next),
+            assign(V2, Expr::reg(V1, 64)),
+            call(Vec::new()),
+            assign(V1, Expr::number(0)),
+            Stmt::ret(sum),
+        ],
+    );
+    ir.blocks.push(Block {
+        start: 0x40,
+        stmts: vec![Stmt::ret(Expr::reg(V1, 64))],
+    });
+    ir.landing_pads = vec![(0x40, vec![(0, 0x10)])];
+
+    fold_values_read_once(&mut ir);
+
+    assert!(
+        matches!(&ir.blocks[0].stmts[0].kind, StmtKind::Assign { dest, .. } if dest.index == V1),
+        "{}",
+        ir.render()
+    );
 }

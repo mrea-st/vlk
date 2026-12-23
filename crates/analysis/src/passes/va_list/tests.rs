@@ -255,7 +255,7 @@ fn layouts_place_fields_saves_and_overflow_arguments() {
         assert_eq!(list.fields(), row.fields, "{name}");
         assert_eq!(list.states(), row.states, "{name}");
         assert_eq!(list.step(), row.step, "{name}");
-        assert_eq!(list.counter(-1), Expr::Const(row.counter), "{name}");
+        assert_eq!(list.counter(-1), Expr::number(row.counter), "{name}");
         assert_eq!(
             [list.saved(0), list.saved(7)],
             row.saved.map(|offset| address(TOP, offset)),
@@ -263,11 +263,11 @@ fn layouts_place_fields_saves_and_overflow_arguments() {
         );
         let (argument, next) = list.overflow(slot.clone());
         if row.aligned {
-            let aligned = Expr::bin(BinOp::And, address(STACK, 7), Expr::Const(0xffff_fff8));
+            let aligned = Expr::bin(BinOp::And, address(STACK, 7), Expr::number(0xffff_fff8));
             assert_eq!(argument, aligned, "{name}");
             assert_eq!(
                 next,
-                Expr::bin(BinOp::Add, aligned, Expr::Const(row.slot)),
+                Expr::bin(BinOp::Add, aligned, Expr::number(row.slot)),
                 "{name}"
             );
         } else {
@@ -326,21 +326,21 @@ fn a_32_bit_list_takes_the_low_word_of_an_address_as_the_address() {
             address(1, -20),
             Expr::reg(TOP, 64),
             address(STACK, 4),
-            Expr::bin(BinOp::And, address(STACK, 7), Expr::Const(0xffff_fff8)),
+            Expr::bin(BinOp::And, address(STACK, 7), Expr::number(0xffff_fff8)),
         ] {
-            assert_eq!(list.low_word(address.clone()), address);
+            assert_eq!(list.cut_to_word(address.clone()), address);
         }
     }
     let list = powerpc(false);
     // Not an address, nor rounded to a power of two.
     for value in [
         Expr::reg(5, 64),
-        Expr::bin(BinOp::And, address(STACK, 7), Expr::Const(0xffff_fff5)),
-        Expr::bin(BinOp::And, address(STACK, 7), Expr::Const(0x1_ffff_fff8)),
+        Expr::bin(BinOp::And, address(STACK, 7), Expr::number(0xffff_fff5)),
+        Expr::bin(BinOp::And, address(STACK, 7), Expr::number(0x1_ffff_fff8)),
     ] {
         assert_eq!(
-            list.low_word(value.clone()),
-            Expr::bin(BinOp::And, value, Expr::Const(0xffff_ffff))
+            list.cut_to_word(value.clone()),
+            Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff))
         );
     }
     let wide = List {
@@ -348,8 +348,8 @@ fn a_32_bit_list_takes_the_low_word_of_an_address_as_the_address() {
         ..powerpc(false)
     };
     assert_eq!(
-        wide.low_word(address(1, -20)),
-        Expr::bin(BinOp::And, address(1, -20), Expr::Const(0xffff_ffff))
+        wide.cut_to_word(address(1, -20)),
+        Expr::bin(BinOp::And, address(1, -20), Expr::number(0xffff_ffff))
     );
 }
 
@@ -359,40 +359,42 @@ fn a_big_endian_state_reads_the_high_bytes_first() {
         big_endian: true,
         ..State::default()
     };
-    state.store(-20, 2, Expr::Const(0x0100)).unwrap();
-    assert_eq!(state.read(-20, 1), Some(Expr::Const(1)));
-    assert_eq!(state.read(-19, 1), Some(Expr::Const(0)));
+    state.store(-20, 2, Expr::number(0x0100)).unwrap();
+    assert_eq!(state.read(-20, 1), Some(Expr::number(1)));
+    assert_eq!(state.read(-19, 1), Some(Expr::number(0)));
     state.big_endian = false;
-    assert_eq!(state.read(-20, 1), Some(Expr::Const(0)));
-    assert_eq!(state.read(-19, 1), Some(Expr::Const(1)));
+    assert_eq!(state.read(-20, 1), Some(Expr::number(0)));
+    assert_eq!(state.read(-19, 1), Some(Expr::number(1)));
 }
 
 #[test]
 fn decided_selects_take_their_chosen_value() {
     let list = powerpc(false);
     let mut state = State::default();
-    let select = |cond, lhs: u64| Expr::Select {
-        cond,
-        lhs: Box::new(Expr::Const(lhs)),
-        rhs: Box::new(Expr::Const(7)),
-        then: Box::new(Expr::Const(1)),
-        els: Box::new(Expr::Const(0)),
+    let select = |cond, lhs: u64| {
+        Expr::choice(
+            cond,
+            Expr::number(lhs),
+            Expr::number(7),
+            Expr::number(1),
+            Expr::number(0),
+        )
     };
     assert_eq!(
         state.eval(&select(vlk_ir::ir::Cond::Hi, 8), &list),
-        Some(Expr::Const(1))
+        Some(Expr::number(1))
     );
     assert_eq!(
         state.eval(&select(vlk_ir::ir::Cond::Hi, 7), &list),
-        Some(Expr::Const(0))
+        Some(Expr::number(0))
     );
-    let open = Expr::Select {
-        cond: vlk_ir::ir::Cond::Hi,
-        lhs: Box::new(Expr::reg(5, 64)),
-        rhs: Box::new(Expr::Const(7)),
-        then: Box::new(Expr::Const(1)),
-        els: Box::new(Expr::Const(0)),
-    };
+    let open = Expr::choice(
+        vlk_ir::ir::Cond::Hi,
+        Expr::reg(5, 64),
+        Expr::number(7),
+        Expr::number(1),
+        Expr::number(0),
+    );
     assert_eq!(state.eval(&open, &list), None);
 }
 
@@ -409,28 +411,25 @@ fn walked(entry: Expr, second_store: bool) -> FunctionIr {
     let stored = Expr::bin(
         BinOp::Add,
         Expr::reg(start, 32),
-        Expr::bin(BinOp::Shl, Expr::reg(counter, 32), Expr::Const(2)),
+        Expr::bin(BinOp::Shl, Expr::reg(counter, 32), Expr::number(2)),
     );
     let mut body = vec![Stmt::store(field.clone(), stored, 4)];
     if second_store {
-        body.push(Stmt::store(field, Expr::Const(0), 4));
+        body.push(Stmt::store(field, Expr::number(0), 4));
     }
     body.push(assign(
         counter,
-        Expr::bin(BinOp::Add, Expr::reg(counter, 32), Expr::Const(1)),
+        Expr::bin(BinOp::Add, Expr::reg(counter, 32), Expr::number(1)),
     ));
-    body.push(Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: Cond::Ne,
-            lhs: Expr::reg(counter, 32),
-            rhs: Expr::reg(4, 32),
-            target: 1,
-        },
-    });
+    body.push(Stmt::brif(
+        Cond::Ne,
+        Expr::reg(counter, 32),
+        Expr::reg(4, 32),
+        1,
+    ));
     let mut ir = FunctionIr::single_block(
         Isa::Mips32,
-        vec![assign(start, entry), assign(counter, Expr::Const(0))],
+        vec![assign(start, entry), assign(counter, Expr::number(0))],
     );
     ir.blocks.push(Block {
         start: 1,
@@ -438,7 +437,7 @@ fn walked(entry: Expr, second_store: bool) -> FunctionIr {
     });
     ir.blocks.push(Block {
         start: 2,
-        stmts: vec![Stmt::ret(Expr::Const(0))],
+        stmts: vec![Stmt::ret(Expr::number(0))],
     });
     ir
 }
@@ -458,7 +457,7 @@ fn a_loop_that_stores_the_list_back_seeds_its_registers_from_the_list() {
         width: 4,
         signed: false,
     };
-    let entry = Expr::bin(BinOp::Add, read.clone(), Expr::Const(4));
+    let entry = Expr::bin(BinOp::Add, read.clone(), Expr::number(4));
     let seed = loop_seed(&walked(entry.clone(), false), &list, 1).expect("a seed");
     let start = vlk_ir::ir::VARIABLE_BASE + 1;
     assert_eq!(seed.symbols, [start + 1].into_iter().collect());
@@ -476,10 +475,10 @@ fn a_loop_that_stores_the_list_back_seeds_its_registers_from_the_list() {
                     Expr::bin(
                         BinOp::Mul,
                         Expr::reg(start + 1, 32),
-                        Expr::Const(0xffff_fffc)
+                        Expr::number(0xffff_fffc)
                     ),
                 ),
-                Expr::Const(4),
+                Expr::number(4),
             )
         )]
     );
@@ -493,7 +492,7 @@ fn a_loop_that_stores_the_list_back_seeds_its_registers_from_the_list() {
     let stored = Expr::bin(
         BinOp::Add,
         Expr::reg(start, 32),
-        Expr::bin(BinOp::Shl, Expr::reg(start + 1, 32), Expr::Const(2)),
+        Expr::bin(BinOp::Shl, Expr::reg(start + 1, 32), Expr::number(2)),
     );
     assert_eq!(state.eval(&stored, &list), Some(address(STACK, 4)));
     // A start not read from the list, or a second store to it, gives no
@@ -501,7 +500,7 @@ fn a_loop_that_stores_the_list_back_seeds_its_registers_from_the_list() {
     assert!(loop_seed(&walked(Expr::reg(5, 32), false), &list, 1).is_none());
     assert!(
         loop_seed(
-            &walked(Expr::bin(BinOp::Add, read, Expr::Const(8)), false),
+            &walked(Expr::bin(BinOp::Add, read, Expr::number(8)), false),
             &list,
             1
         )
@@ -549,19 +548,11 @@ pub(super) fn field(offset: i64) -> Expr {
 }
 
 pub(super) fn plus(expr: Expr, by: i64) -> Expr {
-    Expr::bin(BinOp::Add, expr, Expr::Const(by as u64))
+    Expr::bin(BinOp::Add, expr, Expr::number(by as u64))
 }
 
 pub(super) fn branch(cond: vlk_ir::ir::Cond, lhs: Expr, rhs: u64, target: u64) -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond,
-            lhs,
-            rhs: Expr::Const(rhs),
-            target,
-        },
-    }
+    Stmt::brif(cond, lhs, Expr::number(rhs), target)
 }
 
 pub(super) fn jump(target: u64) -> Stmt {
@@ -670,7 +661,7 @@ fn overflow(field_at: i64, pointer: u8, width: u8, alignment: Option<u64>) -> Ve
         next = Expr::bin(
             BinOp::And,
             plus(next, alignment as i64 - 1),
-            Expr::Const(!(alignment - 1) & 0xffff_ffff),
+            Expr::number(!(alignment - 1) & 0xffff_ffff),
         );
     }
     vec![
@@ -787,7 +778,7 @@ fn each_va_arg_does_what_the_sequence_it_replaces_does() {
     for (float, count_at, bias, scale, width, alignment) in
         [(false, 0, 0, 4, 4, None), (true, 1, 32, 8, 8, Some(8))]
     {
-        let mut past = vec![put(field(count_at), Expr::Const(8), 1)];
+        let mut past = vec![put(field(count_at), Expr::number(8), 1)];
         past.extend(overflow(4, 4, width, alignment));
         past.push(jump(3));
         let original = function(
@@ -806,7 +797,7 @@ fn each_va_arg_does_what_the_sequence_it_replaces_does() {
                             Expr::bin(
                                 BinOp::Add,
                                 read(field(8), 4),
-                                Expr::bin(BinOp::Mul, value(1, 4), Expr::Const(scale)),
+                                Expr::bin(BinOp::Mul, value(1, 4), Expr::number(scale)),
                             ),
                             bias,
                         ),
@@ -839,9 +830,9 @@ fn each_va_arg_does_what_the_sequence_it_replaces_does() {
     let words = |at: Expr| {
         Expr::bin(
             BinOp::Or,
-            Expr::bin(BinOp::Shl, read(at.clone(), 4), Expr::Const(32)),
+            Expr::bin(BinOp::Shl, read(at.clone(), 4), Expr::number(32)),
             read(
-                Expr::bin(BinOp::And, plus(at, 4), Expr::Const(0xffff_ffff)),
+                Expr::bin(BinOp::And, plus(at, 4), Expr::number(0xffff_ffff)),
                 4,
             ),
         )
@@ -854,7 +845,7 @@ fn each_va_arg_does_what_the_sequence_it_replaces_does() {
                 set(1, 4, plus(read(field(0), 1), 1)),
                 branch(
                     Cond::Hi,
-                    Expr::bin(BinOp::And, value(1, 4), Expr::Const(0xff)),
+                    Expr::bin(BinOp::And, value(1, 4), Expr::number(0xff)),
                     7,
                     2,
                 ),
@@ -868,28 +859,28 @@ fn each_va_arg_does_what_the_sequence_it_replaces_does() {
                         read(field(8), 4),
                         Expr::bin(
                             BinOp::And,
-                            Expr::bin(BinOp::Shl, value(1, 4), Expr::Const(2)),
-                            Expr::Const(0x18),
+                            Expr::bin(BinOp::Shl, value(1, 4), Expr::number(2)),
+                            Expr::number(0x18),
                         ),
                     ),
                 ),
                 put(
                     field(0),
-                    plus(Expr::bin(BinOp::And, value(1, 4), Expr::Const(6)), 2),
+                    plus(Expr::bin(BinOp::And, value(1, 4), Expr::number(6)), 2),
                     1,
                 ),
                 set(9, 8, words(value(2, 4))),
                 jump(3),
             ],
             vec![
-                put(field(0), Expr::Const(8), 1),
+                put(field(0), Expr::number(8), 1),
                 set(
                     4,
                     4,
                     Expr::bin(
                         BinOp::And,
                         plus(read(field(4), 4), 7),
-                        Expr::Const(0xffff_fff8),
+                        Expr::number(0xffff_fff8),
                     ),
                 ),
                 put(field(4), plus(value(4, 4), 8), 4),
@@ -956,25 +947,25 @@ fn each_va_start_does_what_the_sequence_it_replaces_does() {
             big_endian,
             vec![vec![
                 Stmt::machine(MachineInstruction::VaStart(start), inputs, Vec::new()),
-                give(Expr::Const(0)),
+                give(Expr::number(0)),
             ]],
         )
     };
-    let area = Expr::Const(AREA_AT);
-    let incoming = Expr::Const(AREA_AT + 0x200);
+    let area = Expr::number(AREA_AT);
+    let incoming = Expr::number(AREA_AT + 0x200);
     let guard = value(60, 8);
     let guarded = |stores: Vec<Stmt>, floats: Vec<Stmt>, list: Vec<Stmt>| {
         let mut entry = stores;
         entry.push(branch(
             Cond::Eq,
-            Expr::bin(BinOp::And, guard.clone(), Expr::Const(0xff)),
+            Expr::bin(BinOp::And, guard.clone(), Expr::number(0xff)),
             0,
             2,
         ));
         let mut floats = floats;
         floats.push(jump(2));
         let mut list = list;
-        list.push(give(Expr::Const(0)));
+        list.push(give(Expr::number(0)));
         vec![entry, floats, list]
     };
     let states: Vec<_> = [0, 1, 0x100]
@@ -998,8 +989,8 @@ fn each_va_start_does_what_the_sequence_it_replaces_does() {
                 .map(|(n, v)| put(at(&area, 48 + 8 * n), v.clone(), 8))
                 .collect(),
             vec![
-                put(field(0), Expr::Const(8), 4),
-                put(field(4), Expr::Const(48), 4),
+                put(field(0), Expr::number(8), 4),
+                put(field(4), Expr::number(48), 4),
                 put(field(8), incoming.clone(), 8),
                 put(field(16), area.clone(), 8),
             ],
@@ -1025,7 +1016,7 @@ fn each_va_start_does_what_the_sequence_it_replaces_does() {
     // AAPCS64: x1 to x7 below the top of the integer area, q0 to q7 below
     // the top of the floating-point one, and the counts as negative offsets
     // from each top.
-    let (integer_top, float_top) = (area.clone(), Expr::Const(AREA_AT - 64));
+    let (integer_top, float_top) = (area.clone(), Expr::number(AREA_AT - 64));
     let (saved, floats) = saved_values(1, 8, 16);
     let mut stores: Vec<Stmt> = (1..)
         .zip(&saved)
@@ -1042,9 +1033,9 @@ fn each_va_start_does_what_the_sequence_it_replaces_does() {
         put(field(0), incoming.clone(), 8),
         put(field(8), integer_top.clone(), 8),
         put(field(16), float_top.clone(), 8),
-        put(field(24), Expr::Const(u64::from(-56i32 as u32)), 4),
-        put(field(28), Expr::Const(u64::from(-128i32 as u32)), 4),
-        give(Expr::Const(0)),
+        put(field(24), Expr::number(u64::from(-56i32 as u32)), 4),
+        put(field(28), Expr::number(u64::from(-128i32 as u32)), 4),
+        give(Expr::number(0)),
     ]);
     let original = function(Isa::AArch64, false, vec![stores]);
     let mut inputs = vec![
@@ -1085,8 +1076,8 @@ fn each_va_start_does_what_the_sequence_it_replaces_does() {
                 .map(|(n, v)| put(at(&area, 32 + 8 * n), v.clone(), 8))
                 .collect(),
             vec![
-                put(field(0), Expr::Const(1), 1),
-                put(field(1), Expr::Const(0), 1),
+                put(field(0), Expr::number(1), 1),
+                put(field(1), Expr::number(0), 1),
                 put(field(4), incoming.clone(), 4),
                 put(field(8), area.clone(), 4),
             ],
@@ -1116,7 +1107,7 @@ fn each_va_start_does_what_the_sequence_it_replaces_does() {
         .zip(&saved)
         .map(|(n, v)| put(at(&area, 4 * n), v.clone(), 4))
         .collect();
-    stores.extend([put(field(0), area.clone(), 4), give(Expr::Const(0))]);
+    stores.extend([put(field(0), area.clone(), 4), give(Expr::number(0))]);
     let original = function(Isa::Mips32, false, vec![stores]);
     let mut inputs = vec![Expr::reg(LIST, 64), area];
     inputs.extend(saved);
@@ -1144,7 +1135,7 @@ fn word_pairs_are_read_at_once_where_nothing_between_changes_them() {
         Expr::bin(
             BinOp::And,
             plus(pointer.clone(), 4),
-            Expr::Const(0xffff_ffff),
+            Expr::number(0xffff_ffff),
         ),
         4,
     );
@@ -1155,7 +1146,7 @@ fn word_pairs_are_read_at_once_where_nothing_between_changes_them() {
         stmts.push(give(Expr::bin(
             BinOp::Xor,
             value(1, 4),
-            Expr::bin(BinOp::Shl, value(2, 4), Expr::Const(1)),
+            Expr::bin(BinOp::Shl, value(2, 4), Expr::number(1)),
         )));
         function(Isa::PowerPc, true, vec![stmts])
     };
@@ -1166,7 +1157,7 @@ fn word_pairs_are_read_at_once_where_nothing_between_changes_them() {
     assert_eq!(stmts.len(), 4, "{stmts:?}");
     let pair = Expr::bin(
         BinOp::Or,
-        Expr::bin(BinOp::Shl, read(pointer.clone(), 4), Expr::Const(32)),
+        Expr::bin(BinOp::Shl, read(pointer.clone(), 4), Expr::number(32)),
         low.clone(),
     );
     assert!(
@@ -1179,7 +1170,7 @@ fn word_pairs_are_read_at_once_where_nothing_between_changes_them() {
         &[(memory(&[]), vec![(variable(3), AREA_AT)])],
     );
     for between in [
-        put(field(0), Expr::Const(1), 1),
+        put(field(0), Expr::number(1), 1),
         set(3, 4, plus(pointer.clone(), 8)),
     ] {
         let original = block(vec![between]);
@@ -1251,7 +1242,7 @@ fn a_narrow_argument_is_signed_when_no_use_needs_its_upper_bits() {
             CType::Void,
             vec![
                 Stmt::store(Expr::reg(6, 64), Expr::reg(9, 64), width),
-                Stmt::ret(Expr::Const(0)),
+                Stmt::ret(Expr::number(0)),
             ],
         );
         sign_unextended_arguments(&mut ir);
@@ -1303,7 +1294,7 @@ fn registers_that_hold_fields_of_the_list_are_read_from_it() {
 
     // The count kept over a branch that stores it on one side only.
     let count = |stored: i64| {
-        let step = |by| Expr::bin(BinOp::And, plus(value(1, 4), by), Expr::Const(0xffff_ffff));
+        let step = |by| Expr::bin(BinOp::And, plus(value(1, 4), by), Expr::number(0xffff_ffff));
         function(
             Isa::X86_64,
             false,
@@ -1340,14 +1331,14 @@ fn registers_that_hold_fields_of_the_list_are_read_from_it() {
         )
     };
     let entry = [(memory(&[]), vec![(variable(1), 0x1234_5678)])];
-    let masked = narrow(Expr::bin(BinOp::And, plus(value(1, 4), 1), Expr::Const(6)));
+    let masked = narrow(Expr::bin(BinOp::And, plus(value(1, 4), 1), Expr::number(6)));
     let replaced = from_list(&masked, of(Convention::PowerPc));
     assert_eq!(
         replaced.blocks[0].stmts[1],
         give(Expr::bin(
             BinOp::And,
             plus(read(field(0), 1), 1),
-            Expr::Const(6)
+            Expr::number(6)
         ))
     );
     same(&masked, &replaced, &entry);
@@ -1373,7 +1364,7 @@ fn a_store_that_may_reach_the_list_ends_what_registers_hold() {
             vec![vec![
                 put(field(kept_at), field(0), 8),
                 set(1, 8, read(field(0), 8)),
-                put(value(5, 8), Expr::Const(1), 8),
+                put(value(5, 8), Expr::number(1), 8),
                 give(value(1, 8)),
             ]],
         )
@@ -1416,7 +1407,7 @@ fn uses_arguments(ir: &FunctionIr) -> bool {
 fn a_setup_that_reads_an_argument_reads_it_through_the_list() {
     let first = |stored_first: bool, moved_first: bool| {
         // The slot of the list is at -8.
-        let argument = Expr::bin(BinOp::And, field(16 + 7), Expr::Const(!7));
+        let argument = Expr::bin(BinOp::And, field(16 + 7), Expr::number(!7));
         let mut stmts = vec![put(field(16), value(5, 8), 8)];
         if stored_first {
             stmts.push(put(field(-8), field(16), 8));
@@ -1513,7 +1504,7 @@ fn a_call_takes_the_list_past_the_arguments_read_before() {
             set(1, 8, read(field(16), 8)),
             put(field(-8), field(24), 8),
             call,
-            give(Expr::Const(0)),
+            give(Expr::number(0)),
         ];
         let mut ir = function(Isa::RiscV64, false, vec![stmts]);
         ir.convention = Convention::Lp64;
@@ -1536,11 +1527,7 @@ fn a_call_takes_the_list_past_the_arguments_read_before() {
 #[test]
 fn bits_the_entry_alignment_leaves_clear_are_added() {
     let normalized = |convention, offset, bits| {
-        let or = Expr::Bin {
-            op: BinOp::Or,
-            lhs: Box::new(field(offset)),
-            rhs: Box::new(Expr::Const(bits)),
-        };
+        let or = Expr::unfolded(BinOp::Or, field(offset), Expr::number(bits));
         let mut ir = function(Isa::RiscV64, false, vec![vec![give(or)]]);
         ir.convention = convention;
         normalize_addresses(&mut ir, LIST);
@@ -1572,7 +1559,7 @@ fn a_register_is_read_as_what_it_holds_until_it_changes() {
         put(field(-16), copy(64), 8),
         // Half of an address is no address.
         put(field(-24), copy(32), 4),
-        set(1, 8, Expr::Const(1)),
+        set(1, 8, Expr::number(1)),
         put(field(-32), copy(64), 8),
     ];
     forward(&mut stmts, &[argument], (LIST, 64));
@@ -1607,7 +1594,7 @@ fn registers_past_the_parameters_are_read_where_a_list_would_find_them() {
     )];
     for big_endian in [false, true] {
         // The first whole, the second in its low half alone.
-        let low = Expr::bin(BinOp::And, argument(1, 64), Expr::Const(0xffff_ffff));
+        let low = Expr::bin(BinOp::And, argument(1, 64), Expr::number(0xffff_ffff));
         let (ir, read) = saved(
             big_endian,
             vec![give(Expr::bin(BinOp::Sub, argument(0, 64), low))],
@@ -1667,11 +1654,11 @@ fn registers_past_the_parameters_are_read_where_a_list_would_find_them() {
                     index: arguments[0],
                     width: 64,
                 },
-                Expr::Const(1),
+                Expr::number(1),
             ),
             give(argument(0, 64)),
         ],
-        vec![put(field(24), Expr::Const(1), 8), give(argument(0, 64))],
+        vec![put(field(24), Expr::number(1), 8), give(argument(0, 64))],
     ] {
         assert!(saved(false, stmts).1.is_none());
     }
@@ -1722,7 +1709,7 @@ fn registers_are_saved_once_where_the_function_starts_with_its_loop() {
         false,
         vec![
             vec![
-                put(Expr::Const(0x4000), argument.clone(), 8),
+                put(Expr::number(0x4000), argument.clone(), 8),
                 branch(vlk_ir::ir::Cond::Ne, value(1, 8), 0, 0),
             ],
             vec![give(argument)],

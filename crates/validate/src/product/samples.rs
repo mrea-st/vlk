@@ -5,7 +5,7 @@
 use rustc_hash::FxHashMap;
 use std::collections::{BTreeMap, BTreeSet};
 
-use vlk_ir::ir::semantics::{fold, holds, mask, operand_width, scalar, sign_extend};
+use vlk_ir::ir::semantics::{case_taken, fold, holds, mask, scalar, sign_extend};
 use vlk_ir::ir::visit::reads_memory;
 use vlk_ir::ir::{Block, Expr, Operation, RegRef, Stmt, StmtKind};
 
@@ -275,7 +275,7 @@ impl State {
     /// `undefined` gives next; none where the model gives no one value.
     fn evaluate(&self, expr: &Expr, undefined: &mut dyn FnMut() -> u64) -> Option<u64> {
         Some(match expr {
-            Expr::Const(value) => *value,
+            Expr::Const(value, _) => *value,
             Expr::Reg { index, width } => self.register(*index) & mask(u32::from(*width)),
             Expr::Load {
                 addr,
@@ -292,22 +292,30 @@ impl State {
             Expr::SignExtend { value, width } => {
                 sign_extend(self.evaluate(value, undefined)?, u32::from(*width) * 8) as u64
             }
-            Expr::Bin { op, lhs, rhs } => scalar(
+            Expr::Bin {
+                op,
+                width,
+                lhs,
+                rhs,
+                ..
+            } => scalar(
                 *op,
                 self.evaluate(lhs, undefined)?,
                 self.evaluate(rhs, undefined)?,
-                operand_width(lhs, rhs),
+                u32::from(*width),
             )?,
             Expr::Select {
                 cond,
+                width,
                 lhs,
                 rhs,
                 then,
                 els,
+                ..
             } => {
                 let a = self.evaluate(lhs, undefined)?;
                 let b = self.evaluate(rhs, undefined)?;
-                if holds(*cond, a, b, operand_width(lhs, rhs)) {
+                if holds(*cond, a, b, u32::from(*width)) {
                     self.evaluate(then, undefined)?
                 } else {
                     self.evaluate(els, undefined)?
@@ -1034,6 +1042,7 @@ fn run(
             }
             StmtKind::Brif {
                 cond,
+                width,
                 lhs,
                 rhs,
                 target,
@@ -1043,7 +1052,7 @@ fn run(
                 let b = state.evaluate(rhs, &mut undefined)?;
                 let taken = match way {
                     Some(way) => index.get(target) == Some(&way),
-                    None => holds(*cond, a, b, operand_width(lhs, rhs)),
+                    None => holds(*cond, a, b, u32::from(*width)),
                 };
                 if taken {
                     return jump(*target);
@@ -1051,6 +1060,7 @@ fn run(
             }
             StmtKind::Br { target, .. } => return jump(*target),
             StmtKind::Switch {
+                width,
                 index: value,
                 cases,
                 default,
@@ -1063,12 +1073,7 @@ fn run(
                         .any(|target| index.get(&target) == Some(&way))
                         .then_some(Some(way));
                 }
-                let target = cases
-                    .iter()
-                    .find(|(case, _)| *case as u64 == value)
-                    .map(|(_, target)| *target)
-                    .or(*default)?;
-                return jump(target);
+                return jump(case_taken(value, *width, cases, *default)?);
             }
             _ => return None,
         }

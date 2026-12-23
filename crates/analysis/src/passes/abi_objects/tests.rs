@@ -19,7 +19,11 @@ fn assign(index: u16, value: Expr) -> Stmt {
 }
 
 fn at(index: u16, offset: i64) -> Expr {
-    Expr::bin(BinOp::Add, Expr::reg(index, 64), Expr::Const(offset as u64))
+    Expr::bin(
+        BinOp::Add,
+        Expr::reg(index, 64),
+        Expr::number(offset as u64),
+    )
 }
 
 fn load(index: u16, offset: i64) -> Expr {
@@ -37,7 +41,7 @@ fn indirect_addresses_use_the_copied_object_after_register_reuse() {
         Isa::AArch64,
         vec![
             assign(alias, at(0, 8)),
-            assign(0, Expr::Const(7)),
+            assign(0, Expr::number(7)),
             Stmt::ret(Expr::bin(BinOp::Add, load(alias, 8), Expr::reg(0, 64))),
         ],
     );
@@ -68,7 +72,7 @@ fn stack_object_aliases_keep_entry_offsets_across_stack_adjustments() {
         vec![
             assign(alias, at(sp, 8)),
             assign(sp, at(sp, -16)),
-            Stmt::store(at(sp, 0), Expr::Const(9), 8),
+            Stmt::store(at(sp, 0), Expr::number(9), 8),
             Stmt::ret(load(alias, 24)),
         ],
     );
@@ -95,10 +99,10 @@ fn only_an_output_objects_unmodified_address_may_be_a_return_echo() {
     let mut ir = FunctionIr::single_block(
         Isa::AArch64,
         vec![
-            Stmt::store(at(0, 0), Expr::Const(1), 8),
-            Stmt::store(at(0, 8), Expr::Const(2), 8),
-            Stmt::store(at(0, 16), Expr::Const(3), 8),
-            Stmt::store(at(0, 24), Expr::Const(9), 8),
+            Stmt::store(at(0, 0), Expr::number(1), 8),
+            Stmt::store(at(0, 8), Expr::number(2), 8),
+            Stmt::store(at(0, 16), Expr::number(3), 8),
+            Stmt::store(at(0, 24), Expr::number(9), 8),
             Stmt::ret(Expr::reg(0, 64)),
         ],
     );
@@ -115,10 +119,15 @@ fn only_an_output_objects_unmodified_address_may_be_a_return_echo() {
 
 #[test]
 fn object_accesses_require_supported_scalar_widths() {
-    for source in [Source::Register(0), Source::Stack(8)] {
+    for source in [
+        Source::Register(0),
+        Source::Stack(8),
+        Source::StackAddress(8),
+    ] {
         let address = match source {
             Source::Register(index) => Expr::reg(index, 64),
             Source::Stack(offset) => at(vlk_arch::arch::stack_pointer(Isa::AArch64), offset),
+            Source::StackAddress(slot) => load(vlk_arch::arch::stack_pointer(Isa::AArch64), slot),
         };
         for width in [1, 2, 3, 4, 5, 6, 7, 8, 9, 16] {
             let supported = matches!(width, 1 | 2 | 4 | 8);
@@ -129,8 +138,8 @@ fn object_accesses_require_supported_scalar_widths() {
                     signed: false,
                 })],
                 vec![
-                    Stmt::store(address.clone(), Expr::Const(7), width),
-                    Stmt::ret(Expr::Const(0)),
+                    Stmt::store(address.clone(), Expr::number(7), width),
+                    Stmt::ret(Expr::number(0)),
                 ],
             ];
             for stmts in cases {
@@ -153,18 +162,15 @@ fn output_initialization_intersects_both_sides_of_a_diamond() {
         output.output = true;
         output.size = 8;
         output.defined_bits = vec![(0, 64)];
-        let store = Stmt::store(Expr::reg(0, 64), Expr::Const(7), 8);
+        let store = Stmt::store(Expr::reg(0, 64), Expr::number(7), 8);
         let mut ir = FunctionIr::single_block(
             Isa::AArch64,
-            vec![Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: vlk_ir::ir::Cond::Eq,
-                    lhs: Expr::reg(1, 64),
-                    rhs: Expr::Const(0),
-                    target: 0x20,
-                },
-            }],
+            vec![Stmt::brif(
+                vlk_ir::ir::Cond::Eq,
+                Expr::reg(1, 64),
+                Expr::number(0),
+                0x20,
+            )],
         );
         let mut second = Vec::new();
         if second_written {
@@ -190,7 +196,7 @@ fn output_initialization_intersects_both_sides_of_a_diamond() {
 }
 
 fn word(value: Expr) -> Expr {
-    Expr::bin(BinOp::And, value, Expr::Const(0xffff_ffff))
+    Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff))
 }
 
 fn store32(addr: Expr, value: Expr) -> Stmt {
@@ -284,21 +290,18 @@ fn ret(value: Expr) -> Stmt {
 }
 
 fn store(addr: Expr, value: u64) -> Stmt {
-    Stmt::store(addr, Expr::Const(value), 8)
+    Stmt::store(addr, Expr::number(value), 8)
 }
 
 fn diamond(left: Stmt, right: Stmt, join: Stmt) -> FunctionIr {
     let mut ir = FunctionIr::single_block(
         Isa::AArch64,
-        vec![Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: vlk_ir::ir::Cond::Eq,
-                lhs: Expr::reg(1, 64),
-                rhs: Expr::Const(0),
-                target: 0x20,
-            },
-        }],
+        vec![Stmt::brif(
+            vlk_ir::ir::Cond::Eq,
+            Expr::reg(1, 64),
+            Expr::number(0),
+            0x20,
+        )],
     );
     let to_join = || Stmt::branch(0x30);
     ir.blocks.extend([
@@ -353,7 +356,7 @@ fn unsupported_object_uses_are_rejected_without_changing_the_ir() {
             aarch64(vec![ret(Expr::bin(
                 BinOp::And,
                 Expr::reg(0, 64),
-                Expr::Const(255),
+                Expr::number(255),
             ))]),
             vec![register()],
         ),
@@ -369,7 +372,7 @@ fn unsupported_object_uses_are_rejected_without_changing_the_ir() {
         ),
         (
             "the address stored",
-            aarch64(vec![Stmt::store(Expr::Const(0x1000), Expr::reg(0, 64), 8)]),
+            aarch64(vec![Stmt::store(Expr::number(0x1000), Expr::reg(0, 64), 8)]),
             vec![register()],
         ),
         (
@@ -438,7 +441,7 @@ fn unsupported_object_uses_are_rejected_without_changing_the_ir() {
         ),
         (
             "an address reachable by a call",
-            arm32(vec![unknown_call(), ret(Expr::Const(0))]),
+            arm32(vec![unknown_call(), ret(Expr::number(0))]),
             vec![spilled()],
         ),
     ];
@@ -455,18 +458,22 @@ fn unsupported_object_uses_are_rejected_without_changing_the_ir() {
 #[test]
 fn a_narrow_address_wraps_where_the_original_did() {
     let narrow = |index: u16, offset: i64| {
-        Expr::bin(BinOp::Add, Expr::reg(index, 32), Expr::Const(offset as u64))
+        Expr::bin(
+            BinOp::Add,
+            Expr::reg(index, 32),
+            Expr::number(offset as u64),
+        )
     };
     let mut ir = FunctionIr::single_block(
         Isa::Arm32,
         vec![
-            store32(narrow(0, 4), Expr::Const(1)),
+            store32(narrow(0, 4), Expr::number(1)),
             store32(
-                Expr::bin(BinOp::Add, word(narrow(0, 8)), Expr::Const(4)),
-                Expr::Const(2),
+                Expr::bin(BinOp::Add, word(narrow(0, 8)), Expr::number(4)),
+                Expr::number(2),
             ),
-            store32(word(narrow(0, 16)), Expr::Const(3)),
-            ret(Expr::Const(0)),
+            store32(word(narrow(0, 16)), Expr::number(3)),
+            ret(Expr::number(0)),
         ],
     );
     let mut source = object(Source::Register(0));
@@ -486,7 +493,7 @@ fn a_narrow_address_wraps_where_the_original_did() {
         addresses,
         vec![
             at(binding, 4),
-            Expr::bin(BinOp::Add, word(at(binding, 8)), Expr::Const(4)),
+            Expr::bin(BinOp::Add, word(at(binding, 8)), Expr::number(4)),
             word(at(binding, 16)),
         ],
         "{}",

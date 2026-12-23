@@ -30,7 +30,7 @@ pub(super) fn is_current_function(function: &str, ctx: &Ctx<'_>) -> bool {
 fn sum(value: Expr) -> Expr {
     fn collect(value: Expr, negative: bool, terms: &mut Vec<(Expr, u64)>, constant: &mut u64) {
         match value {
-            Expr::Const(value) => {
+            Expr::Const(value, _) => {
                 *constant = if negative {
                     constant.wrapping_sub(value)
                 } else {
@@ -41,6 +41,7 @@ fn sum(value: Expr) -> Expr {
                 op: BinOp::Add,
                 lhs,
                 rhs,
+                ..
             } => {
                 collect(*lhs, negative, terms, constant);
                 collect(*rhs, negative, terms, constant);
@@ -49,6 +50,7 @@ fn sum(value: Expr) -> Expr {
                 op: BinOp::Sub,
                 lhs,
                 rhs,
+                ..
             } => {
                 collect(*lhs, negative, terms, constant);
                 collect(*rhs, !negative, terms, constant);
@@ -68,7 +70,7 @@ fn sum(value: Expr) -> Expr {
     collect(value, false, &mut terms, &mut constant);
     terms.retain(|(_, coefficient)| *coefficient != 0);
     terms.sort_by_cached_key(|(term, _)| format!("{term:?}"));
-    let mut result = Expr::Const(constant);
+    let mut result = Expr::number(constant);
     for (term, coefficient) in terms {
         result = if coefficient == u64::MAX {
             Expr::bin(BinOp::Sub, result, term)
@@ -76,7 +78,7 @@ fn sum(value: Expr) -> Expr {
             Expr::bin(
                 BinOp::Add,
                 result,
-                Expr::bin(BinOp::Mul, term, Expr::Const(coefficient)),
+                Expr::bin(BinOp::Mul, term, Expr::number(coefficient)),
             )
         };
     }
@@ -99,8 +101,8 @@ fn byte(value: &Expr) -> bool {
             signed: false,
             ..
         }
-    ) || matches!(value, Expr::Const(value) if *value <= 255)
-        || matches!(value, Expr::Bin { op: BinOp::And, rhs, .. } if matches!(rhs.as_ref(), Expr::Const(mask) if *mask <= 255))
+    ) || matches!(value, Expr::Const(value, _) if *value <= 255)
+        || matches!(value, Expr::Bin { op: BinOp::And, rhs, .. } if matches!(rhs.as_ref(), Expr::Const(mask, _) if *mask <= 255))
 }
 
 /// The low `bits` bits of `value`.
@@ -121,12 +123,13 @@ fn narrow(value: Expr, bits: u8) -> Expr {
             op: BinOp::And,
             lhs,
             rhs,
+            ..
         } = &value
-            && let Expr::Const(previous) = rhs.as_ref()
+            && let Expr::Const(previous, _) = rhs.as_ref()
         {
-            return Expr::bin(BinOp::And, *lhs.clone(), Expr::Const(mask & previous));
+            return Expr::bin(BinOp::And, *lhs.clone(), Expr::number(mask & previous));
         }
-        Expr::bin(BinOp::And, value, Expr::Const(mask))
+        Expr::bin(BinOp::And, value, Expr::number(mask))
     }
 }
 
@@ -145,25 +148,26 @@ fn read(values: &Values, index: u16, width: u8) -> Option<Expr> {
 
 fn evaluate(value: &Expr, values: &Values, reads: &mut Vec<Expr>) -> Option<Expr> {
     let result = match value {
-        Expr::Const(_) => value.clone(),
+        Expr::Const(..) => value.clone(),
         Expr::Reg { index, width } => read(values, *index, *width)?,
         Expr::Bin {
             op: BinOp::And,
             lhs,
             rhs,
+            ..
         } if let (
             Expr::Reg { index, width },
-            Expr::Const(mask @ (0xff | 0xffff | 0xffff_ffff)),
+            Expr::Const(mask @ (0xff | 0xffff | 0xffff_ffff), _),
         ) = (lhs.as_ref(), rhs.as_ref()) =>
         {
             read(values, *index, (*width).min(mask.count_ones() as u8))?
         }
-        Expr::Bin { op, lhs, rhs } => {
+        Expr::Bin { op, lhs, rhs, .. } => {
             let lhs = evaluate(lhs, values, reads)?;
             let rhs = evaluate(rhs, values, reads)?;
             match (op, &rhs) {
                 (BinOp::Add | BinOp::Sub, _) => sum(Expr::bin(*op, lhs, rhs)),
-                (BinOp::And, Expr::Const(mask @ (0xff | 0xffff | 0xffff_ffff))) => {
+                (BinOp::And, Expr::Const(mask @ (0xff | 0xffff | 0xffff_ffff), _)) => {
                     narrow(lhs, mask.count_ones() as u8)
                 }
                 (BinOp::And | BinOp::Or | BinOp::Xor, _) => Expr::bin(*op, lhs, rhs),
@@ -181,25 +185,29 @@ fn evaluate(value: &Expr, values: &Values, reads: &mut Vec<Expr>) -> Option<Expr
         }
         Expr::Select {
             cond,
+            width,
             lhs,
             rhs,
             then,
             els,
+            ..
         } => {
-            let test = Test::of(*cond, lhs, rhs, values, reads)?;
-            Expr::Select {
-                cond: *cond,
-                lhs: Box::new(test.lhs),
-                rhs: Box::new(test.rhs),
-                then: Box::new(evaluate(then, values, reads)?),
-                els: Box::new(evaluate(els, values, reads)?),
-            }
+            let test = Test::of(*cond, *width, lhs, rhs, values, reads)?;
+            Expr::select(
+                *cond,
+                *width,
+                test.lhs,
+                test.rhs,
+                evaluate(then, values, reads)?,
+                evaluate(els, values, reads)?,
+            )
         }
         Expr::SignExtend { value, width } => match evaluate(value, values, reads)? {
             value if byte(&value) && *width >= 2 => value,
-            Expr::Const(value) => {
-                Expr::Const(vlk_ir::ir::semantics::sign_extend(value, u32::from(*width) * 8) as u64)
-            }
+            Expr::Const(value, _) => Expr::number(vlk_ir::ir::semantics::sign_extend(
+                value,
+                u32::from(*width) * 8,
+            ) as u64),
             value => Expr::SignExtend {
                 value: Box::new(value),
                 width: *width,
@@ -232,22 +240,22 @@ impl Test {
     /// bytes, whose order it shares with an unsigned one.
     fn of(
         cond: Cond,
+        width: u8,
         lhs: &Expr,
         rhs: &Expr,
         values: &Values,
         reads: &mut Vec<Expr>,
     ) -> Option<Self> {
-        let bits = vlk_ir::ir::semantics::operand_width(lhs, rhs);
         let lhs = evaluate(lhs, values, reads)?;
         let rhs = evaluate(rhs, values, reads)?;
         let signed = matches!(cond, Cond::Lt | Cond::Le | Cond::Gt | Cond::Ge);
-        if signed && (bits < 32 || !byte(&lhs) || !byte(&rhs)) {
+        if signed && (width < 32 || !byte(&lhs) || !byte(&rhs)) {
             return None;
         }
         Some(Self {
             cond,
-            lhs,
-            rhs,
+            lhs: narrow(lhs, width),
+            rhs: narrow(rhs, width),
             holds: true,
         })
     }
@@ -292,10 +300,10 @@ impl State {
         Some(())
     }
 
-    fn test(&mut self, cond: Cond, lhs: &Expr, rhs: &Expr) -> Option<Test> {
+    fn test(&mut self, cond: Cond, width: u8, lhs: &Expr, rhs: &Expr) -> Option<Test> {
         self.used(lhs);
         self.used(rhs);
-        Test::of(cond, lhs, rhs, &self.values, &mut self.reads)
+        Test::of(cond, width, lhs, rhs, &self.values, &mut self.reads)
     }
 
     /// What this state says at its end in terms of the registers as they are then.
@@ -368,13 +376,14 @@ fn execute(
         }
         Node::If {
             cond,
+            width,
             lhs,
             rhs,
             then,
             els,
             ..
         } => {
-            let test = state.test(*cond, lhs, rhs)?;
+            let test = state.test(*cond, *width, lhs, rhs)?;
             for (body, holds) in [(then, true), (els, false)] {
                 let mut state = state.clone();
                 state.tests.push(test.clone().holding(holds));
@@ -408,7 +417,8 @@ fn execute(
 /// The paths of one iteration.
 fn step(node: &Node, values: &Values) -> Option<Vec<Path>> {
     let again = || Node::Continue { at: None };
-    let test = |cond: &Cond, lhs: &Expr, rhs: &Expr, then: Vec<Node>| Node::If {
+    let test = |cond: &Cond, width: &u8, lhs: &Expr, rhs: &Expr, then: Vec<Node>| Node::If {
+        width: *width,
         cond: *cond,
         lhs: lhs.clone(),
         rhs: rhs.clone(),
@@ -420,18 +430,20 @@ fn step(node: &Node, values: &Values) -> Option<Vec<Path>> {
         // A `continue` goes to the condition.
         Node::DoWhile {
             cond,
+            width,
             lhs,
             rhs,
             body,
             ..
         } if !node::continues_out(body) => {
             let mut nodes = body.clone();
-            nodes.push(test(cond, lhs, rhs, vec![again()]));
+            nodes.push(test(cond, width, lhs, rhs, vec![again()]));
             nodes
         }
         Node::While {
             prefix,
             cond,
+            width,
             lhs,
             rhs,
             body,
@@ -440,7 +452,7 @@ fn step(node: &Node, values: &Values) -> Option<Vec<Path>> {
             let mut nodes = prefix.clone();
             let mut body = body.clone();
             body.push(again());
-            nodes.push(test(cond, lhs, rhs, body));
+            nodes.push(test(cond, width, lhs, rhs, body));
             nodes
         }
         Node::Forever { body } => {
@@ -498,10 +510,12 @@ fn induction(node: &Node, before: &Values, iteration: u16) -> Option<Vec<Path>> 
         let (after, _) = entry(&next.state.values);
         let relation = if start == after {
             Relation::Stable
-        } else if let Expr::Const(delta @ (1 | u64::MAX)) = subtract(after.clone(), start.clone()) {
+        } else if let Expr::Const(delta @ (1 | u64::MAX), _) =
+            subtract(after.clone(), start.clone())
+        {
             Relation::Add(delta)
         } else if let (Expr::Load { addr: a, .. }, Expr::Load { addr: b, .. }) = (&start, &after)
-            && subtract(*b.clone(), *a.clone()) == Expr::Const(1)
+            && subtract(*b.clone(), *a.clone()) == Expr::number(1)
         {
             Relation::Load
         } else {
@@ -512,7 +526,7 @@ fn induction(node: &Node, before: &Values, iteration: u16) -> Option<Vec<Path>> 
         relations.push((index, start, relation));
     }
     let paths = step(node, &symbolic)?;
-    let following = add(Expr::reg(iteration, 64), Expr::Const(1));
+    let following = add(Expr::reg(iteration, 64), Expr::number(1));
     let holds =
         paths
             .iter()
@@ -569,8 +583,8 @@ impl Model {
     /// The bytes that stand for every pair a position can hold.
     fn pairs(&self) -> &'static [[u64; 2]] {
         match (&self.target, self.sources.len()) {
-            (Some(Expr::Const(0)), _) => &[[0, 0], [1, 0]],
-            (Some(Expr::Const(_)), _) => &[[0, 1], [1, 1], [2, 1]],
+            (Some(Expr::Const(0, _)), _) => &[[0, 0], [1, 0]],
+            (Some(Expr::Const(..)), _) => &[[0, 1], [1, 1], [2, 1]],
             (None, 1) => &[[0, 0], [1, 0]],
             _ => &[[0, 0], [0, 1], [1, 0], [1, 1], [1, 2], [2, 1]],
         }
@@ -614,7 +628,7 @@ impl Case<'_> {
         };
         self.sources.iter().enumerate().find_map(|(side, source)| {
             match subtract(*addr.clone(), source.clone()) {
-                Expr::Const(offset) if offset < self.bytes.len() as u64 => {
+                Expr::Const(offset, _) if offset < self.bytes.len() as u64 => {
                     Some((side, offset as usize))
                 }
                 _ => None,
@@ -628,7 +642,7 @@ impl Case<'_> {
         }
         let holds = |a, b| Some(vlk_ir::ir::semantics::holds(cond, a, b, 64));
         let equality = matches!(cond, Cond::Eq | Cond::Ne);
-        let zero = Expr::Const(0);
+        let zero = Expr::number(0);
         let target = self.model.target.as_ref();
         match (self.position(lhs), self.position(rhs)) {
             (Some((a, i)), Some((b, j))) => {
@@ -649,7 +663,7 @@ impl Case<'_> {
             if equality {
                 let difference = subtract(lhs.clone(), rhs.clone());
                 for offset in [0, 1] {
-                    let expected = subtract(remaining.clone(), Expr::Const(offset));
+                    let expected = subtract(remaining.clone(), Expr::number(offset));
                     if difference == expected || difference == subtract(zero.clone(), expected) {
                         return Some((left == offset) == (cond == Cond::Eq));
                     }
@@ -678,22 +692,28 @@ impl Case<'_> {
 
     fn constant(&self, value: &Expr) -> Option<u64> {
         match value {
-            Expr::Const(value) => Some(*value),
+            Expr::Const(value, _) => Some(*value),
             Expr::Select {
                 cond,
                 lhs,
                 rhs,
                 then,
                 els,
+                ..
             } => self.constant(if self.predicate(*cond, lhs, rhs)? {
                 then
             } else {
                 els
             }),
-            Expr::Bin { op, lhs, rhs } => {
-                let lhs = Expr::Const(self.constant(lhs)?);
-                match Expr::bin(*op, lhs, Expr::Const(self.constant(rhs)?)) {
-                    Expr::Const(value) => Some(value),
+            Expr::Bin {
+                op,
+                width,
+                lhs,
+                rhs,
+            } => {
+                let lhs = Expr::number(self.constant(lhs)?);
+                match Expr::op(*op, *width, lhs, Expr::number(self.constant(rhs)?)) {
+                    Expr::Const(value, _) => Some(value),
                     _ => None,
                 }
             }
@@ -754,12 +774,12 @@ impl Search<'_> {
     /// for which `iteration` stands from here on.
     fn value(&self, case: &Case<'_>, value: &Expr, position: u64) -> Option<Expr> {
         if let Some(value) = case.constant(value) {
-            return Some(Expr::Const(value));
+            return Some(Expr::number(value));
         }
         let passed = Expr::reg(self.iteration, 64);
         let base = subtract(value.clone(), passed.clone());
         if self.free(&base) {
-            return Some(subtract(add(base, passed), Expr::Const(position)));
+            return Some(subtract(add(base, passed), Expr::number(position)));
         }
         self.free(value).then(|| value.clone())
     }
@@ -906,7 +926,7 @@ impl Search<'_> {
             }
             let run = runs.iter_mut().find_map(|(first, offsets)| {
                 match subtract(start.clone(), first.clone()) {
-                    Expr::Const(offset) => Some((offset, offsets)),
+                    Expr::Const(offset, _) => Some((offset, offsets)),
                     _ => None,
                 }
             });
@@ -930,7 +950,7 @@ impl Search<'_> {
         for address in before {
             for (first, offsets) in &mut runs {
                 let lowest = offsets.iter().map(|offset| *offset as i64).min()?;
-                if subtract(*address.clone(), first.clone()) == Expr::Const((lowest - 1) as u64) {
+                if subtract(*address.clone(), first.clone()) == Expr::number((lowest - 1) as u64) {
                     offsets.insert((lowest - 1) as u64);
                 }
             }
@@ -938,7 +958,7 @@ impl Search<'_> {
         // Offsets below the first one seen wrap around.
         for (first, offsets) in &mut runs {
             let lowest = offsets.iter().map(|offset| *offset as i64).min()?;
-            *first = add(first.clone(), Expr::Const(lowest as u64));
+            *first = add(first.clone(), Expr::number(lowest as u64));
             *offsets = offsets
                 .iter()
                 .map(|offset| offset.wrapping_sub(lowest as u64))
@@ -960,9 +980,9 @@ impl Search<'_> {
             }
             for (a, b) in [(&test.lhs, &test.rhs), (&test.rhs, &test.lhs)] {
                 let count = add(subtract(a.clone(), b.clone()), passed.clone());
-                for count in [count.clone(), add(count, Expr::Const(1))] {
+                for count in [count.clone(), add(count, Expr::number(1))] {
                     if self.free(&count)
-                        && !matches!(count, Expr::Const(_))
+                        && !matches!(count, Expr::Const(..))
                         && !counts.contains(&count)
                     {
                         counts.push(count);
@@ -979,7 +999,7 @@ impl Search<'_> {
         for test in self.paths.iter().flat_map(|path| &path.state.tests) {
             for (a, b) in [(&test.lhs, &test.rhs), (&test.rhs, &test.lhs)] {
                 if matches!(a, Expr::Load { .. })
-                    && *b != Expr::Const(0)
+                    && *b != Expr::number(0)
                     && byte(b)
                     && self.free(b)
                     && !targets.contains(b)
@@ -1041,7 +1061,7 @@ impl Search<'_> {
         let model = Model {
             sources: vec![first.clone(), second.clone()],
             target: None,
-            count: Some(Expr::Const(bytes as u64)),
+            count: Some(Expr::number(bytes as u64)),
         };
         let exits = self.chain(&model, bytes)?;
         Some((model, exits))
@@ -1098,7 +1118,7 @@ fn chosen(model: &Model, values: &[(Class, Expr)], iteration: u16) -> Option<Exp
     };
     // A search gives the place it ends at, or null.
     if model.target.is_some()
-        && of(Class::Equal) == Some(&Expr::Const(0))
+        && of(Class::Equal) == Some(&Expr::number(0))
         && of(Class::Found) == Some(&add(model.sources[0].clone(), Expr::reg(iteration, 64)))
     {
         return Some(call);
@@ -1109,12 +1129,14 @@ fn chosen(model: &Model, values: &[(Class, Expr)], iteration: u16) -> Option<Exp
     {
         return None;
     }
-    let select = |cond: Cond, then: &Expr, els: &Expr| Expr::Select {
-        cond,
-        lhs: Box::new(call.clone()),
-        rhs: Box::new(Expr::Const(0)),
-        then: Box::new(then.clone()),
-        els: Box::new(els.clone()),
+    let select = |cond: Cond, then: &Expr, els: &Expr| {
+        Expr::choice(
+            cond,
+            call.clone(),
+            Expr::number(0),
+            then.clone(),
+            els.clone(),
+        )
     };
     let cond = condition(
         |class| of(class).is_none_or(|value| value == first),
@@ -1128,17 +1150,13 @@ fn chosen(model: &Model, values: &[(Class, Expr)], iteration: u16) -> Option<Exp
         return Some(select(cond?, first, other));
     }
     // Only the sign of a comparison is known.
-    let (Expr::Const(less), Expr::Const(0), Expr::Const(greater)) =
+    let (Expr::Const(less, _), Expr::Const(0, _), Expr::Const(greater, _)) =
         (of(Class::Less)?, of(Class::Equal)?, of(Class::Greater)?)
     else {
         return None;
     };
-    let sign = |cond| select(cond, &Expr::Const(1), &Expr::Const(0));
-    let order = |first, second| Expr::Bin {
-        op: BinOp::Sub,
-        lhs: Box::new(sign(first)),
-        rhs: Box::new(sign(second)),
-    };
+    let sign = |cond| select(cond, &Expr::number(1), &Expr::number(0));
+    let order = |first, second| Expr::bin(BinOp::Sub, sign(first), sign(second));
     let minus_one = |value: u64| matches!(value, u64::MAX | 0xffff_ffff);
     if minus_one(*less) && *greater == 1 {
         Some(order(Cond::Gt, Cond::Lt))
@@ -1157,11 +1175,11 @@ fn substituted(value: &Expr, register: u16, by: &Expr) -> Expr {
     }
     // The call comes first, as in `strlen(s) + 1`.
     match base {
-        Expr::Const(0) => by.clone(),
-        Expr::Const(offset) if (offset as i64) < 0 => {
-            Expr::bin(BinOp::Sub, by.clone(), Expr::Const(offset.wrapping_neg()))
+        Expr::Const(0, _) => by.clone(),
+        Expr::Const(offset, _) if (offset as i64) < 0 => {
+            Expr::bin(BinOp::Sub, by.clone(), Expr::number(offset.wrapping_neg()))
         }
-        base @ Expr::Const(_) => Expr::bin(BinOp::Add, by.clone(), base),
+        base @ Expr::Const(..) => Expr::bin(BinOp::Add, by.clone(), base),
         base => Expr::bin(BinOp::Add, base, by.clone()),
     }
 }
@@ -1225,6 +1243,7 @@ fn replacement(
         last.push(Node::Stmt(Stmt {
             at,
             kind: StmtKind::Ret {
+                released: None,
                 value: chosen(model, &values, iteration)?,
             },
         }));
@@ -1240,6 +1259,7 @@ fn replacement(
                     vec![Node::Stmt(Stmt {
                         at,
                         kind: StmtKind::Ret {
+                            released: None,
                             value: value.clone(),
                         },
                     })]
@@ -1273,9 +1293,10 @@ fn replacement(
                     model.target.is_some(),
                 )?;
                 last.push(Node::If {
+                    width: vlk_ir::ir::semantics::comparison_width(&model.call(), &Expr::number(0)),
                     cond,
                     lhs: model.call(),
-                    rhs: Expr::Const(0),
+                    rhs: Expr::number(0),
                     then: body(first)?,
                     els: body(other)?,
                     at,
@@ -1386,13 +1407,14 @@ impl Rewrite<'_, '_> {
             },
             Node::If {
                 cond,
+                width,
                 lhs,
                 rhs,
                 then,
                 els,
                 ..
             } => {
-                let test = state.test(*cond, lhs, rhs);
+                let test = state.test(*cond, *width, lhs, rhs);
                 let known = |holds| {
                     test.clone().map_or_else(State::default, |test| {
                         let mut state = state.clone();
@@ -1473,7 +1495,13 @@ impl Rewrite<'_, '_> {
                 )
             })
             .count();
-        if let Some(Node::If { cond, lhs, rhs, .. }) = rest.get(assignments)
+        if let Some(Node::If {
+            cond,
+            width,
+            lhs,
+            rhs,
+            ..
+        }) = rest.get(assignments)
             && let Some(branching) = followed(paths()?, |mut path, paths| {
                 for node in &rest[..assignments] {
                     if let Node::Stmt(Stmt {
@@ -1484,7 +1512,7 @@ impl Rewrite<'_, '_> {
                         path.state.assign(*dest, value)?;
                     }
                 }
-                path.branch = Some(path.state.test(*cond, lhs, rhs)?);
+                path.branch = Some(path.state.test(*cond, *width, lhs, rhs)?);
                 paths.push(path);
                 Some(())
             })
@@ -1553,7 +1581,7 @@ impl Rewrite<'_, '_> {
         self.calls.push(InlineFunction {
             function: model.name().to_owned(),
             bytes: match model.count {
-                Some(Expr::Const(bytes)) => Some(bytes),
+                Some(Expr::Const(bytes, _)) => Some(bytes),
                 _ => None,
             },
         });
@@ -1570,9 +1598,9 @@ fn returns_length_of_empty(guard: &Node, new: &[Node]) -> bool {
             op: Operation::String(StringFunction::Length),
             args,
         } = value
-            && subtract(args[0].clone(), string.clone()) == Expr::Const(0)
+            && subtract(args[0].clone(), string.clone()) == Expr::number(0)
         {
-            *value = Expr::Const(0);
+            *value = Expr::number(0);
             return true;
         }
         vlk_ir::ir::visit::children_mut(value)
@@ -1582,7 +1610,7 @@ fn returns_length_of_empty(guard: &Node, new: &[Node]) -> bool {
     let returned = |nodes: &[Node]| match nodes {
         [
             Node::Stmt(Stmt {
-                kind: StmtKind::Ret { value },
+                kind: StmtKind::Ret { value, .. },
                 ..
             }),
         ] => Some(value.clone()),
@@ -1591,7 +1619,7 @@ fn returns_length_of_empty(guard: &Node, new: &[Node]) -> bool {
     let Node::If {
         cond: Cond::Eq,
         lhs: Expr::Load { addr, width: 1, .. },
-        rhs: Expr::Const(0),
+        rhs: Expr::Const(0, _),
         then,
         els,
         ..

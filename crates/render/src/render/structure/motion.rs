@@ -24,7 +24,7 @@ fn same_assignment(left: &Stmt, right: &Stmt) -> bool {
 // Keep memory reads and potentially trapping operations in place.
 fn safe_to_move_expression(expr: &Expr) -> bool {
     match expr {
-        Expr::Const(_) | Expr::Reg { .. } => true,
+        Expr::Const(..) | Expr::Reg { .. } => true,
         Expr::SignExtend { value, .. } => safe_to_move_expression(value),
         Expr::Bin {
             op:
@@ -35,6 +35,7 @@ fn safe_to_move_expression(expr: &Expr) -> bool {
                 | vlk_ir::ir::BinOp::Xor,
             lhs,
             rhs,
+            ..
         } => safe_to_move_expression(lhs) && safe_to_move_expression(rhs),
         _ => false,
     }

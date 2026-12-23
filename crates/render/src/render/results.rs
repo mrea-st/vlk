@@ -2,6 +2,7 @@
 //! a structure with one member for every value.
 
 use crate::render::interface::Interface;
+use crate::render::unit::Definition;
 use vlk_ir::ir::{Expr, FunctionIr, Operation, StmtKind};
 use vlk_types::types::CType;
 
@@ -38,11 +39,12 @@ pub(super) fn type_name(count: usize) -> String {
     format!("struct vlk_results{count}")
 }
 
-fn definition(count: usize) -> String {
+fn definition(count: usize) -> Definition {
     let members: String = (0..count)
         .map(|member| format!(" int64_t r{member};"))
         .collect();
-    format!("{} {{{members} }};\n\n", type_name(count))
+    let name = type_name(count);
+    Definition::record(&name, format!("{name} {{{members} }};"), [])
 }
 
 /// The definitions of the structures of `own` values, when that is any,
@@ -52,7 +54,7 @@ pub(super) fn definitions(
     own: usize,
     called: impl Fn(u64) -> bool,
     others: impl Iterator<Item = usize>,
-) -> String {
+) -> Vec<Definition> {
     let mut counts: std::collections::BTreeSet<usize> = ir
         .callees
         .iter()

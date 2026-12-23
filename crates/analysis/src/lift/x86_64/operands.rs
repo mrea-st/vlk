@@ -29,7 +29,7 @@ pub(super) fn memory_width(instruction: &Instruction) -> Option<u8> {
 
 pub(super) fn memory_address(instruction: &Instruction) -> Option<Expr> {
     if instruction.memory_base() == Register::RIP {
-        return Some(Expr::constant(instruction.ip_rel_memory_address()));
+        return Some(Expr::number(instruction.ip_rel_memory_address()));
     }
     let mut address: Option<Expr> = None;
     if let Some((index, width)) = gpr(instruction.memory_base()) {
@@ -39,7 +39,7 @@ pub(super) fn memory_address(instruction: &Instruction) -> Option<Expr> {
         let mut value = Lifter::read_reg(index, width);
         let scale = instruction.memory_index_scale();
         if scale > 1 {
-            value = Expr::bin(BinOp::Mul, value, Expr::constant(scale as u64));
+            value = Expr::bin(BinOp::Mul, value, Expr::number(scale as u64));
         }
         address = Some(match address {
             Some(base) => Expr::bin(BinOp::Add, base, value),
@@ -56,8 +56,8 @@ pub(super) fn memory_address(instruction: &Instruction) -> Option<Expr> {
     };
     if displacement != 0 {
         address = Some(match address {
-            Some(base) => Expr::bin(BinOp::Add, base, Expr::constant(displacement)),
-            None => Expr::constant(displacement),
+            Some(base) => Expr::bin(BinOp::Add, base, Expr::number(displacement)),
+            None => Expr::number(displacement),
         });
     }
     let address_bits = gpr(instruction.memory_base())
@@ -73,7 +73,7 @@ pub(super) fn memory_address(instruction: &Instruction) -> Option<Expr> {
             Expr::bin(
                 BinOp::And,
                 address,
-                Expr::constant(vlk_ir::ir::semantics::mask(u32::from(address_bits))),
+                Expr::number(vlk_ir::ir::semantics::mask(u32::from(address_bits))),
             )
         });
     }
@@ -87,7 +87,7 @@ pub(super) fn memory_address(instruction: &Instruction) -> Option<Expr> {
             Some(Expr::bin(BinOp::Add, Expr::reg(segment, 64), address))
         }
         (Some(segment), None) => Some(Expr::reg(segment, 64)),
-        (None, None) => Some(Expr::constant(0)),
+        (None, None) => Some(Expr::number(0)),
         (None, address) => address,
     }
 }
@@ -116,7 +116,7 @@ fn immediate(instruction: &Instruction, index: u32) -> Option<Expr> {
         }
         _ => return None,
     };
-    Some(Expr::constant(value))
+    Some(Expr::number(value))
 }
 
 pub(super) fn operand(instruction: &Instruction, index: u32) -> Option<Expr> {
@@ -126,8 +126,8 @@ pub(super) fn operand(instruction: &Instruction, index: u32) -> Option<Expr> {
             match gpr(register) {
                 Some((register, width)) => Some(Lifter::read_reg(register, width)),
                 None => high_byte(register).map(|register| {
-                    let shifted = Expr::bin(BinOp::Shr, Expr::reg(register, 64), Expr::constant(8));
-                    Expr::bin(BinOp::And, shifted, Expr::constant(0xff))
+                    let shifted = Expr::bin(BinOp::Shr, Expr::reg(register, 64), Expr::number(8));
+                    Expr::bin(BinOp::And, shifted, Expr::number(0xff))
                 }),
             }
         }
@@ -161,11 +161,11 @@ pub(super) fn write_operand(
             } else {
                 // The second byte replaces bits 8..16 and keeps the rest.
                 let index = high_byte(register)?;
-                let kept = Expr::bin(BinOp::And, Expr::reg(index, 64), Expr::constant(!0xff00));
+                let kept = Expr::bin(BinOp::And, Expr::reg(index, 64), Expr::number(!0xff00));
                 let placed = Expr::bin(
                     BinOp::Shl,
-                    Expr::bin(BinOp::And, value, Expr::constant(0xff)),
-                    Expr::constant(8),
+                    Expr::bin(BinOp::And, value, Expr::number(0xff)),
+                    Expr::number(8),
                 );
                 lifter.assign(index, 64, Expr::bin(BinOp::Or, kept, placed));
             }

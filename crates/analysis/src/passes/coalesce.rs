@@ -3,8 +3,9 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use vlk_ir::ir::cfg::{live_in_and_out, opaque};
-use vlk_ir::ir::visit::statement_registers;
+use vlk_ir::ir::cfg::{Liveness, live_in, opaque};
+use vlk_ir::ir::memory::{MayWrite, may_write};
+use vlk_ir::ir::visit::{statement_registers, statement_writes};
 use vlk_ir::ir::{Expr, FunctionIr, Stmt, StmtKind, VARIABLE_BASE};
 
 mod pointers;
@@ -61,9 +62,10 @@ fn has_compatible_copy_candidate(
                 op: vlk_ir::ir::BinOp::And,
                 lhs,
                 rhs,
+                ..
             } => match (lhs.as_ref(), rhs.as_ref()) {
-                (Expr::Reg { index, .. }, Expr::Const(_))
-                | (Expr::Const(_), Expr::Reg { index, .. }) => Some(*index),
+                (Expr::Reg { index, .. }, Expr::Const(..))
+                | (Expr::Const(..), Expr::Reg { index, .. }) => Some(*index),
                 _ => None,
             },
             _ => None,
@@ -116,8 +118,9 @@ fn coalesce(
                 op: vlk_ir::ir::BinOp::And,
                 lhs,
                 rhs,
+                ..
             } => match (lhs.as_ref(), rhs.as_ref()) {
-                (Expr::Reg { index, width }, Expr::Const(mask))
+                (Expr::Reg { index, width }, Expr::Const(mask, _))
                     if mask.wrapping_add(1) & mask == 0 =>
                 {
                     (*index, u32::from(*width).min(mask.count_ones()))
@@ -255,31 +258,29 @@ fn interference(
     ir: &FunctionIr,
     same_value: &impl Fn(&Stmt) -> Option<(u16, u16)>,
 ) -> (Interference, Vec<(u16, u16)>, FxHashSet<u16>) {
-    let (live_in, live_out) = live_in_and_out(ir);
+    let liveness = Liveness::of(ir);
     let mut interferes: Interference = FxHashMap::default();
     let mut copies = Vec::new();
-    for (index, mut live) in live_out.into_iter().enumerate() {
-        for stmt in ir.blocks[index].stmts.iter().rev() {
-            let (writes, reads) = statement_registers(stmt);
+    for (index, block) in ir.blocks.iter().enumerate() {
+        let mut live = liveness.at_end(index);
+        for (position, stmt) in block.stmts.iter().enumerate().rev() {
+            let writes = statement_writes(stmt);
             let copy = same_value(stmt);
             if let Some(copy) = copy {
                 copies.push(copy);
             }
             for written in writes.iter().filter(|written| **written >= VARIABLE_BASE) {
-                for other in live.iter().filter(|other| **other >= VARIABLE_BASE) {
-                    if other != written && copy.is_none_or(|(_, source)| source != *other) {
-                        interferes.entry(*written).or_default().insert(*other);
-                        interferes.entry(*other).or_default().insert(*written);
+                for other in live.registers().filter(|other| *other >= VARIABLE_BASE) {
+                    if other != *written && copy.is_none_or(|(_, source)| source != other) {
+                        interferes.entry(*written).or_default().insert(other);
+                        interferes.entry(other).or_default().insert(*written);
                     }
                 }
             }
-            for written in &writes {
-                live.remove(written);
-            }
-            live.extend(reads);
+            live.before(position, stmt);
         }
     }
-    let entry = live_in.first().cloned().unwrap_or_default();
+    let entry = live_in(ir).first().cloned().unwrap_or_default();
     (interferes, copies, entry)
 }
 
@@ -376,14 +377,7 @@ fn sink_copied_definitions(
             let (writes, read) = statement_registers(stmt);
             !read.contains(&source)
                 && writes.iter().all(|register| !reads.contains(register))
-                && !(loads
-                    && matches!(
-                        &stmt.kind,
-                        StmtKind::Store { .. }
-                            | StmtKind::Call(_)
-                            | StmtKind::Machine { .. }
-                            | StmtKind::Unsupported { .. }
-                    ))
+                && !(loads && !matches!(may_write(stmt), MayWrite::Nothing))
         });
         if movable && definition + 1 < copy {
             let moved = stmts.remove(definition);

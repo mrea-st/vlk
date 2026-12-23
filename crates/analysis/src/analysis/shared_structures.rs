@@ -31,14 +31,16 @@ fn field_address(value: &Expr, bits: u8) -> Option<(u16, u64)> {
             op: vlk_ir::ir::BinOp::And,
             lhs,
             rhs,
-        } if bits == 32 && **rhs == Expr::Const(0xffff_ffff) => field_address(lhs, bits),
+            ..
+        } if bits == 32 && **rhs == Expr::number(0xffff_ffff) => field_address(lhs, bits),
         Expr::Bin {
             op: vlk_ir::ir::BinOp::Add,
             lhs,
             rhs,
+            ..
         } => match (lhs.as_ref(), rhs.as_ref()) {
-            (Expr::Reg { index, width }, Expr::Const(offset))
-            | (Expr::Const(offset), Expr::Reg { index, width })
+            (Expr::Reg { index, width }, Expr::Const(offset, _))
+            | (Expr::Const(offset, _), Expr::Reg { index, width })
                 if holds_pointer(*width, bits) && *offset < 1 << 31 =>
             {
                 Some((*index, *offset))
@@ -56,8 +58,9 @@ fn slot_field(frame: &FrameSlots, value: &Expr) -> Option<(i64, u64)> {
             op: vlk_ir::ir::BinOp::Add,
             lhs,
             rhs,
+            ..
         } => match (lhs.as_ref(), rhs.as_ref()) {
-            (pointer, Expr::Const(offset)) | (Expr::Const(offset), pointer)
+            (pointer, Expr::Const(offset, _)) | (Expr::Const(offset, _), pointer)
                 if *offset < 1 << 31 =>
             {
                 frame.loaded(pointer).map(|slot| (slot, *offset))
@@ -71,7 +74,7 @@ fn slot_field(frame: &FrameSlots, value: &Expr) -> Option<(i64, u64)> {
 fn immutable(value: &Expr, bits: u8, stable: &dyn Fn(u16) -> bool) -> bool {
     match value {
         Expr::Reg { index, width } => holds_pointer(*width, bits) && stable(*index),
-        Expr::Const(_) => true,
+        Expr::Const(..) => true,
         Expr::Bin { lhs, rhs, .. } => immutable(lhs, bits, stable) && immutable(rhs, bits, stable),
         _ => false,
     }
@@ -262,10 +265,10 @@ impl Summary {
                 frame.loaded(value).and_then(slot_node)
             }
             Expr::Load { addr, width, .. } if *width == pointer => match addr.as_ref() {
-                Expr::Const(address) if data_address(*address) => Some(Node::Global(*address)),
+                Expr::Const(address, _) if data_address(*address) => Some(Node::Global(*address)),
                 other => field(other),
             },
-            Expr::Const(address) if data_address(*address) => Some(Node::Address(*address)),
+            Expr::Const(address, _) if data_address(*address) => Some(Node::Address(*address)),
             Expr::Bin { .. } => computed.get(value).map(|index| Node::Computed(0, *index)),
             _ => None,
         };
@@ -338,7 +341,7 @@ impl Summary {
                     }
                 }
                 StmtKind::Store {
-                    addr: Expr::Const(address),
+                    addr: Expr::Const(address, _),
                     value,
                     width,
                     ..
@@ -1028,7 +1031,7 @@ fn field_pointers(ir: &FunctionIr) -> super::variables::FieldPointers {
     crate::passes::parameters::fold_saved_parameters(&mut folded);
     let types = super::variables::variable_types(
         &folded,
-        &super::widths::narrow_registers(&folded),
+        &super::widths::registers_read_narrow(&folded),
         folded.held_result(),
         super::variables::MixedAccess::Untyped,
     );

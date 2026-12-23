@@ -2,6 +2,7 @@
 //! computed from is still the same at another place.
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_ir::ir::def_use::Definitions;
 use vlk_ir::ir::visit::{collect_reads, for_each_write, statement_writes_register};
 use vlk_ir::ir::{Expr, FunctionIr, MachineInstruction, RegRef, Stmt, StmtKind};
 
@@ -14,7 +15,18 @@ pub(super) struct Definition {
     pub(super) at: Place,
 }
 
-pub(super) struct Definitions {
+/// Whether `stmt` reads a word of the unit's own.
+fn own_word(stmt: &Stmt) -> bool {
+    matches!(
+        &stmt.kind,
+        StmtKind::Machine {
+            instruction: MachineInstruction::X87Word { .. },
+            ..
+        }
+    )
+}
+
+pub(super) struct Sources {
     /// The variables written once, by an assignment.
     pub(super) single: FxHashMap<u16, Definition>,
     /// Those written with words of the unit's own only.
@@ -22,55 +34,43 @@ pub(super) struct Definitions {
     predecessors: Vec<Vec<usize>>,
 }
 
-impl Definitions {
+impl Sources {
     pub(super) fn of(ir: &FunctionIr) -> Self {
+        let writes = Definitions::new(&ir.blocks);
+        let given: FxHashSet<u16> = ir.params.iter().map(|param| param.index).collect();
         let mut single = FxHashMap::default();
-        let mut words: FxHashMap<u16, usize> = FxHashMap::default();
-        let mut writes: FxHashMap<u16, usize> = FxHashMap::default();
-        for param in &ir.params {
-            *writes.entry(param.index).or_default() += 1;
-        }
+        let mut words = FxHashSet::default();
         for (block, stmts) in ir.blocks.iter().map(|block| &block.stmts).enumerate() {
             for (position, stmt) in stmts.iter().enumerate() {
-                for_each_write(stmt, |register| {
-                    *writes.entry(register).or_default() += 1;
-                });
-                if let StmtKind::Machine {
-                    instruction: MachineInstruction::X87Word { .. },
-                    outputs,
-                    ..
-                } = &stmt.kind
-                {
-                    for output in outputs {
-                        *words.entry(output.index).or_default() += 1;
+                match &stmt.kind {
+                    StmtKind::Assign { dest, value, .. }
+                        if !given.contains(&dest.index) && writes.of(dest.index).len() == 1 =>
+                    {
+                        let definition = Definition {
+                            dest: *dest,
+                            value: value.clone(),
+                            at: (block, position),
+                        };
+                        single.insert(dest.index, definition);
                     }
-                }
-                if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
-                    let definition = Definition {
-                        dest: *dest,
-                        value: value.clone(),
-                        at: (block, position),
-                    };
-                    single.insert(dest.index, definition);
+                    _ if own_word(stmt) => for_each_write(stmt, |register| {
+                        words.insert(register);
+                    }),
+                    _ => {}
                 }
             }
         }
-        single.retain(|register, _| writes.get(register) == Some(&1));
-        words.retain(|register, count| writes.get(register) == Some(count));
-        let mut predecessors = vec![Vec::new(); ir.blocks.len()];
-        for (block, next) in vlk_ir::ir::cfg::Cfg::normal(&ir.blocks)
-            .successors
-            .into_iter()
-            .enumerate()
-        {
-            for successor in next {
-                predecessors[successor].push(block);
-            }
-        }
+        words.retain(|register| {
+            !given.contains(register)
+                && writes
+                    .of(*register)
+                    .iter()
+                    .all(|&(block, position)| own_word(&ir.blocks[block].stmts[position]))
+        });
         Self {
             single,
-            words: words.into_keys().collect(),
-            predecessors,
+            words,
+            predecessors: vlk_ir::ir::cfg::Cfg::normal(&ir.blocks).predecessors,
         }
     }
 

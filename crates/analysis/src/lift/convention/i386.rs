@@ -561,7 +561,7 @@ fn callee(image: &Image, target: u64) -> Callee {
     let Some(function) = image.functions.get(&target) else {
         return Callee::default();
     };
-    if function.sources.contains(&NameSource::Plt) {
+    if function.is_import_stub() {
         let removed = function
             .name
             .as_deref()

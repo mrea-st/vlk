@@ -86,6 +86,7 @@ pub(crate) fn lower(image: &Image, target: Option<u64>, stmt: &mut Stmt) {
             StmtKind::Call(Call {
                 args: Some(args),
                 outputs,
+                convention,
                 ..
             }),
     } = stmt
@@ -99,8 +100,21 @@ pub(crate) fn lower(image: &Image, target: Option<u64>, stmt: &mut Stmt) {
     let Some(value) = value(name, args) else {
         return;
     };
-    let Some(output) = outputs.iter().find(|output| output.register == 0) else {
+    // A helper that returns a float in a float register leaves it as the convention
+    // keeps one there.
+    let float = target
+        .and_then(|target| {
+            let ret = &vlk_prototypes::prototypes::runtime(name)?.ret;
+            super::pairs32::passed_as(ret, float_abi_at(image, target)).precision()
+        })
+        .and_then(|precision| Some((precision, convention.float_result()?)));
+    let register = float.map_or(0, |(_, register)| register);
+    let Some(output) = outputs.iter().find(|output| output.register == register) else {
         return;
+    };
+    let value = match float {
+        Some((Precision::Single, _)) => super::pairs32::held_single(*convention, value),
+        _ => value,
     };
     *stmt = Stmt {
         at: *at,
@@ -194,9 +208,9 @@ fn value(name: &str, args: &[Expr]) -> Option<Expr> {
 }
 
 fn not(truth: Expr) -> Option<Expr> {
-    Some(Expr::bin(BinOp::Xor, truth, Expr::constant(1)))
+    Some(Expr::bin(BinOp::Xor, truth, Expr::number(1)))
 }
 
 fn negate(truth: Expr) -> Expr {
-    Expr::bin(BinOp::Sub, Expr::constant(0), truth)
+    Expr::bin(BinOp::Sub, Expr::number(0), truth)
 }

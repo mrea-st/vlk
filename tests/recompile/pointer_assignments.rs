@@ -26,7 +26,7 @@ fn word_pointer_assignments_to_byte_pointers_preserve_offsets() {
                     addr: Box::new(Expr::bin(
                         BinOp::Add,
                         Expr::reg(VARIABLE_BASE, 64),
-                        Expr::Const(3),
+                        Expr::number(3),
                     )),
                     width: 1,
                     signed: false,
@@ -308,11 +308,11 @@ fn pointer_arguments_to_recovered_integer_parameters_keep_their_values() {
 #[test]
 fn printed_indexed_stack_pointer_assignments_preserve_byte_offsets() {
     let index = Convention::SysV.arguments()[0];
-    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(offset as u64));
+    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(offset as u64));
     let address = Expr::bin(
         BinOp::Add,
         slot(-160),
-        Expr::bin(BinOp::Shl, Expr::reg(index, 64), Expr::Const(2)),
+        Expr::bin(BinOp::Shl, Expr::reg(index, 64), Expr::number(2)),
     );
     let pointer = Expr::reg(VARIABLE_BASE, 64);
     let ir = synthetic_ir(
@@ -324,8 +324,8 @@ fn printed_indexed_stack_pointer_assignments_preserve_byte_offsets() {
         }],
         CType::U32,
         vec![
-            Stmt::store(slot(-8), Expr::Const(0x12345678), 4),
-            Stmt::store(address.clone(), Expr::Const(7), 4),
+            Stmt::store(slot(-8), Expr::number(0x12345678), 4),
+            Stmt::store(address.clone(), Expr::number(7), 4),
             Stmt::assign(
                 RegRef {
                     index: VARIABLE_BASE,
@@ -333,7 +333,7 @@ fn printed_indexed_stack_pointer_assignments_preserve_byte_offsets() {
                 },
                 address.clone(),
             ),
-            Stmt::store(pointer.clone(), Expr::Const(0x3456789a), 4),
+            Stmt::store(pointer.clone(), Expr::number(0x3456789a), 4),
             Stmt::ret(Expr::bin(
                 BinOp::Xor,
                 Expr::bin(
@@ -384,7 +384,7 @@ fn printed_variables_at_and_above_ssa_boundary_are_declared() {
     for index in [VALUE_BASE - 1, VALUE_BASE, VALUE_BASE + 1] {
         statements.push(Stmt::assign(
             RegRef { index, width: 64 },
-            Expr::bin(BinOp::Add, value, Expr::Const(1)),
+            Expr::bin(BinOp::Add, value, Expr::number(1)),
         ));
         value = Expr::reg(index, 64);
     }
@@ -431,7 +431,7 @@ fn pointer_self_updates_preserve_element_and_byte_offsets() {
             });
             Expr::reg(6, 64)
         } else {
-            Expr::Const(step)
+            Expr::number(step)
         };
         let ir = synthetic_ir(
             &format!("pointer_update_{suffix}"),
@@ -479,10 +479,10 @@ fn printed_global_offsets_keep_the_data_address_separate() {
         let offset = Expr::reg(VARIABLE_BASE, 64);
         let address = Expr::bin(
             BinOp::Add,
-            Expr::bin(BinOp::Add, Expr::Const(BASE), offset.clone()),
-            Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::Const(width.into())),
+            Expr::bin(BinOp::Add, Expr::number(BASE), offset.clone()),
+            Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::number(width.into())),
         );
-        let address = Expr::bin(BinOp::Add, address, Expr::Const(8));
+        let address = Expr::bin(BinOp::Add, address, Expr::number(8));
         let ir = synthetic_ir(
             "global_offset",
             vec![
@@ -504,9 +504,9 @@ fn printed_global_offsets_keep_the_data_address_separate() {
                         index: VARIABLE_BASE,
                         width: 64,
                     },
-                    Expr::bin(BinOp::Shl, Expr::reg(7, 64), Expr::Const(3)),
+                    Expr::bin(BinOp::Shl, Expr::reg(7, 64), Expr::number(3)),
                 ),
-                Stmt::store(address.clone(), Expr::Const(u64::MAX), width),
+                Stmt::store(address.clone(), Expr::number(u64::MAX), width),
                 Stmt::ret(Expr::Load {
                     addr: Box::new(address),
                     width,
@@ -552,8 +552,8 @@ fn negative_literal_offsets_wrap_as_integers() {
         Block {
             start: 0,
             stmts: vec![
-                assign(VARIABLE_BASE, Expr::Const((-160i64) as u64)),
-                assign(VARIABLE_BASE + 1, Expr::Const(0)),
+                assign(VARIABLE_BASE, Expr::number((-160i64) as u64)),
+                assign(VARIABLE_BASE + 1, Expr::number(0)),
             ],
         },
         Block {
@@ -567,7 +567,7 @@ fn negative_literal_offsets_wrap_as_integers() {
                         Expr::Load {
                             addr: Box::new(Expr::bin(
                                 BinOp::Add,
-                                Expr::Const(0x20000100),
+                                Expr::number(0x20000100),
                                 offset(),
                             )),
                             width: 2,
@@ -577,17 +577,9 @@ fn negative_literal_offsets_wrap_as_integers() {
                 ),
                 assign(
                     VARIABLE_BASE,
-                    Expr::bin(BinOp::Add, offset(), Expr::Const(32)),
+                    Expr::bin(BinOp::Add, offset(), Expr::number(32)),
                 ),
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond: Cond::Ne,
-                        lhs: offset(),
-                        rhs: Expr::Const(0),
-                        target: 10,
-                    },
-                },
+                Stmt::brif(Cond::Ne, offset(), Expr::number(0), 10),
             ],
         },
         Block {

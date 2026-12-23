@@ -12,7 +12,7 @@ mod tests;
 
 use rustc_hash::FxHashMap;
 
-use vlk_ir::ir::semantics::{mask, operand_width};
+use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::visit::{children, children_mut};
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 
@@ -193,7 +193,7 @@ impl Values {
         }
         let graph = &mut self.graph;
         let node = match expr {
-            Expr::Const(value) => graph.constant(*value),
+            Expr::Const(value, _) => graph.constant(*value),
             Expr::Reg { width, .. } => {
                 let &Expr::Reg { index, .. } = renamed else {
                     unreachable!("renaming keeps the shape of an expression")
@@ -225,19 +225,17 @@ impl Values {
                 }
             }
             Expr::SignExtend { width, .. } => graph.signed(inner[0], u32::from(*width) * 8),
-            Expr::Bin { op, lhs, rhs } => {
-                graph.bin(*op, operand_width(lhs, rhs), inner[0], inner[1])
-            }
-            Expr::Select { cond, lhs, rhs, .. } => graph.select(
+            Expr::Bin { op, width, .. } => graph.bin(*op, u32::from(*width), inner[0], inner[1]),
+            Expr::Select { cond, width, .. } => graph.select(
                 *cond,
-                operand_width(lhs, rhs),
+                u32::from(*width),
                 [inner[0], inner[1]],
                 [inner[2], inner[3]],
             ),
             Expr::Apply { .. } => graph.leaf(64),
         };
         parts[at] = node;
-        if !matches!(expr, Expr::Reg { .. } | Expr::Const(_)) {
+        if !matches!(expr, Expr::Reg { .. } | Expr::Const(..)) {
             self.computed
                 .entry(node)
                 .or_insert_with(|| (place, expr.clone()));
@@ -407,7 +405,7 @@ impl<'a> Rewrite<'a> {
                 op: BinOp::And,
                 rhs,
                 ..
-            } => matches!(rhs.as_ref(), Expr::Const(_)),
+            } => matches!(rhs.as_ref(), Expr::Const(..)),
             _ => false,
         };
         let mut node = node;
@@ -442,7 +440,7 @@ impl<'a> Rewrite<'a> {
         } else if computed == node || division.signed {
             Dividend::Computed(expr.clone())
         } else {
-            let low = Expr::Const(mask(division.bits));
+            let low = Expr::number(mask(division.bits));
             Dividend::Computed(Expr::bin(BinOp::And, expr.clone(), low))
         })
     }
@@ -527,10 +525,10 @@ fn divided(dividend: Expr, division: &Division, read: u32) -> Expr {
     };
     let (value, bits) = if division.signed && division.bits < 32 {
         // C divides narrow integers as `int`.
-        (Expr::bin(op, extended(dividend), Expr::Const(divisor)), 64)
+        (Expr::bin(op, extended(dividend), Expr::number(divisor)), 64)
     } else {
-        let divisor = Expr::Const(divisor & mask(division.bits));
-        let value = Expr::bin(op, dividend, divisor);
+        let divisor = Expr::number(divisor & mask(division.bits));
+        let value = Expr::op(op, division.bits as u8, dividend, divisor);
         if division.signed && division.bits < division.width.min(read) {
             (extended(value), 64)
         } else {
@@ -538,7 +536,7 @@ fn divided(dividend: Expr, division: &Division, read: u32) -> Expr {
         }
     };
     if division.width < bits && division.width < read {
-        Expr::bin(BinOp::And, value, Expr::Const(mask(division.width)))
+        Expr::bin(BinOp::And, value, Expr::number(mask(division.width)))
     } else {
         value
     }

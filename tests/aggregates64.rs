@@ -107,18 +107,10 @@ fn both_words_of_an_undeclared_result_are_returned() {
 /// Every function of the aggregate fixtures is declared as its source declares it.
 #[test]
 fn debug_information_declares_aggregates_as_the_source_does() {
-    const KNOWN: &[(&str, &str)] = &[
-        (
-            "x86_64 abi_exhaust_seven",
-            "where the pair lies on the stack depends on an alignment the file does not state",
-        ),
-        ("win64 abi_exhaust_five", REFERENCE),
-        ("win64 abi_exhaust_seven", REFERENCE),
-        ("win64 abi_exhaust_five_aligned", REFERENCE),
-        ("win64 abi_exhaust_seven_aligned", REFERENCE),
-    ];
-    const REFERENCE: &str = "a structure passed by its address on the stack is not declared";
-
+    const KNOWN: &[(&str, &str)] = &[(
+        "x86_64 abi_exhaust_seven",
+        "where the pair lies on the stack depends on an alignment the file does not state",
+    )];
     let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let source = std::fs::read_to_string(common::root().join("tests/cases/c/aggregate_abi.c"))
         .expect("the source is there");
@@ -129,11 +121,25 @@ fn debug_information_declares_aggregates_as_the_source_does() {
         .collect();
     assert_eq!(declared.len(), 11, "{declared:?}");
     let mut outcomes = Vec::new();
-    for (target, extension) in [("x86_64", "elf"), ("aarch64", "elf"), ("win64", "dll")] {
+    for (target, path) in [
+        ("x86_64", "metrics/aggregate_abi.x86_64.{}.debug.elf"),
+        ("aarch64", "metrics/aggregate_abi.aarch64.{}.debug.elf"),
+        ("win64", "metrics/aggregate_abi.win64.{}.debug.dll"),
+        ("arm32", "arm32/aggregate_abi.arm.{}.elf"),
+        ("arm32be", "arm32be/aggregate_abi.arm.{}.elf"),
+        ("riscv32", "riscv32/aggregate_abi.{}.elf"),
+        ("riscv64", "riscv64/aggregate_abi.{}.elf"),
+        ("mips32", "mips32/aggregate_abi.{}.elf"),
+        ("mips32be", "mips32be/aggregate_abi.{}.elf"),
+        ("mips32r6", "mips32r6/aggregate_abi.{}.elf"),
+        ("mips32r6be", "mips32r6be/aggregate_abi.{}.elf"),
+        ("mips64", "mips64/aggregate_abi.{}.elf"),
+        ("mips64be", "mips64be/aggregate_abi.{}.elf"),
+        ("powerpc", "powerpc/aggregate_abi.{}.elf"),
+        ("powerpc64", "powerpc64/aggregate_abi.{}.elf"),
+    ] {
         for level in ["O0", "O2"] {
-            let mut binary = common::fixture(format!(
-                "metrics/aggregate_abi.{target}.{level}.debug.{extension}"
-            ));
+            let mut binary = common::fixture(path.replace("{}", level));
             for declaration in &declared {
                 let name = declaration
                     .split(['(', ' '])

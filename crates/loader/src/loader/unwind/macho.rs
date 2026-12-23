@@ -1,10 +1,8 @@
-use object::{Object, ObjectSegment};
-
 use super::{Region, lsda};
 use crate::loader::Image;
 use crate::loader::classes;
 
-pub(super) fn regions(image: &Image, left: &mut usize) -> Vec<Region> {
+pub(super) fn regions(image: &Image, rows: &mut lsda::Rows) -> Vec<Region> {
     let mut regions = Vec::new();
     let Some(section) = image
         .sections
@@ -13,16 +11,7 @@ pub(super) fn regions(image: &Image, left: &mut usize) -> Vec<Region> {
     else {
         return regions;
     };
-    let Ok(file) = object::File::parse(image.bytes.as_slice()) else {
-        return regions;
-    };
-    let Some(base) = file
-        .segments()
-        .find(|segment| segment.name() == Ok(Some("__TEXT")))
-        .map(|segment| segment.address())
-    else {
-        return regions;
-    };
+    let base = image.base;
     let field = |offset| {
         section
             .vaddr
@@ -60,7 +49,7 @@ pub(super) fn regions(image: &Image, left: &mut usize) -> Vec<Region> {
             if !image.functions.contains_key(&function) {
                 continue;
             }
-            regions.extend(lsda::read(image, table, function, left));
+            regions.extend(lsda::read(image, table, function, rows));
         }
     }
     regions

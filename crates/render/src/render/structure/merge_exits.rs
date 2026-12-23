@@ -100,7 +100,7 @@ pub(in crate::render) fn merged(ir: &FunctionIr) -> Option<FunctionIr> {
                     kind: StmtKind::Br { .. },
                     ..
                 } | Stmt {
-                    kind: StmtKind::Trap,
+                    kind: StmtKind::Trap(_),
                     ..
                 } | Stmt {
                     kind: StmtKind::ExceptionReturn,
@@ -234,7 +234,7 @@ mod tests {
                             index: 0,
                             width: 64,
                         },
-                        Expr::Const(19),
+                        Expr::number(19),
                     ),
                     Stmt::ret(Expr::reg(0, 64)),
                 ],
@@ -252,7 +252,7 @@ mod tests {
                 index: 0,
                 width: 64,
             },
-            Expr::Const(20),
+            Expr::number(20),
         );
         assert!(merged(&ir).is_none());
         ir.blocks[1].stmts[0] = ir.blocks[0].stmts[0].clone();

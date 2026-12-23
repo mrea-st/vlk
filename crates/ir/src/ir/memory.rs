@@ -130,7 +130,8 @@ pub fn argument_words(arg: &Expr) -> Vec<(&Expr, u8)> {
                 op: BinOp::And,
                 lhs,
                 rhs,
-            } if **rhs == Expr::Const(0xffff_ffff) => word(lhs),
+                ..
+            } if **rhs == Expr::number(0xffff_ffff) => word(lhs),
             _ => None,
         }
     }
@@ -139,13 +140,15 @@ pub fn argument_words(arg: &Expr) -> Vec<(&Expr, u8)> {
             op: BinOp::Or,
             lhs,
             rhs,
+            ..
         } => {
             let high = match rhs.as_ref() {
                 Expr::Bin {
                     op: BinOp::Shl,
                     lhs,
                     rhs,
-                } if **rhs == Expr::Const(32) => word(lhs),
+                    ..
+                } if **rhs == Expr::number(32) => word(lhs),
                 _ => None,
             };
             word(lhs).into_iter().chain(high).collect()
@@ -176,6 +179,32 @@ pub fn memory_ordering_barrier(stmt: &Stmt) -> bool {
     )
 }
 
+/// The memory a statement may write; it need not write all of it.
+#[derive(Debug, Clone, Copy)]
+pub enum MayWrite<'a> {
+    Nothing,
+    Bytes(&'a Expr, u8),
+    Anything,
+}
+
+/// What `stmt` may write. What orders memory for other threads counts as writing what
+/// they may write.
+pub fn may_write(stmt: &Stmt) -> MayWrite<'_> {
+    if memory_ordering_barrier(stmt) {
+        return MayWrite::Anything;
+    }
+    match &stmt.kind {
+        StmtKind::Store { addr, width, .. } => MayWrite::Bytes(addr, *width),
+        StmtKind::Machine { .. } => match (stmt.machine_access(), stmt.machine_memory()) {
+            (_, Some((addr, accessed))) if accessed.writes => MayWrite::Bytes(addr, accessed.bytes),
+            (super::MachineAccess::None, _) | (_, Some(_)) => MayWrite::Nothing,
+            _ => MayWrite::Anything,
+        },
+        StmtKind::Call(_) | StmtKind::Unsupported { .. } => MayWrite::Anything,
+        _ => MayWrite::Nothing,
+    }
+}
+
 /// How far a frame address may lie from the stack pointer's entry value on a
 /// 32-bit architecture, whose stack pointer starts farther than this from
 /// both ends of the address space.
@@ -190,37 +219,16 @@ pub type FrameBases = BTreeMap<u16, i64>;
 pub fn frame_offset(value: &Expr, bases: &FrameBases) -> Option<i64> {
     match value {
         Expr::Reg { index, width: 64 } => bases.get(index).copied(),
-        Expr::Bin { op, lhs, rhs } => match (op, rhs.as_ref()) {
-            (BinOp::Add, Expr::Const(constant)) => {
+        Expr::Bin { op, lhs, rhs, .. } => match (op, rhs.as_ref()) {
+            (BinOp::Add, Expr::Const(constant, _)) => {
                 Some(frame_offset(lhs, bases)?.wrapping_add(*constant as i64))
             }
-            (BinOp::Sub, Expr::Const(constant)) => {
+            (BinOp::Sub, Expr::Const(constant, _)) => {
                 Some(frame_offset(lhs, bases)?.wrapping_sub(*constant as i64))
             }
             _ => None,
         },
         _ => None,
-    }
-}
-
-/// Whether the access lies wholly in the frame below where the stack pointer
-/// was on entry.
-pub fn in_frame(addr: &Expr, width: u8, bases: &FrameBases) -> bool {
-    frame_offset(addr, bases)
-        .and_then(|start| start.checked_add(i64::from(width)))
-        .is_some_and(|end| end <= 0)
-}
-
-/// Whether the value is no frame address where `bases` are the frame bases
-/// of a function [`frame_bases`] follows: it computes with no frame base but
-/// to load, and memory holds no frame address.
-pub fn outside_frame(value: &Expr, bases: &FrameBases) -> bool {
-    match value {
-        Expr::Reg { index, .. } => !bases.contains_key(index),
-        Expr::Load { .. } => true,
-        _ => super::visit::children(value)
-            .into_iter()
-            .all(|child| outside_frame(child, bases)),
     }
 }
 
@@ -486,12 +494,13 @@ impl FrameAddresses {
                     op: BinOp::And,
                     lhs,
                     rhs,
-                } if **rhs == Expr::Const(0xffff_ffff) => near(narrow(lhs, bases)? as i32 as i64),
-                Expr::Bin { op, lhs, rhs } => match (op, rhs.as_ref()) {
-                    (BinOp::Add, Expr::Const(constant)) => {
+                    ..
+                } if **rhs == Expr::number(0xffff_ffff) => near(narrow(lhs, bases)? as i32 as i64),
+                Expr::Bin { op, lhs, rhs, .. } => match (op, rhs.as_ref()) {
+                    (BinOp::Add, Expr::Const(constant, _)) => {
                         Some(narrow(lhs, bases)?.wrapping_add(*constant as i64))
                     }
-                    (BinOp::Sub, Expr::Const(constant)) => {
+                    (BinOp::Sub, Expr::Const(constant, _)) => {
                         Some(narrow(lhs, bases)?.wrapping_sub(*constant as i64))
                     }
                     _ => None,
@@ -707,15 +716,8 @@ pub fn frame_loads(expr: &Expr, bases: &FrameBases, loads: &mut Vec<(i64, u8)>) 
 }
 
 /// True when the two accesses provably touch different bytes: the same base
-/// at constant offsets whose ranges do not meet, or, given the frame bases,
-/// one in the frame and the other through an address outside it.
-pub fn disjoint(a: &Expr, a_width: u8, b: &Expr, b_width: u8, frame: Option<&FrameBases>) -> bool {
-    if let Some(bases) = frame
-        && (in_frame(a, a_width, bases) && outside_frame(b, bases)
-            || in_frame(b, b_width, bases) && outside_frame(a, bases))
-    {
-        return true;
-    }
+/// at constant offsets whose ranges do not meet.
+pub fn disjoint(a: &Expr, a_width: u8, b: &Expr, b_width: u8) -> bool {
     // Two addresses wrapped to 32 bits from one base lie a constant apart modulo 2^32.
     fn wrapped(addr: &Expr) -> Option<(&Expr, i64)> {
         match addr {
@@ -723,7 +725,9 @@ pub fn disjoint(a: &Expr, a_width: u8, b: &Expr, b_width: u8, frame: Option<&Fra
                 op: BinOp::And,
                 lhs,
                 rhs,
-            } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => Some(split_offset(lhs)),
+                ..
+            } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) => Some(split_offset(lhs)),
+            Expr::Reg { width: ..=32, .. } => Some((addr, 0)),
             _ => None,
         }
     }
@@ -750,18 +754,26 @@ pub fn disjoint(a: &Expr, a_width: u8, b: &Expr, b_width: u8, frame: Option<&Fra
 
 /// True when every load in the value provably reads other bytes than the
 /// `width` bytes at `addr`.
-pub fn loads_avoid(value: &Expr, addr: &Expr, width: u8, frame: Option<&FrameBases>) -> bool {
+pub fn loads_avoid(value: &Expr, addr: &Expr, width: u8) -> bool {
     match value {
         Expr::Load {
             addr: read,
             width: read_width,
             ..
-        } => {
-            disjoint(read, *read_width, addr, width, frame) && loads_avoid(read, addr, width, frame)
-        }
+        } => disjoint(read, *read_width, addr, width) && loads_avoid(read, addr, width),
         _ => super::visit::children(value)
             .into_iter()
-            .all(|child| loads_avoid(child, addr, width, frame)),
+            .all(|child| loads_avoid(child, addr, width)),
+    }
+}
+
+/// The address `offset` bytes past `register`, as [`split_offset`] takes it apart.
+pub fn address(register: u16, offset: i64) -> Expr {
+    let base = Expr::reg(register, 64);
+    if offset == 0 {
+        base
+    } else {
+        Expr::bin(BinOp::Add, base, Expr::number(offset as u64))
     }
 }
 
@@ -771,8 +783,9 @@ pub fn split_offset(addr: &Expr) -> (&Expr, i64) {
             op: BinOp::Add,
             lhs,
             rhs,
+            ..
         } => match rhs.as_ref() {
-            Expr::Const(offset) => (lhs, *offset as i64),
+            Expr::Const(offset, _) => (lhs, *offset as i64),
             _ => (addr, 0),
         },
         _ => (addr, 0),
@@ -903,7 +916,7 @@ fn follow<S: Clone + PartialEq>(
                     ..
                 }
                 | Stmt {
-                    kind: StmtKind::Trap,
+                    kind: StmtKind::Trap(_),
                     ..
                 }
                 | Stmt {

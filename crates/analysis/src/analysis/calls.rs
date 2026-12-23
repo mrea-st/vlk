@@ -88,7 +88,7 @@ pub(crate) fn printable_signatures(
         .collect();
     while let Some(value) = pending.pop() {
         pending.extend(vlk_ir::ir::visit::children(value));
-        let vlk_ir::ir::Expr::Const(target) = value else {
+        let vlk_ir::ir::Expr::Const(target, _) = value else {
             continue;
         };
         if *target == 0
@@ -141,9 +141,10 @@ pub(crate) fn wide_parameters(
     let wide = super::summary::parameter_kinds(program, target).wide;
     // A variadic function saves the registers of its further
     // arguments whole, whatever they hold.
-    let named = match summary.further_from {
-        0 => 32,
-        named => usize::from(named),
+    let convention = crate::lift::convention_of(program, target);
+    let named = match summary.arguments.as_ref() {
+        Some(arguments) if arguments.counted(convention) != 0 => arguments.counted(convention),
+        _ => 32,
     };
     (0..named)
         .filter(|position| wide >> position & 1 != 0)
@@ -158,7 +159,7 @@ pub(super) fn named_parameters(program: &Program, target: u64) -> Option<Vec<CTy
         return None;
     }
     let kinds = super::summary::parameter_kinds(program, target);
-    let named = usize::from(super::summary::summary(program, target).further_from);
+    let named = super::summary::counted(program, target);
     let has = |kind: u32, position: usize| position < 32 && kind >> position & 1 != 0;
     let types = (0..named).map(|position| {
         if has(kinds.pointers, position) {
@@ -195,9 +196,13 @@ pub fn virtual_signature(program: &Program, address: u64) -> Option<DeclaredSign
 
 fn scalars_as_declared(convention: vlk_types::types::Convention) -> bool {
     use vlk_types::types::Convention;
-    !matches!(
+    matches!(
         convention,
-        Convention::Lp64 | Convention::Elfv2 | Convention::N64
+        Convention::SysV
+            | Convention::Win64
+            | Convention::Aapcs64
+            | Convention::AppleArm64
+            | Convention::Aapcs32
     )
 }
 

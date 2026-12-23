@@ -1,7 +1,8 @@
 use super::*;
+use vlk_arch::arch::stack_pointer;
 use vlk_base::target::Isa;
 use vlk_eval::eval;
-use vlk_ir::ir::RegRef;
+use vlk_ir::ir::{BinOp, RegRef};
 use vlk_types::types::{CType, Convention, Param, StackParam};
 
 const OLD: u64 = 0x0706_0504_0302_0100;
@@ -27,11 +28,11 @@ fn caller_frame_parameter_spills_preserve_memory() {
                     isa,
                     vec![
                         Stmt::store(
-                            Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset)),
+                            Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset)),
                             Expr::reg(0, 64),
                             width,
                         ),
-                        Stmt::ret(Expr::Const(0)),
+                        Stmt::ret(Expr::number(0)),
                     ],
                 );
                 before.params.push(Param {
@@ -83,13 +84,13 @@ fn parameter_result_bindings_stay_when_a_successor_reads_them() {
     });
     drop_unused_parameter_outputs(&mut ir);
     assert_eq!(ir.blocks[0].stmts[0].call_outputs().len(), 1);
-    ir.blocks[1].stmts[0] = Stmt::ret(Expr::Const(0));
+    ir.blocks[1].stmts[0] = Stmt::ret(Expr::number(0));
     drop_unused_parameter_outputs(&mut ir);
     assert!(ir.blocks[0].stmts[0].call_outputs().is_empty());
 }
 
 fn address(offset: i64) -> Expr {
-    Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::Const(offset as u64))
+    Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::number(offset as u64))
 }
 
 fn load(offset: i64) -> Expr {
@@ -151,7 +152,7 @@ fn incoming_reads_before_spills_keep_the_original_value() {
                     load(slot),
                 ),
                 Stmt::store(address(slot), Expr::reg(0, 64), 8),
-                Stmt::store(Expr::Const(0x1000), load(slot), 8),
+                Stmt::store(Expr::number(0x1000), load(slot), 8),
                 Stmt::ret(Expr::reg(VARIABLE_BASE, 64)),
             ],
         );
@@ -263,7 +264,7 @@ fn unbounded_storage_does_not_become_a_spill_alias() {
 fn a_parameter_folded_across_a_call_is_kept_by_the_call() {
     let isa = Isa::Arm32;
     let sp = stack_pointer(isa);
-    let slot = Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const((-8i64) as u64));
+    let slot = Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number((-8i64) as u64));
     let mut ir = FunctionIr::single_block(
         isa,
         vec![
@@ -324,7 +325,7 @@ fn a_parameter_folded_across_a_call_is_kept_by_the_call() {
 fn a_parameter_no_call_changes_is_read_in_its_register() {
     let isa = Isa::Arm32;
     let sp = stack_pointer(isa);
-    let slot = Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const((-8i64) as u64));
+    let slot = Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number((-8i64) as u64));
     let mut ir = FunctionIr::single_block(
         isa,
         vec![
@@ -414,7 +415,7 @@ fn a_copy_of_a_parameter_read_after_a_call_reads_its_entry_variable() {
 fn a_second_fold_keeps_the_entry_variable_set_from_the_register() {
     let isa = Isa::Arm32;
     let sp = stack_pointer(isa);
-    let slot = Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const((-8i64) as u64));
+    let slot = Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number((-8i64) as u64));
     let copy = VARIABLE_BASE + 4;
     let mut ir = FunctionIr::single_block(
         isa,
@@ -477,7 +478,7 @@ fn a_second_fold_keeps_the_entry_variable_set_from_the_register() {
 fn a_wide_spill_of_a_narrow_parameter_copy_reads_its_32_bits() {
     let isa = Isa::X86_64;
     let sp = stack_pointer(isa);
-    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64));
+    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
     let copy = VARIABLE_BASE;
     let mut ir = FunctionIr::single_block(
         isa,
@@ -528,12 +529,12 @@ fn a_narrow_parameter_copy_in_wider_arithmetic_keeps_its_width() {
                     index: copy,
                     width: 64,
                 },
-                Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::Const(0xffff_ffff)),
+                Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::number(0xffff_ffff)),
             ),
             Stmt::ret(Expr::bin(
                 BinOp::Shr,
-                Expr::bin(BinOp::Add, Expr::reg(copy, 64), Expr::Const(u64::MAX)),
-                Expr::Const(32),
+                Expr::bin(BinOp::Add, Expr::reg(copy, 64), Expr::number(u64::MAX)),
+                Expr::number(32),
             )),
         ],
     );

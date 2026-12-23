@@ -3,42 +3,51 @@ use rustc_hash::FxHashSet;
 use super::Summaries;
 use vlk_ir::ir::cfg::{Cfg, Place};
 use vlk_ir::ir::frame::{Address, Frame, Rules, State, Value};
-use vlk_ir::ir::{Block, Call, Expr, Stmt, StmtKind, visit};
-use vlk_program::program::Program;
+use vlk_ir::ir::{BinOp, Block, Call, Expr, Stmt, StmtKind, visit};
+use vlk_program::program::{Program, Summary};
+use vlk_types::types::Convention;
+
+/// The address and the width of each result that a function of `summary` leaves past its
+/// stack arguments, from the stack pointer `sp` as it is `pushed` bytes above its value
+/// on entry.
+pub(crate) fn stack_result_places(
+    summary: &Summary,
+    convention: Convention,
+    sp: u16,
+    pushed: i64,
+) -> impl Iterator<Item = (Expr, u8)> {
+    // The summary counts from the first argument.
+    let first = convention.stack_arguments().map(|start| start - pushed);
+    summary
+        .stack_results
+        .into_iter()
+        .take_while(|(_, width)| *width != 0)
+        .filter_map(move |(offset, width)| {
+            let address = match (first? + i64::from(offset)) as u64 {
+                0 => Expr::reg(sp, 64),
+                offset => Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset)),
+            };
+            Some((address, width))
+        })
+}
 
 /// What a call to `target` under Go's assembly ABI leaves past its stack
 /// arguments: its results, stored from the registers the convention moves
 /// them through, so the caller's loads of them read the call's results.
-pub(crate) fn stack_results(program: &Program, summaries: Summaries<'_>, target: u64) -> Vec<Stmt> {
-    let image = program.image();
+pub(crate) fn stored_stack_results(
+    program: &Program,
+    summaries: Summaries<'_>,
+    target: u64,
+) -> Vec<Stmt> {
     let convention = crate::lift::convention_of(program, target);
     if !convention.go_assembly() {
         return Vec::new();
     }
-    let sp = vlk_arch::arch::stack_pointer(image.isa);
-    // The summary counts from the first argument; the caller's stack
-    // pointer is short of it by what the call pushes.
-    let first = convention.stack_arguments().unwrap_or(0) - convention.pushed_by_call();
-    summaries(target)
-        .stack_results
-        .iter()
-        .take_while(|(_, width)| *width != 0)
+    let sp = vlk_arch::arch::stack_pointer(program.image().isa);
+    let pushed = convention.pushed_by_call();
+    stack_result_places(&summaries(target), convention, sp, pushed)
         .zip(convention.results())
-        .map(|((offset, width), register)| {
-            Stmt::store(
-                // Addressed as the caller's own loads of it are.
-                match u64::from(*offset).wrapping_add(first as u64) {
-                    0 => Expr::reg(sp, 64),
-                    offset => Expr::bin(
-                        vlk_ir::ir::BinOp::Add,
-                        Expr::reg(sp, 64),
-                        Expr::Const(offset),
-                    ),
-                },
-                Expr::reg(*register, 64),
-                *width,
-            )
-        })
+        .map(|((addr, width), register)| Stmt::store(addr, Expr::reg(*register, 64), width))
         .collect()
 }
 
@@ -87,7 +96,7 @@ impl Field {
 }
 
 /// A caller of Go's assembly ABI reads results right after the call; each such read
-/// takes the register `stack_results` stored it from, while that still holds it.
+/// takes the register `stored_stack_results` stored it from, while that still holds it.
 pub(super) fn take_stack_results(
     blocks: &mut [Block],
     program: &Program,
@@ -107,7 +116,7 @@ pub(super) fn take_stack_results(
                         convention,
                         ..
                     }) if convention.go_assembly() => {
-                        let stored = stack_results(program, summaries, *target).len();
+                        let stored = stored_stack_results(program, summaries, *target).len();
                         (stored != 0).then_some((Place { block, position }, stored))
                     }
                     _ => None,

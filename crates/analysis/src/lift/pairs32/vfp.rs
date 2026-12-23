@@ -26,7 +26,8 @@ pub(super) fn reads(expr: &Expr) -> (u16, u16) {
             op: BinOp::Shr,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(32)) => match lhs.as_ref() {
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(32, _)) => match lhs.as_ref() {
             Expr::Reg { index, .. } => argument_double(*index).map(|number| 2u16 << (number * 2)),
             _ => None,
         },
@@ -37,7 +38,8 @@ pub(super) fn reads(expr: &Expr) -> (u16, u16) {
             op: BinOp::And,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff))
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _))
             && let Some(single) = low(lhs) =>
         {
             (single, 0)
@@ -68,9 +70,10 @@ pub(super) fn written(register: u16, value: &Expr) -> (u16, &Expr) {
             op: BinOp::And,
             lhs,
             rhs,
+            ..
         } if matches!(lhs.as_ref(), Expr::Reg { index, .. } if *index == register) => {
             match rhs.as_ref() {
-                Expr::Const(mask) => Some(*mask),
+                Expr::Const(mask, _) => Some(*mask),
                 _ => None,
             }
         }
@@ -81,6 +84,7 @@ pub(super) fn written(register: u16, value: &Expr) -> (u16, &Expr) {
             op: BinOp::Or,
             lhs,
             rhs,
+            ..
         } => match (kept(lhs), kept(rhs)) {
             (Some(mask), _) => (mask, rhs.as_ref()),
             (_, Some(mask)) => (mask, lhs.as_ref()),
@@ -88,7 +92,7 @@ pub(super) fn written(register: u16, value: &Expr) -> (u16, &Expr) {
         },
         // What remains of the register once a zero is written in part.
         _ => match kept(value) {
-            Some(mask) => (mask, &Expr::Const(0)),
+            Some(mask) => (mask, &Expr::Const(0, vlk_ir::ir::Origin::Number)),
             None => (0, value),
         },
     };
@@ -203,11 +207,11 @@ mod tests {
     }
 
     fn low(value: Expr) -> Expr {
-        Expr::bin(BinOp::And, value, Expr::constant(0xffff_ffff))
+        Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff))
     }
 
     fn high(value: Expr) -> Expr {
-        Expr::bin(BinOp::Shr, value, Expr::constant(32))
+        Expr::bin(BinOp::Shr, value, Expr::number(32))
     }
 
     #[test]
@@ -230,24 +234,24 @@ mod tests {
         let value = low(d(5));
         let even = Expr::bin(
             BinOp::Or,
-            Expr::bin(BinOp::And, d(1), Expr::constant(0xffff_ffff_0000_0000)),
+            Expr::bin(BinOp::And, d(1), Expr::number(0xffff_ffff_0000_0000)),
             value.clone(),
         );
         assert_eq!(written(D0 + 1, &even), (1 << 2, &value));
         let odd = Expr::bin(
             BinOp::Or,
-            Expr::bin(BinOp::And, d(1), Expr::constant(0xffff_ffff)),
+            Expr::bin(BinOp::And, d(1), Expr::number(0xffff_ffff)),
             value.clone(),
         );
         assert_eq!(written(D0 + 1, &odd), (1 << 3, &value));
         // A zero written to a single leaves only the kept half.
-        let zeroed = Expr::bin(BinOp::And, d(0), Expr::constant(0xffff_ffff_0000_0000));
-        assert_eq!(written(D0, &zeroed), (1, &Expr::Const(0)));
+        let zeroed = Expr::bin(BinOp::And, d(0), Expr::number(0xffff_ffff_0000_0000));
+        assert_eq!(written(D0, &zeroed), (1, &Expr::number(0)));
         // A lane of sixteen bits writes part of s1.
         let lane = Expr::bin(
             BinOp::Or,
             value.clone(),
-            Expr::bin(BinOp::And, d(2), Expr::constant(0x0000_ffff_ffff_ffff)),
+            Expr::bin(BinOp::And, d(2), Expr::number(0x0000_ffff_ffff_ffff)),
         );
         assert_eq!(written(D0 + 2, &lane), (1 << 5, &value));
         assert_eq!(written(D0 + 2, &value), (3 << 4, &value));

@@ -11,21 +11,18 @@ fn chain(compares: &[(Cond, u64, u64)]) -> FunctionIr {
     for (position, (cond, k, target)) in compares.iter().enumerate() {
         ir.blocks.push(Block {
             start: position as u64 * 4,
-            stmts: vec![Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: *cond,
-                    lhs: Expr::reg(0, 32),
-                    rhs: Expr::Const(*k),
-                    target: *target,
-                },
-            }],
+            stmts: vec![Stmt::brif(
+                *cond,
+                Expr::reg(0, 32),
+                Expr::number(*k),
+                *target,
+            )],
         });
     }
     for start in [compares.len() as u64 * 4, 0x100, 0x200] {
         ir.blocks.push(Block {
             start,
-            stmts: vec![Stmt::ret(Expr::Const(start))],
+            stmts: vec![Stmt::ret(Expr::number(start))],
         });
     }
     ir
@@ -44,8 +41,8 @@ fn dispatch(values: &[u64], width: u8, mixed: bool) -> FunctionIr {
     let body = |position: usize| Block {
         start: 0x10000 + position as u64 * 0x20,
         stmts: vec![
-            Stmt::store(Expr::Const(0x1000), Expr::Const(position as u64 + 11), 8),
-            Stmt::ret(Expr::Const(position as u64 + 11)),
+            Stmt::store(Expr::number(0x1000), Expr::number(position as u64 + 11), 8),
+            Stmt::ret(Expr::number(position as u64 + 11)),
         ],
     };
     let mut later = Vec::new();
@@ -58,15 +55,12 @@ fn dispatch(values: &[u64], width: u8, mixed: bool) -> FunctionIr {
         };
         ir.blocks.push(Block {
             start: position as u64 * 0x20,
-            stmts: vec![Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: if inverse { Cond::Ne } else { Cond::Eq },
-                    lhs: Expr::reg(0, width),
-                    rhs: Expr::Const(*value),
-                    target: if inverse { next } else { body(position).start },
-                },
-            }],
+            stmts: vec![Stmt::brif(
+                if inverse { Cond::Ne } else { Cond::Eq },
+                Expr::reg(0, width),
+                Expr::number(*value),
+                if inverse { next } else { body(position).start },
+            )],
         });
         if inverse {
             ir.blocks.push(body(position));
@@ -77,8 +71,8 @@ fn dispatch(values: &[u64], width: u8, mixed: bool) -> FunctionIr {
     ir.blocks.push(Block {
         start: 0x8000,
         stmts: vec![
-            Stmt::store(Expr::Const(0x1000), Expr::Const(99), 8),
-            Stmt::ret(Expr::Const(99)),
+            Stmt::store(Expr::number(0x1000), Expr::number(99), 8),
+            Stmt::ret(Expr::number(99)),
         ],
     });
     ir.blocks.extend(later);
@@ -86,8 +80,7 @@ fn dispatch(values: &[u64], width: u8, mixed: bool) -> FunctionIr {
 }
 
 fn equality_only(ir: &FunctionIr) -> Option<super::ChainSwitch> {
-    let positions = vlk_ir::ir::cfg::index(&ir.blocks);
-    equality_chain(ir, 0, &positions, &vlk_ir::ir::cfg::predecessor_counts(ir))
+    equality_chain(ir, 0, &vlk_ir::ir::cfg::Cfg::of(ir))
 }
 
 fn compare_dispatch(ir: &FunctionIr, values: &[u64], width: u8, inputs: &[u64]) {
@@ -198,7 +191,7 @@ fn sparse_equality_dispatch_keeps_gaps_and_narrow_input_bits() {
             *lhs = Expr::bin(
                 vlk_ir::ir::BinOp::And,
                 Expr::reg(0, 64),
-                Expr::Const(0xffff_ffff),
+                Expr::number(0xffff_ffff),
             );
         }
     }
@@ -234,7 +227,7 @@ fn sparse_dispatch_preserves_all_head_effects() {
     let mut ir = dispatch(&values, 64, false);
     ir.blocks[0]
         .stmts
-        .insert(0, Stmt::store(Expr::Const(0x1010), Expr::Const(123), 8));
+        .insert(0, Stmt::store(Expr::number(0x1010), Expr::number(123), 8));
     ir.blocks[0].stmts.insert(
         0,
         Stmt {
@@ -345,13 +338,13 @@ fn sparse_dispatch_has_a_test_count_bound_instead_of_a_value_span_bound() {
 fn sparse_dispatch_does_not_remove_effectful_or_shared_continuations() {
     let original = dispatch(&[1, 1000, 10000], 64, false);
     for effect in [
-        Stmt::store(Expr::Const(0x1000), Expr::Const(12), 8),
+        Stmt::store(Expr::number(0x1000), Expr::number(12), 8),
         Stmt::assign(
             vlk_ir::ir::RegRef {
                 index: 0,
                 width: 64,
             },
-            Expr::Const(1000),
+            Expr::number(1000),
         ),
         Stmt {
             at: None,
@@ -409,33 +402,38 @@ fn sparse_dispatch_rejects_cycles_duplicate_cases_and_missing_targets() {
 #[test]
 fn sparse_dispatch_requires_one_pure_integer_register() {
     let original = dispatch(&[1, 1000, 10000], 32, false);
-    for lhs in [
-        Expr::reg(1, 32),
-        Expr::reg(0, 64),
-        Expr::Load {
-            addr: Box::new(Expr::reg(0, 64)),
-            width: 4,
-            signed: false,
-        },
+    for (at, lhs) in [
+        (32, Expr::reg(1, 32)),
+        (64, Expr::reg(0, 64)),
+        (
+            32,
+            Expr::Load {
+                addr: Box::new(Expr::reg(0, 64)),
+                width: 4,
+                signed: false,
+            },
+        ),
     ] {
         let mut ir = original.clone();
         for block in &mut ir.blocks {
             if let Some(Stmt {
-                kind: StmtKind::Brif { lhs: value, .. },
+                kind: StmtKind::Brif {
+                    width, lhs: value, ..
+                },
                 ..
             }) = block.stmts.last_mut()
             {
-                *value = lhs.clone();
+                (*width, *value) = (at, lhs.clone());
             }
         }
         if matches!(
             lhs,
             Expr::Reg { index: 1, .. } | Expr::Reg { width: 64, .. }
         ) {
-            let StmtKind::Brif { lhs, .. } = &mut ir.blocks[0].stmts[0].kind else {
+            let StmtKind::Brif { width, lhs, .. } = &mut ir.blocks[0].stmts[0].kind else {
                 unreachable!()
             };
-            *lhs = Expr::reg(0, 32);
+            (*width, *lhs) = (32, Expr::reg(0, 32));
         }
         assert!(equality_only(&ir).is_none());
     }
@@ -451,35 +449,28 @@ fn sparse_dispatch_requires_one_pure_integer_register() {
 #[test]
 fn dispatch_recovery_keeps_the_implicit_entry_before_effectful_reentry() {
     for terminate_default in [false, true] {
-        let test = |cond, value, target| Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond,
-                lhs: Expr::reg(0, 64),
-                rhs: Expr::Const(value),
-                target,
-            },
-        };
+        let test =
+            |cond, value, target| Stmt::brif(cond, Expr::reg(0, 64), Expr::number(value), target);
         let finish = |start, value| Block {
             start,
             stmts: vec![
-                Stmt::store(Expr::Const(0x1010), Expr::Const(value), 8),
-                Stmt::ret(Expr::Const(value)),
+                Stmt::store(Expr::number(0x1010), Expr::number(value), 8),
+                Stmt::ret(Expr::number(value)),
             ],
         };
         let mut effect = vec![Stmt {
             at: None,
             kind: StmtKind::Store {
-                addr: Expr::Const(0x1000),
+                addr: Expr::number(0x1000),
                 width: 8,
                 value: Expr::bin(
                     vlk_ir::ir::BinOp::Add,
                     Expr::Load {
-                        addr: Box::new(Expr::Const(0x1000)),
+                        addr: Box::new(Expr::number(0x1000)),
                         width: 8,
                         signed: false,
                     },
-                    Expr::Const(1),
+                    Expr::number(1),
                 ),
             },
         }];
@@ -489,7 +480,7 @@ fn dispatch_recovery_keeps_the_implicit_entry_before_effectful_reentry() {
                     index: 0,
                     width: 64,
                 },
-                Expr::Const(10000),
+                Expr::number(10000),
             ));
         }
         effect.push(Stmt::branch(0x30));
@@ -515,7 +506,7 @@ fn dispatch_recovery_keeps_the_implicit_entry_before_effectful_reentry() {
             finish(0x50, 11),
             finish(0x60, 12),
         ];
-        assert_eq!(vlk_ir::ir::cfg::predecessor_counts(&ir).get(&0), Some(&1));
+        assert_eq!(vlk_ir::ir::cfg::Cfg::of(&ir).entries(0), 1);
         let chains = recover_chains(&ir);
         assert_eq!(chains.len(), 1);
         assert_eq!(chains[0].blocks, [0, 0x10]);
@@ -575,6 +566,7 @@ fn dispatch_recovery_keeps_the_implicit_entry_before_effectful_reentry() {
 #[test]
 fn dispatch_candidates_cannot_overlap_or_remove_the_entry() {
     let accepted = super::ChainSwitch {
+        width: 64,
         block_start: 0x20,
         index: Expr::reg(0, 64),
         cases: vec![(1, 0x100), (1000, 0x200)],

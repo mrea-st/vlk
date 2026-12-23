@@ -86,7 +86,7 @@ fn place(addr: &Expr, width: u8, precision: Option<Precision>, ctx: &Ctx<'_>) ->
     {
         // An object a header declares as a pointer takes one.
         let pointer = match addr {
-            Expr::Const(address) => ctx
+            Expr::Const(address, _) => ctx
                 .globals
                 .header_object(*address, width)
                 .filter(|(_, ty)| ty.is_pointer())

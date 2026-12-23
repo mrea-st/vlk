@@ -19,15 +19,7 @@ fn branch_local_initializers_preserve_loads_and_stores() {
             },
         ],
         CType::U64,
-        vec![Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: Cond::Eq,
-                lhs: Expr::reg(6, 64),
-                rhs: Expr::Const(0),
-                target: 20,
-            },
-        }],
+        vec![Stmt::brif(Cond::Eq, Expr::reg(6, 64), Expr::number(0), 20)],
     );
     for (start, register, increment) in [(10, VARIABLE_BASE, 1), (20, VARIABLE_BASE + 1, 2)] {
         ir.blocks.push(Block {
@@ -46,7 +38,7 @@ fn branch_local_initializers_preserve_loads_and_stores() {
                 ),
                 Stmt::store(
                     pointer.clone(),
-                    Expr::bin(BinOp::Add, Expr::reg(register, 64), Expr::Const(increment)),
+                    Expr::bin(BinOp::Add, Expr::reg(register, 64), Expr::number(increment)),
                     4,
                 ),
                 Stmt::ret(Expr::reg(register, 64)),
@@ -81,15 +73,7 @@ fn initializers_after_guards_preserve_control_and_memory_order() {
     ir.blocks = vec![
         Block {
             start: 0,
-            stmts: vec![Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: Cond::Eq,
-                    lhs: Expr::reg(7, 64),
-                    rhs: Expr::Const(0),
-                    target: 20,
-                },
-            }],
+            stmts: vec![Stmt::brif(Cond::Eq, Expr::reg(7, 64), Expr::number(0), 20)],
         },
         Block {
             start: 10,
@@ -110,7 +94,7 @@ fn initializers_after_guards_preserve_control_and_memory_order() {
                     kind: StmtKind::Store {
                         addr: Expr::reg(7, 64),
                         width: 4,
-                        value: Expr::Const(7),
+                        value: Expr::number(7),
                     },
                 },
                 Stmt::ret(Expr::reg(VARIABLE_BASE, 64)),
@@ -118,7 +102,7 @@ fn initializers_after_guards_preserve_control_and_memory_order() {
         },
         Block {
             start: 20,
-            stmts: vec![Stmt::ret(Expr::Const(99))],
+            stmts: vec![Stmt::ret(Expr::number(99))],
         },
     ];
     let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
@@ -152,14 +136,14 @@ fn initial_assignments_declare_locals_in_execution_order() {
                     index: VARIABLE_BASE,
                     width: 64,
                 },
-                Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(1)),
+                Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(1)),
             ),
             Stmt::assign(
                 RegRef {
                     index: VARIABLE_BASE + 1,
                     width: 64,
                 },
-                Expr::bin(BinOp::Mul, first.clone(), Expr::Const(2)),
+                Expr::bin(BinOp::Mul, first.clone(), Expr::number(2)),
             ),
             Stmt::ret(Expr::bin(
                 BinOp::Xor,
@@ -214,7 +198,7 @@ fn local_initializers_keep_loads_on_each_side_of_a_store() {
             ),
             Stmt::store(
                 Expr::reg(7, 64),
-                Expr::bin(BinOp::Add, first.clone(), Expr::Const(1)),
+                Expr::bin(BinOp::Add, first.clone(), Expr::number(1)),
                 4,
             ),
             Stmt::assign(
@@ -264,7 +248,7 @@ fn a_reused_parameter_keeps_its_debug_name_on_the_incoming_value() {
                     index: 6,
                     width: 64,
                 },
-                Expr::Const(7),
+                Expr::number(7),
             ),
             Stmt::ret(Expr::reg(6, 64)),
         ],

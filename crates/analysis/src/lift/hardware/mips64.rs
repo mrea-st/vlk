@@ -1,95 +1,4 @@
-use rustc_hash::FxHashSet;
-use std::fmt::Write as _;
-use std::fs;
-use std::path::Path;
-use std::process::Command;
-
-use vlk_eval::eval;
-use vlk_ir::ir::FunctionIr;
-
-const SYSTEM: &str = "alpine:3.20";
-
-fn compiler_available() -> bool {
-    let probe = Command::new("clang")
-        .args(["--target=mips64el-linux-gnuabi64", "--print-supported-cpus"])
-        .output();
-    match probe {
-        Ok(output) if output.status.success() => true,
-        other => {
-            vlk_base::skip_test(format!(
-                "the MIPS64 hardware check: no MIPS64 compiler: {other:?}"
-            ));
-            false
-        }
-    }
-}
-
-fn compile(assembly: &Path, executable: &Path, big: bool) {
-    let build = Command::new("clang")
-        .args([
-            if big {
-                "--target=mips64-linux-gnuabi64"
-            } else {
-                "--target=mips64el-linux-gnuabi64"
-            },
-            "-march=mips64r2",
-            "-mabi=64",
-            "-mhard-float",
-            "-fno-pic",
-            "-mno-abicalls",
-            "-fuse-ld=lld",
-            "-nostdlib",
-            "-static",
-            "-Wl,-e,__start",
-        ])
-        .arg(assembly)
-        .arg("-o")
-        .arg(executable)
-        .output()
-        .unwrap();
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
-}
-
-/// Runs the program under a user-mode emulator installed in a container;
-/// None when the container or the emulator cannot be had.
-fn run(directory: &Path, executable: &str, big: bool) -> Option<Vec<u8>> {
-    let emulator = if big { "qemu-mips64" } else { "qemu-mips64el" };
-    if let Ok(output) = Command::new(emulator)
-        .arg(directory.join(executable))
-        .output()
-    {
-        assert!(
-            output.status.success(),
-            "{emulator}: {:?}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
-        );
-        return Some(output.stdout);
-    }
-    let output = Command::new("docker")
-        .args(["run", "--rm", "-v"])
-        .arg(format!("{}:/check:ro", directory.display()))
-        .args([
-            SYSTEM,
-            "sh",
-            "-c",
-            &format!(
-                "apk add -q --no-progress {emulator} >/dev/null 2>&1 && {emulator} /check/{executable}"
-            ),
-        ])
-        .output();
-    match output {
-        Ok(output) if output.status.success() => Some(output.stdout),
-        other => {
-            vlk_base::skip_test(format!("the MIPS64 hardware check: no emulator: {other:?}"));
-            None
-        }
-    }
-}
+use super::pairs::{Defined, Family, Target, check};
 
 /// The cases: the code of each takes a0 and a1 and leaves its result in
 /// v0. Delay slots are written out.
@@ -362,154 +271,58 @@ pub(super) const EDGES: [u64; 40] = [
     0x0000_0000_0000_0001,
 ];
 
+const LITTLE: Target = Target {
+    name: "mips64",
+    family: Family::Mips,
+    triple: "--target=mips64el-linux-gnuabi64",
+    flags: &[
+        "-march=mips64r2",
+        "-mabi=64",
+        "-mhard-float",
+        "-fno-pic",
+        "-mno-abicalls",
+    ],
+    emulator: "qemu-mips64el",
+    processor: None,
+    word: 8,
+    big_endian: false,
+};
+
+fn matches(target: &Target) {
+    let cases = cases();
+    check(target, &cases, &EDGES, |index, left, right| {
+        let code = &cases[index];
+        // The processor leaves the result of dividing the lowest number by minus one
+        // undefined.
+        let overflows = if code.starts_with("ddiv $") {
+            left == 1 << 63 && right == u64::MAX
+        } else {
+            code.starts_with("div $") && left as u32 == 0x8000_0000 && right as u32 == u32::MAX
+        };
+        // A word operation's operands must be words sign-extended: the processor leaves
+        // the result undefined for others.
+        let word = |value: u64| value as i32 as i64 as u64 == value;
+        let of_words = code.lines().any(|line| {
+            line.split(' ')
+                .next()
+                .is_some_and(|name| WORD_OPERANDS.contains(&name))
+        });
+        (!overflows && (!of_words || word(left) && word(right))).then_some(Defined::Bits(u64::MAX))
+    });
+}
+
 #[test]
 fn instructions_match_mips64_linux() {
-    if !compiler_available() {
-        return;
-    }
-    matches_mips64_linux(false);
+    matches(&LITTLE);
 }
 
 #[test]
 fn instructions_match_big_endian_mips64_linux() {
-    if !compiler_available() {
-        return;
-    }
-    matches_mips64_linux(true);
-}
-
-fn matches_mips64_linux(big: bool) {
-    let scratch = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).join(if big {
-        "target/mips64-hardware-big"
-    } else {
-        "target/mips64-hardware"
+    matches(&Target {
+        name: "mips64-big",
+        triple: "--target=mips64-linux-gnuabi64",
+        emulator: "qemu-mips64",
+        big_endian: true,
+        ..LITTLE
     });
-    fs::create_dir_all(&scratch).unwrap();
-    let cases = cases();
-    let size = cases.len() * EDGES.len() * EDGES.len() * 8;
-    let mut source = format!(
-        ".set noreorder\n.set noat\n.text\n.globl __start\n.ent __start\n__start:\ndla $s0, cases\ndla $s1, results\nli $s2, {}\n",
-        cases.len()
-    );
-    writeln!(
-        source,
-        "each_case:\nld $s3, 0($s0)\ndla $s4, edges\nli $s5, {count}\neach_left:\ndla $s6, edges\nli $s7, {count}\neach_right:\nld $a0, 0($s4)\nld $a1, 0($s6)\njalr $s3\nnop\nsd $v0, 0($s1)\ndaddiu $s1, $s1, 8\ndaddiu $s6, $s6, 8\naddiu $s7, $s7, -1\nbnez $s7, each_right\nnop\ndaddiu $s4, $s4, 8\naddiu $s5, $s5, -1\nbnez $s5, each_left\nnop\ndaddiu $s0, $s0, 8\naddiu $s2, $s2, -1\nbnez $s2, each_case\nnop\ndla $s1, results\nli $s2, {size}\nwrite_more:\nli $v0, 5001\nli $a0, 1\nmove $a1, $s1\nmove $a2, $s2\nsyscall\nbnez $a3, done\nnop\nblez $v0, done\nnop\ndaddu $s1, $s1, $v0\ndsubu $s2, $s2, $v0\nbnez $s2, write_more\nnop\ndone:\nli $v0, 5058\nli $a0, 0\nsyscall\n.end __start",
-        count = EDGES.len()
-    )
-    .unwrap();
-    for (index, code) in cases.iter().enumerate() {
-        writeln!(
-            source,
-            ".balign 4\n.type case_{index}, %function\ncase_{index}:\n{code}\njr $ra\nnop\n.size case_{index}, .-case_{index}"
-        )
-        .unwrap();
-    }
-    source.push_str(".section .rodata\n.balign 8\ncases:\n");
-    for index in 0..cases.len() {
-        writeln!(source, ".dword case_{index}").unwrap();
-    }
-    source.push_str("edges:\n");
-    for edge in EDGES {
-        writeln!(source, ".dword {edge:#x}").unwrap();
-    }
-    writeln!(source, ".bss\n.balign 8\nresults: .space {size}").unwrap();
-    let assembly = scratch.join("cases.s");
-    let executable = scratch.join("cases.elf");
-    fs::write(&assembly, source).unwrap();
-    compile(&assembly, &executable, big);
-    let Some(output) = run(&scratch, "cases.elf", big) else {
-        return;
-    };
-    assert_eq!(output.len(), size);
-    let program = vlk_program::program::Program::new(crate::lift::load(&executable).unwrap());
-    let (results, remainder) = output.as_chunks::<8>();
-    assert!(remainder.is_empty());
-    let mut results = results.iter();
-    let mut compared = 0;
-    let mut undefined = 0;
-    let mut differences = Vec::new();
-    for (index, code) in cases.iter().enumerate() {
-        let name = format!("case_{index}");
-        let function = program
-            .image()
-            .functions
-            .values()
-            .find(|function| function.name.as_deref() == Some(&name))
-            .unwrap();
-        let mut ir = FunctionIr::single_block(program.image().isa, Vec::new());
-        ir.big_endian = big;
-        ir.blocks = match super::lift(
-            &program,
-            function.addr,
-            function.size.unwrap(),
-            &FxHashSet::default(),
-        ) {
-            Ok(blocks) => blocks,
-            Err(error) => panic!("{code}: not lifted: {error}"),
-        };
-        assert_eq!(super::unsupported(&ir), None, "{code}: {}", ir.render());
-        let mut reported = false;
-        for left in EDGES {
-            for right in EDGES {
-                let expected = if big {
-                    u64::from_be_bytes(*results.next().unwrap())
-                } else {
-                    u64::from_le_bytes(*results.next().unwrap())
-                };
-                // The processor leaves the result of dividing the lowest
-                // number by minus one undefined.
-                let lowest = if code.starts_with("ddiv $") {
-                    left == 1 << 63
-                } else {
-                    left as u32 == 0x8000_0000
-                };
-                if (code.starts_with("div $") || code.starts_with("ddiv $"))
-                    && lowest
-                    && right as u32 == u32::MAX
-                {
-                    undefined += 1;
-                    continue;
-                }
-                // A word operation's operands must be words sign-extended:
-                // the processor leaves the result undefined for others.
-                let word = |value: u64| value as i32 as i64 as u64 == value;
-                if code.lines().any(|line| {
-                    WORD_OPERANDS
-                        .iter()
-                        .any(|name| line.split(' ').next() == Some(name))
-                }) && !(word(left) && word(right))
-                {
-                    undefined += 1;
-                    continue;
-                }
-                let registers = [
-                    (2, left),
-                    (3, right),
-                    (vlk_arch::arch::mips64::SP, 0x7fff_0000),
-                ];
-                match eval::run(&ir, &super::setup(&registers)) {
-                    eval::Outcome::Return { value, .. } if value == expected => compared += 1,
-                    eval::Outcome::Unknown("division by zero") => undefined += 1,
-                    outcome => {
-                        if !reported {
-                            reported = true;
-                            differences.push(format!(
-                                "{code}\n  ({left:#x}, {right:#x}): processor {expected:#x}, IR {outcome:x?}\n{}",
-                                ir.render()
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    assert!(
-        differences.is_empty(),
-        "{} cases differ\n\n{}",
-        differences.len(),
-        differences.join("\n\n")
-    );
-    eprintln!(
-        "{compared} MIPS64 Linux results agree; {undefined} are divisions or operands the processor or the IR leaves undefined"
-    );
 }
