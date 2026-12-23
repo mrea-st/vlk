@@ -50,12 +50,12 @@ fn called_and_file_entries_preserve_the_enclosing_code() {
         assert!(binary.image().functions.contains_key(&called));
         assert!(!binary.image().functions.contains_key(&address("uncalled")));
         assert!(binary.image().functions[&enclosing].size.unwrap() > called - enclosing);
-        let printed = binary.decompile(called, None, None).unwrap();
+        let printed = binary.decompile(called, None).unwrap();
         assert!(printed.contains("7"), "{printed}");
-        let outer = binary.decompile(enclosing, None, None).unwrap();
+        let outer = binary.decompile(enclosing, None).unwrap();
         let outer_addend = if shared { 7 } else { 11 };
         assert!(outer.contains(&outer_addend.to_string()), "{outer}");
-        let caller_code = binary.decompile(caller, None, None).unwrap();
+        let caller_code = binary.decompile(caller, None).unwrap();
         if entry == "caller" {
             assert!(
                 caller_code.contains(&format!("sub_{called:x}(")),
@@ -147,7 +147,7 @@ fn runtime_startup_proves_an_interior_entry() {
         assert_eq!(binary.image().functions.contains_key(&target), !clobber);
         if !clobber {
             assert_eq!(binary.find("main").unwrap().addr, target);
-            let code = binary.decompile(target, None, None).unwrap();
+            let code = binary.decompile(target, None).unwrap();
             assert!(code.contains("7"), "{code}");
             let source = format!(
                 "#include <stdint.h>\n#define main recovered_main\n{code}\n#undef main\nint main(void) {{ uint32_t edges[] = {{0, 1, 0x7fffffff, 0xffffffff}}; for (unsigned i = 0; i < 4; i++) if ((uint32_t)recovered_main((int)edges[i], 0) != edges[i] + 7u) return 1; return 0; }}\n"
@@ -155,7 +155,7 @@ fn runtime_startup_proves_an_interior_entry() {
             common::compiler::run_c("startup-printed", &source);
             if !direct {
                 let startup = binary.find("startup").unwrap().addr;
-                let printed = binary.decompile(startup, None, None).unwrap();
+                let printed = binary.decompile(startup, None).unwrap();
                 assert!(
                     printed.contains("int main(int, char **, char **);"),
                     "{printed}"
@@ -168,7 +168,7 @@ fn runtime_startup_proves_an_interior_entry() {
             assert!(binary.image().stripped);
             assert_eq!(binary.find("main").unwrap().addr, target);
             if !absolute && !direct {
-                let printed = binary.decompile(target, None, None).unwrap();
+                let printed = binary.decompile(target, None).unwrap();
                 assert!(printed.contains("main("), "{printed}");
                 let source = format!(
                     "#include <stdint.h>\n#define main recovered_main\n{printed}\n#undef main\nint main(void) {{ int values[] = {{0, 1, -1, 2147483647}}; for (unsigned i = 0; i < 4; i++) if ((uint32_t)recovered_main(values[i], 0) != (uint32_t)values[i] + 7u) return 1; return 0; }}\n"
@@ -237,6 +237,67 @@ fn aarch64_runtime_startup_names_main() {
     );
     let report = emulation::run(&got_binary, "main", &Options::default(), None).unwrap();
     assert_eq!(report.return_value, "0x7");
+}
+
+#[test]
+fn runtime_startup_names_main_on_every_architecture() {
+    for (target, passes, body) in [
+        (
+            "riscv64-unknown-linux-gnu",
+            " la a0, called\n call __libc_start_main\n ebreak\n",
+            " li a0, 7\n ret\n",
+        ),
+        (
+            "armv7-unknown-linux-gnueabihf",
+            " ldr r0, =called\n bl __libc_start_main\n udf #0\n .ltorg\n",
+            " mov r0, #7\n bx lr\n",
+        ),
+        (
+            "mipsel-unknown-linux-gnu",
+            " lui $a0, %hi(called)\n addiu $a0, $a0, %lo(called)\n jal __libc_start_main\n break\n",
+            " li $v0, 7\n jr $ra\n",
+        ),
+        // The runtime takes the address of a structure, whose second word is `main`.
+        (
+            "powerpc-unknown-linux-gnu",
+            " lis 8, addresses@ha\n addi 8, 8, addresses@l\n b __libc_start_main\naddresses:\n .long 0, called, 0, 0\n",
+            " li 3, 7\n blr\n",
+        ),
+        (
+            "powerpc64le-unknown-linux-gnu",
+            " addis 2, 12, .TOC.-_start@ha\n addi 2, 2, .TOC.-_start@l\n addis 8, 2, addresses@toc@ha\n addi 8, 8, addresses@toc@l\n bl __libc_start_main\n nop\n .align 3\naddresses:\n .quad 0, called, 0, 0\n",
+            " li 3, 7\n blr\n",
+        ),
+    ] {
+        let assembly = |name: &str, body: &str| {
+            format!(
+                ".text\n.globl {name}\n.type {name},%function\n{name}:\n{body}.size {name}, .-{name}\n"
+            )
+        };
+        let runtime = common::compiler::assembled_file(
+            "every-startup-runtime",
+            target,
+            &assembly("__libc_start_main", body),
+        );
+        let library = common::compiler::link("every-startup-library", &["-shared"], &[&runtime]);
+        let object = common::compiler::assembled_file(
+            "every-startup",
+            target,
+            &format!("{}{}", assembly("_start", passes), assembly("called", body)),
+        );
+        let path = common::compiler::link(
+            "every-startup-linked",
+            &["-s", "-e", "_start"],
+            &[&object, &library],
+        );
+        let binary = Binary::open(&path).unwrap();
+        let main = binary
+            .find("main")
+            .unwrap_or_else(|error| panic!("{target}: {error}"));
+        assert_ne!(Some(main.addr), binary.image().entry, "{target}");
+        let report = emulation::run(&binary, "main", &Options::default(), None).unwrap();
+        assert_eq!(report.return_value, "0x7", "{target}");
+    }
 }
 
 #[test]

@@ -1,6 +1,9 @@
+use rustc_hash::FxHashSet;
+
 use crate::lift::pairs32::{self, Location, Placed, Word};
 use vlk_arch::arch::arm32::D0;
-use vlk_ir::ir::{BinOp, Expr, FunctionIr};
+use vlk_ir::ir::frame::{Address, Frame, State, Value};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 use vlk_loader::loader::dwarf::FunctionTypes;
 use vlk_types::types::{Param, StackParam};
 
@@ -299,10 +302,7 @@ fn place(
                         Expr::constant(0xffff_ffff),
                     ),
                 ));
-                high_words.push((
-                    offset,
-                    Expr::bin(BinOp::Shr, Expr::reg(parameter, 64), Expr::constant(32)),
-                ));
+                high_words.push((offset, parameter));
             }
             Location::Float(first) if wide => registers.push(Param {
                 index: D0 + u16::from(first / 2),
@@ -320,39 +320,19 @@ fn place(
             }),
         }
     }
-    // The word of the stack holding a split value's high half reads as it.
-    if !high_words.is_empty() {
-        let sp = vlk_arch::arch::stack_pointer(ir.isa);
-        let Some(frames) = vlk_ir::ir::memory::stack_offsets(&ir.blocks, sp, &ir.landing_pads)
-        else {
-            return;
-        };
-        for (block, frames) in ir.blocks.iter_mut().zip(frames) {
-            for (stmt, frame) in block.stmts.iter_mut().zip(frames) {
-                let Some(frame) = frame else { continue };
-                for operand in stmt.operands_mut() {
-                    replace_high_words(operand, frame, sp, &high_words);
-                }
-            }
-        }
+    for (offset, parameter) in high_words {
+        place_high_word(ir, offset, parameter);
     }
-    if let Some(entry) = ir.blocks.first_mut() {
-        let mut setup = Vec::new();
-        for (index, value) in reads {
-            ir.value_types.insert(index, vlk_types::types::CType::U32);
-            setup.push(vlk_ir::ir::Stmt::assign(
-                vlk_ir::ir::RegRef { index, width: 64 },
-                value,
-            ));
-        }
-        for (index, value) in floats {
-            setup.push(vlk_ir::ir::Stmt::assign(
-                vlk_ir::ir::RegRef { index, width: 64 },
-                value,
-            ));
-        }
-        setup.append(&mut entry.stmts);
-        entry.stmts = setup;
+    let setup: Vec<_> = reads
+        .into_iter()
+        .inspect(|(index, _)| {
+            ir.value_types.insert(*index, vlk_types::types::CType::U32);
+        })
+        .chain(floats)
+        .map(|(index, value)| Stmt::assign(RegRef { index, width: 64 }, value))
+        .collect();
+    if !setup.is_empty() {
+        ir.entry_statements().splice(0..0, setup);
     }
     ir.params = registers;
     ir.stack_params = stack;
@@ -429,16 +409,121 @@ fn narrow_parameter_loads(ir: &mut FunctionIr) {
     }
 }
 
-fn replace_high_words(expr: &mut Expr, frame: i64, sp: u16, words: &[(i64, Expr)]) {
+/// Makes the word at `offset` of the stack on entry the high half of
+/// `parameter`: a variable of its own, or where something else than whole loads
+/// and stores of it may reach the word, what the entry stores there.
+fn place_high_word(ir: &mut FunctionIr, offset: i64, parameter: u16) {
+    let high = Expr::bin(BinOp::Shr, Expr::reg(parameter, 64), Expr::constant(32));
+    let frame = Frame::of(ir);
+    let variable = ir.unused_variable();
+    let (Some(variable), Some(stored)) = (variable, whole_accesses(ir, &frame, offset)) else {
+        let sp = vlk_arch::arch::stack_pointer(ir.isa);
+        let place = Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::constant(offset as u64));
+        ir.entry_statements().insert(0, Stmt::store(place, high, 4));
+        return;
+    };
+    let word = if stored {
+        Expr::reg(variable, 32)
+    } else {
+        high.clone()
+    };
+    let assign = |value| {
+        let dest = RegRef {
+            index: variable,
+            width: 64,
+        };
+        Stmt::assign(dest, value)
+    };
+    frame.edit(&mut ir.blocks, |state, stmt| {
+        for operand in stmt.operands_mut() {
+            replace_word(operand, state, offset, &word);
+        }
+        if let StmtKind::Store { addr, value, .. } = &stmt.kind
+            && state.stack(addr) == Some(offset)
+        {
+            let value = Expr::bin(BinOp::And, value.clone(), Expr::constant(0xffff_ffff));
+            *stmt = assign(value).with_origin(stmt.origin());
+        }
+    });
+    if stored {
+        ir.value_types
+            .insert(variable, vlk_types::types::CType::U32);
+        ir.entry_statements().insert(0, assign(high));
+    }
+}
+
+/// Whether the function stores to the word at `offset` of the stack on entry,
+/// none where it reaches the word otherwise than by loads and stores of the
+/// whole word: by a part of it, or through an address in the caller's frame it
+/// hands on or moves by an amount not known.
+fn whole_accesses(ir: &FunctionIr, frame: &Frame, offset: i64) -> Option<bool> {
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let callers = |value: Value| value.stack().is_some_and(|at| at >= 0);
+    let mut based = FxHashSet::default();
+    frame.visit(&ir.blocks, |state, _, stmt| {
+        if let StmtKind::Assign { dest, value, .. } = &stmt.kind
+            && callers(state.value(value))
+        {
+            based.insert(dest.index);
+        }
+    });
+    let (mut whole, mut stored) = (true, false);
+    frame.visit(&ir.blocks, |state, _, stmt| {
+        let mut accesses = vlk_ir::ir::visit::statement_loads(stmt);
+        match &stmt.kind {
+            StmtKind::Store {
+                addr, value, width, ..
+            } => {
+                accesses.push((addr, *width));
+                stored |= state.stack(addr) == Some(offset);
+                whole &= !callers(state.value(value));
+            }
+            StmtKind::Call(_) => {
+                whole &= !stmt
+                    .operands()
+                    .into_iter()
+                    .any(|operand| callers(state.value(operand)))
+                    && !stmt
+                        .unnamed_call_reads()
+                        .into_iter()
+                        .any(|register| register != sp && callers(state.register(register)));
+            }
+            _ => {}
+        }
+        whole &= accesses.into_iter().all(|(addr, bytes)| {
+            let address = state.value(addr);
+            match address.in_frame() {
+                Some(at) => {
+                    at == Address::stack(offset) && bytes == 4
+                        || at.apart(bytes, Address::stack(offset), 4)
+                }
+                None if address.may_point() => !any_part(addr, &|part| {
+                    callers(state.value(part))
+                        || matches!(part, Expr::Reg { index, .. } if based.contains(index))
+                }),
+                None => true,
+            }
+        });
+    });
+    whole.then_some(stored)
+}
+
+fn any_part(expr: &Expr, holds: &impl Fn(&Expr) -> bool) -> bool {
+    holds(expr)
+        || vlk_ir::ir::visit::children(expr)
+            .into_iter()
+            .any(|part| any_part(part, holds))
+}
+
+fn replace_word(expr: &mut Expr, state: &State, offset: i64, word: &Expr) {
     if let Expr::Load { addr, width: 4, .. } = expr
-        && let Some(offset) = crate::passes::frame_slots::frame_slot(addr, frame, sp)
-        && let Some((_, value)) = words.iter().find(|(at, _)| *at == offset)
+        && state.stack(addr) == Some(offset)
     {
-        *expr = value.clone();
+        *expr = word.clone();
         return;
     }
     for child in vlk_ir::ir::visit::children_mut(expr) {
-        replace_high_words(child, frame, sp, words);
+        replace_word(child, state, offset, word);
     }
 }
 
@@ -446,9 +531,128 @@ fn replace_high_words(expr: &mut Expr, frame: i64, sp: u16, words: &[(i64, Expr)
 mod tests {
     use super::*;
     use vlk_base::target::Isa;
-    use vlk_ir::ir::Stmt;
     use vlk_smt::smt::Proofs;
     use vlk_types::types::CType;
+
+    #[test]
+    fn a_loop_from_the_entry_splits_its_wide_parameter_once() {
+        let convention = vlk_types::types::Convention::O32;
+        let [low, high] = [0, 1].map(|at| convention.arguments()[at]);
+        let assign = |index, value| Stmt::assign(RegRef { index, width: 64 }, value);
+        let tripled = Expr::bin(BinOp::Mul, Expr::reg(low, 64), Expr::constant(3));
+        let mut ir = FunctionIr::single_block(
+            Isa::Mips32,
+            vec![
+                assign(low, tripled),
+                Stmt {
+                    at: None,
+                    kind: StmtKind::Brif {
+                        cond: vlk_ir::ir::Cond::Ne,
+                        lhs: Expr::bin(BinOp::And, Expr::reg(low, 64), Expr::constant(8)),
+                        rhs: Expr::constant(0),
+                        target: 0,
+                    },
+                },
+            ],
+        );
+        ir.blocks.push(vlk_ir::ir::Block {
+            start: 8,
+            stmts: vec![Stmt::ret(Expr::bin(
+                BinOp::Add,
+                Expr::reg(low, 64),
+                Expr::reg(high, 64),
+            ))],
+        });
+        ir.convention = convention;
+        place_inferred_parameters(vec![CType::U64], &mut ir);
+        let setup = vlk_eval::eval::Setup {
+            registers: &[(pairs32::PARAMETER_BASE + low, 100 << 32 | 3)],
+            ..Default::default()
+        };
+        // 3, 9 with the bit set, 27 with it set, 81 without.
+        let outcome = vlk_eval::eval::run(&ir, &setup);
+        assert!(
+            matches!(outcome, vlk_eval::eval::Outcome::Return { value: 181, .. }),
+            "{outcome:?}"
+        );
+    }
+
+    #[test]
+    fn the_high_word_of_a_split_parameter_is_read_until_it_is_stored_over() {
+        let convention = vlk_types::types::Convention::Ilp32;
+        let whole = pairs32::PARAMETER_BASE + convention.arguments()[7];
+        let sp = vlk_arch::arch::stack_pointer(Isa::RiscV32);
+        let loaded = |width| Expr::Load {
+            addr: Box::new(Expr::reg(sp, 64)),
+            width,
+            signed: false,
+        };
+        let load = || loaded(4);
+        let result = |stmts: Vec<Stmt>| {
+            let mut ir = FunctionIr::single_block(Isa::RiscV32, stmts);
+            ir.convention = convention;
+            let params = [CType::I32; 7].into_iter().chain([CType::U64]).collect();
+            place_inferred_parameters(params, &mut ir);
+            assert!(ir.params.iter().any(|param| param.index == whole));
+            let registers = [(sp, 0x1000), (whole, 7 << 32 | 1)];
+            let setup = vlk_eval::eval::Setup {
+                registers: &registers,
+                ..Default::default()
+            };
+            let stored = ir.blocks[0]
+                .stmts
+                .iter()
+                .any(|stmt| matches!(stmt.kind, StmtKind::Store { .. }));
+            let vlk_eval::eval::Outcome::Return { value, .. } = vlk_eval::eval::run(&ir, &setup)
+            else {
+                panic!("the function returns");
+            };
+            (value, stored)
+        };
+        let word = |value| Expr::bin(BinOp::And, value, Expr::constant(0xffff_ffff));
+        let kept = result(vec![Stmt::ret(word(load()))]);
+        assert_eq!(kept, (7, false));
+        let changed = result(vec![
+            Stmt::store(
+                Expr::reg(sp, 64),
+                Expr::bin(BinOp::Add, load(), Expr::constant(3)),
+                4,
+            ),
+            Stmt::ret(word(load())),
+        ]);
+        assert_eq!(changed, (10, false));
+        let bytes = result(vec![Stmt::ret(loaded(1))]);
+        assert_eq!(bytes, (7, true));
+        let handed = result(vec![
+            Stmt::store(Expr::constant(0x5000), Expr::reg(sp, 64), 4),
+            Stmt::ret(word(load())),
+        ]);
+        assert_eq!(handed, (7, true));
+    }
+
+    #[test]
+    fn a_pair_split_with_the_stack_is_placed_whole_wherever_the_stack_pointer_goes() {
+        // Seven words, then a pair in the last register and on the stack.
+        let mut parameters = vec![(None, Some(CType::U32)); 7];
+        parameters.push((None, Some(CType::U64)));
+        let sp = vlk_arch::arch::stack_pointer(Isa::RiscV32);
+        let moved = |by: Expr| {
+            Stmt::assign(
+                vlk_ir::ir::RegRef {
+                    index: sp,
+                    width: 64,
+                },
+                Expr::bin(BinOp::Sub, Expr::reg(sp, 64), by),
+            )
+        };
+        for by in [Expr::Const(16), Expr::reg(10, 64)] {
+            let ret = Stmt::ret(Expr::Const(0));
+            let mut ir = FunctionIr::single_block(Isa::RiscV32, vec![moved(by), ret]);
+            ir.convention = vlk_types::types::Convention::Ilp32;
+            place_named_parameters(&parameters, &mut ir);
+            assert_eq!(ir.params.len(), 8);
+        }
+    }
 
     #[test]
     fn masked_parameter_loads_preserve_values_and_signed_contexts() {

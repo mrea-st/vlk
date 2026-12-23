@@ -5,7 +5,7 @@ use vlk::service::Binary;
 fn decompiled(binary: &mut Binary, name: &str) -> String {
     let address = binary.find(name).expect("a function").addr;
     binary
-        .decompile(address, None, None)
+        .decompile(address, None)
         .unwrap_or_else(|error| panic!("{error}"))
 }
 

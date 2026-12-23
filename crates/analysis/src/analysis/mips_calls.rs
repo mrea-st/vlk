@@ -5,8 +5,15 @@ use rustc_hash::FxHashSet;
 pub(super) fn keep_registers_read_after_calls(blocks: &mut [vlk_ir::ir::Block]) {
     use vlk_ir::ir::{Call, Stmt, StmtKind};
     use vlk_types::types::{CallKind, Convention, Registers};
-    // The argument and temporary registers, and at.
-    let candidates: Registers = (2..=15).chain([24]).collect();
+    let candidates: Registers = Convention::N64
+        .clobbered()
+        .iter()
+        .copied()
+        .filter(|register| {
+            *register < vlk_arch::arch::mips64::RA
+                && !Convention::N64.integer_results().contains(register)
+        })
+        .collect();
     let unknown = |stmt: &Stmt| {
         matches!(
             &stmt.kind,

@@ -13,9 +13,11 @@ use super::OpenOptions;
 use crate::analysis::shared_structures::Sharing;
 use crate::loader::{ArmMode, Function, Image};
 use crate::program::{Facts, Program};
+use crate::project::Project;
 
-const FORMAT: u32 = 9;
 const MAX_SIZE: u64 = 256 << 20;
+/// Longer than any header line.
+const MAX_HEADER: u64 = 4096;
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 /// Persistent cache selection. Omission uses `VLK_CACHE` or the binary sidecar.
@@ -27,19 +29,28 @@ pub enum Location {
     Path(PathBuf),
 }
 
-#[derive(Serialize, Deserialize)]
-struct Envelope {
-    format: u32,
-    version: String,
-    build: String,
-    key: String,
-    checksum: String,
-    payload: String,
-    navigation: Option<Section>,
-    structures: Option<Section>,
+/// The parts of the file, in the order they follow the header line.
+#[derive(Clone, Copy)]
+enum Part {
+    /// What loading found in the input.
+    Image,
+    /// What the analysis filled in so far.
+    Facts,
+    Navigation,
+    Structures,
 }
 
-/// Bytes saved after the envelope line, in the order of its fields.
+const PARTS: usize = 4;
+
+/// The first line of the file. The build stands for the format as well.
+#[derive(Serialize, Deserialize)]
+struct Header {
+    build: String,
+    key: String,
+    needs_defaults: bool,
+    sections: [Option<Section>; PARTS],
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Section {
     checksum: String,
@@ -52,10 +63,8 @@ struct Placed {
     offset: u64,
 }
 
-/// What loading found in the file and later steps changed.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct Saved {
-    needs_defaults: bool,
+struct SavedImage {
     entry: Option<u64>,
     classes: Option<Vec<crate::loader::classes::Class>>,
     functions: BTreeMap<u64, Function>,
@@ -68,16 +77,16 @@ pub(crate) struct Saved {
     landing_pads: BTreeMap<u64, Vec<(u64, u64)>>,
     exception_regions: Vec<crate::loader::unwind::Region>,
     exception_handlers: Vec<crate::loader::seh::Handler>,
+    unread: crate::loader::Unread,
     go: bool,
     go_argument_sizes: Option<BTreeMap<u64, u32>>,
 }
 
-impl Saved {
-    fn capture(image: &Image, needs_defaults: bool) -> Self {
+impl SavedImage {
+    fn capture(image: &Image) -> Self {
         Self {
-            needs_defaults,
             entry: image.entry,
-            classes: image.classes.get().cloned(),
+            classes: image.classes.get().map(|classes| classes.to_vec()),
             functions: image.functions.clone(),
             arm_modes: image.arm_modes.clone(),
             fragments: image.fragments.clone(),
@@ -92,6 +101,7 @@ impl Saved {
             landing_pads: image.landing_pads.clone(),
             exception_regions: image.exception_regions.clone(),
             exception_handlers: image.exception_handlers.clone(),
+            unread: image.unread.clone(),
             go: image.go,
             go_argument_sizes: image
                 .go_argument_sizes
@@ -101,10 +111,10 @@ impl Saved {
     }
 
     /// Gives the image what loading would have found in the file.
-    pub(crate) fn restore_image(self, image: &mut Image) {
+    fn restore(self, image: &mut Image) {
         image.entry = self.entry;
         if let Some(classes) = self.classes {
-            let _ = image.classes.set(classes);
+            let _ = image.classes.set(classes.into());
         }
         image.functions = self.functions;
         image.arm_modes = self.arm_modes;
@@ -116,6 +126,7 @@ impl Saved {
         image.landing_pads = self.landing_pads;
         image.exception_regions = self.exception_regions;
         image.exception_handlers = self.exception_handlers;
+        image.unread = self.unread;
         image.go = self.go;
         // Loading reads these from Go's function table while it finds the
         // functions, which a restored image does not do again.
@@ -125,21 +136,15 @@ impl Saved {
     }
 }
 
-#[derive(PartialEq)]
-struct Checksums {
-    analysis: String,
-    navigation: Option<Section>,
-    structures: Option<Section>,
-}
-
 pub(super) struct Cache {
     pub(super) needs_defaults: bool,
     path: PathBuf,
     key: String,
-    warned: bool,
-    navigation: Option<Placed>,
-    structures: Option<Placed>,
-    written: Option<Checksums>,
+    /// Why the file cannot be used; nothing is read or written then.
+    warning: Option<String>,
+    placed: [Option<Placed>; PARTS],
+    /// How much had been found when the facts in the file were saved.
+    found: Option<usize>,
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -168,8 +173,7 @@ impl Cache {
         debug_path: Option<&Path>,
         source_digest: Option<&str>,
         options: &OpenOptions,
-        signatures: &super::SignatureOptions,
-        project: Option<&crate::project::Project>,
+        project: Option<&Project>,
     ) -> Option<Self> {
         let source_digest = source_digest?;
         let selection = options.cache.clone().or_else(|| {
@@ -192,196 +196,174 @@ impl Cache {
         };
         // A cache must never replace an input, project, or signature database.
         let destination = resolved(&path);
-        if destination == resolved(project_path)
+        let is_debug_file = |file: &Path| resolved(file) == destination;
+        let warning = if destination == resolved(project_path)
             || destination == binary
-            || signatures
+            || options
+                .signatures
                 .files
                 .iter()
                 .any(|file| resolved(file) == destination)
         {
-            eprintln!("analysis cache: destination is an input file; saving disabled");
-            return None;
-        }
-        if debug_path.is_some_and(|dependency| resolved(dependency) == destination) {
-            eprintln!("analysis cache: destination is a debug file; saving disabled");
-            return None;
-        }
-        let key = analysis_key(source_digest, options, signatures, project)?;
+            Some("destination is an input file; saving disabled".to_owned())
+        } else if debug_path.is_some_and(is_debug_file) {
+            Some("destination is a debug file; saving disabled".to_owned())
+        } else {
+            None
+        };
+        let key = analysis_key(source_digest, options, project)?;
         Some(Self {
             path,
             key,
-            warned: false,
-            navigation: None,
-            structures: None,
+            warning,
+            placed: Default::default(),
             needs_defaults: false,
-            written: None,
+            found: None,
         })
     }
 
-    pub(super) fn read(&mut self) -> Option<(Saved, Facts)> {
-        let metadata = fs::metadata(&self.path).ok()?;
-        if metadata.len() > MAX_SIZE {
+    /// Gives `image` what an earlier load found, where the file holds that.
+    pub(super) fn restore_image(&mut self, image: &mut Image) -> bool {
+        let Some(header) = self.read_header() else {
+            return false;
+        };
+        let saved = self
+            .section_bytes(Part::Image)
+            .and_then(|bytes| serde_json::from_slice::<SavedImage>(&bytes).ok());
+        let Some(saved) = saved else {
+            self.placed = Default::default();
+            return false;
+        };
+        self.needs_defaults = header.needs_defaults;
+        saved.restore(image);
+        true
+    }
+
+    /// What the analysis had found.
+    pub(super) fn read_facts(&mut self) -> Option<Facts> {
+        let bytes = self.section_bytes(Part::Facts)?;
+        let facts = postcard::from_bytes::<Facts>(&bytes).ok()?;
+        self.found = Some(facts.found());
+        Some(facts)
+    }
+
+    fn read_header(&mut self) -> Option<Header> {
+        if self.warning.is_some() {
             return None;
         }
         let file = fs::File::open(&self.path).ok()?;
-        let mut bytes = Vec::new();
-        if BufReader::new(file.take(MAX_SIZE + 1))
-            .read_until(b'\n', &mut bytes)
-            .is_err()
-            || bytes.len() as u64 > MAX_SIZE
-        {
+        let mut line = Vec::new();
+        BufReader::new(file.take(MAX_HEADER))
+            .read_until(b'\n', &mut line)
+            .ok()?;
+        let header = serde_json::from_slice::<Header>(&line).ok()?;
+        if header.build != env!("VLK_ANALYSIS_BUILD") || header.key != self.key {
             return None;
         }
-        let envelope = serde_json::from_slice::<Envelope>(&bytes).ok()?;
-        if envelope.format != FORMAT
-            || envelope.version != env!("CARGO_PKG_VERSION")
-            || envelope.build != env!("VLK_ANALYSIS_BUILD")
-            || envelope.key != self.key
-            || digest(envelope.payload.as_bytes()) != envelope.checksum
-        {
-            return None;
+        self.place(&header.sections, line.len() as u64);
+        Some(header)
+    }
+
+    fn place(&mut self, sections: &[Option<Section>; PARTS], mut offset: u64) {
+        for (placed, section) in self.placed.iter_mut().zip(sections) {
+            *placed = section.clone().map(|section| {
+                let length = section.length;
+                let placed = Placed { section, offset };
+                offset = offset.saturating_add(length);
+                placed
+            });
         }
-        let (saved, facts) = serde_json::from_str::<(Saved, Facts)>(&envelope.payload).ok()?;
-        self.needs_defaults = saved.needs_defaults;
-        let checksums = Checksums {
-            analysis: envelope.checksum,
-            navigation: envelope.navigation,
-            structures: envelope.structures,
-        };
-        self.place(&checksums, bytes.len() as u64);
-        self.written = Some(checksums);
-        Some((saved, facts))
     }
 
-    fn place(&mut self, checksums: &Checksums, offset: u64) {
-        let navigation_end = offset
-            + checksums
-                .navigation
-                .as_ref()
-                .map_or(0, |section| section.length);
-        self.navigation = checksums
-            .navigation
-            .clone()
-            .map(|section| Placed { section, offset });
-        self.structures = checksums.structures.clone().map(|section| Placed {
-            section,
-            offset: navigation_end,
-        });
-    }
-
-    fn section_bytes(&self, placed: Option<&Placed>) -> Option<Vec<u8>> {
-        let Placed { section, offset } = placed?;
+    fn section_bytes(&self, part: Part) -> Option<Vec<u8>> {
+        let Placed { section, offset } = self.placed[part as usize].as_ref()?;
         let mut file = fs::File::open(&self.path).ok()?;
-        if section.length > MAX_SIZE || file.seek(SeekFrom::Start(*offset)).is_err() {
+        if section.length > MAX_SIZE {
             return None;
         }
+        file.seek(SeekFrom::Start(*offset)).ok()?;
         let mut bytes = Vec::new();
-        if file.take(section.length).read_to_end(&mut bytes).is_err()
-            || bytes.len() as u64 != section.length
-            || digest(&bytes) != section.checksum
-        {
-            return None;
-        }
-        Some(bytes)
+        file.take(section.length).read_to_end(&mut bytes).ok()?;
+        (bytes.len() as u64 == section.length && digest(&bytes) == section.checksum)
+            .then_some(bytes)
     }
 
     pub(super) fn read_navigation(&mut self) -> Option<crate::xrefs::Index> {
-        let result = self
-            .section_bytes(self.navigation.as_ref())
-            .and_then(|bytes| serde_json::from_slice::<crate::xrefs::SavedIndex>(&bytes).ok());
-        if result.is_none() {
-            self.navigation = None;
+        let saved = self
+            .section_bytes(Part::Navigation)
+            .and_then(|bytes| postcard::from_bytes::<crate::xrefs::SavedIndex>(&bytes).ok());
+        if saved.is_none() {
+            self.placed[Part::Navigation as usize] = None;
         }
-        result.map(crate::xrefs::SavedIndex::restore)
-    }
-
-    pub(super) fn holds_structures(&self) -> bool {
-        self.structures.is_some()
+        saved.map(crate::xrefs::SavedIndex::restore)
     }
 
     pub(super) fn read_structures(&mut self) -> Option<Sharing> {
-        let result = self
-            .section_bytes(self.structures.as_ref())
-            .and_then(|bytes| serde_json::from_slice::<Sharing>(&bytes).ok());
-        if result.is_none() {
-            self.structures = None;
+        let saved = self
+            .section_bytes(Part::Structures)
+            .and_then(|bytes| postcard::from_bytes::<Sharing>(&bytes).ok());
+        if saved.is_none() {
+            self.placed[Part::Structures as usize] = None;
         }
-        result
+        saved
     }
 
-    /// Saves the analysis with `navigation` and `structures`, or with those saved
-    /// before where they are None.
+    /// What stopped the analysis from being saved.
+    pub(super) fn into_warning(self) -> Option<String> {
+        self.warning
+    }
+
+    /// Saves what the file does not hold yet; the rest of it is copied.
     pub(super) fn write(
         &mut self,
         program: &Program,
         navigation: Option<&crate::xrefs::Index>,
         structures: Option<&Sharing>,
     ) {
-        if self.warned {
+        if self.warning.is_some() {
             return;
         }
-        let saved = Saved::capture(program.image(), self.needs_defaults);
-        let Ok(payload) = serde_json::to_string(&(saved, program.facts())) else {
-            return;
-        };
-        let checksum = digest(payload.as_bytes());
-        let Ok(navigation_bytes) = navigation
-            .map(|index| serde_json::to_vec(&crate::xrefs::SavedIndex::capture(index)))
-            .transpose()
-        else {
-            return;
-        };
-        let Ok(structures_bytes) = structures.map(serde_json::to_vec).transpose() else {
-            return;
-        };
-        let section =
-            |placed: &Option<Placed>| placed.as_ref().map(|placed| placed.section.clone());
-        if navigation_bytes.is_none()
-            && structures_bytes.is_none()
-            && self.written.as_ref()
-                == Some(&Checksums {
-                    analysis: checksum.clone(),
-                    navigation: section(&self.navigation),
-                    structures: section(&self.structures),
-                })
+        let found = Some(program.facts().found());
+        let holds = |part: Part| self.placed[part as usize].is_some();
+        let navigation = navigation.filter(|_| !holds(Part::Navigation));
+        if holds(Part::Image) && self.found == found && navigation.is_none() && structures.is_none()
         {
             return;
         }
-        let navigation_bytes =
-            navigation_bytes.or_else(|| self.section_bytes(self.navigation.as_ref()));
-        let structures_bytes =
-            structures_bytes.or_else(|| self.section_bytes(self.structures.as_ref()));
-        let section = |bytes: &Option<Vec<u8>>| {
-            bytes.as_ref().map(|bytes| Section {
+        let kept = |part: Part| self.section_bytes(part);
+        let image = kept(Part::Image)
+            .or_else(|| serde_json::to_vec(&SavedImage::capture(program.image())).ok());
+        let facts = (self.found == found)
+            .then(|| kept(Part::Facts))
+            .flatten()
+            .or_else(|| postcard::to_stdvec(program.facts()).ok());
+        let navigation = match navigation {
+            Some(index) => postcard::to_stdvec(&crate::xrefs::SavedIndex::capture(index)).ok(),
+            None => kept(Part::Navigation),
+        };
+        let structures = match structures {
+            Some(sharing) => postcard::to_stdvec(sharing).ok(),
+            None => kept(Part::Structures),
+        };
+        let parts = [image, facts, navigation, structures];
+        let sections = std::array::from_fn(|part| {
+            parts[part].as_ref().map(|bytes| Section {
                 checksum: digest(bytes),
                 length: bytes.len() as u64,
             })
-        };
-        let checksums = Checksums {
-            analysis: checksum.clone(),
-            navigation: section(&navigation_bytes),
-            structures: section(&structures_bytes),
-        };
-        if self.written.as_ref() == Some(&checksums) {
-            return;
-        }
-        let envelope = Envelope {
-            format: FORMAT,
-            version: env!("CARGO_PKG_VERSION").to_owned(),
+        });
+        let header = Header {
             build: env!("VLK_ANALYSIS_BUILD").to_owned(),
             key: self.key.clone(),
-            checksum,
-            payload,
-            navigation: checksums.navigation.clone(),
-            structures: checksums.structures.clone(),
+            needs_defaults: self.needs_defaults,
+            sections,
         };
-        let Ok(mut bytes) = serde_json::to_vec(&envelope) else {
+        let Ok(mut bytes) = serde_json::to_vec(&header) else {
             return;
         };
         bytes.push(b'\n');
         let offset = bytes.len() as u64;
-        bytes.extend(navigation_bytes.into_iter().flatten());
-        bytes.extend(structures_bytes.into_iter().flatten());
+        bytes.extend(parts.into_iter().flatten().flatten());
         if bytes.len() as u64 > MAX_SIZE {
             return;
         }
@@ -408,80 +390,108 @@ impl Cache {
             if created {
                 let _ = fs::remove_file(&temporary);
             }
-            eprintln!(
-                "analysis cache: cannot save {}: {error}",
-                self.path.display()
-            );
-            self.warned = true;
+            self.warning = Some(format!("cannot save {}: {error}", self.path.display()));
         } else {
-            self.place(&checksums, offset);
-            self.written = Some(checksums);
+            self.place(&header.sections, offset);
+            self.found = found;
         }
     }
 }
 
-/// The size and modification time of every file the source digest reads,
-/// for telling that none changed without reading them again.
-pub(super) struct Stamp {
-    /// When the files were looked at, before any of them was read.
-    taken: std::time::SystemTime,
-    files: Vec<(PathBuf, Option<(std::time::SystemTime, u64)>)>,
+/// The files an analysis was made from, as they were before they were read.
+#[derive(Default)]
+pub(super) struct Sources(Vec<Source>);
+
+struct Source {
+    path: PathBuf,
+    seen: Option<Seen>,
+    /// The contents, where the size and time do not decide or did not once.
+    digest: Option<[u8; 32]>,
 }
 
-impl Stamp {
-    /// A file changed twice within one tick of a coarse file clock keeps
-    /// its time, so a time this close to when it was looked at is not
-    /// trusted.
-    const SETTLED: std::time::Duration = std::time::Duration::from_secs(3);
+#[derive(Clone, Copy)]
+struct Seen {
+    modified: std::time::SystemTime,
+    length: u64,
+    /// A file changed twice within one tick of a coarse file clock keeps its time, so one
+    /// changed shortly before it was looked at is told by its contents.
+    settled: bool,
+}
 
-    /// Looks at the files. `taken` is when their contents were, or are
-    /// about to be, read for the digest.
-    pub(super) fn take(
-        taken: std::time::SystemTime,
-        binary: &Path,
-        debug: Option<&Path>,
-        signatures: &super::SignatureOptions,
-    ) -> Self {
-        let files = std::iter::once(binary)
-            .chain(debug)
-            .chain(signatures.files.iter().map(PathBuf::as_path))
-            .map(|path| (path.to_owned(), Self::look(path)))
-            .collect();
-        Self { taken, files }
+const SETTLED: std::time::Duration = std::time::Duration::from_secs(3);
+
+impl Sources {
+    pub(super) fn add(&mut self, path: &Path) {
+        let seen = Seen::look(path);
+        let digest = seen
+            .filter(|seen| !seen.settled)
+            .and_then(|_| contents(path));
+        self.0.push(Source {
+            path: path.to_owned(),
+            seen,
+            digest,
+        });
     }
 
-    fn look(path: &Path) -> Option<(std::time::SystemTime, u64)> {
+    pub(super) fn unchanged(&mut self) -> bool {
+        self.0.iter_mut().all(Source::unchanged)
+    }
+}
+
+impl Source {
+    fn unchanged(&mut self) -> bool {
+        let now = Seen::look(&self.path);
+        match (self.seen, now) {
+            (None, None) => return true,
+            (Some(before), Some(now))
+                if before.settled
+                    && (before.modified, before.length) == (now.modified, now.length) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+        if self.digest.is_none() || contents(&self.path) != self.digest {
+            return false;
+        }
+        self.seen = now;
+        true
+    }
+}
+
+impl Seen {
+    fn look(path: &Path) -> Option<Self> {
+        let now = std::time::SystemTime::now();
         let metadata = fs::metadata(path).ok()?;
         let modified = metadata.modified().ok()?;
-        metadata.is_file().then_some((modified, metadata.len()))
-    }
-
-    pub(super) fn holds(&self) -> bool {
-        self.files.iter().all(|(path, seen)| {
-            Self::look(path) == *seen
-                && seen.is_none_or(|(modified, _)| {
-                    modified
-                        .checked_add(Self::SETTLED)
-                        .is_some_and(|settled| settled <= self.taken)
-                })
+        metadata.is_file().then(|| Self {
+            modified,
+            length: metadata.len(),
+            settled: modified
+                .checked_add(SETTLED)
+                .is_some_and(|settled| settled <= now),
         })
     }
 }
 
+fn contents(path: &Path) -> Option<[u8; 32]> {
+    let mut content = Sha256::new();
+    hash_file(&mut content, path).then(|| content.finalize().into())
+}
+
 /// What an analysis of the binary depends on: its contents and those of the
-/// files it reads, the options it was opened with, and the project.
+/// files it reads, the options it was opened with, and what the project classifies.
 pub(super) fn analysis_key(
     source_digest: &str,
     options: &OpenOptions,
-    signatures: &super::SignatureOptions,
-    project: Option<&crate::project::Project>,
+    project: Option<&Project>,
 ) -> Option<String> {
     let mut hash = Sha256::new();
     let settings = (
         &options.arch,
         &options.raw,
-        signatures,
-        project,
+        &options.signatures,
+        project.map(Project::classifications).unwrap_or_default(),
         std::env::consts::ARCH,
         std::env::consts::OS,
     );
@@ -493,16 +503,6 @@ pub(super) fn analysis_key(
     }
     hash.update(source_digest.as_bytes());
     Some(crate::loader::hex(&hash.finalize()))
-}
-
-pub(super) fn source_digest(binary: &Path, signatures: &super::SignatureOptions) -> Option<String> {
-    let bytes = fs::read(binary).ok()?;
-    let input_digest: [u8; 32] = Sha256::digest(&bytes).into();
-    dependency_digest(
-        input_digest,
-        crate::loader::debug_path(binary, &bytes).as_deref(),
-        signatures,
-    )
 }
 
 pub(super) fn image_source_digest(
@@ -521,21 +521,13 @@ fn dependency_digest(
     hash.update(input_digest);
     if let Some(dependency) = debug_path {
         if dependency.is_file() {
-            let mut content = Sha256::new();
-            if !hash_file(&mut content, dependency) {
-                return None;
-            }
-            hash.update(content.finalize());
+            hash.update(contents(dependency)?);
         } else {
             hash.update(b"missing debug file");
         }
     }
     for file in &signatures.files {
-        let mut content = Sha256::new();
-        if !hash_file(&mut content, file) {
-            return None;
-        }
-        hash.update(content.finalize());
+        hash.update(contents(file)?);
     }
     Some(crate::loader::hex(&hash.finalize()))
 }

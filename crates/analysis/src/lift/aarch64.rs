@@ -522,7 +522,7 @@ fn lift_instruction(lifter: &mut Lifter, instruction: &Instruction, pc: u64) -> 
         O::BLR | O::BLRAA | O::BLRAAZ | O::BLRAB | O::BLRABZ => {
             let mut through = lifter.operand(operands[0], 64)?;
             // A call leaves the flags undefined.
-            lifter.out.flags.pending = None;
+            lifter.out.set_flags(None);
             // `blr x30` jumps to the address x30 held before the link.
             if matches!(through, Expr::Reg { index: LR, .. }) {
                 through = lifter.hold(through);
@@ -554,7 +554,7 @@ fn lift_instruction(lifter: &mut Lifter, instruction: &Instruction, pc: u64) -> 
                 }
                 return Some(false);
             }
-            lifter.out.flags.pending = None;
+            lifter.out.set_flags(None);
             link(lifter, pc);
             lifter
                 .out

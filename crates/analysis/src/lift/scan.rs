@@ -4,6 +4,7 @@ use vlk_loader::loader::discover::{Decode, Scan, Step, read_word};
 
 mod aarch64;
 mod arm32;
+pub(super) mod starts;
 pub(crate) use arm32::direct_transfers as arm32_direct_transfers;
 #[cfg(test)]
 mod tests;
@@ -70,7 +71,41 @@ impl Scan for Arm32 {
     }
 }
 
-struct RiscV(super::riscv64::decode::Xlen);
+/// The code of a MIPS, PowerPC or RISC-V image as the searches see it.
+fn units(image: &Image, bytes: &[u8], base: u64) -> Vec<starts::Unit> {
+    match image.isa {
+        Isa::RiscV32 | Isa::RiscV64 => {
+            super::riscv64::units(bytes, base, super::riscv64::decode::Xlen::of(image.isa))
+        }
+        Isa::Mips32 | Isa::Mips64 => super::mips32::units(
+            bytes,
+            base,
+            super::mips32::decode::Variant::of(image),
+            &image.outside_calls.keys().copied().collect(),
+        ),
+        Isa::PowerPc | Isa::PowerPc64 => {
+            super::powerpc::units(bytes, base, super::powerpc::Variant::of(image))
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn starts_of(image: &Image, bytes: &[u8], base: u64) -> Vec<u64> {
+    starts::function_starts(
+        &units(image, bytes, base),
+        base,
+        bytes.len() as u64,
+        &image.code_addresses_in_data(),
+    )
+}
+
+/// Every direct call and jump in the code of a MIPS, PowerPC or RISC-V image,
+/// as its address and its target.
+pub(crate) fn direct_transfers(image: &Image, bytes: &[u8], base: u64) -> Vec<(u64, u64)> {
+    starts::direct_transfers(&units(image, bytes, base))
+}
+
+struct RiscV;
 
 impl Scan for RiscV {
     // RISC-V and MIPS images often carry no unwind entries, so the names
@@ -79,8 +114,8 @@ impl Scan for RiscV {
         true
     }
 
-    fn function_starts(&self, _: &Image, bytes: &[u8], base: u64) -> Vec<u64> {
-        super::riscv64::function_starts(bytes, base, self.0)
+    fn function_starts(&self, image: &Image, bytes: &[u8], base: u64) -> Vec<u64> {
+        starts_of(image, bytes, base)
     }
 
     fn opens(&self, bytes: &[u8]) -> bool {
@@ -102,13 +137,7 @@ impl Scan for Mips32 {
     }
 
     fn function_starts(&self, image: &Image, bytes: &[u8], base: u64) -> Vec<u64> {
-        super::mips32::function_starts(
-            bytes,
-            base,
-            super::mips32::decode::Variant::of(image),
-            &image.code_addresses_in_data(),
-            &image.outside_calls.keys().copied().collect(),
-        )
+        starts_of(image, bytes, base)
     }
 
     // The padding between functions is the zero word, `nop`.
@@ -125,7 +154,7 @@ impl Scan for PowerPc {
     }
 
     fn function_starts(&self, image: &Image, bytes: &[u8], base: u64) -> Vec<u64> {
-        super::powerpc::function_starts(bytes, base, super::powerpc::Variant::of(image))
+        starts_of(image, bytes, base)
     }
 
     fn opens(&self, bytes: &[u8]) -> bool {
@@ -146,8 +175,7 @@ pub fn scan(isa: Isa) -> Option<&'static dyn Scan> {
         Isa::X86_64 => Some(&X86(64)),
         Isa::I386 => Some(&X86(32)),
         Isa::AArch64 => Some(&AArch64),
-        Isa::RiscV32 => Some(&RiscV(super::riscv64::decode::Xlen::Rv32)),
-        Isa::RiscV64 => Some(&RiscV(super::riscv64::decode::Xlen::Rv64)),
+        Isa::RiscV32 | Isa::RiscV64 => Some(&RiscV),
         Isa::Mips32 | Isa::Mips64 => Some(&Mips32),
         Isa::PowerPc | Isa::PowerPc64 => Some(&PowerPc),
         Isa::Arm32 => Some(&Arm32),

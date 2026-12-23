@@ -660,7 +660,7 @@ pub fn function_candidates(
     qualifies(&analysis.ir, analysis.references.is_empty(), mode)?;
     let ir = analysis.ir.clone();
     let rendered = binary
-        .decompile_with_dependencies(function.addr, None, None)
+        .decompile_with_dependencies(function.addr, None)
         .unwrap_or_else(|error| panic!("{error}"));
     if mode == Mode::Registers && !rendered.segment_bases.is_empty() {
         return Err("requires segment state");
@@ -2350,6 +2350,20 @@ pub fn bound_candidate(
     (calls::bound(candidate, code, index), providers)
 }
 
+/// Where the name of the object stands in its C declaration: before its arrays, and after
+/// `(*` in a pointer to a function.
+fn declared_name(declaration: &str) -> std::ops::Range<usize> {
+    let end = match declaration.find("(*") {
+        Some(at) => declaration[at..].find(['[', ')']).map(|end| at + end),
+        None => declaration.find('['),
+    }
+    .unwrap_or(declaration.len());
+    let start = declaration[..end]
+        .rfind(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .map_or(0, |at| at + 1);
+    start..end
+}
+
 pub fn bound_globals(code: &str) -> String {
     let mut bindings = Vec::new();
     let mut output = String::new();
@@ -2369,14 +2383,12 @@ pub fn bound_globals(code: &str) -> String {
         let Some(address) = address.strip_suffix(" */") else {
             panic!("invalid global address: {line}");
         };
-        let Some((ty, name)) = declaration.rsplit_once(' ') else {
-            panic!("invalid global type: {line}");
-        };
-        let (name, value) = if let Some(name) = name.strip_suffix("[]") {
-            (name, format!("(({ty} *)(uintptr_t)0x{address}ULL)"))
-        } else {
-            (name, format!("(*({ty} *)(uintptr_t)0x{address}ULL)"))
-        };
+        let place = declared_name(declaration);
+        let name = &declaration[place.clone()];
+        let mut ty = declaration.to_owned();
+        ty.replace_range(place, "");
+        // The type of an object is its declaration without the name.
+        let value = format!("(*(__typeof__({ty}) *)(uintptr_t)0x{address}ULL)");
         bindings.push((name, value));
     }
     for (name, value) in bindings {

@@ -2,7 +2,7 @@ use rustc_hash::FxHashSet;
 
 use super::decode::{self, Alu, Branch, FloatFormat, Instruction, Op, Variant};
 use super::{Step, text};
-use crate::lift::Decoded;
+use crate::lift::{Decoded, known};
 
 pub(super) fn written_register(instruction: &Instruction) -> Option<u8> {
     let Instruction { op, rt, rd, .. } = *instruction;
@@ -11,20 +11,16 @@ pub(super) fn written_register(instruction: &Instruction) -> Option<u8> {
         | Op::Shift(_)
         | Op::DoubleRegister(_)
         | Op::DoubleShift(_)
-        | Op::DoubleCountLeadingZeros
-        | Op::DoubleCountLeadingOnes
-        | Op::DoubleSwapBytesInHalves
         | Op::SwapHalves
         | Op::MultiplyLow
         | Op::MoveFromHi
         | Op::MoveFromLo
         | Op::MoveIfZero
         | Op::MoveIfNotZero
-        | Op::CountLeadingZeros
-        | Op::CountLeadingOnes
+        | Op::CountLeading { .. }
         | Op::SignExtendByte
         | Op::SignExtendHalf
-        | Op::SwapBytesInHalves
+        | Op::SwapBytesInHalves { .. }
         | Op::SelectOnFlag { .. }
         | Op::ShiftAdd { .. }
         | Op::SelectZero { .. }
@@ -35,10 +31,8 @@ pub(super) fn written_register(instruction: &Instruction) -> Option<u8> {
         Op::Immediate(_)
         | Op::DoubleImmediate
         | Op::Lui
-        | Op::Extract
-        | Op::Insert
-        | Op::DoubleExtract { .. }
-        | Op::DoubleInsert { .. }
+        | Op::Extract { .. }
+        | Op::Insert { .. }
         | Op::Load { .. }
         | Op::LoadLeft { .. }
         | Op::LoadRight { .. }
@@ -200,24 +194,24 @@ pub(super) const PAIR_REACH: usize = 8;
 /// Compilers put the loads of what a call takes between the halves of an unaligned
 /// access, so a few undisturbing instructions may lie between them.
 pub(super) fn separated_pair(
-    at: &impl Fn(usize) -> Option<Instruction>,
+    instructions: &[Instruction],
     index: usize,
-    first: &Instruction,
     big: bool,
 ) -> Option<(usize, Instruction)> {
+    let first = &instructions[index];
     let store = match first.op {
         Op::LoadLeft { .. } | Op::LoadRight { .. } => false,
         Op::StoreLeft { .. } | Op::StoreRight { .. } => true,
         _ => return None,
     };
     for other in index + 2..=index + PAIR_REACH {
-        let between = at(other - 1)?;
+        let between = instructions.get(other - 1)?;
         let registers = [between.rs, between.rt, between.rd];
         // The instruction between must leave the value and the address
         // alone, and the memory too: a load reads nothing a store between
         // could change, and a store is seen by no load between.
         let apart = between.rs == first.rs
-            && match (bytes_reached(first, big), bytes_reached(&between, big)) {
+            && match (bytes_reached(first, big), bytes_reached(between, big)) {
                 (Some(access), Some(other)) => {
                     access.end <= other.start || other.end <= access.start
                 }
@@ -237,12 +231,12 @@ pub(super) fn separated_pair(
         };
         if !quiet
             || (!store && registers.contains(&first.rt))
-            || written_register(&between)
+            || written_register(between)
                 .is_some_and(|written| written != 0 && (written == first.rt || written == first.rs))
         {
             return None;
         }
-        if let Some(whole) = unaligned_pair(first, &at(other)?, big) {
+        if let Some(whole) = unaligned_pair(first, instructions.get(other)?, big) {
             return Some((other, whole));
         }
     }
@@ -256,46 +250,44 @@ pub(in crate::lift) fn decode_ordered(
 ) -> (Vec<Decoded<Step>>, Option<String>) {
     let big = variant.big;
     let mut decoded = Vec::new();
-    let words = bytes.as_chunks::<4>().0;
-    let at = |index: usize| {
-        words
-            .get(index)
-            .and_then(|word| decode::decode(word, variant))
-    };
-    let targets: FxHashSet<usize> = (0..words.len())
-        .filter_map(|index| {
+    let mut instructions: Vec<Instruction> = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|bytes| {
+            decode::decode(bytes, variant).unwrap_or_else(|| {
+                Instruction::unknown(crate::lift::word(*bytes, big), variant.wide)
+            })
+        })
+        .collect();
+    let targets: FxHashSet<usize> = instructions
+        .iter()
+        .enumerate()
+        .filter_map(|(index, instruction)| {
             let pc = addr.wrapping_add(index as u64 * 4);
-            let target = text::target(&at(index)?, pc)?;
+            let target = text::target(instruction, pc)?;
             usize::try_from(target.checked_sub(addr)? / 4).ok()
         })
         .collect();
-    let mut joined: FxHashSet<usize> = FxHashSet::default();
-    let shared_pairs = (0..words.len())
-        .filter_map(&at)
-        .fold(0, |pairs, instruction| pairs | shared_pairs(&instruction));
+    let shared_pairs = instructions
+        .iter()
+        .fold(0, |pairs, instruction| pairs | shared_pairs(instruction));
     let mut index = 0;
     // Where the delay slot of a branch that may skip it goes on to.
     let mut then = None;
-    while index < words.len() {
+    while let Some(&instruction) = instructions.get(index) {
         let pc = addr.wrapping_add(index as u64 * 4);
-        let Some(instruction) = at(index) else {
-            return (
-                decoded,
-                Some(format!("undecodable instruction at 0x{pc:x}")),
-            );
-        };
         let after = then.take();
-        let instruction = if joined.contains(&index) {
-            NOP
-        } else {
-            instruction
-        };
         let likely = matches!(
             instruction.op,
-            Op::Branch { likely: true, .. } | Op::FloatBranch { likely: true, .. }
+            Op::Branch {
+                likely: true,
+                link: false,
+                ..
+            } | Op::FloatBranch { likely: true, .. }
         );
         let (step, length) = if instruction.has_delay_slot() && !likely && after.is_none() {
-            match at(index + 1) {
+            match instructions.get(index + 1).copied() {
                 // A transfer in a delay slot is not defined.
                 Some(slot) if !slot.has_delay_slot() => (
                     Step {
@@ -307,18 +299,28 @@ pub(in crate::lift) fn decode_ordered(
                     },
                     2,
                 ),
-                _ => {
+                Some(_) => (
+                    Step {
+                        instruction: Instruction::unknown(instruction.word, variant.wide),
+                        slot: None,
+                        then: None,
+                        unaligned: false,
+                        shared_pairs,
+                    },
+                    1,
+                ),
+                None => {
                     return (
                         decoded,
                         Some(format!("no delay slot for the transfer at 0x{pc:x}")),
                     );
                 }
             }
-        } else if let Some(next) = at(index + 1)
+        } else if let Some(next) = instructions.get(index + 1)
             && after.is_none()
             // A branch to the second half keeps the two apart.
             && !targets.contains(&(index + 1))
-            && let Some(joined) = unaligned_pair(&instruction, &next, big)
+            && let Some(joined) = unaligned_pair(&instruction, next, big)
         {
             (
                 Step {
@@ -331,12 +333,10 @@ pub(in crate::lift) fn decode_ordered(
                 2,
             )
         } else if after.is_none()
-            && let Some((other, whole)) = separated_pair(&at, index, &instruction, big)
-            && !targets
-                .iter()
-                .any(|target| (index + 1..=other).contains(target))
+            && let Some((other, whole)) = separated_pair(&instructions, index, big)
+            && !(index + 1..=other).any(|at| targets.contains(&at))
         {
-            joined.insert(other);
+            instructions[other] = NOP;
             (
                 Step {
                     instruction: whole,
@@ -368,39 +368,6 @@ pub(in crate::lift) fn decode_ordered(
                 Some(format!("instruction address overflows at 0x{pc:x}")),
             );
         };
-        // A compact branch that links is a call only when taken: a step
-        // that leaves for the next instruction when it is not, then the
-        // call, at an address between the two.
-        if let Op::CompactBranch {
-            compare,
-            link: true,
-            ..
-        } = step.instruction.op
-        {
-            let guard = Instruction {
-                op: Op::CompactBranch {
-                    compare,
-                    link: true,
-                    guard: true,
-                },
-                ..step.instruction
-            };
-            decoded.push(Decoded {
-                pc,
-                next: pc + 1,
-                instruction: Step {
-                    instruction: guard,
-                    ..step
-                },
-            });
-            decoded.push(Decoded {
-                pc: pc + 1,
-                next,
-                instruction: step,
-            });
-            index += 1;
-            continue;
-        }
         decoded.push(Decoded {
             pc,
             next,
@@ -408,7 +375,7 @@ pub(in crate::lift) fn decode_ordered(
         });
         index += length as usize;
     }
-    (decoded, None)
+    known(decoded, |step| step.instruction.op == Op::Unknown)
 }
 
 /// Whether a branch is taken whatever its registers hold: `b` and `bal`,

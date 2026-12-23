@@ -1,7 +1,6 @@
 mod apply;
 pub use apply::origins;
-pub(crate) use apply::scalar_parameters;
-pub mod cli;
+pub(crate) use apply::{Prepared, scalar_parameters};
 mod storage;
 mod types;
 
@@ -13,6 +12,7 @@ use crate::error::{Error, ProjectError, Result};
 
 pub use storage::{load, member_path, path, update};
 pub(crate) use storage::{load_at, update_cached};
+pub(crate) use types::Layout;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -201,7 +201,9 @@ impl Project {
                 ));
             }
         }
-        let types = types::Types::new(self)?;
+        // Whether a declaration is valid does not depend on the target.
+        let layout = Layout::of(crate::target::Isa::X86_64, crate::target::Format::Elf);
+        let types = types::Types::new(self, layout)?;
         for entry in &self.annotations {
             if let Some(ty) = &entry.c_type {
                 types.parse(ty)?;
@@ -239,10 +241,17 @@ mod address {
 mod tests {
     use super::*;
 
+    fn apply(project: &Project, ir: &mut crate::ir::FunctionIr) -> Result<crate::render::Symbols> {
+        let layout = Layout::of(ir.isa, crate::target::Format::Elf);
+        let prepared = project.prepare(layout, &crate::render::Symbols::default())?;
+        let mut symbols = std::borrow::Cow::Borrowed(&prepared.symbols);
+        project.apply(&prepared, ir, &mut symbols)?;
+        Ok(symbols.into_owned())
+    }
+
     #[test]
-    fn arm32_names_apply_but_64_bit_type_layouts_are_rejected() {
+    fn names_and_types_apply_to_a_32_bit_function() {
         let mut ir = crate::ir::FunctionIr::single_block(crate::target::Isa::Arm32, Vec::new());
-        let mut symbols = crate::render::Symbols::default();
         let mut project = Project {
             version: 1,
             binary_sha256: String::new(),
@@ -255,7 +264,7 @@ mod tests {
             c_type: None,
             text: None,
         });
-        project.apply(&mut ir, &mut symbols).unwrap();
+        let symbols = apply(&project, &mut ir).unwrap();
         assert!(crate::render::render(&ir, &[], &symbols, &[]).contains("calculate("));
         project.set(Annotation {
             target: Target::Global { address: 0x1234 },
@@ -263,8 +272,8 @@ mod tests {
             c_type: Some("int32_t *".to_owned()),
             text: None,
         });
-        let error = project.apply(&mut ir, &mut symbols).unwrap_err();
-        assert!(error.to_string().contains("unsupported_type"));
+        apply(&project, &mut ir).unwrap();
+        assert_eq!(ir.debug_globals[0].2, 4);
     }
 
     #[test]
@@ -273,8 +282,7 @@ mod tests {
             crate::target::Isa::X86_64,
             vec![crate::ir::Stmt::ret(crate::ir::Expr::Const(0x1234))],
         );
-        let mut symbols = crate::render::Symbols::default();
-        let expected = crate::render::render(&ir, &[], &symbols, &[]);
+        let expected = crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[]);
         let mut annotated = ir;
         let mut project = Project {
             version: 1,
@@ -288,7 +296,7 @@ mod tests {
             c_type: None,
             text: None,
         });
-        project.apply(&mut annotated, &mut symbols).unwrap();
+        let symbols = apply(&project, &mut annotated).unwrap();
         assert_eq!(
             crate::render::render(&annotated, &[], &symbols, &[]),
             expected
@@ -317,9 +325,7 @@ mod tests {
             c_type: None,
             text: Some("struct record { int32_t value; };".to_owned()),
         });
-        let error = project
-            .apply(&mut ir, &mut crate::render::Symbols::default())
-            .unwrap_err();
+        let error = apply(&project, &mut ir).err().unwrap();
         assert!(error.to_string().contains("name_collision"));
     }
 }

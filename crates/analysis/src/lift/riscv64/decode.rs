@@ -169,6 +169,16 @@ pub enum Op {
     FenceInstructions,
     Ecall,
     Ebreak,
+    /// Sixteen zero bits, which the architecture keeps an illegal
+    /// instruction: it traps.
+    Illegal,
+    /// Bits that do not decode.
+    Unknown,
+    Bits {
+        op: super::bits::Bits,
+        extent: super::bits::Extent,
+        second: super::bits::Second,
+    },
     /// A control and status register read and changed; `immediate` when
     /// the `rs1` field is the operand itself. `imm` is the register.
     Csr {
@@ -237,7 +247,7 @@ pub struct Instruction {
 }
 
 impl Instruction {
-    fn new(op: Op) -> Self {
+    pub(super) fn new(op: Op) -> Self {
         Self {
             op,
             rd: 0,
@@ -250,22 +260,22 @@ impl Instruction {
         }
     }
 
-    fn rd(mut self, rd: u32) -> Self {
+    pub(super) fn rd(mut self, rd: u32) -> Self {
         self.rd = (rd & 31) as u8;
         self
     }
 
-    fn rs1(mut self, rs1: u32) -> Self {
+    pub(super) fn rs1(mut self, rs1: u32) -> Self {
         self.rs1 = (rs1 & 31) as u8;
         self
     }
 
-    fn rs2(mut self, rs2: u32) -> Self {
+    pub(super) fn rs2(mut self, rs2: u32) -> Self {
         self.rs2 = (rs2 & 31) as u8;
         self
     }
 
-    fn imm(mut self, imm: i64) -> Self {
+    pub(super) fn imm(mut self, imm: i64) -> Self {
         self.imm = imm;
         self
     }
@@ -287,6 +297,15 @@ pub(crate) fn length(low: u16) -> Option<u8> {
     } else {
         None
     }
+}
+
+/// The instruction that starts with the bits `low`, which do not decode;
+/// None where their length is not known either.
+pub(crate) fn undecoded(low: u16) -> Option<Instruction> {
+    Some(Instruction {
+        length: length(low)?,
+        ..Instruction::new(if low == 0 { Op::Illegal } else { Op::Unknown })
+    })
 }
 
 fn bits(word: u32, high: u32, low: u32) -> u32 {
@@ -325,25 +344,12 @@ fn multiply(function: u32) -> Alu {
 }
 
 pub fn decode(bytes: &[u8], xlen: Xlen) -> Option<Instruction> {
-    let Some(&[first, second]) = bytes.first_chunk::<2>() else {
-        return None;
-    };
-    let low = u16::from_le_bytes([first, second]);
-    let instruction = match length(low) {
-        Some(2) => match decode_compressed(u32::from(low), xlen) {
-            Some(instruction) => instruction.compressed(),
-            None => return None,
-        },
-        Some(_) => {
-            let Some(&word) = bytes.first_chunk::<4>() else {
-                return None;
-            };
-            match decode_word(u32::from_le_bytes(word)) {
-                Some(instruction) => instruction,
-                None => return None,
-            }
-        }
-        None => return None,
+    let low = u16::from_le_bytes(*bytes.first_chunk()?);
+    let instruction = if length(low)? == 2 {
+        decode_compressed(u32::from(low), xlen)?.compressed()
+    } else {
+        let word = u32::from_le_bytes(*bytes.first_chunk()?);
+        decode_word(word).or_else(|| super::bits::decode(word, xlen))?
     };
     (xlen == Xlen::Rv64 || rv32(&instruction)).then_some(instruction)
 }

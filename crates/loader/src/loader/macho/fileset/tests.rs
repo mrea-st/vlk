@@ -283,3 +283,29 @@ fn loading_a_collection_finds_every_entry_function_and_keeps_to_a_member() {
     let error = missing.err().unwrap().to_string();
     assert!(error.contains("com.example.kernel"), "{error}");
 }
+
+#[test]
+fn entries_that_share_a_header_are_refused() {
+    let mut bytes = collection();
+    let second: Vec<u8> = [0x5000u64.to_le_bytes(), 32u64.to_le_bytes()].concat();
+    let at = bytes
+        .windows(second.len())
+        .position(|window| window == second)
+        .unwrap();
+    put(&mut bytes, at, &0x4000u64.to_le_bytes());
+    assert!(rebuild(&bytes).is_err());
+}
+
+#[test]
+fn damaged_bytes_in_the_headers_end_no_process() {
+    let bytes = collection();
+    for start in [0, 0x4000, 0x5000] {
+        for at in start..start + 0x400 {
+            for value in [0xff, 0x80] {
+                let mut damaged = bytes.clone();
+                damaged[at] = value;
+                _ = rebuild(&damaged);
+            }
+        }
+    }
+}

@@ -48,7 +48,11 @@ fn table_image(isa: Isa) -> Image {
     table[..4].copy_from_slice(&0x20u32.to_le_bytes());
     for (name, vaddr, bytes) in [
         (".data", 0x2000, data),
-        (".gopclntab", 0x4000, vec![0; 8]),
+        (
+            ".gopclntab",
+            0x4000,
+            vec![0xf1, 0xff, 0xff, 0xff, 0, 0, 1, 8],
+        ),
         (".names", 0x5000, names),
         (".funcdata", 0x6000, vec![0; 512]),
         (".functab", 0x7000, table),
@@ -154,21 +158,72 @@ fn names_at_the_end_of_the_table_are_bounded() {
         write_word(&mut image, ".data", 16, &10u64.to_le_bytes());
         let functions = super::functions(&image);
         assert_eq!(functions.len(), 1);
-        assert_eq!(functions[0].name, "main.work");
+        assert_eq!(functions[0].name.as_deref(), Some("main.work"));
         write_word(&mut image, ".data", 16, &9u64.to_le_bytes());
+        image.go_module = Default::default();
         assert!(super::functions(&image).is_empty());
     }
 }
 
 fn table_functions(entries: &[u8], data: &[u8], names: &[u8], text: u64) -> Vec<super::GoFunction> {
     let mut functions = Vec::new();
-    super::walk_table(entries, data, names, text, |addr, name, _args| {
+    let entries = entries.as_chunks().0;
+    super::walk_table(entries, data, names, text, |addr, name, args| {
         functions.push(super::GoFunction {
             addr,
-            name: String::from_utf8_lossy(name).into_owned(),
+            name: name.map(str::to_owned),
+            size: None,
+            args,
         });
     });
     functions
+}
+
+#[test]
+fn a_function_keeps_its_place_whatever_its_name_is() {
+    let long = format!("main.{}[...]", "Pair".repeat(80));
+    for (name, expected) in [
+        (long.as_bytes(), Some(long.as_str())),
+        ("main.Σύνολο".as_bytes(), Some("main.Σύνολο")),
+        (b"f", Some("f")),
+        (&[0xff, 0xfe], None),
+        (b"", None),
+    ] {
+        let mut names = name.to_vec();
+        names.push(0);
+        let functions = table_functions(&[0; 16], &[0; 8], &names, 0x1000);
+        assert_eq!(functions.len(), 1);
+        assert_eq!(functions[0].name.as_deref(), expected);
+    }
+}
+
+#[test]
+fn the_table_ends_each_function_where_the_next_begins() {
+    let mut image = table_image(Isa::X86_64);
+    image.sections[0].size = 0x9000;
+    image.sections[0].vaddr = 0x10000;
+    write_word(&mut image, ".data", 176, &0x10000u64.to_le_bytes());
+    write_word(&mut image, ".functab", 8, &0x8020u32.to_le_bytes());
+    let functions = super::functions(&image);
+    assert_eq!(functions.len(), 1);
+    assert_eq!(functions[0].size, Some(0x8000));
+}
+
+#[test]
+fn the_table_is_found_among_other_constants() {
+    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .join("tests/fixtures/go_probe");
+    let mut image = crate::loader::load_file(&path).unwrap();
+    let count = super::functions(&image).len();
+    let section = image
+        .sections
+        .iter_mut()
+        .find(|section| section.name == ".gopclntab")
+        .unwrap();
+    section.name = ".rdata".to_owned();
+    image.go_module = Default::default();
+    assert!(count > 1000);
+    assert_eq!(super::functions(&image).len(), count);
 }
 
 #[test]
@@ -179,7 +234,7 @@ fn invalid_entries_do_not_hide_later_valid_entries() {
     let functions = table_functions(&entries, &[0; 8], b"main.work\0", 0x1000);
     assert_eq!(functions.len(), 1);
     assert_eq!(functions[0].addr, 0x1020);
-    assert_eq!(functions[0].name, "main.work");
+    assert_eq!(functions[0].name.as_deref(), Some("main.work"));
     for length in 0..16 {
         assert!(table_functions(&entries[..length], &[0; 8], b"main.work\0", 0x1000).is_empty());
     }
@@ -192,15 +247,12 @@ fn function_argument_size_is_bounded_and_rejects_negative_values() {
     entries[..4].copy_from_slice(&0x20u32.to_le_bytes());
     let mut data = [0; 12];
     data[8..].copy_from_slice(&24u32.to_le_bytes());
-    let mut sizes = Vec::new();
-    super::walk_table(&entries, &data, b"main.work\0", 0x1000, |_, _, args| {
-        sizes.push(args);
-    });
-    assert_eq!(sizes, [Some(24)]);
+    let args = |data: &[u8]| {
+        let functions = table_functions(&entries, data, b"main.work\0", 0x1000);
+        functions[0].args
+    };
+    assert_eq!(args(&data), Some(24));
 
     data[8..].copy_from_slice(&(-1i32).to_le_bytes());
-    super::walk_table(&entries, &data, b"main.work\0", 0x1000, |_, _, args| {
-        sizes.push(args);
-    });
-    assert_eq!(sizes, [Some(24), None]);
+    assert_eq!(args(&data), None);
 }

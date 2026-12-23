@@ -20,11 +20,11 @@ fn generated_member_recipes_preserve_existing_field_and_gap_choices() {
         let index = call_index(image).expect("index");
         let source = index.addresses[&address][0];
         let found = call_unit(image, source.unit).expect("source unit");
-        let dwarf = call_dwarf(image).expect("dwarf");
+        let dwarf = crate::loader::dwarf::load(image);
         let mut units = dwarf.units();
         let mut inspected = false;
         while let Some(header) = units.next().expect("header") {
-            let unit = dwarf.unit(header).expect("unit");
+            let unit = Types::of_unit(dwarf.unit(header).expect("unit"));
             if source_id(&unit, gimli::UnitOffset(0)).map(|id| id.unit) != Some(source.unit) {
                 continue;
             }
@@ -200,7 +200,7 @@ fn inherited_call_declaration_keeps_return_and_parameter_types() {
     );
     let abbrev = abbreviations();
     let dwarf = dwarf(&info, &abbrev, &[]);
-    let unit = dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap();
+    let unit = Types::of_unit(dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap());
     let entry = unit.entry(function).unwrap();
     layout::plain_function(&unit, &entry).unwrap();
     let types = call_function_types(
@@ -238,7 +238,7 @@ fn cyclic_and_cross_unit_origins_do_not_become_void_declarations() {
         );
         let abbrev = abbreviations();
         let dwarf = dwarf(&info, &abbrev, &[]);
-        let unit = dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap();
+        let unit = Types::of_unit(dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap());
         let entry = unit.entry(function).unwrap();
         assert!(matches!(
             call_function_types(
@@ -263,7 +263,7 @@ fn inconsistent_inherited_parameter_lists_are_unknown() {
     );
     let abbrev = abbreviations();
     let dwarf = dwarf(&info, &abbrev, &[]);
-    let unit = dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap();
+    let unit = Types::of_unit(dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap());
     let entry = unit.entry(function).unwrap();
     assert!(matches!(
         call_function_types(
@@ -296,7 +296,7 @@ fn inherited_prototype_and_calling_convention_remain_required() {
         );
         let abbrev = abbreviations();
         let dwarf = dwarf(&info, &abbrev, &[]);
-        let unit = dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap();
+        let unit = Types::of_unit(dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap());
         let entry = unit.entry(function).unwrap();
         assert!(matches!(
             call_function_types(
@@ -334,7 +334,7 @@ fn range_only_functions_have_an_entry_and_keep_explicit_entry_pc() {
             .flat_map(u64::to_le_bytes)
             .collect();
         let dwarf = dwarf(&info, &abbrev, &ranges);
-        let unit = dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap();
+        let unit = Types::of_unit(dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap());
         let entry = unit.entry(function).unwrap();
         let (address, ranges) = call_entry(&dwarf, &unit, &entry).unwrap();
         assert_eq!(address, Some(if explicit { 0x1008 } else { 0x1000 }));

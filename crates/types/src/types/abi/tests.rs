@@ -441,13 +441,13 @@ fn defined_bits_exclude_padding_and_unused_bitfield_storage() {
 #[test]
 fn unresolved_and_nontrivial_layouts_are_rejected() {
     for convention in [Convention::SysV, Convention::Aapcs64, Convention::Win64] {
-        let mut layout = structure(8, 8, vec![field(0, integer(8))]);
-        layout.alignment = None;
+        let mut unresolved = integer(8);
+        unresolved.alignment = None;
         assert_eq!(
-            first(convention, &layout).unwrap_err(),
+            first(convention, &unresolved).unwrap_err(),
             AbiIssue::UnknownLayout
         );
-        layout.alignment = Some(8);
+        let mut layout = structure(8, 8, vec![field(0, integer(8))]);
         layout.trivial = false;
         assert_eq!(
             first(convention, &layout).unwrap_err(),

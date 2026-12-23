@@ -1,12 +1,10 @@
 use vlk_ir::ir::{Expr, FunctionIr};
 use vlk_loader::loader::Image;
 
-/// Printed as a reference instead, such a value would need a definition only the
-/// binary holds.
+/// Loads of read-only data, and of the entries of the global offset table that
+/// never change. Printed as a reference instead, such a value would need a
+/// definition only the binary holds.
 pub(super) fn fold_constant_data(ir: &mut FunctionIr, image: &Image) {
-    if image.constant_sections.is_empty() {
-        return;
-    }
     fn fold(expr: &mut Expr, image: &Image) {
         for child in vlk_ir::ir::visit::children_mut(expr) {
             fold(child, image);
@@ -17,7 +15,11 @@ pub(super) fn fold_constant_data(ir: &mut FunctionIr, image: &Image) {
             signed,
         } = expr
             && let Expr::Const(address) = addr.as_ref()
-            && let Some(value) = constant(image, *address, *width)
+            && let Some(value) = constant(image, *address, *width).or_else(|| {
+                (*width == vlk_arch::arch::pointer_bytes(image.isa))
+                    .then(|| image.fixed_table_entry(*address))
+                    .flatten()
+            })
         {
             let value = Expr::constant(value);
             *expr = if *signed {
@@ -30,11 +32,9 @@ pub(super) fn fold_constant_data(ir: &mut FunctionIr, image: &Image) {
             };
         }
     }
-    for block in &mut ir.blocks {
-        for stmt in &mut block.stmts {
-            for operand in stmt.operands_mut() {
-                fold(operand, image);
-            }
+    for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        for operand in stmt.operands_mut() {
+            fold(operand, image);
         }
     }
 }

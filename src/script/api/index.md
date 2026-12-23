@@ -61,7 +61,8 @@ The script time budget is `timeout_ms` (default 10,000, maximum 120,000), checke
 at JavaScript interrupts and analysis boundaries rather than a hard wall-clock
 cutoff. The first navigation query builds a whole-binary index; on large files,
 start with function listings or cards and increase the navigation timeout.
-Interrupted index builds restart on retry. Errors have `isError: true` in the MCP
+Interrupted index builds restart on retry. Opening a file that ran out of time
+goes on from the last stage finished when the file is opened again. Errors have `isError: true` in the MCP
 tool result, with a short message and no runtime stack trace.
 
 Topics (read one with `vlk_read_api({ topic })`):
@@ -324,8 +325,8 @@ Readers see complete JSON and concurrent edits are preserved. Keep the binary
 unchanged during a session. Direct editors must follow the same locking protocol.
 An interrupted write can leave a temporary file.
 
-Type annotations and declarations currently require a 64-bit target layout; ARM32
-projects support names, comments and classification. Types support fixed-width integers, signed/unsigned char, short, int and long long,
+Declarations are laid out for the target: pointers are as wide as its addresses.
+Signature overrides require a 64-bit target. Types support fixed-width integers, signed/unsigned char, short, int and long long,
 void, pointers (up to 16 levels), naturally aligned structs, enums and typedefs. Arrays,
 bit-fields, qualifiers, floating types and arbitrary expressions are rejected.
 Declarations are processed in order; structure pointers may refer forward.
@@ -389,6 +390,6 @@ resolver and routine addresses, the constant hash, all candidates and a completi
 flag. Names do not prove which module is loaded. See `docs/API_HASHES.md` for limits.
 
 Run code with `b.emulate(nameOrAddress, options)` or `b.getFunction(name).emulate(options)`.
-The dedicated `vlk_emulate` MCP tool takes `{path, start, options, arch?}` and returns
+The dedicated `vlk_emulate` MCP tool takes `{path, start, options}` and the options for opening a binary, and returns
 an execution report. Read the `emulation` topic for its options; see
 [Running loaded code](../../../docs/EMULATION.md) for a string-decoding example.

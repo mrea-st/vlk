@@ -53,7 +53,7 @@ fn branch_folding_preserves_unsigned_arithmetic_from_signed_parameters() {
     vlk::passes::read_once::fold_values_read_once(&mut ir);
     let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
     assert!(
-        code.contains("& 0xffffffff") || code.contains("uint32_t v1 = input;"),
+        code.contains("& 0xffffffff") || common::unnumbered(&code).contains("uint32_t v = input;"),
         "{code}"
     );
     check_candidates(
@@ -135,7 +135,7 @@ fn pure_parameter_values_fold_into_one_branch_without_losing_snapshots() {
                 ir.value_types.insert(temp, CType::int(width / 8, false));
                 vlk::passes::read_once::fold_values_read_once(&mut ir);
                 let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
-                assert_eq!(code.contains(" v1"), changed || shared, "{code}");
+                assert_eq!(common::temporaries(&code) != 0, changed || shared, "{code}");
                 candidates.push(printed_candidate(
                     ir,
                     [0, 1, u64::MAX, 1 << 63]
@@ -179,7 +179,7 @@ fn named_integer_temporary_folds_into_its_only_use() {
     assert!(before.contains("return (input + 1) * 3;"), "{before}");
     vlk::passes::read_once::fold_values_read_once(&mut ir);
     let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
-    assert!(!code.contains(" v1"), "{code}");
+    assert!(common::temporaries(&code) == 0, "{code}");
     assert_eq!(code, before);
     check_candidates(
         "named-integer-temporary",
@@ -273,7 +273,7 @@ fn stack_local_copies_use_the_slot_only_while_values_agree() {
                     let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
                     assert_eq!(code.contains("sample"), named, "{code}");
                     assert_eq!(
-                        code.contains(" v1"),
+                        common::temporaries(&code) != 0,
                         overwrite || (width == 32 && !named),
                         "{code}"
                     );
@@ -581,7 +581,11 @@ fn bounded_narrow_copies_fold_without_changing_extended_values() {
             vlk::passes::read_once::fold_values_read_once(&mut ir);
             candidate.code = vlk::render::render(&ir, &[], &Default::default(), &[]);
             if bounded {
-                assert!(!candidate.code.contains(" v1"), "{}", candidate.code);
+                assert!(
+                    common::temporaries(&candidate.code) == 0,
+                    "{}",
+                    candidate.code
+                );
                 assert!(candidate.code.contains("return "), "{}", candidate.code);
             }
             candidates.push(candidate);
@@ -658,7 +662,7 @@ fn private_return_slots_fold_only_at_the_return_width() {
             Binary::open(&common::fixtures_dir().join(format!("metrics/float.{isa}.O0.debug.elf")))
                 .unwrap();
         let address = binary.find("average").unwrap().addr;
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         assert!(!code.contains("double result;"), "{code}");
         syntax::run_printed(
             &code,
@@ -676,7 +680,7 @@ fn bounded_sign_extensions_do_not_widen_array_indices() {
         )
         .unwrap();
         let address = binary.find("grid_get").unwrap().addr;
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         assert!(!code.contains("(int64_t)"), "{code}");
         syntax::run_printed(
             &code,
@@ -692,7 +696,7 @@ fn shifted_structure_offsets_keep_named_fields_and_negative_indices() {
         Binary::open(&common::fixtures_dir().join("metrics/struct_arrays.x86_64.O0.debug.elf"))
             .unwrap();
     let address = binary.find("item_last_key").unwrap().addr;
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     assert!(code.contains(".count") && code.contains(".key"), "{code}");
     assert!(!code.contains("(uint8_t *)"), "{code}");
     syntax::run_printed(
@@ -704,7 +708,7 @@ fn shifted_structure_offsets_keep_named_fields_and_negative_indices() {
         Binary::open(&common::fixtures_dir().join("metrics/struct_arrays.x86_64.O2.debug.elf"))
             .unwrap();
     let address = binary.find("item_weight").unwrap().addr;
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     assert!(code.contains(".kind") && code.contains(".count"), "{code}");
     syntax::run_printed(
         &code,
@@ -746,7 +750,11 @@ fn narrow_loads_keep_their_existing_single_use_substitutions() {
             let mut candidate = printed_candidate(ir.clone(), vec![vec![REGION]]);
             vlk::passes::read_once::fold_values_read_once(&mut ir);
             candidate.code = vlk::render::render(&ir, &[], &Default::default(), &[]);
-            assert!(!candidate.code.contains(" v1"), "{}", candidate.code);
+            assert!(
+                common::temporaries(&candidate.code) == 0,
+                "{}",
+                candidate.code
+            );
             candidates.push(candidate);
         }
     }
@@ -874,7 +882,11 @@ fn structured_return_copies_preserve_truncation_and_parameter_changes() {
                     .collect(),
             );
             if !changed {
-                assert!(!candidate.code.contains(" v1"), "{}", candidate.code);
+                assert!(
+                    common::temporaries(&candidate.code) == 0,
+                    "{}",
+                    candidate.code
+                );
             }
             candidates.push(candidate);
         }
@@ -956,7 +968,11 @@ fn mutable_parameter_copies_preserve_original_uses_and_full_width_writes() {
                     .to_vec(),
             );
             if !source_live {
-                assert!(!candidate.code.contains(" v1"), "{}", candidate.code);
+                assert!(
+                    common::temporaries(&candidate.code) == 0,
+                    "{}",
+                    candidate.code
+                );
                 assert!(candidate.code.contains("input >>= 1"), "{}", candidate.code);
             }
             candidates.push(candidate);

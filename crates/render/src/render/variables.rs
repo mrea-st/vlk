@@ -8,7 +8,6 @@ pub(super) fn prototypes(
 ) -> vlk_analysis::passes::signature::Prototypes {
     // Not what the analysis of the function adds: a value typed as a pointer
     // by that prints the address of a string and not the string.
-    let program: &super::Symbols = symbols;
     let mut prototypes = vlk_analysis::passes::signature::Prototypes::default();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         let StmtKind::Call(Call {
@@ -19,34 +18,20 @@ pub(super) fn prototypes(
         else {
             continue;
         };
-        if let Some(parameters) = symbols.function_parameters.get(target) {
-            prototypes.recovered.insert(*target, parameters.clone());
+        if let Some(arguments) = ir
+            .callee(*target)
+            .and_then(|callee| callee.arguments.as_ref())
+        {
+            prototypes.recovered.insert(*target, arguments.clone());
         }
-        let parameters = program
-            .function_parameters
-            .get(target)
-            .cloned()
-            .or_else(|| {
-                symbols
-                    .original_or_printed_function_name(*target)
-                    .and_then(|name| {
-                        let name = vlk_types::types::sanitize(name);
-                        symbols
-                            .library_prototypes
-                            .get(&name)
-                            .or_else(|| {
-                                vlk_prototypes::prototypes::of(
-                                    &name,
-                                    symbols.target_format == Some(vlk_base::target::Format::MachO),
-                                )
-                            })
-                            .map(|prototype| prototype.params.clone())
-                    })
-            });
+        let parameters = symbols
+            .original_or_printed_function_name(*target)
+            .and_then(|name| symbols.library_prototype(name))
+            .map(|prototype| prototype.params.clone());
         if let Some(parameters) = parameters {
             prototypes.parameters.insert(*target, parameters);
         }
-        if let Some(ty) = program.function_returns.get(target) {
+        if let Some(ty) = symbols.function_returns.get(target) {
             prototypes.returns.insert(*target, ty.clone());
         }
     }

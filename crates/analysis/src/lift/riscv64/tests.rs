@@ -1,7 +1,8 @@
 use rustc_hash::FxHashSet;
 
 use super::decode::Xlen;
-use super::{decode, function_starts, text};
+use super::{decode, text};
+use crate::lift::testing;
 use vlk_base::target::Isa;
 use vlk_eval::eval;
 use vlk_ir::ir::{Call, FunctionIr, Stmt, StmtKind};
@@ -38,12 +39,17 @@ fn code(words: &[u32]) -> Vec<u8> {
     words.iter().flat_map(|word| word.to_le_bytes()).collect()
 }
 
+fn function_starts(bytes: &[u8], base: u64, xlen: Xlen) -> Vec<u64> {
+    crate::lift::scan::starts::function_starts(
+        &super::units(bytes, base, xlen),
+        base,
+        bytes.len() as u64,
+        &FxHashSet::default(),
+    )
+}
+
 fn lifted(bytes: Vec<u8>) -> FunctionIr {
-    let size = bytes.len() as u64;
-    let program = vlk_program::program::Program::new(Image::from_code(Isa::RiscV64, 0x1000, bytes));
-    let mut ir = FunctionIr::single_block(Isa::RiscV64, Vec::new());
-    ir.blocks = crate::lift::lift(&program, 0x1000, size, &FxHashSet::default()).unwrap();
-    ir
+    testing::lifted(Isa::RiscV64, bytes)
 }
 
 #[test]
@@ -51,6 +57,9 @@ fn instructions_decode_to_their_usual_text() {
     for (bytes, expected) in [
         (&[0x33, 0x85, 0xa5, 0x00][..], "add a0, a1, a0"),
         (&[0x82, 0x80], "ret"),
+        (&[0x13, 0x15, 0x05, 0x60], "clz a0, a0"),
+        (&[0x33, 0x65, 0xb5, 0x20], "sh3add a0, a0, a1"),
+        (&[0x13, 0x55, 0x85, 0x6b], "rev8 a0, a0"),
         (&[0x01, 0x00], "nop"),
         (&[0x41, 0x11], "addi sp, sp, -0x10"),
         (&[0x06, 0xe4], "sd ra, 0x8(sp)"),
@@ -193,18 +202,8 @@ fn a_far_jump_goes_to_a_block_of_the_function() {
             ..
         })
     ));
-    let setup = eval::Setup {
-        seed: 0,
-        convention: eval::Convention {
-            arguments: &[],
-            clobbered: &[],
-        },
-        registers: &[(0, 5)],
-        memory: &[],
-        step_limit: 100,
-    };
     assert!(matches!(
-        eval::run(&ir, &setup),
+        eval::run(&ir, &testing::setup(&[(0, 5)])),
         eval::Outcome::Return { value: 6, .. }
     ));
 }
@@ -391,5 +390,37 @@ fn rv32_decodes_its_own_compressed_forms_and_no_rv64_ones() {
     ] {
         assert!(decode::decode(bytes, Xlen::Rv64).is_some(), "{bytes:x?}");
         assert_eq!(decode::decode(bytes, Xlen::Rv32), None, "{bytes:x?}");
+    }
+}
+
+#[test]
+fn a_link_to_the_next_instruction_only_sets_the_link_register() {
+    // jal ra, +4; mv a0, ra; ret
+    let ir = lifted(code(&[jal(1, 4), addi(10, 1, 0), RET]));
+    let outcome = eval::run(&ir, &testing::setup(&[]));
+    assert!(
+        matches!(&outcome, eval::Outcome::Return { value: 0x1004, calls, .. } if calls.is_empty()),
+        "{outcome:?}\n{}",
+        ir.render()
+    );
+}
+
+#[test]
+fn code_goes_on_past_bits_that_do_not_decode() {
+    // A word of the space for custom instructions, and a reserved half word.
+    for unknown in [&[0x0b, 0x00, 0x00, 0x00][..], &[0x00, 0x9c]] {
+        let mut bytes = code(&[addi(10, 10, 1)]);
+        bytes.extend_from_slice(unknown);
+        bytes.extend(code(&[addi(10, 0, 6), RET]));
+        assert_eq!(function_starts(&bytes, 0x1000, Xlen::Rv64), [0u64; 0]);
+        let ir = lifted(bytes);
+        let stmts: Vec<&Stmt> = ir.blocks.iter().flat_map(|block| &block.stmts).collect();
+        assert!(
+            stmts.iter().any(
+                |stmt| matches!(&stmt.kind, StmtKind::Unsupported { text, .. } if text.starts_with("undecodable"))
+            ) && matches!(stmts.last(), Some(Stmt { kind: StmtKind::Ret { .. }, .. })),
+            "{}",
+            ir.render()
+        );
     }
 }

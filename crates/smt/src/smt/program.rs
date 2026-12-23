@@ -27,7 +27,14 @@ fn execute(ir: &FunctionIr, block: usize, mut state: State, mut path: Vec<usize>
     for statement in &ir.blocks[block].stmts {
         let read = |expr| {
             let target = (pointer_bits, false);
-            memory_value_resolved(expr, &state.registers, &state.memory, target, &[])
+            memory_value_resolved(
+                expr,
+                &state.registers,
+                &state.memory,
+                target,
+                &|_| None,
+                &[],
+            )
         };
         match &statement.kind {
             StmtKind::Assign { dest, value, .. } => {

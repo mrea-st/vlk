@@ -1,6 +1,6 @@
 use super::{Assignment, conformed, stored_value, value_precision};
 use crate::render::int::Printed;
-use crate::render::{Ctx, expr, globals, member_access, naming, slot_access, type_of};
+use crate::render::{Ctx, expr, globals, member_access, naming, type_of};
 use vlk_ir::ir::Expr;
 use vlk_types::types::{CType, Precision};
 
@@ -81,8 +81,7 @@ fn place(addr: &Expr, width: u8, precision: Option<Precision>, ctx: &Ctx<'_>) ->
     if let Some(text) = (!integer_member)
         .then(|| naming::global_access_as(addr, view, ctx))
         .flatten()
-        .or_else(|| naming::array_access_as(addr, width, view, ctx))
-        .or_else(|| naming::flat_array_access_as(addr, width, view, ctx))
+        .or_else(|| Some(naming::array_access(addr, view, ctx)?.text))
     {
         // An object a header declares as a pointer takes one.
         let pointer = match addr {
@@ -124,23 +123,29 @@ fn place(addr: &Expr, width: u8, precision: Option<Precision>, ctx: &Ctx<'_>) ->
             }
         }
     }
-    if let Some(name) = ctx.named_at(addr) {
-        let float = ctx.local_floats.get(name).copied();
-        let text = if float.is_some_and(|held| precision.is_some_and(|source| source != held)) {
-            format!("*({} *)&{name}", type_of(width, false))
-        } else {
-            slot_access(name, width, false, ctx)
-        };
-        let holds = if text != *name {
-            Holds::Integer
-        } else if let Some(precision) = float {
-            Holds::Float(precision)
-        } else if let Some(ty) = ctx.local_pointer_types.get(name) {
-            Holds::Pointer(ty.clone())
-        } else {
-            Holds::Integer
-        };
-        return Some(Place { text, holds });
+    if let Some(variable) = ctx.variable_at(addr) {
+        // The member the value is assigned to as it is.
+        let member = variable.member(width).filter(|member| {
+            member
+                .precision()
+                .is_none_or(|held| precision.is_none_or(|source| source == held))
+        });
+        return Some(match member {
+            Some(member) => Place {
+                text: member.name.clone(),
+                holds: if let Some(precision) = member.precision() {
+                    Holds::Float(precision)
+                } else if member.ty.is_pointer() {
+                    Holds::Pointer(member.ty.clone())
+                } else {
+                    Holds::Integer
+                },
+            },
+            None => Place {
+                text: expr::reinterpreted(variable, width, false),
+                holds: Holds::Integer,
+            },
+        });
     }
     let ty = type_of(width, false);
     Some(Place {

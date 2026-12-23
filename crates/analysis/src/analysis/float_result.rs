@@ -1,5 +1,6 @@
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
+use vlk_base::target::Isa;
 use vlk_ir::ir::{Block, Call, Expr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
@@ -8,37 +9,12 @@ use vlk_types::types::Precision;
 
 use crate::lift;
 
-pub(super) fn float_return_slot(isa: vlk_base::target::Isa) -> Option<u16> {
-    match isa {
-        vlk_base::target::Isa::X86_64 => Some(vlk_arch::arch::x86::XMM0),
-        vlk_base::target::Isa::AArch64 => Some(vlk_arch::arch::aarch64::V0),
-        vlk_base::target::Isa::RiscV32 | vlk_base::target::Isa::RiscV64 => {
-            Some(vlk_arch::arch::riscv64::FA0)
-        }
-        vlk_base::target::Isa::Mips32 => Some(vlk_arch::arch::mips32::F0),
-        vlk_base::target::Isa::Mips64 => Some(vlk_arch::arch::mips64::F0),
-        vlk_base::target::Isa::PowerPc | vlk_base::target::Isa::PowerPc64 => {
-            Some(vlk_arch::arch::powerpc::F0 + 1)
-        }
-        // A WebAssembly result of any type comes in the first transfer
-        // register, whose type the function's own type gives.
-        vlk_base::target::Isa::Arm32
-        | vlk_base::target::Isa::I386
-        | vlk_base::target::Isa::Wasm32
-        | vlk_base::target::Isa::Unsupported => None,
-    }
-}
-
-/// Every path to a return writes the float return register, and some path leaves
-/// the integer one as it came in or every path writes it first. On `AArch64` an
-/// untouched integer register is the first argument, which says nothing.
-#[cfg(test)]
-pub(super) fn float_result(
-    blocks: &[Block],
-    image: &Image,
-    callee_float: &dyn Fn(u64) -> u8,
-) -> Option<Precision> {
-    float_result_read(blocks, image, callee_float, false)
+/// The register the code of a function shows to return a float in. ARM code tells too
+/// little of a value's precision, and i386 code returns one on the x87 stack.
+pub(super) fn float_return_slot(image: &Image) -> Option<u16> {
+    vlk_types::types::Convention::of(image.isa, image.format, false)
+        .float_result()
+        .filter(|_| !matches!(image.isa, Isa::Arm32 | Isa::I386))
 }
 
 /// On MIPS a compiler may write the integer return register after the float result,
@@ -57,7 +33,14 @@ pub(super) fn float_result_of(
             .float_readers
             .get_or_init(|| float_readers(program))
             .contains(&addr);
-    float_result_read(blocks, image, callee_float, read).filter(|precision| {
+    let only_float = || {
+        only_float_is_made_to_return(
+            super::summary::whole(image, addr, blocks),
+            float_return_slot(image)?,
+            callee_float,
+        )
+    };
+    float_result_read(blocks, image, callee_float, read, only_float).filter(|precision| {
         image
             .float_abi
             .in_registers(u64::from(precision.bits() / 8))
@@ -66,13 +49,13 @@ pub(super) fn float_result_of(
 
 pub(super) fn float_readers(program: &Program) -> FxHashSet<u64> {
     let image = program.image();
-    let Some(slot) = float_return_slot(image.isa) else {
+    let Some(slot) = float_return_slot(image) else {
         return FxHashSet::default();
     };
     let mut readers = FxHashSet::default();
     let mut forwards: Vec<(u64, u64)> = Vec::new();
     for function in image.functions.values() {
-        let Some(size) = function.size.filter(|size| *size > 0 && *size <= 0x20000) else {
+        let Some(size) = function.size.filter(|size| *size > 0) else {
             continue;
         };
         let Ok(blocks) =
@@ -134,6 +117,128 @@ pub(super) fn float_readers(program: &Program) -> FxHashSet<u64> {
             return readers;
         }
     }
+}
+
+/// Whether some value `ir` leaves in the float return register `slot` serves nothing
+/// but its return, and none does that it leaves in the integer one: a counter or an
+/// address may be left there, and a pop that only frees the stack fills it.
+fn only_float_is_made_to_return(
+    mut ir: vlk_ir::ir::FunctionIr,
+    slot: u16,
+    callee_float: &dyn Fn(u64) -> u8,
+) -> Option<bool> {
+    let results = [vlk_arch::arch::RETURN, slot].map(|register| Expr::reg(register, 64));
+    super::lifted::set_returns(
+        &mut ir.blocks,
+        &Expr::apply(vlk_ir::ir::Operation::Results, results.to_vec()),
+    );
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let at_stack = |addr: &Expr| matches!(addr, Expr::Reg { index, .. } if *index == sp);
+    let pushed = pushes_result(&ir.blocks, sp);
+    let ssa = crate::ssa::build(&ir)?;
+    let mut sources: FxHashMap<u16, Vec<u16>> = FxHashMap::default();
+    for phi in ssa.phis.iter().flatten() {
+        sources.insert(phi.value, phi.args.clone());
+    }
+    let joined: FxHashSet<u16> = sources.keys().copied().collect();
+    // The values the function makes, but the ones that free the stack.
+    let mut made = FxHashSet::default();
+    let mut returned: [Vec<u16>; 2] = Default::default();
+    let mut pending = Vec::new();
+    for (block, body) in ssa.ir.blocks.iter().enumerate() {
+        for (position, stmt) in body.stmts.iter().enumerate() {
+            match stmt {
+                Stmt {
+                    kind:
+                        StmtKind::Ret {
+                            value: Expr::Apply { args, .. },
+                            ..
+                        },
+                    ..
+                } => {
+                    for (values, arg) in returned.iter_mut().zip(args) {
+                        vlk_ir::ir::visit::for_each_expr_read(arg, &mut |value| values.push(value));
+                    }
+                }
+                Stmt {
+                    kind: StmtKind::Assign { dest, value, .. },
+                    ..
+                } => {
+                    let mut read = Vec::new();
+                    vlk_ir::ir::visit::for_each_expr_read(value, &mut |value| read.push(value));
+                    sources.insert(dest.index, read);
+                    let frees = pushed
+                        && matches!(&ir.blocks[block].stmts[position].kind, StmtKind::Assign {
+                            dest,
+                            value: Expr::Load { addr, width: 8, .. },
+                            ..
+                        } if dest.index == vlk_arch::arch::RETURN && at_stack(addr));
+                    if !frees {
+                        made.insert(dest.index);
+                    }
+                }
+                stmt => {
+                    vlk_ir::ir::visit::for_each_read(stmt, |value| pending.push(value));
+                    let implicit = ssa.implicit_reads.get(&(block, position));
+                    pending.extend(implicit.into_iter().flatten().map(|(_, value)| *value));
+                    let float_call = matches!(&stmt.kind, StmtKind::Call(Call { target: Some(target), .. })
+                        if callee_float(*target) != 0);
+                    let written = ssa.implicit_writes.get(&(block, position));
+                    if !float_call {
+                        made.extend(
+                            written
+                                .into_iter()
+                                .flatten()
+                                .filter(|(register, _)| *register == vlk_arch::arch::RETURN)
+                                .map(|(_, value)| *value),
+                        );
+                        vlk_ir::ir::visit::for_each_write(stmt, |value| {
+                            made.insert(value);
+                        });
+                    }
+                }
+            }
+        }
+    }
+    let mut used = FxHashSet::default();
+    while let Some(value) = pending.pop() {
+        if used.insert(value) {
+            pending.extend(sources.get(&value).into_iter().flatten());
+        }
+    }
+    let [integer, float] = returned.map(|values| {
+        let mut pending = values;
+        let mut seen = FxHashSet::default();
+        while let Some(value) = pending.pop() {
+            if !seen.insert(value) {
+                continue;
+            }
+            if joined.contains(&value) {
+                pending.extend(&sources[&value]);
+            } else if made.contains(&value) && !used.contains(&value) {
+                return true;
+            }
+        }
+        false
+    });
+    Some(float && !integer)
+}
+
+/// Whether the function pushes the integer return register on entry, which
+/// only makes room on the stack.
+fn pushes_result(blocks: &[Block], sp: u16) -> bool {
+    blocks[0]
+        .stmts
+        .iter()
+        .take_while(|stmt| !matches!(&stmt.kind, StmtKind::Call(_)))
+        .any(|stmt| {
+            matches!(&stmt.kind, StmtKind::Store {
+                addr: Expr::Reg { index: base, .. },
+                value: Expr::Reg { index, .. },
+                width: 8,
+                ..
+            } if *index == vlk_arch::arch::RETURN && *base == sp)
+        })
 }
 
 /// What the float return register holds.
@@ -212,14 +317,7 @@ fn written_at_returns(
     // the stack: the pop that undoes it gives the register what it had.
     let sp = vlk_arch::arch::stack_pointer(image.isa);
     let at_stack = |addr: &Expr| matches!(addr, Expr::Reg { index, .. } if *index == sp);
-    let pushed = blocks[0]
-        .stmts
-        .iter()
-        .take_while(|stmt| !matches!(&stmt.kind, StmtKind::Call(_)))
-        .any(|stmt| {
-            matches!(&stmt.kind, StmtKind::Store { addr, value: Expr::Reg { index, .. }, width: 8, .. }
-                if *index == vlk_arch::arch::RETURN && at_stack(addr))
-        });
+    let pushed = pushes_result(blocks, sp);
     let mut analysis = cfg::analysis(
         |state: &mut Written, _, stmt| match &stmt.kind {
             StmtKind::Assign {
@@ -278,13 +376,17 @@ fn written_at_returns(
     returns
 }
 
-fn float_result_read(
+/// Every path to a return writes the float return register, and some path leaves
+/// the integer one as it came in or every path writes it first. On `AArch64` an
+/// untouched integer register is the first argument, which says nothing.
+pub(super) fn float_result_read(
     blocks: &[Block],
     image: &Image,
     callee_float: &dyn Fn(u64) -> u8,
     read_by_callers: bool,
+    only_float: impl FnOnce() -> Option<bool>,
 ) -> Option<Precision> {
-    let Some(slot) = float_return_slot(image.isa) else {
+    let Some(slot) = float_return_slot(image) else {
         return None;
     };
     if blocks.is_empty() {
@@ -308,11 +410,12 @@ fn float_result_read(
             matches!(&stmt.kind, StmtKind::Call(_))
                 || matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == slot)
         });
-    ((floats && integer_unwritten_or_float_last) || left_by_function).then_some(if single {
-        Precision::Single
-    } else {
-        Precision::Double
-    })
+    (floats && (integer_unwritten_or_float_last || only_float() == Some(true)) || left_by_function)
+        .then_some(if single {
+            Precision::Single
+        } else {
+            Precision::Double
+        })
 }
 
 /// x86 merges a single into the register's other bits, and `AArch64` clears them.

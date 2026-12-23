@@ -36,7 +36,7 @@ pub trait Scan: Sync {
     }
 
     /// The address the startup code at the entry passes to the C runtime
-    /// as `main`.
+    /// as `main`, by the arguments it sets up, for a runtime without a name.
     fn startup_main(&self, _image: &super::Image) -> Option<u64> {
         None
     }
@@ -69,20 +69,50 @@ pub enum Transfer {
     Stop,
 }
 
+/// The end of the nearest function that covers each address: from each key to
+/// the next, or none where no function does. An entry added up to the end of
+/// the function around it leaves these as they are.
+pub struct Extents(std::collections::BTreeMap<u64, Option<u64>>);
+
+impl Extents {
+    pub fn new<'a>(functions: impl Iterator<Item = &'a super::Function>) -> Self {
+        fn close(
+            open: &mut Vec<u64>,
+            until: u64,
+            ends: &mut std::collections::BTreeMap<u64, Option<u64>>,
+        ) {
+            while let Some(end) = open.pop_if(|end| *end <= until) {
+                while open.pop_if(|outer| *outer <= end).is_some() {}
+                ends.insert(end, open.last().copied());
+            }
+        }
+        let mut ends = std::collections::BTreeMap::new();
+        let mut open = Vec::new();
+        for function in functions {
+            let size = function.size.filter(|size| *size > 0);
+            let Some(end) = size.and_then(|size| function.addr.checked_add(size)) else {
+                continue;
+            };
+            close(&mut open, function.addr, &mut ends);
+            ends.insert(function.addr, Some(end));
+            open.push(end);
+        }
+        close(&mut open, u64::MAX, &mut ends);
+        Self(ends)
+    }
+
+    pub fn end(&self, address: u64) -> Option<u64> {
+        let (_, end) = self.0.range(..=address).next_back()?;
+        *end
+    }
+}
+
 /// Keep the enclosing extent available to entries that share its instructions.
-pub fn add_entry(image: &mut super::Image, address: u64) {
+pub fn add_entry(image: &mut super::Image, extents: &Extents, address: u64) {
     if image.functions.contains_key(&address) {
         return;
     }
-    let end = image
-        .functions
-        .range(..address)
-        .rev()
-        .find_map(|(_, function)| {
-            let end = function.addr.checked_add(function.size.unwrap_or(0));
-            end.filter(|end| address < *end)
-        });
-    let size = end.map(|end| end - address);
+    let size = extents.end(address).map(|end| end - address);
     super::upsert(&mut image.functions, address, None, size, NameSource::Call);
     if let Some(function) = image.functions.get_mut(&address) {
         function.size_estimated = size.is_some();
@@ -96,6 +126,14 @@ pub fn direct_calls(image: &mut super::Image, decode: &dyn Decode) {
     let mut pending: Vec<u64> = image.functions.keys().copied().collect();
     let mut seen = rustc_hash::FxHashSet::default();
     let mut called = std::collections::BTreeSet::new();
+    let extents = Extents::new(image.functions.values());
+    let mut section_starts: Vec<u64> = image
+        .sections
+        .iter()
+        .filter(|section| section.loaded)
+        .map(|section| section.vaddr)
+        .collect();
+    section_starts.sort_unstable();
     loop {
         while let Some(address) = pending.pop() {
             let Some(section) = image
@@ -108,12 +146,11 @@ pub fn direct_calls(image: &mut super::Image, decode: &dyn Decode) {
                 continue;
             }
             // The selected mapping can change at its end or another section's start.
-            let mut mapping_end = section.vaddr.saturating_add(section.size);
-            for next in &image.sections {
-                if next.loaded && next.vaddr > address {
-                    mapping_end = mapping_end.min(next.vaddr);
-                }
-            }
+            let next = section_starts.partition_point(|start| *start <= address);
+            let mapping_end = section
+                .vaddr
+                .saturating_add(section.size)
+                .min(section_starts.get(next).copied().unwrap_or(u64::MAX));
             let available = section.file_size.saturating_sub(address - section.vaddr);
             let contiguous = image.read_vaddr(address, available);
             let Some(bytes) = contiguous.or_else(|| image.read_vaddr(address, available.min(15)))
@@ -169,7 +206,7 @@ pub fn direct_calls(image: &mut super::Image, decode: &dyn Decode) {
             if image.functions.contains_key(&address) || image.fragment_at(address).is_some() {
                 continue;
             }
-            add_entry(image, address);
+            add_entry(image, &extents, address);
             pending.push(address);
             added = true;
             break;
@@ -186,33 +223,39 @@ fn relocated(image: &super::Image, address: u64, target: u64) -> u64 {
     image.relocations.get(&address).copied().unwrap_or(target)
 }
 
-pub fn startup_main(image: &mut super::Image, scan: &dyn Scan) {
-    if image.format != vlk_base::target::Format::Elf {
-        return;
-    }
-    let Some(target) = scan.startup_main(image) else {
-        return;
-    };
-    if image
-        .section_at(target)
+/// Names the function at `address` as the program's `main`. Where it was unknown, the
+/// functions reached only through it are added too.
+pub fn add_main(image: &mut super::Image, address: u64, scan: Option<&'static dyn Scan>) {
+    let start = super::load::physical(address, image.isa == vlk_base::target::Isa::Arm32);
+    if !image
+        .section_at(start)
         .is_some_and(|section| section.executable)
     {
-        if image.fragment_at(target).is_none() {
-            add_entry(image, target);
-        }
-        if let Some(function) = image.functions.get_mut(&target) {
-            function.merge(Some("main".to_owned()), None, NameSource::Call);
+        return;
+    }
+    if image.isa == vlk_base::target::Isa::Arm32 {
+        image.arm_modes.entry(start).or_insert(if address & 1 == 0 {
+            super::ArmMode::Arm
+        } else {
+            super::ArmMode::Thumb
+        });
+    }
+    let known = image.functions.contains_key(&start);
+    if !known && image.fragment_at(start).is_none() {
+        let extents = Extents::new(image.functions.values());
+        add_entry(image, &extents, start);
+    }
+    if let Some(function) = image.functions.get_mut(&start) {
+        function.merge(Some("main".to_owned()), None, NameSource::Call);
+        if !known {
+            super::load::settle_functions(image, scan);
         }
     }
 }
 
 pub fn read_word(bytes: &[u8], offset: usize) -> Option<u32> {
-    let Some(end) = offset.checked_add(4) else {
-        return None;
-    };
-    let Some(slice) = bytes.get(offset..end) else {
-        return None;
-    };
+    let end = offset.checked_add(4)?;
+    let slice = bytes.get(offset..end)?;
     Some(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
 
@@ -240,6 +283,32 @@ mod proofs {
     }
 }
 
+/// How many words of `code` are ARM instructions that always run, which are
+/// most of ARM code and few of the words of Thumb code; and whether they are
+/// stored big-endian, as a big-endian image may or may not do.
+pub fn arm_instructions(image: &super::Image, code: &[u8]) -> (usize, bool) {
+    let always = |last: usize| {
+        code.as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|word| word[last] >> 4 == 0xe)
+            .count()
+    };
+    let little = always(3);
+    if image.byte_order() == Some(object::Endianness::Big) {
+        let big = always(0);
+        if big > little {
+            return (big, true);
+        }
+    }
+    (little, false)
+}
+
+/// Whether code with `always` such words out of `words` is ARM code.
+pub fn mostly_arm(always: usize, words: usize) -> bool {
+    always * 8 >= words * 3
+}
+
 pub(crate) fn estimate_sizes(sections: &[Section], functions: &mut BTreeMap<u64, Function>) {
     let addrs: Vec<u64> = functions.keys().copied().collect();
 
@@ -262,15 +331,7 @@ pub(crate) fn estimate_sizes(sections: &[Section], functions: &mut BTreeMap<u64,
             .filter(|next| *next < section.vaddr.saturating_add(section.size));
         let end = next.unwrap_or_else(|| section.vaddr.saturating_add(section.size));
         let delta = end - addr;
-        // Code between two starts the symbol table gives belongs to the
-        // first, however large.
-        let named = |start: &u64| {
-            functions
-                .get(start)
-                .is_some_and(|function| function.sources.contains(&NameSource::Symtab))
-        };
-        let bounded = named(addr) && next.as_ref().is_some_and(named);
-        if delta >= 1 && (bounded || delta <= 0x4000) {
+        if delta >= 1 {
             let func = functions.get_mut(addr).expect("entry exists");
             func.size = Some(delta);
             func.size_estimated = true;
@@ -280,6 +341,34 @@ pub(crate) fn estimate_sizes(sections: &[Section], functions: &mut BTreeMap<u64,
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_address_belongs_to_the_nearest_function_that_covers_it() {
+        use super::super::{NameSource, upsert};
+        let mut functions = std::collections::BTreeMap::new();
+        for (address, size) in [
+            (0x10, Some(0x100)),
+            (0x20, Some(0x10)),
+            (0x28, Some(0x28)),
+            (0x40, None),
+            (0x110, Some(8)),
+            (u64::MAX - 1, Some(4)),
+        ] {
+            upsert(&mut functions, address, None, size, NameSource::Symtab);
+        }
+        let extents = super::Extents::new(functions.values());
+        for address in (0..0x130).chain([u64::MAX]) {
+            let expected = functions
+                .range(..=address)
+                .rev()
+                .find_map(|(start, function)| {
+                    start
+                        .checked_add(function.size?)
+                        .filter(|end| address < *end)
+                });
+            assert_eq!(extents.end(address), expected, "{address:#x}");
+        }
+    }
+
     #[test]
     fn instruction_words_reject_overflow_and_truncation() {
         for offset in [usize::MAX, usize::MAX - 1, usize::MAX - 3, 1, 4] {
@@ -331,6 +420,7 @@ mod tests {
         image.functions.get_mut(&7).unwrap().size = None;
         image.functions.get_mut(&0x10010).unwrap().sources = vec![NameSource::Entry];
         super::estimate_sizes(&image.sections, &mut image.functions);
-        assert_eq!(image.functions[&7].size, None);
+        assert_eq!(image.functions[&7].size, Some(0x10009));
+        assert!(image.functions[&7].size_estimated);
     }
 }

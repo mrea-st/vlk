@@ -138,9 +138,7 @@ fn optimized_fixtures_compile_and_match_reference_execution() {
                     let mut binary = Binary::open(&path).unwrap();
                     for name in FUNCTIONS {
                         let address = binary.find_address(name).unwrap();
-                        let rendered = binary
-                            .decompile_with_dependencies(address, None, None)
-                            .unwrap();
+                        let rendered = binary.decompile_with_dependencies(address, None).unwrap();
                         let expected = match *name {
                             "fill13" | "zero13" => Some(("memset", Some(13))),
                             "fill24" => Some(("memset", Some(24))),
@@ -210,7 +208,7 @@ fn definitions_take_their_signature_from_their_origin() {
             continue;
         };
         let address = binary.find(function).unwrap().addr;
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         assert!(code.contains(signature), "{function}:\n{code}");
         assert!(code.contains("return "), "{function}:\n{code}");
     }

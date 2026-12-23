@@ -6,7 +6,7 @@ fn header_prototypes_print_arguments_results_and_record_fields() {
         let mut binary =
             Binary::open(&common::fixtures_dir().join(format!("type_library_{arch}"))).unwrap();
         let address = binary.find("library_group").unwrap().addr;
-        let group = binary.decompile(address, None, None).unwrap();
+        let group = binary.decompile(address, None).unwrap();
         assert!(group.contains("struct group *"), "{group}");
         assert!(group.contains("->gr_gid"), "{group}");
         assert!(group.contains("getgrgid_r(7,"), "{group}");
@@ -19,7 +19,7 @@ fn header_prototypes_print_arguments_results_and_record_fields() {
             "struct group entry = {0}; return (uint32_t)library_group(&entry) != 0x80000001U;",
         );
         let address = binary.find("library_group_at").unwrap().addr;
-        let indexed = binary.decompile(address, None, None).unwrap();
+        let indexed = binary.decompile(address, None).unwrap();
         assert!(indexed.contains(".gr_gid"), "{indexed}");
         let combined = vlk::render::combine(&format!("{group}{indexed}"));
         assert_eq!(combined.matches("struct group {").count(), 1, "{combined}");
@@ -31,7 +31,7 @@ fn header_prototypes_print_arguments_results_and_record_fields() {
             "struct group entries[2] = {0}; entries[1].gr_gid = 0xfedcba98U; return (uint32_t)library_group(entries) != 7 || (uint32_t)library_group_at(entries, 0) != 7 || (uint32_t)library_group_at(entries, 1) != 0xfedcba98U;",
         );
         let address = binary.find("library_wide_length").unwrap().addr;
-        let wide = binary.decompile(address, None, None).unwrap();
+        let wide = binary.decompile(address, None).unwrap();
         assert!(wide.contains("const int *"), "{wide}");
         assert!(wide.contains("return wcslen("), "{wide}");
         assert!(wide.contains("size_t library_wide_length("), "{wide}");
@@ -50,7 +50,7 @@ fn linux_header_calls_and_layouts_compile_and_preserve_values() {
             Binary::open(&common::fixtures_dir().join(format!("type_library_linux_{arch}")))
                 .unwrap();
         let address = binary.find("linux_group").unwrap().addr;
-        let group = binary.decompile(address, None, None).unwrap();
+        let group = binary.decompile(address, None).unwrap();
         assert!(group.contains("->gr_gid"), "{group}");
         syntax::run_printed(
             &format!(
@@ -92,7 +92,7 @@ fn linux_header_calls_and_layouts_compile_and_preserve_values() {
             ),
         ] {
             let address = binary.find(function).unwrap().addr;
-            let code = binary.decompile(address, None, None).unwrap();
+            let code = binary.decompile(address, None).unwrap();
             // The host's pthread_t can differ from the target's integer type.
             let code = replace_c_identifier(&code, "pthread_kill", "test_pthread_kill");
             syntax::run_printed(&format!("{declaration}\n{code}"), support, assertions);
@@ -105,7 +105,7 @@ fn windows_header_calls_compile_and_preserve_llp64_values() {
     let mut binary =
         Binary::open(&common::fixtures_dir().join("type_library_windows.win64.exe")).unwrap();
     let address = binary.find("windows_time").unwrap().addr;
-    let time = binary.decompile(address, None, None).unwrap();
+    let time = binary.decompile(address, None).unwrap();
     assert!(time.contains("->dwHighDateTime"), "{time}");
     syntax::run_printed(
         &format!("struct _FILETIME;\nvoid GetSystemTimeAsFileTime(struct _FILETIME *);\n{time}"),
@@ -151,7 +151,7 @@ fn windows_header_calls_compile_and_preserve_llp64_values() {
         ),
     ] {
         let address = binary.find(function).unwrap().addr;
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         if function == "windows_registry" {
             assert!(code.contains("int32_t windows_registry("), "{code}");
         }
@@ -297,7 +297,7 @@ fn windows_crt_calls_preserve_target_widths_and_arguments() {
         ),
     ] {
         let address = binary.find(function).unwrap().addr;
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         let code = code
             .replace("sin(", "test_sin(")
             .replace("printf(", "test_printf(");
@@ -329,7 +329,7 @@ fn every_windows_header_and_crt_fixture_function_compiles() {
             .map(|function| function.addr)
             .collect();
         for address in &addresses {
-            let code = binary.decompile(*address, None, None).unwrap();
+            let code = binary.decompile(*address, None).unwrap();
             // The host's strtol returns an LP64 long; the target returns an LLP64 long.
             let code = replace_c_identifier(&code, "strtol", "target_strtol");
             std::fs::write(&source, format!("#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <math.h>\n#include <locale.h>\n#include <ctype.h>\n{code}")).unwrap();
@@ -454,7 +454,7 @@ fn header_variables_keep_declared_names_and_types() {
 #[test]
 fn copy_relocated_stream_uses_the_header_object() {
     let mut binary = Binary::open(&common::fixtures_dir().join("cold_gcc_stripped")).unwrap();
-    let code = binary.decompile(0x1290, None, None).unwrap();
+    let code = binary.decompile(0x1290, None).unwrap();
     assert!(
         code.contains("fputs(") && code.contains(", stderr)"),
         "{code}"

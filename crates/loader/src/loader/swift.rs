@@ -35,7 +35,7 @@ pub(crate) fn read(image: &mut Image) {
     };
     let mut functions = Vec::new();
     let mut data = Vec::new();
-    for slot in (0..(size / 4).min(MAX_TYPES)).map(|index| base + index * 4) {
+    for slot in (0..(size / 4).min(MAX_TYPES)).map(|index| base.wrapping_add(index * 4)) {
         let Some(entry) = relative(image, slot) else {
             continue;
         };
@@ -53,10 +53,14 @@ pub(crate) fn read(image: &mut Image) {
             continue;
         };
         data.push((descriptor, format!("nominal type descriptor for {name}")));
-        if let Some(accessor) = relative(image, descriptor + 12).filter(|address| *address != 0) {
+        if let Some(accessor) =
+            relative(image, descriptor.wrapping_add(12)).filter(|address| *address != 0)
+        {
             functions.push((accessor, format!("type metadata accessor for {name}")));
         }
-        if let Some(fields) = relative(image, descriptor + 16).filter(|address| *address != 0) {
+        if let Some(fields) =
+            relative(image, descriptor.wrapping_add(16)).filter(|address| *address != 0)
+        {
             data.push((
                 fields,
                 format!("reflection metadata field descriptor {name}"),
@@ -93,11 +97,11 @@ fn qualified_name(image: &Image, address: u64, depth: usize) -> Option<String> {
     if !(kind == MODULE || (CLASS..=ENUM).contains(&kind)) {
         return None;
     }
-    let name = string(image, relative(image, address + 8)?)?;
+    let name = string(image, relative(image, address.wrapping_add(8))?)?;
     if kind == MODULE {
         return Some(name);
     }
-    let parent = indirectable(image, address + 4)?;
+    let parent = indirectable(image, address.wrapping_add(4))?;
     let parent = qualified_name(image, parent, depth + 1)?;
     Some(format!("{parent}.{name}"))
 }
@@ -132,20 +136,9 @@ fn pointer(image: &Image, address: u64) -> Option<u64> {
 
 /// A name: printable text up to a zero byte.
 fn string(image: &Image, address: u64) -> Option<String> {
-    let mut text = Vec::new();
-    for at in address..address.checked_add(256)? {
-        let byte = *image.read_vaddr(at, 1)?.first()?;
-        if byte == 0 {
-            break;
-        }
-        if byte < 0x20 || byte == 0x7f {
-            return None;
-        }
-        text.push(byte);
-    }
-    (!text.is_empty())
-        .then(|| String::from_utf8(text).ok())
-        .flatten()
+    super::image_reads::text(image, address)
+        .filter(|text| !text.is_empty() && !text.contains(|c: char| c.is_ascii_control()))
+        .map(str::to_owned)
 }
 
 #[cfg(test)]

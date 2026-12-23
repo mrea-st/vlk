@@ -176,7 +176,11 @@ pub(super) fn lift_string(lifter: &mut Lifter, ins: &Instruction) -> bool {
     if comparing {
         // Only a zero count needs the incoming flags. A nonempty comparison
         // sets them before any following instruction can read them.
-        let initial = save_flags(lifter.out.flags.pending.as_ref(), lifter.image.isa);
+        let flags = &lifter.out.flags;
+        flags
+            .wanted
+            .set(flags.wanted.get() || flags.pending.is_none());
+        let initial = save_flags(flags.pending.as_ref(), lifter.image.isa);
         for stmt in initial {
             if let StmtKind::Assign { dest, value } = stmt.kind {
                 lifter.out.stmts.push(Stmt::assign(

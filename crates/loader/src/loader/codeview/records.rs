@@ -2,9 +2,7 @@ pub(super) struct Reader<'a>(pub &'a [u8]);
 
 impl<'a> Reader<'a> {
     pub fn take(&mut self, count: usize) -> Option<&'a [u8]> {
-        let Some((head, tail)) = self.0.split_at_checked(count) else {
-            return None;
-        };
+        let (head, tail) = self.0.split_at_checked(count)?;
         self.0 = tail;
         Some(head)
     }
@@ -20,16 +18,14 @@ impl<'a> Reader<'a> {
     }
 
     pub fn name(&mut self) -> Option<String> {
-        let Some(end) = self.0.iter().position(|byte| *byte == 0) else {
-            return None;
-        };
+        let end = self.0.iter().position(|byte| *byte == 0)?;
         let name = std::str::from_utf8(&self.0[..end]).ok().map(str::to_owned);
         self.0 = &self.0[end + 1..];
         name
     }
 
     pub fn number(&mut self) -> Option<u64> {
-        let Some(leaf) = self.u16() else { return None };
+        let leaf = self.u16()?;
         match leaf {
             0..0x8000 => Some(u64::from(leaf)),
             0x8002 => self.u16().map(u64::from),
@@ -43,9 +39,7 @@ impl<'a> Reader<'a> {
 }
 
 pub(super) fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
-    let Some(tail) = bytes.get(at..) else {
-        return None;
-    };
+    let tail = bytes.get(at..)?;
     Reader(tail).u32()
 }
 

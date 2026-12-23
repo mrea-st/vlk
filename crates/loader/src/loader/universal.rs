@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use vlk_base::error::{Error, Result};
 
 /// Architecture requested when opening a Mach-O file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[cfg_attr(feature = "clap", derive(clap::ValueEnum))]
 #[serde(rename_all = "lowercase")]
 pub enum Architecture {
     /// `AArch64`, including the arm64e subtype.
@@ -14,10 +15,13 @@ pub enum Architecture {
     /// `AArch64` with pointer authentication.
     Arm64e,
     /// 64-bit x86.
-    #[value(name = "x86_64")]
+    #[cfg_attr(feature = "clap", value(name = "x86_64"))]
     #[serde(rename = "x86_64")]
     X86_64,
 }
+
+/// The bits of a CPU subtype beside those that tell its capabilities.
+const SUBTYPE: u32 = 0x00ff_ffff;
 
 impl Architecture {
     fn matches(self, cpu: u32, subtype: u32) -> bool {
@@ -25,7 +29,7 @@ impl Architecture {
             Self::Arm64 => object::macho::CpuType(cpu) == object::macho::CPU_TYPE_ARM64,
             Self::Arm64e => {
                 object::macho::CpuType(cpu) == object::macho::CPU_TYPE_ARM64
-                    && subtype & 0x00ff_ffff == 2
+                    && subtype & SUBTYPE == 2
             }
             Self::X86_64 => object::macho::CpuType(cpu) == object::macho::CPU_TYPE_X86_64,
         }
@@ -59,8 +63,11 @@ fn slices<F: FatArch>(arches: &[F]) -> Vec<Slice> {
         let cpu = arch.cputype();
         let subtype = arch.cpusubtype().0;
         let name = match cpu {
-            object::macho::CPU_TYPE_ARM64 if subtype & 0x00ff_ffff == 2 => "arm64e".to_owned(),
-            object::macho::CPU_TYPE_ARM64 => "arm64".to_owned(),
+            object::macho::CPU_TYPE_ARM64 => match subtype & SUBTYPE {
+                0 | 1 => "arm64".to_owned(),
+                2 => "arm64e".to_owned(),
+                other => format!("arm64-subtype-{other:#x}"),
+            },
             object::macho::CPU_TYPE_X86_64 => "x86_64".to_owned(),
             _ => format!("cpu-{cpu:#x}-subtype-{subtype:#x}"),
         };
@@ -124,9 +131,11 @@ pub(super) fn select(
             "host architecture is unsupported; select --arch explicitly".to_owned(),
         ));
     };
+    // Plain code before code for a later subtype, which any ARM64 request takes.
     let Some(slice) = available
         .iter()
-        .find(|slice| wanted.matches(slice.cpu_type, slice.cpu_subtype))
+        .filter(|slice| wanted.matches(slice.cpu_type, slice.cpu_subtype))
+        .min_by_key(|slice| wanted == Architecture::Arm64 && slice.cpu_subtype & SUBTYPE > 1)
     else {
         return Err(error(format!("no slice matching {wanted:?}")));
     };
@@ -162,7 +171,7 @@ pub(super) fn select(
         Ok(_) => return Err(error("slice is not Mach-O".to_owned())),
         Err(cause) => return Err(error(format!("invalid {} slice: {cause}", slice.arch))),
     };
-    if header != (slice.cpu_type, slice.cpu_subtype) {
+    if (header.0, header.1 & SUBTYPE) != (slice.cpu_type, slice.cpu_subtype & SUBTYPE) {
         return Err(error(
             "slice header disagrees with its architecture table".to_owned(),
         ));

@@ -450,6 +450,49 @@ impl Convention {
         &results[..count]
     }
 
+    /// The registers a landing pad finds the exception and the selector of its handler in.
+    #[must_use]
+    pub fn landing_pad_registers(self) -> Option<(u16, u16)> {
+        let registers = match self {
+            Self::Cdecl
+            | Self::Stdcall
+            | Self::Fastcall
+            | Self::Thiscall
+            | Self::Regparm
+            | Self::SysV
+            | Self::Win64 => return Some((0, 2)),
+            Self::Aapcs64
+            | Self::AppleArm64
+            | Self::Lp64
+            | Self::Ilp32
+            | Self::O32
+            | Self::N64
+            | Self::PowerPc
+            | Self::Elfv2 => self.arguments(),
+            _ => return None,
+        };
+        Some((registers[0], registers[1]))
+    }
+
+    /// The first register that is not one of the general registers, which hold 32 bits,
+    /// of a 32-bit instruction set; 0 for the others.
+    #[must_use]
+    pub fn narrow_registers(self) -> u16 {
+        match self {
+            Self::Cdecl
+            | Self::Stdcall
+            | Self::Fastcall
+            | Self::Thiscall
+            | Self::Regparm
+            | Self::Aapcs32 => 16,
+            // The general registers; HI and LO follow them.
+            Self::O32 => vlk_arch::arch::mips32::HI,
+            Self::Ilp32 => vlk_arch::arch::riscv64::F0,
+            Self::PowerPc => vlk_arch::arch::powerpc::F0,
+            _ => 0,
+        }
+    }
+
     /// Whether the convention is Go's register ABI, whose callee spills its
     /// register arguments to the area the caller reserves for them.
     #[must_use]

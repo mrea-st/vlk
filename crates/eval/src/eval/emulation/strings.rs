@@ -1,5 +1,6 @@
 mod returns;
 
+use crate::eval::arguments::{self, Argument};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -113,8 +114,9 @@ impl Runner<'_> {
             } else {
                 Fact::TOP
             };
-            zeros |= (fact.zeros & 255) << (offset * 8);
-            ones |= (fact.ones & 255) << (offset * 8);
+            let place = self.machine.place(offset, width) * 8;
+            zeros |= (fact.zeros & 255) << place;
+            ones |= (fact.ones & 255) << place;
         }
         let fact = Fact::bits(zeros, ones)
             .unwrap_or(Fact::TOP)
@@ -152,7 +154,7 @@ impl Runner<'_> {
             return Err(Stop::Error("automatic decoding memory limit".to_owned()));
         }
         for offset in 0..u64::from(width) {
-            let byte = stored_byte(fact, offset);
+            let byte = stored_byte(fact, self.machine.place(offset, width));
             recovery.memory.insert(
                 address + offset,
                 MemoryByte {
@@ -261,7 +263,7 @@ impl Runner<'_> {
     fn is_buffer_pointer(&self, value: u64) -> bool {
         let top = super::super::stack_top(self.program.image().isa);
         (top.saturating_sub(65536)..top).contains(&value)
-            || (self.heap_base..self.heap_base.saturating_add(crate::emulation::HEAP_SIZE))
+            || (self.heap.base..self.heap.base.saturating_add(crate::emulation::HEAP_SIZE))
                 .contains(&value)
             || self
                 .program
@@ -279,16 +281,11 @@ impl Runner<'_> {
         let recovery = self.recovery.as_ref()?;
         let mut arguments = Vec::new();
         let mut stack_arguments = Vec::new();
-        let width = u64::from(vlk_arch::arch::pointer_bytes(self.program.image().isa));
         for index in 0..8 {
             let value = self.argument(index, convention, kind).ok();
             if value.is_some()
-                && index >= convention.arguments().len()
-                && let Some(base) = convention.stack_arguments()
-                && let Some(offset) = kind.stack_offset(self.program.image().isa, convention, base)
-                && let Some(address) = stack.checked_add_signed(offset).and_then(|base| {
-                    base.checked_add((index - convention.arguments().len()) as u64 * width)
-                })
+                && let Ok(Argument::Stack(address)) =
+                    arguments::at_call(self.program.image().isa, convention, kind, index, stack)
             {
                 stack_arguments.push(address);
             }

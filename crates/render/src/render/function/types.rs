@@ -1,12 +1,12 @@
 use super::{
-    CType, Call, FunctionIr, FunctionSymbols, FxHashMap, Locals, MemberIndex, StmtKind, abi, expr,
-    naming, stack_bytes, stack_pointer, union_views,
+    CType, Call, FunctionIr, FunctionSymbols, FxHashMap, MemberIndex, StmtKind, abi, expr, naming,
+    stack_bytes, stack_pointer, union_views,
 };
 use crate::render::interface::Interface;
 
 /// Whether C scales arithmetic on a pointer of this type: it points at
 /// something wider than a byte.
-pub(super) fn scales(ty: &CType) -> bool {
+pub(in crate::render) fn scales(ty: &CType) -> bool {
     match ty {
         CType::Pointer(target) => {
             !matches!(target.as_ref(), CType::Void) && ty.pointee_size() != Some(1)
@@ -249,137 +249,6 @@ pub(super) fn register_element_types(
         .collect()
 }
 
-pub(super) fn plain_char_names(
-    ir: &FunctionIr,
-    interface: &Interface,
-    variable_types: &std::collections::BTreeMap<u16, CType>,
-    names: &FxHashMap<u16, &str>,
-    locals: &Locals,
-) -> rustc_hash::FxHashSet<String> {
-    // `char` alone, which is neither `signed char` nor `unsigned char`.
-    let plain_char = |ty: &CType| matches!(ty, CType::Pointer(target) if target.is_plain_char());
-    let mut plain_chars: rustc_hash::FxHashSet<String> = interface
-        .params
-        .iter()
-        .filter(|param| plain_char(&param.ty))
-        .map(|param| param.name.clone())
-        .collect();
-    plain_chars.extend(
-        variable_types
-            .iter()
-            .filter(|(_, ty)| plain_char(ty))
-            .map(|(index, _)| match names.get(index) {
-                Some(name) => (*name).to_owned(),
-                None => vlk_ir::ir::reg_name(ir.isa, *index, 64),
-            }),
-    );
-    plain_chars.extend(
-        locals
-            .declarations
-            .iter()
-            .flat_map(|local| local.named())
-            .filter(|local| local.ty.as_ref().is_some_and(plain_char))
-            .map(|local| local.name.clone()),
-    );
-    plain_chars
-}
-
-pub(super) fn local_pointer_types(
-    locals: &[super::super::locals::Local],
-) -> FxHashMap<String, CType> {
-    locals
-        .iter()
-        .flat_map(|local| local.named())
-        .filter_map(|local| {
-            let Some(ty) = local.ty.as_ref().filter(|ty| ty.is_pointer()) else {
-                return None;
-            };
-            Some((local.name.clone(), ty.clone()))
-        })
-        .collect()
-}
-
-/// What the locals and the parameters on the stack that are pointers point at.
-pub(super) fn local_element_types(
-    locals: &[super::super::locals::Local],
-    ir: &FunctionIr,
-) -> FxHashMap<String, CType> {
-    let locals = locals
-        .iter()
-        .flat_map(|local| local.named())
-        .filter_map(|local| Some((&local.name, local.ty.as_ref()?)));
-    let parameters = ir.stack_params.iter().map(|param| (&param.name, &param.ty));
-    locals
-        .chain(parameters)
-        .filter_map(|(name, ty)| match ty {
-            CType::Pointer(target) => Some((name.clone(), target.as_ref().clone())),
-            _ => None,
-        })
-        .collect()
-}
-
-pub(super) fn scaled_locals(
-    locals: &[super::super::locals::Local],
-) -> rustc_hash::FxHashSet<String> {
-    locals
-        .iter()
-        .flat_map(|local| local.named())
-        .filter(|local| local.ty.as_ref().is_some_and(scales))
-        .map(|local| local.name.clone())
-        .collect()
-}
-
-pub(super) fn local_floats(
-    locals: &[super::super::locals::Local],
-) -> FxHashMap<String, vlk_types::types::Precision> {
-    locals
-        .iter()
-        .flat_map(|local| local.named())
-        .filter_map(|local| {
-            let Some(ty) = &local.ty else {
-                return None;
-            };
-            let precision = match ty.to_string().as_str() {
-                "double" => vlk_types::types::Precision::Double,
-                "float" => vlk_types::types::Precision::Single,
-                _ => return None,
-            };
-            Some((local.name.clone(), precision))
-        })
-        .collect()
-}
-
-/// The locals, parameters on the stack and fields of these that C reads with
-/// a sign.
-pub(super) fn signed_locals(
-    locals: &[super::super::locals::Local],
-    ir: &FunctionIr,
-) -> rustc_hash::FxHashSet<String> {
-    let signed = |ty: &CType| ty.integer().is_some_and(|(_, signed)| signed);
-    let mut names: rustc_hash::FxHashSet<String> = locals
-        .iter()
-        .flat_map(|local| local.named())
-        .filter(|local| local.ty.as_ref().map_or(local.signed, signed))
-        .map(|local| local.name.clone())
-        .collect();
-    for param in &ir.stack_params {
-        if signed(&param.ty) {
-            names.insert(param.name.clone());
-        }
-        let spelling = param.ty.to_string();
-        let structure = ir
-            .structures
-            .iter()
-            .find(|structure| format!("struct {}", structure.name) == spelling);
-        for (offset, ty) in structure.iter().flat_map(|structure| &structure.fields) {
-            if signed(ty) {
-                names.insert(format!("{}.f_{offset:x}", param.name));
-            }
-        }
-    }
-    names
-}
-
 pub(super) struct StructureMembers {
     pub(super) members: FxHashMap<(String, i64), vlk_types::types::Member>,
     pub(super) member_views: FxHashMap<(String, i64), Vec<vlk_types::types::Member>>,
@@ -561,35 +430,6 @@ pub(super) fn declared(ty: &CType, param: bool) -> Option<expr::Declared> {
             truth: false,
         }),
     }
-}
-
-pub(super) fn local_structures(
-    locals: &[super::super::locals::Local],
-) -> FxHashMap<String, (String, CType)> {
-    let mut found = FxHashMap::default();
-    for local in locals {
-        let Some(ty @ CType::Named(name)) = &local.ty else {
-            continue;
-        };
-        if local.size <= 0 || !name.starts_with("struct ") {
-            continue;
-        }
-        let first = local
-            .fields
-            .iter()
-            .filter(|field| field.slot == local.slot)
-            .map(|field| format!("&{}", field.name));
-        for address in [
-            format!("&{}", local.name),
-            format!("(uint8_t *)&{}", local.name),
-        ]
-        .into_iter()
-        .chain(first)
-        {
-            found.insert(address, (local.name.clone(), ty.clone()));
-        }
-    }
-    found
 }
 
 #[cfg(test)]

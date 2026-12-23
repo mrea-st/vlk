@@ -107,7 +107,7 @@ fn printed(object: &Path, tag: &str) -> String {
     let mut code = String::new();
     for function in FUNCTIONS {
         let address = binary.find(function).expect("function exists").addr;
-        let printed = binary.decompile(address, None, None).expect("decompile");
+        let printed = binary.decompile(address, None).expect("decompile");
         assert!(!printed.contains("unsupported"), "{tag}: {printed}");
         code.push_str(&printed);
     }

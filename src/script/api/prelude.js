@@ -20,27 +20,27 @@
       Object.assign(this, row);
     }
     #call(op, extra = {}) {
-      return call(op, { bin: this.#bin, addr: this.addr, ...extra });
+      return call(op, { bin: this.#bin, target: this.addr, ...extra });
     }
     emulate(options = {}) { return call("emulate", { bin: this.#bin, start: this.addr, options }); }
     card({ budget } = {}) { return this.#call("card", { budget }); }
     decompile({ decodeStrings = true, addresses = false } = {}) { return this.#call("decompile", { decodeStrings, addresses }); }
     disasm({ limit } = {}) { return this.#call("disasm", { limit }); }
     ir() { return this.#call("ir"); }
-    origins() { return call("project", { bin: this.#bin, action: "origins", value: this.addr }); }
+    origins() { return this.#call("origins"); }
     signature() { return this.#call("signature"); }
     references() { return this.#call("references"); }
-    strings({ decode = true } = {}) { return this.#call("strings", { decode }); }
+    strings({ decode = true } = {}) { return this.#call("functionStrings", { decode }); }
     similar({ in: other, limit } = {}) {
       if (other !== undefined && !binaryIds.has(other)) throw new TypeError("in must be a Binary");
       return call("similar", { bin: this.#bin, target: this.addr, other: other === undefined ? undefined : binaryIds.get(other), limit });
     }
     shapeHash() { return this.#call("shapeHash"); }
-    summary() { return call("navigate", { bin: this.#bin, query: { kind: "summary", target: this.addr } }); }
-    xrefs({ from = false } = {}) { return call("navigate", { bin: this.#bin, query: { kind: "xrefs", target: this.addr, from } }); }
-    callers({ depth = 1 } = {}) { return call("navigate", { bin: this.#bin, query: { kind: "callers", target: this.addr, depth } }); }
-    callees({ depth = 1 } = {}) { return call("navigate", { bin: this.#bin, query: { kind: "callees", target: this.addr, depth } }); }
-    callSites({ decompile = false } = {}) { return call("navigate", { bin: this.#bin, query: { kind: "callSites", target: this.addr, decompile } }); }
+    summary() { return call("summary", { bin: this.#bin, target: this.addr }); }
+    xrefs({ from = false } = {}) { return call("xrefs", { bin: this.#bin, target: this.addr, from }); }
+    callers({ depth = 1 } = {}) { return call("callers", { bin: this.#bin, target: this.addr, depth }); }
+    callees({ depth = 1 } = {}) { return call("callees", { bin: this.#bin, target: this.addr, depth }); }
+    callSites({ decompile = false } = {}) { return call("callSites", { bin: this.#bin, target: this.addr, decompile }); }
   }
 
   class Symbolic {
@@ -71,12 +71,12 @@
   class Binary {
     #id;
     #functions;
-    constructor({ id, ...info }) {
+    constructor(id) {
       this.#id = id;
       binaryIds.set(this, id);
-      Object.assign(this, info);
+      Object.assign(this, call("open", { bin: id }));
     }
-    decompile(functions, { addresses = false } = {}) { return call("decompileMany", { bin: this.#id, addresses: functions?.map(f => f.addr), showAddresses: addresses }); }
+    decompile(functions, { addresses = false } = {}) { return call("decompileMany", { bin: this.#id, targets: functions?.map(f => f.addr), addresses }); }
     classes() { return call("classes", { bin: this.#id }); }
     libraryType(name) { return call("libraryType", { bin: this.#id, name }); }
     emulate(start, options = {}) {
@@ -90,7 +90,7 @@
     saveUnpacked(path) { return call("saveUnpacked", { bin: this.#id, path }); }
     sections() { return call("sections", { bin: this.#id }); }
     compare(other, { carryAnnotations = false } = {}) {
-      const result = call("compare", { first: this.#id, second: other.#id, carryAnnotations });
+      const result = call("compare", { bin: this.#id, second: other.#id, carryAnnotations });
       if (carryAnnotations) other.#functions = undefined;
       return result;
     }
@@ -121,70 +121,50 @@
         throw error;
       }
     }
-    projectSet(annotation) { this.#functions = undefined; return call("project", { bin: this.#id, action: "set", value: annotation }); }
-    projectGet(target) { return call("project", { bin: this.#id, action: "get", value: target }); }
-    projectList() { return call("project", { bin: this.#id, action: "list" }); }
-    projectRemove(target) { this.#functions = undefined; return call("project", { bin: this.#id, action: "remove", value: target }); }
-    projectExport() { return call("project", { bin: this.#id, action: "export" }); }
-    projectImport(project) { this.#functions = undefined; return call("project", { bin: this.#id, action: "import", value: project }); }
+    projectSet(annotation) { this.#functions = undefined; return call("annotate", { bin: this.#id, annotation }); }
+    projectGet(target) { return call("annotation", { bin: this.#id, target }); }
+    projectList() { return call("annotations", { bin: this.#id }); }
+    projectRemove(target) { this.#functions = undefined; return call("unannotate", { bin: this.#id, target }); }
+    projectExport() { return call("exportProject", { bin: this.#id }); }
+    projectImport(project) { this.#functions = undefined; return call("importProject", { bin: this.#id, project }); }
     buildSignatures() { return call("buildSignatures", { bin: this.#id }); }
     identify(signatures) { const result = call("identify", { bin: this.#id, signatures }); this.#functions = undefined; return result; }
-    xrefs(target, { from = false } = {}) { return call("navigate", { bin: this.#id, query: { kind: "xrefs", target: String(address(target)), from } }); }
-    callers(target, { depth = 1 } = {}) { return call("navigate", { bin: this.#id, query: { kind: "callers", target: String(address(target)), depth } }); }
-    callees(target, { depth = 1 } = {}) { return call("navigate", { bin: this.#id, query: { kind: "callees", target: String(address(target)), depth } }); }
-    callSites(target, { decompile = false } = {}) { return call("navigate", { bin: this.#id, query: { kind: "callSites", target: String(address(target)), decompile } }); }
-    callPath(from, to, { depth = 32 } = {}) { return call("navigate", { bin: this.#id, query: { kind: "path", from: String(address(from)), to: String(address(to)), depth } }); }
+    xrefs(target, { from = false } = {}) { return call("xrefs", { bin: this.#id, target: String(address(target)), from }); }
+    callers(target, { depth = 1 } = {}) { return call("callers", { bin: this.#id, target: String(address(target)), depth }); }
+    callees(target, { depth = 1 } = {}) { return call("callees", { bin: this.#id, target: String(address(target)), depth }); }
+    callSites(target, { decompile = false } = {}) { return call("callSites", { bin: this.#id, target: String(address(target)), decompile }); }
+    callPath(from, to, { depth = 32 } = {}) { return call("callPath", { bin: this.#id, from: String(address(from)), to: String(address(to)), depth }); }
     search(pattern, options = {}) {
       const opts = { ...options };
       for (const key of ["start", "end"]) if (opts[key] !== undefined) opts[key] = String(address(opts[key]));
       if (typeof pattern === "number" && (!Number.isSafeInteger(pattern))) throw new RangeError("use a decimal or hex string for a 64-bit search integer");
-      return call("navigate", { bin: this.#id, query: { kind: "search", pattern: String(pattern), options: opts } });
+      return call("search", { bin: this.#id, pattern: String(pattern), options: opts });
     }
-    readMemory(target, type, { count = 1 } = {}) { return call("navigate", { bin: this.#id, query: { kind: "readMemory", target: String(address(target)), type, count } }); }
-    detectConstants() { return call("navigate", { bin: this.#id, query: { kind: "detectConstants" } }); }
-    strings({ contains, decode = true } = {}) { return call("navigate", { bin: this.#id, query: { kind: "strings", contains, decode } }); }
-    iocs() { return call("navigate", { bin: this.#id, query: { kind: "iocs" } }); }
+    readMemory(target, type, { count = 1 } = {}) { return call("readMemory", { bin: this.#id, target: String(address(target)), type, count }); }
+    detectConstants() { return call("detectConstants", { bin: this.#id }); }
+    strings({ contains, decode = true } = {}) { return call("strings", { bin: this.#id, contains, decode }); }
+    iocs() { return call("iocs", { bin: this.#id }); }
     constants(value) {
       if (typeof value === "number" && (!Number.isSafeInteger(value) || value < 0)) throw new RangeError("use a decimal or hex string for a 64-bit constant");
-      return call("navigate", { bin: this.#id, query: { kind: "constants", value: String(address(value)) } });
+      return call("constants", { bin: this.#id, value: String(address(value)) });
     }
   }
 
-  const output = [];
-  Object.defineProperty(globalThis, "__vlkReset", { value: () => { output.length = 0; drained = 0; } });
+  const print = globalThis.__vlkPrint;
+  delete globalThis.__vlkPrint;
   const show = (value) => (typeof value === "string" ? value : JSON.stringify(value) ?? String(value));
-  const log = (...values) => { output.push(values.length === 1 && typeof values[0] === "string" ? values[0] : values.map(show).join(" ")); };
+  const log = (...values) => print(values.length === 1 ? show(values[0]) : values.map(show).join(" "));
 
   globalThis.console = Object.freeze({ log, info: log, warn: log, error: log });
-  globalThis.vlk = Object.freeze({ open: (path, opts = {}) => new Binary(call("open", { path, project: opts.project, arch: opts.arch, member: opts.member, raw: opts.raw, cache: opts.cache, unpack: opts.unpack, signatureOptions: { defaults: opts.defaultSignatures !== false, files: opts.signatures ?? [] } })), buildSignatures: (path) => call("buildSignatures", { bin: path }) });
-  globalThis.__vlkStructured = (value) => {
-    try { return JSON.stringify({ log: output, result: value === undefined ? null : value }); }
-    catch (error) { return JSON.stringify({ log: output, error: `cannot serialize the result: ${error?.message ?? error}` }); }
-  };
-  // Adds the result's text to the logged output unless showing it fails:
-  // then the failure is left in __vlkFinishError and the log still kept.
-  globalThis.__vlkFinish = (value) => {
-    if (value !== undefined) {
-      try {
-        output.push(show(value));
-      } catch (error) {
-        globalThis.__vlkFinishError = `cannot show the result: ${error?.message ?? error}`;
-      }
-    }
-  };
-  // The next lines of the logged output, about a megabyte at a time, each
-  // released once handed over so a large output is never held twice.
-  let drained = 0;
-  globalThis.__vlkDrain = () => {
-    if (drained >= output.length) {
-      drained = 0;
-      output.length = 0;
-      return undefined;
-    }
-    const start = drained;
-    for (let size = 0; drained < output.length && size < 1 << 20; drained++) size += output[drained].length;
-    const piece = output.slice(start, drained).join("\n");
-    output.fill(undefined, start, drained);
-    return piece;
+  globalThis.vlk = Object.freeze({
+    open: (path, { arch, member, raw, unpack, cache, project, signatures = [], defaultSignatures } = {}) => new Binary({
+      path,
+      options: { arch, member, raw, unpack, cache, project, signatures: { defaults: defaultSignatures !== false, files: signatures } },
+    }),
+    buildSignatures: (path) => call("buildSignatures", { bin: { path } }),
+   });
+  globalThis.__vlkShow = (value, structured) => {
+    if (value === undefined) return undefined;
+    return structured ? JSON.stringify(value) : show(value);
   };
 })();

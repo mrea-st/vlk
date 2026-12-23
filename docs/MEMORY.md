@@ -80,10 +80,10 @@ and distance bases. Numeric tables are checked in both byte orders. Partial or a
 not match.
 
 Non-executable loaded sections are searched for complete data tables. Code is searched through
-decoded instruction immediates: all words of a signature must occur within one discovered
-function. Big-endian instruction immediates are not decoded, and values assembled from several
-instructions are not combined. A single magic value, such as the TEA delta, is an exact value
-match; it does not establish the function's algorithm.
+the numbers that the lifted statements of functions hold, on every architecture: all words of a
+signature must occur within one discovered function. A value that several instructions put
+together is found at the last of them. A single magic value, such as the TEA delta, is an exact
+value match; it does not establish the function's algorithm.
 
 Matches give `name`, `addr`, `size`, `kind` (`data` or `immediates`), `section`, `byteOrder`,
 and `functions`. For data matches, `functions` are the functions that reference any byte of the

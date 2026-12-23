@@ -142,6 +142,10 @@ fn cases() -> Vec<String> {
         ));
     }
     case("sraw 3, 3, 4\nli 5, 0\naddze 5, 5\nslwi 5, 5, 8\nxor 3, 3, 5");
+    // A trap on any difference of a register from itself does not happen.
+    for conditions in [3, 11, 19, 24, 27] {
+        case(&format!("tw {conditions}, 3, 3"));
+    }
     // The overflow forms set summary overflow, which cr0 copies.
     for name in ["addo", "subfo", "mullwo"] {
         case(&format!("{name}. 3, 3, 4\nmfcr 3"));

@@ -44,7 +44,7 @@ fn printed_functions_match_native_source_and_formulas() {
             let mut checks = String::new();
             for &(name, expected) in CASES {
                 let address = binary.find(name).unwrap().addr;
-                let printed = binary.decompile(address, None, None).unwrap();
+                let printed = binary.decompile(address, None).unwrap();
                 let count = binary
                     .analysis(address, None)
                     .unwrap()
@@ -146,7 +146,7 @@ fn a_card_counts_the_simplified_expressions() {
     let mut binary = Binary::open(&fixtures().join("x86_64_O0.o")).unwrap();
     let address = binary.find("mba_add").unwrap().addr;
     let card = binary
-        .card(address, vlk::card::DEFAULT_BUDGET, None, None)
+        .card(address, vlk::card::DEFAULT_BUDGET, None)
         .unwrap();
     assert!(card.simplification.simplified);
     assert!(card.simplification.mba_expressions_simplified > 0);
@@ -167,7 +167,7 @@ fn complemented_structure_indexes_keep_named_fields() {
         })
         .expect("the fixture includes stable sorting")
         .addr;
-    let printed = binary.decompile(address, None, None).unwrap();
+    let printed = binary.decompile(address, None).unwrap();
     assert!(
         printed
             .lines()

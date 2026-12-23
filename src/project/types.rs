@@ -2,6 +2,7 @@ use rustc_hash::FxHashSet;
 use std::collections::BTreeMap;
 
 use crate::error::Result;
+use crate::target::{Format, Isa};
 use crate::types::{AbiIssue, CType, Convention, DeclaredSignature, Definition, Member};
 
 use super::{Project, Target, error};
@@ -23,8 +24,29 @@ pub(super) fn identifier(name: &str) -> bool {
         })
 }
 
-#[derive(Default)]
+/// How the target lays out the scalars whose layout differs between targets.
+#[derive(Clone, Copy)]
+pub(crate) struct Layout {
+    pointer: u64,
+    /// The alignment of an 8-byte integer.
+    wide: u64,
+}
+
+impl Layout {
+    pub(crate) fn of(isa: Isa, format: Format) -> Self {
+        Self {
+            pointer: u64::from(crate::arch::pointer_bytes(isa)),
+            wide: match (isa, format) {
+                (Isa::I386, Format::Pe | Format::Coff) => 8,
+                (Isa::I386, _) => 4,
+                _ => 8,
+            },
+        }
+    }
+}
+
 pub(super) struct Types {
+    layout: Layout,
     known: BTreeMap<String, (CType, u64, u64)>,
     pub definitions: Vec<Definition>,
     pub members: Vec<Member>,
@@ -33,8 +55,15 @@ pub(super) struct Types {
 }
 
 impl Types {
-    pub fn new(project: &Project) -> Result<Self> {
-        let mut types = Self::default();
+    pub fn new(project: &Project, layout: Layout) -> Result<Self> {
+        let mut types = Self {
+            layout,
+            known: BTreeMap::new(),
+            definitions: Vec::new(),
+            members: Vec::new(),
+            declarations: Vec::new(),
+            ordinary_names: FxHashSet::default(),
+        };
         let mut tags = FxHashSet::default();
         for entry in &project.annotations {
             if let Target::Declaration { name } = &entry.target
@@ -117,7 +146,8 @@ impl Types {
 
     pub fn layout(&self, ty: &CType) -> Result<(u64, u64)> {
         match ty {
-            CType::Pointer(_) => Ok((8, 8)),
+            CType::Pointer(_) => Ok((self.layout.pointer, self.layout.pointer)),
+            CType::Int { bytes: 8, .. } => Ok((8, self.layout.wide)),
             CType::Int { bytes, .. } => Ok((u64::from(*bytes), u64::from(*bytes))),
             CType::Named(name) => match self.known.get(name) {
                 Some((_, size, align)) if *size > 0 => Ok((*size, *align)),
@@ -364,12 +394,16 @@ impl Types {
             contains,
             size,
             alignment: Some(alignment),
-            compatible_with: vec![
-                Convention::SysV,
-                Convention::Win64,
-                Convention::Aapcs64,
-                Convention::AppleArm64,
-            ],
+            compatible_with: if self.layout.pointer == 8 {
+                vec![
+                    Convention::SysV,
+                    Convention::Win64,
+                    Convention::Aapcs64,
+                    Convention::AppleArm64,
+                ]
+            } else {
+                vec![Convention::Aapcs32]
+            },
         });
         self.declarations.push(emitted);
         Ok(())

@@ -4,7 +4,7 @@
 //! and each operation of the command line that runs an analysis gives what
 //! the script it stands for gives, with every option it takes. The features
 //! are tested through the engine or the service, what the command line prints
-//! for people in command_line.rs, and the framing (ids, errors, paging,
+//! for people in `command_line.rs`, and the framing (ids, errors, paging,
 //! limits) in mcp.rs and serve.rs.
 
 use crate::common;
@@ -354,7 +354,7 @@ fn analysis_tools_give_what_their_scripts_give() {
 
 /// Operations of the command line that no row here compares with a script:
 /// those that run or describe an interface, and those that print for people
-/// or write a file, which command_line.rs and project.rs test.
+/// or write a file, which `command_line.rs` and project.rs test.
 const WITHOUT_ROWS: [&str; 17] = [
     "api-docs",
     "annotate",
@@ -557,7 +557,7 @@ fn operations_give_what_their_scripts_give() {
             ],
             format!(
                 "vlk.open({arm64:?}).explore('sum3', {})",
-                with(explore.clone(), "avoid", json!(["0x4000"]))
+                with(explore, "avoid", json!(["0x4000"]))
             ),
         ));
         rows.push((
@@ -628,5 +628,63 @@ fn operations_give_what_their_scripts_give() {
             ))
             .trim_end()
         );
+    }
+}
+
+/// The command line prints what the script operation of the same name gives.
+#[test]
+fn the_command_line_gives_what_scripts_give() {
+    let path = common::fixtures_dir().join("arm64.o");
+    let engine = Engine::new().expect("a script engine");
+    for (arguments, call) in [
+        (vec!["--classes"], "b.classes()"),
+        (vec!["--card", "sum_arr"], "b.getFunction('sum_arr').card()"),
+        (
+            vec!["--summary", "sum_arr"],
+            "b.getFunction('sum_arr').summary()",
+        ),
+        (vec!["--xrefs", "sum_arr"], "b.xrefs('sum_arr')"),
+        (vec!["--callers", "sum_arr"], "b.callers('sum_arr')"),
+        (
+            vec!["--callees", "sum_arr", "--depth", "2"],
+            "b.callees('sum_arr', {depth: 2})",
+        ),
+        (
+            vec!["--path", "sum_arr", "pair_sum"],
+            "b.callPath('sum_arr', 'pair_sum')",
+        ),
+        (
+            vec!["--strings", "--no-string-decoding"],
+            "b.strings({decode: false})",
+        ),
+        (vec!["--constants", "0x4"], "b.constants('0x4')"),
+        (vec!["--detect-constants"], "b.detectConstants()"),
+        (
+            vec!["--search", "00", "--width", "8"],
+            "b.search('00', {width: 8})",
+        ),
+        (
+            vec!["--read-memory", "0x0", "--type", "u32"],
+            "b.readMemory('0x0', 'u32')",
+        ),
+        (vec!["--iocs", "--json"], "b.iocs()"),
+        (
+            vec!["--origins", "sum_arr"],
+            "b.getFunction('sum_arr').origins()",
+        ),
+        (vec!["--annotations"], "b.projectList()"),
+    ] {
+        let output = command_line()
+            .arg(arguments[0])
+            .arg(&path)
+            .args(&arguments[1..])
+            .output()
+            .expect("running vlk");
+        assert!(output.status.success(), "{arguments:?}: {output:?}");
+        let printed: Value = serde_json::from_slice(&output.stdout).expect("JSON output");
+        let outcome = engine.run(&format!("const b = vlk.open({path:?}); {call}"), None);
+        assert!(outcome.error.is_none(), "{call}: {:?}", outcome.error);
+        let given: Value = serde_json::from_str(&outcome.output).expect("a JSON result");
+        assert_eq!(printed, given, "{call}");
     }
 }

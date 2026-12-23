@@ -3,8 +3,9 @@
 `vlk --emulate BIN FUNCTION --emulation-options JSON`, `b.emulate()` in JavaScript and
 `vlk_emulate` in MCP run a function's lifted instructions through the IR interpreter.
 `--unpack` runs a packed Linux ELF or Windows PE file from its entry point and analyzes the
-recovered image. Emulation runs little-endian code of every supported instruction set and
-refuses big-endian code; its tests cover x86-64, AArch64, x86-32 and ARM32 (A32 and T32). The
+recovered image. Emulation runs code of every supported instruction set in either byte order;
+its tests cover x86-64, AArch64, x86-32, ARM32 (A32 and T32) and big-endian MIPS. Unpacking
+takes little-endian programs only. The
 code never executes on the host, and every run starts from a fresh image without changing the
 file or the cached analysis.
 
@@ -43,8 +44,8 @@ accepts an instruction address. `end: ["0x401020", "0x401040"]` stops before eit
 executes; end addresses must be instruction boundaries. Starting in the middle of a function
 requires the registers and memory the preceding instructions would have set.
 
-MCP's `vlk_emulate` takes `{path, start, options, arch?}` and returns the JSON report as
-text; use `vlk_run_script` to select fields or slice large dumps. `vlk_read_api` with
+MCP's `vlk_emulate` takes `{path, start, options}` and the options for opening a binary, and
+returns the JSON report as text; use `vlk_run_script` to select fields or slice large dumps. `vlk_read_api` with
 `topic: "emulation"` describes every option and result field. `--serve` accepts the same
 options.
 

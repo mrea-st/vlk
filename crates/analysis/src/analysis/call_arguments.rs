@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Stmt, StmtKind};
@@ -144,23 +142,15 @@ pub(super) struct Consumed {
     /// a store to a slot nothing reloads, while the value written is no
     /// argument.
     writes: FxHashSet<(u64, u16)>,
-    frame: stacked::Before,
-    /// The arguments known of the calls, by address, that may pass more on
-    /// the stack.
-    shown: FxHashMap<u64, stacked::Shown>,
-    /// The positions of the doubles in registers of each call of a variadic
-    /// function of the program.
-    doubles: BTreeMap<u64, Vec<usize>>,
+    /// What each call that does not tell passes on the stack, by its address.
+    stacked: FxHashMap<u64, stacked::Passed>,
 }
 
 pub(super) fn consumed_writes(
     ir: &mut FunctionIr,
     program: Option<&crate::analysis::Program>,
 ) -> Consumed {
-    let (shown, doubles) = program.map_or_else(Default::default, |program| {
-        let doubles = stacked::doubles(ir, program);
-        (stacked::take_shown(ir, program), doubles)
-    });
+    let stacked = stacked::decide(ir, program);
     let mut consumed = FxHashSet::default();
     for block in &ir.blocks {
         let mut last: FxHashMap<u16, u64> = FxHashMap::default();
@@ -200,9 +190,7 @@ pub(super) fn consumed_writes(
     }
     Consumed {
         writes: consumed,
-        frame: stacked::Before::of(ir),
-        shown,
-        doubles,
+        stacked,
     }
 }
 
@@ -236,12 +224,8 @@ pub(super) fn set_up_arguments(
     // What each block leaves written, for the blocks it jumps to: a call
     // can follow, as in an epilogue shared by tail calls.
     let mut exits: Vec<FxHashSet<u16>> = vec![FxHashSet::default(); ir.blocks.len()];
-    let own = stacked::Own::of(ir, &consumed.frame);
-    let mut left_stored: Vec<stacked::Stored> = vec![Default::default(); ir.blocks.len()];
-    let (caller, big_endian) = (ir.convention, ir.big_endian);
     let mut pointer_calls = Vec::new();
     let mut undecided = Vec::new();
-    let mut doubles = consumed.doubles.clone();
     for (position, block) in ir.blocks.iter_mut().enumerate() {
         let mut written = if position == 0 && ir.convention == Convention::Win64 {
             incoming.clone()
@@ -259,17 +243,6 @@ pub(super) fn set_up_arguments(
         } else {
             FxHashSet::default()
         };
-        let mut stored = match entering[position].split_first() {
-            Some((first, rest)) if entering[position].iter().all(|before| *before < position) => {
-                let mut stored = left_stored[*first].clone();
-                stored.retain(|at, width| {
-                    rest.iter()
-                        .all(|other| left_stored[*other].get(at) == Some(width))
-                });
-                stored
-            }
-            _ => Default::default(),
-        };
         let mut constants = Constants::default();
         let mut touched: FxHashSet<u16> = FxHashSet::default();
         // What the entry block left in registers, in terms of the registers
@@ -278,25 +251,16 @@ pub(super) fn set_up_arguments(
         // Whether the block wrote a register since the previous call only
         // for a later statement to read.
         let mut used = false;
-        let mut copies: FxHashMap<u16, i64> = FxHashMap::default();
         for stmt in &mut block.stmts {
-            let set_one = stmt
-                .origin()
-                .is_some_and(|at| consumed.frame.within.contains(&at))
-                || caller
-                    .arguments()
-                    .iter()
-                    .any(|register| written.contains(register));
-            own.step(
-                &mut stored,
-                stmt,
-                (caller, position == 0),
-                &touched,
-                set_one,
-                &mut copies,
-            );
-            let shown = stmt.origin().and_then(|at| consumed.shown.get(&at));
-            let (stacked, certain) = stacked::arguments(isa, big_endian, &stored, stmt, shown);
+            let (stacked, certain) = match (&stmt.kind, stmt.at) {
+                (StmtKind::Call(call), Some(at)) => {
+                    let passed = consumed.stacked.get(&at);
+                    passed.map_or((Vec::new(), true), |passed| {
+                        (passed.loads(isa, call), passed.certain)
+                    })
+                }
+                _ => (Vec::new(), true),
+            };
             // What a call writes, it writes after it reads its arguments.
             let writes = vlk_ir::ir::visit::statement_writes(stmt);
             if !matches!(&mut stmt.kind, StmtKind::Call(_)) {
@@ -345,7 +309,6 @@ pub(super) fn set_up_arguments(
                         kind,
                         convention,
                         args,
-                        floats_named,
                         through,
                         ..
                     }),
@@ -429,20 +392,7 @@ pub(super) fn set_up_arguments(
             // callee removes them, it would move the stack too far.
             let stacked = (certain || !convention.callee_removes_arguments()).then_some(stacked);
             let mut doubtful = false;
-            if let (Some(shown), Some(stacked)) = (shown, &stacked) {
-                *args = Some(shown.registers.iter().chain(stacked).cloned().collect());
-                *floats_named = shown.floats_named;
-                doubtful = !certain;
-                if let Some(at) = at.filter(|_| shown.doubles_follow) {
-                    let first = shown.registers.len();
-                    doubles
-                        .entry(at)
-                        .or_default()
-                        .extend(first..first + stacked.len());
-                }
-            }
             if args.is_none()
-                && shown.is_none()
                 && let Some(count) = declared
                     .or(set.max(fixed))
                     .filter(|count| *count <= registers.len())
@@ -472,7 +422,6 @@ pub(super) fn set_up_arguments(
             // Where every argument goes on the stack, the registers say
             // nothing of them.
             if args.is_none()
-                && shown.is_none()
                 && used
                 && !registers.is_empty()
                 && !registers.iter().any(|register| written.contains(register))
@@ -481,7 +430,6 @@ pub(super) fn set_up_arguments(
             }
             undecided.extend(at.filter(|_| doubtful));
             used = false;
-            stored.clear();
             written.clear();
             for register in &writes {
                 entry_values.remove(register);
@@ -489,10 +437,8 @@ pub(super) fn set_up_arguments(
             touched.extend(writes);
         }
         exits[position] = written;
-        left_stored[position] = stored;
     }
     ir.pointer_calls.extend(pointer_calls);
-    ir.double_arguments = doubles;
     ir.undecided_calls
         .extend(undecided.into_iter().map(|at| (at, Vec::new())));
 }

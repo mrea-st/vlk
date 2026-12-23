@@ -35,11 +35,14 @@ fn found<'a>(
 }
 
 impl Binary {
-    /// Classifies indicators in static strings and text recovered by bounded emulation.
-    pub fn iocs(&mut self, deadline: Option<Instant>) -> Result<Vec<Indicator>> {
+    /// Classifies indicators in static strings and, with `decode`, in text recovered by
+    /// bounded emulation.
+    pub fn iocs(&mut self, decode: bool, deadline: Option<Instant>) -> Result<Vec<Indicator>> {
         let mut indicators = Indicators::new();
         self.static_string_indicators(&mut indicators, deadline)?;
-        self.decoded_string_indicators(&mut indicators, deadline)?;
+        if decode {
+            self.decoded_string_indicators(&mut indicators, deadline)?;
+        }
         self.crypto_constant_indicators(&mut indicators, deadline)?;
         let mut result: Vec<_> = indicators.into_values().collect();
         for indicator in &mut result {
@@ -61,7 +64,7 @@ impl Binary {
         for literal in index.strings() {
             for (kind, value) in crate::iocs::classify(&literal.text) {
                 let indicator = found(indicators, kind, value, "staticString");
-                for xref in &literal.xrefs {
+                for xref in index.references(literal) {
                     indicator.references.push(Reference {
                         function: xref.function,
                         address: xref.block,
@@ -81,10 +84,7 @@ impl Binary {
     ) -> Result<()> {
         let decoded = self.decoded_strings(deadline)?;
         for string in decoded {
-            let target_name = string
-                .target
-                .and_then(|target| self.program.image().imports.get(&target))
-                .map(String::as_str);
+            let target_name = string.target.and_then(|target| self.imported_name(target));
             let mut classified = crate::iocs::classify(&string.text);
             if let Some(kind) = target_name.and_then(ioc_api_kind) {
                 classified.push((kind.to_owned(), string.text.clone()));
@@ -106,48 +106,21 @@ impl Binary {
         indicators: &mut Indicators,
         deadline: Option<Instant>,
     ) -> Result<()> {
-        let detected = crate::xrefs::tables::detect(self, deadline)?;
-        let Some(matches) = detected
-            .get("matches")
-            .and_then(serde_json::Value::as_array)
-        else {
-            return Ok(());
-        };
-        for matched in matches {
-            let Some(name) = matched.get("name").and_then(serde_json::Value::as_str) else {
-                continue;
-            };
-            let lower = name.to_ascii_lowercase();
+        for matched in crate::xrefs::tables::detect(self, deadline)?.matches {
+            let lower = matched.name.to_ascii_lowercase();
             if !["aes", "md5", "sha1", "sha256", "sha512", "chacha", "salsa"]
                 .iter()
                 .any(|part| lower.contains(part))
             {
                 continue;
             }
-            let Some(address) = matched
-                .get("addr")
-                .and_then(serde_json::Value::as_str)
-                .and_then(crate::addr::parse)
-            else {
-                continue;
-            };
-            let indicator = found(
-                indicators,
-                "cryptoConstant".to_owned(),
-                name.to_owned(),
-                "staticConstant",
-            );
-            if let Some(functions) = matched
-                .get("functions")
-                .and_then(serde_json::Value::as_array)
-            {
-                for function in functions
-                    .iter()
-                    .filter_map(serde_json::Value::as_str)
-                    .filter_map(crate::addr::parse)
-                {
-                    indicator.references.push(Reference { function, address });
-                }
+            let kind = "cryptoConstant".to_owned();
+            let indicator = found(indicators, kind, matched.name, "staticConstant");
+            for function in matched.functions {
+                indicator.references.push(Reference {
+                    function,
+                    address: matched.addr,
+                });
             }
         }
         Ok(())

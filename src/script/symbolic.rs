@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::error::Result;
 use crate::ir::Cond;
-use crate::script::ops::BinaryRef;
+use crate::operations::BinaryRef;
 use crate::service::Session;
 use crate::symbolic::{State, Step, Term, invalid};
 
@@ -18,6 +18,8 @@ const TERM_LIMIT: usize = 65_536;
 pub(super) struct Registry {
     states: BTreeMap<usize, State>,
     terms: Vec<Term>,
+    /// How many terms went with the last state that held them; handles are not used again.
+    released: usize,
     next: usize,
 }
 
@@ -39,15 +41,15 @@ impl Registry {
         if self.terms.len() >= TERM_LIMIT {
             return Err(invalid("symbolic term limit reached"));
         }
-        let id = self.terms.len();
+        let id = self.released + self.terms.len();
         self.terms.push(term);
         Ok(json!({"id": id}))
     }
 
     fn lookup(&self, value: &Value) -> Result<Term> {
         let id: usize = field(value, "id")?;
-        self.terms
-            .get(id)
+        id.checked_sub(self.released)
+            .and_then(|index| self.terms.get(index))
             .cloned()
             .ok_or_else(|| invalid("unknown term handle"))
     }
@@ -64,10 +66,11 @@ pub(super) fn handle(
     session: &mut Session,
     registry: &mut Registry,
     request: Value,
+    deadline: Option<std::time::Instant>,
 ) -> Result<Value> {
     let bin: BinaryRef = field(&request, "bin")?;
     let action: String = field(&request, "action")?;
-    let binary = bin.open(session)?;
+    let binary = bin.open(session, deadline)?;
     if action == "create" {
         let start: String = field(&request, "start")?;
         let options = field(&request, "options")?;
@@ -79,6 +82,10 @@ pub(super) fn handle(
         return Err(invalid("unknown symbolic state handle"));
     };
     if action == "dispose" {
+        if registry.states.is_empty() {
+            registry.released += registry.terms.len();
+            registry.terms.clear();
+        }
         return Ok(Value::Null);
     }
     let result = (|| match action.as_str() {

@@ -9,6 +9,8 @@ use clap::builder::Styles;
 use clap::builder::styling::{AnsiColor, Style};
 use clap::{ArgGroup, Parser};
 use vlk::card;
+use vlk::error::{Error, Result};
+use vlk::operations::Operation;
 
 pub(super) use execute::run;
 
@@ -154,7 +156,7 @@ pub(super) struct Cli {
     /// Analysis cache file; use off to disable (default: `VLK_CACHE` or `<binary>.vlk-cache`).
     #[arg(long, value_name = "PATH|off", conflicts_with_all = ["run", "mcp", "serve"])]
     pub(super) cache: Option<String>,
-    /// Annotation file location; defaults to <binary>.vlk.json.
+    /// Annotation file location (default: `<binary>.vlk.json`, or one for each member of an archive).
     #[arg(long, value_name = "PATH", conflicts_with_all = ["run", "mcp", "serve"])]
     pub(super) project: Option<PathBuf>,
     /// List the discovered functions.
@@ -347,7 +349,7 @@ pub(super) struct Cli {
     output: Option<PathBuf>,
 }
 
-#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub(super) enum Command {
     Api {
         topic: String,
@@ -365,43 +367,33 @@ pub(super) enum Command {
         other_project: Option<PathBuf>,
         carry_annotations: bool,
     },
+    /// Prints what the operation gives as JSON.
+    Operation {
+        path: PathBuf,
+        operation: Box<Operation>,
+    },
     Explore {
         path: PathBuf,
         start: String,
         options: Box<vlk::symbolic::Options>,
         json: bool,
-        opaque: bool,
-        options_json: Option<String>,
     },
     Emulate {
         path: PathBuf,
         start: String,
-        options: Option<String>,
+        options: Box<vlk::emulation::Options>,
         json: bool,
-    },
-    Navigation {
-        path: PathBuf,
-        query: vlk::xrefs::query::Query,
     },
     Iocs {
         path: PathBuf,
-        json: bool,
     },
     Functions {
         path: PathBuf,
         limit: usize,
         json: bool,
     },
-    Classes {
-        path: PathBuf,
-    },
     Sections {
         path: PathBuf,
-    },
-    Card {
-        path: PathBuf,
-        function: String,
-        budget: usize,
     },
     Decompile {
         path: PathBuf,
@@ -438,138 +430,64 @@ pub(super) enum Command {
 }
 
 impl Cli {
-    pub(super) fn into_command(self) -> Command {
+    pub(super) fn into_command(self) -> Result<Command> {
+        if let Some(operation) = self.operation()? {
+            return Ok(Command::Operation {
+                path: self.input.expect("clap requires input"),
+                operation: Box::new(operation),
+            });
+        }
+        if self.explore.is_some() || self.solve.is_some() {
+            let options = Box::new(self.exploration_options()?);
+            return Ok(Command::Explore {
+                path: self.input.expect("clap requires input"),
+                start: self.explore.or(self.solve).expect("one of them is given"),
+                options,
+                json: self.json,
+            });
+        }
         if let Some(topic) = self.api_docs {
-            return Command::Api { topic };
+            return Ok(Command::Api { topic });
         }
         if let Some(config) = self.mcp_install {
-            return Command::McpInstall { config };
+            return Ok(Command::McpInstall { config });
         }
         if let Some(target) = self.similar {
-            return Command::Similar {
+            return Ok(Command::Similar {
                 path: self.input.expect("clap requires input"),
                 target,
                 other: self.similar_in,
                 limit: self.limit.unwrap_or(10),
                 json: self.json,
-            };
+            });
         }
         if self.compare {
-            return Command::Compare {
+            return Ok(Command::Compare {
                 path: self.input.expect("clap requires input"),
                 other: PathBuf::from(self.function.expect("clap requires the second binary")),
                 other_project: self.other_project,
                 carry_annotations: self.carry_annotations,
-            };
-        }
-        if let Some(start) = self.explore.or(self.solve).or(self.opaque.clone()) {
-            let word = |value| vlk::addr::Word::Text(format!("0x{value:x}"));
-            return Command::Explore {
-                path: self.input.expect("clap requires input"),
-                start,
-                options: Box::new(vlk::symbolic::Options {
-                    find: self.find.into_iter().map(word).collect(),
-                    avoid: self.avoid.into_iter().map(word).collect(),
-                    stdin: self.stdin.unwrap_or(0),
-                    returns: self.returns,
-                    ..Default::default()
-                }),
-                json: self.json,
-                opaque: self.opaque.is_some(),
-                options_json: self.symbolic_options,
-            };
+            });
         }
         if self.emulate {
-            return Command::Emulate {
+            let options = match &self.emulation_options {
+                Some(text) => serde_json::from_str(text)
+                    .map_err(|error| Error::Emulation(format!("invalid options: {error}")))?,
+                None => Default::default(),
+            };
+            return Ok(Command::Emulate {
                 path: self.input.expect("clap requires input"),
                 start: self.function.expect("clap requires a function or address"),
-                options: self.emulation_options,
+                options: Box::new(options),
                 json: self.json,
-            };
-        }
-        if self.search
-            || self.read_memory
-            || self.detect_constants
-            || self.xrefs
-            || self.callers
-            || self.callees
-            || self.path
-            || self.strings
-            || self.constants
-            || self.summary
-        {
-            use vlk::xrefs::query::Query;
-            let target = self.function.unwrap_or_default();
-            let query = if self.search {
-                Query::Search {
-                    pattern: target,
-                    options: vlk::memory::Search {
-                        encoding: self.encoding.unwrap_or_else(|| "hex".to_owned()),
-                        width: self
-                            .width
-                            .map(|width| width.parse().expect("clap restricts integer widths")),
-                        byte_order: self.byte_order.unwrap_or_else(|| "native".to_owned()),
-                        start: self.start,
-                        end: self.end,
-                        section: self.section,
-                    },
-                }
-            } else if self.read_memory {
-                Query::ReadMemory {
-                    target,
-                    type_name: self.type_name.expect("clap requires a type"),
-                    count: self.count.unwrap_or(1),
-                }
-            } else if self.detect_constants {
-                Query::DetectConstants
-            } else if self.xrefs {
-                Query::Xrefs {
-                    target,
-                    from: self.from,
-                }
-            } else if self.callers {
-                Query::Callers {
-                    target,
-                    depth: self.depth.unwrap_or(1),
-                }
-            } else if self.callees {
-                Query::Callees {
-                    target,
-                    depth: self.depth.unwrap_or(1),
-                }
-            } else if self.path {
-                Query::Path {
-                    from: target,
-                    to: self.destination.expect("clap requires a destination"),
-                    depth: self.depth.unwrap_or(32),
-                }
-            } else if self.strings {
-                Query::Strings {
-                    contains: self.contains,
-                    decode: !self.no_string_decoding,
-                }
-            } else if self.constants {
-                Query::Constants { value: target }
-            } else {
-                Query::Summary { target }
-            };
-            return Command::Navigation {
-                path: self.input.expect("clap requires input"),
-                query,
-            };
+            });
         }
         if self.iocs {
-            return Command::Iocs {
+            return Ok(Command::Iocs {
                 path: self.input.expect("clap requires input"),
-                json: self.json,
-            };
+            });
         }
-        match self {
-            Self {
-                classes: true,
-                input: Some(path),
-                ..
-            } => Command::Classes { path },
+        Ok(match self {
             Self {
                 functions: true,
                 input: Some(path),
@@ -586,17 +504,6 @@ impl Cli {
                 input: Some(path),
                 ..
             } => Command::Sections { path },
-            Self {
-                card: true,
-                input: Some(path),
-                function: Some(function),
-                budget,
-                ..
-            } => Command::Card {
-                path,
-                function,
-                budget: budget.unwrap_or(card::DEFAULT_BUDGET),
-            },
             Self {
                 decompile: true,
                 input: Some(path),
@@ -658,11 +565,160 @@ impl Cli {
             Self { mcp: true, .. } => Command::Mcp,
             Self { serve: true, .. } => Command::Serve,
             _ => unreachable!("clap validates the operation and its arguments"),
+        })
+    }
+
+    /// Whether the operation reads or changes annotations, whose failures are JSON.
+    pub(super) fn annotates(&self) -> bool {
+        self.annotate
+            || self.annotation
+            || self.annotations
+            || self.unannotate
+            || self.export_project
+            || self.import_project
+            || self.origins
+    }
+
+    /// The operation whose result is printed as it is, if one was asked for.
+    fn operation(&self) -> Result<Option<Operation>> {
+        let target = self.function.clone().unwrap_or_default();
+        let decode = !self.no_string_decoding;
+        Ok(Some(if self.search {
+            Operation::Search {
+                pattern: target,
+                options: vlk::memory::Search {
+                    encoding: self.encoding.clone().unwrap_or_else(|| "hex".to_owned()),
+                    width: self
+                        .width
+                        .as_ref()
+                        .map(|width| width.parse().expect("clap restricts integer widths")),
+                    byte_order: self
+                        .byte_order
+                        .clone()
+                        .unwrap_or_else(|| "native".to_owned()),
+                    start: self.start.clone(),
+                    end: self.end.clone(),
+                    section: self.section.clone(),
+                },
+            }
+        } else if self.read_memory {
+            Operation::ReadMemory {
+                target,
+                r#type: self.type_name.clone().expect("clap requires a type"),
+                count: self.count.unwrap_or(1),
+            }
+        } else if self.detect_constants {
+            Operation::DetectConstants
+        } else if self.xrefs {
+            Operation::Xrefs {
+                target,
+                from: self.from,
+            }
+        } else if self.callers {
+            Operation::Callers {
+                target,
+                depth: self.depth.unwrap_or(1),
+            }
+        } else if self.callees {
+            Operation::Callees {
+                target,
+                depth: self.depth.unwrap_or(1),
+            }
+        } else if self.path {
+            Operation::CallPath {
+                from: target,
+                to: self
+                    .destination
+                    .clone()
+                    .expect("clap requires a destination"),
+                depth: self.depth.unwrap_or(32),
+            }
+        } else if self.strings {
+            Operation::Strings {
+                contains: self.contains.clone(),
+                decode,
+            }
+        } else if self.constants {
+            Operation::Constants { value: target }
+        } else if self.summary {
+            Operation::Summary { target }
+        } else if self.classes {
+            Operation::Classes
+        } else if self.card {
+            Operation::Card {
+                target,
+                budget: self.budget,
+            }
+        } else if self.iocs && self.json {
+            Operation::Iocs { decode }
+        } else if let Some(start) = &self.opaque {
+            Operation::BranchFeasibility {
+                start: start.clone(),
+                options: self.exploration_options()?,
+            }
+        } else if self.annotate {
+            Operation::Annotate {
+                annotation: project_json(target.as_bytes())?,
+            }
+        } else if self.annotation {
+            Operation::Annotation {
+                target: project_json(target.as_bytes())?,
+            }
+        } else if self.annotations {
+            Operation::Annotations
+        } else if self.unannotate {
+            Operation::Unannotate {
+                target: project_json(target.as_bytes())?,
+            }
+        } else if self.export_project {
+            Operation::ExportProject
+        } else if self.import_project {
+            let path = PathBuf::from(target);
+            let text = std::fs::read(&path).map_err(|source| Error::Io { path, source })?;
+            Operation::ImportProject {
+                project: project_json(&text)?,
+            }
+        } else if self.origins {
+            Operation::Origins { target }
+        } else {
+            return Ok(None);
+        }))
+    }
+
+    /// The options given as JSON, with those the other flags set in their place.
+    fn exploration_options(&self) -> Result<vlk::symbolic::Options> {
+        let word = |value: &u64| vlk::addr::Word::Text(format!("0x{value:x}"));
+        let mut options: vlk::symbolic::Options = match &self.symbolic_options {
+            Some(text) => serde_json::from_str(text)
+                .map_err(|error| Error::Symbolic(format!("invalid symbolic options: {error}")))?,
+            None => Default::default(),
+        };
+        if self.returns.is_some() {
+            options.returns.clone_from(&self.returns);
         }
+        if let Some(stdin) = self.stdin {
+            options.stdin = stdin;
+        }
+        if !self.find.is_empty() {
+            options.find = self.find.iter().map(word).collect();
+        }
+        if !self.avoid.is_empty() {
+            options.avoid = self.avoid.iter().map(word).collect();
+        }
+        Ok(options)
     }
 }
 
-pub(super) fn parse() -> Result<Cli, ExitCode> {
+fn project_json<T: serde::de::DeserializeOwned>(text: &[u8]) -> Result<T> {
+    serde_json::from_slice(text).map_err(|error| {
+        Error::Project(vlk::error::ProjectError {
+            code: "project_json".to_owned(),
+            message: error.to_string(),
+        })
+    })
+}
+
+pub(super) fn parse() -> std::result::Result<Cli, ExitCode> {
     use clap::CommandFactory;
 
     if std::env::args_os().len() == 1 {
@@ -692,7 +748,9 @@ pub(super) fn parse() -> Result<Cli, ExitCode> {
     Ok(cli)
 }
 
-fn parse_return_condition(text: &str) -> Result<vlk::symbolic::ReturnCondition, String> {
+fn parse_return_condition(
+    text: &str,
+) -> std::result::Result<vlk::symbolic::ReturnCondition, String> {
     let Some((operator, value)) = text.split_once(':') else {
         return Err("expected eq:VALUE, ne:VALUE, lt:VALUE, or gt:VALUE".into());
     };

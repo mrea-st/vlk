@@ -42,14 +42,14 @@ int table(int x) {
                 "-fno-pie",
                 "-fno-stack-protector",
             ],
-            &source_text,
+            source_text,
         ) else {
             continue;
         };
         let mut code = String::from("#include <stdint.h>\n#include <stdbool.h>\n");
         for name in ["increment", "variable", "structure", "table"] {
             let address = binary.find(name).unwrap().addr;
-            let summary = binary.summary(address, None).unwrap();
+            let summary = common::json(&binary.summary(address, None).unwrap());
             assert_eq!(
                 summary["signature"]["parameterCount"], 1,
                 "{target} {name}: {summary}"
@@ -64,7 +64,7 @@ int table(int x) {
                     "{target} {name}: {summary}"
                 );
             }
-            code.push_str(&binary.decompile(address, None, None).unwrap());
+            code.push_str(&binary.decompile(address, None).unwrap());
         }
         code = vlk::render::combine(&code);
         code.push_str(
@@ -160,12 +160,12 @@ guarded:
         ("recursive", 2),
     ] {
         let address = binary.find(name).unwrap().addr;
-        let summary = binary.summary(address, None).unwrap();
+        let summary = common::json(&binary.summary(address, None).unwrap());
         assert_eq!(
             summary["signature"]["parameterCount"], count,
             "{name}: {summary}"
         );
-        code.push_str(&binary.decompile(address, None, None).unwrap());
+        code.push_str(&binary.decompile(address, None).unwrap());
     }
     code = vlk::render::combine(&code);
     code.push_str(
@@ -310,7 +310,7 @@ fn functions(target: &str, name: &str, options: &[&str], text: &str) -> vlk::ser
 
 fn printed(binary: &mut vlk::service::Binary, name: &str) -> String {
     let address = binary.find(name).expect("a function").addr;
-    binary.decompile(address, None, None).expect("decompiled")
+    binary.decompile(address, None).expect("decompiled")
 }
 
 /// These conventions define only the low byte of a `_Bool` argument. C would make one of the
@@ -495,7 +495,7 @@ fn calls_of_undeclared_imports_leave_no_argument_out_without_a_note() {
         };
         let mut printed = |caller: &str| {
             let address = binary.find(caller).unwrap().addr;
-            binary.decompile(address, None, None).unwrap()
+            binary.decompile(address, None).unwrap()
         };
         for (caller, callee, count, value) in IMPORT_CALLS {
             let code = printed(caller);
@@ -536,7 +536,7 @@ double wide(double x, int k) { return real(x, k) * 2; }
                 continue;
             };
             let address = binary.find("narrow").unwrap().addr;
-            let code = binary.decompile(address, None, None).unwrap();
+            let code = binary.decompile(address, None).unwrap();
             let (arguments, noted) =
                 printed_call(&code, "out").unwrap_or_else(|| panic!("{target}: {code}"));
             // The words stored for the call show them on i386.
@@ -546,10 +546,10 @@ double wide(double x, int k) { return real(x, k) * 2; }
             }
             let expected: &[&str] = if debug.is_some() { &["a", "b"] } else { &[] };
             assert_eq!(arguments, expected, "{target}: {code}");
-            assert_eq!(noted, debug.is_some(), "{target}: {code}");
-            assert!(!noted || !code.contains(" out(void);"), "{target}: {code}");
+            assert!(noted, "{target}: {code}");
+            assert!(!code.contains(" out(void);"), "{target}: {code}");
             let address = binary.find("wide").unwrap().addr;
-            let code = binary.decompile(address, None, None).unwrap();
+            let code = binary.decompile(address, None).unwrap();
             let (arguments, noted) =
                 printed_call(&code, "real").unwrap_or_else(|| panic!("{target}: {code}"));
             if debug.is_some() {
@@ -609,7 +609,7 @@ fn calls_on_windows_pass_floats_in_the_registers_of_their_positions() {
         return;
     };
     let address = binary.find("use").unwrap().addr;
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     let arguments = |callee: &str| {
         let (_, call) = code
             .lines()
@@ -671,23 +671,18 @@ fn an_argument_handed_on_through_a_function_is_passed() {
 __attribute__((noinline)) long inside(long v) { return outside(v) * 3; }
 long in(long v) { return v ? inside(v) : 0; }
 ";
-    // ARM sets the zero in the argument register under the opposite condition of the jump,
-    // and the register is not followed for each condition apart.
-    let others = TARGETS
-        .into_iter()
-        .filter(|(target, _)| !target.starts_with("arm"));
-    for (target, options) in others {
+    for (target, options) in TARGETS {
         let Some(mut binary) = compiled_imports("inside", source, target, options) else {
             continue;
         };
         for (caller, callee) in [("inside", "outside"), ("in", "inside")] {
             let address = binary.find(caller).unwrap().addr;
-            let code = binary.decompile(address, None, None).unwrap();
+            let code = common::unnumbered(&binary.decompile(address, None).unwrap());
             let (arguments, _) =
                 printed_call(&code, callee).unwrap_or_else(|| panic!("{target}: {code}"));
-            let copied = code.contains(" v1 = a0;");
+            let copied = code.contains(" v = a0;");
             assert!(
-                arguments == ["a0"] || copied && arguments == ["v1"],
+                arguments == ["a0"] || copied && arguments == ["v"],
                 "{target}: {code}"
             );
         }
@@ -707,8 +702,7 @@ __attribute__((weak)) unsigned long check(const unsigned long *p, unsigned given
 }
 ";
     let linux: &[&str] = &["-shared", "-fPIC", "-nostdlib", "-fuse-ld=lld"];
-    let directory = common::root().join("target/own-stubs");
-    fs::create_dir_all(&directory).unwrap();
+    let directory = common::scratch("own-stubs");
     let path = directory.join("input.c");
     fs::write(&path, source).unwrap();
     for (target, options) in [
@@ -719,6 +713,10 @@ __attribute__((weak)) unsigned long check(const unsigned long *p, unsigned given
         ("arm64-apple-macos13", &["-dynamiclib"]),
         ("x86_64-apple-macos13", &["-dynamiclib"]),
     ] {
+        // Only the linker of the system makes these libraries.
+        if target.contains("apple") && !cfg!(target_os = "macos") {
+            continue;
+        }
         let library = directory.join(format!("{target}.so"));
         let compiled = Command::new("clang")
             .arg(format!("--target={target}"))
@@ -734,7 +732,7 @@ __attribute__((weak)) unsigned long check(const unsigned long *p, unsigned given
         }
         let mut binary = Binary::open(&library).unwrap();
         let address = binary.find("check").unwrap().addr;
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         let (arguments, noted) =
             printed_call(&code, "top").unwrap_or_else(|| panic!("{target}: {code}"));
         assert!(!noted && arguments.len() == 2, "{target}: {code}");
@@ -758,7 +756,136 @@ long clean(long *p) { if (first(p) != 5) { release(p); return 0; } return p[1]; 
         return;
     };
     let address = binary.find("clean").unwrap().addr;
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     let (arguments, noted) = printed_call(&code, "release").unwrap_or_else(|| panic!("{code}"));
     assert!(noted && arguments == ["a0"], "{code}");
+}
+
+/// The name of a library function says that a call does not return only where the
+/// function is the library's: a program's own `err` returns when its code does.
+#[test]
+fn a_function_of_the_program_returns_as_its_code_does_whatever_its_name() {
+    let source = "int sink(int); void errx(int, const char *, ...) __attribute__((noreturn));
+#define FUNCTION __attribute__((noinline))
+FUNCTION int err(int a) { return sink(a) + 1; }
+int use(int a) { return sink(err(a)) * 3; }
+int leave(int a) { if (a) errx(a, \"left\"); return sink(a) * 5; }
+";
+    for target in [
+        "x86_64-linux-gnu",
+        "aarch64-linux-gnu",
+        "riscv64-linux-gnu",
+        "powerpc64le-linux-gnu",
+        "x86_64-apple-darwin",
+    ] {
+        let mut binary = functions(target, "own_err", &["-std=c11"], source);
+        let code = printed(&mut binary, "use");
+        assert!(
+            code.contains("sink(") && code.contains("return "),
+            "{target}\n{code}"
+        );
+        let code = printed(&mut binary, "leave");
+        let left = code.split("errx(").nth(1).expect("a call");
+        let after = left.split_once(";\n").expect("a statement").1.trim_start();
+        assert!(
+            after.starts_with('}') || after.starts_with("__builtin"),
+            "{target}\n{code}"
+        );
+    }
+}
+
+/// A function that fills what its first parameter points at and returns it reads like
+/// one returning a structure in memory: a declared parameter keeps its name.
+#[test]
+fn a_declared_parameter_that_is_returned_keeps_its_name() {
+    let source = "struct pair { int first, second; };
+struct pair *fill(struct pair *into, int value) {
+    into->first = value; into->second = value * 2; return into;
+}
+";
+    let options = ["-std=c11", "-g"];
+    let mut binary = functions("x86_64-linux-gnu", "returned_parameter", &options, source);
+    let code = printed(&mut binary, "fill");
+    assert!(
+        code.contains("fill(struct pair *into, int value)"),
+        "{code}"
+    );
+}
+
+/// Whether a caller reads a result does not depend on the arguments of its next call
+/// being known: a callee that does not read the register reads no result.
+#[test]
+fn a_function_called_before_another_returns_nothing_unless_it_is_read() {
+    let source = "#define FUNCTION __attribute__((noinline))
+int g;
+FUNCTION void second(int unused, int *p) { *p = 1; }
+FUNCTION void only(void) { g = 3; }
+FUNCTION int three(void) { g = 5; return 3; }
+FUNCTION int twice(int a) { g = 7; return a * 2; }
+int use(int *q) { second(4, q); only(); only(); return twice(three()) + g; }
+";
+    for target in [
+        "aarch64-linux-gnu",
+        "armv7-linux-gnueabihf",
+        "x86_64-linux-gnu",
+    ] {
+        let mut binary = functions(target, "unread_results", &["-std=c11"], source);
+        for (name, void) in [("second", true), ("only", true), ("three", false)] {
+            let code = printed(&mut binary, name);
+            assert_eq!(
+                code.contains(&format!("void {name}(")),
+                void,
+                "{target}\n{code}"
+            );
+        }
+    }
+}
+
+/// A library function takes the parameters its header declares past the registers
+/// from the stack, and integers beside floats from the registers of their kind.
+#[test]
+fn library_calls_pass_every_declared_argument() {
+    for (target, source, expected) in [
+        (
+            "x86_64-pc-windows-msvc",
+            "void *CreateFileW(const unsigned short *, unsigned, unsigned, void *, unsigned, unsigned, void *);\n\
+             void *call(const unsigned short *name, void *file) { return CreateFileW(name, 1, 2, 0, 3, 128, file); }\n",
+            ["CreateFileW(", ", 1, 2, 0, 3, 128, "],
+        ),
+        (
+            "x86_64-unknown-linux-gnu",
+            "int getnameinfo(const void *, unsigned, char *, unsigned, char *, unsigned, int);\n\
+             int call(const void *address, char *host) { return getnameinfo(address, 16, host, 32, 0, 0, 5) + 1; }\n",
+            ["getnameinfo(", ", 0, 0, 5)"],
+        ),
+        (
+            "x86_64-unknown-linux-gnu",
+            "double scalbn(double, int);\ndouble call(int n, double x) { return scalbn(x, n + 3) + 1; }\n",
+            ["scalbn(", " + 3)"],
+        ),
+        (
+            "aarch64-unknown-linux-gnu",
+            "double scalbn(double, int);\ndouble call(int n, double x) { return scalbn(x, n + 3) + 1; }\n",
+            ["scalbn(", " + 3)"],
+        ),
+    ] {
+        for level in ["-O0", "-O2"] {
+            let Some(mut binary) = common::compiler::object(
+                "declared-library-arguments",
+                &[
+                    &format!("--target={target}"),
+                    level,
+                    "-fno-builtin",
+                    "-fshort-wchar",
+                ],
+                source,
+            ) else {
+                return;
+            };
+            let code = printed(&mut binary, "call");
+            for text in expected {
+                assert!(code.contains(text), "{target} {level}: {code}");
+            }
+        }
+    }
 }

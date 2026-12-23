@@ -64,6 +64,11 @@ impl<K: Copy + Eq + Hash, V: Clone> Memo<K, V> {
         self.0.write().expect("memo lock").extend(found);
     }
 
+    pub fn count(&self, counted: impl Fn(&V) -> bool) -> usize {
+        let answers = self.0.read().expect("memo lock");
+        answers.values().filter(|answer| counted(answer)).count()
+    }
+
     /// Every answer found so far, in the order of the keys.
     pub fn entries(&self) -> Vec<(K, V)>
     where

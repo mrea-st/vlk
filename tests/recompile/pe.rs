@@ -56,7 +56,7 @@ fn windows_imports_keep_arguments_and_saved_xmm_values() {
         );
         for name in ["call_import", "saved_xmm"] {
             let address = binary.find(name).unwrap().addr;
-            let code = binary.decompile(address, None, None).unwrap();
+            let code = binary.decompile(address, None).unwrap();
             assert!(code.contains("imported_value("), "{code}");
             let body = vlk::render::Prelude::default().extract(&code);
             assert!(!body.contains("imported_value()"), "{code}");
@@ -112,7 +112,7 @@ fn windows_stack_arguments_and_probes_preserve_results() {
                         .flat_map(|block| &block.stmts)
                         .any(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
                 );
-                let code = binary.decompile(address, None, None).unwrap();
+                let code = binary.decompile(address, None).unwrap();
                 assert!(!code.contains("__chkstk"), "{code}");
                 let code = renamed(&code, 0);
                 let driver = if name == "stack_arguments" {
@@ -170,7 +170,7 @@ fn windows_long_types_keep_their_recorded_widths() {
             assert_eq!(ir.ret_type, CType::I32);
             assert!(ir.params.iter().all(|param| param.ty == CType::I32));
             assert!(ir.stack_params.iter().all(|param| param.ty == CType::I32));
-            let code = renamed(&binary.decompile(address, None, None).unwrap(), 0);
+            let code = renamed(&binary.decompile(address, None).unwrap(), 0);
             let driver = if name == "sum9" {
                 r#"
 int main(void) {
@@ -274,7 +274,7 @@ fn windows_integer_and_float_arguments_share_positions() {
                 .collect::<Vec<_>>(),
             [1, 20]
         );
-        let code = renamed(&binary.decompile(address, None, None).unwrap(), 0);
+        let code = renamed(&binary.decompile(address, None).unwrap(), 0);
         let source = Program {
             text: format!(
                 r#"{HEADER}{code}

@@ -25,9 +25,9 @@ fn repeated_value_expansion_stops_before_exhausting_memory() {
         els: Box::new(Expr::reg(0, 64)),
     };
     let nodes = vec![Node::Stmt(assign(0, value)); 64];
-    let mut values = Values::from([(0, Expr::Const(0)), (1, Expr::reg(1, 64))]);
-    assert!(!assignments(&nodes, &mut values, &mut Vec::new()));
-    assert!(vlk_analysis::passes::copies::expr_size(&values[&0]) <= 128);
+    let mut paths = Vec::new();
+    assert!(execute(&nodes, State::default(), &mut paths, &mut { STATEMENTS }).is_none());
+    assert!(paths.is_empty());
 }
 
 #[test]
@@ -227,12 +227,32 @@ fn scalar_lengths_compile_and_match_native_for_both_targets() {
     }
 }
 
+fn rendered(ir: &FunctionIr) -> crate::render::Rendered {
+    crate::render::render_with_dependencies(ir, &[], &Default::default(), &[])
+}
+
 #[test]
-fn different_steps_results_reads_and_writes_keep_the_loop() {
-    for kind in 0..10 {
+fn a_search_that_code_follows_is_a_call_and_an_offset_from_it() {
+    let mut ir = scan(Isa::X86_64, false);
+    ir.blocks[2].stmts.insert(
+        0,
+        Stmt::store(
+            Expr::bin(BinOp::Add, Expr::reg(2, 64), Expr::Const(64)),
+            Expr::reg(3, 64),
+            8,
+        ),
+    );
+    let rendered = rendered(&ir);
+    assert_eq!(rendered.inline_functions.len(), 1, "{}", rendered.code);
+    assert!(!rendered.code.contains("while"), "{}", rendered.code);
+    assert!(rendered.code.contains(" + 1"), "{}", rendered.code);
+}
+
+#[test]
+fn different_steps_reads_and_writes_keep_the_loop() {
+    for kind in 1..9 {
         let mut ir = scan(Isa::X86_64, false);
         match kind {
-            0 => ir.blocks[2].stmts = vec![Stmt::ret(Expr::reg(3, 64))],
             1 => {
                 ir.blocks[1].stmts[1] =
                     assign(3, Expr::bin(BinOp::Add, Expr::reg(3, 64), Expr::Const(2)))
@@ -269,20 +289,14 @@ fn different_steps_results_reads_and_writes_keep_the_loop() {
                 };
                 *cond = Cond::Eq;
             }
-            8 => {
+            _ => {
                 let StmtKind::Assign { dest, .. } = &mut ir.blocks[1].stmts[0].kind else {
                     unreachable!()
                 };
                 dest.width = 8;
             }
-            _ => {
-                ir.params[0].ty = CType::Int {
-                    bytes: 1,
-                    signed: true,
-                }
-            }
         }
-        let rendered = crate::render::render_with_dependencies(&ir, &[], &Default::default(), &[]);
+        let rendered = rendered(&ir);
         assert!(
             rendered.inline_functions.is_empty(),
             "{kind}: {}",
@@ -294,4 +308,76 @@ fn different_steps_results_reads_and_writes_keep_the_loop() {
             rendered.code
         );
     }
+}
+
+/// `while (*a && *a == *b) a++, b++;` and a branch on whether both ended.
+#[test]
+fn a_comparison_decides_the_branch_after_it() {
+    let byte = |register| load(Expr::reg(register, 64));
+    let jump = |cond, lhs, rhs, target| Stmt {
+        at: None,
+        kind: StmtKind::Brif {
+            cond,
+            lhs,
+            rhs,
+            target,
+        },
+    };
+    let returned = |value| Stmt::ret(Expr::Const(value));
+    let next = |register| assign(register, add(Expr::reg(register, 64), Expr::Const(1)));
+    let block = |start, stmts| Block { start, stmts };
+    let mut ir = scan(Isa::X86_64, false);
+    let mut other = ir.params[0].clone();
+    other.index = 3;
+    other.name = "other".to_owned();
+    ir.params.push(other);
+    ir.blocks = vec![
+        block(
+            0,
+            vec![
+                assign(4, byte(2)),
+                assign(5, byte(3)),
+                jump(Cond::Ne, Expr::reg(4, 64), Expr::reg(5, 64), 30),
+            ],
+        ),
+        block(
+            10,
+            vec![
+                next(2),
+                next(3),
+                jump(Cond::Ne, Expr::reg(4, 64), Expr::Const(0), 0),
+            ],
+        ),
+        block(20, vec![returned(7)]),
+        block(30, vec![returned(9)]),
+    ];
+    let rendered = rendered(&ir);
+    assert_eq!(
+        rendered.inline_functions,
+        [InlineFunction {
+            function: "strcmp".to_owned(),
+            bytes: None
+        }],
+        "{}",
+        rendered.code
+    );
+}
+
+#[test]
+fn a_sign_extension_counts_the_bytes_it_keeps() {
+    let extended = |value: Expr, width| Expr::SignExtend {
+        value: Box::new(value),
+        width,
+    };
+    for (value, width, expected) in [(8, 4, 8), (0x80, 1, -0x80), (0x8000_0000, 4, -0x8000_0000)] {
+        let expected = expected as i64 as u64;
+        let value = extended(Expr::Const(value), width);
+        assert_eq!(
+            evaluate(&value, &Values::new(), &mut Vec::new()),
+            Some(Expr::Const(expected))
+        );
+    }
+    let word = extended(Expr::reg(0, 64), 4);
+    assert_eq!(narrow(word.clone(), 32), narrow(Expr::reg(0, 64), 32));
+    assert_ne!(narrow(word, 64), Expr::reg(0, 64));
 }

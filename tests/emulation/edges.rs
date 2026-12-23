@@ -40,6 +40,45 @@ const HOOKS: [&str; 29] = [
 const HEAP_END: u64 = HEAP + (1 << 24);
 
 #[test]
+fn big_endian_code_reads_and_writes_words_in_its_byte_order() {
+    for directory in ["mips32be", "mips64be"] {
+        let fixture =
+            |name: &str| common::fixtures_dir().join(format!("{directory}/{name}.O2.elf"));
+        let path = fixture("memory");
+        let binary = Binary::open(&path).expect("big-endian fixture");
+        let report = matrix::run(
+            &binary,
+            "swap_ints",
+            json!({
+                "arguments": [HEAP, HEAP + 4],
+                "memory": [
+                    {"address": HEAP, "value": 0x0102_0304, "width": 4},
+                    {"address": HEAP + 4, "bytes": [5, 6, 7, 8]},
+                ],
+                "reads": [
+                    {"address": HEAP, "length": 8, "format": "bytes"},
+                    {"address": HEAP, "length": 8, "format": "integers", "width": 4},
+                ],
+            }),
+        );
+        assert_eq!(report["reason"], "return", "{directory}: {report}");
+        assert_eq!(report["reads"][0]["value"], json!([5, 6, 7, 8, 1, 2, 3, 4]));
+        assert_eq!(
+            report["reads"][1]["value"],
+            json!([0x0506_0708.to_string(), 0x0102_0304.to_string()])
+        );
+        let path = fixture("calls");
+        let binary = Binary::open(&path).expect("big-endian fixture");
+        let report = matrix::run(
+            &binary,
+            "sum9",
+            json!({"arguments": [1, 2, 3, 4, 5, 6, 7, 8, 9]}),
+        );
+        assert_eq!(matrix::value(&report), 45, "{directory}");
+    }
+}
+
+#[test]
 fn extend_add_printed_c_compiles_and_matches_integer_reference() {
     use std::fmt::Write as _;
 
@@ -56,9 +95,7 @@ fn extend_add_printed_c_compiles_and_matches_integer_reference() {
             ("extend_signed_half", 24, 16, true),
         ] {
             let address = binary.find(name).expect("extension function").addr;
-            let code = binary
-                .decompile(address, None, None)
-                .expect("printed extension");
+            let code = binary.decompile(address, None).expect("printed extension");
             assert!(!code.contains("__asm__"), "{code}");
             printed.push_str(&code);
             for addend in edges {

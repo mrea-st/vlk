@@ -97,7 +97,7 @@ fn decompile(fixture: &std::path::Path, each: &mut dyn FnMut()) -> Vec<String> {
         ..OpenOptions::default()
     };
     let path = common::fixtures_dir().join(fixture);
-    let mut binary = match Binary::open_input(&path, None, &options) {
+    let mut binary = match Binary::open_with(&path, &options) {
         Ok(binary) => binary,
         Err(error) => return vec![format!("does not open: {error}")],
     };
@@ -120,7 +120,7 @@ fn decompile(fixture: &std::path::Path, each: &mut dyn FnMut()) -> Vec<String> {
     let addresses: Vec<u64> = image.functions.keys().copied().collect();
     let mut failed = Vec::new();
     for address in addresses {
-        if let Err(error) = binary.decompile(address, None, None) {
+        if let Err(error) = binary.decompile(address, None) {
             failed.push(format!("{address:#x} does not decompile: {error}"));
         }
         each();
@@ -838,7 +838,7 @@ fn every_applied_rewrite_keeps_what_the_function_does() {
             statements += recorded.obligations.len();
             wanted.extend(recorded.unchecked);
             fingerprints.extend(recorded.fingerprints);
-            for fact in recorded.facts {
+            for (number, fact) in recorded.facts.into_iter().enumerate() {
                 if !share.holds(fact.function) {
                     continue;
                 }
@@ -850,6 +850,15 @@ fn every_applied_rewrite_keeps_what_the_function_does() {
                     }
                     validate::objects::Outcome::Refuted(what) => {
                         site.facts_refuted += 1;
+                        std::io::Write::write_all(
+                            &mut verdicts,
+                            format!(
+                                "{tag}\t{:#x}\t{}\tfact {number}\tfact refuted\n",
+                                fact.function, fact.site
+                            )
+                            .as_bytes(),
+                        )
+                        .expect("write the verdicts");
                         writeln!(
                             report,
                             "{} in {tag} ({:#x}): {what}",

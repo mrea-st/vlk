@@ -390,7 +390,6 @@ fn a_loaded_definition_stays_before_what_may_write_memory() {
         Stmt {
             at: None,
             kind: StmtKind::Unsupported {
-                wants_flags: false,
                 text: "unknown".into(),
                 writes: Some(Vec::new()),
             },

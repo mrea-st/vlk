@@ -337,6 +337,7 @@ fn printed_return_continuations_execute_the_shared_stores_once() {
         assert!(!code.contains("goto "), "{isa}: {code}");
         source.push_str(&code);
         ir.name = Some(format!("unwind_cleanup_{index}"));
+        let convention = ir.convention;
         let call = |target, args| {
             Node::Stmt(Stmt {
                 at: None,
@@ -345,7 +346,7 @@ fn printed_return_continuations_execute_the_shared_stores_once() {
                     args: Some(args),
                     floats_named: true,
                     clobbers: Some(Default::default()),
-                    ..Call::new(vlk_types::types::CallKind::Invoke, ir.convention)
+                    ..Call::new(vlk_types::types::CallKind::Invoke, convention)
                 }),
             })
         };
@@ -370,14 +371,10 @@ fn printed_return_continuations_execute_the_shared_stores_once() {
             function_returns: [(0x1000, CType::Void), (0x2000, CType::Void)]
                 .into_iter()
                 .collect(),
-            function_parameters: [
-                (0x1000, vec![CType::pointer_to(CType::U64), CType::U64]),
-                (0x2000, vec![CType::pointer_to(CType::Void)]),
-            ]
-            .into_iter()
-            .collect(),
             ..Default::default()
         };
+        ir.callee_mut(0x1000).arguments = Some(vec![CType::pointer_to(CType::U64), CType::U64]);
+        ir.callee_mut(0x2000).arguments = Some(vec![CType::pointer_to(CType::Void)]);
         let code = crate::render::render(&lower::lower(&ir, &unwind), &[], &symbols, &[]);
         assert!(!code.contains("goto "), "{isa}: {code}");
         assert!(code.contains("_Unwind_Resume("), "{isa}: {code}");

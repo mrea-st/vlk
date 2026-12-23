@@ -7,18 +7,18 @@ repository.workspace = true
 description = "Library and system call prototypes of the vlk decompiler"
 
 [dependencies]
-object = { version = "0.40.0", features = ["all"] }
-rustc-hash = "2"
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = { version = "1.0.154", features = ["raw_value"] }
-vlk-arch = { version = "0.3.0", path = "../arch" }
-vlk-base = { version = "0.3.0", path = "../base" }
-vlk-ir = { version = "0.3.0", path = "../ir" }
-vlk-loader = { version = "0.3.0", path = "../loader" }
-vlk-program = { version = "0.3.0", path = "../program" }
-vlk-types = { version = "0.3.0", path = "../types" }
+object.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+vlk-arch.workspace = true
+vlk-base.workspace = true
+vlk-ir.workspace = true
+vlk-loader.workspace = true
+vlk-types.workspace = true
 
 [dev-dependencies]
+vlk-program = { path = "../program" }
 vlk-analysis = { path = "../analysis" }
 vlk-render = { path = "../render" }
 

@@ -13,8 +13,7 @@ use vlk::service::Binary;
 
 #[test]
 fn be32_objects_decompile_as_their_little_endian_builds() {
-    let scratch = common::root().join("target/arm32-be32");
-    std::fs::create_dir_all(&scratch).unwrap();
+    let scratch = common::scratch("arm32-be32");
     let mut compared = 0;
     for case in ["hard_float", "aggregates32"] {
         let source = common::root().join(format!("tests/cases/{case}.c"));
@@ -54,7 +53,7 @@ fn be32_objects_decompile_as_their_little_endian_builds() {
                     let mut code = Vec::new();
                     for (name, addr) in functions {
                         let c = binary
-                            .decompile(addr, None, None)
+                            .decompile(addr, None)
                             .unwrap_or_else(|error| error.to_string());
                         assert!(!c.contains("unsupported"), "{target}{mode}{level}: {c}");
                         // The definition's first line, past that of a structure it returns.

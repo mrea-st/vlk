@@ -2,9 +2,31 @@ pub mod temporaries;
 
 use vlk_base::target::Isa;
 
-use super::FunctionIr;
+use super::cfg::Cfg;
+use super::{Block, FunctionIr, Stmt};
 
 impl FunctionIr {
+    /// The statements of a block that runs once, as the function is entered: the
+    /// first, or a new one before it where another block leads back there.
+    pub fn entry_statements(&mut self) -> &mut Vec<Stmt> {
+        let entered_again = self
+            .blocks
+            .first()
+            .is_some_and(|first| Cfg::of(self).entries(first.start) != 0);
+        if entered_again || self.blocks.is_empty() {
+            let last = self.blocks.iter().map(|block| block.start).max();
+            let start = last.map_or(self.addr, |last| last + 1);
+            self.blocks.insert(
+                0,
+                Block {
+                    start,
+                    stmts: Vec::new(),
+                },
+            );
+        }
+        &mut self.blocks[0].stmts
+    }
+
     /// The first of [`Self::unused_variables`].
     #[must_use]
     pub fn unused_variable(&self) -> Option<u16> {

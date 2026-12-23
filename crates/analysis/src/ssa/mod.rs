@@ -3,8 +3,8 @@
 //! Implicit reads and writes, such as a call's arguments and clobbers, are kept beside.
 
 mod demand;
+pub(crate) mod memory;
 pub mod split;
-mod variadic;
 
 pub(crate) use demand::demanded_bits;
 pub use demand::narrow_partial_writes;
@@ -13,12 +13,10 @@ pub use split::split_render_variables;
 pub use split::split_variables;
 
 pub mod ranges;
-pub mod sccp;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use vlk_ir::ir::cfg::{Dominators, live_in};
-use vlk_ir::ir::visit::statement_registers;
+use vlk_ir::ir::cfg::{Cfg, live_in};
 use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind, VALUE_BASE};
 
 /// The predecessor standing for the call into the function.
@@ -40,8 +38,8 @@ pub struct Ssa {
     /// The blocks each block is entered from; the entry block's list starts
     /// with `ENTRY`, the call into the function.
     pub predecessors: Vec<Vec<usize>>,
-    pub successors: Vec<Vec<usize>>,
-    pub dominators: Dominators,
+    /// The graph, in which a switch with unknown cases leads to every block after it.
+    pub cfg: Cfg,
     pub phis: Vec<Vec<Phi>>,
     /// The register each value stands for, by `value - VALUE_BASE`.
     pub origin: Vec<u16>,
@@ -54,6 +52,15 @@ impl Ssa {
     #[must_use]
     pub fn register_of(&self, value: u16) -> u16 {
         self.origin[usize::from(value - VALUE_BASE)]
+    }
+
+    /// The values the statement at `(block, position)` defines, one for each register.
+    pub(crate) fn defined(&self, at: (usize, usize)) -> impl Iterator<Item = u16> {
+        let implicit = self.implicit_writes.get(&at).into_iter().flatten();
+        vlk_ir::ir::visit::statement_writes(&self.ir.blocks[at.0].stmts[at.1])
+            .into_iter()
+            .filter(|index| Self::is_value(*index))
+            .chain(implicit.map(|(_, value)| *value))
     }
 
     #[must_use]
@@ -183,10 +190,10 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
         return None;
     }
     let count = ir.blocks.len();
-    let successors = vlk_ir::ir::cfg::all_successors(ir);
-    let mut predecessors = vlk_ir::ir::cfg::predecessors(&successors);
-    let dominators = Dominators::new(&successors, &predecessors);
-    let frontier = dominators.frontiers(&predecessors);
+    let cfg = Cfg::with_unknown_cases(ir);
+    let dominators = cfg.dominators();
+    let frontier = dominators.frontiers(&cfg.predecessors);
+    let mut predecessors = cfg.predecessors.clone();
     if count > 0 {
         predecessors[0].insert(0, ENTRY);
     }
@@ -348,7 +355,7 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
                     return None;
                 }
             }
-            for successor in &successors[block] {
+            for successor in &cfg.successors[block] {
                 for (slot, from) in predecessors[*successor].iter().enumerate() {
                     if *from != block {
                         continue;
@@ -382,250 +389,13 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
     Some(Ssa {
         ir: renamed,
         predecessors,
-        successors,
-        dominators,
+        cfg,
         phis,
         origin: builder.origin,
         entry: builder.entry,
         implicit_reads,
         implicit_writes,
     })
-}
-
-/// A read of what a call leaves in a register it clobbers but returns nothing in reads
-/// the undefined value. A value a φ joins with others is left as it is.
-pub fn undefine_clobbered_reads(ir: &mut FunctionIr) {
-    crate::passes::checked(
-        "ssa::undefine_clobbered_reads",
-        ir,
-        undefine_clobbered_reads_unchecked,
-    )
-}
-
-fn undefine_clobbered_reads_unchecked(ir: &mut FunctionIr) {
-    // The registers of further results that arrive holding nothing. Go
-    // returns in the registers of its arguments and is left alone, as is
-    // the ARM standard's VFP variant, which passes floats in d0 to d7 and
-    // returns them in d0 to d3.
-    let mut unset: FxHashSet<u16> = FxHashSet::default();
-    let vfp = ir.isa == vlk_base::target::Isa::Arm32 && ir.float_abi.in_registers(8);
-    if !ir.convention.go_registers() && !vfp {
-        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-            if let StmtKind::Ret {
-                value:
-                    Expr::Apply {
-                        op: vlk_ir::ir::Operation::Results,
-                        args,
-                    },
-                ..
-            } = &stmt.kind
-            {
-                unset.extend(args.iter().skip(1).filter_map(|value| match value {
-                    Expr::Reg { index, .. }
-                        if !ir.params.iter().any(|param| param.index == *index) =>
-                    {
-                        Some(*index)
-                    }
-                    _ => None,
-                }));
-            }
-        }
-    }
-    if unset.is_empty()
-        && !ir
-            .blocks
-            .iter()
-            .flat_map(|block| &block.stmts)
-            .any(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
-    {
-        return;
-    }
-    let Some(ssa) = build(ir) else {
-        return;
-    };
-    let mut undefined: FxHashSet<u16> = unset
-        .iter()
-        .filter_map(|register| ssa.entry.get(register).copied())
-        .collect();
-    for (&(block, position), defined) in &ssa.implicit_writes {
-        let stmt = &ssa.ir.blocks[block].stmts[position];
-        let StmtKind::Call(_) = &stmt.kind else {
-            continue;
-        };
-        let results: Vec<u16> = stmt
-            .call_outputs()
-            .iter()
-            .map(|output| output.register)
-            .collect();
-        undefined.extend(
-            defined
-                .iter()
-                .filter(|(register, _)| {
-                    vlk_arch::arch::machine_registers().contains(register)
-                        && !results.contains(register)
-                })
-                .map(|(_, value)| *value),
-        );
-    }
-    if undefined.is_empty() {
-        return;
-    }
-    fn undefine(original: &mut Expr, renamed: &Expr, undefined: &FxHashSet<u16>) {
-        if let Expr::Reg { index, .. } = renamed
-            && undefined.contains(index)
-        {
-            *original = Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new());
-            return;
-        }
-        let children = vlk_ir::ir::visit::children(renamed);
-        for (original, renamed) in vlk_ir::ir::visit::children_mut(original)
-            .into_iter()
-            .zip(children)
-        {
-            undefine(original, renamed, undefined);
-        }
-    }
-    for (contents, renamed) in ir.blocks.iter_mut().zip(&ssa.ir.blocks) {
-        for (stmt, renamed) in contents.stmts.iter_mut().zip(&renamed.stmts) {
-            for (original, renamed) in stmt.operands_mut().into_iter().zip(renamed.operands()) {
-                undefine(original, renamed, &undefined);
-            }
-        }
-    }
-}
-
-/// Gives each call to a variadic library function the arguments its format
-/// string's conversions take, where a constant format reaches the call.
-pub fn count_variadic_arguments(ir: &mut FunctionIr, image: &vlk_loader::loader::Image) {
-    if ir.isa == vlk_base::target::Isa::I386 {
-        variadic::recover_i386_arguments(ir, image);
-        return;
-    }
-    // The function a call reaches directly or through the slot of an import.
-    let variadic = |stmt: &Stmt| {
-        let name = match &stmt.kind {
-            StmtKind::Call(Call {
-                target: Some(target),
-                ..
-            }) => image
-                .functions
-                .get(target)
-                .and_then(|function| function.name.as_deref()),
-            StmtKind::Call(Call {
-                through: Some(through),
-                ..
-            }) => vlk_prototypes::prototypes::import_name(image, through),
-            _ => None,
-        };
-        let Some(name) = name else {
-            return None;
-        };
-        let Some(prototype) = vlk_prototypes::prototypes::for_image(name, image) else {
-            return None;
-        };
-        if prototype.format.is_none() {
-            return None;
-        }
-        Some(prototype)
-    };
-    let pending = ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-        matches!(&stmt.kind, StmtKind::Call(Call { args: None, .. })) && variadic(stmt).is_some()
-    });
-    if !pending {
-        return;
-    }
-    let Some(ssa) = build(ir) else {
-        return;
-    };
-    let constants = sccp::constants(&ssa);
-    for (block, contents) in ir.blocks.iter_mut().enumerate() {
-        for (position, stmt) in contents.stmts.iter_mut().enumerate() {
-            let Some(prototype) = variadic(stmt) else {
-                continue;
-            };
-            let StmtKind::Call(Call {
-                kind,
-                args: args @ None,
-                convention,
-                ..
-            }) = &mut stmt.kind
-            else {
-                continue;
-            };
-            let Some(format) = prototype.format else {
-                continue;
-            };
-            let registers = convention.arguments();
-            let Some(register) = registers.get(format) else {
-                continue;
-            };
-            let Some(address) = ssa
-                .implicit_reads
-                .get(&(block, position))
-                .and_then(|reads| reads.iter().find(|(read, _)| read == register))
-                .and_then(|(_, value)| constants.get(value))
-            else {
-                continue;
-            };
-            let Some(format) = c_string(image, *address) else {
-                continue;
-            };
-            // A call that names no arguments passes those in the argument
-            // registers; a placement anywhere else, on the stack or in vector
-            // registers, is the lifter's to make, where the call is first
-            // written.
-            let word = vlk_arch::arch::pointer_bytes(ir.isa) * 8;
-            *args =
-                crate::lift::format_call_arguments(image, *kind, *convention, prototype, &format)
-                    .filter(|placed| {
-                        placed.len() <= registers.len()
-                            && placed
-                                .iter()
-                                .zip(registers)
-                                .all(|(arg, register)| *arg == Expr::reg(*register, word))
-                    });
-        }
-    }
-}
-
-/// The text at `address`, up to a NUL byte or 256 bytes within its section.
-pub(crate) fn c_string(image: &vlk_loader::loader::Image, address: u64) -> Option<String> {
-    let section = image.section_at(address)?;
-    let available = (section.vaddr + section.size)
-        .saturating_sub(address)
-        .min(256);
-    let bytes = image.read_vaddr(address, available)?;
-    let text: Vec<u8> = bytes
-        .iter()
-        .copied()
-        .take_while(|byte| *byte != 0)
-        .collect();
-    String::from_utf8(text).ok()
-}
-
-pub fn propagate_constants(ir: &mut FunctionIr) {
-    propagate_constants_in_form(ir);
-}
-
-/// [`propagate_constants`], returning whether that changed `ir`, and its SSA form where
-/// it did not.
-fn propagate_constants_in_form(ir: &mut FunctionIr) -> (bool, Option<Ssa>) {
-    crate::passes::checked(
-        "ssa::propagate_constants",
-        ir,
-        propagate_constants_unchecked,
-    )
-}
-
-fn propagate_constants_unchecked(ir: &mut FunctionIr) -> (bool, Option<Ssa>) {
-    let Some(mut ssa) = build(ir) else {
-        return (false, None);
-    };
-    if sccp::propagate(&mut ssa) {
-        *ir = lower(&ssa);
-        return (true, None);
-    }
-    (false, Some(ssa))
 }
 
 /// What [`propagate_facts`] changed.
@@ -644,14 +414,10 @@ pub fn propagate_facts(ir: &mut FunctionIr) -> Facts {
             .count()
     };
     let before = conditional(ir);
-    let (constants, ssa) = {
-        vlk_base::timing::scope!("ssa::constants");
-        propagate_constants_in_form(ir)
-    };
     vlk_base::timing::scope!("ssa::ranges");
-    let ranges = ranges::simplify_with(ir, ssa).any();
+    let changed = ranges::simplify(ir).any();
     Facts {
-        changed: constants || ranges,
+        changed,
         branches: before.saturating_sub(conditional(ir)),
     }
 }
@@ -660,91 +426,16 @@ pub fn propagate_facts(ir: &mut FunctionIr) -> Facts {
 /// as each value's register still holds it wherever it is read, as it does
 /// after transformations that only rewrite reads into equal expressions.
 #[must_use]
-pub fn lower(ssa: &Ssa) -> FunctionIr {
-    lower_with(ssa, &FxHashMap::default())
+pub fn lower(ssa: Ssa) -> FunctionIr {
+    lower_with(ssa.ir, &ssa.origin, &FxHashMap::default())
 }
 
-/// A call's result that only moves on into another variable right after the
-/// call goes there directly: `v1 = f(); v2 = v1;` becomes `v2 = f();`, and
-/// every other output retains its own destination.
-pub fn take_results_directly(ir: &mut FunctionIr) {
-    crate::passes::checked(
-        "ssa::take_results_directly",
-        ir,
-        take_results_directly_unchecked,
-    )
-}
-
-fn take_results_directly_unchecked(ir: &mut FunctionIr) {
-    let mut reads: FxHashMap<u16, usize> = FxHashMap::default();
-    let mut definitions: FxHashMap<u16, usize> = FxHashMap::default();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        let (written, read) = statement_registers(stmt);
-        for register in read {
-            *reads.entry(register).or_default() += 1;
-        }
-        for register in written {
-            *definitions.entry(register).or_default() += 1;
-        }
-    }
-    let variable = |index: u16| index >= vlk_ir::ir::VARIABLE_BASE;
-    for block in &mut ir.blocks {
-        let mut position = 0;
-        while position < block.stmts.len() {
-            position += 1;
-            if !matches!(&block.stmts[position - 1].kind, StmtKind::Call(_)) {
-                continue;
-            }
-            let position = position - 1;
-            let mut next = position + 1;
-            while let Some(Stmt {
-                kind:
-                    StmtKind::Assign {
-                        dest,
-                        value: Expr::Reg { index, width: 64 },
-                        ..
-                    },
-                ..
-            }) = block.stmts.get(next)
-            {
-                let (dest, taken) = (*dest, *index);
-                let written = |stmt: &Stmt| vlk_ir::ir::visit::statement_writes(stmt);
-                if !(variable(dest.index)
-                    && dest.width == 64
-                    && reads.get(&taken) == Some(&1)
-                    && definitions.get(&taken) == Some(&1)
-                    && !block.stmts[position..next]
-                        .iter()
-                        .any(|stmt| written(stmt).contains(&dest.index))
-                    && !block.stmts[position + 1..next]
-                        .iter()
-                        .any(|stmt| vlk_ir::ir::visit::statement_reads_register(stmt, dest.index)))
-                {
-                    next += 1;
-                    continue;
-                }
-                let Some(definition) = block.stmts[position..next].iter_mut().find_map(|stmt| {
-                    vlk_ir::ir::visit::statement_destinations_mut(stmt)
-                        .into_iter()
-                        .find(|dest| dest.index == taken && dest.width == 64)
-                }) else {
-                    next += 1;
-                    continue;
-                };
-                *definition = dest;
-                block.stmts.remove(next);
-            }
-        }
-    }
-}
-
-fn lower_with(ssa: &Ssa, renames: &FxHashMap<u16, u16>) -> FunctionIr {
-    let mut ir = ssa.ir.clone();
+fn lower_with(mut ir: FunctionIr, origin: &[u16], renames: &FxHashMap<u16, u16>) -> FunctionIr {
     let mut back = |index: u16| {
         if let Some(name) = renames.get(&index) {
             *name
         } else if Ssa::is_value(index) {
-            ssa.register_of(index)
+            origin[usize::from(index - VALUE_BASE)]
         } else {
             index
         }
@@ -804,7 +495,7 @@ pub fn verify(ssa: &Ssa) -> Result<(), String> {
             }
         }
     }
-    let dominators = &ssa.dominators;
+    let dominators = ssa.cfg.dominators();
     let check =
         |value: u16, block: usize, position: isize, inclusive: bool| -> Result<(), String> {
             let Some((at, place)) = defined.get(&value).copied() else {

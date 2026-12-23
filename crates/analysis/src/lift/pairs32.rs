@@ -879,7 +879,7 @@ pub(crate) fn format_types(
         None => vlk_prototypes::prototypes::called(image, stmt),
     }?;
     let register = convention.arguments().get(prototype.format?).copied()?;
-    let format = crate::ssa::c_string(image, held(register)?)?;
+    let format = crate::lift::format_string(image, held(register)?)?;
     let unnamed = vlk_prototypes::prototypes::placed_conversions(
         &format,
         prototype.scans,
@@ -1427,23 +1427,26 @@ mod tests {
         for abi in [Soft, Double] {
             let pair = composite(8, 4, None);
             assert_eq!(
-                composites(abi, false, "si", &[pair.clone()]),
+                composites(abi, false, "si", std::slice::from_ref(&pair)),
                 ["r0,r1", "r2"]
             );
             // An argument aligned to eight starts at an even register.
             let wide = composite(16, 8, None);
             assert_eq!(
-                composites(abi, false, "is", &[wide.clone()]),
+                composites(abi, false, "is", std::slice::from_ref(&wide)),
                 ["r0", "r2,r3,sp+0,sp+4"]
             );
             // The rest of a composite past r3 continues on the stack.
             let triple = composite(12, 4, None);
             assert_eq!(
-                composites(abi, false, "iiisi", &[triple.clone()]),
+                composites(abi, false, "iiisi", std::slice::from_ref(&triple)),
                 ["r0", "r1", "r2", "r3,sp+0,sp+4", "sp+8"]
             );
             // The address of a result in memory takes r0.
-            assert_eq!(composites(abi, true, "s", &[triple.clone()]), ["r1,r2,r3"]);
+            assert_eq!(
+                composites(abi, true, "s", std::slice::from_ref(&triple)),
+                ["r1,r2,r3"]
+            );
             // Small composites take a word each, padding included.
             let three = composite(3, 1, None);
             assert_eq!(
@@ -1474,13 +1477,13 @@ mod tests {
         // A float back-fills the single a double's alignment skipped; an
         // aggregate needs its registers in one run.
         assert_eq!(
-            composites(Double, false, "fdsf", &[v2.clone()]),
+            composites(Double, false, "fdsf", std::slice::from_ref(&v2)),
             ["s0", "d1", "s4,s5", "s1"]
         );
         // One that does not fit goes on the stack, and so does every float
         // after it, though registers remain.
         assert_eq!(
-            composites(Double, false, "sssf", &[d3.clone(), d3.clone(), d3.clone()]),
+            composites(Double, false, "sssf", &[d3.clone(), d3.clone(), d3]),
             [
                 "d0,d1,d2",
                 "d3,d4,d5",
@@ -1490,7 +1493,7 @@ mod tests {
         );
         // Without float registers they are words like any other composite.
         assert_eq!(
-            composites(Soft, false, "fs", &[v2.clone()]),
+            composites(Soft, false, "fs", std::slice::from_ref(&v2)),
             ["r0", "r1,r2"]
         );
     }

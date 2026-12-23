@@ -1,0 +1,93 @@
+use std::collections::BTreeSet;
+
+use vlk_types::types::{CType, DeclaredSignature, Precision};
+
+/// What a function is printed with of one it calls or takes the address of.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Callee {
+    /// Its declaration in the debug information, where every parameter and the result is
+    /// an integer or a pointer passed whole as the convention orders.
+    pub signature: Option<DeclaredSignature>,
+    /// Its declaration, where it takes or returns a structure or union whose words the
+    /// calls pass.
+    pub composite: Option<DeclaredSignature>,
+    /// Its declaration, where it is a method in a virtual table.
+    pub method: Option<DeclaredSignature>,
+    /// The parameters it declares as pointers to void.
+    pub untyped: BTreeSet<usize>,
+    /// The parameters it takes as 64-bit integers.
+    pub wide: BTreeSet<usize>,
+    /// How many values a Go function returns in the integer result registers, where its
+    /// callers read more than one.
+    pub results: Option<usize>,
+    /// How many arguments it names before the ones it reads as its last named argument, a
+    /// format, asks for.
+    pub named_arguments: Option<u8>,
+    /// The types of the parameters a function of the program names before the further
+    /// arguments it takes.
+    pub named_parameters: Option<Vec<CType>>,
+    /// Its calls pass the address of the result memory in a register of its own: the last
+    /// argument printed, unless `composite` returns a structure by value.
+    pub result_address: bool,
+    /// The type of the float it returns in the float return register.
+    pub float_return: Option<CType>,
+    /// The function data of a Go function lists the registers of its arguments: a call
+    /// passes no more.
+    pub lists_arguments: bool,
+    /// How many floating-point registers a Go function takes arguments in: the last
+    /// arguments of a call to it.
+    pub floats: Option<usize>,
+    pub float_bits: Option<FloatBits>,
+    /// The types of the arguments a call passes, in its order.
+    pub arguments: Option<Vec<CType>>,
+    /// What each parameter takes of them, where that is not one by one in the order they
+    /// are declared.
+    pub order: Option<Vec<Passed>>,
+    /// What its definition returns, where that is nothing or an integer.
+    pub returns: Option<CType>,
+    /// The types all calls of an import that nothing declares pass it.
+    pub import_arguments: Option<Vec<CType>>,
+    pub unread: Option<Unread>,
+}
+
+/// The precision of the arguments and of the result that are floats passed as their bits,
+/// in integer registers or in ARM's float registers; for an import nothing declares, of
+/// its arguments in floating-point registers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FloatBits {
+    pub arguments: Vec<Option<Precision>>,
+    pub result: Option<Precision>,
+}
+
+/// What the calls of a function that reads no parameter pass it, and what it returns.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Unread {
+    pub params: Vec<CType>,
+    pub ret: CType,
+}
+
+/// What a call passes for one parameter its callee declares: an argument, by
+/// its position in the call, or the words of a structure passed by value.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Passed {
+    Argument(usize),
+    Structure(CType, std::ops::Range<usize>),
+}
+
+impl Passed {
+    #[must_use]
+    pub fn arguments(&self) -> std::ops::Range<usize> {
+        match self {
+            Self::Argument(at) => *at..at + 1,
+            Self::Structure(_, words) => words.clone(),
+        }
+    }
+
+    /// Whether `passed` takes each of the `count` arguments of a call once.
+    #[must_use]
+    pub fn cover(passed: &[Self], count: usize) -> bool {
+        let mut taken: Vec<usize> = passed.iter().flat_map(Self::arguments).collect();
+        taken.sort_unstable();
+        taken.into_iter().eq(0..count)
+    }
+}

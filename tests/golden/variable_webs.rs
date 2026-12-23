@@ -1,9 +1,9 @@
-//! Variables of the printed code that join SSA webs no value connects. The webs are
-//! rebuilt from SSA alone: live phis and full-width copies join values, and so do the
-//! updates the printed C writes to one variable (pointer offsets, bit operations on
-//! integers); anything else in one printed local is an unrelated reuse of its storage.
+//! Variables of the printed code that hold values nothing connects. Two values of one
+//! variable belong together where they meet at a read, where one is a full copy of the
+//! other, or where one is computed from the other; anything else in one printed local is
+//! an unrelated reuse of its storage.
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -54,8 +54,8 @@ pub struct Webs {
 }
 
 pub fn webs(ir: &FunctionIr) -> Webs {
-    let printed_types = vlk::analysis::variables::types(ir);
     let ssa = vlk::ssa::build(ir).expect("fixture fits SSA value indices");
+    let pointer_bits = vlk::arch::pointer_bytes(ir.isa) * 8;
     let mut parent: Vec<usize> = (0..ssa.origin.len()).collect();
     let mut needed = FxHashSet::default();
     for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
@@ -66,8 +66,7 @@ pub fn webs(ir: &FunctionIr) -> Webs {
     for reads in ssa.implicit_reads.values() {
         needed.extend(reads.iter().map(|(_, value)| *value));
     }
-    // Only live phis impose a relationship. Copies also carry the same value
-    // between names; arithmetic and storage reuse do not.
+    // Values that meet where nothing reads them are not connected by it.
     loop {
         let before = needed.len();
         for phi in ssa.phis.iter().flatten() {
@@ -88,139 +87,22 @@ pub fn webs(ir: &FunctionIr) -> Webs {
             phi_joins += 1;
         }
     }
-    let mut reads_by_definition = FxHashMap::default();
     for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let StmtKind::Assign { dest, .. } = &stmt.kind {
-            let mut reads = FxHashSet::default();
-            for operand in stmt.operands() {
-                vlk::ir::visit::collect_reads(operand, &mut reads);
-            }
-            reads_by_definition.insert(dest.index, reads.into_iter().collect::<Vec<_>>());
-        }
-    }
-    for phi in ssa.phis.iter().flatten() {
-        reads_by_definition.insert(phi.value, phi.args.clone());
-    }
-    for phi in ssa.phis.iter().flatten() {
-        let origin = ssa.register_of(phi.value);
-        if (origin < VARIABLE_BASE && !ir.params.iter().any(|param| param.index == origin))
-            || !needed.contains(&phi.value)
-        {
+        let StmtKind::Assign { dest, value } = &stmt.kind else {
             continue;
+        };
+        let copied = match value {
+            Expr::Reg { index, width } if (*width).min(dest.width) >= pointer_bits => Some(*index),
+            _ => None,
+        };
+        let mut reads = FxHashSet::default();
+        for operand in stmt.operands() {
+            vlk::ir::visit::collect_reads(operand, &mut reads);
         }
-        let mut pending = vec![phi.value];
-        let mut visited = FxHashSet::default();
-        while let Some(value) = pending.pop() {
-            if !visited.insert(value) || ssa.register_of(value) != origin {
-                continue;
-            }
-            join(&mut parent, phi.value, value);
-            if let Some(reads) = reads_by_definition.get(&value) {
-                pending.extend(reads);
-            }
-        }
-    }
-    for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let StmtKind::Assign {
-            dest,
-            value: Expr::Bin { .. },
-            ..
-        } = &stmt.kind
-            && dest.width >= vlk::arch::pointer_bytes(ir.isa) * 8
-        {
-            let origin = ssa.register_of(dest.index);
-            if origin < VARIABLE_BASE
-                && ir
-                    .params
-                    .iter()
-                    .any(|param| param.index == origin && !param.ty.is_pointer())
-            {
-                for operand in stmt.operands() {
-                    let mut reads = FxHashSet::default();
-                    vlk::ir::visit::collect_reads(operand, &mut reads);
-                    for value in reads {
-                        if ssa.register_of(value) == origin {
-                            join(&mut parent, dest.index, value);
-                        }
-                    }
-                }
-            }
-        }
-        if let StmtKind::Assign {
-            dest,
-            value: Expr::Reg { index, width },
-            ..
-        } = &stmt.kind
-            && *width >= vlk::arch::pointer_bytes(ir.isa) * 8
-            && dest.width >= vlk::arch::pointer_bytes(ir.isa) * 8
-        {
-            join(&mut parent, dest.index, *index);
-        }
-        if let StmtKind::Assign {
-            dest,
-            value:
-                Expr::Bin {
-                    op: vlk::ir::BinOp::And | vlk::ir::BinOp::Or | vlk::ir::BinOp::Xor,
-                    ..
-                },
-            ..
-        } = &stmt.kind
-            && dest.width >= vlk::arch::pointer_bytes(ir.isa) * 8
-        {
-            let origin = ssa.register_of(dest.index);
-            if origin < VARIABLE_BASE
-                || ir
-                    .value_types
-                    .get(&origin)
-                    .is_some_and(vlk::types::CType::is_pointer)
-                || ir.pointer_values.contains(&origin)
-                || ir
-                    .structures
-                    .iter()
-                    .any(|structure| structure.elements.contains(&origin))
-            {
-                continue;
-            }
-            for operand in stmt.operands() {
-                let mut reads = FxHashSet::default();
-                vlk::ir::visit::collect_reads(operand, &mut reads);
-                for value in reads {
-                    if ssa.register_of(value) == origin {
-                        join(&mut parent, dest.index, value);
-                    }
-                }
-            }
-        }
-        if let StmtKind::Assign {
-            dest,
-            value:
-                Expr::Bin {
-                    op: vlk::ir::BinOp::Add | vlk::ir::BinOp::Sub,
-                    lhs,
-                    rhs,
-                },
-            ..
-        } = &stmt.kind
-            && dest.width >= vlk::arch::pointer_bytes(ir.isa) * 8
-            && let (
-                Expr::Reg {
-                    index,
-                    width: 32 | 64,
-                },
-                Expr::Const(_),
-            ) = (lhs.as_ref(), rhs.as_ref())
-        {
-            let origin = ssa.register_of(dest.index);
-            if ssa.register_of(*index) == origin
-                && (printed_types
-                    .get(&origin)
-                    .is_some_and(vlk::types::CType::is_pointer)
-                    || ir
-                        .params
-                        .iter()
-                        .any(|param| param.index == origin && param.ty.is_pointer()))
-            {
-                join(&mut parent, dest.index, *index);
+        let origin = ssa.register_of(dest.index);
+        for value in reads {
+            if copied == Some(value) || ssa.register_of(value) == origin {
+                join(&mut parent, dest.index, value);
             }
         }
     }

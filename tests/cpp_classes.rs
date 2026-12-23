@@ -121,7 +121,7 @@ fn typed_and_nested_catches_are_printed_in_debug_and_stripped_files() {
         ] {
             let address = named.find(name).unwrap().addr;
             for (variant, binary) in [("debug", &mut named), ("stripped", &mut stripped)] {
-                let code = binary.decompile(address, None, None).unwrap();
+                let code = binary.decompile(address, None).unwrap();
                 if name == "catch_nested" {
                     assert!(!code.contains("goto "), "{format} {variant}: {code}");
                 }
@@ -220,7 +220,7 @@ fn msvc_debug_ranges_keep_funclets_out_of_the_parent_body() {
         let function = debug.find(name).unwrap();
         let address = function.addr;
         assert_eq!(function.size, stripped.find(name).unwrap().size, "{name}");
-        let code = debug.decompile(address, None, None).unwrap();
+        let code = debug.decompile(address, None).unwrap();
         assert!(
             !code.contains("\nL_"),
             "detached funclet in {name}:\n{code}"
@@ -279,7 +279,7 @@ fn msvc_virtual_base_thunks_forward_the_adjusted_object_in_printed_c() {
             }
         })
         .expect("the adjustment thunk must end in an explicit tail call");
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     assert!(!code.contains("vlk_jump_target"), "{code}");
     assert!(code.contains("a0[-1]"), "{code}");
     let declared = format!(" sub_{target:x}();");
@@ -371,7 +371,7 @@ fn classes_and_offsets_use_the_32_bit_abi_in_debug_and_stripped_images() {
                     }
                 }
             }
-            let code = binary.decompile(root_method, None, None).unwrap();
+            let code = binary.decompile(root_method, None).unwrap();
             common::compiler::compiles("classes-offsets-use", &code);
         }
     }
@@ -387,7 +387,7 @@ fn recovered_virtual_prototypes_preserve_full_register_results() {
             Binary::open(&common::fixtures_dir().join(format!("cpp/rtti.debug.{format}"))).unwrap();
         let address = binary.find("dispatch").unwrap().addr;
         let mut ir = binary.analysis(address, None).unwrap().ir.clone();
-        let mut symbols = vlk::render::callee_names(binary.program());
+        let symbols = vlk::render::callee_names(binary.program());
         let class = symbols
             .cpp_classes
             .iter()
@@ -400,7 +400,11 @@ fn recovered_virtual_prototypes_preserve_full_register_results() {
             .unwrap()
             .methods[0]
             .address;
-        assert!(symbols.cpp_signatures.contains_key(&target), "{format}");
+        assert!(
+            ir.callee(target)
+                .is_some_and(|callee| callee.method.is_some()),
+            "{format}"
+        );
         ir.ret_type = CType::U64;
         ir.definitions.clear();
         ir.params[0].ty = CType::pointer_to(CType::U64);
@@ -430,9 +434,9 @@ int main(void) {
         );
 
         common::compiler::run_c("recovered-virtual-prototypes", &source);
-        symbols
-            .cpp_signatures
-            .get_mut(&target)
+        ir.callee_mut(target)
+            .method
+            .as_mut()
             .unwrap()
             .params
             .clear();
@@ -509,7 +513,7 @@ fn virtual_call_targets_match_recovered_slots() {
                     );
                 }
             }
-            let code = binary.decompile(address, None, None).unwrap();
+            let code = binary.decompile(address, None).unwrap();
             for line in code.lines().filter(|line| line.contains("/* vtable slot")) {
                 named += usize::from(line.contains("->"));
                 raw += usize::from(line.contains("(*)())"));

@@ -4,46 +4,18 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 
 use super::UNKNOWN_SIZE;
 use super::results::left::{Left, left, of_type};
 use super::signature::{self, Typing};
 use crate::lift::lift_shared;
+use vlk_base::deadline::passed;
+use vlk_base::error::{Error, Result};
 use vlk_ir::ir::{Block, Call, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::{Kinds, ParameterKinds, Program, Returned, Summary};
 use vlk_types::types::Registers;
-
-/// Library functions that never return, known by name because their code
-/// lies in another module.
-const NORETURN_IMPORTS: &[&str] = &[
-    "abort",
-    "exit",
-    "_exit",
-    "_Exit",
-    "quick_exit",
-    "__stack_chk_fail",
-    "__assert_fail",
-    "__assert_rtn",
-    "__cxa_throw",
-    "__cxa_rethrow",
-    "__cxa_bad_cast",
-    "__cxa_bad_typeid",
-    "__cxa_throw_bad_array_new_length",
-    "_Unwind_Resume",
-    "longjmp",
-    "_longjmp",
-    "siglongjmp",
-    "__longjmp_chk",
-    "pthread_exit",
-    "err",
-    "errx",
-    "verr",
-    "verrx",
-    "__fortify_fail",
-    "__chk_fail",
-    "ExitProcess",
-];
 
 /// Functions of the Go and Rust runtimes that never return, which the
 /// analysis cannot always prove: they throw, panic or exit through code it
@@ -112,7 +84,7 @@ pub fn summary(program: &Program, addr: u64) -> Summary {
             facts.insert(addr, entered);
             return entered;
         }
-        summarize(program, &[addr], Bodies::Kept);
+        summarize(program, &[addr], Bodies::Kept, None).expect("no deadline to pass");
         facts.get(addr).unwrap_or_default()
     })
 }
@@ -163,11 +135,21 @@ pub fn parameter_kinds(program: &Program, addr: u64) -> ParameterKinds {
     kinds
 }
 
-fn summarize(program: &Program, roots: &[u64], bodies: Bodies) {
+/// Settles the summaries of `roots` and of all they call. Those settled when the
+/// deadline passes are kept: each part depends only on parts settled before it.
+fn summarize(
+    program: &Program,
+    roots: &[u64],
+    bodies: Bodies,
+    deadline: Option<Instant>,
+) -> Result<()> {
     let mut runtime = FxHashMap::default();
-    let (edges, recursive) = call_graph(program, roots, &mut runtime, bodies);
+    let (edges, recursive) = call_graph(program, roots, &mut runtime, bodies, deadline)?;
     let parts = strongly_connected_components(roots, &edges);
-    let settled = settle_parts(program, &parts, &recursive, &edges, &runtime, bodies);
+    let settled = settle_parts(
+        program, &parts, &recursive, &edges, &runtime, bodies, deadline,
+    );
+    let complete = settled.len() == parts.iter().map(Vec::len).sum::<usize>();
     // Whoever finds a summary finds the kinds that go with it.
     let facts = program.facts();
     facts.parameter_kinds.extend(
@@ -181,6 +163,31 @@ fn summarize(program: &Program, roots: &[u64], bodies: Bodies) {
             .into_iter()
             .map(|(addr, (summary, _))| (addr, summary)),
     );
+    if complete {
+        Ok(())
+    } else {
+        Err(Error::TimedOut)
+    }
+}
+
+/// Settles the summaries the analysis of the function at `addr` asks for.
+pub(super) fn prepare_callees(
+    program: &Program,
+    addr: u64,
+    deadline: Option<Instant>,
+) -> Result<()> {
+    if deadline.is_none() {
+        return Ok(());
+    }
+    let summaries = &program.facts().summaries;
+    let roots: Vec<u64> = callees(program, addr)
+        .0
+        .into_iter()
+        .filter(|callee| {
+            !summaries.contains(*callee) && known_runtime_summary(program, *callee).is_none()
+        })
+        .collect();
+    summarize(program, &roots, Bodies::Kept, deadline)
 }
 
 fn known_runtime_summary(program: &Program, addr: u64) -> Option<Summary> {
@@ -308,16 +315,12 @@ pub enum Bodies {
 
 /// Settles the summaries of all functions, those that do not reach each other on
 /// different threads.
-pub fn prepare(
-    program: &Program,
-    deadline: Option<std::time::Instant>,
-    bodies: Bodies,
-) -> vlk_base::error::Result<()> {
+pub fn prepare(program: &Program, deadline: Option<Instant>, bodies: Bodies) -> Result<()> {
     const TOGETHER: usize = 512;
     let summaries = &program.facts().summaries;
     let functions: Vec<u64> = program.image().functions.keys().copied().collect();
     for chunk in functions.chunks(TOGETHER) {
-        vlk_base::deadline::passed(deadline)?;
+        passed(deadline)?;
         let mut roots = Vec::new();
         for &addr in chunk {
             if summaries.contains(addr) {
@@ -329,10 +332,10 @@ pub fn prepare(
             }
         }
         if !roots.is_empty() {
-            summarize(program, &roots, bodies);
+            summarize(program, &roots, bodies, deadline)?;
         }
     }
-    vlk_base::deadline::passed(deadline)
+    passed(deadline)
 }
 
 /// What a call into the middle of a function, as Go's into its code that
@@ -443,7 +446,7 @@ pub(super) fn body(
     // its full lift finds them.
     let extent = addr..addr.saturating_add(size);
     let mut lifts = vec![(starts.clone(), Arc::downgrade(&blocks))];
-    let (mut blocks, tables) = super::lifted::tables_of(
+    let (blocks, _) = super::lifted::tables_of(
         program,
         extent,
         &mut starts,
@@ -455,7 +458,6 @@ pub(super) fn body(
         },
     )
     .ok()?;
-    super::jump_table::apply(&mut blocks, &tables);
     let blocks = Arc::new(blocks);
     program.facts().lifts.keep_body(
         addr,
@@ -480,12 +482,16 @@ fn lifted_as(image: &Image, addr: u64) -> Option<(u64, FxHashSet<u64>)> {
     ))
 }
 
+/// The callees of each function, and the functions that call themselves.
+type CallGraph = (FxHashMap<u64, Vec<u64>>, FxHashSet<u64>);
+
 fn call_graph(
     program: &Program,
     roots: &[u64],
     runtime: &mut FxHashMap<u64, Summary>,
     bodies: Bodies,
-) -> (FxHashMap<u64, Vec<u64>>, FxHashSet<u64>) {
+    deadline: Option<Instant>,
+) -> Result<CallGraph> {
     let image = program.image();
     let known = &program.facts().summaries;
     vlk_base::timing::scope!("summary::call_graph");
@@ -494,6 +500,7 @@ fn call_graph(
     let mut round = roots.to_vec();
     while !round.is_empty() {
         let found = vlk_base::parallel::map(&round, |addr| {
+            passed(deadline)?;
             let found = callees(program, *addr);
             // Only the body of a function that calls nothing is kept: the others are
             // lifted again once their callees are summarized.
@@ -503,10 +510,11 @@ fn call_graph(
             {
                 program.facts().lifts.forget(*addr, size, &starts);
             }
-            found
+            Ok(found)
         });
         let mut next = Vec::new();
-        for (addr, (callees, calls_itself, interior)) in round.into_iter().zip(found) {
+        for (addr, found) in round.into_iter().zip(found) {
+            let (callees, calls_itself, interior) = found?;
             if calls_itself {
                 recursive.insert(addr);
             }
@@ -537,7 +545,7 @@ fn call_graph(
         next.retain(|addr| !edges.contains_key(addr));
         round = next;
     }
-    (edges, recursive)
+    Ok((edges, recursive))
 }
 
 fn strongly_connected_components(roots: &[u64], edges: &FxHashMap<u64, Vec<u64>>) -> Vec<Vec<u64>> {
@@ -621,6 +629,7 @@ fn settle_parts(
     edges: &FxHashMap<u64, Vec<u64>>,
     runtime: &FxHashMap<u64, Summary>,
     bodies: Bodies,
+    deadline: Option<Instant>,
 ) -> FxHashMap<u64, (Summary, Kinds)> {
     let image = program.image();
     vlk_base::timing::scope!("summary::settle_parts");
@@ -661,7 +670,11 @@ fn settle_parts(
     let work = |index: usize| {
         let part = &parts[index];
         let cyclic = part.len() > 1 || recursive.contains(&part[0]);
-        for (addr, summary) in settle(program, part, cyclic, bodies, edges, &outside) {
+        // The callers of a part given up on are given up on too.
+        let Ok(found) = settle(program, part, cyclic, bodies, edges, &outside, deadline) else {
+            return;
+        };
+        for (addr, summary) in found {
             settled[&addr].set(summary).expect("settled once");
         }
         // The summaries are what is kept of a settled part: a body lifted
@@ -706,7 +719,7 @@ fn settle_parts(
     }
     settled
         .into_iter()
-        .map(|(addr, summary)| (addr, summary.into_inner().expect("every part settled")))
+        .filter_map(|(addr, summary)| Some((addr, summary.into_inner()?)))
         .collect()
 }
 
@@ -744,7 +757,9 @@ fn settle(
     bodies: Bodies,
     edges: &FxHashMap<u64, Vec<u64>>,
     outside: &(dyn Fn(u64) -> Option<Summary> + Sync),
-) -> FxHashMap<u64, (Summary, Kinds)> {
+    deadline: Option<Instant>,
+) -> Result<FxHashMap<u64, (Summary, Kinds)>> {
+    passed(deadline)?;
     let image = program.image();
     let word = vlk_arch::arch::pointer_bytes(image.isa);
     if !cyclic {
@@ -789,7 +804,7 @@ fn settle(
             found.writes_only_frame =
                 super::constant_spills::writes_only_frame(program, addr, &seen.blocks);
         }
-        return FxHashMap::from_iter([(addr, (found, kinds))]);
+        return Ok(FxHashMap::from_iter([(addr, (found, kinds))]));
     }
     let members: FxHashSet<u64> = part.iter().copied().collect();
     let mut callers: FxHashMap<u64, Vec<u64>> = FxHashMap::default();
@@ -803,7 +818,7 @@ fn settle(
     }
     // Settle register changes before recovering arguments across calls in
     // the cycle, which may preserve argument registers.
-    let clobbers = settle_clobbers(program, part, &callers, outside);
+    let clobbers = settle_clobbers(program, part, &callers, outside, deadline)?;
     let mut current: FxHashMap<u64, Summary> = part
         .iter()
         .map(|addr| (*addr, assumed(image, *addr, /* cyclic */ true)))
@@ -833,18 +848,20 @@ fn settle(
                 summary
             };
             vlk_base::parallel::map(&pending, |addr| {
-                compute(
+                passed(deadline)?;
+                Ok(compute(
                     program,
                     *addr,
                     &lookup,
                     seen.get(addr),
                     /* with_clobbers */ false,
                     Typing::Typed,
-                )
+                ))
             })
         };
         let mut next = Vec::new();
-        for (addr, (found, found_kinds, lifted)) in pending.iter().zip(found) {
+        for (addr, found) in pending.iter().zip(found) {
+            let (found, found_kinds, lifted) = found?;
             if let Some(lifted) = lifted {
                 seen.insert(*addr, lifted);
             }
@@ -892,10 +909,10 @@ fn settle(
             break;
         }
     }
-    current
+    Ok(current
         .into_iter()
         .map(|(addr, summary)| (addr, (summary, Kinds::Known(kinds[&addr]))))
-        .collect()
+        .collect())
 }
 
 fn assumed(image: &Image, addr: u64, cyclic: bool) -> Summary {
@@ -916,7 +933,8 @@ fn settle_clobbers(
     part: &[u64],
     callers: &FxHashMap<u64, Vec<u64>>,
     outside: &(dyn Fn(u64) -> Option<Summary> + Sync),
-) -> FxHashMap<u64, Option<Registers>> {
+    deadline: Option<Instant>,
+) -> Result<FxHashMap<u64, Option<Registers>>> {
     let image = program.image();
     // Each function is lifted once, with calls into the cycle returning and passing no
     // arguments; what those calls change is looked up each round.
@@ -928,9 +946,11 @@ fn settle_clobbers(
         .iter()
         .copied()
         .zip(vlk_base::parallel::map(part, |addr| {
-            own_body(program, *addr, &lookup)
+            passed(deadline)?;
+            Ok(own_body(program, *addr, &lookup))
         }))
-        .collect();
+        .map(|(addr, body)| Ok((addr, body?)))
+        .collect::<Result<_>>()?;
     let convention = |addr: u64| crate::lift::convention_of(program, addr);
     let sp = vlk_arch::arch::stack_pointer(image.isa);
     let mut current: FxHashMap<u64, Option<Registers>> = part
@@ -939,6 +959,7 @@ fn settle_clobbers(
         .collect();
     let mut pending: Vec<u64> = part.to_vec();
     while !pending.is_empty() {
+        passed(deadline)?;
         let found = {
             let known = |target: u64| current.get(&target).copied();
             vlk_base::parallel::map(&pending, |addr| {
@@ -962,7 +983,7 @@ fn settle_clobbers(
         next.dedup();
         pending = next;
     }
-    current
+    Ok(current)
 }
 
 /// A linkage stub is lifted knowing nothing of its callee, which is in another module.
@@ -1104,7 +1125,11 @@ fn named(image: &Image, name: &str, imported: bool) -> Summary {
         .strip_prefix('_')
         .filter(|_| image.format == vlk_base::target::Format::MachO)
         .unwrap_or(name);
-    let noreturn = NORETURN_IMPORTS.contains(&unprefixed) || runtime_noreturn(unprefixed);
+    // C reserves the names that begin with an underscore, so a function of the
+    // program that has one is the library's own.
+    let library = imported || unprefixed.starts_with('_');
+    let noreturn = library && vlk_prototypes::prototypes::never_returns(unprefixed)
+        || runtime_noreturn(unprefixed);
     let prototype = imported
         .then(|| vlk_prototypes::prototypes::for_image(name, image))
         .flatten();
@@ -1118,6 +1143,34 @@ fn named(image: &Image, name: &str, imported: bool) -> Summary {
                     .in_registers(u64::from(precision.bits() / 8))
             })
     };
+    // On i386 the arity already counts the words on the stack.
+    let stack = prototype
+        .filter(|_| image.isa != vlk_base::target::Isa::I386)
+        .and_then(|prototype| {
+            let convention = vlk_types::types::Convention::of(image.isa, image.format, false);
+            let places = crate::lift::pairs32::scalar_places(
+                image.isa,
+                image.abi(convention),
+                &prototype.params,
+                None,
+            )?;
+            let words = places
+                .stack_bytes()
+                .div_ceil(u64::from(vlk_arch::arch::pointer_bytes(image.isa)));
+            let pieces = places
+                .arguments
+                .iter()
+                .flat_map(|value| match &value.passing {
+                    vlk_types::types::Passing::Direct(pieces) => pieces.as_slice(),
+                    vlk_types::types::Passing::Indirect { .. } => &[],
+                });
+            let stacked = pieces
+                .filter(|piece| matches!(piece.location, vlk_types::types::AbiLocation::Stack(_)))
+                .count();
+            // A word that holds two arguments, or half of one, is not an argument.
+            (stacked as u64 == words).then_some(stacked)
+        })
+        .unwrap_or(0);
     Summary {
         arity: prototype.map(|prototype| {
             prototype
@@ -1134,7 +1187,7 @@ fn named(image: &Image, name: &str, imported: bool) -> Summary {
         inputs: None,
         declared: None,
         noreturn,
-        stack: 0,
+        stack,
         stack_structure: false,
         stack_widths: [0; 16],
         stack_results: [(0, 0); 9],
@@ -1234,11 +1287,10 @@ fn argument_count(
             })
             .map_or(0, |last| last + 1);
     }
-    // A Go closure's context is no argument a call passes in order.
     signature
         .params
         .iter()
-        .filter(|param| param.name != "closure" && registers.contains(&param.index))
+        .filter(|param| registers.contains(&param.index))
         .count()
 }
 
@@ -1338,8 +1390,6 @@ fn compute(
         && crate::lift::pairs32::types(program, addr).is_some_and(|(_, ret)| {
             crate::lift::pairs32::wide(&crate::lift::pairs32::passed_as(&ret, float_abi))
         });
-    let returned_float =
-        |ty: &vlk_types::types::CType| crate::lift::pairs32::passed_as(ty, float_abi).precision();
     let runtime = super::go_types::runtime(program, addr);
     // Go's function table gives the bytes of a function's arguments, among
     // them a spill slot of at least one byte for each argument a register
@@ -1364,6 +1414,7 @@ fn compute(
                 .then(|| count(convention.arguments())),
             convention,
             &blocks,
+            &landing_pads,
         )
     } else {
         Default::default()
@@ -1415,52 +1466,33 @@ fn compute(
         narrow_return: runtime.map_or_else(
             || {
                 !wide_return
+                    && !vlk_arch::arch::narrow_registers(image.isa)
+                        .contains(&vlk_arch::arch::RETURN)
                     && signature.stack_results.is_empty()
-                    && crate::passes::widths::returns_32(&blocks, &|target| {
-                        summaries(target).narrow_return
+                    && super::returned_width::returned_width(
+                        &whole(image, addr, &blocks),
+                        &|target| summaries(target).narrow_return,
+                    )
+                    .is_some_and(|returned| {
+                        returned.width == super::returned_width::Width::Word
+                            && returned.entered.is_empty()
                     })
             },
             vlk_prototypes::prototypes::Prototype::narrow_return,
         ),
-        // A float the convention returns as its bits is no float result.
-        float_return: 'result: {
-            match (runtime, super::calls::declaration(image, addr)) {
-                (Some(prototype), _) => returned_float(&prototype.ret),
-                (None, Ok(Some(declaration))) => returned_float(&declaration.signature.ret),
-                (None, _)
-                    if let Some((_, ret)) = crate::lift::pairs32::declared_types(image, addr) =>
-                {
-                    returned_float(&ret)
-                }
-                // Whatever its parameters are.
-                (None, _)
-                    if image.isa == vlk_base::target::Isa::I386
-                        && let Some(ret) =
-                            vlk_loader::loader::dwarf::function_types(image, addr)
-                                .and_then(|types| types.ret) =>
-                {
-                    returned_float(&ret)
-                }
-                // A float result the code of an ARM function shows.
-                (None, _)
-                    if let Some((_, ret)) = crate::lift::pairs32::types(program, addr)
-                        .filter(|(_, ret)| ret.precision().is_some()) =>
-                {
-                    returned_float(&ret)
-                }
-                (None, _)
-                    if let Some(result) = super::x87_result::x87_result(program, addr, &blocks) =>
-                {
-                    break 'result result.bytes();
-                }
-                (None, _) if signature.stack_results.is_empty() => {
-                    super::float_result::float_result_of(&blocks, program, addr, &|target| {
-                        summaries(target).float_return
-                    })
-                }
-                (None, _) => None,
-            }
-            .map_or(0, |precision| precision.bits() / 8)
+        // One returning on the stack leaves no float either.
+        float_return: if signature.stack_results.is_empty() {
+            super::declared_result::float_result(
+                program,
+                addr,
+                &blocks,
+                super::declared_result::declared_result(program, addr).as_ref(),
+                float_abi,
+                &|target| summaries(target).float_return,
+            )
+            .map_or(0, super::x87_result::X87Result::bytes)
+        } else {
+            0
         },
         clobbers: with_clobbers
             .then(|| clobbers_of(program, addr, &blocks))
@@ -1555,6 +1587,19 @@ fn wide_arguments(
     if candidates.is_empty() {
         return 0;
     }
+    let observed = crate::ssa::entry_demands(&whole(image, addr, blocks), &[]);
+    candidates
+        .into_iter()
+        .filter(|(_, register)| {
+            observed
+                .as_ref()
+                .is_none_or(|bits| bits.get(register).copied().unwrap_or(0) >> 32 != 0)
+        })
+        .fold(0, |bits, (position, _)| bits | 1 << position)
+}
+
+/// The lifted `blocks` of the function at `addr` as a function of their own.
+pub(super) fn whole(image: &Image, addr: u64, blocks: &[Block]) -> vlk_ir::ir::FunctionIr {
     let extent = image
         .functions
         .get(&addr)
@@ -1564,15 +1609,7 @@ fn wide_arguments(
     ir.blocks = blocks.to_vec();
     ir.landing_pads = image.landing_pads_of(extent);
     ir.big_endian = image.byte_order() == Some(object::Endianness::Big);
-    let observed = crate::ssa::entry_demands(&ir, &[]);
-    candidates
-        .into_iter()
-        .filter(|(_, register)| {
-            observed
-                .as_ref()
-                .is_none_or(|bits| bits.get(register).copied().unwrap_or(0) >> 32 != 0)
-        })
-        .fold(0, |bits, (position, _)| bits | 1 << position)
+    ir
 }
 
 /// Whether some path from the entry reaches a return, an unknown jump, or

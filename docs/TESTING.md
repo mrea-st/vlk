@@ -106,7 +106,9 @@ cargo clippy --workspace --all-targets --features validate -- -D warnings
   which no test checks and CI shows in the job summary.
 
 `VLK_TEST_CC` chooses the compiler for the C checks (default `clang`). Newer compilers reject
-some conversions older ones accept. Compilation results are cached in `target/recompile-cache/` and
+some conversions older ones accept, so the
+[Newer compiler workflow](../.github/workflows/compilers.yml) compiles every function with the next
+clang once a week. Compilation results are cached in `target/recompile-cache/` and
 reused when their inputs are unchanged.
 
 Checks that need a tool that is not installed (an SMT solver, a cross compiler, Docker, Wine)
@@ -179,15 +181,15 @@ Rebuild deliberately and review the changed bytes and the recorded toolchain ver
 
 ### C API type library
 
-Regenerate the C API type library with `UV_CACHE_DIR=target/uv-cache uv run tests/scripts/generate_type_library.py`
+Regenerate the C API type library with `UV_CACHE_DIR=target/uv-cache uv run tools/generate_type_library.py`
 and its Mach-O fixtures with `sh tests/scripts/make_type_library_fixtures.sh`.
 
 Generate the Windows and Linux datasets and fixtures in the reference environment:
 
 ```sh
 docker compose build fixtures
-docker compose run --rm fixtures uv run tests/scripts/generate_type_library.py --platform windows
-docker compose run --rm fixtures uv run tests/scripts/test_generate_type_library.py
+docker compose run --rm fixtures uv run tools/generate_type_library.py --platform windows
+docker compose run --rm fixtures uv run tools/test_generate_type_library.py
 docker compose run --rm fixtures sh tests/scripts/make_type_library_fixtures.sh linux
 ```
 
@@ -207,7 +209,7 @@ the code includes, which it could conflict with. The macOS order needs a copy of
 `usr/include` and `SDKSettings.json` inside the repository, here `target/sdk`:
 
 ```sh
-docker compose run --rm fixtures uv run tests/scripts/generate_type_library.py --platform linux \
+docker compose run --rm fixtures uv run tools/generate_type_library.py --platform linux \
     --clang clang-18 --sdk target/sdk --output crates/prototypes/src/prototypes/linux.json
 ```
 

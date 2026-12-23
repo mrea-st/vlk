@@ -35,8 +35,6 @@ pub(crate) struct Ctx<'a> {
     pub(in crate::render) float_return: Option<Precision>,
     pub(in crate::render) names: FxHashMap<u16, &'a str>,
     pub(in crate::render) go_word_types: FxHashMap<u16, CType>,
-    pub(in crate::render) callee_signatures:
-        std::collections::BTreeMap<u64, vlk_types::types::DeclaredSignature>,
     pub(in crate::render) landing_pads: FxHashMap<u64, Vec<(u64, u64)>>,
     pub(in crate::render) strings: FxHashMap<u64, String>,
     pub(in crate::render) places: super::super::places::Places,
@@ -45,20 +43,7 @@ pub(crate) struct Ctx<'a> {
     /// Variables declared `uintptr_t` though they hold 32-bit addresses.
     pub(in crate::render) address_locals: rustc_hash::FxHashSet<u16>,
     pub(in crate::render) frame_addresses: Vec<(Expr, String)>,
-    /// Declared width of each local, so a mask to that width can be dropped.
-    pub(in crate::render) local_widths: FxHashMap<String, u8>,
-    pub(in crate::render) local_aggregates: FxHashMap<String, super::super::aggregates::Aggregate>,
-    /// For a union member of a local, the other members at its address,
-    /// by width.
-    pub(in crate::render) local_views: FxHashMap<String, Vec<(u8, String)>>,
-    pub(in crate::render) local_element_types: FxHashMap<String, CType>,
-    /// The structure locals by the addresses of their first byte as printed:
-    /// their names and types.
-    pub(in crate::render) local_structures: FxHashMap<String, (String, CType)>,
-    /// Pointer locals whose arithmetic C scales by a pointee wider than a byte.
-    pub(in crate::render) local_scaled: rustc_hash::FxHashSet<String>,
-    pub(in crate::render) local_floats: FxHashMap<String, Precision>,
-    pub(in crate::render) signed_locals: rustc_hash::FxHashSet<String>,
+    pub(in crate::render) local_aggregates: FxHashMap<i64, super::super::aggregates::Aggregate>,
     /// Parameters wider than 32 bits: masking one is a real truncation.
     pub(in crate::render) wide_parameters: rustc_hash::FxHashSet<u16>,
     /// The variables that are a parameter for its whole life, by variable:
@@ -69,9 +54,6 @@ pub(crate) struct Ctx<'a> {
     pub(in crate::render) declared_bindings: rustc_hash::FxHashSet<u16>,
     pub(in crate::render) symbols: &'a super::super::FunctionSymbols<'a>,
     pub(in crate::render) globals: crate::render::globals::Globals<'a>,
-    /// The constants that are numbers though a function is at that address, where the
-    /// function is of an object.
-    pub(in crate::render) numbers: Option<std::collections::BTreeSet<u64>>,
     /// Non-executable `(start, size)` ranges: a constant address inside one is a global.
     pub(in crate::render) data_ranges: &'a [(u64, u64)],
     /// Structure fields the debug info names, by struct and byte offset.
@@ -85,8 +67,6 @@ pub(crate) struct Ctx<'a> {
     /// The constant each index register adds to the rest of its value.
     pub(in crate::render) index_constants: FxHashMap<u16, u64>,
     pub(in crate::render) element_types: FxHashMap<u16, CType>,
-    /// The pointers, by name, to `char`, whose sign the platform decides.
-    pub(in crate::render) plain_chars: rustc_hash::FxHashSet<String>,
     pub(in crate::render) arrays: FxHashMap<String, crate::render::naming::Layout>,
     pub(in crate::render) scaled_offsets: FxHashMap<u16, u64>,
     /// Registers whose readers only ever look at the low 32 bits.
@@ -99,7 +79,6 @@ pub(crate) struct Ctx<'a> {
     /// The pointer type each named register is declared with, as a cast
     /// names it, and the function's return type when it is a pointer.
     pub(in crate::render) pointer_types: FxHashMap<u16, CType>,
-    pub(in crate::render) local_pointer_types: FxHashMap<String, CType>,
     pub(in crate::render) return_pointer_type: Option<CType>,
     /// The function's return type as C writes it.
     pub(in crate::render) return_type: String,
@@ -123,7 +102,8 @@ pub(crate) struct Ctx<'a> {
 impl Ctx<'_> {
     /// Whether `value` is known to be a number though a function is at that address.
     pub(in crate::render) fn number(&self, value: u64) -> bool {
-        self.numbers
+        self.ir
+            .numbers
             .as_ref()
             .is_some_and(|numbers| numbers.contains(&value))
     }
@@ -140,6 +120,19 @@ impl Ctx<'_> {
                 .declared
                 .get(&index)
                 .is_some_and(|declared| declared.integer)
+    }
+
+    /// Whether the `bytes` at `address` are data of the image.
+    pub(in crate::render) fn is_data(&self, address: u64, bytes: u64) -> bool {
+        let next = self
+            .data_ranges
+            .partition_point(|(start, _)| *start <= address);
+        self.data_ranges[..next]
+            .last()
+            .is_some_and(|(start, size)| {
+                size.checked_sub(address - start)
+                    .is_some_and(|rest| rest >= bytes)
+            })
     }
 
     pub(super) fn bit_values(&self) -> bool {

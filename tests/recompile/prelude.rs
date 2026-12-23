@@ -76,7 +76,9 @@ fn table_operation_definitions_match_the_interpreter() {
     let mut checks = String::new();
     for (number, op) in operations.into_iter().enumerate() {
         for sample in 0..4 {
-            let args: Vec<Expr> = (0..op.arity()).map(|_| Expr::Const(next())).collect();
+            let args: Vec<Expr> = (0..op.arity().expect("a fixed count"))
+                .map(|_| Expr::Const(next()))
+                .collect();
             let value = Expr::Apply { op, args };
             let expected = vlk::ir::semantics::evaluate(&value, &|_| None).expect("a value");
             let name = format!("f{number}_{sample}");

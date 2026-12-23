@@ -65,15 +65,9 @@ impl Reader<'_> {
         if depth > 16 {
             return Err(error("type nesting exceeds 16 levels"));
         }
-        let array = match self.array(name) {
-            Ok(array) => array,
-            Err(error) => return Err(error),
-        };
+        let array = self.array(name)?;
         if let Some((base, count)) = array {
-            let size = match self.size(&base, depth + 1) {
-                Ok(size) => size,
-                Err(error) => return Err(error),
-            };
+            let size = self.size(&base, depth + 1)?;
             return match size.checked_mul(count).filter(|size| *size <= MAX_BYTES) {
                 Some(size) => Ok(size),
                 None => Err(error("array size exceeds 16 MiB")),
@@ -106,9 +100,7 @@ impl Reader<'_> {
     }
 
     fn value(&mut self, address: u64, name: &str, depth: usize) -> Result<(Value, u64)> {
-        if let Err(error) = passed(self.deadline) {
-            return Err(error);
-        }
+        passed(self.deadline)?;
         if self.remaining == 0 || depth > 16 {
             return Err(error("read exceeds value count or type nesting limit"));
         }
@@ -116,26 +108,14 @@ impl Reader<'_> {
         if name == "cstring" || name == "utf16" {
             return self.string(address, name == "utf16");
         }
-        let size = match self.size(name, depth) {
-            Ok(size) => size,
-            Err(error) => return Err(error),
-        };
-        let value_bytes = match bytes(self.image, address, size) {
-            Ok(data) => data,
-            Err(error) => return Err(error),
-        };
-        let array = match self.array(name) {
-            Ok(array) => array,
-            Err(error) => return Err(error),
-        };
+        let size = self.size(name, depth)?;
+        let value_bytes = bytes(self.image, address, size)?;
+        let array = self.array(name)?;
         if let Some((base, count)) = array {
             let mut values = Vec::new();
             let mut at = address;
             for _ in 0..count {
-                let (value, width) = match self.value(at, &base, depth + 1) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
+                let (value, width) = self.value(at, &base, depth + 1)?;
                 values.push(value);
                 at = match at.checked_add(width) {
                     Some(at) => at,
@@ -166,14 +146,8 @@ impl Reader<'_> {
                 let Some(at) = address.checked_add(offset) else {
                     return Err(error("debug field address overflow"));
                 };
-                let field_type = match self.member_type(&field.ty, end - offset, depth + 1) {
-                    Ok(name) => name,
-                    Err(error) => return Err(error),
-                };
-                let (value, width) = match self.value(at, &field_type, depth + 1) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
+                let field_type = self.member_type(&field.ty, end - offset, depth + 1)?;
+                let (value, width) = self.value(at, &field_type, depth + 1)?;
                 if width != field.width {
                     return Err(error(format!(
                         "unsupported debug field layout: {}",
@@ -230,14 +204,8 @@ impl Reader<'_> {
     fn member_type(&self, ty: &CType, width: u64, depth: usize) -> Result<String> {
         match ty {
             CType::Array(base) => {
-                let base_name = match self.member_type(base, 0, depth + 1) {
-                    Ok(name) => name,
-                    Err(error) => return Err(error),
-                };
-                let size = match self.size(&base_name, depth + 1) {
-                    Ok(size) => size,
-                    Err(error) => return Err(error),
-                };
+                let base_name = self.member_type(base, 0, depth + 1)?;
+                let size = self.size(&base_name, depth + 1)?;
                 if width == 0 || !width.is_multiple_of(size) {
                     return Err(error("unknown debug array length"));
                 }
@@ -267,24 +235,17 @@ impl Reader<'_> {
         let mut consumed = 0u64;
         let mut units = Vec::new();
         loop {
-            if let Err(error) = passed(self.deadline) {
-                return Err(error);
-            }
+            passed(self.deadline)?;
             consumed += width;
             if consumed > MAX_BYTES {
                 return Err(error("unterminated string exceeds 16 MiB"));
             }
             // Validate the entire prefix, so adjacent sections cannot complete a string.
-            if let Err(error) = span(self.image, address, consumed) {
-                return Err(error);
-            }
+            span(self.image, address, consumed)?;
             let Some(at) = address.checked_add(consumed - width) else {
                 return Err(error("string address overflow"));
             };
-            let unit_bytes = match bytes(self.image, at, width) {
-                Ok(data) => data,
-                Err(error) => return Err(error),
-            };
+            let unit_bytes = bytes(self.image, at, width)?;
             let unit = unsigned(&unit_bytes, self.little) as u16;
             if unit == 0 {
                 break;
@@ -314,18 +275,13 @@ pub fn read(
     count: u64,
     deadline: Option<Instant>,
 ) -> Result<Value> {
-    if let Err(error) = passed(deadline) {
-        return Err(error);
-    }
+    passed(deadline)?;
     if count > MAX_VALUES || name.len() > 4096 {
         return Err(error(
             "read count exceeds 65536 or type name exceeds 4096 bytes",
         ));
     }
-    let little = match little_endian(image, "native") {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
+    let little = little_endian(image, "native")?;
     let mut reader = Reader {
         image,
         little,
@@ -335,13 +291,35 @@ pub fn read(
         deadline,
     };
     if name.contains("struct ") {
+        // Units repeat what they include, and functions what their unit defines.
+        let mut units = std::collections::BTreeSet::new();
+        let mut definitions = std::collections::BTreeSet::new();
+        let mut members = std::collections::BTreeSet::new();
         for function in image.functions.values() {
-            if let Err(error) = passed(deadline) {
-                return Err(error);
-            }
+            passed(deadline)?;
             if let Some(types) = crate::loader::dwarf::function_types(image, function.addr) {
-                reader.definitions.extend(types.definitions);
-                reader.members.extend(types.members);
+                if !units.insert((types.source.function.unit, types.abi.is_ok())) {
+                    continue;
+                }
+                reader
+                    .definitions
+                    .extend(types.definitions.into_iter().filter(|definition| {
+                        definitions.insert((
+                            definition.name.clone(),
+                            definition.size,
+                            definition.members.clone(),
+                        ))
+                    }));
+                reader
+                    .members
+                    .extend(types.members.into_iter().filter(|member| {
+                        members.insert((
+                            member.structure.clone(),
+                            member.offset,
+                            member.name.clone(),
+                            member.ty.to_string(),
+                        ))
+                    }));
                 if reader.definitions.len() > MAX_VALUES as usize
                     || reader.members.len() > MAX_VALUES as usize
                 {
@@ -355,10 +333,7 @@ pub fn read(
     let mut values = Vec::new();
     let mut at = address;
     for _ in 0..count {
-        let (value, size) = match reader.value(at, name.trim(), 0) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let (value, size) = reader.value(at, name.trim(), 0)?;
         values.push(value);
         at = match at.checked_add(size) {
             Some(at) => at,
@@ -367,14 +342,10 @@ pub fn read(
         if at - address > MAX_BYTES {
             return Err(error("read exceeds 16 MiB"));
         }
-        if let Err(error) = span(image, address, at - address) {
-            return Err(error);
-        }
+        span(image, address, at - address)?;
     }
     if count == 0 {
-        if let Err(error) = span(image, address, 0) {
-            return Err(error);
-        }
+        span(image, address, 0)?;
         if name != "cstring"
             && name != "utf16"
             && let Err(error) = reader.size(name.trim(), 0)

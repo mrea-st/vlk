@@ -7,30 +7,28 @@
 //! sign-extended.
 
 pub mod decode;
-mod formats;
 mod release6;
 mod starts;
 mod steps;
-mod tables;
 pub mod text;
 
-pub(super) use formats::split_shared_calls;
-pub(crate) use starts::{direct_transfers, function_loads, function_starts};
+pub(crate) use starts::function_loads;
+pub(super) use starts::units;
 pub(super) use steps::decode_ordered;
-pub(crate) use tables::{drop_global_pointer_saves, fold_fixed_entries, fold_table_slots};
 
-use decode::{Alu, Branch, FloatFormat, FloatOp, FloatTest, Instruction, Op, Rounding};
+use decode::{Alu, Branch, FloatFormat, FloatOp, FloatTest, Instruction, Op, Rounding, Trap};
 
 use super::Machine;
-use super::calls::bare;
+use super::calls::{self, links_only};
 use super::constants::{Known, Rules};
+use super::machine::exclusive;
+use super::registers::{self, WORD, is_frame_address, low, offset_by};
 use steps::written_register;
 use vlk_arch::arch::mips32::{F0, F1, FLAG0, FP, GP, HI, LO, RA, SP, THREAD, slot};
 use vlk_arch::arch::mips64;
-use vlk_ir::ir::{BinOp, Call, Cond, Expr, MachineInstruction, Operation, RegRef, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Cond, Expr, MachineInstruction, Operation, RegRef, Stmt, StmtKind};
 use vlk_types::types::{CallKind, Convention, Precision};
 
-const WORD: u64 = 0xffff_ffff;
 /// The registers that hold a branch's operands while its delay slot,
 /// which may write the registers they were read from, runs.
 const HELD: [u16; 2] = vlk_ir::ir::temporaries::MIPS_HELD;
@@ -61,8 +59,8 @@ pub(super) struct Lifter<'a> {
     /// MIPS64 code, whose registers hold 64 bits and whose float
     /// registers each hold a double.
     wide: bool,
-    /// Float registers that pair up to hold a double, as on MIPS32 before
-    /// release 6.
+    /// Float registers that pair up to hold a double, as on MIPS32 where
+    /// each holds 32 bits.
     paired: bool,
     shared_pairs: u16,
     /// What the block has left in the low two bits of the float control
@@ -74,14 +72,17 @@ pub(super) struct Lifter<'a> {
     /// The registers this block set to the stack or frame pointer plus an
     /// offset, so that a sum taken from one is that pointer's too.
     frame: [Option<(u8, i64)>; 32],
-}
-
-fn low(value: Expr) -> Expr {
-    Expr::bin(BinOp::And, value, Expr::constant(WORD))
+    /// The register that held the divisor of the last division, while it
+    /// still does.
+    divisor: Option<u8>,
 }
 
 fn apply(op: Operation, args: Vec<Expr>) -> Expr {
     Expr::Apply { op, args }
+}
+
+fn sign_extend(value: Expr) -> Expr {
+    registers::sign_extend(value, 4)
 }
 
 fn precision(double: bool) -> Precision {
@@ -101,23 +102,9 @@ enum Control {
     Unknown,
 }
 
-fn sign_extend(value: Expr) -> Expr {
-    if let Expr::Const(value) = value {
-        return Expr::constant(value as u32 as i32 as i64 as u64);
-    }
-    Expr::SignExtend {
-        value: Box::new(value),
-        width: 4,
-    }
-}
-
-/// `value` plus `offset`, a negative one read as a subtraction.
-fn offset_by(value: Expr, offset: i64) -> Expr {
-    if offset < 0 {
-        Expr::bin(BinOp::Sub, value, Expr::constant(offset.unsigned_abs()))
-    } else {
-        Expr::bin(BinOp::Add, value, Expr::constant(offset as u64))
-    }
+/// `size` one bits, up to 64.
+fn low_bits(size: u8) -> u64 {
+    u64::MAX >> (64 - size)
 }
 
 impl<'a> Lifter<'a> {
@@ -130,11 +117,12 @@ impl<'a> Lifter<'a> {
             start,
             big: image.byte_order() == Some(object::Endianness::Big),
             wide: image.isa == vlk_base::target::Isa::Mips64,
-            paired: image.isa == vlk_base::target::Isa::Mips32 && !image.mips_r6,
+            paired: image.isa == vlk_base::target::Isa::Mips32 && !image.mips_wide_floats,
             shared_pairs: u16::MAX,
             control: Control::Unwritten,
             ends: [None; 32],
             frame: [None; 32],
+            divisor: None,
         }
     }
 
@@ -143,14 +131,7 @@ impl<'a> Lifter<'a> {
     fn read(&self, register: u8) -> Expr {
         match slot(register) {
             None => Expr::constant(0),
-            Some(index)
-                if self.wide
-                    || vlk_arch::arch::frame_registers(vlk_base::target::Isa::Mips32)
-                        .contains(&index) =>
-            {
-                Expr::reg(index, 64)
-            }
-            Some(index) => Expr::reg(index, 32),
+            Some(index) => registers::read(self.image.isa, index),
         }
     }
 
@@ -163,10 +144,7 @@ impl<'a> Lifter<'a> {
     /// The low 32 bits of a register, as a word instruction reads them.
     fn read_word(&self, register: u8) -> Expr {
         if self.wide {
-            match self.read(register) {
-                Expr::Const(value) => Expr::constant(value & WORD),
-                value => low(value),
-            }
+            low(self.read(register))
         } else {
             self.read(register)
         }
@@ -222,6 +200,7 @@ impl<'a> Lifter<'a> {
     fn write_value(&mut self, register: u8, value: Expr, frame: bool) {
         self.ends[usize::from(register & 31)] = None;
         self.frame[usize::from(register & 31)] = None;
+        self.divisor.take_if(|divisor| *divisor == register);
         if matches!(slot(register), Some(SP | FP)) {
             for entry in &mut self.frame {
                 if entry.is_some_and(|(base, _)| base == register) {
@@ -236,20 +215,7 @@ impl<'a> Lifter<'a> {
             self.assign_slot(index, value);
             return;
         }
-        let base = match &value {
-            Expr::Reg { index, width: 64 } => Some(*index),
-            Expr::Bin { lhs, .. } => match lhs.as_ref() {
-                Expr::Reg { index, width: 64 } => Some(*index),
-                _ => None,
-            },
-            _ => None,
-        };
-        let frame = frame
-            || match index {
-                SP => matches!(base, Some(SP | FP)),
-                FP => base == Some(SP),
-                _ => false,
-            };
+        let frame = frame || is_frame_address(self.image.isa, index, &value);
         let value = if frame { value } else { low(value) };
         self.assign_slot(index, value);
     }
@@ -264,16 +230,7 @@ impl<'a> Lifter<'a> {
                 Expr::constant(offset as u64),
             ),
             _ if self.wide => offset_by(self.read(base), offset),
-            _ if offset < 0 => low(Expr::bin(
-                BinOp::Sub,
-                self.read(base),
-                Expr::constant(offset.unsigned_abs()),
-            )),
-            _ => low(Expr::bin(
-                BinOp::Add,
-                self.read(base),
-                Expr::constant(offset as u64),
-            )),
+            _ => low(offset_by(self.read(base), offset)),
         }
     }
 
@@ -281,7 +238,6 @@ impl<'a> Lifter<'a> {
         self.out.stmts.push(Stmt {
             at: None,
             kind: StmtKind::Unsupported {
-                wants_flags: false,
                 text: format!("{} at 0x{pc:x}", text::text(instruction, pc)),
                 writes,
             },
@@ -299,6 +255,7 @@ impl<'a> Lifter<'a> {
         self.control = Control::Unwritten;
         self.ends = [None; 32];
         self.frame = [None; 32];
+        self.divisor = None;
     }
 
     /// The stack or frame pointer a register holds plus an offset.
@@ -400,22 +357,9 @@ impl<'a> Lifter<'a> {
     /// A call that returns past the delay slot.
     fn call(&mut self, target: Option<u64>, through: Option<Expr>) {
         self.forget();
-        match (target, through) {
-            (Some(target), _) => {
-                self.out
-                    .stmts
-                    .push(bare(CallKind::Invoke, self.program, Some(target)));
-            }
-            (None, Some(through)) => {
-                self.out.stmts.push(super::call_through_as(
-                    CallKind::Invoke,
-                    self.image,
-                    through,
-                    self.convention(),
-                ));
-            }
-            (None, None) => {}
-        }
+        self.out
+            .stmts
+            .extend(calls::bare_through(self.program, target, through));
     }
 
     /// One half of an unaligned access alone, to a word or a doubleword. The address is
@@ -646,36 +590,113 @@ impl<'a> Lifter<'a> {
                 self.write(rt, self.word(Expr::constant(imm as u64)));
                 self.ends[usize::from(rt)] = (rt != 0).then_some(0);
             }
-            Op::Multiply { signed } => {
+            Op::Multiply { .. }
+            | Op::MultiplyAdd { .. }
+            | Op::Divide { .. }
+            | Op::MultiplyLow
+            | Op::MoveFromHi
+            | Op::MoveFromLo
+            | Op::MoveToHi
+            | Op::MoveToLo => self.product_op(instruction),
+            Op::MoveIfZero | Op::MoveIfNotZero => {
+                let cond = if op == Op::MoveIfZero {
+                    Cond::Eq
+                } else {
+                    Cond::Ne
+                };
+                let value = Expr::Select {
+                    cond,
+                    lhs: Box::new(self.read(rt)),
+                    rhs: Box::new(Expr::constant(0)),
+                    then: Box::new(self.read(rs)),
+                    els: Box::new(self.read(rd)),
+                };
+                self.write(rd, value);
+            }
+            Op::CountLeading { .. }
+            | Op::Extract { .. }
+            | Op::Insert { .. }
+            | Op::SignExtendByte
+            | Op::SignExtendHalf
+            | Op::SwapBytesInHalves { .. }
+            | Op::SwapHalves => self.field_op(instruction),
+            Op::Load { .. }
+            | Op::Store { .. }
+            | Op::LoadRight { .. }
+            | Op::StoreRight { .. }
+            | Op::LoadLeft { .. }
+            | Op::StoreLeft { .. }
+            | Op::LoadLinked { .. }
+            | Op::StoreConditional { .. } => self.memory_op(instruction, unaligned),
+            Op::Syscall => {
+                self.forget();
+                let convention = if self.wide {
+                    Convention::SyscallMips64
+                } else {
+                    Convention::SyscallMips
+                };
+                self.out
+                    .stmts
+                    .push(calls::syscall(convention, self.image.isa, None));
+            }
+            // Register 29 holds the thread pointer; the others count or name
+            // what the processor is.
+            Op::ReadHardware if rd != 29 => {
+                let writes = slot(rt).into_iter().collect();
+                self.unsupported(instruction, pc, Some(writes));
+            }
+            Op::ReadHardware => {
+                self.write(rt, Expr::reg(THREAD, if self.wide { 64 } else { 32 }));
+            }
+            // A barrier has no effect on one thread, nor a hint on any.
+            Op::Sync | Op::Hint(_) => {}
+            // Only a trap in a delay slot is lifted here, where no block can end.
+            Op::Trap { .. } => {
+                if !self.guards_division(instruction) {
+                    self.unsupported(instruction, pc, Some(Vec::new()));
+                }
+            }
+            Op::Unknown => {
+                self.forget();
+                self.out.stmts.push(super::undecodable(pc));
+            }
+            Op::Break
+            | Op::Jump { .. }
+            | Op::JumpRegister { .. }
+            | Op::Branch { .. }
+            | Op::FloatBranch { .. }
+            | Op::FloatBitBranch { .. }
+            | Op::CompactBranch { .. }
+            | Op::CompactJump { .. }
+            | Op::JumpIndexed { .. } => {}
+            Op::AddPc { .. }
+            | Op::LoadPc { .. }
+            | Op::AddUpper { .. }
+            | Op::ShiftAdd { .. }
+            | Op::SelectZero { .. }
+            | Op::Product { .. }
+            | Op::Quotient { .. }
+            | Op::Align { .. }
+            | Op::BitSwap { .. } => self.release6(instruction, pc),
+            _ => self.float(instruction, pc),
+        }
+    }
+
+    /// Products and quotients, and HI and LO, which hold them.
+    fn product_op(&mut self, instruction: &Instruction) {
+        let Instruction { op, rs, rt, rd, .. } = *instruction;
+        match op {
+            Op::Multiply {
+                signed,
+                double: false,
+            } => {
                 let product = self.product(rs, rt, signed);
                 self.set_wide(product);
             }
-            Op::MultiplyAdd { signed, subtract } => {
-                let product = self.product(rs, rt, signed);
-                let op = if subtract { BinOp::Sub } else { BinOp::Add };
-                let value = Expr::bin(op, self.wide(), product);
-                self.set_wide(value);
-            }
-            Op::Divide { signed } => {
-                let (quotient, remainder) = if signed {
-                    (BinOp::DivS, BinOp::ModS)
-                } else {
-                    (BinOp::DivU, BinOp::ModU)
-                };
-                let (a, b) = (self.read_word(rs), self.read_word(rt));
-                let (q, r) = (
-                    Expr::bin(quotient, a.clone(), b.clone()),
-                    Expr::bin(remainder, a, b),
-                );
-                if self.wide {
-                    self.assign_slot(LO, sign_extend(q));
-                    self.assign_slot(HI, sign_extend(r));
-                } else {
-                    self.assign_slot(LO, low(q));
-                    self.assign_slot(HI, low(r));
-                }
-            }
-            Op::DoubleMultiply { signed } => {
+            Op::Multiply {
+                signed,
+                double: true,
+            } => {
                 let (a, b) = (self.read(rs), self.read(rt));
                 let high = if signed {
                     BinOp::MulHighS
@@ -685,15 +706,34 @@ impl<'a> Lifter<'a> {
                 self.assign_slot(LO, Expr::bin(BinOp::Mul, a.clone(), b.clone()));
                 self.assign_slot(HI, Expr::bin(high, a, b));
             }
-            Op::DoubleDivide { signed } => {
+            Op::MultiplyAdd { signed, subtract } => {
+                let product = self.product(rs, rt, signed);
+                let op = if subtract { BinOp::Sub } else { BinOp::Add };
+                let value = Expr::bin(op, self.wide(), product);
+                self.set_wide(value);
+            }
+            Op::Divide { signed, double } => {
+                self.divisor = Some(rt);
                 let (quotient, remainder) = if signed {
                     (BinOp::DivS, BinOp::ModS)
                 } else {
                     (BinOp::DivU, BinOp::ModU)
                 };
-                let (a, b) = (self.read(rs), self.read(rt));
-                self.assign_slot(LO, Expr::bin(quotient, a.clone(), b.clone()));
-                self.assign_slot(HI, Expr::bin(remainder, a, b));
+                let (a, b) = if double {
+                    (self.read(rs), self.read(rt))
+                } else {
+                    (self.read_word(rs), self.read_word(rt))
+                };
+                let q = Expr::bin(quotient, a.clone(), b.clone());
+                let r = Expr::bin(remainder, a, b);
+                let half = |value| match (double, self.wide) {
+                    (true, _) => value,
+                    (false, true) => sign_extend(value),
+                    (false, false) => low(value),
+                };
+                let (q, r) = (half(q), half(r));
+                self.assign_slot(LO, q);
+                self.assign_slot(HI, r);
             }
             Op::MultiplyLow => {
                 let value = Expr::bin(BinOp::Mul, self.read(rs), self.read(rt));
@@ -711,97 +751,65 @@ impl<'a> Lifter<'a> {
                 let value = if self.wide { value } else { low(value) };
                 self.assign_slot(LO, value);
             }
-            Op::MoveIfZero | Op::MoveIfNotZero => {
-                let cond = if op == Op::MoveIfZero {
-                    Cond::Eq
+            _ => unreachable!("{op:?}"),
+        }
+    }
+
+    /// Counts, fields and the order of bytes.
+    fn field_op(&mut self, instruction: &Instruction) {
+        let Instruction {
+            op,
+            rs,
+            rt,
+            rd,
+            imm,
+            ..
+        } = *instruction;
+        match op {
+            Op::CountLeading { ones, double } => {
+                let (value, bits, all) = if double {
+                    (self.read(rs), 64, u64::MAX)
                 } else {
-                    Cond::Ne
+                    (self.read_word(rs), 32, WORD)
                 };
-                let value = Expr::Select {
-                    cond,
-                    lhs: Box::new(self.read(rt)),
-                    rhs: Box::new(Expr::constant(0)),
-                    then: Box::new(self.read(rs)),
-                    els: Box::new(self.read(rd)),
-                };
-                self.write(rd, value);
-            }
-            Op::CountLeadingZeros | Op::CountLeadingOnes => {
-                let value = if op == Op::CountLeadingOnes {
-                    Expr::bin(BinOp::Xor, self.read_word(rs), Expr::constant(WORD))
+                let value = if ones {
+                    Expr::bin(BinOp::Xor, value, Expr::constant(all))
                 } else {
-                    self.read_word(rs)
+                    value
                 };
                 self.write(
                     rd,
-                    Expr::apply(Operation::CountLeadingZeros(32), vec![value]),
+                    Expr::apply(Operation::CountLeadingZeros(bits), vec![value]),
                 );
             }
-            Op::DoubleCountLeadingZeros | Op::DoubleCountLeadingOnes => {
-                let value = if op == Op::DoubleCountLeadingOnes {
-                    Expr::bin(BinOp::Xor, self.read(rs), Expr::constant(u64::MAX))
+            Op::Extract { size, double } => {
+                let value = Expr::bin(BinOp::Shr, self.read(rs), Expr::constant(imm as u64));
+                let value = if size == 64 {
+                    value
                 } else {
-                    self.read(rs)
+                    Expr::bin(BinOp::And, value, Expr::constant(low_bits(size)))
                 };
-                self.write(
-                    rd,
-                    Expr::apply(Operation::CountLeadingZeros(64), vec![value]),
-                );
-            }
-            Op::Extract => {
-                let mask = (1u64 << (u32::from(rd) + 1)) - 1;
-                let value = Expr::bin(
-                    BinOp::And,
-                    Expr::bin(BinOp::Shr, self.read(rs), Expr::constant(imm as u64)),
-                    Expr::constant(mask),
-                );
                 // Only a field of all 32 bits has a sign to extend.
-                let value = if mask == WORD {
+                let value = if size == 32 && !double {
                     self.word(value)
                 } else {
                     value
                 };
                 self.write(rt, value);
             }
-            Op::Insert => {
-                let size = u32::from(rd) + 1 - imm as u32;
-                let mask = ((1u64 << size) - 1) << imm;
+            Op::Insert { size, double } => {
+                let mask = low_bits(size) << imm;
+                let all = if double { u64::MAX } else { WORD };
                 let value = Expr::bin(
                     BinOp::Or,
-                    Expr::bin(BinOp::And, self.read(rt), Expr::constant(WORD & !mask)),
+                    Expr::bin(BinOp::And, self.read(rt), Expr::constant(all & !mask)),
                     Expr::bin(
                         BinOp::And,
                         Expr::bin(BinOp::Shl, self.read(rs), Expr::constant(imm as u64)),
                         Expr::constant(mask),
                     ),
                 );
-                self.write(rt, self.word(value));
-            }
-            Op::DoubleExtract { size } => {
-                let value = Expr::bin(BinOp::Shr, self.read(rs), Expr::constant(imm as u64));
-                let value = if size == 64 {
-                    value
-                } else {
-                    Expr::bin(BinOp::And, value, Expr::constant((1u64 << size) - 1))
-                };
-                self.write(rt, value);
-            }
-            Op::DoubleInsert { size } => {
-                let field = if size == 64 {
-                    u64::MAX
-                } else {
-                    (1u64 << size) - 1
-                };
-                let mask = field << imm;
-                let value = Expr::bin(
-                    BinOp::Or,
-                    Expr::bin(BinOp::And, self.read(rt), Expr::constant(!mask)),
-                    Expr::bin(
-                        BinOp::And,
-                        Expr::bin(BinOp::Shl, self.read(rs), Expr::constant(imm as u64)),
-                        Expr::constant(mask),
-                    ),
-                );
+                let value = if double { value } else { self.word(value) };
                 self.write(rt, value);
             }
             Op::SignExtendByte | Op::SignExtendHalf => {
@@ -811,11 +819,11 @@ impl<'a> Lifter<'a> {
                 };
                 self.write(rd, value);
             }
-            Op::SwapBytesInHalves | Op::DoubleSwapBytesInHalves => {
-                let (value, bytes) = if op == Op::SwapBytesInHalves {
-                    (self.read_word(rt), 0x00ff_00ff)
-                } else {
+            Op::SwapBytesInHalves { double } => {
+                let (value, bytes) = if double {
                     (self.read(rt), 0x00ff_00ff_00ff_00ff)
+                } else {
+                    (self.read_word(rt), 0x00ff_00ff)
                 };
                 let swapped = Expr::bin(
                     BinOp::Or,
@@ -830,11 +838,7 @@ impl<'a> Lifter<'a> {
                         Expr::constant(bytes),
                     ),
                 );
-                let swapped = if op == Op::SwapBytesInHalves {
-                    self.word(swapped)
-                } else {
-                    swapped
-                };
+                let swapped = if double { swapped } else { self.word(swapped) };
                 self.write(rd, swapped);
             }
             Op::SwapHalves => {
@@ -855,6 +859,16 @@ impl<'a> Lifter<'a> {
                 );
                 self.write(rd, super::rotate(pairs, Expr::constant(32), 64, true));
             }
+            _ => unreachable!("{op:?}"),
+        }
+    }
+
+    /// Loads and stores of general registers.
+    fn memory_op(&mut self, instruction: &Instruction, unaligned: bool) {
+        let Instruction {
+            op, rs, rt, imm, ..
+        } = *instruction;
+        match op {
             Op::Load { bytes, signed } => {
                 let address = self.address(rs, imm);
                 self.write(
@@ -901,81 +915,25 @@ impl<'a> Lifter<'a> {
                 self.half_word(op, rs, rt, imm);
             }
             Op::LoadLinked { double } | Op::StoreConditional { double } => {
-                let output = RegRef {
-                    index: vlk_ir::ir::temporaries::MIPS_OUTPUT,
-                    width: 64,
-                };
+                let output = vlk_ir::ir::temporaries::MIPS_OUTPUT;
                 let load = matches!(op, Op::LoadLinked { .. });
-                let mut inputs = vec![self.address(rs, imm)];
-                if !load {
-                    inputs.push(self.read(rt));
-                }
-                self.out.stmts.push(Stmt::machine(
-                    MachineInstruction::ArmExclusive {
-                        load,
-                        width: if double { 8 } else { 4 },
-                        pair: false,
-                        ordered: false,
-                    },
-                    inputs,
-                    vec![output],
-                ));
+                let address = self.address(rs, imm);
+                let stored = (!load).then(|| self.read(rt));
+                let width = if double { 8 } else { 4 };
+                self.out
+                    .stmts
+                    .push(exclusive(address, stored, width, false, output));
                 // A load gives the word; a store gives one when it took
                 // place, where the monitor's status is zero.
                 let value = if load {
-                    let value = Expr::reg(output.index, 64);
+                    let value = Expr::reg(output, 64);
                     if double { value } else { self.word(value) }
                 } else {
-                    Expr::truth(Cond::Eq, Expr::reg(output.index, 64), Expr::constant(0))
+                    Expr::truth(Cond::Eq, Expr::reg(output, 64), Expr::constant(0))
                 };
                 self.write(rt, value);
             }
-            Op::Syscall => {
-                self.forget();
-                let convention = if self.wide {
-                    Convention::SyscallMips64
-                } else {
-                    Convention::SyscallMips
-                };
-                self.out.stmts.push(Stmt {
-                    at: None,
-                    kind: StmtKind::Call(Call {
-                        floats_named: true,
-                        outputs: vlk_ir::ir::fallback_call_outputs(
-                            convention,
-                            self.image.isa,
-                            None,
-                        ),
-                        ..Call::new(CallKind::Syscall, convention)
-                    }),
-                });
-            }
-            Op::ReadHardware => {
-                self.write(rt, Expr::reg(THREAD, if self.wide { 64 } else { 32 }));
-            }
-            // A barrier has no effect on one thread; a conditional trap
-            // guards a case, as a division by zero, the IR leaves undefined.
-            Op::Sync | Op::Trap { .. } => {}
-            Op::Other => self.unsupported(instruction, pc, None),
-            Op::Break
-            | Op::Jump { .. }
-            | Op::JumpRegister { .. }
-            | Op::Branch { .. }
-            | Op::FloatBranch { .. }
-            | Op::FloatBitBranch { .. }
-            | Op::CompactBranch { .. }
-            | Op::CompactJump { .. }
-            | Op::JumpIndexed { .. } => {}
-            Op::AddPc { .. }
-            | Op::LoadPc { .. }
-            | Op::AddUpper { .. }
-            | Op::ShiftAdd { .. }
-            | Op::SelectZero { .. }
-            | Op::Product { .. }
-            | Op::Quotient { .. }
-            | Op::Align { .. }
-            | Op::BitSwap { .. } => self.release6(instruction, pc),
-            _ => self.float(instruction, pc),
+            _ => unreachable!("{op:?}"),
         }
     }
 
@@ -1050,6 +1008,18 @@ impl<'a> Lifter<'a> {
                     FloatOp::Sqrt => apply(Operation::FloatSqrt(p), vec![a]),
                     FloatOp::Abs => apply(Operation::FloatAbs(p), vec![a]),
                     FloatOp::Negate => apply(Operation::FloatNegate(p), vec![a]),
+                    FloatOp::Reciprocal | FloatOp::ReciprocalSquareRoot => {
+                        let one = Expr::constant(match p {
+                            Precision::Single => 0x3f80_0000,
+                            Precision::Double => 0x3ff0_0000_0000_0000,
+                        });
+                        let divisor = if op == FloatOp::Reciprocal {
+                            a
+                        } else {
+                            apply(Operation::FloatSqrt(p), vec![a])
+                        };
+                        apply(Operation::FloatDiv(p), vec![one, divisor])
+                    }
                     FloatOp::Move => a,
                 };
                 self.write_float(fd, p, value);
@@ -1382,6 +1352,72 @@ impl<'a> Lifter<'a> {
         self.out.stmts.push(Stmt::ret(self.returned()));
     }
 
+    /// Whether this is the trap on a zero divisor of a division before it,
+    /// which is undefined in the IR as well.
+    fn guards_division(&self, instruction: &Instruction) -> bool {
+        matches!(
+            instruction.op,
+            Op::Trap {
+                test: Trap::Equal,
+                immediate: false
+            }
+        ) && instruction.rt == 0
+            && self.divisor == Some(instruction.rs)
+    }
+
+    /// Returns whether it ends the block.
+    fn trap(&mut self, instruction: &Instruction, pc: u64) -> bool {
+        let Op::Trap { test, immediate } = instruction.op else {
+            unreachable!("a trap")
+        };
+        if instruction.always_traps() {
+            self.out.stmts.push(Stmt::trap());
+            return true;
+        }
+        if self.guards_division(instruction) {
+            return false;
+        }
+        let cond = match test {
+            Trap::GreaterEqual => Cond::Ge,
+            Trap::GreaterEqualUnsigned => Cond::Cs,
+            Trap::Less => Cond::Lt,
+            Trap::LessUnsigned => Cond::Cc,
+            Trap::Equal => Cond::Eq,
+            Trap::NotEqual => Cond::Ne,
+        };
+        let compared = if immediate {
+            let mask = if self.wide { u64::MAX } else { WORD };
+            Expr::constant(instruction.imm as u64 & mask)
+        } else {
+            self.read(instruction.rt)
+        };
+        let test = (cond, self.read(instruction.rs), compared);
+        self.out
+            .when(pc, pc.wrapping_add(4), test, vec![Stmt::trap()]);
+        true
+    }
+
+    /// Calls `target` when `test` holds, after the statements from `from` on,
+    /// which run only then too. Returns whether it ends the block.
+    fn call_when(
+        &mut self,
+        pc: u64,
+        next: u64,
+        test: (Cond, Expr, Expr),
+        from: usize,
+        target: u64,
+    ) -> bool {
+        if !links_only(self.image, target, next) {
+            self.call(Some(target), None);
+        }
+        let stmts = self.out.stmts.split_off(from);
+        if stmts.is_empty() {
+            return false;
+        }
+        self.out.when(pc, next, test, stmts);
+        true
+    }
+
     /// A conditional branch on general registers. Returns whether it ends
     /// the block.
     fn branch(&mut self, step: &Step, pc: u64) -> bool {
@@ -1407,10 +1443,17 @@ impl<'a> Lifter<'a> {
         };
         let always =
             matches!(test, Branch::Equal | Branch::GreaterEqualZero) && rs == 0 && compared == 0;
+        let next = pc.wrapping_add(8);
         if link {
-            self.write(31, Expr::constant(pc.wrapping_add(8)));
+            self.write(31, Expr::constant(next));
         }
-        if likely {
+        if likely && link && !always {
+            let test = (cond, self.read(rs), rhs);
+            let from = self.out.stmts.len();
+            self.delay_slot(step, pc);
+            return self.call_when(pc, next, test, from, target);
+        }
+        if likely && !link {
             // The slot runs only when the branch is taken: leave
             // for the instruction past it otherwise. The slot is
             // the next step, which then goes to the target.
@@ -1420,15 +1463,21 @@ impl<'a> Lifter<'a> {
                     cond: cond.invert(),
                     lhs: self.read(rs),
                     rhs,
-                    target: pc.wrapping_add(8),
+                    target: next,
                 },
             });
             return true;
         }
         let [lhs, rhs] = self.held([(rs, self.read(rs)), (compared, rhs)], step.slot.as_ref());
         self.delay_slot(step, pc);
-        if always && link {
-            self.call(Some(target), None);
+        if link && !always {
+            let from = self.out.stmts.len();
+            return self.call_when(pc, next, (cond, lhs, rhs), from, target);
+        }
+        if link {
+            if !links_only(self.image, target, next) {
+                self.call(Some(target), None);
+            }
             return false;
         }
         self.out.stmts.push(if always {
@@ -1511,7 +1560,9 @@ impl<'a> Lifter<'a> {
                 false
             }
             (true, None) => {
-                self.call(target, None);
+                if !target.is_some_and(|to| links_only(self.image, to, pc.wrapping_add(8))) {
+                    self.call(target, None);
+                }
                 false
             }
             (false, Some(through)) => {
@@ -1547,11 +1598,6 @@ impl<'a> Lifter<'a> {
             // a call to a known function, when the block is built.
             self.call(None, Some(through));
             false
-        } else if rs == 25 {
-            // The ABI calls through t9; a table of a switch is
-            // followed through another register.
-            self.tail_call(through);
-            true
         } else {
             self.out.stmts.push(Stmt::jump(through));
             true
@@ -1570,7 +1616,7 @@ impl<'a> Lifter<'a> {
                 self.float_bit_branch(step, pc);
                 true
             }
-            Op::CompactBranch { .. } => self.compact_branch(&step.instruction, pc & !3),
+            Op::CompactBranch { .. } => self.compact_branch(&step.instruction, pc),
             Op::CompactJump { link } => self.compact_jump(&step.instruction, pc, link),
             Op::JumpIndexed { link } => self.jump_indexed(&step.instruction, pc, link),
             Op::Jump { link } => self.jump(step, pc, link),
@@ -1579,6 +1625,7 @@ impl<'a> Lifter<'a> {
                 self.out.stmts.push(Stmt::trap());
                 true
             }
+            Op::Trap { .. } => self.trap(&step.instruction, pc),
             _ => {
                 self.plain(&step.instruction, pc, step.unaligned);
                 false
@@ -1606,10 +1653,12 @@ impl Machine for Lifter<'_> {
             return Some(target);
         }
         match step.instruction.op {
-            Op::Branch { likely: true, .. } | Op::FloatBranch { likely: true, .. } => {
-                Some(pc.wrapping_add(8))
+            Op::Branch {
+                likely: true,
+                link: false,
+                ..
             }
-            Op::CompactBranch { guard: true, .. } => Some(pc.wrapping_add(4)),
+            | Op::FloatBranch { likely: true, .. } => Some(pc.wrapping_add(8)),
             Op::Branch { link: false, .. }
             | Op::FloatBranch { .. }
             | Op::FloatBitBranch { .. }
@@ -1622,12 +1671,6 @@ impl Machine for Lifter<'_> {
 
     fn step(&mut self, instruction: &Step, pc: u64) -> bool {
         Lifter::step(self, instruction, pc)
-    }
-
-    /// The call of a compact branch that links lies between its own
-    /// address and the next.
-    fn origin(&self, _: &Step, pc: u64) -> u64 {
-        pc & !3
     }
 
     fn rules(&self) -> Rules {

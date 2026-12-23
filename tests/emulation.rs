@@ -153,10 +153,7 @@ fn assert_returned_value(report: &Report, value: u32) {
 }
 
 fn check_imported_hooks(architecture: &str) {
-    let scratch = common::root()
-        .join("target/emulation-tests")
-        .join(format!("imports-{architecture}-{}", std::process::id()));
-    fs::create_dir_all(&scratch).expect("creating imported-call fixtures");
+    let scratch = common::scratch(&format!("imports-{architecture}"));
     let source = "extern void *memset(void *, int, __SIZE_TYPE__); extern __SIZE_TYPE__ strlen(const char *); unsigned hooked(char *p) { memset(p, 1, 4); p[2] ^= 3; return (unsigned)strlen(p); }";
     let target = match architecture {
         "x86_64" => "x86_64-linux-gnu",
@@ -425,11 +422,7 @@ fn faults_limits_initial_state_and_end_addresses_are_reported() {
 
 #[test]
 fn library_hooks_match_native_memory_and_unknown_calls_stop() {
-    let scratch = common::root().join(format!(
-        "target/emulation-tests/hooks-{}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&scratch).expect("valid compiled fixture state");
+    let scratch = common::scratch("hooks");
     let source = r#"
 #include <stdint.h>
 #include <stdio.h>

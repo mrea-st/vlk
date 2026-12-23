@@ -2,7 +2,6 @@ mod program;
 
 pub use program::callee_names;
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::borrow::Cow;
 
 #[derive(Clone)]
 pub struct FunctionSymbols<'symbols> {
@@ -10,59 +9,15 @@ pub struct FunctionSymbols<'symbols> {
     pub addresses: bool,
     /// Comments printed after the call an instruction makes.
     pub call_comments: std::collections::BTreeMap<u64, Vec<String>>,
-    pub(super) function_parameters: Cow<'symbols, FxHashMap<u64, Vec<vlk_types::types::CType>>>,
-    pub(super) function_orders: Cow<'symbols, FxHashMap<u64, Vec<vlk_analysis::analysis::Passed>>>,
-    pub(super) function_returns: Cow<'symbols, FxHashMap<u64, vlk_types::types::CType>>,
-    pub(super) import_parameters: Cow<'symbols, FxHashMap<u64, Vec<vlk_types::types::CType>>>,
-    pub(super) unused_parameters:
-        Cow<'symbols, FxHashMap<u64, vlk_prototypes::prototypes::Prototype>>,
 }
 
 impl<'symbols> FunctionSymbols<'symbols> {
-    pub(crate) fn new(symbols: &'symbols Symbols) -> Self {
+    pub fn new(symbols: &'symbols Symbols) -> Self {
         Self {
             symbols,
             addresses: false,
             call_comments: Default::default(),
-            function_parameters: Cow::Borrowed(&symbols.function_parameters),
-            function_orders: Cow::Borrowed(&symbols.function_orders),
-            function_returns: Cow::Borrowed(&symbols.function_returns),
-            import_parameters: Cow::Borrowed(&symbols.import_parameters),
-            unused_parameters: Cow::Borrowed(&symbols.unused_parameters),
         }
-    }
-
-    pub fn new_with_analysis(
-        symbols: &'symbols Symbols,
-        analysis: &vlk_analysis::analysis::Analysis,
-    ) -> Self {
-        let mut view = Self::new(symbols);
-        if !analysis.import_parameters.is_empty() {
-            view.import_parameters
-                .to_mut()
-                .extend(analysis.import_parameters.clone());
-        }
-        if !analysis.unused_parameters.is_empty() {
-            view.unused_parameters
-                .to_mut()
-                .extend(analysis.unused_parameters.clone());
-        }
-        if !analysis.callee_parameters.is_empty() {
-            view.function_parameters
-                .to_mut()
-                .extend(analysis.callee_parameters.clone());
-        }
-        if !analysis.callee_returns.is_empty() {
-            view.function_returns
-                .to_mut()
-                .extend(analysis.callee_returns.clone());
-        }
-        if !analysis.callee_orders.is_empty() {
-            view.function_orders
-                .to_mut()
-                .extend(analysis.callee_orders.clone());
-        }
-        view
     }
 }
 
@@ -76,17 +31,8 @@ impl std::ops::Deref for FunctionSymbols<'_> {
 
 #[derive(Default, Clone)]
 pub struct Symbols {
-    /// Value-preserving parameter types recovered for direct calls to imports.
-    pub import_parameters: FxHashMap<u64, Vec<vlk_types::types::CType>>,
     /// Linkage stubs call imports rather than defining another C function.
     pub import_thunks: FxHashSet<u64>,
-    /// Parameters unused by the body, including positions omitted by some callers.
-    pub unused_parameters: FxHashMap<u64, vlk_prototypes::prototypes::Prototype>,
-    /// Recovered parameters that require a prototype under default promotions.
-    pub function_parameters: FxHashMap<u64, Vec<vlk_types::types::CType>>,
-    /// Where a call passes those otherwise than one by one in the order the
-    /// function declares them: what each parameter takes.
-    pub function_orders: FxHashMap<u64, Vec<vlk_analysis::analysis::Passed>>,
     /// Go runtime parameter types used to infer pointer values stored on the stack.
     pub runtime_parameters: FxHashMap<u64, Vec<vlk_types::types::CType>>,
     pub user_definitions: FxHashSet<String>,
@@ -110,11 +56,12 @@ pub struct Symbols {
     /// C++ method signatures without their owning class.
     pub cpp_methods: FxHashMap<u64, String>,
     /// ABI-checked scalar prototypes for recovered virtual methods.
-    pub cpp_signatures: FxHashMap<u64, vlk_types::types::DeclaredSignature>,
     /// Class names and table ownership supplied by runtime descriptors.
-    pub cpp_classes: Vec<vlk_loader::loader::classes::Class>,
+    pub cpp_classes: vlk_loader::loader::classes::Classes,
     /// Original runtime helper names that establish Go value shapes.
     pub go_value_shapes: FxHashMap<u64, String>,
+    /// The C library whose rules format strings follow.
+    pub dialect: vlk_prototypes::prototypes::Dialect,
     /// The addresses of the type descriptors of a Go image, which `data`
     /// names after their types.
     pub go_types: FxHashSet<u64>,
@@ -146,7 +93,12 @@ pub struct SharedNames {
     sanitized: std::sync::OnceLock<Shared>,
     written: std::sync::OnceLock<Shared>,
     globals: std::sync::OnceLock<std::sync::Arc<super::globals::Base>>,
+    method_owners: std::sync::OnceLock<MethodOwners>,
+    addresses: std::sync::OnceLock<FxHashMap<String, Vec<u64>>>,
 }
+
+/// The class whose main table has each function in each slot, `None` for several classes.
+type MethodOwners = FxHashMap<(u64, u64), Option<usize>>;
 
 #[derive(Clone, Default)]
 pub(crate) struct Shared {
@@ -156,6 +108,22 @@ pub(crate) struct Shared {
 }
 
 impl Symbols {
+    /// The prototype of the library function `name`: as the image imports it, else as the
+    /// headers of its system declare it.
+    pub(super) fn library_prototype(
+        &self,
+        name: &str,
+    ) -> Option<&vlk_prototypes::prototypes::Prototype> {
+        self.library_prototypes
+            .get(&vlk_types::types::sanitize(name))
+            .or_else(|| {
+                vlk_prototypes::prototypes::of(
+                    name,
+                    self.target_format == Some(vlk_base::target::Format::MachO),
+                )
+            })
+    }
+
     pub(crate) fn shared(&self) -> &Shared {
         self.shared.sanitized.get_or_init(|| {
             let names = |table: &FxHashMap<u64, String>| {
@@ -181,6 +149,24 @@ impl Symbols {
                 data: names(&self.data),
             }
         })
+    }
+
+    /// The one class whose main table has `address` in `slot`.
+    pub(super) fn method_owner(&self, slot: u64, address: u64) -> Option<usize> {
+        let owners = self.shared.method_owners.get_or_init(|| {
+            let mut owners = MethodOwners::default();
+            for (index, class) in self.cpp_classes.iter().enumerate() {
+                let main = class.vtables.iter().filter(|table| table.offset == 0);
+                for method in main.flat_map(|table| &table.methods) {
+                    owners
+                        .entry((method.slot, method.address))
+                        .and_modify(|owner| *owner = owner.filter(|owner| *owner == index))
+                        .or_insert(Some(index));
+                }
+            }
+            owners
+        });
+        *owners.get(&(slot, address))?
     }
 
     pub(crate) fn globals(&self) -> std::sync::Arc<super::globals::Base> {
@@ -213,6 +199,36 @@ impl Symbols {
             || format!("sub_{address:x}"),
             |name| vlk_types::types::sanitize(name),
         )
+    }
+
+    /// The functions and import slots printed as `name`, in order.
+    pub(super) fn addresses(&self, name: &str) -> Vec<u64> {
+        let named = self.shared.addresses.get_or_init(|| {
+            let slots = self.import_slots.keys();
+            let slots = slots.filter_map(|slot| Some((*slot, self.import_name(slot)?)));
+            let mut named: FxHashMap<String, Vec<u64>> = FxHashMap::default();
+            for (address, name) in self
+                .functions
+                .iter()
+                .map(|(address, name)| (*address, name))
+                .chain(slots)
+            {
+                let name = vlk_types::types::sanitize(name);
+                named.entry(name).or_default().push(address);
+            }
+            for addresses in named.values_mut() {
+                addresses.sort_unstable();
+            }
+            named
+        });
+        if let Some(addresses) = named.get(name) {
+            return addresses.clone();
+        }
+        name.strip_prefix("sub_")
+            .and_then(|digits| u64::from_str_radix(digits, 16).ok())
+            .filter(|address| !self.functions.contains_key(address))
+            .into_iter()
+            .collect()
     }
 
     pub(crate) fn original_or_printed_function_name(&self, address: u64) -> Option<&String> {

@@ -106,7 +106,11 @@ fn single_use_frame_loads_keep_overlapping_writes_in_order() {
                 .collect(),
         );
         if offset == -16 {
-            assert!(!candidate.code.contains(" v1"), "{}", candidate.code);
+            assert!(
+                common::temporaries(&candidate.code) == 0,
+                "{}",
+                candidate.code
+            );
         }
         candidates.push(candidate);
     }
@@ -1005,7 +1009,7 @@ ret
 ",
     );
     let address = binary.find("bounded_slots").unwrap().addr;
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     assert!(!code.contains("uint8_t local_0[0x8]"), "{code}");
     syntax::run_printed(
         &code,
@@ -1023,7 +1027,7 @@ fn optimized_stack_array_bounds_use_the_recovered_object() {
         let mut binary = Binary::open(&path).unwrap();
         let address = binary.find("frame_bounds").unwrap().addr;
         let ir = binary.analysis(address, None).unwrap().ir.clone();
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         assert!(
             !code.contains("vlk_entry_stack_pointer"),
             "{architecture}: {code}"

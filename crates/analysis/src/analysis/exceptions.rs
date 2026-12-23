@@ -15,25 +15,15 @@ pub(super) fn exception_starts(
         .collect()
 }
 
-/// A landing pad receives the exception in the return register and the
-/// handler selector in the next: its reads of them before writing them read
-/// those.
+/// A landing pad receives the exception and the selector of its handler: its reads of
+/// their registers before writing them read those.
 pub(super) fn receive_exceptions(
     blocks: &mut [vlk_ir::ir::Block],
     pads: &FxHashSet<u64>,
-    isa: vlk_base::target::Isa,
+    convention: vlk_types::types::Convention,
 ) {
-    let (exception, selector) = match isa {
-        vlk_base::target::Isa::I386 | vlk_base::target::Isa::X86_64 => (0, 2),
-        vlk_base::target::Isa::AArch64
-        | vlk_base::target::Isa::RiscV32
-        | vlk_base::target::Isa::RiscV64
-        | vlk_base::target::Isa::PowerPc
-        | vlk_base::target::Isa::PowerPc64 => (0, 1),
-        vlk_base::target::Isa::Mips32 | vlk_base::target::Isa::Mips64 => (2, 3),
-        vlk_base::target::Isa::Arm32
-        | vlk_base::target::Isa::Wasm32
-        | vlk_base::target::Isa::Unsupported => return,
+    let Some((exception, selector)) = convention.landing_pad_registers() else {
+        return;
     };
     for block in blocks
         .iter_mut()

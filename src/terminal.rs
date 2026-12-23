@@ -68,10 +68,6 @@ impl Terminal {
         self.paint(text, "32")
     }
 
-    pub fn warning(self, text: &str) -> String {
-        self.paint(text, "33")
-    }
-
     pub fn error(self, text: &str) -> String {
         self.paint(text, "1;31")
     }

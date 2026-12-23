@@ -15,13 +15,15 @@ use vlk_types::types::{CType, Convention};
 /// many of the convention's result registers, which `registers` begins, a
 /// call returns, or nothing where that is not known: then the
 /// call sets every register it writes. A path through a call
-/// `never` names does not go on.
+/// `never` names does not go on. The constant `leftover` is no value: the
+/// prologue computes it (see [`table_distance`]).
 pub(crate) fn set_on_every_path(
     blocks: &[Block],
     registers: &[u16],
     taken: usize,
     callee: &mut dyn FnMut(&Stmt) -> Option<usize>,
     never: &mut dyn FnMut(&Stmt) -> bool,
+    leftover: Option<u64>,
 ) -> usize {
     let cfg = vlk_ir::ir::cfg::Cfg::normal(blocks);
     // Where each block stops: at a return, or at a call that never returns,
@@ -72,6 +74,10 @@ pub(crate) fn set_on_every_path(
                 },
             ..
         } => false,
+        StmtKind::Assign {
+            value: Expr::Const(value),
+            ..
+        } => Some(*value) != leftover,
         StmtKind::Call(Call {
             target: Some(target),
             convention,
@@ -127,6 +133,15 @@ pub(crate) fn set_on_every_path(
             true
         })
         .count()
+}
+
+/// The distance from the function at `addr` to the global pointer, which a
+/// MIPS function that uses its table adds to its own address first.
+pub(crate) fn table_distance(program: &Program, addr: u64) -> Option<u64> {
+    let image = program.image();
+    let global_pointer = image.global_pointer.filter(|_| image.isa.mips())?;
+    let bits = 8 * u32::from(vlk_arch::arch::pointer_bytes(image.isa));
+    Some(global_pointer.wrapping_sub(addr) & vlk_ir::ir::semantics::mask(bits))
 }
 
 /// Whether `call` never returns.
@@ -262,6 +277,7 @@ fn own_results(program: &Program, addr: u64, active: &mut FxHashSet<u64>) -> (Op
                         results
                     },
                     &mut |call| never_returns(program, call),
+                    table_distance(program, addr),
                 ))
             });
             (found, leaned)

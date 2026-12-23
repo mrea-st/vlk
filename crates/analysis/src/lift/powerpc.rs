@@ -11,23 +11,20 @@ pub mod text;
 mod vector;
 
 pub use starts::Variant;
-pub(crate) use starts::{direct_transfers, function_starts};
+pub(super) use starts::units;
 
-use decode::{
-    Arith, Barrier, ConditionLogic, FloatArith, FloatUnary, Instruction, Logic, Op, Rotate, Shift,
-};
+use decode::{Arith, Barrier, ConditionLogic, Instruction, Logic, Op, Rotate, Second, Shift, Size};
 
-use super::calls::bare;
+use super::calls::{self, links_only};
 use super::constants::{Known, Rules};
+use super::machine::exclusive;
+use super::registers::{self, WORD, is_frame_address, low, offset_by, sign_extend};
 use super::{Decoded, Machine};
 use vlk_arch::arch::powerpc::{CA, CTR, F0, LR, R2, R31, SO, SP, condition, slot};
-use vlk_ir::ir::{
-    BinOp, Block, Call, Cond, Expr, MachineInstruction, Operation, RegRef, Stmt, StmtKind,
-};
-use vlk_types::types::{CallKind, Convention, Precision};
+use vlk_base::target::Isa;
+use vlk_ir::ir::{BinOp, Cond, Expr, Operation, RegRef, Stmt, StmtKind};
+use vlk_types::types::{Convention, Precision};
 
-const WORD: u64 = 0xffff_ffff;
-const SIGN: u64 = 0x8000_0000;
 /// The temporaries whose values outlive the instruction that sets them.
 pub(crate) const TEMPORARIES: std::ops::Range<u16> = vlk_ir::ir::temporaries::POWERPC;
 const RESERVED: u16 = TEMPORARIES.start;
@@ -46,7 +43,6 @@ pub(super) struct Lifter<'a> {
     start: u64,
     /// Blocks a conditional return or trap branches to, past its
     /// instruction's address.
-    extra: Vec<(Block, super::carry::Exit)>,
     /// The address of the `mfcr` just lifted, the register it wrote and
     /// the fields it copied.
     copied: Option<(u64, u8, u8)>,
@@ -55,6 +51,8 @@ pub(super) struct Lifter<'a> {
     /// The register an `mflr` copied the return address to, while it
     /// holds it.
     link: Option<u8>,
+    /// The size of the frame the code before opened.
+    opened: i64,
     /// The float registers whose single is in their `SINGLE` temporary.
     singles: u32,
 }
@@ -86,31 +84,8 @@ fn divide_overflow(dividend: Expr, divisor: Expr, least: Option<u64>) -> Expr {
     Expr::bin(BinOp::Or, by_zero, negated)
 }
 
-fn low(value: Expr) -> Expr {
-    match value {
-        Expr::Const(value) => Expr::constant(value & WORD),
-        value => Expr::bin(BinOp::And, value, Expr::constant(WORD)),
-    }
-}
-
 fn not(value: Expr) -> Expr {
     Expr::bin(BinOp::Xor, value, Expr::constant(1))
-}
-
-fn sign_extend(value: Expr, bytes: u8) -> Expr {
-    Expr::SignExtend {
-        value: Box::new(value),
-        width: bytes,
-    }
-}
-
-/// `value` plus `offset`, a negative one read as a subtraction.
-fn offset_by(value: Expr, offset: i64) -> Expr {
-    match offset {
-        0 => value,
-        _ if offset < 0 => Expr::bin(BinOp::Sub, value, Expr::constant(offset.unsigned_abs())),
-        _ => Expr::bin(BinOp::Add, value, Expr::constant(offset as u64)),
-    }
 }
 
 /// The bits from `start` to `end` of a word, numbered from its most
@@ -124,20 +99,11 @@ pub(crate) fn mask(start: u8, end: u8) -> u64 {
 /// What a register keeps of `value`: its low 32 bits, or the whole of a
 /// frame address that sp gives r31, or sp or r31 give sp.
 fn narrowed(index: u16, value: Expr) -> Expr {
-    let base = match &value {
-        Expr::Reg { index, width: 64 } => Some(*index),
-        Expr::Bin { lhs, .. } => match lhs.as_ref() {
-            Expr::Reg { index, width: 64 } => Some(*index),
-            _ => None,
-        },
-        _ => None,
-    };
-    let frame = match index {
-        SP => matches!(base, Some(SP | R31)),
-        R31 => base == Some(SP),
-        _ => false,
-    };
-    if frame { value } else { low(value) }
+    if is_frame_address(Isa::PowerPc, index, &value) {
+        value
+    } else {
+        low(value)
+    }
 }
 
 fn precision(single: bool) -> Precision {
@@ -183,49 +149,64 @@ pub(crate) fn global_entry(image: &vlk_loader::loader::Image, address: u64) -> u
     else {
         return address;
     };
-    let big = image.byte_order() == Some(object::Endianness::Big);
-    let word = |at: usize| {
-        let bytes: [u8; 4] = bytes[at..at + 4].try_into().expect("four bytes");
-        if big {
-            u32::from_be_bytes(bytes)
-        } else {
-            u32::from_le_bytes(bytes)
-        }
-    };
-    // addis r2, r12, high or lis r2, high; then addi r2, r2, low.
-    let sets_up = matches!(word(0) & 0xffff_0000, 0x3c4c_0000 | 0x3c40_0000)
-        && word(4) & 0xffff_0000 == 0x3842_0000;
-    if sets_up { address - 8 } else { address }
+    let variant = Variant::of(image);
+    match toc_pairs(bytes, variant.big).next() {
+        Some((_, Some(_))) => address - 8,
+        _ => address,
+    }
 }
 
-/// The TOC pointer of 64-bit code, from the first global entry that sets
-/// it up from r12: `addis r2, r12, high` and `addi r2, r2, low` at a
-/// function's address put the TOC pointer that far past it.
-pub(crate) fn toc_from_code(image: &vlk_loader::loader::Image) -> Option<u64> {
-    if image.isa != vlk_base::target::Isa::PowerPc64 {
+/// What two instructions that set the TOC pointer add up to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TocSetup {
+    /// `addis r2, r12, high; addi r2, r2, low`: an offset from the address
+    /// of the first.
+    FromEntry(i64),
+    /// `lis r2, high; addi r2, r2, low`: an address.
+    Absolute,
+}
+
+pub(crate) fn toc_setup(high: u32, low: u32) -> Option<TocSetup> {
+    if low >> 16 != 0x3842 {
         return None;
     }
-    let big = image.byte_order() == Some(object::Endianness::Big);
+    match high >> 16 {
+        0x3c4c => Some(TocSetup::FromEntry(
+            (i64::from(high as u16 as i16) << 16) + i64::from(low as u16 as i16),
+        )),
+        0x3c40 => Some(TocSetup::Absolute),
+        _ => None,
+    }
+}
+
+/// Each word of `bytes` with the word after it, as its offset and what the
+/// two set the TOC pointer to.
+fn toc_pairs(bytes: &[u8], big: bool) -> impl Iterator<Item = (u64, Option<TocSetup>)> {
+    let words = bytes.as_chunks::<4>().0;
+    words.windows(2).enumerate().map(move |(index, pair)| {
+        let [high, low] = [pair[0], pair[1]].map(|bytes| super::word(bytes, big));
+        (index as u64 * 4, toc_setup(high, low))
+    })
+}
+
+/// The TOC pointer of 64-bit code, from the first global entry that sets it
+/// up from r12.
+pub(crate) fn toc_from_code(image: &vlk_loader::loader::Image) -> Option<u64> {
+    let variant = Variant::of(image);
+    if !variant.wide {
+        return None;
+    }
     image
         .sections
         .iter()
         .filter(|section| section.executable)
         .find_map(|section| {
             let bytes = image.read_vaddr(section.vaddr, section.size)?;
-            let words: Vec<u32> = bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|bytes| word(*bytes, big))
-                .collect();
-            words.windows(2).enumerate().find_map(|(index, pair)| {
-                let (high, low) = (pair[0], pair[1]);
-                (high & 0xffff_0000 == 0x3c4c_0000 && low & 0xffff_0000 == 0x3842_0000).then(|| {
-                    let at = section.vaddr + index as u64 * 4;
-                    let high = (i64::from(high as u16 as i16)) << 16;
-                    let low = i64::from(low as u16 as i16);
-                    at.wrapping_add_signed(high + low)
-                })
+            toc_pairs(bytes, variant.big).find_map(|(at, setup)| match setup {
+                Some(TocSetup::FromEntry(offset)) => {
+                    Some(section.vaddr.wrapping_add(at).wrapping_add_signed(offset))
+                }
+                _ => None,
             })
         })
 }
@@ -248,10 +229,10 @@ impl<'a> Lifter<'a> {
             image,
             wide: image.isa == vlk_base::target::Isa::PowerPc64,
             start,
-            extra: Vec::new(),
             copied: None,
             kept: 0,
             link: None,
+            opened: 0,
             singles: 0,
         }
     }
@@ -259,6 +240,11 @@ impl<'a> Lifter<'a> {
     /// All the bits of a register: 32 or 64.
     fn ones(&self) -> u64 {
         if self.wide { u64::MAX } else { WORD }
+    }
+
+    /// The bits of a register.
+    fn width(&self) -> u8 {
+        if self.wide { 64 } else { 32 }
     }
 
     /// A value cut to the register width.
@@ -275,22 +261,13 @@ impl<'a> Lifter<'a> {
     /// A register's value: in 32-bit code 32 bits, but the whole of sp and
     /// r31.
     fn read(&self, register: u8) -> Expr {
-        match slot(register) {
-            index
-                if self.wide
-                    || vlk_arch::arch::frame_registers(vlk_base::target::Isa::PowerPc)
-                        .contains(&index) =>
-            {
-                Expr::reg(index, 64)
-            }
-            index => Expr::reg(index, 32),
-        }
+        registers::read(self.image.isa, slot(register))
     }
 
     /// A register's value as an operand of an operation that is not an
     /// addition: in 32-bit code its 32 bits, sp and r31 included.
     fn operand(&self, register: u8) -> Expr {
-        Expr::reg(slot(register), if self.wide { 64 } else { 32 })
+        Expr::reg(slot(register), self.width())
     }
 
     fn pointer_bytes(&self) -> u8 {
@@ -411,19 +388,18 @@ impl<'a> Lifter<'a> {
 
     /// Writes the single `value` to a float register as its double, and
     /// keeps the single for the instructions after.
-    fn write_single(&mut self, register: u8, value: Expr) -> u32 {
+    fn write_single(&mut self, register: u8, value: Expr) {
         let register = register & 31;
         let held = SINGLE + u16::from(register);
         self.assign(held, value);
         self.write_float(register, to_double(Expr::reg(held, 32)));
-        1 << register
+        self.kept |= 1 << register;
     }
 
     fn unsupported(&mut self, instruction: &Instruction, pc: u64, writes: Vec<u16>) {
         self.out.stmts.push(Stmt {
             at: None,
             kind: StmtKind::Unsupported {
-                wants_flags: false,
                 text: format!("{} at 0x{pc:x}", text::text(instruction, pc, self.wide)),
                 writes: Some(writes),
             },
@@ -440,23 +416,10 @@ impl<'a> Lifter<'a> {
     }
 
     fn call(&mut self, target: Option<u64>, through: Option<Expr>) {
-        match (target, through) {
-            (Some(target), _) => {
-                let target = self.entry_of(target);
-                self.out
-                    .stmts
-                    .push(bare(CallKind::Invoke, self.program, Some(target)));
-            }
-            (None, Some(through)) => {
-                self.out.stmts.push(super::call_through_as(
-                    CallKind::Invoke,
-                    self.image,
-                    through,
-                    Convention::of(self.image.isa, self.image.format, false),
-                ));
-            }
-            (None, None) => {}
-        }
+        let target = target.map(|target| self.entry_of(target));
+        self.out
+            .stmts
+            .extend(calls::bare_through(self.program, target, through));
     }
 
     /// Counts the count register down where BO asks it to, and gives the
@@ -492,26 +455,51 @@ impl<'a> Lifter<'a> {
         }
     }
 
-    /// Ends the block with a branch to the next instruction unless `test`
-    /// holds; the block that follows, of its own past `pc`, holds `stmt`.
-    fn branch_to(&mut self, pc: u64, test: (Cond, Expr, Expr), stmt: Stmt) {
-        let (cond, lhs, rhs) = test;
-        self.out.stmts.push(Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond: cond.invert(),
-                lhs,
-                rhs,
-                target: self.next(pc),
-            },
-        });
-        self.extra.push((
-            Block {
-                start: pc + 1,
-                stmts: vec![stmt],
-            },
-            super::carry::Exit::untouched(),
-        ));
+    /// Runs `stmt`, which leaves the instruction at `pc`, when `test` holds.
+    /// Returns whether it ends the block.
+    fn leave(&mut self, pc: u64, test: Option<(Cond, Expr, Expr)>, stmt: Stmt) -> bool {
+        match test {
+            None => self.out.stmts.push(stmt),
+            Some(test) => self.out.when(pc, self.next(pc), test, vec![stmt]),
+        }
+        true
+    }
+
+    /// Calls `target` or `through` when `test` holds. Returns whether it ends
+    /// the block.
+    fn call_when(
+        &mut self,
+        pc: u64,
+        test: Option<(Cond, Expr, Expr)>,
+        target: Option<u64>,
+        through: Option<Expr>,
+    ) -> bool {
+        let from = self.out.stmts.len();
+        self.call(target, through);
+        let Some(test) = test else {
+            return false;
+        };
+        let call = self.out.stmts.split_off(from);
+        self.out.when(pc, self.next(pc), test, call);
+        true
+    }
+
+    /// Whether the instruction stores the return address where the ABI keeps
+    /// it, in the frame of the caller, for the unwinder; a return does not
+    /// read it back from there.
+    fn saves_link(&self, instruction: &Instruction) -> bool {
+        let place = if self.wide { 16 } else { 4 };
+        let displacement = instruction.displacement();
+        matches!(
+            instruction.op,
+            Op::Store {
+                bytes,
+                update: false,
+                indexed: false,
+            } if bytes == self.pointer_bytes()
+        ) && self.link == Some(instruction.rt())
+            && instruction.ra() == 1
+            && (displacement == place || displacement == self.opened + place)
     }
 
     fn ret(&self) -> Stmt {
@@ -535,7 +523,9 @@ impl<'a> Lifter<'a> {
                 };
                 if link {
                     self.assign(LR, Expr::constant(next));
-                    self.call(Some(target), None);
+                    if !links_only(self.image, target, next) {
+                        self.call(Some(target), None);
+                    }
                     return false;
                 }
                 self.out.stmts.push(Stmt::branch(self.jump_target(target)));
@@ -545,20 +535,15 @@ impl<'a> Lifter<'a> {
                 let Some(target) = instruction.target(pc, wide) else {
                     return false;
                 };
+                let test = self.condition(bo, bi);
                 if link {
-                    if bo & 0x14 == 0x14 {
-                        self.assign(LR, Expr::constant(next));
-                        // A branch to the next instruction only reads its
-                        // address.
-                        if target != next {
-                            self.call(Some(target), None);
-                        }
-                    } else {
-                        self.unsupported(instruction, pc, vec![LR, CTR]);
+                    self.assign(LR, Expr::constant(next));
+                    if links_only(self.image, target, next) {
+                        return false;
                     }
-                    return false;
+                    return self.call_when(pc, test, Some(target), None);
                 }
-                match self.condition(bo, bi) {
+                match test {
                     None => self.out.stmts.push(Stmt::branch(target)),
                     Some((cond, lhs, rhs)) => self.out.stmts.push(Stmt {
                         at: None,
@@ -573,27 +558,14 @@ impl<'a> Lifter<'a> {
                 true
             }
             Op::BranchToLink => {
+                let test = self.condition(bo, bi);
                 if link {
-                    if bo & 0x14 != 0x14 {
-                        self.unsupported(instruction, pc, vec![LR, CTR]);
-                        return false;
-                    }
                     let through = self.hold(Expr::reg(LR, width));
                     self.assign(LR, Expr::constant(next));
-                    self.call(None, Some(through));
-                    return false;
+                    return self.call_when(pc, test, None, Some(through));
                 }
-                match self.condition(bo, bi) {
-                    None => {
-                        let ret = self.ret();
-                        self.out.stmts.push(ret);
-                    }
-                    Some(test) => {
-                        let ret = self.ret();
-                        self.branch_to(pc, test, ret);
-                    }
-                }
-                true
+                let ret = self.ret();
+                self.leave(pc, test, ret)
             }
             _ => {
                 // bcctr may not count the count register down.
@@ -601,21 +573,13 @@ impl<'a> Lifter<'a> {
                     self.unsupported(instruction, pc, vec![LR, CTR]);
                     return false;
                 }
+                let test = self.condition(bo, bi);
                 if link {
-                    if bo & 0x14 != 0x14 {
-                        self.unsupported(instruction, pc, vec![LR]);
-                        return false;
-                    }
                     self.assign(LR, Expr::constant(next));
-                    self.call(None, Some(Expr::reg(CTR, width)));
-                    return false;
+                    return self.call_when(pc, test, None, Some(Expr::reg(CTR, width)));
                 }
                 let jump = Stmt::jump(Expr::reg(CTR, width));
-                match self.condition(bo, bi) {
-                    None => self.out.stmts.push(jump),
-                    Some(test) => self.branch_to(pc, test, jump),
-                }
-                true
+                self.leave(pc, test, jump)
             }
         }
     }
@@ -649,146 +613,143 @@ impl<'a> Lifter<'a> {
         self.image.relocations.get(&pc).copied()
     }
 
-    /// The XO-form arithmetic of 64-bit code: each sum is `x + y + carry
-    /// in` of doublewords, a subtraction adding the complement, and the
-    /// carry and overflow come from that sum.
-    fn arith_wide(&mut self, op: Arith, instruction: &Instruction) {
+    /// The XO-form arithmetic: each sum is `x + y + carry in`, a subtraction
+    /// adding the complement, and the carry and overflow come from that sum.
+    fn arith(&mut self, op: Arith, instruction: &Instruction) {
         let (rt, ra, rb) = (instruction.rt(), instruction.ra(), instruction.rb());
         let (a, b) = (self.operand(ra), self.operand(rb));
-        let carry = Expr::reg(CA, 64);
-        let complement = |value: Expr| Expr::bin(BinOp::Xor, value, Expr::constant(u64::MAX));
-        let ones = Expr::constant(u64::MAX);
-        let zero = Expr::constant(0);
-        let sum = |x: &Expr, y: &Expr, carried: Option<&Expr>| {
-            let total = Expr::bin(BinOp::Add, x.clone(), y.clone());
-            match carried {
-                Some(carried) => Expr::bin(BinOp::Add, total, carried.clone()),
-                None => total,
-            }
-        };
-        let (x, y, carried, carries) = match op {
-            Arith::Add => (a, b, None, false),
-            Arith::AddCarrying => (a, b, None, true),
-            Arith::AddExtended => (a, b, Some(carry), true),
-            Arith::AddToZero => (a, zero, Some(carry), true),
-            Arith::AddToMinusOne => (a, ones, Some(carry), true),
-            Arith::SubtractFrom => {
-                let value = Expr::bin(BinOp::Sub, b.clone(), a.clone());
-                let overflowed = self.overflowed(&b, &complement(a), &value, instruction);
-                self.finish(rt, value, None, overflowed, instruction);
+        let (ones, zero) = (Expr::constant(self.ones()), Expr::constant(0));
+        let (x, y, extended) = match op {
+            Arith::Add | Arith::AddCarrying => (a, b, false),
+            Arith::AddExtended => (a, b, true),
+            Arith::AddToZero => (a, zero, true),
+            Arith::AddToMinusOne => (a, ones, true),
+            Arith::SubtractFromExtended => (self.complement(a), b, true),
+            Arith::SubtractFromZero => (self.complement(a), zero, true),
+            Arith::SubtractFromMinusOne => (self.complement(a), ones, true),
+            Arith::SubtractFrom | Arith::SubtractFromCarrying | Arith::Negate => {
+                let from = if op == Arith::Negate { zero } else { b };
+                let value = Expr::bin(BinOp::Sub, from.clone(), a.clone());
+                // No borrow: the minuend at least the subtrahend.
+                let carried = (op == Arith::SubtractFromCarrying)
+                    .then(|| Expr::truth(Cond::Cs, from.clone(), a.clone()));
+                let overflowed = self.overflowed(&from, &self.complement(a), &value, instruction);
+                self.finish(rt, value, carried, overflowed, instruction);
                 return;
             }
-            Arith::SubtractFromCarrying => {
-                let value = Expr::bin(BinOp::Sub, b.clone(), a.clone());
-                let carried = Expr::truth(Cond::Cs, b.clone(), a.clone());
-                let overflowed = self.overflowed(&b, &complement(a), &value, instruction);
-                self.finish(rt, value, Some(carried), overflowed, instruction);
-                return;
-            }
-            Arith::SubtractFromExtended => (complement(a), b, Some(carry), true),
-            Arith::SubtractFromZero => (complement(a), zero, Some(carry), true),
-            Arith::SubtractFromMinusOne => (complement(a), ones, Some(carry), true),
-            Arith::Negate => {
-                let value = Expr::bin(BinOp::Sub, zero.clone(), a.clone());
-                let overflowed = self.overflowed(&zero, &complement(a), &value, instruction);
-                self.finish(rt, value, None, overflowed, instruction);
-                return;
-            }
-            Arith::MultiplyLow | Arith::MultiplyLowDouble => {
-                let (x, y) = if op == Arith::MultiplyLow {
-                    (Self::signed_word(ra), Self::signed_word(rb))
-                } else {
-                    (a, b)
-                };
-                let product = Expr::bin(BinOp::Mul, x.clone(), y.clone());
-                // The product overflows where it does not fit the operands'
-                // width as a signed number.
-                let overflowed = instruction.overflow().then(|| {
-                    let fits = if op == Arith::MultiplyLow {
-                        sign_extend(low(product.clone()), 4)
-                    } else {
-                        Expr::bin(BinOp::Sar, product.clone(), Expr::constant(63))
-                    };
-                    let checked = if op == Arith::MultiplyLow {
-                        product.clone()
-                    } else {
-                        Expr::bin(BinOp::MulHighS, x, y)
-                    };
-                    Expr::truth(Cond::Ne, fits, checked)
-                });
-                self.finish(rt, product, None, overflowed, instruction);
-                return;
-            }
-            Arith::MultiplyHigh => {
-                let product = Expr::bin(BinOp::Mul, Self::signed_word(ra), Self::signed_word(rb));
-                let value = low(Expr::bin(BinOp::Shr, product, Expr::constant(32)));
-                self.finish(rt, value, None, None, instruction);
-                return;
-            }
-            Arith::MultiplyHighUnsigned => {
-                let product = Expr::bin(BinOp::Mul, Self::word(ra), Self::word(rb));
-                let value = Expr::bin(BinOp::Shr, product, Expr::constant(32));
-                self.finish(rt, value, None, None, instruction);
-                return;
-            }
-            Arith::MultiplyHighDouble | Arith::MultiplyHighDoubleUnsigned => {
-                let high = if op == Arith::MultiplyHighDouble {
-                    BinOp::MulHighS
-                } else {
-                    BinOp::MulHigh
-                };
-                self.finish(rt, Expr::bin(high, a, b), None, None, instruction);
-                return;
-            }
-            Arith::Divide
-            | Arith::DivideUnsigned
-            | Arith::DivideDouble
-            | Arith::DivideDoubleUnsigned => {
-                let overflowed = instruction.overflow().then(|| match op {
-                    Arith::Divide => {
-                        divide_overflow(Self::word(ra), Self::word(rb), Some(0x8000_0000))
-                    }
-                    Arith::DivideUnsigned => divide_overflow(Self::word(ra), Self::word(rb), None),
-                    Arith::DivideDouble => divide_overflow(a.clone(), b.clone(), Some(1 << 63)),
-                    _ => divide_overflow(a.clone(), b.clone(), None),
-                });
-                let value = match op {
-                    // The quotient of words fills the low word; the high
-                    // word is the sign of a signed one.
-                    Arith::Divide => {
-                        Expr::bin(BinOp::DivS, Self::signed_word(ra), Self::signed_word(rb))
-                    }
-                    Arith::DivideUnsigned => Expr::bin(BinOp::DivU, Self::word(ra), Self::word(rb)),
-                    Arith::DivideDouble => Expr::bin(BinOp::DivS, a, b),
-                    _ => Expr::bin(BinOp::DivU, a, b),
-                };
+            _ => {
+                let (value, overflowed) = self.product_or_quotient(op, instruction);
+                let overflowed = instruction.overflow().then_some(overflowed).flatten();
                 self.finish(rt, value, None, overflowed, instruction);
                 return;
             }
         };
-        let value = sum(&x, &y, carried.as_ref());
-        // x + y + c carries out where x passes the complement of y, or
-        // reaches it with a carry in.
-        let carried_out = carries.then(|| {
-            let beyond = |cond| Expr::truth(cond, x.clone(), complement(y.clone()));
-            match &carried {
-                None => beyond(Cond::Hi),
-                Some(carried) => Expr::Select {
-                    cond: Cond::Ne,
-                    lhs: Box::new(carried.clone()),
-                    rhs: Box::new(Expr::constant(0)),
-                    then: Box::new(beyond(Cond::Cs)),
-                    els: Box::new(beyond(Cond::Hi)),
-                },
-            }
-        });
+        let plus = |x: &Expr, y: Expr| Expr::bin(BinOp::Add, x.clone(), y);
+        let carry = || Expr::reg(CA, 64);
+        let value = match (&y, extended) {
+            (_, false) => plus(&x, y.clone()),
+            (Expr::Const(0), true) => plus(&x, carry()),
+            (Expr::Const(_), true) => plus(&plus(&x, carry()), y.clone()),
+            (_, true) => plus(&plus(&x, y.clone()), carry()),
+        };
+        let beyond = |cond| Expr::truth(cond, x.clone(), self.complement(y.clone()));
+        let carried = match op {
+            Arith::Add => None,
+            Arith::AddCarrying => Some(beyond(Cond::Hi)),
+            // x + y + c carries out where x passes the complement of y, or
+            // reaches it with a carry in.
+            _ if self.wide => Some(Expr::Select {
+                cond: Cond::Ne,
+                lhs: Box::new(carry()),
+                rhs: Box::new(Expr::constant(0)),
+                then: Box::new(beyond(Cond::Cs)),
+                els: Box::new(beyond(Cond::Hi)),
+            }),
+            _ => Some(Expr::bin(BinOp::Shr, value.clone(), Expr::constant(32))),
+        };
         let overflowed = self.overflowed(&x, &y, &value, instruction);
-        self.finish(rt, value, carried_out, overflowed, instruction);
+        self.finish(rt, value, carried, overflowed, instruction);
     }
 
-    /// Whether the doubleword sum `value` of `x` and `y` overflows as a
-    /// signed number, for an instruction that records overflow: the two
-    /// agree in sign and the sum does not.
+    fn complement(&self, value: Expr) -> Expr {
+        Expr::bin(BinOp::Xor, value, Expr::constant(self.ones()))
+    }
+
+    /// What a multiplication or division gives, and whether it overflows.
+    fn product_or_quotient(&self, op: Arith, instruction: &Instruction) -> (Expr, Option<Expr>) {
+        let (ra, rb) = (instruction.ra(), instruction.rb());
+        let doublewords = || (self.operand(ra), self.operand(rb));
+        let words = || (Self::word(ra), Self::word(rb));
+        let signed_words = || (Self::signed_word(ra), Self::signed_word(rb));
+        let apply = |op, (a, b): (Expr, Expr)| Expr::bin(op, a, b);
+        let high_word = |product| Expr::bin(BinOp::Shr, product, Expr::constant(32));
+        match op {
+            Arith::MultiplyLow if !self.wide && !instruction.overflow() => {
+                (apply(BinOp::Mul, words()), None)
+            }
+            // The product overflows where it does not fit the operands' width
+            // as a signed number.
+            Arith::MultiplyLow => {
+                let product = apply(BinOp::Mul, signed_words());
+                let word = sign_extend(low(product.clone()), 4);
+                let overflowed = Expr::truth(Cond::Ne, word, product.clone());
+                (product, Some(overflowed))
+            }
+            Arith::MultiplyLowDouble => {
+                let product = apply(BinOp::Mul, doublewords());
+                let sign = Expr::bin(BinOp::Sar, product.clone(), Expr::constant(63));
+                let high = apply(BinOp::MulHighS, doublewords());
+                (product, Some(Expr::truth(Cond::Ne, sign, high)))
+            }
+            Arith::MultiplyHigh => {
+                let high = high_word(apply(BinOp::Mul, signed_words()));
+                (if self.wide { low(high) } else { high }, None)
+            }
+            Arith::MultiplyHighUnsigned => (high_word(apply(BinOp::Mul, words())), None),
+            Arith::MultiplyHighDouble => (apply(BinOp::MulHighS, doublewords()), None),
+            Arith::MultiplyHighDoubleUnsigned => (apply(BinOp::MulHigh, doublewords()), None),
+            Arith::Divide => {
+                let (a, b) = words();
+                let overflowed = divide_overflow(a, b, Some(0x8000_0000));
+                // The quotient of words fills the low word; the high word is
+                // the sign of a signed one.
+                let operands = if self.wide { signed_words() } else { words() };
+                (apply(BinOp::DivS, operands), Some(overflowed))
+            }
+            Arith::DivideUnsigned => {
+                let (a, b) = words();
+                (
+                    apply(BinOp::DivU, words()),
+                    Some(divide_overflow(a, b, None)),
+                )
+            }
+            Arith::DivideDouble => {
+                let (a, b) = doublewords();
+                let overflowed = divide_overflow(a, b, Some(1 << 63));
+                (apply(BinOp::DivS, doublewords()), Some(overflowed))
+            }
+            Arith::DivideDoubleUnsigned => {
+                let (a, b) = doublewords();
+                let overflowed = divide_overflow(a, b, None);
+                (apply(BinOp::DivU, doublewords()), Some(overflowed))
+            }
+            Arith::Add
+            | Arith::AddCarrying
+            | Arith::AddExtended
+            | Arith::AddToZero
+            | Arith::AddToMinusOne
+            | Arith::SubtractFrom
+            | Arith::SubtractFromCarrying
+            | Arith::SubtractFromExtended
+            | Arith::SubtractFromZero
+            | Arith::SubtractFromMinusOne
+            | Arith::Negate => unreachable!("a sum"),
+        }
+    }
+
+    /// Whether the sum `value` of `x` and `y` overflows as a signed number,
+    /// for an instruction that records overflow: the two agree in sign and
+    /// the sum does not.
     fn overflowed(
         &self,
         x: &Expr,
@@ -797,172 +758,15 @@ impl<'a> Lifter<'a> {
         instruction: &Instruction,
     ) -> Option<Expr> {
         instruction.overflow().then(|| {
+            let sum = self.fit(value.clone());
             let flipped = Expr::bin(
                 BinOp::And,
-                Expr::bin(BinOp::Xor, x.clone(), value.clone()),
-                Expr::bin(BinOp::Xor, y.clone(), value.clone()),
+                Expr::bin(BinOp::Xor, x.clone(), sum.clone()),
+                Expr::bin(BinOp::Xor, y.clone(), sum),
             );
-            Expr::bin(BinOp::Shr, flipped, Expr::constant(63))
+            let sign = if self.wide { 63 } else { 31 };
+            Expr::bin(BinOp::Shr, self.fit(flipped), Expr::constant(sign))
         })
-    }
-
-    fn arith(&mut self, op: Arith, instruction: &Instruction) {
-        if self.wide {
-            self.arith_wide(op, instruction);
-            return;
-        }
-        let (rt, ra, rb) = (instruction.rt(), instruction.ra(), instruction.rb());
-        let (a, b) = (self.operand(ra), self.operand(rb));
-        let carry = Expr::reg(CA, 64);
-        let complement = |value: Expr| Expr::bin(BinOp::Xor, value, Expr::constant(WORD));
-        let ones = Expr::constant(WORD);
-        // The two words added, a subtraction adding the complement, whose
-        // signs tell an overflow; and the carry out, where the result is
-        // also that sum's.
-        let (value, operands, carried) = match op {
-            Arith::Add => (
-                Expr::bin(BinOp::Add, a.clone(), b.clone()),
-                Some((a, b)),
-                None,
-            ),
-            Arith::AddCarrying => {
-                let carried = Expr::truth(Cond::Hi, a.clone(), complement(b.clone()));
-                (
-                    Expr::bin(BinOp::Add, a.clone(), b.clone()),
-                    Some((a, b)),
-                    Some(carried),
-                )
-            }
-            Arith::AddExtended => {
-                let total = Expr::bin(
-                    BinOp::Add,
-                    Expr::bin(BinOp::Add, a.clone(), b.clone()),
-                    carry,
-                );
-                (total.clone(), Some((a, b)), Some(total))
-            }
-            Arith::AddToZero => {
-                let total = Expr::bin(BinOp::Add, a.clone(), carry);
-                (total.clone(), Some((a, Expr::constant(0))), Some(total))
-            }
-            Arith::AddToMinusOne => {
-                let total = Expr::bin(
-                    BinOp::Add,
-                    Expr::bin(BinOp::Add, a.clone(), carry),
-                    ones.clone(),
-                );
-                (total.clone(), Some((a, ones)), Some(total))
-            }
-            Arith::SubtractFrom => (
-                Expr::bin(BinOp::Sub, b.clone(), a.clone()),
-                Some((b, complement(a))),
-                None,
-            ),
-            Arith::SubtractFromCarrying => {
-                // No borrow: the minuend at least the subtrahend.
-                let carried = Expr::truth(Cond::Cs, b.clone(), a.clone());
-                (
-                    Expr::bin(BinOp::Sub, b.clone(), a.clone()),
-                    Some((b, complement(a))),
-                    Some(carried),
-                )
-            }
-            Arith::SubtractFromExtended => {
-                let total = Expr::bin(
-                    BinOp::Add,
-                    Expr::bin(BinOp::Add, complement(a.clone()), b.clone()),
-                    carry,
-                );
-                (total.clone(), Some((b, complement(a))), Some(total))
-            }
-            Arith::SubtractFromZero => {
-                let total = Expr::bin(BinOp::Add, complement(a.clone()), carry);
-                (
-                    total.clone(),
-                    Some((Expr::constant(0), complement(a))),
-                    Some(total),
-                )
-            }
-            Arith::SubtractFromMinusOne => {
-                let total = Expr::bin(
-                    BinOp::Add,
-                    Expr::bin(BinOp::Add, complement(a.clone()), carry),
-                    ones.clone(),
-                );
-                (total.clone(), Some((ones, complement(a))), Some(total))
-            }
-            Arith::Negate => (
-                Expr::bin(BinOp::Sub, Expr::constant(0), a.clone()),
-                Some((Expr::constant(0), complement(a))),
-                None,
-            ),
-            Arith::MultiplyLow if instruction.overflow() => {
-                // The product overflows where its signed 64 bits differ
-                // from those of its low word.
-                let product = Expr::bin(BinOp::Mul, sign_extend(a, 4), sign_extend(b, 4));
-                let overflowed = Expr::truth(
-                    Cond::Ne,
-                    sign_extend(low(product.clone()), 4),
-                    product.clone(),
-                );
-                self.finish(rt, product, None, Some(overflowed), instruction);
-                return;
-            }
-            Arith::MultiplyLow => (Expr::bin(BinOp::Mul, a, b), None, None),
-            Arith::MultiplyHigh => (
-                Expr::bin(
-                    BinOp::Shr,
-                    Expr::bin(BinOp::Mul, sign_extend(a, 4), sign_extend(b, 4)),
-                    Expr::constant(32),
-                ),
-                None,
-                None,
-            ),
-            Arith::MultiplyHighUnsigned => (
-                Expr::bin(BinOp::Shr, Expr::bin(BinOp::Mul, a, b), Expr::constant(32)),
-                None,
-                None,
-            ),
-            Arith::Divide | Arith::DivideUnsigned => {
-                let least = (op == Arith::Divide).then_some(0x8000_0000);
-                let overflowed = instruction
-                    .overflow()
-                    .then(|| divide_overflow(a.clone(), b.clone(), least));
-                let divide = if op == Arith::Divide {
-                    BinOp::DivS
-                } else {
-                    BinOp::DivU
-                };
-                self.finish(rt, Expr::bin(divide, a, b), None, overflowed, instruction);
-                return;
-            }
-            Arith::MultiplyLowDouble
-            | Arith::MultiplyHighDouble
-            | Arith::MultiplyHighDoubleUnsigned
-            | Arith::DivideDouble
-            | Arith::DivideDoubleUnsigned => {
-                self.unsupported(instruction, 0, vec![slot(rt)]);
-                return;
-            }
-        };
-        let carried = carried.map(|carried| match carried {
-            total @ Expr::Bin { op: BinOp::Add, .. } => {
-                Expr::bin(BinOp::Shr, total, Expr::constant(32))
-            }
-            truth => truth,
-        });
-        let overflowed = operands.filter(|_| instruction.overflow()).map(|(x, y)| {
-            // Signed overflow: the words added agree in sign and the sum
-            // does not.
-            let sum = low(value.clone());
-            let flipped = Expr::bin(
-                BinOp::And,
-                Expr::bin(BinOp::Xor, x, sum.clone()),
-                Expr::bin(BinOp::Xor, y, sum),
-            );
-            Expr::bin(BinOp::Shr, low(flipped), Expr::constant(31))
-        });
-        self.finish(rt, value, carried, overflowed, instruction);
     }
 
     /// Writes `value` to `rt`, then the carry and the overflow, both
@@ -1012,17 +816,17 @@ impl<'a> Lifter<'a> {
         }
     }
 
-    /// The rotates of 64-bit code. A word rotate turns the low word, whose
-    /// copy fills the high word as it does in a doubleword, and its mask is
-    /// that of the low word's bits, or wraps through the high word.
-    fn rotate_wide(&mut self, rotate: Rotate, instruction: &Instruction) {
+    /// In 64-bit code a word rotate turns the low word, whose copy fills the
+    /// high word as it does in a doubleword, and its mask is that of the low
+    /// word's bits, or wraps through the high word.
+    fn rotate(&mut self, rotate: Rotate, instruction: &Instruction) {
         let (rs, ra) = (instruction.rt(), instruction.ra());
         let (sh, mb) = (instruction.shift6(), instruction.mask6());
         let value = self.operand(rs);
-        let (rotated, bits) = match rotate {
+        let (turned, bits) = match rotate {
             Rotate::WordImmediateMask | Rotate::WordImmediateInsert | Rotate::WordMask => {
                 let (start, end) = (instruction.rc(), instruction.me());
-                let bits = if start <= end {
+                let bits = if start <= end || !self.wide {
                     mask(start, end)
                 } else {
                     mask(start, end) | !WORD
@@ -1034,7 +838,7 @@ impl<'a> Lifter<'a> {
                             Expr::bin(BinOp::And, Self::word(instruction.rb()), Expr::constant(31));
                         low(super::rotate(word, amount, 32, false))
                     }
-                    _ if bits & !WORD == 0 => rotated_word(word, instruction.rb(), bits),
+                    _ if bits & !WORD == 0 => rotated(word, instruction.rb(), bits, 32),
                     _ => low(super::rotate(
                         word,
                         Expr::constant(u64::from(instruction.rb() & 31)),
@@ -1074,16 +878,20 @@ impl<'a> Lifter<'a> {
                     Rotate::DoubleClearRight => u64::MAX << (63 - mb),
                     _ => double_mask(mb, 63 - sh),
                 };
-                (rotated_double(value, sh, bits), bits)
+                (rotated(value, sh, bits, 64), bits)
             }
         };
         let result = match rotate {
             Rotate::WordImmediateInsert | Rotate::DoubleInsert => Expr::bin(
                 BinOp::Or,
-                masked_double(rotated, bits),
-                Expr::bin(BinOp::And, self.operand(ra), Expr::constant(!bits)),
+                masked(turned, bits, self.width()),
+                Expr::bin(
+                    BinOp::And,
+                    self.operand(ra),
+                    Expr::constant(!bits & self.ones()),
+                ),
             ),
-            _ => masked_double(rotated, bits),
+            _ => masked(turned, bits, self.width()),
         };
         self.write(ra, result);
         if instruction.record() {
@@ -1091,46 +899,9 @@ impl<'a> Lifter<'a> {
         }
     }
 
-    fn rotate(&mut self, rotate: Rotate, instruction: &Instruction) {
-        if self.wide {
-            self.rotate_wide(rotate, instruction);
-            return;
-        }
-        let (rs, ra, sh, mb, me) = (
-            instruction.rt(),
-            instruction.ra(),
-            instruction.rb(),
-            instruction.rc(),
-            instruction.me(),
-        );
-        let value = self.operand(rs);
-        let bits = mask(mb, me);
-        let rotated = match rotate {
-            Rotate::WordMask => {
-                let amount = Expr::bin(BinOp::And, self.operand(sh), Expr::constant(31));
-                low(super::rotate(value, amount, 32, false))
-            }
-            _ => rotated_word(value, sh, bits),
-        };
-        let result = match rotate {
-            Rotate::WordImmediateInsert => Expr::bin(
-                BinOp::Or,
-                masked(rotated, bits),
-                Expr::bin(BinOp::And, self.operand(ra), Expr::constant(!bits & WORD)),
-            ),
-            _ => masked(rotated, bits),
-        };
-        self.write(ra, result);
-        if instruction.record() {
-            self.record(ra);
-        }
-    }
-
-    /// The shifts of 64-bit code. A word shift reads the low word and
-    /// leaves the word result extended; an amount past the width leaves
-    /// nothing, or the sign. The carry of an algebraic shift is set where a
-    /// negative value lost one bits.
-    fn shift_wide(&mut self, shift: Shift, instruction: &Instruction) {
+    /// An amount past the width leaves nothing, or the sign. The carry of an
+    /// algebraic shift is set where a negative value lost one bits.
+    fn shift(&mut self, shift: Shift, instruction: &Instruction) {
         let (rs, ra, rb) = (instruction.rt(), instruction.ra(), instruction.rb());
         let double = matches!(
             shift,
@@ -1161,7 +932,7 @@ impl<'a> Lifter<'a> {
                 let op = if left { BinOp::Shl } else { BinOp::Shr };
                 let held = self.hold(amount());
                 let shifted = Expr::bin(op, value, held.clone());
-                let shifted = if left && !double {
+                let shifted = if left && !double && self.wide {
                     low(shifted)
                 } else {
                     shifted
@@ -1224,80 +995,6 @@ impl<'a> Lifter<'a> {
         }
     }
 
-    fn shift(&mut self, shift: Shift, instruction: &Instruction) {
-        if self.wide {
-            self.shift_wide(shift, instruction);
-            return;
-        }
-        let (rs, ra, rb) = (instruction.rt(), instruction.ra(), instruction.rb());
-        let value = self.operand(rs);
-        match shift {
-            Shift::Left | Shift::Right => {
-                let op = if shift == Shift::Left {
-                    BinOp::Shl
-                } else {
-                    BinOp::Shr
-                };
-                let amount = Expr::bin(BinOp::And, self.operand(rb), Expr::constant(63));
-                // A shift by 32 to 63 leaves nothing.
-                let shifted = Expr::Select {
-                    cond: Cond::Cs,
-                    lhs: Box::new(amount.clone()),
-                    rhs: Box::new(Expr::constant(32)),
-                    then: Box::new(Expr::constant(0)),
-                    els: Box::new(Expr::bin(op, value, amount)),
-                };
-                self.write(ra, shifted);
-            }
-            Shift::RightAlgebraic | Shift::RightAlgebraicImmediate => {
-                let signed = sign_extend(value.clone(), 4);
-                let (result, lost) = if shift == Shift::RightAlgebraicImmediate {
-                    let amount = u64::from(rb);
-                    (
-                        Expr::bin(BinOp::Sar, signed, Expr::constant(amount)),
-                        Expr::bin(BinOp::And, value.clone(), Expr::constant((1 << amount) - 1)),
-                    )
-                } else {
-                    let amount = Expr::bin(BinOp::And, self.operand(rb), Expr::constant(63));
-                    let held = self.hold(amount);
-                    let amount = Expr::Select {
-                        cond: Cond::Cs,
-                        lhs: Box::new(held.clone()),
-                        rhs: Box::new(Expr::constant(32)),
-                        then: Box::new(Expr::constant(31)),
-                        els: Box::new(held.clone()),
-                    };
-                    let below = Expr::bin(
-                        BinOp::Sub,
-                        Expr::bin(BinOp::Shl, Expr::constant(1), held),
-                        Expr::constant(1),
-                    );
-                    (
-                        Expr::bin(BinOp::Sar, signed, amount),
-                        Expr::bin(BinOp::And, value.clone(), below),
-                    )
-                };
-                // The carry: a negative value lost one bits.
-                let carried = Expr::bin(
-                    BinOp::And,
-                    Expr::truth(
-                        Cond::Ne,
-                        Expr::bin(BinOp::And, value, Expr::constant(SIGN)),
-                        Expr::constant(0),
-                    ),
-                    Expr::truth(Cond::Ne, lost, Expr::constant(0)),
-                );
-                let held = self.hold_in(1, carried);
-                self.write(ra, result);
-                self.assign(CA, held);
-            }
-            _ => return,
-        }
-        if instruction.record() {
-            self.record(ra);
-        }
-    }
-
     fn load_store(&mut self, instruction: &Instruction, pc: u64) {
         let (rt, ra, rb) = (instruction.rt(), instruction.ra(), instruction.rb());
         let address = |lifter: &Self, indexed: bool| {
@@ -1343,6 +1040,9 @@ impl<'a> Lifter<'a> {
                     self.out
                         .stmts
                         .push(Stmt::store(addr.clone(), self.operand(rt), bytes));
+                }
+                if links && !indexed {
+                    self.opened = -instruction.displacement();
                 }
                 if update {
                     self.write(ra, addr);
@@ -1406,8 +1106,7 @@ impl<'a> Lifter<'a> {
                 if double {
                     self.write_float(rt, value);
                 } else {
-                    let kept = self.write_single(rt, value);
-                    self.kept |= kept;
+                    self.write_single(rt, value);
                 }
                 if update {
                     self.write(ra, addr);
@@ -1439,212 +1138,27 @@ impl<'a> Lifter<'a> {
                 ));
             }
             Op::LoadReserved { bytes } => {
-                let output = RegRef {
-                    index: RESERVED,
-                    width: 64,
-                };
-                self.out.stmts.push(Stmt::machine(
-                    MachineInstruction::ArmExclusive {
-                        load: true,
-                        width: bytes,
-                        pair: false,
-                        ordered: false,
-                    },
-                    vec![self.indexed_address(ra, rb)],
-                    vec![output],
-                ));
-                self.write(rt, Expr::reg(output.index, 64));
+                let address = self.indexed_address(ra, rb);
+                self.out
+                    .stmts
+                    .push(exclusive(address, None, bytes, false, RESERVED));
+                self.write(rt, Expr::reg(RESERVED, 64));
             }
             Op::StoreConditional { bytes } => {
-                let output = RegRef {
-                    index: RESERVED,
-                    width: 64,
-                };
-                self.out.stmts.push(Stmt::machine(
-                    MachineInstruction::ArmExclusive {
-                        load: false,
-                        width: bytes,
-                        pair: false,
-                        ordered: false,
-                    },
-                    vec![self.indexed_address(ra, rb), self.operand(rt)],
-                    vec![output],
-                ));
+                let (address, value) = (self.indexed_address(ra, rb), self.operand(rt));
+                self.out
+                    .stmts
+                    .push(exclusive(address, Some(value), bytes, false, RESERVED));
                 // The store succeeded where the status is zero.
                 self.set_bit(0, Expr::constant(0));
                 self.set_bit(1, Expr::constant(0));
                 self.set_bit(
                     2,
-                    Expr::truth(Cond::Eq, Expr::reg(output.index, 64), Expr::constant(0)),
+                    Expr::truth(Cond::Eq, Expr::reg(RESERVED, 64), Expr::constant(0)),
                 );
                 self.set_bit(3, Expr::reg(SO, 64));
             }
             _ => self.unsupported(instruction, pc, Vec::new()),
-        }
-    }
-
-    fn float_op(&mut self, instruction: &Instruction, pc: u64) {
-        let (rt, ra, rb, rc) = (
-            instruction.rt(),
-            instruction.ra(),
-            instruction.rb(),
-            instruction.rc(),
-        );
-        match instruction.op {
-            Op::Float { op, single } => {
-                let p = precision(single);
-                let operand = |register: u8| {
-                    if single {
-                        self.single(register)
-                    } else {
-                        Self::float(register)
-                    }
-                };
-                let arithmetic = |operation, args| apply(operation, args);
-                let value = match op {
-                    FloatArith::Add => {
-                        arithmetic(Operation::FloatAdd(p), vec![operand(ra), operand(rb)])
-                    }
-                    FloatArith::Subtract => {
-                        arithmetic(Operation::FloatSub(p), vec![operand(ra), operand(rb)])
-                    }
-                    FloatArith::Multiply => {
-                        arithmetic(Operation::FloatMul(p), vec![operand(ra), operand(rc)])
-                    }
-                    FloatArith::Divide => {
-                        arithmetic(Operation::FloatDiv(p), vec![operand(ra), operand(rb)])
-                    }
-                    FloatArith::SquareRoot => {
-                        arithmetic(Operation::FloatSqrt(p), vec![operand(rb)])
-                    }
-                    FloatArith::MultiplyAdd
-                    | FloatArith::MultiplySubtract
-                    | FloatArith::NegativeMultiplyAdd
-                    | FloatArith::NegativeMultiplySubtract => {
-                        let addend = match op {
-                            FloatArith::MultiplyAdd | FloatArith::NegativeMultiplyAdd => {
-                                operand(rb)
-                            }
-                            _ => apply(Operation::FloatNegate(p), vec![operand(rb)]),
-                        };
-                        let fused = apply(
-                            Operation::FloatMulAdd(p),
-                            vec![operand(ra), operand(rc), addend],
-                        );
-                        match op {
-                            FloatArith::NegativeMultiplyAdd
-                            | FloatArith::NegativeMultiplySubtract => {
-                                apply(Operation::FloatNegate(p), vec![fused])
-                            }
-                            _ => fused,
-                        }
-                    }
-                    FloatArith::Select => {
-                        let positive = apply(
-                            Operation::FloatLessEqual(Precision::Double),
-                            vec![Expr::constant(0), Self::float(ra)],
-                        );
-                        Expr::Select {
-                            cond: Cond::Ne,
-                            lhs: Box::new(positive),
-                            rhs: Box::new(Expr::constant(0)),
-                            then: Box::new(Self::float(rc)),
-                            els: Box::new(Self::float(rb)),
-                        }
-                    }
-                    FloatArith::Reciprocal | FloatArith::ReciprocalSquareRoot => {
-                        self.unsupported(instruction, pc, vec![F0 + u16::from(rt)]);
-                        return;
-                    }
-                };
-                if single {
-                    let kept = self.write_single(rt, value);
-                    self.kept |= kept;
-                } else {
-                    self.write_float(rt, value);
-                }
-            }
-            Op::FloatUnary(op) => {
-                let value = Self::float(rb);
-                let p = Precision::Double;
-                let value = match op {
-                    FloatUnary::Move => value,
-                    FloatUnary::Negate => apply(Operation::FloatNegate(p), vec![value]),
-                    FloatUnary::Absolute => apply(Operation::FloatAbs(p), vec![value]),
-                    FloatUnary::NegativeAbsolute => apply(
-                        Operation::FloatNegate(p),
-                        vec![apply(Operation::FloatAbs(p), vec![value])],
-                    ),
-                    FloatUnary::RoundToSingle => {
-                        let value = self.single(rb);
-                        let kept = self.write_single(rt, value);
-                        self.kept |= kept;
-                        return;
-                    }
-                };
-                self.write_float(rt, value);
-            }
-            Op::FloatToInteger {
-                double,
-                toward_zero,
-                unsigned,
-            } => {
-                let value = apply(
-                    Operation::FloatToInt {
-                        signed: !unsigned,
-                        bits: if double { 64 } else { 32 },
-                        from: Precision::Double,
-                        invalid: vlk_ir::ir::Unrepresentable::saturating(vlk_ir::ir::Limit::Least),
-                        rounding: if toward_zero {
-                            vlk_ir::ir::Rounding::TowardZero
-                        } else {
-                            vlk_ir::ir::Rounding::NearestEven
-                        },
-                    },
-                    vec![Self::float(rb)],
-                );
-                self.write_float(rt, value);
-            }
-            Op::IntegerToFloat { unsigned, single } => {
-                let value = apply(
-                    Operation::IntToFloat {
-                        signed: !unsigned,
-                        bits: 64,
-                        to: precision(single),
-                    },
-                    vec![Self::float(rb)],
-                );
-                if single {
-                    let kept = self.write_single(rt, value);
-                    self.kept |= kept;
-                } else {
-                    self.write_float(rt, value);
-                }
-            }
-            Op::FloatCompare { .. } => {
-                let (a, b) = (Self::float(ra), Self::float(rb));
-                let p = Precision::Double;
-                let field = instruction.field_written() * 4;
-                let test =
-                    |operation, x: &Expr, y: &Expr| apply(operation, vec![x.clone(), y.clone()]);
-                self.set_bit(field, test(Operation::FloatLess(p), &a, &b));
-                self.set_bit(field + 1, test(Operation::FloatLess(p), &b, &a));
-                self.set_bit(field + 2, test(Operation::FloatEqual(p), &a, &b));
-                self.set_bit(field + 3, test(Operation::FloatUnordered(p), &a, &b));
-            }
-            _ => {
-                let writes = match instruction.op {
-                    Op::MoveFromFloatStatus => vec![F0 + u16::from(rt)],
-                    _ => Vec::new(),
-                };
-                self.unsupported(instruction, pc, writes);
-                return;
-            }
-        }
-        if instruction.record() {
-            // A recording float instruction copies exception bits of the
-            // status register into cr1, which is not followed.
-            self.unsupported(instruction, pc, (4..8).map(condition).collect());
         }
     }
 
@@ -1721,6 +1235,109 @@ impl<'a> Lifter<'a> {
         }
     }
 
+    /// Returns whether it ends the block.
+    fn trap(&mut self, instruction: &Instruction, pc: u64, size: Size, second: Second) -> bool {
+        if instruction.always_traps() {
+            self.out.stmts.push(Stmt::trap());
+            return true;
+        }
+        // A word trap compares sign-extended words, whose order
+        // signed and unsigned is that of the words.
+        let operand = |register: u8| {
+            if self.wide && size == Size::Word {
+                Self::signed_word(register)
+            } else {
+                self.operand(register)
+            }
+        };
+        let a = operand(instruction.ra());
+        let b = match second {
+            Second::Immediate => {
+                Expr::constant(instruction.signed_immediate() as u64 & self.ones())
+            }
+            Second::Register => operand(instruction.rb()),
+        };
+        let tests: Vec<Expr> = [
+            (0x10, Cond::Lt),
+            (0x08, Cond::Gt),
+            (0x04, Cond::Eq),
+            (0x02, Cond::Cc),
+            (0x01, Cond::Hi),
+        ]
+        .into_iter()
+        .filter(|(bit, _)| instruction.rt() & bit != 0)
+        .map(|(_, cond)| Expr::truth(cond, a.clone(), b.clone()))
+        .collect();
+        let Some(test) = tests
+            .into_iter()
+            .reduce(|all, test| Expr::bin(BinOp::Or, all, test))
+        else {
+            return false;
+        };
+        self.leave(pc, Some((Cond::Ne, test, Expr::constant(0))), Stmt::trap())
+    }
+
+    /// What a sign extension or a count of zeros makes of `rs`.
+    fn extended_or_counted(&self, instruction: &Instruction) -> Expr {
+        let rs = instruction.rt();
+        let count = |leading: bool, double: bool| {
+            let (bits, value) = if double {
+                (64, self.operand(rs))
+            } else {
+                (32, Self::word(rs))
+            };
+            let operation = if leading {
+                Operation::CountLeadingZeros(bits)
+            } else {
+                Operation::CountTrailingZeros(bits)
+            };
+            apply(operation, vec![value])
+        };
+        match instruction.op {
+            Op::Extend(bytes) => sign_extend(self.operand(rs), bytes),
+            Op::ExtendShift => Expr::bin(
+                BinOp::Shl,
+                sign_extend(self.operand(rs), 4),
+                Expr::constant(instruction.shift6().into()),
+            ),
+            Op::CountLeadingZeros { double } => count(true, double),
+            Op::CountTrailingZeros { double } => count(false, double),
+            op => unreachable!("{op:?}"),
+        }
+    }
+
+    /// The moves to and from the special registers.
+    fn special_op(&mut self, instruction: &Instruction, pc: u64) {
+        let rt = instruction.rt();
+        if instruction.op == Op::MoveFromSpecial {
+            let width = if self.wide { 64 } else { 32 };
+            match instruction.special() {
+                decode::LR => self.write(rt, Expr::reg(LR, width)),
+                decode::CTR => self.write(rt, Expr::reg(CTR, width)),
+                _ => self.unsupported(instruction, pc, vec![slot(rt)]),
+            }
+            return;
+        }
+        match instruction.special() {
+            decode::LR => self.assign(LR, self.operand(rt)),
+            decode::CTR => self.assign(CTR, self.operand(rt)),
+            // The overflow bit and the byte count are not followed.
+            decode::XER => {
+                let value = Self::word(rt);
+                let bit = |shift: u64| {
+                    Expr::bin(
+                        BinOp::And,
+                        Expr::bin(BinOp::Shr, value.clone(), Expr::constant(shift)),
+                        Expr::constant(1),
+                    )
+                };
+                self.assign(CA, bit(29));
+                self.assign(SO, bit(31));
+            }
+            _ => self.unsupported(instruction, pc, vec![CA, SO]),
+        }
+    }
+
     fn instruction(&mut self, instruction: &Instruction, pc: u64) -> bool {
         let (rt, ra, rb) = (instruction.rt(), instruction.ra(), instruction.rb());
         let simm = instruction.signed_immediate();
@@ -1763,83 +1380,33 @@ impl<'a> Lifter<'a> {
                 let value = Expr::bin(BinOp::Mul, self.operand(ra), Expr::constant(simm as u64));
                 self.write(rt, value);
             }
-            Op::Compare { signed, immediate } if self.wide => {
-                // Words compare as their low halves, extended by their kind.
-                let doublewords = instruction.compares_doublewords();
-                let operand = |register: u8| match (doublewords, signed) {
-                    (true, _) => self.operand(register),
-                    (false, true) => Self::signed_word(register),
-                    (false, false) => Self::word(register),
+            Op::Compare { signed, immediate } => {
+                // In 64-bit code words compare as their low halves, extended
+                // by their kind.
+                let words = self.wide && !instruction.compares_doublewords();
+                let operand = |register: u8| match (words, signed) {
+                    (false, _) => self.operand(register),
+                    (true, true) => Self::signed_word(register),
+                    (true, false) => Self::word(register),
                 };
                 let a = operand(ra);
                 let b = match (immediate, signed) {
                     (false, _) => operand(rb),
-                    (true, true) => Expr::constant(simm as u64),
+                    (true, true) => Expr::constant(simm as u64 & self.ones()),
                     (true, false) => Expr::constant(uimm),
                 };
                 self.compare(instruction.field_written(), a, b, signed);
             }
-            Op::Compare { signed, immediate } => {
-                if instruction.compares_doublewords() {
-                    self.unsupported(instruction, pc, Vec::new());
-                    return false;
-                }
-                let a = self.operand(ra);
-                let b = match (immediate, signed) {
-                    (false, _) => self.operand(rb),
-                    (true, true) => Expr::constant(simm as u64 & WORD),
-                    (true, false) => Expr::constant(uimm),
-                };
-                self.compare(instruction.field_written(), a, b, signed);
+            Op::Unknown => {
+                self.out.stmts.push(super::undecodable(pc));
+                self.singles = 0;
+                self.link = None;
             }
             Op::Illegal => {
                 self.out.stmts.push(Stmt::trap());
                 return true;
             }
-            Op::Trap { immediate, double } => {
-                if double && !self.wide {
-                    self.unsupported(instruction, pc, Vec::new());
-                    return false;
-                }
-                // A word trap compares sign-extended words, whose order
-                // signed and unsigned is that of the words.
-                let operand = |register: u8| match (self.wide, double) {
-                    (false, _) => self.operand(register),
-                    (true, true) => self.operand(register),
-                    (true, false) => Self::signed_word(register),
-                };
-                let a = operand(ra);
-                let b = match (immediate, self.wide) {
-                    (true, false) => Expr::constant(simm as u64 & WORD),
-                    (true, true) => Expr::constant(simm as u64),
-                    (false, _) => operand(rb),
-                };
-                let to = rt;
-                if to & 0x1c == 0x1c || to & 0x03 == 0x03 || to == 31 {
-                    // Always: less, greater and equal, or below and above.
-                    self.out.stmts.push(Stmt::trap());
-                    return true;
-                }
-                let tests: Vec<Expr> = [
-                    (0x10, Cond::Lt),
-                    (0x08, Cond::Gt),
-                    (0x04, Cond::Eq),
-                    (0x02, Cond::Cc),
-                    (0x01, Cond::Hi),
-                ]
-                .into_iter()
-                .filter(|(bit, _)| to & bit != 0)
-                .map(|(_, cond)| Expr::truth(cond, a.clone(), b.clone()))
-                .collect();
-                let Some(test) = tests
-                    .into_iter()
-                    .reduce(|all, test| Expr::bin(BinOp::Or, all, test))
-                else {
-                    return false;
-                };
-                self.branch_to(pc, (Cond::Ne, test, Expr::constant(0)), Stmt::trap());
-                return true;
-            }
+            Op::Trap { size, second } => return self.trap(instruction, pc, size, second),
             Op::LogicalImmediate { op, shifted } => {
                 let amount = if shifted { uimm << 16 } else { uimm };
                 let value = self.operand(rt);
@@ -1884,24 +1451,34 @@ impl<'a> Lifter<'a> {
                 }
             }
             Op::Shift(shift) => self.shift(shift, instruction),
-            Op::Extend(bytes) => {
-                let value = sign_extend(self.operand(rt), bytes);
+            Op::Extend(_)
+            | Op::ExtendShift
+            | Op::CountLeadingZeros { .. }
+            | Op::CountTrailingZeros { .. } => {
+                let value = self.extended_or_counted(instruction);
                 self.write(ra, value);
                 if instruction.record() {
                     self.record(ra);
                 }
             }
-            Op::CountLeadingZeros { double } if double == self.wide || !double => {
+            Op::Modulo { double, signed } => {
+                let op = if signed { BinOp::ModS } else { BinOp::ModU };
                 let value = if double {
-                    apply(Operation::CountLeadingZeros(64), vec![self.operand(rt)])
+                    Expr::bin(op, self.operand(ra), self.operand(rb))
                 } else {
-                    apply(Operation::CountLeadingZeros(32), vec![Self::word(rt)])
+                    Expr::bin(op, Self::word(ra), Self::word(rb))
                 };
-                self.write(ra, value);
-                if instruction.record() {
-                    self.record(ra);
-                }
+                self.write(rt, value);
             }
+            Op::CompareBytes => {
+                let value = apply(
+                    Operation::Lanes(decode::LaneOp::Equal, 8),
+                    vec![self.operand(rt), self.operand(rb)],
+                );
+                self.write(ra, value);
+            }
+            Op::TimeBase => self.unsupported(instruction, pc, vec![slot(rt)]),
+            Op::ClearCacheBlock => self.unsupported(instruction, pc, Vec::new()),
             Op::Rotate(rotate) => self.rotate(rotate, instruction),
             Op::Load { .. }
             | Op::Store { .. }
@@ -1921,50 +1498,16 @@ impl<'a> Lifter<'a> {
             | Op::MoveConditionField
             | Op::MoveFromCondition
             | Op::MoveToCondition => self.condition_op(instruction),
-            Op::MoveFromSpecial => {
-                let width = if self.wide { 64 } else { 32 };
-                match instruction.special() {
-                    decode::LR => self.write(rt, Expr::reg(LR, width)),
-                    decode::CTR => self.write(rt, Expr::reg(CTR, width)),
-                    _ => self.unsupported(instruction, pc, vec![slot(rt)]),
-                }
-            }
-            Op::MoveToSpecial => match instruction.special() {
-                decode::LR => self.assign(LR, self.operand(rt)),
-                decode::CTR => self.assign(CTR, self.operand(rt)),
-                // The overflow bit and the byte count are not followed.
-                decode::XER => {
-                    let value = Self::word(rt);
-                    let bit = |shift: u64| {
-                        Expr::bin(
-                            BinOp::And,
-                            Expr::bin(BinOp::Shr, value.clone(), Expr::constant(shift)),
-                            Expr::constant(1),
-                        )
-                    };
-                    self.assign(CA, bit(29));
-                    self.assign(SO, bit(31));
-                }
-                _ => self.unsupported(instruction, pc, vec![CA, SO]),
-            },
+            Op::MoveFromSpecial | Op::MoveToSpecial => self.special_op(instruction, pc),
             Op::SystemCall => {
                 let convention = if self.wide {
                     Convention::SyscallPowerPc64
                 } else {
                     Convention::SyscallPowerPc
                 };
-                self.out.stmts.push(Stmt {
-                    at: None,
-                    kind: StmtKind::Call(Call {
-                        floats_named: true,
-                        outputs: vlk_ir::ir::fallback_call_outputs(
-                            convention,
-                            self.image.isa,
-                            None,
-                        ),
-                        ..Call::new(CallKind::Syscall, convention)
-                    }),
-                });
+                self.out
+                    .stmts
+                    .push(calls::syscall(convention, self.image.isa, None));
             }
             Op::Barrier(Barrier::Sync | Barrier::InstructionSync | Barrier::EnforceOrder)
             | Op::CacheHint => {}
@@ -1990,24 +1533,15 @@ impl<'a> Lifter<'a> {
             | Op::MoveFromFloatStatus
             | Op::MoveToFloatStatus
             | Op::MoveToFloatStatusBit { .. }
-            | Op::MoveToFloatStatusImmediate => self.float_op(instruction, pc),
-            Op::CountLeadingZeros { .. } => {
-                self.unsupported(instruction, pc, vec![slot(ra)]);
-            }
+            | Op::MoveToFloatStatusImmediate
+            | Op::VectorScalarCopySign => self.float_op(instruction, pc),
             Op::FloatLoadWord { .. }
             | Op::PopCount { .. }
             | Op::VectorLoad(_)
             | Op::VectorStore(_)
             | Op::MoveFromVector { .. }
             | Op::MoveToVector { .. }
-            | Op::VectorScalar { .. }
-            | Op::VectorScalarUnary(_)
             | Op::VectorScalarWord { .. }
-            | Op::VectorScalarRound(_)
-            | Op::VectorScalarCompare { .. }
-            | Op::VectorScalarCopySign
-            | Op::VectorScalarToInteger { .. }
-            | Op::VectorScalarFromInteger { .. }
             | Op::VectorFloat(_)
             | Op::VectorFloatCompare { .. }
             | Op::VectorFromInteger { .. }
@@ -2018,27 +1552,11 @@ impl<'a> Lifter<'a> {
             | Op::VectorSplat { .. }
             | Op::VectorSplatImmediate { .. }
             | Op::VectorLanes { .. }
+            | Op::VectorPermute
             | Op::VectorPack { .. } => self.vector_op(instruction),
         }
         false
     }
-}
-
-/// `value` rotated left by `amount` within 32 bits, where only the bits of
-/// `bits` are kept: a shift alone when they all come from one side.
-fn rotated_word(value: Expr, amount: u8, bits: u64) -> Expr {
-    let amount = u64::from(amount & 31);
-    if amount == 0 {
-        return value;
-    }
-    let shifted_in = (1u64 << amount) - 1;
-    if bits & shifted_in == 0 {
-        return Expr::bin(BinOp::Shl, value, Expr::constant(amount));
-    }
-    if bits & !shifted_in & WORD == 0 {
-        return Expr::bin(BinOp::Shr, value, Expr::constant(32 - amount));
-    }
-    low(super::rotate(value, Expr::constant(amount), 32, false))
 }
 
 /// The bits from `start` to `end` of a doubleword, numbered from its most
@@ -2049,10 +1567,11 @@ pub(crate) fn double_mask(start: u8, end: u8) -> u64 {
     if start <= end { from & to } else { from | to }
 }
 
-/// `value` rotated left by `amount` within 64 bits, where only the bits of
-/// `bits` are kept: a shift alone when they all come from one side.
-fn rotated_double(value: Expr, amount: u8, bits: u64) -> Expr {
-    let amount = u64::from(amount & 63);
+/// `value` rotated left by `amount` within `width` bits, where only the bits
+/// of `bits` are kept: a shift alone when they all come from one side.
+fn rotated(value: Expr, amount: u8, bits: u64, width: u8) -> Expr {
+    let ones = u64::MAX >> (64 - width);
+    let amount = u64::from(amount & (width - 1));
     if amount == 0 {
         return value;
     }
@@ -2060,15 +1579,17 @@ fn rotated_double(value: Expr, amount: u8, bits: u64) -> Expr {
     if bits & shifted_in == 0 {
         return Expr::bin(BinOp::Shl, value, Expr::constant(amount));
     }
-    if bits & !shifted_in == 0 {
-        return Expr::bin(BinOp::Shr, value, Expr::constant(64 - amount));
+    if bits & !shifted_in & ones == 0 {
+        return Expr::bin(BinOp::Shr, value, Expr::constant(u64::from(width) - amount));
     }
-    super::rotate(value, Expr::constant(amount), 64, false)
+    let rotated = super::rotate(value, Expr::constant(amount), width, false);
+    if width == 32 { low(rotated) } else { rotated }
 }
 
-/// `value` with only `bits` of a doubleword kept, leaving out a mask the
-/// value already fits.
-fn masked_double(value: Expr, bits: u64) -> Expr {
+/// `value` with only `bits` of a register of `width` bits kept, leaving out a
+/// mask the value already fits.
+fn masked(value: Expr, bits: u64, width: u8) -> Expr {
+    let ones = u64::MAX >> (64 - width);
     let fits = match &value {
         Expr::Bin {
             op: BinOp::Shr,
@@ -2086,9 +1607,9 @@ fn masked_double(value: Expr, bits: u64) -> Expr {
             rhs,
             ..
         } => {
-            matches!(rhs.as_ref(), Expr::Const(amount) if *amount < 64 && u64::MAX << amount == bits)
+            matches!(rhs.as_ref(), Expr::Const(amount) if *amount < 64 && ones << amount & ones == bits)
         }
-        _ => bits == u64::MAX,
+        _ => bits == ones,
     };
     if fits {
         value
@@ -2097,78 +1618,7 @@ fn masked_double(value: Expr, bits: u64) -> Expr {
     }
 }
 
-/// `value` with only `bits` kept, leaving out a mask the value already
-/// fits.
-fn masked(value: Expr, bits: u64) -> Expr {
-    let fits = match &value {
-        Expr::Bin {
-            op: BinOp::Shr,
-            rhs,
-            ..
-        } => matches!(rhs.as_ref(), Expr::Const(amount) if *amount < 32 && WORD >> amount == bits),
-        Expr::Bin {
-            op: BinOp::Shl,
-            rhs,
-            ..
-        } => {
-            matches!(rhs.as_ref(), Expr::Const(amount) if *amount < 32 && (WORD << amount) & WORD == bits)
-        }
-        _ => bits == WORD,
-    };
-    if fits {
-        value
-    } else {
-        Expr::bin(BinOp::And, value, Expr::constant(bits))
-    }
-}
-
-/// The words of 32-bit code, most significant byte first.
-pub(super) fn decode(bytes: &[u8], addr: u64) -> (Vec<Decoded<Instruction>>, Option<String>) {
-    decode_words(
-        bytes,
-        addr,
-        Variant {
-            wide: false,
-            big: true,
-        },
-    )
-}
-
-/// The words of 64-bit code, least significant byte first.
-pub(super) fn decode64(bytes: &[u8], addr: u64) -> (Vec<Decoded<Instruction>>, Option<String>) {
-    decode_words(
-        bytes,
-        addr,
-        Variant {
-            wide: true,
-            big: false,
-        },
-    )
-}
-
-/// The words of 64-bit code, most significant byte first.
-pub(super) fn decode64_big(bytes: &[u8], addr: u64) -> (Vec<Decoded<Instruction>>, Option<String>) {
-    decode_words(
-        bytes,
-        addr,
-        Variant {
-            wide: true,
-            big: true,
-        },
-    )
-}
-
-/// The instruction word `bytes` hold, in the given byte order.
-#[must_use]
-pub fn word(bytes: [u8; 4], big: bool) -> u32 {
-    if big {
-        u32::from_be_bytes(bytes)
-    } else {
-        u32::from_le_bytes(bytes)
-    }
-}
-
-fn decode_words(
+pub(super) fn decode_words(
     bytes: &[u8],
     addr: u64,
     variant: Variant,
@@ -2180,19 +1630,18 @@ fn decode_words(
     let mut decoded = Vec::new();
     for (index, bytes) in bytes.as_chunks::<4>().0.iter().enumerate() {
         let pc = addr.wrapping_add(index as u64 * 4);
-        let Some(instruction) = decode::decode(word(*bytes, variant.big), variant.wide) else {
-            return (
-                decoded,
-                Some(format!("undecodable instruction at 0x{pc:x}")),
-            );
-        };
+        let word = super::word(*bytes, variant.big);
+        let instruction = decode::decode(word, variant.wide).unwrap_or(Instruction {
+            op: Op::Unknown,
+            word,
+        });
         decoded.push(Decoded {
             pc,
             next: pc.wrapping_add(4),
             instruction,
         });
     }
-    (decoded, None)
+    super::known(decoded, |instruction| instruction.op == Op::Unknown)
 }
 
 impl Machine for Lifter<'_> {
@@ -2230,45 +1679,31 @@ impl Machine for Lifter<'_> {
             self.condition_bits(instruction, fields);
             return false;
         }
-        // The return address is saved in the caller's frame for the
-        // unwinder; a return does not read it back from there.
-        if matches!(
-            instruction.op,
-            Op::Store {
-                bytes,
-                indexed: false,
-                ..
-            } if bytes == self.pointer_bytes()
-        ) && self.link == Some(instruction.rt())
-            && instruction.ra() == 1
-            && instruction.displacement() >= 0
-        {
+        if self.saves_link(instruction) {
             return false;
         }
         let from = self.out.stmts.len();
         self.kept = 0;
         let ends = self.instruction(instruction, pc);
+        let link = self.link.map(slot);
+        let mut link_lost = ends;
         for stmt in &self.out.stmts[from.min(self.out.stmts.len())..] {
-            for written in vlk_ir::ir::visit::statement_writes(stmt) {
+            vlk_ir::ir::visit::for_each_write(stmt, |written| {
                 if let Some(register) = written.checked_sub(F0).filter(|register| *register < 32) {
                     self.singles &= !(1 << register);
                 }
-            }
+                link_lost |= link == Some(written);
+            });
         }
         self.singles |= self.kept;
+        if link_lost {
+            self.link = None;
+        }
         if ends {
             self.singles = 0;
         }
         if instruction.op == Op::MoveFromCondition {
             self.copied = Some((pc, instruction.rt(), copied_fields(instruction)));
-        }
-        if let Some(link) = self.link
-            && (ends
-                || self.out.stmts[from.min(self.out.stmts.len())..]
-                    .iter()
-                    .any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, slot(link))))
-        {
-            self.link = None;
         }
         if instruction.op == Op::MoveFromSpecial && instruction.special() == decode::LR {
             self.link = Some(instruction.rt());
@@ -2278,10 +1713,6 @@ impl Machine for Lifter<'_> {
 
     fn enter_block(&mut self) {
         self.singles = 0;
-    }
-
-    fn take_extra_blocks(&mut self) -> Vec<(Block, super::carry::Exit)> {
-        std::mem::take(&mut self.extra)
     }
 
     fn rules(&self) -> Rules {

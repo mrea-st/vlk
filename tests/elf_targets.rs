@@ -17,27 +17,28 @@ struct Target {
     global_pointer: bool,
 }
 
-const fn target(directory: &'static str, stubs: bool, global_pointer: bool) -> Target {
+/// Code with a global pointer calls through its table and needs no stubs.
+const fn target(directory: &'static str, global_pointer: bool) -> Target {
     Target {
         directory,
-        stubs_are_functions: stubs,
+        stubs_are_functions: !global_pointer,
         global_pointer,
     }
 }
 
 const TARGETS: [Target; 12] = [
-    target("mips32", false, true),
-    target("mips32be", false, true),
-    target("mips64", false, true),
-    target("mips64be", false, true),
-    target("mips32r6", false, true),
-    target("mips32r6be", false, true),
-    target("mips64r6", false, true),
-    target("mips64r6be", false, true),
-    target("powerpc", true, false),
-    target("powerpc64", true, false),
-    target("riscv32", true, false),
-    target("riscv64", true, false),
+    target("mips32", true),
+    target("mips32be", true),
+    target("mips64", true),
+    target("mips64be", true),
+    target("mips32r6", true),
+    target("mips32r6be", true),
+    target("mips64r6", true),
+    target("mips64r6be", true),
+    target("powerpc", false),
+    target("powerpc64", false),
+    target("riscv32", false),
+    target("riscv64", false),
 ];
 
 #[test]
@@ -99,7 +100,7 @@ fn imports_are_named_and_unnamed_code_is_found() {
             .iter()
             .map(|function| {
                 binary
-                    .decompile(function.addr, None, None)
+                    .decompile(function.addr, None)
                     .unwrap_or_else(|error| panic!("{directory}: {error}"))
             })
             .collect();
@@ -154,7 +155,7 @@ fn object_files_are_relocated() {
         assert_eq!(binary.functions().len(), linked.functions().len());
         for function in binary.functions() {
             let code = binary
-                .decompile(function.addr, None, None)
+                .decompile(function.addr, None)
                 .unwrap_or_else(|error| panic!("{directory}: {error}"));
             assert!(
                 !code.contains("unsupported") && !code.contains("vlk_jump_target"),
@@ -169,11 +170,8 @@ fn object_files_are_relocated() {
 #[test]
 fn constant_search_reads_the_constants_of_code() {
     for Target { directory, .. } in TARGETS {
-        let binary = common::fixture(format!("{directory}/control.O2.elf"));
-        let search = |value| {
-            vlk::xrefs::constants::search(binary.image(), value, None)
-                .unwrap_or_else(|error| panic!("{directory}: {error}"))
-        };
+        let mut binary = common::fixture(format!("{directory}/control.O2.elf"));
+        let mut search = |value| common::uses_of_constant(&mut binary, value);
         let found = search(10000);
         assert!(!found.is_empty(), "{directory}");
         if directory.starts_with("riscv") {

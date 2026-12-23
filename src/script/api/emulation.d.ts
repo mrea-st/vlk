@@ -3,9 +3,9 @@ type EmulationWord = number | string;
 interface EmulationOptions {
   /** Thread-local mapping: 8 KiB for x86 Windows PE, otherwise 4 KiB. Chosen automatically. */
   tlsBase?: number | string;
-  /** Stack guard, truncated to pointer width; default "0x6a09e667bb67ae00". */
   /** Fixed Unix time in seconds; default zero. */
   time?: number | string;
+  /** Stack guard, truncated to pointer width; default "0x6a09e667bb67ae00". */
   canary?: number | string;
   /** Stdin consumed in order; absent means EOF. At most 16 MiB. */
   stdin?: {text: string} | {hex: string} | {file: string};

@@ -189,7 +189,7 @@ fn status_register_printed_c_matches_arm_linux() {
         for index in 0..FUNCTIONS.len() {
             let name = format!("case_{index}");
             let address = binary.find(&name).unwrap().addr;
-            let code = binary.decompile(address, None, None).unwrap();
+            let code = binary.decompile(address, None).unwrap();
             assert!(!code.contains("unsupported"), "{mode} {name}:\n{code}");
             printed.push_str(&code.replace(&format!(" {name}("), &format!(" printed_{name}(")));
         }

@@ -5,8 +5,9 @@ use vlk_types::types::{CType, Param};
 pub(crate) fn apply_width_types(
     ir: &mut FunctionIr,
     uniform_32: &rustc_hash::FxHashSet<u16>,
-    narrow_return: crate::passes::widths::NarrowReturn<'_>,
+    returned: Option<&super::returned_width::Returned>,
 ) {
+    use super::returned_width::Width;
     let outputs = live_call_outputs(ir);
     let entry = call_output_entry_demands(ir, &outputs);
     let demands = std::cell::OnceCell::new();
@@ -14,11 +15,15 @@ pub(crate) fn apply_width_types(
     let narrow = |ir: &FunctionIr, index: u16| -> bool {
         uniform_32.contains(&index) || narrow_only(ir, index, &outputs, entry.as_ref(), &demands)
     };
-    // The return type is re-decided from the optimized body, whose passes may
-    // have removed or exposed the 32-bit writes the earlier guess relied on.
-    let ret_is_wide = returns_wide(ir, narrow_return, &outputs, entry.as_ref(), &demands);
-    let narrow_return = !ret_is_wide && ir.ret_type == CType::U64;
-    let widen_return = ret_is_wide && ir.ret_type.is_32_bit_int();
+    let wide_return = returned.map(|returned| {
+        returned.width == Width::Wide
+            || returned
+                .entered
+                .iter()
+                .any(|register| !narrow(ir, *register))
+    });
+    let narrow_return = wide_return == Some(false) && ir.ret_type == CType::U64;
+    let widen_return = wide_return == Some(true) && ir.ret_type.is_32_bit_int();
     let decided: Vec<bool> = ir
         .params
         .iter()
@@ -60,10 +65,8 @@ pub(crate) fn apply_width_types(
             param.ty = CType::U64;
         }
     }
-    // Heuristic: if any parameter is compared as signed, a narrowed return is signed too.
-    let signed_ret = !ir.signed_params.is_empty();
     if narrow_return {
-        ir.ret_type = if signed_ret { CType::I32 } else { CType::U32 };
+        ir.ret_type = CType::U32;
     }
     if widen_return {
         ir.ret_type = if ir.ret_type == CType::I32 {
@@ -379,198 +382,14 @@ fn low_bits(bits: u32) -> u64 {
     }
 }
 
-/// The values assigned to `index`, each with the width it is kept to.
-fn definitions(ir: &FunctionIr, index: u16) -> impl Iterator<Item = (u8, &vlk_ir::ir::Expr)> {
-    ir.blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .filter_map(move |stmt| match &stmt.kind {
-            vlk_ir::ir::StmtKind::Assign { dest, value, .. } if dest.index == index => {
-                Some((dest.width, value))
-            }
-            _ => None,
-        })
-}
-
-/// Whether `expr`, computed at 64 bits, is a sum, difference, product or left shift
-/// that may pass bit 31 though its operands fit below it, or is made of such a value
-/// and may still pass it. A 32-bit operation is masked, and so never does.
-fn carries(expr: &vlk_ir::ir::Expr) -> bool {
-    use vlk_ir::ir::{BinOp, Expr};
-    let from_operands = match expr {
-        Expr::Select { then, els, .. } => return carries(then) || carries(els),
-        Expr::Bin { op, lhs, rhs } => match op {
-            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Shl => true,
-            BinOp::And | BinOp::Or | BinOp::Xor => carries(lhs) || carries(rhs),
-            _ => carries(lhs),
-        },
-        _ => false,
-    };
-    from_operands && crate::ssa::ranges::of(expr).possible() >> 32 != 0
-}
-
 /// Returns an address the output names, such as that of a string, at the
 /// width of a pointer: the lowest addresses fit 32 bits as numbers do.
 pub(crate) fn widen_returned_address(ir: &mut FunctionIr) {
-    let named = vlk_ir::ir::cfg::own_returns(&ir.blocks).any(|value| {
-        super::value_width::address(value, &ir.addresses)
-            || matches!(value, vlk_ir::ir::Expr::Reg { index, .. }
-                if definitions(ir, *index)
-                    .any(|(_, value)| super::value_width::address(value, &ir.addresses)))
-    });
-    if named && vlk_arch::arch::pointer_bytes(ir.isa) == 8 && ir.ret_type.is_32_bit_int() {
+    if vlk_arch::arch::pointer_bytes(ir.isa) == 8
+        && ir.ret_type.is_32_bit_int()
+        && super::returned_width::returns_address(ir)
+    {
         ir.ret_type = CType::U64;
-    }
-}
-
-fn returns_wide(
-    ir: &FunctionIr,
-    narrow_return: crate::passes::widths::NarrowReturn<'_>,
-    outputs: &LiveCallOutputs,
-    entry: Option<&rustc_hash::FxHashMap<u16, u64>>,
-    demands: &std::cell::OnceCell<Option<rustc_hash::FxHashMap<u16, u64>>>,
-) -> bool {
-    use vlk_ir::ir::{BinOp, Call, Expr, Stmt, StmtKind};
-    // A result passed on from a call is as wide as the callee's.
-    let passed_on = ir.blocks.iter().any(|block| {
-        vlk_ir::ir::cfg::returns_call(&block.stmts)
-            && matches!(block.stmts.as_slice(),
-                [.., Stmt { kind: StmtKind::Call(Call { target, .. }), .. }, Stmt { kind: StmtKind::Ret { value: Expr::Reg { width, .. }, .. }, .. }]
-                    if *width > 32 && !target.is_some_and(narrow_return))
-    });
-    // Any return is enough: one returning a constant that fits says nothing
-    // of another returning a pointer.
-    passed_on || vlk_ir::ir::cfg::own_returns(&ir.blocks).any(|value| {
-        // Look through a wide register read to what it is assigned: a 32-bit
-        // division is not wide just because it lands in a 64-bit register.
-        // Which assignment reaches the return is not followed, so any counts.
-        let returned = match value {
-            Expr::Reg { index, width } if *width > 32 => Some(*index),
-            _ => None,
-        };
-        let mut values: Vec<(u8, &Expr)> = returned
-            .map(|index| definitions(ir, index).collect())
-            .unwrap_or_default();
-        let mut wide: Vec<u16> = Vec::new();
-        // What a call leaves in the register is returned as well, at the
-        // width the register is read at, unless the callee returns 32 bits.
-        let from_call = returned.is_some_and(|index| {
-            ir.blocks
-                .iter()
-                .flat_map(|block| &block.stmts)
-                .filter(|stmt| {
-                    !matches!(&stmt.kind, vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call { target: Some(target), .. })
-                        if narrow_return(*target))
-                })
-                .flat_map(vlk_ir::ir::Stmt::call_outputs)
-                .any(|output| output.dest.index == index)
-        });
-        if values.is_empty() || from_call {
-            values.push((64, value));
-        }
-        // A constant with bit 31 its highest was written as a negative 32-bit value.
-        let negative_word = values
-            .iter()
-            .any(|(_, value)| matches!(value, Expr::Const(number) if number >> 31 == 1));
-        for (width, value) in values {
-            // A counter stepping by a constant does not carry by that alone:
-            // it is as wide as what it counts from and to.
-            let steps = matches!(
-                value,
-                Expr::Bin { op: BinOp::Add | BinOp::Sub, lhs, rhs }
-                    if matches!(lhs.as_ref(), Expr::Reg { index, .. } if Some(*index) == returned)
-                        && matches!(rhs.as_ref(), Expr::Const(_))
-            );
-            if !steps && width > 32 && carries(value) {
-                wide.push(WIDE_VALUE);
-            }
-            collect_wide_registers(value, false, ir.isa, &mut wide);
-        }
-        wide.contains(&WIDE_VALUE)
-            || (!negative_word
-                && wide
-                    .iter()
-                    .any(|index| !narrow_only(ir, *index, outputs, entry, demands)))
-    })
-}
-
-/// A value that is wide on its own, without naming a register (an 8-byte
-/// load, or a sign extension to 64 bits).
-const WIDE_VALUE: u16 = u16::MAX;
-
-fn collect_wide_registers(
-    expr: &vlk_ir::ir::Expr,
-    narrow: bool,
-    isa: vlk_base::target::Isa,
-    wide: &mut Vec<u16>,
-) {
-    use vlk_ir::ir::Expr;
-    match expr {
-        Expr::Reg { index, width } => {
-            if !narrow && *width > 32 {
-                wide.push(*index);
-            }
-        }
-        Expr::Const(value) => {
-            if !narrow && *value > u64::from(u32::MAX) {
-                wide.push(WIDE_VALUE);
-            }
-        }
-        Expr::Bin { op, lhs, rhs } => {
-            if matches!(op, vlk_ir::ir::BinOp::And)
-                && matches!(rhs.as_ref(), Expr::Const(mask) if *mask <= 0xffff_ffff)
-            {
-                collect_wide_registers(lhs, true, isa, wide);
-                return;
-            }
-            // A division or remainder is as wide as its dividend.
-            if matches!(
-                op,
-                vlk_ir::ir::BinOp::DivS
-                    | vlk_ir::ir::BinOp::DivU
-                    | vlk_ir::ir::BinOp::ModS
-                    | vlk_ir::ir::BinOp::ModU
-            ) {
-                let dividend_narrow = matches!(
-                    lhs.as_ref(),
-                    Expr::SignExtend { width, .. } if *width <= 4
-                ) || matches!(
-                    lhs.as_ref(),
-                    Expr::Bin { op: vlk_ir::ir::BinOp::And, rhs, .. }
-                        if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff))
-                );
-                collect_wide_registers(lhs, narrow || dividend_narrow, isa, wide);
-                return;
-            }
-            collect_wide_registers(lhs, narrow, isa, wide);
-            collect_wide_registers(rhs, narrow, isa, wide);
-        }
-        // The address width says nothing about the loaded value's width.
-        Expr::Load { width, .. } => {
-            if *width > 4 {
-                wide.push(WIDE_VALUE);
-            }
-        }
-        // The extension fills all 64 bits unless a mask narrows it again.
-        Expr::SignExtend { value, width } => {
-            // PowerPC's 64-bit ABIs return an `int` that way.
-            let word = arch::extends_words(isa) || isa == vlk_base::target::Isa::PowerPc64;
-            if !narrow && !(word && *width <= 4) {
-                wide.push(WIDE_VALUE);
-            }
-            collect_wide_registers(value, true, isa, wide);
-        }
-        // What is compared says nothing about the width of what is chosen.
-        Expr::Select { then, els, .. } => {
-            collect_wide_registers(then, narrow, isa, wide);
-            collect_wide_registers(els, narrow, isa, wide);
-        }
-        // An operation's result is as wide as it says, whatever it reads.
-        Expr::Apply { .. } => {
-            if !narrow && vlk_ir::ir::semantics::width(expr) > 32 {
-                wide.push(WIDE_VALUE);
-            }
-        }
     }
 }
 
@@ -1675,7 +1494,7 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
         let mut types: Vec<CType> = prototype.integer_params().cloned().collect();
         let fixed = types.len();
         if let Some(Expr::Const(address)) = prototype.format.and_then(|format| args.get(format))
-            && let Some(format) = crate::ssa::c_string(image, *address)
+            && let Some(format) = crate::lift::format_string(image, *address)
         {
             types.extend(conversion_types(
                 &format,

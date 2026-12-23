@@ -7,22 +7,21 @@ repository.workspace = true
 description = "C rendering of the vlk decompiler"
 
 [dependencies]
-memchr = "2.8.3"
-object = { version = "0.40.0", features = ["all"] }
-rustc-hash = "2"
-serde = { version = "1.0.229", features = ["derive"] }
-vlk-analysis = { version = "0.3.0", path = "../analysis" }
-vlk-arch = { version = "0.3.0", path = "../arch" }
-vlk-base = { version = "0.3.0", path = "../base" }
-vlk-ir = { version = "0.3.0", path = "../ir" }
-vlk-loader = { version = "0.3.0", path = "../loader" }
-vlk-program = { version = "0.3.0", path = "../program" }
-vlk-prototypes = { version = "0.3.0", path = "../prototypes" }
-vlk-types = { version = "0.3.0", path = "../types" }
+memchr.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+vlk-analysis.workspace = true
+vlk-arch.workspace = true
+vlk-base.workspace = true
+vlk-ir.workspace = true
+vlk-loader.workspace = true
+vlk-program.workspace = true
+vlk-prototypes.workspace = true
+vlk-types.workspace = true
 
 [dev-dependencies]
+object.workspace = true
 vlk-loader = { path = "../loader", features = ["testing"] }
-serde_json = { version = "1.0.154", features = ["raw_value"] }
 vlk-eval = { path = "../eval" }
 vlk-smt = { path = "../smt" }
 

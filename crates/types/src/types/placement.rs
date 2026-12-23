@@ -4,7 +4,7 @@
 
 use vlk_base::target::{FloatAbi, Format};
 
-use super::abi::{LayoutKind, TypeLayout, alternatives, merge_ranges};
+use super::abi::{LayoutKind, TypeLayout, alternatives, canonical, merge_ranges};
 use super::{
     AbiIssue, AbiLocation, AbiPiece, Convention, Passing, Precision, RegisterClass, SignatureAbi,
     ValueAbi,
@@ -355,7 +355,8 @@ impl Abi {
     }
 
     /// The place `find` gives a value of every layout that `layout` may
-    /// stand for; an error where they differ.
+    /// stand for, with the alignment its members give it; an error where the
+    /// places differ.
     fn settled(
         self,
         layout: &TypeLayout,
@@ -380,22 +381,16 @@ impl Abi {
             *cursor = after;
             return Ok(value);
         }
-        let mut settled: Option<(ValueAbi, Cursor)> = None;
+        let (value, after) = place(&canonical(layout)?, cursor.clone())?;
         for layout in alternatives(layout)? {
-            let found = place(&layout, cursor.clone())?;
-            match &settled {
-                Some((value, after))
-                    if value.passing != found.0.passing
-                        || value.defined_bits != found.0.defined_bits
-                        || *after != found.1 =>
-                {
-                    return Err(AbiIssue::UnknownLayout);
-                }
-                Some(_) => {}
-                None => settled = Some(found),
+            let (other, end) = place(&layout, cursor.clone())?;
+            if value.passing != other.passing
+                || value.defined_bits != other.defined_bits
+                || after != end
+            {
+                return Err(AbiIssue::UnknownLayout);
             }
         }
-        let (value, after) = settled.ok_or(AbiIssue::UnknownLayout)?;
         *cursor = after;
         Ok(value)
     }

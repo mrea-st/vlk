@@ -54,10 +54,10 @@ pub(super) fn definitions(
     others: impl Iterator<Item = usize>,
 ) -> String {
     let mut counts: std::collections::BTreeSet<usize> = ir
-        .callee_results
+        .callees
         .iter()
         .filter(|(address, _)| called(**address))
-        .map(|(_, count)| *count)
+        .filter_map(|(_, callee)| callee.results)
         .chain(others)
         .collect();
     if own > 0 {

@@ -87,6 +87,15 @@ pub enum FloatOp {
     Abs,
     Move,
     Negate,
+    Reciprocal,
+    ReciprocalSquareRoot,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hint {
+    Prefetch,
+    PrefetchIndexed,
+    SynchronizeInstructions,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,9 +146,10 @@ pub enum Op {
     DoubleShift(Alu),
     /// `rt = imm << 16`
     Lui,
-    /// The 64-bit product of `rs` and `rt` to HI and LO.
+    /// The product of `rs` and `rt`, twice as wide, to HI and LO.
     Multiply {
         signed: bool,
+        double: bool,
     },
     /// The product added to, or taken from, HI and LO.
     MultiplyAdd {
@@ -149,14 +159,7 @@ pub enum Op {
     /// The quotient of `rs` by `rt` to LO and the remainder to HI.
     Divide {
         signed: bool,
-    },
-    /// The 128-bit product of `rs` and `rt`, the quotient and the
-    /// remainder, as for words.
-    DoubleMultiply {
-        signed: bool,
-    },
-    DoubleDivide {
-        signed: bool,
+        double: bool,
     },
     /// `rd = rs * rt`, the low 32 bits.
     MultiplyLow,
@@ -167,28 +170,27 @@ pub enum Op {
     /// `rd = rs` when `rt` is zero, or when it is not.
     MoveIfZero,
     MoveIfNotZero,
-    CountLeadingZeros,
-    CountLeadingOnes,
-    DoubleCountLeadingZeros,
-    DoubleCountLeadingOnes,
-    /// `rt` = the `size` bits of `rs` from bit `imm`; `size` is in `rd`.
-    Extract,
-    /// The low `size` bits of `rs` into `rt` at bit `imm`.
-    Insert,
-    /// The same on doublewords, with the size given.
-    DoubleExtract {
-        size: u8,
+    CountLeading {
+        ones: bool,
+        double: bool,
     },
-    DoubleInsert {
+    /// `rt` = the `size` bits of `rs` from bit `imm`.
+    Extract {
         size: u8,
+        double: bool,
+    },
+    /// The low `size` bits of `rs` into `rt` at bit `imm`.
+    Insert {
+        size: u8,
+        double: bool,
     },
     SignExtendByte,
     SignExtendHalf,
     /// The two bytes of each half of `rt` swapped, to `rd`.
-    SwapBytesInHalves,
-    /// The same for the four halves of a doubleword, and the halves
-    /// themselves put in the opposite order.
-    DoubleSwapBytesInHalves,
+    SwapBytesInHalves {
+        double: bool,
+    },
+    /// The halves of the doubleword `rt` in the opposite order, to `rd`.
     SwapHalves,
     Load {
         bytes: u8,
@@ -327,10 +329,6 @@ pub enum Op {
     CompactBranch {
         compare: Compare,
         link: bool,
-        /// For a branch with a link: the first of the two steps it is
-        /// lifted as, which leaves for the next instruction when the
-        /// branch is not taken; the second is the call.
-        guard: bool,
     },
     /// `bc` and `balc`: always by `imm` from the next instruction.
     CompactJump {
@@ -420,9 +418,10 @@ pub enum Op {
     FloatClass {
         double: bool,
     },
-    /// An instruction this does not model: another coprocessor, cache
-    /// control.
-    Other,
+    /// An instruction for the caches alone.
+    Hint(Hint),
+    /// A word that does not decode, such as another coprocessor's.
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -440,6 +439,19 @@ pub struct Instruction {
 }
 
 impl Instruction {
+    /// A word that does not decode.
+    pub(crate) fn unknown(word: u32, wide: bool) -> Self {
+        Self {
+            op: Op::Unknown,
+            rs: 0,
+            rt: 0,
+            rd: 0,
+            imm: 0,
+            word,
+            wide,
+        }
+    }
+
     /// Whether the instruction after this one runs before control leaves.
     pub(crate) fn has_delay_slot(&self) -> bool {
         matches!(
@@ -450,6 +462,19 @@ impl Instruction {
                 | Op::FloatBranch { .. }
                 | Op::FloatBitBranch { .. }
         )
+    }
+
+    /// Whether this is a trap that compares a register with itself and so
+    /// always happens.
+    pub(crate) fn always_traps(&self) -> bool {
+        self.rs == self.rt
+            && matches!(
+                self.op,
+                Op::Trap {
+                    test: Trap::Equal | Trap::GreaterEqual | Trap::GreaterEqualUnsigned,
+                    immediate: false,
+                }
+            )
     }
 }
 
@@ -474,14 +499,7 @@ impl Variant {
 
 /// Decodes one word of code read as `variant` says.
 pub fn decode(bytes: &[u8], variant: Variant) -> Option<Instruction> {
-    let Some(&word) = bytes.first_chunk::<4>() else {
-        return None;
-    };
-    let word = if variant.big {
-        u32::from_be_bytes(word)
-    } else {
-        u32::from_le_bytes(word)
-    };
+    let word = crate::lift::word(*bytes.first_chunk()?, variant.big);
     if variant.r6 {
         release6::decode_word(word, variant.wide)
     } else {
@@ -489,23 +507,61 @@ pub fn decode(bytes: &[u8], variant: Variant) -> Option<Instruction> {
     }
 }
 
+/// The fields of a word that most formats have.
+#[derive(Clone, Copy)]
+struct Fields {
+    word: u32,
+    wide: bool,
+    rs: u8,
+    rt: u8,
+    rd: u8,
+    amount: u32,
+    function: u32,
+    /// The low half, sign-extended.
+    signed: i64,
+}
+
+impl Fields {
+    fn of(word: u32, wide: bool) -> Self {
+        let register = |low: u32| (word >> low & 31) as u8;
+        Self {
+            word,
+            wide,
+            rs: register(21),
+            rt: register(16),
+            rd: register(11),
+            amount: word >> 6 & 31,
+            function: word & 63,
+            signed: i64::from(word as u16 as i16),
+        }
+    }
+
+    fn make(&self, op: Op, imm: i64) -> Instruction {
+        Instruction {
+            op,
+            rs: self.rs,
+            rt: self.rt,
+            rd: self.rd,
+            imm,
+            word: self.word,
+            wide: self.wide,
+        }
+    }
+}
+
 pub(crate) fn decode_word(word: u32, wide: bool) -> Option<Instruction> {
-    let rs = (word >> 21 & 31) as u8;
-    let rt = (word >> 16 & 31) as u8;
-    let rd = (word >> 11 & 31) as u8;
-    let amount = word >> 6 & 31;
-    let function = word & 63;
-    let signed = i64::from(word as u16 as i16);
-    let unsigned = i64::from(word as u16);
-    let make = |op: Op, imm: i64| Instruction {
-        op,
+    let fields = Fields::of(word, wide);
+    let Fields {
         rs,
         rt,
         rd,
-        imm,
-        word,
-        wide,
-    };
+        amount,
+        function,
+        signed,
+        ..
+    } = fields;
+    let make = |op, imm| fields.make(op, imm);
+    let unsigned = i64::from(word as u16);
     let branch =
         |test, likely, link| make(Op::Branch { test, likely, link }, signed.wrapping_mul(4));
     let load = |bytes, signed_load| {
@@ -551,10 +607,6 @@ pub(crate) fn decode_word(word: u32, wide: bool) -> Option<Instruction> {
             17 if rt == 0 && rd == 0 && amount == 0 => make(Op::MoveToHi, 0),
             18 if rs == 0 && rt == 0 && amount == 0 => make(Op::MoveFromLo, 0),
             19 if rt == 0 && rd == 0 && amount == 0 => make(Op::MoveToLo, 0),
-            24 if rd == 0 && amount == 0 => make(Op::Multiply { signed: true }, 0),
-            25 if rd == 0 && amount == 0 => make(Op::Multiply { signed: false }, 0),
-            26 if rd == 0 && amount == 0 => make(Op::Divide { signed: true }, 0),
-            27 if rd == 0 && amount == 0 => make(Op::Divide { signed: false }, 0),
             32 | 33 if amount == 0 => make(Op::Register(Alu::Add), i64::from(function & 1)),
             34 | 35 if amount == 0 => make(Op::Register(Alu::Sub), i64::from(function & 1)),
             36 if amount == 0 => make(Op::Register(Alu::And), 0),
@@ -567,10 +619,20 @@ pub(crate) fn decode_word(word: u32, wide: bool) -> Option<Instruction> {
             22 if wide && amount == 0 => make(Op::DoubleRegister(Alu::ShiftRight), 0),
             22 if wide && amount == 1 => make(Op::DoubleRegister(Alu::Rotate), 0),
             23 if wide && amount == 0 => make(Op::DoubleRegister(Alu::ShiftRightArithmetic), 0),
-            28 if wide && rd == 0 && amount == 0 => make(Op::DoubleMultiply { signed: true }, 0),
-            29 if wide && rd == 0 && amount == 0 => make(Op::DoubleMultiply { signed: false }, 0),
-            30 if wide && rd == 0 && amount == 0 => make(Op::DoubleDivide { signed: true }, 0),
-            31 if wide && rd == 0 && amount == 0 => make(Op::DoubleDivide { signed: false }, 0),
+            24 | 25 | 28 | 29 if rd == 0 && amount == 0 && (wide || function < 28) => make(
+                Op::Multiply {
+                    signed: function & 1 == 0,
+                    double: function >= 28,
+                },
+                0,
+            ),
+            26 | 27 | 30 | 31 if rd == 0 && amount == 0 && (wide || function < 28) => make(
+                Op::Divide {
+                    signed: function & 1 == 0,
+                    double: function >= 28,
+                },
+                0,
+            ),
             44 | 45 if wide && amount == 0 => {
                 make(Op::DoubleRegister(Alu::Add), i64::from(function & 1))
             }
@@ -622,7 +684,7 @@ pub(crate) fn decode_word(word: u32, wide: bool) -> Option<Instruction> {
             17 => branch(Branch::GreaterEqualZero, false, true),
             18 => branch(Branch::LessZero, true, true),
             19 => branch(Branch::GreaterEqualZero, true, true),
-            31 => make(Op::Other, 0),
+            31 => make(Op::Hint(Hint::SynchronizeInstructions), signed),
             8..=12 | 14 => {
                 let test = match rt {
                     8 => Trap::GreaterEqual,
@@ -695,17 +757,32 @@ pub(crate) fn decode_word(word: u32, wide: bool) -> Option<Instruction> {
                 0,
             ),
             // The destination is written in both fields.
-            32 if amount == 0 && rt == rd => make(Op::CountLeadingZeros, 0),
-            33 if amount == 0 && rt == rd => make(Op::CountLeadingOnes, 0),
-            36 if wide && amount == 0 && rt == rd => make(Op::DoubleCountLeadingZeros, 0),
-            37 if wide && amount == 0 && rt == rd => make(Op::DoubleCountLeadingOnes, 0),
+            32 | 33 | 36 | 37 if amount == 0 && rt == rd && (wide || function < 36) => make(
+                Op::CountLeading {
+                    ones: function & 1 == 1,
+                    double: function >= 36,
+                },
+                0,
+            ),
             _ => return None,
         },
         31 => match function {
             // The size less one is in `rd`; for an insertion `rd` holds the
             // highest bit, so the size is that less the position, plus one.
-            0 => make(Op::Extract, i64::from(amount)),
-            4 if u32::from(rd) >= amount => make(Op::Insert, i64::from(amount)),
+            0 => make(
+                Op::Extract {
+                    size: rd + 1,
+                    double: false,
+                },
+                i64::from(amount),
+            ),
+            4 if u32::from(rd) >= amount => make(
+                Op::Insert {
+                    size: rd + 1 - amount as u8,
+                    double: false,
+                },
+                i64::from(amount),
+            ),
             // dext, dextm and dextu: the size less one in `rd`, 32 more
             // for dextm, and the position 32 more for dextu.
             1..=3 if wide => {
@@ -714,7 +791,13 @@ pub(crate) fn decode_word(word: u32, wide: bool) -> Option<Instruction> {
                 if position + size > 64 {
                     return None;
                 }
-                make(Op::DoubleExtract { size: size as u8 }, i64::from(position))
+                make(
+                    Op::Extract {
+                        size: size as u8,
+                        double: true,
+                    },
+                    i64::from(position),
+                )
             }
             // dins, dinsm and dinsu: the highest bit in `rd`, 32 more for
             // dinsm and dinsu, and the position 32 more for dinsu.
@@ -725,19 +808,23 @@ pub(crate) fn decode_word(word: u32, wide: bool) -> Option<Instruction> {
                     return None;
                 }
                 make(
-                    Op::DoubleInsert {
+                    Op::Insert {
                         size: (highest + 1 - position) as u8,
+                        double: true,
                     },
                     i64::from(position),
                 )
             }
-            36 if wide && rs == 0 && amount == 2 => make(Op::DoubleSwapBytesInHalves, 0),
             36 if wide && rs == 0 && amount == 5 => make(Op::SwapHalves, 0),
-            32 if rs == 0 && amount == 2 => make(Op::SwapBytesInHalves, 0),
+            32 | 36 if rs == 0 && amount == 2 && (wide || function == 32) => make(
+                Op::SwapBytesInHalves {
+                    double: function == 36,
+                },
+                0,
+            ),
             32 if rs == 0 && amount == 16 => make(Op::SignExtendByte, 0),
             32 if rs == 0 && amount == 24 => make(Op::SignExtendHalf, 0),
-            // Register 29 holds the thread pointer.
-            59 if rs == 0 && amount == 0 && rd == 29 => make(Op::ReadHardware, 0),
+            59 if rs == 0 && amount == 0 => make(Op::ReadHardware, 0),
             _ => return None,
         },
         32 => load(1, true),
@@ -754,6 +841,7 @@ pub(crate) fn decode_word(word: u32, wide: bool) -> Option<Instruction> {
         43 => make(Op::Store { bytes: 4 }, signed),
         46 => make(Op::StoreRight { double: false }, signed),
         48 => make(Op::LoadLinked { double: false }, signed),
+        51 => make(Op::Hint(Hint::Prefetch), signed),
         56 => make(Op::StoreConditional { double: false }, signed),
         26 if wide => make(Op::LoadLeft { double: true }, signed),
         27 if wide => make(Op::LoadRight { double: true }, signed),
@@ -764,14 +852,7 @@ pub(crate) fn decode_word(word: u32, wide: bool) -> Option<Instruction> {
         55 if wide => load(8, false),
         60 if wide => make(Op::StoreConditional { double: true }, signed),
         63 if wide => make(Op::Store { bytes: 8 }, signed),
-        17 => {
-            let variant = Variant {
-                big: false,
-                wide,
-                r6: false,
-            };
-            return float(word, &make, signed, variant);
-        }
+        17 => return float(&fields),
         19 => {
             let double = function & 1 == 1;
             let op = match function {
@@ -782,7 +863,8 @@ pub(crate) fn decode_word(word: u32, wide: bool) -> Option<Instruction> {
                     negate: function & 16 != 0,
                     double,
                 },
-                _ => Op::Other,
+                15 => Op::Hint(Hint::PrefetchIndexed),
+                _ => return None,
             };
             make(op, i64::from(amount))
         }
@@ -790,26 +872,22 @@ pub(crate) fn decode_word(word: u32, wide: bool) -> Option<Instruction> {
         53 => make(Op::FloatLoad { double: true }, signed),
         57 => make(Op::FloatStore { double: false }, signed),
         61 => make(Op::FloatStore { double: true }, signed),
-        // The other coprocessors, their loads and stores, cache and
-        // prefetch hints.
-        16 | 18 | 47 | 50 | 51 | 54 | 55 | 58 | 59 | 62 | 63 => make(Op::Other, 0),
         _ => return None,
     })
 }
 
-/// The doubleword format decodes on MIPS64 and in release 6.
-fn float(
-    word: u32,
-    make: &impl Fn(Op, i64) -> Instruction,
-    signed: i64,
-    variant: Variant,
-) -> Option<Instruction> {
-    let Variant { wide, r6, .. } = variant;
-    let longs = wide || r6;
-    let format = word >> 21 & 31;
-    let ft = (word >> 16 & 31) as u8;
-    let fd = i64::from(word >> 6 & 31);
-    let function = word & 63;
+fn float(fields: &Fields) -> Option<Instruction> {
+    let &Fields {
+        word,
+        wide,
+        rs: format,
+        rt: ft,
+        function,
+        signed,
+        ..
+    } = fields;
+    let fd = i64::from(fields.amount);
+    let make = |op, imm| fields.make(op, imm);
     let low = word & 0x7ff;
     let double = format == 17;
     Some(match format {
@@ -848,16 +926,18 @@ fn float(
                 5 if ft == 0 => arithmetic(FloatOp::Abs),
                 6 if ft == 0 => arithmetic(FloatOp::Move),
                 7 if ft == 0 => arithmetic(FloatOp::Negate),
+                21 if ft == 0 => arithmetic(FloatOp::Reciprocal),
+                22 if ft == 0 => arithmetic(FloatOp::ReciprocalSquareRoot),
                 12 if ft == 0 => to_word(Rounding::Nearest),
                 13 if ft == 0 => to_word(Rounding::Zero),
                 14 if ft == 0 => to_word(Rounding::Up),
                 15 if ft == 0 => to_word(Rounding::Down),
                 36 if ft == 0 => to_word(Rounding::Current),
-                8 if longs && ft == 0 => to_long(Rounding::Nearest),
-                9 if longs && ft == 0 => to_long(Rounding::Zero),
-                10 if longs && ft == 0 => to_long(Rounding::Up),
-                11 if longs && ft == 0 => to_long(Rounding::Down),
-                37 if longs && ft == 0 => to_long(Rounding::Current),
+                8 if ft == 0 => to_long(Rounding::Nearest),
+                9 if ft == 0 => to_long(Rounding::Zero),
+                10 if ft == 0 => to_long(Rounding::Up),
+                11 if ft == 0 => to_long(Rounding::Down),
+                37 if ft == 0 => to_long(Rounding::Current),
                 17 if ft & 2 == 0 => make(
                     Op::FloatSelect {
                         test: FloatTest::Flag {
@@ -915,7 +995,7 @@ fn float(
             },
             fd,
         ),
-        21 if longs && ft == 0 && matches!(function, 32 | 33) => make(
+        21 if ft == 0 && matches!(function, 32 | 33) => make(
             Op::FloatConvert {
                 from: FloatFormat::Long,
                 double: function == 33,

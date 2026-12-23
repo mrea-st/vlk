@@ -1,6 +1,7 @@
+use super::ArgumentReach;
 use super::layout;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{ArgumentReach, BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 
 const SP: u16 = 31;
 

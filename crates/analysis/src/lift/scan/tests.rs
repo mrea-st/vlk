@@ -15,10 +15,6 @@ fn refine_sizes(image: &mut Image) {
     discover::refine_sizes(image, decoder(image.isa));
 }
 
-fn startup_main(image: &mut Image) {
-    discover::startup_main(image, scan(image.isa).expect("scan"));
-}
-
 fn drop_scanned_starts(image: &mut Image, starts: &rustc_hash::FxHashSet<u64>) -> bool {
     image.drop_scanned_starts(starts, scan(image.isa))
 }
@@ -101,8 +97,9 @@ fn size_estimation_preserves_shared_entries_after_scanned_starts_are_removed() {
     let mut image = Image::from_code(Isa::X86_64, 0, code);
     vlk_loader::loader::upsert(&mut image.functions, 0, None, Some(32), NameSource::Symtab);
     image.functions.get_mut(&0).unwrap().size_estimated = true;
-    discover::add_entry(&mut image, 8);
-    discover::add_entry(&mut image, 16);
+    let extents = discover::Extents::new(image.functions.values());
+    discover::add_entry(&mut image, &extents, 8);
+    discover::add_entry(&mut image, &extents, 16);
     vlk_loader::loader::upsert(&mut image.functions, 24, None, None, NameSource::Prologue);
     assert!(drop_scanned_starts(
         &mut image,
@@ -220,49 +217,7 @@ fn freestanding_entry_does_not_prove_main() {
     let mut image = Image::from_code(Isa::X86_64, 0, code);
     image.format = Format::Elf;
     image.entry = Some(0);
-    startup_main(&mut image);
-    assert_ne!(
-        image
-            .functions
-            .get(&64)
-            .and_then(|function| function.name.as_deref()),
-        Some("main")
-    );
-}
-
-#[test]
-fn startup_arguments_require_a_known_value_and_runtime_call() {
-    for load in [
-        vec![0x48, 0xc7, 0xc7, 0x40, 0, 0, 0], // mov rdi, 64
-        vec![0xbf, 0x40, 0, 0, 0],             // mov edi, 64
-        vec![0x48, 0x8d, 0x3d, 0x39, 0, 0, 0], // lea rdi, [rip+57]
-    ] {
-        for (intervening, expected) in [
-            (vec![], true),
-            (vec![0x48, 0x89, 0xf7], false), // mov rdi, rsi
-            (vec![0x40, 0xb7, 1], false),    // mov dil, 1
-            (vec![0x66, 0xbf, 1, 0], false), // mov di, 1
-            (vec![0x74, 0], false),          // conditional control flow
-            (vec![0xe8, 0, 0, 0, 0], false), // another call
-        ] {
-            for name in ["__libc_start_main", "unknown"] {
-                let mut code = load.clone();
-                code.extend_from_slice(&intervening);
-                let slot = code.len() as u64 + 6;
-                code.extend_from_slice(&[0xff, 0x15, 0, 0, 0, 0]);
-                code.resize(65, 0xc3);
-                let mut image = Image::from_code(Isa::X86_64, 0, code);
-                image.format = Format::Elf;
-                image.entry = Some(0);
-                image.imports.insert(slot, name.to_owned());
-                startup_main(&mut image);
-                assert_eq!(
-                    image.functions.contains_key(&64),
-                    expected && name == "__libc_start_main"
-                );
-            }
-        }
-    }
+    assert_eq!(scan(image.isa).expect("scan").startup_main(&image), None);
 }
 
 #[test]

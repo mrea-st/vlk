@@ -1,45 +1,69 @@
+//! A decompiler that turns machine code back into C that compiles.
+//!
+//! [`service::Binary`] opens a file and answers questions about it; [`service::Session`]
+//! keeps several open. [`operations`] is the same as requests with JSON results, which the
+//! command line, scripts and the MCP server share. The other modules, hidden from this
+//! documentation, are the parts these are made of: they change in any release.
+
 #![cfg_attr(not(test), deny(clippy::missing_assert_message))]
 #[cfg(test)]
 extern crate self as vlk;
 
-pub use vlk_analysis::analysis;
-pub use vlk_base::addr;
-pub mod api_hashes;
-pub use vlk_arch::arch;
-pub mod card;
-pub mod compare;
-pub(crate) use vlk_base::deadline;
-pub mod disasm;
 pub use vlk_base::error;
-pub use vlk_eval::emulation;
-pub use vlk_eval::eval;
-pub mod iocs;
-pub use vlk_analysis::lift;
-pub use vlk_ir::ir;
-pub use vlk_loader::loader;
-pub use vlk_loader::memory;
-
-pub mod mcp;
-pub use vlk_analysis::passes;
-pub(crate) use vlk_base::parallel;
-pub use vlk_program::program;
-pub mod project;
-pub use vlk_prototypes::prototypes;
-pub use vlk_render::render;
-pub mod script;
-pub mod serve;
+pub mod operations;
 pub mod service;
-pub use vlk_sigs::sigs;
+
+#[doc(hidden)]
+pub mod api_hashes;
+#[doc(hidden)]
+pub mod card;
+#[doc(hidden)]
+pub mod compare;
+#[doc(hidden)]
+pub mod disasm;
+#[doc(hidden)]
+pub mod iocs;
+#[doc(hidden)]
+pub mod mcp;
+#[doc(hidden)]
+pub mod project;
+#[doc(hidden)]
+pub mod script;
+#[doc(hidden)]
+pub mod serve;
 mod shape;
+#[doc(hidden)]
 pub mod similar;
-pub use vlk_analysis::ssa;
+#[doc(hidden)]
 pub mod string_decoding;
-pub use vlk_base::target;
-pub(crate) use vlk_base::timing;
-pub use vlk_eval::symbolic;
-pub use vlk_eval::unpack;
-pub(crate) use vlk_loader::tables;
-#[cfg(feature = "validate")]
-pub use vlk_smt::smt::validate;
-pub use vlk_types::types;
+#[doc(hidden)]
 pub mod xrefs;
+
+#[doc(hidden)]
+pub use vlk_analysis::{analysis, lift, passes, ssa};
+#[doc(hidden)]
+pub use vlk_arch::arch;
+#[doc(hidden)]
+pub use vlk_base::{addr, target};
+#[doc(hidden)]
+pub use vlk_eval::{emulation, eval, symbolic, unpack};
+#[doc(hidden)]
+pub use vlk_ir::ir;
+#[doc(hidden)]
+pub use vlk_loader::{loader, memory};
+#[doc(hidden)]
+pub use vlk_program::program;
+#[doc(hidden)]
+pub use vlk_prototypes::prototypes;
+#[doc(hidden)]
+pub use vlk_render::render;
+#[doc(hidden)]
+pub use vlk_sigs::sigs;
+#[doc(hidden)]
+pub use vlk_types::types;
+#[cfg(feature = "validate")]
+#[doc(hidden)]
+pub use vlk_validate as validate;
+
+pub(crate) use vlk_base::{deadline, parallel, timing};
+pub(crate) use vlk_loader::tables;

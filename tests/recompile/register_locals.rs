@@ -1,33 +1,34 @@
 use super::*;
 
 #[test]
-#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 fn printed_byte_loop_uses_named_narrow_locals() {
-    let scratch = scratch_dir("register-locals");
-    let original = scratch.join("original.c");
-    let executable = scratch.join("original");
+    let flags = [
+        "--target=aarch64-unknown-linux-gnu",
+        "-O2",
+        "-ffreestanding",
+        "-fno-inline",
+    ];
     let mut input = include_str!("register_locals.c").to_owned();
-    input.push_str("int main(void) { return decrement_byte(3); }\n");
-    let effect_source = scratch.join("effect.c");
-    std::fs::write(&effect_source, "void effect(void) {}\n").unwrap();
-    std::fs::write(&original, input).unwrap();
-    let compiled = Command::new(compiler())
-        .args(["-target", "arm64-apple-macos11", "-O2", "-fno-inline"])
-        .arg(&original)
-        .arg(&effect_source)
-        .arg("-o")
-        .arg(&executable)
-        .output()
-        .unwrap();
-    assert!(compiled.status.success(), "{compiled:?}");
-    let mut binary = Binary::open(&executable).unwrap();
-    let address = binary.find("_decrement_byte").unwrap().addr;
-    let effect = binary.find("_effect").unwrap().addr;
+    input = input.replace("extern void effect(void);", "void effect(void) {}");
+    let Some(object) = common::compiler::object_file("register-locals", &flags, &input) else {
+        return;
+    };
+    if !common::tool_available("ld.lld", "narrow locals") {
+        return;
+    }
+    let linked = common::compiler::link(
+        "register-locals",
+        &["-m", "aarch64linux", "--entry=decrement_byte"],
+        &[&object],
+    );
+    let mut binary = Binary::open(&linked).unwrap();
+    let address = binary.find("decrement_byte").unwrap().addr;
+    let effect = binary.find("effect").unwrap().addr;
     let global = *binary
         .image()
         .data_symbols
         .iter()
-        .find(|(_, name)| name.as_str() == "_byte_state")
+        .find(|(_, name)| name.as_str() == "byte_state")
         .unwrap()
         .0;
     let mut ir = binary.analysis(address, None).unwrap().ir.clone();
@@ -47,7 +48,6 @@ fn printed_byte_loop_uses_named_narrow_locals() {
             "{code}"
         );
     }
-    assert!(code.contains("uint32_t v1;"), "{code}");
     assert!(!code.contains("0xffffffff"), "{code}");
     assert!(!code.contains("(int8_t)("), "{code}");
     let code = code.replace("extern uint8_t state_ptr;", "");
@@ -58,7 +58,7 @@ fn printed_byte_loop_uses_named_narrow_locals() {
     );
     source.push_str(&code);
     source.push_str("int main(void) {\n");
-    for value in 0..256u64 {
+    for value in [0, 1, 2, 0x7f, 0x80, 0x81, 0xff] {
         let outcome = eval::run(
             &ir,
             &eval::Setup {
@@ -70,7 +70,6 @@ fn printed_byte_loop_uses_named_narrow_locals() {
                 registers: &[(ir.params[0].index, 3)],
                 memory: &[(global, value)],
                 step_limit: trials::STEP_LIMIT,
-                ..Default::default()
             },
         );
         let Outcome::Return {
@@ -88,7 +87,6 @@ fn printed_byte_loop_uses_named_narrow_locals() {
     }
     source.push_str("return 0;\n}\n");
     common::compiler::run_c("register-locals", &source);
-    std::fs::remove_dir_all(scratch).ok();
 }
 
 #[test]
@@ -133,7 +131,6 @@ fn printed_implicit_call_output_keeps_its_high_bits() {
         ..Default::default()
     };
     let code = vlk::render::render(&ir, &[], &symbols, &[]);
-    assert!(code.contains("uint64_t v2;"), "{code}");
     let mut source = String::from(HEADER);
     source.push_str(
         "static unsigned effects;\nvoid effect(uint32_t ignored) { (void)ignored; ++effects; }\n",

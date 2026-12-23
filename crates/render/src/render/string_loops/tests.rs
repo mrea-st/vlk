@@ -195,7 +195,7 @@ fn copies_and_fills_compile_and_preserve_memory_and_final_registers() {
                 *stmt = result.clone();
             }
         }
-        vlk_analysis::passes::optimize(&mut ir, false);
+        vlk_analysis::passes::optimize(&mut ir);
         let code = crate::render::render(&ir, &[], &Default::default(), &[]);
         let operation = if fill.is_some() {
             "__builtin_memset"

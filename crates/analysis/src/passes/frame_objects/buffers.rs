@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 use std::ops::Bound;
 
+use super::ArgumentReach;
 use rustc_hash::FxHashMap;
-use vlk_ir::ir::{ArgumentReach, Call, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 
 use super::{FrameAccess, frame_after};
 use crate::passes::stack_origins::{Origins, origin, transfer};
@@ -140,8 +141,7 @@ fn returned_bytes(ir: &FunctionIr, stmt: &Stmt) -> Option<i64> {
         return None;
     };
     let result = ir
-        .callee_composites
-        .get(target)?
+        .callee_composite(*target)?
         .abi
         .as_ref()
         .ok()?

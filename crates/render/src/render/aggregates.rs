@@ -16,7 +16,7 @@ struct Field {
     slot: i64,
 }
 
-pub(super) fn layouts(locals: &[Local]) -> FxHashMap<String, Aggregate> {
+pub(super) fn layouts(locals: &[Local]) -> FxHashMap<i64, Aggregate> {
     let mut layouts = FxHashMap::default();
     for local in locals {
         if local.ty.is_some() || local.fields.len() < 2 || local.size <= 0 {
@@ -72,7 +72,7 @@ pub(super) fn layouts(locals: &[Local]) -> FxHashMap<String, Aggregate> {
             continue;
         }
         layouts.insert(
-            local.name.clone(),
+            local.slot,
             Aggregate {
                 name: local.name.clone(),
                 start: local.slot,
@@ -141,15 +141,8 @@ pub(super) fn render(nodes: &[Node], ctx: &Ctx<'_>) -> Option<(usize, String)> {
     else {
         return None;
     };
-    let Some(first) = ctx.named_at(addr) else {
-        return None;
-    };
-    let Some((local, _)) = first.split_once('.') else {
-        return None;
-    };
-    let Some(layout) = ctx.local_aggregates.get(local) else {
-        return None;
-    };
+    let local = ctx.variable_at(addr)?.within?;
+    let layout = ctx.local_aggregates.get(&local)?;
     let mut values = vec![None; layout.fields.len()];
     for node in nodes.iter().take(layout.fields.len()) {
         let Node::Stmt(
@@ -182,17 +175,14 @@ pub(super) fn render(nodes: &[Node], ctx: &Ctx<'_>) -> Option<(usize, String)> {
             return None;
         }
         // Reuse the store's conversions, including pointer casts and truncation.
-        let text = super::render_stmt(stmt, ctx);
-        let prefix = format!("{field} = ");
-        let Some(value) = text
-            .strip_prefix(&prefix)
-            .and_then(|value| value.strip_suffix(';'))
-        else {
+        let assignment = super::stmt::assignment(stmt, ctx)?;
+        if assignment.operator.is_some() || assignment.target != *field {
             return None;
-        };
+        }
+        let value = assignment.value.text;
         values[part] = Some(match &layout.fields[part].member {
             Some(member) => format!("{{ .{member} = {value} }}"),
-            None => value.to_owned(),
+            None => value,
         });
     }
     let Some(values) = values.into_iter().collect::<Option<Vec<_>>>() else {

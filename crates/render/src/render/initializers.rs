@@ -1,17 +1,11 @@
-use super::lines::{Body, Line};
+use super::lines::Body;
 use rustc_hash::FxHashMap;
-
-pub(super) enum Placement {
-    Assignments,
-    Scoped,
-}
 
 /// Declare locals at their first assignment when all uses remain in its scope.
 pub(super) fn fold(
     declarations: &mut String,
     body: &mut Body,
     candidates: impl Iterator<Item = (String, String)>,
-    placement: Placement,
 ) {
     let candidates: FxHashMap<_, _> = candidates.collect();
     let lines = &body.lines;
@@ -58,10 +52,7 @@ pub(super) fn fold(
             continue;
         };
         let line = lines[position].text.as_str();
-        let for_initializer = if matches!(placement, Placement::Scoped)
-            && line.ends_with('{')
-            && line.matches(';').count() == 2
-        {
+        let for_initializer = if line.ends_with('{') && line.matches(';').count() == 2 {
             line.strip_prefix("for (")
                 .and_then(|header| header.split_once(';'))
         } else {
@@ -73,66 +64,49 @@ pub(super) fn fold(
         };
         let terminated = for_initializer.is_some()
             || line.ends_with(';')
-            || (matches!(placement, Placement::Scoped)
-                && line
-                    .split_once("; /*")
-                    .is_some_and(|(_, comment)| comment.ends_with("*/")));
+            || line
+                .split_once("; /*")
+                .is_some_and(|(_, comment)| comment.ends_with("*/"));
         if !terminated || search.contains(value) {
             continue;
         }
-        if matches!(placement, Placement::Assignments) {
-            // Score exit merging with the existing assignment placement rules.
-            let depth = lines[position].depth;
-            let after_label = lines[..position]
-                .iter()
-                .rev()
-                .find(|line| !line.text.is_empty() && !line.text.starts_with("/*"))
-                .is_some_and(|line| line.text.ends_with(':'));
-            if depth == 0
-                || after_label
-                || (depth != 1 && !scoped_uses(&lines[position + 1..], depth, &search))
-            {
-                continue;
-            }
-        } else {
-            let mut scope = scopes[position].clone();
-            if for_initializer.is_some() {
-                scope.push(position);
-            }
-            let scope = &scope;
-            // An escaped pointer can keep the object live beyond a nested block.
-            let address = format!("&{name}");
-            if !scope.is_empty()
-                && later.iter().chain([&position]).any(|&mentioned| {
-                    let line = lines[mentioned].text.as_str();
-                    line.match_indices(&address).any(|(at, value)| {
-                        let tail = &line[at + value.len()..];
-                        !tail.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
-                            && !tail.starts_with("->")
-                            && !tail.starts_with('[')
-                    })
+        let mut scope = scopes[position].clone();
+        if for_initializer.is_some() {
+            scope.push(position);
+        }
+        let scope = &scope;
+        // An escaped pointer can keep the object live beyond a nested block.
+        let address = format!("&{name}");
+        if !scope.is_empty()
+            && later.iter().chain([&position]).any(|&mentioned| {
+                let line = lines[mentioned].text.as_str();
+                line.match_indices(&address).any(|(at, value)| {
+                    let tail = &line[at + value.len()..];
+                    !tail.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                        && !tail.starts_with("->")
+                        && !tail.starts_with('[')
                 })
-            {
-                continue;
-            }
-            if later.iter().any(|&at| !scopes[at].starts_with(scope)) {
-                continue;
-            }
-            let last_use = later.last().copied().unwrap_or(position);
-            // A switch dispatch or a goto must not bypass the initializer.
-            if cases
-                .iter()
-                .any(|&at| position < at && at <= last_use && scopes[at] == *scope)
-                || jumps.iter().any(|(source, target)| {
-                    labels.get(target).is_some_and(|target| {
-                        *target >= position
-                            && scopes[*target].starts_with(scope)
-                            && (*source < position || !scopes[*source].starts_with(scope))
-                    })
+            })
+        {
+            continue;
+        }
+        if later.iter().any(|&at| !scopes[at].starts_with(scope)) {
+            continue;
+        }
+        let last_use = later.last().copied().unwrap_or(position);
+        // A switch dispatch or a goto must not bypass the initializer.
+        if cases
+            .iter()
+            .any(|&at| position < at && at <= last_use && scopes[at] == *scope)
+            || jumps.iter().any(|(source, target)| {
+                labels.get(target).is_some_and(|target| {
+                    *target >= position
+                        && scopes[*target].starts_with(scope)
+                        && (*source < position || !scopes[*source].starts_with(scope))
                 })
-            {
-                continue;
-            }
+            })
+        {
+            continue;
         }
         let old = format!("    {declaration};\n");
         let Some(at) = declarations.find(&old) else {
@@ -155,20 +129,6 @@ pub(super) fn fold(
     for (position, text) in replacements {
         body.lines[position].text = text;
     }
-}
-
-// A less-indented line bounds the scope conservatively, including case labels.
-fn scoped_uses(lines: &[Line], depth: usize, search: &super::variables::WordSearch<'_>) -> bool {
-    for (at, line) in lines.iter().enumerate() {
-        let text = line.text.as_str();
-        if !text.is_empty() && !text.starts_with("/*") && line.depth < depth {
-            return !lines[at..].iter().any(|line| search.contains(&line.text));
-        }
-        if text.ends_with(':') || (text.contains('&') && search.contains(text)) {
-            return false;
-        }
-    }
-    true
 }
 
 /// Removes constant assignments to scalar locals whose values and addresses are unused.

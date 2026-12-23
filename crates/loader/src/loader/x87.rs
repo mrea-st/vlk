@@ -118,24 +118,25 @@ fn resets(image: &Image) -> bool {
     let start = instructions(image, entry);
     let mut next = vec![entry];
     next.extend(called(&start));
-    next.iter().any(|address| {
-        let code = instructions(image, *address);
+    let mut callees = FxHashSet::default();
+    FxHashSet::from_iter(next).into_iter().any(|address| {
+        let code = instructions(image, address);
+        callees.extend(called(&code));
         code.iter().any(is_reset)
-            || called(&code).iter().any(|callee| {
-                let code = instructions(image, *callee);
-                code.iter().any(is_reset)
-                    && code.iter().all(|instruction| {
-                        is_reset(instruction)
-                            || matches!(
-                                instruction.mnemonic(),
-                                Mnemonic::Push
-                                    | Mnemonic::Pop
-                                    | Mnemonic::Mov
-                                    | Mnemonic::Leave
-                                    | Mnemonic::Nop
-                                    | Mnemonic::Ret
-                            )
-                    })
+    }) || callees.into_iter().any(|callee| {
+        let code = instructions(image, callee);
+        code.iter().any(is_reset)
+            && code.iter().all(|instruction| {
+                is_reset(instruction)
+                    || matches!(
+                        instruction.mnemonic(),
+                        Mnemonic::Push
+                            | Mnemonic::Pop
+                            | Mnemonic::Mov
+                            | Mnemonic::Leave
+                            | Mnemonic::Nop
+                            | Mnemonic::Ret
+                    )
             })
     })
 }

@@ -61,6 +61,27 @@ pub struct Facts {
     pub virtual_tables: VirtualTables,
 }
 
+impl Facts {
+    /// How many answers the parts that are saved hold. Answers are only added, and an
+    /// unknown one is only settled, so an equal count means equal answers.
+    #[must_use]
+    pub fn found(&self) -> usize {
+        self.summaries.count(|_| true)
+            + self.parameter_kinds.count(|_| true)
+            + self
+                .parameter_kinds
+                .count(|kinds| matches!(kinds, Kinds::Known(_)))
+            + self.result_reads.count(|_| true)
+            + self.further_results.count(|_| true)
+            + self.word_pairs.callers.count(|_| true)
+            + usize::from(self.branches_to.get().is_some())
+            + usize::from(self.addressed.get().is_some())
+            + usize::from(self.import_arguments.get().is_some())
+            + usize::from(self.go_assembly.get().is_some())
+            + usize::from(self.virtual_tables.points.get().is_some())
+    }
+}
+
 /// What tells the conventions of i386 functions.
 #[derive(Debug, Default)]
 pub struct I386 {

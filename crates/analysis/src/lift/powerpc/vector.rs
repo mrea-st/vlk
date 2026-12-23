@@ -5,11 +5,11 @@
 //! doublewords apart.
 
 use super::decode::{
-    FloatArith, FloatTest, FloatUnary, Instruction, LaneOp, Logic, Op, VectorMemory,
+    FloatArith, FloatTest, FloatUnary, Instruction, LaneOp, Logic, Op, ScalarOperands, VectorMemory,
 };
 use super::{Lifter, apply, low, precision, sign_extend, to_double, to_single};
-use vlk_arch::arch::powerpc::doublewords;
-use vlk_ir::ir::{BinOp, Expr, Operation, Stmt};
+use vlk_arch::arch::powerpc::{F0, condition, doublewords};
+use vlk_ir::ir::{BinOp, Cond, Expr, Operation, Stmt};
 use vlk_types::types::Precision;
 
 const SIGN: u64 = 1 << 63;
@@ -75,8 +75,7 @@ impl Lifter<'_> {
         if !single {
             self.assign(doublewords(register).0, value);
         } else if register < 32 {
-            let kept = self.write_single(register, value);
-            self.kept |= kept;
+            self.write_single(register, value);
         } else {
             self.assign(doublewords(register).0, to_double(value));
         }
@@ -115,7 +114,19 @@ impl Lifter<'_> {
     fn vector_memory(&mut self, instruction: &Instruction) {
         let xt = instruction.xt();
         let (first_slot, second_slot) = doublewords(xt);
-        let addr = self.indexed_address(instruction.ra(), instruction.rb());
+        let addr = match instruction.op {
+            Op::VectorLoad(VectorMemory::Quadword) | Op::VectorStore(VectorMemory::Quadword) => {
+                self.address(instruction.ra(), instruction.displacement())
+            }
+            Op::VectorLoad(VectorMemory::Aligned) | Op::VectorStore(VectorMemory::Aligned) => {
+                Expr::bin(
+                    BinOp::And,
+                    self.indexed_address(instruction.ra(), instruction.rb()),
+                    Expr::constant(!15),
+                )
+            }
+            _ => self.indexed_address(instruction.ra(), instruction.rb()),
+        };
         let next = self.fit(Expr::bin(BinOp::Add, addr.clone(), Expr::constant(8)));
         let load = |addr: &Expr, width, signed| Expr::Load {
             addr: Box::new(addr.clone()),
@@ -124,8 +135,18 @@ impl Lifter<'_> {
         };
         // In little-endian memory a doubleword's first word is its low one.
         let words = !self.big();
+        // The first doubleword of a register is its most significant.
+        let (first_at, second_at) = if self.big() {
+            (&addr, &next)
+        } else {
+            (&next, &addr)
+        };
         match instruction.op {
             Op::VectorLoad(memory) => match memory {
+                VectorMemory::Aligned | VectorMemory::Quadword => {
+                    self.assign(first_slot, load(first_at, 8, false));
+                    self.assign(second_slot, load(second_at, 8, false));
+                }
                 VectorMemory::Double => self.assign(first_slot, load(&addr, 8, false)),
                 VectorMemory::Word { signed } => self.assign(first_slot, load(&addr, 4, signed)),
                 VectorMemory::Single => self.write_scalar(xt, load(&addr, 4, false), true),
@@ -144,6 +165,10 @@ impl Lifter<'_> {
                 }
             },
             Op::VectorStore(memory) => match memory {
+                VectorMemory::Aligned | VectorMemory::Quadword => {
+                    self.store(first_at.clone(), first(xt), 8);
+                    self.store(second_at.clone(), second(xt), 8);
+                }
                 VectorMemory::Double => self.store(addr, first(xt), 8),
                 VectorMemory::Word { .. } => self.store(addr, low(first(xt)), 4),
                 VectorMemory::Single => {
@@ -162,130 +187,172 @@ impl Lifter<'_> {
                     self.store(next, swap(second(xt)), 8);
                 }
             },
-            _ => {}
+            _ => unreachable!("{:?} of vector memory", instruction.op),
         }
     }
 
-    fn vector_scalar(&mut self, instruction: &Instruction) {
-        let (xt, xa, xb) = (instruction.xt(), instruction.xa(), instruction.xb());
+    pub(super) fn float_op(&mut self, instruction: &Instruction, pc: u64) {
+        let ScalarOperands {
+            target,
+            a,
+            b,
+            multiplier,
+            addend,
+        } = instruction.scalar_operands();
         let p = Precision::Double;
         match instruction.op {
-            Op::VectorScalar {
-                op,
-                single,
-                target_multiplies,
-            } => {
+            Op::Float { op, single } => {
                 let p = precision(single);
-                let (a, b, t) = (
-                    self.scalar(xa, single),
-                    self.scalar(xb, single),
-                    self.scalar(xt, single),
-                );
+                let operand = |register| self.scalar(register, single);
                 let value = match op {
-                    FloatArith::Add => apply(Operation::FloatAdd(p), vec![a, b]),
-                    FloatArith::Subtract => apply(Operation::FloatSub(p), vec![a, b]),
-                    FloatArith::Multiply => apply(Operation::FloatMul(p), vec![a, b]),
-                    FloatArith::Divide => apply(Operation::FloatDiv(p), vec![a, b]),
-                    FloatArith::SquareRoot => apply(Operation::FloatSqrt(p), vec![b]),
-                    _ => {
-                        let (multiplier, addend) = if target_multiplies { (t, b) } else { (b, t) };
+                    FloatArith::Add => apply(Operation::FloatAdd(p), vec![operand(a), operand(b)]),
+                    FloatArith::Subtract => {
+                        apply(Operation::FloatSub(p), vec![operand(a), operand(b)])
+                    }
+                    FloatArith::Multiply => apply(
+                        Operation::FloatMul(p),
+                        vec![operand(a), operand(multiplier)],
+                    ),
+                    FloatArith::Divide => {
+                        apply(Operation::FloatDiv(p), vec![operand(a), operand(b)])
+                    }
+                    FloatArith::SquareRoot => apply(Operation::FloatSqrt(p), vec![operand(b)]),
+                    FloatArith::MultiplyAdd
+                    | FloatArith::MultiplySubtract
+                    | FloatArith::NegativeMultiplyAdd
+                    | FloatArith::NegativeMultiplySubtract => {
+                        let negate = |value| apply(Operation::FloatNegate(p), vec![value]);
                         let addend = match op {
                             FloatArith::MultiplySubtract | FloatArith::NegativeMultiplySubtract => {
-                                apply(Operation::FloatNegate(p), vec![addend])
+                                negate(operand(addend))
                             }
-                            _ => addend,
+                            _ => operand(addend),
                         };
-                        let fused = apply(Operation::FloatMulAdd(p), vec![a, multiplier, addend]);
+                        let fused = apply(
+                            Operation::FloatMulAdd(p),
+                            vec![operand(a), operand(multiplier), addend],
+                        );
                         match op {
                             FloatArith::NegativeMultiplyAdd
-                            | FloatArith::NegativeMultiplySubtract => {
-                                apply(Operation::FloatNegate(p), vec![fused])
-                            }
+                            | FloatArith::NegativeMultiplySubtract => negate(fused),
                             _ => fused,
                         }
                     }
+                    FloatArith::Select => {
+                        let positive = apply(
+                            Operation::FloatLessEqual(Precision::Double),
+                            vec![Expr::constant(0), first(a)],
+                        );
+                        Expr::Select {
+                            cond: Cond::Ne,
+                            lhs: Box::new(positive),
+                            rhs: Box::new(Expr::constant(0)),
+                            then: Box::new(first(multiplier)),
+                            els: Box::new(first(b)),
+                        }
+                    }
+                    FloatArith::Reciprocal | FloatArith::ReciprocalSquareRoot => {
+                        self.unsupported(instruction, pc, vec![doublewords(target).0]);
+                        return;
+                    }
                 };
-                self.write_scalar(xt, value, single);
+                self.write_scalar(target, value, single);
             }
-            Op::VectorScalarUnary(op) => {
-                let value = first(xb);
+            Op::FloatUnary(FloatUnary::RoundToSingle) => {
+                let value = self.scalar(b, true);
+                self.write_scalar(target, value, true);
+            }
+            Op::FloatUnary(op) => {
+                let value = first(b);
                 let value = match op {
-                    FloatUnary::Absolute => apply(Operation::FloatAbs(p), vec![value]),
+                    FloatUnary::Move | FloatUnary::RoundToSingle => value,
                     FloatUnary::Negate => apply(Operation::FloatNegate(p), vec![value]),
+                    FloatUnary::Absolute => apply(Operation::FloatAbs(p), vec![value]),
                     FloatUnary::NegativeAbsolute => apply(
                         Operation::FloatNegate(p),
                         vec![apply(Operation::FloatAbs(p), vec![value])],
                     ),
-                    FloatUnary::RoundToSingle => {
-                        let value = self.scalar(xb, true);
-                        self.write_scalar(xt, value, true);
-                        return;
+                    FloatUnary::Round(rounding) => {
+                        apply(Operation::FloatRound(p, rounding), vec![value])
                     }
-                    FloatUnary::Move => value,
                 };
-                self.write_scalar(xt, value, false);
+                self.write_scalar(target, value, false);
             }
             Op::VectorScalarWord { to_word: true } => {
                 // The second word takes the single too.
-                let single = self.hold(to_single(first(xb)));
+                let single = self.hold(to_single(first(b)));
                 let both = Expr::bin(
                     BinOp::Or,
                     Expr::bin(BinOp::Shl, single.clone(), Expr::constant(32)),
                     single,
                 );
-                self.write_scalar(xt, both, false);
+                self.write_scalar(target, both, false);
             }
             Op::VectorScalarWord { to_word: false } => {
-                let single = Expr::bin(BinOp::Shr, first(xb), Expr::constant(32));
-                self.write_scalar(xt, to_double(single), false);
-            }
-            Op::VectorScalarRound(rounding) => {
-                let value = apply(Operation::FloatRound(p, rounding), vec![first(xb)]);
-                self.write_scalar(xt, value, false);
-            }
-            Op::VectorScalarCompare { .. } => {
-                let (a, b) = (first(xa), first(xb));
-                let field = instruction.field_written() * 4;
-                let test =
-                    |operation, x: &Expr, y: &Expr| apply(operation, vec![x.clone(), y.clone()]);
-                self.set_bit(field, test(Operation::FloatLess(p), &a, &b));
-                self.set_bit(field + 1, test(Operation::FloatLess(p), &b, &a));
-                self.set_bit(field + 2, test(Operation::FloatEqual(p), &a, &b));
-                self.set_bit(field + 3, test(Operation::FloatUnordered(p), &a, &b));
+                let single = Expr::bin(BinOp::Shr, first(b), Expr::constant(32));
+                self.write_scalar(target, to_double(single), false);
             }
             Op::VectorScalarCopySign => {
                 let value = Expr::bin(
                     BinOp::Or,
-                    Expr::bin(BinOp::And, first(xa), Expr::constant(SIGN)),
-                    Expr::bin(BinOp::And, first(xb), Expr::constant(!SIGN)),
+                    Expr::bin(BinOp::And, first(a), Expr::constant(SIGN)),
+                    Expr::bin(BinOp::And, first(b), Expr::constant(!SIGN)),
                 );
-                self.write_scalar(xt, value, false);
+                self.write_scalar(target, value, false);
             }
-            Op::VectorScalarToInteger { double, unsigned } => {
+            Op::FloatToInteger {
+                double,
+                toward_zero,
+                unsigned,
+            } => {
                 let value = apply(
                     Operation::FloatToInt {
                         signed: !unsigned,
                         bits: if double { 64 } else { 32 },
                         from: p,
                         invalid: vlk_ir::ir::Unrepresentable::saturating(vlk_ir::ir::Limit::Least),
-                        rounding: vlk_ir::ir::Rounding::TowardZero,
+                        rounding: if toward_zero {
+                            vlk_ir::ir::Rounding::TowardZero
+                        } else {
+                            vlk_ir::ir::Rounding::NearestEven
+                        },
                     },
-                    vec![first(xb)],
+                    vec![first(b)],
                 );
-                self.write_scalar(xt, value, false);
+                self.write_scalar(target, value, false);
             }
-            Op::VectorScalarFromInteger { unsigned, single } => {
+            Op::IntegerToFloat { unsigned, single } => {
                 let value = apply(
                     Operation::IntToFloat {
                         signed: !unsigned,
                         bits: 64,
                         to: precision(single),
                     },
-                    vec![first(xb)],
+                    vec![first(b)],
                 );
-                self.write_scalar(xt, value, single);
+                self.write_scalar(target, value, single);
             }
-            _ => {}
+            Op::FloatCompare { .. } => {
+                let field = instruction.field_written() * 4;
+                let test = |operation, x, y| apply(operation, vec![first(x), first(y)]);
+                self.set_bit(field, test(Operation::FloatLess(p), a, b));
+                self.set_bit(field + 1, test(Operation::FloatLess(p), b, a));
+                self.set_bit(field + 2, test(Operation::FloatEqual(p), a, b));
+                self.set_bit(field + 3, test(Operation::FloatUnordered(p), a, b));
+            }
+            _ => {
+                let writes = match instruction.op {
+                    Op::MoveFromFloatStatus => vec![F0 + u16::from(instruction.rt())],
+                    _ => Vec::new(),
+                };
+                self.unsupported(instruction, pc, writes);
+                return;
+            }
+        }
+        if instruction.record() {
+            // A recording float instruction copies exception bits of the
+            // status register into cr1, which is not followed.
+            self.unsupported(instruction, pc, (4..8).map(condition).collect());
         }
     }
 
@@ -416,11 +483,23 @@ impl Lifter<'_> {
                 lanes(op, bits, first(xa), first(xb)),
                 lanes(op, bits, second(xa), second(xb)),
             ),
+            Op::VectorPermute => {
+                let choices = 32 + instruction.rc();
+                // The bytes are numbered from the most significant of the
+                // first source.
+                let pick = |half: Expr| {
+                    apply(
+                        Operation::Permute { bits: 8, tables: 4 },
+                        vec![invert(half), second(xb), first(xb), second(xa), first(xa)],
+                    )
+                };
+                (pick(first(choices)), pick(second(choices)))
+            }
             Op::VectorPack { from } => (
                 apply(Operation::Narrow(from), vec![second(xa), first(xa)]),
                 apply(Operation::Narrow(from), vec![second(xb), first(xb)]),
             ),
-            _ => return,
+            _ => unreachable!("{:?} on whole registers", instruction.op),
         };
         self.write_vector(xt, high, low);
     }
@@ -475,14 +554,6 @@ impl Lifter<'_> {
                 };
                 self.write(ra, value);
             }
-            Op::VectorScalar { .. }
-            | Op::VectorScalarUnary(_)
-            | Op::VectorScalarWord { .. }
-            | Op::VectorScalarRound(_)
-            | Op::VectorScalarCompare { .. }
-            | Op::VectorScalarCopySign
-            | Op::VectorScalarToInteger { .. }
-            | Op::VectorScalarFromInteger { .. } => self.vector_scalar(instruction),
             _ => self.vector_whole(instruction),
         }
     }

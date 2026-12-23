@@ -38,7 +38,7 @@ const MODULE_TYPES: u64 = 296;
 
 /// Where the module data holds what Go releases have moved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct ModuleLayout {
+pub(crate) struct ModuleLayout {
     pub(super) types_end: u64,
     pub(super) function_data: u64,
     /// The slice of type offsets and the slice of interface tables, in
@@ -103,7 +103,12 @@ pub(super) fn module_layout(image: &Image, module: u64, pclntab: u64) -> Option<
 #[derive(Debug, Clone)]
 pub struct GoFunction {
     pub addr: u64,
-    pub name: String,
+    /// None where the table's name is not text.
+    pub name: Option<String>,
+    /// To the next function of the table, or to the end of the code.
+    pub size: Option<u64>,
+    /// The bytes of its arguments, where the table tells.
+    pub args: Option<u32>,
 }
 
 fn u64_at(image: &Image, addr: u64) -> Option<u64> {
@@ -111,179 +116,169 @@ fn u64_at(image: &Image, addr: u64) -> Option<u64> {
 }
 
 fn slice_at(image: &Image, addr: u64) -> Option<(u64, u64)> {
-    let Some(length) = addr.checked_add(8) else {
-        return None;
-    };
+    let length = addr.checked_add(8)?;
     match (u64_at(image, addr), u64_at(image, length)) {
         (Some(pointer), Some(length)) => Some((pointer, length)),
         _ => None,
     }
 }
 
-fn c_string(bytes: &[u8]) -> Option<&[u8]> {
-    let bytes = &bytes[..bytes.len().min(128)];
-    let Some(end) = bytes.iter().position(|byte| *byte == 0) else {
-        return None;
-    };
-    if end < 3 {
-        return None;
-    }
-    let text = &bytes[..end];
-    if !text
-        .iter()
-        .all(|byte| (0x20..0x7f).contains(byte) || *byte == b'\t')
-    {
-        return None;
-    }
-    Some(text)
+/// What Go's module data says of the image, and where it is.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Module {
+    pub address: u64,
+    /// The table is that of Go 1.20 or later, not 1.18 or 1.19.
+    pub current: bool,
+    pub text: u64,
+    pub layout: Option<ModuleLayout>,
+    data: (u64, u64),
+    functions: (u64, u64),
+    names: (u64, u64),
 }
 
-fn pclntab(image: &Image) -> Option<&crate::loader::Section> {
-    image.sections.iter().find(|section| {
+/// The module data of a 64-bit, little-endian Go image, found once.
+pub(super) fn module(image: &Image) -> Option<&Module> {
+    image.go_module.get_or_init(|| find_module(image)).as_ref()
+}
+
+/// Whether `header` starts a table of functions of Go 1.18 or later: its magic
+/// number, two zeros, the size of an instruction and that of a pointer.
+fn is_table(header: &[u8]) -> bool {
+    matches!(
+        header,
+        [0xf0 | 0xf1, 0xff, 0xff, 0xff, 0, 0, 1 | 2 | 4, 8, ..]
+    )
+}
+
+/// The table is a section of its own, or lies among other constants where the
+/// format has no such section; the module data names it either way.
+fn find_module(image: &Image) -> Option<Module> {
+    let readable = |section: &super::Section| {
+        super::image_reads::bounded_bytes(image, section.vaddr, section.size)
+    };
+    let named = image.sections.iter().find(|section| {
         section
             .name
             .trim_start_matches(['.', '_'])
             .starts_with("gopclntab")
-    })
-}
-
-fn moduledata(image: &Image, pclntab: u64) -> Option<u64> {
-    for section in &image.sections {
-        if section.executable || section.size < 8 {
-            continue;
+    });
+    let mut tables = FxHashSet::default();
+    if let Some(section) = named {
+        if super::image_reads::bounded_bytes(image, section.vaddr, 8).is_some_and(is_table) {
+            tables.insert(section.vaddr);
         }
-        let Some(bytes) = super::image_reads::bounded_bytes(image, section.vaddr, section.size)
-        else {
-            continue;
-        };
-        for (index, word) in bytes.as_chunks::<8>().0.iter().enumerate() {
-            let value = u64::from_le_bytes(*word);
-            if value == pclntab {
-                let Some(candidate) = (index as u64)
-                    .checked_mul(8)
-                    .and_then(|offset| section.vaddr.checked_add(offset))
-                else {
-                    continue;
-                };
-                if candidate.checked_add(MODULE_TEXT_END).is_none() {
-                    continue;
-                }
-                let Some(text_addr) = candidate.checked_add(MODULE_TEXT) else {
-                    continue;
-                };
-                let pclntable = slice_at(image, candidate + MODULE_PC_TABLE);
-                let ftab = slice_at(image, candidate + MODULE_FUNCTION_TABLE);
-                let text = u64_at(image, text_addr);
-                let funcnametab = slice_at(image, candidate + MODULE_NAMES);
-                if let (
-                    Some((table, _)),
-                    Some((ftab_ptr, ftab_len)),
-                    Some(text),
-                    Some((names, names_len)),
-                ) = (pclntable, ftab, text, funcnametab)
-                {
-                    let in_image = |address: u64| image.section_at(address).is_some();
-                    if in_image(table)
-                        && in_image(ftab_ptr)
-                        && in_image(names)
-                        && ftab_len > 1
-                        && ftab_len < 1_000_000
-                        && names_len > 0
-                        && image
-                            .section_at(text)
-                            .is_some_and(|section| section.executable)
-                    {
-                        return Some(candidate);
-                    }
-                }
+    } else {
+        for section in image.sections.iter().filter(|section| !section.executable) {
+            let words = readable(section).unwrap_or_default().as_chunks::<8>().0;
+            for (index, _) in words.iter().enumerate().filter(|(_, word)| is_table(*word)) {
+                tables.insert(section.vaddr.wrapping_add(index as u64 * 8));
+            }
+        }
+    }
+    if tables.is_empty() {
+        return None;
+    }
+    for section in image.sections.iter().filter(|section| !section.executable) {
+        let words = readable(section).unwrap_or_default().as_chunks::<8>().0;
+        for (index, word) in words.iter().enumerate() {
+            let table = u64::from_le_bytes(*word);
+            if tables.contains(&table)
+                && let Some(module) =
+                    module_at(image, section.vaddr.wrapping_add(index as u64 * 8), table)
+            {
+                return Some(module);
             }
         }
     }
     None
 }
 
-pub fn functions(image: &Image) -> Vec<GoFunction> {
-    functions_with_args(image)
-        .into_iter()
-        .map(|(function, _)| function)
-        .collect()
-}
-
-struct Tables<'a> {
-    entries: &'a [u8],
-    data: &'a [u8],
-    names: &'a [u8],
-    text: u64,
-}
-
-fn tables(image: &Image) -> Option<Tables<'_>> {
-    let Some(tab) = pclntab(image) else {
-        return None;
-    };
-    let Some(data) = moduledata(image, tab.vaddr) else {
-        return None;
-    };
-    let (
-        Some((pclntable, pclntable_len)),
-        Some((ftab_ptr, ftab_len)),
-        Some(text),
-        Some((names, names_len)),
-    ) = (
-        slice_at(image, data + MODULE_PC_TABLE),
-        slice_at(image, data + MODULE_FUNCTION_TABLE),
-        u64_at(image, data + MODULE_TEXT),
-        slice_at(image, data + MODULE_NAMES),
-    )
-    else {
-        return None;
-    };
-    if ftab_len <= 1 || ftab_len > 1_000_000 {
-        return None;
-    }
-
-    let Some(ftab_size) = ftab_len.checked_mul(8) else {
-        return None;
-    };
-    let (Some(entries), Some(data), Some(names)) = (
-        super::image_reads::bounded_bytes(image, ftab_ptr, ftab_size),
-        super::image_reads::bounded_bytes(image, pclntable, pclntable_len),
-        super::image_reads::bounded_bytes(image, names, names_len),
-    ) else {
-        return None;
-    };
-    Some(Tables {
-        entries,
-        data,
-        names,
+fn module_at(image: &Image, address: u64, table: u64) -> Option<Module> {
+    address.checked_add(MODULE_TEXT_END)?;
+    let data = slice_at(image, address + MODULE_PC_TABLE)?;
+    let functions = slice_at(image, address + MODULE_FUNCTION_TABLE)?;
+    let names = slice_at(image, address + MODULE_NAMES)?;
+    let text = u64_at(image, address + MODULE_TEXT)?;
+    super::image_reads::bounded_bytes(image, data.0, data.1)?;
+    super::image_reads::bounded_bytes(image, functions.0, functions.1.checked_mul(8)?)?;
+    super::image_reads::bounded_bytes(image, names.0, names.1)?;
+    let found = functions.1 > 1
+        && names.1 > 0
+        && image
+            .section_at(text)
+            .is_some_and(|section| section.executable);
+    found.then(|| Module {
+        address,
+        current: image
+            .read_vaddr(table, 1)
+            .is_some_and(|magic| magic[0] == 0xf1),
         text,
+        layout: module_layout(image, address, table),
+        data,
+        functions,
+        names,
     })
 }
 
-pub(crate) fn functions_with_args(image: &Image) -> Vec<(GoFunction, Option<u32>)> {
+struct Tables<'a> {
+    entries: &'a [[u8; 8]],
+    data: &'a [u8],
+    names: &'a [u8],
+}
+
+impl Module {
+    fn tables<'a>(&self, image: &'a Image) -> Option<Tables<'a>> {
+        let bytes = |(at, length)| super::image_reads::bounded_bytes(image, at, length);
+        let entries = bytes((self.functions.0, self.functions.1.checked_mul(8)?))?;
+        Some(Tables {
+            entries: entries.as_chunks().0,
+            data: bytes(self.data)?,
+            names: bytes(self.names)?,
+        })
+    }
+}
+
+/// The functions Go's table lists, by address.
+pub fn functions(image: &Image) -> Vec<GoFunction> {
+    let Some(module) = module(image) else {
+        return Vec::new();
+    };
     let Some(Tables {
         entries,
         data,
         names,
-        text,
-    }) = tables(image)
+    }) = module.tables(image)
     else {
         return Vec::new();
     };
     let mut functions = Vec::new();
-    walk_table(entries, data, names, text, |addr, name, args| {
+    walk_table(entries, data, names, module.text, |addr, name, args| {
         if image
             .section_at(addr)
             .is_some_and(|section| section.executable)
         {
-            functions.push((
-                GoFunction {
-                    addr,
-                    name: String::from_utf8_lossy(name).into_owned(),
-                },
+            functions.push(GoFunction {
+                addr,
+                name: name.map(str::to_owned),
+                size: None,
                 args,
-            ));
+            });
         }
     });
+    functions.sort_by_key(|function| function.addr);
+    functions.dedup_by_key(|function| function.addr);
+    // The last entry of the table is the end of the code.
+    let mut next = entries.last().and_then(|[a, b, c, d, ..]| {
+        module
+            .text
+            .checked_add(u64::from(u32::from_le_bytes([*a, *b, *c, *d])))
+    });
+    for function in functions.iter_mut().rev() {
+        function.size = next
+            .and_then(|next| next.checked_sub(function.addr))
+            .filter(|size| *size > 0);
+        next = Some(function.addr);
+    }
     functions
 }
 
@@ -294,27 +289,11 @@ const FUNC_FLAG_ASM: u8 = 4;
 /// layout is not Go 1.20's or a later one's, or it flags none, as a table
 /// of a version without the flag would.
 pub fn assembly_functions(image: &Image) -> Option<FxHashSet<u64>> {
-    let Some(tab) = pclntab(image) else {
-        return None;
-    };
-    let Some(magic) = super::image_reads::bounded_bytes(image, tab.vaddr, 4) else {
-        return None;
-    };
-    if magic != [0xf1, 0xff, 0xff, 0xff].as_slice() {
-        return None;
-    }
-    let Some(Tables {
-        entries,
-        data,
-        text,
-        ..
-    }) = tables(image)
-    else {
-        return None;
-    };
-    let count = (entries.len() / 8).saturating_sub(1).min(200_000);
+    let module = module(image).filter(|module| module.current)?;
+    let Tables { entries, data, .. } = module.tables(image)?;
+    let (_, entries) = entries.split_last()?;
     let mut functions = FxHashSet::default();
-    for entry in entries.as_chunks::<8>().0.iter().take(count) {
+    for entry in entries {
         let entry_off = u32::from_le_bytes(entry[..4].try_into().expect("four bytes"));
         let func_off = i32::from_le_bytes(entry[4..].try_into().expect("four bytes"));
         // entryOff, nameOff, args, deferreturn, pcsp, pcfile, pcln,
@@ -325,41 +304,40 @@ pub fn assembly_functions(image: &Image) -> Option<FxHashSet<u64>> {
             .and_then(|function| function.checked_add(41))
             .and_then(|at| data.get(at));
         if flags.is_some_and(|flags| flags & FUNC_FLAG_ASM != 0) {
-            functions.insert(text.wrapping_add(u64::from(entry_off)));
+            functions.insert(module.text.wrapping_add(u64::from(entry_off)));
         }
     }
     (!functions.is_empty()).then_some(functions)
 }
 
-fn walk_table(
-    entries: &[u8],
+fn walk_table<'a>(
+    entries: &[[u8; 8]],
     data: &[u8],
-    names: &[u8],
+    names: &'a [u8],
     text: u64,
-    mut emit: impl FnMut(u64, &[u8], Option<u32>),
+    mut emit: impl FnMut(u64, Option<&'a str>, Option<u32>),
 ) {
-    let count = (entries.len() / 8).saturating_sub(1).min(200_000);
-    for entry in entries.as_chunks::<8>().0.iter().take(count) {
+    let Some((_, entries)) = entries.split_last() else {
+        return;
+    };
+    for entry in entries {
         let entry_off = u32::from_le_bytes(entry[..4].try_into().expect("four bytes"));
         let func_off = i32::from_le_bytes(entry[4..].try_into().expect("four bytes"));
         let Ok(function) = usize::try_from(func_off) else {
             continue;
         };
-        let Some(name_field) = function.checked_add(4) else {
+        let Some(name) = function
+            .checked_add(4)
+            .and_then(|field| super::discover::read_word(data, field))
+            .and_then(|offset| usize::try_from(offset as i32).ok())
+            .and_then(|offset| names.get(offset..))
+            .and_then(|names| Some(&names[..names.iter().position(|byte| *byte == 0)?]))
+        else {
             continue;
         };
-        let Some(name_off) = super::discover::read_word(data, name_field) else {
-            continue;
-        };
-        let Ok(name_offset) = usize::try_from(name_off as i32) else {
-            continue;
-        };
-        let Some(name_bytes) = names.get(name_offset..) else {
-            continue;
-        };
-        let Some(name) = c_string(name_bytes) else {
-            continue;
-        };
+        let name = std::str::from_utf8(name)
+            .ok()
+            .filter(|name| !name.is_empty() && !name.contains(char::is_control));
         let args = function
             .checked_add(8)
             .and_then(|offset| super::discover::read_word(data, offset))
@@ -392,7 +370,7 @@ mod proofs {
         let text: u64 = kani::any();
         let mut count = 0;
         super::walk_table(
-            &entries[..entries_len],
+            entries[..entries_len].as_chunks().0,
             &table_bytes[..data_len],
             &names[..names_len],
             text,
@@ -400,7 +378,7 @@ mod proofs {
                 count += 1;
                 assert!(addr >= text);
                 assert!(addr - text <= u64::from(u32::MAX));
-                assert!(name.len() >= 3 && name.len() < names_len);
+                assert!(name.is_none_or(|name| !name.is_empty() && name.len() < names_len));
             },
         );
         assert!(count <= (entries_len / 8).saturating_sub(1));
@@ -427,11 +405,11 @@ mod proofs {
         table_bytes[4..].copy_from_slice(&name_offset.to_le_bytes());
         let valid = offset == 0
             && name_offset >= 0
-            && name_offset <= 6
+            && name_offset <= 9
             && u64::from(entry) <= u64::MAX - text;
         let mut count = 0;
         super::walk_table(
-            &entries,
+            entries.as_chunks().0,
             &table_bytes,
             b"main.work\0",
             text,
@@ -439,12 +417,13 @@ mod proofs {
                 count += 1;
                 assert!(valid);
                 assert_eq!(addr, text + u64::from(entry));
-                assert_eq!(name, &b"main.work"[name_offset as usize..]);
+                let expected = &"main.work"[name_offset as usize..];
+                assert_eq!(name.unwrap_or_default(), expected);
             },
         );
         assert_eq!(count, usize::from(valid));
         kani::cover!(
-            valid && entry != 0 && name_offset == 6,
+            valid && entry != 0 && name_offset == 8,
             "a nonzero address and final valid name suffix are accepted"
         );
         kani::cover!(

@@ -28,8 +28,7 @@ interface Func {
   signature(): Signature;
   /** Constant addresses the function uses, with string literals resolved. */
   references(): Reference[];
-  /** The string literals among `references()`. */
-  /** Referenced literals and recovered text; decode defaults to true. */
+  /** The string literals among `references()` and recovered text; decode defaults to true. */
   strings(opts?: { decode?: boolean }): string[];
   /** Hash of the function's normalized shape; equal shapes give equal hashes. */
   shapeHash(): string;

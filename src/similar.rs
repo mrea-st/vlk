@@ -1,5 +1,6 @@
 //! Deterministic, evidence-based function similarity over cached analysis.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
@@ -7,10 +8,9 @@ use serde::Serialize;
 
 use crate::deadline::passed;
 use crate::error::{Error, Result};
-use crate::ir::{Expr, FunctionIr, StmtKind};
+use crate::ir::{Expr, FunctionIr, Stmt, StmtKind};
 use crate::loader::Function;
 use crate::service::Binary;
-use crate::xrefs::Kind;
 
 const FEATURES: [(&str, f64); 6] = [
     ("cfg", 0.15),
@@ -20,7 +20,7 @@ const FEATURES: [(&str, f64); 6] = [
     ("operations", 0.15),
     ("prototype", 0.05),
 ];
-type Bag = BTreeMap<String, u64>;
+type Bag = BTreeMap<Cow<'static, str>, u64>;
 
 /// A feature vector that can be searched in another binary's index.
 #[derive(Clone)]
@@ -71,27 +71,25 @@ impl Index {
     pub(crate) fn build(binary: &mut Binary, deadline: Option<Instant>) -> Result<Self> {
         let mut calls = BTreeMap::<u64, Bag>::new();
         let mut strings = BTreeMap::<u64, Bag>::new();
-        let navigation = binary.navigation(deadline)?;
+        let (navigation, names) = binary.navigation_with_names(deadline)?;
         let mut failures = navigation.failures.clone();
         for reference in &navigation.xrefs {
-            if matches!(
-                reference.kind,
-                Kind::Call | Kind::TailCall | Kind::ResolvedCall
-            ) && let Some(name) = &reference.name
+            if reference.kind.call()
+                && let Some(name) = reference.name_among(&names)
             {
                 // A set avoids counting multiple recovered references to one call.
                 calls
                     .entry(reference.function)
                     .or_default()
-                    .insert(crate::loader::demangle_name(name), 1);
+                    .insert(Cow::Owned(crate::loader::demangle_name(name)), 1);
             }
         }
         for literal in navigation.strings() {
-            for reference in &literal.xrefs {
+            for reference in navigation.references(literal) {
                 strings
                     .entry(reference.function)
                     .or_default()
-                    .insert(literal.text.clone(), 1);
+                    .insert(Cow::Owned(literal.text.clone()), 1);
             }
         }
         let mut entries = BTreeMap::new();
@@ -111,15 +109,17 @@ impl Index {
                     continue;
                 }
             };
-            let mut features = Features::from_ir(&analysis.ir);
+            let ir = &analysis.ir;
+            let mut features = Features::from_ir(ir);
             features.bags[1] = calls.remove(&function.addr).unwrap_or_default();
             features.bags[3] = strings.remove(&function.addr).unwrap_or_default();
-            features.bags[2].retain(|value, _| {
-                let Ok(address) = value.parse::<u64>() else {
-                    return false;
-                };
-                binary.image().section_at(address).is_none()
-            });
+            // A number that is an address says nothing about what the function does.
+            let mut numbers = constants(ir);
+            numbers.retain(|number| binary.image().section_at(*number).is_none());
+            features.bags[2] = numbers
+                .into_iter()
+                .map(|number| (Cow::Owned(number.to_string()), 1))
+                .collect();
             entries.insert(function.addr, (function, features));
         }
         passed(deadline)?;
@@ -169,7 +169,7 @@ impl Index {
                 let mut shared = Vec::new();
                 for token in query.bags[at].keys() {
                     if candidate.bags[at].contains_key(token) && shared.len() < 16 {
-                        shared.push(token.clone());
+                        shared.push(token.clone().into_owned());
                     }
                 }
                 evidence.push(Evidence {
@@ -193,8 +193,8 @@ impl Index {
     }
 }
 
-fn increment(bag: &mut Bag, token: String) {
-    let count = bag.entry(token).or_default();
+fn increment(bag: &mut Bag, token: impl Into<Cow<'static, str>>) {
+    let count = bag.entry(token.into()).or_default();
     *count = count.saturating_add(1);
 }
 
@@ -228,14 +228,14 @@ impl Features {
                 if dominators.dominates(*target, at) {
                     headers.insert(*target);
                 }
-                increment(&mut bags[0], "edge".to_owned());
+                increment(&mut bags[0], "edge");
             }
         }
         if !headers.is_empty() {
-            bags[0].insert("loop".to_owned(), headers.len() as u64);
+            bags[0].insert("loop".into(), headers.len() as u64);
         }
         for (at, block) in ir.blocks.iter().enumerate() {
-            increment(&mut bags[0], "block".to_owned());
+            increment(&mut bags[0], "block");
             increment(
                 &mut bags[0],
                 format!("degree:{},{}", incoming[at], successors[at].len()),
@@ -254,48 +254,73 @@ impl Features {
                     StmtKind::Machine { .. } => "machine",
                     StmtKind::Unsupported { .. } => "unsupported",
                 };
-                increment(&mut bags[4], operation.to_owned());
+                increment(&mut bags[4], operation);
                 for operand in statement.operands() {
-                    expression(operand, &mut bags);
+                    expression(operand, &mut bags[4]);
                 }
             }
         }
         let signature = crate::service::function_signature(ir);
-        let mut types = Vec::new();
-        if let Some(parameters) = signature["params"].as_array() {
-            for parameter in parameters {
-                types.push(parameter["type"].as_str().unwrap_or("unknown"));
-            }
-        }
+        let types: Vec<&str> = signature
+            .params
+            .iter()
+            .map(|parameter| parameter.r#type.as_str())
+            .collect();
         bags[5].insert(
             format!(
                 "{}({}){}",
                 ir.ret_type,
                 types.join(", "),
                 if ir.variadic { " variadic" } else { "" }
-            ),
+            )
+            .into(),
             1,
         );
         Self { bags }
     }
 }
 
-fn expression(root: &Expr, bags: &mut [Bag; 6]) {
-    let mut pending = vec![root];
+/// The numbers the statements of a function hold.
+fn constants(ir: &FunctionIr) -> BTreeSet<u64> {
+    let statements = ir.blocks.iter().flat_map(|block| &block.stmts);
+    let mut pending: Vec<&Expr> = statements.flat_map(Stmt::operands).collect();
+    let mut constants = BTreeSet::new();
     while let Some(expression) = pending.pop() {
-        match expression {
-            Expr::Const(value) => {
-                bags[2].insert(value.to_string(), 1);
-            }
-            Expr::Bin { op, .. } => increment(&mut bags[4], format!("binary:{op:?}")),
-            Expr::Apply { op, .. } => increment(&mut bags[4], format!("apply:{op:?}")),
-            Expr::Load { .. } => increment(&mut bags[4], "load".to_owned()),
-            Expr::SignExtend { .. } => increment(&mut bags[4], "signExtend".to_owned()),
-            Expr::Select { .. } => increment(&mut bags[4], "select".to_owned()),
-            Expr::Reg { .. } => {}
+        if let Expr::Const(value) = expression {
+            constants.insert(*value);
         }
         pending.extend(crate::ir::visit::children(expression));
     }
+    constants
+}
+
+fn expression(root: &Expr, operations: &mut Bag) {
+    let mut pending = vec![root];
+    while let Some(expression) = pending.pop() {
+        match expression {
+            Expr::Bin { op, .. } => increment(operations, format!("binary:{op:?}")),
+            Expr::Apply { op, .. } => increment(operations, format!("apply:{op:?}")),
+            Expr::Load { .. } => increment(operations, "load"),
+            Expr::SignExtend { .. } => increment(operations, "signExtend"),
+            Expr::Select { .. } => increment(operations, "select"),
+            Expr::Const(_) | Expr::Reg { .. } => {}
+        }
+        pending.extend(crate::ir::visit::children(expression));
+    }
+}
+
+/// What to search another binary's index for to find functions like that at `addr`.
+pub(crate) fn features(
+    source: &mut Binary,
+    addr: u64,
+    deadline: Option<Instant>,
+) -> Result<Features> {
+    let addr = source.image().code_address(addr);
+    source.analysis(addr, deadline)?;
+    source
+        .similarity_index(deadline)?
+        .features(addr)
+        .ok_or(Error::NoFunctionAt(addr))
 }
 
 /// Searches another binary using the source function's indexed features.
@@ -307,12 +332,7 @@ pub fn search(
     limit: usize,
     deadline: Option<Instant>,
 ) -> Result<Report> {
-    let addr = source.image().code_address(addr);
-    source.analysis(addr, deadline)?;
-    let index = source.similarity_index(deadline)?;
-    let Some(features) = index.features(addr) else {
-        return Err(Error::NoFunctionAt(addr));
-    };
+    let features = features(source, addr, deadline)?;
     let index = destination.similarity_index(deadline)?;
     index.search(&features, None, limit, deadline)
 }
@@ -320,19 +340,19 @@ pub fn search(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::{Block, Stmt};
+    use crate::ir::Block;
     use crate::target::Isa;
 
     #[test]
     fn overlap_is_bounded_symmetric_and_counts_multiplicity() {
-        let left = Bag::from([("add".to_owned(), 3), ("load".to_owned(), 1)]);
-        let right = Bag::from([("add".to_owned(), 1), ("store".to_owned(), 1)]);
+        let left = Bag::from([("add".into(), 3), ("load".into(), 1)]);
+        let right = Bag::from([("add".into(), 1), ("store".into(), 1)]);
         assert_eq!(overlap(&left, &right), 0.2);
         assert_eq!(overlap(&left, &right), overlap(&right, &left));
         assert_eq!(overlap(&left, &left), 1.0);
         assert_eq!(overlap(&Bag::new(), &Bag::new()), 0.0);
         assert_eq!(overlap(&left, &Bag::new()), 0.0);
-        let large = Bag::from([("add".to_owned(), u64::MAX)]);
+        let large = Bag::from([("add".into(), u64::MAX)]);
         assert_eq!(overlap(&large, &large), 1.0);
     }
 

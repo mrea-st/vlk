@@ -5,20 +5,18 @@ use super::summary;
 
 /// A function returning a structure too large for registers writes it
 /// through a pointer its caller passes first and returns that pointer: the
-/// first parameter is the result, no parameter of the source.
-pub(super) fn name_indirect_result(ir: &mut FunctionIr) {
+/// first parameter is the result, no parameter of the source. The register
+/// of that parameter, where there is one.
+pub(super) fn name_indirect_result(ir: &mut FunctionIr) -> Option<u16> {
     use vlk_ir::ir::Expr;
     use vlk_types::types::Convention;
-    if ir.declared_signature.is_some() {
-        return;
-    }
-    if !matches!(ir.convention, Convention::SysV | Convention::Win64) {
-        return;
+    if ir.declared_signature.is_some()
+        || !matches!(ir.convention, Convention::SysV | Convention::Win64)
+    {
+        return None;
     }
     let first = ir.convention.arguments()[0];
-    let Some(param) = ir.params.iter().position(|param| param.index == first) else {
-        return;
-    };
+    let param = ir.params.iter().position(|param| param.index == first)?;
     let based = |addr: &Expr| match addr {
         Expr::Reg { index, .. } => *index == first,
         Expr::Bin { lhs, rhs, .. } => {
@@ -37,9 +35,10 @@ pub(super) fn name_indirect_result(ir: &mut FunctionIr) {
     let writes_through =
         stmts().any(|stmt| matches!(&stmt.kind, StmtKind::Store { addr, .. } if based(addr)));
     let returns = stmts().any(|stmt| matches!(&stmt.kind, StmtKind::Ret { .. }));
-    if returns && returns_it && writes_through {
+    (returns && returns_it && writes_through).then(|| {
         ir.params[param].name = "result".to_owned();
-    }
+        first
+    })
 }
 
 /// Drops values `AArch64` code leaves in x8 that no path reads: a call reads x8 only
@@ -141,6 +140,8 @@ pub fn result_memory(
     if !ir.params.iter().any(|param| param.index == register) {
         return None;
     }
+    let reloaded = read_from_register(ir, register);
+    let ir = reloaded.as_ref().unwrap_or(ir);
     let mut analysis = cfg::analysis(
         |state: &mut Derived, _, stmt| derive(stmt, state),
         |known, other| {
@@ -226,6 +227,47 @@ pub fn result_memory(
         extent,
         passed,
     })
+}
+
+/// `ir` without the frame slots that only ever hold `register`, read from the
+/// register instead; None where it has none.
+fn read_from_register(ir: &FunctionIr, register: u16) -> Option<FunctionIr> {
+    fn reload(expr: &mut Expr, slots: &super::structures::FrameSlots, register: u16) {
+        if slots
+            .loaded(expr)
+            .is_some_and(|slot| slots.held.get(&slot) == Some(&register))
+        {
+            *expr = Expr::reg(register, 64);
+            return;
+        }
+        for child in vlk_ir::ir::visit::children_mut(expr) {
+            reload(child, slots, register);
+        }
+    }
+    let slots = super::structures::FrameSlots::of(ir);
+    if !slots.held.values().any(|held| *held == register)
+        || ir
+            .blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, register))
+    {
+        return None;
+    }
+    let mut ir = ir.clone();
+    for block in &mut ir.blocks {
+        block.stmts.retain(|stmt| {
+            !matches!(&stmt.kind, StmtKind::Store { addr, .. }
+                if slots
+                    .places
+                    .get(addr)
+                    .is_some_and(|slot| slots.held.get(slot) == Some(&register)))
+        });
+        for operand in block.stmts.iter_mut().flat_map(Stmt::operands_mut) {
+            reload(operand, &slots, register);
+        }
+    }
+    Some(ir)
 }
 
 /// Reaches the bytes each load through the result memory reads.
@@ -405,7 +447,11 @@ pub fn settle(program: &Program, functions: &mut [crate::analysis::Analysis], ro
     };
     let mut memories: std::collections::BTreeMap<u64, ResultMemory> = functions
         .iter()
-        .filter(|analysis| analysis.ir.declared_signature.is_none())
+        // A declaration whose values cannot be placed tells nothing here.
+        .filter(|analysis| {
+            let declared = analysis.ir.declared_signature.as_ref();
+            declared.is_none_or(|signature| signature.abi.is_err())
+        })
         .filter_map(|analysis| Some((analysis.ir.addr, result_memory(&analysis.ir, &written)?)))
         .collect();
     let parameters: std::collections::BTreeMap<u64, usize> = functions
@@ -545,7 +591,7 @@ pub fn settle(program: &Program, functions: &mut [crate::analysis::Analysis], ro
                 ir.structures.push(structure);
             }
         }
-        ir.callee_composites.insert(target, signature);
+        ir.callee_mut(target).composite = Some(signature);
     }
 }
 

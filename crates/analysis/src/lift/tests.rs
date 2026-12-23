@@ -7,7 +7,7 @@ use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_loader::loader::{Function, Image};
 
 #[test]
-fn flag_predecessors_keep_repeated_edges_and_entry_backedges() {
+fn normal_predecessors_keep_repeated_edges_and_entry_backedges() {
     use rustc_hash::FxHashMap;
     use vlk_ir::ir::Block;
     let blocks = vec![
@@ -32,7 +32,7 @@ fn flag_predecessors_keep_repeated_edges_and_entry_backedges() {
             stmts: vec![Stmt::branch_on_flags(vlk_ir::ir::Cond::Eq, 0)],
         },
     ];
-    let predecessors = super::flag_predecessors(&blocks);
+    let predecessors = vlk_ir::ir::cfg::Cfg::normal(&blocks).predecessors;
     assert_eq!(predecessors, vec![vec![1, 2], vec![0, 0], vec![0, 1]]);
     let flags = super::flags::Flags::logic(Expr::reg(7, 64));
     let exits: FxHashMap<_, _> = blocks
@@ -43,39 +43,45 @@ fn flag_predecessors_keep_repeated_edges_and_entry_backedges() {
                 super::Exit {
                     flags: Some(flags.clone()),
                     touched: true,
+                    wanted: true,
                 },
             )
         })
         .collect();
     for extra in [FxHashSet::default(), FxHashSet::from_iter([8, 16])] {
-        let mut carried = super::carry_flags(&blocks, &exits, &extra, &predecessors);
+        let carried = super::carry::flags(
+            Isa::X86_64,
+            &blocks,
+            &exits,
+            &extra,
+            &super::Carried::default(),
+        );
         assert!(!carried.entry.contains_key(&0));
         assert_eq!(carried.entry.contains_key(&8), !extra.contains(&8));
         assert_eq!(carried.entry.contains_key(&16), !extra.contains(&16));
-        super::carry_zero(
-            Isa::X86_64,
-            &blocks,
-            &exits,
-            &extra,
-            &predecessors,
-            &mut carried,
+    }
+}
+
+#[test]
+fn a_carry_passes_around_a_loop_that_also_sets_the_other_flags() {
+    // clc; 1: mov rax, [rsi]; adc [rdi], rax; lea rsi, [rsi+8];
+    // lea rdi, [rdi+8]; dec ecx; jnz 1b; setc al; movzx eax, al; ret
+    let code = vec![
+        0xf8, 0x48, 0x8b, 0x06, 0x48, 0x11, 0x07, 0x48, 0x8d, 0x76, 0x08, 0x48, 0x8d, 0x7f, 0x08,
+        0xff, 0xc9, 0x75, 0xee, 0x0f, 0x92, 0xc0, 0x0f, 0xb6, 0xc0, 0xc3,
+    ];
+    let registers = [(1, 2), (6, 0x2000), (7, 0x3000)];
+    for (low, carry) in [(1, 1), (0, 0)] {
+        let memory = [
+            (0x2000, u64::MAX),
+            (0x2008, 0),
+            (0x3000, low),
+            (0x3008, u64::MAX),
+        ];
+        assert_eq!(
+            returns_with(Isa::X86_64, code.clone(), &registers, &memory),
+            carry
         );
-        assert!(!carried.entry.contains_key(&0));
-        for address in &extra {
-            assert!(!carried.entry.contains_key(address));
-        }
-        let mut zero = super::Carried::default();
-        super::carry_zero(
-            Isa::X86_64,
-            &blocks,
-            &exits,
-            &extra,
-            &predecessors,
-            &mut zero,
-        );
-        assert!(!zero.entry.contains_key(&0));
-        assert_eq!(zero.entry.contains_key(&8), !extra.contains(&8));
-        assert_eq!(zero.entry.contains_key(&16), !extra.contains(&16));
     }
 }
 

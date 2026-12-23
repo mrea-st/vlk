@@ -1,7 +1,6 @@
 //! Runs JavaScript analysis scripts in a bounded runtime.
 #![deny(missing_docs)]
 
-pub mod ops;
 mod symbolic;
 
 use std::cell::{Cell, RefCell};
@@ -14,6 +13,7 @@ use rquickjs::{
 };
 
 use crate::error::{Error, Result};
+use crate::operations;
 use crate::service::Session;
 
 const PRELUDE: &str = include_str!("api/prelude.js");
@@ -26,6 +26,16 @@ pub struct Engine {
     runtime: Runtime,
     session: Rc<RefCell<Session>>,
     deadline: Rc<Cell<Option<Instant>>>,
+    /// The error of a file whose opening ran out of time.
+    unopened: Rc<Cell<Option<Error>>>,
+    /// What the script running now has printed.
+    log: Rc<RefCell<Log>>,
+}
+
+#[derive(Default)]
+struct Log {
+    entries: Vec<String>,
+    bytes: usize,
 }
 
 /// A JavaScript context retained across evaluations.
@@ -64,19 +74,25 @@ impl Engine {
             runtime,
             session: Rc::default(),
             deadline,
+            unopened: Rc::default(),
+            log: Rc::default(),
         })
     }
 
     /// Evaluates code, stopping at interrupt or analysis boundaries after the timeout.
     #[must_use]
     pub fn run(&self, code: &str, timeout: Option<Duration>) -> Outcome {
-        self.run_inner(code, timeout, /* structured */ false)
+        self.run_inner(code, timeout)
     }
 
-    /// Evaluates code and captures its JSON completion value and console messages.
-    #[must_use]
-    pub fn run_structured(&self, code: &str, timeout: Option<Duration>) -> Outcome {
-        self.run_inner(code, timeout, /* structured */ true)
+    /// Executes one operation on the binaries that scripts have open.
+    pub(crate) fn operate(
+        &self,
+        request: operations::Request,
+        timeout: Duration,
+    ) -> Result<operations::Answer> {
+        let deadline = Some(Instant::now() + timeout);
+        operations::handle(&mut self.session.borrow_mut(), request, deadline)
     }
 
     /// Creates a context whose globals and handles persist across evaluations.
@@ -92,7 +108,7 @@ impl Engine {
         })
     }
 
-    fn run_inner(&self, code: &str, timeout: Option<Duration>, structured: bool) -> Outcome {
+    fn run_inner(&self, code: &str, timeout: Option<Duration>) -> Outcome {
         let context = match Context::full(&self.runtime) {
             Ok(context) => context,
             Err(error) => {
@@ -115,7 +131,7 @@ impl Engine {
                 stack: None,
             };
         }
-        self.run_context(&context, code, timeout, structured)
+        self.run_context(&context, code, timeout, /* structured */ false)
     }
 
     fn run_context(
@@ -125,12 +141,8 @@ impl Engine {
         timeout: Option<Duration>,
         structured: bool,
     ) -> Outcome {
-        context.with(|ctx| {
-            let _ = ctx
-                .globals()
-                .get::<_, Function>("__vlkReset")
-                .and_then(|reset| reset.call::<_, ()>(()));
-        });
+        self.log.take();
+        self.unopened.take();
         let deadline = timeout.map(|timeout| Instant::now() + timeout);
         self.deadline.set(deadline);
         let mut outcome = context.with(|ctx| self.evaluate(&ctx, code, structured));
@@ -139,7 +151,10 @@ impl Engine {
         // finished.
         if deadline.is_some_and(|deadline| Instant::now() > deadline) {
             let millis = timeout.unwrap_or_default().as_millis();
-            outcome.error = Some(format!("timed out after {millis} ms"));
+            outcome.error = Some(match self.unopened.take() {
+                Some(error) => format!("timed out after {millis} ms: {error}"),
+                None => format!("timed out after {millis} ms"),
+            });
             outcome.stack = None;
         }
         outcome.output = crate::render::combine_owned(std::mem::take(&mut outcome.output));
@@ -164,67 +179,37 @@ impl Engine {
                 )
             }
         };
-        if structured_mode {
-            if self
-                .deadline
-                .get()
-                .is_some_and(|deadline| Instant::now() > deadline)
-            {
-                self.deadline
-                    .set(Some(Instant::now() + Duration::from_millis(100)));
-            }
-            let structured = ctx
-                .globals()
-                .get::<_, Function>("__vlkStructured")
-                .and_then(|finish| finish.call::<_, String>((value.clone(),)))
-                .catch(ctx);
-            let (structured, structured_error) = match structured {
-                Ok(text) => match serde_json::from_str::<serde_json::Value>(&text) {
-                    Ok(value) => (value, None),
-                    Err(error) => (serde_json::Value::Null, Some(error.to_string())),
-                },
-                Err(error) => (serde_json::Value::Null, Some(describe(error))),
-            };
+        let shown = match error {
+            None => show(ctx, value, structured_mode),
+            Some(_) => Ok(None),
+        };
+        let mut log = self.log.take().entries;
+        let (shown, error) = match shown {
+            Ok(shown) => (shown, error),
+            Err(failure) => (None, Some(failure)),
+        };
+        if !structured_mode {
+            log.extend(shown);
             return Outcome {
-                output: String::new(),
-                error: error.or(structured_error).or_else(|| {
-                    structured
-                        .get("error")
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::to_owned)
-                }),
-                result: structured
-                    .get("result")
-                    .cloned()
-                    .unwrap_or(serde_json::Value::Null),
-                log: structured
-                    .get("log")
-                    .and_then(|value| serde_json::from_value(value.clone()).ok())
-                    .unwrap_or_default(),
+                output: log.join("\n"),
+                error,
+                result: serde_json::Value::Null,
+                log: Vec::new(),
                 stack,
             };
         }
-        let finished = ctx
-            .globals()
-            .get::<_, Function>("__vlkFinish")
-            .and_then(|finish| finish.call::<_, ()>((value,)))
-            .and_then(|()| drain(ctx))
-            .catch(ctx);
-        let (output, failure) = match finished {
-            Ok(output) => (
-                output,
-                ctx.globals()
-                    .get::<_, Option<String>>("__vlkFinishError")
-                    .ok()
-                    .flatten(),
-            ),
-            Err(caught) => (String::new(), Some(describe(caught))),
+        let result = shown.map_or(Ok(serde_json::Value::Null), |text| {
+            serde_json::from_str(&text)
+        });
+        let (result, failure) = match result {
+            Ok(result) => (result, None),
+            Err(error) => (serde_json::Value::Null, Some(error.to_string())),
         };
         Outcome {
-            output,
+            output: String::new(),
             error: error.or(failure),
-            result: serde_json::Value::Null,
-            log: Vec::new(),
+            result,
+            log,
             stack,
         }
     }
@@ -232,6 +217,7 @@ impl Engine {
     fn install<'js>(&self, ctx: &Ctx<'js>) -> rquickjs::Result<()> {
         let session = Rc::clone(&self.session);
         let deadline = Rc::clone(&self.deadline);
+        let unopened = Rc::clone(&self.unopened);
         let symbols = RefCell::new(symbolic::Registry::default());
         let native = Function::new(
             ctx.clone(),
@@ -243,41 +229,68 @@ impl Engine {
                 if deadline.is_some_and(|deadline| Instant::now() > deadline) {
                     return Err(Exception::throw_message(&ctx, &Error::TimedOut.to_string()));
                 }
-                let result = if value.get("op").and_then(serde_json::Value::as_str)
-                    == Some("symbolic")
-                {
-                    symbolic::handle(&mut session.borrow_mut(), &mut symbols.borrow_mut(), value)
-                } else {
-                    let request = serde_json::from_value(value).map_err(|error| {
-                        Exception::throw_type(&ctx, &format!("invalid request: {error}"))
-                    })?;
-                    ops::handle(&mut session.borrow_mut(), request, deadline)
-                };
-                result
-                    .map(|value| value.to_string())
-                    .map_err(|error| Exception::throw_message(&ctx, &error.to_string()))
+                let result =
+                    if value.get("op").and_then(serde_json::Value::as_str) == Some("symbolic") {
+                        symbolic::handle(
+                            &mut session.borrow_mut(),
+                            &mut symbols.borrow_mut(),
+                            value,
+                            deadline,
+                        )
+                    } else {
+                        let request = serde_json::from_value(value).map_err(|error| {
+                            Exception::throw_type(&ctx, &format!("invalid request: {error}"))
+                        })?;
+                        operations::handle(&mut session.borrow_mut(), request, deadline)
+                            .map(|answer| answer.value)
+                    };
+                result.map(|value| value.to_string()).map_err(|error| {
+                    let message = error.to_string();
+                    if matches!(error, Error::OpeningTimedOut { .. }) {
+                        unopened.set(Some(error));
+                    }
+                    Exception::throw_message(&ctx, &message)
+                })
             },
         )?;
         ctx.globals().set("__vlk", native)?;
+        let log = Rc::clone(&self.log);
+        let print = Function::new(
+            ctx.clone(),
+            move |ctx: Ctx<'js>, text: String| -> rquickjs::Result<()> {
+                let mut log = log.borrow_mut();
+                log.bytes += text.len();
+                if log.bytes > MEMORY_LIMIT {
+                    return Err(Exception::throw_range(&ctx, "too much console output"));
+                }
+                log.entries.push(text);
+                Ok(())
+            },
+        )?;
+        ctx.globals().set("__vlkPrint", print)?;
         eval_named(ctx, PRELUDE, PRELUDE_NAME)
     }
 }
 
-/// The logged output, taken from the script a piece at a time.
-fn drain(ctx: &Ctx<'_>) -> rquickjs::Result<String> {
-    let next = ctx.globals().get::<_, Function>("__vlkDrain")?;
-    let mut output = String::new();
-    let mut first = true;
-    loop {
-        let Some(piece) = next.call::<_, Option<String>>(())? else {
-            return Ok(output);
+/// The text of a script's value, or of its JSON for a structured result; none for an
+/// undefined value.
+fn show<'js>(
+    ctx: &Ctx<'js>,
+    value: Value<'js>,
+    structured: bool,
+) -> std::result::Result<Option<String>, String> {
+    let shown = ctx
+        .globals()
+        .get::<_, Function>("__vlkShow")
+        .and_then(|show| show.call::<_, Option<String>>((value, structured)));
+    shown.catch(ctx).map_err(|error| {
+        let action = if structured { "serialize" } else { "show" };
+        let reason = match &error {
+            CaughtError::Exception(exception) => exception.message().unwrap_or_default(),
+            other => other.to_string(),
         };
-        if !first {
-            output.push('\n');
-        }
-        first = false;
-        output.push_str(&piece);
-    }
+        format!("cannot {action} the result: {reason}")
+    })
 }
 
 impl ScriptSession<'_> {

@@ -72,7 +72,7 @@ fn a_structure_without_a_tag_takes_its_typedefs_name() {
         ))
     })
     .unwrap();
-    let unit = dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap();
+    let unit = super::Types::of_unit(dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap());
     let definitions = super::definitions(&dwarf, &unit, None);
     assert_eq!(definitions.len(), 1);
     assert_eq!(definitions[0].name, "struct pair");
@@ -147,7 +147,7 @@ fn a_structure_held_by_value_is_listed_beside_its_fields() {
         ))
     })
     .unwrap();
-    let unit = dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap();
+    let unit = super::Types::of_unit(dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap());
     let definitions = super::definitions(&dwarf, &unit, None);
     let (members, embedded, _) = super::structure_members(&dwarf, &unit, &definitions);
     let outer: Vec<_> = members
@@ -246,7 +246,7 @@ fn the_members_of_a_union_beyond_the_first_are_listed_apart() {
         ))
     })
     .unwrap();
-    let unit = dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap();
+    let unit = super::Types::of_unit(dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap());
     let definitions = super::definitions(&dwarf, &unit, None);
     let (members, _, others) = super::structure_members(&dwarf, &unit, &definitions);
     let token = |list: &[vlk_types::types::Member]| -> Vec<(i64, String)> {
@@ -331,7 +331,7 @@ fn a_pointer_without_a_size_is_as_wide_as_the_units_addresses() {
         ))
     })
     .unwrap();
-    let unit = dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap();
+    let unit = super::Types::of_unit(dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap());
     let definitions = super::definitions(&dwarf, &unit, None);
     assert_eq!(definitions.len(), 1);
     assert_eq!(definitions[0].members, ["char *name;", "int count;"]);
@@ -408,8 +408,55 @@ fn an_array_bound_given_as_an_implicit_constant_sizes_the_array() {
         ))
     })
     .unwrap();
-    let unit = dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap();
+    let unit = super::Types::of_unit(dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap());
     let definitions = super::definitions(&dwarf, &unit, None);
     assert_eq!(definitions.len(), 1);
     assert_eq!(definitions[0].members, ["int counts[3];", "int total;"]);
+}
+
+#[test]
+fn structures_that_share_the_next_expand_to_a_limit() {
+    let abbrev = [
+        1, 0x11, 1, 0, 0, 2, 0x24, 0, 0x03, 0x08, 0x0b, 0x0b, 0x3e, 0x0b, 0, 0, 3, 0x13, 1, 0x03,
+        0x08, 0x0b, 0x06, 0, 0, 4, 0x0d, 0, 0x03, 0x08, 0x49, 0x13, 0x38, 0x06, 0, 0, 5, 0x2e, 1,
+        0x11, 0x01, 0, 0, 6, 0x05, 0, 0x49, 0x13, 0, 0, 0,
+    ];
+    let mut dies = vec![1];
+    let mut inner = dies.len() + 11;
+    dies.extend([2, b'i', b'n', b't', 0, 4, 5]);
+    let mut size = 4u32;
+    for level in 0..14 {
+        let structure = dies.len() + 11;
+        dies.extend([3, b's', b'a' + level, 0]);
+        dies.extend((size * 4).to_le_bytes());
+        for member in 0..4u8 {
+            dies.extend([4, b'm', b'a' + member, 0]);
+            let at = reference(&mut dies);
+            patch(&mut dies, at, inner);
+            dies.extend((size * u32::from(member)).to_le_bytes());
+        }
+        dies.push(0);
+        inner = structure;
+        size *= 4;
+    }
+    dies.push(5);
+    dies.extend(0x1000u64.to_le_bytes());
+    dies.push(6);
+    let at = reference(&mut dies);
+    patch(&mut dies, at, inner);
+    dies.extend([0, 0]);
+    let image = super::super::testing::image(&information(&dies), &abbrev);
+    let types = super::super::function_types(&image, 0x1000).expect("types");
+    assert_eq!(
+        types.param_layouts,
+        [Err(vlk_types::types::AbiIssue::UnknownLayout)]
+    );
+    let alignment = |name: &str| {
+        let mut definitions = types.definitions.iter();
+        definitions
+            .find(|definition| definition.name == name)
+            .and_then(|definition| definition.alignment)
+    };
+    assert_eq!(alignment("struct sb"), Some(4));
+    assert_eq!(alignment("struct sn"), None);
 }

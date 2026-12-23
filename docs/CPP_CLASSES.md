@@ -2,7 +2,7 @@
 
 Use `vlk --classes app.elf` to list classes described by runtime type information (RTTI).
 The result is JSON. In JavaScript, `vlk.open("app.elf").classes()` returns the same array.
-The MCP tool `vlk_classes` takes `path` and an optional Mach-O `arch`, and `vlk_run_script`
+The MCP tool `vlk_classes` takes `path` and the options for opening a binary, and `vlk_run_script`
 can filter a large class list before returning it.
 
 ## Classes

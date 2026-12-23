@@ -11,9 +11,9 @@ use vlk_types::types::CType;
 #[derive(Default)]
 pub(crate) struct Memo {
     kept: Cell<bool>,
-    printed: RefCell<FxHashMap<(Expr, u32, u8), Printed>>,
+    printed: RefCell<FxHashMap<(u32, u8), FxHashMap<Expr, Printed>>>,
     targets: RefCell<FxHashMap<Expr, Option<CType>>>,
-    places: RefCell<FxHashMap<(Expr, u8), Option<Place>>>,
+    places: RefCell<FxHashMap<u8, FxHashMap<Expr, Option<Place>>>>,
 }
 
 /// Keeps results in a [`Memo`] until dropped. It borrows the context, so
@@ -45,12 +45,21 @@ impl Memo {
         if !self.kept.get() {
             return compute();
         }
-        let key = (expr.clone(), bits, usage);
-        if let Some(printed) = self.printed.borrow().get(&key) {
+        let key = (bits, usage);
+        if let Some(printed) = self
+            .printed
+            .borrow()
+            .get(&key)
+            .and_then(|kept| kept.get(expr))
+        {
             return printed.clone();
         }
         let printed = compute();
-        self.printed.borrow_mut().insert(key, printed.clone());
+        self.printed
+            .borrow_mut()
+            .entry(key)
+            .or_default()
+            .insert(expr.clone(), printed.clone());
         printed
     }
 
@@ -81,12 +90,20 @@ impl Memo {
         if !self.kept.get() {
             return compute();
         }
-        let key = (addr.clone(), width);
-        if let Some(place) = self.places.borrow().get(&key) {
+        if let Some(place) = self
+            .places
+            .borrow()
+            .get(&width)
+            .and_then(|kept| kept.get(addr))
+        {
             return place.clone();
         }
         let place = compute();
-        self.places.borrow_mut().insert(key, place.clone());
+        self.places
+            .borrow_mut()
+            .entry(width)
+            .or_default()
+            .insert(addr.clone(), place.clone());
         place
     }
 }

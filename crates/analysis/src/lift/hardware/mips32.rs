@@ -236,6 +236,11 @@ fn cases() -> Vec<String> {
     float_cases(&mut case);
     case("b 1f\naddiu $a0, $a0, 3\nli $a0, 9\n1:\naddu $v0, $a0, $a1");
     case("j 1f\naddiu $a0, $a0, 3\nli $a0, 9\n1:\naddu $v0, $a0, $a1");
+    case("pref 4, 0($sp)\nsynci 0($sp)\nmove $v0, $a0");
+    // A link is written whether the branch is taken or not.
+    case(
+        "move $t0, $ra\nbgezal $a0, 1f\nnop\n1:\nmove $t1, $ra\nbltzal $a0, 2f\nnop\n2:\nsubu $v0, $ra, $t1\nmove $ra, $t0",
+    );
     case("li $v0, 7\njr $ra\naddu $v0, $v0, $a0");
     cases
 }
@@ -410,7 +415,16 @@ fn matches_mips_linux(build: Build) {
     fs::create_dir_all(&scratch).unwrap();
     let cases = if build == Build::Nan2008 {
         let mut cases = Vec::new();
-        conversions(&mut |code: &str| cases.push(code.to_owned()), WIDE_DOUBLES);
+        let mut case = |code: &str| cases.push(code.to_owned());
+        conversions(&mut case, WIDE_DOUBLES);
+        for half in ["mfc1", "mfhc1"] {
+            case(&format!(
+                "mtc1 $a0, $f1\nmtc1 $a1, $f3\ncvt.d.w $f1, $f1\ncvt.d.w $f3, $f3\nadd.d $f5, $f1, $f3\n{half} $v0, $f5"
+            ));
+            case(&format!(
+                "mtc1 $a0, $f1\nmthc1 $a1, $f1\ncvt.d.l $f1, $f1\n{half} $v0, $f1"
+            ));
+        }
         cases
     } else {
         cases()

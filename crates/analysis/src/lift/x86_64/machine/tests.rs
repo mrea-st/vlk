@@ -142,7 +142,7 @@ fn outputs_zero_extend_and_preserve_other_registers_through_optimization() {
             assert_eq!(returned(&ir, &inputs), expected);
             let ssa = crate::ssa::build(&ir).unwrap();
             crate::ssa::verify(&ssa).unwrap();
-            crate::passes::optimize(&mut ir, false);
+            crate::passes::optimize(&mut ir);
             assert_eq!(returned(&ir, &inputs), expected, "{}", ir.render());
         }
     }
@@ -160,13 +160,13 @@ fn arithmetic_and_direction_flags_are_explicit_values() {
         let result = Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::constant(0x8d5));
         let mut ir = lift(&code, result);
         assert_eq!(returned(&ir, &[(7, left), (6, right)]), flags);
-        crate::passes::optimize(&mut ir, false);
+        crate::passes::optimize(&mut ir);
         assert_eq!(returned(&ir, &[(7, left), (6, right)]), flags);
     }
     // std; pushfq; pop rax; cld; ret
     let mut ir = lift(&[0xfd, 0x9c, 0x58, 0xfc, 0xc3], Expr::reg(0, 64));
     assert_eq!(returned(&ir, &[]), 0x402);
-    crate::passes::optimize(&mut ir, false);
+    crate::passes::optimize(&mut ir);
     assert_eq!(returned(&ir, &[]), 0x402);
     // push rdi; popfq; seto al; ret
     let mut ir = lift(
@@ -174,7 +174,7 @@ fn arithmetic_and_direction_flags_are_explicit_values() {
         Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::constant(0xff)),
     );
     assert_eq!(returned(&ir, &[(7, 0xa02)]), 1);
-    crate::passes::optimize(&mut ir, false);
+    crate::passes::optimize(&mut ir);
     assert_eq!(returned(&ir, &[(7, 0xa02)]), 1);
 }
 
@@ -188,7 +188,7 @@ fn reads_are_ordered_and_other_machine_instructions_preserve_flags() {
     );
     for optimize in [false, true] {
         if optimize {
-            crate::passes::optimize(&mut ir, false);
+            crate::passes::optimize(&mut ir);
         }
         let count = std::cell::Cell::new(0);
         let source = |instruction, _: &[u64]| {
@@ -221,7 +221,7 @@ fn reads_are_ordered_and_other_machine_instructions_preserve_flags() {
         );
         let inputs = [(0, 7), (1, 3), (7, 0), (6, 1)];
         assert_eq!(returned(&ir, &inputs), 1);
-        crate::passes::optimize(&mut ir, false);
+        crate::passes::optimize(&mut ir);
         assert_eq!(returned(&ir, &inputs), 1);
     }
 }
@@ -289,7 +289,7 @@ fn printed_intrinsics_compile_and_cpuid_matches_hardware() {
                 ty: CType::U64,
             })
             .collect();
-        crate::passes::optimize(&mut ir, false);
+        crate::passes::optimize(&mut ir);
         crate::passes::frame_slots::settle(&mut ir);
         code.push_str(&vlk_render::render::render(
             &ir,

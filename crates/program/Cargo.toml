@@ -7,12 +7,12 @@ repository.workspace = true
 description = "Whole-program facts of the vlk decompiler"
 
 [dependencies]
-rustc-hash = "2"
-serde = { version = "1.0.229", features = ["derive", "rc"] }
-vlk-base = { version = "0.3.0", path = "../base" }
-vlk-ir = { version = "0.3.0", path = "../ir" }
-vlk-loader = { version = "0.3.0", path = "../loader" }
-vlk-types = { version = "0.3.0", path = "../types" }
+rustc-hash.workspace = true
+serde = { workspace = true, features = ["rc"] }
+vlk-base.workspace = true
+vlk-ir.workspace = true
+vlk-loader.workspace = true
+vlk-types.workspace = true
 
 [lints]
 workspace = true

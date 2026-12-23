@@ -671,8 +671,7 @@ fn inputs(arity: usize) -> Vec<Vec<u32>> {
 
 #[test]
 fn advanced_simd_float_instructions_match_the_pseudocode_and_printed_c() {
-    let scratch = common::root().join("target/arm32-float-instructions");
-    std::fs::create_dir_all(&scratch).unwrap();
+    let scratch = common::scratch("arm32-float-instructions");
     for (mode, big) in [
         ("arm", false),
         ("thumb", false),
@@ -749,7 +748,7 @@ fn advanced_simd_float_instructions_match_the_pseudocode_and_printed_c() {
                 "{mode} {name}: {}",
                 ir.render()
             );
-            let printed = binary.decompile(function.addr, None, None).unwrap();
+            let printed = binary.decompile(function.addr, None).unwrap();
             assert!(!printed.contains("unsupported"), "{printed}");
             code.push_str(&printed);
             let parameters = ir.params.len();
@@ -952,8 +951,6 @@ const STATUS_CASES: &[StatusCase] = &[
 /// through the interpreter with a status register beside it.
 #[test]
 fn status_register_reads_and_writes_match_the_architecture() {
-    let scratch = common::root().join("target/arm32-float-status");
-    std::fs::create_dir_all(&scratch).unwrap();
     for mode in ["arm", "thumb"] {
         let mut assembly =
             format!(".syntax unified\n.cpu cortex-a15\n.fpu neon-vfpv4\n.{mode}\n.text\n");
@@ -984,7 +981,7 @@ fn status_register_reads_and_writes_match_the_architecture() {
             let name = format!("case_{index}");
             let function = binary.find(&name).unwrap().clone();
             let ir = binary.analysis(function.addr, None).unwrap().ir.clone();
-            let printed = binary.decompile(function.addr, None, None).unwrap();
+            let printed = binary.decompile(function.addr, None).unwrap();
             assert!(!printed.contains("unsupported"), "{printed}");
             for status in [0, 0x0800_0000, 0xf800_0000, 0x6000_0000, 0x3000_0000] {
                 for a in SINGLES {

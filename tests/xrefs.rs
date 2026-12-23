@@ -15,7 +15,7 @@ fn fixture_calls_and_bounded_paths() {
     let method_address = binary.find("Square::area() const").unwrap().addr;
     let caller_address = binary.find("square_area(int)").unwrap().addr;
     let indirect = binary.find("any_area(Shape const*)").unwrap().addr;
-    let printed = binary.decompile(caller_address, None, None).unwrap();
+    let printed = binary.decompile(caller_address, None).unwrap();
     let index = binary.navigation(None).unwrap();
     assert!(index.failures.is_empty());
     assert!(
@@ -56,10 +56,7 @@ fn fixture_calls_and_bounded_paths() {
     );
     let pointer = index as *const _;
     assert_eq!(binary.navigation(None).unwrap() as *const _, pointer);
-    assert_eq!(
-        binary.decompile(caller_address, None, None).unwrap(),
-        printed
-    );
+    assert_eq!(binary.decompile(caller_address, None).unwrap(), printed);
 }
 
 #[test]
@@ -89,7 +86,7 @@ fn jump_table_targets_and_global_accesses() {
         .iter()
         .find(|s| s.text == "test-aarch64-string")
         .unwrap();
-    assert_eq!(literal.encoding, "ascii");
+    assert_eq!(literal.encoding, vlk::xrefs::Encoding::Ascii);
     assert!(!literal.section.is_empty());
 }
 
@@ -143,7 +140,7 @@ fn import_calls_are_queryable_by_name_and_read_the_slot() {
             .any(|x| x.function == caller && x.kind == Kind::Read)
     );
     assert!(index.graph(import, true, 1).contains(&caller));
-    let summary = binary.summary(caller, None).unwrap();
+    let summary = common::json(&binary.summary(caller, None).unwrap());
     assert!(
         summary["imports"]
             .as_array()
@@ -158,7 +155,7 @@ fn summaries_tell_complete_functions_from_partial_ones_and_where_signatures_come
     let mut stripped = fixture("metrics/calls.x86_64.O2.stripped.elf");
     let mut statuses = Vec::new();
     for addr in [0x2012f0, 0x201330] {
-        let summary = stripped.summary(addr, None).unwrap();
+        let summary = common::json(&stripped.summary(addr, None).unwrap());
         assert_eq!(summary["signatureSource"], "recovered");
         let gaps = &summary["gaps"];
         let open = [
@@ -185,15 +182,14 @@ fn summaries_tell_complete_functions_from_partial_ones_and_where_signatures_come
     let mut debug = fixture("arm64_debug.elf");
     let addr = debug.find("sum3").unwrap().addr;
     assert_eq!(
-        debug.summary(addr, None).unwrap()["signatureSource"],
+        common::json(&debug.summary(addr, None).unwrap())["signatureSource"],
         "debug information"
     );
 }
 
 #[test]
 fn call_sites_give_each_caller_with_the_arguments_it_passes() {
-    let directory = common::root().join("target/call-sites");
-    std::fs::create_dir_all(&directory).unwrap();
+    let directory = common::scratch("call-sites");
     let object = directory.join("calls.o");
     let output = common::compiler::run(
         std::process::Command::new("clang")
@@ -216,7 +212,7 @@ fn call_sites_give_each_caller_with_the_arguments_it_passes() {
     assert!(output.status.success(), "{output:?}");
     let mut binary = Binary::open(&object).unwrap();
     let note = binary.find("note").unwrap().addr;
-    let result = binary.call_sites(note, true, None).unwrap();
+    let result = common::json(&binary.call_sites(note, true, None).unwrap());
     let mut sites: Vec<(String, String, serde_json::Value)> = result["sites"]
         .as_array()
         .unwrap()
@@ -261,9 +257,7 @@ fn call_sites_give_each_caller_with_the_arguments_it_passes() {
         "{code:?}"
     );
     assert!(
-        binary
-            .call_sites(note, false, None)
-            .unwrap()
+        common::json(&binary.call_sites(note, false, None).unwrap())
             .get("code")
             .is_none()
     );

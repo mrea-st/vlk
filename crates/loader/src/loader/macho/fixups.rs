@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use object::read::macho::Fixup;
 use object::{Object, ObjectSegment};
 
+use crate::loader::Unread;
+
 /// What applying a file's chained fixups found.
 #[derive(Default)]
 pub(crate) struct Applied {
@@ -89,55 +91,90 @@ fn pointer_format(value: u16) -> Option<&'static PointerFormat> {
     POINTER_FORMATS.iter().find(|format| format.value == value)
 }
 
+/// Writes what each chained pointer holds once it is resolved. One that
+/// cannot be resolved is hidden, as is all that a broken chain leads to.
 pub(in crate::loader) fn apply(
     file: &object::File<'_>,
     bytes: &mut std::borrow::Cow<'_, [u8]>,
-) -> Result<Applied, String> {
+    unread: &mut Unread,
+) -> Applied {
     let mut applied = Applied::default();
     let object::File::MachO64(macho) = file else {
-        return Ok(applied);
+        return applied;
     };
     if !file.is_little_endian() {
-        return Ok(applied);
+        return applied;
     }
+    if let Err(cause) = apply_chains(file, macho, bytes, &mut applied, unread) {
+        unread.note(PART, cause);
+        for segment in macho.segments() {
+            let name = segment.name().ok().flatten().unwrap_or_default();
+            if name != "__TEXT" && name != "__LINKEDIT" {
+                hide(&segment, 0, &mut applied, unread);
+            }
+        }
+    }
+    applied
+}
+
+const PART: &str = "chained pointers";
+
+/// Forgets what the segment's pointers from `offset` on were resolved to.
+fn hide<'data>(
+    segment: &impl ObjectSegment<'data>,
+    offset: u64,
+    applied: &mut Applied,
+    unread: &mut Unread,
+) {
+    let start = segment.address().saturating_add(offset);
+    let end = segment.address().saturating_add(segment.file_range().1);
+    applied
+        .bindings
+        .retain(|address, _| !(start..end).contains(address));
+    applied
+        .authenticated
+        .retain(|address, _| !(start..end).contains(address));
+    unread.hide(start..end);
+}
+
+fn apply_chains<'data>(
+    file: &object::File<'data>,
+    macho: &object::read::macho::MachOFile64<'data, object::Endianness>,
+    bytes: &mut std::borrow::Cow<'_, [u8]>,
+    applied: &mut Applied,
+    unread: &mut Unread,
+) -> Result<(), String> {
     let endian = macho.endian();
-    let mut commands = match macho.macho_load_commands() {
-        Ok(commands) => commands,
-        Err(error) => return Err(format!("load commands: {error}")),
-    };
+    let mut commands = macho
+        .macho_load_commands()
+        .map_err(|error| format!("load commands: {error}"))?;
     let segments: Vec<_> = macho.segments().collect();
     let base = segments
         .iter()
         .find_map(|segment| (segment.name() == Ok(Some("__TEXT"))).then_some(segment.address()));
-    loop {
-        let command = match commands.next() {
-            Ok(Some(command)) => command,
-            Ok(None) => break,
-            Err(error) => return Err(format!("load command: {error}")),
+    while let Some(command) = commands
+        .next()
+        .map_err(|error| format!("load command: {error}"))?
+    {
+        let Some(command) = command
+            .dyld_chained_fixups()
+            .map_err(|error| format!("chained load command: {error}"))?
+        else {
+            continue;
         };
-        let command = match command.dyld_chained_fixups() {
-            Ok(Some(command)) => command,
-            Ok(None) => continue,
-            Err(error) => return Err(format!("chained load command: {error}")),
-        };
-        let Some(base) = base else {
-            return Err("chained pointers have no __TEXT segment".to_owned());
-        };
-        let fixups = match command.chained_fixups(endian, macho.data()) {
-            Ok(fixups) => fixups,
-            Err(error) => return Err(format!("header: {error}")),
-        };
-        let mut import_iter = match fixups.imports(endian) {
-            Ok(imports) => imports,
-            Err(error) => return Err(format!("imports: {error}")),
-        };
+        let base = base.ok_or("no __TEXT segment")?;
+        let fixups = command
+            .chained_fixups(endian, macho.data())
+            .map_err(|error| format!("header: {error}"))?;
+        let mut import_iter = fixups
+            .imports(endian)
+            .map_err(|error| format!("imports: {error}"))?;
         let mut imports = Vec::new();
-        loop {
-            match import_iter.next() {
-                Ok(Some(import)) => imports.push(import),
-                Ok(None) => break,
-                Err(error) => return Err(format!("import {}: {error}", imports.len())),
-            }
+        while let Some(import) = import_iter
+            .next()
+            .map_err(|error| format!("import {}: {error}", imports.len()))?
+        {
+            imports.push(import);
         }
         let definitions = if imports
             .iter()
@@ -147,156 +184,208 @@ pub(in crate::loader) fn apply(
         } else {
             BTreeMap::new()
         };
-        let mut starts = match fixups.segments(endian) {
-            Ok(starts) => starts,
-            Err(error) => return Err(format!("segment starts: {error}")),
+        let pointers = Pointers {
+            base,
+            imports,
+            definitions,
         };
-        loop {
-            let starts = match starts.next() {
-                Ok(Some(starts)) => starts,
-                Ok(None) => break,
-                Err(error) => return Err(format!("segment starts: {error}")),
-            };
-            let Some(segment) = segments.get(starts.index() as usize) else {
-                return Err(format!("invalid segment index {}", starts.index()));
-            };
-            let header = starts.header();
-            let format = header.pointer_format.get(endian);
-            let Some(description) = pointer_format(format.0) else {
-                return Err(format!(
-                    "segment {}: unsupported pointer format {format:?}",
-                    starts.index()
-                ));
-            };
-            let page_size = u64::from(header.page_size.get(endian));
-            if !valid_segment_geometry(
-                page_size,
-                base,
-                header.segment_offset.get(endian),
-                segment.address(),
-                u64::from(header.page_count.get(endian)),
-                segment.size(),
-            ) {
-                return Err(format!("segment {}: invalid page geometry", starts.index()));
-            }
-            let segment_bytes = match segment.data() {
-                Ok(segment_bytes) => segment_bytes,
-                Err(error) => return Err(format!("segment {} data: {error}", starts.index())),
-            };
-            let (file_offset, file_size) = segment.file_range();
-            let mut pointers = starts.fixups(endian, base, segment_bytes);
-            let mut visited = std::collections::BTreeSet::new();
-            // Even repeated multi-start entries must be bounded by the file size.
-            for _ in 0..=segment_bytes.len() / 4 {
-                let (offset, pointer) = match pointers.next() {
-                    Ok(Some(pointer)) => pointer,
-                    Ok(None) => break,
-                    Err(error) => {
-                        return Err(format!("segment {} pointer: {error}", starts.index()));
-                    }
-                };
-                let Some(address) = segment.address().checked_add(offset) else {
-                    return Err(format!(
-                        "segment {}: pointer address overflow",
-                        starts.index()
-                    ));
-                };
-                let Some(end) = offset.checked_add(8) else {
-                    return Err(format!("pointer at {address:#x}: offset overflow"));
-                };
-                if end > file_size
-                    || end > segment.size()
-                    || offset % description.stride.min(4) != 0
-                    || visited
-                        .range(offset.saturating_sub(7)..end)
-                        .next()
-                        .is_some()
-                {
-                    return Err(format!(
-                        "pointer at {address:#x}: invalid or overlapping chain offset"
-                    ));
-                }
-                visited.insert(offset);
-                let raw = u64::from_le_bytes(
-                    segment_bytes[offset as usize..end as usize]
-                        .try_into()
-                        .expect("an eight-byte pointer"),
-                );
-                let next = ((raw >> 51) & description.next_mask) * description.stride;
-                // A chain stays in its page, but its last pointer may end
-                // past it: kernel collections place pointers at any
-                // four-byte offset.
-                if next != 0 && offset % page_size + next >= page_size {
-                    return Err(format!("pointer at {address:#x}: chain leaves its page"));
-                }
-                let auth = match pointer {
-                    Fixup::Rebase(rebase) => rebase.auth,
-                    Fixup::Bind(bind) => bind.auth,
-                    Fixup::KernelCacheRebase(rebase) => rebase.auth,
-                    _ => None,
-                };
-                if let Some(auth) = auth {
-                    applied.authenticated.insert(
-                        address,
-                        crate::loader::Authentication {
-                            key: crate::loader::PointerKey::from_bits(auth.key as u8),
-                            diversity: auth.diversity,
-                            address_diversity: auth.addr_div,
-                        },
-                    );
-                }
-                let value = match pointer {
-                    Fixup::Rebase(rebase) => {
-                        let Some(target) = rebase_value(base, format.0, raw, rebase) else {
-                            return Err(format!("pointer at {address:#x}: target overflow"));
-                        };
-                        target
-                    }
-                    // Level 0 is the collection itself; the others are
-                    // collections it is loaded beside.
-                    Fixup::KernelCacheRebase(rebase) if rebase.cache_level == 0 => {
-                        let Some(target) = base.checked_add(rebase.target_offset) else {
-                            return Err(format!("pointer at {address:#x}: target overflow"));
-                        };
-                        target
-                    }
-                    Fixup::KernelCacheRebase(rebase) => {
-                        return Err(format!(
-                            "pointer at {address:#x}: target in kernel collection level {}",
-                            rebase.cache_level
-                        ));
-                    }
-                    Fixup::Bind(bind) => {
-                        match bind_value(
-                            address,
-                            bind,
-                            &imports,
-                            &definitions,
-                            &mut applied.bindings,
-                        ) {
-                            Ok(value) => value,
-                            Err(error) => return Err(error),
-                        }
-                    }
-                    _ => return Err(format!("pointer at {address:#x}: unsupported rebase")),
-                };
-                let Some(place) = file_offset
-                    .checked_add(offset)
-                    .and_then(|offset| usize::try_from(offset).ok())
-                else {
-                    return Err(format!("pointer at {address:#x}: file offset overflow"));
-                };
-                let Some(field) = place
-                    .checked_add(8)
-                    .and_then(|end| bytes.to_mut().get_mut(place..end))
-                else {
-                    return Err(format!("pointer at {address:#x}: truncated file data"));
-                };
-                field.copy_from_slice(&value.to_le_bytes());
+        let mut starts = fixups
+            .segments(endian)
+            .map_err(|error| format!("segment starts: {error}"))?;
+        while let Some(starts) = starts
+            .next()
+            .map_err(|error| format!("segment starts: {error}"))?
+        {
+            let index = starts.index();
+            let segment = segments
+                .get(index as usize)
+                .ok_or_else(|| format!("invalid segment index {index}"))?;
+            let mut reached = 0;
+            if let Err(cause) =
+                pointers.apply_segment(&starts, segment, bytes, applied, unread, &mut reached)
+            {
+                unread.note(PART, format!("segment {index}: {cause}"));
+                hide(segment, reached, applied, unread);
             }
         }
     }
-    Ok(applied)
+    Ok(())
+}
+
+struct Pointers<'data> {
+    base: u64,
+    imports: Vec<object::read::macho::DyldChainedImport<'data>>,
+    definitions: BTreeMap<Vec<u8>, u64>,
+}
+
+impl Pointers<'_> {
+    /// Resolves the pointers of a segment. `reached` is the offset up to
+    /// which they are resolved where the chain breaks.
+    fn apply_segment<'data>(
+        &self,
+        starts: &object::read::macho::DyldChainedSegment<'data, object::Endianness>,
+        segment: &impl ObjectSegment<'data>,
+        bytes: &mut std::borrow::Cow<'_, [u8]>,
+        applied: &mut Applied,
+        unread: &mut Unread,
+        reached: &mut u64,
+    ) -> Result<(), String> {
+        let endian = object::Endianness::Little;
+        let header = starts.header();
+        let format = header.pointer_format.get(endian);
+        let description = pointer_format(format.0)
+            .ok_or_else(|| format!("unsupported pointer format {format:?}"))?;
+        let page_size = u64::from(header.page_size.get(endian));
+        if !valid_segment_geometry(
+            page_size,
+            self.base,
+            header.segment_offset.get(endian),
+            segment.address(),
+            u64::from(header.page_count.get(endian)),
+            segment.size(),
+        ) {
+            return Err("invalid page geometry".to_owned());
+        }
+        let segment_bytes = segment.data().map_err(|error| error.to_string())?;
+        let (file_offset, file_size) = segment.file_range();
+        let mut pointers = starts.fixups(endian, self.base, segment_bytes);
+        let mut visited = std::collections::BTreeSet::new();
+        // Even repeated multi-start entries must be bounded by the file size.
+        for _ in 0..=segment_bytes.len() / 4 {
+            let Some((offset, pointer)) = pointers.next().map_err(|error| error.to_string())?
+            else {
+                break;
+            };
+            let address = segment.address().wrapping_add(offset);
+            let end = offset.saturating_add(8);
+            if end > file_size
+                || end > segment.size()
+                || offset % description.stride.min(4) != 0
+                || visited
+                    .range(offset.saturating_sub(7)..end)
+                    .next()
+                    .is_some()
+            {
+                return Err(format!(
+                    "pointer at {address:#x}: invalid or overlapping chain offset"
+                ));
+            }
+            visited.insert(offset);
+            let raw = u64::from_le_bytes(
+                segment_bytes[offset as usize..end as usize]
+                    .try_into()
+                    .expect("an eight-byte pointer"),
+            );
+            let next = ((raw >> 51) & description.next_mask) * description.stride;
+            // A chain stays in its page, but its last pointer may end
+            // past it: kernel collections place pointers at any
+            // four-byte offset.
+            if next != 0 && offset % page_size + next >= page_size {
+                return Err(format!("pointer at {address:#x}: chain leaves its page"));
+            }
+            *reached = (*reached).max(end);
+            let auth = match pointer {
+                Fixup::Rebase(rebase) => rebase.auth,
+                Fixup::Bind(bind) => bind.auth,
+                Fixup::KernelCacheRebase(rebase) => rebase.auth,
+                _ => None,
+            };
+            if let Some(auth) = auth {
+                applied.authenticated.insert(
+                    address,
+                    crate::loader::Authentication {
+                        key: crate::loader::PointerKey::from_bits(auth.key as u8),
+                        diversity: auth.diversity,
+                        address_diversity: auth.addr_div,
+                    },
+                );
+            }
+            let value = self.value(address, format.0, raw, pointer, &mut applied.bindings);
+            let field = file_offset
+                .checked_add(offset)
+                .and_then(|offset| usize::try_from(offset).ok())
+                .and_then(|place| bytes.to_mut().get_mut(place..place.checked_add(8)?));
+            match (value, field) {
+                (Ok(value), Some(field)) => field.copy_from_slice(&value.to_le_bytes()),
+                (value, _) => {
+                    let cause = value.err().unwrap_or("outside the file");
+                    unread.note(PART, format!("pointer at {address:#x}: {cause}"));
+                    unread.hide(address..address.saturating_add(8));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn value(
+        &self,
+        address: u64,
+        format: u16,
+        raw: u64,
+        pointer: Fixup,
+        bindings: &mut BTreeMap<u64, Binding>,
+    ) -> Result<u64, &'static str> {
+        const OVERFLOW: &str = "target overflow";
+        match pointer {
+            Fixup::Rebase(rebase) => rebase_value(self.base, format, raw, rebase).ok_or(OVERFLOW),
+            // Level 0 is the collection itself; the others are collections it
+            // is loaded beside, whose addresses this file does not tell.
+            Fixup::KernelCacheRebase(rebase) if rebase.cache_level == 0 => {
+                self.base.checked_add(rebase.target_offset).ok_or(OVERFLOW)
+            }
+            Fixup::KernelCacheRebase(rebase) => {
+                bindings.insert(
+                    address,
+                    Binding {
+                        name: format!(
+                            "collection{}_{:x}",
+                            rebase.cache_level, rebase.target_offset
+                        ),
+                        addend: 0,
+                    },
+                );
+                Ok(0)
+            }
+            Fixup::Bind(bind) => self.bind_value(address, bind, bindings),
+            _ => Err("unsupported rebase"),
+        }
+    }
+
+    fn bind_value(
+        &self,
+        address: u64,
+        bind: object::read::macho::FixupBind,
+        bindings: &mut BTreeMap<u64, Binding>,
+    ) -> Result<u64, &'static str> {
+        let import = self
+            .imports
+            .get(bind.ordinal as usize)
+            .ok_or("invalid import ordinal")?;
+        let name = std::str::from_utf8(import.name)
+            .ok()
+            .filter(|name| !name.is_empty())
+            .ok_or("invalid import name")?;
+        let addend = import
+            .addend
+            .checked_add(i64::from(bind.addend))
+            .ok_or("import addend overflow")?;
+        if import.dylib == object::macho::BIND_SPECIAL_DYLIB_SELF
+            && let Some(target) = self.definitions.get(import.name)
+        {
+            return target
+                .checked_add_signed(addend)
+                .ok_or("self-bind target overflow");
+        }
+        bindings.insert(
+            address,
+            Binding {
+                name: name.to_owned(),
+                addend,
+            },
+        );
+        // An external address is symbolic; never expose chain bits as a target.
+        Ok(0)
+    }
 }
 
 /// The addresses of the symbols and exports the file defines itself, by
@@ -338,50 +427,6 @@ fn valid_segment_geometry(
         && page_count <= size.div_ceil(page_size)
 }
 
-fn bind_value(
-    address: u64,
-    bind: object::read::macho::FixupBind,
-    imports: &[object::read::macho::DyldChainedImport<'_>],
-    definitions: &BTreeMap<Vec<u8>, u64>,
-    bindings: &mut BTreeMap<u64, Binding>,
-) -> Result<u64, String> {
-    let Some(import) = imports.get(bind.ordinal as usize) else {
-        return Err(format!(
-            "pointer at {address:#x}: invalid import ordinal {}",
-            bind.ordinal
-        ));
-    };
-    let name = match std::str::from_utf8(import.name) {
-        Ok(name) if !name.is_empty() => name,
-        _ => {
-            return Err(format!("pointer at {address:#x}: invalid import name"));
-        }
-    };
-    let Some(addend) = import.addend.checked_add(i64::from(bind.addend)) else {
-        return Err(format!("pointer at {address:#x}: import addend overflow"));
-    };
-    if import.dylib == object::macho::BIND_SPECIAL_DYLIB_SELF
-        && let Some(target) = definitions.get(import.name)
-    {
-        let Some(target) = target.checked_add_signed(addend) else {
-            return Err(format!(
-                "pointer at {address:#x}: self-bind target overflow"
-            ));
-        };
-        Ok(target)
-    } else {
-        bindings.insert(
-            address,
-            Binding {
-                name: name.to_owned(),
-                addend,
-            },
-        );
-        // An external address is symbolic; never expose chain bits as a target.
-        Ok(0)
-    }
-}
-
 fn rebase_value(
     base: u64,
     format: u16,
@@ -396,9 +441,7 @@ fn rebase_value(
         Some((raw & ((1u64 << bits) - 1)) | ((raw >> bits) & 0xff) << 56)
     } else {
         let low = rebase.target_offset & 0x00ff_ffff_ffff_ffff;
-        let Some(target) = base.checked_add(low) else {
-            return None;
-        };
+        let target = base.checked_add(low)?;
         Some(target | (rebase.target_offset & 0xff00_0000_0000_0000))
     }
 }

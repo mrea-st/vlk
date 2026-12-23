@@ -6,6 +6,7 @@ use crate::render::lines::Body;
 use crate::render::structure::Node;
 use vlk_ir::ir::visit::reads_memory;
 use vlk_ir::ir::{BinOp, Call, CallOutput, Cond, Expr, FunctionIr, Stmt, StmtKind, VARIABLE_BASE};
+use vlk_types::types::CType;
 
 /// The longest statement, without its indentation, a call may be written
 /// into.
@@ -19,90 +20,33 @@ pub(super) mod formats;
 mod outputs;
 
 pub(super) use expression::expression;
-use outputs::precision;
 pub(super) use outputs::{captured, render, returned};
-
-type Bindings = Vec<(u16, u16, u8)>;
-
-#[derive(PartialEq, Eq, Hash)]
-struct CallKey {
-    target: Option<u64>,
-    through: Option<Expr>,
-    convention: std::mem::Discriminant<vlk_types::types::Convention>,
-    args: Option<Vec<Expr>>,
-    floats_named: bool,
-    clobbers: Option<vlk_types::types::Registers>,
-    outputs: Bindings,
-}
 
 #[derive(Default)]
 pub(super) struct Outputs {
-    live: FxHashMap<CallKey, FxHashSet<u16>>,
+    /// The registers that hold a result of each call, by its address, which nothing reads.
+    unread: FxHashSet<(Option<u64>, u16)>,
     selector_slots: FxHashMap<u16, u64>,
     pub(super) sources: FxHashMap<u16, String>,
     pub(super) declarations: Vec<String>,
+    /// The array that holds the values of a call while they are assigned, and the most
+    /// values a call puts there.
     pub(super) temporary: String,
+    most_held: std::cell::Cell<usize>,
     /// The variable that holds what a call returns in a structure of each
     /// number of values.
     pub(super) results: std::collections::BTreeMap<usize, String>,
-    /// How many values each call through a pointer returns, where what
+    /// How many values each call through a pointer returns, by its address, where what
     /// follows it uses more than one.
-    sites: FxHashMap<CallKey, usize>,
+    sites: FxHashMap<Option<u64>, usize>,
     pub(super) dynamic_target: String,
-    snapshot_sizes: std::cell::RefCell<FxHashSet<usize>>,
-}
-
-fn key(stmt: &Stmt) -> CallKey {
-    let StmtKind::Call(Call {
-        target,
-        through,
-        convention,
-        args,
-        floats_named,
-        clobbers,
-        ..
-    }) = &stmt.kind
-    else {
-        unreachable!("a call key requires a call");
-    };
-    let outputs = stmt
-        .call_outputs()
-        .iter()
-        .map(|output| (output.register, output.dest.index, output.dest.width))
-        .collect();
-    CallKey {
-        target: *target,
-        through: through.clone(),
-        convention: std::mem::discriminant(convention),
-        args: args.clone(),
-        floats_named: *floats_named,
-        clobbers: *clobbers,
-        outputs,
-    }
 }
 
 impl Outputs {
-    /// The declaration calls share for the values they return in registers,
-    /// taken out of the body where more than one call has its own.
-    pub(super) fn shared_declaration(&self, body: &mut Body) -> Option<String> {
-        // Rendering may try alternatives; only declarations in the final body count.
-        let sizes: FxHashMap<String, usize> = self
-            .snapshot_sizes
-            .borrow()
-            .iter()
-            .map(|size| (format!("uint64_t {}[{size}];", self.temporary), *size))
-            .collect();
-        let declared: Vec<usize> = body
-            .lines
-            .iter()
-            .filter_map(|line| sizes.get(&line.text).copied())
-            .collect();
-        if declared.len() <= 1 {
-            return None;
-        }
-        body.lines.retain(|line| !sizes.contains_key(&line.text));
-        let size = declared.into_iter().max()?;
-        Some(format!("uint64_t {}[{size}];\n", self.temporary))
+    /// The declaration of the array the calls share, where one uses it.
+    pub(super) fn held_values(&self) -> Option<String> {
+        let held = self.most_held.get();
+        (held > 0).then(|| format!("uint64_t {}[{held}];", self.temporary))
     }
 
     pub(super) fn new(
@@ -126,11 +70,11 @@ impl Outputs {
                 through: None,
                 ..
             }) = &stmt.kind
-                && let Some(count) = ir.callee_results.get(target)
-                && !outputs.results.contains_key(count)
+                && let Some(count) = ir.callee(*target).and_then(|callee| callee.results)
+                && !outputs.results.contains_key(&count)
             {
                 let name = super::vacant_name("results", reserved);
-                outputs.results.insert(*count, name);
+                outputs.results.insert(count, name);
             }
         }
         if ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
@@ -145,16 +89,16 @@ impl Outputs {
         }) {
             outputs.dynamic_target = super::vacant_name("vlk_dynamic_call_target", reserved);
         }
+        let mut read = FxHashSet::default();
         for (block, mut live) in ir.blocks.iter().zip(vlk_ir::ir::cfg::live_out(ir)) {
             for stmt in block.stmts.iter().rev() {
-                if matches!(&stmt.kind, StmtKind::Call(_)) {
-                    let used = outputs.live.entry(key(stmt)).or_default();
-                    used.extend(
-                        stmt.call_outputs()
-                            .iter()
-                            .filter(|output| live.contains(&output.dest.index))
-                            .map(|output| output.dest.index),
-                    );
+                for output in stmt.call_outputs() {
+                    let result = (stmt.origin(), output.dest.index);
+                    if live.contains(&output.dest.index) {
+                        read.insert(result);
+                    } else {
+                        outputs.unread.insert(result);
+                    }
                 }
                 vlk_ir::ir::visit::for_each_write(stmt, |register| {
                     live.remove(&register);
@@ -162,32 +106,13 @@ impl Outputs {
                 vlk_ir::ir::visit::collect_statement_reads(stmt, &mut live);
             }
         }
-        // Go keeps no value in a register over a call, so the furthest
-        // result register used after a call through a pointer tells how
-        // many values its callee returns.
-        for (stmt, read) in read_after_pointer_calls(ir) {
-            // The values past the first are taken together: one read
-            // past a value nothing reads is no result.
-            let positions: FxHashSet<usize> = stmt
-                .call_outputs()
-                .iter()
-                .filter(|output| read.contains(&output.dest.index))
-                .filter_map(|output| result_position(stmt, output))
-                .collect();
-            let count = (1..)
-                .find(|position| !positions.contains(position))
-                .unwrap_or(1);
-            if count < 2 {
-                continue;
-            }
-            let known = outputs.sites.entry(key(stmt)).or_default();
-            *known = (*known).max(count);
-        }
-        for count in outputs.sites.values() {
-            if !outputs.results.contains_key(count) {
-                let name = super::vacant_name("results", reserved);
-                outputs.results.insert(*count, name);
-            }
+        outputs.unread.retain(|result| !read.contains(result));
+        outputs.sites = vlk_analysis::analysis::pointer_results::counts(ir);
+        for count in outputs.sites.values().copied() {
+            outputs
+                .results
+                .entry(count)
+                .or_insert_with(|| super::vacant_name("results", reserved));
         }
         for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
             for output in stmt.call_outputs() {
@@ -236,86 +161,9 @@ impl Outputs {
         self.sites.values().copied()
     }
 
-    /// The call `to` is the call `from` with other arguments: what is known
-    /// of the one holds for the other.
-    pub(super) fn same_call(&mut self, from: &Stmt, to: &Stmt) {
-        if let Some(live) = self.live.get(&key(from)).cloned() {
-            self.live.insert(key(to), live);
-        }
-        if let Some(count) = self.sites.get(&key(from)).copied() {
-            self.sites.insert(key(to), count);
-        }
-    }
-
     pub(super) fn used(&self, stmt: &Stmt, output: &CallOutput) -> bool {
-        self.live
-            .get(&key(stmt))
-            .is_none_or(|live| live.contains(&output.dest.index))
+        !self.unread.contains(&(stmt.origin(), output.dest.index))
     }
-}
-
-/// A later call's arguments count as read only where Go lists the callee's arguments:
-/// elsewhere the number is itself an estimate.
-fn read_after_pointer_calls(ir: &FunctionIr) -> Vec<(&Stmt, FxHashSet<u16>)> {
-    let through_pointer = |stmt: &Stmt| {
-        matches!(&stmt.kind, StmtKind::Call(Call { target, through, convention, .. })
-            if convention.go_registers() && (through.is_some() || target.is_none()))
-    };
-    let mut found = Vec::new();
-    if !ir
-        .blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .any(through_pointer)
-    {
-        return found;
-    }
-    let step = |stmt: &Stmt, live: &mut FxHashSet<u16>| {
-        let (writes, mut reads) = vlk_ir::ir::visit::statement_registers(stmt);
-        if let StmtKind::Call(Call {
-            target,
-            through,
-            args,
-            ..
-        }) = &stmt.kind
-        {
-            reads.clear();
-            if let Some(through) = through {
-                vlk_ir::ir::visit::collect_reads(through, &mut reads);
-            }
-            if through.is_none() && target.is_some_and(|target| ir.listed_callees.contains(&target))
-            {
-                for value in args.iter().flatten() {
-                    vlk_ir::ir::visit::collect_reads(value, &mut reads);
-                }
-            }
-        }
-        live.retain(|register| writes.binary_search(register).is_err());
-        live.extend(reads);
-    };
-    let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
-    let leaving = |entering: &[FxHashSet<u16>], index: usize, live: &mut FxHashSet<u16>| {
-        for next in &cfg.successors[index] {
-            live.extend(&entering[*next]);
-        }
-    };
-    let entering = vlk_ir::ir::cfg::backward(&cfg, &FxHashSet::default(), |index, known, live| {
-        leaving(known, index, live);
-        for stmt in ir.blocks[index].stmts.iter().rev() {
-            step(stmt, live);
-        }
-    });
-    for (index, block) in ir.blocks.iter().enumerate() {
-        let mut live = FxHashSet::default();
-        leaving(&entering, index, &mut live);
-        for stmt in block.stmts.iter().rev() {
-            if through_pointer(stmt) {
-                found.push((stmt, live.clone()));
-            }
-            step(stmt, &mut live);
-        }
-    }
-    found
 }
 
 pub(super) fn scalar_output<'a>(call: &'a Stmt, ctx: &Ctx<'_>) -> Option<&'a CallOutput> {
@@ -372,28 +220,26 @@ fn return_type<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<&'a vlk_types::types
             ctx.symbols
                 .import_returns
                 .get(slot)
-                .or_else(|| ctx.ir.callee_float_returns.get(slot))
+                .or_else(|| ctx.ir.callee(*slot)?.float_return.as_ref())
         }
         Some(_) => pointer_function(call, ctx).map(|(_, ret)| ret),
         None => {
             let Some(target) = target else {
                 return None;
             };
-            if let Some(signature) = ctx.ir.callee_composites.get(target) {
+            if let Some(signature) = ctx.ir.callee_composite(*target) {
                 return Some(&signature.ret);
             }
-            match ctx.callee_signatures.get(target) {
+            let callee = ctx.ir.callee(*target);
+            match ctx.ir.callee_signature(*target) {
                 _ if *target == ctx.ir.addr => Some(&ctx.interface.ret_type),
                 Some(signature) => Some(&signature.ret),
-                None => ctx
-                    .symbols
-                    .function_returns
-                    .get(target)
-                    .or_else(|| ctx.ir.callee_float_returns.get(target))
+                None => callee
+                    .and_then(|callee| callee.returns.as_ref())
+                    .or_else(|| ctx.symbols.function_returns.get(target))
+                    .or_else(|| callee?.float_return.as_ref())
                     .or_else(|| {
-                        let Some(prototype) = ctx.symbols.unused_parameters.get(target) else {
-                            return None;
-                        };
+                        let prototype = callee?.unread.as_ref()?;
                         if !prototype.params.is_empty()
                             || (prototype.ret == vlk_types::types::CType::Void
                                 && call
@@ -417,25 +263,19 @@ pub(super) fn results(call: &Stmt, ctx: &Ctx<'_>) -> Option<usize> {
             through: None,
             ..
         }) => target,
-        StmtKind::Call(_) if !ctx.call_outputs.sites.is_empty() => {
-            return ctx.call_outputs.sites.get(&key(call)).copied();
+        StmtKind::Call(_) => {
+            // A callee with a name or a type of its own is declared to return that.
+            if !expression::returns_word(call, ctx) || return_type(call, ctx).is_some() {
+                return None;
+            }
+            return ctx.call_outputs.sites.get(&call.origin()).copied();
         }
         _ => return None,
     };
     if *target == ctx.ir.addr {
         return (ctx.results > 0).then_some(ctx.results);
     }
-    ctx.ir.callee_results.get(target).copied()
-}
-
-fn result_position(call: &Stmt, output: &CallOutput) -> Option<usize> {
-    let StmtKind::Call(Call { convention, .. }) = &call.kind else {
-        return None;
-    };
-    convention
-        .integer_results()
-        .iter()
-        .position(|register| *register == output.register)
+    ctx.ir.callee(*target)?.results
 }
 
 pub(super) fn scalar_fusion(call: &Stmt, ctx: &Ctx<'_>) -> Option<vlk_ir::ir::RegRef> {
@@ -447,7 +287,7 @@ pub(super) fn scalar_fusion(call: &Stmt, ctx: &Ctx<'_>) -> Option<vlk_ir::ir::Re
             .declared
             .get(&output.dest.index)
             .is_some_and(|declared| declared.integer && !matches!(declared.bits, 8 | 16 | 32 | 64))
-        || precision(return_type(call, ctx)).is_some()
+        || return_type(call, ctx).and_then(CType::precision).is_some()
         || call
             .preserved_output_sources()
             .iter()

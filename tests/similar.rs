@@ -13,9 +13,8 @@ use vlk::service::{Binary, CacheLocation};
 use vlk::similar::{self, Features};
 
 fn open(path: &Path) -> Binary {
-    Binary::open_input(
+    Binary::open_with(
         path,
-        None,
         &OpenOptions {
             cache: Some(CacheLocation::Enabled(false)),
             ..Default::default()
@@ -139,8 +138,7 @@ fn corpus_ranking() {
 
 #[test]
 fn compiler_and_optimization_ranking() {
-    let directory = common::root().join("target/similarity-compilers");
-    fs::create_dir_all(&directory).unwrap();
+    let directory = common::scratch("similarity-compilers");
     let source = common::root().join("tests/cases/c/loops.c");
     let mut groups = BTreeMap::<String, Vec<Indexed>>::new();
     for compiler in ["clang", "cc"] {
@@ -179,7 +177,6 @@ fn compiler_and_optimization_ranking() {
     );
     assert!(first * 2 > total);
     assert_eq!(five, total);
-    fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]

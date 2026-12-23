@@ -35,7 +35,7 @@ fn go_abi0_wrapper_recovers_stack_parameters_and_result() {
     let ir = &binary.analysis(0x466160, None).unwrap().ir;
     assert_eq!(ir.convention, Convention::GoAbi0);
     assert_eq!(ir.stack_params.len(), 3);
-    let code = binary.decompile(0x466160, None, None).unwrap();
+    let code = binary.decompile(0x466160, None).unwrap();
     assert!(!code.contains("vlk_entry_stack_pointer"), "{code}");
     assert!(!code.contains("rsp"), "{code}");
     assert!(code.contains("return"), "{code}");

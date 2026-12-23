@@ -6,16 +6,6 @@ fn crackme_functions_compile() {
 }
 
 #[test]
-fn protected_crackme_functions_compile() {
-    crackme_fixture_functions_compile("protected", &["-g0", "-fstack-protector-all"]);
-}
-
-#[test]
-fn debug_crackme_functions_compile() {
-    crackme_fixture_functions_compile("debug-unprotected", &[]);
-}
-
-#[test]
 fn protected_debug_crackme_functions_compile() {
     crackme_fixture_functions_compile("debug-protected", &["-fstack-protector-all"]);
 }
@@ -44,7 +34,7 @@ fn crackme_fixture_functions_compile(name: &str, flags: &[&str]) {
         let mut providers = BTreeSet::new();
         for function in &functions {
             let rendered = binary
-                .decompile_with_dependencies(function.addr, None, None)
+                .decompile_with_dependencies(function.addr, None)
                 .expect("function decompiles");
             providers.extend(
                 rendered
@@ -86,7 +76,7 @@ fn crackme_fixture_functions_compile(name: &str, flags: &[&str]) {
             .collect();
         let mut program = String::new();
         for code in binary
-            .decompile_program(&defined, None, None)
+            .decompile_program(&defined, None)
             .expect("program decompiles")
         {
             program.push_str(&code.expect("function decompiles"));

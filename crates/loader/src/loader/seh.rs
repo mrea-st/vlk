@@ -38,29 +38,40 @@ fn code(image: &Image, address: u64) -> bool {
         && read_bytes(image, address, 1).is_some()
 }
 
+/// The base of a PE image and the contents of its exception directory.
 pub fn exception_directory(image: &Image) -> Option<(u64, &[u8])> {
-    fn read<Pe: object::read::pe::ImageNtHeaders>(bytes: &[u8]) -> Option<(u64, &[u8])> {
+    fn read<Pe: object::read::pe::ImageNtHeaders>(
+        bytes: &[u8],
+    ) -> Option<(u64, std::ops::Range<usize>)> {
         let file = object::read::pe::PeFile::<Pe>::parse(bytes).ok()?;
         let directory = file.data_directory(object::pe::IMAGE_DIRECTORY_ENTRY_EXCEPTION)?;
-        let bytes = directory.data(file.data(), &file.section_table()).ok()?;
-        Some((file.relative_address_base(), bytes))
+        let table = directory.data(file.data(), &file.section_table()).ok()?;
+        let start = table.as_ptr().addr() - bytes.as_ptr().addr();
+        Some((file.relative_address_base(), start..start + table.len()))
     }
     let bytes = image.bytes.as_slice();
-    read::<object::pe::ImageNtHeaders64>(bytes)
-        .or_else(|| read::<object::pe::ImageNtHeaders32>(bytes))
+    let (base, range) = image
+        .exception_directory
+        .get_or_init(|| {
+            read::<object::pe::ImageNtHeaders64>(bytes)
+                .or_else(|| read::<object::pe::ImageNtHeaders32>(bytes))
+        })
+        .as_ref()?;
+    Some((*base, bytes.get(range.clone())?))
 }
 
-pub fn read(image: &Image) -> Vec<Handler> {
+pub fn read(image: &Image, frames: &[unwind::Frame]) -> Vec<Handler> {
     if image.isa != Isa::X86_64 {
         return Vec::new();
     }
     let Some((base, entries)) = exception_directory(image) else {
         return Vec::new();
     };
-    let frames: std::collections::BTreeMap<_, _> = unwind::frames(image)
-        .into_iter()
+    let frames: std::collections::BTreeMap<_, _> = frames
+        .iter()
         .map(|frame| (frame.start, frame.size))
         .collect();
+    let mut left = unwind::lsda::most_rows(image);
     let mut handlers = Vec::new();
     for entry in entries.as_chunks::<12>().0 {
         let (Some(function), Some(unwind)) = (
@@ -80,7 +91,7 @@ pub fn read(image: &Image) -> Vec<Handler> {
         let Some(header) = read_bytes(image, unwind, 4) else {
             continue;
         };
-        if header[0] & 7 != 1
+        if !matches!(header[0] & 7, 1 | 2)
             || header[0] >> 3 & 3 == 0
             || header[0] >> 3 & !3 != 0
             || u64::from(header[1]) > frames[&function]
@@ -123,7 +134,12 @@ pub fn read(image: &Image) -> Vec<Handler> {
                 else {
                     continue;
                 };
-                for row in table.as_chunks::<16>().0 {
+                let rows = table.as_chunks::<16>().0;
+                let Some(rest) = left.checked_sub(rows.len()) else {
+                    continue;
+                };
+                left = rest;
+                for row in rows {
                     let (Some(begin), Some(end), Some(action), Some(target)) = (
                         base.checked_add(u64::from(word(row, 0))),
                         base.checked_add(u64::from(word(row, 4))),
@@ -151,42 +167,52 @@ pub fn read(image: &Image) -> Vec<Handler> {
                     });
                 }
             }
-            Some("__CxxFrameHandler3") => {
-                let Some(function_info_address) = base.checked_add(u64::from(word(bytes, 4)))
-                else {
-                    continue;
-                };
-                handler.data = function_info_address;
-                read_catches(image, base, function_info_address, &mut handler.catches);
-                handler.regions =
-                    cpp_regions(image, base, function_info_address, function, &frames);
+            _ => {
+                // The table tells what it is, whatever the handler is called.
+                if let Some(info) = base
+                    .checked_add(u64::from(word(bytes, 4)))
+                    .filter(|info| function_info(image, *info).is_some())
+                {
+                    handler.data = info;
+                    handler.catches = read_catches(image, base, info, &mut left);
+                    handler.regions = cpp_regions(image, base, info, function, &frames, &mut left);
+                }
             }
-            _ => {}
         }
         handlers.push(handler);
     }
+    handlers.sort_by_key(|handler| handler.function);
     handlers
+}
+
+/// The C++ exception data of a function at `address`: its first 28 bytes,
+/// which all versions with four-byte fields share.
+fn function_info(image: &Image, address: u64) -> Option<&[u8]> {
+    read_bytes(image, address, 28)
+        .filter(|header| matches!(word(header, 0) & 0x1fff_ffff, 0x1993_0520..=0x1993_0522))
 }
 
 fn read_catches(
     image: &Image,
     base: u64,
     function_info_address: u64,
-    catches: &mut Vec<(i32, i32, u64)>,
-) {
-    let Some(header) = read_bytes(image, function_info_address, 40) else {
-        return;
+    left: &mut usize,
+) -> Vec<(i32, i32, u64)> {
+    let mut catches = Vec::new();
+    let Some(header) = function_info(image, function_info_address) else {
+        return catches;
     };
-    if word(header, 0) & 0x1fff_ffff != 0x1993_0522 {
-        return;
-    }
     let Some(table) = base.checked_add(u64::from(word(header, 16))) else {
-        return;
+        return catches;
     };
     let Some(rows) = read_bytes(image, table, u64::from(word(header, 12)) * 20) else {
-        return;
+        return catches;
     };
     for row in rows.as_chunks::<20>().0 {
+        let Some(rest) = left.checked_sub(1) else {
+            break;
+        };
+        *left = rest;
         let low = word(row, 0) as i32;
         let high = word(row, 4) as i32;
         if low < 0 || high < low || word(row, 8) as i32 <= high || word(row, 8) >= word(header, 4) {
@@ -199,6 +225,10 @@ fn read_catches(
             continue;
         };
         for entry in entries.as_chunks::<20>().0 {
+            let Some(rest) = left.checked_sub(1) else {
+                break;
+            };
+            *left = rest;
             let Some(address) = base.checked_add(u64::from(word(entry, 12))) else {
                 continue;
             };
@@ -207,6 +237,7 @@ fn read_catches(
             }
         }
     }
+    catches
 }
 
 fn cpp_regions(
@@ -215,14 +246,12 @@ fn cpp_regions(
     function_info_address: u64,
     function: u64,
     frames: &std::collections::BTreeMap<u64, u64>,
+    left: &mut usize,
 ) -> Vec<unwind::Region> {
     let mut regions = Vec::new();
-    let Some(header) = read_bytes(image, function_info_address, 40) else {
+    let Some(header) = function_info(image, function_info_address) else {
         return regions;
     };
-    if word(header, 0) & 0x1fff_ffff != 0x1993_0522 {
-        return regions;
-    }
     let rva = |value| base.checked_add(u64::from(value));
     let (Some(table), Some(ips)) = (rva(word(header, 16)), rva(word(header, 24))) else {
         return regions;
@@ -250,6 +279,14 @@ fn cpp_regions(
             return regions;
         }
         states.push((address, word(ip, 4) as i32));
+    }
+    let Some(rest) = left.checked_sub(states.len()) else {
+        return regions;
+    };
+    *left = rest;
+    let mut by_state: std::collections::BTreeMap<i32, Vec<usize>> = Default::default();
+    for (index, (_, state)) in states.iter().enumerate() {
+        by_state.entry(*state).or_default().push(index);
     }
     if states.first().map(|&(address, _)| address) != Some(function) {
         return regions;
@@ -306,7 +343,16 @@ fn cpp_regions(
                 }
                 name
             };
-            for (index, &(start, state)) in states.iter().enumerate() {
+            let mut covered: Vec<usize> = by_state
+                .range(low..=high)
+                .flat_map(|(_, indices)| indices)
+                .copied()
+                .take(*left)
+                .collect();
+            covered.sort_unstable();
+            *left -= covered.len();
+            for index in covered {
+                let (start, _) = states[index];
                 let Some((&frame, &size)) = frames.range(..=start).next_back() else {
                     continue;
                 };
@@ -320,7 +366,7 @@ fn cpp_regions(
                     .get(index + 1)
                     .map_or(end, |&(address, _)| address)
                     .min(end);
-                if state < low || state > high || start < frame || start >= finish {
+                if start < frame || start >= finish {
                     continue;
                 }
                 regions.push(unwind::Region {
@@ -337,12 +383,18 @@ fn cpp_regions(
     regions
 }
 
-pub fn discover(image: &mut Image) {
+pub fn discover(image: &mut Image, frames: &[unwind::Frame]) {
+    let handled: rustc_hash::FxHashSet<u64> = image
+        .exception_handlers
+        .iter()
+        .filter(|handler| {
+            handler.name.as_deref() == Some("__CxxFrameHandler3") || !handler.regions.is_empty()
+        })
+        .map(|handler| handler.function)
+        .collect();
     // Source debug ranges may include funclets with separate unwind frames.
-    for frame in unwind::frames(image) {
-        if !image.exception_handlers.iter().any(|handler| {
-            handler.function == frame.start && handler.name.as_deref() == Some("__CxxFrameHandler3")
-        }) {
+    for frame in frames {
+        if !handled.contains(&frame.start) {
             continue;
         }
         if let Some(function) = image.functions.get_mut(&frame.start)

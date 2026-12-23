@@ -88,7 +88,7 @@ pub(super) fn expression(call: &Stmt, ctx: &Ctx<'_>) -> Option<String> {
     let receiver = super::conformed(
         receiver,
         super::expr::print_value_at(receiver, ctx, 64, false),
-        Some(&receiver_ty),
+        Some(receiver_ty),
         ctx,
     )
     .text;

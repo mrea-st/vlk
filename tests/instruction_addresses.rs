@@ -1,7 +1,6 @@
 use crate::common;
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::process::Command;
 
 use serde_json::{Value, json};
@@ -85,9 +84,7 @@ fn comments_name_the_instructions_of_the_effects() {
         ("arm32", "armv7-unknown-linux-gnueabihf"),
     ] {
         for optimization in ["O0", "O2"] {
-            let directory =
-                common::root().join(format!("target/instruction-addresses/{isa}/{optimization}"));
-            fs::create_dir_all(&directory).unwrap();
+            let directory = common::scratch(&format!("instruction-addresses-{isa}-{optimization}"));
             let source = directory.join("effects.c");
             let object = directory.join("effects.o");
             let mut compiler = Command::new("clang");
@@ -109,11 +106,11 @@ fn comments_name_the_instructions_of_the_effects() {
             let mut branches = 0;
             for &name in FUNCTIONS {
                 let addr = binary.find(name).unwrap().addr;
-                let baseline = binary.decompile(addr, None, None).unwrap();
+                let baseline = binary.decompile(addr, None).unwrap();
                 binary.set_instruction_addresses(true);
-                let code = binary.decompile(addr, None, None).unwrap();
+                let code = binary.decompile(addr, None).unwrap();
                 binary.set_instruction_addresses(false);
-                assert_eq!(binary.decompile(addr, None, None).unwrap(), baseline);
+                assert_eq!(binary.decompile(addr, None).unwrap(), baseline);
                 let mut instructions = BTreeMap::new();
                 for line in binary.disasm(addr, usize::MAX).unwrap() {
                     instructions.insert(line.addr, line.instruction);

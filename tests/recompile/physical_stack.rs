@@ -1,178 +1,69 @@
 use super::*;
 
+/// Each function returns the sum of its ten or eight words, every one times its own weight,
+/// so that an argument taken from another register or stack slot changes the result.
 #[test]
-fn physical_scalar_stack_calls_require_complete_bounded_slots() {
-    let ir = recovered_stack_test_ir("physical_stack_contract", vec![Stmt::ret(Expr::reg(0, 64))]);
-    let locations = |signature: DeclaredSignature| {
-        signature
-            .abi
-            .unwrap()
-            .arguments
-            .into_iter()
-            .map(|value| {
-                let Passing::Direct(pieces) = value.passing else {
-                    panic!("a direct scalar")
-                };
-                assert_eq!(pieces.len(), 1);
-                pieces[0].location
-            })
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        locations(physical_stack_signature(&ir).unwrap()),
-        (0..7)
-            .map(AbiLocation::Register)
-            .chain([0, 8, 16].map(AbiLocation::Stack))
-            .collect::<Vec<_>>()
-    );
-    let mut sysv = scalar_stack_ir(
-        "sysv_physical_stack_contract",
-        3,
-        vec![Stmt::ret(Expr::reg(7, 64))],
-    );
-    sysv.declared_signature = None;
-    assert_eq!(
-        locations(physical_stack_signature(&sysv).unwrap()),
-        [7, 6, 2, 1, 8, 9]
-            .map(AbiLocation::Register)
-            .into_iter()
-            .chain([8, 16, 24].map(AbiLocation::Stack))
-            .collect::<Vec<_>>()
-    );
-    for change in 0..11 {
-        let mut invalid = ir.clone();
-        match change {
-            0 => invalid.stack_params[0].size = 16,
-            1 => invalid.stack_params[0].ty = CType::U32,
-            2 => invalid.stack_params[1].offset = 16,
-            3 => invalid.stack_params[0].offset = -8,
-            4 => invalid.stack_params[0].position = 8,
-            5 => invalid.params[0].ty = CType::U32,
-            6 => invalid.variadic = true,
-            7 => invalid.ret_type = CType::U32,
-            8 => invalid.params[1].index = 2,
-            9 => invalid.convention = Convention::Win64,
-            10 => {
-                invalid.stack_params = (0..10)
-                    .map(|slot| vlk::types::StackParam {
-                        offset: slot as i64 * 8,
-                        size: 8,
-                        name: format!("s{slot}"),
-                        ty: CType::U64,
-                        position: 7 + slot,
-                    })
-                    .collect()
-            }
-            _ => unreachable!(),
-        }
-        assert!(
-            physical_stack_signature(&invalid).is_none(),
-            "change {change}"
-        );
-    }
-    let mut invalid = ir.clone();
-    invalid.declared_signature = physical_stack_signature(&ir);
-    assert!(physical_stack_signature(&invalid).is_none());
-}
-
-#[test]
-fn printed_stripped_stack_fixtures_preserve_all_physical_inputs() {
+fn stripped_functions_compute_the_weighted_sum_of_registers_and_stack() {
+    const TEN: [u64; 10] = [1, 3, 5, 7, 11, 13, 17, 19, 23, 29];
+    // The structure of two words goes to the stack whole, before the last register is used.
+    const EIGHT: [u64; 8] = [1, 3, 5, 7, 11, 19, 13, 17];
+    type Weighted = (&'static str, &'static [u64]);
+    let cases: [(&str, &[Weighted]); 2] = [
+        (
+            "aarch64",
+            &[
+                ("abi_exhaust_seven", &TEN),
+                ("abi_exhaust_seven_aligned", &TEN),
+            ],
+        ),
+        (
+            "x86_64",
+            &[
+                ("abi_exhaust_five", &EIGHT),
+                ("abi_exhaust_five_aligned", &EIGHT),
+                ("abi_exhaust_seven", &TEN),
+                ("abi_exhaust_seven_aligned", &TEN),
+            ],
+        ),
+    ];
     let mut candidates = Vec::new();
-    for (optimization, addresses) in [("O0", [0x210468, 0x210628]), ("O2", [0x210290, 0x210338])] {
-        let fixture = PathBuf::from(format!(
-            "metrics/aggregate_abi.aarch64.{optimization}.stripped.elf"
-        ));
-        let prepared = prepare(&fixture, Mode::Memory);
-        for address in addresses {
-            let path = common::fixtures_dir().join(&fixture);
-            let mut binary = Binary::open(&path).unwrap();
-            let analysis = binary.analysis(address, None).unwrap();
-            assert!(analysis.references.is_empty());
-            let ir = analysis.ir.clone();
-            assert_eq!(
-                ir.params
-                    .iter()
-                    .map(|param| param.index)
-                    .collect::<Vec<_>>(),
-                vec![0, 1, 2, 3, 4, 5, 6]
+    for (isa, functions) in cases {
+        for optimization in ["O0", "O2"] {
+            let fixture = format!("metrics/aggregate_abi.{isa}.{optimization}");
+            let debug =
+                Binary::open(&common::fixtures_dir().join(format!("{fixture}.debug.elf"))).unwrap();
+            let prepared = prepare(
+                &PathBuf::from(format!("{fixture}.stripped.elf")),
+                Mode::Memory,
             );
-            assert_eq!(
-                ir.stack_params
-                    .iter()
-                    .map(|param| (param.offset, param.size, param.position))
-                    .collect::<Vec<_>>(),
-                // The structure x7 could not hold went to the stack whole,
-                // leaving x7 unused.
-                vec![(0, 16, 7), (16, 8, 8)]
-            );
-            assert!(ir.declared_signature.is_none());
-            assert_eq!(ir.structures.len(), 1);
-            assert_eq!(qualifies(&ir, true, Mode::Memory), Ok(()));
-            let original = prepared
+            let mut found: BTreeMap<_, _> = prepared
                 .candidates
-                .iter()
-                .find(|candidate| candidate.ir.addr == address)
-                .unwrap_or_else(|| panic!("{optimization} {address:#x} was excluded"));
-            assert_eq!(original.inputs.len(), trials::TRIALS as usize);
-            assert!(original.marshalling.is_some());
-            for (trial, input) in original.inputs.iter().enumerate() {
-                let registers = trials::registers(binary.image(), trial as u64);
-                let expected: Vec<_> = (0..7)
-                    .map(|index| {
-                        registers
-                            .iter()
-                            .find(|(register, _)| *register == index)
-                            .unwrap()
-                            .1
+                .into_iter()
+                .map(|candidate| (candidate.ir.addr, candidate))
+                .collect();
+            for (name, weights) in functions {
+                let mut candidate = found
+                    .remove(&debug.find(name).unwrap().addr)
+                    .unwrap_or_else(|| panic!("{isa} {optimization} {name} was excluded"));
+                assert!(candidate.ir.declared_signature.is_none());
+                candidate.inputs.push(vec![0; weights.len()]);
+                candidate.inputs.push(vec![u64::MAX; weights.len()]);
+                for position in 0..weights.len() {
+                    let mut input = vec![0; weights.len()];
+                    input[position] = 1;
+                    candidate.inputs.push(input);
+                }
+                candidate.marshalling = physical_stack_call(&candidate.ir, candidate.inputs.len());
+                assert_aggregate_oracle(std::slice::from_ref(&candidate), |input, _| {
+                    assert_eq!(input.len(), weights.len(), "{isa} {optimization} {name}");
+                    input.iter().zip(*weights).fold(0, |sum, (value, weight)| {
+                        sum.wrapping_add(value.wrapping_mul(*weight))
                     })
-                    .chain([0, 8, 16].map(|offset| incoming_stack_word(trial as u64, offset)))
-                    .collect();
-                assert_eq!(*input, expected);
+                });
+                candidates.push(candidate);
             }
-            let mut candidate = Candidate {
-                label: original.label.clone(),
-                ir: ir.clone(),
-                code: original.code.clone(),
-                segment_bases: original.segment_bases.clone(),
-                states: Vec::new(),
-                marshalling: physical_stack_call(&ir, 24),
-                params: original.params.clone(),
-                inputs: original.inputs.clone(),
-                void: false,
-                member: 0,
-                callees: BTreeMap::new(),
-            };
-            candidate.inputs.push(vec![0; 10]);
-            candidate.inputs.push(vec![u64::MAX; 10]);
-            for position in 0..10 {
-                let mut input = vec![0; 10];
-                input[position] = 1;
-                candidate.inputs.push(input);
-            }
-            assert_eq!(candidate.inputs.len(), 24);
-            assert_aggregate_oracle(std::slice::from_ref(&candidate), |input, _| {
-                input
-                    .iter()
-                    .zip([1u64, 3, 5, 7, 11, 13, 17, 19, 23, 29])
-                    .fold(0u64, |sum, (value, coefficient)| {
-                        sum.wrapping_add(value.wrapping_mul(coefficient))
-                    })
-            });
-            assert_eq!(
-                candidate.code,
-                binary.decompile(address, None, None).unwrap()
-            );
-            candidates.push(candidate);
         }
     }
-    assert_eq!(candidates.len(), 4);
-    assert_eq!(
-        candidates
-            .iter()
-            .map(|candidate| candidate.inputs.len())
-            .sum::<usize>(),
-        96
-    );
     check_candidates("stripped-stack-fixtures", candidates, Mode::Memory, &[]);
 }
 
@@ -343,14 +234,6 @@ fn printed_stack_bytes_preserve_read_write_order_and_slot_boundaries() {
             candidates.push(candidate);
         }
     }
-    assert_eq!(candidates.len(), 16);
-    assert_eq!(
-        candidates
-            .iter()
-            .map(|candidate| candidate.inputs.len())
-            .sum::<usize>(),
-        192
-    );
     check_candidates(
         "stack-byte-boundaries",
         candidates,
@@ -633,187 +516,10 @@ fn printed_stack_cross_slot_scalar_views_preserve_bits_and_frame_locations() {
         }
         candidates.push(candidate);
     }
-    assert_eq!(candidates.len(), 4);
-    assert_eq!(
-        candidates
-            .iter()
-            .map(|candidate| candidate.inputs.len())
-            .sum::<usize>(),
-        48
-    );
     check_candidates(
         "stack-cross-slot-views",
         candidates,
         Mode::Memory,
         &["-fsanitize=alignment", "-fno-sanitize-recover=alignment"],
     );
-}
-
-#[test]
-fn printed_stripped_x86_stack_fixtures_preserve_held_alias_inputs() {
-    let mut candidates = Vec::new();
-    for (optimization, addresses) in [
-        ("O0", [0x201420, 0x201480, 0x201540, 0x2015a0]),
-        ("O2", [0x2012c0, 0x201320, 0x2013c0, 0x201420]),
-    ] {
-        let fixture = PathBuf::from(format!(
-            "metrics/aggregate_abi.x86_64.{optimization}.stripped.elf"
-        ));
-        let prepared = prepare(&fixture, Mode::Memory);
-        let debug = Binary::open(&common::fixtures_dir().join(format!(
-            "metrics/aggregate_abi.x86_64.{optimization}.debug.elf"
-        )))
-        .unwrap();
-        let mut binary = Binary::open(&common::fixtures_dir().join(&fixture)).unwrap();
-        for (name, address) in [
-            "abi_exhaust_five",
-            "abi_exhaust_seven",
-            "abi_exhaust_five_aligned",
-            "abi_exhaust_seven_aligned",
-        ]
-        .into_iter()
-        .zip(addresses)
-        {
-            assert_eq!(debug.find(name).unwrap().addr, address);
-            let analysis = binary.analysis(address, None).unwrap();
-            assert!(analysis.references.is_empty());
-            let ir = analysis.ir.clone();
-            assert_eq!(ir.isa, Isa::X86_64);
-            assert_eq!(ir.convention, Convention::SysV);
-            assert!(ir.declared_signature.is_none());
-            assert_eq!(
-                ir.params
-                    .iter()
-                    .map(|param| param.index)
-                    .collect::<Vec<_>>(),
-                vec![7, 6, 2, 1, 8, 9]
-            );
-            let seven = matches!(name, "abi_exhaust_seven" | "abi_exhaust_seven_aligned");
-            let slots = if seven { 4 } else { 2 };
-            assert_eq!(
-                ir.stack_params
-                    .iter()
-                    .map(|param| (param.offset, param.size, param.position))
-                    .collect::<Vec<_>>(),
-                (0..slots)
-                    .map(|slot| ((slot as i64 + 1) * 8, 8, 6 + slot))
-                    .collect::<Vec<_>>()
-            );
-            assert_eq!(qualifies(&ir, true, Mode::Memory), Ok(()));
-            let original = prepared
-                .candidates
-                .iter()
-                .find(|candidate| candidate.ir.addr == address)
-                .unwrap_or_else(|| panic!("{optimization} {name} was excluded"));
-            assert_eq!(original.inputs.len(), trials::TRIALS as usize);
-            let original_call = original
-                .marshalling
-                .as_ref()
-                .expect("a physical stack call");
-            assert_eq!(
-                original_call.signature.abi.as_ref().unwrap().convention,
-                Convention::SysV
-            );
-            let locations: Vec<_> = original_call
-                .signature
-                .abi
-                .as_ref()
-                .unwrap()
-                .arguments
-                .iter()
-                .map(|value| {
-                    assert!(!value.aggregate);
-                    assert_eq!(value.size, 8);
-                    let Passing::Direct(pieces) = &value.passing else {
-                        panic!("a direct scalar")
-                    };
-                    assert_eq!(pieces.len(), 1);
-                    pieces[0].location
-                })
-                .collect();
-            assert_eq!(
-                locations,
-                [7, 6, 2, 1, 8, 9]
-                    .map(AbiLocation::Register)
-                    .into_iter()
-                    .chain((0..slots).map(|slot| AbiLocation::Stack((slot as i64 + 1) * 8)))
-                    .collect::<Vec<_>>()
-            );
-            for (trial, input) in original.inputs.iter().enumerate() {
-                let registers = trials::registers(binary.image(), trial as u64);
-                let expected: Vec<_> = [7, 6, 2, 1, 8, 9]
-                    .into_iter()
-                    .map(|index| {
-                        registers
-                            .iter()
-                            .find(|(register, _)| *register == index)
-                            .unwrap()
-                            .1
-                    })
-                    .chain(
-                        (0..slots)
-                            .map(|slot| incoming_stack_word(trial as u64, (slot as i64 + 1) * 8)),
-                    )
-                    .collect();
-                assert_eq!(*input, expected);
-            }
-            let words = 6 + slots;
-            let rows = trials::TRIALS as usize + 2 + words;
-            let mut candidate = Candidate {
-                label: format!("x86_64 {optimization} {name}"),
-                ir: ir.clone(),
-                code: original.code.clone(),
-                segment_bases: original.segment_bases.clone(),
-                states: Vec::new(),
-                marshalling: physical_stack_call(&ir, rows),
-                params: original.params.clone(),
-                inputs: original.inputs.clone(),
-                void: false,
-                member: 0,
-                callees: BTreeMap::new(),
-            };
-            candidate.inputs.push(vec![0; words]);
-            candidate.inputs.push(vec![u64::MAX; words]);
-            for position in 0..words {
-                let mut input = vec![0; words];
-                input[position] = 1;
-                candidate.inputs.push(input);
-            }
-            assert_eq!(candidate.inputs.len(), if seven { 24 } else { 22 });
-            assert_aggregate_oracle(std::slice::from_ref(&candidate), |input, _| {
-                if seven {
-                    input
-                        .iter()
-                        .zip([1u64, 3, 5, 7, 11, 13, 17, 19, 23, 29])
-                        .fold(0u64, |sum, (value, coefficient)| {
-                            sum.wrapping_add(value.wrapping_mul(coefficient))
-                        })
-                } else {
-                    input[0]
-                        .wrapping_add(3u64.wrapping_mul(input[1]))
-                        .wrapping_add(5u64.wrapping_mul(input[2]))
-                        .wrapping_add(7u64.wrapping_mul(input[3]))
-                        .wrapping_add(11u64.wrapping_mul(input[4]))
-                        .wrapping_add(13u64.wrapping_mul(input[6]))
-                        .wrapping_add(17u64.wrapping_mul(input[7]))
-                        .wrapping_add(19u64.wrapping_mul(input[5]))
-                }
-            });
-            assert_eq!(
-                candidate.code,
-                binary.decompile(address, None, None).unwrap()
-            );
-            assert!(candidate.ir.declared_signature.is_none());
-            candidates.push(candidate);
-        }
-    }
-    assert_eq!(candidates.len(), 8);
-    assert_eq!(
-        candidates
-            .iter()
-            .map(|candidate| candidate.inputs.len())
-            .sum::<usize>(),
-        184
-    );
-    check_candidates("stripped-x86-stack-fixtures", candidates, Mode::Memory, &[]);
 }

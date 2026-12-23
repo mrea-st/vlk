@@ -5,12 +5,8 @@ pub struct Bytes<'a> {
 
 impl Bytes<'_> {
     fn take(&mut self, size: u64) -> Option<u64> {
-        let Some(end) = self.at.checked_add(size as usize) else {
-            return None;
-        };
-        let Some(bytes) = self.bytes.get(self.at..end) else {
-            return None;
-        };
+        let end = self.at.checked_add(size as usize)?;
+        let bytes = self.bytes.get(self.at..end)?;
         let mut value = [0; 8];
         value[..bytes.len()].copy_from_slice(bytes);
         self.at = end;

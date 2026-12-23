@@ -44,7 +44,8 @@ pseudo-C with a line-to-address map. See [instruction addresses](INSTRUCTION_ADD
 ## Threads
 
 Whole-binary work uses the available CPU cores. Set `VLK_THREADS=1` to run with one
-worker, or another positive integer to limit workers. Results remain in function order.
+worker, or another positive integer to limit workers; any other value is an error.
+Results remain in function order.
 
 ## Input selection
 

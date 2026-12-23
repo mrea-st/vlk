@@ -12,7 +12,7 @@ struct StoredConstant {
 }
 
 pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
-    if ir.isa == vlk_base::target::Isa::I386 && forward_unshared(ir) {
+    if forward_unshared(ir) {
         crate::passes::simplify::simplify(ir);
     }
     if !ir
@@ -29,7 +29,6 @@ pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
                 &stmt.kind,
                 StmtKind::Store {
                     value: Expr::Const(_),
-                    width: 8,
                     ..
                 }
             )
@@ -153,8 +152,9 @@ pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
 }
 
 /// Reads the constants the first block keeps in slots that no callee can
-/// reach. Position-independent i386 code keeps the address of its global
-/// offset table in an ordinary register, and so in the frame across a call.
+/// reach, such as the address of the global offset table that
+/// position-independent i386 code keeps in an ordinary register, and so in the
+/// frame across a call.
 /// The slot is stored to once and lies below every frame address the
 /// function gives away: a callee may write what it was given from its
 /// address on, and nothing else.
@@ -476,7 +476,10 @@ mod tests {
                 false,
             ),
         ];
-        for (name, callee, forwarded) in rows {
+        for ((name, callee, forwarded), width) in rows
+            .into_iter()
+            .flat_map(|row| [4, 8].map(|width| (row, width)))
+        {
             let mut image =
                 vlk_loader::loader::Image::from_code(Isa::X86_64, 0x100, callee.to_vec());
             image.functions.insert(
@@ -502,7 +505,7 @@ mod tests {
                         },
                         Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::Const(16)),
                     ),
-                    Stmt::store(slot(), Expr::Const(5), 8),
+                    Stmt::store(slot(), Expr::Const(5), width),
                     Stmt {
                         at: None,
                         kind: StmtKind::Call(Call {
@@ -516,7 +519,7 @@ mod tests {
                     },
                     Stmt::ret(Expr::Load {
                         addr: Box::new(slot()),
-                        width: 8,
+                        width,
                         signed: false,
                     }),
                 ],
@@ -533,7 +536,7 @@ mod tests {
             assert_eq!(
                 returned == Some(&Expr::Const(5)),
                 forwarded,
-                "{name}: {returned:?}"
+                "{name} {width}: {returned:?}"
             );
         }
     }

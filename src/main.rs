@@ -4,7 +4,7 @@ mod cli;
 mod cli_output;
 mod terminal;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use serde_json::json;
@@ -15,7 +15,6 @@ use terminal::{Language, Terminal};
 use cli::{Cli, Command};
 use vlk::error::{Error, Result};
 use vlk::service::Binary;
-use vlk::sigs::Database;
 
 /// Lets a closed pipe end the process quietly, as for other command-line
 /// tools, instead of failing the next write.
@@ -50,21 +49,18 @@ impl std::ops::DerefMut for Opened {
 
 impl Drop for Opened {
     fn drop(&mut self) {
-        if !std::thread::panicking() {
-            self.0.save_cache();
+        if !std::thread::panicking()
+            && let Some(warning) = self.0.save_cache()
+        {
+            eprintln!("analysis cache: {warning}");
         }
     }
 }
 
-fn open_binary(
-    path: &Path,
-    project: Option<&Path>,
-    options: &vlk::service::OpenOptions,
-    signatures: &vlk::service::SignatureOptions,
-) -> Result<Opened> {
-    let binary = Opened(std::mem::ManuallyDrop::new(
-        Binary::open_input_with_signatures(path, project, options, signatures)?,
-    ));
+fn open_binary(path: &Path, options: &vlk::service::OpenOptions) -> Result<Opened> {
+    let binary = Opened(std::mem::ManuallyDrop::new(Binary::open_with(
+        path, options,
+    )?));
     if let Some(report) = &binary.image().packing {
         eprintln!(
             "unpacked {}{} using {}",
@@ -119,37 +115,11 @@ fn open_options(cli: &cli::Cli) -> vlk::service::OpenOptions {
             stop_address: cli.unpack_at.map(vlk::addr::format),
             ..vlk::unpack::Options::default()
         }),
-    }
-}
-
-/// The annotation operation the command line asks for, if any.
-fn annotation_command(cli: &cli::Cli) -> Option<vlk::project::cli::Command> {
-    if cli.annotate {
-        Some(vlk::project::cli::Command::Set {
-            json: cli.function.clone().unwrap_or_default(),
-        })
-    } else if cli.annotation {
-        Some(vlk::project::cli::Command::Get {
-            target: cli.function.clone().unwrap_or_default(),
-        })
-    } else if cli.annotations {
-        Some(vlk::project::cli::Command::List)
-    } else if cli.unannotate {
-        Some(vlk::project::cli::Command::Remove {
-            target: cli.function.clone().unwrap_or_default(),
-        })
-    } else if cli.export_project {
-        Some(vlk::project::cli::Command::Export)
-    } else if cli.import_project {
-        Some(vlk::project::cli::Command::Import {
-            file: PathBuf::from(cli.function.clone().unwrap_or_default()),
-        })
-    } else if cli.origins {
-        Some(vlk::project::cli::Command::Origins {
-            function: cli.function.clone().unwrap_or_default(),
-        })
-    } else {
-        None
+        project: cli.project.clone(),
+        signatures: vlk::service::SignatureOptions {
+            defaults: !cli.no_default_signatures,
+            files: cli.signatures.clone(),
+        },
     }
 }
 
@@ -160,15 +130,14 @@ fn main() -> ExitCode {
         Ok(cli) => cli,
         Err(code) => return code,
     };
-    let project = cli.project.clone();
-    let input_options = open_options(&cli);
-    let signature_options = vlk::service::SignatureOptions {
-        defaults: !cli.no_default_signatures,
-        files: cli.signatures.clone(),
-    };
+    if let Err(error) = vlk_base::parallel::limit() {
+        eprintln!("{} {error}", Terminal::stderr().error("error:"));
+        return ExitCode::FAILURE;
+    }
+    let options = open_options(&cli);
     if let Some(destination) = &cli.save_unpacked {
         let saved = match cli.input.as_deref() {
-            Some(path) => open_binary(path, project.as_deref(), &input_options, &signature_options)
+            Some(path) => open_binary(path, &options)
                 .and_then(|binary| binary.image().save_unpacked(destination)),
             None => Err(Error::Packed(
                 "saving requires an input executable".to_owned(),
@@ -179,66 +148,36 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    let operation = annotation_command(&cli);
-    if let Some(command) = operation {
-        return match vlk::project::cli::execute(vlk::project::cli::Cli {
-            binary: cli.input.expect("clap requires input"),
-            arch: cli.arch,
-            member: cli.member,
-            raw: input_options.raw,
-            cache: input_options.cache,
-            project,
-            command,
-        }) {
-            Ok(value) => {
-                println!("{value:#}");
-                ExitCode::SUCCESS
-            }
-            Err(error) => {
-                let value = match &error {
-                    Error::Project(detail) => json!(detail),
-                    _ => json!({"code": "analysis_error", "message": error.to_string()}),
-                };
-                eprintln!("{value}");
-                ExitCode::FAILURE
-            }
-        };
+    let (annotates, decode_strings) = (cli.annotates(), !cli.no_string_decoding);
+    let result = cli
+        .into_command()
+        .and_then(|command| cli::run(command, &options, decode_strings));
+    match result {
+        Ok(code) => return code,
+        Err(Error::Project(detail)) => eprintln!("{}", json!(detail)),
+        Err(error) if annotates => eprintln!(
+            "{}",
+            json!({"code": "analysis_error", "message": error.to_string()})
+        ),
+        Err(error) => eprintln!("{} {error}", Terminal::stderr().error("error:")),
     }
-    let decode_strings = !cli.no_string_decoding;
-    match cli::run(
-        cli.into_command(),
-        project.as_deref(),
-        &input_options,
-        decode_strings,
-        &signature_options,
-    ) {
-        Ok(code) => code,
-        Err(Error::Project(detail)) => {
-            eprintln!("{}", json!(detail));
-            ExitCode::FAILURE
-        }
-        Err(error) => {
-            eprintln!("{} {error}", Terminal::stderr().error("error:"));
-            ExitCode::FAILURE
-        }
-    }
+    ExitCode::FAILURE
 }
 
 fn decompile_functions(
     binary: &mut Binary,
     addresses: &[u64],
     title: &str,
-    signatures: Option<&Database>,
     json: bool,
 ) -> ExitCode {
     let mut status = ExitCode::SUCCESS;
     let results: Vec<_> = if addresses.len() <= 1 {
         addresses
             .iter()
-            .map(|&addr| binary.decompile(addr, signatures, None))
+            .map(|&addr| binary.decompile(addr, None))
             .collect()
     } else {
-        match binary.decompile_program(addresses, signatures, None) {
+        match binary.decompile_program(addresses, None) {
             Ok(results) => results,
             Err(error) => {
                 for addr in addresses {
@@ -292,6 +231,7 @@ mod tests {
     use clap::error::ErrorKind;
     use std::path::PathBuf;
     use vlk::card;
+    use vlk::operations::Operation;
 
     #[cfg(all(unix, miri))]
     #[test]
@@ -316,6 +256,14 @@ mod tests {
         Cli::try_parse_from(std::iter::once("vlk").chain(args.iter().copied()))
             .unwrap()
             .into_command()
+            .unwrap()
+    }
+
+    fn operation(operation: Operation) -> Command {
+        Command::Operation {
+            path: PathBuf::from("binary"),
+            operation: Box::new(operation),
+        }
     }
 
     fn error(args: &[&str]) -> clap::Error {
@@ -368,27 +316,20 @@ mod tests {
 
     #[test]
     fn navigation_operations_validate_arguments() {
-        use vlk::xrefs::query::Query;
         assert_eq!(
             parse(&["--path", "binary", "a", "b"]),
-            Command::Navigation {
-                path: PathBuf::from("binary"),
-                query: Query::Path {
-                    from: "a".into(),
-                    to: "b".into(),
-                    depth: 32
-                },
-            }
+            operation(Operation::CallPath {
+                from: "a".into(),
+                to: "b".into(),
+                depth: 32
+            })
         );
         assert_eq!(
             parse(&["binary", "--xrefs", "a", "--from"]),
-            Command::Navigation {
-                path: PathBuf::from("binary"),
-                query: Query::Xrefs {
-                    target: "a".into(),
-                    from: true
-                },
-            }
+            operation(Operation::Xrefs {
+                target: "a".into(),
+                from: true
+            })
         );
         for flag in [
             "--xrefs",
@@ -451,11 +392,10 @@ mod tests {
                     "--signatures",
                     "db.json",
                 ],
-                Command::Card {
-                    path: PathBuf::from("binary"),
-                    function: "sum3".into(),
-                    budget: 360,
-                },
+                operation(Operation::Card {
+                    target: "sum3".into(),
+                    budget: Some(360),
+                }),
             ),
             (
                 vec!["binary", "0x1e0", "--signatures", "db.json"],
@@ -526,11 +466,10 @@ mod tests {
         );
         assert_eq!(
             parse(&["-c", "binary", "sum3"]),
-            Command::Card {
-                path: PathBuf::from("binary"),
-                function: "sum3".into(),
-                budget: card::DEFAULT_BUDGET,
-            }
+            operation(Operation::Card {
+                target: "sum3".into(),
+                budget: None,
+            })
         );
         assert_eq!(
             parse(&["-d", "binary", "sum3"]),
@@ -634,7 +573,7 @@ mod tests {
             Command::Emulate {
                 path: PathBuf::from("binary"),
                 start: "decode".to_owned(),
-                options: Some("{}".to_owned()),
+                options: Box::default(),
                 json: false,
             }
         );

@@ -47,6 +47,7 @@ static uint64_t vlk_call(int k, const uint64_t *a) {
 }
 "#;
     // Both CPU work in the handler and time off CPU exceed the execution budget.
+    assert!(MEMORY_DRIVER.contains("    uintptr_t page ="));
     let driver = MEMORY_DRIVER.replace(
         "    uintptr_t page =",
         "    clock_t start = clock();\n    while (clock() - start < CLOCKS_PER_SEC / 4) {}\n    usleep(300000);\n    uintptr_t page =",

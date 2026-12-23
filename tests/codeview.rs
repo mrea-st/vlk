@@ -108,7 +108,7 @@ fn printed_codeview_names_and_types_compile_and_compute_source_results() {
                     common::fixtures_dir().join(format!("codeview/{source}.O{level}.{extension}"));
                 let mut binary = Binary::open(&fixture).expect("fixture");
                 let addr = binary.find(name).expect("source function").addr;
-                let code = binary.decompile(addr, None, None).expect("printed C");
+                let code = binary.decompile(addr, None).expect("printed C");
                 let binding = match name {
                     "bump" => Some(("uint32_t", "g_counter")),
                     "banner_first" => Some(("uint64_t", "banner")),

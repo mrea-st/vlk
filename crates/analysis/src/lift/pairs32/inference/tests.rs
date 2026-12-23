@@ -101,6 +101,7 @@ fn evidence() -> Evidence {
         values: 0,
         numbers: FxHashMap::default(),
         carried: FxHashSet::default(),
+        products: FxHashSet::default(),
         bitwise: Vec::new(),
         floats: None,
     }

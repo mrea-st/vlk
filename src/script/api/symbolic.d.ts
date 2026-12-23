@@ -12,9 +12,9 @@ interface SymbolicOptions {
   };
   /** Dedicated 4 KiB thread-local mapping; chosen automatically by default. */
   tlsBase?: number | string;
-  /** Stack guard, truncated to pointer width; default "0x6a09e667bb67ae00". */
   /** Fixed Unix time in seconds; default zero. */
   time?: number | string;
+  /** Stack guard, truncated to pointer width; default "0x6a09e667bb67ae00". */
   canary?: number | string;
   returns?: {eq: number | string} | {ne: number | string} | {lt: number | string} | {gt: number | string};
   stdinDescriptors?: number[];
@@ -86,6 +86,7 @@ interface Binary {
   /** Signed 64-bit lt/gt, bitwise eq/ne, on the outermost return. */
   solve(start: string | number, options: SymbolicOptions): SymbolicReport;
   branchFeasibility(start: string | number, options?: SymbolicOptions): BranchFeasibilityReport;
+  /** Search from a function name or virtual address for a path to the find addresses. */
   explore(start: string | number, options: SymbolicOptions): SymbolicReport;
   symbolic(start: string | number, options?: SymbolicOptions): Symbolic;
 }

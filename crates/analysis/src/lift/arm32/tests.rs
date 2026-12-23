@@ -1272,3 +1272,44 @@ fn a_comparison_under_a_condition_ends_the_run() {
         }
     }
 }
+
+#[test]
+fn a_carry_passes_between_the_blocks_that_add_with_it() {
+    let code = |words: &[u32]| words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    // adds r2, r2, #0; 1: ldr r3, [r1], #4; adcs r2, r2, r3; sub r0, r0, #1;
+    // teq r0, #0; bne 1b; adc r0, r2, #0; bx lr
+    let checksum = [
+        0xe292_2000,
+        0xe491_3004,
+        0xe0b2_2003,
+        0xe240_0001,
+        0xe330_0000,
+        0x1aff_fffa,
+        0xe2a2_0000,
+        0xe12f_ff1e,
+    ];
+    let memory = [(0x2000, 0xffff_fffe_0000_0003)];
+    let registers = [(0, 2), (1, 0x2000), (2, 0)];
+    assert_eq!(run(code(&checksum), false, &registers, &memory), 2);
+    // adds r0, r0, r1; b 1f; 1: adc r0, r2, #0; bx lr
+    let high = [0xe090_0001, 0xeaff_ffff, 0xe2a2_0000, 0xe12f_ff1e];
+    for (right, sum) in [(1, 8), (0, 7)] {
+        let registers = [(0, 0xffff_ffff), (1, right), (2, 7)];
+        assert_eq!(run(code(&high), false, &registers, &[]), sum);
+    }
+}
+
+#[test]
+fn flags_set_before_a_loop_reach_the_code_after_it() {
+    // cmp r0, #5; 1: ldr r3, [r1], #4; cbz r3, 2f; b 1b;
+    // 2: ite hi; movhi r0, #1; movls r0, #0; bx lr
+    let code = [
+        0x2805u16, 0xf851, 0x3b04, 0xb103, 0xe7fb, 0xbf8c, 0x2001, 0x2000, 0x4770,
+    ];
+    let code: Vec<u8> = code.iter().flat_map(|half| half.to_le_bytes()).collect();
+    for (value, above) in [(5, 0), (6, 1)] {
+        let registers = [(0, value), (1, 0x2000)];
+        let memory = [(0x2000, 0x0000_0001_0000_0001), (0x2008, 0)];
+        assert_eq!(run(code.clone(), true, &registers, &memory), above);
+    }
+}

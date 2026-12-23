@@ -606,7 +606,6 @@ fn start_again(setup: &Stmt, areas: usize) -> Option<Stmt> {
         return None;
     };
     inputs.truncate(2 + areas);
-    start.floats = 0;
     start.guarded = false;
     start.again = true;
     Some(again)
@@ -663,6 +662,11 @@ pub(super) fn recover(ir: &FunctionIr, layout: Layout, facts: &Facts<'_>) -> Opt
             Some((slot(addr, sp)?, *width, value))
         })
         .collect::<Option<Vec<_>>>()?;
+    let unread = layout.unread_without_floats(saves.as_ref());
+    let fields = fields
+        .into_iter()
+        .filter(|(at, _, _)| Some(*at - list.base) != unread)
+        .collect();
     let search = Search {
         ir: &found,
         facts,

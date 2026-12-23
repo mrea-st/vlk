@@ -283,51 +283,22 @@ fn passed_words(abi: &SignatureAbi) -> usize {
     abi.arguments.iter().map(value).sum::<usize>() + usize::from(address)
 }
 
-/// The declarations of the functions `ir` calls directly that return a
-/// structure or union, and on 32-bit ARM those that take one too, whose
-/// words the calls pass.
-pub(crate) fn callee_composites(
+/// The declaration of the function at `target` where it returns a structure or union,
+/// and on 32-bit ARM also where it takes one, whose words a call passing `args` passes.
+pub(crate) fn callee_composite(
     program: &vlk_program::program::Program,
-    ir: &vlk_ir::ir::FunctionIr,
-) -> std::collections::BTreeMap<u64, DeclaredSignature> {
+    target: u64,
+    args: Option<&[vlk_ir::ir::Expr]>,
+) -> Option<DeclaredSignature> {
     let image = program.image();
-    let mut found = std::collections::BTreeMap::new();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        let vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call {
-            target: Some(target),
-            through: None,
-            args,
-            ..
-        }) = &stmt.kind
-        else {
-            continue;
-        };
-        if found.contains_key(target) {
-            continue;
-        }
-        let signature = if image.isa == vlk_base::target::Isa::Arm32 {
-            crate::lift::pairs32::function_types(program, *target)
-                .filter(has_aggregate)
-                .map(|types| {
-                    let abi =
-                        crate::lift::soft_float::declared_float_abi(image, *target, types.variadic);
-                    declared_with(&types, abi)
-                })
-        } else {
-            composite_result(program, *target)
-                .filter(|signature| {
-                    signature.abi.as_ref().is_ok_and(|abi| {
-                        args.as_ref()
-                            .is_some_and(|args| args.len() == passed_words(abi))
-                    })
-                })
-                .map(|signature| (*signature).clone())
-        };
-        if let Some(signature) = signature.filter(|signature| signature.abi.is_ok()) {
-            found.insert(*target, signature);
-        }
+    if image.isa == vlk_base::target::Isa::Arm32 {
+        let types = crate::lift::pairs32::function_types(program, target).filter(has_aggregate)?;
+        let abi = crate::lift::soft_float::declared_float_abi(image, target, types.variadic);
+        return Some(declared_with(&types, abi)).filter(|signature| signature.abi.is_ok());
     }
-    found
+    let signature = composite_result(program, target)?;
+    let passed = passed_words(signature.abi.as_ref().ok()?);
+    (args?.len() == passed).then(|| (*signature).clone())
 }
 
 pub(crate) fn callee_declaration(types: &FunctionTypes) -> DeclaredSignature {

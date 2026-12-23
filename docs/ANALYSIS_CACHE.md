@@ -9,7 +9,8 @@ read only when a query needs it.
 
 The default file is `<binary>.vlk-cache`, beside the canonical binary,
 separate from the `<binary>.vlk.json` annotation project. You can delete the
-cache at any time. Annotations stay in the project file.
+cache at any time. Annotations stay in the project file. A member of an archive has a
+project file of its own.
 
 Choose a different file or disable both reading and writing:
 
@@ -34,13 +35,14 @@ Omitting `cache` uses the environment variable or default location. `cache: true
 selects the default location. MCP's `vlk_run_script` accepts these scripts.
 
 A cache is reused only when the binary contents, vlk version and build, cache
-format, architecture and raw mapping, signature options and database contents,
-external PDB contents, and project annotations match. All project changes
-invalidate the cache, including comments. A damaged, incomplete, or mismatched
+format, host, archive member, architecture and raw mapping, signature options and
+database contents, external PDB contents, and the project's classifications of
+addresses as code or data match. Other annotations are applied to what the cache
+holds and leave it valid. A damaged, incomplete, or mismatched
 cache is ignored and rebuilt without a diagnostic. Cache reads are limited to
 256 MiB. Writes use a separate file and an atomic rename, so simultaneous
-processes see complete files. A failed write reports one diagnostic per opened
-binary and leaves analysis available. Cache paths cannot replace the binary,
+processes see complete files. A failed write leaves analysis available; the
+command line reports it once per opened binary, and `Binary::save_cache` returns it. Cache paths cannot replace the binary,
 project, or selected signature databases.
 
 Queries can add summaries, a navigation index and shared structures to the saved
@@ -55,8 +57,5 @@ seconds before it was read is not judged by its time and is digested again. A
 file replaced by another of the same size whose modification time is then set
 back to the earlier one is not noticed until the process restarts.
 
-To measure opening and the first C and cross-reference queries in two separate
-processes, run `uv run tools/measure_analysis_cache.py --library LIBRARY` after
-`cargo build --release`. The script prints elapsed times and cache sizes. It uses
-the two largest Rust fixtures and the largest Go fixture, plus the supplied
-system library. Use `--binary` to select another vlk executable.
+The `cached-function` and `cached-references` cases of
+[tools/timing.py](../tools/timing.py) time requests that find a complete cache.

@@ -68,7 +68,7 @@ fn structures_returned_in_registers_reach_the_caller_whole() {
             let mut code = String::new();
             for (name, _) in &functions {
                 let address = binary.find(name).unwrap().addr;
-                code.push_str(&binary.decompile(address, None, None).unwrap());
+                code.push_str(&binary.decompile(address, None).unwrap());
             }
             for loss in ["also returned by", "also returns", "unsupported"] {
                 assert!(!code.contains(loss), "{tag}: {code}");
@@ -97,7 +97,7 @@ fn both_words_of_an_undeclared_result_are_returned() {
         };
         for (name, expected) in [("both", "a0, a0 + 1 }"), ("use", "both(a0)")] {
             let address = binary.find(name).unwrap().addr;
-            let code = binary.decompile(address, None, None).unwrap();
+            let code = binary.decompile(address, None).unwrap();
             assert!(code.contains(expected), "{target}: {code}");
             assert!(!code.contains("also returned"), "{target}: {code}");
         }

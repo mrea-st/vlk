@@ -103,6 +103,22 @@ fn global_address_bindings_preserve_record_members() {
 }
 
 #[test]
+fn global_address_bindings_keep_every_declared_type() {
+    let code = "extern char *text; /* address: 0x2000 */\nextern int (*handlers[])(int); /* address: 0x3000 */\nextern uint16_t numbers[]; /* address: 0x4000 */\nint sum(void) { return handlers[1](text[1]) + numbers[2]; }\n";
+    let bound = bound_globals(code)
+        .replace("0x2000ULL", "(uintptr_t)&state")
+        .replace("0x3000ULL", "(uintptr_t)table")
+        .replace("0x4000ULL", "(uintptr_t)values");
+    run_printed(
+        &format!(
+            "static const char *state = \"ab\";\nstatic int next(int value) {{ return value + 1; }}\nstatic int (*table[])(int) = {{0, next}};\nstatic uint16_t values[] = {{1, 2, 3}};\n{bound}"
+        ),
+        "",
+        "return sum() != 'b' + 1 + 3;",
+    );
+}
+
+#[test]
 fn named_globals_are_shared_by_standalone_and_combined_functions() {
     let symbols = vlk::render::Symbols {
         data: [(0x2000, "counter".into())].into_iter().collect(),
@@ -297,6 +313,40 @@ pub(super) fn run_printed(code: &str, support: &str, assertions: &str) {
     );
 }
 
+/// Printed functions that one program runs, each with the checks that call it.
+#[derive(Default)]
+pub(super) struct Checked {
+    code: String,
+    checks: String,
+    calls: String,
+}
+
+impl Checked {
+    /// Adds the printed function `name` and `checks`, statements that return
+    /// other than zero where it does not do what it should.
+    pub(super) fn add(&mut self, name: &str, code: &str, checks: &str) {
+        self.code.push_str(code);
+        writeln!(
+            self.checks,
+            "static int check_{name}(void) {{ {checks}\nreturn 0; }}"
+        )
+        .expect("writing to a String");
+        writeln!(
+            self.calls,
+            "if (check_{name}()) {{ puts(\"{name}\"); return 1; }}"
+        )
+        .expect("writing to a String");
+    }
+
+    pub(super) fn run(&self, support: &str) {
+        run_printed(
+            &self.code,
+            &format!("#include <stdio.h>\n{support}\n{}", self.checks),
+            &self.calls,
+        );
+    }
+}
+
 #[test]
 fn typed_global_objects_preserve_signed_bits_and_stores() {
     for signed in [false, true] {
@@ -334,7 +384,7 @@ fn typed_global_objects_preserve_signed_bits_and_stores() {
         )
         .unwrap();
         let address = binary.find("bump").unwrap().addr;
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         assert!(code.contains("extern int g_counter;"), "{code}");
         assert!(!code.contains("*const g_counter"), "{code}");
         run_printed(
@@ -927,7 +977,7 @@ fn library_declarations_agree_with_system_headers() {
         addresses.sort_unstable();
         let mut all = String::new();
         for address in addresses {
-            let code = binary.decompile(address, None, None).unwrap();
+            let code = binary.decompile(address, None).unwrap();
             let error = check(&code, &scratch.join("function.c"));
             assert!(
                 error.is_none(),
@@ -942,7 +992,7 @@ fn library_declarations_agree_with_system_headers() {
     let mut binary = Binary::open(&common::fixtures_dir().join("library_types_gcc")).unwrap();
     let mut printed = |name: &str| {
         let address = binary.find(name).unwrap().addr;
-        binary.decompile(address, None, None).unwrap()
+        binary.decompile(address, None).unwrap()
     };
     let code = printed("wait_readable");
     assert!(code.contains("#include <sys/types.h>"), "{code}");
@@ -1058,7 +1108,7 @@ pub(super) fn scan(fixtures: &[PathBuf], name: &str) {
         for chunk in functions.chunks(16) {
             let mut codes = Vec::new();
             for function in chunk {
-                match binary.decompile(function.addr, None, None) {
+                match binary.decompile(function.addr, None) {
                     Ok(code) => codes.push((function.addr, code)),
                     Err(error) => {
                         errors.push((function.addr, format!("unavailable: {error}"), None));
@@ -1161,7 +1211,7 @@ fn calls_to_declared_callees_pass_and_return_declared_types() {
         "pick_op",
     ] {
         let address = binary.find(name).expect("a function").addr;
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         // The callee is declared as its debug information declares it, and
         // its result needs no conversion.
         assert!(!code.contains("((int32_t)("), "{code}");
@@ -1219,15 +1269,12 @@ fn declared_calls_convert_arguments_and_zero_extend_integer_results() {
         );
         ir.isa = isa;
         ir.convention = convention;
-        ir.callee_signatures.insert(
-            0x1000,
-            vlk::types::DeclaredSignature {
-                params: vec![("x".into(), CType::I32)],
-                ret: CType::I32,
-                variadic: false,
-                abi: Err(vlk::types::AbiIssue::UnknownLayout),
-            },
-        );
+        ir.callee_mut(0x1000).signature = Some(vlk::types::DeclaredSignature {
+            params: vec![("x".into(), CType::I32)],
+            ret: CType::I32,
+            variadic: false,
+            abi: Err(vlk::types::AbiIssue::UnknownLayout),
+        });
         let symbols = vlk::render::Symbols {
             functions: [(0x1000, "callee".into())].into_iter().collect(),
             ..Default::default()
@@ -1239,7 +1286,7 @@ fn declared_calls_convert_arguments_and_zero_extend_integer_results() {
             "int32_t callee(int32_t x) { return x; }",
             "return call_declared(0x1234567880000001ULL) != 0x80000001ULL || call_declared(0xffffffffffffffffULL) != 0xffffffffULL;",
         );
-        let signature = ir.callee_signatures.get_mut(&0x1000).unwrap();
+        let signature = ir.callee_mut(0x1000).signature.as_mut().unwrap();
         signature.params[0].1 = CType::pointer_to(CType::I32);
         signature.ret = CType::pointer_to(CType::I32);
         let code = vlk::render::render(&ir, &[], &symbols, &[]);
@@ -1612,7 +1659,7 @@ fn standalone_recursive_narrow_returns_zero_extend_before_wide_uses() {
 #[test]
 fn caller_stack_arguments_are_not_local_object_end_addresses() {
     let mut binary = Binary::open(&common::fixtures_dir().join("cold_gcc_stripped")).unwrap();
-    let code = binary.decompile(0x11a0, None, None).unwrap();
+    let code = binary.decompile(0x11a0, None).unwrap();
     // `_start` reads argc at the entry stack pointer and passes argv just
     // above it without storing there, so both stay relative to the entry
     // stack pointer rather than to the end of a local object.
@@ -1684,17 +1731,63 @@ fn combined_definitions_convert_pointer_integer_arguments_and_keep_promoted_para
 
 /// The errors that keep the functions of a fixture from compiling as one
 /// file: the fixture, the message without the names in it, and the reason.
-const PROGRAM_ERRORS: &[(&str, &str, &str)] = &[];
+const PROGRAM_ERRORS: &[(&str, &str, &str)] = &[
+    ("go_probe", "-Wint-conversion", OWN_TYPES),
+    ("go_probe", "-Wincompatible-pointer-types", OWN_TYPES),
+    (
+        "go_probe",
+        "-Wincompatible-pointer-types-discards-qualifiers",
+        "a constant pointer goes to a parameter printed without const",
+    ),
+    (
+        "go_probe",
+        "too few arguments to function call",
+        OWN_PARAMETERS,
+    ),
+    (
+        "go_probe",
+        "too many arguments to function call",
+        OWN_PARAMETERS,
+    ),
+    ("go_probe", "initializing", VOID_RESULT),
+    ("rust_probe", "redefinition of", ONE_NAME),
+    (
+        "rust_probe_arm64",
+        "-Wincompatible-pointer-types",
+        OWN_TYPES,
+    ),
+    ("rust_probe_arm64", "assigning to", OWN_TYPES),
+    ("rust_probe_arm64", "redefinition of", ONE_NAME),
+    ("rust_probe_arm64", "operand of type", VOID_RESULT),
+    (
+        "rust_probe_arm64",
+        "too few arguments to function call",
+        OWN_PARAMETERS,
+    ),
+    (
+        "rust_probe_arm64",
+        "too many arguments to function call",
+        OWN_PARAMETERS,
+    ),
+];
+const ONE_NAME: &str = "two structures get one name";
+const VOID_RESULT: &str = "a caller uses the result of a function printed void";
+const OWN_TYPES: &str = "a caller and its callee are printed with types recovered from each alone";
+const OWN_PARAMETERS: &str = "a call passes other parameters than its callee is printed with";
 
-/// A compiler's message without the names and types it quotes.
-fn error_kind(message: &str) -> String {
-    let unquoted: String = message.split('\'').step_by(2).collect();
-    let end = unquoted.find([';', '[']).unwrap_or(unquoted.len());
-    unquoted[..end]
-        .split_whitespace()
-        .filter(|word| !word.starts_with("(aka"))
-        .collect::<Vec<_>>()
-        .join(" ")
+/// The kind of a compiler's error: the option that names it, or its words
+/// before the first name, type or number.
+fn error_kind(message: &str) -> &str {
+    if let Some((_, options)) = message.rsplit_once(" [")
+        && let Some(option) = options.strip_suffix(']')
+    {
+        return option.rsplit(',').next().unwrap_or(option);
+    }
+    message
+        .split(['\'', '"', ',', ';'])
+        .next()
+        .unwrap_or(message)
+        .trim_end()
 }
 
 /// The functions of a fixture printed together as one program compile as
@@ -1704,7 +1797,11 @@ fn error_kind(message: &str) -> String {
 fn fixture_programs_compile_as_one_file() {
     let scratch = scratch_dir("program-syntax");
     let errors = |path: &Path| {
-        let output = Command::new(compiler())
+        let mut command = Command::new(compiler());
+        if cfg!(target_os = "macos") {
+            command.args(["-arch", "x86_64"]);
+        }
+        let output = command
             .args([
                 "-fwrapv",
                 "-fno-strict-aliasing",
@@ -1721,7 +1818,8 @@ fn fixture_programs_compile_as_one_file() {
             .expect("compiler starts");
         String::from_utf8_lossy(&output.stderr)
             .lines()
-            .filter_map(|line| Some(line.split_once("error: ")?.1.to_owned()))
+            .filter_map(|line| line.strip_prefix(&*path.to_string_lossy()))
+            .filter_map(|line| Some(line.split_once(": error: ")?.1.to_owned()))
             .collect::<Vec<String>>()
     };
     let mut failures = Vec::new();
@@ -1746,8 +1844,8 @@ fn fixture_programs_compile_as_one_file() {
             .collect();
         let mut found = Vec::new();
         for (mode, results) in [
-            ("program", binary.decompile_program(&addresses, None, None)),
-            ("functions", binary.decompile_many(&addresses, None, None)),
+            ("program", binary.decompile_program(&addresses, None)),
+            ("functions", binary.decompile_many(&addresses, None)),
         ] {
             let mut code = String::new();
             for function in results.expect("functions decompile").into_iter().flatten() {
@@ -1769,7 +1867,7 @@ fn fixture_programs_compile_as_one_file() {
                 found[1].len()
             ));
         }
-        let mut kinds: BTreeMap<String, &String> = BTreeMap::new();
+        let mut kinds: BTreeMap<&str, &String> = BTreeMap::new();
         for message in &found[0] {
             kinds.entry(error_kind(message)).or_insert(message);
         }
@@ -1784,7 +1882,7 @@ fn fixture_programs_compile_as_one_file() {
             }
         }
         for (_, listed, _) in PROGRAM_ERRORS.iter().filter(|(name, ..)| *name == fixture) {
-            if !kinds.contains_key(*listed) {
+            if !kinds.contains_key(listed) {
                 failures.push(format!("{fixture}: `{listed}` is listed, but no error"));
             }
         }
@@ -1804,7 +1902,7 @@ fn passed_global_views_and_returned_structure_members_are_declared() {
         ("rust_probe_arm64", 0x1_0001_e86c),
     ] {
         let mut binary = Binary::open(&common::fixtures_dir().join(fixture)).unwrap();
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         common::compiler::compiles("passed-global-views", &code);
     }
 }

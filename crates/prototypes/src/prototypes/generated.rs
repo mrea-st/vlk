@@ -1,6 +1,5 @@
 //! Header-derived declarations and record layouts, loaded on first use.
-//! Aggregate values, variadic calls and mixed integer/float parameters are
-//! left out of import signatures.
+//! Functions that take or return aggregates by value are left out.
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::OnceLock;
@@ -362,20 +361,7 @@ fn qualified_name<'a>(name: &'a str, image: &'a Image) -> Option<&'a str> {
         return Some(name);
     }
     // A name alone cannot establish which DLL exports a Windows declaration.
-    let mut qualified = None;
-    for (slot, imported) in &image.imports {
-        if imported != name {
-            continue;
-        }
-        let Some(full_name) = image.qualified_imports.get(slot) else {
-            continue;
-        };
-        if qualified.is_some_and(|previous| previous != full_name) {
-            return None;
-        }
-        qualified = Some(full_name.as_str());
-    }
-    qualified
+    image.qualified_import(name)
 }
 
 pub fn library_functions(image: &Image, dll: &str) -> Vec<&'static str> {

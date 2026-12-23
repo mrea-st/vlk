@@ -1,22 +1,18 @@
-use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Instant;
 
 use super::{Binary, cached};
 use crate::analysis::Analysis;
 use crate::deadline::passed;
 use crate::error::{Error, Result};
+use crate::project::{Prepared, Project};
 use crate::render;
-use crate::sigs::Database;
+use crate::types::DeclaredSignature;
 
 impl Binary {
-    pub fn decompile(
-        &mut self,
-        addr: u64,
-        signatures: Option<&Database>,
-        deadline: Option<Instant>,
-    ) -> Result<String> {
-        self.decompile_with_dependencies(addr, signatures, deadline)
+    pub fn decompile(&mut self, addr: u64, deadline: Option<Instant>) -> Result<String> {
+        self.decompile_with_dependencies(addr, deadline)
             .map(|rendered| rendered.code)
     }
 
@@ -24,63 +20,63 @@ impl Binary {
     pub fn decompile_with_dependencies(
         &mut self,
         addr: u64,
-        signatures: Option<&Database>,
         deadline: Option<Instant>,
     ) -> Result<render::Rendered> {
-        self.refresh_project()?;
+        self.refresh_project(deadline)?;
         let addr = self.program.image().code_address(addr);
         if !self.program.image().functions.contains_key(&addr) {
             return Err(Error::NoFunctionAt(addr));
         }
-        // Names the signatures give change what the rest is inferred from, so
-        // they come first and a repeated request renders the same.
-        let identified = self.identify_selected(addr, signatures, deadline)?;
         let decoded_strings = if self.string_decoding {
             self.decoded_strings_at(addr, deadline)?.to_vec()
         } else {
             Vec::new()
         };
-        let overrides = self.project_signatures(deadline)?;
+        let overrides = self.declared_signatures(deadline)?;
         self.prepare_structures(addr, deadline)?;
         let Some(function) = self.program.image().functions.get(&addr) else {
             return Err(Error::NoFunctionAt(addr));
         };
-        if let Err(source) = cached(&mut self.shared_analyses, &self.program, function, deadline)? {
+        if let Err(source) = cached(
+            &mut self.derived.shared_analyses,
+            &self.program,
+            function,
+            deadline,
+        )? {
             return Err(Error::Lift {
                 addr,
                 source: source.clone(),
             });
         }
-        let Some(Ok(analysis)) = self.shared_analyses.get(&addr) else {
+        let Some(Ok(analysis)) = self.derived.shared_analyses.get(&addr) else {
             unreachable!("successful analysis is cached");
         };
-        self.render_analysis(
-            analysis,
-            &overrides,
-            identified.as_deref(),
-            &decoded_strings,
-            deadline,
-        )
+        self.render_analysis(analysis, &overrides, &decoded_strings, deadline)
     }
 
     pub(super) fn render_analysis(
         &self,
         analysis: &Analysis,
-        overrides: &std::collections::BTreeMap<u64, crate::types::DeclaredSignature>,
-        identified: Option<&str>,
+        overrides: &BTreeMap<u64, DeclaredSignature>,
         decoded_strings: &[crate::eval::emulation::DecodedString],
         deadline: Option<Instant>,
     ) -> Result<render::Rendered> {
         passed(deadline)?;
         let mut ir = std::borrow::Cow::Borrowed(&analysis.ir);
-        let mut symbols = std::borrow::Cow::Borrowed(&self.symbols);
+        let annotations = self.annotations()?;
+        let mut symbols = std::borrow::Cow::Borrowed(
+            annotations.map_or(&self.symbols, |(_, prepared)| &prepared.symbols),
+        );
         let callee_results = crate::analysis::results::callee_results(&self.program, &ir);
-        if !callee_results.is_empty() {
-            ir.to_mut().callee_results = callee_results;
+        for (target, count) in callee_results {
+            ir.to_mut().callee_mut(target).results = Some(count);
         }
-        self.apply_project(&mut ir, &mut symbols, overrides)?;
+        if let Some((project, prepared)) = annotations {
+            project.apply(prepared, ir.to_mut(), &mut symbols)?;
+            apply_overrides(ir.to_mut(), overrides)?;
+        }
         let api_hashes = crate::api_hashes::recover(&self.program, &ir, deadline)?;
-        let mut function_symbols = render::FunctionSymbols::new_with_analysis(&symbols, analysis);
+        let mut function_symbols = render::FunctionSymbols::new(&symbols);
         function_symbols.addresses = self.instruction_addresses;
         let decoded = decoded_strings
             .iter()
@@ -100,60 +96,35 @@ impl Binary {
             &analysis.references,
             &function_symbols,
             &self.data_ranges,
-        );
-        if let Some(project) = &self.project {
+            deadline,
+        )?;
+        if let Some((project, _)) = annotations {
             project.validate_rendered_names(&rendered.code)?;
         }
-        self.add_heading(&mut rendered.code, &ir, identified)?;
+        self.add_heading(&mut rendered.code, &ir, annotations);
         Ok(rendered)
     }
 
-    /// Applies the project's annotations to `ir` and `symbols`, and gives
-    /// `ir` the declared signatures of its callees. A direct call whose
-    /// argument count differs from its callee's declared one is an error.
-    fn apply_project(
-        &self,
-        ir: &mut Cow<'_, crate::ir::FunctionIr>,
-        symbols: &mut Cow<'_, render::Symbols>,
-        overrides: &BTreeMap<u64, crate::types::DeclaredSignature>,
-    ) -> Result<()> {
+    /// The annotation project with what it changes for every function.
+    pub(super) fn annotations(&self) -> Result<Option<(&Project, &Prepared)>> {
         let Some(project) = &self.project else {
-            return Ok(());
+            return Ok(None);
         };
-        project.apply(ir.to_mut(), symbols.to_mut())?;
-        for (&target, signature) in overrides {
-            let statements = ir.blocks.iter().flat_map(|block| &block.stmts);
-            for stmt in statements {
-                if let crate::ir::StmtKind::Call(crate::ir::Call {
-                    target: Some(callee),
-                    through: None,
-                    args,
-                    ..
-                }) = &stmt.kind
-                    && *callee == target
-                    && args
-                        .as_ref()
-                        .is_none_or(|args| args.len() != signature.params.len())
-                {
-                    return Err(crate::project::error(
-                        "unsupported_signature",
-                        format!("call to 0x{target:x} has an incompatible argument count"),
-                    ));
-                }
-            }
-            ir.to_mut()
-                .callee_signatures
-                .insert(target, signature.clone());
+        let prepared = &self.derived.prepared;
+        if prepared.get().is_none() {
+            let image = self.program.image();
+            let layout = crate::project::Layout::of(image.isa, image.format);
+            let _ = prepared.set(project.prepare(layout, &self.symbols)?);
         }
-        Ok(())
+        Ok(prepared.get().map(|prepared| (project, prepared)))
     }
 
     fn add_heading(
         &self,
         code: &mut String,
         ir: &crate::ir::FunctionIr,
-        identified: Option<&str>,
-    ) -> Result<()> {
+        annotations: Option<(&Project, &Prepared)>,
+    ) {
         let addr = ir.addr;
         code.insert_str(
             0,
@@ -164,45 +135,47 @@ impl Binary {
             &render::seh::cpp_comments(&self.program.image().exception_regions, addr),
         );
         code.insert_str(0, &render::classes::comments(ir, self.program.image()));
-        if let Some(name) = identified {
-            code.insert_str(0, &self.identified_comment(addr, name));
+        code.insert_str(0, &self.unresolved_comments(addr));
+        if let Some(evidence) = self.identified(addr) {
+            code.insert_str(0, &identified_comment(evidence));
         }
-        if let Some(project) = &self.project {
-            let declarations = project.declarations()?;
+        if let Some((project, prepared)) = annotations {
             code.insert_str(0, &project.comments(ir));
-            code.insert_str(0, &declarations);
+            code.insert_str(0, &prepared.declarations());
         }
-        Ok(())
     }
 
-    fn identified_comment(&self, addr: u64, name: &str) -> String {
-        format!(
-            "/* identified: {}{} */\n",
-            name.replace("*/", "* /"),
-            self.program
-                .image()
-                .functions
-                .get(&addr)
-                .and_then(|function| function.library.as_ref())
-                .map(|evidence| format!(
-                    "; {}; exact",
-                    evidence
-                        .candidates
-                        .iter()
-                        .map(|candidate| candidate.set.replace("*/", "* /"))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ))
-                .unwrap_or_default()
-        )
+    /// The relocations in the function that were not applied, so that what it
+    /// takes from their fields is not taken for what the program computes.
+    fn unresolved_comments(&self, addr: u64) -> String {
+        let image = self.program.image();
+        let size = image
+            .functions
+            .get(&addr)
+            .and_then(|function| function.size)
+            .unwrap_or(1);
+        image
+            .unresolved_relocations
+            .range(addr..addr.saturating_add(size))
+            .map(|(at, relocation)| {
+                format!(
+                    "/* relocation not applied at 0x{at:x}: {} */\n",
+                    relocation.replace("*/", "* /")
+                )
+            })
+            .collect()
     }
 
-    pub(super) fn project_signatures(
+    /// The signatures the annotations declare functions to have, by address.
+    pub(super) fn declared_signatures(
         &mut self,
         deadline: Option<Instant>,
-    ) -> Result<std::collections::BTreeMap<u64, crate::types::DeclaredSignature>> {
-        let Some(project) = self.project.clone() else {
-            return Ok(Default::default());
+    ) -> Result<Arc<BTreeMap<u64, DeclaredSignature>>> {
+        if let Some(signatures) = &self.derived.declared_signatures {
+            return Ok(Arc::clone(signatures));
+        }
+        let Some(project) = &self.project else {
+            return Ok(Arc::default());
         };
         let targets: std::collections::BTreeSet<_> = project
             .annotations
@@ -217,14 +190,13 @@ impl Binary {
                 _ => None,
             })
             .collect();
-        let mut signatures = std::collections::BTreeMap::new();
+        let mut signatures = BTreeMap::new();
         for target in targets {
-            let mut ir = self.analysis(target, deadline)?.ir.clone();
-            project.apply(&mut ir, &mut self.symbols.clone())?;
+            let ir = self.annotated_ir(target, deadline)?;
             let parameters = crate::project::scalar_parameters(&ir)?;
             signatures.insert(
                 target,
-                crate::types::DeclaredSignature {
+                DeclaredSignature {
                     params: parameters,
                     ret: ir.ret_type.clone(),
                     variadic: false,
@@ -232,6 +204,51 @@ impl Binary {
                 },
             );
         }
+        let signatures = Arc::new(signatures);
+        self.derived.declared_signatures = Some(Arc::clone(&signatures));
         Ok(signatures)
     }
+}
+
+/// Gives `ir` the declared signatures of its callees. A direct call whose argument
+/// count differs from its callee's declared one is an error.
+fn apply_overrides(
+    ir: &mut crate::ir::FunctionIr,
+    overrides: &BTreeMap<u64, DeclaredSignature>,
+) -> Result<()> {
+    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        if let crate::ir::StmtKind::Call(crate::ir::Call {
+            target: Some(target),
+            through: None,
+            args,
+            ..
+        }) = &stmt.kind
+            && let Some(signature) = overrides.get(target)
+            && args
+                .as_ref()
+                .is_none_or(|args| args.len() != signature.params.len())
+        {
+            return Err(crate::project::error(
+                "unsupported_signature",
+                format!("call to 0x{target:x} has an incompatible argument count"),
+            ));
+        }
+    }
+    for (target, signature) in overrides {
+        ir.callee_mut(*target).signature = Some(signature.clone());
+    }
+    Ok(())
+}
+
+fn identified_comment(evidence: &crate::loader::library::Evidence) -> String {
+    let sets: Vec<_> = evidence
+        .candidates
+        .iter()
+        .map(|candidate| candidate.set.replace("*/", "* /"))
+        .collect();
+    format!(
+        "/* identified: {}; {}; exact */\n",
+        evidence.candidates[0].name.replace("*/", "* /"),
+        sets.join(", ")
+    )
 }

@@ -67,13 +67,13 @@ fn architecture_and_optimization_matrix() {
                     missed, 0,
                     "{architecture} {optimization} {name}: {strings:?}"
                 );
-                let code = binary.decompile(address, None, None).unwrap();
+                let code = binary.decompile(address, None).unwrap();
                 for text in expected {
                     let printed = text.replace('/', "\\057");
                     assert!(code.contains(&printed), "{code}");
                 }
                 binary.set_string_decoding(false);
-                let plain = binary.decompile(address, None, None).unwrap();
+                let plain = binary.decompile(address, None).unwrap();
                 assert!(!plain.contains("/* decoded at"), "{plain}");
                 let mut uncommented = String::new();
                 for line in code.lines() {
@@ -124,7 +124,7 @@ fn architecture_and_optimization_matrix() {
             for (index, string) in strings.iter().enumerate() {
                 assert_eq!(string.text, format!("message number {index:02}"));
             }
-            let code = binary.decompile(address, None, None).unwrap();
+            let code = binary.decompile(address, None).unwrap();
             for index in 0..32 {
                 assert!(
                     code.contains(&format!("message number {index:02}")),
@@ -172,11 +172,11 @@ fn batch_comments_match_single_requests() {
         .collect();
     for enabled in [true, false] {
         binary.set_string_decoding(enabled);
-        let batch = binary.decompile_many(&addresses, None, None).unwrap();
+        let batch = binary.decompile_many(&addresses, None).unwrap();
         for (&address, result) in addresses.iter().zip(batch) {
             let code = result.unwrap();
             assert_eq!(code.contains("/* decoded at"), enabled);
-            assert_eq!(code, binary.decompile(address, None, None).unwrap());
+            assert_eq!(code, binary.decompile(address, None).unwrap());
         }
     }
     // The option of one call does not stay for the next.
@@ -217,7 +217,7 @@ fn recovered_call_comments_compile_and_execute() {
     cases.push(("case_comment", &["comment */ text\\\nend"]));
     for (name, expected) in cases {
         let address = binary.find(name).unwrap().addr;
-        let mut code = binary.decompile(address, None, None).unwrap();
+        let mut code = binary.decompile(address, None).unwrap();
         let globals: &[&str] = match name {
             "case_xor" => &["xor_data"],
             "case_url" => &["url_data"],
@@ -263,9 +263,7 @@ fn custom_base64_alphabet_is_decoded() {
             .any(|string| string.text == "custom alphabet"),
         "{decoded:?}"
     );
-    let code = binary
-        .decompile(address, None, None)
-        .expect("decompile decoder");
+    let code = binary.decompile(address, None).expect("decompile decoder");
     assert!(code.contains("custom alphabet"), "{code}");
 }
 
@@ -402,7 +400,8 @@ fn pe_string_recovery_and_decoded_iocs() {
         .output()
         .expect("run IOC CLI on PE fixture");
     assert!(output.status.success(), "{output:?}");
-    let indicators: Value = serde_json::from_slice(&output.stdout).expect("IOC JSON");
+    let result: Value = serde_json::from_slice(&output.stdout).expect("IOC JSON");
+    let indicators = &result["indicators"];
     assert!(
         indicators.as_array().unwrap().iter().any(|indicator| {
             indicator["kind"] == "url"

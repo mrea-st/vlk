@@ -1,0 +1,93 @@
+use super::*;
+use crate::ir::semantics::{evaluate, holds, mask, scalar};
+
+const VALUES: [u64; 9] = [
+    0,
+    1,
+    0x7f,
+    0x80,
+    0x7fff_ffff,
+    0x8000_0000,
+    0xffff_ffff,
+    1 << 63,
+    u64::MAX,
+];
+
+fn operands(register: u16, value: u64) -> Vec<Expr> {
+    let reg = |width| Expr::reg(register, width);
+    vec![
+        Expr::number(value),
+        reg(8),
+        reg(32),
+        reg(64),
+        Expr::bin(BinOp::Add, reg(64), Expr::number(1)),
+    ]
+}
+
+#[test]
+fn an_operation_computes_at_the_width_it_is_given() {
+    use BinOp::*;
+    for op in [
+        Add, Sub, Mul, MulHigh, MulHighS, And, Or, Xor, Shl, Shr, Sar, DivS, ModS, DivU, ModU,
+    ] {
+        for width in [8u8, 16, 32, 64] {
+            let bits = u32::from(width);
+            for (a, b) in VALUES
+                .iter()
+                .flat_map(|a| VALUES.iter().map(move |b| (*a, *b)))
+            {
+                let b = match op {
+                    Shl | Shr | Sar => b & 7,
+                    _ => b,
+                };
+                let given = |register| Some([a, b][usize::from(register)]);
+                for lhs in operands(0, a) {
+                    for rhs in operands(1, b) {
+                        let value = |expr: &Expr| evaluate(expr, &given).unwrap() & mask(bits);
+                        let (x, y) = (value(&lhs), value(&rhs));
+                        if matches!(op, Shl | Shr | Sar) && y >= u64::from(bits) {
+                            continue;
+                        }
+                        let wanted = match op {
+                            MulHigh if bits < 64 => Some((x * y) >> bits),
+                            MulHighS if bits < 64 => {
+                                let signed = |value| semantics::sign_extend(value, bits);
+                                Some(((signed(x) * signed(y)) as u64 >> bits) & mask(bits))
+                            }
+                            _ => scalar(op, x, y, bits).map(|value| value & mask(bits)),
+                        };
+                        let built = Expr::op(op, width, lhs.clone(), rhs.clone());
+                        assert_eq!(
+                            evaluate(&built, &given),
+                            wanted,
+                            "{op:?} {width} {lhs:?} {rhs:?} {a:x} {b:x}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_comparison_is_made_at_the_width_it_is_given() {
+    for code in 0..14 {
+        let cond = Cond::from_code(code).unwrap();
+        for width in [8u8, 16, 32, 64] {
+            for (a, b) in VALUES
+                .iter()
+                .flat_map(|a| VALUES.iter().map(move |b| (*a, *b)))
+            {
+                let given = |register| Some([a, b][usize::from(register)]);
+                for lhs in operands(0, a) {
+                    for rhs in operands(1, b) {
+                        let value = |expr: &Expr| evaluate(expr, &given).unwrap();
+                        let wanted = holds(cond, value(&lhs), value(&rhs), u32::from(width));
+                        let built = Expr::holds(cond, width, lhs.clone(), rhs.clone());
+                        assert_eq!(value(&built), u64::from(wanted), "{cond:?} {width}");
+                    }
+                }
+            }
+        }
+    }
+}

@@ -23,6 +23,7 @@ pub(super) fn apply(
     file: &ObjFile,
     bases: &FxHashMap<SectionIndex, u64>,
     externals: &super::Externals,
+    unresolved: &mut std::collections::BTreeMap<u64, String>,
     bytes: &mut Cow<'_, [u8]>,
 ) -> Option<MipsTable> {
     let address = end_of_sections(file, bases, 16)?;
@@ -50,7 +51,8 @@ pub(super) fn apply(
             );
         }
     };
-    let entry_field = |index: usize| (address + index as u64 * 8).wrapping_sub(global_pointer);
+    let entry_field =
+        |index: usize| (address.wrapping_add(index as u64 * 8)).wrapping_sub(global_pointer);
     for section in file.sections() {
         let Some(base) = bases.get(&section.index()).copied() else {
             continue;
@@ -87,8 +89,10 @@ pub(super) fn apply(
                     *symbols.entry(index).or_insert_with(|| {
                         entries.push(0);
                         if let Ok(name) = symbol.name() {
-                            imports
-                                .push((address + (entries.len() as u64 - 1) * 8, name.to_owned()));
+                            imports.push((
+                                address.wrapping_add((entries.len() as u64 - 1) * 8),
+                                name.to_owned(),
+                            ));
                         }
                         entries.len() - 1
                     })
@@ -179,7 +183,9 @@ pub(super) fn apply(
                         }
                     } else if r_type == super::R_MIPS_PC26_S2 {
                         let index = table_entry(&mut entries, &mut imports);
-                        outside_calls.push((pc, address + index as u64 * 8));
+                        outside_calls.push((pc, address.wrapping_add(index as u64 * 8)));
+                    } else {
+                        continue;
                     }
                 }
                 [R_MIPS_26, R_MIPS_NONE, R_MIPS_NONE] => {
@@ -192,11 +198,12 @@ pub(super) fn apply(
                         // The instruction cannot hold a symbol another
                         // module defines: an entry stands for it.
                         let index = table_entry(&mut entries, &mut imports);
-                        outside_calls.push((pc, address + index as u64 * 8));
+                        outside_calls.push((pc, address.wrapping_add(index as u64 * 8)));
                     }
                 }
-                _ => {}
+                _ => continue,
             }
+            unresolved.remove(&pc);
         }
     }
     Some(MipsTable {

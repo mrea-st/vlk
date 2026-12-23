@@ -65,7 +65,7 @@ fn printed_vector_operations_define_their_helpers() {
             ]);
         }
         for (i, op) in ops.into_iter().enumerate() {
-            let params = [7, 6][..op.arity()]
+            let params = [7, 6][..op.arity().expect("a fixed count")]
                 .iter()
                 .enumerate()
                 .map(|(i, index)| Param {
@@ -80,7 +80,7 @@ fn printed_vector_operations_define_their_helpers() {
                 CType::U64,
                 vec![Stmt::ret(Expr::Apply {
                     op,
-                    args: [7, 6][..op.arity()]
+                    args: [7, 6][..op.arity().expect("a fixed count")]
                         .iter()
                         .map(|index| Expr::reg(*index, 64))
                         .collect(),
@@ -99,7 +99,7 @@ fn printed_vector_operations_define_their_helpers() {
                 .flat_map(|a| {
                     inputs
                         .iter()
-                        .map(move |b| vec![*a, *b][..op.arity()].to_vec())
+                        .map(move |b| vec![*a, *b][..op.arity().expect("a fixed count")].to_vec())
                 })
                 .collect();
             candidates.push(printed_candidate(ir, values));

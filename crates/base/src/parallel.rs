@@ -5,14 +5,26 @@ use rayon::{ThreadPool, ThreadPoolBuilder};
 /// Statements and expressions are walked by recursion.
 const STACK_BYTES: usize = 64 << 20;
 
+/// The most threads `VLK_THREADS` allows, or what is wrong with its value.
+pub fn limit() -> Result<Option<std::num::NonZeroUsize>, String> {
+    std::env::var_os("VLK_THREADS")
+        .map(|value| {
+            value
+                .to_str()
+                .and_then(|text| text.parse().ok())
+                .ok_or_else(|| format!("VLK_THREADS is {value:?}, not a number from 1 up"))
+        })
+        .transpose()
+}
+
 pub fn pool() -> Option<&'static ThreadPool> {
     static POOL: OnceLock<Option<ThreadPool>> = OnceLock::new();
     POOL.get_or_init(|| {
         crate::timing::scope!("parallel::pool");
         let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-        let threads = std::env::var("VLK_THREADS")
+        let threads = limit()
             .ok()
-            .and_then(|value| value.parse::<std::num::NonZeroUsize>().ok())
+            .flatten()
             .map_or(cores, |limit| limit.get().min(cores));
         // One thread does the work itself: a pool would only add a thread that waits.
         if threads == 1 {

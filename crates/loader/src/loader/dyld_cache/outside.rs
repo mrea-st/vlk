@@ -47,7 +47,8 @@ struct Index {
     /// in `names`.
     entries: Vec<(u64, Range<u32>)>,
     names: Vec<u8>,
-    /// The executable sections of the images, each with its image's path.
+    /// Sorted: the executable sections of the images, each with its image's
+    /// path.
     code: Vec<(Range<u64>, String)>,
     /// Sorted: where the images' functions start.
     starts: Vec<u64>,
@@ -64,7 +65,12 @@ impl Index {
     }
 
     fn code(&self, address: u64) -> Option<&(Range<u64>, String)> {
-        self.code.iter().find(|(range, _)| range.contains(&address))
+        let next = self
+            .code
+            .partition_point(|(range, _)| range.start <= address);
+        self.code[..next]
+            .last()
+            .filter(|(range, _)| range.contains(&address))
     }
 
     /// The size of the function at `address`: up to the next function
@@ -155,8 +161,8 @@ pub(super) fn names<'data, R: ReadRef<'data>>(
     let mut sections: Vec<Section> = Vec::new();
     for &address in functions.keys() {
         if sections
-            .iter()
-            .any(|section| (section.vaddr..section.vaddr + section.size).contains(&address))
+            .last()
+            .is_some_and(|section| (section.vaddr..section.vaddr + section.size).contains(&address))
         {
             continue;
         }
@@ -168,7 +174,7 @@ pub(super) fn names<'data, R: ReadRef<'data>>(
                     "dyld cache stubs".to_owned(),
                 ),
                 None => (
-                    address..address + STUB_INSTRUCTIONS * 4,
+                    address..address.saturating_add(STUB_INSTRUCTIONS * 4),
                     "dyld cache stub".to_owned(),
                 ),
             },
@@ -284,9 +290,10 @@ fn method_list_selectors(endian: Endianness, bytes: &[u8], base: u64, addresses:
         }
         if flags & (SMALL | SELECTOR_OFFSETS) == SMALL | SELECTOR_OFFSETS {
             for index in 0..count as usize {
-                if let Some(offset) = word(at + 8 + index * stride) {
-                    addresses.push(base.wrapping_add_signed(i64::from(offset as i32)));
-                }
+                let Some(offset) = word(at + 8 + index * stride) else {
+                    return;
+                };
+                addresses.push(base.wrapping_add_signed(i64::from(offset as i32)));
             }
         }
         at += 8 + count as usize * stride;
@@ -339,14 +346,10 @@ fn index<'data, R: ReadRef<'data>>(
                 .linkedit_address(endian, offset, size)
                 .and_then(|address| space.read(address, size))
         {
-            let mut start = address;
-            let mut at = 0;
-            while let Some((delta, length)) = uleb128(&table[at..]) {
-                if delta == 0 {
-                    break;
-                }
-                at += length;
-                start = start.wrapping_add(delta);
+            let mut starts = crate::loader::macho::function_starts(table, address);
+            while let Ok(starts) = &mut starts
+                && let Ok(Some(start)) = starts.next()
+            {
                 index.starts.push(start);
             }
         }
@@ -362,6 +365,7 @@ fn index<'data, R: ReadRef<'data>>(
         add_exports(&mut index, endian, trie, address);
     }
     index.starts.sort_unstable();
+    index.code.sort_by_key(|(range, _)| range.start);
     index.entries.sort_by_key(|(address, _)| *address);
     // Where several images export one address, the first name is kept.
     index.entries.dedup_by_key(|(address, _)| *address);
@@ -418,7 +422,7 @@ fn addressed(word: u32, pc: u64, pages: &mut [Option<u64>; 32]) -> Option<u64> {
     let address = if word & 0xff80_0000 == 0x9100_0000 {
         // add (immediate, 64-bit)
         let shift = if word & (1 << 22) != 0 { 12 } else { 0 };
-        pages[rn].map(|page| page + (u64::from((word >> 10) & 0xfff) << shift))
+        pages[rn].map(|page| page.wrapping_add(u64::from((word >> 10) & 0xfff) << shift))
     } else if word & 0x3b00_0000 == 0x3900_0000 {
         // ldr, str and their narrower and float forms, unsigned offset
         let scale = (word >> 30)
@@ -427,11 +431,19 @@ fn addressed(word: u32, pc: u64, pages: &mut [Option<u64>; 32]) -> Option<u64> {
             } else {
                 0
             };
-        pages[rn].map(|page| page + (u64::from((word >> 10) & 0xfff) << scale.min(4)))
+        pages[rn].map(|page| page.wrapping_add(u64::from((word >> 10) & 0xfff) << scale.min(4)))
     } else {
         None
     };
     pages[rd] = None;
+    let pair = word & 0x3a00_0000 == 0x2800_0000;
+    if pair {
+        pages[((word >> 10) & 31) as usize] = None;
+    }
+    if pair && word & 0x0080_0000 != 0 || word & 0x3b20_0400 == 0x3800_0400 {
+        // The base register is written back.
+        pages[rn] = None;
+    }
     address
 }
 
@@ -476,18 +488,6 @@ fn resolve<'index, 'data, R: ReadRef<'data>>(
     }
     let (destination, size) = follow_stub(space, target)?;
     Some((index.name(destination)?, Some(size)))
-}
-
-/// An unsigned LEB128 number at the start of `bytes`, and its length.
-fn uleb128(bytes: &[u8]) -> Option<(u64, usize)> {
-    let mut value = 0u64;
-    for (position, byte) in bytes.iter().enumerate().take(10) {
-        value |= u64::from(byte & 0x7f) << (7 * position);
-        if byte & 0x80 == 0 {
-            return Some((value, position + 1));
-        }
-    }
-    None
 }
 
 /// Where the stub at `address` jumps, through `b`, or through an address

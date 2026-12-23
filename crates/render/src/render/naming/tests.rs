@@ -415,7 +415,7 @@ fn a_float_read_of_aggregate_stack_storage_reinterprets_the_loaded_bits() {
     }];
     let text = rendered(&ir);
     assert!(
-        text.contains("*(float *)&(*(uint32_t *)((uint8_t *)&arg + 0x0))"),
+        text.contains("*(float *)&*(uint32_t *)((uint8_t *)&arg + 0x0)"),
         "{text}"
     );
     assert!(!text.contains("arg.value"), "{text}");

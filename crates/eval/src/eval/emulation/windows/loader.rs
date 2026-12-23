@@ -380,7 +380,7 @@ impl Runner<'_> {
             (peb + u64::from(width) * 2, header.base),
             (peb + u64::from(width) * 3, ldr),
             (peb + u64::from(width) * 4, parameters),
-            (peb + u64::from(width) * 6, self.heap_base),
+            (peb + u64::from(width) * 6, self.heap.base),
         ] {
             self.setup_store(address, value, width);
         }
@@ -682,10 +682,10 @@ impl Runner<'_> {
         } else {
             1u64 << (alignment - 1)
         };
-        let Some(aligned) = self.heap_next.checked_add(alignment - 1) else {
+        let Some(aligned) = self.heap.next.checked_add(alignment - 1) else {
             return Err("PE TLS alignment overflows".to_owned());
         };
-        self.heap_next = aligned & !(alignment - 1);
+        self.heap.next = aligned & !(alignment - 1);
         let data = self.allocate(size);
         let vector = self.allocate(64 * u64::from(width));
         if data == 0 || vector == 0 {

@@ -1,8 +1,9 @@
 use super::{Evaluation, State};
 use crate::eval::library::Hook;
+use crate::eval::library::process::unsupported_system_call;
 use crate::eval::library::streams::Operation;
-use crate::eval::syscalls::{self, Operation as SystemCall};
 use crate::symbolic::invalid;
+use vlk_prototypes::prototypes::syscalls;
 use vlk_types::types::Convention;
 
 impl State {
@@ -17,15 +18,16 @@ impl State {
         }
         let term = self.read_register(convention.arguments()[0])?;
         let number = self.resolve(term)?;
-        let hook = match syscalls::operation(convention, number) {
-            Some(SystemCall::Exit) => return Ok(true),
-            Some(SystemCall::Read) => Hook::Io(Operation::Read),
-            Some(SystemCall::Write) => Hook::Io(Operation::Write),
-            Some(SystemCall::Protect) => {
-                return Err(invalid("mprotect is not modeled for symbolic execution").into());
-            }
-            None => return Err(invalid(format!("unsupported Linux syscall {number}")).into()),
-        };
+        let hook =
+            match syscalls::called(binary.image().isa, convention, number).map(|call| call.name) {
+                Some("exit" | "exit_group") => return Ok(true),
+                Some("read") => Hook::Io(Operation::Read),
+                Some("write") => Hook::Io(Operation::Write),
+                Some("mprotect") => {
+                    return Err(invalid("mprotect is not modeled for symbolic execution").into());
+                }
+                name => return Err(invalid(unsupported_system_call(name, number)).into()),
+            };
         let Some(result) = self.library(binary, hook, convention)? else {
             return Err(invalid(format!("unsupported Linux syscall {number}")).into());
         };

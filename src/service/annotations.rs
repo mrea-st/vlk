@@ -1,0 +1,70 @@
+//! Reading and changing the annotations of an open binary.
+
+use super::Binary;
+use crate::error::Result;
+use crate::project::{Annotation, Project, Target};
+
+impl Binary {
+    pub fn project(&self) -> Option<&Project> {
+        self.project.as_ref()
+    }
+
+    /// Sets one annotation in place of any other of the same target.
+    pub fn annotate(&mut self, annotation: Annotation) -> Result<()> {
+        self.update_project(|project| {
+            project.set(annotation);
+            Ok(())
+        })
+    }
+
+    /// Removes one annotation; false when there was none.
+    pub fn unannotate(&mut self, target: &Target) -> Result<bool> {
+        self.update_project(|project| Ok(project.remove(target)))
+    }
+
+    /// The annotation document, which is created when there is none.
+    pub fn export_project(&mut self) -> Result<Project> {
+        match &self.project {
+            Some(project) => {
+                let mut project = project.clone();
+                project.set_raw_mapping(self.options.raw.as_ref())?;
+                Ok(project)
+            }
+            None => self.update_project(|project| Ok(project.clone())),
+        }
+    }
+
+    /// Replaces the annotations with those of a document for the same file.
+    pub fn import_project(&mut self, mut imported: Project) -> Result<()> {
+        let raw = self.options.raw.clone();
+        if imported.raw.is_some() && imported.raw != raw {
+            return Err(crate::project::error(
+                "invalid_mapping",
+                "imported project uses a different raw mapping",
+            ));
+        }
+        imported.raw = raw;
+        self.update_project(|project| {
+            *project = imported;
+            Ok(())
+        })
+    }
+
+    pub(crate) fn update_project<T>(
+        &mut self,
+        change: impl FnOnce(&mut Project) -> Result<T>,
+    ) -> Result<T> {
+        let raw = self.options.raw.as_ref();
+        let result = crate::project::update_cached(
+            &self.path,
+            &self.project_path,
+            &mut self.project_digest,
+            |project| {
+                project.set_raw_mapping(raw)?;
+                change(project)
+            },
+        )?;
+        self.refresh_project(None)?;
+        Ok(result)
+    }
+}

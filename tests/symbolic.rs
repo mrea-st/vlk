@@ -22,16 +22,12 @@ fn fixtures() -> &'static Path {
 }
 
 fn from_json<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> T {
-    serde_json::from_value(value).unwrap()
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    serde_json::from_value(value).expect("the value has the form of the interface")
 }
 
 /// The concrete execution of `name` from the inputs a search found.
 fn replay(binary: &Binary, name: &str, setup: serde_json::Value) -> emulation::Report {
-    let report = emulation::run(binary, name, &from_json(setup), None).unwrap();
+    let report = emulation::run(binary, name, &from_json(setup), None).expect("an emulation");
     assert!(report.error.is_none(), "{name}: {report:?}");
     report
 }
@@ -46,23 +42,25 @@ fn native(program: &str, arguments: &[&str], stdin: &[u8]) -> std::process::Outp
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
-        .unwrap();
-    child.stdin.take().unwrap().write_all(stdin).unwrap();
-    child.wait_with_output().unwrap()
+        .expect("the program starts");
+    let mut input = child.stdin.take().expect("a pipe to the program");
+    input.write_all(stdin).expect("the program takes its input");
+    drop(input);
+    child.wait_with_output().expect("the program ends")
 }
 
 fn binary(arch: &str, opt: u8) -> Binary {
-    Binary::open(&fixtures().join(format!("{arch}-O{opt}.elf"))).unwrap()
+    Binary::open(&fixtures().join(format!("{arch}-O{opt}.elf"))).expect("a fixture")
 }
 
 fn options(binary: &Binary, name: &str) -> Options {
     let mut options: Options = serde_json::from_value(json!({
-        "find": [format!("0x{:x}", binary.find("success").unwrap().addr)],
-        "avoid": [format!("0x{:x}", binary.find("failure").unwrap().addr)],
+        "find": [format!("0x{:x}", binary.find("success").expect("a function of the fixture").addr)],
+        "avoid": [format!("0x{:x}", binary.find("failure").expect("a function of the fixture").addr)],
         "memory": [{"address": "0x10000000", "size": 4}],
         "argumentValues": ["0x10000000"], "pathLimit": 512
     }))
-    .unwrap();
+    .expect("options of the search");
     if name == "arguments" {
         options.argv = vec![1, 3];
         options.argument_values.clear();
@@ -112,7 +110,7 @@ fn crackme_paths_match_concrete_execution() {
                 let mut setup = json!({
                     "arguments": options.argument_values.iter().map(|value| match value {Word::Text(text) => text.clone(), Word::Integer(value) => value.to_string()}).collect::<Vec<_>>(),
                     "end": options.find.iter().map(|value| match value {Word::Text(text) => text.clone(), Word::Integer(value) => value.to_string()}).collect::<Vec<_>>(),
-                    "stdin": {"hex": hex(&inputs.stdin)},
+                    "stdin": {"hex": common::hex(&inputs.stdin)},
                     "memory": inputs.memory.iter().map(|(address, byte)| json!({"address": address, "bytes": [byte]})).collect::<Vec<_>>()
                 });
                 if name == "arguments" {
@@ -669,7 +667,8 @@ fn library_models_solve_for_inputs_the_library_accepts() {
             let reference = native("native-libc", &arguments, &inputs.stdin);
             assert!(reference.status.success(), "{label}: {inputs:?}");
             assert_eq!(reference.stdout, inputs.stdout, "{label}");
-            let mut setup = json!({"stdin": {"hex": hex(&inputs.stdin)}, "stdinDescriptors": [7]});
+            let mut setup =
+                json!({"stdin": {"hex": common::hex(&inputs.stdin)}, "stdinDescriptors": [7]});
             if !argv.is_empty() {
                 setup["argv"] = json!(argv);
             }
@@ -702,7 +701,7 @@ fn thirteen_decimal_relations_preserve_symbolic_values() {
         assert!(report.found, "{arch}: {report:?}");
         let inputs = report.inputs.unwrap();
         let replay = serde_json::from_value(json!({
-            "stdin":{"hex": hex(&inputs.stdin)}
+            "stdin":{"hex": common::hex(&inputs.stdin)}
         }))
         .unwrap();
         let report = emulation::run(&binary, "scan_many", &replay, None).unwrap();
@@ -784,7 +783,7 @@ fn ten_digit_scan_preserves_signed_int_limits() {
         let inputs = report.inputs.expect("successful scan returns input");
         assert_eq!(&inputs.stdin, b"-2147483648");
         let replay = serde_json::from_value(json!({
-            "stdin":{"hex": hex(&inputs.stdin)}
+            "stdin":{"hex": common::hex(&inputs.stdin)}
         }))
         .expect("scan replay options");
         let report = emulation::run(&binary, "scan_signed_min", &replay, None)
@@ -1225,8 +1224,14 @@ fn tail_calls_preserve_returns_and_require_exact_library_evidence() {
                 defaults: false,
                 files: vec![database_path],
             };
-            let mut binary = Binary::open_with_signatures(&path, None, None, &signatures)
-                .expect("open with signatures");
+            let mut binary = Binary::open_with(
+                &path,
+                &vlk::service::OpenOptions {
+                    signatures: signatures.clone(),
+                    ..vlk::service::OpenOptions::default()
+                },
+            )
+            .expect("open with signatures");
             let target = binary
                 .find_address("local_length")
                 .expect("local length entry");
@@ -1301,13 +1306,14 @@ fn tail_calls_preserve_returns_and_require_exact_library_evidence() {
                     priming.step(&binary, &[]).expect("prime identification"),
                     Step::Branch(_)
                 ));
-                let disabled = Binary::open_with_signatures(
+                let disabled = Binary::open_with(
                     &path,
-                    None,
-                    None,
-                    &SignatureOptions {
-                        defaults: false,
-                        files: Vec::new(),
+                    &vlk::service::OpenOptions {
+                        signatures: SignatureOptions {
+                            defaults: false,
+                            files: Vec::new(),
+                        },
+                        ..vlk::service::OpenOptions::default()
                     },
                 )
                 .expect("open without signatures");
@@ -1449,7 +1455,7 @@ fn symbolic_narrow_pack_and_leading_zeros_match_scalar_values() {
                     Operation::CountLeadingZeros(bits),
                 ] {
                     let mut args = vec![Expr::reg(0, 64), Expr::reg(1, 64)];
-                    args.truncate(op.arity());
+                    args.truncate(op.arity().expect("a fixed count"));
                     let expression = Expr::Apply { op, args };
                     let term = sample
                         .expression(&binary, &expression)

@@ -1,8 +1,8 @@
 use super::render_nodes;
 use crate::render::lines::Body;
 use crate::render::structure::continues_out;
-use crate::render::{Ctx, Node, condition, expr, render_expr, render_stmt};
-use vlk_ir::ir::{BinOp, Expr, Stmt, StmtKind};
+use crate::render::{Ctx, Node, condition, expr, render_stmt};
+use vlk_ir::ir::{BinOp, Cond, Expr, Stmt, StmtKind};
 
 /// `init; while (cond) { body; step; }` as `for (init; cond; step) { body }` when `init`
 /// and `step` write the one variable the condition reads, `step` updates it from
@@ -10,6 +10,32 @@ use vlk_ir::ir::{BinOp, Expr, Stmt, StmtKind};
 pub(super) fn for_loop(
     init: &Stmt,
     looped: &Node,
+    preceding: &[Node],
+    depth: usize,
+    ctx: &Ctx<'_>,
+) -> Option<Body> {
+    match looped {
+        Node::If {
+            cond,
+            lhs,
+            rhs,
+            then,
+            els,
+            ..
+        } if els.is_empty()
+            && let [looped @ Node::DoWhile { .. }] = then.as_slice() =>
+        {
+            guarded_for_loop(init, looped, Some((*cond, lhs, rhs)), preceding, depth, ctx)
+        }
+        _ => guarded_for_loop(init, looped, None, preceding, depth, ctx),
+    }
+}
+
+/// The same for a loop that `guard` alone leads to, tested after `init`.
+pub(super) fn guarded_for_loop(
+    init: &Stmt,
+    looped: &Node,
+    guard: Option<(Cond, &Expr, &Expr)>,
     preceding: &[Node],
     depth: usize,
     ctx: &Ctx<'_>,
@@ -23,26 +49,13 @@ pub(super) fn for_loop(
             body,
             ..
         } if prefix.is_empty() => (cond, lhs, rhs, body),
-        Node::If {
-            cond: guard,
-            lhs: a,
-            rhs: b,
-            then,
-            els,
+        Node::DoWhile {
+            cond,
+            lhs,
+            rhs,
+            body,
             ..
-        } if els.is_empty() => {
-            let [
-                Node::DoWhile {
-                    cond,
-                    lhs,
-                    rhs,
-                    body,
-                    ..
-                },
-            ] = then.as_slice()
-            else {
-                return None;
-            };
+        } if let Some((guard, a, b)) = guard => {
             let StmtKind::Assign {
                 dest,
                 value: initial,
@@ -65,7 +78,7 @@ pub(super) fn for_loop(
             if !same_test_width(*cond, lhs, rhs, &first_lhs, &first_rhs, ctx)
                 || !test_operand(a)
                 || !test_operand(b)
-                || !same_test(*cond, &first_lhs, &first_rhs, *guard, a, b, ctx)
+                || !same_test(*cond, &first_lhs, &first_rhs, guard, a, b, ctx)
             {
                 return None;
             }
@@ -117,7 +130,7 @@ pub(super) fn for_loop(
     let step = clause(step)?;
     let mut output = Body::default();
     let heading = format!(
-        "for ({init}; {}; {step}) {{\n",
+        "for ({init}; {}; {step}) {{",
         condition(*cond, lhs, rhs, ctx),
     );
     output.line(depth, heading, None);
@@ -130,7 +143,7 @@ pub(super) fn for_loop(
 // assignments backwards so copied bounds still name the guarded value.
 fn first_test(
     init: &Stmt,
-    cond: vlk_ir::ir::Cond,
+    cond: Cond,
     lhs: &Expr,
     rhs: &Expr,
     preceding: &[Node],
@@ -147,7 +160,7 @@ fn first_test(
     if dest.width != 64 || !test_operand(initial) {
         return false;
     }
-    if cond == vlk_ir::ir::Cond::Ne
+    if cond == Cond::Ne
         && *lhs == Expr::reg(dest.index, 64)
         && *rhs == Expr::Const(0)
         && matches!(initial, Expr::Const(value) if *value != 0)
@@ -210,15 +223,13 @@ fn first_test(
                     return true;
                 }
                 // A positive bound is nonzero, with either signedness.
-                if cond == vlk_ir::ir::Cond::Ne {
+                if cond == Cond::Ne {
                     let ((Expr::Const(0), bound) | (bound, Expr::Const(0))) = (&lhs, &rhs) else {
                         return false;
                     };
-                    return matches!(
-                        inverted,
-                        vlk_ir::ir::Cond::Gt | vlk_ir::ir::Cond::Hi | vlk_ir::ir::Cond::Ne
-                    ) && *b == Expr::Const(0)
-                        && render_expr(bound, ctx) == render_expr(a, ctx);
+                    return matches!(inverted, Cond::Gt | Cond::Hi | Cond::Ne)
+                        && *b == Expr::Const(0)
+                        && same_operand(bound, a, ctx);
                 }
                 return false;
             }
@@ -229,34 +240,55 @@ fn first_test(
 }
 
 fn same_test(
-    cond: vlk_ir::ir::Cond,
+    cond: Cond,
     lhs: &Expr,
     rhs: &Expr,
-    guard: vlk_ir::ir::Cond,
+    guard: Cond,
     a: &Expr,
     b: &Expr,
     ctx: &Ctx<'_>,
 ) -> bool {
-    if condition(cond, lhs, rhs, ctx) == condition(guard, a, b, ctx) {
+    let same =
+        |cond, lhs, rhs| cond == guard && same_operand(lhs, a, ctx) && same_operand(rhs, b, ctx);
+    if same(cond, lhs, rhs) {
         return true;
     }
     let swapped = match cond {
-        vlk_ir::ir::Cond::Eq | vlk_ir::ir::Cond::Ne => Some(cond),
-        vlk_ir::ir::Cond::Lt => Some(vlk_ir::ir::Cond::Gt),
-        vlk_ir::ir::Cond::Gt => Some(vlk_ir::ir::Cond::Lt),
-        vlk_ir::ir::Cond::Le => Some(vlk_ir::ir::Cond::Ge),
-        vlk_ir::ir::Cond::Ge => Some(vlk_ir::ir::Cond::Le),
-        vlk_ir::ir::Cond::Hi => Some(vlk_ir::ir::Cond::Cc),
-        vlk_ir::ir::Cond::Cc => Some(vlk_ir::ir::Cond::Hi),
-        vlk_ir::ir::Cond::Cs => Some(vlk_ir::ir::Cond::Ls),
-        vlk_ir::ir::Cond::Ls => Some(vlk_ir::ir::Cond::Cs),
+        Cond::Eq | Cond::Ne => Some(cond),
+        Cond::Lt => Some(Cond::Gt),
+        Cond::Gt => Some(Cond::Lt),
+        Cond::Le => Some(Cond::Ge),
+        Cond::Ge => Some(Cond::Le),
+        Cond::Hi => Some(Cond::Cc),
+        Cond::Cc => Some(Cond::Hi),
+        Cond::Cs => Some(Cond::Ls),
+        Cond::Ls => Some(Cond::Cs),
         _ => None,
     };
-    swapped.is_some_and(|cond| condition(cond, rhs, lhs, ctx) == condition(guard, a, b, ctx))
+    swapped.is_some_and(|cond| same(cond, rhs, lhs))
+}
+
+/// Whether two operands of a test are one value, read at widths that both hold it.
+fn same_operand(first: &Expr, second: &Expr, ctx: &Ctx<'_>) -> bool {
+    let register = |value: &Expr| match value {
+        Expr::Reg { index, width } => Some((*index, *width)),
+        _ => None,
+    };
+    first == second
+        || register(first)
+            .zip(register(second))
+            .is_some_and(|((index, width), (other, narrow))| {
+                let (wide, bits) = if width > narrow {
+                    (first, narrow)
+                } else {
+                    (second, width)
+                };
+                index == other && expr::fits(wide, u32::from(bits), ctx)
+            })
 }
 
 fn same_test_width(
-    cond: vlk_ir::ir::Cond,
+    cond: Cond,
     lhs: &Expr,
     rhs: &Expr,
     first_lhs: &Expr,
@@ -265,7 +297,7 @@ fn same_test_width(
 ) -> bool {
     let bits = vlk_ir::ir::semantics::operand_width(first_lhs, first_rhs);
     bits == vlk_ir::ir::semantics::operand_width(lhs, rhs)
-        || (matches!(cond, vlk_ir::ir::Cond::Eq | vlk_ir::ir::Cond::Ne)
+        || (matches!(cond, Cond::Eq | Cond::Ne)
             && expr::fits(first_lhs, bits, ctx)
             && expr::fits(first_rhs, bits, ctx))
 }

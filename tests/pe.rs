@@ -57,7 +57,8 @@ fn malformed_windows_unwind_entries_do_not_hide_later_functions() {
             original[offset + 8..offset + 12].try_into().unwrap(),
         ));
     let unwind_offset = image.virtual_offset(unwind).unwrap() as usize;
-    let scratch = common::root().join("target/pe-malformed.dll");
+    let directory = common::scratch("pe-malformed");
+    let path = directory.join("malformed.dll");
     for case in 0..4 {
         let mut bytes = original.clone();
         match case {
@@ -67,8 +68,8 @@ fn malformed_windows_unwind_entries_do_not_hide_later_functions() {
             3 => bytes[unwind_offset + 2] = 255,
             _ => unreachable!(),
         }
-        std::fs::write(&scratch, bytes).unwrap();
-        let damaged = vlk::lift::load(&scratch).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        let damaged = vlk::lift::load(&path).unwrap();
         assert!(
             !damaged
                 .functions
@@ -83,7 +84,6 @@ fn malformed_windows_unwind_entries_do_not_hide_later_functions() {
             "case {case}"
         );
     }
-    std::fs::remove_file(scratch).unwrap();
 }
 
 #[test]
@@ -98,12 +98,13 @@ fn malformed_import_names_do_not_hide_later_slots() {
     let offset = image
         .virtual_offset(file.relative_address_base() + u64::from(lookup))
         .unwrap() as usize;
-    let scratch = common::root().join("target/pe-import-malformed.dll");
+    let directory = common::scratch("pe-import-malformed");
+    let path = directory.join("malformed.dll");
     for value in [u64::from(u32::MAX), 0x8000_0000_0000_0001] {
         let mut bytes = original.clone();
         bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
-        std::fs::write(&scratch, bytes).unwrap();
-        let damaged = vlk::lift::load(&scratch).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        let damaged = vlk::lift::load(&path).unwrap();
         assert!(!damaged.imports.values().any(|name| name == "__chkstk"));
         assert!(
             damaged
@@ -116,8 +117,8 @@ fn malformed_import_names_do_not_hide_later_slots() {
     let mut bytes = original.clone();
     bytes[machine..machine + 2]
         .copy_from_slice(&object::pe::IMAGE_FILE_MACHINE_ARM64.0.to_le_bytes());
-    std::fs::write(&scratch, bytes).unwrap();
-    let other_arch = vlk::lift::load(&scratch).unwrap();
+    std::fs::write(&path, bytes).unwrap();
+    let other_arch = vlk::lift::load(&path).unwrap();
     assert!(
         other_arch
             .imports
@@ -130,5 +131,4 @@ fn malformed_import_names_do_not_hide_later_slots() {
             .values()
             .any(|function| function.sources.contains(&NameSource::Plt))
     );
-    std::fs::remove_file(scratch).unwrap();
 }

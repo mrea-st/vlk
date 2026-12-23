@@ -8,6 +8,7 @@
 
 use rustc_hash::FxHashMap;
 use vlk_base::target::Isa;
+use vlk_ir::ir::cfg::{Cfg, analysis, forward, replace};
 use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::EntryAlignment;
 
@@ -33,8 +34,7 @@ pub(super) fn choose_alignment(ir: &mut FunctionIr) {
     let (Some(rounded), None) = (roundings.next(), roundings.next()) else {
         return;
     };
-    let successors = vlk_ir::ir::cfg::Cfg::of(ir).successors;
-    if unobserved(&ir.blocks, &successors, sp, rounded) {
+    if unobserved(&ir.blocks, &Cfg::of(ir), sp, rounded) {
         ir.entry_alignment = Some(CHOSEN);
     }
 }
@@ -303,7 +303,7 @@ impl Follow {
 /// moves where it is rounded down to `multiple`: its addresses on one side
 /// are not compared with those on the other, and no bit of one is looked at
 /// that the rounding does not clear.
-fn unobserved(blocks: &[Block], successors: &[Vec<usize>], sp: u16, multiple: u32) -> bool {
+fn unobserved(blocks: &[Block], cfg: &Cfg, sp: u16, multiple: u32) -> bool {
     let mut follow = Follow {
         sp,
         multiple,
@@ -311,43 +311,26 @@ fn unobserved(blocks: &[Block], successors: &[Vec<usize>], sp: u16, multiple: u3
     };
     loop {
         let before = follow.saved.clone();
-        let mut entries: Vec<Option<Registers>> = vec![None; blocks.len()];
-        if let Some(first) = entries.first_mut() {
-            *first = Some(Registers::from_iter([(sp, Held::Entry(Some(0)))]));
-        }
-        let mut pending = vec![0];
-        while let Some(block) = pending.pop() {
-            let Some(mut registers) = entries[block].clone() else {
-                continue;
-            };
-            for stmt in &blocks[block].stmts {
-                if follow.step(stmt, &mut registers).is_none() {
-                    return false;
-                }
-            }
-            for &next in &successors[block] {
-                let joined = match &entries[next] {
-                    None => registers.clone(),
-                    Some(known) => {
-                        let held = |of: &Registers, register| {
-                            of.get(register).copied().unwrap_or(Held::Other)
-                        };
-                        known
-                            .keys()
-                            .chain(registers.keys())
-                            .map(|register| {
-                                let joined =
-                                    held(known, register).joined(held(&registers, register));
-                                (*register, joined)
-                            })
-                            .collect()
-                    }
-                };
-                if entries[next].as_ref() != Some(&joined) {
-                    entries[next] = Some(joined);
-                    pending.push(next);
-                }
-            }
+        let mut observed = false;
+        let step = |registers: &mut Registers, _, stmt: &Stmt| {
+            observed |= follow.step(stmt, registers).is_none();
+        };
+        let join = |known: &mut Registers, other: &Registers| {
+            let held = |of: &Registers, register| of.get(register).copied().unwrap_or(Held::Other);
+            let joined = known
+                .keys()
+                .chain(other.keys())
+                .map(|register| {
+                    let joined = held(known, register).joined(held(other, register));
+                    (*register, joined)
+                })
+                .collect();
+            replace(known, joined)
+        };
+        let start = Registers::from_iter([(sp, Held::Entry(Some(0)))]);
+        forward(&mut analysis(step, join), blocks, cfg, [(0, start)]);
+        if observed {
+            return false;
         }
         if follow.saved == before {
             return true;

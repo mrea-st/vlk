@@ -1,27 +1,12 @@
 use super::decode::{
-    Alu, Branch, Compare, Extreme, FloatChoice, FloatFormat, FloatOp, FloatTest, Instruction, Op,
-    Rounding, Trap,
+    Alu, Branch, Compare, Extreme, FloatChoice, FloatFormat, FloatOp, FloatTest, Hint, Instruction,
+    Op, Rounding, Trap,
 };
-
-const NAMES: [&str; 32] = [
-    "zero", "at", "v0", "v1", "a0", "a1", "a2", "a3", "t0", "t1", "t2", "t3", "t4", "t5", "t6",
-    "t7", "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "t8", "t9", "k0", "k1", "gp", "sp", "fp",
-    "ra",
-];
-
-/// The n64 names: the registers o32 calls t0 to t3 carry arguments.
-const NAMES64: [&str; 32] = [
-    "zero", "at", "v0", "v1", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "t0", "t1", "t2",
-    "t3", "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "t8", "t9", "k0", "k1", "gp", "sp", "fp",
-    "ra",
-];
+use vlk_arch::arch::{mips32, mips64};
 
 pub(crate) fn register_name(register: u8, wide: bool) -> &'static str {
-    if wide {
-        NAMES64[usize::from(register & 31)]
-    } else {
-        NAMES[usize::from(register & 31)]
-    }
+    let names = if wide { &mips64::NAMES } else { &mips32::NAMES };
+    mips32::slot(register).map_or("zero", |slot| names[usize::from(slot)])
 }
 
 fn precision(double: bool) -> char {
@@ -183,48 +168,12 @@ pub fn text(instruction: &Instruction, pc: u64) -> String {
             };
             format!("{name}{suffix} {}, {}, {}", r(rd), r(rt), hex(amount))
         }
-        Op::DoubleMultiply { signed } => format!(
-            "{} {}, {}",
-            if signed { "dmult" } else { "dmultu" },
-            r(rs),
-            r(rt)
-        ),
-        Op::DoubleDivide { signed } => format!(
-            "{} $zero, {}, {}",
-            if signed { "ddiv" } else { "ddivu" },
-            r(rs),
-            r(rt)
-        ),
-        Op::DoubleCountLeadingZeros => format!("dclz {}, {}", r(rd), r(rs)),
-        Op::DoubleCountLeadingOnes => format!("dclo {}, {}", r(rd), r(rs)),
-        Op::DoubleExtract { size } => {
-            let size = i64::from(size);
-            let name = if imm >= 32 {
-                "dextu"
-            } else if size > 32 {
-                "dextm"
-            } else {
-                "dext"
-            };
-            format!("{name} {}, {}, {}, {}", r(rt), r(rs), hex(imm), hex(size))
-        }
-        Op::DoubleInsert { size } => {
-            let size = i64::from(size);
-            let name = if imm >= 32 {
-                "dinsu"
-            } else if imm + size > 32 {
-                "dinsm"
-            } else {
-                "dins"
-            };
-            format!("{name} {}, {}, {}, {}", r(rt), r(rs), hex(imm), hex(size))
-        }
-        Op::DoubleSwapBytesInHalves => format!("dsbh {}, {}", r(rd), r(rt)),
         Op::SwapHalves => format!("dshd {}, {}", r(rd), r(rt)),
         Op::Lui => format!("lui {}, {}", r(rt), hex(imm >> 16)),
-        Op::Multiply { signed } => format!(
-            "{} {}, {}",
-            if signed { "mult" } else { "multu" },
+        Op::Multiply { signed, double } => format!(
+            "{}mult{} {}, {}",
+            if double { "d" } else { "" },
+            if signed { "" } else { "u" },
             r(rs),
             r(rt)
         ),
@@ -235,9 +184,10 @@ pub fn text(instruction: &Instruction, pc: u64) -> String {
             r(rs),
             r(rt)
         ),
-        Op::Divide { signed } => format!(
-            "{} $zero, {}, {}",
-            if signed { "div" } else { "divu" },
+        Op::Divide { signed, double } => format!(
+            "{}div{} $zero, {}, {}",
+            if double { "d" } else { "" },
+            if signed { "" } else { "u" },
             r(rs),
             r(rt)
         ),
@@ -248,25 +198,40 @@ pub fn text(instruction: &Instruction, pc: u64) -> String {
         Op::MoveToLo => format!("mtlo {}", r(rs)),
         Op::MoveIfZero => format!("movz {}, {}, {}", r(rd), r(rs), r(rt)),
         Op::MoveIfNotZero => format!("movn {}, {}, {}", r(rd), r(rs), r(rt)),
-        Op::CountLeadingZeros => format!("clz {}, {}", r(rd), r(rs)),
-        Op::CountLeadingOnes => format!("clo {}, {}", r(rd), r(rs)),
-        Op::Extract => format!(
-            "ext {}, {}, {}, {}",
-            r(rt),
-            r(rs),
-            hex(imm),
-            hex(i64::from(rd) + 1)
+        Op::CountLeading { ones, double } => format!(
+            "{}{} {}, {}",
+            if double { "d" } else { "" },
+            if ones { "clo" } else { "clz" },
+            r(rd),
+            r(rs)
         ),
-        Op::Insert => format!(
-            "ins {}, {}, {}, {}",
-            r(rt),
-            r(rs),
-            hex(imm),
-            hex(i64::from(rd) + 1 - imm)
-        ),
+        Op::Extract { size, double } | Op::Insert { size, double } => {
+            let extract = matches!(op, Op::Extract { .. });
+            let size = i64::from(size);
+            let last = if extract { size } else { imm + size };
+            format!(
+                "{}{}{} {}, {}, {}, {}",
+                if double { "d" } else { "" },
+                if extract { "ext" } else { "ins" },
+                if imm >= 32 {
+                    "u"
+                } else if last > 32 {
+                    "m"
+                } else {
+                    ""
+                },
+                r(rt),
+                r(rs),
+                hex(imm),
+                hex(size)
+            )
+        }
         Op::SignExtendByte => format!("seb {}, {}", r(rd), r(rt)),
         Op::SignExtendHalf => format!("seh {}, {}", r(rd), r(rt)),
-        Op::SwapBytesInHalves => format!("wsbh {}, {}", r(rd), r(rt)),
+        Op::SwapBytesInHalves { double } => {
+            let name = if double { "dsbh" } else { "wsbh" };
+            format!("{name} {}, {}", r(rd), r(rt))
+        }
         Op::Load { bytes, signed } => {
             let name = match (bytes, signed) {
                 (1, true) => "lb",
@@ -389,6 +354,8 @@ pub fn text(instruction: &Instruction, pc: u64) -> String {
                 FloatOp::Abs => "abs",
                 FloatOp::Move => "mov",
                 FloatOp::Negate => "neg",
+                FloatOp::Reciprocal => "recip",
+                FloatOp::ReciprocalSquareRoot => "rsqrt",
             };
             let name = format!("{name}.{}", precision(double));
             match op {
@@ -553,7 +520,12 @@ pub fn text(instruction: &Instruction, pc: u64) -> String {
             f(rd.into()),
             f(rt.into())
         ),
-        Op::Other => format!(".word 0x{word:08x}"),
+        Op::Hint(hint) => match hint {
+            Hint::Prefetch => format!("pref {}, {}({})", hex(rt.into()), hex(imm), r(rs)),
+            Hint::PrefetchIndexed => format!("prefx {}, {}({})", hex(rd.into()), r(rt), r(rs)),
+            Hint::SynchronizeInstructions => format!("synci {}({})", hex(imm), r(rs)),
+        },
+        Op::Unknown => format!(".word 0x{word:08x}"),
         _ => release6(instruction, pc),
     }
 }
@@ -572,7 +544,7 @@ fn release6(instruction: &Instruction, pc: u64) -> String {
     let destination = target(instruction, pc).unwrap_or(0);
     let d = |double: bool| if double { "d" } else { "" };
     match op {
-        Op::CompactBranch { compare, link, .. } => {
+        Op::CompactBranch { compare, link } => {
             let name = match compare {
                 Compare::Equal => "eq",
                 Compare::NotEqual => "ne",

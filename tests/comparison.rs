@@ -4,17 +4,14 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
 use vlk::compare;
 use vlk::project::{self, Annotation, Target};
 use vlk::service::Binary;
 
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-
 struct Fixture {
-    directory: PathBuf,
+    directory: common::Scratch,
     first: PathBuf,
     second: PathBuf,
     first_names: BTreeMap<u64, String>,
@@ -25,12 +22,7 @@ struct Fixture {
 
 impl Fixture {
     fn new(arch: &str, stripped: bool) -> Self {
-        let directory = common::root().join("target/comparison-tests").join(format!(
-            "{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&directory).expect("comparison fixture must be valid");
+        let directory = common::scratch("comparison");
         let fixtures = common::root().join("tests/comparison/fixtures");
         let mut first_debug = Binary::open(&fixtures.join(format!("first.{arch}.debug.elf")))
             .expect("comparison fixture must be valid");
@@ -186,7 +178,7 @@ impl Fixture {
             .expect("comparison fixture must be valid")
             .addr;
         let code = binary
-            .decompile(stable, None, None)
+            .decompile(stable, None)
             .expect("comparison fixture must be valid");
         assert!(code.contains("Review this calculation."), "{code}");
         assert!(code.contains("Instruction comment."), "{code}");
@@ -199,16 +191,10 @@ impl Fixture {
             .0;
         assert!(
             binary
-                .decompile(read, None, None)
+                .decompile(read, None)
                 .expect("comparison fixture must be valid")
                 .contains("running_total")
         );
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.directory);
     }
 }
 
@@ -440,7 +426,7 @@ fn unchanged_functions_and_local_origins_transfer() {
         1
     );
     let code = second
-        .decompile(route, None, None)
+        .decompile(route, None)
         .expect("comparison fixture must be valid");
     assert!(code.contains("saved_value"), "{code}");
 }
@@ -465,9 +451,7 @@ fn changed_functions_keep_parameter_and_signature_annotations_when_layouts_agree
         compare::compare(&mut first, &mut second, true, None).expect("comparison succeeds");
     assert_eq!(report.transfer.expect("transfer requested").copied.len(), 2);
     let address = second.find("edited").expect("fixture has edited").addr;
-    let code = second
-        .decompile(address, None, None)
-        .expect("annotations render");
+    let code = second.decompile(address, None).expect("annotations render");
     assert!(
         code.contains("edited_input") && code.contains("37"),
         "{code}"
@@ -560,10 +544,10 @@ fn transferred_names_and_scalar_types_compile_and_preserve_results() {
         .expect("comparison fixture must be valid")
         .addr;
     let stable_code = second
-        .decompile(stable, None, None)
+        .decompile(stable, None)
         .expect("comparison fixture must be valid");
     let global_code = second
-        .decompile(read, None, None)
+        .decompile(read, None)
         .expect("comparison fixture must be valid");
     let code = vlk::render::combine(&format!("{stable_code}\n{global_code}"));
     let original = fixture.directory.join("original.o");

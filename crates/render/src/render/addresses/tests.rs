@@ -102,7 +102,8 @@ fn conditional_break_keeps_the_branch_origin() {
     let symbols = Symbols::default();
     let mut view = FunctionSymbols::new(&symbols);
     view.addresses = true;
-    let rendered = crate::render::function::render_with_symbols(&ir, &[], &view, &[]);
+    let rendered =
+        crate::render::function::render_with_symbols(&ir, &[], &view, &[], None).unwrap();
     assert!(
         rendered
             .code
@@ -140,9 +141,11 @@ fn zero_and_maximum_origins_survive_rendering_and_unknown_stays_absent() {
             }],
         );
         view.addresses = false;
-        let plain = crate::render::function::render_with_symbols(&ir, &[], &view, &[]);
+        let plain =
+            crate::render::function::render_with_symbols(&ir, &[], &view, &[], None).unwrap();
         view.addresses = true;
-        let annotated = crate::render::function::render_with_symbols(&ir, &[], &view, &[]);
+        let annotated =
+            crate::render::function::render_with_symbols(&ir, &[], &view, &[], None).unwrap();
         match at {
             Some(address) => assert!(
                 annotated
@@ -155,4 +158,19 @@ fn zero_and_maximum_origins_survive_rendering_and_unknown_stays_absent() {
         }
         assert!(!plain.code.contains("/* 0x"));
     }
+}
+
+#[test]
+fn rendering_ends_with_an_error_once_its_deadline_passed() {
+    let ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(Expr::Const(7))]);
+    let symbols = Symbols::default();
+    let deadline = std::time::Instant::now() - std::time::Duration::from_secs(1);
+    let rendered = crate::render::function::render_with_symbols(
+        &ir,
+        &[],
+        &FunctionSymbols::new(&symbols),
+        &[],
+        Some(deadline),
+    );
+    assert!(matches!(rendered, Err(vlk_base::error::Error::TimedOut)));
 }

@@ -161,7 +161,7 @@ fn com_methods_compile_and_preserve_arguments_results_and_writes() {
             ),
         ] {
             let address = binary.find(function).unwrap().addr;
-            let code = binary.decompile(address, None, None).unwrap();
+            let code = binary.decompile(address, None).unwrap();
             assert!(
                 code.contains(&format!("->lpVtbl->{method}(")),
                 "{arch}: {code}"
@@ -259,7 +259,7 @@ fn every_com_fixture_function_compiles_for_its_windows_target() {
         assert!(addresses.len() >= 7);
         for address in addresses {
             let code = binary
-                .decompile_with_dependencies(address, None, None)
+                .decompile_with_dependencies(address, None)
                 .unwrap()
                 .code;
             std::fs::write(

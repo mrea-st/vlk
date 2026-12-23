@@ -88,3 +88,67 @@ fn an_unused_read_of_a_constant_table_goes_through_a_32_bit_address_too() {
         assert_eq!(ir.blocks[0].stmts.len(), kept, "{name}");
     }
 }
+
+#[test]
+fn an_unused_read_goes_where_the_index_a_check_bounds_stays_in_the_table() {
+    use super::drop_dead_constant_reads;
+    use vlk_base::target::Isa;
+    use vlk_ir::ir::{BinOp, Cond, FunctionIr, RegRef, VARIABLE_BASE};
+    use vlk_loader::loader::{Image, Section};
+    let mut image = Image::from_code(Isa::RiscV32, 0x1000, vec![0; 0x20]);
+    image.sections[0].size = 0x10;
+    image.sections.push(Section {
+        name: ".rodata".to_owned(),
+        vaddr: 0x2000,
+        size: 0x10,
+        file_offset: Some(0x10),
+        file_size: 0x10,
+        executable: false,
+        loaded: true,
+        read_only: true,
+    });
+    let set = |index: u16, value: Expr| Stmt::assign(RegRef { index, width: 64 }, value);
+    let wrapped = |value: Expr| Expr::bin(BinOp::And, value, Expr::Const(0xffff_ffff));
+    for (last, kept) in [(3, 3), (4, 4)] {
+        let mut ir = FunctionIr::single_block(Isa::RiscV32, Vec::new());
+        ir.blocks = vec![
+            block(
+                0,
+                vec![Stmt {
+                    at: None,
+                    kind: StmtKind::Brif {
+                        cond: Cond::Hi,
+                        lhs: Expr::reg(10, 32),
+                        rhs: Expr::Const(last),
+                        target: 8,
+                    },
+                }],
+            ),
+            block(
+                4,
+                vec![
+                    set(
+                        5,
+                        wrapped(Expr::bin(BinOp::Shl, Expr::reg(10, 32), Expr::Const(2))),
+                    ),
+                    set(
+                        6,
+                        wrapped(Expr::bin(BinOp::Add, Expr::reg(5, 64), Expr::Const(0x2000))),
+                    ),
+                    set(
+                        VARIABLE_BASE,
+                        Expr::Load {
+                            addr: Box::new(Expr::reg(6, 64)),
+                            width: 4,
+                            signed: false,
+                        },
+                    ),
+                    ret(),
+                ],
+            ),
+            block(8, vec![ret()]),
+        ];
+        drop_dead_constant_reads(&mut ir, &image);
+        assert_eq!(ir.blocks[1].stmts.len(), kept, "{last}: {}", ir.render());
+    }
+}

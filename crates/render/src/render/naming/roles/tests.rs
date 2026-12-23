@@ -94,7 +94,7 @@ fn declared_and_library_prototypes_supply_parameter_names() {
         call(&ir, 43, vec![Expr::reg(8, 64)], VARIABLE_BASE + 1),
         Stmt::ret(Expr::Const(0)),
     ];
-    ir.callee_signatures.insert(42, signature("hFile"));
+    ir.callee_mut(42).signature = Some(signature("hFile"));
     let mut symbols = Symbols::default();
     symbols.functions.insert(42, "read_handle".into());
     symbols.functions.insert(43, "ReadBuffer".into());
@@ -115,7 +115,7 @@ fn declared_and_library_prototypes_supply_parameter_names() {
 }
 
 #[test]
-fn cpp_unused_and_bundled_prototypes_supply_parameter_names() {
+fn cpp_and_bundled_prototypes_supply_parameter_names() {
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![]);
     ir.params = (7..11)
         .map(|index| Param {
@@ -126,7 +126,6 @@ fn cpp_unused_and_bundled_prototypes_supply_parameter_names() {
         .collect();
     ir.blocks[0].stmts = vec![
         call(&ir, 42, vec![Expr::reg(7, 64)], VARIABLE_BASE),
-        call(&ir, 43, vec![Expr::reg(8, 64)], VARIABLE_BASE + 1),
         call(
             &ir,
             44,
@@ -137,29 +136,16 @@ fn cpp_unused_and_bundled_prototypes_supply_parameter_names() {
     ];
     let mut symbols = Symbols::default();
     symbols.functions.insert(42, "cpp_function".into());
-    symbols.functions.insert(43, "unused_function".into());
     symbols.functions.insert(44, "setlocale".into());
-    symbols.cpp_signatures.insert(42, signature("cppCount"));
-    symbols.unused_parameters.insert(
-        43,
-        vlk_prototypes::prototypes::Prototype {
-            params: vec![CType::U64],
-            parameter_names: vec!["unusedPath".into()],
-            ret: CType::U64,
-            variadic: false,
-            format: None,
-            scans: false,
-        },
-    );
+    ir.callee_mut(42).method = Some(signature("cppCount"));
 
     let roles = infer(&ir, &symbols);
     assert_eq!(roles.register(7), Some("cppCount"));
-    assert_eq!(roles.register(8), Some("unusedPath"));
     assert_eq!(roles.register(9), Some("category"));
     assert_eq!(roles.register(10), Some("locale"));
 
     let text = crate::render::render(&ir, &[], &symbols, &[]);
-    for name in ["cppCount", "unusedPath", "category", "locale"] {
+    for name in ["cppCount", "category", "locale"] {
         assert!(text.contains(name), "{text}");
     }
 }
@@ -207,7 +193,7 @@ fn prototype_names_reach_width_masked_arguments() {
         ),
         Stmt::ret(Expr::Const(0)),
     ];
-    ir.callee_signatures.insert(42, signature("dwProcessId"));
+    ir.callee_mut(42).signature = Some(signature("dwProcessId"));
     assert_eq!(
         infer(&ir, &Symbols::default()).register(7),
         Some("dwProcessId")
@@ -231,16 +217,13 @@ fn first_declared_parameter_name_wins_and_names_are_unique() {
         call(&ir, 43, vec![Expr::reg(first, 64)], first + 3),
         Stmt::ret(Expr::Const(0)),
     ];
-    ir.callee_signatures.insert(
-        42,
-        DeclaredSignature {
-            params: vec![("handle".into(), CType::U64), ("handle".into(), CType::U64)],
-            ret: CType::U64,
-            variadic: false,
-            abi: Err(AbiIssue::UnknownLayout),
-        },
-    );
-    ir.callee_signatures.insert(43, signature("path"));
+    ir.callee_mut(42).signature = Some(DeclaredSignature {
+        params: vec![("handle".into(), CType::U64), ("handle".into(), CType::U64)],
+        ret: CType::U64,
+        variadic: false,
+        abi: Err(AbiIssue::UnknownLayout),
+    });
+    ir.callee_mut(43).signature = Some(signature("path"));
     let mut symbols = Symbols::default();
     symbols.functions.insert(42, "first_call".into());
     symbols.functions.insert(43, "second_call".into());
@@ -293,7 +276,9 @@ fn a_parameter_is_named_from_a_loop_only_where_a_statement_steps_it() {
         ir
     };
     let mut stepped = counting(Expr::bin(BinOp::Add, Expr::reg(index, 64), Expr::Const(1)));
-    let nodes = crate::render::structure::best_structure(&stepped).0;
+    let nodes = crate::render::structure::best_structure(&stepped, None)
+        .unwrap()
+        .0;
     name_parameters(&mut stepped, &Symbols::default(), &nodes);
     assert_eq!(stepped.params[0].name, "i");
 
@@ -303,7 +288,9 @@ fn a_parameter_is_named_from_a_loop_only_where_a_statement_steps_it() {
         infer(&reset, &Symbols::default()).register(index),
         infer_with_nodes(&reset, &Symbols::default(), &[]).register(index)
     );
-    let nodes = crate::render::structure::best_structure(&reset).0;
+    let nodes = crate::render::structure::best_structure(&reset, None)
+        .unwrap()
+        .0;
     name_parameters(&mut reset, &Symbols::default(), &nodes);
     assert_eq!(reset.params[0].name, "a0");
 }

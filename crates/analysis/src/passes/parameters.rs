@@ -269,7 +269,12 @@ fn fold_parameter_copies(ir: &mut FunctionIr, param: u16, integer_types: Integer
                 |offset| crate::passes::memory::private_slot(offset, 1, spill_range),
             )
             || (atomics
-                && (!private_frame || !crate::passes::memory::private_address(addr, 8, sp))) =>
+                && (!private_frame
+                    || !crate::passes::memory::private_address(
+                        addr,
+                        vlk_arch::arch::pointer_bytes(ir.isa),
+                        sp,
+                    ))) =>
         {
             None
         }

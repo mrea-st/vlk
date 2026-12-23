@@ -1,48 +1,114 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Block, Expr, FLAG_OPERANDS, RegRef, Stmt, StmtKind};
+use vlk_ir::ir::temporaries::{CONDITION_BYTE, CONDITION_OVERFLOW, FLAG_DISPLACED, ZERO_CARRIED};
+use vlk_ir::ir::{Block, Cond, Expr, FLAG_CARRIED, FLAG_OPERANDS, RegRef, Stmt, StmtKind};
 
 use super::{constants, flags};
 
 /// How a block leaves the flags: as its own code set them, if it changed
 /// them, or else as they came in.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(super) struct Exit {
     pub(super) flags: Option<flags::Flags>,
     pub(super) touched: bool,
+    /// Whether an instruction of the block read flags it did not know.
+    pub(super) wanted: bool,
 }
 
 impl Exit {
-    pub(super) fn untouched() -> Self {
-        Self {
-            flags: None,
-            touched: false,
-        }
-    }
-
     /// Flags the block sets when they are known, else as they came in.
     pub(super) fn setting(flags: Option<flags::Flags>) -> Self {
         Self {
             touched: flags.is_some(),
             flags,
+            wanted: false,
         }
     }
 }
 
-/// What blocks begin with, found by lifting once: the flags each block
-/// that reads them unknown should start from, with the blocks before them
-/// that pass their flags on, and the constants the registers hold.
+/// The form in which flags pass from the blocks that set them to one that
+/// reads them, the most telling first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Form {
+    /// The operands of the operation that set them, the same operation in
+    /// every block.
+    Operands,
+    /// Their values, as a byte and the overflow flag.
+    Condition,
+    /// The zero flag alone.
+    Zero,
+}
+
+impl Form {
+    const ALL: [Self; 3] = [Self::Operands, Self::Condition, Self::Zero];
+
+    fn serves(self, isa: Isa) -> bool {
+        match self {
+            Self::Operands => true,
+            Self::Condition => {
+                matches!(isa, Isa::Arm32 | Isa::AArch64 | Isa::I386 | Isa::X86_64)
+            }
+            Self::Zero => matches!(isa, Isa::X86_64 | Isa::I386 | Isa::Arm32),
+        }
+    }
+
+    /// What a block receives whatever set the flags.
+    fn values(self) -> Option<flags::Flags> {
+        match self {
+            Self::Operands => None,
+            Self::Condition => Some(flags::Flags::stored(
+                Expr::reg(CONDITION_BYTE, 64),
+                Some(Expr::reg(CONDITION_OVERFLOW, 64)),
+            )),
+            Self::Zero => Some(flags::Flags::zero(Expr::reg(ZERO_CARRIED, 64))),
+        }
+    }
+
+    /// `flags` as a block after them receives them, and the values the
+    /// block that sets them passes on.
+    fn pass(self, flags: &flags::Flags, isa: Isa) -> Option<(flags::Flags, Vec<(u16, Expr)>)> {
+        let values = match self {
+            Self::Operands => {
+                let (received, values) = flags.carried();
+                return Some((received, FLAG_CARRIED.into_iter().zip(values).collect()));
+            }
+            Self::Condition => {
+                let (byte, overflow) = condition_values(flags, isa)?;
+                vec![(CONDITION_BYTE, byte), (CONDITION_OVERFLOW, overflow)]
+            }
+            Self::Zero => {
+                let zero = flags
+                    .test(Cond::Eq, isa)
+                    .select(Expr::constant(1), Expr::constant(0))?;
+                vec![(ZERO_CARRIED, zero)]
+            }
+        };
+        Some((self.values()?, values))
+    }
+}
+
+/// What blocks begin with, found by lifting: the flags each block that
+/// reads them unknown should start from, with the blocks before them that
+/// pass their flags on, and the constants the registers hold.
 #[derive(Default)]
 pub(super) struct Carried {
     pub(super) constants: FxHashMap<u64, constants::Facts>,
-    pub(super) entry: FxHashMap<u64, flags::Flags>,
-    pub(super) exporters: FxHashSet<u64>,
-    pub(super) zero_exporters: FxHashSet<u64>,
-    pub(super) condition_exporters: FxHashSet<u64>,
+    pub(super) entry: FxHashMap<u64, (Form, flags::Flags)>,
+    exporters: FxHashMap<u64, Vec<Form>>,
+    /// The blocks that read flags they did not know in some lift.
+    readers: FxHashSet<u64>,
+    /// The blocks looked at so far. Their next flags come in no form more
+    /// telling than their last.
+    tried: FxHashSet<u64>,
 }
 
-use vlk_ir::ir::temporaries::{CONDITION_BYTE, CONDITION_OVERFLOW, ZERO_CARRIED};
+impl Carried {
+    /// Whether the flags pass between the blocks as in `other`.
+    pub(super) fn passes_as(&self, other: &Self) -> bool {
+        self.entry == other.entry && self.exporters == other.exporters
+    }
+}
 
 /// The flags as a byte laid out as x86's `lahf` gives them, and the
 /// overflow flag, where the value of each is known.
@@ -94,81 +160,86 @@ pub(super) fn condition_values(flags: &flags::Flags, isa: Isa) -> Option<(Expr, 
     Some((byte, overflow))
 }
 
-/// What the blocks begin with after one lift: the flags of one shape that
-/// the blocks before a block leave, else their values as a byte, else the
-/// zero flag alone.
+/// Which flags the blocks that read them unknown begin with, after a lift in
+/// which they began as `last` says, each in the first form that every block
+/// before it can pass. A block that leaves its flags unknown may do so only
+/// because it did not know those before it, so it is taken to pass them until
+/// a lift that gives it those shows otherwise.
 pub(super) fn flags(
     isa: Isa,
     blocks: &[Block],
     exits: &FxHashMap<u64, Exit>,
     extra_targets: &FxHashSet<u64>,
+    last: &Carried,
 ) -> Carried {
-    let predecessors = flag_predecessors(blocks);
-    let mut carried = carry_flags(blocks, exits, extra_targets, &predecessors);
-    carry_conditions(
-        isa,
-        blocks,
-        exits,
-        extra_targets,
-        &predecessors,
-        &mut carried,
-    );
-    carry_zero(
-        isa,
-        blocks,
-        exits,
-        extra_targets,
-        &predecessors,
-        &mut carried,
-    );
-    carried
-}
-
-fn carry_conditions(
-    isa: Isa,
-    blocks: &[Block],
-    exits: &FxHashMap<u64, Exit>,
-    extra_targets: &FxHashSet<u64>,
-    predecessors: &[Vec<usize>],
-    carried: &mut Carried,
-) {
-    if !matches!(isa, Isa::Arm32 | Isa::AArch64 | Isa::I386 | Isa::X86_64) {
-        return;
-    }
-    if !blocks.iter().any(reads_unknown_flags) {
-        return;
-    }
-    let known = known_flag_entries(blocks, exits, extra_targets, predecessors, |index, exit| {
-        !blocks[index]
-            .stmts
+    let mut carried = Carried {
+        readers: last.readers.clone(),
+        tried: last.tried.clone(),
+        ..Carried::default()
+    };
+    carried.readers.extend(
+        exits
             .iter()
-            .any(|stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. }))
-            && exit
+            .filter(|(_, exit)| exit.wanted)
+            .map(|(start, _)| *start),
+    );
+    let mut readers: Vec<usize> = (0..blocks.len())
+        .filter(|index| carried.readers.contains(&blocks[*index].start))
+        .collect();
+    if readers.is_empty() {
+        return carried;
+    }
+    let predecessors = flag_predecessors(blocks);
+    let forms: Vec<(Form, Vec<Leaves>, Vec<Leaves>)> = Form::ALL
+        .into_iter()
+        .filter(|form| form.serves(isa))
+        .map(|form| {
+            let left: Vec<Leaves> = blocks
+                .iter()
+                .map(|block| leaves(isa, form, block, exits, &last.tried))
+                .collect();
+            let arriving = arriving(blocks, &left, extra_targets, &predecessors);
+            (form, left, arriving)
+        })
+        .collect();
+    let mut seen: FxHashSet<usize> = readers.iter().copied().collect();
+    while let Some(index) = readers.pop() {
+        let start = blocks[index].start;
+        carried.tried.insert(start);
+        let before = last.entry.get(&start);
+        let allowed = |form: Form, flags: &flags::Flags| {
+            !last.tried.contains(&start)
+                || before.is_some_and(|(last, held)| {
+                    (*last as u8) < form as u8 || (*last == form && held == flags)
+                })
+        };
+        let found = forms.iter().find_map(|(form, left, arriving)| {
+            let Leaves::Known(flags) = &arriving[index] else {
+                return None;
+            };
+            allowed(*form, flags).then_some((*form, left, flags))
+        });
+        let Some((form, left, flags)) = found else {
+            continue;
+        };
+        carried.entry.insert(start, (form, (**flags).clone()));
+        for setter in setters(left, &predecessors, index) {
+            let start = blocks[setter].start;
+            let forms = carried.exporters.entry(start).or_default();
+            if !forms.contains(&form) {
+                forms.push(form);
+                forms.sort_unstable_by_key(|form| *form as u8);
+            }
+            let known = exits[&start]
                 .flags
                 .as_ref()
-                .and_then(|flags| condition_values(flags, isa))
-                .is_some()
-    });
-    for (index, block) in blocks.iter().enumerate() {
-        if !known[index] || !reads_unknown_flags(block) || carried.entry.contains_key(&block.start)
-        {
-            continue;
+                .is_some_and(|flags| form.pass(flags, isa).is_some());
+            if (!known || last.tried.contains(&start)) && seen.insert(setter) {
+                readers.push(setter);
+            }
         }
-        carried.entry.insert(
-            block.start,
-            flags::Flags::stored(
-                Expr::reg(CONDITION_BYTE, 64),
-                Some(Expr::reg(CONDITION_OVERFLOW, 64)),
-            ),
-        );
-        flag_exporters(
-            blocks,
-            exits,
-            predecessors,
-            index,
-            &mut carried.condition_exporters,
-        );
     }
+    carried
 }
 
 /// Normal predecessors in block and successor order, including repeated edges.
@@ -176,208 +247,140 @@ pub(super) fn flag_predecessors(blocks: &[Block]) -> Vec<Vec<usize>> {
     vlk_ir::ir::cfg::Cfg::normal(blocks).predecessors
 }
 
-/// Whether a block reads flags its own code did not set: a branch on them,
-/// or a select, setcc or carry left unsupported for want of them.
-fn reads_unknown_flags(block: &Block) -> bool {
-    block.stmts.iter().any(|stmt| match &stmt.kind {
-        StmtKind::BrifFlags { .. }
-        | StmtKind::Machine {
-            instruction: vlk_ir::ir::MachineInstruction::ReadFlags,
-            ..
-        } => true,
-        StmtKind::Unsupported { text, .. } => {
-            text.contains("without compare") || text.contains("not modelled")
-        }
-        _ => false,
-    })
+/// The flags that a block leaves, or that reach one.
+#[derive(Clone, PartialEq)]
+enum Leaves {
+    /// Those that reach the block; at the start of one, none that has been
+    /// looked at yet.
+    Passed,
+    Known(Box<flags::Flags>),
+    Unknown,
 }
 
-/// A forward pass: a join keeps flags only of one shape from every block before it.
-/// A jump-table case may be entered by a jump the blocks do not show, so it never
-/// takes flags.
-pub(super) fn carry_flags(
-    blocks: &[Block],
+fn leaves(
+    isa: Isa,
+    form: Form,
+    block: &Block,
     exits: &FxHashMap<u64, Exit>,
+    tried: &FxHashSet<u64>,
+) -> Leaves {
+    let Some(exit) = exits.get(&block.start) else {
+        return Leaves::Unknown;
+    };
+    if !exit.touched {
+        return Leaves::Passed;
+    }
+    let passed = exit.flags.as_ref().and_then(|flags| form.pass(flags, isa));
+    // An instruction left unsupported may set flags in a way not known here.
+    let decided = form != Form::Condition || !unsupported(block);
+    let flags = match passed {
+        Some((flags, _)) if decided => Some(flags),
+        Some(_) if !exit.wanted => None,
+        _ if tried.contains(&block.start) => None,
+        _ => form.values(),
+    };
+    flags.map_or(Leaves::Unknown, |flags| Leaves::Known(Box::new(flags)))
+}
+
+/// A forward pass: a join keeps flags only where every block before it
+/// leaves the same. A jump-table case may be entered by a jump the blocks
+/// do not show, so it never takes flags.
+fn arriving(
+    blocks: &[Block],
+    left: &[Leaves],
     extra_targets: &FxHashSet<u64>,
     predecessors: &[Vec<usize>],
-) -> Carried {
-    let mut carried = Carried::default();
-    let count = blocks.len();
-    let exit = |index: usize| exits.get(&blocks[index].start);
-    let mut entry: Vec<Option<flags::Flags>> = vec![None; count];
-    let opaque = |index: usize| index == 0 || extra_targets.contains(&blocks[index].start);
-    let out = |index: usize, entry: &[Option<flags::Flags>]| match exit(index) {
-        Some(Exit {
-            touched: true,
-            flags,
-        }) => flags.as_ref().map(|flags| flags.carried().0),
-        Some(Exit { touched: false, .. }) => entry[index].clone(),
-        None => None,
-    };
+) -> Vec<Leaves> {
+    let mut entry: Vec<Leaves> = blocks
+        .iter()
+        .enumerate()
+        .map(|(index, block)| {
+            if index == 0 || extra_targets.contains(&block.start) || predecessors[index].is_empty()
+            {
+                Leaves::Unknown
+            } else {
+                Leaves::Passed
+            }
+        })
+        .collect();
     loop {
         let mut changed = false;
-        for index in 0..count {
-            if opaque(index) || predecessors[index].is_empty() {
+        for index in 0..blocks.len() {
+            if entry[index] == Leaves::Unknown {
                 continue;
             }
-            let shapes: Vec<Option<flags::Flags>> = predecessors[index]
-                .iter()
-                .map(|pred| out(*pred, &entry))
-                .collect();
-            let merged = match shapes.first() {
-                Some(Some(first)) if shapes.iter().all(|shape| shape.as_ref() == Some(first)) => {
-                    Some(first.clone())
+            let mut merged = Leaves::Passed;
+            for &before in &predecessors[index] {
+                let leaves = match &left[before] {
+                    Leaves::Passed => &entry[before],
+                    leaves => leaves,
+                };
+                if merged == Leaves::Passed {
+                    merged = leaves.clone();
+                } else if *leaves != Leaves::Passed && *leaves != merged {
+                    merged = Leaves::Unknown;
                 }
-                _ => None,
-            };
+            }
             if merged != entry[index] {
                 entry[index] = merged;
                 changed = true;
             }
         }
         if !changed {
-            break;
+            return entry;
         }
-    }
-    for (index, block) in blocks.iter().enumerate() {
-        if let Some(shape) = &entry[index]
-            && reads_unknown_flags(block)
-        {
-            carried.entry.insert(block.start, shape.clone());
-            flag_exporters(blocks, exits, predecessors, index, &mut carried.exporters);
-        }
-    }
-    carried
-}
-
-/// A join may have a known zero flag even when its predecessors set it
-/// with different operations or widths.
-pub(super) fn carry_zero(
-    isa: Isa,
-    blocks: &[Block],
-    exits: &FxHashMap<u64, Exit>,
-    extra_targets: &FxHashSet<u64>,
-    predecessors: &[Vec<usize>],
-    carried: &mut Carried,
-) {
-    if !matches!(isa, Isa::X86_64 | Isa::I386 | Isa::Arm32) {
-        return;
-    }
-    let zero = |exit: &Exit| {
-        exit.flags.as_ref().and_then(|flags| {
-            flags
-                .test(vlk_ir::ir::Cond::Eq, isa)
-                .select(Expr::constant(1), Expr::constant(0))
-        })
-    };
-    let known = known_flag_entries(blocks, exits, extra_targets, predecessors, |_, exit| {
-        zero(exit).is_some()
-    });
-    for (index, block) in blocks.iter().enumerate() {
-        if !known[index] || !reads_unknown_flags(block) || carried.entry.contains_key(&block.start)
-        {
-            continue;
-        }
-        carried
-            .entry
-            .insert(block.start, flags::Flags::zero(Expr::reg(ZERO_CARRIED, 64)));
-        flag_exporters(
-            blocks,
-            exits,
-            predecessors,
-            index,
-            &mut carried.zero_exporters,
-        );
     }
 }
 
-fn known_flag_entries(
-    blocks: &[Block],
-    exits: &FxHashMap<u64, Exit>,
-    extra_targets: &FxHashSet<u64>,
-    predecessors: &[Vec<usize>],
-    available: impl Fn(usize, &Exit) -> bool,
-) -> Vec<bool> {
-    let cfg = vlk_ir::ir::cfg::Cfg::normal(blocks);
-    let reachable = cfg.reached();
-    let mut known: Vec<_> = blocks
+fn unsupported(block: &Block) -> bool {
+    block
+        .stmts
         .iter()
-        .enumerate()
-        .map(|(index, block)| {
-            reachable[index]
-                && index != 0
-                && !extra_targets.contains(&block.start)
-                && !predecessors[index].is_empty()
-        })
-        .collect();
-    loop {
-        let mut changed = false;
-        for index in 1..blocks.len() {
-            if !known[index] {
-                continue;
-            }
-            if !predecessors[index]
-                .iter()
-                .all(|pred| match exits.get(&blocks[*pred].start) {
-                    Some(exit) if exit.touched => available(*pred, exit),
-                    Some(_) => known[*pred],
-                    None => false,
-                })
-            {
-                known[index] = false;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    known
+        .any(|stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. }))
 }
 
-/// Adds the blocks that set the flags block `index` begins with: those
-/// reached backwards from it through blocks that leave the flags alone.
-fn flag_exporters(
-    blocks: &[Block],
-    exits: &FxHashMap<u64, Exit>,
-    predecessors: &[Vec<usize>],
-    index: usize,
-    exporters: &mut FxHashSet<u64>,
-) {
+/// The blocks that set the flags block `index` begins with: those reached
+/// backwards from it through blocks that leave the flags alone.
+fn setters(left: &[Leaves], predecessors: &[Vec<usize>], index: usize) -> Vec<usize> {
     let mut work = predecessors[index].clone();
     let mut seen = FxHashSet::default();
-    while let Some(pred) = work.pop() {
-        if !seen.insert(pred) {
+    let mut found = Vec::new();
+    while let Some(before) = work.pop() {
+        if !seen.insert(before) {
             continue;
         }
-        match exits.get(&blocks[pred].start) {
-            Some(exit) if exit.touched => {
-                exporters.insert(blocks[pred].start);
-            }
-            _ => work.extend(predecessors[pred].iter().copied()),
+        if left[before] == Leaves::Passed {
+            work.extend(predecessors[before].iter().copied());
+        } else {
+            found.push(before);
         }
     }
+    found
 }
 
-/// Ends a block: a block whose flags carry on passes their operands, before
-/// the branch that leaves it.
+/// Ends a block: a block whose flags carry on passes their values, before
+/// the branches that leave it.
 pub(super) fn finish_block(
-    exit: Option<flags::Flags>,
-    touched: bool,
+    exit: Exit,
     isa: Isa,
     start: u64,
     mut stmts: Vec<Stmt>,
     carried: &Carried,
     exits: &mut FxHashMap<u64, Exit>,
 ) -> Block {
-    if carried.condition_exporters.contains(&start)
-        && touched
-        && let Some(flags) = &exit
-        && let Some((byte, overflow)) = condition_values(flags, isa)
+    if exit.touched
+        && let Some(flags) = &exit.flags
+        && let Some(forms) = carried.exporters.get(&start)
     {
-        let at = stmts
+        let values = forms
             .iter()
-            .position(|stmt| {
+            .filter_map(|form| form.pass(flags, isa))
+            .flat_map(|(_, values)| values)
+            .collect();
+        let branches = stmts
+            .iter()
+            .rev()
+            .take_while(|stmt| {
                 matches!(
                     &stmt.kind,
                     StmtKind::Br { .. }
@@ -387,99 +390,45 @@ pub(super) fn finish_block(
                         | StmtKind::BrIndirect { .. }
                 )
             })
-            .unwrap_or(stmts.len());
-        stmts.splice(
-            at..at,
-            [(CONDITION_BYTE, byte), (CONDITION_OVERFLOW, overflow)]
-                .into_iter()
-                .map(|(index, value)| Stmt::assign(RegRef { index, width: 64 }, value)),
-        );
+            .count();
+        let at = stmts.len() - branches;
+        stmts.splice(at..at, assigned_together(values));
     }
-    if carried.exporters.contains(&start)
-        && touched
-        && let Some(flags) = &exit
-    {
-        let (_, values) = flags.carried();
-        let at = match stmts.last() {
-            Some(
-                Stmt {
-                    kind: StmtKind::Br { .. },
-                    ..
-                }
-                | Stmt {
-                    kind: StmtKind::Brif { .. },
-                    ..
-                }
-                | Stmt {
-                    kind: StmtKind::BrifFlags { .. },
-                    ..
-                }
-                | Stmt {
-                    kind: StmtKind::Switch { .. },
-                    ..
-                }
-                | Stmt {
-                    kind: StmtKind::BrIndirect { .. },
-                    ..
-                },
-            ) => stmts.len() - 1,
-            _ => stmts.len(),
-        };
-        let passes = vlk_ir::ir::FLAG_CARRIED
-            .into_iter()
-            .zip(values)
-            .map(|(slot, value)| {
-                Stmt::assign(
-                    RegRef {
-                        index: slot,
-                        width: 64,
-                    },
-                    value,
-                )
-            });
-        stmts.splice(at..at, passes);
-    }
-    if carried.zero_exporters.contains(&start)
-        && let Some(flags) = &exit
-        && let Some(value) = flags
-            .test(vlk_ir::ir::Cond::Eq, isa)
-            .select(Expr::constant(1), Expr::constant(0))
-    {
-        let at = stmts
-            .iter()
-            .position(|stmt| {
-                matches!(
-                    &stmt.kind,
-                    StmtKind::Br { .. }
-                        | StmtKind::Brif { .. }
-                        | StmtKind::BrifFlags { .. }
-                        | StmtKind::Switch { .. }
-                        | StmtKind::BrIndirect { .. }
-                )
-            })
-            .unwrap_or(stmts.len());
-        stmts.insert(
-            at,
-            Stmt::assign(
-                RegRef {
-                    index: ZERO_CARRIED,
-                    width: 64,
-                },
-                value,
-            ),
-        );
-    }
+    let calls = stmts
+        .iter()
+        .any(|stmt| matches!(&stmt.kind, StmtKind::Call(_)));
     exits.insert(
         start,
         Exit {
-            flags: exit,
-            touched: touched
-                || stmts
-                    .iter()
-                    .any(|stmt| matches!(&stmt.kind, StmtKind::Call(_))),
+            touched: exit.touched || calls,
+            ..exit
         },
     );
     Block { start, stmts }
+}
+
+/// Assignments that give each register its value as if all were made at
+/// once: a value that reads a register another assigns comes before it.
+fn assigned_together(mut values: Vec<(u16, Expr)>) -> Vec<Stmt> {
+    let assign = |index, value| Stmt::assign(RegRef { index, width: 64 }, value);
+    let mut stmts = Vec::new();
+    while !values.is_empty() {
+        let free = values.iter().enumerate().position(|(index, (slot, _))| {
+            values.iter().enumerate().all(|(other, (_, value))| {
+                other == index || vlk_ir::ir::visit::count_register(value, *slot) == 0
+            })
+        });
+        let (slot, value) = values.remove(free.unwrap_or(0));
+        if free.is_none() {
+            stmts.push(assign(FLAG_DISPLACED, Expr::reg(slot, 64)));
+            let renamed = FxHashMap::from_iter([(slot, FLAG_DISPLACED)]);
+            for (_, value) in &mut values {
+                vlk_ir::ir::visit::rename_registers(value, &renamed);
+            }
+        }
+        stmts.push(assign(slot, value));
+    }
+    stmts
 }
 
 /// Removes the copies of compare operands no branch went on to read: most
@@ -543,5 +492,31 @@ pub(super) fn drop_unread_compare_operands(blocks: &mut [Block]) {
         }
         kept.reverse();
         block.stmts = kept;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_that_read_each_others_registers_are_assigned_as_if_at_once() {
+        let [a, b, ..] = FLAG_CARRIED;
+        let swapped = vec![(a, Expr::reg(b, 64)), (b, Expr::reg(a, 64))];
+        let assigned: Vec<(u16, Expr)> = assigned_together(swapped)
+            .into_iter()
+            .map(|stmt| match stmt.kind {
+                StmtKind::Assign { dest, value } => (dest.index, value),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            assigned,
+            [
+                (FLAG_DISPLACED, Expr::reg(a, 64)),
+                (a, Expr::reg(b, 64)),
+                (b, Expr::reg(FLAG_DISPLACED, 64)),
+            ]
+        );
     }
 }

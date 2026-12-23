@@ -11,7 +11,7 @@ fn printed_virtual_slots_dispatch_through_both_object_types() {
             ("Shape::scaled", "Shape__scaled", true, true),
         ] {
             let address = binary.find(source_name).unwrap().addr;
-            let code = binary.decompile(address, None, None).unwrap();
+            let code = binary.decompile(address, None).unwrap();
             let member = if scaled && !wrapper { "scaled" } else { "area" };
             assert!(code.contains(&format!("->{member}(")), "{code}");
             assert!(code.contains(&format!("(*{member})()")), "{code}");

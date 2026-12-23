@@ -1,10 +1,9 @@
-use super::{CType, FunctionIr, FunctionSymbols, abi, sanitize, type_of, vacant_name};
+use super::{CType, FunctionIr, abi, sanitize, type_of, vacant_name};
 use crate::render::interface::Interface;
 
 pub(super) fn definition_heading(
     ir: &FunctionIr,
     interface: &Interface,
-    symbols: &FunctionSymbols<'_>,
     name: &str,
     results: usize,
     logical: Option<&abi::Plan>,
@@ -15,11 +14,14 @@ pub(super) fn definition_heading(
     } else {
         interface.ret_type.clone()
     };
-    let unused = symbols.unused_parameters.get(&ir.addr).filter(|_| {
-        interface.params.is_empty()
-            && interface.stack_params.is_empty()
-            && ir.declared_signature.is_none()
-    });
+    let unused = ir
+        .callee(ir.addr)
+        .and_then(|own| own.unread.as_ref())
+        .filter(|_| {
+            interface.params.is_empty()
+                && interface.stack_params.is_empty()
+                && ir.declared_signature.is_none()
+        });
     let parameters = match unused {
         Some(types) => unused_signature(&types.params, reserved),
         None => logical.map_or_else(|| signature(ir, interface), abi::Plan::signature),

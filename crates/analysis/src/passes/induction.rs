@@ -10,7 +10,11 @@
 //! stepped value. The pointer form and the count form are equally short
 //! otherwise, and the count is what the source most likely wrote.
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use std::cell::OnceCell;
+
+use crate::ssa::Ssa;
+use crate::ssa::ranges::{self, Fact, MAX_GUARD_DEPTH, Ranges};
+use rustc_hash::FxHashSet;
 use vlk_ir::ir::cfg::{Dominators, all_successors, live_in, opaque};
 use vlk_ir::ir::def_use::{Definitions, Reads};
 use vlk_ir::ir::semantics::{self, mask, operand_width};
@@ -316,8 +320,11 @@ fn candidates(ir: &FunctionIr) -> Vec<Rewrite> {
     if loops.is_empty() {
         return Vec::new();
     }
+    let ssa = OnceCell::new();
     let facts = Facts {
         ir,
+        ssa: &ssa,
+        ranges: OnceCell::new(),
         graph,
         definitions: Definitions::new(&ir.blocks),
         reads: Reads::new(&ir.blocks),
@@ -363,6 +370,8 @@ fn candidates(ir: &FunctionIr) -> Vec<Rewrite> {
 /// What the search for rewrites knows of the function.
 struct Facts<'a> {
     ir: &'a FunctionIr,
+    ssa: &'a OnceCell<Option<Ssa>>,
+    ranges: OnceCell<Option<Ranges<'a>>>,
     graph: Graph,
     definitions: Definitions,
     reads: Reads,
@@ -370,6 +379,29 @@ struct Facts<'a> {
 }
 
 impl Facts<'_> {
+    /// What `expr` may be where `block` starts, each register it reads holding the one
+    /// value it is given.
+    fn known(&self, expr: &Expr, block: usize) -> Fact {
+        let ssa = self.ssa.get_or_init(|| crate::ssa::build(self.ir)).as_ref();
+        let ranges = self.ranges.get_or_init(|| ssa.map(Ranges::solve)).as_ref();
+        let (Some(ssa), Some(ranges)) = (ssa, ranges) else {
+            return ranges::of(expr);
+        };
+        ranges::expression(expr, &|register, bits| {
+            let value = match self.definitions.of(register) {
+                [] => ssa.entry.get(&register).copied(),
+                [point] => ssa
+                    .defined(*point)
+                    .find(|value| ssa.register_of(*value) == register),
+                _ => None,
+            };
+            value.map_or(Some(Fact::width(bits)), |value| {
+                ranges.read(value, bits, block, MAX_GUARD_DEPTH)
+            })
+        })
+        .unwrap_or(Fact::TOP)
+    }
+
     /// The rewrite of the loop `found` that leaves by the test `exit`, of
     /// `compared` with `end`.
     fn candidate(&self, found: &Loop, exit: Point, compared: &Expr, end: &Expr) -> Option<Rewrite> {
@@ -379,6 +411,7 @@ impl Facts<'_> {
             definitions,
             reads,
             live,
+            ..
         } = self;
         let bits = operand_width(compared, end);
         let form = affine(compared, bits);
@@ -537,14 +570,7 @@ impl Facts<'_> {
         // count of steps to the end, taken in [first, first + 2^count_bits).
         let less_first = count.minus(Affine::constant(first), count_bits);
         let exact = expression(&less_first, count_bits);
-        let guards = context.guards();
-        let fact = crate::ssa::ranges::expression(&narrowed(&exact), &|index, bits| {
-            Some(match guards.get(&index) {
-                Some((guarded, fact)) if bits <= *guarded => fact.truncate(bits),
-                _ => crate::ssa::ranges::Fact::width(bits),
-            })
-        })
-        .unwrap_or(crate::ssa::ranges::Fact::width(64));
+        let fact = self.known(&exact, found.header);
         let bounded = count_bits == 64 || fact.hi < 1u64 << count_bits;
         let largest = if bounded {
             u128::from(fact.hi)
@@ -599,43 +625,6 @@ impl Facts<'_> {
     }
 }
 
-/// `expr` with each sign extension of a wider register read as the read
-/// of the bits it extends, which a range on those bits then bounds.
-fn narrowed(expr: &Expr) -> Expr {
-    match expr {
-        Expr::SignExtend { value, width } => match value.as_ref() {
-            Expr::Reg { index, width: read } if *read > *width * 8 => Expr::SignExtend {
-                value: Box::new(Expr::reg(*index, *width * 8)),
-                width: *width,
-            },
-            Expr::Bin {
-                op: BinOp::And,
-                lhs,
-                rhs,
-            } if matches!((lhs.as_ref(), rhs.as_ref()),
-                (Expr::Reg { width: read, .. }, Expr::Const(low))
-                    if *read > *width * 8 && *low == mask(u32::from(*width) * 8)) =>
-            {
-                narrowed(&Expr::SignExtend {
-                    value: lhs.clone(),
-                    width: *width,
-                })
-            }
-            _ => Expr::SignExtend {
-                value: Box::new(narrowed(value)),
-                width: *width,
-            },
-        },
-        _ => {
-            let mut copy = expr.clone();
-            for child in children_mut(&mut copy) {
-                *child = narrowed(child);
-            }
-            copy
-        }
-    }
-}
-
 fn latch<'a>(graph: &'a Graph, found: &Loop) -> Option<&'a usize> {
     graph.predecessors[found.header]
         .iter()
@@ -687,113 +676,6 @@ struct Context<'a> {
 }
 
 impl Context<'_> {
-    /// What the branches the loop is entered under say of the registers
-    /// they compare with constants, as wide as each comparison, when the
-    /// registers keep their values from the branch on.
-    fn guards(&self) -> FxHashMap<u16, (u32, crate::ssa::ranges::Fact)> {
-        let mut facts: FxHashMap<u16, (u32, crate::ssa::ranges::Fact)> = FxHashMap::default();
-        let mut child = self.found.header;
-        while let Some(block) = self.graph.dominators.idom[child] {
-            if block == child {
-                break;
-            }
-            let entered = child;
-            child = block;
-            let Some(Stmt {
-                kind:
-                    StmtKind::Brif {
-                        cond,
-                        lhs,
-                        rhs,
-                        target,
-                        ..
-                    },
-                ..
-            }) = self.ir.blocks[block].stmts.last()
-            else {
-                continue;
-            };
-            // The edge into the dominator below is the only way into it.
-            if self.graph.predecessors[entered] != [block] {
-                continue;
-            }
-            let taken = self.ir.blocks.iter().position(|next| next.start == *target);
-            let holds = match (taken == Some(entered), block + 1 == entered) {
-                (true, false) => *cond,
-                (false, true) => cond.invert(),
-                _ => continue,
-            };
-            let bits = operand_width(lhs, rhs);
-            // A register, the low bits of one under a mask, or the sign
-            // extension of its low bits: compared with the extension of a
-            // constant as narrow, that orders and equals as the low bits do.
-            let compared = |expr: &Expr| match expr {
-                Expr::Reg { index, .. } => Some((*index, bits)),
-                Expr::Bin {
-                    op: BinOp::And,
-                    lhs,
-                    rhs,
-                } => match (lhs.as_ref(), rhs.as_ref()) {
-                    (Expr::Reg { index, .. }, Expr::Const(low)) if *low == mask(bits) => {
-                        Some((*index, bits))
-                    }
-                    _ => None,
-                },
-                Expr::SignExtend { value, width } => match value.as_ref() {
-                    Expr::Reg { index, width: read }
-                        if u32::from(*read) == u32::from(*width) * 8 =>
-                    {
-                        Some((*index, u32::from(*read)))
-                    }
-                    _ => None,
-                },
-                _ => None,
-            };
-            let (register, holds, limit, bits) = match (compared(lhs), lhs, rhs) {
-                (Some((index, read)), _, Expr::Const(limit)) => (index, holds, *limit, read),
-                (None, Expr::Const(limit), _) => {
-                    let (Some((index, read)), Some(holds)) = (compared(rhs), holds.swap()) else {
-                        continue;
-                    };
-                    (index, holds, *limit, read)
-                }
-                _ => continue,
-            };
-            let wide = operand_width(lhs, rhs);
-            if bits < wide
-                && semantics::sign_extend(limit & mask(bits), bits) as u64 & mask(wide)
-                    != limit & mask(wide)
-            {
-                continue;
-            }
-            let limit = limit & mask(bits);
-            let at = (block, self.ir.blocks[block].stmts.len() - 1);
-            if !self.unchanged(at, register) {
-                continue;
-            }
-            let Some(fact) = crate::ssa::ranges::refine(
-                holds,
-                crate::ssa::ranges::Fact::width(bits),
-                crate::ssa::ranges::Fact::constant(limit),
-                bits,
-            ) else {
-                continue;
-            };
-            match facts.get_mut(&register) {
-                Some((known, earlier)) if *known == bits => {
-                    if let Some(both) = earlier.meet(fact) {
-                        *earlier = both;
-                    }
-                }
-                Some(_) => {}
-                None => {
-                    facts.insert(register, (bits, fact));
-                }
-            }
-        }
-        facts
-    }
-
     /// The affine form of `expr`, read at `at`, modulo 2^bits, through the
     /// definitions it reads that read no memory. Each register it is left
     /// with holds, from where it is read, the value it has when the loop

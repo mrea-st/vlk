@@ -1,0 +1,107 @@
+//! How many values the callee of a call through a pointer returns, from what is read
+//! after the call.
+
+use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_ir::ir::{Call, CallOutput, FunctionIr, Stmt, StmtKind};
+
+/// The place of what `output` holds among the integer results of the convention.
+pub fn position(call: &Stmt, output: &CallOutput) -> Option<usize> {
+    let StmtKind::Call(Call { convention, .. }) = &call.kind else {
+        return None;
+    };
+    convention
+        .integer_results()
+        .iter()
+        .position(|register| *register == output.register)
+}
+
+/// The number for each call, by its address, where it is more than one. A call keeps no
+/// value in a result register, so the furthest one used after it tells.
+pub fn counts(ir: &FunctionIr) -> FxHashMap<Option<u64>, usize> {
+    let mut found: FxHashMap<Option<u64>, usize> = FxHashMap::default();
+    for (stmt, read) in read_after(ir) {
+        // The values past the first are taken together: one read past a value nothing
+        // reads is no result.
+        let positions: FxHashSet<usize> = stmt
+            .call_outputs()
+            .iter()
+            .filter(|output| read.contains(&output.dest.index))
+            .filter_map(|output| position(stmt, output))
+            .collect();
+        let count = (1..)
+            .find(|position| !positions.contains(position))
+            .unwrap_or(1);
+        if count > 1 {
+            let known = found.entry(stmt.origin()).or_default();
+            *known = (*known).max(count);
+        }
+    }
+    found
+}
+
+/// A later call's arguments count as read only where Go lists the callee's arguments:
+/// elsewhere the number is itself an estimate.
+fn read_after(ir: &FunctionIr) -> Vec<(&Stmt, FxHashSet<u16>)> {
+    let through_pointer = |stmt: &Stmt| {
+        matches!(&stmt.kind, StmtKind::Call(Call { target, through, convention, .. })
+            if convention.several_results() && (through.is_some() || target.is_none()))
+    };
+    let mut found = Vec::new();
+    if !ir
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(through_pointer)
+    {
+        return found;
+    }
+    let step = |stmt: &Stmt, live: &mut FxHashSet<u16>| {
+        let (writes, mut reads) = vlk_ir::ir::visit::statement_registers(stmt);
+        if let StmtKind::Call(Call {
+            target,
+            through,
+            args,
+            ..
+        }) = &stmt.kind
+        {
+            reads.clear();
+            if let Some(through) = through {
+                vlk_ir::ir::visit::collect_reads(through, &mut reads);
+            }
+            if through.is_none()
+                && target
+                    .and_then(|target| ir.callee(target))
+                    .is_some_and(|callee| callee.lists_arguments)
+            {
+                for value in args.iter().flatten() {
+                    vlk_ir::ir::visit::collect_reads(value, &mut reads);
+                }
+            }
+        }
+        live.retain(|register| writes.binary_search(register).is_err());
+        live.extend(reads);
+    };
+    let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
+    let leaving = |entering: &[FxHashSet<u16>], index: usize, live: &mut FxHashSet<u16>| {
+        for next in &cfg.successors[index] {
+            live.extend(&entering[*next]);
+        }
+    };
+    let entering = vlk_ir::ir::cfg::backward(&cfg, &FxHashSet::default(), |index, known, live| {
+        leaving(known, index, live);
+        for stmt in ir.blocks[index].stmts.iter().rev() {
+            step(stmt, live);
+        }
+    });
+    for (index, block) in ir.blocks.iter().enumerate() {
+        let mut live = FxHashSet::default();
+        leaving(&entering, index, &mut live);
+        for stmt in block.stmts.iter().rev() {
+            if through_pointer(stmt) {
+                found.push((stmt, live.clone()));
+            }
+            step(stmt, &mut live);
+        }
+    }
+    found
+}

@@ -41,9 +41,7 @@ fn linux_syscalls_capture_short_reads_writes_exit_and_unknown_numbers() {
             "{arch}: {report:?}"
         );
         let address = binary.find("io_entry").expect("entry exists").addr;
-        let code = binary
-            .decompile(address, None, None)
-            .expect("entry renders");
+        let code = binary.decompile(address, None).expect("entry renders");
         assert!(
             code.contains("linux_read(") && code.contains("linux_write("),
             "{arch}: {code}"
@@ -123,9 +121,7 @@ fn raw_assembly_discovers_call_only_helper_and_explores_stdin() {
         })
         .expect("call-only helper is discovered")
         .addr;
-    let helper_code = binary
-        .decompile(helper, None, None)
-        .expect("helper renders");
+    let helper_code = binary.decompile(helper, None).expect("helper renders");
     assert!(!helper_code.contains("unsupported"), "{helper_code}");
     assert!(
         helper_code.contains("a0") && helper_code.contains("a3"),
@@ -150,7 +146,7 @@ fn raw_assembly_discovers_call_only_helper_and_explores_stdin() {
     );
     assert_eq!(params[0].index, 0, "the helper reads rax");
     let main = binary.find("main").expect("main exists").addr;
-    let code = binary.decompile(main, None, None).expect("main renders");
+    let code = binary.decompile(main, None).expect("main renders");
     assert!(code.contains("linux_read("), "{code}");
     assert!(code.contains("__builtin_memset"), "{code}");
     assert!(!code.contains("unsupported"), "{code}");
@@ -229,7 +225,7 @@ fn printed_string_instructions_match_assembly_memory_flags_and_counts() {
         .collect();
     for (address, name) in functions {
         let code = binary
-            .decompile(address, None, None)
+            .decompile(address, None)
             .expect("string operation renders");
         assert!(!code.contains("unsupported"), "{code}");
         let ir = &binary.analysis(address, None).expect("string analysis").ir;

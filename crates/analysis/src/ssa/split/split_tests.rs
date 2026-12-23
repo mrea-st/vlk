@@ -184,3 +184,31 @@ fn a_scalar_loaded_into_a_float_argument_register_stays_there() {
         ir.render()
     );
 }
+
+#[test]
+fn a_variable_that_divides_leaves_its_type_to_neither_part() {
+    let (both, whole) = (VARIABLE_BASE, VARIABLE_BASE + 1);
+    let store = |value: Expr| Stmt::store(Expr::reg(4, 64), value, 8);
+    let mut ir = function(vec![vec![
+        assign(both, Expr::Const(5)),
+        store(Expr::reg(both, 64)),
+        assign(both, Expr::reg(RSI, 64)),
+        assign(whole, Expr::reg(RSI, 64)),
+        store(Expr::reg(both, 64)),
+        store(Expr::reg(whole, 64)),
+        Stmt::ret(Expr::Const(0)),
+    ]]);
+    let text = CType::pointer_to(CType::int(1, true));
+    for variable in [both, whole] {
+        ir.variable_registers.insert(variable, 0);
+        ir.value_types.insert(variable, text.clone());
+        ir.pointer_values.push(variable);
+    }
+    super::split_render_variables(&mut ir, &[both, whole]);
+    assert_eq!(
+        ir.blocks[0].stmts[2],
+        assign(VARIABLE_BASE + 2, Expr::reg(RSI, 64))
+    );
+    assert_eq!(ir.value_types.keys().copied().collect::<Vec<_>>(), [whole]);
+    assert_eq!(ir.pointer_values, [whole]);
+}

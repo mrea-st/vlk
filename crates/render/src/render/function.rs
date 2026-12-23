@@ -16,12 +16,12 @@ use register_names::{
 };
 pub(crate) use signature::declaration;
 use signature::{definition_heading, union_declaration, unused_signature};
+pub(super) use types::scales;
 use types::{
     StructureMembers, body_variable_types, capture_declaration, declared, declared_types,
-    float_registers, local_element_types, local_floats, local_pointer_types, local_structures,
-    machine_registers, plain_char_names, readonly_floats, register_element_types,
-    register_pointer_types, scaled_locals, scaled_registers, signed_locals, structure_layouts,
-    structure_members, type_machine_integers,
+    float_registers, machine_registers, readonly_floats, register_element_types,
+    register_pointer_types, scaled_registers, structure_layouts, structure_members,
+    type_machine_integers,
 };
 
 use super::{
@@ -35,6 +35,9 @@ use vlk_prototypes::prototypes::headers::Platform;
 use super::interface::Interface;
 use super::lines::Body;
 pub(super) use super::names::vacant_name;
+use std::time::Instant;
+use vlk_base::deadline::passed;
+use vlk_base::error::Result;
 use vlk_ir::ir::MachineInstruction;
 use vlk_types::types::sanitize;
 use vlk_types::types::unions::MemberIndex;
@@ -57,7 +60,14 @@ pub fn render_with_dependencies(
     symbols: &Symbols,
     data_ranges: &[(u64, u64)],
 ) -> Rendered {
-    render_with_symbols(ir, references, &FunctionSymbols::new(symbols), data_ranges)
+    render_with_symbols(
+        ir,
+        references,
+        &FunctionSymbols::new(symbols),
+        data_ranges,
+        None,
+    )
+    .expect("no deadline to pass")
 }
 
 pub fn render_with_symbols(
@@ -65,17 +75,19 @@ pub fn render_with_symbols(
     references: &[Reference],
     symbols: &FunctionSymbols<'_>,
     data_ranges: &[(u64, u64)],
-) -> Rendered {
-    let mut rendered = render_unannotated(ir, references, symbols, data_ranges);
+    deadline: Option<Instant>,
+) -> Result<Rendered> {
+    let mut rendered = render_unannotated(ir, references, symbols, data_ranges, deadline)?;
     // The comments of calls printed as something else follow the function.
-    for text in symbols.call_comments.values().flatten() {
-        let comment = format!("/* {text} */");
-        if !rendered.code.contains(&comment) {
-            rendered.code.push_str(&comment);
-            rendered.code.push('\n');
+    for (call, comments) in &symbols.call_comments {
+        if rendered.commented.contains(call) {
+            continue;
+        }
+        for text in comments {
+            rendered.code.push_str(&format!("/* {text} */\n"));
         }
     }
-    rendered
+    Ok(rendered)
 }
 
 fn render_unannotated(
@@ -83,7 +95,8 @@ fn render_unannotated(
     references: &[Reference],
     symbols: &FunctionSymbols<'_>,
     data_ranges: &[(u64, u64)],
-) -> Rendered {
+    deadline: Option<Instant>,
+) -> Result<Rendered> {
     vlk_base::timing::scope!("render/function::render_with_dependencies");
     if symbols.import_thunks.contains(&ir.addr) {
         let name = symbols
@@ -91,12 +104,7 @@ fn render_unannotated(
             .get(&ir.addr)
             .map(String::as_str)
             .unwrap_or("function");
-        let code = match symbols.library_prototypes.get(name).or_else(|| {
-            vlk_prototypes::prototypes::of(
-                name,
-                symbols.target_format == Some(vlk_base::target::Format::MachO),
-            )
-        }) {
+        let code = match symbols.library_prototype(name) {
             Some(prototype) => {
                 let declaration = super::support::prototype(name, prototype, symbols.target_format);
                 super::prelude::combine(&format!(
@@ -107,39 +115,54 @@ fn render_unannotated(
             }
             None => String::new(),
         };
-        return Rendered {
+        return Ok(Rendered {
             code,
             segment_bases: Vec::new(),
             inline_functions: Vec::new(),
-        };
+            commented: Vec::new(),
+        });
     }
     if let Some(code) = super::forwarding::render(ir, symbols) {
-        return Rendered {
+        return Ok(Rendered {
             code: super::prelude::combine(&format!(
                 "{}{code}",
                 super::support::definitions(&code, Platform::of(symbols.target_format))
             )),
             segment_bases: Vec::new(),
             inline_functions: Vec::new(),
-        };
+            commented: Vec::new(),
+        });
     }
     let Some(merged) = super::structure::merge_exits::merged(ir) else {
-        return prepare_function(ir, references, symbols).render(
+        return prepare_function(ir, references, symbols, deadline)?.render(
             references,
             symbols,
             data_ranges,
             Variables::Split,
+            deadline,
         );
     };
     // Either function is rendered twice, so each is structured only once.
-    let original = prepare_function(ir, references, symbols);
+    let original = prepare_function(ir, references, symbols, deadline)?;
     let original_code = original
-        .render(references, symbols, data_ranges, Variables::Merged)
+        .render(
+            references,
+            symbols,
+            data_ranges,
+            Variables::Merged,
+            deadline,
+        )?
         .code;
-    let mut candidate = prepare_function(&merged, references, symbols);
+    let mut candidate = prepare_function(&merged, references, symbols, deadline)?;
     candidate.merged = vlk_analysis::passes::step("render::structure::merge_exits", ir, &merged);
     let candidate_code = candidate
-        .render(references, symbols, data_ranges, Variables::Merged)
+        .render(
+            references,
+            symbols,
+            data_ranges,
+            Variables::Merged,
+            deadline,
+        )?
         .code;
     let lines = candidate_code.lines().count();
     let gotos = candidate_code.matches("goto ").count();
@@ -150,10 +173,10 @@ fn render_unannotated(
         && (lines < original_lines || gotos < original_gotos)
     {
         drop(original);
-        candidate.render(references, symbols, data_ranges, Variables::Split)
+        candidate.render(references, symbols, data_ranges, Variables::Split, deadline)
     } else {
         drop(candidate);
-        original.render(references, symbols, data_ranges, Variables::Split)
+        original.render(references, symbols, data_ranges, Variables::Split, deadline)
     }
 }
 
@@ -178,7 +201,9 @@ fn prepare_function(
     ir: &FunctionIr,
     references: &[Reference],
     symbols: &FunctionSymbols<'_>,
-) -> PreparedFunction {
+    deadline: Option<Instant>,
+) -> Result<PreparedFunction> {
+    passed(deadline)?;
     let keeps_target = |ir: &FunctionIr, call: &vlk_ir::ir::Stmt| {
         super::virtual_calls::keeps_target(ir, call, symbols)
     };
@@ -202,13 +227,14 @@ fn prepare_function(
         call_names: &call_names,
     };
     let prepared = vlk_analysis::passes::printing::prepare(ir, &inputs);
-    PreparedFunction {
-        baseline: prepare(ir, prepared.baseline, references, symbols),
+    Ok(PreparedFunction {
+        baseline: prepare(ir, prepared.baseline, references, symbols, deadline)?,
         candidate: prepared
             .candidate
-            .map(|candidate| prepare(ir, candidate, references, symbols)),
+            .map(|candidate| prepare(ir, candidate, references, symbols, deadline))
+            .transpose()?,
         merged: None,
-    }
+    })
 }
 
 impl PreparedFunction {
@@ -218,10 +244,13 @@ impl PreparedFunction {
         symbols: &FunctionSymbols<'_>,
         data_ranges: &[(u64, u64)],
         variables: Variables,
-    ) -> Rendered {
+        deadline: Option<Instant>,
+    ) -> Result<Rendered> {
+        passed(deadline)?;
         let baseline = self
             .baseline
             .render(references, symbols, data_ranges, variables);
+        passed(deadline)?;
         let (chosen, rendered) = match &self.candidate {
             None => (&self.baseline, baseline),
             Some(candidate) => {
@@ -244,7 +273,7 @@ impl PreparedFunction {
                 self.merged.iter().chain(&chosen.steps),
             );
         }
-        rendered
+        Ok(rendered)
     }
 }
 
@@ -254,7 +283,6 @@ struct Prepared {
     /// not `folded` itself.
     structured: Option<FunctionIr>,
     nodes: Vec<Node>,
-    trimmed_calls: Vec<(vlk_ir::ir::Stmt, vlk_ir::ir::Stmt)>,
     block_addresses: rustc_hash::FxHashSet<u64>,
     locals: Locals,
     logical: Option<abi::Plan>,
@@ -270,7 +298,8 @@ fn prepare(
     variant: vlk_analysis::passes::printing::Variant,
     references: &[Reference],
     symbols: &FunctionSymbols<'_>,
-) -> Prepared {
+    deadline: Option<Instant>,
+) -> Result<Prepared> {
     let vlk_analysis::passes::printing::Variant {
         ir: mut folded,
         float_entries,
@@ -279,7 +308,7 @@ fn prepare(
         frame,
         steps,
     } = variant;
-    let (mut nodes, structured) = super::structure::best_structure(&folded);
+    let (mut nodes, structured) = super::structure::best_structure(&folded, deadline)?;
     let mut structured = match structured {
         std::borrow::Cow::Borrowed(_) => None,
         std::borrow::Cow::Owned(structured) => Some(structured),
@@ -305,7 +334,7 @@ fn prepare(
         .iter()
         .filter_map(|reference| Some((reference.addr, reference.text.as_deref()?)))
         .collect();
-    let trimmed_calls = super::calls::formats::trim(&mut nodes, ir, &strings);
+    super::calls::formats::trim(&mut nodes, ir, &strings);
     super::locals::fold_returns(ir, &mut nodes);
     let block_addresses = structured_ir
         .blocks
@@ -322,9 +351,8 @@ fn prepare(
     let mut locals =
         super::locals::stack_locals_with_roles(ir, &frame, &variable_types, symbols, &roles);
     locals.bind_register_tops(original);
-    Prepared {
+    Ok(Prepared {
         nodes,
-        trimmed_calls,
         block_addresses,
         locals,
         logical,
@@ -334,7 +362,7 @@ fn prepare(
         structured,
         folded,
         steps,
-    }
+    })
 }
 
 impl Prepared {
@@ -364,10 +392,6 @@ impl Prepared {
             }
         };
         let prototypes = variables::prototypes(&split, symbols);
-        let placement = match variables {
-            Variables::Merged => super::initializers::Placement::Assignments,
-            Variables::Split => super::initializers::Placement::Scoped,
-        };
         let returned = logical
             .as_ref()
             .map_or(&split.ret_type, abi::Plan::ret_type)
@@ -406,11 +430,9 @@ impl Prepared {
             },
             PreparedBody {
                 nodes,
-                trimmed_calls: self.trimmed_calls.clone(),
                 roles,
                 block_addresses: self.block_addresses.clone(),
                 landing_pads: self.folded.landing_pads.clone(),
-                placement,
             },
         )
     }
@@ -426,11 +448,9 @@ struct EntryStorage<'a> {
 
 struct PreparedBody {
     nodes: Vec<Node>,
-    trimmed_calls: Vec<(vlk_ir::ir::Stmt, vlk_ir::ir::Stmt)>,
     block_addresses: rustc_hash::FxHashSet<u64>,
     landing_pads: Vec<(u64, Vec<(u64, u64)>)>,
     roles: naming::roles::Roles,
-    placement: super::initializers::Placement,
 }
 
 fn render_with(
@@ -444,11 +464,9 @@ fn render_with(
 ) -> Rendered {
     let PreparedBody {
         mut nodes,
-        trimmed_calls,
         roles,
         block_addresses,
         landing_pads,
-        placement,
     } = body;
     let EntryStorage {
         variadic,
@@ -604,7 +622,6 @@ fn render_with(
     let arrays = structure_layouts(ir);
     let scaled = scaled_registers(interface, &variable_types, &go_groups);
     let element_types = register_element_types(interface, &variable_types);
-    let plain_chars = plain_char_names(ir, interface, &variable_types, &names, &locals);
     // With the names of every function and import slot, which the sets
     // made from these share with the whole binary.
     let shared_code = [&symbols.shared().functions, &symbols.shared().import_slots];
@@ -636,9 +653,6 @@ fn render_with(
     }
     let mut call_reserved = super::names::Names::over(shared_all, reserved.iter().cloned());
     let mut call_outputs = calls::Outputs::new(ir, &machine, &mut call_reserved);
-    for (from, to) in &trimmed_calls {
-        call_outputs.same_call(from, to);
-    }
     if !symbols.objc_selectors.is_empty() {
         call_outputs.find_selector_slots(ir);
     }
@@ -681,7 +695,6 @@ fn render_with(
         ir,
         interface,
         variadic,
-        callee_signatures: ir.callee_signatures.clone(),
         go_word_types: go_groups
             .iter()
             .flat_map(|group| &group.fields)
@@ -711,32 +724,7 @@ fn render_with(
         address_locals,
         frame_origins,
         frame_addresses: Vec::new(),
-        local_widths: locals.widths,
         local_aggregates: super::aggregates::layouts(&locals.declarations),
-        local_views: locals.views,
-        local_pointer_types: local_pointer_types(&locals.declarations)
-            .into_iter()
-            .chain(
-                interface
-                    .stack_params
-                    .iter()
-                    .filter(|param| param.ty.is_pointer())
-                    .map(|param| (param.name.clone(), param.ty.clone())),
-            )
-            .collect(),
-        local_floats: local_floats(&locals.declarations)
-            .into_iter()
-            .chain(interface.stack_params.iter().filter_map(|param| {
-                param
-                    .ty
-                    .precision()
-                    .map(|precision| (param.name.clone(), precision))
-            }))
-            .collect(),
-        signed_locals: signed_locals(&locals.declarations, ir),
-        local_element_types: local_element_types(&locals.declarations, ir),
-        local_structures: local_structures(&locals.declarations),
-        local_scaled: scaled_locals(&locals.declarations),
         wide_parameters,
         parameter_variables,
         declared_bindings: incoming
@@ -751,7 +739,6 @@ fn render_with(
             globals.add_guids(references);
             globals
         },
-        numbers: ir.numbers.clone(),
         data_ranges,
         members,
         member_views,
@@ -762,7 +749,6 @@ fn render_with(
         },
         array_members,
         element_types,
-        plain_chars,
         arrays,
         scaled_offsets: vlk_analysis::analysis::scales::address_register_scales(ir),
         narrow_registers,
@@ -834,15 +820,7 @@ fn render_with(
     }) {
         output.attribute = "__attribute__((target(\"xsave\")))\n".to_owned();
     }
-    output.heading = definition_heading(
-        ir,
-        interface,
-        symbols,
-        &name,
-        results,
-        logical,
-        &mut call_reserved,
-    );
+    output.heading = definition_heading(ir, interface, &name, results, logical, &mut call_reserved);
     let decls = locals.declarations;
     ctx.extended_values = super::extended_values::join(ir, &mut nodes);
     for high in ctx.extended_values.values() {
@@ -857,7 +835,6 @@ fn render_with(
         &variable_types,
         &vector_groups,
     );
-    let shared_call_values = ctx.call_outputs.shared_declaration(&mut body);
     // A function whose address the body takes is declared ahead of it,
     // with no type known for it.
     let own = sanitize(&name);
@@ -924,18 +901,12 @@ fn render_with(
         segment_bases: &segment_bases,
         machine: &machine,
         float_entries: &float_entries,
-        shared_call_values: shared_call_values.as_deref(),
         go_groups: &go_groups,
         vector_groups: &vector_groups,
         variable_types: &variable_types,
         decls: &decls,
     });
-    super::initializers::fold(
-        &mut declarations,
-        &mut lines,
-        candidates.into_iter(),
-        placement,
-    );
+    super::initializers::fold(&mut declarations, &mut lines, candidates.into_iter());
     for group in &vector_groups {
         let declared = format!("struct vlk_vector {} = ", group.name);
         for line in &mut lines.lines {
@@ -999,6 +970,7 @@ fn render_with(
         code = super::lines::with_addresses(&code, &lines);
     }
     Rendered {
+        commented: lines.commented,
         inline_functions: ctx.inline_functions.take(),
         code,
         segment_bases: segment_bases
@@ -1167,11 +1139,8 @@ fn render_body(
     variable_types: &std::collections::BTreeMap<u16, CType>,
     vector_groups: &[super::vector_values::Group],
 ) -> Body {
-    if let Some(text) = super::string_functions::render(nodes, ctx) {
-        let mut body = Body::default();
-        body.statement(0, &text, only_return(ir));
-        return body;
-    }
+    let string_calls = super::string_functions::rewrite(ir, nodes, ctx);
+    super::rewrites::apply(nodes, ctx);
     let mut body = Body::default();
     // A function that returns nothing needs no return at its end, unless a
     // label stands before it or `va_end` goes with it.
@@ -1226,19 +1195,8 @@ fn render_body(
             })),
     );
     super::vector_values::whole_writes(&mut body, vector_groups);
+    ctx.inline_functions.borrow_mut().extend(string_calls);
     body
-}
-
-/// The instruction every path of the function returns by.
-fn only_return(ir: &FunctionIr) -> Option<u64> {
-    let mut returns = ir
-        .blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .filter(|stmt| matches!(&stmt.kind, StmtKind::Ret { .. }))
-        .map(Stmt::origin);
-    let first = returns.next()??;
-    returns.all(|at| at == Some(first)).then_some(first)
 }
 
 pub fn code_mentions(text: &str, name: &str) -> bool {

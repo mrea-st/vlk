@@ -1,9 +1,10 @@
 //! The integer registers Go's register ABI assigns a function's results, from
 //! the results its debug information lists.
 
-use gimli::{AttributeValue, Dwarf, EndianSlice, RunTimeEndian, Unit, UnitOffset};
+use gimli::{AttributeValue, EndianSlice, RunTimeEndian, UnitOffset};
 use rustc_hash::FxHashMap;
 
+use super::Types;
 use crate::loader::Image;
 use vlk_base::target::Isa;
 
@@ -38,19 +39,12 @@ fn read(image: &Image) -> FxHashMap<u64, usize> {
         },
         _ => return found,
     };
-    let Ok(dwarf) = Dwarf::load(|id| -> Result<Reader<'_>, ()> {
-        Ok(EndianSlice::new(
-            super::section(image, id),
-            super::order(image),
-        ))
-    }) else {
-        return found;
-    };
+    let dwarf = super::load(image);
     let mut units = Vec::new();
     let mut headers = dwarf.units();
     while let Ok(Some(header)) = headers.next() {
         if let Ok(unit) = dwarf.unit(header) {
-            units.push(unit);
+            units.push(Types::of_unit(unit));
         }
     }
     for (index, unit) in units.iter().enumerate() {
@@ -85,20 +79,11 @@ fn read(image: &Image) -> FxHashMap<u64, usize> {
 }
 
 /// The integer registers the results the subprogram at `listing` lists fill.
-fn results(
-    units: &[Unit<Reader<'_>>],
-    index: usize,
-    listing: UnitOffset,
-    limits: Words,
-) -> Option<usize> {
+fn results(units: &[Types<'_>], index: usize, listing: UnitOffset, limits: Words) -> Option<usize> {
     let unit = &units[index];
-    let mut tree = unit.entries_tree(Some(listing)).ok()?;
-    let root = tree.root().ok()?;
-    let mut children = root.children();
     let mut left = limits;
     let mut used = 0;
-    while let Ok(Some(child)) = children.next() {
-        let entry = child.entry();
+    for entry in &unit.children(listing).ok()? {
         if entry.tag() != gimli::DW_TAG_formal_parameter
             || entry.attr_value(gimli::DW_AT_variable_parameter) != Some(AttributeValue::Flag(true))
         {
@@ -121,7 +106,7 @@ fn results(
 /// `index`, or one anywhere in the debug information, as Go's references to
 /// the types of its runtime unit are.
 fn referenced(
-    units: &[Unit<Reader<'_>>],
+    units: &[Types<'_>],
     index: usize,
     value: AttributeValue<Reader<'_>>,
 ) -> Option<(usize, UnitOffset)> {
@@ -147,7 +132,7 @@ struct Words {
 /// where its type is not known, and nothing within where it goes on the
 /// stack, as an array of more than one element does.
 fn words(
-    units: &[Unit<Reader<'_>>],
+    units: &[Types<'_>],
     index: usize,
     offset: UnitOffset,
     depth: u8,
@@ -200,12 +185,8 @@ fn words(
             }))
         }
         gimli::DW_TAG_structure_type => {
-            let mut tree = unit.entries_tree(Some(offset)).ok()?;
-            let root = tree.root().ok()?;
-            let mut members = root.children();
             let mut total = Words::default();
-            while let Ok(Some(member)) = members.next() {
-                let member = member.entry();
+            for member in &unit.children(offset).ok()? {
                 if member.tag() != gimli::DW_TAG_member {
                     continue;
                 }
@@ -219,13 +200,8 @@ fn words(
             Some(Some(total))
         }
         gimli::DW_TAG_array_type => {
-            let mut tree = unit.entries_tree(Some(offset)).ok()?;
-            let root = tree.root().ok()?;
-            let mut ranges = root.children();
-            let Ok(Some(range)) = ranges.next() else {
-                return None;
-            };
-            let range = range.entry();
+            let ranges = unit.children(offset).ok()?;
+            let range = ranges.first()?;
             let count = match (
                 range.attr_value(gimli::DW_AT_count),
                 range.attr_value(gimli::DW_AT_upper_bound),

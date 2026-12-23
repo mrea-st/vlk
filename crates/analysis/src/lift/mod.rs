@@ -17,6 +17,8 @@ mod exclusive_loops;
 pub mod execution;
 mod exits;
 mod flags;
+mod formats;
+mod global_pointer;
 #[cfg(test)]
 mod hardware;
 mod lanes;
@@ -24,13 +26,19 @@ mod machine;
 pub mod mips32;
 pub mod pairs32;
 pub mod powerpc;
+mod registers;
 pub mod riscv64;
 mod scan;
 pub(crate) mod soft_float;
+#[cfg(test)]
+mod testing;
 pub mod wasm;
-pub(crate) use scan::arm32_direct_transfers;
+pub(crate) use global_pointer::drop_global_pointer_saves;
 pub use scan::scan;
+pub(crate) use scan::{arm32_direct_transfers, direct_transfers};
 mod stack_results;
+mod transfers;
+pub(crate) use transfers::transfers;
 mod windows;
 mod x86_64;
 pub(crate) use x86_64::{
@@ -42,15 +50,15 @@ use build::lift_continuing;
 use calls::tail_call;
 pub(crate) use calls::{
     arguments, call, call_through, call_through_as, count_further_arguments, format_call_arguments,
-    guess_stack_arguments, import_called, pointer_target, returned, variadic_arguments,
+    format_string, guess_stack_arguments, import_called, pointer_target, returned,
+    variadic_arguments,
 };
-use carry::flag_predecessors;
 #[cfg(test)]
-use carry::{Carried, Exit, carry_flags, carry_zero, condition_values};
+use carry::{Carried, Exit, condition_values};
 pub(crate) use exits::stack_heights;
 #[cfg(test)]
 use machine::recover_operand;
-use machine::{Decoded, Emitter, Machine, Write};
+use machine::{Decoded, Emitter, Machine, Write, known, undecodable};
 pub(crate) use stack_results::stack_results;
 use stack_results::take_stack_results;
 
@@ -421,11 +429,7 @@ fn lift_bytes(
             || execution::Located::new(riscv64::Lifter::new(program), mode),
             addr,
             bytes,
-            if image.isa == Isa::RiscV32 {
-                &riscv64::decode32
-            } else {
-                &riscv64::decode
-            },
+            &|bytes, at| riscv64::decode_known(bytes, at, riscv64::decode::Xlen::of(image.isa)),
             extra_targets,
         ),
         Isa::Mips32 | Isa::Mips64 => lift_continuing(
@@ -443,14 +447,7 @@ fn lift_bytes(
             || execution::Located::new(powerpc::Lifter::new(program, addr), mode),
             addr,
             bytes,
-            match (
-                image.isa == Isa::PowerPc64,
-                image.byte_order() == Some(object::Endianness::Big),
-            ) {
-                (false, _) => &powerpc::decode,
-                (true, false) => &powerpc::decode64,
-                (true, true) => &powerpc::decode64_big,
-            },
+            &|bytes, at| powerpc::decode_words(bytes, at, powerpc::Variant::of(image)),
             extra_targets,
         ),
         Isa::Wasm32 => {
@@ -477,9 +474,18 @@ fn lift_bytes(
         && mode == execution::Mode::Analysis
         && matches!(image.isa, Isa::AArch64 | Isa::I386 | Isa::X86_64)
     {
-        take_stack_results(&mut blocks, program, summaries);
+        take_stack_results(&mut blocks, program, summaries, addr);
     }
     Ok(blocks)
+}
+
+/// The instruction word `bytes` hold, in the given byte order.
+pub fn word(bytes: [u8; 4], big: bool) -> u32 {
+    if big {
+        u32::from_be_bytes(bytes)
+    } else {
+        u32::from_le_bytes(bytes)
+    }
 }
 
 /// The stack probe touches each page the frame will cover and keeps the registers around

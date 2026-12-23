@@ -2,18 +2,19 @@
 //! statement ordinals, not instruction addresses.
 
 pub mod constants;
-pub mod query;
 mod strings;
-pub(crate) mod tables;
+pub mod tables;
 
 #[cfg(test)]
 use strings::extract;
 #[cfg(test)]
 mod tests;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Instant;
 
+use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::deadline::passed;
@@ -46,6 +47,13 @@ pub struct Xref {
     pub name: Option<String>,
 }
 
+impl Xref {
+    /// The name `names` gives the target, or else the binary's.
+    pub(crate) fn name_among<'a>(&'a self, names: &BTreeMap<u64, &'a str>) -> Option<&'a str> {
+        names.get(&self.target).copied().or(self.name.as_deref())
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "camelCase")]
 pub enum Kind {
@@ -75,6 +83,15 @@ pub struct Failure {
     pub error: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Encoding {
+    Ascii,
+    Utf8,
+    Utf16le,
+    Utf16be,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StringLiteral {
     #[serde(
@@ -83,10 +100,40 @@ pub struct StringLiteral {
     )]
     pub addr: u64,
     pub section: String,
-    pub encoding: String,
+    pub encoding: Encoding,
     pub text: String,
     pub bytes: usize,
-    pub xrefs: Vec<Xref>,
+}
+
+impl StringLiteral {
+    pub(crate) fn range(&self) -> std::ops::Range<u64> {
+        self.addr..self.addr.saturating_add(self.bytes as u64)
+    }
+}
+
+/// A string and the references to it.
+#[derive(Serialize)]
+pub struct ReferencedString<'a> {
+    #[serde(flatten)]
+    literal: &'a StringLiteral,
+    xrefs: Vec<Cow<'a, Xref>>,
+}
+
+/// `xrefs` with the names of `names` in place of the binary's.
+pub(crate) fn named<'a>(
+    xrefs: impl IntoIterator<Item = &'a Xref>,
+    names: &BTreeMap<u64, &str>,
+) -> Vec<Cow<'a, Xref>> {
+    xrefs
+        .into_iter()
+        .map(|xref| match names.get(&xref.target) {
+            Some(name) => Cow::Owned(Xref {
+                name: Some((*name).to_owned()),
+                ..xref.clone()
+            }),
+            None => Cow::Borrowed(xref),
+        })
+        .collect()
 }
 
 pub(crate) fn string_at(image: &Image, address: u64) -> Option<String> {
@@ -98,6 +145,8 @@ pub struct Index {
     pub xrefs: Vec<Xref>,
     pub failures: Vec<Failure>,
     #[serde(skip)]
+    pub constants: Vec<constants::Constant>,
+    #[serde(skip)]
     incoming: BTreeMap<u64, Vec<usize>>,
     #[serde(skip)]
     outgoing: BTreeMap<u64, Vec<usize>>,
@@ -106,20 +155,54 @@ pub struct Index {
 }
 
 impl Index {
-    pub(crate) fn rename(&mut self, address: u64, name: &str) {
-        let string_refs = self
-            .strings
-            .iter_mut()
-            .flat_map(|literal| &mut literal.xrefs);
-        for reference in self.xrefs.iter_mut().chain(string_refs) {
-            if reference.target == address {
-                reference.name = Some(name.to_owned());
-            }
+    fn new(
+        xrefs: Vec<Xref>,
+        failures: Vec<Failure>,
+        strings: Vec<StringLiteral>,
+        constants: Vec<constants::Constant>,
+    ) -> Self {
+        let mut index = Self {
+            xrefs,
+            failures,
+            strings,
+            constants,
+            ..Self::default()
+        };
+        for (at, xref) in index.xrefs.iter().enumerate() {
+            index.incoming.entry(xref.target).or_default().push(at);
+            index.outgoing.entry(xref.function).or_default().push(at);
+        }
+        index
+    }
+
+    /// The references to the addresses of `range`, by address.
+    pub(crate) fn into(&self, range: std::ops::Range<u64>) -> impl Iterator<Item = &Xref> {
+        let found = (!range.is_empty()).then(|| self.incoming.range(range));
+        found
+            .into_iter()
+            .flatten()
+            .flat_map(|(_, refs)| refs)
+            .map(|at| &self.xrefs[*at])
+    }
+
+    pub(crate) fn references(&self, literal: &StringLiteral) -> impl Iterator<Item = &Xref> {
+        self.into(literal.range())
+    }
+
+    pub(crate) fn referenced<'a>(
+        &'a self,
+        literal: &'a StringLiteral,
+        names: &BTreeMap<u64, &str>,
+    ) -> ReferencedString<'a> {
+        ReferencedString {
+            literal,
+            xrefs: named(self.references(literal), names),
         }
     }
 
     fn function(
         program: &Program,
+        import_slots: &FxHashMap<&str, Vec<u64>>,
         function: &crate::loader::Function,
         deadline: Option<Instant>,
     ) -> Result<Self> {
@@ -149,7 +232,15 @@ impl Index {
                         name: name(image, target),
                     })
                 };
-                add_call_references(stmt, image, &values, &mut add);
+                add_call_references(stmt, image, import_slots, &values, &mut add);
+                let at = stmt.origin().unwrap_or(block.start);
+                constants::of_statement(stmt, &values, &mut |value| {
+                    index.constants.push(constants::Constant {
+                        instruction: at,
+                        value,
+                        function: function.addr,
+                    });
+                });
                 if let StmtKind::Switch { cases, default, .. } = &stmt.kind {
                     for target in cases.iter().map(|(_, target)| target).chain(default) {
                         add(*target, Kind::JumpTable);
@@ -190,40 +281,36 @@ impl Index {
                 crate::analysis::summary::Bodies::Kept,
             )?;
         }
-        let mut index = Self::default();
+        let mut import_slots = FxHashMap::<&str, Vec<u64>>::default();
+        for (slot, name) in &image.imports {
+            import_slots.entry(name).or_default().push(*slot);
+        }
         let functions: Vec<_> = image
             .functions
             .values()
             .filter(|function| image.has_code(function.addr))
             .collect();
         let results = crate::parallel::map(&functions, |function| {
-            Self::function(program, function, deadline)
+            Self::function(program, &import_slots, function, deadline)
         });
+        let mut xrefs = Vec::new();
+        let mut failures = Vec::new();
+        let mut constants = Vec::new();
         for result in results {
             let mut function = result?;
-            index.xrefs.append(&mut function.xrefs);
-            index.failures.append(&mut function.failures);
+            xrefs.append(&mut function.xrefs);
+            failures.append(&mut function.failures);
+            constants.append(&mut function.constants);
         }
         // Every function was lifted for this; what is decompiled later
         // lifts again.
         program.facts().lifts.clear();
         passed(deadline)?;
-        index.xrefs.sort();
-        index.xrefs.dedup();
-        for (at, xref) in index.xrefs.iter().enumerate() {
-            index.incoming.entry(xref.target).or_default().push(at);
-            index.outgoing.entry(xref.function).or_default().push(at);
-        }
-        index.strings = strings::strings(image);
-        for literal in &mut index.strings {
-            let end = literal.addr.saturating_add(literal.bytes as u64);
-            literal.xrefs = index
-                .incoming
-                .range(literal.addr..end)
-                .flat_map(|(_, refs)| refs)
-                .map(|at| index.xrefs[*at].clone())
-                .collect();
-        }
+        xrefs.sort();
+        xrefs.dedup();
+        constants.sort();
+        constants.dedup();
+        let index = Self::new(xrefs, failures, strings::strings(image), constants);
         passed(deadline)?;
         Ok(index)
     }
@@ -251,6 +338,15 @@ impl Index {
     #[must_use]
     pub fn strings(&self) -> &[StringLiteral] {
         &self.strings
+    }
+
+    /// The string that starts at `address`.
+    pub(crate) fn string_at(&self, address: u64) -> Option<&str> {
+        let end = self
+            .strings
+            .partition_point(|literal| literal.addr <= address);
+        let literal = self.strings[..end].last()?;
+        (literal.addr == address).then_some(literal.text.as_str())
     }
 
     fn neighbors(&self, function: u64, callers: bool) -> BTreeSet<u64> {
@@ -334,7 +430,8 @@ fn name(image: &Image, target: u64) -> Option<String> {
 fn add_call_references(
     stmt: &Stmt,
     image: &Image,
-    values: &rustc_hash::FxHashMap<u16, Expr>,
+    import_slots: &FxHashMap<&str, Vec<u64>>,
+    values: &FxHashMap<u16, Expr>,
     add: &mut impl FnMut(u64, Kind),
 ) {
     let StmtKind::Call(Call {
@@ -369,10 +466,8 @@ fn add_call_references(
             && function.sources.contains(&crate::loader::NameSource::Plt)
             && let Some(name) = &function.name
         {
-            for (slot, imported) in &image.imports {
-                if imported == name {
-                    add(*slot, Kind::ResolvedCall);
-                }
+            for slot in import_slots.get(name.as_str()).into_iter().flatten() {
+                add(*slot, Kind::ResolvedCall);
             }
         }
     } else if let Some(through) = through {
@@ -419,33 +514,31 @@ fn add_expression_references(
     }
 }
 
+/// The parts of an index the cache file holds.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct SavedIndex {
-    xrefs: Vec<Xref>,
-    failures: Vec<Failure>,
-    strings: Vec<StringLiteral>,
+pub(crate) struct SavedIndex<'a> {
+    xrefs: Cow<'a, [Xref]>,
+    failures: Cow<'a, [Failure]>,
+    strings: Cow<'a, [StringLiteral]>,
+    constants: Cow<'a, [constants::Constant]>,
 }
 
-impl SavedIndex {
-    pub(crate) fn capture(index: &Index) -> Self {
+impl<'a> SavedIndex<'a> {
+    pub(crate) fn capture(index: &'a Index) -> Self {
         Self {
-            xrefs: index.xrefs.clone(),
-            failures: index.failures.clone(),
-            strings: index.strings.clone(),
+            xrefs: Cow::Borrowed(&index.xrefs),
+            failures: Cow::Borrowed(&index.failures),
+            strings: Cow::Borrowed(&index.strings),
+            constants: Cow::Borrowed(&index.constants),
         }
     }
 
     pub(crate) fn restore(self) -> Index {
-        let mut index = Index {
-            xrefs: self.xrefs,
-            failures: self.failures,
-            strings: self.strings,
-            ..Index::default()
-        };
-        for (at, xref) in index.xrefs.iter().enumerate() {
-            index.incoming.entry(xref.target).or_default().push(at);
-            index.outgoing.entry(xref.function).or_default().push(at);
-        }
-        index
+        Index::new(
+            self.xrefs.into_owned(),
+            self.failures.into_owned(),
+            self.strings.into_owned(),
+            self.constants.into_owned(),
+        )
     }
 }

@@ -67,7 +67,11 @@ fn renderer_coalesces_copy_values() {
         ir.isa = isa;
         ir.convention = convention;
         let candidate = printed_candidate(ir, inputs.clone());
-        assert!(!candidate.code.contains("v1"), "{}", candidate.code);
+        assert!(
+            common::temporaries(&candidate.code) == 0,
+            "{}",
+            candidate.code
+        );
         candidates.push(candidate);
     }
     check_candidates("renderer_copy", candidates, Mode::Registers, &[]);
@@ -232,7 +236,7 @@ fn adjacent_loads_fold_into_stores_without_crossing_memory_effects() {
                 let projected = read < stored * 8 && read < loaded * 8;
                 if loaded == stored || bits == 32 && loaded == 8 || read == 8 {
                     assert_eq!(
-                        candidate.code.contains(" v1 ="),
+                        common::unnumbered(&candidate.code).contains(" v ="),
                         intervening || bits == 32 && loaded == 8 || projected,
                         "{}",
                         candidate.code
@@ -457,11 +461,15 @@ fn printed_masked_float_expressions_keep_their_assignment_conversion() {
         vec![vec![REGION]],
     );
     assert!(
-        candidate.code.contains("uint32_t v1 ="),
+        common::unnumbered(&candidate.code).contains("uint32_t v ="),
         "{}",
         candidate.code
     );
-    assert!(candidate.code.contains("return v1;"), "{}", candidate.code);
+    assert!(
+        common::unnumbered(&candidate.code).contains("return v;"),
+        "{}",
+        candidate.code
+    );
     check_candidates(
         "masked-float-assignment",
         vec![candidate],
@@ -526,7 +534,7 @@ fn printed_record_indices_do_not_need_temporary_offsets() {
             .join(format!("structs.{architecture}.O0.debug.elf"));
         let mut binary = Binary::open(&path).unwrap();
         let address = binary.find("record_total").unwrap().addr;
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         assert!(!code.contains(" * 24;"), "{code}");
         assert!(!code.contains(" / 24]"), "{code}");
         assert!(code.contains("items[i]"), "{code}");
@@ -681,9 +689,13 @@ fn printed_widening_keeps_a_local_when_folding_adds_a_cast() {
             .map(|x| vec![x])
             .collect(),
     );
-    assert!(candidate.code.contains(" v1 ="), "{}", candidate.code);
     assert!(
-        candidate.code.contains("return v1 << 40;"),
+        common::unnumbered(&candidate.code).contains(" v ="),
+        "{}",
+        candidate.code
+    );
+    assert!(
+        common::unnumbered(&candidate.code).contains("return v << 40;"),
         "{}",
         candidate.code
     );
@@ -732,7 +744,7 @@ fn printed_masked_load_returns_do_not_need_integer_temporaries() {
                 vlk::passes::read_once::fold_values_read_once(&mut folded);
                 let code = vlk::render::render(&folded, &[], &Default::default(), &[]);
                 if mask <= byte_mask(bytes) {
-                    assert!(!code.contains(" v1"), "{code}");
+                    assert!(common::temporaries(&code) == 0, "{code}");
                 }
                 let mut candidate = printed_candidate(ir, vec![vec![REGION]]);
                 candidate.code = code;
@@ -830,7 +842,7 @@ fn parameter_copies_of_another_sign_fold_only_without_extra_conversions() {
             );
             if !wide && !overwritten {
                 assert!(
-                    candidate.code.contains("uint32_t v1 = input;"),
+                    common::unnumbered(&candidate.code).contains("uint32_t v = input;"),
                     "{}",
                     candidate.code
                 );
@@ -849,7 +861,7 @@ fn repeated_parameter_folding_keeps_masked_byte_reads_narrow() {
     let path = common::fixtures_dir().join("arm32/structs.thumb.O0.elf");
     let mut binary = Binary::open(&path).unwrap();
     let address = binary.find("word_low_byte").unwrap().addr;
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     assert!(
         code.contains("unsigned char word_low_byte(union word w)"),
         "{code}"

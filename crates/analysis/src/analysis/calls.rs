@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use vlk_loader::loader::Image;
 use vlk_loader::loader::dwarf::calls::{self as dwarf, Answer, CallUnit};
-use vlk_program::program::Program;
+use vlk_program::program::{Program, Summary};
 use vlk_types::types::calls::{
     CallDeclaration, CallMember, CallSource, FunctionSource, TypeSource,
 };
@@ -112,69 +112,64 @@ pub(crate) fn printable_signatures(
     found
 }
 
-/// The parameters that the functions `ir` calls directly declare as pointers to void.
-pub(crate) fn untyped_parameters(
-    image: &Image,
-    ir: &vlk_ir::ir::FunctionIr,
-) -> std::collections::BTreeSet<(u64, usize)> {
-    let mut found = std::collections::BTreeSet::new();
-    let mut seen = FxHashSet::default();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call {
-            target: Some(target),
-            through: None,
-            ..
-        }) = &stmt.kind
-            && seen.insert(*target)
-            && let Some(types) = vlk_loader::loader::dwarf::function_types(image, *target)
-            && !super::abi::has_aggregate(&types)
-        {
-            let params = types.params.iter().enumerate();
-            found.extend(params.filter_map(|(position, (_, ty))| {
-                let ty = ty.as_ref()?.to_string();
-                matches!(ty.as_str(), "void *" | "const void *").then_some((*target, position))
-            }));
-        }
-    }
-    found
+/// The parameters the function at `target` declares as pointers to void.
+pub(crate) fn untyped_parameters(image: &Image, target: u64) -> BTreeSet<usize> {
+    let Some(types) = vlk_loader::loader::dwarf::function_types(image, target)
+        .filter(|types| !super::abi::has_aggregate(types))
+    else {
+        return BTreeSet::new();
+    };
+    let untyped = |ty: &CType| matches!(ty.to_string().as_str(), "void *" | "const void *");
+    types
+        .params
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, ty))| ty.as_ref().is_some_and(untyped))
+        .map(|(position, _)| position)
+        .collect()
 }
 
-/// The parameters that the functions `ir` calls directly take as 64-bit integers.
+/// The parameters the function at `target` takes as 64-bit integers.
 pub(crate) fn wide_parameters(
     program: &Program,
-    ir: &vlk_ir::ir::FunctionIr,
-) -> std::collections::BTreeSet<(u64, usize)> {
-    if vlk_arch::arch::pointer_bytes(ir.isa) != 8 {
-        return Default::default();
+    target: u64,
+    summary: &Summary,
+) -> BTreeSet<usize> {
+    if vlk_arch::arch::pointer_bytes(program.image().isa) != 8 {
+        return BTreeSet::new();
     }
-    let targets: FxHashSet<u64> = ir
-        .blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .filter_map(|stmt| match &stmt.kind {
-            vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call {
-                target: Some(target),
-                through: None,
-                ..
-            }) => Some(*target),
-            _ => None,
-        })
-        .collect();
-    targets
-        .into_iter()
-        .flat_map(|target| {
-            let wide = super::summary::parameter_kinds(program, target).wide;
-            // A variadic function saves the registers of its further
-            // arguments whole, whatever they hold.
-            let named = match super::summary::summary(program, target).further_from {
-                0 => 32,
-                named => usize::from(named),
-            };
-            (0..named)
-                .filter(move |position| wide >> position & 1 != 0)
-                .map(move |position| (target, position))
-        })
+    let wide = super::summary::parameter_kinds(program, target).wide;
+    // A variadic function saves the registers of its further
+    // arguments whole, whatever they hold.
+    let named = match summary.further_from {
+        0 => 32,
+        named => usize::from(named),
+    };
+    (0..named)
+        .filter(|position| wide >> position & 1 != 0)
         .collect()
+}
+
+/// The types of the parameters that the function of the program at `target` names
+/// before the further arguments it takes, from the registers or words it takes them
+/// in. None for another function.
+pub(super) fn named_parameters(program: &Program, target: u64) -> Option<Vec<CType>> {
+    if !super::variadic::of_program(program, target) {
+        return None;
+    }
+    let kinds = super::summary::parameter_kinds(program, target);
+    let named = usize::from(super::summary::summary(program, target).further_from);
+    let has = |kind: u32, position: usize| position < 32 && kind >> position & 1 != 0;
+    let types = (0..named).map(|position| {
+        if has(kinds.pointers, position) {
+            CType::pointer_to(CType::Void)
+        } else if has(kinds.wide, position) {
+            CType::I64
+        } else {
+            CType::I32
+        }
+    });
+    Some(types.collect())
 }
 
 pub fn virtual_signature(program: &Program, address: u64) -> Option<DeclaredSignature> {

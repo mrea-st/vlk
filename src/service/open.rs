@@ -1,14 +1,15 @@
-use rustc_hash::FxHashMap;
 use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::SystemTime;
+use std::time::Instant;
 
-use super::{Binary, OpenOptions, Session, SignatureOptions, cache};
+use super::{Binary, Derived, OpenOptions, Session, SignatureOptions, cache};
+use crate::deadline::passed;
 use crate::error::{Error, Result};
-use crate::loader::{self, Architecture};
+use crate::loader;
 use crate::program::Program;
+use crate::project::{Annotation, Project};
 use crate::render;
 use crate::sigs::{self, Database, MatchScope};
 
@@ -22,101 +23,50 @@ fn canonicalize(path: &Path) -> Result<PathBuf> {
     }
 }
 
-fn modified(path: &Path) -> Result<SystemTime> {
-    std::fs::metadata(path)
-        .and_then(|metadata| metadata.modified())
-        .map_err(|source| Error::Io {
-            path: path.to_owned(),
-            source,
-        })
-}
-
 impl Session {
-    pub(crate) fn open_with_options(
-        &mut self,
-        path: &Path,
-        project: Option<&Path>,
-        arch: Option<Architecture>,
-        signatures: &SignatureOptions,
-    ) -> Result<&mut Binary> {
-        self.open_input_with_signatures(
-            path,
-            project,
-            &OpenOptions {
-                arch,
-                ..OpenOptions::default()
-            },
-            signatures,
-        )
-    }
-
     /// Loads the file, or returns cached analysis when the file is unchanged.
     pub fn open(&mut self, path: &Path) -> Result<&mut Binary> {
-        self.open_arch(path, None)
+        self.open_with(path, &OpenOptions::default())
     }
 
-    /// Opens and caches a particular architecture independently.
-    pub fn open_arch(&mut self, path: &Path, arch: Option<Architecture>) -> Result<&mut Binary> {
-        self.open_with_options(path, None, arch, &SignatureOptions::default())
+    /// Opens a file with `options`, whose analysis is kept apart from that with others.
+    pub fn open_with(&mut self, path: &Path, options: &OpenOptions) -> Result<&mut Binary> {
+        self.open_within(path, options, None)
     }
 
-    /// Opens a normal or raw image, caching each mapping independently.
-    pub fn open_input(
+    /// Opens a file as `open_with` does, or fails once `deadline` passed. The stages
+    /// finished are kept, and the next call goes on from there.
+    pub fn open_within(
         &mut self,
         path: &Path,
-        project: Option<&Path>,
         options: &OpenOptions,
-    ) -> Result<&mut Binary> {
-        self.open_input_with_signatures(path, project, options, &SignatureOptions::default())
-    }
-
-    pub(crate) fn open_input_with_signatures(
-        &mut self,
-        path: &Path,
-        project: Option<&Path>,
-        options: &OpenOptions,
-        signatures: &SignatureOptions,
+        deadline: Option<Instant>,
     ) -> Result<&mut Binary> {
         let path = canonicalize(path)?;
-        let modified = modified(&path)?;
-        match self
-            .binaries
-            .entry((path, options.clone(), signatures.clone()))
-        {
-            Entry::Occupied(entry)
-                if entry.get().source_digest.is_some()
-                    && entry.get().modified == modified
-                    && project.is_none_or(|project| entry.get().project_path == project)
-                    && entry.get().unchanged(signatures) =>
-            {
-                let binary = entry.into_mut();
-                binary.refresh_project()?;
-                Ok(binary)
-            }
+        let mut entry = match self.binaries.entry((path.clone(), options.clone())) {
             Entry::Occupied(mut entry) => {
-                let project = project.unwrap_or(&entry.get().project_path);
-                let binary = Binary::load_project(
-                    &entry.key().0,
-                    modified,
-                    Some(project),
-                    None,
-                    options,
-                    signatures,
-                )?;
-                entry.get_mut().cache = None;
-                entry.insert(binary);
-                Ok(entry.into_mut())
+                let binary = entry.get_mut();
+                if !binary.sources.unchanged() {
+                    passed(deadline)?;
+                    let loaded = Binary::load(&path, None, options)?;
+                    binary.cache = None;
+                    *binary = loaded;
+                }
+                entry
             }
             Entry::Vacant(entry) => {
-                let binary = Binary::load_project(
-                    &entry.key().0,
-                    modified,
-                    project,
-                    None,
-                    options,
-                    signatures,
-                )?;
-                Ok(entry.insert(binary))
+                passed(deadline)?;
+                entry.insert_entry(Binary::load(&path, None, options)?)
+            }
+        };
+        match entry.get_mut().refresh_project(deadline) {
+            Ok(()) => Ok(entry.into_mut()),
+            Err(Error::TimedOut) => Err(Error::OpeningTimedOut { path }),
+            Err(error) => {
+                if entry.get().opening.is_some() {
+                    entry.remove();
+                }
+                Err(error)
             }
         }
     }
@@ -124,87 +74,34 @@ impl Session {
 
 impl Binary {
     pub fn open(path: &Path) -> Result<Self> {
-        Self::open_with_project(path, None)
+        Self::open_with(path, &OpenOptions::default())
     }
 
-    /// Opens a binary with an optional annotation file location.
-    pub fn open_with_project(path: &Path, project: Option<&Path>) -> Result<Self> {
-        Self::open_with_options(path, project, None)
+    /// Opens a binary with a mapping, signature databases, annotations or a cache of its own.
+    pub fn open_with(path: &Path, options: &OpenOptions) -> Result<Self> {
+        let mut binary = Self::load(path, None, options)?;
+        binary.finish_opening(None)?;
+        Ok(binary)
     }
 
-    /// Opens a binary with optional annotations and architecture selection.
-    pub fn open_with_options(
+    /// Loads the file. [`Binary::finish_opening`] does the rest.
+    pub(super) fn load(
         path: &Path,
-        project: Option<&Path>,
-        arch: Option<Architecture>,
-    ) -> Result<Self> {
-        Self::open_input(
-            path,
-            project,
-            &OpenOptions {
-                arch,
-                ..OpenOptions::default()
-            },
-        )
-    }
-
-    /// Opens a normal or raw image with explicit mapping options.
-    pub fn open_input(path: &Path, project: Option<&Path>, options: &OpenOptions) -> Result<Self> {
-        let modified = modified(path)?;
-        Self::load_project(
-            path,
-            modified,
-            project,
-            None,
-            options,
-            &SignatureOptions::default(),
-        )
-    }
-
-    /// Opens a binary with selected signature databases.
-    pub fn open_with_signatures(
-        path: &Path,
-        project: Option<&Path>,
-        arch: Option<Architecture>,
-        signatures: &SignatureOptions,
-    ) -> Result<Self> {
-        Self::open_input_with_signatures(
-            path,
-            project,
-            &OpenOptions {
-                arch,
-                ..OpenOptions::default()
-            },
-            signatures,
-        )
-    }
-
-    /// Opens an image with mapping and signature options.
-    pub fn open_input_with_signatures(
-        path: &Path,
-        project: Option<&Path>,
-        options: &OpenOptions,
-        signatures: &SignatureOptions,
-    ) -> Result<Self> {
-        let modified = modified(path)?;
-        Self::load_project(path, modified, project, None, options, signatures)
-    }
-
-    fn load_project(
-        path: &Path,
-        modified: SystemTime,
-        project_path: Option<&Path>,
         mut project_digest: Option<String>,
         options: &OpenOptions,
-        signatures: &SignatureOptions,
     ) -> Result<Self> {
         let path = canonicalize(path)?;
-        let project_path = project_path
-            .map(Path::to_owned)
+        let project_path = options
+            .project
+            .clone()
             .unwrap_or_else(|| crate::project::member_path(&path, options.member.as_deref()));
         let project = crate::project::load_at(&path, &project_path, &mut project_digest)?;
         let options = options_with_project(options, project.as_ref())?;
-        let read_at = SystemTime::now();
+        let mut sources = cache::Sources::default();
+        sources.add(&path);
+        for file in &options.signatures.files {
+            sources.add(file);
+        }
         let files = InputFiles {
             path: &path,
             project_path: &project_path,
@@ -212,105 +109,100 @@ impl Binary {
         };
         let Loaded {
             mut program,
-            source_digest,
-            analysis_key,
-            mut cache,
+            cache,
             reused,
-        } = load_program(&files, &options, signatures)?;
+        } = load_program(&files, &options)?;
+        if let Some(debug) = &program.image().debug_path {
+            sources.add(debug);
+        }
         let unpacking = unpack(&mut program, &options)?;
-        if !reused {
-            crate::analysis::absorb_jump_table_cases(&mut program);
-        }
-        if !reused && let Some(project) = &project {
-            project.classify(program.image_mut())?;
-        }
-        let needs_defaults = signatures.defaults
-            && (!signatures.files.is_empty()
-                || if reused {
-                    cache.as_ref().is_some_and(|cache| cache.needs_defaults)
+        Ok(Self {
+            opening: Some(Opening {
+                stage: if reused {
+                    Stage::Signatures
                 } else {
-                    sigs::has_unnamed_candidates(program.image())
-                });
-        if let Some(cache) = &mut cache {
-            cache.needs_defaults = needs_defaults;
-        }
-        let database = selected_database(signatures, needs_defaults, program.image().isa)?;
-        let mut binary = Self {
+                    Stage::Main
+                },
+                reused,
+                cache,
+            }),
+            reopened: None,
             cache: None,
-            source_digest,
-            stamp: std::sync::Mutex::new(cache::Stamp::take(
-                read_at,
-                &path,
-                program.image().debug_path.as_deref(),
-                signatures,
-            )),
-            navigation: None,
-            similarity: None,
+            sources,
             path: path.to_owned(),
-            modified,
             project,
             project_path,
             project_digest,
             string_decoding: true,
             instruction_addresses: false,
-            decoded_strings: FxHashMap::default(),
-            symbols: render::callee_names(&program),
-            data_ranges: render::data_ranges(program.image()),
+            symbols: render::Symbols::default(),
+            data_ranges: Vec::new(),
             program,
             unpacking,
             options,
-            signature_options: signatures.clone(),
             signature_database: Cow::Owned(Database::new(Vec::new())),
             symbolic_identifications: OnceLock::new(),
-            analyses: FxHashMap::default(),
-            shared_analyses: FxHashMap::default(),
-            sharing: None,
-            summaries: std::sync::Mutex::default(),
-            analysis_key,
+            derived: Derived::default(),
+        })
+    }
+
+    /// Does what is left to do after loading. A stage the deadline interrupts is left
+    /// out, and the next call goes on with it.
+    fn finish_opening(&mut self, deadline: Option<Instant>) -> Result<()> {
+        let Some(opening) = &mut self.opening else {
+            return Ok(());
         };
-        if !reused && (!signatures.files.is_empty() || needs_defaults) {
-            binary.apply_signatures(
-                &database,
-                None,
-                if signatures.files.is_empty() {
-                    MatchScope::Unnamed
+        passed(deadline)?;
+        if opening.stage == Stage::Main {
+            crate::analysis::name_main(&mut self.program);
+            opening.stage = Stage::Cases;
+        }
+        if opening.stage == Stage::Cases {
+            crate::analysis::absorb_jump_table_cases(&mut self.program, deadline)?;
+            if let Some(project) = &self.project {
+                project.classify(self.program.image_mut())?;
+            }
+            opening.stage = Stage::Signatures;
+        }
+        passed(deadline)?;
+        let reused = opening.reused;
+        let signatures = &self.options.signatures;
+        let needs_defaults = signatures.defaults
+            && (!signatures.files.is_empty()
+                || if reused {
+                    opening
+                        .cache
+                        .as_ref()
+                        .is_some_and(|cache| cache.needs_defaults)
                 } else {
-                    MatchScope::All
-                },
-            )?;
+                    sigs::has_unnamed_candidates(self.program.image())
+                });
+        let scope = if signatures.files.is_empty() {
+            MatchScope::Unnamed
+        } else {
+            MatchScope::All
+        };
+        let matched = !reused && (!signatures.files.is_empty() || needs_defaults);
+        let database = selected_database(signatures, needs_defaults, self.program.image().isa)?;
+        if matched {
+            self.apply_signatures(&database, deadline, scope)?;
         }
-        binary.signature_database = database;
-        if let Some(cache) = &mut cache
-            && !reused
-        {
-            cache.write(&binary.program, binary.navigation.as_ref(), None);
+        self.signature_database = database;
+        self.symbols = render::callee_names(&self.program);
+        self.data_ranges = render::data_ranges(self.program.image());
+        self.cache = self.opening.take().and_then(|opening| opening.cache);
+        if let Some(cache) = &mut self.cache {
+            cache.needs_defaults = needs_defaults;
+            if !reused {
+                cache.write(&self.program, self.derived.navigation.as_ref(), None);
+            }
         }
-        binary.cache = cache;
-        Ok(binary)
+        Ok(())
     }
 
-    /// Whether the input and the files analysed with it are what the
-    /// analysis was made from. Their sizes and times say so without reading
-    /// them; where those cannot be trusted the contents are digested again.
-    fn unchanged(&self, signatures: &SignatureOptions) -> bool {
-        let mut stamp = self.stamp.lock().expect("stamp lock");
-        if stamp.holds() {
-            return true;
-        }
-        let read_at = SystemTime::now();
-        if self.source_digest != cache::source_digest(&self.path, signatures) {
-            return false;
-        }
-        *stamp = cache::Stamp::take(
-            read_at,
-            &self.path,
-            self.program.image().debug_path.as_deref(),
-            signatures,
-        );
-        true
-    }
-
-    pub(crate) fn refresh_project(&mut self) -> Result<()> {
+    /// Finishes opening, and follows a change of the project file.
+    pub(crate) fn refresh_project(&mut self, deadline: Option<Instant>) -> Result<()> {
+        self.finish_opening(deadline)?;
         if self.project.is_none()
             && matches!(std::fs::symlink_metadata(&self.project_path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
         {
@@ -318,30 +210,66 @@ impl Binary {
         }
         let current =
             crate::project::load_at(&self.path, &self.project_path, &mut self.project_digest)?;
-        if current != self.project {
-            let mut binary = Self::load_project(
-                &self.path,
-                self.modified,
-                Some(&self.project_path),
-                self.project_digest.clone(),
-                &self.options,
-                &self.signature_options,
-            )?;
-            binary.string_decoding = self.string_decoding;
-            self.cache = None;
-            *self = binary;
+        if current == self.project {
+            return Ok(());
         }
+        let classifications = |project: &Option<Project>| -> Vec<Annotation> {
+            let found = project.as_ref().map(Project::classifications);
+            found.unwrap_or_default().into_iter().cloned().collect()
+        };
+        if classifications(&current) == classifications(&self.project)
+            && options_with_project(&self.options, current.as_ref())? == self.options
+        {
+            self.project = current;
+            self.derived.prepared = OnceLock::new();
+            self.derived.declared_signatures = None;
+            self.derived.similarity = None;
+            return Ok(());
+        }
+        let mut binary = match self.reopened.take() {
+            Some(binary) if binary.project == current => binary,
+            _ => {
+                passed(deadline)?;
+                Box::new(Self::load(
+                    &self.path,
+                    self.project_digest.clone(),
+                    &self.options,
+                )?)
+            }
+        };
+        if let Err(error) = binary.finish_opening(deadline) {
+            self.reopened = Some(binary);
+            return Err(error);
+        }
+        binary.string_decoding = self.string_decoding;
+        self.cache = None;
+        *self = *binary;
         Ok(())
     }
+}
+
+/// What opening a loaded file still has to do.
+pub(super) struct Opening {
+    stage: Stage,
+    /// Whether the cache gave the functions, with all their names.
+    reused: bool,
+    cache: Option<cache::Cache>,
+}
+
+#[derive(PartialEq, Eq)]
+enum Stage {
+    /// Finding `main`.
+    Main,
+    /// Dropping the functions that are cases of a jump table.
+    Cases,
+    /// Naming functions by signature.
+    Signatures,
 }
 
 /// The options to load with: those asked for, with the raw mapping the
 /// project file records. A different mapping asked for is an error, and so
 /// is unpacking a raw image.
-fn options_with_project(
-    options: &OpenOptions,
-    project: Option<&crate::project::Project>,
-) -> Result<OpenOptions> {
+fn options_with_project(options: &OpenOptions, project: Option<&Project>) -> Result<OpenOptions> {
     let mut options = options.clone();
     if let Some(raw) = project.and_then(|project| project.raw.as_ref()) {
         if options
@@ -366,13 +294,11 @@ fn options_with_project(
 struct InputFiles<'a> {
     path: &'a Path,
     project_path: &'a Path,
-    project: Option<&'a crate::project::Project>,
+    project: Option<&'a Project>,
 }
 
 struct Loaded {
     program: Program,
-    source_digest: Option<String>,
-    analysis_key: Option<String>,
     cache: Option<cache::Cache>,
     reused: bool,
 }
@@ -380,15 +306,9 @@ struct Loaded {
 /// Loads the image, restoring what an earlier load saved in the cache when
 /// the input is unchanged. The cache is not consulted when unpacking by
 /// emulation is asked for.
-fn load_program(
-    files: &InputFiles,
-    options: &OpenOptions,
-    signatures: &SignatureOptions,
-) -> Result<Loaded> {
-    let mut source_digest = None;
-    let mut analysis_key = None;
+fn load_program(files: &InputFiles, options: &OpenOptions) -> Result<Loaded> {
     let mut cache = None;
-    let mut facts = None;
+    let mut reused = false;
     let image = loader::load(
         files.path,
         options.arch,
@@ -399,35 +319,28 @@ fn load_program(
             if options.unpack.is_some() {
                 return false;
             }
-            source_digest = cache::image_source_digest(image, signatures);
-            analysis_key = source_digest
-                .as_deref()
-                .and_then(|digest| cache::analysis_key(digest, options, signatures, files.project));
+            let source_digest = cache::image_source_digest(image, &options.signatures);
             cache = cache::Cache::new(
                 files.path,
                 files.project_path,
                 image.debug_path.as_deref(),
                 source_digest.as_deref(),
                 options,
-                signatures,
                 files.project,
             );
-            facts = cache
+            reused = cache
                 .as_mut()
-                .and_then(cache::Cache::read)
-                .map(|(saved, facts)| {
-                    saved.restore_image(image);
-                    facts
-                });
-            facts.is_some()
+                .is_some_and(|cache| cache.restore_image(image));
+            reused
         },
     )?;
-    let reused = facts.is_some();
+    let facts = match &mut cache {
+        Some(cache) if reused => cache.read_facts(),
+        _ => None,
+    };
     let program = Program::with_facts(image, facts.unwrap_or_default());
     Ok(Loaded {
         program,
-        source_digest,
-        analysis_key,
         cache,
         reused,
     })

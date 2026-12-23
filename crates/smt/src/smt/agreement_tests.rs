@@ -249,7 +249,7 @@ fn expression(random: &mut Random, depth: u32) -> Expr {
         },
         _ => {
             let op = operation(random);
-            let args = (0..op.arity())
+            let args = (0..op.arity().expect("a fixed count"))
                 .map(|_| expression(random, depth - 1))
                 .collect();
             Expr::Apply { op, args }
@@ -560,7 +560,7 @@ fn constant_operations_agree_with_the_interpreter() {
                 f64::MAX,
             ] {
                 let mut args = vec![encode(number), encode(2.0), encode(-1.0)];
-                args.truncate(op.arity());
+                args.truncate(op.arity().expect("a fixed count"));
                 applications.push((op, args));
             }
         }
@@ -623,7 +623,7 @@ fn constant_operations_agree_with_the_interpreter() {
         for a in [0, 1, u64::MAX, 0x8080_7fff_00ff_0180, 0x1234_5678_9abc_def0] {
             for b in [0, 1, 8, 31, 64, u64::MAX, 0x7fff_8000_ffff_0001] {
                 let mut args = vec![a, b];
-                args.truncate(op.arity());
+                args.truncate(op.arity().expect("a fixed count"));
                 applications.push((op, args));
             }
         }
@@ -704,7 +704,7 @@ fn constant_operations_agree_with_the_interpreter() {
                 | Operation::ReciprocalEstimate { .. }
         );
         for trial in 0..if float { 40 + FLOAT_EDGES.len() } else { 40 } {
-            let args = (0..op.arity())
+            let args = (0..op.arity().expect("a fixed count"))
                 .map(|_| {
                     FLOAT_EDGES
                         .get(trial.wrapping_sub(40))

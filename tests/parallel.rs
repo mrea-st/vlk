@@ -3,7 +3,7 @@ use crate::common;
 use std::process::{Command, Output};
 use vlk::service::Binary;
 
-fn cli(fixture: &str, threads: usize, operation: &str, selectors: &[&str]) -> Output {
+fn cli(fixture: &str, threads: impl ToString, operation: &str, selectors: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_vlk"))
         .env("VLK_THREADS", threads.to_string())
         .arg(operation)
@@ -11,6 +11,18 @@ fn cli(fixture: &str, threads: usize, operation: &str, selectors: &[&str]) -> Ou
         .args(selectors)
         .output()
         .expect("the CLI can run on a fixture")
+}
+
+#[test]
+fn a_thread_limit_that_is_no_positive_number_is_an_error() {
+    for limit in ["0", "-1", "many", ""] {
+        let output = cli("arm64.o", limit, "--functions", &[]);
+        assert!(!output.status.success(), "{limit:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("VLK_THREADS"),
+            "{output:?}"
+        );
+    }
 }
 
 #[test]
@@ -39,7 +51,7 @@ fn whole_binary_c_and_navigation_are_identical_across_thread_limits() {
         let addresses: Vec<_> = binary.image().functions.keys().copied().collect();
         let mut expected = String::new();
         for code in binary
-            .decompile_program(&addresses, None, None)
+            .decompile_program(&addresses, None)
             .unwrap()
             .into_iter()
             .flatten()
@@ -129,9 +141,9 @@ fn a_program_prints_each_function_alike_whatever_the_order_it_is_asked_in() {
         let addresses: Vec<_> = forward.image().functions.keys().copied().collect();
         let mut reversed = addresses.clone();
         reversed.reverse();
-        let first = forward.decompile_program(&addresses, None, None).unwrap();
+        let first = forward.decompile_program(&addresses, None).unwrap();
         let mut backward = Binary::open(&path).unwrap();
-        let mut second = backward.decompile_program(&reversed, None, None).unwrap();
+        let mut second = backward.decompile_program(&reversed, None).unwrap();
         second.reverse();
         for ((address, one), other) in addresses.iter().zip(first).zip(second) {
             assert_eq!(
@@ -146,7 +158,7 @@ fn a_program_prints_each_function_alike_whatever_the_order_it_is_asked_in() {
 #[test]
 fn batch_keeps_duplicates_failures_order_and_cached_output() {
     let mut binary = Binary::open(&common::fixtures_dir().join("calls_a64.elf")).unwrap();
-    assert!(binary.decompile_many(&[], None, None).unwrap().is_empty());
+    assert!(binary.decompile_many(&[], None).unwrap().is_empty());
     let addresses: Vec<_> = binary.image().functions.keys().copied().take(3).collect();
     assert_eq!(addresses.len(), 3);
     let selected = [addresses[2], u64::MAX, addresses[0], addresses[2]];
@@ -154,18 +166,18 @@ fn batch_keeps_duplicates_failures_order_and_cached_output() {
     for &address in &selected {
         expected.push(
             binary
-                .decompile(address, None, None)
+                .decompile(address, None)
                 .map_err(|error| error.to_string()),
         );
     }
-    let results = binary.decompile_many(&selected, None, None).unwrap();
+    let results = binary.decompile_many(&selected, None).unwrap();
     let actual: Vec<_> = results
         .into_iter()
         .map(|result| result.map_err(|error| error.to_string()))
         .collect();
     assert_eq!(actual, expected);
     let mut fresh = Binary::open(&common::fixtures_dir().join("calls_a64.elf")).unwrap();
-    let results = fresh.decompile_many(&selected, None, None).unwrap();
+    let results = fresh.decompile_many(&selected, None).unwrap();
     let actual: Vec<_> = results
         .into_iter()
         .map(|result| result.map_err(|error| error.to_string()))
@@ -173,8 +185,8 @@ fn batch_keeps_duplicates_failures_order_and_cached_output() {
     assert_eq!(actual, expected);
     for &address in &addresses {
         assert_eq!(
-            fresh.decompile(address, None, None).unwrap(),
-            binary.decompile(address, None, None).unwrap()
+            fresh.decompile(address, None).unwrap(),
+            binary.decompile(address, None).unwrap()
         );
     }
 }
@@ -217,7 +229,7 @@ for (const result of b.decompile(b.functions().slice(0, 5))) {{
     let addresses: Vec<_> = binary.image().functions.keys().copied().take(5).collect();
     let code: Vec<String> = addresses
         .iter()
-        .map(|&address| binary.decompile(address, None, None).unwrap())
+        .map(|&address| binary.decompile(address, None).unwrap())
         .collect();
     assert_eq!(outcome.output, vlk::render::combine(&code.join("\n")));
 }
@@ -232,9 +244,9 @@ fn single_function_batch_reuses_only_the_single_request_summaries() {
         let path = common::fixtures_dir().join(fixture);
         let mut single = Binary::open(&path).unwrap();
         let addr = single.find(name).unwrap().addr;
-        let expected = single.decompile(addr, None, None).unwrap();
+        let expected = single.decompile(addr, None).unwrap();
         let mut batch = Binary::open(&path).unwrap();
-        let mut results = batch.decompile_many(&[addr], None, None).unwrap();
+        let mut results = batch.decompile_many(&[addr], None).unwrap();
         assert_eq!(results.len(), 1, "{fixture}");
         assert_eq!(results.remove(0).unwrap(), expected, "{fixture}");
         // The batch reuses the structures the single request shared, so it
@@ -253,30 +265,24 @@ fn timed_out_batch_can_be_retried_and_signatures_match_single_requests() {
     let addresses: Vec<_> = binary.image().functions.keys().copied().collect();
     let deadline = std::time::Instant::now() - std::time::Duration::from_secs(1);
     assert!(matches!(
-        binary.decompile_many(&addresses, None, Some(deadline)),
+        binary.decompile_many(&addresses, Some(deadline)),
         Err(vlk::error::Error::TimedOut)
     ));
 
-    let signatures = binary.build_signatures(None).unwrap().database;
-    let batch = binary
-        .decompile_many(&addresses, Some(&signatures), None)
-        .unwrap();
+    let signatures = binary.build_signatures(None).unwrap();
+    binary.identify(&signatures, None).unwrap();
+    let batch = binary.decompile_many(&addresses, None).unwrap();
     let mut single = Binary::open(&path).unwrap();
+    single.identify(&signatures, None).unwrap();
     for (address, result) in std::iter::zip(addresses, batch) {
-        assert_eq!(
-            result.unwrap(),
-            single.decompile(address, Some(&signatures), None).unwrap()
-        );
+        assert_eq!(result.unwrap(), single.decompile(address, None).unwrap());
     }
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn repeated_requests_with_signatures_and_annotations_render_the_same() {
-    let directory = common::root()
-        .join("target")
-        .join(format!("batch-annotations-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
+    let directory = common::scratch("batch-annotations");
     let source = directory.join("input.c");
     let original = directory.join("original.so");
     let stripped = directory.join("stripped.so");
@@ -317,7 +323,7 @@ void *top(unsigned long n) { return invoke(n); }
     let mut named = Binary::open(&original).unwrap();
     let invoke = named.find("invoke").unwrap().addr;
     let top = named.find("top").unwrap().addr;
-    let mut database = named.build_signatures(None).unwrap().database;
+    let mut database = named.build_signatures(None).unwrap();
     assert!(database.entries.iter().any(|entry| entry.name == "malloc"));
     // A recognized name changes the types inferred for the annotated caller.
     for entry in &mut database.entries {
@@ -336,27 +342,26 @@ void *top(unsigned long n) { return invoke(n); }
     .unwrap();
     let unrecognized = Binary::open(&stripped)
         .unwrap()
-        .decompile(top, None, None)
+        .decompile(top, None)
         .map_err(|error| error.to_string());
     let mut sequential = Binary::open(&stripped).unwrap();
+    sequential.identify(&database, None).unwrap();
     let first = sequential
-        .decompile(top, Some(&database), None)
+        .decompile(top, None)
         .map_err(|error| error.to_string());
     let second = sequential
-        .decompile(top, Some(&database), None)
+        .decompile(top, None)
         .map_err(|error| error.to_string());
     assert_ne!(first, unrecognized);
     assert_eq!(first, second);
     let mut batch = Binary::open(&stripped).unwrap();
-    let results = batch
-        .decompile_many(&[top, top], Some(&database), None)
-        .unwrap();
+    batch.identify(&database, None).unwrap();
+    let results = batch.decompile_many(&[top, top], None).unwrap();
     let actual: Vec<_> = results
         .into_iter()
         .map(|result| result.map_err(|error| error.to_string()))
         .collect();
     assert_eq!(actual, [first.clone(), first]);
-    std::fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]
@@ -364,7 +369,7 @@ fn a_printed_program_tests_a_narrow_result_of_its_own_function_in_place() {
     let mut binary = Binary::open(&common::fixtures_dir().join("rust_probe")).unwrap();
     let addresses: Vec<_> = binary.image().functions.keys().copied().collect();
     let code: String = binary
-        .decompile_program(&addresses, None, None)
+        .decompile_program(&addresses, None)
         .unwrap()
         .into_iter()
         .flatten()

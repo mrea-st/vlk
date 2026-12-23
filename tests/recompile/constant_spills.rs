@@ -82,11 +82,11 @@ ret
         &source,
     );
     let address = binary.find("pure_callee").unwrap().addr;
-    let mut code = binary.decompile(address, None, None).unwrap();
+    let mut code = binary.decompile(address, None).unwrap();
     let mut assertions = String::new();
     for (name, expected) in names {
         let address = binary.find(&name).unwrap().addr;
-        code.push_str(&binary.decompile(address, None, None).unwrap());
+        code.push_str(&binary.decompile(address, None).unwrap());
         writeln!(assertions, "if ({name}() != {expected}) __builtin_trap();").unwrap();
     }
     syntax::run_printed(&vlk::render::combine(&code), "", &assertions);

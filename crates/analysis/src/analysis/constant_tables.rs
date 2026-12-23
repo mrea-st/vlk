@@ -98,9 +98,7 @@ pub(super) fn constant_tables(ir: &FunctionIr, image: &Image) -> Vec<ConstantTab
     let Some(ssa) = crate::ssa::build(ir) else {
         return Vec::new();
     };
-    let Some(ranges) = Ranges::solve(&ssa) else {
-        return Vec::new();
-    };
+    let ranges = Ranges::solve(&ssa);
     let mut found = Found {
         image,
         elements: BTreeMap::new(),

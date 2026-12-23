@@ -15,7 +15,7 @@ pub use vlk_types::types::variadic::{Descriptor, ListLayout as Layout};
 /// half where the area keeps 16 bytes of each; and, when `guarded`, the
 /// register whose low byte, when zero, leaves the floating-point saves out.
 /// One that starts the list `again`, after a `va_end`, saves no register: the
-/// areas still hold them.
+/// areas still hold them. The AAPCS64 list counts only the `floats` saved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Start {
     pub layout: Layout,
@@ -80,7 +80,11 @@ impl Start {
         let descriptor = layout.descriptor();
         let (list, overflow) = (&inputs[0], &inputs[1]);
         let areas = &inputs[2..2 + layout.areas()];
-        let floats = usize::from(self.floats) * layout.float_halves();
+        let floats = if self.again {
+            0
+        } else {
+            usize::from(self.floats) * layout.float_halves()
+        };
         let guard = self.guarded.then(|| &inputs[inputs.len() - 1]);
         let saved = &inputs[2 + areas.len()..inputs.len() - usize::from(self.guarded) - floats];
         let float_values = &inputs[2 + areas.len() + saved.len()..][..floats];
@@ -121,7 +125,10 @@ impl Start {
         let named_floats = i64::from(self.named_floats);
         let counts = match layout {
             Layout::SysV => [8 * named, 48 + 16 * named_floats],
-            Layout::Aapcs64 => [-8 * (8 - named), -16 * (8 - named_floats)],
+            Layout::Aapcs64 => [
+                -8 * (8 - named),
+                -16 * (i64::from(self.floats) - named_floats),
+            ],
             Layout::PowerPc => [named, named_floats],
             Layout::Pointer { .. } => [0, 0],
         };

@@ -687,6 +687,12 @@ fn a_call_with_further_arguments_passes_what_its_caller_sets_or_was_entered_with
     // None of the further ones is set, and each may be the caller's own.
     assert_eq!(count(vec![vec![further()]]), Some(6));
     assert_eq!(count(vec![vec![set(0)], vec![further()]]), Some(6));
+    // Where it sets the last named one, the others are what its caller left there.
+    assert_eq!(count(vec![vec![set(1), further()]]), Some(2));
+    assert_eq!(count(vec![vec![set(1)], vec![further()]]), Some(2));
+    // One its own code reads is its parameter.
+    let reads = assign(3, Expr::reg(Convention::SysV.arguments()[2], 64));
+    assert_eq!(count(vec![vec![reads, set(1), further()]]), Some(3));
     // Another call leaves nothing in them.
     assert_eq!(count(vec![vec![other(), set(0), further()]]), Some(2));
     assert_eq!(count(vec![vec![other()], vec![further()]]), Some(2));
@@ -754,6 +760,53 @@ fn a_system_v_call_passes_the_vector_registers_it_counts() {
         ..summary
     };
     assert_eq!(passed(Some(Expr::Const(2)), skips), 0);
+}
+
+#[test]
+fn a_powerpc_call_tells_whether_it_passes_floats() {
+    let program = program(Isa::PowerPc);
+    let summary = Summary {
+        further_from: 1,
+        ..Default::default()
+    };
+    let floats = Convention::PowerPc.float_arguments();
+    let passed = |set: &[u16], any: u64| {
+        let write = |register: &u16| assign(*register, Expr::Const(1));
+        let mut stmts: Vec<Stmt> = set.iter().map(write).collect();
+        let told = vlk_arch::arch::powerpc::condition(6);
+        stmts.push(assign(told, Expr::Const(any)));
+        stmts.push(super::call(
+            CallKind::Invoke,
+            &program,
+            &|_| summary,
+            Some(CALLEE),
+            START,
+        ));
+        let mut blocks = vec![vlk_ir::ir::Block {
+            start: START,
+            stmts,
+        }];
+        super::count_formats(
+            &program,
+            &|_| summary,
+            Convention::PowerPc,
+            &Rules::default(),
+            &Default::default(),
+            &mut blocks,
+        );
+        let args = blocks[0]
+            .stmts
+            .last()
+            .and_then(|stmt| stmt.call()?.args.clone());
+        args.expect("a counted call")
+            .iter()
+            .filter(|arg| matches!(arg, Expr::Reg { index, .. } if floats.contains(index)))
+            .count()
+    };
+    assert_eq!(passed(&[], 0), 0);
+    assert_eq!(passed(&floats[1..2], 1), 2);
+    // The one its caller left there.
+    assert_eq!(passed(&[], 1), 1);
 }
 
 #[test]

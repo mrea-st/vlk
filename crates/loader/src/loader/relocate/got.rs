@@ -168,7 +168,9 @@ pub(in crate::loader) fn build(
         let Ok(symbol) = file.symbol_by_index(index) else {
             continue;
         };
-        let entry = address + got.bytes.len() as u64;
+        let Some(entry) = address.checked_add(got.bytes.len() as u64) else {
+            break;
+        };
         let place = if !symbol.is_undefined() {
             symbol_address(file, &symbol, bases)
         } else if let Some(place) = externals.places.get(&index) {
@@ -223,9 +225,8 @@ pub(in crate::loader) struct Place {
     pub pc: u64,
 }
 
-/// Applies a relocation that reaches through the table. Returns whether the
-/// relocation is of such a kind; one whose symbol has no entry leaves its place
-/// as it is.
+/// Applies a relocation that reaches through the table. Returns whether it did:
+/// one of another kind, or whose symbol has no entry, leaves its place as it is.
 pub(in crate::loader) fn patch(
     file: &ObjFile,
     bases: &FxHashMap<SectionIndex, u64>,
@@ -276,7 +277,7 @@ pub(in crate::loader) fn patch(
                     elf::R_AARCH64_ADR_PREL_PG_HI21,
                 );
             }
-            return true;
+            return entry.is_some();
         }
         Use::AArch64Offset => {
             if let Some(entry) = entry {
@@ -288,7 +289,7 @@ pub(in crate::loader) fn patch(
                     elf::R_AARCH64_LDST64_ABS_LO12_NC,
                 );
             }
-            return true;
+            return entry.is_some();
         }
         // The low part names the instruction this is at, whose entry
         // `high_parts` gives it.
@@ -303,7 +304,7 @@ pub(in crate::loader) fn patch(
                     instruction & 0xfff | (relative.wrapping_add(0x800) as u32 & 0xffff_f000),
                 );
             }
-            return true;
+            return entry.is_some();
         }
     };
     if let Some(field) = field {
@@ -314,5 +315,5 @@ pub(in crate::loader) fn patch(
             if big { field.swap_bytes() } else { field },
         );
     }
-    true
+    field.is_some()
 }

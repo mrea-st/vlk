@@ -3,9 +3,10 @@
 //! number, at each statement.
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_base::target::Isa;
 use vlk_types::types::{Convention, EntryAlignment};
 
-use super::cfg::{Cfg, Forward, Place, forward, visit};
+use super::cfg::{Cfg, Forward, Place, forward, leaving, visit};
 use super::memory::{NARROW_FRAME, call_reach};
 use super::semantics;
 use super::visit::{for_each_read, for_each_write};
@@ -152,13 +153,17 @@ pub struct Rules {
 }
 
 impl Rules {
-    pub fn of(ir: &FunctionIr) -> Self {
+    pub fn new(isa: Isa, convention: Convention, alignment: Option<EntryAlignment>) -> Self {
         Self {
-            sp: vlk_arch::arch::stack_pointer(ir.isa),
-            convention: ir.convention,
-            alignment: ir.entry_alignment,
-            narrow: vlk_arch::arch::pointer_bytes(ir.isa) == 4,
+            sp: vlk_arch::arch::stack_pointer(isa),
+            convention,
+            alignment,
+            narrow: vlk_arch::arch::pointer_bytes(isa) == 4,
         }
+    }
+
+    pub fn of(ir: &FunctionIr) -> Self {
+        Self::new(ir.isa, ir.convention, ir.entry_alignment)
     }
 
     fn pointer_bytes(self) -> u8 {
@@ -231,7 +236,7 @@ pub struct State {
 
 impl State {
     /// What is known on entry of a function that reads `registers`.
-    fn on_entry(rules: Rules, registers: impl IntoIterator<Item = u16>) -> Self {
+    pub fn on_entry(rules: Rules, registers: impl IntoIterator<Item = u16>) -> Self {
         let mut registers: FxHashMap<u16, Value> = registers
             .into_iter()
             .map(|register| {
@@ -401,6 +406,14 @@ impl State {
             } => self.store(self.value(addr), *width, self.value(value)),
             StmtKind::Call(_) | StmtKind::Machine { .. } | StmtKind::Unsupported { .. } => {
                 self.leave(stmt);
+                let kept: Vec<(u16, Value)> = stmt
+                    .preserved_output_sources()
+                    .into_iter()
+                    .filter_map(|(output, source)| {
+                        let dest = stmt.call_outputs()[output].dest;
+                        (dest.width == 64).then(|| (dest.index, self.register(source)))
+                    })
+                    .collect();
                 let mut moved = false;
                 for_each_write(stmt, |register| {
                     moved |= register == self.rules.sp;
@@ -408,6 +421,9 @@ impl State {
                 });
                 if moved {
                     self.move_stack_pointer(at, Value::Outside, &Expr::Const(0));
+                }
+                for (register, value) in kept {
+                    self.set(register, value);
                 }
             }
             _ => {}
@@ -544,16 +560,17 @@ impl State {
     /// Goes from before `call` to the entry of a landing pad it unwinds into:
     /// the stack pointer is where it was, less the arguments pushed for the
     /// call, and the registers the convention keeps are restored.
-    fn unwind(&mut self, call: &Stmt) {
-        self.leave(call);
+    fn unwind(&mut self, at: Place, stmt: &Stmt) {
         let StmtKind::Call(Call {
             pushed_args,
             convention,
             ..
-        }) = &call.kind
+        }) = &stmt.kind
         else {
+            self.step(at, stmt);
             return;
         };
+        self.leave(stmt);
         for register in convention.clobbered() {
             if *register != self.rules.sp {
                 self.set(*register, Value::unknown(self.escaped));
@@ -618,8 +635,8 @@ impl Forward for Follow {
         known.join(other)
     }
 
-    fn unwind(&mut self, state: &mut State, _: Place, call: &Stmt) {
-        state.unwind(call);
+    fn unwind(&mut self, state: &mut State, at: Place, stmt: &Stmt) {
+        state.unwind(at, stmt);
     }
 }
 
@@ -656,6 +673,29 @@ impl Frame {
     /// known before it.
     pub fn visit(&self, blocks: &[Block], see: impl FnMut(&State, Place, &Stmt)) {
         visit(&mut Follow, blocks, &self.entries, see);
+    }
+
+    /// Lets `edit` change the operands of each statement a path from the entry
+    /// leads to, with what is known before it.
+    pub fn edit(&self, blocks: &mut [Block], mut edit: impl FnMut(&State, &mut Stmt)) {
+        for (block, (code, entry)) in blocks.iter_mut().zip(&self.entries).enumerate() {
+            let Some(mut state) = entry.clone() else {
+                continue;
+            };
+            for (position, stmt) in code.stmts.iter_mut().enumerate() {
+                edit(&state, stmt);
+                state.step(Place { block, position }, stmt);
+            }
+        }
+    }
+
+    /// How far the stack pointer is from its value on entry at the end of each
+    /// block, where known.
+    pub fn heights(&self, blocks: &[Block]) -> Vec<Option<i64>> {
+        leaving(&mut Follow, blocks, self.entries.clone())
+            .into_iter()
+            .map(|state| state?.displacement())
+            .collect()
     }
 }
 

@@ -9,6 +9,7 @@ pub use strings::recover_strings;
 mod values;
 mod windows;
 
+use crate::eval::arguments::{self, Argument};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -21,20 +22,52 @@ use vlk_base::target::Isa;
 use vlk_ir::ir::{Block, Call, CallOutput, Expr, RegRef, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
+use vlk_prototypes::prototypes::syscalls;
 use vlk_types::types::{CallKind, Convention};
 
 use super::Machine;
 use super::code::Code;
 
+/// The most code lifted at once. The step limit does not count lifting, so
+/// this bounds what one step can cost.
 const MAX_CODE_SIZE: u64 = 1 << 16;
+
+/// Standard input, and what the program wrote to the standard streams.
+struct Console {
+    input: Vec<u8>,
+    position: usize,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+struct Heap {
+    base: u64,
+    next: u64,
+    /// The sizes of the live blocks.
+    allocations: BTreeMap<u64, u64>,
+}
+
+struct Network {
+    /// What the other side sends, and how much of it the program received.
+    peer: Vec<u8>,
+    position: usize,
+    sockets: FxHashMap<u64, SocketState>,
+}
+
+#[derive(Default)]
+struct Lifted {
+    code: FxHashMap<u64, Rc<Code>>,
+    /// Code the program wrote, with the bytes it was lifted from.
+    written: FxHashMap<u64, (Vec<u8>, Rc<Code>)>,
+}
 
 struct Runner<'a> {
     files: super::stdio::Files<u8>,
     streams: [u64; 3],
-    input: Vec<u8>,
-    input_position: usize,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
+    console: Console,
+    heap: Heap,
+    network: Network,
+    lifted: Lifted,
     machine: Machine<'a>,
     facts: FxHashMap<u16, Fact>,
     program: &'a Program,
@@ -46,22 +79,14 @@ struct Runner<'a> {
     address: u64,
     ends: FxHashSet<u64>,
     trace: Vec<String>,
-    heap_base: u64,
-    heap_next: u64,
     process: super::library::process::Process<u64>,
     anti_analysis: Vec<String>,
     random: super::random::Random,
     cxx: Rc<super::cxx::Library>,
     return_cleanup: u64,
-    allocations: BTreeMap<u64, u64>,
     errno_address: u64,
     resource_limits: FxHashMap<u32, (u64, u64)>,
     locale: Option<u64>,
-    socket_peer: Vec<u8>,
-    socket_position: usize,
-    sockets: FxHashMap<u64, SocketState>,
-    code: FxHashMap<u64, Rc<Code>>,
-    written_code: FxHashMap<u64, (Vec<u8>, Rc<Code>)>,
     recovery: Option<strings::Recovery>,
     windows: Option<windows::Process>,
     api_calls: Vec<crate::emulation::ApiCall>,
@@ -168,10 +193,12 @@ fn run_with_recovery(
     unpack: Option<&crate::unpack::Options>,
 ) -> Result<(Report, Option<strings::Recovery>)> {
     let image = program.image();
-    if image.isa == Isa::Unsupported || image.byte_order() == Some(object::Endianness::Big) {
-        return Err(invalid(
-            "execution requires a supported little-endian architecture",
-        ));
+    if image.isa == Isa::Unsupported {
+        return Err(invalid("execution requires a supported architecture"));
+    }
+    let big_endian = image.byte_order() == Some(object::Endianness::Big);
+    if big_endian && unpack.is_some() {
+        return Err(invalid("unpacking requires a little-endian program"));
     }
     let tls_base = match &options.tls_base {
         Some(word) => Some(word.value()?),
@@ -186,7 +213,7 @@ fn run_with_recovery(
         Err(error) => return Err(invalid(error)),
     };
     let heap_base = strict.heap_base;
-    let Some(errno_address) = strict.tls_base.checked_add(0x100) else {
+    let Some(errno_address) = strict.tls_base.checked_add(crate::emulation::ERRNO) else {
         return Err(invalid("errno address overflows"));
     };
     let convention = super::Convention {
@@ -199,7 +226,7 @@ fn run_with_recovery(
         faulted: false,
         source: None,
         isa: image.isa,
-        big_endian: false,
+        big_endian,
         convention: &convention,
         seed: 0,
         registers: FxHashMap::default(),
@@ -235,10 +262,23 @@ fn run_with_recovery(
             Err(error) => return Err(invalid(error)),
         },
         streams: [0; 3],
-        input,
-        input_position: 0,
-        stdout: Vec::new(),
-        stderr: Vec::new(),
+        console: Console {
+            input,
+            position: 0,
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        },
+        heap: Heap {
+            base: heap_base,
+            next: heap_next,
+            allocations: BTreeMap::new(),
+        },
+        network: Network {
+            peer: socket_peer,
+            position: 0,
+            sockets: FxHashMap::default(),
+        },
+        lifted: Lifted::default(),
         machine,
         facts: FxHashMap::default(),
         program,
@@ -250,22 +290,14 @@ fn run_with_recovery(
         address: image.code_address(start),
         ends,
         trace: Vec::new(),
-        heap_base,
-        heap_next,
         process: super::library::process::Process::new(0),
         anti_analysis: Vec::new(),
         random: super::random::Random::default(),
         cxx: Rc::default(),
         return_cleanup: 0,
-        allocations: BTreeMap::new(),
         errno_address,
         resource_limits: FxHashMap::default(),
         locale: None,
-        socket_peer,
-        socket_position: 0,
-        sockets: FxHashMap::default(),
-        code: FxHashMap::default(),
-        written_code: FxHashMap::default(),
         recovery,
         windows: None,
         api_calls: Vec::new(),
@@ -436,33 +468,15 @@ fn initialize_arguments(
     }
     for (index, word) in options.arguments.iter().enumerate() {
         let value = word.value()?;
-        if let Some(&register) = abi.arguments().get(index) {
-            machine.assign(
-                RegRef {
-                    index: register,
-                    width: width * 8,
-                },
-                value,
-            );
-        } else {
-            let Some(base) = abi.stack_arguments() else {
-                return Err(invalid("convention has no stack arguments"));
-            };
-            let offset = (index - abi.arguments().len()) as u64;
-            let address = stack_argument_address(stack.checked_add(base as u64), offset, width);
-            let Some(address) = address else {
-                return Err(invalid("argument address overflows"));
-            };
-            machine.store(address, value, width);
+        match arguments::on_entry(image.isa, abi, index, stack).map_err(invalid)? {
+            Argument::Register(index) => {
+                let width = width * 8;
+                machine.assign(RegRef { index, width }, value);
+            }
+            Argument::Stack(address) => machine.store(address, value, width),
         }
     }
     Ok(())
-}
-
-pub(super) fn stack_argument_address(base: Option<u64>, position: u64, width: u8) -> Option<u64> {
-    position
-        .checked_mul(u64::from(width))
-        .and_then(|position| base.and_then(|base| base.checked_add(position)))
 }
 
 fn initialize_memory(machine: &mut Machine<'_>, options: &Options) -> Result<()> {
@@ -473,7 +487,7 @@ fn initialize_memory(machine: &mut Machine<'_>, options: &Options) -> Result<()>
             (Some(bytes), None, None) => bytes.clone(),
             (None, Some(value), Some(width @ (1 | 2 | 4 | 8))) => {
                 let value = value.value()?;
-                value.to_le_bytes()[..usize::from(width)].to_vec()
+                machine.bytes_of(value, width)
             }
             _ => {
                 return Err(invalid(
@@ -563,7 +577,7 @@ impl Runner<'_> {
 
     fn lift_written(&mut self, address: u64) -> std::result::Result<Rc<Code>, Stop> {
         let bytes = self.written_bytes(address, MAX_CODE_SIZE);
-        if let Some((known, code)) = self.written_code.get(&address)
+        if let Some((known, code)) = self.lifted.written.get(&address)
             && *known == bytes
         {
             return Ok(Rc::clone(code));
@@ -574,7 +588,9 @@ impl Runner<'_> {
                 Err(error) => return Err(Stop::Error(error.to_string())),
             };
         let code = Rc::new(Code::new(blocks));
-        self.written_code.insert(address, (bytes, Rc::clone(&code)));
+        self.lifted
+            .written
+            .insert(address, (bytes, Rc::clone(&code)));
         Ok(code)
     }
 
@@ -697,8 +713,8 @@ impl Runner<'_> {
         let mapped_program = self.windows_mapped_program(self.address);
         let report = Report {
             files,
-            stdout: String::from_utf8_lossy(&self.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&self.stderr).into_owned(),
+            stdout: String::from_utf8_lossy(&self.console.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&self.console.stderr).into_owned(),
             reads,
             registers,
             return_value: self
@@ -712,7 +728,7 @@ impl Runner<'_> {
             address: vlk_base::addr::format(self.address),
             error,
             trace: self.trace,
-            heap_base: vlk_base::addr::format(self.heap_base),
+            heap_base: vlk_base::addr::format(self.heap.base),
             heap_size: HEAP_SIZE,
             stack_pointer: vlk_base::addr::format(stack),
             anti_analysis: self.anti_analysis,
@@ -779,7 +795,7 @@ impl Runner<'_> {
     }
 
     fn lift(&mut self, address: u64) -> std::result::Result<Rc<Code>, Stop> {
-        if let Some(code) = self.code.get(&address) {
+        if let Some(code) = self.lifted.code.get(&address) {
             return Ok(Rc::clone(code));
         }
         if self.written(address) && self.passing_code(address) {
@@ -804,7 +820,7 @@ impl Runner<'_> {
         }
         self.check_deadline()?;
         let code = Rc::new(Code::new(blocks));
-        self.code.insert(address, Rc::clone(&code));
+        self.lifted.code.insert(address, Rc::clone(&code));
         Ok(code)
     }
 
@@ -937,7 +953,7 @@ impl Runner<'_> {
                             {
                                 return match self.call(
                                     imported,
-                                    vlk_analysis::lift::convention_of(&self.program, target),
+                                    vlk_analysis::lift::convention_of(self.program, target),
                                     CallKind::Tail,
                                     depth,
                                 ) {
@@ -1097,7 +1113,7 @@ impl Runner<'_> {
                         instruction.mnemonic() == iced_x86::Mnemonic::Int3
                     });
                 if let Some(handler) = handler.filter(|_| breakpoint) {
-                    let convention = vlk_analysis::lift::convention_of(&self.program, handler);
+                    let convention = vlk_analysis::lift::convention_of(self.program, handler);
                     let Some(&argument) = convention.arguments().first() else {
                         return Err(Stop::Error(
                             "SIGTRAP handler has no argument register".to_owned(),
@@ -1229,37 +1245,11 @@ impl Runner<'_> {
             let evaluated = self.eval(input)?;
             args.push(evaluated);
         }
-        if outputs.len() == 2 {
-            let half = width / 2;
-            let upper = args[0].wrapping_add(u64::from(half));
-            let low = self.machine.load(args[0], half);
-            let high = self.machine.load(upper, half);
-            self.memory_error()?;
-            let bits = u32::from(half) * 8;
-            if low == args[2] & super::mask(bits) && high == args[4] & super::mask(bits) {
-                self.machine.store(args[0], args[1], half);
-                self.machine.store(upper, args[3], half);
-                self.memory_error()?;
-            }
-            self.assign_fact(outputs[0], Fact::constant(low));
-            self.assign_fact(outputs[1], Fact::constant(high));
-        } else {
-            let Some(&address) = args.first() else {
-                return Err(Stop::Error("missing atomic memory address".to_owned()));
-            };
-            let old = self.machine.load(address, width);
-            self.memory_error()?;
-            let operand = args.get(1).copied().unwrap_or(0);
-            let expected = args.get(2).copied();
-            let bits = u32::from(width) * 8;
-            if op.writes(old, expected, bits) {
-                let value = op.stored(old, operand, expected, bits);
-                self.machine.store(address, value, width);
-                self.memory_error()?;
-            }
-            if let Some(&dest) = outputs.first() {
-                self.assign_fact(dest, Fact::constant(old));
-            }
+        // The convention matters to parameters only.
+        let mut domain = self.domain(Convention::SysV, CallKind::Invoke);
+        let held = super::atomics::execute(&mut domain, op, width, &args, outputs.len().max(1))?;
+        for (&dest, value) in outputs.iter().zip(held) {
+            self.assign_fact(dest, Fact::constant(value));
         }
         Ok(())
     }
@@ -1282,24 +1272,25 @@ impl Runner<'_> {
                 ));
             }
             let evaluated = self.eval(&Expr::reg(convention.arguments()[0], 64))?;
-            let Some(operation) = super::syscalls::operation(convention, evaluated) else {
-                return Err(Stop::Error(format!(
-                    "unsupported Linux syscall {evaluated}"
-                )));
-            };
-            let value = match operation {
-                super::syscalls::Operation::Read => {
+            let called = syscalls::called(self.program.image().isa, convention, evaluated);
+            let value = match called.map(|call| call.name) {
+                Some("read") => {
                     self.system_io(super::library::streams::Operation::Read, convention, kind)?
                 }
-                super::syscalls::Operation::Write => {
+                Some("write") => {
                     self.system_io(super::library::streams::Operation::Write, convention, kind)?
                 }
-                super::syscalls::Operation::Exit => return Err(Stop::Exit),
-                super::syscalls::Operation::Protect => {
+                Some("exit" | "exit_group") => return Err(Stop::Exit),
+                Some("mprotect") => {
                     let address = self.argument(1, convention, kind)?;
                     let length = self.argument(2, convention, kind)?;
                     let access = self.argument(3, convention, kind)?;
                     u64::from(self.protect(address, length, access)).wrapping_neg()
+                }
+                name => {
+                    return Err(Stop::Error(
+                        super::library::process::unsupported_system_call(name, evaluated),
+                    ));
                 }
             };
             for &register in convention.clobbered() {
@@ -1549,6 +1540,48 @@ impl Runner<'_> {
         true
     }
 
+    /// Puts the arguments of a call below `stack`, past what its callers may
+    /// still use there, and moves the stack pointer to them.
+    pub(super) fn place_arguments(
+        &mut self,
+        convention: Convention,
+        arguments: &[u64],
+        stack: u64,
+    ) -> std::result::Result<(), Stop> {
+        let isa = self.program.image().isa;
+        let width = vlk_arch::arch::pointer_bytes(isa);
+        let size = (arguments.len() as u64)
+            .checked_mul(width.into())
+            .and_then(|size| size.checked_add(256));
+        let Some(stack) = size.and_then(|size| stack.checked_sub(size)) else {
+            return Err(Stop::Error("callback stack underflows".to_owned()));
+        };
+        let stack = stack & !15;
+        for (index, &value) in arguments.iter().enumerate() {
+            let place = arguments::at_call(isa, convention, CallKind::Invoke, index, stack)
+                .map_err(|error| Stop::Error(error.to_owned()))?;
+            match place {
+                Argument::Register(index) => {
+                    let width = width * 8;
+                    self.assign_fact(RegRef { index, width }, Fact::constant(value));
+                }
+                Argument::Stack(address) => {
+                    self.check_memory_range(address, width.into(), true)?;
+                    self.machine.store(address, value, width);
+                    self.memory_error()?;
+                }
+            }
+        }
+        self.assign_fact(
+            RegRef {
+                index: vlk_arch::arch::stack_pointer(isa),
+                width: width * 8,
+            },
+            Fact::constant(stack),
+        );
+        Ok(())
+    }
+
     pub(super) fn call_callback(
         &mut self,
         target: u64,
@@ -1560,74 +1593,17 @@ impl Runner<'_> {
                 "callbacks are unavailable during string recovery".to_owned(),
             ));
         }
-        let convention = vlk_analysis::lift::convention_of(&self.program, target);
-        let registers = convention.arguments();
-        let stack_count = arguments.len().saturating_sub(registers.len());
-        let width = vlk_arch::arch::pointer_bytes(self.program.image().isa);
-        let stack_size = (stack_count as u64)
-            .checked_mul(u64::from(width))
-            .and_then(|size| size.checked_add(256))
-            .ok_or_else(|| Stop::Error("callback stack size overflows".to_owned()))?;
-        let stack_register = vlk_arch::arch::stack_pointer(self.program.image().isa);
-        let old_stack = self.eval(&Expr::reg(stack_register, width * 8))?;
-        let Some(mut call_stack) = old_stack.checked_sub(stack_size) else {
-            return Err(Stop::Error("callback stack underflows".to_owned()));
+        let convention = vlk_analysis::lift::convention_of(self.program, target);
+        let isa = self.program.image().isa;
+        let width = vlk_arch::arch::pointer_bytes(isa) * 8;
+        let stack_register = RegRef {
+            index: vlk_arch::arch::stack_pointer(isa),
+            width,
         };
-        call_stack &= !15;
-        let pushed = convention.pushed_by_call() as u64;
-        let Some(entry_stack) = call_stack.checked_sub(pushed) else {
-            return Err(Stop::Error("callback stack underflows".to_owned()));
-        };
-        if stack_count != 0 {
-            let Some(base) = convention.stack_arguments() else {
-                return Err(Stop::Error(
-                    "callback convention has no stack arguments".to_owned(),
-                ));
-            };
-            let Some(address) = entry_stack.checked_add_signed(base) else {
-                return Err(Stop::Error(
-                    "callback argument address overflows".to_owned(),
-                ));
-            };
-            let size = (stack_count as u64)
-                .checked_mul(u64::from(width))
-                .ok_or_else(|| Stop::Error("callback argument size overflows".to_owned()))?;
-            self.check_memory_range(address, size, true)?;
-            let overflow_arguments = arguments.iter().skip(registers.len()).enumerate();
-            for (index, value) in overflow_arguments {
-                let Some(at) = address.checked_add((index as u64) * u64::from(width)) else {
-                    return Err(Stop::Error(
-                        "callback argument address overflows".to_owned(),
-                    ));
-                };
-                self.machine.store(at, *value, width);
-            }
-            self.memory_error()?;
-        }
-        for (register, value) in registers.iter().zip(arguments) {
-            self.assign_fact(
-                RegRef {
-                    index: *register,
-                    width: width * 8,
-                },
-                Fact::constant(*value),
-            );
-        }
-        self.assign_fact(
-            RegRef {
-                index: stack_register,
-                width: width * 8,
-            },
-            Fact::constant(call_stack),
-        );
+        let old_stack = self.eval(&Expr::reg(stack_register.index, width))?;
+        self.place_arguments(convention, arguments, old_stack)?;
         let result = self.call(target, convention, CallKind::Invoke, depth);
-        self.assign_fact(
-            RegRef {
-                index: stack_register,
-                width: width * 8,
-            },
-            Fact::constant(old_stack),
-        );
+        self.assign_fact(stack_register, Fact::constant(old_stack));
         result?;
         self.eval(&Expr::reg(vlk_arch::arch::RETURN, 32))
     }
@@ -1861,12 +1837,20 @@ pub(crate) fn code_range(
                 .and_then(|size| function.addr.checked_add(size))
         })
         .filter(|end| *end > address)
+        .or_else(|| {
+            let following = address.checked_add(1)?;
+            image
+                .functions
+                .range(following..)
+                .next()
+                .map(|(start, _)| *start)
+        })
         .map_or(available, |end| available.min(end - address));
     if let Some(end) = ends.iter().filter(|end| **end > address).max() {
         size = size.min(*end - address);
     }
     if size > MAX_CODE_SIZE {
-        return Err("code range exceeds 64 KiB; choose a smaller function".to_owned());
+        return Err(format!("code range exceeds {} KiB", MAX_CODE_SIZE >> 10));
     }
     Ok(size)
 }
@@ -1898,6 +1882,12 @@ mod tests {
             Ok(4)
         );
         assert!(super::code_range(&image, 0x2000, &none).is_err());
+        for start in [0x1000, 0x1008] {
+            let source = vlk_loader::loader::NameSource::Symtab;
+            vlk_loader::loader::upsert(&mut image.functions, start, None, None, source);
+        }
+        assert_eq!(super::code_range(&image, 0x1000, &none), Ok(8));
+        assert_eq!(super::code_range(&image, 0x1008, &none), Ok(8));
     }
 
     #[test]

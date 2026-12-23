@@ -97,6 +97,18 @@ fn a_library_with_one_object_opens_it() {
 }
 
 #[test]
+fn members_kept_elsewhere_or_cut_off_are_named() {
+    let object = fixture("tail_calls.o");
+    let thin = b"!<thin>\na.o/            0           0     0     644     4         `\n";
+    let error = select(thin, None).unwrap_err().to_string();
+    assert!(error.contains("thin"), "{error}");
+    let library = ar(&[("tail_calls.o", &object)]);
+    let cut = &library[..library.len() - 100];
+    let error = select(cut, None).unwrap_err().to_string();
+    assert!(error.contains("tail_calls.o"), "{error}");
+}
+
+#[test]
 fn zip_members_are_stored_or_deflated() {
     let object = fixture("tail_calls.o");
     let library = fixture("com_x86_64.dll");

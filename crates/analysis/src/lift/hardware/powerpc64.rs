@@ -8,7 +8,7 @@ use vlk_eval::eval;
 use vlk_ir::ir::FunctionIr;
 
 const SYSTEM: &str = "alpine:3.20";
-const TARGET: [&str; 2] = ["--target=powerpc64le-linux-gnu", "-mcpu=pwr8"];
+const TARGET: [&str; 2] = ["--target=powerpc64le-linux-gnu", "-mcpu=pwr9"];
 
 fn compiler_available() -> bool {
     let probe = Command::new("clang")
@@ -116,8 +116,14 @@ fn cases() -> Vec<String> {
         case(&format!("{name} 3, 3"));
         case(&format!("{name}. 3, 3\nmfcr 3"));
     }
-    for name in ["popcntb", "popcntw", "popcntd"] {
+    for name in ["popcntb", "popcntw", "popcntd", "cnttzw", "cnttzd"] {
         case(&format!("{name} 3, 3"));
+    }
+    for name in ["cmpb", "modsw", "moduw", "modsd", "modud"] {
+        case(&format!("{name} 3, 3, 4"));
+    }
+    for amount in [0, 5, 40] {
+        case(&format!("extswsli 3, 3, {amount}"));
     }
     for name in ["addc", "subfc"] {
         case(&format!("{name} 3, 3, 4\n{CARRY}"));
@@ -257,6 +263,7 @@ fn float_cases(case: &mut impl FnMut(&str)) {
     }
     for name in [
         "xsabsdp", "xsnabsdp", "xsnegdp", "xsrsp", "xsrdpi", "xsrdpiz", "xsrdpip", "xsrdpim",
+        "frin", "friz", "frip", "frim",
     ] {
         float(&format!("{DOUBLES}{name} 4, 1\n{RESULT}"));
     }
@@ -313,6 +320,17 @@ fn vector_cases(case: &mut impl FnMut(&str)) {
         }
     }
     vector("vmuluwm 4, 2, 3");
+    // Each byte of the choice names one of the 32 of the two sources.
+    vector("vperm 4, 2, 3, 2");
+    vector("vperm 4, 3, 2, 3");
+    for (store, load) in [
+        ("stvx 2, 0, 6", "lvx 4, 0, 6"),
+        ("stxv 34, 0(6)", "lxv 36, 0(6)"),
+        ("stxv 34, 0(6)", "lxvd2x 36, 0, 6"),
+        ("stxvd2x 34, 0, 6", "lvx 4, 0, 6"),
+    ] {
+        vector(&format!("addi 6, 1, -64\n{store}\n{load}"));
+    }
     for name in [
         "vand", "vandc", "vor", "vorc", "vxor", "vnor", "vnand", "veqv",
     ] {
@@ -488,7 +506,7 @@ fn instructions_match_powerpc64_linux() {
         let division = code
             .lines()
             .filter_map(|line| line.split(' ').next())
-            .find(|name| name.starts_with("div"));
+            .find(|name| name.starts_with("div") || name.starts_with("mod"));
         let mut reported = false;
         for left in EDGES {
             for right in EDGES {
@@ -499,7 +517,7 @@ fn instructions_match_powerpc64_linux() {
                 // compares.
                 let mut mask = u64::MAX;
                 if let Some(name) = division {
-                    let words = name.starts_with("divw");
+                    let words = name.contains('w');
                     let (lowest, divisor) = if words {
                         (left as u32 == 0x8000_0000, right as u32)
                     } else {

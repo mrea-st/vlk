@@ -47,7 +47,7 @@ ARG EXTRA_LLVM="21 23"
 RUN if [ "$SIGNATURE_BUILD" != 1 ]; then \
       apt-get update \
       && apt-get install -y --no-install-recommends gnupg \
-      && curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor -o /usr/share/keyrings/llvm.gpg \
+      && curl --retry 5 -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor -o /usr/share/keyrings/llvm.gpg \
       && for major in ${EXTRA_LLVM}; do \
            echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/noble/ llvm-toolchain-noble-$major main"; \
          done > /etc/apt/sources.list.d/llvm.list \
@@ -66,13 +66,13 @@ RUN for tool in clang clang++ ld.lld lld-link llvm-strip llvm-objcopy llvm-ar ll
       [ -x "$target" ] && ln -sf "$target" "/usr/local/bin/$tool"; \
     done
 
-RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+RUN curl --retry 5 --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
       | sh -s -- -y --no-modify-path --profile minimal --default-toolchain ${RUST_VERSION} \
          --component rustfmt,clippy \
  && rustc --version && cargo --version
 
 RUN if [ "$SIGNATURE_BUILD" != 1 ]; then \
-      curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" \
+      curl --retry 5 -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" \
         | tar -C /usr/local -xz \
       && go version; \
     fi
@@ -93,7 +93,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends zlib1g-dev \
  && rm -rf /var/lib/apt/lists/* \
  && if [ "$SIGNATURE_BUILD" = 1 ]; then \
-      curl -fsSL "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz" -o /tmp/uv.tar.gz \
+      curl --retry 5 -fsSL "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz" -o /tmp/uv.tar.gz \
       && printf 'f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f  /tmp/uv.tar.gz\n' | sha256sum -c - \
       && tar -xzf /tmp/uv.tar.gz --strip-components=1 -C /usr/local/bin uv-x86_64-unknown-linux-gnu/uv \
       && rm /tmp/uv.tar.gz; \
@@ -105,12 +105,12 @@ ARG NEWER_GO_SHA256=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab2
 ARG UPX_VERSION=4.2.4
 ARG UPX_SHA256=75cab4e57ab72fb4585ee45ff36388d280c7afd72aa03e8d4b9c3cbddb474193
 RUN if [ "$SIGNATURE_BUILD" != 1 ]; then \
-      curl -fsSLo /tmp/go.tar.gz "https://go.dev/dl/go${NEWER_GO}.linux-amd64.tar.gz" \
+      curl --retry 5 -fsSLo /tmp/go.tar.gz "https://go.dev/dl/go${NEWER_GO}.linux-amd64.tar.gz" \
       && printf '%s  /tmp/go.tar.gz\n' "${NEWER_GO_SHA256}" | sha256sum -c - \
       && mkdir -p /opt/go-newer \
       && tar -C /opt/go-newer --strip-components=1 -xzf /tmp/go.tar.gz \
       && rm /tmp/go.tar.gz \
-      && curl -fsSLo /tmp/upx.tar.xz "https://github.com/upx/upx/releases/download/v${UPX_VERSION}/upx-${UPX_VERSION}-amd64_linux.tar.xz" \
+      && curl --retry 5 -fsSLo /tmp/upx.tar.xz "https://github.com/upx/upx/releases/download/v${UPX_VERSION}/upx-${UPX_VERSION}-amd64_linux.tar.xz" \
       && printf '%s  /tmp/upx.tar.xz\n' "${UPX_SHA256}" | sha256sum -c - \
       && tar -C /usr/local/bin --strip-components=1 -xJf /tmp/upx.tar.xz "upx-${UPX_VERSION}-amd64_linux/upx" \
       && rm /tmp/upx.tar.xz; \
@@ -119,19 +119,11 @@ RUN if [ "$SIGNATURE_BUILD" != 1 ]; then \
 # Ubuntu's z3 is too old for some of the proofs the tests ask for.
 ARG Z3_VERSION=5.4.1
 ARG Z3_SHA256=b548bac48ef2452b4e09ea2945cf4b011d5f43fcf39e4799df268ee7e0769d85
-RUN curl -fsSLo /tmp/z3.zip "https://github.com/Z3Prover/z3/releases/download/z3-${Z3_VERSION}/z3-${Z3_VERSION}-x64-glibc-2.39.zip" \
+RUN curl --retry 5 -fsSLo /tmp/z3.zip "https://github.com/Z3Prover/z3/releases/download/z3-${Z3_VERSION}/z3-${Z3_VERSION}-x64-glibc-2.39.zip" \
  && printf '%s  /tmp/z3.zip\n' "${Z3_SHA256}" | sha256sum -c - \
  && unzip -q /tmp/z3.zip -d /opt \
  && ln -s "/opt/z3-${Z3_VERSION}-x64-glibc-2.39/bin/z3" /usr/local/bin/z3 \
  && rm /tmp/z3.zip
-
-# Bitwuzla answers the bit-vector checks first; z3 takes what it leaves.
-ARG BITWUZLA_VERSION=0.11.1
-ARG BITWUZLA_SHA256=d826fd0ea337f30f988657b44ce3e4867fc81f093f54c8b92178093fad3b4cbb
-RUN curl -fsSLo /tmp/bitwuzla.zip "https://github.com/bitwuzla/bitwuzla/releases/download/${BITWUZLA_VERSION}/Bitwuzla-Linux-x86_64-static.zip" \
- && printf '%s  /tmp/bitwuzla.zip\n' "${BITWUZLA_SHA256}" | sha256sum -c - \
- && unzip -q -j /tmp/bitwuzla.zip Bitwuzla-Linux-x86_64-static/bin/bitwuzla -d /usr/local/bin \
- && rm /tmp/bitwuzla.zip
 
 # Wine runs the Windows emulation fixtures natively, to compare with.
 RUN if [ "$SIGNATURE_BUILD" != 1 ]; then \
@@ -145,7 +137,7 @@ RUN if [ "$SIGNATURE_BUILD" != 1 ]; then \
 # architectures under the QEMU user emulators.
 ARG NEXTEST_VERSION=0.9.152
 ARG NEXTEST_SHA256=d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a
-RUN curl -fsSLo /tmp/nextest.tar.gz "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${NEXTEST_VERSION}/cargo-nextest-${NEXTEST_VERSION}-x86_64-unknown-linux-gnu.tar.gz" \
+RUN curl --retry 5 -fsSLo /tmp/nextest.tar.gz "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${NEXTEST_VERSION}/cargo-nextest-${NEXTEST_VERSION}-x86_64-unknown-linux-gnu.tar.gz" \
  && printf '%s  /tmp/nextest.tar.gz\n' "${NEXTEST_SHA256}" | sha256sum -c - \
  && tar -C /usr/local/bin -xzf /tmp/nextest.tar.gz cargo-nextest \
  && rm /tmp/nextest.tar.gz \

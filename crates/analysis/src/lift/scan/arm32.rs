@@ -24,7 +24,7 @@ pub(super) fn function_starts(image: &Image, bytes: &[u8], base: u64) -> Vec<u64
     starts
 }
 
-/// The sites and targets of the direct calls and unconditional branches in
+/// The sites and targets of the direct calls and branches in
 /// 32-bit ARM code, without the data among it.
 pub(crate) fn direct_transfers(image: &Image, bytes: &[u8], base: u64) -> Vec<(u64, u64)> {
     let (sweep, thumb) = sweep(image, bytes, base);
@@ -38,6 +38,7 @@ pub(crate) fn direct_transfers(image: &Image, bytes: &[u8], base: u64) -> Vec<(u
         .calls
         .iter()
         .chain(&sweep.jumps)
+        .chain(&sweep.branches)
         .filter(|(site, _)| !literal(*site) && !within(&regions, *site))
         .map(|(site, target)| (*site, target & !1))
         .collect()
@@ -53,14 +54,7 @@ fn executable(image: &Image, target: u64) -> bool {
 /// Thumb code.
 fn sweep(image: &Image, bytes: &[u8], base: u64) -> (Sweep, bool) {
     let words = bytes.as_chunks::<4>().0;
-    let always = |big: bool| {
-        words
-            .iter()
-            .filter(|bytes| word(**bytes, big) >> 28 == 0xe)
-            .count()
-    };
-    // A big-endian image may store its instructions in either byte order.
-    let big = image.byte_order() == Some(object::Endianness::Big) && always(true) > always(false);
+    let (always, big) = vlk_loader::loader::discover::arm_instructions(image, bytes);
     let mut sweep = Sweep {
         relocated: image.relocated_branches(),
         symbols: image
@@ -71,7 +65,7 @@ fn sweep(image: &Image, bytes: &[u8], base: u64) -> (Sweep, bool) {
             .collect(),
         ..Sweep::default()
     };
-    if always(big) * 8 >= words.len() * 3 {
+    if vlk_loader::loader::discover::mostly_arm(always, words.len()) {
         arm_starts(&mut sweep, words, base, big);
         return (sweep, false);
     }

@@ -249,7 +249,7 @@ fn layouts_place_fields_saves_and_overflow_arguments() {
             row.saved.map(|offset| address(TOP, offset)),
             "{name}"
         );
-        let (argument, next) = list.overflow();
+        let (argument, next) = list.overflow(slot.clone());
         if row.aligned {
             let aligned = Expr::bin(BinOp::And, address(STACK, 7), Expr::Const(0xffff_fff8));
             assert_eq!(argument, aligned, "{name}");
@@ -367,11 +367,11 @@ fn decided_selects_take_their_chosen_value() {
         els: Box::new(Expr::Const(0)),
     };
     assert_eq!(
-        state.eval(&select(vlk_ir::ir::Cond::Hi, 8), &list, None),
+        state.eval(&select(vlk_ir::ir::Cond::Hi, 8), &list),
         Some(Expr::Const(1))
     );
     assert_eq!(
-        state.eval(&select(vlk_ir::ir::Cond::Hi, 7), &list, None),
+        state.eval(&select(vlk_ir::ir::Cond::Hi, 7), &list),
         Some(Expr::Const(0))
     );
     let open = Expr::Select {
@@ -381,7 +381,7 @@ fn decided_selects_take_their_chosen_value() {
         then: Box::new(Expr::Const(1)),
         els: Box::new(Expr::Const(0)),
     };
-    assert_eq!(state.eval(&open, &list, None), None);
+    assert_eq!(state.eval(&open, &list), None);
 }
 
 /// A 32-bit list walked by an optimized loop: the entering block reads
@@ -449,7 +449,6 @@ fn a_loop_that_stores_the_list_back_seeds_its_registers_from_the_list() {
     let entry = Expr::bin(BinOp::Add, read.clone(), Expr::Const(4));
     let seed = loop_seed(&walked(entry.clone(), false), &list, 1).expect("a seed");
     let start = vlk_ir::ir::VARIABLE_BASE + 1;
-    assert_eq!(seed.definitions, vec![(0, 0)]);
     assert_eq!(seed.symbols, [start + 1].into_iter().collect());
     // On entry to a pass the start is the list less four times the count,
     // plus the four the entering block added.
@@ -484,7 +483,7 @@ fn a_loop_that_stores_the_list_back_seeds_its_registers_from_the_list() {
         Expr::reg(start, 32),
         Expr::bin(BinOp::Shl, Expr::reg(start + 1, 32), Expr::Const(2)),
     );
-    assert_eq!(state.eval(&stored, &list, None), Some(address(STACK, 4)));
+    assert_eq!(state.eval(&stored, &list), Some(address(STACK, 4)));
     // A start not read from the list, or a second store to it, gives no
     // seed.
     assert!(loop_seed(&walked(Expr::reg(5, 32), false), &list, 1).is_none());
@@ -1153,8 +1152,13 @@ fn word_pairs_are_read_at_once_where_nothing_between_changes_them() {
     join_word_pairs(&mut joined, sp, &mut FxHashSet::default());
     let stmts = &joined.blocks[0].stmts;
     assert_eq!(stmts.len(), 4, "{stmts:?}");
+    let pair = Expr::bin(
+        BinOp::Or,
+        Expr::bin(BinOp::Shl, read(pointer.clone(), 4), Expr::Const(32)),
+        low.clone(),
+    );
     assert!(
-        matches!(&stmts[0].kind, StmtKind::Assign { value, .. } if word_pair(value).is_some()),
+        matches!(&stmts[0].kind, StmtKind::Assign { value, .. } if *value == pair),
         "{stmts:?}"
     );
     same(
@@ -1174,39 +1178,6 @@ fn word_pairs_are_read_at_once_where_nothing_between_changes_them() {
         };
         assert_eq!(stmts(&joined), stmts(&original));
     }
-}
-
-#[test]
-fn an_access_runs_in_the_count_set_up_only_where_nothing_before_changes_the_list() {
-    let list = powerpc(false);
-    let setup = vec![put(field(0), Expr::Const(1), 1), jump(1)];
-    let plain = function(
-        Isa::PowerPc,
-        true,
-        vec![setup.clone(), vec![jump(2)], vec![give(Expr::Const(0))]],
-    );
-    assert_eq!(known_count(&plain, &list, 1, 2), Some(1));
-    let stored = function(
-        Isa::PowerPc,
-        true,
-        vec![
-            setup.clone(),
-            vec![put(field(0), Expr::Const(3), 1), jump(2)],
-            vec![give(Expr::Const(0))],
-        ],
-    );
-    assert_eq!(known_count(&stored, &list, 1, 2), None);
-    let looped = function(
-        Isa::PowerPc,
-        true,
-        vec![
-            setup,
-            vec![jump(2)],
-            vec![branch(vlk_ir::ir::Cond::Ne, value(1, 4), 0, 1)],
-            vec![give(Expr::Const(0))],
-        ],
-    );
-    assert_eq!(known_count(&looped, &list, 1, 2), None);
 }
 
 #[test]

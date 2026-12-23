@@ -38,9 +38,7 @@ pub fn section_bytes<'image>(image: &'image Image, section: &Section) -> Option<
     if !section.loaded {
         return None;
     }
-    let Some(offset) = section.file_offset else {
-        return None;
-    };
+    let offset = section.file_offset?;
     image.read(offset, image.section_file_size(section))
 }
 
@@ -65,10 +63,7 @@ pub(crate) fn span(image: &Image, address: u64, size: u64) -> Result<(&Section, 
 }
 
 pub(crate) fn bytes(image: &Image, address: u64, size: u64) -> Result<Cow<'_, [u8]>> {
-    let (section, offset) = match span(image, address, size) {
-        Ok(span) => span,
-        Err(error) => return Err(error),
-    };
+    let (section, offset) = span(image, address, size)?;
     let (Ok(start), Ok(size)) = (usize::try_from(offset), usize::try_from(size)) else {
         return Err(error("read size exceeds the host address space"));
     };
@@ -142,10 +137,7 @@ fn pattern(image: &Image, text: &str, options: &Search) -> Result<Vec<Option<u8>
     if options.encoding != "integer" && options.width.is_some() {
         return Err(error("width is only used for integer searches"));
     }
-    let little = match little_endian(image, &options.byte_order) {
-        Ok(little) => little,
-        Err(error) => return Err(error),
-    };
+    let little = little_endian(image, &options.byte_order)?;
     let pattern = match options.encoding.as_str() {
         "hex" => {
             let mut result = Vec::new();
@@ -247,10 +239,7 @@ pub fn search(
     options: &Search,
     deadline: Option<Instant>,
 ) -> Result<Value> {
-    let pattern = match pattern(image, text, options) {
-        Ok(pattern) => pattern,
-        Err(error) => return Err(error),
-    };
+    let pattern = pattern(image, text, options)?;
     let mut bounds = [0, u64::MAX];
     for (index, text) in [options.start.as_ref(), options.end.as_ref()]
         .into_iter()
@@ -348,9 +337,7 @@ pub fn search(
             }
         }
     }
-    if let Err(error) = passed(deadline) {
-        return Err(error);
-    }
+    passed(deadline)?;
     Ok(json!({"matches": matches}))
 }
 

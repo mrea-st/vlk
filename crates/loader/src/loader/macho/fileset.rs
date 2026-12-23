@@ -68,8 +68,11 @@ struct Gathered<'data> {
     placed: Vec<Vec<Placed>>,
     /// Each entry's symbols and the string table they name.
     symbols: Vec<(&'data [macho::Nlist64<Endianness>], &'data [u8])>,
+    symbol_count: usize,
     starts: Vec<u64>,
     entries: Vec<Entry>,
+    /// Where the headers of the entries read so far are.
+    offsets: rustc_hash::FxHashSet<u64>,
 }
 
 pub(crate) fn rebuild(bytes: &[u8]) -> Result<Rebuilt, String> {
@@ -132,9 +135,10 @@ pub(crate) fn rebuild(bytes: &[u8]) -> Result<Rebuilt, String> {
             .set(endian, (segment_size + placed.len() * section_size) as u32);
         segment.nsects.set(endian, placed.len() as u32);
         if segment.filesize.get(endian) != 0 {
+            let offset = segment.fileoff.get(endian).checked_add(shift);
             segment
                 .fileoff
-                .set(endian, segment.fileoff.get(endian) + shift);
+                .set(endian, offset.ok_or_else(|| error("segment offset"))?);
         }
         out.extend_from_slice(pod::bytes_of(&segment));
         for placed in placed.iter() {
@@ -264,6 +268,9 @@ fn gather<'data>(
     let mut commands = header
         .load_commands(endian, bytes, offset)
         .map_err(|e| e.to_string())?;
+    if !gathered.offsets.insert(offset) {
+        return Err("another entry has the same header".to_owned());
+    }
     let mut number = 0;
     let mut ranges = Vec::new();
     let mut text = None;
@@ -328,6 +335,11 @@ fn gather<'data>(
         while let Some(address) = addresses.next().map_err(|e| e.to_string())? {
             gathered.starts.push(address);
         }
+    }
+    // Entries that share a table must not multiply the work.
+    gathered.symbol_count += symbols.0.len();
+    if gathered.symbol_count > bytes.len() / 16 || gathered.starts.len() > bytes.len() {
+        return Err("the entries' tables overlap".to_owned());
     }
     gathered.symbols.push(symbols);
     gathered.entries.push(Entry {

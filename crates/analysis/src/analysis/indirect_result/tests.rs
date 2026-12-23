@@ -99,6 +99,30 @@ fn an_address_stored_to_memory_outlives_the_call() {
 }
 
 #[test]
+fn an_address_kept_in_the_frame_does_not_outlive_the_call() {
+    let slot = || at(reg(SP), 0xffff_ffff_ffff_fff0);
+    let loaded = || Expr::Load {
+        addr: Box::new(slot()),
+        width: 8,
+        signed: false,
+    };
+    let spilled = |rest: Vec<Stmt>| {
+        let mut stmts = vec![store(slot(), reg(X8), 8)];
+        stmts.extend(rest);
+        stmts.push(ret());
+        memory(&function(stmts)).map(|memory| memory.extent)
+    };
+    assert_eq!(
+        spilled(vec![
+            assign(X19, loaded()),
+            store(at(reg(X19), 0x10), Expr::Const(2), 4),
+        ]),
+        Some(0x14)
+    );
+    assert_eq!(spilled(vec![store(Expr::Const(0x1000), loaded(), 8)]), None);
+}
+
+#[test]
 fn an_address_returned_outlives_the_call() {
     let ir = function(vec![store(reg(X8), Expr::Const(1), 8), Stmt::ret(reg(X8))]);
     assert_eq!(memory(&ir), None);

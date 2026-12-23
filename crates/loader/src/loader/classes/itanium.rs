@@ -7,19 +7,15 @@ use crate::loader::Image;
 
 pub(crate) fn type_name(image: &Image, address: u64) -> Option<String> {
     let width = u64::from(vlk_arch::arch::pointer_bytes(image.isa));
-    let Some(at) = address.checked_add(width) else {
-        return None;
-    };
-    let Some(name) = crate::loader::image_reads::word(image, at, width).and_then(|pointer| {
+    let at = address.checked_add(width)?;
+    let name = crate::loader::image_reads::word(image, at, width).and_then(|pointer| {
         let pointer = if width == 8 {
             pointer & !(1 << 63)
         } else {
             pointer
         };
         super::text(image, pointer)
-    }) else {
-        return None;
-    };
+    })?;
     let mangled = format!("_ZTS{}", name.trim_start_matches('*'));
     let demangled = crate::loader::demangle_name(&mangled);
     demangled
@@ -49,7 +45,7 @@ fn descriptors(image: &Image, width: u64) -> BTreeMap<u64, Class> {
             let Some(address) = section.vaddr.checked_add(index as u64 * width) else {
                 break;
             };
-            let pointer = crate::loader::image_reads::unsigned(chunk, /* little */ true);
+            let pointer = image.value(chunk);
             let kind = names.get(&address).or_else(|| {
                 pointer
                     .checked_sub(2 * width)
@@ -109,15 +105,10 @@ fn bases(image: &Image, address: u64, width: u64, inheritance: Inheritance) -> O
     match inheritance {
         Inheritance::None => Some(Vec::new()),
         Inheritance::Single => {
-            let Some(base) = address
+            let base = address
                 .checked_add(2 * width)
-                .and_then(|at| word(at, width))
-            else {
-                return None;
-            };
-            let Some(name) = type_name(image, base) else {
-                return None;
-            };
+                .and_then(|at| word(at, width))?;
+            let name = type_name(image, base)?;
             Some(vec![Base {
                 name,
                 offset: Some(0),
@@ -128,28 +119,21 @@ fn bases(image: &Image, address: u64, width: u64, inheritance: Inheritance) -> O
             }])
         }
         Inheritance::Multiple => {
-            let Some(count) = address
+            let count = address
                 .checked_add(2 * width + 4)
-                .and_then(|at| word(at, 4))
-            else {
-                return None;
-            };
+                .and_then(|at| word(at, 4))?;
             if count > 4096 {
                 return None;
             }
             let mut bases = Vec::new();
             for index in 0..count {
-                let Some(at) = address.checked_add(2 * width + 8 + index * 2 * width) else {
-                    return None;
-                };
+                let at = address.checked_add(2 * width + 8 + index * 2 * width)?;
                 let (Some(base), Some(flags)) =
                     (word(at, width), word(at.saturating_add(width), width))
                 else {
                     return None;
                 };
-                let Some(name) = type_name(image, base) else {
-                    return None;
-                };
+                let name = type_name(image, base)?;
                 let is_virtual = flags & 1 != 0;
                 let offset = signed(flags, width) >> 8;
                 bases.push(Base {
@@ -175,7 +159,7 @@ fn attach_vtables(image: &Image, width: u64, classes: &mut BTreeMap<u64, Class>)
             continue;
         };
         for (index, chunk) in bytes.chunks_exact(width as usize).enumerate() {
-            let info = crate::loader::image_reads::unsigned(chunk, /* little */ true);
+            let info = image.value(chunk);
             let Some(class) = classes.get_mut(&info) else {
                 continue;
             };

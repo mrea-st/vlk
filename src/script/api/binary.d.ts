@@ -10,7 +10,7 @@ declare const vlk: {
    * shared cache opens the image opts.member names by its install path. */
   open(path: string, opts?: { cache?: string | boolean; project?: string; arch?: "arm64" | "arm64e" | "x86_64"; member?: string; raw?: RawOptions; unpack?: UnpackOptions; defaultSignatures?: boolean; signatures?: string[] }): Binary;
   /** Builds instruction signatures from a binary, static archive, or Rust rlib. */
-  buildSignatures(path: string): { database: SignatureDb; failures: Failure[] };
+  buildSignatures(path: string): { database: SignatureDb };
 };
 
 interface Binary {
@@ -42,8 +42,6 @@ interface Binary {
    * Names include the C tag, for example "struct IUnknownVtbl". */
   libraryType(name: string): LibraryRecord | null;
   /** Execute a function name or virtual address with explicit state and limits. */
-  explore(start: string | number, options: SymbolicOptions): SymbolicReport;
-  symbolic(start: string | number, options?: SymbolicOptions): Symbolic;
   emulate(start: string | number, options?: EmulationOptions): EmulationReport;
   sections(): Section[];
   /** Compare two versions. Changed functions come first; ambiguous matches remain unmatched.
@@ -104,11 +102,11 @@ interface Binary {
   getFunction(nameOrAddr: string | number): Func;
 
   /** Instruction signatures from named functions at least 32 bytes long. */
-  buildSignatures(): { database: SignatureDb; failures: Failure[] };
+  buildSignatures(): { database: SignatureDb };
 
   /** Unique instruction matches with agreeing direct calls. Applies names to unnamed functions
    * and invalidates the function-list cache; subsequent decompilations use the names. */
-  identify(signatures: SignatureDb | string): { matches: Match[]; candidates: { addr: Addr; evidence: LibraryEvidence }[]; failures: Failure[] };
+  identify(signatures: SignatureDb | string): { matches: Match[]; candidates: { addr: Addr; evidence: LibraryEvidence }[] };
 }
 
 // const db = vlk.open("libc.o").buildSignatures().database;

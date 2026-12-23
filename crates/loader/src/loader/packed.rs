@@ -284,9 +284,7 @@ pub(super) fn unpack(bytes: &[u8], report: &mut Report) -> Result<Vec<u8>> {
     };
     let cause = match decoded {
         Ok(output) => {
-            if let Err(error) = validate(bytes, &output) {
-                return Err(error);
-            }
+            validate(bytes, &output)?;
             report.method = "built-in UPX (direct decoder)".to_owned();
             return Ok(output);
         }
@@ -314,10 +312,7 @@ fn unpack_external(bytes: &[u8]) -> Result<Vec<u8>> {
     ));
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        let scratch = match scratch() {
-            Ok(scratch) => scratch,
-            Err(error) => return Err(error),
-        };
+        let scratch = scratch()?;
         let input = scratch.0.join("input");
         let output = scratch.0.join("output");
         if let Err(error) = fs::write(&input, bytes) {
@@ -349,9 +344,7 @@ fn unpack_external(bytes: &[u8]) -> Result<Vec<u8>> {
             }
         };
         let mut child = Decoder(child);
-        if let Err(error) = wait_decoder(&mut child, TIME_LIMIT) {
-            return Err(error);
-        }
+        wait_decoder(&mut child, TIME_LIMIT)?;
         let metadata = match fs::symlink_metadata(&output) {
             Ok(metadata) => metadata,
             Err(error) => {
@@ -369,9 +362,7 @@ fn unpack_external(bytes: &[u8]) -> Result<Vec<u8>> {
             Ok(bytes) => bytes,
             Err(error) => return Err(Error::Packed(format!("cannot read UPX output: {error}"))),
         };
-        if let Err(error) = validate(bytes, &recovered) {
-            return Err(error);
-        }
+        validate(bytes, &recovered)?;
         Ok(recovered)
     }
 }

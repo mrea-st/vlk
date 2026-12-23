@@ -2,6 +2,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
+use super::int::{ALL, Int, Printed, Range};
 use vlk_types::types::{CType, Precision};
 
 mod combined;
@@ -37,12 +38,42 @@ impl View {
         }
     }
 
+    /// `text`, which reads memory through the view.
+    pub(super) fn printed(self, text: String, precedence: u8) -> Printed {
+        match self {
+            Self::Unsigned(width) => {
+                let bits = u32::from(width) * 8;
+                Printed::new(text, Int::promoted(bits, false), ALL, precedence)
+                    .ranging(Range::Unsigned(bits))
+            }
+            Self::Float(precision) => Printed::float(text, precision, precedence),
+        }
+    }
+
     fn suffix(self) -> String {
         match self {
             Self::Unsigned(width) => format!("u{}", u32::from(width) * 8),
             Self::Float(precision) => format!("f{}", precision.bits()),
         }
     }
+}
+
+/// What a view is printed as until every view of its datum is known: its name between two
+/// characters no C text has.
+const OPEN: char = '\u{1}';
+const CLOSE: char = '\u{2}';
+
+fn placeholder(name: &str) -> String {
+    format!("{OPEN}{name}{CLOSE}")
+}
+
+/// The names of the views `code` holds places for.
+fn placeholders(code: &str) -> FxHashSet<&str> {
+    code.split(OPEN)
+        .skip(1)
+        .filter_map(|rest| rest.split_once(CLOSE))
+        .map(|(name, _)| name)
+        .collect()
 }
 
 struct Global {
@@ -65,7 +96,9 @@ struct Used<'shared> {
 pub struct Base {
     linkable: FxHashSet<u64>,
     types: FxHashMap<u64, CType>,
-    sizes: FxHashMap<u64, u64>,
+    sizes: BTreeMap<u64, u64>,
+    /// The size of the longest of them.
+    longest: u64,
     /// The library variables, with the header that declares each.
     headers: FxHashMap<u64, Option<&'static str>>,
     names: FxHashMap<u64, String>,
@@ -127,6 +160,7 @@ impl Base {
                     && address.checked_add(variable.size).is_some()
             })
             .collect();
+        let typed: FxHashSet<u64> = variables.iter().map(|(address, _)| **address).collect();
         Self {
             linkable: symbols
                 .data
@@ -142,6 +176,11 @@ impl Base {
                 .iter()
                 .map(|(address, variable)| (**address, variable.size))
                 .collect(),
+            longest: variables
+                .iter()
+                .map(|(_, variable)| variable.size)
+                .max()
+                .unwrap_or(0),
             headers: variables
                 .iter()
                 .map(|(address, variable)| (**address, variable.header))
@@ -151,7 +190,7 @@ impl Base {
                 .iter()
                 .filter(|(address, size)| {
                     names.contains_key(address)
-                        && !variables.iter().any(|(typed, _)| *typed == *address)
+                        && !typed.contains(address)
                         && address.checked_add(**size).is_some()
                 })
                 .map(|(address, size)| (*address, *size))
@@ -247,7 +286,7 @@ impl<'shared> Globals<'shared> {
         let part_of = self.part_of(address, view);
         let mut used = self.used.borrow_mut();
         if let Some(global) = used.views.get(&key) {
-            return format!("(&{})", global.name);
+            return placeholder(&global.name);
         }
         // The datum a part belongs to is named, for the part to be written
         // as a place in it.
@@ -286,7 +325,7 @@ impl<'shared> Globals<'shared> {
                     array: false,
                 },
             );
-            return format!("(&{name})");
+            return placeholder(&name);
         }
         if let Some(name_at_address) = used.view_names.get(&address) {
             name = format!("{name_at_address}_{}", view.suffix());
@@ -305,24 +344,13 @@ impl<'shared> Globals<'shared> {
                 array: false,
             },
         );
-        format!("(&{name})")
-    }
-
-    /// Whether `name` stands for a view of a datum, which the declarations
-    /// replace in its printed form `(&name)` once every view is known.
-    pub(super) fn is_view(&self, name: &str) -> bool {
-        self.used
-            .borrow()
-            .views
-            .values()
-            .any(|global| global.name == name)
+        placeholder(&name)
     }
 
     pub(super) fn array_pointer(&self, address: u64, view: View) -> String {
         let pointer = self.pointer(address, view);
         if let Some(global) = self.used.borrow_mut().views.get_mut(&(address, view.key())) {
             global.array = true;
-            return global.name.clone();
         }
         pointer
     }
@@ -445,20 +473,25 @@ impl<'shared> Globals<'shared> {
         let Some(pointer) = self.object_pointer(address) else {
             return None;
         };
-        Some((format!("*{pointer}"), self.ty(&address)?.clone()))
+        Some((
+            super::naming::dereferenced(&pointer),
+            self.ty(&address)?.clone(),
+        ))
     }
 
     pub(super) fn containing(&self, address: u64) -> Option<(u64, u64)> {
+        let holds = |(start, size): &(&u64, &u64)| address - **start < **size;
         let inherited = self
             .base
             .sizes
-            .iter()
+            .range(address.saturating_sub(self.base.longest)..=address)
             .filter(|(start, _)| !self.sizes.contains_key(start));
         let mut found = self
             .sizes
             .iter()
+            .filter(|(start, _)| **start <= address)
             .chain(inherited)
-            .filter(|(start, size)| address >= **start && address - **start < **size);
+            .filter(holds);
         let Some((start, _)) = found.next() else {
             return None;
         };
@@ -505,13 +538,13 @@ impl<'shared> Globals<'shared> {
             .collect()
     }
 
-    /// The declarations of the global data `body` names, and what each access is written
-    /// as under them.
+    /// The declarations of the global data `body` holds places for, and what each view is
+    /// written as under them.
     pub(super) fn finish(&self, body: &str) -> (String, Accesses) {
         let used = self.used.borrow();
         // Views that overlap form one group, and so do the parts of a named
         // datum with its start: the group's base.
-        let mentions: rustc_hash::FxHashSet<&str> = super::function::code_names(body).collect();
+        let mentions = placeholders(body);
         let mentioned = || {
             used.views
                 .iter()
@@ -564,9 +597,6 @@ impl<'shared> Globals<'shared> {
         }
         let mut declarations = self.object_declarations(body);
         let mut replacements = FxHashMap::default();
-        for name in used.objects.values() {
-            replacements.insert(format!("*(&{name})"), name.clone());
-        }
         for (base, group) in groups {
             let (_, first) = group[0];
             let mut primary = first;
@@ -600,35 +630,29 @@ impl<'shared> Globals<'shared> {
             };
             for (address, global) in &group {
                 let offset = address - base;
-                if elements {
+                let written = if elements {
                     let index = offset / primary.view.width();
-                    let element_pointer = if index == 0 {
-                        name.clone()
-                    } else {
-                        format!("({name} + {index})")
-                    };
-                    replacements.insert(format!("*(&{})", global.name), format!("{name}[{index}]"));
-                    replacements.insert(format!("(&{})", global.name), element_pointer.clone());
-                    if global.array {
-                        replacements.insert(global.name.clone(), element_pointer.clone());
+                    Written {
+                        pointer: if index == 0 {
+                            name.clone()
+                        } else {
+                            format!("({name} + {index})")
+                        },
+                        value: format!("{name}[{index}]"),
                     }
-                    replacements.insert(format!("{}[", global.name), format!("{element_pointer}["));
-                    continue;
-                }
-                let view_pointer = view_pointer(&pointer, ty, global.view.ty(), offset);
-                if !array && offset == 0 && global.view.ty() == ty {
-                    replacements.insert(format!("*(&{})", global.name), name.clone());
-                } else if array && offset == 0 && global.view.ty() == ty {
-                    replacements.insert(format!("*(&{})", global.name), format!("{name}[0]"));
                 } else {
-                    replacements.insert(format!("*(&{})", global.name), format!("*{view_pointer}"));
-                }
-                replacements.insert(format!("(&{})", global.name), view_pointer.clone());
-                if global.array {
-                    replacements.insert(global.name.clone(), view_pointer.clone());
-                }
-                // Indexed accesses use the pointer without an address operator.
-                replacements.insert(format!("{}[", global.name), format!("{view_pointer}["));
+                    let pointer = view_pointer(&pointer, ty, global.view.ty(), offset);
+                    let whole = offset == 0 && global.view.ty() == ty;
+                    Written {
+                        value: match (whole, array) {
+                            (true, false) => name.clone(),
+                            (true, true) => format!("{name}[0]"),
+                            (false, _) => format!("*{pointer}"),
+                        },
+                        pointer,
+                    }
+                };
+                replacements.insert(global.name.clone(), written);
             }
             let suffix = if array { "[]" } else { "" };
             // Read-only data read no further than it is known to reach is defined,
@@ -669,116 +693,34 @@ impl<'shared> Globals<'shared> {
     }
 }
 
-pub(super) struct Accesses(FxHashMap<String, String>);
+/// How a view reads under the declaration of its datum.
+struct Written {
+    pointer: String,
+    value: String,
+}
+
+pub(super) struct Accesses(FxHashMap<String, Written>);
 
 impl Accesses {
     pub(super) fn written(&self, code: &str) -> String {
-        replace_expressions(code, &self.0)
-    }
-}
-
-fn replace_expressions(code: &str, replacements: &FxHashMap<String, String>) -> String {
-    let mut output = String::new();
-    let bytes = code.as_bytes();
-    let mut at = 0;
-    let mut copied = 0;
-    let mut member = false;
-    let mut record_type = false;
-    let mut record_tag = false;
-    let mut record_braces = 0usize;
-    while at < bytes.len() {
-        if bytes[at..].starts_with(b"//") {
-            while at < bytes.len() && bytes[at] != b'\n' {
-                at += 1;
-            }
-        } else if bytes[at..].starts_with(b"/*") {
-            at += 2;
-            while at < bytes.len() && !bytes[at..].starts_with(b"*/") {
-                at += 1;
-            }
-            at = at.saturating_add(2).min(bytes.len());
-        } else if matches!(bytes[at], b'\'' | b'"') {
-            let quote = bytes[at];
-            at += 1;
-            while at < bytes.len() {
-                let next = bytes[at];
-                at += 1;
-                if next == b'\\' {
-                    at = at.saturating_add(1).min(bytes.len());
-                } else if next == quote {
-                    break;
-                }
-            }
-        } else if (record_type || record_tag) && bytes[at..].starts_with(b"__attribute__(") {
-            at += b"__attribute__(".len();
-            let mut depth = 1usize;
-            while at < bytes.len() && depth != 0 {
-                if bytes[at] == b'(' {
-                    depth += 1;
-                }
-                if bytes[at] == b')' {
-                    depth -= 1;
-                }
-                at += 1;
-            }
-        } else {
-            let start = at;
-            let was_member = member;
-            member = false;
-            if bytes[at..].starts_with(b"*(&") || bytes[at..].starts_with(b"(&") {
-                let prefix = if bytes[at] == b'*' { 3 } else { 2 };
-                at += prefix;
-                while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
-                    at += 1;
-                }
-                if bytes.get(at) == Some(&b')') {
-                    at += 1;
-                }
-            } else if bytes[at].is_ascii_alphabetic() || bytes[at] == b'_' {
-                while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
-                    at += 1;
-                }
-                if bytes.get(at) == Some(&b'[') {
-                    at += 1;
-                }
-            } else {
-                if bytes[at] == b'{' && (record_type || record_tag || record_braces != 0) {
-                    record_braces += 1;
-                    record_type = false;
-                } else if bytes[at] == b'}' && record_braces != 0 {
-                    record_braces -= 1;
-                }
-                if bytes[at..].starts_with(b"->") {
-                    member = true;
-                    at += 2;
-                    continue;
-                }
-                member = if bytes[at].is_ascii_whitespace() {
-                    was_member
-                } else {
-                    record_tag = false;
-                    bytes[at] == b'.'
-                };
-                at += 1;
+        let mut parts = code.split(OPEN);
+        let mut output = parts.next().unwrap_or("").to_owned();
+        for part in parts {
+            let Some((name, rest)) = part.split_once(CLOSE) else {
+                output.push_str(part);
                 continue;
+            };
+            let Written { pointer, value } = &self.0[name];
+            if output.ends_with('*') {
+                output.pop();
+                output.push_str(value);
+            } else {
+                output.push_str(pointer);
             }
-            if !was_member
-                && !record_type
-                && record_braces == 0
-                && let Some(to) = replacements.get(&code[start..at])
-            {
-                output.push_str(&code[copied..start]);
-                output.push_str(to);
-                copied = at;
-            }
-            if bytes[start].is_ascii_alphabetic() || bytes[start] == b'_' {
-                record_tag = record_type;
-                record_type = matches!(&code[start..at], "struct" | "union");
-            }
+            output.push_str(rest);
         }
+        output
     }
-    output.push_str(&code[copied..]);
-    output
 }
 
 pub(super) fn identifier(name: &str) -> String {
@@ -919,12 +861,27 @@ mod tests {
         };
         let globals = Globals::new(&symbols, [], ["value".to_owned(), "value_10".to_owned()]);
         let view = globals.pointer(0x10, View::Unsigned(4));
-        assert_eq!(view, "(&value_10_2)");
-        assert_eq!(globals.pointer(0x20, View::Unsigned(4)), "(&same_name_20)");
-        assert_eq!(globals.pointer(0x30, View::Unsigned(4)), "(&same_name_30)");
-        assert_eq!(globals.pointer(0x40, View::Unsigned(4)), "(&data_return)");
-        assert_eq!(globals.pointer(0x50, View::Unsigned(4)), "(&data_32bit)");
-        assert_eq!(globals.pointer(0x60, View::Unsigned(4)), "(&data_uint32_t)");
+        assert_eq!(view, placeholder("value_10_2"));
+        assert_eq!(
+            globals.pointer(0x20, View::Unsigned(4)),
+            placeholder("same_name_20")
+        );
+        assert_eq!(
+            globals.pointer(0x30, View::Unsigned(4)),
+            placeholder("same_name_30")
+        );
+        assert_eq!(
+            globals.pointer(0x40, View::Unsigned(4)),
+            placeholder("data_return")
+        );
+        assert_eq!(
+            globals.pointer(0x50, View::Unsigned(4)),
+            placeholder("data_32bit")
+        );
+        assert_eq!(
+            globals.pointer(0x60, View::Unsigned(4)),
+            placeholder("data_uint32_t")
+        );
         assert!(globals.finish("value_10_u32_20").0.is_empty());
         assert_eq!(globals.finish(&view).0.matches("extern ").count(), 1);
     }
@@ -938,7 +895,8 @@ mod tests {
         let globals = Globals::new(&symbols, [], []);
         let float = globals.pointer(0x1000, View::Float(Precision::Single));
         let wide = globals.pointer(0x1000, View::Unsigned(8));
-        let body = format!("*{float}; *{wide}; puts(\"*{wide} λ\"); /* *{float} */");
+        let literals = "puts(\"*(&value) λ\"); /* *(&value_f32) */";
+        let body = format!("*{float}; *{wide}; {literals}");
         let mut code = body.clone();
         let (declarations, accesses) = globals.finish(&body);
         code = accesses.written(&code);
@@ -947,9 +905,6 @@ mod tests {
             "{declarations}"
         );
         assert!(code.starts_with("*((float *)(&value)); value;"), "{code}");
-        assert!(
-            code.contains(&format!("puts(\"*{wide} λ\"); /* *{float} */")),
-            "{code}"
-        );
+        assert!(code.ends_with(literals), "{code}");
     }
 }

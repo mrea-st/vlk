@@ -6,7 +6,7 @@
 use crate::common;
 
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use vlk::service::Binary;
@@ -153,6 +153,12 @@ pub const TARGETS: &[Target] = &[
 /// reason. One that comes right fails its test until its line is removed.
 const KNOWN: &[(&str, &[&str], &[&str], &str)] = &[
     (
+        "two words",
+        &["x86_64", "aarch64", "mips64", "powerpc64", "riscv64"],
+        &["uncalled"],
+        "the second result of a function nothing calls is dropped",
+    ),
+    (
         "formats",
         &["i386"],
         &["many"],
@@ -171,12 +177,6 @@ const KNOWN: &[(&str, &[&str], &[&str], &str)] = &[
         "the read of the table stays beside the switch",
     ),
     (
-        "cases",
-        &["arm32"],
-        &["guarded", "falling", "alone", "below", "computed"],
-        "a jump by a move to the program counter is not lifted",
-    ),
-    (
         "further",
         &["arm32", "thumb", "riscv32"],
         &["mmany"],
@@ -184,21 +184,27 @@ const KNOWN: &[(&str, &[&str], &[&str], &str)] = &[
     ),
     (
         "further",
-        &["mips64", "mips64be", "mips64r6"],
-        &["many -O2"],
-        "the saved global pointer is taken for one more argument",
+        &["powerpc"],
+        &["dmany"],
+        "the callee keeps the address of its list, so whether it takes integers is not known",
     ),
     (
         "further",
-        &["windows64"],
-        &[
-            "dnone -O2",
-            "dfew -O2",
-            "dmany -O2",
-            "mfew -O2",
-            "mmany -O2",
-        ],
-        "the double the callee returns is not taken from its register",
+        &["powerpc"],
+        &["few", "many"],
+        "the callee keeps the address of its list, so whether it takes doubles is not known",
+    ),
+    (
+        "further",
+        &["i386"],
+        &["many -O2"],
+        "two integers stored at once are passed as one, which only an i386 callee reads as two",
+    ),
+    (
+        "further",
+        &["mips64", "mips64be", "mips64r6"],
+        &["many -O2"],
+        "the saved global pointer is taken for one more argument",
     ),
 ];
 
@@ -303,14 +309,8 @@ fn printed(binary: &mut Binary, name: &str) -> String {
         .unwrap_or_else(|error| panic!("{name}: {error}"))
         .addr;
     binary
-        .decompile(address, None, None)
+        .decompile(address, None)
         .unwrap_or_else(|error| panic!("{name}: {error}"))
-}
-
-fn scratch(name: &str) -> PathBuf {
-    let path = common::root().join("target/abi-probes").join(name);
-    std::fs::create_dir_all(&path).expect("the scratch directory");
-    path
 }
 
 /// Compiles printed functions between `before` and `after`, which has the
@@ -352,7 +352,7 @@ fn signed_arguments_widen_without_their_sign() {
         .iter()
         .flat_map(|target| ["-O0", "-O2"].map(|level| (target, level)))
         .collect();
-    let scratch = scratch("widened");
+    let scratch = common::scratch("widened");
     let outcomes = common::in_parallel(&levels, |(target, level)| {
         let source = scratch.join(format!("{}{level}.c", target.name));
         std::fs::write(&source, WIDENED).expect("the source is written");
@@ -420,7 +420,7 @@ fn calls_pass_and_return_floats() {
         "use_lerp",
         "use_mixed",
     ];
-    let scratch = scratch("floats");
+    let scratch = common::scratch("floats");
     let source = scratch.join("floats.c");
     std::fs::write(&source, FLOATS).expect("the source is written");
     let outcomes = common::in_parallel(TARGETS, |target| {
@@ -491,7 +491,7 @@ fn a_local_whose_address_is_passed_on_is_read_from_the_frame() {
         })
         .collect();
     let outcomes = common::in_parallel(&builds, |(target, name, flags)| {
-        let scratch = scratch(&format!("taken-{name}"));
+        let scratch = common::scratch(&format!("taken-{name}"));
         let source = scratch.join(format!("{}.c", target.name));
         std::fs::write(&source, SOURCE).expect("the source is written");
         let flags = [&["-O0"][..], *flags].concat();
@@ -587,7 +587,7 @@ fn case_table(target: &Target) -> Option<(&'static [&'static str], &'static str,
 /// fixed address has it.
 #[test]
 fn tables_of_case_addresses_are_recovered() {
-    let scratch = scratch("cases");
+    let scratch = common::scratch("cases");
     let outcomes = common::in_parallel(TARGETS, |target| {
         let Some((dispatches, cases, word)) = case_table(target) else {
             return Vec::new();
@@ -685,7 +685,7 @@ fn arguments(code: &str) -> Vec<String> {
 /// not known, every argument register may hold one, those for floats too.
 #[test]
 fn calls_pass_what_the_format_of_a_local_function_asks_for() {
-    let scratch = scratch("formats");
+    let scratch = common::scratch("formats");
     let source = scratch.join("formats.c");
     std::fs::write(
         &source,
@@ -754,7 +754,7 @@ fn calls_pass_what_the_format_of_a_local_function_asks_for() {
 /// the code holds its address, in a function printed alone and with the others.
 #[test]
 fn strings_of_an_object_print_as_literals() {
-    let scratch = scratch("strings");
+    let scratch = common::scratch("strings");
     let source = scratch.join("strings.c");
     std::fs::write(
         &source,
@@ -798,7 +798,7 @@ fn strings_of_an_object_print_as_literals() {
                 .enumerate()
         {
             let together = binary
-                .decompile_program(&addresses, None, None)
+                .decompile_program(&addresses, None)
                 .expect("the functions are printed")
                 .remove(position)
                 .expect(function);
@@ -824,7 +824,7 @@ long use_make(long a, long b) { struct pair r = make(a, b + 1); return r.a * 3 +
 /// caller reads both.
 #[test]
 fn both_words_of_a_result_reach_the_caller() {
-    let scratch = scratch("two-words");
+    let scratch = common::scratch("two-words");
     let source = scratch.join("two_words.c");
     std::fs::write(&source, TWO_WORDS).expect("the source is written");
     let targets: Vec<&Target> = TARGETS
@@ -866,7 +866,7 @@ fn i386_conventions_pass_and_return_whole_values() {
         .iter()
         .find(|target| target.name == "i386")
         .expect("the i386 target");
-    let scratch = scratch("i386-conventions");
+    let scratch = common::scratch("i386-conventions");
     let mut outcomes = Vec::new();
     for name in CONVENTIONS {
         let source = scratch.join(format!("{name}.c"));
@@ -920,7 +920,7 @@ int main(void) {
 /// for a later call: the register still holds the argument.
 #[test]
 fn an_argument_also_spilled_to_the_frame_is_passed() {
-    let scratch = scratch("spilled");
+    let scratch = common::scratch("spilled");
     let source = scratch.join("spilled.c");
     std::fs::write(
         &source,
@@ -944,7 +944,7 @@ fn an_argument_also_spilled_to_the_frame_is_passed() {
 /// argument, in whichever registers the convention passes it.
 #[test]
 fn a_format_passes_its_floating_point_arguments() {
-    let scratch = scratch("float-formats");
+    let scratch = common::scratch("float-formats");
     let source = scratch.join("float_formats.c");
     std::fs::write(
         &source,
@@ -978,7 +978,7 @@ fn a_format_passes_its_floating_point_arguments() {
 /// function leaves unread as well.
 #[test]
 fn stack_arguments_follow_unread_registers() {
-    let scratch = scratch("unread-registers");
+    let scratch = common::scratch("unread-registers");
     let source = scratch.join("unread.c");
     std::fs::write(
         &source,
@@ -1014,7 +1014,7 @@ fn stack_arguments_follow_unread_registers() {
 /// A structure passed by value, and one that comes after every argument register.
 #[test]
 fn a_call_passes_a_structure_as_the_definition_takes_it() {
-    let scratch = scratch("structures");
+    let scratch = common::scratch("structures");
     let source = scratch.join("structures.c");
     std::fs::write(
         &source,
@@ -1067,7 +1067,7 @@ int hands_on(int *p, int n) { return trailing(p, n) * 3; }
 int fills(int x) { return many(x, 2, 3, 4, 5, 6, 7, 8, 9, 10) + 1; }
 int none(int *p, long q) { return all(p, q) + 1; }
 ";
-    let scratch = scratch("declared");
+    let scratch = common::scratch("declared");
     let source = scratch.join("declared.c");
     std::fs::write(&source, SOURCE).expect("the source is written");
     let outcomes = common::in_parallel(TARGETS, |target| {
@@ -1116,7 +1116,7 @@ uint64_t check(const uint64_t *p, uint64_t given) {
 __attribute__((weak)) uint32_t low(uint32_t v) { return v * 3 + 1; }
 uint32_t passes(uint32_t a) { return low(a + 2); }
 ";
-    let scratch = scratch("whole-argument");
+    let scratch = common::scratch("whole-argument");
     let source = scratch.join("whole.c");
     std::fs::write(&source, SOURCE).expect("the source is written");
     let targets: Vec<_> = TARGETS
@@ -1167,7 +1167,7 @@ int stores(int c, int v) {
 }
 ";
     const NAMES: [&str; 5] = ["start", "ends", "passes", "reads", "stores"];
-    let scratch = scratch("chosen-address");
+    let scratch = common::scratch("chosen-address");
     let source = scratch.join("chosen.c");
     std::fs::write(&source, SOURCE).expect("the source is written");
     let outcomes = common::in_parallel(TARGETS, |target| {
@@ -1203,6 +1203,86 @@ int main(void) {
         outcomes
     });
     assert_only_known_fail("chosen address", outcomes.concat());
+}
+
+/// A function called through a pointer returns two words in two registers.
+#[test]
+fn a_call_through_a_pointer_returns_both_words() {
+    const SOURCE: &str = "\
+struct two { long long first, second; };
+long long chosen(struct two (*f)(long long), long long x) {
+    struct two t = f(x);
+    return t.first == 1 ? t.second - x : 0;
+}
+__attribute__((noinline)) struct two passed(struct two (**f)(long long), long long x) {
+    struct two t = f[1](x);
+    t.second += x;
+    return t;
+}
+long long both(struct two (**f)(long long), long long x) {
+    struct two t = passed(f, x);
+    return t.first * 100 + t.second;
+}
+struct two uncalled(struct two (**f)(long long), long long x) {
+    struct two t = f[2](x);
+    t.second -= x;
+    return t;
+}
+";
+    const CALLEE: &str = "\
+struct two { int64_t first, second; };
+static struct two callee(int64_t x) { return (struct two){ x & 1, x * 5 }; }
+";
+    let scratch = common::scratch("two-words");
+    let source = scratch.join("two.c");
+    std::fs::write(&source, SOURCE).expect("the source is written");
+    let targets: Vec<&Target> = TARGETS
+        .iter()
+        .filter(|target| {
+            ["x86_64", "aarch64", "mips64", "powerpc64", "riscv64"].contains(&target.name)
+        })
+        .collect();
+    let outcomes = common::in_parallel(&targets, |target| {
+        let Some(mut binary) = build(target, "two words", &source, &["-O2"], true) else {
+            return Vec::new();
+        };
+        let mut run = |case: &'static str, names: &[&str], main: &str| {
+            let code: Vec<String> = names
+                .iter()
+                .map(|name| printed(&mut binary, name))
+                .collect();
+            let path = scratch.join(format!("{}.{case}.c", target.name));
+            let outcome = check(&path, "", &code, &format!("{CALLEE}{main}"));
+            (target.name, case, outcome)
+        };
+        let called = run(
+            "called",
+            &["chosen", "passed", "both"],
+            "\
+int main(void) {
+    uint64_t table[2] = {0, (uint64_t)(uintptr_t)callee};
+    int64_t (*f)() = (int64_t (*)())(void *)chosen;
+    int64_t (*g)() = (int64_t (*)())(void *)both;
+    return f(callee, (int64_t)7) != 28 || f(callee, (int64_t)8) != 0
+        || g(table, (int64_t)7) != 142 || g(table, (int64_t)8) != 48;
+}
+",
+        );
+        let uncalled = run(
+            "uncalled",
+            &["uncalled"],
+            "\
+int main(void) {
+    uint64_t table[3] = {0, 0, (uint64_t)(uintptr_t)callee};
+    struct two (*f)() = (struct two (*)())(void *)uncalled;
+    struct two t = f(table, (int64_t)7);
+    return t.first != 1 || t.second != 28;
+}
+",
+        );
+        vec![called, uncalled]
+    });
+    assert_only_known_fail("two words", outcomes.concat());
 }
 
 const CASES: &str = "\
@@ -1298,12 +1378,17 @@ fn cases_are_compared_at_the_width_of_the_check() {
         .chain([&MACOS, &I386_PIC])
         .flat_map(|target| ["-O0", "-O1"].map(|level| (target, level)))
         .collect();
-    let scratch = scratch("cases");
+    let scratch = common::scratch("cases");
     let outcomes = common::in_parallel(&levels, |(target, level)| {
         let source = scratch.join(format!("{}{level}.c", target.name));
         std::fs::write(&source, CASES).expect("the source is written");
         let linked = !target.emulation.is_empty();
-        let flags = [target.fixed, &[*level]].concat();
+        // This processor's code jumps by a move to the program counter.
+        let processor: &[&str] = match target.name {
+            "arm32" => &["-mcpu=cortex-a15"],
+            _ => &[],
+        };
+        let flags = [target.fixed, processor, &[*level]].concat();
         let Some(mut binary) = build(target, "cases", &source, &flags, linked) else {
             return Vec::new();
         };
@@ -1351,7 +1436,7 @@ long long changed(long long x) { x = x + x % ((x & 7) + 1); return x; }
 long long twice(long long x, long long y) { x = x + x / (y | 1); x = x - x % 7; return x; }
 ";
     const NAMES: [&str; 2] = ["changed", "twice"];
-    let scratch = scratch("changed");
+    let scratch = common::scratch("changed");
     let source = scratch.join("changed.c");
     std::fs::write(&source, SOURCE).expect("the source is written");
     let targets: Vec<&Target> = TARGETS
@@ -1433,6 +1518,25 @@ fn call_of<'a>(code: &'a str, callee: &str) -> &'a str {
     &rest[..end.unwrap_or(rest.len())]
 }
 
+/// `call` with each argument that is a variable of `code` as what it is set
+/// to.
+fn spelled_out(code: &str, call: &str) -> String {
+    let value = |name: &str| {
+        code.lines().find_map(|line| {
+            let (variable, value) = line.trim().strip_suffix(';')?.split_once(" = ")?;
+            (variable == name).then_some(value)
+        })
+    };
+    let arguments = call.split(", ").map(|mut argument| {
+        // One variable may be set to another.
+        for _ in 0..3 {
+            argument = value(argument).unwrap_or(argument);
+        }
+        argument
+    });
+    arguments.collect::<Vec<_>>().join(", ")
+}
+
 /// How many commas of `call` stand between its arguments.
 fn commas(call: &str) -> usize {
     let mut depth = 0;
@@ -1481,7 +1585,7 @@ fn calls_pass_every_further_argument() {
         .chain(&MORE)
         .flat_map(|target| ["-O0", "-O2"].map(|level| (target, level)))
         .collect();
-    let scratch = scratch("further");
+    let scratch = common::scratch("further");
     let outcomes = common::in_parallel(&builds, |(target, level)| {
         let source = scratch.join(format!("{}{level}.c", target.name));
         std::fs::write(&source, format!("{FURTHER}{FURTHER_CALLS}"))
@@ -1519,7 +1623,8 @@ fn calls_pass_every_further_argument() {
                     _ => &[],
                 };
                 let call = call_of(&code, callee);
-                let mut rest = Some(call);
+                let spelled = spelled_out(&code, call);
+                let mut rest = Some(spelled.as_str());
                 for shown in shown {
                     rest = rest
                         .and_then(|rest| rest.split_once(shown))
@@ -1559,8 +1664,9 @@ fn calls_pass_every_further_argument() {
 int main(void) {{
     static const int integers[] = {{0, 1, -3, 1000}};
     static const double floats[] = {{0.0, 1.5, -2.25, 1024.125}};
-    // A caller that sets no further argument may hand on its own.
-    {result} (*printed)() = ({result} (*)()){name};
+    // A caller that sets no further argument may hand on its own. The
+    // compiler must not see that those are more than it gets here.
+    {result} (*volatile printed)() = ({result} (*)()){name};
     for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) {{
         int x = integers[i];
         double y = floats[j];

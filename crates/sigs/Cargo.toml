@@ -7,23 +7,23 @@ repository.workspace = true
 description = "Library function signatures of the vlk decompiler"
 
 [dependencies]
-flate2 = "1.1.10"
-iced-x86 = "1.21.0"
-object = { version = "0.40.0", features = ["all"] }
-rustc-hash = "2"
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = { version = "1.0.154", features = ["raw_value"] }
-vlk-analysis = { version = "0.3.0", path = "../analysis" }
-vlk-arch = { version = "0.3.0", path = "../arch" }
-vlk-base = { version = "0.3.0", path = "../base" }
-vlk-loader = { version = "0.3.0", path = "../loader" }
-yaxpeax-arch = "0.3"
-yaxpeax-arm = "0.5.0"
+flate2.workspace = true
+iced-x86.workspace = true
+object.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+vlk-analysis.workspace = true
+vlk-arch.workspace = true
+vlk-base.workspace = true
+vlk-loader.workspace = true
+yaxpeax-arch.workspace = true
+yaxpeax-arm.workspace = true
 
 [dev-dependencies]
-vlk-ir = { version = "0.3.0", path = "../ir" }
-vlk-program = { version = "0.3.0", path = "../program" }
-vlk-smt = { version = "0.3.0", path = "../smt" }
+vlk-ir.workspace = true
+vlk-program = { path = "../program" }
+vlk-smt = { path = "../smt" }
 
 [lints]
 workspace = true

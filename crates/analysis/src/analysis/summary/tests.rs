@@ -250,29 +250,21 @@ fn main_and_summary_keep_metadata_for_an_outside_landing_pad() {
 }
 
 #[test]
-fn summary_signature_cache_checks_ranges_even_when_lift_targets_are_unchanged() {
+fn a_protected_range_changed_in_the_image_changes_the_signature() {
     let mut program = vlk_program::program::Program::new(image(&[
         0x94000020, 0xf90003ff, 0x14000001, 0x9400001d, 0x14000003, 0xd503201f, 0x14000001,
         0xf94003e0, 0xd65f03c0,
     ]));
+    let signature = |program: &vlk_program::program::Program| {
+        let summaries = |_| Summary::default();
+        let (_, _, seen) =
+            super::compute(program, 0, &summaries, None, false, super::Typing::Typed);
+        seen.expect("a function with a body").signature
+    };
     program.image_mut().set_landing_pad(20, vec![(12, 16)]);
-    let summaries = |_| Summary::default();
-    let (_, _, before) = super::compute(&program, 0, &summaries, None, false, super::Typing::Typed);
-    let before = before.expect("late-call range");
-    assert!(before.signature.stack.is_empty());
+    assert!(signature(&program).stack.is_empty());
     program.image_mut().set_landing_pad(20, vec![(0, 16)]);
-    let (_, _, after) = super::compute(
-        &program,
-        0,
-        &summaries,
-        Some(&before),
-        false,
-        super::Typing::Typed,
-    );
-    let after = after.expect("expanded protected range");
-    assert!(Arc::ptr_eq(&before.blocks, &after.blocks));
-    assert!(!Arc::ptr_eq(&before.signature, &after.signature));
-    assert_eq!(after.signature.stack, vec![0]);
+    assert_eq!(signature(&program).stack, vec![0]);
 }
 
 #[test]
@@ -465,8 +457,7 @@ fn a_call_into_the_middle_of_a_function_is_summarized_alike_whether_asked_for_fi
 
 /// Each function of a cycle of twelve hands its argument registers on to the next, and
 /// only the last reads x3: every one of them takes four arguments.
-#[test]
-fn an_argument_is_found_all_the_way_around_a_long_cycle() {
+fn cycle_of_twelve() -> vlk_program::program::Program {
     // add x0, x0, #1; b next
     let mut words = [0x9100_0400, 0x1400_0001].repeat(11);
     // cbz x3, 2f; b first; 2: ret
@@ -484,10 +475,40 @@ fn an_argument_is_found_all_the_way_around_a_long_cycle() {
             },
         );
     }
-    let program = vlk_program::program::Program::new(image);
+    vlk_program::program::Program::new(image)
+}
+
+#[test]
+fn an_argument_is_found_all_the_way_around_a_long_cycle() {
+    let program = cycle_of_twelve();
     for index in 0..12 {
         let summary = super::summary(&program, index * 8);
         assert_eq!(summary.arity, Some(4), "function {index}");
         assert!(!summary.noreturn, "function {index}");
     }
+}
+
+#[test]
+fn summaries_that_a_deadline_interrupts_are_not_kept() {
+    let program = cycle_of_twelve();
+    let function = program.image().functions[&0].clone();
+    let deadline = std::time::Instant::now() - std::time::Duration::from_secs(1);
+    assert!(matches!(
+        super::prepare_callees(&program, 0, Some(deadline)),
+        Err(vlk_base::error::Error::TimedOut)
+    ));
+    assert!(
+        program
+            .image()
+            .functions
+            .keys()
+            .all(|addr| !program.facts().summaries.contains(*addr))
+    );
+    let later = std::time::Instant::now() + std::time::Duration::from_secs(3600);
+    let bounded = super::super::analyze(&program, &function, Some(later)).unwrap();
+    let unbounded = super::super::analyze(&cycle_of_twelve(), &function, None).unwrap();
+    assert_eq!(
+        format!("{:?}", bounded.ir.blocks),
+        format!("{:?}", unbounded.ir.blocks)
+    );
 }

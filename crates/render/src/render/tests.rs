@@ -1,5 +1,6 @@
 use super::{
-    SegmentBase, SegmentBaseRead, Symbols, callee_names, render, render_with_dependencies,
+    FunctionSymbols, SegmentBase, SegmentBaseRead, Symbols, callee_names, render,
+    render_with_dependencies, render_with_symbols,
 };
 use rustc_hash::FxHashMap;
 use vlk_base::target::Isa;
@@ -316,6 +317,51 @@ fn a_stack_parameter_pointing_to_a_structure_is_read_by_its_name() {
     let code = rendered(&ir);
     assert!(code.contains("return *(uint64_t *)a8;"), "{code}");
     assert!(!code.contains("&a8"), "{code}");
+}
+
+#[test]
+fn a_char_read_through_a_stack_parameter_has_the_sign_of_the_platform() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::X86_64);
+    let slot = Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(8));
+    let mut ir = scalar_stack_ir(vec![Stmt::ret(Expr::Load {
+        addr: Box::new(load(slot, 8)),
+        width: 1,
+        signed: true,
+    })]);
+    ir.stack_params[0].ty = CType::pointer_to(CType::Named("char".to_owned()));
+    let code = rendered(&ir);
+    assert!(code.contains("(int8_t)"), "{code}");
+}
+
+#[test]
+fn a_string_passed_on_the_stack_is_indexed_through_its_pointer() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::X86_64);
+    let word = |offset| {
+        let slot = Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset));
+        load(slot, 8)
+    };
+    let last = Expr::bin(BinOp::Add, word(8), word(16));
+    let mut ir = scalar_stack_ir(vec![Stmt::ret(load(last, 1))]);
+    ir.name = Some("runtime.printstring".to_owned());
+    ir.convention = vlk_types::types::Convention::GoAbi0;
+    ir.params.clear();
+    ir.stack_params.truncate(2);
+    let code = rendered(&ir);
+    assert!(code.contains("string.ptr[string.len]"), "{code}");
+}
+
+#[test]
+fn a_shift_of_part_of_a_local_updates_that_part() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::X86_64);
+    let slot = Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::Const(16));
+    let shifted = Expr::bin(BinOp::Shl, load(slot.clone(), 4), Expr::Const(3));
+    let ir = scalar_stack_ir(vec![
+        Stmt::store(slot.clone(), Expr::reg(7, 64), 8),
+        Stmt::store(slot.clone(), shifted, 4),
+        Stmt::ret(load(slot, 8)),
+    ]);
+    let code = rendered(&ir);
+    assert!(code.contains(" <<= 3;"), "{code}");
 }
 
 #[test]
@@ -1319,7 +1365,7 @@ fn a_further_result_in_a_parameter_register_is_no_parameter() {
         })
         .collect();
     vlk_analysis::ssa::split_variables(&mut ir, convention.results());
-    vlk_analysis::ssa::take_results_directly(&mut ir);
+    vlk_analysis::passes::call_results::take_results_directly(&mut ir);
     let text = rendered(&ir);
     assert!(
         text.contains("= v15; /* also returned by the call */"),
@@ -1350,7 +1396,7 @@ fn after_go_call(rest: Vec<Stmt>) -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
     ir.convention = convention;
     vlk_analysis::ssa::split_variables(&mut ir, convention.results());
-    vlk_analysis::ssa::take_results_directly(&mut ir);
+    vlk_analysis::passes::call_results::take_results_directly(&mut ir);
     ir
 }
 
@@ -1373,7 +1419,7 @@ fn several_results_of_a_call_are_members_of_what_it_returns() {
     };
     let returned = Stmt::ret(Expr::Const(0));
     let mut ir = after_go_call(vec![store(0), store(1), returned.clone()]);
-    ir.callee_results.insert(0x1000, 3);
+    ir.callee_mut(0x1000).results = Some(3);
     let text = rendered(&ir);
     assert!(
         text.contains("struct vlk_results3 { int64_t r0; int64_t r1; int64_t r2; };")
@@ -1386,12 +1432,12 @@ fn several_results_of_a_call_are_members_of_what_it_returns() {
     );
     assert!(!text.contains("also returned by the call"), "{text}");
     let mut ir = after_go_call(vec![store(3), returned.clone()]);
-    ir.callee_results.insert(0x1000, 3);
+    ir.callee_mut(0x1000).results = Some(3);
     let text = rendered(&ir);
     assert!(text.contains("sub_1000().r1;"), "{text}");
     assert!(!text.contains("results ="), "{text}");
     let mut ir = after_go_call(vec![store(0), store(1), returned]);
-    ir.callee_results.insert(0x1000, 2);
+    ir.callee_mut(0x1000).results = Some(2);
     let text = rendered(&ir);
     assert!(
         text.contains("sub_1000().r0;") && text.contains("also returned by the call"),
@@ -1473,7 +1519,7 @@ fn a_go_callee_takes_its_float_arguments_as_numbers() {
     ir.convention = convention;
     let text = rendered(&ir);
     assert!(text.contains(".bits);"), "{text}");
-    ir.callee_floats.insert(0x1000, 1);
+    ir.callee_mut(0x1000).floats = Some(1);
     let text = rendered(&ir);
     assert!(
         text.contains(", -(((union { uint64_t bits; double value; }){ .bits = v2 }).value));")
@@ -1485,7 +1531,7 @@ fn a_go_callee_takes_its_float_arguments_as_numbers() {
 #[test]
 fn results_passed_on_whole_return_the_call() {
     let passed = |ir: &mut FunctionIr| {
-        ir.callee_results.insert(0x1000, 2);
+        ir.callee_mut(0x1000).results = Some(2);
     };
     let mut ir = after_go_call(vec![results(&[Expr::reg(0, 64), Expr::reg(3, 64)])]);
     passed(&mut ir);
@@ -2132,18 +2178,10 @@ fn a_function_whose_address_is_taken_is_declared_and_read_as_a_number() {
     );
     assert!(!main_text.contains("void main();\n"), "{main_text}");
 
-    let mut symbols = symbols;
-    symbols.unused_parameters.insert(
-        0x40,
-        vlk_prototypes::prototypes::Prototype {
-            params: vec![CType::U64],
-            parameter_names: Vec::new(),
-            ret: CType::I64,
-            variadic: false,
-            format: None,
-            scans: false,
-        },
-    );
+    ir.callee_mut(0x40).unread = Some(vlk_ir::ir::Unread {
+        params: vec![CType::U64],
+        ret: CType::I64,
+    });
     let text = render(&ir, &[], &symbols, &[]);
     assert!(text.contains("int64_t square();"), "{text}");
 }
@@ -3530,21 +3568,111 @@ fn a_call_given_the_address_of_its_result_says_so() {
     let mut ir = FunctionIr::single_block(Isa::AArch64, vec![call, ret]);
     let comment = "/* last argument: result address */";
     assert!(!rendered(&ir).contains(comment));
-    ir.callee_result_addresses.insert(0x2000);
+    ir.callee_mut(0x2000).result_address = true;
     let code = rendered(&ir);
     let line = code.lines().find(|line| line.contains(comment)).unwrap();
     assert!(line.contains("0x5000)"), "{code}");
     // One returned by value is no argument.
-    ir.callee_composites.insert(
-        0x2000,
-        vlk_types::types::DeclaredSignature {
-            ret: CType::Named("struct pair".to_owned()),
+    ir.callee_mut(0x2000).composite = Some(vlk_types::types::DeclaredSignature {
+        ret: CType::Named("struct pair".to_owned()),
+        params: Vec::new(),
+        variadic: false,
+        abi: Err(vlk_types::types::AbiIssue::UnknownLayout),
+    });
+    assert!(!rendered(&ir).contains(comment));
+}
+
+#[test]
+fn a_call_leaves_the_address_of_its_result_only_where_the_abi_says_so() {
+    use vlk_types::types::{
+        AbiLocation, Convention, DeclaredSignature, Passing, SignatureAbi, ValueAbi,
+    };
+    for (isa, convention, pointer, returned_pointer) in [
+        (Isa::X86_64, Convention::SysV, 7, Some(0)),
+        (Isa::AArch64, Convention::Aapcs64, 8, None),
+    ] {
+        let output = Expr::reg(20, 64);
+        let call = Stmt {
+            at: Some(0),
+            kind: StmtKind::Call(Call {
+                target: Some(0x2000),
+                args: Some(vec![Expr::Const(0x5000)]),
+                floats_named: true,
+                outputs: vec![vlk_ir::ir::CallOutput {
+                    register: 0,
+                    dest: RegRef {
+                        index: 20,
+                        width: 64,
+                    },
+                }],
+                ..Call::new(vlk_types::types::CallKind::Invoke, convention)
+            }),
+        };
+        let ret = Stmt {
+            at: Some(4),
+            kind: StmtKind::Ret { value: output },
+        };
+        let mut ir = FunctionIr::single_block(isa, vec![call, ret]);
+        ir.callee_mut(0x2000).composite = Some(DeclaredSignature {
+            ret: CType::Named("struct bytes".to_owned()),
             params: Vec::new(),
             variadic: false,
-            abi: Err(vlk_types::types::AbiIssue::UnknownLayout),
-        },
-    );
-    assert!(!rendered(&ir).contains(comment));
+            abi: Ok(SignatureAbi {
+                convention,
+                arguments: Vec::new(),
+                result: Some(ValueAbi {
+                    aggregate: true,
+                    size: 24,
+                    alignment: 8,
+                    defined_bits: vec![(0, 192)],
+                    passing: Passing::Indirect {
+                        pointer: AbiLocation::Register(pointer),
+                        returned_pointer,
+                    },
+                }),
+            }),
+        });
+        let code = rendered(&ir);
+        assert_eq!(
+            code.contains("(uint64_t)call_values"),
+            returned_pointer.is_some(),
+            "{code}"
+        );
+        assert!(code.contains("(struct bytes *)(0x5000)"), "{code}");
+    }
+}
+
+#[test]
+fn a_comment_of_a_call_that_is_not_printed_follows_the_function() {
+    let call = Stmt {
+        at: Some(0x10),
+        kind: StmtKind::Call(Call {
+            target: Some(0x2000),
+            args: Some(vec![Expr::Const(1)]),
+            ..Call::new(
+                vlk_types::types::CallKind::Invoke,
+                vlk_types::types::Convention::SysV,
+            )
+        }),
+    };
+    let ir = FunctionIr::single_block(Isa::X86_64, vec![call, Stmt::ret(Expr::Const(0))]);
+    let symbols = Symbols::default();
+    let mut symbols = FunctionSymbols::new(&symbols);
+    symbols.call_comments.insert(0x10, vec!["note".to_owned()]);
+    symbols.call_comments.insert(0x20, vec!["note".to_owned()]);
+    let code = render_with_symbols(&ir, &[], &symbols, &[], None)
+        .unwrap()
+        .code;
+    let lines: Vec<&str> = code
+        .lines()
+        .filter(|line| line.contains("/* note */"))
+        .collect();
+    let [printed, following] = lines.as_slice() else {
+        panic!("{code}");
+    };
+    assert!(printed.contains("sub_2000("), "{code}");
+    assert_eq!(*following, "/* note */");
+    assert!(code.ends_with("}\n/* note */\n"), "{code}");
 }
 
 #[test]
@@ -3681,4 +3809,30 @@ fn a_variable_does_not_take_the_name_of_a_debug_local() {
         .count();
     assert_eq!(declared, 1, "{code}");
     assert!(!code.contains("return v1;"), "{code}");
+}
+
+#[test]
+fn a_value_of_a_case_not_known_is_not_said_never_to_come() {
+    for open in [false, true] {
+        let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
+        ir.blocks[0].stmts = vec![Stmt {
+            at: None,
+            kind: StmtKind::Switch {
+                index: Expr::reg(7, 64),
+                cases: (0..5).map(|case| (case, 0x10 + case as u64)).collect(),
+                default: None,
+                open,
+            },
+        }];
+        ir.blocks.extend((0..5).map(|case| vlk_ir::ir::Block {
+            start: 0x10 + case,
+            stmts: vec![
+                Stmt::store(Expr::reg(6, 64), Expr::Const(100 + case * case), 8),
+                Stmt::ret(Expr::Const(case * 7)),
+            ],
+        }));
+        let text = rendered(&ir);
+        assert_eq!(text.contains("__builtin_trap();"), open, "{text}");
+        assert_eq!(text.contains("__builtin_unreachable();"), !open, "{text}");
+    }
 }

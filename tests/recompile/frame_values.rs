@@ -218,7 +218,6 @@ fn printed_frame_join_values_keep_uncertain_reads() {
                 Stmt {
                     at: None,
                     kind: StmtKind::Unsupported {
-                        wants_flags: false,
                         text: "opaque".into(),
                         writes: Some(Vec::new()),
                     },
@@ -490,7 +489,7 @@ fn printed_frame_branch_comparisons_keep_direct_constants() {
         .expect("the branch function")
         .addr;
     let text = binary
-        .decompile(address, None, None)
+        .decompile(address, None)
         .expect("printed branch comparisons");
     assert!(text.contains("!= 1"), "{text}");
     assert!(text.contains("== 2"), "{text}");
@@ -901,7 +900,7 @@ fn printed_context_saving_calls_keep_frame_storage() {
         .expect("context function")
         .addr;
     let code = binary
-        .decompile(address, None, None)
+        .decompile(address, None)
         .expect("decompile context function");
     let callee = binary.find("setjmp").expect("context helper").addr;
     let name = &vlk::render::callee_names(binary.program()).functions[&callee];
@@ -930,7 +929,7 @@ fn printed_promoted_recursive_products_preserve_wrapping_arithmetic() {
                 format!("sub_{address:x}")
             };
             let code = binary
-                .decompile(address, None, None)
+                .decompile(address, None)
                 .expect("decompile recursive function");
             assert!(code.contains(" * "), "{code}");
             assert!(!code.contains("/* [sp"), "{code}");

@@ -17,7 +17,8 @@ model is written from the C standard and shares no code with the renderer. None 
 to run vlk.
 
 The rule checks are unit tests in the workspace crates, mostly `vlk-smt`, `vlk-analysis`,
-`vlk-render` and `vlk-eval`, so the unit suite runs them:
+`vlk-render` and `vlk-eval`, so the unit suite runs them. Those of the whole-function check are in
+`vlk-validate`, which is empty without the feature `validate`:
 
 ```sh
 cargo test --release --workspace --lib -- --test-threads 3
@@ -259,7 +260,7 @@ a time, the application is checked as a whole:
   obligation.
 - Where that does not prove an application, each side's private frame is kept apart from the
   other's and from the memory they share
-  ([`slots`](../crates/smt/src/smt/validate/product/slots.rs)). An access is private to its side
+  ([`slots`](../crates/validate/src/product/slots.rs)). An access is private to its side
   when that side hands out no address in its frame, by the check's own finding, its address is a
   frame base plus a constant, and every byte it reaches lies below the stack pointer's value on
   entry, or in the room the convention has the caller leave for register arguments: nothing but
@@ -277,7 +278,7 @@ a time, the application is checked as a whole:
   or a call that may write any memory, keeps one memory.
 - A pass that leaves a function other blocks, by sharing or merging some, moving them, or
   leaving out a branch and what it alone led to, is checked on two functions with the same
-  blocks ([`block_sets`](../crates/smt/src/smt/validate/product/block_sets.rs)). A jump to a
+  blocks ([`block_sets`](../crates/validate/src/product/block_sets.rs)). A jump to a
   block one side does not have is followed by that block's statements in its place, and a block
   no path reaches is left out. Where the rewritten side has no branch the original has, it gets
   one of constants that goes where the side goes on, which must then agree with the original's;
@@ -304,7 +305,7 @@ a time, the application is checked as a whole:
   addresses are compared at it.
 - A load reads its bytes through the changes of memory before it in its block, newest first,
   rather than from the array all of them leave
-  ([`Side::held`](../crates/smt/src/smt/validate/product/side.rs)). A store at the same term as
+  ([`Side::held`](../crates/validate/src/product/side.rs)). A store at the same term as
   the load's address plus another constant, or at a frame base whose distance from the entry
   stack pointer is known as the load's is, gives the bytes it wrote and is passed by for the
   others while the query is built: such addresses are equal exactly when their constants or
@@ -593,7 +594,7 @@ The whole-function check assumes the following:
 - A load that a pass adds or removes has no effect of its own, constant data is never written,
   and a division by zero on x86 faults, so nothing after it is compared.
 
-Each is a value of [`Assumption`](../crates/smt/src/smt/validate/product/assumption.rs), recorded
+Each is a value of [`Assumption`](../crates/validate/src/product/assumption.rs), recorded
 where the check relies on it and kept with the proof. For each pass, the run counts the proved
 applications that take each.
 
@@ -634,8 +635,8 @@ statement checks that took five seconds or more in `target/validate-slow.tsv`. A
 gives the work z3 counted against the queries' resource limits. Unlike the seconds, that count is
 the same on every machine, so it compares two runs that ran on machines of different speed.
 `target/validate-verdicts.tsv` gives the verdict of each of those applications by fixture and
-function entry, with a line for each fixture validated, so that the execution test can set them
-beside its own results (see [TESTING.md](TESTING.md)).
+function entry, with a line for each refuted fact and for each fixture validated, so that the
+execution test can set them beside its own results (see [TESTING.md](TESTING.md)).
 The Validate workflow uploads the log, the profile and these reports of each shard as its
 `validate-profile-N` artifact.
 

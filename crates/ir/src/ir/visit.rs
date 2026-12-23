@@ -75,6 +75,18 @@ pub fn statement_loads(stmt: &Stmt) -> Vec<(&Expr, u8)> {
     stmt.operands().into_iter().flat_map(loads).collect()
 }
 
+/// `expr` without the masks around it that keep its low 32 bits.
+pub fn low_word(expr: &Expr) -> &Expr {
+    match expr {
+        Expr::Bin {
+            op: super::BinOp::And,
+            lhs,
+            rhs,
+        } if matches!(rhs.as_ref(), Expr::Const(mask) if *mask as u32 == u32::MAX) => low_word(lhs),
+        _ => expr,
+    }
+}
+
 pub fn count_register(expr: &Expr, register: u16) -> usize {
     match expr {
         Expr::Reg { index, .. } => usize::from(*index == register),
@@ -490,7 +502,14 @@ pub fn assignment(stmt: &Stmt) -> Option<(crate::ir::RegRef, &Expr)> {
 }
 
 pub fn reads_memory(expr: &Expr) -> bool {
-    matches!(expr, Expr::Load { .. }) || children(expr).into_iter().any(reads_memory)
+    matches!(
+        expr,
+        Expr::Load { .. }
+            | Expr::Apply {
+                op: crate::ir::Operation::String(_),
+                ..
+            }
+    ) || children(expr).into_iter().any(reads_memory)
 }
 
 pub fn faults(expr: &Expr) -> bool {

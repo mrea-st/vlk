@@ -2,14 +2,13 @@ mod loops;
 
 use super::lines::Body;
 use super::{
-    BinOp, Call, Ctx, Expr, Node, Stmt, StmtKind, calls, condition, conformed, expr, int,
-    narrow_write, render_stmt, type_of,
+    Call, Ctx, Expr, Node, Stmt, StmtKind, calls, condition, conformed, expr, int, narrow_write,
+    render_stmt, type_of,
 };
 
-/// The `case` labels for `values`: a run of three or more consecutive values
-/// reads as one range, `case 2 ... 9`.
-/// The labels of a switch whose index C reads as `ty`: a value with the top
-/// bit of that type set is written as the negative number it converts from.
+/// The `case` labels of a switch whose index C reads as `ty`: three or more consecutive
+/// values read as one range, `case 2 ... 9`, and a value with the top bit of that type set
+/// is written as the negative number it converts from.
 pub(super) fn case_labels(values: &[i64], ty: super::int::Int) -> Vec<String> {
     let signed = ty.signed;
     let mask = vlk_ir::ir::semantics::mask(ty.bits);
@@ -77,34 +76,6 @@ fn merged_effect_origin(nodes: &[Node]) -> Option<u64> {
     at
 }
 
-/// Whether the statements up to the next call leave `rax` alone, and the
-/// call, whose arguments are known, reads no more of it than `al`.
-fn only_vector_count(rest: &[Node]) -> bool {
-    for node in rest {
-        let Node::Stmt(stmt) = node else {
-            return false;
-        };
-        let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
-        match &stmt.kind {
-            StmtKind::Call(Call { args: Some(_), .. }) => {
-                return !stmt.operands().into_iter().any(|operand| {
-                    let mut read = rustc_hash::FxHashSet::default();
-                    vlk_ir::ir::visit::collect_reads(operand, &mut read);
-                    read.contains(&vlk_arch::arch::RETURN)
-                });
-            }
-            _ if writes.contains(&vlk_arch::arch::RETURN)
-                || reads.contains(&vlk_arch::arch::RETURN) =>
-            {
-                return false;
-            }
-            StmtKind::Assign { .. } | StmtKind::Store { .. } => {}
-            _ => return false,
-        }
-    }
-    false
-}
-
 pub(super) fn render_nodes(nodes: &[Node], depth: usize, out: &mut Body, ctx: &Ctx<'_>) {
     let mut index = 0;
     while index < nodes.len() {
@@ -128,99 +99,12 @@ pub(super) fn render_nodes(nodes: &[Node], depth: usize, out: &mut Body, ctx: &C
             index += count;
             continue;
         }
-        if let Some(count) = returned_assignment(&nodes[index..], depth, out, ctx) {
-            index += count;
-            continue;
-        }
-        // A call known not to return ends in a trap that is no instruction of
-        // its own.
-        if let Node::Stmt(Stmt {
-            at,
-            kind: StmtKind::Trap,
-        }) = &nodes[index]
-            && index > 0
-            && let Node::Stmt(
-                call @ Stmt {
-                    kind: StmtKind::Call(_),
-                    ..
-                },
-            ) = &nodes[index - 1]
-            && (at.is_none() || *at == call.origin())
-        {
-            index += 1;
-            continue;
-        }
         if let Some(count) = unsupported_run(&nodes[index..], depth, out) {
             index += count;
             continue;
         }
-        // On x86-64, `al` tells a variadic callee how many vector registers
-        // carry arguments; setting it is no part of the call as C writes it.
-        if ctx.isa == vlk_base::target::Isa::X86_64
-            && let Some(Node::Stmt(Stmt {
-                kind:
-                    StmtKind::Assign {
-                        dest,
-                        value: Expr::Const(0..=8),
-                        ..
-                    },
-                ..
-            })) = nodes.get(index)
-            && dest.index == vlk_arch::arch::RETURN
-            && only_vector_count(&nodes[index + 1..])
-        {
-            index += 1;
-            continue;
-        }
         if let Some(next) = counted_loop(nodes, index, depth, out, ctx) {
             index = next;
-            continue;
-        }
-        // A call whose returned value the next statement takes reads as one
-        // expression: `x = f(a)` or `return f(a)`.
-        if let (
-            Some(Node::Stmt(
-                call @ Stmt {
-                    kind:
-                        StmtKind::Call(Call {
-                            target: Some(target),
-                            through: None,
-                            ..
-                        }),
-                    ..
-                },
-            )),
-            Some(Node::Stmt(Stmt {
-                kind: StmtKind::Assign { dest, value, .. },
-                ..
-            })),
-            Some(Node::Stmt(Stmt {
-                at,
-                kind: StmtKind::Ret { value: returned },
-            })),
-        ) = (nodes.get(index), nodes.get(index + 1), nodes.get(index + 2))
-            && ctx.callee_signatures.contains_key(target)
-            && dest.index >= vlk_ir::ir::VARIABLE_BASE
-            && *returned == Expr::reg(dest.index, dest.width)
-            && let (Some(stored), Some(result)) = (ctx.declared.get(&dest.index), ctx.returned)
-            && stored.integer
-            && result.integer
-            && stored.bits == result.bits
-            && u32::from(dest.width) >= stored.bits
-            && let Some(text) = calls::call_in_reader(
-                call,
-                &Node::Stmt(Stmt {
-                    at: *at,
-                    kind: StmtKind::Ret {
-                        value: value.clone(),
-                    },
-                }),
-                depth,
-                ctx,
-            )
-        {
-            out.append(text);
-            index += 3;
             continue;
         }
         if let Some(count) = call_with_reader(&nodes[index..], depth, out, ctx) {
@@ -328,59 +212,6 @@ fn compare_exchange(nodes: &[Node], depth: usize, out: &mut Body, ctx: &Ctx<'_>)
     );
     out.line(depth, text, merged_effect_origin(&nodes[..2]));
     Some(2)
-}
-
-/// Prints a value assigned only to be returned right away as returned; a
-/// constant also through the mask a narrow return puts on it. Returns the
-/// number of nodes printed.
-fn returned_assignment(
-    nodes: &[Node],
-    depth: usize,
-    out: &mut Body,
-    ctx: &Ctx<'_>,
-) -> Option<usize> {
-    if let (
-        Some(Node::Stmt(Stmt {
-            kind: StmtKind::Assign { dest, value, .. },
-            ..
-        })),
-        Some(Node::Stmt(Stmt {
-            at,
-            kind: StmtKind::Ret { value: returned },
-        })),
-    ) = (nodes.first(), nodes.get(1))
-        && dest.index >= vlk_ir::ir::VARIABLE_BASE
-        && !ctx.void_return
-        && let Some(value) = match returned {
-            Expr::Reg { index: read, width } if *read == dest.index => (dest.width == *width
-                || matches!(value, Expr::Const(c) if dest.width < 64 && *c >> dest.width == 0))
-            .then(|| value.clone()),
-            Expr::Bin {
-                op: BinOp::And,
-                lhs,
-                rhs,
-            } => match (lhs.as_ref(), rhs.as_ref(), value) {
-                (Expr::Reg { index: read, .. }, Expr::Const(mask), Expr::Const(c))
-                    if *read == dest.index =>
-                {
-                    Some(Expr::Const(c & mask))
-                }
-                _ => None,
-            },
-            _ => None,
-        }
-    {
-        let text = render_stmt(
-            &Stmt {
-                at: *at,
-                kind: StmtKind::Ret { value },
-            },
-            ctx,
-        );
-        out.statement(depth, &text, *at);
-        return Some(2);
-    }
-    None
 }
 
 /// Prints consecutive instructions the lifter could not model as one
@@ -504,6 +335,7 @@ fn call_with_reader(nodes: &[Node], depth: usize, out: &mut Body, ctx: &Ctx<'_>)
             _ => None,
         };
         out.statement(depth, &text, at);
+        out.commented.extend(call.origin());
         return Some(2);
     }
     None
@@ -561,8 +393,10 @@ pub(super) fn via_comment(stmt: &Stmt, ctx: &Ctx<'_>) -> String {
         StmtKind::Call(Call {
             target: Some(target),
             ..
-        }) if ctx.ir.callee_result_addresses.contains(target)
-            && !ctx.ir.callee_composites.contains_key(target) =>
+        }) if ctx
+            .ir
+            .callee(*target)
+            .is_some_and(|callee| callee.result_address && callee.composite.is_none()) =>
         {
             " /* last argument: result address */".to_owned()
         }
@@ -603,15 +437,8 @@ pub(super) fn render_node(node: &Node, depth: usize, out: &mut Body, ctx: &Ctx<'
         && els.is_empty()
         && let [Node::Stmt(init), looped @ Node::DoWhile { .. }] = then.as_slice()
     {
-        let guarded = Node::If {
-            cond: *cond,
-            lhs: lhs.clone(),
-            rhs: rhs.clone(),
-            then: vec![looped.clone()],
-            els: Vec::new(),
-            at: None,
-        };
-        if let Some(text) = loops::for_loop(init, &guarded, &[], depth + 1, ctx) {
+        let guard = Some((*cond, lhs, rhs));
+        if let Some(text) = loops::guarded_for_loop(init, looped, guard, &[], depth + 1, ctx) {
             out.line(
                 depth,
                 format!("if ({}) {{", condition(*cond, lhs, rhs, ctx)),
@@ -631,6 +458,9 @@ pub(super) fn render_node(node: &Node, depth: usize, out: &mut Body, ctx: &Ctx<'
                 &via_comment(stmt, ctx),
             );
             out.statement(depth, &text, stmt.origin());
+            if stmt.call().is_some() {
+                out.commented.extend(stmt.origin());
+            }
         }
         Node::Label(address) => {
             if let Some(sites) = ctx.landing_pads.get(address) {
@@ -760,6 +590,7 @@ pub(super) fn render_node(node: &Node, depth: usize, out: &mut Body, ctx: &Ctx<'
                             lo: 0,
                             hi: mask,
                         }
+                        .values()
                         .all(|value| values.contains(&(value as i64)))
                     }
                     _ => false,

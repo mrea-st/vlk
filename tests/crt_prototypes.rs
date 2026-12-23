@@ -96,7 +96,7 @@ fn a_runtime_function_is_defined_returning_what_its_callers_take() {
         ("__rustc::__rdl_alloc_zeroed", "__rustc____rdl_alloc_zeroed"),
     ] {
         let addr = binary.find(name).unwrap().addr;
-        let code = binary.decompile(addr, None, None).unwrap();
+        let code = binary.decompile(addr, None).unwrap();
         assert!(code.contains(&format!("\nuint8_t *{printed}(")), "{code}");
     }
 }
@@ -110,7 +110,7 @@ fn sigaltstack_takes_the_stack_type_its_header_declares() {
         .find("std::sys::pal::unix::stack_overflow::imp::drop_handler")
         .unwrap()
         .addr;
-    let code = binary.decompile(addr, None, None).unwrap();
+    let code = binary.decompile(addr, None).unwrap();
     assert!(code.contains("#include <signal.h>"), "{code}");
     assert!(
         code.contains("sigaltstack(") && code.contains("stack_t *)"),

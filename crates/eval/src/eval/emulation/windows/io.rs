@@ -200,7 +200,7 @@ impl Runner<'_> {
                         Err(error) => return Err(Stop::Error(error)),
                     }
                 } else {
-                    super::super::io::next_input(&self.input, &mut self.input_position)
+                    super::super::io::next_input(&self.console.input, &mut self.console.position)
                 };
                 let Some(byte) = byte else { break };
                 bytes.push(byte);

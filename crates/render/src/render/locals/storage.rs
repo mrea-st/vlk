@@ -1,5 +1,6 @@
 use super::{
-    CType, FrameAccess, FunctionIr, FxHashMap, Local, MemberIndex, debug, slot_types, ty_width,
+    CType, Frame, FrameAccess, FunctionIr, FxHashMap, Local, MemberIndex, SlotTypes, debug,
+    slot_types,
 };
 
 pub(super) fn declaration_order(
@@ -34,13 +35,16 @@ pub(super) fn name_fields(slot_names: &mut FxHashMap<i64, Local>) {
 
 pub(super) fn type_storage(
     ir: &FunctionIr,
-    sp: u16,
-    frames: &[Option<i64>],
+    frame: &Frame,
     variables: &std::collections::BTreeMap<u16, CType>,
     symbols: &super::super::Symbols,
     slot_names: &mut FxHashMap<i64, Local>,
 ) {
-    let (mut types, signs, points_to) = slot_types(ir, sp, frames, variables, symbols);
+    let SlotTypes {
+        mut types,
+        signs,
+        points_to,
+    } = slot_types(ir, frame, variables, symbols);
     // A local holding another's address points at what that one holds.
     for (slot, target) in points_to {
         let Some(target) = slot_names.get(&target) else {
@@ -54,7 +58,7 @@ pub(super) fn type_storage(
     }
     for (slot, ty) in types {
         if let Some(local) = slot_names.get_mut(&slot)
-            && ty_width(&ty) == Some(local.width)
+            && vlk_analysis::analysis::slot_types::slot_width(&ty) == Some(local.width)
         {
             local.ty = Some(ty);
         }

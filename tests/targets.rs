@@ -579,7 +579,6 @@ fn run(
         registers: &registers,
         memory: &memory,
         step_limit: 10_000,
-        ..Default::default()
     };
     eval::run_with_data(ir, &setup, constants, &mut eval::Unobserved)
 }
@@ -755,8 +754,7 @@ const HEADER: &str = "#include <stdint.h>\n#include <stdbool.h>\n#include <stdde
 /// leave the function out, as printed.
 #[test]
 fn every_target_computes_what_the_source_says() {
-    let scratch = common::root().join("target/targets");
-    std::fs::create_dir_all(&scratch).expect("the scratch directory");
+    let scratch = common::scratch("targets");
     let mut sources: Vec<&str> = FUNCTIONS.iter().map(|function| function.source).collect();
     sources.sort_unstable();
     sources.dedup();
@@ -810,7 +808,7 @@ fn every_target_computes_what_the_source_says() {
                 String::new()
             } else {
                 binary
-                    .decompile(address, None, None)
+                    .decompile(address, None)
                     .unwrap_or_else(|error| panic!("{}: {error}", fixture.display()))
             };
             let result_bits = abi.bits(function.result);
@@ -878,7 +876,6 @@ fn every_target_computes_what_the_source_says() {
         }
     });
     assert_checked(checked, &[]);
-    std::fs::remove_dir_all(&scratch).ok();
 }
 
 /// Where pointer arguments point: two buffers, apart.
@@ -1173,8 +1170,8 @@ struct Program {
     /// The functions printed: those the calls reach. The ones left out read
     /// a table of functions at its address in the image.
     functions: &'static [&'static str],
-    /// The function called, and its arguments in each call.
-    calls: &'static [(&'static str, &'static [&'static str])],
+    /// The function called, its result, and its arguments in each call.
+    calls: &'static [(&'static str, Ty, &'static [&'static str])],
     /// The code keeps addresses of its own frame in integers of the target's
     /// width, which on a 32-bit target do not hold an address of this host.
     takes_addresses: bool,
@@ -1192,6 +1189,7 @@ const KNOWN: &[(&str, &[&str], &str)] = &[
             "compilers/calls.gcc15.elf",
             "metrics/calls.win64.O0.debug.dll",
             "metrics/calls.win64.O2.debug.dll",
+            "powerpc64/calls.O2.elf",
         ],
         "the arguments are read through the machine's stack, not by va_arg",
     ),
@@ -1224,10 +1222,10 @@ const PROGRAMS: &[Program] = &[
             "call_sum9",
         ],
         calls: &[
-            ("factorial", &["0", "1", "5", "12"]),
-            ("is_even", &["0", "1", "6", "7"]),
-            ("is_odd", &["0", "1", "6", "7"]),
-            ("call_sum9", &["0", "100", "-1000"]),
+            ("factorial", I32, &["0", "1", "5", "12"]),
+            ("is_even", I32, &["0", "1", "6", "7"]),
+            ("is_odd", I32, &["0", "1", "6", "7"]),
+            ("call_sum9", Long, &["0", "100", "-1000"]),
         ],
         takes_addresses: false,
     },
@@ -1237,6 +1235,7 @@ const PROGRAMS: &[Program] = &[
         functions: &["sum_varargs"],
         calls: &[(
             "sum_varargs",
+            I32,
             &[
                 "0",
                 "1, -7",
@@ -1251,8 +1250,8 @@ const PROGRAMS: &[Program] = &[
         text: include_str!("cases/c/l6_abi.c"),
         functions: &["tail_target", "tail_direct", "six_args"],
         calls: &[
-            ("tail_direct", &["0", "5", "-9"]),
-            ("six_args", &["1, 20, 300, 4000, 50000, 600000"]),
+            ("tail_direct", I32, &["0", "5", "-9"]),
+            ("six_args", I32, &["1, 20, 300, 4000, 50000, 600000"]),
         ],
         takes_addresses: false,
     },
@@ -1260,7 +1259,11 @@ const PROGRAMS: &[Program] = &[
         source: "l6_abi",
         text: include_str!("cases/c/l6_abi.c"),
         functions: &["wide_add"],
-        calls: &[("wide_add", &["0xffffffffull, 1", "1ull << 40, 0x80000000u"])],
+        calls: &[(
+            "wide_add",
+            U64,
+            &["0xffffffffull, 1", "1ull << 40, 0x80000000u"],
+        )],
         takes_addresses: false,
     },
     Program {
@@ -1268,8 +1271,8 @@ const PROGRAMS: &[Program] = &[
         text: include_str!("cases/c/tail_calls.c"),
         functions: &["tail_one", "tail_two", "tail_three"],
         calls: &[
-            ("tail_two", &["0", "5", "-9"]),
-            ("tail_three", &["0", "5", "-9"]),
+            ("tail_two", I32, &["0", "5", "-9"]),
+            ("tail_three", I32, &["0", "5", "-9"]),
         ],
         takes_addresses: false,
     },
@@ -1280,8 +1283,7 @@ const PROGRAMS: &[Program] = &[
 /// calls pass between the printed functions as they do between the source's.
 #[test]
 fn every_target_calls_as_the_source_does() {
-    let scratch = common::root().join("target/target-programs");
-    std::fs::create_dir_all(&scratch).expect("the scratch directory");
+    let scratch = common::scratch("target-programs");
     let fixtures: Vec<_> = PROGRAMS
         .iter()
         .flat_map(|program| {
@@ -1313,7 +1315,7 @@ fn every_target_calls_as_the_source_does() {
             })
             .collect();
         let printed: Vec<String> = binary
-            .decompile_program(&addresses, None, None)
+            .decompile_program(&addresses, None)
             .and_then(|results| results.into_iter().collect())
             .unwrap_or_else(|error| panic!("{}: {error}", fixture.display()));
         let mut text = String::from(HEADER);
@@ -1326,23 +1328,18 @@ fn every_target_calls_as_the_source_does() {
         }
         text.push_str(&vlk::render::combine(&printed.concat()));
         text.push_str("\nint main(void) {\n    int failed = 0;\n");
-        for (name, calls) in program.calls {
+        for (name, result, calls) in program.calls {
             let position = program
                 .functions
                 .iter()
                 .position(|function| function == name)
                 .expect("a called function is printed");
             let defined = defined_name(&printed[position]);
-            // A long of the source is 32 bits on some targets.
-            let ty = if name.contains("wide") || (abi.long_bits == 64 && name.contains("sum9")) {
-                "uint64_t"
-            } else {
-                "uint32_t"
-            };
+            let bits = abi.bits(*result);
             for arguments in *calls {
                 writeln!(
                     text,
-                    "    if (({ty}){defined}({arguments}) != ({ty})source_{name}({arguments})) {{ printf(\"%s\\n\", \"{name}({arguments})\"); failed = 1; }}"
+                    "    if ((uint{bits}_t){defined}({arguments}) != (uint{bits}_t)source_{name}({arguments})) {{ printf(\"%s\\n\", \"{name}({arguments})\"); failed = 1; }}"
                 )
                 .expect("writing to a String");
             }
@@ -1374,5 +1371,4 @@ fn every_target_calls_as_the_source_does() {
         }
     });
     assert_checked(checked, &[(Isa::I386, false)]);
-    std::fs::remove_dir_all(&scratch).ok();
 }

@@ -271,7 +271,7 @@ pub(super) fn unsigned_quotients(divisor: u64, bits: u8) -> Vec<(Vec<Stmt>, Expr
             if multiplier < power && excess <= 1 << (shift + even) {
                 ways.push((
                     vec![
-                        assign(1, bits, by(BinOp::Shr, x.clone(), u64::from(even))),
+                        assign(1, bits, by(BinOp::Shr, x, u64::from(even))),
                         assign(1, 64, high(Expr::reg(1, bits), multiplier as u64, width)),
                     ],
                     by(BinOp::Shr, Expr::reg(1, 64), u64::from(shift)),
@@ -574,6 +574,16 @@ fn nothing_but_quotients_becomes_a_division() {
         }
     }
     assert!(taken > 100, "{taken} quotients");
+}
+
+#[test]
+fn a_value_masked_to_no_bits_is_zero() {
+    let masked = by(BinOp::And, by(BinOp::Mul, Expr::reg(0, 32), 3), 0);
+    for (mut stmts, quotient) in unsigned_quotients(10, 32) {
+        stmts.push(assign(9, 64, op(BinOp::Add, quotient, masked.clone())));
+        let after = recovered(&returned(stmts, Expr::reg(9, 64)), dividends(32, 10));
+        assert_eq!(divisors(&after), [(BinOp::DivU, 10)], "{}", after.render());
+    }
 }
 
 #[test]

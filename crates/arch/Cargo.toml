@@ -7,7 +7,7 @@ repository.workspace = true
 description = "Register numbering and per-architecture properties of the vlk decompiler"
 
 [dependencies]
-vlk-base = { version = "0.3.0", path = "../base" }
+vlk-base.workspace = true
 
 [lints]
 workspace = true

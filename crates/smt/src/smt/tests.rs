@@ -376,7 +376,6 @@ fn assignment_rewrites_preserve_truncation() {
             vlk_analysis::passes::read_once::fold_values_read_once,
         ),
         ("CSE", vlk_analysis::passes::cse::cse),
-        ("SSA constants", vlk_analysis::ssa::propagate_constants),
         ("SSA ranges", |ir| {
             vlk_analysis::ssa::ranges::simplify(ir);
         }),
@@ -582,86 +581,6 @@ fn a_reciprocal_estimate_reads_its_operand_a_few_times() {
             };
             let reads = term(&estimate).matches("r7").count();
             assert!(reads <= 16, "{square_root} {float}: {reads}");
-        }
-    }
-}
-
-/// The digest kept verdicts are tied to covers the analysis code the check
-/// runs, and no module built only for tests, so editing a test keeps them.
-#[test]
-fn the_check_digest_covers_the_code_the_check_runs_and_no_test() {
-    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let files: Vec<&str> = env!("VLK_CHECK_FILES").split(':').collect();
-    for test_only in [
-        "src/smt/tests.rs",
-        "src/smt/coverage.rs",
-        "src/smt/c.rs",
-        "src/smt/render_tests.rs",
-        "src/smt/validate/tests.rs",
-        "src/smt/validate/product/tests.rs",
-        "../ir/src/ir/proofs.rs",
-        "../ir/src/ir/tests.rs",
-        "../arch/src/arch/x86/tests.rs",
-        "../analysis/src/ssa/split/split_tests.rs",
-    ] {
-        assert!(manifest.join(test_only).exists(), "{test_only}");
-        assert!(!files.contains(&test_only), "{test_only}");
-    }
-    for file in files.iter().filter(|file| file.ends_with(".rs")) {
-        let source = std::fs::read_to_string(manifest.join(file)).expect("a digested file");
-        let mut lines = source.lines().map(str::trim).peekable();
-        while let Some(line) = lines.next() {
-            if line == "#[cfg(test)]" {
-                let next = lines.peek().copied().unwrap_or_default();
-                assert!(
-                    !(next.starts_with("mod ") || next.starts_with("pub mod "))
-                        || next.ends_with(';'),
-                    "{file} holds a test module inline: {next}"
-                );
-            }
-            // A module path of the analysis crate names the file it is defined
-            // in; the hook the passes report through, the callee facts they hand
-            // over and the site of unreported rewrites are what the check is given,
-            // not code it runs.
-            for (at, _) in line.match_indices("vlk_analysis::") {
-                let path: Vec<&str> = line[at + "vlk_analysis::".len()..]
-                    .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'))
-                    .next()
-                    .unwrap_or_default()
-                    .split("::")
-                    .collect();
-                if matches!(
-                    path[..],
-                    [
-                        "passes",
-                        "VALIDATION" | "Validation" | "Callees" | "UNREPORTED",
-                        ..
-                    ]
-                ) {
-                    continue;
-                }
-                let mut module = std::path::PathBuf::from("../analysis/src");
-                let mut defined = None;
-                for segment in &path {
-                    let file = module.join(format!("{segment}.rs"));
-                    let inner = module.join(segment).join("mod.rs");
-                    if manifest.join(&file).exists() {
-                        defined = Some(file);
-                    } else if manifest.join(&inner).exists() {
-                        defined = Some(inner);
-                    } else {
-                        break;
-                    }
-                    module.push(segment);
-                }
-                let defined = defined.expect("an analysis module");
-                assert!(
-                    files.contains(&defined.to_str().expect("a path")),
-                    "{file} runs {} from {}, which the digest leaves out",
-                    path.join("::"),
-                    defined.display()
-                );
-            }
         }
     }
 }

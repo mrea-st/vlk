@@ -133,7 +133,7 @@ fn a_second_result_word_left_unset_is_no_argument() {
         })
         .collect();
     let code: String = binary
-        .decompile_program(&addresses, None, None)
+        .decompile_program(&addresses, None)
         .expect("the program decompiles")
         .into_iter()
         .map(|code| code.expect("each function decompiles"))

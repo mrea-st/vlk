@@ -1,11 +1,11 @@
-use super::{attribute, plausible_type, type_name, type_size};
+use super::{Types, attribute, plausible_type, type_name, type_size};
 use crate::loader::Image;
-use gimli::{AttributeValue, Dwarf, EndianSlice, Operation, RunTimeEndian, Unit};
+use gimli::{AttributeValue, Dwarf, EndianSlice, Operation, RunTimeEndian};
 use vlk_types::types::CType;
 
 pub fn read(
     dwarf: &Dwarf<EndianSlice<'_, RunTimeEndian>>,
-    unit: &Unit<EndianSlice<'_, RunTimeEndian>>,
+    unit: &Types<'_>,
     image: &Image,
 ) -> Vec<(u64, CType, u64)> {
     let mut globals = Vec::new();
@@ -69,11 +69,7 @@ pub fn read(
 }
 
 // The renderer does not preserve volatile or atomic type qualifiers.
-fn unqualified(
-    unit: &Unit<EndianSlice<'_, RunTimeEndian>>,
-    offset: gimli::UnitOffset<usize>,
-    depth: usize,
-) -> bool {
+fn unqualified(unit: &Types<'_>, offset: gimli::UnitOffset<usize>, depth: usize) -> bool {
     if depth == 0 {
         return false;
     }

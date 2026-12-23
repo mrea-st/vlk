@@ -2,6 +2,7 @@ mod arrays;
 
 use super::{CallKind, Convention, HEAP_SIZE, Runner, Stop};
 use crate::emulation::Access;
+use crate::eval::arguments::{self, Argument};
 use crate::eval::library::streams::Operation;
 use crate::eval::library::{Hook, has_exit_handlers};
 use vlk_base::target::{Format, Isa};
@@ -91,7 +92,7 @@ impl Runner<'_> {
             Hook::SetResourceLimit => self.resource_limit(first, convention, kind, true),
             Hook::Socket => {
                 let descriptor = self.next_socket_descriptor()?;
-                self.sockets.insert(
+                self.network.sockets.insert(
                     descriptor,
                     super::SocketState {
                         listening: false,
@@ -103,7 +104,7 @@ impl Runner<'_> {
             }
             Hook::Connect | Hook::Bind => {
                 let descriptor = first;
-                if !self.sockets.contains_key(&descriptor) {
+                if !self.network.sockets.contains_key(&descriptor) {
                     return self.error_result(9);
                 }
                 let address = self.argument(1, convention, kind)?;
@@ -114,7 +115,7 @@ impl Runner<'_> {
                     }
                     self.check_memory_range(address, length, false)?;
                 }
-                let Some(socket) = self.sockets.get_mut(&descriptor) else {
+                let Some(socket) = self.network.sockets.get_mut(&descriptor) else {
                     return self.error_result(9);
                 };
                 if matches!(hook, Hook::Connect) {
@@ -131,7 +132,7 @@ impl Runner<'_> {
                 Ok(0)
             }
             Hook::Listen => {
-                let Some(socket) = self.sockets.get_mut(&first) else {
+                let Some(socket) = self.network.sockets.get_mut(&first) else {
                     return self.error_result(9);
                 };
                 if socket.connected {
@@ -153,12 +154,7 @@ impl Runner<'_> {
             Hook::RemoteDebugger => {
                 let pointer = self.argument(1, convention, kind)?;
                 let value = u32::from(self.options.anti_analysis.debugger_present);
-                for (offset, byte) in value.to_le_bytes().iter().enumerate() {
-                    let Some(address) = pointer.checked_add(offset as u64) else {
-                        return Err(Stop::Error("debugger result address overflows".to_owned()));
-                    };
-                    self.write_byte(address, *byte)?;
-                }
+                self.write_integer(pointer, 4, value.into())?;
                 self.anti_analysis
                     .push("CheckRemoteDebuggerPresent".to_owned());
                 Ok(1)
@@ -174,15 +170,7 @@ impl Runner<'_> {
             Hook::QueryPerformanceCounter => {
                 let pointer = first;
                 let value = self.clock_ticks();
-                self.check_memory_range(pointer, 8, true)?;
-                for (offset, byte) in value.to_le_bytes().iter().enumerate() {
-                    let Some(address) = pointer.checked_add(offset as u64) else {
-                        return Err(Stop::Error(
-                            "performance counter address overflows".to_owned(),
-                        ));
-                    };
-                    self.write_byte(address, *byte)?;
-                }
+                self.write_integer(pointer, 8, value)?;
                 self.anti_analysis
                     .push("QueryPerformanceCounter".to_owned());
                 Ok(1)
@@ -220,7 +208,7 @@ impl Runner<'_> {
         convention: Convention,
         kind: CallKind,
     ) -> Result<u64, Stop> {
-        let Some(socket) = self.sockets.get(&first).copied() else {
+        let Some(socket) = self.network.sockets.get(&first).copied() else {
             return self.error_result(9);
         };
         if !socket.listening {
@@ -242,12 +230,12 @@ impl Runner<'_> {
                 self.write_byte(at, 0)?;
             }
             if written >= 2 {
-                self.write_byte(address, 2)?;
+                self.write_integer(address, 2, 2)?;
             }
             self.write_integer(length_pointer, 4, 16)?;
         }
         let descriptor = self.next_socket_descriptor()?;
-        self.sockets.insert(
+        self.network.sockets.insert(
             descriptor,
             super::SocketState {
                 listening: false,
@@ -384,7 +372,7 @@ impl Runner<'_> {
         convention: Convention,
         kind: CallKind,
     ) -> Result<u64, Stop> {
-        let Some(socket) = self.sockets.get(&descriptor).copied() else {
+        let Some(socket) = self.network.sockets.get(&descriptor).copied() else {
             return self.error_result(9);
         };
         if !socket.connected {
@@ -407,18 +395,22 @@ impl Runner<'_> {
             }
             return Ok(count);
         }
-        let remaining = self.socket_peer.len().saturating_sub(self.socket_position);
+        let remaining = self
+            .network
+            .peer
+            .len()
+            .saturating_sub(self.network.position);
         let length = (count as usize).min(remaining);
         self.check_memory_range(buffer, length as u64, true)?;
         for offset in 0..length {
             let Some(address) = buffer.checked_add(offset as u64) else {
                 return Err(Stop::Error("socket receive address overflows".to_owned()));
             };
-            let byte = self.socket_peer[self.socket_position + offset];
+            let byte = self.network.peer[self.network.position + offset];
             self.write_byte(address, byte)?;
         }
         if flags & 2 == 0 {
-            self.socket_position = self.socket_position.saturating_add(length);
+            self.network.position = self.network.position.saturating_add(length);
         }
         Ok(length as u64)
     }
@@ -431,31 +423,17 @@ impl Runner<'_> {
         convention: Convention,
         kind: CallKind,
     ) -> Result<u64, Stop> {
-        if let Some(&register) = convention.arguments().get(index) {
-            return self.eval(&vlk_ir::ir::Expr::reg(
-                register,
-                vlk_arch::arch::pointer_bytes(self.program.image().isa) * 8,
-            ));
+        let isa = self.program.image().isa;
+        let width = vlk_arch::arch::pointer_bytes(isa);
+        let register = |index| self.eval(&vlk_ir::ir::Expr::reg(index, width * 8));
+        if let Some(&index) = convention.arguments().get(index) {
+            return register(index);
         }
-        let Some(base) = convention.stack_arguments() else {
-            return Err(Stop::Error(
-                "hook convention has no stack arguments".to_owned(),
-            ));
-        };
-        let Some(offset) = kind.stack_offset(self.program.image().isa, convention, base) else {
-            return Err(Stop::Error(
-                "hook stack argument offset is invalid".to_owned(),
-            ));
-        };
-        let sp = self.eval(&vlk_ir::ir::Expr::reg(
-            vlk_arch::arch::stack_pointer(self.program.image().isa),
-            vlk_arch::arch::pointer_bytes(self.program.image().isa) * 8,
-        ))?;
-        let width = vlk_arch::arch::pointer_bytes(self.program.image().isa);
-        let position = (index - convention.arguments().len()) as u64;
-        let address = super::stack_argument_address(sp.checked_add_signed(offset), position, width);
-        let Some(address) = address else {
-            return Err(Stop::Error("hook argument address overflows".to_owned()));
+        let stack = register(vlk_arch::arch::stack_pointer(isa))?;
+        let address = match arguments::at_call(isa, convention, kind, index, stack) {
+            Ok(Argument::Stack(address)) => address,
+            Ok(Argument::Register(index)) => return register(index),
+            Err(error) => return Err(Stop::Error(error.to_owned())),
         };
         if self.recovery.is_some() {
             return self
@@ -516,17 +494,17 @@ impl Runner<'_> {
     }
 
     pub(super) fn allocate(&mut self, size: u64) -> u64 {
-        let Some(start) = self.heap_next.checked_add(15).map(|value| value & !15) else {
+        let Some(start) = self.heap.next.checked_add(15).map(|value| value & !15) else {
             return 0;
         };
         let Some(end) = start.checked_add(size.max(1)) else {
             return 0;
         };
-        if end > self.heap_base + HEAP_SIZE {
+        if end > self.heap.base + HEAP_SIZE {
             return 0;
         }
-        self.heap_next = end;
-        self.allocations.insert(start, size.max(1));
+        self.heap.next = end;
+        self.heap.allocations.insert(start, size.max(1));
         start
     }
 
@@ -577,7 +555,7 @@ impl Runner<'_> {
             }
             Hook::Io(Operation::Close) => {
                 let descriptor = self.argument(0, convention, kind)?;
-                if self.sockets.remove(&descriptor).is_some() {
+                if self.network.sockets.remove(&descriptor).is_some() {
                     return Ok(0);
                 }
             }
@@ -624,10 +602,7 @@ impl Runner<'_> {
             return Err(Stop::Error("clock output address overflows".to_owned()));
         };
         for (address, value) in [(pointer, seconds), (second_address, subsecond)] {
-            self.check_memory_range(address, u64::from(width), true)?;
-            for (offset, byte) in value.to_le_bytes().iter().take(width as usize).enumerate() {
-                self.write_byte(address + offset as u64, *byte)?;
-            }
+            self.write_integer(address, width, value)?;
         }
         self.anti_analysis
             .push(if matches!(hook, Hook::ClockGettime) {

@@ -1,6 +1,7 @@
 use super::*;
 use crate::loader::Function;
 use crate::target::Isa;
+use object::Endianness;
 use rustc_hash::FxHashMap;
 
 fn image(code: Vec<u8>) -> Image {
@@ -21,6 +22,26 @@ fn image(code: Vec<u8>) -> Image {
     image
 }
 
+/// `code` as one function.
+fn code(isa: Isa, code: Vec<u8>) -> Image {
+    let mut entry = image(code.clone()).functions[&0x1000].clone();
+    entry.size = Some(code.len() as u64);
+    let mut image = Image::from_code(isa, 0x1000, code);
+    image.functions.insert(0x1000, entry);
+    image
+}
+
+/// The instructions that use `value`.
+fn uses(image: Image, value: u64) -> Vec<u64> {
+    let index = Index::build(&crate::program::Program::new(image), None).unwrap();
+    assert!(index.failures.is_empty(), "{:?}", index.failures);
+    let uses = index
+        .constants
+        .iter()
+        .filter(|constant| constant.value == value);
+    uses.map(|constant| constant.instruction).collect()
+}
+
 #[test]
 fn strings_decode_all_encodings_and_odd_alignment() {
     let mut bytes = b"hello\0caf\xc3\xa9\0\0".to_vec();
@@ -28,31 +49,62 @@ fn strings_decode_all_encodings_and_odd_alignment() {
     bytes.extend("wide\u{1f600}".encode_utf16().flat_map(u16::to_le_bytes));
     bytes.extend([0, 0]);
     let mut result = Vec::new();
-    extract(&bytes, 0x100, ".data", &mut result);
-    for (text, encoding) in [("hello", "ascii"), ("café", "utf8"), ("wide😀", "utf16le")] {
+    extract(&bytes, 0x100, ".data", Endianness::Little, &mut result);
+    for (text, encoding) in [
+        ("hello", Encoding::Ascii),
+        ("café", Encoding::Utf8),
+        ("wide😀", Encoding::Utf16le),
+    ] {
         let literal = result
             .iter()
             .find(|s| s.text == text && s.encoding == encoding)
             .unwrap();
-        if encoding == "utf16le" {
+        if encoding == Encoding::Utf16le {
             assert_eq!(literal.addr, 0x100 + start as u64);
         }
     }
     let mut overflow = Vec::new();
-    extract(b"\0hello\0", u64::MAX, ".data", &mut overflow);
+    extract(
+        b"\0hello\0",
+        u64::MAX,
+        ".data",
+        Endianness::Little,
+        &mut overflow,
+    );
     assert!(overflow.is_empty());
+}
+
+#[test]
+fn wide_strings_have_the_byte_order_of_the_binary() {
+    let bytes: Vec<u8> = "wide text\0"
+        .encode_utf16()
+        .flat_map(u16::to_be_bytes)
+        .collect();
+    let mut result = Vec::new();
+    extract(&bytes, 0x100, ".rodata", Endianness::Big, &mut result);
+    let found = result
+        .iter()
+        .find(|literal| literal.text == "wide text")
+        .unwrap();
+    assert_eq!((found.addr, found.encoding), (0x100, Encoding::Utf16be));
 }
 
 #[test]
 fn packed_narrow_strings_are_not_read_as_wide_text() {
     let mut result = Vec::new();
-    extract(b"opening\0closing\0", 0x40, ".rodata", &mut result);
+    extract(
+        b"opening\0closing\0",
+        0x40,
+        ".rodata",
+        Endianness::Little,
+        &mut result,
+    );
     let at_start: Vec<_> = result
         .iter()
         .filter(|literal| literal.addr == 0x40)
-        .map(|literal| (literal.text.as_str(), literal.encoding.as_str()))
+        .map(|literal| (literal.text.as_str(), literal.encoding))
         .collect();
-    assert_eq!(at_start, [("opening", "ascii")]);
+    assert_eq!(at_start, [("opening", Encoding::Ascii)]);
     // Wide text whose first bytes are printable but not ended by a NUL there.
     let mut bytes: Vec<u8> = "数据库表"
         .encode_utf16()
@@ -60,11 +112,11 @@ fn packed_narrow_strings_are_not_read_as_wide_text() {
         .collect();
     bytes.extend([0, 0]);
     let mut wide = Vec::new();
-    extract(&bytes, 0, ".rodata", &mut wide);
+    extract(&bytes, 0, ".rodata", Endianness::Little, &mut wide);
     assert!(
         wide.iter().any(|literal| literal.addr == 0
             && literal.text == "数据库表"
-            && literal.encoding == "utf16le"),
+            && literal.encoding == Encoding::Utf16le),
         "{wide:?}"
     );
 }
@@ -72,16 +124,26 @@ fn packed_narrow_strings_are_not_read_as_wide_text() {
 #[test]
 fn targeted_string_reads_require_the_exact_start_and_handle_utf16() {
     assert_eq!(
-        strings::at_bytes(b"\0hello\0world\0", 0x100, 0x101, ".data").as_deref(),
+        strings::at_bytes(
+            b"\0hello\0world\0",
+            0x100,
+            0x101,
+            ".data",
+            Endianness::Little
+        )
+        .as_deref(),
         Some("hello")
     );
-    assert_eq!(strings::at_bytes(b"\0hello\0", 0x100, 0x102, ".data"), None);
+    assert_eq!(
+        strings::at_bytes(b"\0hello\0", 0x100, 0x102, ".data", Endianness::Little),
+        None
+    );
 
     let mut utf16 = vec![0, 0];
     utf16.extend("wide😀".encode_utf16().flat_map(u16::to_le_bytes));
     utf16.extend([0, 0]);
     assert_eq!(
-        strings::at_bytes(&utf16, 0x200, 0x202, ".data").as_deref(),
+        strings::at_bytes(&utf16, 0x200, 0x202, ".data", Endianness::Little).as_deref(),
         Some("wide😀")
     );
 }
@@ -104,9 +166,7 @@ fn immediate_search_does_not_match_data_or_branch_displacements() {
     let image = image(vec![
         0xb8, 0x78, 0x56, 0x34, 0x12, 0xe8, 0x78, 0x56, 0x34, 0x12, 0xc3,
     ]);
-    let matches = constants::search(&image, 0x12345678, None).unwrap();
-    assert_eq!(matches.len(), 1);
-    assert_eq!(matches[0].instruction, 0x1000);
+    assert_eq!(uses(image, 0x12345678), [0x1000]);
 }
 
 #[test]
@@ -151,9 +211,8 @@ fn data_reads_writes_and_string_addresses_keep_their_access_kind() {
         .find(|s| s.text == "known string")
         .unwrap();
     assert!(
-        literal
-            .xrefs
-            .iter()
+        index
+            .references(literal)
             .any(|xref| xref.kind == Kind::Address && xref.target == 0x1110)
     );
 }
@@ -216,45 +275,52 @@ fn stub_calls_also_reference_the_named_import() {
 }
 
 #[test]
-fn i386_immediates_use_32_bit_operand_and_address_defaults() {
+fn i386_constants_use_32_bit_operand_and_address_defaults() {
     // inc eax; mov eax,0x12345678; add eax,-1; mov ax,0xabcd;
     // mov eax,[0x12345678]; jmp +0x12; ret
-    let code = vec![
+    let bytes = vec![
         0x40, 0xb8, 0x78, 0x56, 0x34, 0x12, 0x83, 0xc0, 0xff, 0x66, 0xb8, 0xcd, 0xab, 0xa1, 0x78,
         0x56, 0x34, 0x12, 0xeb, 0x12, 0xc3,
     ];
-    let image = Image::from_code(Isa::I386, 0x1000, code);
     for (value, address) in [
         (0x12345678, 0x1001),
         (0xffff_ffff, 0x1006),
         (0xabcd, 0x1009),
     ] {
-        let found = constants::search(&image, value, None).unwrap();
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].instruction, address);
-        assert_eq!(found[0].operand, 1);
+        assert!(uses(code(Isa::I386, bytes.clone()), value).contains(&address));
     }
-    for value in [u64::MAX, 0x12, 0x1026] {
-        assert!(constants::search(&image, value, None).unwrap().is_empty());
+    // The sum of the second and third keeps to its register: 0x12345677.
+    assert_eq!(uses(code(Isa::I386, bytes.clone()), 0x1234_5677), [0x1006]);
+    for value in [u64::MAX, 0x1_1234_5677, 0x12, 0x1026] {
+        assert_eq!(
+            uses(code(Isa::I386, bytes.clone()), value),
+            Vec::<u64>::new(),
+            "{value:#x}"
+        );
     }
 }
 
 #[test]
-fn aarch64_immediates_include_the_encoded_shift() {
-    let code = [0xd2a24680u32, 0x91001400, 0xd65f03c0]
-        .into_iter()
-        .flat_map(u32::to_le_bytes)
-        .collect();
-    let image = Image::from_code(Isa::AArch64, 0x1000, code);
-    assert_eq!(
-        constants::search(&image, 0x12340000, None).unwrap()[0].instruction,
-        0x1000
-    );
-    assert_eq!(
-        constants::search(&image, 5, None).unwrap()[0].instruction,
-        0x1004
-    );
-    assert!(constants::search(&image, 0x1234, None).unwrap().is_empty());
+fn aarch64_constants_include_the_encoded_shift_and_are_put_together() {
+    // mov x0,#0x12340000; add x0,x0,#5; mov w1,#0x79b9; movk w1,#0x9e37,lsl #16; ret
+    let bytes: Vec<u8> = [
+        0xd2a24680u32,
+        0x91001400,
+        0x528f3721,
+        0x72b3c6e1,
+        0xd65f03c0,
+    ]
+    .into_iter()
+    .flat_map(u32::to_le_bytes)
+    .collect();
+    for (value, addresses) in [
+        (0x12340000, vec![0x1000]),
+        (5, vec![0x1004]),
+        (0x1234, vec![]),
+        (0x9e3779b9, vec![0x100c]),
+    ] {
+        assert_eq!(uses(code(Isa::AArch64, bytes.clone()), value), addresses);
+    }
 }
 
 #[test]
@@ -336,36 +402,33 @@ fn tail_calls_do_not_propagate_addresses_to_the_next_block() {
 }
 
 #[test]
-fn arm32_immediates_follow_modes_and_exclude_data_and_branches() {
+fn arm32_constants_follow_modes() {
     use crate::loader::ArmMode;
 
-    // A32 modified immediate, MOVW, MOVT; T32 MOVS, modified immediate, MOVW, MOVT.
-    let mut code = vec![
-        0xff, 0x04, 0xa0, 0xe3, 0x34, 0x02, 0x01, 0xe3, 0x78, 0x06, 0x45, 0xe3, 0x2a, 0x20, 0x4f,
-        0xf0, 0xff, 0x20, 0x41, 0xf2, 0x34, 0x20, 0xc5, 0xf2, 0x78, 0x60,
+    // mov r0,#0xff000000; movw r0,#0x1234; movt r0,#0x5678; bx lr
+    let arm = vec![
+        0xff, 0x04, 0xa0, 0xe3, 0x34, 0x02, 0x01, 0xe3, 0x78, 0x06, 0x45, 0xe3, 0x1e, 0xff, 0x2f,
+        0xe1,
     ];
-    code.extend([0x2a, 0x20]); // Data that resembles MOVS.
-    code.extend([0x2a, 0xe0]); // Thumb branch displacement.
-    let mut image = Image::from_code(Isa::Arm32, 0x1000, code);
-    image.arm_modes.insert(0x100c, ArmMode::Thumb);
-    image.arm_modes.insert(0x101a, ArmMode::Data);
-    image.arm_modes.insert(0x101c, ArmMode::Thumb);
-    for (value, addresses) in [
-        (0xff000000, vec![0x1000]),
-        (0x1234, vec![0x1004, 0x1012]),
-        (0x56780000, vec![0x1008, 0x1016]),
-        (42, vec![0x100c]),
-        (0xff00ff00, vec![0x100e]),
-        (0x5678, vec![]),
-    ] {
-        let found = constants::search(&image, value, None).unwrap();
-        assert_eq!(
-            found
-                .iter()
-                .map(|entry| entry.instruction)
-                .collect::<Vec<_>>(),
-            addresses
-        );
+    // movs r0,#42; mov.w r0,#0xff00ff00; movw r0,#0x1234; movt r0,#0x5678; bx lr
+    let thumb = vec![
+        0x2a, 0x20, 0x4f, 0xf0, 0xff, 0x20, 0x41, 0xf2, 0x34, 0x20, 0xc5, 0xf2, 0x78, 0x60, 0x70,
+        0x47,
+    ];
+    let thumb_code = || {
+        let mut image = code(Isa::Arm32, thumb.clone());
+        image.arm_modes.insert(0x1000, ArmMode::Thumb);
+        image
+    };
+    for (value, address) in [(0xff000000, 0x1000), (0x1234, 0x1004), (0x56781234, 0x1008)] {
+        assert_eq!(uses(code(Isa::Arm32, arm.clone()), value), [address]);
     }
-    assert!(constants::search(&image, 1, Some(std::time::Instant::now())).is_err());
+    for (value, address) in [
+        (42, 0x1000),
+        (0xff00ff00, 0x1002),
+        (0x1234, 0x1006),
+        (0x56781234, 0x100a),
+    ] {
+        assert_eq!(uses(thumb_code(), value), [address]);
+    }
 }

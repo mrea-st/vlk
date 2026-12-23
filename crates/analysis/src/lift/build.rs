@@ -42,8 +42,9 @@ fn finish_instruction<M: Machine>(machine: &mut M, instruction: &M::Instruction,
 fn begin<M: Machine>(machine: &mut M, calls: &mut calls::Calls, carried: &Carried, address: u64) {
     calls.enter(address, carried.constants.get(&address));
     let state = &mut machine.out().flags;
-    state.pending = carried.entry.get(&address).cloned();
+    state.pending = carried.entry.get(&address).map(|(_, flags)| flags.clone());
     state.touched = false;
+    state.wanted.set(false);
     machine.enter_block();
 }
 
@@ -56,8 +57,12 @@ fn end<M: Machine>(
     exits: &mut FxHashMap<u64, Exit>,
 ) -> Block {
     let state = &machine.out().flags;
-    let (pending, touched) = (state.pending.clone(), state.touched);
-    finish_block(pending, touched, isa, start, stmts, carried, exits)
+    let exit = Exit {
+        flags: state.pending.clone(),
+        touched: state.touched,
+        wanted: state.wanted.get(),
+    };
+    finish_block(exit, isa, start, stmts, carried, exits)
 }
 
 pub(super) type Decoder<'a, I> = &'a dyn Fn(&[u8], u64) -> (Vec<Decoded<I>>, Option<String>);
@@ -136,8 +141,9 @@ fn decode_with_fragments<M: Machine>(
     (decoded, stop)
 }
 
-/// Lifts once to find blocks that read unknown flags, and again where every block
-/// before such a block ends with flags of one shape, which then carry over.
+/// Lifts once to find the blocks that read unknown flags and the constants registers
+/// hold, then again with what is found until the flags the blocks leave are those the
+/// blocks after them began with.
 fn build_carrying<M: Machine>(
     program: &Program,
     summaries: Summaries<'_>,
@@ -148,54 +154,46 @@ fn build_carrying<M: Machine>(
     extra_targets: &FxHashSet<u64>,
 ) -> Result<(Vec<Block>, exits::ContinuedCode), LiftError> {
     let image = program.image();
-    let none = Carried::default();
-    let (blocks, exits, pulled) = match build(
-        program,
-        summaries,
-        machine(),
-        start,
-        decoded,
-        stop.clone(),
-        extra_targets,
-        &none,
-    ) {
-        Ok(result) => result,
-        Err(error) => return Err(error),
-    };
-    let mut carried = carry::flags(image.isa, &blocks, &exits, extra_targets);
-    // Constants matter to a second lift only where a call through a
-    // register is left that they may resolve.
-    let through = |stmt: &Stmt| {
-        matches!(
-            &stmt.kind,
-            StmtKind::Call(Call {
-                target: None,
-                through: Some(_),
-                ..
-            })
-        )
-    };
-    let rules = machine().rules();
-    if rules.folds || blocks.iter().any(|block| block.stmts.iter().any(through)) {
-        carried.constants = constants::entries(image, &blocks, extra_targets, &rules);
+    let mut carried = Carried::default();
+    let mut first = true;
+    loop {
+        let (blocks, exits, pulled) = build(
+            program,
+            summaries,
+            machine(),
+            start,
+            decoded,
+            stop.clone(),
+            extra_targets,
+            &carried,
+        )?;
+        let mut next = carry::flags(image.isa, &blocks, &exits, extra_targets, &carried);
+        if first {
+            // Constants matter to a second lift only where a call through a
+            // register is left that they may resolve.
+            let through = |stmt: &Stmt| {
+                matches!(
+                    &stmt.kind,
+                    StmtKind::Call(Call {
+                        target: None,
+                        through: Some(_),
+                        ..
+                    })
+                )
+            };
+            let rules = machine().rules();
+            if rules.folds || blocks.iter().any(|block| block.stmts.iter().any(through)) {
+                next.constants = constants::entries(image, &blocks, extra_targets, &rules);
+            }
+        } else {
+            next.constants = std::mem::take(&mut carried.constants);
+        }
+        if next.passes_as(&carried) && (!first || next.constants.is_empty()) {
+            return Ok((blocks, pulled));
+        }
+        carried = next;
+        first = false;
     }
-    if carried.entry.is_empty() && carried.constants.is_empty() {
-        return Ok((blocks, pulled));
-    }
-    let (blocks, _, pulled) = match build(
-        program,
-        summaries,
-        machine(),
-        start,
-        decoded,
-        stop,
-        extra_targets,
-        &carried,
-    ) {
-        Ok(result) => result,
-        Err(error) => return Err(error),
-    };
-    Ok((blocks, pulled))
 }
 
 type BuiltBlocks = (Vec<Block>, FxHashMap<u64, Exit>, exits::ContinuedCode);
@@ -310,10 +308,11 @@ fn build<M: Machine>(
                 carried,
                 &mut exits,
             ));
-            for (extra, exit) in machine.take_extra_blocks() {
+            for (mut extra, exit) in machine.take_extra_blocks() {
+                calls.enter(extra.start, carried.constants.get(&extra.start));
+                calls.settle(program, summaries, &mut extra.stmts, 0);
                 blocks.push(finish_block(
-                    exit.flags,
-                    exit.touched,
+                    exit,
                     image.isa,
                     extra.start,
                     extra.stmts,
@@ -330,10 +329,14 @@ fn build<M: Machine>(
         pending.push(Stmt::unsupported(text));
     }
     if !pending.is_empty() {
-        blocks.push(Block {
-            start: block_start,
-            stmts: pending,
-        });
+        blocks.push(end(
+            &mut machine,
+            image.isa,
+            block_start,
+            pending,
+            carried,
+            &mut exits,
+        ));
     }
     // Code that ends in a call, with nothing after it, never returns from it.
     if let Some(last) = blocks.last_mut()
@@ -362,9 +365,7 @@ fn build<M: Machine>(
         arm32::resolve_internal_pc_loads(program, &mut blocks, &starts);
     }
     let pulled = exits::resolve_exits(program, summaries, start, &mut blocks, &ends);
-    if image.isa.mips() {
-        super::mips32::split_shared_calls(summaries, extra_targets, &mut blocks);
-    }
+    super::formats::split_shared_calls(summaries, extra_targets, &mut blocks);
     calls::count_formats(
         program,
         summaries,

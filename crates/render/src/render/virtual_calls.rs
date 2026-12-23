@@ -29,20 +29,11 @@ fn method(call: &Stmt, symbols: &Symbols, ir: &FunctionIr) -> Option<Method> {
     let mut owner = None;
     let mut ambiguous = via.candidates.is_empty();
     for candidate in &via.candidates {
-        let mut owners = symbols.cpp_classes.iter().enumerate().filter(|(_, class)| {
-            class.vtables.iter().any(|table| {
-                table.offset == 0
-                    && table
-                        .methods
-                        .iter()
-                        .any(|method| method.slot == via.slot && method.address == *candidate)
-            })
-        });
-        let Some((index, _)) = owners.next() else {
+        let Some(index) = symbols.method_owner(via.slot, *candidate) else {
             ambiguous = true;
             break;
         };
-        if owners.next().is_some() || owner.is_some_and(|owner| owner != index) {
+        if owner.is_some_and(|owner| owner != index) {
             ambiguous = true;
             break;
         }
@@ -56,13 +47,9 @@ fn method(call: &Stmt, symbols: &Symbols, ir: &FunctionIr) -> Option<Method> {
         && let Some(Expr::Reg { index, .. }) = args.first()
         && let Some(param) = ir.params.iter().find(|param| param.index == *index)
         && let Some(name) = param.ty.pointee_struct()
-        && let Some(index) = symbols
-            .cpp_classes
-            .iter()
-            .position(|class| class.name == name)
+        && let Some(index) = symbols.cpp_classes.index(name)
     {
-        let targets =
-            vlk_loader::loader::classes::virtual_targets(&symbols.cpp_classes, name, via.slot);
+        let targets = symbols.cpp_classes.virtual_targets(name, via.slot);
         if !via.candidates.is_empty()
             && via.candidates.iter().all(|target| targets.contains(target))
         {
@@ -129,6 +116,8 @@ pub(super) struct Tables {
     views: BTreeMap<Method, (String, String)>,
     bases: BTreeMap<String, Vec<(String, String, i64)>>,
     signatures: BTreeMap<Method, vlk_types::types::DeclaredSignature>,
+    /// The bytes of a table entry.
+    word: u8,
 }
 
 impl Tables {
@@ -148,7 +137,11 @@ impl Tables {
                 .map(|definition| vlk_types::types::sanitize(&definition.name)),
         );
         reserved.extend(symbols.user_definitions.iter().cloned());
-        let mut tables = Self::default();
+        let word = vlk_arch::arch::pointer_bytes(ir.isa);
+        let mut tables = Self {
+            word,
+            ..Self::default()
+        };
         for call in ir.blocks.iter().flat_map(|block| &block.stmts) {
             let Some(key) = method(call, symbols, ir) else {
                 continue;
@@ -177,7 +170,7 @@ impl Tables {
                         continue;
                     };
                     // A pointer-sized prefix can represent only disjoint, aligned bases.
-                    if offset < 0 || offset % 8 != 0 || offset > 0x100_0000 {
+                    if offset < 0 || offset % i64::from(word) != 0 || offset > 0x100_0000 {
                         continue;
                     }
                     let name = vlk_types::types::sanitize(&base.name);
@@ -188,7 +181,7 @@ impl Tables {
                 bases.sort_by_key(|(_, _, offset)| *offset);
                 tables.bases.insert(object.clone(), bases);
             }
-            if let Some(signature) = signature(call, symbols) {
+            if let Some(signature) = signature(call, ir) {
                 tables.signatures.insert(key.clone(), signature.clone());
             }
             tables.views.insert(key, (table, object));
@@ -198,6 +191,8 @@ impl Tables {
 
     pub(super) fn declarations(&self, body: &str) -> String {
         let mut out = String::new();
+        let word = self.word;
+        let entry = super::type_of(word, false);
         for (key, (table, object)) in &self.views {
             let slot = key.slot;
             let method = &key.name;
@@ -214,7 +209,7 @@ impl Tables {
                 } else {
                     "slots"
                 };
-                format!("uint64_t {padding}[{slot}]; ")
+                format!("{entry} {padding}[{slot}]; ")
             };
             let member = if let Some(signature) = self.signatures.get(key) {
                 let params: Vec<_> = signature
@@ -231,10 +226,12 @@ impl Tables {
             out.push_str(&format!("struct {table} {{ {padding}{member}; }};\n"));
             if body.contains(&format!("struct {object} *")) {
                 let mut fields = format!("struct {table} *vtable;");
-                let mut end = 8;
+                let mut end = i64::from(word);
                 if let Some(bases) = self.bases.get(object) {
                     for (index, (field, tag, offset)) in bases.iter().enumerate() {
-                        out.push_str(&format!("struct {tag} {{ unsigned char bytes[8]; }};\n"));
+                        out.push_str(&format!(
+                            "struct {tag} {{ unsigned char bytes[{word}]; }};\n"
+                        ));
                         if *offset == 0 && index == 0 {
                             fields = format!(
                                 "union {{ struct {table} *vtable; struct {tag} {field}; }};"
@@ -247,7 +244,7 @@ impl Tables {
                                 ));
                             }
                             fields.push_str(&format!(" struct {tag} {field};"));
-                            end = offset + 8;
+                            end = offset + i64::from(word);
                         }
                     }
                 }
@@ -279,20 +276,21 @@ impl Tables {
             return None;
         };
         if let Some(known) = self.signatures.get(&key)
-            && signature(call, ctx.symbols) != Some(known)
+            && signature(call, ctx.ir) != Some(known)
         {
             return None;
         }
         let StmtKind::Call(Call {
-            through: Some(Expr::Load { addr, width: 8, .. }),
+            through: Some(Expr::Load { addr, width, .. }),
             ..
         }) = &call.kind
         else {
             return None;
         };
-        let Some(offset) = key.slot.checked_mul(8) else {
+        if *width != self.word {
             return None;
-        };
+        }
+        let offset = key.slot.checked_mul(u64::from(self.word))?;
         let base = match addr.as_ref() {
             Expr::Bin {
                 op: BinOp::Add,
@@ -303,7 +301,9 @@ impl Tables {
             _ => return None,
         };
         let name = &key.name;
-        if let Expr::Load { addr, width: 8, .. } = base {
+        if let Expr::Load { addr, width, .. } = base
+            && *width == self.word
+        {
             let text = super::render_value(addr, ctx);
             return Some(format!("((struct {object} *)({text}))->vtable->{name}"));
         }
@@ -314,7 +314,7 @@ impl Tables {
 
 fn signature<'a>(
     call: &Stmt,
-    symbols: &'a Symbols,
+    ir: &'a FunctionIr,
 ) -> Option<&'a vlk_types::types::DeclaredSignature> {
     let StmtKind::Call(Call {
         via: Some(via),
@@ -326,9 +326,7 @@ fn signature<'a>(
     };
     let mut known: Option<&vlk_types::types::DeclaredSignature> = None;
     for candidate in &via.candidates {
-        let Some(signature) = symbols.cpp_signatures.get(candidate) else {
-            return None;
-        };
+        let signature = ir.callee(*candidate)?.method.as_ref()?;
         if signature.params.len() != args.len()
             || known.is_some_and(|known| {
                 known.ret != signature.ret

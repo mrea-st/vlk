@@ -413,7 +413,7 @@ impl<'a> Graph<'a> {
                         index,
                         cases,
                         default,
-                        open: false,
+                        open,
                     },
             }) => {
                 let mut arms: Vec<(Vec<i64>, u64)> = Vec::new();
@@ -451,7 +451,7 @@ impl<'a> Graph<'a> {
                         body.push(Node::Break { at: None });
                         Some(body)
                     }
-                    None => None,
+                    None => super::unknown_cases(*open),
                 };
                 out.push(Node::Switch {
                     index: index.clone(),

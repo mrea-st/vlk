@@ -2,77 +2,30 @@ pub(super) mod roles;
 
 use crate::render::expr::Ctx;
 use crate::render::globals::View;
+use crate::render::int::Printed;
 use vlk_ir::ir::visit::sum_terms;
 use vlk_ir::ir::{BinOp, Expr};
 use vlk_types::types::{CType, Precision};
 
-/// `*(T *)(base + i * sizeof T)` indexes the table at `base`.
-pub(crate) fn array_access(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<String> {
-    array_access_as(addr, width, View::Unsigned(width), ctx)
-}
-
-pub(super) fn array_access_as(addr: &Expr, width: u8, view: View, ctx: &Ctx<'_>) -> Option<String> {
-    let span = u64::from(width);
-    let Expr::Bin {
-        op: BinOp::Add,
-        lhs,
-        rhs,
-    } = addr
-    else {
-        return None;
+/// `index * scale` as its index and scale; anything else is itself once.
+fn scaled(term: &Expr) -> (&Expr, u64) {
+    let Expr::Bin { op, lhs, rhs } = term else {
+        return (term, 1);
     };
-    let (base, index) = match (lhs.as_ref(), rhs.as_ref()) {
-        (Expr::Const(base), scaled) => (*base, scaled),
-        (scaled, Expr::Const(base)) => (*base, scaled),
-        _ => return None,
-    };
-    let index = match index {
-        Expr::Bin {
-            op: BinOp::Shl,
-            lhs,
-            rhs,
-        } => match rhs.as_ref() {
-            Expr::Const(shift) if (1u64 << (shift & 63)) == span => lhs.as_ref(),
-            _ => return None,
-        },
-        Expr::Bin {
-            op: BinOp::Mul,
-            lhs,
-            rhs,
-        } => match (lhs.as_ref(), rhs.as_ref()) {
-            (Expr::Const(step), index) | (index, Expr::Const(step)) if *step == span => index,
-            _ => return None,
-        },
-        other if span == 1 => other,
-        _ => return None,
-    };
-    let Some(_) = global_pointer(&Expr::Const(base), view, ctx) else {
-        return None;
-    };
-    let name = ctx.globals.array_pointer(base, view);
-    Some(format!(
-        "{}[{}]",
-        name,
-        crate::render::expr::print(index, ctx, 64)
-            .address_integer()
-            .text
-    ))
+    match (op, lhs.as_ref(), rhs.as_ref()) {
+        (BinOp::Shl, index, Expr::Const(shift)) if *shift < 64 => (index, 1 << shift),
+        (BinOp::Mul, Expr::Const(scale), index) | (BinOp::Mul, index, Expr::Const(scale)) => {
+            (index, *scale)
+        }
+        _ => (term, 1),
+    }
 }
 
 /// `*(T *)(base + a * k1 + b * k2)`, with each scale a multiple of the
 /// element size, indexes the table at `base` by `a * (k1 / size) + ...`:
-/// a two-dimensional array read as one row after another.
-pub(crate) fn flat_array_access(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<String> {
-    flat_array_access_as(addr, width, View::Unsigned(width), ctx)
-}
-
-pub(super) fn flat_array_access_as(
-    addr: &Expr,
-    width: u8,
-    view: View,
-    ctx: &Ctx<'_>,
-) -> Option<String> {
-    let size = u64::from(width);
+/// a two-dimensional array reads as one row after another.
+pub(crate) fn array_access(addr: &Expr, view: View, ctx: &Ctx<'_>) -> Option<Printed> {
+    let size = view.width();
     let mut terms = Vec::new();
     let mut base = None;
     let mut work = vec![addr];
@@ -83,14 +36,7 @@ pub(super) fn flat_array_access_as(
                 lhs,
                 rhs,
             } => work.extend([lhs.as_ref(), rhs.as_ref()]),
-            Expr::Const(value)
-                if base.is_none()
-                    && ctx.data_ranges.iter().any(|(start, size)| {
-                        *value >= *start && *value < start.saturating_add(*size)
-                    }) =>
-            {
-                base = Some(*value)
-            }
+            Expr::Const(value) if base.is_none() && ctx.is_data(*value, 1) => base = Some(*value),
             other => terms.push(other),
         }
     }
@@ -100,11 +46,7 @@ pub(super) fn flat_array_access_as(
     if terms.is_empty() {
         return None;
     }
-    let in_data = |address: u64| {
-        ctx.data_ranges
-            .iter()
-            .any(|(start, size)| address >= *start && address < start.saturating_add(*size))
-    };
+    let in_data = |address: u64| ctx.is_data(address, 1);
     // A constant that is the offset of a member of the structure another
     // term points at reaches that member, however it falls in the image. A
     // recovered structure shows it is one only by a field no data address
@@ -132,7 +74,7 @@ pub(super) fn flat_array_access_as(
     let name = ctx.globals.array_pointer(base, view);
     // Each term as an index and how many elements one step of it moves; a
     // 32-bit mask on a term that fits changes nothing.
-    let scaled = |term: &Expr| -> Option<(Expr, u64)> {
+    let steps = |term: &Expr| {
         let term = match term {
             Expr::Bin {
                 op: BinOp::And,
@@ -145,29 +87,12 @@ pub(super) fn flat_array_access_as(
             }
             other => other,
         };
-        let (index, scale) = match term {
-            Expr::Bin {
-                op: BinOp::Shl,
-                lhs,
-                rhs,
-            } => match rhs.as_ref() {
-                Expr::Const(shift) if *shift < 32 => (lhs.as_ref().clone(), 1u64 << shift),
-                _ => return None,
-            },
-            Expr::Bin {
-                op: BinOp::Mul,
-                lhs,
-                rhs,
-            } => match (lhs.as_ref(), rhs.as_ref()) {
-                (Expr::Const(step), index) | (index, Expr::Const(step)) => (index.clone(), *step),
-                _ => return None,
-            },
-            _ if size == 1 => (term.clone(), 1),
-            _ => return None,
-        };
-        (scale % size == 0).then_some((index, scale / size))
+        let (index, scale) = scaled(term);
+        scale
+            .is_multiple_of(size)
+            .then(|| (index.clone(), scale / size))
     };
-    let parts: Vec<(Expr, u64)> = match terms.iter().copied().map(scaled).collect::<Option<_>>() {
+    let parts: Vec<(Expr, u64)> = match terms.iter().copied().map(steps).collect::<Option<_>>() {
         Some(value) => value,
         None => {
             let Some(offset) = terms
@@ -178,14 +103,15 @@ pub(super) fn flat_array_access_as(
                 return None;
             };
             let address = format!("(uintptr_t){name}");
-            return Some(format!(
+            let text = format!(
                 "*({} *)({address} + {})",
                 view.ty(),
                 crate::render::expr::integer_sum(&offset, ctx)
                     .address_integer()
                     .within(10, true)
                     .text
-            ));
+            );
+            return Some(view.printed(text, 12));
         }
     };
     let Some(index) = parts
@@ -199,11 +125,8 @@ pub(super) fn flat_array_access_as(
     else {
         return None;
     };
-    Some(format!(
-        "{}[{}]",
-        name,
-        crate::render::expr::integer_sum(&index, ctx).text
-    ))
+    let index = crate::render::expr::integer_sum(&index, ctx).address_integer();
+    Some(view.printed(format!("{name}[{}]", index.text), 13))
 }
 
 pub(super) fn global_access(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<String> {
@@ -211,18 +134,14 @@ pub(super) fn global_access(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Str
 }
 
 pub(super) fn global_access_as(addr: &Expr, view: View, ctx: &Ctx<'_>) -> Option<String> {
-    global_pointer(addr, view, ctx).map(|name| format!("*{name}"))
+    global_pointer(addr, view, ctx).map(|pointer| dereferenced(&pointer))
 }
 
 pub(super) fn global_pointer(addr: &Expr, view: View, ctx: &Ctx<'_>) -> Option<String> {
     let Expr::Const(address) = addr else {
         return None;
     };
-    if !ctx
-        .data_ranges
-        .iter()
-        .any(|(start, size)| *address >= *start && *address < start.saturating_add(*size))
-    {
+    if !ctx.is_data(*address, 1) {
         return None;
     }
     Some(ctx.globals.pointer(*address, view))
@@ -399,13 +318,7 @@ fn member_access_anew(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
             return None;
         };
         let text = match index {
-            Expr::Const(0) => match name
-                .strip_prefix("(&")
-                .and_then(|name| name.strip_suffix(')'))
-            {
-                Some(name) => name.to_owned(),
-                None => format!("*{name}"),
-            },
+            Expr::Const(0) => dereferenced(&name),
             index => format!(
                 "{name}[{}]",
                 crate::render::expr::integer_sum(&index, ctx).text
@@ -427,7 +340,7 @@ fn member_access_anew(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
         && let Some(member) = field_of(&pointee, offset, u64::from(width), ctx)
     {
         return Place {
-            text: arrow(&ctx.register(base, 64), &member.name, ctx),
+            text: arrow(&ctx.register(base, 64), &member.name),
             ty: member.ty.clone(),
         }
         .scalar(u64::from(width));
@@ -440,7 +353,7 @@ fn member_access_anew(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
         && let Some(member) = field_of(&pointee, offset, u64::from(width), ctx)
     {
         return Place {
-            text: arrow(name, &member.name, ctx),
+            text: arrow(name, &member.name),
             ty: member.ty.clone(),
         }
         .scalar(u64::from(width));
@@ -451,7 +364,7 @@ fn member_access_anew(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
         let address = super::expr::print(addr, ctx, 64);
         if address.is_pointer() {
             return Some(Place {
-                text: format!("*{}", address.within(12, false).text),
+                text: dereferenced(&address.within(12, false).text),
                 ty,
             });
         }
@@ -491,25 +404,7 @@ fn array_member(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
             base = Some((term, structure));
             continue;
         }
-        let (value, scale) = match term {
-            Expr::Bin {
-                op: BinOp::Mul,
-                lhs,
-                rhs,
-            } => match (lhs.as_ref(), rhs.as_ref()) {
-                (value, Expr::Const(scale)) | (Expr::Const(scale), value) => (value, *scale),
-                _ => (term, 1),
-            },
-            Expr::Bin {
-                op: BinOp::Shl,
-                lhs,
-                rhs,
-            } => match rhs.as_ref() {
-                Expr::Const(shift) if *shift < 32 => (lhs.as_ref(), 1 << shift),
-                _ => (term, 1),
-            },
-            _ => (term, 1),
-        };
+        let (value, scale) = scaled(term);
         // (i + c) * scale reaches c * scale past i * scale.
         let (value, inner) = match value {
             Expr::Reg { index, width }
@@ -674,7 +569,7 @@ fn array_field(addr: &Expr, ctx: &Ctx<'_>) -> Option<(Place, u64)> {
     Some((
         Place {
             text: match index {
-                Expr::Const(0) => arrow(&name, &member.name, ctx),
+                Expr::Const(0) => arrow(&name, &member.name),
                 index => format!(
                     "{name}[{}].{}",
                     crate::render::expr::integer_sum(&index, ctx).text,
@@ -716,13 +611,13 @@ pub(crate) fn member_pointer(addr: &Expr, ctx: &Ctx<'_>) -> Option<(Place, u64)>
         .find(|member| member.structure == structure && member.offset == offset)
     {
         let place = Place {
-            text: format!("&{}", arrow(&pointer, &member.name, ctx)),
+            text: format!("&{}", arrow(&pointer, &member.name)),
             ty: member.ty.clone(),
         };
         return Some((place, member.width));
     }
     let member = ctx.members.get(&(structure, offset))?;
-    let text = arrow(&pointer, &member.name, ctx);
+    let text = arrow(&pointer, &member.name);
     let place = match &member.ty {
         CType::Array(element) => Place {
             text,
@@ -796,10 +691,7 @@ fn pointer_target_anew(expr: &Expr, ctx: &Ctx<'_>) -> Option<CType> {
             {
                 return Some(*target);
             }
-            if let Some(ty) = ctx
-                .named_at(addr)
-                .and_then(|name| ctx.local_element_types.get(name))
-            {
+            if let Some(ty) = ctx.variable_at(addr).and_then(|variable| variable.target()) {
                 return Some(ty.clone());
             }
             let Some(member) = member_access(addr, *width, ctx) else {
@@ -820,16 +712,14 @@ fn pointer_target_anew(expr: &Expr, ctx: &Ctx<'_>) -> Option<CType> {
             {
                 return Some(CType::int(1, false));
             }
-            if let Some(name) = ctx.named_at(expr) {
-                if let Some(target) = ctx.local_element_types.get(name) {
-                    return Some(CType::pointer_to(target.clone()));
+            if let Some(variable) = ctx.variable_at(expr) {
+                if variable.ty.is_pointer() {
+                    return Some(variable.ty.clone());
                 }
-                if let Some(precision) = ctx.local_floats.get(name) {
+                if let Some(precision) = variable.precision() {
                     return Some(CType::Named(precision.name().into()));
                 }
-                if let Some(width) = ctx.local_widths.get(name) {
-                    return Some(CType::int(*width, ctx.signed_locals.contains(name)));
-                }
+                return Some(CType::int(variable.width, variable.signed()));
             }
             // Indexed frame addresses are printed as offsets into byte arrays.
             if super::expr::local_plus_offset(expr, ctx).is_some() {
@@ -973,8 +863,10 @@ pub(crate) fn element_index(addr: &Expr, ctx: &Ctx<'_>) -> Option<(String, u64, 
 }
 
 pub(crate) fn plain_char_access(addr: &Expr, ctx: &Ctx<'_>) -> bool {
-    element_terms(addr, ctx).is_some_and(|(name, size, _, offset, _)| {
-        size == 1 && offset == 0 && ctx.plain_chars.contains(&name)
+    element_terms(addr, ctx).is_some_and(|(_, size, _, offset, pointer)| {
+        size == 1
+            && offset == 0
+            && pointer_target(pointer, ctx).is_some_and(|target| target.is_plain_char())
     })
 }
 
@@ -1021,27 +913,7 @@ fn element_terms<'e>(addr: &'e Expr, ctx: &Ctx<'_>) -> Option<(String, u64, Expr
             Expr::Const(value) => constant = constant.wrapping_add(*value),
             _ if *negative => return None,
             other => {
-                let (value, scale) = match other {
-                    Expr::Bin {
-                        op: BinOp::Mul,
-                        lhs,
-                        rhs,
-                    } => match (lhs.as_ref(), rhs.as_ref()) {
-                        (value, Expr::Const(scale)) | (Expr::Const(scale), value) => {
-                            (value, *scale)
-                        }
-                        _ => (*other, 1),
-                    },
-                    Expr::Bin {
-                        op: BinOp::Shl,
-                        lhs,
-                        rhs,
-                    } => match rhs.as_ref() {
-                        Expr::Const(shift) if *shift < 64 => (lhs.as_ref(), 1u64 << shift),
-                        _ => (*other, 1),
-                    },
-                    _ => (*other, 1),
-                };
+                let (value, scale) = scaled(other);
                 if scale % size != 0 {
                     if let Expr::Reg { index, width } = other
                         && ctx.whole_address(*width)
@@ -1083,13 +955,10 @@ fn element_terms<'e>(addr: &'e Expr, ctx: &Ctx<'_>) -> Option<(String, u64, Expr
     Some((base, size, index, offset, found[base_at].0))
 }
 
-#[cfg(test)]
-mod tests;
-
 /// A member through a pointer: one written as the address of an object,
 /// `(&object)`, is the object's own member.
-fn arrow(pointer: &str, member: &str, ctx: &Ctx<'_>) -> String {
-    match object(pointer, ctx) {
+fn arrow(pointer: &str, member: &str) -> String {
+    match object(pointer) {
         Some(object) => format!("{object}.{member}"),
         None => format!("{pointer}->{member}"),
     }
@@ -1097,17 +966,23 @@ fn arrow(pointer: &str, member: &str, ctx: &Ctx<'_>) -> String {
 
 /// A whole expression, such as an argument: the address of an object,
 /// `(&object)`, needs no parentheses there.
-pub(super) fn whole(text: String, ctx: &Ctx<'_>) -> String {
-    match object(&text, ctx) {
+pub(super) fn whole(text: String) -> String {
+    match object(&text) {
         Some(object) => format!("&{object}"),
         None => text,
     }
 }
 
-/// The object a pointer written `(&object)` points to, unless the name is
-/// a view of a global, whose printed form stays for its declaration to
-/// replace.
-fn object<'t>(pointer: &'t str, ctx: &Ctx<'_>) -> Option<&'t str> {
+/// What `pointer` points to: the object itself for the address of one.
+pub(super) fn dereferenced(pointer: &str) -> String {
+    match object(pointer) {
+        Some(object) => object.to_owned(),
+        None => format!("*{pointer}"),
+    }
+}
+
+/// The object a pointer written `(&object)` points to.
+fn object(pointer: &str) -> Option<&str> {
     pointer
         .strip_prefix("(&")
         .and_then(|object| object.strip_suffix(')'))
@@ -1115,6 +990,8 @@ fn object<'t>(pointer: &'t str, ctx: &Ctx<'_>) -> Option<&'t str> {
             object
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '_')
-                && !ctx.globals.is_view(object)
         })
 }
+
+#[cfg(test)]
+mod tests;

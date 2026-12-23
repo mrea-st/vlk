@@ -79,16 +79,7 @@ pub(super) fn takes_list(call: &Stmt, symbols: &super::FunctionSymbols<'_>) -> O
         }
         _ => return None,
     };
-    symbols
-        .library_prototypes
-        .get(&vlk_types::types::sanitize(&name))
-        .or_else(|| {
-            vlk_prototypes::prototypes::of(
-                &name,
-                symbols.target_format == Some(vlk_base::target::Format::MachO),
-            )
-        })?
-        .list()
+    symbols.library_prototype(&name)?.list()
 }
 
 /// Whether the ABI of `ir` makes `va_list` a structure rather than an array

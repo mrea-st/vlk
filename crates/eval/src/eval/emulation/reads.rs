@@ -93,9 +93,7 @@ impl Runner<'_> {
                     }
                     let mut values = Vec::new();
                     for chunk in bytes.chunks_exact(width as usize) {
-                        let mut value = [0; 8];
-                        value[..chunk.len()].copy_from_slice(chunk);
-                        values.push(u64::from_le_bytes(value).to_string());
+                        values.push(self.program.image().value(chunk).to_string());
                     }
                     serde_json::json!(values)
                 }

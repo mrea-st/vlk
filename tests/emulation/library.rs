@@ -11,10 +11,7 @@ use crate::common;
 /// `source` as a shared object for `target` that imports the library
 /// functions it calls.
 fn library_caller(name: &str, source: &str, target: &str, arguments: &[&str]) -> Binary {
-    let directory = common::root()
-        .join("target/emulation-tests")
-        .join(format!("library-{name}-{target}-{}", std::process::id()));
-    fs::create_dir_all(&directory).expect("creating the fixture directory");
+    let directory = common::scratch(&format!("library-{name}-{target}"));
     let path = directory.join("caller.c");
     fs::write(&path, source).expect("writing the fixture");
     let object = directory.join("caller.so");

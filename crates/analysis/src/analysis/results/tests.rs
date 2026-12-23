@@ -7,13 +7,7 @@ fn after_call(rest: Vec<Stmt>) -> Fate {
         stmts: rest,
     }];
     let successors = vlk_ir::ir::cfg::Cfg::normal(&blocks).successors;
-    fate(
-        &blocks,
-        &successors,
-        0,
-        0,
-        &mut rustc_hash::FxHashMap::default(),
-    )
+    fate(&blocks, &successors, 0, 0, &mut |_| Fate::Read)
 }
 
 fn target_of(call: &Stmt) -> u64 {
@@ -108,15 +102,36 @@ fn results_count_while_every_path_to_a_return_sets_them() {
         },
     ];
     assert_eq!(
-        super::returned::set_on_every_path(&blocks, &[1, 2, 3], 0, &mut |_| None, &mut |_| false),
+        super::returned::set_on_every_path(
+            &blocks,
+            &[1, 2, 3],
+            0,
+            &mut |_| None,
+            &mut |_| false,
+            None
+        ),
         1
     );
     assert_eq!(
-        super::returned::set_on_every_path(&blocks, &[2, 1, 3], 1, &mut |_| None, &mut |_| false),
+        super::returned::set_on_every_path(
+            &blocks,
+            &[2, 1, 3],
+            1,
+            &mut |_| None,
+            &mut |_| false,
+            None
+        ),
         2
     );
     assert_eq!(
-        super::returned::set_on_every_path(&blocks, &[2, 1, 3], 0, &mut |_| None, &mut |_| false),
+        super::returned::set_on_every_path(
+            &blocks,
+            &[2, 1, 3],
+            0,
+            &mut |_| None,
+            &mut |_| false,
+            None
+        ),
         0
     );
     let blocks = vec![Block {
@@ -124,7 +139,7 @@ fn results_count_while_every_path_to_a_return_sets_them() {
         stmts: vec![returns(), assign(1, Expr::Const(7))],
     }];
     assert_eq!(
-        super::returned::set_on_every_path(&blocks, &[1], 0, &mut |_| None, &mut |_| false),
+        super::returned::set_on_every_path(&blocks, &[1], 0, &mut |_| None, &mut |_| false, None),
         0
     );
 }
@@ -213,7 +228,7 @@ fn result_liveness_distinguishes_preserving_calls_and_named_destinations() {
             )
         }),
     };
-    assert_eq!(super::event(&call), None);
+    assert_eq!(super::event(&call, &mut |_| Fate::Read), None);
     let StmtKind::Call(Call {
         outputs, clobbers, ..
     }) = &mut call.kind
@@ -228,7 +243,7 @@ fn result_liveness_distinguishes_preserving_calls_and_named_destinations() {
             width: 64,
         },
     }];
-    assert_eq!(super::event(&call), Some(Fate::Unused));
+    assert_eq!(super::event(&call, &mut |_| Fate::Read), Some(Fate::Unused));
     let StmtKind::Call(Call {
         outputs, clobbers, ..
     }) = &mut call.kind
@@ -243,7 +258,7 @@ fn result_liveness_distinguishes_preserving_calls_and_named_destinations() {
             width: 64,
         },
     }];
-    assert_eq!(super::event(&call), Some(Fate::Read));
+    assert_eq!(super::event(&call, &mut |_| Fate::Read), Some(Fate::Read));
 }
 
 #[test]
@@ -412,8 +427,35 @@ fn a_path_that_returns_without_setting_the_return_register_returns_nothing() {
             taken,
             &mut callee,
             &mut |call| target_of(call) == 0x4000,
+            None,
         );
         assert_eq!(set == 0, unset, "{name}");
+    }
+}
+
+/// `fill_bytes` of the MIPS fixtures returns nothing: on one path the return
+/// register holds what the prologue left there on the way to its table.
+#[test]
+fn the_distance_to_the_table_is_no_result() {
+    let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+    for isa in ["mips32", "mips32be", "mips32r6"] {
+        let path = root.join("tests/fixtures").join(isa).join("memory.O2.o");
+        let program = vlk_program::program::Program::new(crate::lift::load(&path).unwrap());
+        let function = |name: &str| {
+            let mut functions = program.image().functions.values();
+            functions
+                .find(|function| function.name.as_deref() == Some(name))
+                .expect("named function")
+        };
+        for (name, void) in [("fill_bytes", true), ("string_length", false)] {
+            let analysis = crate::analysis::analyze(&program, function(name), None).unwrap();
+            let returned = analysis.ir.ret_type;
+            assert_eq!(
+                returned == vlk_types::types::CType::Void,
+                void,
+                "{isa} {name}"
+            );
+        }
     }
 }
 
@@ -452,6 +494,7 @@ fn a_go_result_holds_only_what_a_callee_returns_there() {
             taken,
             &mut callee,
             &mut |_| false,
+            None,
         )
     };
     assert_eq!(count(vec![returns.clone()], 2), 2);
@@ -513,19 +556,36 @@ fn a_go_method_returns_the_results_its_type_lists() {
 
 #[test]
 fn a_result_a_caller_passes_to_another_call_is_read() {
-    // grow_amortized returns a pair in x0 and x1, which its callers pass on
-    // to the error handler.
-    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-        .join("tests/fixtures/rust_probe_arm64");
-    let program = vlk_program::program::Program::new(crate::lift::load(&path).unwrap());
-    assert_eq!(super::further_results(&program, 0x1_0002_49f4), 1);
-    // A function its callers call again with the register as it left it
-    // shows nothing by that: whether it reads the register is inferred as
-    // much as what it returns there.
-    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-        .join("tests/fixtures/compilers/rust_probe.rust1.66");
-    let program = vlk_program::program::Program::new(crate::lift::load(&path).unwrap());
-    for addr in [0x1_0010, 0x1_3860] {
-        assert_eq!(super::further_results(&program, addr), 0, "{addr:#x}");
+    let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+    for (file, name, further) in [
+        // It returns a pair in x0 and x1, which its callers pass on to the
+        // error handler.
+        (
+            "rust_probe_arm64",
+            "<alloc::raw_vec::RawVecInner>::grow_amortized",
+            1,
+        ),
+        // A function its callers call again with the register as it left it
+        // shows nothing by that: whether it reads the register is inferred
+        // as much as what it returns there.
+        (
+            "compilers/rust_probe.rust1.66",
+            "gimli::read::rnglists::RngListIter<R>::next",
+            0,
+        ),
+        (
+            "compilers/rust_probe.rust1.66",
+            "addr2line::ResDwarf<R>::parse",
+            0,
+        ),
+    ] {
+        let path = root.join("tests/fixtures").join(file);
+        let program = vlk_program::program::Program::new(crate::lift::load(&path).unwrap());
+        let mut functions = program.image().functions.values();
+        let function = functions
+            .find(|function| function.name.as_deref() == Some(name))
+            .expect(name);
+        let found = super::further_results(&program, function.addr);
+        assert_eq!(found, further, "{name}");
     }
 }

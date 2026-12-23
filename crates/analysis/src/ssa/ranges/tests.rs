@@ -171,27 +171,20 @@ fn a_comparison_is_decided_and_narrowed_only_as_its_values_allow() {
 }
 
 #[test]
-fn a_fact_asks_for_each_value_it_allows_in_order() {
+fn a_fact_gives_each_value_it_allows_in_order() {
     let fact = Fact {
         zeros: !0b1_0110,
         ones: 0b10,
         lo: 3,
         hi: 0b1_0101,
     };
-    let mut asked = Vec::new();
-    assert!(fact.all(|value| {
-        asked.push(value);
-        true
-    }));
-    assert_eq!(asked, [0b110, 0b1_0010]);
-    assert!(!fact.all(|value| value != 0b1_0010));
-    // An early answer, and the largest value of all.
-    assert!(!Fact::TOP.all(|value| value < 5_000));
+    assert_eq!(fact.values().collect::<Vec<_>>(), [0b110, 0b1_0010]);
+    // The largest value of all ends them.
     let last = Fact {
         lo: u64::MAX - 1,
         ..Fact::TOP
     };
-    assert!(last.all(|value| value >= u64::MAX - 1));
+    assert_eq!(last.values().collect::<Vec<_>>(), [u64::MAX - 1, u64::MAX]);
 }
 
 #[test]
@@ -595,7 +588,7 @@ fn a_bound_on_the_low_half_of_a_register_bounds_that_half_only() {
         vec![ret(Expr::Const(0))],
     ]);
     let ssa = crate::ssa::build(&ir).expect("ssa");
-    let ranges = Ranges::solve(&ssa).expect("ranges");
+    let ranges = Ranges::solve(&ssa);
     let StmtKind::Ret { value, .. } = &ssa.ir.blocks[1].stmts[0].kind else {
         panic!("{}", ssa.ir.render());
     };
@@ -773,4 +766,64 @@ fn a_mask_in_a_compared_sum_goes_only_where_it_keeps_every_bit() {
         outcome(&masked(), 0x100),
         outcome(&Expr::reg(RCX, 64), 0x100)
     );
+}
+
+#[test]
+fn the_extension_of_a_value_the_abi_extends_reads_as_the_value() {
+    let word = |bits: u8| Expr::SignExtend {
+        value: Box::new(Expr::reg(1, bits)),
+        width: bits / 8,
+    };
+    let mut ir = FunctionIr::single_block(
+        vlk_base::target::Isa::RiscV64,
+        vec![
+            Stmt::store(Expr::reg(2, 64), word(16), 8),
+            Stmt::ret(word(32)),
+        ],
+    );
+    let before = ir.blocks[0].stmts.clone();
+    simplify(&mut ir);
+    assert_eq!(ir.blocks[0].stmts, before);
+    ir.entry_extensions = [(
+        1,
+        vlk_types::types::Extension {
+            bits: 32,
+            width: 64,
+            signed: true,
+        },
+    )]
+    .into();
+    simplify(&mut ir);
+    assert_eq!(ir.blocks[0].stmts[0], before[0]);
+    assert_eq!(ir.blocks[0].stmts[1], Stmt::ret(Expr::reg(1, 64),));
+}
+
+#[test]
+fn a_switch_with_unknown_cases_may_lead_to_any_block_after_it() {
+    for open in [false, true] {
+        let mut ir = function(vec![
+            vec![
+                assign(0, Expr::Const(1)),
+                Stmt {
+                    at: None,
+                    kind: StmtKind::Switch {
+                        index: Expr::reg(1, 64),
+                        cases: vec![(0, 0x10)],
+                        default: Some(0x20),
+                        open,
+                    },
+                },
+            ],
+            vec![assign(0, Expr::Const(2)), Stmt::branch(0x30)],
+            vec![ret(Expr::Const(0))],
+            vec![ret(Expr::reg(0, 64))],
+        ]);
+        simplify(&mut ir);
+        let returned = if open {
+            Expr::reg(0, 64)
+        } else {
+            Expr::Const(2)
+        };
+        assert_eq!(ir.blocks[3].stmts, [ret(returned)], "open: {open}");
+    }
 }

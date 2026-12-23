@@ -4,6 +4,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{ENTRY, Ssa};
+use vlk_ir::ir::cfg::Cfg;
 use vlk_ir::ir::semantics::{mask, operand_width, sign_extend, width};
 use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Operation, Stmt, StmtKind, VALUE_BASE};
 use vlk_types::types::Precision;
@@ -99,23 +100,21 @@ impl Fact {
             && value & self.ones == self.ones
     }
 
-    /// Whether `test` holds for every value the fact allows, asked in order up to the
-    /// first for which it does not.
-    pub fn all(self, mut test: impl FnMut(u64) -> bool) -> bool {
-        let mut value = self.lo;
-        loop {
-            // The next value that may be allowed changes the highest wrong bit.
-            let wrong = value & self.zeros | !value & self.ones;
-            let below = match wrong.checked_ilog2() {
-                Some(bit) => (1 << bit) - 1,
-                None if test(value) => 0,
-                None => return false,
-            };
-            match (value | below).checked_add(1) {
-                Some(next) if next <= self.hi => value = next,
-                _ => return true,
+    /// The values `self` may be, ascending.
+    pub fn values(self) -> impl Iterator<Item = u64> {
+        let mut next = Some(self.lo);
+        std::iter::from_fn(move || {
+            loop {
+                let value = next.filter(|value| *value <= self.hi)?;
+                let wrong = (value & self.zeros) | (!value & self.ones);
+                let Some(bit) = wrong.checked_ilog2() else {
+                    next = value.checked_add(1);
+                    return Some(value);
+                };
+                // Every value up to the next that changes the wrong bit has it wrong too.
+                next = ((value >> bit) + 1).checked_mul(1 << bit);
             }
-        }
+        })
     }
 
     #[must_use]
@@ -408,10 +407,8 @@ pub fn expression(expr: &Expr, read: &dyn Fn(u16, u32) -> Option<Fact>) -> Optio
             }
         }
         Expr::SignExtend { value, width } => {
-            let Some(inner) = expression(value, read) else {
-                return None;
-            };
-            inner.sign_extend(u32::from(*width) * 8)
+            let bits = u32::from(*width) * 8;
+            low_part(value, bits, read)?.sign_extend(bits)
         }
         Expr::Select {
             cond,
@@ -441,32 +438,26 @@ pub fn expression(expr: &Expr, read: &dyn Fn(u16, u32) -> Option<Fact>) -> Optio
             }
         }
         Expr::Apply { op, args } => {
+            let mut constants = Vec::with_capacity(args.len());
             for arg in args {
-                if expression(arg, read).is_none() {
-                    return None;
-                }
+                constants.extend(expression(arg, read)?.singleton());
             }
-            applied(*op)
+            let folded = if constants.len() == args.len() {
+                vlk_ir::ir::semantics::fold(*op, &constants)
+            } else {
+                None
+            };
+            folded.map_or_else(|| applied(*op), Fact::constant)
         }
-        // The low part of a register is read as that part, which a branch may
-        // have bounded where it bounds nothing of the whole.
         Expr::Bin {
             op: BinOp::And,
             lhs,
             rhs,
-        } if matches!(
-            (lhs.as_ref(), rhs.as_ref()),
-            (Expr::Reg { width, .. }, Expr::Const(low @ (0xff | 0xffff | 0xffff_ffff)))
-                if low.count_ones() < u32::from(*width)
-        ) =>
-        {
-            let (Expr::Reg { index, .. }, Expr::Const(low)) = (lhs.as_ref(), rhs.as_ref()) else {
+        } if matches!(rhs.as_ref(), Expr::Const(0xff | 0xffff | 0xffff_ffff)) => {
+            let Expr::Const(low) = rhs.as_ref() else {
                 return None;
             };
-            match read(*index, low.count_ones()) {
-                Some(value) => value.and(Fact::constant(*low)),
-                None => return None,
-            }
+            low_part(lhs, low.count_ones(), read)?
         }
         Expr::Bin { op, lhs, rhs } => {
             let Some(a) = expression(lhs, read) else {
@@ -476,6 +467,11 @@ pub fn expression(expr: &Expr, read: &dyn Fn(u16, u32) -> Option<Fact>) -> Optio
                 return None;
             };
             let bits = operand_width(lhs, rhs);
+            if let (Some(a), Some(b)) = (a.singleton(), b.singleton())
+                && let Some(value) = vlk_ir::ir::semantics::scalar(*op, a, b, bits)
+            {
+                return Some(Fact::constant(value));
+            }
             match op {
                 BinOp::Add => a.plus(b),
                 BinOp::Sub => a.minus(b),
@@ -506,6 +502,30 @@ pub fn expression(expr: &Expr, read: &dyn Fn(u16, u32) -> Option<Fact>) -> Optio
             }
         }
     })
+}
+
+/// What the low `bits` of `expr` may hold. Those of a register are read as that part too,
+/// which a branch may have bounded where it bounds nothing of the whole.
+fn low_part(expr: &Expr, bits: u32, read: &dyn Fn(u16, u32) -> Option<Fact>) -> Option<Fact> {
+    let whole = expression(expr, read)?.truncate(bits);
+    let (register, width) = match expr {
+        Expr::Reg { index, width } => (*index, *width),
+        Expr::Bin {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } => match (lhs.as_ref(), rhs.as_ref()) {
+            (Expr::Reg { index, width }, Expr::Const(kept)) if kept & mask(bits) == mask(bits) => {
+                (*index, *width)
+            }
+            _ => return Some(whole),
+        },
+        _ => return Some(whole),
+    };
+    if u32::from(width) <= bits {
+        return Some(whole);
+    }
+    read(register, bits)?.meet(whole)
 }
 
 fn applied(op: Operation) -> Fact {
@@ -680,14 +700,14 @@ fn constrained(fact: Fact, bits: u32, low: u32, constraint: Fact) -> Option<Fact
 /// How many definitions a constraint is followed back through.
 const MAX_DEFINITION_DEPTH: usize = 4;
 /// How many branches a read's narrowing looks back through.
-const MAX_GUARD_DEPTH: usize = 2;
-const MAX_SWEEPS: usize = 64;
+pub(crate) const MAX_GUARD_DEPTH: usize = 2;
 /// Changes to a φ before its moving bounds jump to their ends; twice as
 /// many, and it may hold anything.
 const WIDEN_AFTER_CHANGES: u8 = 3;
 
 pub struct Ranges<'a> {
     ssa: &'a Ssa,
+    /// The blocks in the order each sweep takes them.
     facts: Vec<Option<Fact>>,
     executable: Vec<bool>,
     edges: FxHashSet<(usize, usize)>,
@@ -713,7 +733,8 @@ impl<'a> Ranges<'a> {
         value.checked_sub(VALUE_BASE).map(usize::from)
     }
 
-    fn fact(&self, value: u16) -> Option<Fact> {
+    /// What `value` may be wherever it is defined; none when no path defines it.
+    pub(crate) fn fact(&self, value: u16) -> Option<Fact> {
         match Self::index(value).and_then(|index| self.facts.get(index)) {
             Some(fact) => *fact,
             None => Some(Fact::TOP),
@@ -721,7 +742,7 @@ impl<'a> Ranges<'a> {
     }
 
     fn dominates(&self, a: usize, b: usize) -> bool {
-        let dominators = &self.ssa.dominators;
+        let dominators = self.ssa.cfg.dominators();
         dominators.reachable(b) && dominators.dominates(a, b)
     }
 
@@ -773,6 +794,15 @@ impl<'a> Ranges<'a> {
             fact = fact.extended(extension);
         }
         Some(fact)
+    }
+
+    /// Whether the ABI makes `value` the sign extension of its low `bits`.
+    fn sign_extended(&self, value: u16, bits: u32) -> bool {
+        self.extensions.get(&value).is_some_and(|extension| {
+            extension.signed
+                && extension.width == 64
+                && (u32::from(extension.bits)..64).contains(&bits)
+        })
     }
 
     pub fn eval(&self, expr: &Expr, block: usize, depth: usize) -> Option<Fact> {
@@ -845,7 +875,7 @@ impl<'a> Ranges<'a> {
                         index,
                         cases,
                         default,
-                        ..
+                        open: false,
                     },
                 ..
             }) => {
@@ -985,6 +1015,47 @@ impl<'a> Ranges<'a> {
                     return None;
                 };
             }
+            // Which of its two values a select is tells how its comparison came out.
+            Expr::Select {
+                cond,
+                lhs,
+                rhs,
+                then,
+                els,
+            } => {
+                let may = |arm: &Expr| match arm {
+                    Expr::Const(arm) => constraint.contains(arm & mask(bits)),
+                    _ => true,
+                };
+                let cond = match (may(then), may(els)) {
+                    (true, true) => return Some(()),
+                    (true, false) => *cond,
+                    (false, true) => cond.invert(),
+                    (false, false) => return None,
+                };
+                let bits = operand_width(lhs, rhs);
+                let (Some(a), Some(b)) = (self.eval(lhs, 0, 0), self.eval(rhs, 0, 0)) else {
+                    return None;
+                };
+                self.constrain(
+                    lhs,
+                    bits,
+                    refine(cond, a, b, bits)?,
+                    value,
+                    definitions,
+                    out,
+                )?;
+                if let Some(cond) = cond.swap() {
+                    self.constrain(
+                        rhs,
+                        bits,
+                        refine(cond, b, a, bits)?,
+                        value,
+                        definitions,
+                        out,
+                    )?;
+                }
+            }
             _ => {}
         }
         Some(())
@@ -1009,6 +1080,10 @@ impl<'a> Ranges<'a> {
             }
             Expr::SignExtend { value, .. } => {
                 self.collect_constraint_values(value, definitions, out);
+            }
+            Expr::Select { lhs, rhs, .. } => {
+                self.collect_constraint_values(lhs, definitions, out);
+                self.collect_constraint_values(rhs, definitions, out);
             }
             _ => {}
         }
@@ -1065,7 +1140,7 @@ impl<'a> Ranges<'a> {
     }
 
     fn live_successors(&self, block: usize) -> Vec<usize> {
-        let successors = &self.ssa.successors[block];
+        let successors = &self.ssa.cfg.successors[block];
         match self.ssa.ir.blocks[block].stmts.last() {
             Some(Stmt {
                 kind:
@@ -1102,13 +1177,16 @@ impl<'a> Ranges<'a> {
                         index,
                         cases,
                         default,
-                        ..
+                        open,
                     },
                 ..
             }) => {
                 let Some(fact) = self.eval(index, block, MAX_GUARD_DEPTH) else {
                     return Vec::new();
                 };
+                if *open && !covered(fact, cases) {
+                    return successors.clone();
+                }
                 let mut live: Vec<usize> = cases
                     .iter()
                     .filter(|(case, _)| fact.contains(*case as u64))
@@ -1129,7 +1207,7 @@ impl<'a> Ranges<'a> {
         let ssa = self.ssa;
         self.told.borrow_mut().clear();
         let mut changed = false;
-        for block in 0..ssa.ir.blocks.len() {
+        for &block in ssa.cfg.order() {
             if !self.executable[block] {
                 continue;
             }
@@ -1183,13 +1261,10 @@ impl<'a> Ranges<'a> {
         Some(fact)
     }
 
-    /// Solves the facts of every value; None when they do not settle.
+    /// Solves the facts of every value.
     #[must_use]
-    pub fn solve(ssa: &'a Ssa) -> Option<Ranges<'a>> {
+    pub fn solve(ssa: &'a Ssa) -> Ranges<'a> {
         let count = ssa.ir.blocks.len();
-        if count == 0 {
-            return None;
-        }
         let mut facts = vec![Some(Fact::TOP); ssa.origin.len()];
         let mut definitions = FxHashMap::default();
         for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
@@ -1262,21 +1337,60 @@ impl<'a> Ranges<'a> {
                 ranges.guards.entry(value).or_default().push(block);
             }
         }
-        ranges.executable[0] = true;
-        ranges.edges.insert((ENTRY, 0));
-        let mut sweeps = 0;
-        while ranges.sweep(false) {
-            sweeps += 1;
-            if sweeps > MAX_SWEEPS {
-                return None;
-            }
+        if let Some(entry) = ranges.executable.first_mut() {
+            *entry = true;
         }
+        ranges.edges.insert((ENTRY, 0));
+        // Facts only grow, and a φ that keeps growing soon holds anything, so this ends.
+        while ranges.sweep(false) {}
         // Jumping ahead may have overshot; recomputing from the settled
         // facts stays above every value that can occur.
         for _ in 0..2 {
             ranges.sweep(true);
         }
-        Some(ranges)
+        ranges
+    }
+
+    /// The constant `value` is wherever it is defined.
+    pub fn constant(&self, value: u16) -> Option<u64> {
+        self.fact(value)?.singleton()
+    }
+
+    /// The value of `expr` in `block` when all it reads are constants there. An access of
+    /// memory and a division by zero have none.
+    pub(crate) fn folded(&self, expr: &Expr, block: usize) -> Option<u64> {
+        vlk_ir::ir::semantics::evaluate(expr, &|value| {
+            self.read(value, 64, block, MAX_GUARD_DEPTH)?.singleton()
+        })
+    }
+
+    /// The edge nearest above `block` whose branch gives `value` the upper bound it has
+    /// there.
+    pub(crate) fn bounding_edge(&self, value: u16, block: usize) -> Option<(usize, usize)> {
+        let bounds = |to: usize| {
+            self.edge(self.ssa.predecessors[to][0], to, value, MAX_GUARD_DEPTH - 1)
+                .into_iter()
+                .flatten()
+                .any(|(low, constraint)| {
+                    constraint.hi < mask(low)
+                        && self
+                            .read(value, low, block, MAX_GUARD_DEPTH)
+                            .is_some_and(|fact| fact.hi == constraint.hi)
+                })
+        };
+        self.guards
+            .get(&value)?
+            .iter()
+            .copied()
+            .filter(|to| self.dominates(*to, block) && bounds(*to))
+            .reduce(|one, other| {
+                if self.dominates(one, other) {
+                    other
+                } else {
+                    one
+                }
+            })
+            .map(|to| (self.ssa.predecessors[to][0], to))
     }
 
     pub fn executable(&self, block: usize) -> bool {
@@ -1286,7 +1400,7 @@ impl<'a> Ranges<'a> {
 
 fn covered(fact: Fact, cases: &[(i64, u64)]) -> bool {
     let values: FxHashSet<u64> = cases.iter().map(|(case, _)| *case as u64).collect();
-    fact.all(|value| values.contains(&value))
+    fact.values().all(|value| values.contains(&value))
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -1310,25 +1424,14 @@ impl Changes {
 /// are read from; reads under a comparison or a signed operation keep the width it
 /// acts at, as constant propagation's do.
 pub fn simplify(ir: &mut FunctionIr) -> Changes {
-    crate::passes::checked("ssa::ranges::simplify", ir, |ir| {
-        simplify_unchecked(ir, None)
-    })
+    crate::passes::checked("ssa::ranges::simplify", ir, simplify_unchecked)
 }
 
-/// [`simplify`] with the SSA form of `ir`, where the caller has it.
-pub(crate) fn simplify_with(ir: &mut FunctionIr, ssa: Option<Ssa>) -> Changes {
-    crate::passes::checked("ssa::ranges::simplify", ir, |ir| {
-        simplify_unchecked(ir, ssa)
-    })
-}
-
-fn simplify_unchecked(ir: &mut FunctionIr, ssa: Option<Ssa>) -> Changes {
-    let Some(mut ssa) = ssa.or_else(|| super::build(ir)) else {
+fn simplify_unchecked(ir: &mut FunctionIr) -> Changes {
+    let Some(mut ssa) = super::build(ir) else {
         return Changes::default();
     };
-    let Some(ranges) = Ranges::solve(&ssa) else {
-        return Changes::default();
-    };
+    let ranges = Ranges::solve(&ssa);
     let mut changes = Changes::default();
     let mut rewritten: Vec<(usize, Vec<Stmt>)> = Vec::new();
     for block in 0..ssa.ir.blocks.len() {
@@ -1349,50 +1452,22 @@ fn simplify_unchecked(ir: &mut FunctionIr, ssa: Option<Ssa>) -> Changes {
     for (block, stmts) in rewritten {
         ssa.ir.blocks[block].stmts = stmts;
     }
-    *ir = super::lower(&ssa);
+    *ir = super::lower(ssa);
     if changes.branches + changes.cases + changes.defaults > 0 {
         drop_unreachable(ir);
     }
     changes
 }
 
-/// Removes the blocks no path from the entry reaches any more, unless a
-/// jump to an unknown address may reach any of them. Landing pads stay:
-/// exceptions enter them.
+/// Removes the blocks no path from the entry reaches any more, unless one leads to a
+/// place not known.
 fn drop_unreachable(ir: &mut FunctionIr) {
-    if ir.blocks.iter().any(|block| {
-        matches!(
-            block.stmts.last(),
-            Some(Stmt {
-                kind: StmtKind::BrIndirect { .. },
-                ..
-            })
-        )
-    }) {
+    let cfg = Cfg::of(ir);
+    let Some(reached) = cfg.reached_within() else {
         return;
-    }
-    let pads: FxHashSet<u64> = ir.landing_pads.iter().map(|(pad, _)| *pad).collect();
-    let successors = vlk_ir::ir::cfg::all_successors(ir);
-    let mut seen = vec![false; ir.blocks.len()];
-    let mut pending: Vec<usize> = std::iter::once(0)
-        .chain(
-            ir.blocks
-                .iter()
-                .enumerate()
-                .filter(|(_, block)| pads.contains(&block.start))
-                .map(|(index, _)| index),
-        )
-        .collect();
-    while let Some(block) = pending.pop() {
-        if !std::mem::replace(&mut seen[block], true) {
-            pending.extend(&successors[block]);
-        }
-    }
-    let mut position = 0;
-    ir.blocks.retain(|_| {
-        position += 1;
-        seen[position - 1]
-    });
+    };
+    let mut reached = reached.iter();
+    ir.blocks.retain(|_| reached.next() == Some(&true));
 }
 
 fn rewrite_stmt(stmt: &mut Stmt, ranges: &Ranges, block: usize, changes: &mut Changes) {
@@ -1476,6 +1551,9 @@ fn rewrite_compared(
 /// the shapes its type is read from: a mask to a register's width, and the
 /// bits a partial register write keeps.
 fn rewrite_value(value: &mut Expr, ranges: &Ranges, block: usize, changes: &mut Changes) {
+    if fold(value, ranges, block, changes) {
+        return;
+    }
     let kept = |expr: &Expr| {
         matches!(expr, Expr::Bin { op: BinOp::And, lhs, rhs }
             if matches!(lhs.as_ref(), Expr::Reg { .. })
@@ -1553,13 +1631,16 @@ fn terminate(
                     index,
                     cases,
                     default,
-                    ..
+                    open,
                 },
             ..
         }) => {
             let Some(fact) = ranges.eval(index, block, MAX_GUARD_DEPTH) else {
                 return;
             };
+            if *open && !covered(fact, cases) {
+                return;
+            }
             let kept: Vec<(i64, u64)> = cases
                 .iter()
                 .copied()
@@ -1579,7 +1660,9 @@ fn terminate(
                 .collect();
             targets.sort_unstable();
             targets.dedup();
-            if targets.is_empty() || (kept.len() == cases.len() && default_kept == *default) {
+            if targets.is_empty()
+                || (kept.len() == cases.len() && default_kept == *default && !*open)
+            {
                 return;
             }
             changes.cases += cases.len() - kept.len();
@@ -1597,10 +1680,31 @@ fn terminate(
             } else {
                 *cases = kept;
                 *default = default_kept;
+                *open = false;
             }
         }
         _ => {}
     }
+}
+
+/// Puts the constant `expr` is in its place. The results of a function stay apart.
+fn fold(expr: &mut Expr, ranges: &Ranges, block: usize, changes: &mut Changes) -> bool {
+    if matches!(
+        expr,
+        Expr::Const(_)
+            | Expr::Apply {
+                op: Operation::Results,
+                ..
+            }
+    ) {
+        return false;
+    }
+    let folded = ranges.folded(expr, block);
+    if let Some(value) = folded {
+        *expr = Expr::Const(value);
+        changes.constants += 1;
+    }
+    folded.is_some()
 }
 
 /// Rewrites one expression, keeping its width as `context` asks.
@@ -1610,10 +1714,12 @@ fn rewrite(expr: &mut Expr, ranges: &Ranges, block: usize, context: Width, chang
     // What a part of the expression keeps: its width where `kept`, else
     // what the expression keeps.
     let part = |kept: bool| if kept { Width::Kept } else { context };
+    if !sensitive && fold(expr, ranges, block, changes) {
+        return;
+    }
     match expr {
         Expr::Reg { index, width } => {
             if !sensitive
-                && super::Ssa::is_value(*index)
                 && let Some(value) = ranges
                     .read(*index, u32::from(*width), block, MAX_GUARD_DEPTH)
                     .and_then(Fact::singleton)
@@ -1627,7 +1733,13 @@ fn rewrite(expr: &mut Expr, ranges: &Ranges, block: usize, context: Width, chang
         Expr::SignExtend { value, width } => {
             rewrite(value, ranges, block, Width::Typed, changes);
             let bits = u32::from(*width) * 8;
-            if bits < 64
+            if let Expr::Reg { index, width: read } = value.as_ref()
+                && u32::from(*read) == bits
+                && ranges.sign_extended(*index, bits)
+            {
+                *expr = Expr::reg(*index, 64);
+                changes.extensions += 1;
+            } else if bits < 64
                 && vlk_ir::ir::semantics::width(value) == 64
                 && ranges
                     .eval(value, block, MAX_GUARD_DEPTH)
@@ -1700,6 +1812,9 @@ fn rewrite(expr: &mut Expr, ranges: &Ranges, block: usize, context: Width, chang
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod constants_tests;
 
 #[cfg(kani)]
 mod proofs;

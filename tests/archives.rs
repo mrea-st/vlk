@@ -6,15 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use serde_json::{Value, json};
 use vlk::service::{Binary, OpenOptions};
-
-fn directory(name: &str) -> PathBuf {
-    let path = common::root()
-        .join("target/archives")
-        .join(format!("{name}-{}", std::process::id()));
-    fs::create_dir_all(&path).expect("test directory");
-    path
-}
 
 fn library(path: &Path, members: &[(&str, PathBuf)]) {
     let mut bytes = b"!<arch>\n".to_vec();
@@ -48,7 +41,7 @@ fn member(name: &str) -> OpenOptions {
 
 #[test]
 fn a_member_decompiles_as_the_object_itself() {
-    let directory = directory("member");
+    let directory = common::scratch("member");
     let archive = directory.join("libtail.a");
     let object = common::fixtures_dir().join("tail_calls.o");
     let other = common::fixtures_dir().join("com_x86_64.dll");
@@ -58,18 +51,18 @@ fn a_member_decompiles_as_the_object_itself() {
     );
 
     let mut alone = Binary::open(&object).unwrap();
-    let mut taken = Binary::open_input(&archive, None, &member("tail_calls.o")).unwrap();
+    let mut taken = Binary::open_with(&archive, &member("tail_calls.o")).unwrap();
     let container = taken.image().container.clone().unwrap();
     assert_eq!(container.member, "tail_calls.o");
     assert_eq!(container.members, ["tail_calls.o", "com.o"]);
     let address = alone.find("tail_one").unwrap().addr;
     assert_eq!(taken.find("tail_one").unwrap().addr, address);
     assert_eq!(
-        taken.decompile(address, None, None).unwrap(),
-        alone.decompile(address, None, None).unwrap()
+        taken.decompile(address, None).unwrap(),
+        alone.decompile(address, None).unwrap()
     );
 
-    let error = Binary::open_input(&archive, None, &OpenOptions::default())
+    let error = Binary::open_with(&archive, &OpenOptions::default())
         .err()
         .unwrap()
         .to_string();
@@ -81,7 +74,7 @@ fn a_member_decompiles_as_the_object_itself() {
 
 #[test]
 fn members_keep_separate_project_files() {
-    let directory = directory("projects");
+    let directory = common::scratch("projects");
     let archive = directory.join("libtail.a");
     let object = common::fixtures_dir().join("tail_calls.o");
     library(
@@ -117,4 +110,50 @@ fn members_keep_separate_project_files() {
         String::from_utf8_lossy(&listed.stderr)
     );
     assert!(!String::from_utf8_lossy(&listed.stdout).contains("first_member"));
+}
+
+#[test]
+fn analysis_tools_select_a_member_and_report_missing_arguments() {
+    let directory = common::scratch("tools");
+    let archive = directory.join("libtail.a");
+    let fixture = |name: &str| common::fixtures_dir().join(name);
+    let members = [
+        ("tail_calls.o", fixture("tail_calls.o")),
+        ("com.o", fixture("com_x86_64.dll")),
+    ];
+    library(&archive, &members);
+    let calls = [
+        (
+            "vlk_emulate",
+            json!({"path": archive, "member": "tail_calls.o", "start": "tail_one", "options": {"stepLimit": 1}}),
+        ),
+        ("vlk_emulate", json!({"path": archive, "start": "tail_one"})),
+        ("vlk_emulate", json!({"start": "tail_one"})),
+        (
+            "vlk_explore",
+            json!({"path": archive, "member": "tail_calls.o"}),
+        ),
+    ];
+    let input: String = calls
+        .iter()
+        .map(|(name, arguments)| {
+            let request = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": name, "arguments": arguments}});
+            format!("{request}\n")
+        })
+        .collect();
+    let requests = archive.with_extension("jsonl");
+    fs::write(&requests, input).expect("the requests");
+    let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
+        .arg("--mcp")
+        .stdin(fs::File::open(&requests).expect("the requests"))
+        .output()
+        .expect("the MCP server runs");
+    let failed: Vec<bool> = String::from_utf8(output.stdout)
+        .expect("UTF-8 responses")
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("a response"))
+        .map(|response| response["result"]["isError"] == true)
+        .collect();
+    assert_eq!(failed, [false, true, true, true]);
 }

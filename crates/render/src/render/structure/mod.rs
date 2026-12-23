@@ -12,6 +12,7 @@ pub mod node;
 mod short_circuit;
 
 use std::borrow::Cow;
+use std::time::Instant;
 
 use crate::render::structure::build::{Structurer, branch_targets};
 use crate::render::structure::cleanup::flatten_early_returns;
@@ -20,87 +21,105 @@ use crate::render::structure::cleanup::prune_unreachable;
 pub use node::Node;
 use node::has_label;
 pub(in crate::render) use node::{breaks_out, continues_out, ends};
+use vlk_base::deadline::passed;
+use vlk_base::error::Result;
 use vlk_ir::ir::{FunctionIr, Stmt, StmtKind};
 
 /// How deep statements nest at most: code nested deeper keeps its jumps.
 const MAX_DEPTH: usize = 1500;
+
+/// The default of a switch without one: where the program may have more cases than are
+/// known, a value of none of them must not pass for one that never comes.
+fn unknown_cases(open: bool) -> Option<Vec<Node>> {
+    open.then(|| vec![Node::Stmt(Stmt::trap())])
+}
 
 /// Keeps the dominator-tree structuring, also with compare chains as switches, with the
 /// fewest labels, then gotos. One with code only an indirect jump reaches is structured
 /// in address order instead.
 #[must_use]
 pub fn structure_best(ir: &FunctionIr) -> Vec<Node> {
-    best_structure(ir).0
+    best_structure(ir, None).expect("no deadline to pass").0
 }
 
 /// The same, with the function as the chosen structure reads it: the
 /// variant whose blocks were structured.
-pub(crate) fn best_structure(ir: &FunctionIr) -> (Vec<Node>, Cow<'_, FunctionIr>) {
+pub(crate) fn best_structure(
+    ir: &FunctionIr,
+    deadline: Option<Instant>,
+) -> Result<(Vec<Node>, Cow<'_, FunctionIr>)> {
     vlk_base::timing::scope!("render/structure/mod::best_structure");
-    let mut best = structure_variants(Cow::Borrowed(ir));
+    let mut best = structure_variants(Cow::Borrowed(ir), deadline)?;
     if !has_label(&best.0) {
-        return best;
+        return Ok(best);
     }
     // A branch to a block that only jumps on can go where the jump does.
     if let Some(threaded) = duplicate::threaded(ir) {
-        let candidate = structure_variants(Cow::Owned(threaded));
+        let candidate = structure_variants(Cow::Owned(threaded), deadline)?;
         if cost(&candidate.0) < cost(&best.0) {
             best = candidate;
         }
     }
     if !has_label(&best.0) {
-        return best;
+        return Ok(best);
     }
     // A test copied into several branches can be made once where they meet.
     if let Some(merged) = duplicate::merged_checks(ir) {
         let merged = duplicate::threaded(&merged).unwrap_or(merged);
-        let candidate = structure_variants(Cow::Owned(merged));
+        let candidate = structure_variants(Cow::Owned(merged), deadline)?;
         if cost(&candidate.0) < cost(&best.0) {
             best = candidate;
         }
     }
     if !has_label(&best.0) {
-        return best;
+        return Ok(best);
     }
     // A branch sent past a test it decided can go through the test again.
     if let Some(unthreaded) = duplicate::unthreaded(&best.1) {
-        let candidate = structure_variants(Cow::Owned(unthreaded));
+        let candidate = structure_variants(Cow::Owned(unthreaded), deadline)?;
         if cost(&candidate.0) < cost(&best.0) {
             best = candidate;
         }
     }
     if !has_label(&best.0) {
-        return best;
+        return Ok(best);
     }
     // Tests that only complete another one can join it as `&&` or `||`.
     if let Some(joined) = short_circuit::short_circuited(&best.1) {
-        let candidate = structure_variants(Cow::Owned(joined));
+        let candidate = structure_variants(Cow::Owned(joined), deadline)?;
         if cost(&candidate.0) < cost(&best.0) {
             best = candidate;
         }
     }
-    best
+    Ok(best)
 }
 
-fn structure_variants(ir: Cow<'_, FunctionIr>) -> (Vec<Node>, Cow<'_, FunctionIr>) {
-    let best = structure_chosen(ir.clone());
+fn structure_variants(
+    ir: Cow<'_, FunctionIr>,
+    deadline: Option<Instant>,
+) -> Result<(Vec<Node>, Cow<'_, FunctionIr>)> {
+    let best = structure_chosen(ir.clone(), deadline)?;
     if !has_label(&best.0) {
-        return best;
+        return Ok(best);
     }
     // Copying short shared blocks into the branches that enter them can
     // leave fewer labels.
     if let Some(duplicated) = duplicate::tail_duplicated(&ir) {
-        let candidate = structure_chosen(Cow::Owned(duplicated));
+        let candidate = structure_chosen(Cow::Owned(duplicated), deadline)?;
         if cost(&candidate.0) < cost(&best.0) {
-            return candidate;
+            return Ok(candidate);
         }
     }
-    best
+    Ok(best)
 }
 
-fn structure_chosen(ir: Cow<'_, FunctionIr>) -> (Vec<Node>, Cow<'_, FunctionIr>) {
+fn structure_chosen(
+    ir: Cow<'_, FunctionIr>,
+    deadline: Option<Instant>,
+) -> Result<(Vec<Node>, Cow<'_, FunctionIr>)> {
+    passed(deadline)?;
     let Some(primary) = by_dominance(&ir) else {
-        return (by_layout(&ir), ir);
+        return Ok((by_layout(&ir), ir));
     };
     // A compare tree over one value reads as a switch, unless that leaves
     // more labels.
@@ -112,10 +131,10 @@ fn structure_chosen(ir: Cow<'_, FunctionIr>) -> (Vec<Node>, Cow<'_, FunctionIr>)
             && cost(&candidate) <= cost(&primary)
             && labels_resolve(&ir, &candidate)
         {
-            return (candidate, Cow::Owned(chained));
+            return Ok((candidate, Cow::Owned(chained)));
         }
     }
-    (primary, ir)
+    Ok((primary, ir))
 }
 
 /// Drops labels nothing jumps to but the `kept` ones, code after a jump,

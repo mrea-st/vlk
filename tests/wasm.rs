@@ -70,16 +70,16 @@ fn wasm_previews_end_at_the_first_exit() {
 fn wasm_signatures_follow_the_function_types() {
     let mut binary = Binary::open(&common::fixtures_dir().join("wasm/memory.O2.wasm")).unwrap();
     let address = binary.find("__wasm_call_ctors").unwrap().addr;
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     assert!(code.contains("void __wasm_call_ctors(void)"), "{code}");
     let address = binary.find("string_length").unwrap().addr;
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     assert!(code.contains("strlen(s)"), "{code}");
     let mut binary =
         Binary::open(&common::fixtures_dir().join("wasm/float.O2.stripped.wasm")).unwrap();
     let all: String = defined(&binary)
         .iter()
-        .map(|function| binary.decompile(function.addr, None, None).unwrap())
+        .map(|function| binary.decompile(function.addr, None).unwrap())
         .collect();
     assert!(all.contains("double "), "{all}");
     assert!(all.contains("float "), "{all}");
@@ -99,7 +99,7 @@ fn wasm_exports_name_functions_and_data() {
     assert!(names.contains("array_sum"), "{names:?}");
     let all: String = defined(&binary)
         .iter()
-        .map(|function| binary.decompile(function.addr, None, None).unwrap())
+        .map(|function| binary.decompile(function.addr, None).unwrap())
         .collect();
     assert!(all.contains("banner"), "{all}");
     assert!(all.contains("g_counter"), "{all}");

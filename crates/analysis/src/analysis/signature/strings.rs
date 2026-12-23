@@ -71,6 +71,7 @@ pub(super) struct Collector<'a> {
     blocks: &'a [Block],
     callees: CalleePrototypeLookup<'a>,
     sp: u16,
+    pointer: u8,
     graph: cfg::Cfg,
     text: Text,
     /// The byte value each assignment gives, by block and position.
@@ -81,11 +82,16 @@ pub(super) struct Collector<'a> {
 }
 
 impl<'a> Collector<'a> {
-    pub(super) fn new(blocks: &'a [Block], callees: CalleePrototypeLookup<'a>, sp: u16) -> Self {
+    pub(super) fn new(
+        blocks: &'a [Block],
+        callees: CalleePrototypeLookup<'a>,
+        origins: &Origins,
+    ) -> Self {
         Collector {
             blocks,
             callees,
-            sp,
+            sp: origins.sp,
+            pointer: origins.pointer,
             graph: cfg::Cfg::normal(blocks),
             text: Text::default(),
             assigned: (0..blocks.len()).map(|_| Vec::new()).collect(),
@@ -205,6 +211,7 @@ impl<'a> Collector<'a> {
         let Collector {
             blocks,
             sp,
+            pointer,
             graph,
             mut text,
             assigned,
@@ -213,7 +220,7 @@ impl<'a> Collector<'a> {
             ..
         } = self;
         if !spills.is_empty() {
-            let stores = frame_stores(blocks, &graph, sp);
+            let stores = frame_stores(blocks, &graph, sp, pointer);
             for (block, position, param) in spills {
                 if !stores
                     .as_ref()
@@ -421,7 +428,12 @@ fn byte(expr: &Expr, of: &dyn Fn(&Expr) -> Option<u16>) -> Option<Value> {
 
 /// The stores into the frame, through the stack pointer or a register set
 /// from it; `None` where a frame address is used for anything else.
-fn frame_stores(blocks: &[Block], graph: &cfg::Cfg, sp: u16) -> Option<FxHashSet<(usize, usize)>> {
+fn frame_stores(
+    blocks: &[Block],
+    graph: &cfg::Cfg,
+    sp: u16,
+    pointer: u8,
+) -> Option<FxHashSet<(usize, usize)>> {
     fn escapes(expr: &Expr, frame: &FxHashMap<u16, ()>) -> bool {
         match expr {
             Expr::Reg { index, .. } => frame.contains_key(index),
@@ -438,7 +450,7 @@ fn frame_stores(blocks: &[Block], graph: &cfg::Cfg, sp: u16) -> Option<FxHashSet
         }
     }
     let derived = |value: &Expr, frame: &FxHashMap<u16, ()>| {
-        base_register(value).is_some_and(|base| frame.contains_key(&base))
+        base_register(value, pointer).is_some_and(|base| frame.contains_key(&base))
     };
     let step = |frame: &mut FxHashMap<u16, ()>, _: cfg::Place, stmt: &Stmt| {
         if let StmtKind::Assign { dest, value, .. } = &stmt.kind
@@ -529,7 +541,7 @@ fn wide_loads(expr: &Expr, of: &dyn Fn(&Expr) -> Option<u16>, wide: &mut FxHashS
 /// The argument `expr` points into: through a register that holds it, or
 /// through a frame slot that holds only it, plus offsets.
 fn held_origin(expr: &Expr, origin: &FxHashMap<u16, u16>, origins: &Origins) -> Option<u16> {
-    base_origin(expr, origin).or_else(|| origins.slot_origin(expr))
+    base_origin(expr, origin, origins.pointer).or_else(|| origins.slot_origin(expr))
 }
 
 fn const_target(ty: &CType) -> bool {

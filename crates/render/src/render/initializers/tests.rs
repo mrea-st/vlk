@@ -6,12 +6,7 @@ fn fold(
     candidates: impl Iterator<Item = (String, String)>,
 ) -> String {
     let mut body = Body::parsed(body);
-    super::fold(
-        declarations,
-        &mut body,
-        candidates,
-        super::Placement::Scoped,
-    );
+    super::fold(declarations, &mut body, candidates);
     body.text()
 }
 

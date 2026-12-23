@@ -101,28 +101,28 @@ only_third:
     let address = binary.find("compare_wide").unwrap().addr;
     let ir = &binary.analysis(address, None).unwrap().ir;
     assert_eq!(ir.params[0].ty.integer().unwrap().0, 64);
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     syntax::run_printed(
         &code,
         "",
         "int64_t inputs[] = {0,1,2,INT64_C(0x100000000),INT64_C(0x100000001),INT64_MAX,INT64_MIN,-1}; for(unsigned i=0;i<sizeof inputs/sizeof *inputs;++i) if(compare_wide(inputs[i])!=(inputs[i]>1)) return 1;",
     );
     let address = binary.find("conditional_compare").unwrap().addr;
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     syntax::run_printed(
         &code,
         "",
         "uint64_t values[] = {0,1,7,8,UINT64_C(0x100000000),UINT64_MAX}; for(uint32_t first=0;first<3;++first) for(unsigned i=0;i<sizeof values/sizeof *values;++i) if(conditional_compare(&first,&values[i])!=(first!=0 && values[i]<8)) return 1;",
     );
     let address = binary.find("conditional_sum").unwrap().addr;
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     syntax::run_printed(
         &code,
         "",
         "uint64_t values[] = {0,1,7,8,UINT64_C(0x100000000),UINT64_MAX}; for(uint32_t first=0;first<3;++first) for(unsigned i=0;i<sizeof values/sizeof *values;++i) if(conditional_sum(&first,&values[i])!=(first!=0 && values[i]==UINT64_MAX)) return 1;",
     );
     let address = binary.find("preserve_argument").unwrap().addr;
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     assert!(!code.contains("void preserve_argument"), "{code}");
     syntax::run_printed(
         &code,
@@ -130,7 +130,7 @@ only_third:
         "uint32_t value=0; if ((uint64_t)preserve_argument(UINT64_C(0x123456789abcdef0), &value)!=UINT64_C(0x123456789abcdef0) || value!=7) return 1;",
     );
     let address = binary.find("saved_address").unwrap().addr;
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     assert!(!code.contains("undefined"), "{code}");
     assert!(code.contains("void local_bits();"), "{code}");
     let code = format!("static void local_bits(void) {{}}\n{code}");
@@ -140,7 +140,7 @@ only_third:
         "uint32_t value=0x12345678; if(saved_address(&value)!=value) return 1;",
     );
     let address = binary.find("calls_third").unwrap().addr;
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     assert!(!code.contains("also returned by the call"), "{code}");
     let code = format!(
         "static int32_t changes_first_two(void) {{ return 9; }}\nstatic uint64_t only_third(uint64_t a, uint64_t b, uint64_t c) {{ (void)a; (void)b; return c; }}\n{code}"

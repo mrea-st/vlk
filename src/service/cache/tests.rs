@@ -1,6 +1,6 @@
 use super::*;
 use crate::loader::{RawArchitecture, RawOptions};
-use crate::service::{Binary, Session, SignatureOptions};
+use crate::service::{Binary, OpenOptions, Session, SignatureOptions};
 
 fn directory(name: &str) -> PathBuf {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -16,16 +16,53 @@ fn context(
     signatures: &SignatureOptions,
     project: Option<&crate::project::Project>,
 ) -> Cache {
+    let bytes = fs::read(binary).unwrap();
+    let debug = crate::loader::debug_path(binary, &bytes);
+    let source = dependency_digest(Sha256::digest(&bytes).into(), debug.as_deref(), signatures);
+    let options = OpenOptions {
+        signatures: signatures.clone(),
+        ..options.clone()
+    };
     Cache::new(
         binary,
         &crate::project::path(binary),
         None,
-        source_digest(binary, signatures).as_deref(),
-        options,
-        signatures,
+        source.as_deref(),
+        &options,
         project,
     )
     .unwrap()
+}
+
+fn reads(binary: &Path, options: &OpenOptions, signatures: &SignatureOptions) -> bool {
+    let mut image = Image::from_code(crate::target::Isa::X86_64, 0, Vec::new());
+    context(binary, options, signatures, None).restore_image(&mut image)
+}
+
+#[test]
+fn a_request_that_adds_nothing_leaves_the_file_alone() {
+    let directory = directory("unchanged");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tail_calls.o");
+    let path = directory.join("cache");
+    let options = OpenOptions {
+        cache: Some(Location::Path(path.clone())),
+        ..OpenOptions::default()
+    };
+    let request = || {
+        let mut binary = Binary::open_with(&fixture, &options).unwrap();
+        let addr = binary.find("tail_one").unwrap().addr;
+        serde_json::to_value(binary.summary(addr, None).unwrap()).unwrap()
+    };
+    let first = request();
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH))
+        .unwrap();
+    assert_eq!(request(), first);
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    assert_eq!(modified, std::time::UNIX_EPOCH);
 }
 
 #[test]
@@ -47,13 +84,17 @@ fn keys_cover_mapping_signatures_annotations_version_and_format() {
         defaults: false,
         files: Vec::new(),
     };
-    drop(Binary::open_input_with_signatures(&binary, None, &options, &signatures).unwrap());
-    assert!(
-        context(&binary, &options, &signatures, None)
-            .read()
-            .is_some()
+    drop(
+        Binary::open_with(
+            &binary,
+            &OpenOptions {
+                signatures: signatures.clone(),
+                ..options.clone()
+            },
+        )
+        .unwrap(),
     );
-    let key = context(&binary, &options, &signatures, None).key;
+    assert!(reads(&binary, &options, &signatures));
     for raw in [
         RawOptions {
             base: 0x8000,
@@ -76,25 +117,13 @@ fn keys_cover_mapping_signatures_annotations_version_and_format() {
             raw: Some(raw),
             ..options.clone()
         };
-        assert!(
-            context(&binary, &changed, &signatures, None)
-                .read()
-                .is_none()
-        );
+        assert!(!reads(&binary, &changed, &signatures));
     }
     options.arch = Some(crate::loader::Architecture::Arm64);
-    assert!(
-        context(&binary, &options, &signatures, None)
-            .read()
-            .is_none()
-    );
+    assert!(!reads(&binary, &options, &signatures));
     options.arch = None;
     signatures.defaults = true;
-    assert!(
-        context(&binary, &options, &signatures, None)
-            .read()
-            .is_none()
-    );
+    assert!(!reads(&binary, &options, &signatures));
     signatures.defaults = false;
     let signature_file = directory.join("signatures.json");
     fs::write(&signature_file, b"first").unwrap();
@@ -113,54 +142,47 @@ fn keys_cover_mapping_signatures_annotations_version_and_format() {
         context(&binary, &options, &signatures, Some(&project)).key,
         context(&binary, &options, &signatures, Some(&changed)).key
     );
+    let mut commented = project.clone();
+    commented.annotations.push(
+        serde_json::from_value(
+            serde_json::json!({"target":{"kind":"comment","address":"0x7000"},"text":"entry"}),
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        context(&binary, &options, &signatures, Some(&project)).key,
+        context(&binary, &options, &signatures, Some(&commented)).key
+    );
     let cache_path = directory.join("analysis.json");
     let original = fs::read(&cache_path).unwrap();
-    for change in 0..3 {
-        let mut envelope: Envelope = serde_json::from_slice(&original).unwrap();
-        match change {
-            0 => envelope.format = FORMAT + 1,
-            1 => envelope.version = "different release".to_owned(),
-            _ => envelope.build = "different build".to_owned(),
-        }
-        fs::write(&cache_path, serde_json::to_vec(&envelope).unwrap()).unwrap();
-        assert!(
-            context(&binary, &options, &signatures, None)
-                .read()
-                .is_none()
-        );
-    }
-    let mut envelope: Envelope = serde_json::from_slice(&original).unwrap();
-    envelope.key = digest(format!("{key}-different-format-version-build").as_bytes());
-    fs::write(&cache_path, serde_json::to_vec(&envelope).unwrap()).unwrap();
-    assert!(
-        context(&binary, &options, &signatures, None)
-            .read()
-            .is_none()
-    );
-    fs::write(&cache_path, &original).unwrap();
-    envelope = serde_json::from_slice(&original).unwrap();
-    envelope.payload.push(' ');
-    fs::write(&cache_path, serde_json::to_vec(&envelope).unwrap()).unwrap();
-    assert!(
-        context(&binary, &options, &signatures, None)
-            .read()
-            .is_none()
-    );
-    envelope.payload = "{}".to_owned();
-    envelope.checksum = digest(envelope.payload.as_bytes());
-    fs::write(&cache_path, serde_json::to_vec(&envelope).unwrap()).unwrap();
-    assert!(
-        context(&binary, &options, &signatures, None)
-            .read()
-            .is_none()
-    );
+    let line = original.iter().position(|byte| *byte == b'\n').unwrap();
+    let rejected = |change: &dyn Fn(&mut Header, &mut Vec<u8>)| {
+        let mut header: Header = serde_json::from_slice(&original[..line]).unwrap();
+        let mut parts = original[line + 1..].to_vec();
+        change(&mut header, &mut parts);
+        let mut bytes = serde_json::to_vec(&header).unwrap();
+        bytes.push(b'\n');
+        bytes.extend(parts);
+        fs::write(&cache_path, bytes).unwrap();
+        !reads(&binary, &options, &signatures)
+    };
+    assert!(!rejected(&|_, _| {}));
+    assert!(rejected(
+        &|header, _| header.build = "different build".to_owned()
+    ));
+    assert!(rejected(&|header, _| header.key = digest(b"different key")));
+    assert!(rejected(&|_, parts| parts[1] ^= 1));
+    assert!(rejected(&|header, parts| {
+        *parts = b"{}".to_vec();
+        header.sections = Default::default();
+        header.sections[0] = Some(Section {
+            checksum: digest(parts),
+            length: 2,
+        });
+    }));
     fs::write(&cache_path, &original).unwrap();
     fs::write(&binary, [0x90, 0x90, 0x90, 0xc3]).unwrap();
-    assert!(
-        context(&binary, &options, &signatures, None)
-            .read()
-            .is_none()
-    );
+    assert!(!reads(&binary, &options, &signatures));
 }
 
 #[test]
@@ -178,10 +200,10 @@ fn sessions_notice_content_changes_with_unchanged_timestamps() {
     };
     let mut session = Session::default();
     let first = session
-        .open_input(&binary, None, &options)
+        .open_with(&binary, &options)
         .unwrap()
-        .source_digest
-        .clone();
+        .image()
+        .input_digest;
     let modified = fs::metadata(&binary).unwrap().modified().unwrap();
     let mut bytes = fs::read(&binary).unwrap();
     bytes.push(0);
@@ -193,10 +215,10 @@ fn sessions_notice_content_changes_with_unchanged_timestamps() {
         .set_times(fs::FileTimes::new().set_modified(modified))
         .unwrap();
     let second = session
-        .open_input(&binary, None, &options)
+        .open_with(&binary, &options)
         .unwrap()
-        .source_digest
-        .clone();
+        .image()
+        .input_digest;
     assert_ne!(first, second);
 }
 
@@ -213,24 +235,12 @@ fn external_debug_file_changes_invalidate_the_cache() {
         ..OpenOptions::default()
     };
     let signatures = SignatureOptions::default();
-    drop(Binary::open_input(&binary, None, &options).unwrap());
-    assert!(
-        context(&binary, &options, &signatures, None)
-            .read()
-            .is_some()
-    );
+    drop(Binary::open_with(&binary, &options).unwrap());
+    assert!(reads(&binary, &options, &signatures));
     fs::write(&pdb, b"damaged").unwrap();
-    assert!(
-        context(&binary, &options, &signatures, None)
-            .read()
-            .is_none()
-    );
+    assert!(!reads(&binary, &options, &signatures));
     fs::remove_file(&pdb).unwrap();
-    assert!(
-        context(&binary, &options, &signatures, None)
-            .read()
-            .is_none()
-    );
+    assert!(!reads(&binary, &options, &signatures));
 }
 
 #[test]
@@ -246,23 +256,17 @@ fn cache_destinations_cannot_replace_analysis_inputs() {
         defaults: false,
         files: vec![signature.clone()],
     };
+    let program = Program::new(Image::from_code(crate::target::Isa::X86_64, 0, Vec::new()));
     for path in [&binary, &project, &signature] {
         let options = OpenOptions {
             cache: Some(Location::Path(path.to_owned())),
+            signatures: signatures.clone(),
             ..OpenOptions::default()
         };
-        assert!(
-            Cache::new(
-                &binary,
-                &project,
-                None,
-                Some("digest"),
-                &options,
-                &signatures,
-                None
-            )
-            .is_none()
-        );
+        let cache = Cache::new(&binary, &project, None, Some("digest"), &options, None);
+        let mut cache = cache.unwrap();
+        cache.write(&program, None, None);
+        assert!(cache.into_warning().is_some());
     }
     assert_eq!(fs::read(&binary).unwrap(), b"input");
     assert_eq!(fs::read(&signature).unwrap(), b"signature");
@@ -283,7 +287,7 @@ fn summaries_round_trip_full_register_masks_and_lazy_navigation_and_structures()
         ..OpenOptions::default()
     };
     let signatures = SignatureOptions::default();
-    let mut binary = Binary::open_input(&binary_path, None, &options).unwrap();
+    let mut binary = Binary::open_with(&binary_path, &options).unwrap();
     let navigation = serde_json::to_value(binary.navigation(None).unwrap()).unwrap();
     let address = binary.find("tail_one").unwrap().addr;
     let structures = serde_json::to_value(binary.sharing(None).unwrap().as_ref()).unwrap();
@@ -296,13 +300,19 @@ fn summaries_round_trip_full_register_masks_and_lazy_navigation_and_structures()
         },
     );
     drop(binary);
-    let mut cache = context(&binary_path, &options, &signatures, None);
-    let (_, facts) = cache.read().expect("saved analysis is accepted");
+    let binary = Binary::open_with(&binary_path, &options).unwrap();
     assert_eq!(
-        facts.summaries.get(address).unwrap().inputs,
+        binary
+            .program
+            .facts()
+            .summaries
+            .get(address)
+            .unwrap()
+            .inputs,
         Some(crate::types::Registers::from_low(u128::MAX))
     );
-    assert!(cache.navigation.is_some());
+    let mut cache = context(&binary_path, &options, &signatures, None);
+    assert!(cache.read_header().is_some());
     assert_eq!(
         serde_json::to_value(cache.read_navigation().unwrap()).unwrap(),
         navigation
@@ -334,7 +344,7 @@ fn what_callers_show_is_kept_for_the_next_open() {
         cache: Some(Location::Path(directory.join("cache.json"))),
         ..OpenOptions::default()
     };
-    let binary = Binary::open_input(&binary_path, None, &options).unwrap();
+    let binary = Binary::open_with(&binary_path, &options).unwrap();
     let address = binary.find("tail_one").unwrap().addr;
     binary
         .program
@@ -366,7 +376,7 @@ fn what_callers_show_is_kept_for_the_next_open() {
         (address + 1, None),
     ]);
     drop(binary);
-    let binary = Binary::open_input(&binary_path, None, &options).unwrap();
+    let binary = Binary::open_with(&binary_path, &options).unwrap();
     let kept = &binary.program.facts().further_results;
     assert_eq!(kept.get((address, 2)), Some(1));
     assert_eq!(kept.get((address, 0)), Some(3));
@@ -409,10 +419,10 @@ fn what_the_calls_of_an_undeclared_function_show_is_found_once() {
         cache: Some(Location::Path(directory.join("cache.json"))),
         ..OpenOptions::default()
     };
-    let open = || Binary::open_input(&object, None, &options).unwrap();
+    let open = || Binary::open_with(&object, &options).unwrap();
     let print = |binary: &mut Binary| {
         let address = binary.find("two").unwrap().addr;
-        binary.decompile(address, None, None).unwrap()
+        binary.decompile(address, None).unwrap()
     };
     let mut binary = open();
     let import = binary.find("out").unwrap().addr;
@@ -436,9 +446,9 @@ fn what_the_calls_of_an_undeclared_function_show_is_found_once() {
     });
     fs::write(crate::project::path(&object), project.to_string()).unwrap();
     let mut binary = open();
-    assert!(binary.program.facts().import_arguments.get().is_none());
+    assert!(binary.program.facts().import_arguments.get().is_some());
     assert!(
-        binary
+        !binary
             .program
             .facts()
             .word_pairs
@@ -466,7 +476,7 @@ fn cached_default_signature_decision_matches_initial_load() {
             _ => unreachable!(),
         });
         for _ in 0..2 {
-            let binary = Binary::open_input(&path, None, &options).unwrap();
+            let binary = Binary::open_with(&path, &options).unwrap();
             assert_eq!(
                 !binary.signature_database.entries.is_empty(),
                 expected,
@@ -476,8 +486,8 @@ fn cached_default_signature_decision_matches_initial_load() {
     }
 }
 
-fn aged(path: &Path, length: usize, now: std::time::SystemTime, age: u64) {
-    fs::write(path, vec![0; length]).unwrap();
+fn aged(path: &Path, contents: &[u8], now: std::time::SystemTime, age: u64) {
+    fs::write(path, contents).unwrap();
     fs::File::options()
         .write(true)
         .open(path)
@@ -487,46 +497,43 @@ fn aged(path: &Path, length: usize, now: std::time::SystemTime, age: u64) {
 }
 
 #[test]
-fn a_stamp_holds_only_for_settled_files_that_look_the_same() {
-    let directory = directory("stamp");
-    let binary = directory.join("input");
-    let debug = directory.join("input.debug");
-    let extra = directory.join("extra.json");
-    let signatures = SignatureOptions {
-        files: vec![extra.clone()],
-        ..SignatureOptions::default()
-    };
+fn a_change_shows_in_the_size_the_time_or_the_contents() {
+    let directory = directory("sources");
+    let paths = ["input", "input.debug", "extra.json"].map(|name| directory.join(name));
     let now = std::time::SystemTime::now();
-    let fresh = |binary_age, debug_age, extra_age| {
-        aged(&binary, 8, now, binary_age);
-        aged(&debug, 8, now, debug_age);
-        aged(&extra, 8, now, extra_age);
-        Stamp::take(now, &binary, Some(&debug), &signatures)
+    let taken = |age| {
+        let mut sources = Sources::default();
+        for path in &paths {
+            aged(path, b"contents", now, age);
+            sources.add(path);
+        }
+        sources
     };
-
-    assert!(fresh(60, 60, 60).holds());
-    // A file changed just before it was read may change again within the
-    // same tick of the file clock.
-    assert!(!fresh(1, 60, 60).holds());
-    assert!(!fresh(60, 1, 60).holds());
-    assert!(!fresh(60, 60, 1).holds());
-
-    for changed in [&binary, &debug, &extra] {
-        let stamp = fresh(60, 60, 60);
-        aged(changed, 9, now, 60);
-        assert!(!stamp.holds(), "{}", changed.display());
-        let stamp = fresh(60, 60, 60);
-        aged(changed, 8, now, 61);
-        assert!(!stamp.holds(), "{}", changed.display());
+    for changed in &paths {
+        let mut settled = taken(60);
+        assert!(settled.unchanged());
+        aged(changed, b"different", now, 60);
+        assert!(!settled.unchanged(), "{}", changed.display());
+        let mut settled = taken(60);
+        aged(changed, b"contents", now, 61);
+        assert!(!settled.unchanged(), "{}", changed.display());
+        // A file changed just before it was read may change again within the same tick of
+        // the file clock.
+        let mut fresh = taken(0);
+        assert!(fresh.unchanged());
+        aged(changed, b"CONTENTS", now, 0);
+        assert!(!fresh.unchanged(), "{}", changed.display());
+        let mut fresh = taken(0);
+        aged(changed, b"contents", now, 60);
+        assert!(fresh.unchanged(), "{}", changed.display());
+        fs::remove_file(changed).unwrap();
+        assert!(!fresh.unchanged(), "{}", changed.display());
+        let mut missing = Sources::default();
+        missing.add(changed);
+        assert!(missing.unchanged());
+        aged(changed, b"contents", now, 60);
+        assert!(!missing.unchanged());
     }
-
-    let stamp = fresh(60, 60, 60);
-    fs::remove_file(&debug).unwrap();
-    assert!(!stamp.holds());
-    let stamp = Stamp::take(now, &binary, Some(&debug), &signatures);
-    assert!(stamp.holds());
-    aged(&debug, 8, now, 60);
-    assert!(!stamp.holds());
 }
 
 #[test]
@@ -550,9 +557,9 @@ fn sessions_open_a_settled_input_again_without_reading_it() {
         .unwrap()
         .set_times(fs::FileTimes::new().set_modified(settled))
         .unwrap();
-    let opened = session.open_input(&binary, None, &options).unwrap();
-    assert!(opened.stamp.lock().unwrap().holds());
-    let first = opened.source_digest.clone();
+    let opened = session.open_with(&binary, &options).unwrap();
+    assert!(opened.sources.unchanged());
+    let first = opened.image().input_digest;
     let modified = fs::metadata(&binary).unwrap().modified().unwrap();
     let mut bytes = fs::read(&binary).unwrap();
     bytes.push(0);
@@ -564,9 +571,9 @@ fn sessions_open_a_settled_input_again_without_reading_it() {
         .set_times(fs::FileTimes::new().set_modified(modified))
         .unwrap();
     let second = session
-        .open_input(&binary, None, &options)
+        .open_with(&binary, &options)
         .unwrap()
-        .source_digest
-        .clone();
+        .image()
+        .input_digest;
     assert_ne!(first, second);
 }

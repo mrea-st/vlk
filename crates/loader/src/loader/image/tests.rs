@@ -1,4 +1,4 @@
-use super::uncompressed_sections;
+use super::compressed_sections;
 use object::elf;
 use object::write::{Object, StandardSection};
 use std::io::Write as _;
@@ -36,6 +36,7 @@ fn compressed_debug_info(data: &[u8]) -> Vec<u8> {
 #[test]
 fn compressed_sections_read_as_their_uncompressed_bytes() {
     let data: Vec<u8> = (0..4096u32).map(|i| (i * 7 % 251) as u8).collect();
-    let sections = uncompressed_sections(&compressed_debug_info(&data));
-    assert_eq!(sections.get(".debug_info"), Some(&data));
+    let file = compressed_debug_info(&data);
+    let sections = compressed_sections(&file);
+    assert_eq!(sections[".debug_info"].data(&file), Some(&data[..]));
 }

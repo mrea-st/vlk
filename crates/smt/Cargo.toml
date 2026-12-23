@@ -4,29 +4,20 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Bit-vector translation and equivalence checks of the vlk decompiler"
-
-[features]
-validate = ["vlk-analysis/validate"]
-
-[build-dependencies]
-sha2 = "0.11.1"
+description = "Bit-vector translation of the IR of the vlk decompiler"
 
 [dependencies]
-rustc-hash = "2"
-serde_json = { version = "1.0.154", features = ["raw_value"] }
-sha2 = "0.11.1"
-vlk-analysis = { version = "0.3.0", path = "../analysis" }
-vlk-arch = { version = "0.3.0", path = "../arch" }
-vlk-base = { version = "0.3.0", path = "../base" }
-vlk-ir = { version = "0.3.0", path = "../ir" }
-vlk-loader = { version = "0.3.0", path = "../loader" }
-vlk-render = { version = "0.3.0", path = "../render" }
-vlk-types = { version = "0.3.0", path = "../types" }
+rustc-hash.workspace = true
+vlk-arch.workspace = true
+vlk-base.workspace = true
+vlk-ir.workspace = true
+vlk-types.workspace = true
 
 [dev-dependencies]
-syn = { version = "3.0.9", features = ["full", "visit"] }
-vlk-eval = { path = "../eval" }
+serde_json.workspace = true
+vlk-analysis = { path = "../analysis" }
+syn.workspace = true
+vlk-render = { path = "../render" }
 
 [lints]
 workspace = true

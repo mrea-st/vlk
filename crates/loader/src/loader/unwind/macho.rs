@@ -4,7 +4,7 @@ use super::{Region, lsda};
 use crate::loader::Image;
 use crate::loader::classes;
 
-pub(super) fn regions(image: &Image) -> Vec<Region> {
+pub(super) fn regions(image: &Image, left: &mut usize) -> Vec<Region> {
     let mut regions = Vec::new();
     let Some(section) = image
         .sections
@@ -60,7 +60,7 @@ pub(super) fn regions(image: &Image) -> Vec<Region> {
             if !image.functions.contains_key(&function) {
                 continue;
             }
-            regions.extend(lsda::read(image, table, function));
+            regions.extend(lsda::read(image, table, function, left));
         }
     }
     regions

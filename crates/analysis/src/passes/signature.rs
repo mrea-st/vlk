@@ -181,7 +181,20 @@ fn float_parameters(ir: &mut FunctionIr, prototypes: &Prototypes) -> FxHashSet<u
         return captured;
     }
     narrow_single_arguments(ir, prototypes);
-    let reads = crate::ssa::entry_demands(ir, &[]);
+    // A float register the convention may pass to a call that names no float
+    // argument is not printed, so the body does not read it.
+    let mut printed = ir.clone();
+    for stmt in printed.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        if let StmtKind::Call(Call {
+            args: Some(_),
+            floats_named,
+            ..
+        }) = &mut stmt.kind
+        {
+            *floats_named = true;
+        }
+    }
+    let reads = crate::ssa::entry_demands(&printed, &[]);
     for param in &mut ir.params {
         if vlk_arch::arch::vector_half(ir.isa, param.index).is_none() {
             continue;
@@ -237,7 +250,7 @@ fn pointer_types(ir: &mut FunctionIr, prototypes: &Prototypes) {
             ..
         }) = &stmt.kind
         {
-            let parameters: Option<Vec<&CType>> = match ir.callee_signatures.get(target) {
+            let parameters: Option<Vec<&CType>> = match ir.callee_signature(*target) {
                 Some(signature) => Some(signature.params.iter().map(|(_, ty)| ty).collect()),
                 None => prototypes
                     .parameters
@@ -268,8 +281,7 @@ fn pointer_types(ir: &mut FunctionIr, prototypes: &Prototypes) {
             && let Some(output) = stmt.primary_call_output()
             && output.dest.width == 64
             && let Some(ty) = ir
-                .callee_signatures
-                .get(target)
+                .callee_signature(*target)
                 .map(|signature| &signature.ret)
                 .or_else(|| prototypes.returns.get(target))
             && ty.is_pointer()

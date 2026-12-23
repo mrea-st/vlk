@@ -4,7 +4,9 @@
 
 use super::decode::{Compare, Extreme, FloatChoice, Instruction, Op};
 use super::steps::written_float;
-use super::{HELD, Lifter, SWAPPED, Step, WORD, apply, low, precision, sign_extend, text};
+use super::{
+    HELD, Lifter, SWAPPED, Step, WORD, apply, links_only, low, precision, sign_extend, text,
+};
 use vlk_ir::ir::{BinOp, Cond, Expr, Operation, Stmt, StmtKind};
 use vlk_types::types::Precision;
 
@@ -279,6 +281,7 @@ impl Lifter<'_> {
                         low(value)
                     }
                 };
+                self.divisor = Some(rt);
                 self.write(rd, value);
             }
             Op::Align { double } => {
@@ -441,38 +444,28 @@ impl Lifter<'_> {
         }
     }
 
-    /// A compact branch, at `pc`. One that links is lifted as two steps:
-    /// the first sets `ra` and leaves for the next instruction when the
-    /// branch is not taken, the second calls. Returns whether it ends the
-    /// block.
+    /// A compact branch. Returns whether it ends the block.
     pub(super) fn compact_branch(&mut self, instruction: &Instruction, pc: u64) -> bool {
-        let Op::CompactBranch {
-            compare,
-            link,
-            guard,
-        } = instruction.op
-        else {
+        let Op::CompactBranch { compare, link } = instruction.op else {
             unreachable!("a compact branch")
         };
         let next = pc.wrapping_add(4);
         let Some(target) = text::target(instruction, pc) else {
             return true;
         };
-        if link && !guard {
-            self.call(Some(target), None);
-            return false;
-        }
         let (cond, lhs, rhs) = self.compare(compare, instruction.rs, instruction.rt);
         if link {
             self.write(31, Expr::constant(next));
+            let from = self.out.stmts.len();
+            return self.call_when(pc, next, (cond, lhs, rhs), from, target);
         }
         self.out.stmts.push(Stmt {
             at: None,
             kind: StmtKind::Brif {
-                cond: if link { cond.invert() } else { cond },
+                cond,
                 lhs,
                 rhs,
-                target: if link { next } else { target },
+                target,
             },
         });
         true
@@ -490,8 +483,14 @@ impl Lifter<'_> {
             signed: false,
         });
         match (link, outside) {
-            (true, through) => {
-                self.call(target.filter(|_| through.is_none()), through);
+            (true, Some(through)) => {
+                self.call(None, Some(through));
+                false
+            }
+            (true, None) => {
+                if !target.is_some_and(|to| links_only(self.image, to, pc.wrapping_add(4))) {
+                    self.call(target, None);
+                }
                 false
             }
             (false, Some(through)) => {
@@ -534,8 +533,6 @@ impl Lifter<'_> {
         }
         if imm == 0 && rt == 31 {
             self.out.stmts.push(Stmt::ret(self.returned()));
-        } else if imm == 0 && rt == 25 {
-            self.tail_call(through);
         } else {
             self.out.stmts.push(Stmt::jump(through));
         }

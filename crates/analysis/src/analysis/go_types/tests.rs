@@ -1,7 +1,27 @@
 use super::*;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{CallOutput, RegRef, VARIABLE_BASE};
+use vlk_ir::ir::{CallOutput, RegRef, Stmt, VARIABLE_BASE};
 use vlk_types::types::{CallKind, Convention};
+
+fn allocation(target: u64, descriptor: u64) -> Stmt {
+    Stmt {
+        at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(target),
+            args: Some(vec![Expr::Const(descriptor)]),
+            floats_named: true,
+            outputs: vec![CallOutput {
+                register: 0,
+                dest: RegRef {
+                    index: VARIABLE_BASE,
+                    width: 64,
+                },
+            }],
+            clobbers: Some([0].into_iter().collect()),
+            ..Call::new(CallKind::Invoke, Convention::GoAmd64)
+        }),
+    }
+}
 
 #[test]
 fn runtime_pointer_summaries_preserve_all_return_bits() {
@@ -30,20 +50,42 @@ fn runtime_pointer_summaries_preserve_all_return_bits() {
 }
 
 #[test]
-fn standalone_shape_requires_a_full_field_access() {
-    for (offset, width, expected) in [(0, 8, true), (8, 8, true), (16, 8, false), (8, 4, false)] {
-        let stmt = Stmt::ret(Expr::Load {
-            addr: Box::new(Expr::bin(
-                vlk_ir::ir::BinOp::Add,
-                Expr::reg(7, 64),
-                Expr::Const(offset),
-            )),
-            width,
-            signed: false,
-        });
-        assert_eq!(shape_access(&stmt, 7, 16), expected);
-        assert!(!shape_access(&stmt, 8, 16));
-    }
+fn an_allocated_slice_keeps_its_type_whatever_the_code_does_with_it() {
+    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .join("tests/fixtures/go_stripped");
+    let image = crate::lift::load(&path).unwrap();
+    let types = vlk_loader::loader::go::types::read(&image);
+    let (descriptor, _) = types
+        .layouts
+        .iter()
+        .find(|(_, layout)| layout.definition.name == "struct go_slice")
+        .expect("a slice descriptor");
+    let target = image
+        .functions
+        .values()
+        .find(|function| function.name.as_deref() == Some("runtime.newobject"))
+        .unwrap()
+        .addr;
+    // Nothing but a byte of it is written.
+    let mut ir = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![
+            allocation(target, *descriptor),
+            Stmt::store(Expr::reg(VARIABLE_BASE, 64), Expr::Const(1), 1),
+        ],
+    );
+    ir.addr = image
+        .functions
+        .keys()
+        .copied()
+        .find(|addr| image.go_code(*addr))
+        .unwrap();
+    ir.convention = Convention::GoAmd64;
+    apply(&mut ir, &image);
+    assert_eq!(
+        ir.value_types[&VARIABLE_BASE],
+        CType::pointer_to(CType::Named("struct go_slice".into()))
+    );
 }
 
 #[test]
@@ -74,23 +116,7 @@ fn allocated_runtime_record_fields_compile_and_preserve_bits() {
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![
-            Stmt {
-                at: None,
-                kind: StmtKind::Call(Call {
-                    target: Some(target),
-                    args: Some(vec![Expr::Const(descriptor)]),
-                    floats_named: true,
-                    outputs: vec![CallOutput {
-                        register: 0,
-                        dest: RegRef {
-                            index: VARIABLE_BASE,
-                            width: 64,
-                        },
-                    }],
-                    clobbers: Some([0].into_iter().collect()),
-                    ..Call::new(CallKind::Invoke, Convention::GoAmd64)
-                }),
-            },
+            allocation(target, descriptor),
             Stmt::ret(Expr::Load {
                 addr: Box::new(Expr::bin(
                     vlk_ir::ir::BinOp::Add,

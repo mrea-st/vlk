@@ -21,8 +21,6 @@ mod render_tests;
 mod rewrite_tests;
 #[cfg(test)]
 mod tests;
-#[cfg(feature = "validate")]
-pub mod validate;
 
 pub const CONDITIONS: [Cond; 14] = [
     Cond::Eq,
@@ -80,7 +78,7 @@ pub fn low(value: &str, bits: u32) -> String {
 
 /// Where a target with pointers of `pointer_bits` bits finds the byte at `address`: its
 /// address space is circular.
-pub(crate) fn wrapped(address: &str, pointer_bits: u32) -> String {
+pub fn wrapped(address: &str, pointer_bits: u32) -> String {
     low(address, pointer_bits)
 }
 
@@ -374,94 +372,29 @@ pub fn value(expr: &Expr, registers: &BTreeMap<u16, String>) -> Value {
 }
 
 pub fn memory_value(expr: &Expr, registers: &BTreeMap<u16, String>, memory: &str) -> Value {
-    memory_value_resolved(expr, registers, memory, (64, false), &[])
+    memory_value_resolved(expr, registers, memory, (64, false), &|_| None, &[])
 }
 
 pub fn resolved_value(expr: &Expr, operands: &[(&Expr, &str)]) -> Value {
-    memory_value_resolved(expr, &BTreeMap::new(), "memory", (64, false), operands)
-}
-
-#[cfg(feature = "validate")]
-thread_local! {
-    static CONSTANT_READS: std::cell::RefCell<BTreeMap<u64, u8>> =
-        const { std::cell::RefCell::new(BTreeMap::new()) };
-}
-
-/// Runs `f` with memory taken to hold the bytes `reads` wherever its
-/// state is unknown: on entry and after a call.
-#[cfg(feature = "validate")]
-pub(crate) fn with_constant_reads<R>(reads: &BTreeMap<u64, u8>, f: impl FnOnce() -> R) -> R {
-    let saved = CONSTANT_READS.replace(reads.clone());
-    let result = f();
-    CONSTANT_READS.set(saved);
-    result
-}
-
-/// That the byte at `address` is one of the constant bytes, which a store
-/// leaves as it is; none when there are none.
-#[cfg(feature = "validate")]
-pub(crate) fn within_constant_data(address: &str) -> Option<String> {
-    CONSTANT_READS.with_borrow(|reads| {
-        let mut runs: Vec<(u64, u64)> = Vec::new();
-        for &at in reads.keys() {
-            match runs.last_mut() {
-                Some((_, last)) if last.checked_add(1) == Some(at) => *last = at,
-                _ => runs.push((at, at)),
-            }
-        }
-        (!runs.is_empty()).then(|| {
-            let mut within = String::from("(or");
-            for (first, last) in runs {
-                within.push_str(&format!(
-                    " (and (bvuge {address} {}) (bvule {address} {}))",
-                    constant(first),
-                    constant(last)
-                ));
-            }
-            within.push(')');
-            within
-        })
-    })
-}
-
-/// The constant byte at `address`, which memory always holds.
-#[cfg(feature = "validate")]
-pub(crate) fn constant_byte(address: u64) -> Option<u8> {
-    CONSTANT_READS.with_borrow(|reads| reads.get(&address).copied())
-}
-
-#[cfg(not(feature = "validate"))]
-pub(crate) fn constant_byte(_: u64) -> Option<u8> {
-    None
-}
-
-/// That the memory `memory` holds the constant bytes, as a conjunction; none
-/// when there are none.
-#[cfg(feature = "validate")]
-pub(crate) fn holds_constant_data(memory: &str) -> Option<String> {
-    CONSTANT_READS.with_borrow(|reads| {
-        (!reads.is_empty()).then(|| {
-            let mut held = String::from("(and");
-            for (address, value) in reads {
-                held.push_str(&format!(
-                    " (= (select {memory} {}) #x{value:02x})",
-                    constant(*address)
-                ));
-            }
-            held.push(')');
-            held
-        })
-    })
+    memory_value_resolved(
+        expr,
+        &BTreeMap::new(),
+        "memory",
+        (64, false),
+        &|_| None,
+        operands,
+    )
 }
 
 /// The value of `expr` on a target with pointers of `pointer_bits` bits, with memory
 /// holding the most significant byte of a value first when `big_endian`, and `resolved`
-/// giving the terms of the operands it lists.
-pub(crate) fn memory_value_resolved(
+/// giving the terms of the operands it lists. `held` gives the bytes no store changes.
+pub fn memory_value_resolved(
     expr: &Expr,
     registers: &BTreeMap<u16, String>,
     memory: &str,
     (pointer_bits, big_endian): (u32, bool),
+    held: &dyn Fn(u64) -> Option<u8>,
     resolved: &[(&Expr, &str)],
 ) -> Value {
     let mut read = |addr_expr: &Expr, addr: &str, width: u8| {
@@ -470,7 +403,7 @@ pub(crate) fn memory_value_resolved(
             let address = binary("bvadd", addr, &constant(u64::from(byte)));
             let address = wrapped(&address, pointer_bits);
             let held = match addr_expr {
-                Expr::Const(at) => constant_byte(
+                Expr::Const(at) => held(
                     at.wrapping_add(u64::from(byte)) & vlk_ir::ir::semantics::mask(pointer_bits),
                 ),
                 _ => None,
@@ -494,7 +427,7 @@ pub(crate) fn memory_value_resolved(
 /// The value of `expr` as [`memory_value_resolved`] gives it, with `read`
 /// giving the value a load from the address expression, at the address term, of
 /// that many bytes reads, zero-extended to 64 bits.
-pub(crate) fn memory_value_read(
+pub fn memory_value_read(
     expr: &Expr,
     registers: &BTreeMap<u16, String>,
     read: &mut dyn FnMut(&Expr, &str, u8) -> String,

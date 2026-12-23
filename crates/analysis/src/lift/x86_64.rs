@@ -92,13 +92,7 @@ impl<'a> Lifter<'a> {
     }
 
     fn condition_test(&self, code: ConditionCode) -> Test {
-        let parity = |even| {
-            self.out
-                .flags
-                .pending
-                .as_ref()
-                .map_or(Test::Unknown, |flags| flags.parity(even))
-        };
+        let parity = |even| self.out.ask(|flags| flags.parity(even));
         match code {
             ConditionCode::p => parity(true),
             ConditionCode::np => parity(false),
@@ -223,7 +217,7 @@ fn call(lifter: &mut Lifter, ins: &Instruction, relocation_target: Option<u64>) 
     }
     // A call leaves the flags undefined: none of the compare before
     // it is read after it.
-    lifter.out.flags.pending = None;
+    lifter.out.set_flags(None);
     if matches!(
         ins.op0_kind(),
         OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64
@@ -671,7 +665,7 @@ fn counted_branch(lifter: &mut Lifter, ins: &Instruction, target: u64) {
             start: ins.ip() + 1,
             stmts: vec![branch(Cond::Ne)],
         },
-        super::carry::Exit::untouched(),
+        super::carry::Exit::default(),
     ));
 }
 

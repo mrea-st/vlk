@@ -11,7 +11,7 @@ use super::{
 use int::Printed;
 
 /// A call's argument as the complete value of its physical operand.
-pub(super) fn argument(value: &Expr, ctx: &Ctx<'_>) -> String {
+pub(super) fn argument(value: &Expr, ctx: &Ctx<'_>) -> Printed {
     if let Expr::Reg { index, .. } = value
         && let Some(original) = ctx.go_word_types.get(index)
     {
@@ -20,8 +20,7 @@ pub(super) fn argument(value: &Expr, ctx: &Ctx<'_>) -> String {
             expr::print_value_at(value, ctx, 64, false),
             Some(original),
             ctx,
-        )
-        .text;
+        );
     }
     if vlk_arch::arch::pointer_bytes(ctx.isa) == 4
         && matches!(
@@ -29,9 +28,9 @@ pub(super) fn argument(value: &Expr, ctx: &Ctx<'_>) -> String {
             Expr::Reg { width: ..=32, .. } | Expr::Load { width: ..=4, .. }
         )
     {
-        return expr::render_value_at(value, ctx, 32, false);
+        return expr::print_value_at(value, ctx, 32, false);
     }
-    render_value(value, ctx)
+    expr::print_value_at(value, ctx, 64, false)
 }
 
 /// A returned value, of which the caller sees what the return type holds.
@@ -100,10 +99,9 @@ pub(super) fn value_precision(value: &Expr, ctx: &Ctx<'_>) -> Option<vlk_types::
         Expr::Apply { op, .. } => op.result_precision(),
         Expr::Reg { index, .. } => ctx.floats.get(index).copied(),
         Expr::Load { addr, width, .. } => ctx
-            .named_at(addr)
-            .and_then(|name| ctx.local_floats.get(name))
-            .filter(|precision| precision.bits() / 8 == *width)
-            .copied(),
+            .variable_at(addr)
+            .and_then(|variable| variable.precision())
+            .filter(|precision| precision.bits() / 8 == *width),
         _ => None,
     }
 }
@@ -474,7 +472,7 @@ pub(crate) fn render_stmt(stmt: &Stmt, ctx: &Ctx<'_>) -> String {
             index,
             cases,
             default,
-            ..
+            open,
         } => {
             let printed = expr::switch_index(index, ctx);
             let mut text = format!("switch ({}) {{\n", printed.text);
@@ -499,6 +497,8 @@ pub(crate) fn render_stmt(stmt: &Stmt, ctx: &Ctx<'_>) -> String {
                     "    default: {}\n",
                     super::jumps::branch(*target, ctx)
                 ));
+            } else if *open {
+                text.push_str("    default: __builtin_trap();\n");
             }
             text.push('}');
             text

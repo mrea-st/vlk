@@ -684,7 +684,6 @@ fn unmodeled(lifter: &mut Lifter, instruction: &Instruction, live: u16) {
     lifter.out.stmts.push(Stmt {
         at: None,
         kind: StmtKind::Unsupported {
-            wants_flags: false,
             text: format!("{:?} at 0x{:x}", instruction.mnemonic(), instruction.ip()),
             writes: Some(writes),
         },
@@ -705,7 +704,6 @@ pub(super) fn call_leaving_results(lifter: &mut Lifter, instruction: &Instructio
         lifter.out.stmts.push(Stmt {
             at: None,
             kind: StmtKind::Unsupported {
-                wants_flags: false,
                 text: format!("x87 result of the call at 0x{:x}", instruction.ip()),
                 writes: Some(
                     (0..u16::from(results))

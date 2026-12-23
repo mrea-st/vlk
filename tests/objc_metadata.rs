@@ -43,7 +43,7 @@ fn objc_methods_and_selectors() {
                     send_address = Some(binary.find("send_value").unwrap().addr);
                 }
                 let address = send_address.unwrap();
-                let code = binary.decompile(address, None, None).unwrap();
+                let code = binary.decompile(address, None).unwrap();
                 assert!(code.contains("@selector(add:with:)"), "{fixture}: {code}");
                 let mut symbols = vlk::render::callee_names(binary.program());
                 let ranges = vlk::render::data_ranges(binary.image());
@@ -54,7 +54,8 @@ fn objc_methods_and_selectors() {
                 let plain =
                     vlk::render::render(&analysis.ir, &analysis.references, &symbols, &ranges);
                 assert_eq!(annotated.replace(" /* @selector(add:with:) */", ""), plain);
-                let source = common::root().join(format!("target/objc_{arch}_{level}{suffix}.c"));
+                let directory = common::scratch("objc-selectors");
+                let source = directory.join("printed.c");
                 std::fs::write(&source, &code).unwrap();
                 let output = std::process::Command::new("clang")
                     .args([
@@ -96,7 +97,8 @@ fn malformed_objc_pointers_are_skipped() {
     for (offset, size) in ranges {
         bytes[offset as usize..(offset + size) as usize].fill(0xff);
     }
-    let path = common::root().join("target/objc_malformed");
+    let directory = common::scratch("objc-malformed");
+    let path = directory.join("malformed");
     std::fs::write(&path, bytes).unwrap();
     let binary = Binary::open(&path).unwrap();
     assert!(binary.image().objc_selectors.is_empty());
@@ -124,7 +126,8 @@ fn objc_names_leave_other_functions_discoverable() {
         }
         offset += size;
     }
-    let path = common::root().join("target/objc_no_starts");
+    let directory = common::scratch("objc-no-starts");
+    let path = directory.join("no-starts");
     std::fs::write(&path, bytes).unwrap();
     let binary = Binary::open(&path).unwrap();
     assert!(

@@ -4,103 +4,6 @@ use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE
 use vlk_types::types::{CType, Convention, Param, StackParam};
 
 #[test]
-fn spilled_pointer_evidence_requires_the_native_width() {
-    for isa in [Isa::X86_64, Isa::AArch64, Isa::I386, Isa::Arm32] {
-        let sp = vlk_arch::arch::stack_pointer(isa);
-        let ir = FunctionIr::single_block(
-            isa,
-            vec![Stmt {
-                at: None,
-                kind: StmtKind::Call(Call {
-                    target: Some(0x1000),
-                    args: Some(vec![Expr::Load {
-                        addr: Box::new(Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::Const(8))),
-                        width: 8,
-                        signed: false,
-                    }]),
-                    clobbers: Some(Default::default()),
-                    ..Call::new(
-                        vlk_types::types::CallKind::Invoke,
-                        Convention::of(isa, vlk_base::target::Format::Elf, false),
-                    )
-                }),
-            }],
-        );
-        let symbols = crate::render::Symbols {
-            function_parameters: [(0x1000, vec![CType::pointer_to(CType::Void)])]
-                .into_iter()
-                .collect(),
-            ..Default::default()
-        };
-        let (types, _, _) = super::slot_types(&ir, sp, &[Some(0)], &Default::default(), &symbols);
-        assert_eq!(
-            types.contains_key(&-8),
-            vlk_arch::arch::pointer_bytes(isa) == 8
-        );
-    }
-}
-
-#[test]
-fn pointer_parameters_retype_spilled_words_without_integer_uses() {
-    for integer_use in [false, true] {
-        let isa = Isa::X86_64;
-        let sp = vlk_arch::arch::stack_pointer(isa);
-        let slot = Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::Const(8));
-        let mut stmts = vec![
-            Stmt::store(slot.clone(), Expr::reg(7, 64), 8),
-            Stmt {
-                at: None,
-                kind: StmtKind::Call(Call {
-                    target: Some(0x1000),
-                    args: Some(vec![
-                        Expr::Load {
-                            addr: Box::new(slot.clone()),
-                            width: 8,
-                            signed: false,
-                        },
-                        Expr::Const(7),
-                    ]),
-                    clobbers: Some(Default::default()),
-                    ..Call::new(vlk_types::types::CallKind::Invoke, Convention::GoAmd64)
-                }),
-            },
-        ];
-        if integer_use {
-            stmts.push(Stmt::assign(
-                RegRef {
-                    index: VARIABLE_BASE,
-                    width: 64,
-                },
-                Expr::Load {
-                    addr: Box::new(slot),
-                    width: 8,
-                    signed: false,
-                },
-            ));
-        }
-        let mut ir = FunctionIr::single_block(isa, stmts);
-        ir.params.push(Param {
-            index: 7,
-            name: "word".to_owned(),
-            ty: CType::U64,
-        });
-        let symbols = crate::render::Symbols {
-            function_parameters: [(0x1000, vec![CType::pointer_to(CType::Void)])]
-                .into_iter()
-                .collect(),
-            ..Default::default()
-        };
-        let (types, _, _) = super::slot_types(&ir, sp, &[Some(0)], &Default::default(), &symbols);
-        assert_eq!(
-            types.get(&-8).is_some_and(CType::is_pointer),
-            !integer_use,
-            "integer use: {integer_use}, inferred type: {:?}",
-            types.get(&-8)
-        );
-    }
-}
-
-#[test]
 fn extended_frame_bounds_exclude_incoming_parameter_addresses() {
     let address = |slot: i64| Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(slot as u64));
     let mut stmts = Vec::new();
@@ -311,7 +214,6 @@ fn legacy_stack_binding_requires_a_stable_frame_origin() {
         Stmt {
             at: None,
             kind: StmtKind::Unsupported {
-                wants_flags: false,
                 text: "opaque".to_owned(),
                 writes: Some(Vec::new()),
             },
@@ -453,7 +355,12 @@ fn legacy_stack_binding_requires_a_stable_frame_origin() {
         let slots: Vec<_> = locals
             .places
             .values()
-            .filter_map(|place| place.name.as_deref())
+            .filter_map(|place| {
+                Some((
+                    place.variable.as_ref()?.name.as_str(),
+                    place.variable.as_ref()?.width,
+                ))
+            })
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect();
@@ -467,8 +374,7 @@ fn legacy_stack_binding_requires_a_stable_frame_origin() {
         let found = format!("{:?}", locals.places);
         match expected {
             Some((slot, expected_widths)) => {
-                assert_eq!(slots, [slot], "{case}: {found}");
-                assert_eq!(locals.widths.get(slot), Some(&8), "{case}: {found}");
+                assert_eq!(slots, [(slot, 8)], "{case}: {found}");
                 assert_eq!(widths, expected_widths, "{case}: {found}");
             }
             None => {

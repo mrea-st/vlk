@@ -9,6 +9,7 @@ use vlk_ir::ir::{Call, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_types::types::{CType, Convention};
 
+mod control;
 pub mod effects;
 mod generated;
 pub mod headers;
@@ -80,6 +81,7 @@ pub fn record(name: &str, image: &Image) -> Option<LibraryRecord> {
     generated::record(name, image)
 }
 
+pub use control::{moves_control, never_returns};
 pub use generated::{LibraryRecords, apply_records, i386_import, library_functions, record_name};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -475,9 +477,10 @@ pub fn void_pointer(ty: &CType) -> bool {
 }
 
 /// The C library whose rules a program's formats follow.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Dialect {
     /// The C standard, POSIX and the GNU C library.
+    #[default]
     Posix,
     /// Microsoft's C runtimes, which add the `I`, `I32` and `I64` lengths
     /// and the `h` and `w` lengths of characters and strings.
@@ -489,10 +492,9 @@ impl Dialect {
     /// image, unless it imports from the POSIX runtime of Cygwin or MSYS2.
     #[must_use]
     pub fn of(image: &Image) -> Self {
-        let posix_runtime = image.qualified_imports.values().any(|name| {
-            name.split_once('!')
-                .is_some_and(|(dll, _)| matches!(dll, "cygwin1.dll" | "msys-2.0.dll"))
-        });
+        let posix_runtime = ["cygwin1.dll", "msys-2.0.dll"]
+            .iter()
+            .any(|dll| image.imports_from(dll));
         if image.format == vlk_base::target::Format::Pe && !posix_runtime {
             Self::Microsoft
         } else {

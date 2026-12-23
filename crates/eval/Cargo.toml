@@ -7,20 +7,20 @@ repository.workspace = true
 description = "Emulation, symbolic execution and unpacking of the vlk decompiler"
 
 [dependencies]
-iced-x86 = "1.21.0"
-object = { version = "0.40.0", features = ["all"] }
-rustc-hash = "2"
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
-vlk-analysis = { version = "0.3.0", path = "../analysis" }
-vlk-arch = { version = "0.3.0", path = "../arch" }
-vlk-base = { version = "0.3.0", path = "../base" }
-vlk-ir = { version = "0.3.0", path = "../ir" }
-vlk-loader = { version = "0.3.0", path = "../loader" }
-vlk-program = { version = "0.3.0", path = "../program" }
-vlk-prototypes = { version = "0.3.0", path = "../prototypes" }
-vlk-smt = { version = "0.3.0", path = "../smt" }
-vlk-types = { version = "0.3.0", path = "../types" }
+iced-x86.workspace = true
+object.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+vlk-analysis.workspace = true
+vlk-arch.workspace = true
+vlk-base.workspace = true
+vlk-ir.workspace = true
+vlk-loader.workspace = true
+vlk-program.workspace = true
+vlk-prototypes.workspace = true
+vlk-smt.workspace = true
+vlk-types.workspace = true
 
 [lints]
 workspace = true

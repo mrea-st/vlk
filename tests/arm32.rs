@@ -22,8 +22,8 @@ fn thumb_function_lookup_accepts_the_mode_bit() {
         address
     );
     assert_eq!(
-        binary.decompile(address, None, None).unwrap(),
-        binary.decompile(address | 1, None, None).unwrap()
+        binary.decompile(address, None).unwrap(),
+        binary.decompile(address | 1, None).unwrap()
     );
     assert_eq!(
         binary.disasm(address, 8).unwrap(),
@@ -40,7 +40,7 @@ fn indirect_tail_calls_keep_the_argument_before_exchange() {
             )
             .unwrap();
             let address = binary.find("tail_indirect").unwrap().addr;
-            let code = binary.decompile(address, None, None).unwrap();
+            let code = binary.decompile(address, None).unwrap();
             assert!(!code.contains("vlk_jump_target"), "{code}");
             assert!(!code.contains("0xfffffffe"), "{code}");
             assert!(
@@ -57,9 +57,10 @@ fn thumb_entry_presence_uses_the_tagged_address() {
         std::fs::read(common::fixtures_dir().join("arm32/l0_arith.thumb.O2.elf")).unwrap();
     assert_eq!(bytes[4], 1);
     bytes[24..28].copy_from_slice(&1u32.to_le_bytes());
-    let scratch = common::root().join("target/arm32-entry.elf");
-    std::fs::write(&scratch, bytes).unwrap();
-    let image = vlk::lift::load(&scratch).unwrap();
+    let directory = common::scratch("arm32-entry");
+    let path = directory.join("entry.elf");
+    std::fs::write(&path, bytes).unwrap();
+    let image = vlk::lift::load(&path).unwrap();
     assert_eq!(image.entry, Some(0));
     assert_eq!(image.arm_mode(0), ArmMode::Thumb);
 }
@@ -217,7 +218,7 @@ fn extend_divide_bitfield_and_vfp_match_printed_c() {
                 "{mode} {name}: {}",
                 ir.render()
             );
-            let printed = binary.decompile(function.addr, None, None).unwrap();
+            let printed = binary.decompile(function.addr, None).unwrap();
             assert!(!printed.contains("unsupported"), "{printed}");
             code.push_str(&printed);
             let parameter_count = ir.params.len();
@@ -372,7 +373,7 @@ fn windows_and_ios_thumb_code_decompiles_like_the_elf_build() {
         ] {
             let address = binary.find(&format!("{prefix}{name}")).unwrap().addr;
             assert_eq!(address & 1, 0, "{fixture} {name}");
-            let code = binary.decompile(address, None, None).unwrap();
+            let code = binary.decompile(address, None).unwrap();
             assert!(
                 !code.contains("unsupported") && !code.contains("vlk_jump_target"),
                 "{fixture} {name}:\n{code}"
@@ -382,14 +383,14 @@ fn windows_and_ios_thumb_code_decompiles_like_the_elf_build() {
             continue;
         }
         let address = binary.find(&format!("{prefix}apply_table")).unwrap().addr;
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         assert!(
             code.contains("square(") && code.contains("twice("),
             "{fixture}:\n{code}"
         );
         // The vectorized loop's constants lie after the code.
         let address = binary.find(&format!("{prefix}factorial")).unwrap().addr;
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         assert!(!code.contains(")0x"), "{fixture}:\n{code}");
     }
 }
@@ -516,7 +517,7 @@ fn a_halfword_table_branch_prints_as_a_switch() {
             .flat_map(|block| &block.stmts)
             .all(|stmt| !matches!(&stmt.kind, StmtKind::Unsupported { .. })),
     );
-    let rendered = binary.decompile(report, None, None).unwrap();
+    let rendered = binary.decompile(report, None).unwrap();
     assert!(rendered.contains("switch ("), "{rendered}");
     assert_eq!(rendered.matches("case ").count(), 16, "{rendered}");
     assert!(!rendered.contains("sub_"), "{rendered}");
@@ -526,8 +527,7 @@ fn a_halfword_table_branch_prints_as_a_switch() {
 /// dynamic loader relocates. Skipped without the compiler or the linker.
 #[test]
 fn constants_in_the_code_of_a_shared_object_are_read() {
-    let scratch = common::root().join("target/arm32-shared-constants");
-    std::fs::create_dir_all(&scratch).unwrap();
+    let scratch = common::scratch("arm32-shared-constants");
     let source = scratch.join("constants.s");
     std::fs::write(
         &source,
@@ -556,7 +556,7 @@ fn constants_in_the_code_of_a_shared_object_are_read() {
     let mut binary = Binary::open(&object).unwrap();
     for (name, read) in [("fixed", false), ("moved", true)] {
         let address = binary.find(name).unwrap().addr;
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         assert_eq!(code.contains("*("), read, "{code}");
         assert_eq!(code.contains("0x12345678"), !read, "{code}");
     }

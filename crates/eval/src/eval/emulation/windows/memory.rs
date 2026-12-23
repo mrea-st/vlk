@@ -93,7 +93,7 @@ impl Runner<'_> {
                         args[2]
                     )));
                 }
-                self.allocations.remove(&args[2]);
+                self.heap.allocations.remove(&args[2]);
             }
             return Ok(1);
         }
@@ -118,12 +118,12 @@ impl Runner<'_> {
         let pointer = if old != 0 && capacity <= old_capacity {
             old
         } else if old != 0
-            && old.checked_add(old_capacity) == Some(self.heap_next)
+            && old.checked_add(old_capacity) == Some(self.heap.next)
             && old
                 .checked_add(capacity)
-                .is_some_and(|end| end <= self.heap_base + HEAP_SIZE)
+                .is_some_and(|end| end <= self.heap.base + HEAP_SIZE)
         {
-            self.heap_next = old + capacity;
+            self.heap.next = old + capacity;
             old
         } else if flags & 0x10 != 0 {
             return Ok(0);
@@ -142,7 +142,7 @@ impl Runner<'_> {
         }
         if pointer != old {
             self.windows_state_mut().heap_blocks.remove(&old);
-            self.allocations.remove(&old);
+            self.heap.allocations.remove(&old);
         }
         let capacity = if pointer == old {
             capacity.max(old_capacity)
@@ -220,7 +220,7 @@ impl Runner<'_> {
         let address = args[0];
         if name == "VirtualProtect"
             && (self.program.image().section_at(address).is_some()
-                || (self.heap_base..self.heap_base + HEAP_SIZE).contains(&address))
+                || (self.heap.base..self.heap.base + HEAP_SIZE).contains(&address))
         {
             return self.protect_image_or_heap(args);
         }

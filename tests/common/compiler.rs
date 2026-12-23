@@ -223,7 +223,8 @@ pub fn run_c_with(name: &str, flags: &[&str], program: &str) -> String {
 
 /// Fails when printed C does not compile for this host.
 pub fn compiles(name: &str, code: &str) {
-    let source = super::scratch(name).join("program.c");
+    let directory = super::scratch(name);
+    let source = directory.join("program.c");
     compile_file(
         native().args(FLAGS).arg("-fsyntax-only").arg(&source),
         &source,

@@ -158,6 +158,23 @@ pub(super) fn rebuild<'data, R: ReadRef<'data>>(
     })
 }
 
+/// The address of the cache's first mapping, which its offsets count from.
+fn base_address<'data, R: ReadRef<'data>>(
+    header: &macho::DyldCacheHeader<Endianness>,
+    main: R,
+    endian: Endianness,
+) -> Result<Option<u64>> {
+    Ok(match header.mappings(endian, main).map_err(invalid)? {
+        object::read::macho::DyldCacheMappingSlice::V1(list) => {
+            list.first().map(|mapping| mapping.address.get(endian))
+        }
+        object::read::macho::DyldCacheMappingSlice::V2(list) => {
+            list.first().map(|mapping| mapping.address.get(endian))
+        }
+        _ => None,
+    })
+}
+
 /// The address Objective-C method lists of the cache give their selectors
 /// as offsets from, when their flags say so.
 fn selector_base<'data, R: ReadRef<'data>>(
@@ -174,20 +191,12 @@ fn selector_base<'data, R: ReadRef<'data>>(
     {
         return Ok(None);
     }
-    let base = match header.mappings(endian, main).map_err(invalid)? {
-        object::read::macho::DyldCacheMappingSlice::V2(list) => {
-            list.first().map(|mapping| mapping.address.get(endian))
-        }
-        object::read::macho::DyldCacheMappingSlice::V1(list) => {
-            list.first().map(|mapping| mapping.address.get(endian))
-        }
-        _ => None,
-    };
-    let Some(base) = base else {
+    let Some(base) = base_address(header, main, endian)? else {
         return Ok(None);
     };
     let field = space.read(
-        base + header.objc_opts_offset.get(endian) + SELECTOR_BASE,
+        base.wrapping_add(header.objc_opts_offset.get(endian))
+            .wrapping_add(SELECTOR_BASE),
         8,
     )?;
     let offset = endian.read_u64(field.try_into().expect("8"));
@@ -233,15 +242,17 @@ impl<'data> Bitmaps<'data> {
         if bitmap_size == 0 {
             return Err(malformed("slide information with empty bitmaps"));
         }
-        let pages = data
-            .read_slice_at(offset + u64::from(pages_offset), pages_count as usize)
-            .map_err(|()| malformed("slide information pages"))?;
-        let bitmaps = data
-            .read_bytes_at(
-                offset + u64::from(bitmaps_offset),
-                u64::from(bitmaps_count) * u64::from(bitmap_size),
-            )
-            .map_err(|()| malformed("slide information bitmaps"))?;
+        let pages = offset
+            .checked_add(u64::from(pages_offset))
+            .and_then(|at| data.read_slice_at(at, pages_count as usize).ok())
+            .ok_or_else(|| malformed("slide information pages"))?;
+        let bitmaps = offset
+            .checked_add(u64::from(bitmaps_offset))
+            .and_then(|at| {
+                let size = u64::from(bitmaps_count) * u64::from(bitmap_size);
+                data.read_bytes_at(at, size).ok()
+            })
+            .ok_or_else(|| malformed("slide information bitmaps"))?;
         Ok(Some(Self {
             pages,
             bitmaps,
@@ -348,6 +359,12 @@ impl<'data, R: ReadRef<'data>> Space<'data, R> {
                 _ => return Err(malformed("unknown mapping table")),
             }
         }
+        if mappings.iter().any(|mapping: &Mapping<'_, R>| {
+            mapping.address.checked_add(mapping.size).is_none()
+                || mapping.file_offset.checked_add(mapping.size).is_none()
+        }) {
+            return Err(malformed("a mapping passes the end of the address space"));
+        }
         Ok(Self { endian, mappings })
     }
 
@@ -409,16 +426,7 @@ impl<'data> LocalSymbols<'data> {
         subcaches: &[R],
         endian: Endianness,
     ) -> Result<Option<Self>> {
-        let base = match header.mappings(endian, main).map_err(invalid)? {
-            object::read::macho::DyldCacheMappingSlice::V1(list) => {
-                list.first().map(|mapping| mapping.address.get(endian))
-            }
-            object::read::macho::DyldCacheMappingSlice::V2(list) => {
-                list.first().map(|mapping| mapping.address.get(endian))
-            }
-            _ => None,
-        };
-        let Some(base) = base else {
+        let Some(base) = base_address(header, main, endian)? else {
             return Ok(None);
         };
         // `DyldCache::subcache_suffixes` puts the `.symbols` file last.
@@ -445,8 +453,10 @@ impl<'data> LocalSymbols<'data> {
             entries_count,
         ] = [0, 1, 2, 3, 4, 5].map(field);
         let read = |start: u64, size: u64| {
-            file.read_bytes_at(offset + start, size)
-                .map_err(|()| truncated())
+            offset
+                .checked_add(start)
+                .and_then(|at| file.read_bytes_at(at, size).ok())
+                .ok_or_else(truncated)
         };
         let nlists = read(nlist_offset, nlist_count * 16)?;
         let strings = read(strings_offset, strings_size)?;
@@ -532,10 +542,8 @@ impl Parsed<'_> {
                     .checked_add(size)
                     .is_some_and(|end| end <= segment.filesize.get(endian))
             })
-            .ok_or_else(|| {
-                malformed(format!("table at offset {offset:#x} is outside __LINKEDIT"))
-            })?;
-        Ok(segment.vmaddr.get(endian) + start)
+            .and_then(|start| segment.vmaddr.get(endian).checked_add(start));
+        start.ok_or_else(|| malformed(format!("table at offset {offset:#x} is outside __LINKEDIT")))
     }
 
     fn exports(&self) -> Option<(u64, u64)> {
@@ -663,6 +671,7 @@ fn rebuild_image<'data, R: ReadRef<'data>>(
             && segment.command.filesize.get(endian) != 0
     };
 
+    let commands_end = 32 + u64::from(parsed.header.sizeofcmds(endian));
     // The segments, at their new offsets: `__TEXT` first, with the header.
     let mut bytes = Vec::new();
     let mut ranges = Vec::new();
@@ -681,17 +690,22 @@ fn rebuild_image<'data, R: ReadRef<'data>>(
             ));
         }
         let size = command.filesize.get(endian).min(command.vmsize.get(endian));
+        if bytes.is_empty() && size < commands_end {
+            return Err(malformed(
+                "the image's first segment does not hold its load commands",
+            ));
+        }
         bytes.resize((bytes.len() as u64).next_multiple_of(PAGE) as usize, 0);
         segment.file_offset = bytes.len() as u64;
         bytes.extend_from_slice(space.read(vmaddr, size)?);
         for section in segment.sections {
             let flags = section.flags.get(endian);
             let start = section.addr.get(endian);
-            let place = start
-                .checked_sub(vmaddr)
-                .map(|offset| segment.file_offset + offset)
-                .map(|place| place as usize..(place + section.size.get(endian)) as usize)
-                .filter(|place| place.end <= bytes.len());
+            let place = start.checked_sub(vmaddr).and_then(|offset| {
+                let place = segment.file_offset.checked_add(offset)?;
+                let end = place.checked_add(section.size.get(endian))?;
+                (end <= bytes.len() as u64).then_some(place as usize..end as usize)
+            });
             let Some(place) = place else {
                 continue;
             };
@@ -721,6 +735,9 @@ fn rebuild_image<'data, R: ReadRef<'data>>(
     bytes.resize((bytes.len() as u64).next_multiple_of(PAGE) as usize, 0);
     let linkedit_offset = bytes.len() as u64;
     bytes.extend_from_slice(&linkedit.bytes);
+    if u32::try_from(bytes.len()).is_err() {
+        return Err(malformed("the image is larger than 4 GiB"));
+    }
 
     let header = parsed.header;
     let (commands, count) = rewrite_commands(endian, &parsed, linkedit_offset, &linkedit)?;
@@ -731,10 +748,9 @@ fn rebuild_image<'data, R: ReadRef<'data>>(
         endian,
         macho::FileFlags(header.flags(endian).0 & !MH_DYLIB_IN_CACHE),
     );
-    let commands_end = 32 + header.sizeofcmds(endian) as usize;
     bytes[..32].copy_from_slice(object::pod::bytes_of(&new_header));
     bytes[32..32 + commands.len()].copy_from_slice(&commands);
-    bytes[32 + commands.len()..commands_end].fill(0);
+    bytes[32 + commands.len()..commands_end as usize].fill(0);
     Ok(Image {
         bytes,
         authenticated,
@@ -765,8 +781,8 @@ fn slide_pointers<'data, R: ReadRef<'data>>(
         }
         if let Some(bitmaps) = &mapping.bitmaps {
             for offset in bitmaps.pointers(endian, start - mapping.address..end - mapping.address) {
-                let address = mapping.address + offset;
-                if address < start || address + 8 > end {
+                let address = mapping.address.wrapping_add(offset);
+                if address < start || end.saturating_sub(address) < 8 {
                     continue;
                 }
                 let place = (address - range.start) as usize;
@@ -797,7 +813,7 @@ fn slide_pointers<'data, R: ReadRef<'data>>(
             )?;
             let mut write = |offset: u64, decoded: Decoded| {
                 let address = page_address + offset;
-                if address < range.start || address + 8 > range.end {
+                if address < range.start || range.end.saturating_sub(address) < 8 {
                     return;
                 }
                 let place = (address - range.start) as usize;
@@ -840,7 +856,10 @@ fn decode(
                     value.wrapping_add(slide.value_add.get(endian))
                 },
                 auth: None,
-                next: ((raw & delta_mask) >> delta_mask.trailing_zeros()) * 4,
+                next: (raw & delta_mask)
+                    .checked_shr(delta_mask.trailing_zeros())
+                    .unwrap_or(0)
+                    .saturating_mul(4),
             }
         }
         DyldCacheSlideInfo::V3 { slide, .. } => {
@@ -907,8 +926,13 @@ fn page_pointers(
     write: &mut dyn FnMut(u64, Decoded),
 ) -> Result<()> {
     let page = usize::try_from(page).map_err(|_| malformed("page index"))?;
+    // Chains that share pointers must not repeat the page's work.
+    let mut left = bytes.len() / 4;
     let mut chain = |mut offset: u64| -> Result<()> {
         loop {
+            left = left
+                .checked_sub(1)
+                .ok_or_else(|| malformed("slide chains overlap"))?;
             let raw = usize::try_from(offset)
                 .ok()
                 .and_then(|offset| bytes.get(offset..offset.checked_add(8)?))
@@ -921,7 +945,7 @@ fn page_pointers(
             if next == 0 {
                 return Ok(());
             }
-            offset += next;
+            offset = offset.saturating_add(next);
         }
     };
     match *slide {
@@ -1012,7 +1036,10 @@ fn linkedit<'data, R: ReadRef<'data>>(
     let (locals, replaced) = match locals {
         Some((nlists, names)) => (
             Some((nlists, names)),
-            own_locals..own_locals + own_local_count,
+            own_locals
+                ..own_locals
+                    .checked_add(own_local_count)
+                    .ok_or_else(|| malformed("local symbol range"))?,
         ),
         None => (None, 0..0),
     };
@@ -1133,8 +1160,15 @@ fn rewrite_commands(
                 for (index, section) in segment.sections.iter().enumerate() {
                     let mut section = *section;
                     if section.offset.get(endian) != 0 {
-                        let offset = segment.file_offset + (section.addr.get(endian) - vmaddr);
-                        section.offset.set(endian, offset as u32);
+                        // Checked reads find nothing at an offset past the file.
+                        let offset = section
+                            .addr
+                            .get(endian)
+                            .checked_sub(vmaddr)
+                            .and_then(|offset| segment.file_offset.checked_add(offset))
+                            .and_then(|offset| u32::try_from(offset).ok())
+                            .unwrap_or(u32::MAX);
+                        section.offset.set(endian, offset);
                     }
                     section.reloff.set(endian, 0);
                     section.nreloc.set(endian, 0);
@@ -1159,7 +1193,11 @@ fn rewrite_commands(
                     .map_err(invalid)?;
                 let own_locals = new.nlocalsym.get(endian);
                 if linkedit.locals != 0 {
-                    let shift = |value: u32| value - own_locals + linkedit.locals;
+                    let shift = |value: u32| {
+                        value
+                            .saturating_sub(own_locals)
+                            .saturating_add(linkedit.locals)
+                    };
                     new.iextdefsym
                         .set(endian, shift(new.iextdefsym.get(endian)));
                     new.iundefsym.set(endian, shift(new.iundefsym.get(endian)));

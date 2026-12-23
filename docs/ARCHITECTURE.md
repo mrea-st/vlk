@@ -38,6 +38,7 @@ The repository is a Cargo workspace. Each crate depends only on the crates liste
 | `vlk-analysis` | `lift`, `analysis`, `passes`, `ssa` | lifting, analyses and optimization passes |
 | `vlk-render` | `render` | structuring and C output |
 | `vlk-smt` | `smt` | translation of the IR to bit-vector formulas |
+| `vlk-validate` | `validate` | equivalence checks of the rewrites, built only with the feature `validate` |
 | `vlk-eval` | `eval`, `emulation`, `symbolic`, `unpack` | interpretation, emulation and symbolic evaluation |
 | `vlk-sigs` | `sigs` | signatures of library functions |
 | `vlk` | `service`, `xrefs`, `script`, `mcp`, `serve`, the command line, … | the public library and the `vlk` binary; re-exports the modules above |
@@ -154,7 +155,7 @@ instruction set, such as where functions start in code without symbols, is in
   entries name; for an object file, the loader builds that table from the relocations and lays the
   object out from 0x10000. The float control register is taken to hold its default, rounding to
   nearest, and reads or writes of it are printed as inline assembly. Other coprocessors'
-  instructions are printed as `unsupported`, conditional traps are left out, and additions that trap
+  instructions are printed as `unsupported`, a trap on a zero divisor beside its division is left out, and additions that trap
   on overflow are treated as wrapping. The solver's memory model is little-endian only. MIPS64
   shares the decoder and lifter. Word operations sign-extend their results to 64 bits, and the float
   registers are 64 bits wide. Calls follow n64: eight arguments in `a0` to `a7` or, for a float, in

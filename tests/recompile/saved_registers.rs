@@ -7,7 +7,7 @@ use super::*;
 fn a_frame_survives_a_call_to_a_callee_with_escaping_locals_and_atomics() {
     let mut binary = Binary::open(&common::fixtures_dir().join("rust_probe")).unwrap();
     // rustc_demangle::try_demangle, whose callee keeps rbp only through its save.
-    let code = binary.decompile(0x45fcf, None, None).unwrap();
+    let code = binary.decompile(0x45fcf, None).unwrap();
     assert!(!code.contains("undefined"), "{code}");
     assert!(!code.contains("(-0x"), "{code}");
     assert!(!code.contains("(uintptr_t)&local"), "{code}");
@@ -19,7 +19,7 @@ fn a_frame_survives_a_call_to_a_callee_with_escaping_locals_and_atomics() {
 fn spilled_arguments_written_through_their_address_are_results() {
     let mut binary = Binary::open(&common::fixtures_dir().join("go_probe")).unwrap();
     // runtime.traceWriter.ensure returns what runtime.traceWriter.refill returns.
-    let code = binary.decompile(0x452100, None, None).unwrap();
+    let code = binary.decompile(0x452100, None).unwrap();
     assert!(code.contains("= runtime_traceWriter_refill("), "{code}");
 }
 
@@ -91,7 +91,7 @@ ret
     ] {
         let mut binary = common::compiler::assembled(name, target, source);
         let address = binary.find(name).unwrap().addr;
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         assert!(code.contains("a0"), "{code}");
         assert!(!code.contains("undefined"), "{code}");
         let driver = if name == "mask_caller" {
@@ -158,8 +158,8 @@ ret
     );
     let callee = binary.find("loop_callee").unwrap().addr;
     let caller = binary.find("frame_caller").unwrap().addr;
-    let callee_code = binary.decompile(callee, None, None).unwrap();
-    let caller_code = binary.decompile(caller, None, None).unwrap();
+    let callee_code = binary.decompile(callee, None).unwrap();
+    let caller_code = binary.decompile(caller, None).unwrap();
     assert!(!caller_code.contains("undefined"), "{caller_code}");
     syntax::run_printed(
         &vlk::render::combine(&format!("{callee_code}\n{caller_code}")),

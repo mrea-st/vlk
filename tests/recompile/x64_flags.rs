@@ -47,7 +47,7 @@ fn printed_stored_comparisons_and_carry_flags_keep_the_instruction_width() {
     let mut text = String::from(HEADER);
     for name in &names {
         let addr = binary.find(name).unwrap().addr;
-        let code = binary.decompile(addr, None, None).unwrap();
+        let code = binary.decompile(addr, None).unwrap();
         assert!(!code.contains("unsupported"), "{code}");
         text.push_str(&code);
     }

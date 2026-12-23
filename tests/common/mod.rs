@@ -22,6 +22,21 @@ pub fn root() -> PathBuf {
         .to_path_buf()
 }
 
+/// The instructions of the binary's functions that use `value`.
+pub fn uses_of_constant(binary: &mut vlk::service::Binary, value: u64) -> Vec<u64> {
+    let index = binary.navigation(None).expect("the navigation index");
+    let constants = index.constants.iter();
+    constants
+        .filter(|constant| constant.value == value)
+        .map(|constant| constant.instruction)
+        .collect()
+}
+
+/// What `value` gives as JSON.
+pub fn json(value: &impl serde::Serialize) -> Value {
+    serde_json::to_value(value).expect("the value serializes")
+}
+
 pub fn fixtures_dir() -> PathBuf {
     root().join("tests/fixtures")
 }
@@ -314,7 +329,7 @@ pub fn printed(binary: &mut Binary, name: &str) -> String {
         .unwrap_or_else(|error| panic!("{name}: {error}"))
         .addr;
     binary
-        .decompile(address, None, None)
+        .decompile(address, None)
         .unwrap_or_else(|error| panic!("{name}: {error}"))
 }
 
@@ -477,4 +492,37 @@ pub fn solver_available(what: &str) -> bool {
         vlk_base::skip_test(format!("{what}: no SMT solver on PATH"));
     }
     available
+}
+
+fn is_temporary(word: &str) -> bool {
+    word.strip_prefix('v').is_some_and(|number| {
+        !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+    })
+}
+
+fn words(code: &str) -> impl Iterator<Item = &str> {
+    code.split_inclusive(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .flat_map(|piece| {
+            let word = piece.trim_end_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+            [word, &piece[word.len()..]]
+        })
+}
+
+/// How many variables of printed C have only a number for a name.
+pub fn temporaries(code: &str) -> usize {
+    words(code)
+        .filter(|word| is_temporary(word))
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+}
+
+/// Printed C with every numbered variable named `v`, for what holds whichever number it has.
+pub fn unnumbered(code: &str) -> String {
+    words(code)
+        .map(|word| if is_temporary(word) { "v" } else { word })
+        .collect()
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }

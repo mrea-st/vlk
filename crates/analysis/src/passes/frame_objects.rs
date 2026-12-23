@@ -1,7 +1,7 @@
 //! The objects a function's frame holds, as its accesses bound them: where
 //! each starts and how many bytes it spans, and which accessed slots lie
 //! inside a wider one. The printer names and types them; the checker holds
-//! the accesses to them as [`place`] records them.
+//! the accesses to them as [`place`] gives them.
 
 mod accesses;
 mod buffers;
@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::stack_pointer;
-use vlk_ir::ir::{ArgumentReach, Expr, FrameObjects, FunctionIr, Stmt};
+use vlk_ir::ir::{Expr, FunctionIr, Stmt};
 use vlk_types::types::CType;
 
 /// A frame object: its first slot, the widest access there, the bytes it
@@ -32,6 +32,26 @@ pub struct Object {
     pub width: u8,
     pub size: i64,
     pub signed: bool,
+}
+
+/// The objects a frame holds as C declares them: an access that reaches an
+/// object's bytes may reach no others, nor may a callee through its address.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FrameObjects {
+    /// Each object's offset past the stack pointer's entry value and its
+    /// size, in order of offset.
+    pub objects: Vec<(i64, u64)>,
+    /// The bytes calls reach through an argument, as their callees'
+    /// declarations say.
+    pub reaches: Vec<ArgumentReach>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArgumentReach {
+    /// The call's instruction.
+    pub at: u64,
+    pub argument: usize,
+    pub bytes: u64,
 }
 
 pub struct Layout {
@@ -82,11 +102,10 @@ impl Layout {
     }
 }
 
-/// Records the objects `layout` places in the frame of `ir`, the function
-/// it was found from.
-pub fn place(ir: &mut FunctionIr, layout: &Layout) {
-    ir.frame_objects = layout.placement();
-    super::recorded("passes::frame_objects::place", ir);
+/// Gives the checker the objects `layout` places in the frame of `ir`, the
+/// function it was found from.
+pub fn place(ir: &FunctionIr, layout: &Layout) {
+    super::placed("passes::frame_objects::place", ir, layout);
 }
 
 /// The frame objects of a function, with `objects` the ranges known to be

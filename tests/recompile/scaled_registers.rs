@@ -5,7 +5,7 @@ fn scaled_stack_values_do_not_leave_unused_frame_stores() {
     let path = common::fixtures_dir().join("metrics/l6_abi.win64.O0.debug.dll");
     let mut binary = Binary::open(&path).unwrap();
     let address = binary.find("tail_target").unwrap().addr;
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     assert!(code.contains("return (uint32_t)x * 3 + 1;"), "{code}");
     assert!(!code.contains("local_"), "{code}");
     syntax::run_printed(
@@ -25,7 +25,7 @@ fn scaled_quotients_still_render_as_remainders() {
     ] {
         let mut binary = Binary::open(&common::fixtures_dir().join(fixture)).unwrap();
         let address = binary.find(function).unwrap().addr;
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         assert!(code.contains(&format!("return a0 % {divisor};")), "{code}");
         let assertions = [i64::MIN, -100, -3, -1, 0, 1, 3, 100, i64::MAX]
             .into_iter()

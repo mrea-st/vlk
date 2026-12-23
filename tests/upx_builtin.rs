@@ -24,8 +24,8 @@ fn elf_matches_the_reference_file() {
                     .starts_with("built-in"),
                 "{arch} {method}"
             );
-            let saved = common::root().join(format!("target/upx-saved-{arch}-{method}.elf"));
-            let _ = fs::remove_file(&saved);
+            let scratch = common::scratch("upx-saved");
+            let saved = scratch.join("saved.elf");
             recovered.image().save_unpacked(&saved).unwrap();
             assert_eq!(
                 fs::read(&saved).unwrap(),
@@ -54,9 +54,8 @@ fn pe_imports_and_relocations_match_the_reference_file() {
                         .method
                         .starts_with("built-in")
                 );
-                let saved =
-                    common::root().join(format!("target/upx-saved-{arch}-{method}-{filter}.exe"));
-                let _ = fs::remove_file(&saved);
+                let scratch = common::scratch("upx-saved");
+                let saved = scratch.join("saved.exe");
                 recovered.image().save_unpacked(&saved).unwrap();
                 let expected = fs::read(directory.join(format!("{arch}.reference.exe"))).unwrap();
                 let actual = fs::read(&saved).unwrap();
@@ -110,7 +109,7 @@ fn interfaces_recover_without_the_packer_on_the_path() {
 fn unsupported_variants_name_the_reason_when_upx_is_unavailable() {
     use std::process::Command;
 
-    let directory = common::root().join(format!("target/upx-unsupported-{}", std::process::id()));
+    let directory = common::scratch("upx-unsupported");
     let no_tools = directory.join("no-tools");
     fs::create_dir_all(&no_tools).unwrap();
     let input = directory.join("overlay.exe");
@@ -120,7 +119,7 @@ fn unsupported_variants_name_the_reason_when_upx_is_unavailable() {
     fs::write(&input, bytes).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
         .env("PATH", no_tools)
-        .env("TMPDIR", &directory)
+        .env("TMPDIR", &*directory)
         .args(["-D", "--cache", "off"])
         .arg(input)
         .arg("add3")

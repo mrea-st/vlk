@@ -70,7 +70,6 @@ fn asking_about_one_register_agrees_with_the_set_of_writes() {
         Stmt {
             at: None,
             kind: StmtKind::Unsupported {
-                wants_flags: false,
                 text: String::new(),
                 writes: None,
             },
@@ -78,7 +77,6 @@ fn asking_about_one_register_agrees_with_the_set_of_writes() {
         Stmt {
             at: None,
             kind: StmtKind::Unsupported {
-                wants_flags: false,
                 text: String::new(),
                 writes: Some(vec![5, 200]),
             },

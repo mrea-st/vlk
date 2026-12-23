@@ -1,4 +1,5 @@
 use super::*;
+use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
 use vlk_base::target::Isa;
 use vlk_eval::eval::{self, Outcome, Setup};
@@ -754,6 +755,33 @@ fn a_guard_that_bounds_the_count_leaves_the_bound_unmasked() {
             width: 4,
         }
     );
+}
+
+#[test]
+fn a_count_the_abi_extends_needs_no_mask_past_a_guard_on_its_register() {
+    let mut before = guarded();
+    before.blocks[0].stmts[1] = brif(Cond::Le, reg(COUNT, 64), constant(0), 3);
+    before.blocks[1].stmts[1] = assign(
+        END,
+        64,
+        add(
+            reg(POINTER, 64),
+            Expr::bin(BinOp::Mul, reg(COUNT, 64), constant(0x18)),
+        ),
+    );
+    let (_, bound, _, _) = loop_test(&rewritten(&before));
+    assert_ne!(bound, reg(COUNT, 64));
+    before.entry_extensions = [(
+        COUNT,
+        vlk_types::types::Extension {
+            bits: 32,
+            width: 64,
+            signed: true,
+        },
+    )]
+    .into();
+    let (_, bound, _, _) = loop_test(&rewritten(&before));
+    assert_eq!(bound, reg(COUNT, 64));
 }
 
 /// `first` with its returning last block dropped, so that it goes on into `second`, whose

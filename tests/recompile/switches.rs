@@ -721,7 +721,7 @@ fn printed_inline_jump_table_bytes_do_not_become_stack_operations() {
         ".text\n.globl inline_switch\n.type inline_switch,@function\ninline_switch:\ncmpq $1,%rdi\nja .Ldefault\nleaq .Ltable(%rip),%rdx\nmovslq (%rdx,%rdi,4),%rax\naddq %rdx,%rax\njmpq *%rax\n.Ldefault:\nmovl $44,%eax\nret\n.Ltable:\n.long .Lzero-.Ltable\n.long .Lone-.Ltable\n.fill 0x52-(.-.Ltable),1,0x90\n.Lzero:\nmovl $11,%eax\nret\n.Lone:\nmovl $22,%eax\nret\n.size inline_switch,.-inline_switch\n",
     );
     let address = binary.find("inline_switch").unwrap().addr;
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     assert!(!code.contains("unsupported"), "{code}");
     assert!(!code.contains("vlk_entry_stack_pointer"), "{code}");
     syntax::run_printed(
@@ -928,7 +928,7 @@ fn callers_pass_arguments_only_a_jump_table_case_reads() {
         .expect("the compiled fixture must contain the caller")
         .addr;
     let code = binary
-        .decompile(caller, None, None)
+        .decompile(caller, None)
         .expect("the caller decompiles");
     assert!(code.contains("pick(a0, 1, 2, 3, 4)"), "{code}");
 }

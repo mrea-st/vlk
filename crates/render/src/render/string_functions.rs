@@ -1,15 +1,18 @@
-use std::collections::BTreeMap;
+//! Loops that search or compare strings, replaced by the library call that does the same.
 
-use crate::render::{Ctx, InlineFunction, Node, render_expr};
-use vlk_ir::ir::{BinOp, Cond, Expr, Stmt, StmtKind};
-use vlk_types::types::CType;
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
-mod bounded;
-mod loops;
-#[cfg(test)]
-mod tests;
+use crate::render::structure::node;
+use crate::render::{Ctx, InlineFunction, Node};
+use vlk_ir::ir::{
+    BinOp, Cond, Expr, FunctionIr, Operation, RegRef, Stmt, StmtKind, StringFunction,
+};
 
-type Values = BTreeMap<u16, Expr>;
+/// How many statements a loop and the code it leaves to may take, on all paths together.
+const STATEMENTS: usize = 256;
+/// The longest chain of byte comparisons read as one.
+const CHAIN: usize = 32;
 
 pub(super) fn is_current_function(function: &str, ctx: &Ctx<'_>) -> bool {
     let name = ctx
@@ -21,79 +24,6 @@ pub(super) fn is_current_function(function: &str, ctx: &Ctx<'_>) -> bool {
         Some(name) => vlk_types::types::sanitize(name) == function,
         None => false,
     }
-}
-
-fn constant(value: &Expr, predicate: &impl Fn(Cond, &Expr, &Expr) -> Option<bool>) -> Option<u64> {
-    match value {
-        Expr::Const(value) => Some(*value),
-        Expr::Select {
-            cond,
-            lhs,
-            rhs,
-            then,
-            els,
-        } => {
-            let Some(yes) = predicate(*cond, lhs, rhs) else {
-                return None;
-            };
-            constant(if yes { then } else { els }, predicate)
-        }
-        Expr::Bin { op, lhs, rhs } => {
-            let Some(a) = constant(lhs, predicate) else {
-                return None;
-            };
-            let Some(b) = constant(rhs, predicate) else {
-                return None;
-            };
-            let Expr::Const(value) = Expr::bin(*op, Expr::Const(a), Expr::Const(b)) else {
-                return None;
-            };
-            Some(value)
-        }
-        Expr::SignExtend { value, width } => {
-            let Some(value) = constant(value, predicate) else {
-                return None;
-            };
-            Some(vlk_ir::ir::semantics::sign_extend(value, u32::from(*width)) as u64)
-        }
-        _ => None,
-    }
-}
-
-fn argument(value: &Expr, function: &str, ctx: &Ctx<'_>) -> String {
-    let printed = crate::render::expr::print(value, ctx, 64);
-    if let Expr::Reg { index, width: 64 } = value
-        && let Some(CType::Pointer(target)) = ctx.pointer_types.get(index)
-        && target.points_as(&if function == "memcmp" {
-            CType::Named("const void".to_owned())
-        } else {
-            CType::Named("const char".to_owned())
-        })
-        && printed.is_pointer()
-    {
-        return printed.text;
-    }
-    format!("(const char *)(uint64_t)({})", render_expr(value, ctx))
-}
-
-fn comparison(call: &str, function: &str, bytes: Option<u64>, ctx: &Ctx<'_>) -> String {
-    let mut reserved: rustc_hash::FxHashSet<String> =
-        ctx.names.values().map(|name| (*name).to_owned()).collect();
-    reserved.extend(ctx.places.values().filter_map(|place| place.name.clone()));
-    for block in &ctx.ir.blocks {
-        for stmt in &block.stmts {
-            let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
-            for index in writes.into_iter().chain(reads) {
-                reserved.insert(ctx.register(index, 64));
-            }
-        }
-    }
-    let name = crate::render::function::vacant_name("comparison", &mut reserved);
-    ctx.inline_functions.borrow_mut().push(InlineFunction {
-        function: function.to_owned(),
-        bytes,
-    });
-    format!("    int {name} = {call};\n    return ({name} > 0) - ({name} < 0);\n")
 }
 
 // Addition is modulo 2^64, including pointer values in the machine IR.
@@ -173,12 +103,13 @@ fn byte(value: &Expr) -> bool {
         || matches!(value, Expr::Bin { op: BinOp::And, rhs, .. } if matches!(rhs.as_ref(), Expr::Const(mask) if *mask <= 255))
 }
 
+/// The low `bits` bits of `value`.
 fn narrow(value: Expr, bits: u8) -> Expr {
     if let Expr::SignExtend {
         value: inner,
         width,
     } = &value
-        && bits <= *width
+        && bits <= *width * 8
     {
         return narrow(*inner.clone(), bits);
     }
@@ -199,51 +130,54 @@ fn narrow(value: Expr, bits: u8) -> Expr {
     }
 }
 
+/// Registers with the value and the width last written to each. One without an entry holds
+/// what it did at the start.
+type Values = BTreeMap<u16, (Expr, u8)>;
+
+/// The value of a register read at `width`; `None` where that is wider than a write that
+/// leaves the bits above it alone.
+fn read(values: &Values, index: u16, width: u8) -> Option<Expr> {
+    let Some((value, written)) = values.get(&index) else {
+        return Some(narrow(Expr::reg(index, 64), width));
+    };
+    (width <= *written || *written >= 32).then(|| narrow(value.clone(), width))
+}
+
 fn evaluate(value: &Expr, values: &Values, reads: &mut Vec<Expr>) -> Option<Expr> {
     let result = match value {
-        Expr::Const(_) => Some(value.clone()),
-        Expr::Reg { index, width } => {
-            let Some(value) = values.get(index) else {
-                return None;
-            };
-            Some(narrow(value.clone(), *width))
+        Expr::Const(_) => value.clone(),
+        Expr::Reg { index, width } => read(values, *index, *width)?,
+        Expr::Bin {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } if let (
+            Expr::Reg { index, width },
+            Expr::Const(mask @ (0xff | 0xffff | 0xffff_ffff)),
+        ) = (lhs.as_ref(), rhs.as_ref()) =>
+        {
+            read(values, *index, (*width).min(mask.count_ones() as u8))?
         }
         Expr::Bin { op, lhs, rhs } => {
-            if !matches!(
-                op,
-                BinOp::Add | BinOp::Sub | BinOp::And | BinOp::Or | BinOp::Xor
-            ) {
-                return None;
+            let lhs = evaluate(lhs, values, reads)?;
+            let rhs = evaluate(rhs, values, reads)?;
+            match (op, &rhs) {
+                (BinOp::Add | BinOp::Sub, _) => sum(Expr::bin(*op, lhs, rhs)),
+                (BinOp::And, Expr::Const(mask @ (0xff | 0xffff | 0xffff_ffff))) => {
+                    narrow(lhs, mask.count_ones() as u8)
+                }
+                (BinOp::And | BinOp::Or | BinOp::Xor, _) => Expr::bin(*op, lhs, rhs),
+                _ => return None,
             }
-            let Some(lhs) = evaluate(lhs, values, reads) else {
-                return None;
-            };
-            let Some(rhs) = evaluate(rhs, values, reads) else {
-                return None;
-            };
-            Some(match op {
-                BinOp::Add => add(lhs, rhs),
-                BinOp::Sub => subtract(lhs, rhs),
-                BinOp::And if matches!(rhs, Expr::Const(0xff)) => narrow(lhs, 8),
-                BinOp::And if matches!(rhs, Expr::Const(0xffff)) => narrow(lhs, 16),
-                BinOp::And if matches!(rhs, Expr::Const(0xffff_ffff)) => narrow(lhs, 32),
-                _ => Expr::bin(*op, lhs, rhs),
-            })
         }
         Expr::Load {
             addr,
             width: 1,
             signed: false,
         } => {
-            let Some(addr) = evaluate(addr, values, reads) else {
-                return None;
-            };
+            let addr = evaluate(addr, values, reads)?;
             reads.push(addr.clone());
-            Some(Expr::Load {
-                addr: Box::new(addr),
-                width: 1,
-                signed: false,
-            })
+            load(addr)
         }
         Expr::Select {
             cond,
@@ -252,407 +186,1426 @@ fn evaluate(value: &Expr, values: &Values, reads: &mut Vec<Expr>) -> Option<Expr
             then,
             els,
         } => {
-            let bits = vlk_ir::ir::semantics::operand_width(lhs, rhs);
-            let Some(lhs) = evaluate(lhs, values, reads) else {
-                return None;
-            };
-            let Some(rhs) = evaluate(rhs, values, reads) else {
-                return None;
-            };
-            let Some(then) = evaluate(then, values, reads) else {
-                return None;
-            };
-            let Some(els) = evaluate(els, values, reads) else {
-                return None;
-            };
-            if matches!(cond, Cond::Lt | Cond::Le | Cond::Gt | Cond::Ge)
-                && (bits < 32 || !byte(&lhs) || !byte(&rhs))
-            {
-                return None;
-            }
-            Some(Expr::Select {
+            let test = Test::of(*cond, lhs, rhs, values, reads)?;
+            Expr::Select {
                 cond: *cond,
-                lhs: Box::new(lhs),
-                rhs: Box::new(rhs),
-                then: Box::new(then),
-                els: Box::new(els),
-            })
+                lhs: Box::new(test.lhs),
+                rhs: Box::new(test.rhs),
+                then: Box::new(evaluate(then, values, reads)?),
+                els: Box::new(evaluate(els, values, reads)?),
+            }
         }
-        Expr::SignExtend { value, width } => {
-            let Some(value) = evaluate(value, values, reads) else {
-                return None;
-            };
-            if byte(&value) && *width >= 16 {
-                return Some(value);
+        Expr::SignExtend { value, width } => match evaluate(value, values, reads)? {
+            value if byte(&value) && *width >= 2 => value,
+            Expr::Const(value) => {
+                Expr::Const(vlk_ir::ir::semantics::sign_extend(value, u32::from(*width) * 8) as u64)
             }
-            if let Expr::Const(value) = value {
-                return Some(Expr::Const(
-                    vlk_ir::ir::semantics::sign_extend(value, u32::from(*width)) as u64,
-                ));
-            }
-            Some(Expr::SignExtend {
+            value => Expr::SignExtend {
                 value: Box::new(value),
                 width: *width,
-            })
-        }
-        _ => None,
+            },
+        },
+        _ => return None,
     };
-    match result {
-        Some(value) if vlk_analysis::passes::copies::expr_size(&value) <= 128 => Some(value),
-        _ => None,
+    (vlk_analysis::passes::copies::expr_size(&result) <= 128).then_some(result)
+}
+
+fn load(addr: Expr) -> Expr {
+    Expr::Load {
+        addr: Box::new(addr),
+        width: 1,
+        signed: false,
     }
 }
 
-fn assignments(nodes: &[Node], values: &mut Values, reads: &mut Vec<Expr>) -> bool {
-    for node in nodes {
-        let Node::Stmt(Stmt {
+/// A condition and whether it holds on a path.
+#[derive(Clone)]
+struct Test {
+    cond: Cond,
+    lhs: Expr,
+    rhs: Expr,
+    holds: bool,
+}
+
+impl Test {
+    /// The condition over the values of the registers. A signed one is taken only of two
+    /// bytes, whose order it shares with an unsigned one.
+    fn of(
+        cond: Cond,
+        lhs: &Expr,
+        rhs: &Expr,
+        values: &Values,
+        reads: &mut Vec<Expr>,
+    ) -> Option<Self> {
+        let bits = vlk_ir::ir::semantics::operand_width(lhs, rhs);
+        let lhs = evaluate(lhs, values, reads)?;
+        let rhs = evaluate(rhs, values, reads)?;
+        let signed = matches!(cond, Cond::Lt | Cond::Le | Cond::Gt | Cond::Ge);
+        if signed && (bits < 32 || !byte(&lhs) || !byte(&rhs)) {
+            return None;
+        }
+        Some(Self {
+            cond,
+            lhs,
+            rhs,
+            holds: true,
+        })
+    }
+
+    fn holding(self, holds: bool) -> Self {
+        Self { holds, ..self }
+    }
+}
+
+/// The values, conditions and accesses of one path since the register values it starts from.
+#[derive(Clone, Default)]
+struct State {
+    values: Values,
+    tests: Vec<Test>,
+    reads: Vec<Expr>,
+    /// Registers read before the path writes them.
+    required: BTreeSet<u16>,
+    written: BTreeSet<u16>,
+}
+
+impl State {
+    fn used(&mut self, value: &Expr) {
+        let Self {
+            required, written, ..
+        } = self;
+        vlk_ir::ir::visit::for_each_expr_read(value, &mut |register| {
+            if !written.contains(&register) {
+                required.insert(register);
+            }
+        });
+    }
+
+    fn assign(&mut self, dest: RegRef, value: &Expr) -> Option<()> {
+        self.used(value);
+        let value = evaluate(value, &self.values, &mut self.reads)?;
+        if dest.width == 0 || dest.width > 64 {
+            return None;
+        }
+        self.values
+            .insert(dest.index, (narrow(value, dest.width), dest.width));
+        self.written.insert(dest.index);
+        Some(())
+    }
+
+    fn test(&mut self, cond: Cond, lhs: &Expr, rhs: &Expr) -> Option<Test> {
+        self.used(lhs);
+        self.used(rhs);
+        Test::of(cond, lhs, rhs, &self.values, &mut self.reads)
+    }
+
+    /// What this state says at its end in terms of the registers as they are then.
+    fn restarted(&self) -> Self {
+        let kept = |value: &Expr| {
+            let mut kept = true;
+            vlk_ir::ir::visit::for_each_expr_read(value, &mut |register| {
+                kept &= !self.values.contains_key(&register);
+            });
+            kept
+        };
+        Self {
+            values: self
+                .values
+                .iter()
+                .filter(|(_, (value, _))| kept(value))
+                .map(|(index, value)| (*index, value.clone()))
+                .collect(),
+            tests: self
+                .tests
+                .iter()
+                .filter(|test| kept(&test.lhs) && kept(&test.rhs))
+                .cloned()
+                .collect(),
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+enum Flow {
+    Continue,
+    Leave,
+    Goto(u64),
+    Return(Expr),
+    /// Control reaches the `if` after the loop, whose condition holds or not.
+    Branch(bool),
+}
+
+struct Path {
+    state: State,
+    flow: Flow,
+    /// The condition of the `if` the path reaches.
+    branch: Option<Test>,
+}
+
+/// Follows every path of `nodes`, which only assigns and branches.
+fn execute(
+    nodes: &[Node],
+    mut state: State,
+    paths: &mut Vec<Path>,
+    budget: &mut usize,
+) -> Option<()> {
+    *budget = budget.checked_sub(1)?;
+    let Some((node, rest)) = nodes.split_first() else {
+        paths.push(Path {
+            state,
+            flow: Flow::Leave,
+            branch: None,
+        });
+        return Some(());
+    };
+    let flow = match node {
+        Node::Stmt(Stmt {
             kind: StmtKind::Assign { dest, value, .. },
             ..
-        }) = node
-        else {
-            return false;
-        };
-        let Some(value) = evaluate(value, values, reads) else {
-            return false;
-        };
-        if dest.width == 0 || dest.width > 64 {
-            return false;
+        }) => {
+            state.assign(*dest, value)?;
+            return execute(rest, state, paths, budget);
         }
-        values.insert(dest.index, narrow(value, dest.width));
-    }
-    true
-}
-
-fn zero_test(
-    cond: Cond,
-    lhs: &Expr,
-    rhs: &Expr,
-    values: &Values,
-    reads: &mut Vec<Expr>,
-) -> Option<Expr> {
-    if cond != Cond::Ne {
-        return None;
-    }
-    let Some(lhs) = evaluate(lhs, values, reads) else {
-        return None;
-    };
-    let Some(rhs) = evaluate(rhs, values, reads) else {
-        return None;
-    };
-    let ((value, Expr::Const(0)) | (Expr::Const(0), value)) = (lhs, rhs) else {
-        return None;
-    };
-    let Expr::Load { addr, width: 1, .. } = value else {
-        return None;
-    };
-    Some(*addr)
-}
-
-fn returned(nodes: &[Node], values: &Values) -> Option<Expr> {
-    let Some((
+        Node::If {
+            cond,
+            lhs,
+            rhs,
+            then,
+            els,
+            ..
+        } => {
+            let test = state.test(*cond, lhs, rhs)?;
+            for (body, holds) in [(then, true), (els, false)] {
+                let mut state = state.clone();
+                state.tests.push(test.clone().holding(holds));
+                execute(&[body, rest].concat(), state, paths, budget)?;
+            }
+            return Some(());
+        }
         Node::Stmt(Stmt {
             kind: StmtKind::Ret { value, .. },
             ..
-        }),
-        prefix,
-    )) = nodes.split_last()
-    else {
-        return None;
-    };
-    let mut values = values.clone();
-    let mut reads = Vec::new();
-    if !assignments(prefix, &mut values, &mut reads) {
-        return None;
-    }
-    let result = evaluate(value, &values, &mut reads);
-    if !reads.is_empty() {
-        return None;
-    }
-    result
-}
-
-fn empty_return(nodes: &[Node]) -> bool {
-    matches!(
-        nodes,
-        [Node::Stmt(Stmt {
-            kind: StmtKind::Ret {
-                value: Expr::Const(0),
-                ..
-            },
+        }) => {
+            state.used(value);
+            Flow::Return(evaluate(value, &state.values, &mut state.reads)?)
+        }
+        Node::Stmt(Stmt {
+            kind: StmtKind::Br { target, .. },
             ..
-        })]
-    )
+        }) => Flow::Goto(*target),
+        Node::Continue { .. } => Flow::Continue,
+        Node::Break { .. } => Flow::Leave,
+        _ => return None,
+    };
+    paths.push(Path {
+        state,
+        flow,
+        branch: None,
+    });
+    Some(())
 }
 
-fn length(nodes: &[Node], initial: &Values, iteration: u16) -> Option<Expr> {
-    for (index, node) in nodes.iter().enumerate() {
-        if let Node::If {
-            cond: Cond::Ne,
+/// The paths of one iteration.
+fn step(node: &Node, values: &Values) -> Option<Vec<Path>> {
+    let again = || Node::Continue { at: None };
+    let test = |cond: &Cond, lhs: &Expr, rhs: &Expr, then: Vec<Node>| Node::If {
+        cond: *cond,
+        lhs: lhs.clone(),
+        rhs: rhs.clone(),
+        then,
+        els: Vec::new(),
+        at: None,
+    };
+    let nodes = match node {
+        // A `continue` goes to the condition.
+        Node::DoWhile {
+            cond,
             lhs,
             rhs,
-            then,
-            els,
+            body,
             ..
-        } = node
-            && els.is_empty()
-            && empty_return(&nodes[index + 1..])
+        } if !node::continues_out(body) => {
+            let mut nodes = body.clone();
+            nodes.push(test(cond, lhs, rhs, vec![again()]));
+            nodes
+        }
+        Node::While {
+            prefix,
+            cond,
+            lhs,
+            rhs,
+            body,
+            ..
+        } => {
+            let mut nodes = prefix.clone();
+            let mut body = body.clone();
+            body.push(again());
+            nodes.push(test(cond, lhs, rhs, body));
+            nodes
+        }
+        Node::Forever { body } => {
+            let mut nodes = body.clone();
+            nodes.push(again());
+            nodes
+        }
+        _ => return None,
+    };
+    let state = State {
+        values: values.clone(),
+        ..State::default()
+    };
+    let mut paths = Vec::new();
+    execute(&nodes, state, &mut paths, &mut { STATEMENTS })?;
+    Some(paths)
+}
+
+/// How a register changes from one iteration to the next.
+enum Relation {
+    Stable,
+    Add(u64),
+    /// It holds the byte at an address that goes up by one.
+    Load,
+}
+
+fn related(value: &Expr, relation: &Relation, offset: Expr) -> Expr {
+    match (relation, value) {
+        (Relation::Stable, _) => value.clone(),
+        (Relation::Load, Expr::Load { addr, .. }) => load(add(*addr.clone(), offset)),
+        (Relation::Add(1) | Relation::Load, _) => add(value.clone(), offset),
+        (Relation::Add(_), _) => subtract(value.clone(), offset),
+    }
+}
+
+/// The paths of any iteration, whose number the register `iteration` stands for, from the
+/// values before the loop.
+fn induction(node: &Node, before: &Values, iteration: u16) -> Option<Vec<Path>> {
+    let sample = step(node, before)?;
+    let next = sample.iter().find(|path| path.flow == Flow::Continue)?;
+    let required: BTreeSet<u16> = sample
+        .iter()
+        .flat_map(|path| path.state.required.iter().copied())
+        .collect();
+    let mut relations = Vec::new();
+    let mut symbolic = before.clone();
+    for index in required {
+        let entry = |values: &Values| {
+            values
+                .get(&index)
+                .cloned()
+                .unwrap_or_else(|| (Expr::reg(index, 64), 64))
+        };
+        let (start, width) = entry(before);
+        let (after, _) = entry(&next.state.values);
+        let relation = if start == after {
+            Relation::Stable
+        } else if let Expr::Const(delta @ (1 | u64::MAX)) = subtract(after.clone(), start.clone()) {
+            Relation::Add(delta)
+        } else if let (Expr::Load { addr: a, .. }, Expr::Load { addr: b, .. }) = (&start, &after)
+            && subtract(*b.clone(), *a.clone()) == Expr::Const(1)
         {
-            let mut flattened = nodes[..index].to_vec();
-            flattened.push(Node::If {
-                cond: Cond::Eq,
-                lhs: lhs.clone(),
-                rhs: rhs.clone(),
-                then: nodes[index + 1..].to_vec(),
-                els: Vec::new(),
-                at: None,
+            Relation::Load
+        } else {
+            return None;
+        };
+        let value = related(&start, &relation, Expr::reg(iteration, 64));
+        symbolic.insert(index, (value, width));
+        relations.push((index, start, relation));
+    }
+    let paths = step(node, &symbolic)?;
+    let following = add(Expr::reg(iteration, 64), Expr::Const(1));
+    let holds =
+        paths
+            .iter()
+            .filter(|path| path.flow == Flow::Continue)
+            .all(|path| {
+                relations.iter().all(|(index, start, relation)| {
+                    path.state.values.get(index).is_none_or(|(value, _)| {
+                        *value == related(start, relation, following.clone())
+                    }) && (path.state.values.contains_key(index)
+                        || matches!(relation, Relation::Stable))
+                })
             });
-            flattened.extend_from_slice(then);
-            return length(&flattened, initial, iteration);
+    holds.then_some(paths)
+}
+
+/// What the library call works on, and what it compares.
+struct Model {
+    /// One string, or two that are compared.
+    sources: Vec<Expr>,
+    /// The byte one string is searched for.
+    target: Option<Expr>,
+    /// The number of bytes compared at most.
+    count: Option<Expr>,
+}
+
+/// How the first position that ends the call ends it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Class {
+    /// The first string is less.
+    Less,
+    /// The strings are equal, or the end of the only one is reached.
+    Equal,
+    Greater,
+    Found,
+}
+
+impl Model {
+    /// How a position ends the call: `pair` are the bytes of both strings, or the byte of
+    /// the string and the one it is searched for.
+    fn class(&self, pair: [u64; 2], at_end: bool) -> Option<Class> {
+        if self.target.is_some() && pair[0] == pair[1] {
+            Some(Class::Found)
+        } else if at_end || pair[0] == 0 && (self.sources.len() == 1 || pair[1] == 0) {
+            Some(Class::Equal)
+        } else if self.sources.len() == 1 || pair[0] == pair[1] {
+            None
+        } else if pair[0] < pair[1] {
+            Some(Class::Less)
+        } else {
+            Some(Class::Greater)
         }
     }
-    let Some(loop_index) = nodes
-        .iter()
-        .position(|node| matches!(node, Node::DoWhile { .. }))
-    else {
-        return None;
-    };
-    let mut values = initial.clone();
-    let mut prefix_reads = Vec::new();
-    let mut guard = None;
-    for node in &nodes[..loop_index] {
-        if let Node::If {
-            cond: Cond::Eq,
-            lhs,
-            rhs,
-            then,
-            els,
-            ..
-        } = node
-            && els.is_empty()
-            && empty_return(then)
-            && guard.is_none()
-        {
-            let Some(addr) = zero_test(Cond::Ne, lhs, rhs, &values, &mut prefix_reads) else {
-                return None;
-            };
-            guard = Some(addr);
-        } else if !assignments(std::slice::from_ref(node), &mut values, &mut prefix_reads) {
+
+    /// The bytes that stand for every pair a position can hold.
+    fn pairs(&self) -> &'static [[u64; 2]] {
+        match (&self.target, self.sources.len()) {
+            (Some(Expr::Const(0)), _) => &[[0, 0], [1, 0]],
+            (Some(Expr::Const(_)), _) => &[[0, 1], [1, 1], [2, 1]],
+            (None, 1) => &[[0, 0], [1, 0]],
+            _ => &[[0, 0], [0, 1], [1, 0], [1, 1], [1, 2], [2, 1]],
+        }
+    }
+
+    fn call(&self) -> Expr {
+        let (function, further) = match (&self.target, &self.sources[..]) {
+            (Some(target), _) => (StringFunction::Find, Some(target)),
+            (None, [_]) => (StringFunction::Length, None),
+            _ => (StringFunction::Compare, self.count.as_ref()),
+        };
+        let mut arguments = self.sources.clone();
+        arguments.extend(further.cloned());
+        Expr::apply(Operation::String(function), arguments)
+    }
+
+    fn name(&self) -> &'static str {
+        match (self.sources.len(), &self.target, &self.count) {
+            (1, None, _) => "strlen",
+            (1, ..) => "strchr",
+            (_, _, None) => "strcmp",
+            (_, _, Some(_)) => "strncmp",
+        }
+    }
+}
+
+/// One choice of the bytes the code sees: `bytes[k]` stands for those `k` places after
+/// `sources`, and `remaining` is the number of bytes `count` leaves.
+struct Case<'a> {
+    model: &'a Model,
+    sources: &'a [Expr],
+    bytes: &'a [[u64; 2]],
+    remaining: Option<(&'a Expr, u64)>,
+}
+
+impl Case<'_> {
+    fn position(&self, value: &Expr) -> Option<(usize, usize)> {
+        let Expr::Load { addr, .. } = value else {
+            return None;
+        };
+        self.sources.iter().enumerate().find_map(|(side, source)| {
+            match subtract(*addr.clone(), source.clone()) {
+                Expr::Const(offset) if offset < self.bytes.len() as u64 => {
+                    Some((side, offset as usize))
+                }
+                _ => None,
+            }
+        })
+    }
+
+    fn predicate(&self, cond: Cond, lhs: &Expr, rhs: &Expr) -> Option<bool> {
+        if matches!(cond, Cond::Mi | Cond::Pl | Cond::Vs | Cond::Vc) {
             return None;
         }
+        let holds = |a, b| Some(vlk_ir::ir::semantics::holds(cond, a, b, 64));
+        let equality = matches!(cond, Cond::Eq | Cond::Ne);
+        let zero = Expr::Const(0);
+        let target = self.model.target.as_ref();
+        match (self.position(lhs), self.position(rhs)) {
+            (Some((a, i)), Some((b, j))) => {
+                return (i == j).then(|| holds(self.bytes[i][a], self.bytes[i][b]))?;
+            }
+            (Some((_, i)), None) if target == Some(rhs) => {
+                return equality.then(|| holds(self.bytes[i][0], self.bytes[i][1]))?;
+            }
+            (None, Some((_, i))) if target == Some(lhs) => {
+                return equality.then(|| holds(self.bytes[i][1], self.bytes[i][0]))?;
+            }
+            (Some((side, i)), None) if *rhs == zero => return holds(self.bytes[i][side], 0),
+            (None, Some((side, i))) if *lhs == zero => return holds(0, self.bytes[i][side]),
+            (None, None) => {}
+            _ => return None,
+        }
+        if let Some((remaining, left)) = self.remaining {
+            if equality {
+                let difference = subtract(lhs.clone(), rhs.clone());
+                for offset in [0, 1] {
+                    let expected = subtract(remaining.clone(), Expr::Const(offset));
+                    if difference == expected || difference == subtract(zero.clone(), expected) {
+                        return Some((left == offset) == (cond == Cond::Eq));
+                    }
+                }
+            } else if !matches!(cond, Cond::Lt | Cond::Le | Cond::Gt | Cond::Ge) {
+                if *lhs == *remaining && *rhs == zero {
+                    return holds(left, 0);
+                }
+                if *rhs == *remaining && *lhs == zero {
+                    return holds(0, left);
+                }
+                // The count against the number of bytes compared.
+                if let Some(count) = &self.model.count {
+                    let compared = subtract(count.clone(), remaining.clone());
+                    if *lhs == *count && *rhs == compared {
+                        return holds(left, 0);
+                    }
+                    if *rhs == *count && *lhs == compared {
+                        return holds(0, left);
+                    }
+                }
+            }
+        }
+        holds(self.constant(lhs)?, self.constant(rhs)?)
     }
-    if prefix_reads.iter().any(|read| Some(read) != guard.as_ref()) {
-        return None;
-    }
-    let Node::DoWhile {
-        cond,
-        lhs,
-        rhs,
-        body,
-        ..
-    } = &nodes[loop_index]
-    else {
-        return None;
-    };
-    let mut after = values.clone();
-    if !assignments(body, &mut after, &mut Vec::new()) {
-        return None;
-    }
-    let mut carried = Vec::new();
-    let mut symbolic = values.clone();
-    for (index, before) in &values {
-        if let Some(value) = after.get(index)
-            && subtract(value.clone(), before.clone()) == Expr::Const(1)
-        {
-            symbolic.insert(*index, add(before.clone(), Expr::reg(iteration, 64)));
-            carried.push(*index);
+
+    fn constant(&self, value: &Expr) -> Option<u64> {
+        match value {
+            Expr::Const(value) => Some(*value),
+            Expr::Select {
+                cond,
+                lhs,
+                rhs,
+                then,
+                els,
+            } => self.constant(if self.predicate(*cond, lhs, rhs)? {
+                then
+            } else {
+                els
+            }),
+            Expr::Bin { op, lhs, rhs } => {
+                let lhs = Expr::Const(self.constant(lhs)?);
+                match Expr::bin(*op, lhs, Expr::Const(self.constant(rhs)?)) {
+                    Expr::Const(value) => Some(value),
+                    _ => None,
+                }
+            }
+            Expr::SignExtend { value, width } => Some(vlk_ir::ir::semantics::sign_extend(
+                self.constant(value)?,
+                u32::from(*width) * 8,
+            ) as u64),
+            // The byte the search or the comparison ends with.
+            Expr::Load { .. } => {
+                let (side, position) = self.position(value)?;
+                (self.bytes[position][side] == 0).then_some(0)
+            }
+            _ => None,
         }
     }
-    if carried.is_empty() {
-        return None;
+
+    fn holds(&self, tests: &[Test]) -> Option<bool> {
+        for test in tests {
+            if self.predicate(test.cond, &test.lhs, &test.rhs)? != test.holds {
+                return Some(false);
+            }
+        }
+        Some(true)
     }
-    // Other changed values must be assigned before the next iteration reads them.
-    let mut defined = rustc_hash::FxHashSet::default();
-    for node in body {
-        let Node::Stmt(stmt) = node else { return None };
-        let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
-        for read in reads {
-            if !defined.contains(&read)
-                && !carried.contains(&read)
-                && values.get(&read) != after.get(&read)
-            {
+
+    fn only<'p>(&self, paths: &'p [Path]) -> Option<&'p Path> {
+        let mut only = None;
+        for path in paths {
+            if self.holds(&path.state.tests)? && only.replace(path).is_some() {
                 return None;
             }
         }
-        defined.extend(writes);
+        only
     }
-    let mut reads = Vec::new();
-    if !assignments(body, &mut symbolic, &mut reads) {
-        return None;
-    }
-    let Some(address) = zero_test(*cond, lhs, rhs, &symbolic, &mut reads) else {
-        return None;
-    };
-    for index in carried {
-        let expected = add(
-            add(values[&index].clone(), Expr::reg(iteration, 64)),
-            Expr::Const(1),
-        );
-        if symbolic.get(&index) != Some(&expected) {
-            return None;
-        }
-    }
-    if reads.iter().any(|read| *read != address) {
-        return None;
-    }
-    let first = subtract(address, Expr::reg(iteration, 64));
-    let guarded = guard.is_some();
-    let source = if let Some(guard) = guard {
-        if first != add(guard.clone(), Expr::Const(1)) {
-            return None;
-        }
-        guard
-    } else {
-        first
-    };
-    let mut source_reads = rustc_hash::FxHashSet::default();
-    vlk_ir::ir::visit::collect_reads(&source, &mut source_reads);
-    if vlk_ir::ir::visit::reads_memory(&source) || source_reads.contains(&iteration) {
-        return None;
-    }
-    let Some(result) = returned(&nodes[loop_index + 1..], &symbolic) else {
-        return None;
-    };
-    let expected = add(Expr::reg(iteration, 64), Expr::Const(u64::from(guarded)));
-    if result != expected {
-        return None;
-    }
-    Some(source)
 }
 
-pub(super) fn render(nodes: &[Node], ctx: &Ctx<'_>) -> Option<String> {
-    if ctx.void_return || ctx.float_return.is_some() || vlk_arch::arch::pointer_bytes(ctx.isa) != 8
-    {
-        return None;
-    }
-    if ctx
-        .ir
-        .blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .take(257)
-        .count()
-        > 256
-    {
-        return None;
-    }
-    let mut partial = BTreeMap::new();
-    for param in &ctx.ir.params {
-        if let Some((bits, _)) = param.ty.integer()
-            && bits < 64
-        {
-            partial.insert(param.index, bits as u8);
+/// How control leaves for one class, and what the registers read afterwards hold.
+#[derive(Clone, PartialEq)]
+struct Exit {
+    flow: Flow,
+    values: BTreeMap<u16, (Expr, u8)>,
+}
+
+type Exits = Vec<(Class, Exit)>;
+
+/// The code to replace and all that is known of it.
+struct Search<'a> {
+    paths: Vec<Path>,
+    /// What holds before the loop, and so before each iteration of the places it has reached.
+    known: Vec<Test>,
+    live: &'a BTreeSet<u16>,
+    iteration: u16,
+}
+
+impl Search<'_> {
+    /// The value at an exit at which the call ends `position` places after the string's
+    /// `iteration`th: as a constant, or by the number of places the string was followed,
+    /// for which `iteration` stands from here on.
+    fn value(&self, case: &Case<'_>, value: &Expr, position: u64) -> Option<Expr> {
+        if let Some(value) = case.constant(value) {
+            return Some(Expr::Const(value));
         }
+        let passed = Expr::reg(self.iteration, 64);
+        let base = subtract(value.clone(), passed.clone());
+        if self.free(&base) {
+            return Some(subtract(add(base, passed), Expr::Const(position)));
+        }
+        self.free(value).then(|| value.clone())
     }
-    for stmt in ctx.ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let StmtKind::Assign { dest, .. } = &stmt.kind
-            && dest.width < 32
-        {
-            partial
-                .entry(dest.index)
-                .and_modify(|width: &mut u8| *width = (*width).min(dest.width))
-                .or_insert(dest.width);
-        }
+
+    fn free(&self, value: &Expr) -> bool {
+        !vlk_ir::ir::visit::reads_memory(value)
+            && vlk_ir::ir::visit::count_register(value, self.iteration) == 0
     }
-    fn narrow_reads(value: &Expr, widths: &BTreeMap<u16, u8>, demand: u8) -> bool {
-        if let Expr::Reg { index, width } = value
-            && widths
-                .get(index)
-                .is_some_and(|written| (*width).min(demand) > *written)
-        {
-            return false;
-        }
-        if let Expr::Bin {
-            op: BinOp::And,
-            lhs,
-            rhs,
-        } = value
-            && let Expr::Const(mask) = rhs.as_ref()
-        {
-            let bits = (64 - mask.leading_zeros()) as u8;
-            return narrow_reads(lhs, widths, demand.min(bits));
-        }
-        if let Expr::SignExtend { value, width } = value {
-            return narrow_reads(value, widths, demand.min(*width));
-        }
-        vlk_ir::ir::visit::children(value)
-            .into_iter()
-            .all(|child| narrow_reads(child, widths, 64))
+
+    fn exit(&self, case: &Case<'_>, path: &Path, position: u64) -> Option<Exit> {
+        let flow = match &path.flow {
+            Flow::Return(value) => Flow::Return(self.value(case, value, position)?),
+            flow => match &path.branch {
+                Some(test) => Flow::Branch(case.predicate(test.cond, &test.lhs, &test.rhs)?),
+                None => flow.clone(),
+            },
+        };
+        let values = path
+            .state
+            .values
+            .iter()
+            .filter(|(index, _)| self.live.contains(index) && path.state.written.contains(index))
+            .map(|(index, (value, width))| {
+                Some((*index, (self.value(case, value, position)?, *width)))
+            })
+            .collect::<Option<_>>()?;
+        Some(Exit { flow, values })
     }
-    if ctx
-        .ir
-        .blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .any(|stmt| {
-            stmt.operands()
-                .into_iter()
-                .any(|value| !narrow_reads(value, &partial, 64))
-        })
-    {
-        return None;
-    }
-    let mut initial = Values::new();
-    for param in &ctx.ir.params {
-        if param.ty.integer().is_none() && !param.ty.is_pointer() {
-            return None;
-        }
-        let value = Expr::reg(param.index, 64);
-        initial.insert(
-            param.index,
-            match param.ty.integer() {
-                Some((bits, signed)) if bits <= 64 => {
-                    let value = narrow(value, bits as u8);
-                    if signed && bits < 64 {
-                        Expr::SignExtend {
-                            value: Box::new(value),
-                            width: bits as u8,
+
+    /// The exit of each class, if every iteration does what `model` does.
+    fn exits(&self, model: &Model) -> Option<Exits> {
+        let iteration = Expr::reg(self.iteration, 64);
+        let sources: Vec<Expr> = model
+            .sources
+            .iter()
+            .map(|source| add(source.clone(), iteration.clone()))
+            .collect();
+        let left = model
+            .count
+            .as_ref()
+            .map(|count| subtract(count.clone(), iteration));
+        let mut exits = Exits::new();
+        let counts: &[u64] = if model.count.is_some() {
+            &[0, 1, 2, 3]
+        } else {
+            &[3]
+        };
+        for remaining in counts {
+            for pair in model.pairs() {
+                let bounded = |remaining: u64| model.count.is_some() && remaining == 0;
+                let known = |pair: [u64; 2], remaining: u64| {
+                    Case {
+                        model,
+                        sources: &model.sources,
+                        bytes: &[pair],
+                        remaining: model.count.as_ref().map(|count| (count, remaining)),
+                    }
+                    .holds(&self.known)
+                };
+                if !known(*pair, *remaining)? {
+                    continue;
+                }
+                let class = model.class(*pair, bounded(*remaining));
+                for next in model.pairs() {
+                    if model.target.is_some() && (pair[1] == 0) != (next[1] == 0) {
+                        continue;
+                    }
+                    let following = remaining.saturating_sub(1);
+                    let case = Case {
+                        model,
+                        sources: &sources,
+                        bytes: &[*pair, *next],
+                        remaining: left.as_ref().map(|left| (left, *remaining)),
+                    };
+                    let path = case.only(&self.paths)?;
+                    if path.flow == Flow::Continue {
+                        if class.is_some() || !known(*next, following)? {
+                            return None;
                         }
-                    } else {
-                        value
+                        continue;
+                    }
+                    let (class, position) = match class {
+                        Some(class) => (class, 0),
+                        None => (model.class(*next, bounded(following))?, 1),
+                    };
+                    agree(&mut exits, class, self.exit(&case, path, position)?)?;
+                }
+            }
+        }
+        Some(exits)
+    }
+
+    /// The exit of each class, if the paths compare `bytes` bytes one after the other.
+    fn chain(&self, model: &Model, bytes: usize) -> Option<Exits> {
+        let mut exits = Exits::new();
+        let mut seen = vec![[1, 1]; bytes];
+        for position in 0..bytes {
+            for pair in model.pairs() {
+                seen[position] = *pair;
+                let class = match model.class(*pair, false) {
+                    Some(class) => class,
+                    None if position + 1 == bytes => Class::Equal,
+                    None => continue,
+                };
+                let case = Case {
+                    model,
+                    sources: &model.sources,
+                    bytes: &seen[..=position],
+                    remaining: None,
+                };
+                let path = case.only(&self.paths)?;
+                agree(&mut exits, class, self.exit(&case, path, 0)?)?;
+            }
+            seen[position] = [1, 1];
+        }
+        Some(exits)
+    }
+
+    /// The addresses of the bytes read, each as the first of a run and the offsets from it.
+    fn sources(&self) -> Option<Vec<(Expr, BTreeSet<u64>)>> {
+        let passed = Expr::reg(self.iteration, 64);
+        let mut addresses: Vec<&Expr> = Vec::new();
+        let mut looked_at: Vec<&Expr> = Vec::new();
+        for path in &self.paths {
+            addresses.extend(&path.state.reads);
+            looked_at.extend(
+                path.state
+                    .tests
+                    .iter()
+                    .chain(&path.branch)
+                    .flat_map(|test| [&test.lhs, &test.rhs]),
+            );
+        }
+        for value in looked_at {
+            if let Expr::Load { addr, .. } = value {
+                addresses.push(addr);
+            }
+        }
+        let mut runs: Vec<(Expr, BTreeSet<u64>)> = Vec::new();
+        for address in addresses {
+            let start = subtract(address.clone(), passed.clone());
+            if !self.free(&start) {
+                return None;
+            }
+            let run = runs.iter_mut().find_map(|(first, offsets)| {
+                match subtract(start.clone(), first.clone()) {
+                    Expr::Const(offset) => Some((offset, offsets)),
+                    _ => None,
+                }
+            });
+            match run {
+                Some((offset, offsets)) => {
+                    offsets.insert(offset);
+                }
+                None => runs.push((start, BTreeSet::from([0]))),
+            }
+        }
+        // Offsets below the first one seen wrap around.
+        for (first, offsets) in &mut runs {
+            let lowest = offsets.iter().map(|offset| *offset as i64).min()?;
+            *first = add(first.clone(), Expr::Const(lowest as u64));
+            *offsets = offsets
+                .iter()
+                .map(|offset| offset.wrapping_sub(lowest as u64))
+                .collect();
+        }
+        Some(runs)
+    }
+
+    /// The numbers of bytes the tests of the loop may count down from or up to.
+    fn counts(&self) -> Vec<Expr> {
+        let passed = Expr::reg(self.iteration, 64);
+        let mut counts = Vec::new();
+        for test in self.paths.iter().flat_map(|path| &path.state.tests) {
+            if [&test.lhs, &test.rhs]
+                .iter()
+                .any(|side| vlk_ir::ir::visit::reads_memory(side))
+            {
+                continue;
+            }
+            for (a, b) in [(&test.lhs, &test.rhs), (&test.rhs, &test.lhs)] {
+                let count = add(subtract(a.clone(), b.clone()), passed.clone());
+                for count in [count.clone(), add(count, Expr::Const(1))] {
+                    if self.free(&count)
+                        && !matches!(count, Expr::Const(_))
+                        && !counts.contains(&count)
+                    {
+                        counts.push(count);
                     }
                 }
-                Some(_) => return None,
-                None => value,
-            },
-        );
+            }
+        }
+        counts
     }
-    let Some(iteration) = vlk_ir::ir::visit::unused_temporaries(ctx.ir)
-        .first()
-        .copied()
+
+    /// The bytes the loop compares with the one it reads.
+    fn targets(&self) -> Vec<Expr> {
+        let mut targets = Vec::new();
+        for test in self.paths.iter().flat_map(|path| &path.state.tests) {
+            for (a, b) in [(&test.lhs, &test.rhs), (&test.rhs, &test.lhs)] {
+                if matches!(a, Expr::Load { .. })
+                    && *b != Expr::Const(0)
+                    && byte(b)
+                    && self.free(b)
+                    && !targets.contains(b)
+                {
+                    targets.push(b.clone());
+                }
+            }
+        }
+        targets
+    }
+
+    fn recognized(&self) -> Option<(Model, Exits)> {
+        let runs = self.sources()?;
+        if runs
+            .iter()
+            .any(|(_, offsets)| offsets.iter().any(|offset| *offset > 1))
+        {
+            return None;
+        }
+        let sources: Vec<Expr> = runs.into_iter().map(|(first, _)| first).collect();
+        let (targets, counts) = match sources.len() {
+            1 => {
+                let mut targets: Vec<_> = self.targets().into_iter().map(Some).collect();
+                targets.push(None);
+                (targets, vec![None])
+            }
+            2 => {
+                let mut counts: Vec<_> = self.counts().into_iter().map(Some).collect();
+                counts.push(None);
+                (vec![None], counts)
+            }
+            _ => return None,
+        };
+        targets.iter().find_map(|target| {
+            counts.iter().find_map(|count| {
+                let model = Model {
+                    sources: sources.clone(),
+                    target: target.clone(),
+                    count: count.clone(),
+                };
+                let exits = self.exits(&model)?;
+                Some((model, exits))
+            })
+        })
+    }
+
+    fn recognized_chain(&self) -> Option<(Model, Exits)> {
+        let runs = self.sources()?;
+        let [(first, offsets), (second, others)] = &runs[..] else {
+            return None;
+        };
+        let bytes = offsets.len();
+        if !(2..=CHAIN).contains(&bytes)
+            || offsets != others
+            || !offsets.iter().copied().eq(0..bytes as u64)
+        {
+            return None;
+        }
+        let model = Model {
+            sources: vec![first.clone(), second.clone()],
+            target: None,
+            count: Some(Expr::Const(bytes as u64)),
+        };
+        let exits = self.chain(&model, bytes)?;
+        Some((model, exits))
+    }
+}
+
+fn agree(exits: &mut Exits, class: Class, exit: Exit) -> Option<()> {
+    match exits.iter().find(|(known, _)| *known == class) {
+        Some((_, known)) if *known != exit => None,
+        Some(_) => Some(()),
+        None => {
+            exits.push((class, exit));
+            Some(())
+        }
+    }
+}
+
+/// The condition of `call` against zero that holds for the classes `chosen` names.
+fn condition(chosen: impl Fn(Class) -> bool, find: bool) -> Option<Cond> {
+    if find {
+        return match (chosen(Class::Found), chosen(Class::Equal)) {
+            (true, false) => Some(Cond::Ne),
+            (false, true) => Some(Cond::Eq),
+            _ => None,
+        };
+    }
+    match [Class::Less, Class::Equal, Class::Greater].map(chosen) {
+        [false, true, false] => Some(Cond::Eq),
+        [true, false, true] => Some(Cond::Ne),
+        [true, false, false] => Some(Cond::Lt),
+        [true, true, false] => Some(Cond::Le),
+        [false, false, true] => Some(Cond::Gt),
+        [false, true, true] => Some(Cond::Ge),
+        _ => None,
+    }
+}
+
+/// The value that is each of `values` for its class.
+fn chosen(model: &Model, values: &[(Class, Expr)], iteration: u16) -> Option<Expr> {
+    let (_, first) = values.first()?;
+    let call = model.call();
+    if values.iter().all(|(_, value)| value == first) {
+        return Some(match (&model.target, &model.sources[..]) {
+            (None, [_]) => substituted(first, iteration, &call),
+            _ if vlk_ir::ir::visit::count_register(first, iteration) != 0 => return None,
+            _ => first.clone(),
+        });
+    }
+    let of = |class| {
+        values
+            .iter()
+            .find(|(known, _)| *known == class)
+            .map(|(_, value)| value)
+    };
+    // A search gives the place it ends at, or null.
+    if model.target.is_some()
+        && of(Class::Equal) == Some(&Expr::Const(0))
+        && of(Class::Found) == Some(&add(model.sources[0].clone(), Expr::reg(iteration, 64)))
+    {
+        return Some(call);
+    }
+    if values
+        .iter()
+        .any(|(_, value)| vlk_ir::ir::visit::count_register(value, iteration) != 0)
+    {
+        return None;
+    }
+    let select = |cond: Cond, then: &Expr, els: &Expr| Expr::Select {
+        cond,
+        lhs: Box::new(call.clone()),
+        rhs: Box::new(Expr::Const(0)),
+        then: Box::new(then.clone()),
+        els: Box::new(els.clone()),
+    };
+    let cond = condition(
+        |class| of(class).is_none_or(|value| value == first),
+        model.target.is_some(),
+    );
+    let (_, other) = values.iter().find(|(_, value)| value != first)?;
+    if values
+        .iter()
+        .all(|(_, value)| value == first || value == other)
+    {
+        return Some(select(cond?, first, other));
+    }
+    // Only the sign of a comparison is known.
+    let (Expr::Const(less), Expr::Const(0), Expr::Const(greater)) =
+        (of(Class::Less)?, of(Class::Equal)?, of(Class::Greater)?)
     else {
         return None;
     };
-    if let Some(text) = loops::render(nodes, &initial, iteration, ctx) {
-        return Some(text);
-    }
-    if ctx.return_pointer_type.is_some() {
-        return None;
-    }
-    if let Some(text) = bounded::render(nodes, &initial, ctx) {
-        return Some(text);
-    }
-    let Some(source) = length(nodes, &initial, iteration) else {
-        return None;
+    let sign = |cond| select(cond, &Expr::Const(1), &Expr::Const(0));
+    let order = |first, second| Expr::Bin {
+        op: BinOp::Sub,
+        lhs: Box::new(sign(first)),
+        rhs: Box::new(sign(second)),
     };
-    if is_current_function("strlen", ctx) {
+    let minus_one = |value: u64| matches!(value, u64::MAX | 0xffff_ffff);
+    if minus_one(*less) && *greater == 1 {
+        Some(order(Cond::Gt, Cond::Lt))
+    } else if *less == 1 && minus_one(*greater) {
+        Some(order(Cond::Lt, Cond::Gt))
+    } else {
+        None
+    }
+}
+
+/// `value`, a sum, with `by` in place of a register.
+fn substituted(value: &Expr, register: u16, by: &Expr) -> Expr {
+    let base = subtract(value.clone(), Expr::reg(register, 64));
+    if vlk_ir::ir::visit::count_register(&base, register) != 0 {
+        return value.clone();
+    }
+    // The call comes first, as in `strlen(s) + 1`.
+    match base {
+        Expr::Const(0) => by.clone(),
+        Expr::Const(offset) if (offset as i64) < 0 => {
+            Expr::bin(BinOp::Sub, by.clone(), Expr::Const(offset.wrapping_neg()))
+        }
+        base @ Expr::Const(_) => Expr::bin(BinOp::Add, by.clone(), base),
+        base => Expr::bin(BinOp::Add, base, by.clone()),
+    }
+}
+
+fn reads(value: &Expr, register: u16) -> bool {
+    vlk_ir::ir::visit::count_register(value, register) != 0
+}
+
+/// The statements that do for every class what its exit does. `branches` are the bodies of
+/// the `if` the exits decide.
+fn replacement(
+    model: &Model,
+    exits: &Exits,
+    iteration: u16,
+    branches: Option<(Vec<Node>, Vec<Node>)>,
+    at: Option<u64>,
+) -> Option<Vec<Node>> {
+    let (_, any) = exits.first()?;
+    let mut assigned: Vec<(RegRef, Expr)> = Vec::new();
+    // A search for the end of a string gives the others from the first.
+    let mut length: Option<(u16, Expr)> = None;
+    let from_length = |value: Expr, length: &Option<(u16, Expr)>| match length {
+        Some((_, passed)) if reads(&value, iteration) => {
+            add(subtract(value, Expr::reg(iteration, 64)), passed.clone())
+        }
+        _ => value,
+    };
+    for (index, (_, width)) in &any.values {
+        let values: Vec<(Class, Expr)> = exits
+            .iter()
+            .map(|(class, exit)| {
+                let (value, _) = exit.values.get(index).filter(|(_, other)| other == width)?;
+                Some((*class, from_length(value.clone(), &length)))
+            })
+            .collect::<Option<_>>()?;
+        let value = chosen(model, &values, iteration)?;
+        if length.is_none() && model.name() == "strlen" && reads(&values[0].1, iteration) {
+            let base = subtract(values[0].1.clone(), Expr::reg(iteration, 64));
+            if *width == 64 && !reads(&base, *index) {
+                length = Some((*index, subtract(Expr::reg(*index, 64), base)));
+            }
+        }
+        assigned.push((
+            RegRef {
+                index: *index,
+                width: *width,
+            },
+            value,
+        ));
+    }
+    let mut last = Vec::new();
+    let flows: Vec<&Flow> = exits.iter().map(|(_, exit)| &exit.flow).collect();
+    if flows.iter().all(|flow| matches!(flow, Flow::Return(_))) {
+        let values: Vec<(Class, Expr)> = exits
+            .iter()
+            .filter_map(|(class, exit)| match &exit.flow {
+                Flow::Return(value) => Some((*class, from_length(value.clone(), &length))),
+                _ => None,
+            })
+            .collect();
+        last.push(Node::Stmt(Stmt {
+            at,
+            kind: StmtKind::Ret {
+                value: chosen(model, &values, iteration)?,
+            },
+        }));
+    } else {
+        let body = |flow: &Flow| {
+            Some(match (flow, &branches) {
+                (Flow::Leave, _) => Vec::new(),
+                (Flow::Goto(target), _) => vec![Node::Stmt(Stmt {
+                    at,
+                    kind: StmtKind::Br { target: *target },
+                })],
+                (Flow::Return(value), _) if !reads(value, iteration) => {
+                    vec![Node::Stmt(Stmt {
+                        at,
+                        kind: StmtKind::Ret {
+                            value: value.clone(),
+                        },
+                    })]
+                }
+                (Flow::Branch(true), Some((then, _))) => then.clone(),
+                (Flow::Branch(false), Some((_, els))) => els.clone(),
+                _ => return None,
+            })
+        };
+        let first = *flows.first()?;
+        match flows.iter().find(|flow| **flow != first) {
+            None => last = body(first)?,
+            Some(other) => {
+                if flows.iter().any(|flow| *flow != first && flow != other) {
+                    return None;
+                }
+                // An empty branch is the second one.
+                let first = if body(first)?.is_empty() {
+                    *other
+                } else {
+                    first
+                };
+                let other = flows.iter().find(|flow| **flow != first)?;
+                let cond = condition(
+                    |class| {
+                        exits
+                            .iter()
+                            .find(|(known, _)| *known == class)
+                            .is_none_or(|(_, exit)| exit.flow == *first)
+                    },
+                    model.target.is_some(),
+                )?;
+                last.push(Node::If {
+                    cond,
+                    lhs: model.call(),
+                    rhs: Expr::Const(0),
+                    then: body(first)?,
+                    els: body(other)?,
+                    at,
+                });
+            }
+        }
+    }
+    let tail: Vec<&Expr> = last
+        .first()
+        .filter(|_| branches.is_none() || !assigned.is_empty())
+        .into_iter()
+        .flat_map(Node::operands)
+        .collect();
+    if assigned
+        .iter()
+        .map(|(_, value)| value)
+        .chain(tail.iter().copied())
+        .filter(|value| calls_string_function(value))
+        .count()
+        > 1
+    {
         return None;
     }
-    ctx.inline_functions.borrow_mut().push(InlineFunction {
-        function: "strlen".to_owned(),
-        bytes: None,
-    });
-    Some(format!(
-        "    return __builtin_strlen({});\n",
-        argument(&source, "strlen", ctx)
-    ))
+    let ordered = ordered(assigned, length.map(|(index, _)| index))?;
+    // What the last statement reads was meant before the assignments.
+    if ordered.iter().any(|(dest, _)| {
+        tail.iter()
+            .any(|value| calls_string_function(value) && reads(value, dest.index))
+    }) {
+        return None;
+    }
+    let mut nodes: Vec<Node> = ordered
+        .into_iter()
+        .map(|(dest, value)| {
+            Node::Stmt(Stmt {
+                at,
+                kind: StmtKind::Assign { dest, value },
+            })
+        })
+        .collect();
+    nodes.extend(last);
+    Some(nodes)
 }
+
+/// The assignments, which all start from the same values, one after the other: `first`
+/// before those that read it, and each other register read before it is written.
+fn ordered(mut assigned: Vec<(RegRef, Expr)>, first: Option<u16>) -> Option<Vec<(RegRef, Expr)>> {
+    let mut ordered = Vec::new();
+    if let Some(first) = first
+        && let Some(at) = assigned.iter().position(|(dest, _)| dest.index == first)
+    {
+        ordered.push(assigned.remove(at));
+    }
+    while !assigned.is_empty() {
+        let next = assigned.iter().position(|(dest, _)| {
+            assigned
+                .iter()
+                .all(|(other, value)| other == dest || !reads(value, dest.index))
+        })?;
+        ordered.push(assigned.remove(next));
+    }
+    Some(ordered)
+}
+
+struct Rewrite<'a, 'c> {
+    ctx: &'a Ctx<'c>,
+    iteration: u16,
+    counts: FxHashMap<u16, usize>,
+    calls: Vec<InlineFunction>,
+    /// Registers a replaced loop wrote, whose first values may have no reader left.
+    replaced: FxHashSet<u16>,
+}
+
+impl Rewrite<'_, '_> {
+    fn sequence(&mut self, nodes: &mut Vec<Node>, mut state: State) {
+        let mut at = 0;
+        while at < nodes.len() {
+            if let Some((new, consumed)) = self.replaced(&nodes[at..], &state) {
+                let inserted = new.len();
+                nodes.splice(at..at + consumed, new);
+                // The bodies of an `if` the loop decided are still to be looked at.
+                for node in &mut nodes[at..at + inserted] {
+                    for body in node.bodies_mut() {
+                        self.sequence(body, State::default());
+                    }
+                }
+                at += inserted;
+                state = State::default();
+                continue;
+            }
+            state = self.passed(&mut nodes[at], state);
+            at += 1;
+        }
+    }
+
+    /// What is known after `node`, whose bodies are rewritten.
+    fn passed(&mut self, node: &mut Node, mut state: State) -> State {
+        match node {
+            Node::Stmt(Stmt {
+                kind: StmtKind::Assign { dest, value, .. },
+                ..
+            }) => match state.assign(*dest, value) {
+                Some(()) => state,
+                None => State::default(),
+            },
+            Node::If {
+                cond,
+                lhs,
+                rhs,
+                then,
+                els,
+                ..
+            } => {
+                let test = state.test(*cond, lhs, rhs);
+                let known = |holds| {
+                    test.clone().map_or_else(State::default, |test| {
+                        let mut state = state.clone();
+                        state.tests.push(test.holding(holds));
+                        state
+                    })
+                };
+                let (taken, passed) = (known(true), known(false));
+                self.sequence(then, taken.clone());
+                self.sequence(els, passed.clone());
+                if els.is_empty() && node::ends(then) {
+                    passed
+                } else if then.is_empty() && node::ends(els) {
+                    taken
+                } else {
+                    State::default()
+                }
+            }
+            _ => {
+                for body in node.bodies_mut() {
+                    self.sequence(body, State::default());
+                }
+                State::default()
+            }
+        }
+    }
+
+    /// What replaces the first of `nodes`, and how many of them that takes.
+    fn replaced(&mut self, nodes: &[Node], state: &State) -> Option<(Vec<Node>, usize)> {
+        let looped = matches!(
+            nodes[0],
+            Node::While { .. } | Node::DoWhile { .. } | Node::Forever { .. }
+        );
+        if !looped && !matches!(nodes[0], Node::If { .. }) {
+            return None;
+        }
+        let start = state.restarted();
+        if !looped {
+            let mut paths = Vec::new();
+            let before = State {
+                values: start.values,
+                ..State::default()
+            };
+            execute(nodes, before, &mut paths, &mut { STATEMENTS })?;
+            if paths
+                .iter()
+                .any(|path| !matches!(path.flow, Flow::Return(_)))
+            {
+                return None;
+            }
+            return self.with(paths, start.tests, nodes, nodes.len(), false);
+        }
+        let iteration = self.iteration;
+        let paths = || induction(&nodes[0], &start.values, iteration);
+        let rest = &nodes[1..];
+        let first = paths()?;
+        if let Some(returning) = followed(first, |path, paths| {
+            execute(rest, path.state, paths, &mut { STATEMENTS })
+        })
+        .filter(|paths| {
+            paths
+                .iter()
+                .all(|path| matches!(path.flow, Flow::Continue | Flow::Return(_)))
+        }) && let Some(replacement) =
+            self.with(returning, start.tests.clone(), nodes, nodes.len(), true)
+        {
+            return Some(replacement);
+        }
+        let assignments = rest
+            .iter()
+            .take_while(|node| {
+                matches!(
+                    node,
+                    Node::Stmt(Stmt {
+                        kind: StmtKind::Assign { .. },
+                        ..
+                    })
+                )
+            })
+            .count();
+        if let Some(Node::If { cond, lhs, rhs, .. }) = rest.get(assignments)
+            && let Some(branching) = followed(paths()?, |mut path, paths| {
+                for node in &rest[..assignments] {
+                    if let Node::Stmt(Stmt {
+                        kind: StmtKind::Assign { dest, value, .. },
+                        ..
+                    }) = node
+                    {
+                        path.state.assign(*dest, value)?;
+                    }
+                }
+                path.branch = Some(path.state.test(*cond, lhs, rhs)?);
+                paths.push(path);
+                Some(())
+            })
+            && let Some(replacement) =
+                self.with(branching, start.tests.clone(), nodes, assignments + 2, true)
+        {
+            return Some(replacement);
+        }
+        self.with(paths()?, start.tests, nodes, 1, true)
+    }
+
+    fn with(
+        &mut self,
+        paths: Vec<Path>,
+        known: Vec<Test>,
+        nodes: &[Node],
+        consumed: usize,
+        looped: bool,
+    ) -> Option<(Vec<Node>, usize)> {
+        let branches = match &nodes[consumed - 1] {
+            Node::If { then, els, .. }
+                if looped && consumed > 1 && paths.iter().any(|path| path.branch.is_some()) =>
+            {
+                Some((then.clone(), els.clone()))
+            }
+            _ => None,
+        };
+        let mut inside = node::read_counts(&nodes[..consumed]);
+        if let Some((then, els)) = &branches {
+            for (register, count) in node::read_counts(then)
+                .into_iter()
+                .chain(node::read_counts(els))
+            {
+                if let Some(inside) = inside.get_mut(&register) {
+                    *inside -= count;
+                }
+            }
+        }
+        let live: BTreeSet<u16> = paths
+            .iter()
+            .flat_map(|path| path.state.written.iter().copied())
+            .filter(|register| {
+                self.counts.get(register).copied().unwrap_or(0)
+                    > inside.get(register).copied().unwrap_or(0)
+            })
+            .collect();
+        let written: Vec<u16> = paths
+            .iter()
+            .flat_map(|path| path.state.written.iter().copied())
+            .collect();
+        let search = Search {
+            paths,
+            known,
+            live: &live,
+            iteration: self.iteration,
+        };
+        let (model, exits) = if looped {
+            search.recognized()?
+        } else {
+            search.recognized_chain()?
+        };
+        if is_current_function(model.name(), self.ctx) {
+            return None;
+        }
+        let new = replacement(&model, &exits, self.iteration, branches, nodes[0].origin())?;
+        self.calls.push(InlineFunction {
+            function: model.name().to_owned(),
+            bytes: match model.count {
+                Some(Expr::Const(bytes)) => Some(bytes),
+                _ => None,
+            },
+        });
+        self.replaced.extend(written);
+        Some((new, consumed))
+    }
+}
+
+fn calls_string_function(value: &Expr) -> bool {
+    matches!(
+        value,
+        Expr::Apply {
+            op: Operation::String(_),
+            ..
+        }
+    ) || vlk_ir::ir::visit::children(value)
+        .into_iter()
+        .any(calls_string_function)
+}
+
+/// The paths, each that leaves the loop taken on by `follow`.
+fn followed(
+    paths: Vec<Path>,
+    follow: impl Fn(Path, &mut Vec<Path>) -> Option<()>,
+) -> Option<Vec<Path>> {
+    let mut followed = Vec::new();
+    for path in paths {
+        if path.flow == Flow::Leave {
+            follow(path, &mut followed)?;
+        } else {
+            followed.push(path);
+        }
+    }
+    Some(followed)
+}
+
+/// Replaces every loop of `nodes` that does what a string function does by a call of it, and
+/// gives the calls.
+pub(super) fn rewrite(
+    ir: &FunctionIr,
+    nodes: &mut Vec<Node>,
+    ctx: &Ctx<'_>,
+) -> Vec<InlineFunction> {
+    // Addresses are sums modulo 2^64.
+    if vlk_arch::arch::pointer_bytes(ctx.isa) != 8 {
+        return Vec::new();
+    }
+    let Some(iteration) = vlk_ir::ir::visit::unused_temporaries(ir).first().copied() else {
+        return Vec::new();
+    };
+    let mut rewrite = Rewrite {
+        ctx,
+        iteration,
+        counts: node::read_counts(nodes),
+        calls: Vec::new(),
+        replaced: FxHashSet::default(),
+    };
+    rewrite.sequence(nodes, State::default());
+    let Rewrite {
+        calls, replaced, ..
+    } = rewrite;
+    if !calls.is_empty() {
+        let counts = node::read_counts(nodes);
+        node::for_each_sequence(nodes, &mut |nodes| {
+            nodes.retain(|node| {
+                !matches!(node, Node::Stmt(Stmt { kind: StmtKind::Assign { dest, value, .. }, .. })
+                    if replaced.contains(&dest.index)
+                        && !counts.contains_key(&dest.index)
+                        && !vlk_ir::ir::visit::faults(value))
+            });
+        });
+    }
+    calls
+}
+
+#[cfg(test)]
+mod tests;

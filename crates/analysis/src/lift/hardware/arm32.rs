@@ -347,7 +347,7 @@ fn vector_load_printed_c_matches_arm_linux() {
         compile(&fixture, &image, "vector_copy");
         let mut binary = vlk::service::Binary::open(&image).unwrap();
         let address = binary.find("vector_copy").unwrap().addr;
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         assert!(!code.contains("unsupported"), "{code}");
         let code = code.replace("vector_copy(", "printed_copy(");
         let wrapper = format!(

@@ -29,6 +29,7 @@ mod places;
 mod prelude;
 mod provenance;
 mod results;
+mod rewrites;
 pub mod seh;
 mod stack_bytes;
 mod stmt;
@@ -82,6 +83,8 @@ pub struct Rendered {
     pub segment_bases: Vec<SegmentBaseRead>,
     /// Memory and string effects replaced by standard function calls.
     pub inline_functions: Vec<InlineFunction>,
+    /// The calls, by address, whose comments are in `code`.
+    commented: Vec<u64>,
 }
 
 /// One recovered memory operation in the selected C body.
@@ -99,7 +102,6 @@ use vlk_arch::arch::stack_pointer;
 use crate::render::expr::Ctx;
 use crate::render::expr::render_expr;
 use crate::render::expr::render_value;
-use crate::render::expr::slot_access;
 use crate::render::locals::Locals;
 #[cfg(test)]
 use crate::render::locals::stack_locals;
@@ -113,14 +115,24 @@ use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::CType;
 use vlk_types::types::type_of;
 
-/// The loaded, non-executable ranges, where a constant address names data.
+/// The loaded, non-executable ranges, where a constant address names data: in order, those
+/// that overlap as one.
 pub fn data_ranges(image: &vlk_loader::loader::Image) -> Vec<(u64, u64)> {
-    image
+    let mut ranges: Vec<(u64, u64)> = image
         .sections
         .iter()
         .filter(|section| section.loaded && !section.executable)
         .map(|section| (section.vaddr, section.size))
-        .collect()
+        .collect();
+    ranges.sort_unstable();
+    ranges.dedup_by(|(start, size), (first, whole)| {
+        let overlaps = *start - *first < *whole;
+        if overlaps {
+            *whole = (*whole).max((*start - *first).saturating_add(*size));
+        }
+        overlaps
+    });
+    ranges
 }
 
 #[cfg(test)]

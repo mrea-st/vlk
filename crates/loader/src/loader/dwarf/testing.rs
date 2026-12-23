@@ -32,7 +32,7 @@ pub fn image(information: &[u8], abbreviations: &[u8]) -> Image {
         bytes.extend(data);
     }
     let mut image = Image::from_code(vlk_base::target::Isa::AArch64, 0, bytes);
-    image.sections = sections;
+    image.sections = sections.into();
     image
 }
 

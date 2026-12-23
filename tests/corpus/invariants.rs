@@ -36,7 +36,7 @@ pub(crate) fn violations(
     );
     for budget in BUDGETS {
         let card = binary
-            .card(function.addr, budget, None, None)
+            .card(function.addr, budget, None)
             .unwrap_or_else(|error| panic!("{label}: {error}"));
         if card.approx_tokens > budget.max(96) {
             found.push(format!(

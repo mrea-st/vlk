@@ -9,15 +9,6 @@ use vlk::service::Binary;
 use vlk::service::OpenOptions;
 use vlk::unpack;
 
-fn directory(name: &str) -> PathBuf {
-    let directory = common::root()
-        .join("target/unpack-tests")
-        .join(std::process::id().to_string())
-        .join(name);
-    fs::create_dir_all(&directory).expect("creating unpack test directory");
-    directory
-}
-
 fn compile(source: &Path, target: &str, entry: &str, output: &Path) {
     compile_with_args(source, target, entry, output, &[]);
 }
@@ -62,7 +53,7 @@ fn unpack_options(options: unpack::Options) -> OpenOptions {
 
 #[test]
 fn encrypted_entry_code_is_recovered_for_each_linux_architecture() {
-    let directory = directory("entry");
+    let directory = common::scratch("entry");
     for (name, target, expected) in [
         (
             "x86_64",
@@ -111,9 +102,8 @@ fn encrypted_entry_code_is_recovered_for_each_linux_architecture() {
             .expect("reading reference function");
         assert_eq!(original_function, expected, "{name}");
 
-        let mut binary =
-            Binary::open_input(&input, None, &unpack_options(unpack::Options::default()))
-                .expect("unpacking fixture");
+        let mut binary = Binary::open_with(&input, &unpack_options(unpack::Options::default()))
+            .expect("unpacking fixture");
         let report = binary.unpacking().expect("unpack report");
         assert_eq!(report.status, "unpacked", "{name}: {report:?}");
         assert_eq!(report.stop_reason, "written code reached", "{name}");
@@ -146,7 +136,7 @@ fn encrypted_entry_code_is_recovered_for_each_linux_architecture() {
         assert_eq!(recovered, expected, "{name}");
 
         let printed = binary
-            .decompile(target_address, None, None)
+            .decompile(target_address, None)
             .expect("decompiling recovered function");
         assert!(printed.contains("return 42"), "{name}: {printed}");
 
@@ -172,7 +162,7 @@ fn encrypted_entry_code_is_recovered_for_each_linux_architecture() {
         assert!(reopened.find("target").is_ok(), "{name}");
         assert!(
             reopened
-                .decompile(target_address, None, None)
+                .decompile(target_address, None)
                 .expect("decompiling saved function")
                 .contains("return 42"),
             "{name}"
@@ -182,7 +172,7 @@ fn encrypted_entry_code_is_recovered_for_each_linux_architecture() {
 
 #[test]
 fn rc4_lz_and_two_stage_stubs_are_recovered_for_each_linux_architecture() {
-    let directory = directory("algorithms");
+    let directory = common::scratch("algorithms");
     for (name, target) in [
         ("x86_64", "x86_64-unknown-linux-gnu"),
         ("i386", "i686-unknown-linux-gnu"),
@@ -221,9 +211,8 @@ fn rc4_lz_and_two_stage_stubs_are_recovered_for_each_linux_architecture() {
             );
             let original = Binary::open(&input).expect("opening algorithm fixture");
             let target_address = original.find("target").expect("finding target").addr;
-            let mut binary =
-                Binary::open_input(&input, None, &unpack_options(unpack::Options::default()))
-                    .expect("unpacking algorithm fixture");
+            let mut binary = Binary::open_with(&input, &unpack_options(unpack::Options::default()))
+                .expect("unpacking algorithm fixture");
             let report = binary.unpacking().expect("unpack report");
             assert_eq!(report.status, "unpacked", "{name} {algorithm}: {report:?}");
             let recovered = binary
@@ -233,7 +222,7 @@ fn rc4_lz_and_two_stage_stubs_are_recovered_for_each_linux_architecture() {
             assert_eq!(recovered, expected, "{name} {algorithm}");
             assert!(
                 binary
-                    .decompile(target_address, None, None)
+                    .decompile(target_address, None)
                     .expect("decompiling recovered function")
                     .contains("return 42"),
                 "{name} {algorithm}"
@@ -332,7 +321,7 @@ fn packed_pe(directory: &Path, architecture: &str, start: &str) -> PathBuf {
 fn windows_programs_are_recovered_with_the_imports_they_resolve() {
     use object::{Object as _, ObjectSection as _};
 
-    let directory = directory("windows");
+    let directory = common::scratch("windows");
     for architecture in ["x86_64", "i386"] {
         let input = packed_pe(&directory, architecture, "unpack_pe_stub.c");
         let packed = Binary::open(&input).expect("opening the packed program");
@@ -349,9 +338,8 @@ fn windows_programs_are_recovered_with_the_imports_they_resolve() {
             "{architecture}"
         );
 
-        let mut binary =
-            Binary::open_input(&input, None, &unpack_options(unpack::Options::default()))
-                .expect("unpacking the program");
+        let mut binary = Binary::open_with(&input, &unpack_options(unpack::Options::default()))
+            .expect("unpacking the program");
         let report = binary.unpacking().expect("unpack report");
         assert_eq!(report.status, "unpacked", "{architecture}: {report:?}");
         assert_eq!(report.stop_reason, "written code reached", "{architecture}");
@@ -368,7 +356,7 @@ fn windows_programs_are_recovered_with_the_imports_they_resolve() {
             "{architecture}: {report:?}"
         );
         let printed = binary
-            .decompile(payload, None, None)
+            .decompile(payload, None)
             .expect("decompiling the recovered function");
         assert!(
             printed.contains("GetTickCount()") && printed.contains("+ 42"),
@@ -431,7 +419,7 @@ fn windows_programs_are_recovered_with_the_imports_they_resolve() {
         let mut reopened = Binary::open(&dumped).expect("opening the saved program");
         assert!(
             reopened
-                .decompile(payload, None, None)
+                .decompile(payload, None)
                 .expect("decompiling the saved function")
                 .contains("GetTickCount()"),
             "{architecture}"
@@ -441,7 +429,7 @@ fn windows_programs_are_recovered_with_the_imports_they_resolve() {
 
 #[test]
 fn code_a_windows_program_runs_from_allocated_memory_is_followed() {
-    let directory = directory("windows-stage");
+    let directory = common::scratch("windows-stage");
     for architecture in ["x86_64", "i386"] {
         let input = packed_pe(&directory, architecture, "unpack_pe_stage.S");
         let payload = Binary::open(&input)
@@ -452,9 +440,8 @@ fn code_a_windows_program_runs_from_allocated_memory_is_followed() {
             .find(|section| section.name == ".payload")
             .expect("the packed section")
             .vaddr;
-        let mut binary =
-            Binary::open_input(&input, None, &unpack_options(unpack::Options::default()))
-                .expect("unpacking through the copied code");
+        let mut binary = Binary::open_with(&input, &unpack_options(unpack::Options::default()))
+            .expect("unpacking through the copied code");
         let report = binary.unpacking().expect("report");
         assert_eq!(
             report.stop_reason, "written code reached",
@@ -474,7 +461,7 @@ fn code_a_windows_program_runs_from_allocated_memory_is_followed() {
             "{architecture}: {report:?}"
         );
         let printed = binary
-            .decompile(payload, None, None)
+            .decompile(payload, None)
             .expect("decompiling the recovered function");
         assert!(printed.contains("+ 42"), "{architecture}: {printed}");
     }
@@ -482,12 +469,11 @@ fn code_a_windows_program_runs_from_allocated_memory_is_followed() {
 
 #[test]
 fn data_a_windows_program_keeps_on_the_heap_does_not_prevent_recovery() {
-    let directory = directory("windows-heap");
+    let directory = common::scratch("windows-heap");
     for architecture in ["x86_64", "i386"] {
         let input = packed_pe(&directory, architecture, "unpack_pe_heap.c");
-        let mut binary =
-            Binary::open_input(&input, None, &unpack_options(unpack::Options::default()))
-                .expect("unpacking the program");
+        let mut binary = Binary::open_with(&input, &unpack_options(unpack::Options::default()))
+            .expect("unpacking the program");
         let entry = binary
             .unpacking()
             .expect("unpack report")
@@ -496,7 +482,7 @@ fn data_a_windows_program_keeps_on_the_heap_does_not_prevent_recovery() {
             .and_then(vlk::addr::parse)
             .expect("the recovered entry");
         let printed = binary
-            .decompile(entry, None, None)
+            .decompile(entry, None)
             .expect("decompiling the recovered function");
         assert!(
             printed.contains("GetTickCount()") && printed.contains("+ 42"),
@@ -507,7 +493,7 @@ fn data_a_windows_program_keeps_on_the_heap_does_not_prevent_recovery() {
 
 #[test]
 fn a_program_that_calls_mprotect_through_syscall_is_recovered() {
-    let directory = directory("syscall");
+    let directory = common::scratch("syscall");
     let library = directory.join("libc.so");
     let source = directory.join("libc.c");
     fs::write(
@@ -547,7 +533,7 @@ fn a_program_that_calls_mprotect_through_syscall_is_recovered() {
         .find("target")
         .expect("the packed function")
         .addr;
-    let mut binary = Binary::open_input(&input, None, &unpack_options(unpack::Options::default()))
+    let mut binary = Binary::open_with(&input, &unpack_options(unpack::Options::default()))
         .expect("unpacking the program");
     let report = binary.unpacking().expect("unpack report");
     assert_eq!(
@@ -557,7 +543,7 @@ fn a_program_that_calls_mprotect_through_syscall_is_recovered() {
     );
     assert!(
         binary
-            .decompile(target, None, None)
+            .decompile(target, None)
             .expect("decompiling the recovered function")
             .contains("return 42")
     );
@@ -567,7 +553,7 @@ fn a_program_that_calls_mprotect_through_syscall_is_recovered() {
 fn a_function_found_by_a_hash_of_its_name_is_resolved() {
     use object::Object as _;
 
-    let directory = directory("windows-hash");
+    let directory = common::scratch("windows-hash");
     for architecture in ["x86_64", "i386"] {
         let input = packed_pe(&directory, architecture, "unpack_pe_hash.c");
         let payload = Binary::open(&input)
@@ -578,9 +564,8 @@ fn a_function_found_by_a_hash_of_its_name_is_resolved() {
             .find(|section| section.name == ".payload")
             .expect("the packed section")
             .vaddr;
-        let mut binary =
-            Binary::open_input(&input, None, &unpack_options(unpack::Options::default()))
-                .expect("unpacking the program");
+        let mut binary = Binary::open_with(&input, &unpack_options(unpack::Options::default()))
+            .expect("unpacking the program");
         let report = binary.unpacking().expect("report");
         assert_eq!(
             report.stop_reason, "written code reached",
@@ -588,7 +573,7 @@ fn a_function_found_by_a_hash_of_its_name_is_resolved() {
         );
         // The function has no model; it is known by name all the same.
         let printed = binary
-            .decompile(payload, None, None)
+            .decompile(payload, None)
             .expect("decompiling the recovered function");
         assert!(
             printed.contains("GetLogicalDrives()"),
@@ -674,16 +659,15 @@ fn carrying_pe(directory: &Path, architecture: &str) -> (PathBuf, PathBuf) {
 fn a_program_mapped_into_allocated_memory_is_recovered() {
     use object::{Object as _, ObjectSection as _};
 
-    let directory = directory("windows-mapped");
+    let directory = common::scratch("windows-mapped");
     for architecture in ["x86_64", "i386"] {
         let (input, inner) = carrying_pe(&directory, architecture);
         let inner_bytes = fs::read(&inner).expect("reading the carried program");
         let carried = object::File::parse(inner_bytes.as_slice()).expect("the carried program");
         let entry = carried.entry() - carried.relative_address_base();
 
-        let mut binary =
-            Binary::open_input(&input, None, &unpack_options(unpack::Options::default()))
-                .expect("unpacking the carried program");
+        let mut binary = Binary::open_with(&input, &unpack_options(unpack::Options::default()))
+            .expect("unpacking the carried program");
         let report = binary.unpacking().cloned().expect("report");
         assert_eq!(report.status, "unpacked", "{architecture}: {report:?}");
         assert_eq!(report.stop_reason, "written code reached", "{architecture}");
@@ -701,7 +685,7 @@ fn a_program_mapped_into_allocated_memory_is_recovered() {
         assert_ne!(base, carried.relative_address_base(), "{architecture}");
         assert_eq!(reached, base + entry, "{architecture}: {report:?}");
         let printed = binary
-            .decompile(reached, None, None)
+            .decompile(reached, None)
             .expect("decompiling the recovered function");
         assert!(
             printed.contains("GetTickCount()"),
@@ -747,7 +731,7 @@ fn a_program_mapped_into_allocated_memory_is_recovered() {
         let mut reopened = Binary::open(&dumped).expect("opening the saved program");
         assert!(
             reopened
-                .decompile(reached, None, None)
+                .decompile(reached, None)
                 .expect("decompiling the saved function")
                 .contains("GetTickCount()"),
             "{architecture}"
@@ -757,7 +741,7 @@ fn a_program_mapped_into_allocated_memory_is_recovered() {
 
 #[test]
 fn user_stop_and_non_packed_bounds_are_reported() {
-    let directory = directory("bounds");
+    let directory = common::scratch("bounds");
     let input = directory.join("x86_64.elf");
     compile(
         &fixture("unpack_x86_64.S"),
@@ -771,7 +755,7 @@ fn user_stop_and_non_packed_bounds_are_reported() {
         stop_address: Some(vlk::addr::format(target)),
         ..unpack::Options::default()
     };
-    let binary = Binary::open_input(&input, None, &unpack_options(options)).expect("stop address");
+    let binary = Binary::open_with(&input, &unpack_options(options)).expect("stop address");
     let report = binary.unpacking().expect("report");
     assert_eq!(report.status, "unpacked");
     assert_eq!(report.stop_reason, "requested address");
@@ -791,12 +775,8 @@ fn user_stop_and_non_packed_bounds_are_reported() {
         .fill(0);
     let sectionless = directory.join("sectionless.elf");
     fs::write(&sectionless, sectionless_bytes).expect("writing sectionless ELF");
-    let binary = Binary::open_input(
-        &sectionless,
-        None,
-        &unpack_options(unpack::Options::default()),
-    )
-    .expect("unpacking ELF without section headers");
+    let binary = Binary::open_with(&sectionless, &unpack_options(unpack::Options::default()))
+        .expect("unpacking ELF without section headers");
     let report = binary.unpacking().expect("report");
     assert_eq!(report.status, "unpacked", "{report:?}");
     assert_eq!(report.stop_reason, "written code reached");
@@ -819,7 +799,7 @@ fn user_stop_and_non_packed_bounds_are_reported() {
         step_limit: 8,
         ..unpack::Options::default()
     };
-    let binary = Binary::open_input(&plain, None, &unpack_options(options)).expect("bounded run");
+    let binary = Binary::open_with(&plain, &unpack_options(options)).expect("bounded run");
     let report = binary.unpacking().expect("report");
     assert_eq!(report.status, "no unpacking observed");
     assert_eq!(report.stop_reason, "step limit");
@@ -834,7 +814,7 @@ fn user_stop_and_non_packed_bounds_are_reported() {
 
 #[test]
 fn written_heap_code_is_included_in_the_rebuilt_elf() {
-    let directory = directory("heap");
+    let directory = common::scratch("heap");
     let input = directory.join("heap.elf");
     compile(
         &fixture("unpack_heap_x86_64.S"),
@@ -842,7 +822,7 @@ fn written_heap_code_is_included_in_the_rebuilt_elf() {
         "_start",
         &input,
     );
-    let binary = Binary::open_input(&input, None, &unpack_options(unpack::Options::default()))
+    let binary = Binary::open_with(&input, &unpack_options(unpack::Options::default()))
         .expect("unpacking heap code");
     let report = binary.unpacking().expect("unpack report");
     assert_eq!(report.status, "unpacked", "{report:?}");
@@ -887,7 +867,7 @@ fn written_heap_code_is_included_in_the_rebuilt_elf() {
     );
     assert!(
         reopened
-            .decompile(0x10000000, None, None)
+            .decompile(0x10000000, None)
             .expect("decompiling heap code")
             .contains("return 42")
     );
@@ -896,7 +876,7 @@ fn written_heap_code_is_included_in_the_rebuilt_elf() {
         stop_address: Some("0x10000000".to_owned()),
         ..unpack::Options::default()
     };
-    let stopped = Binary::open_input(&input, None, &unpack_options(options))
+    let stopped = Binary::open_with(&input, &unpack_options(options))
         .expect("stopping at a mapped heap address");
     let report = stopped.unpacking().expect("unpack report");
     assert_eq!(report.stop_reason, "requested address");
@@ -905,7 +885,7 @@ fn written_heap_code_is_included_in_the_rebuilt_elf() {
 
 #[test]
 fn cli_and_scripts_return_unpack_reports() {
-    let directory = directory("interfaces");
+    let directory = common::scratch("interfaces");
     let input = directory.join("program.elf");
     compile(
         &fixture("unpack_x86_64.S"),

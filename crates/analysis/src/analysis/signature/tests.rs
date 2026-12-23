@@ -1,4 +1,4 @@
-use super::recover;
+use super::{recover, recover_with};
 use vlk_base::target::{Format, Isa};
 use vlk_ir::ir::{BinOp, Block, Call, Expr, RegRef, Stmt, StmtKind};
 use vlk_types::types::Convention;
@@ -222,6 +222,59 @@ fn an_argument_register_of_a_32_bit_machine_holds_a_word() {
         assert_eq!(signature.params.len(), 3, "{isa:?}");
         assert_eq!(signature.params[1].ty, expected, "{isa:?}");
     }
+}
+
+/// A value kept over a call for a landing pad is read there; what a call may
+/// change is no argument when the landing pad finds it.
+#[test]
+fn a_landing_pad_reads_what_the_call_keeps() {
+    let convention = Convention::SysV;
+    let returned = |value| Stmt::ret(value);
+    let blocks = vec![
+        Block {
+            start: 0,
+            stmts: vec![
+                stack_assign(3, Expr::reg(7, 64)),
+                Stmt {
+                    at: Some(4),
+                    kind: StmtKind::Call(Call {
+                        target: Some(0x1000),
+                        args: Some(Vec::new()),
+                        clobbers: Some(vlk_types::types::Registers::default()),
+                        ..Call::new(vlk_types::types::CallKind::Invoke, convention)
+                    }),
+                },
+                stack_assign(3, Expr::Const(0)),
+            ],
+        },
+        Block {
+            start: 8,
+            stmts: vec![returned(Expr::Const(0))],
+        },
+        Block {
+            start: 16,
+            stmts: vec![returned(Expr::bin(
+                BinOp::Add,
+                Expr::reg(3, 64),
+                Expr::reg(6, 64),
+            ))],
+        },
+    ];
+    let recover = |pad| {
+        recover_with(
+            &blocks,
+            &[(pad, vec![(4, 8)])],
+            Isa::X86_64,
+            convention,
+            false,
+            &|_| None,
+        )
+    };
+    let signature = recover(16);
+    let inputs = signature.inputs.expect("the landing pad is known");
+    assert!(inputs.contains(7));
+    assert!(!inputs.contains(3) && !inputs.contains(6), "{inputs:?}");
+    assert_eq!(recover(32).inputs, None);
 }
 
 #[test]
@@ -850,7 +903,6 @@ fn opaque(writes: Vec<u16>) -> Stmt {
     Stmt {
         at: None,
         kind: StmtKind::Unsupported {
-            wants_flags: false,
             text: "opaque".to_owned(),
             writes: Some(writes),
         },
@@ -1096,21 +1148,20 @@ fn stack_slot_write_proofs() {
         Vec::new(),
         vec![0],
     ));
-    for unknown in [false, true] {
+    for writes in [None, Some(Vec::new()), Some(vec![31])] {
+        let moved = writes.as_ref().is_some_and(|writes| !writes.is_empty());
         let mut first = vec![test_call()];
-        if unknown {
-            first.push(opaque(Vec::new()));
-        }
+        first.extend(writes.clone().map(opaque));
         first.extend([stack_store(31, 0, 8), br(16)]);
         rows.push((
-            format!("an opaque instruction between the call and the store: {unknown}"),
+            format!("an opaque instruction between the call and the store: {writes:?}"),
             vec![
                 block(0, first),
                 block(8, vec![returns_slot()]),
                 block(16, vec![returns_slot()]),
             ],
             vec![(8, vec![(0, 8)])],
-            if unknown { vec![] } else { vec![0] },
+            if moved { vec![] } else { vec![0] },
         ));
     }
     for (name, blocks, pads, expected) in rows {

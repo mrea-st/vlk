@@ -17,7 +17,7 @@ fn alone_matches_whole_binary(fixture: &str, sample: Option<usize>) {
     let addresses: Vec<u64> = whole.image().functions.keys().copied().collect();
     let text = |result: vlk::error::Result<String>| result.map_err(|error| error.to_string());
     let expected: Vec<_> = whole
-        .decompile_many(&addresses, None, None)
+        .decompile_many(&addresses, None)
         .expect("whole binary decompiles")
         .into_iter()
         .map(text)
@@ -37,7 +37,7 @@ fn alone_matches_whole_binary(fixture: &str, sample: Option<usize>) {
         text(
             Binary::open(&path)
                 .expect("fixture opens")
-                .decompile(addresses[index], None, None),
+                .decompile(addresses[index], None),
         )
     });
     let differing: Vec<String> = std::iter::zip(&checked, &alone)

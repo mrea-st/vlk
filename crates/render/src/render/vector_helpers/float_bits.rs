@@ -1,10 +1,7 @@
 use vlk_ir::ir::{ExtendedOp, Operation, Rounding};
 use vlk_types::types::Precision;
 
-pub(super) fn guarded(name: &str, body: &str) -> String {
-    let guard = name.to_uppercase();
-    format!("#ifndef {guard}\n#define {guard}\n{body}#endif\n\n")
-}
+use super::super::support::guarded;
 
 /// The conversions between half precision and singles or doubles.
 pub(super) fn half(op: Operation) -> Option<String> {

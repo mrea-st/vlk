@@ -111,6 +111,9 @@ impl Graph {
     }
 
     pub fn low(&mut self, id: Id, bits: u32) -> Id {
+        if bits == 0 {
+            return self.constant(0);
+        }
         if self.bits(id) <= bits {
             return id;
         }

@@ -4,7 +4,7 @@
 use vlk_arch::arch::RETURN;
 use vlk_ir::ir::visit::statement_writes_register;
 use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
-use vlk_loader::loader::{Function, NameSource};
+use vlk_loader::loader::Function;
 use vlk_program::program::{Program, Returned, Summary};
 use vlk_types::types::CType;
 
@@ -207,7 +207,7 @@ pub(crate) fn left(
     if summary.float_return != 0
         || summary.indirect_result
         || !signature.stack_results.is_empty()
-        || function.sources.contains(&NameSource::Plt)
+        || function.is_import_stub()
     {
         return Left::own(Returned::Unknown);
     }

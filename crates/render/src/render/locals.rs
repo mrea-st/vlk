@@ -13,9 +13,7 @@ pub(super) use returns::fold as fold_returns;
 use storage::{declaration_order, name_fields, name_storage, region_field, type_storage};
 pub(super) use values::fold as fold_values;
 pub(crate) use vlk_analysis::passes::frame_objects::offset_local;
-use vlk_analysis::passes::frame_objects::{
-    FrameAccess, frame_accesses, frame_after, frame_operands, stack_arguments,
-};
+use vlk_analysis::passes::frame_objects::{FrameAccess, frame_accesses, stack_arguments};
 pub(super) use vlk_analysis::passes::frame_objects::{Layout, scalar_storage_size};
 
 use rustc_hash::FxHashMap;
@@ -23,9 +21,10 @@ use vlk_arch::arch::stack_pointer;
 use vlk_types::types::unions::MemberIndex;
 
 use crate::render::expr::Ctx;
-use crate::render::places::{self, Key, ParameterRead, Part, Places};
-use vlk_analysis::passes::frame_slots::{Stack, Step, frame_slot};
-use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
+use crate::render::places::{self, Key, ParameterRead, Part, Places, Variable};
+use vlk_analysis::analysis::slot_types::{SlotTypes, byte_pointer, char_pointer};
+use vlk_ir::ir::frame::Frame;
+use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::CType;
 use vlk_types::types::type_of;
 
@@ -88,10 +87,6 @@ impl Local {
 #[derive(Clone)]
 pub(crate) struct Locals {
     pub(super) places: Places,
-    pub(super) widths: FxHashMap<String, u8>,
-    /// For a union member named at an address, the other members there,
-    /// by width.
-    pub(super) views: FxHashMap<String, Vec<(u8, String)>>,
     pub(super) declarations: Vec<Local>,
     pub(super) caller_argument: Option<CallerArgument>,
 }
@@ -101,24 +96,18 @@ impl Locals {
         let Some(saves) = vlk_analysis::analysis::variadic::register_saves(ir) else {
             return;
         };
-        let sp = stack_pointer(ir.isa);
-        let frames = vlk_analysis::passes::frame_slots::block_entry_frame_offsets(ir, sp);
         let mut starts = rustc_hash::FxHashSet::default();
         let mut ends = rustc_hash::FxHashSet::default();
-        for (position, block) in ir.blocks.iter().enumerate() {
-            let mut frame = frames.get(position).copied().flatten();
-            for (index, stmt) in block.stmts.iter().enumerate() {
-                if saves.stores.contains(&(position, index))
-                    && let StmtKind::Store { addr, width, .. } = &stmt.kind
-                    && let Some(slot) = frame.and_then(|frame| frame_slot(addr, frame, sp))
-                    && let Some(end) = slot.checked_add(i64::from(*width))
-                {
-                    starts.insert(slot);
-                    ends.insert(end);
-                }
-                frame = frame_after(stmt, frame, sp);
+        Frame::of(ir).visit(&ir.blocks, |state, at, stmt| {
+            if saves.stores.contains(&(at.block, at.position))
+                && let StmtKind::Store { addr, width, .. } = &stmt.kind
+                && let Some(slot) = state.stack(addr)
+                && let Some(end) = slot.checked_add(i64::from(*width))
+            {
+                starts.insert(slot);
+                ends.insert(end);
             }
-        }
+        });
         ends.retain(|end| !starts.contains(end));
         for local in &self.declarations {
             if local.size == 0 {
@@ -132,7 +121,11 @@ impl Locals {
             }
             for next in self.declarations.iter().filter(|next| next.slot == end) {
                 for place in self.places.values_mut() {
-                    if place.name.as_ref() == Some(&next.name) {
+                    if place
+                        .variable
+                        .as_ref()
+                        .is_some_and(|variable| variable.name == next.name)
+                    {
                         place.address = Some(local.byte_address(end));
                     }
                 }
@@ -149,30 +142,24 @@ impl Locals {
         ir: &FunctionIr,
         variable_types: &mut std::collections::BTreeMap<u16, CType>,
     ) {
-        let sp = stack_pointer(ir.isa);
-        let frames = vlk_analysis::passes::frame_slots::block_entry_frame_offsets(ir, sp);
-        for (position, block) in ir.blocks.iter().enumerate() {
-            let mut frame = frames.get(position).copied().flatten();
-            for stmt in &block.stmts {
-                if let StmtKind::Assign {
-                    dest,
-                    value: Expr::Load { addr, width: 8, .. },
-                    ..
-                } = &stmt.kind
-                    && variable_types.get(&dest.index).is_some_and(byte_pointer)
-                    && let Some(slot) = frame.and_then(|frame| frame_slot(addr, frame, sp))
-                    && let Some(ty) = self
-                        .declarations
-                        .iter()
-                        .find(|local| local.slot == slot)
-                        .and_then(|local| local.ty.as_ref())
-                        .filter(|ty| char_pointer(ty))
-                {
-                    variable_types.insert(dest.index, ty.clone());
-                }
-                frame = frame_after(stmt, frame, sp);
+        Frame::of(ir).visit(&ir.blocks, |state, _, stmt| {
+            if let StmtKind::Assign {
+                dest,
+                value: Expr::Load { addr, width: 8, .. },
+                ..
+            } = &stmt.kind
+                && variable_types.get(&dest.index).is_some_and(byte_pointer)
+                && let Some(slot) = state.stack(addr)
+                && let Some(ty) = self
+                    .declarations
+                    .iter()
+                    .find(|local| local.slot == slot)
+                    .and_then(|local| local.ty.as_ref())
+                    .filter(|ty| char_pointer(ty))
+            {
+                variable_types.insert(dest.index, ty.clone());
             }
-        }
+        });
     }
 }
 
@@ -213,32 +200,39 @@ pub(super) fn call_names(symbols: &super::Symbols) -> impl Fn(&Stmt) -> Option<S
     }
 }
 
-pub(super) fn stack_slot_types(ir: &FunctionIr, symbols: &super::Symbols) -> Vec<(Expr, CType)> {
+fn slot_types(
+    ir: &FunctionIr,
+    frame: &Frame,
+    variables: &std::collections::BTreeMap<u16, CType>,
+    symbols: &super::Symbols,
+) -> SlotTypes {
+    vlk_analysis::analysis::slot_types::slot_types(ir, frame, variables, &|target| {
+        Some(symbols.runtime_parameters.get(&target)?)
+    })
+}
+
+/// The type of what is stored at each address that means one slot of the frame.
+pub(super) fn stored_types(ir: &FunctionIr, symbols: &super::Symbols) -> FxHashMap<Key, CType> {
     let sp = stack_pointer(ir.isa);
-    let frames = vlk_analysis::passes::frame_slots::block_entry_frame_offsets(ir, sp);
-    let variables = vlk_analysis::analysis::variables::types(ir);
-    let (types, _, _) = slot_types(ir, sp, &frames, &variables, symbols);
-    let mut result = Vec::new();
-    for (position, block) in ir.blocks.iter().enumerate() {
-        let Some(frame) = frames.get(position).copied().flatten() else {
-            continue;
-        };
-        for stmt in &block.stmts {
-            let StmtKind::Store { addr, .. } = &stmt.kind else {
-                continue;
-            };
-            let Some(slot) = frame_slot(addr, frame, sp) else {
-                continue;
-            };
-            let Some(ty) = types.get(&slot) else {
-                continue;
-            };
-            if !result.iter().any(|(address, _)| address == addr) {
-                result.push((addr.clone(), ty.clone()));
+    let frame = Frame::of(ir);
+    let mut slots: FxHashMap<Key, Option<i64>> = FxHashMap::default();
+    frame.visit(&ir.blocks, |state, _, stmt| {
+        if let StmtKind::Store { addr, .. } = &stmt.kind
+            && let Some(key) = places::key(addr, sp)
+        {
+            let slot = state.stack(addr);
+            let known = slots.entry(key).or_insert(slot);
+            if *known != slot {
+                *known = None;
             }
         }
-    }
-    result
+    });
+    let variables = vlk_analysis::analysis::variables::types(ir);
+    let types = slot_types(ir, &frame, &variables, symbols).types;
+    slots
+        .into_iter()
+        .filter_map(|(key, slot)| Some((key, types.get(&slot?)?.clone())))
+        .collect()
 }
 
 pub(super) fn stack_locals_with_roles(
@@ -248,7 +242,6 @@ pub(super) fn stack_locals_with_roles(
     symbols: &super::Symbols,
     roles: &super::naming::roles::Roles,
 ) -> Locals {
-    let frames = layout.frames.as_slice();
     let sp = stack_pointer(ir.isa);
     let key = |addr: &Expr| places::key(addr, sp);
     let Layout {
@@ -315,7 +308,8 @@ pub(super) fn stack_locals_with_roles(
                 .is_some_and(|within| within >= 0 && (within as u64) < param.size)
         })
     };
-    type_storage(ir, sp, frames, variables, symbols, &mut slot_names);
+    let frame = Frame::of(ir);
+    type_storage(ir, &frame, variables, symbols, &mut slot_names);
     build_regions(&mut slot_names, enclosing_slots, accesses);
     slot_names.retain(|slot, _| !enclosing_slots.contains_key(slot));
     let order = declaration_order(accesses, enclosing_slots, &slot_names);
@@ -328,7 +322,7 @@ pub(super) fn stack_locals_with_roles(
         &mut slot_names,
         &mut reserved,
     );
-    results::apply(ir, sp, frames, &mut slot_names, accesses);
+    results::apply(ir, &frame, &mut slot_names, accesses);
     let mut parts: FxHashMap<Key, String> = rendered
         .iter()
         .filter_map(|(key, slot)| {
@@ -342,10 +336,10 @@ pub(super) fn stack_locals_with_roles(
             if outer == *slot && local.size == 0 {
                 return None;
             }
-            Some((key.clone(), local.byte_address(*slot)))
+            Some((*key, local.byte_address(*slot)))
         })
         .collect();
-    let mut slots: FxHashMap<Key, String> = rendered
+    let mut slots: FxHashMap<Key, Variable> = rendered
         .iter()
         .filter_map(|(key, slot)| {
             let Some(slot) = slot else {
@@ -354,17 +348,12 @@ pub(super) fn stack_locals_with_roles(
             slot_names
                 .get(slot)
                 .filter(|local| local.size == 0)
-                .map(|local| (key.clone(), local.name.clone()))
+                .map(|local| (*key, Variable::of(local)))
         })
-        .collect();
-    let mut widths: FxHashMap<String, u8> = slot_names
-        .values()
-        .map(|local| (local.name.clone(), local.width))
         .collect();
     name_fields(&mut slot_names);
     // An address names the field there, or the widest union member there,
     // whose other members of the same address are its views.
-    let mut views: FxHashMap<String, Vec<(u8, String)>> = FxHashMap::default();
     for (key, slot) in &rendered {
         let Some(slot) = slot else { continue };
         let outer = enclosing_slots.get(slot).copied().unwrap_or(*slot);
@@ -388,17 +377,15 @@ pub(super) fn stack_locals_with_roles(
             .copied()
             .max_by_key(|view| view.width)
             .unwrap_or(field);
-        slots.insert(key.clone(), named.name.clone());
-        widths.insert(named.name.clone(), named.width);
-        parts.insert(key.clone(), format!("&{}", named.name));
-        if at.len() > 1 {
-            views.insert(
-                named.name.clone(),
-                at.iter()
-                    .map(|view| (view.width, view.name.clone()))
-                    .collect(),
-            );
-        }
+        let mut variable = Variable::of(named);
+        variable.within = Some(outer);
+        variable.views = at
+            .iter()
+            .filter(|view| view.width != named.width)
+            .map(|view| Variable::of(view))
+            .collect();
+        parts.insert(*key, format!("&{}", named.name));
+        slots.insert(*key, variable);
     }
     // An index into a region with fields counts bytes from the region's
     // first byte, not from a field C would scale it by or bound it to.
@@ -420,7 +407,7 @@ pub(super) fn stack_locals_with_roles(
         } else {
             format!("(uint8_t *)&{} + 0x{offset:x}", local.name)
         };
-        parts.insert(key.clone(), address);
+        parts.insert(*key, address);
     }
     let argument_accesses: Vec<(Key, bool, Option<i64>, u8)> = argument_accesses
         .iter()
@@ -501,7 +488,7 @@ pub(super) fn stack_locals_with_roles(
             parts.insert(*key, address);
         }
     }
-    let mut bindings: std::collections::BTreeMap<Key, Option<(String, u8)>> = Default::default();
+    let mut bindings: std::collections::BTreeMap<Key, Option<Variable>> = Default::default();
     for (key, _, slot, width) in &argument_accesses {
         if *width == 0 {
             continue;
@@ -550,14 +537,16 @@ pub(super) fn stack_locals_with_roles(
                                 .is_some_and(|(bits, _)| bits == u32::from(*width) * 8)
                     })
                 });
-            let name = if let Some((offset, _)) = field {
-                format!("{}.f_{offset:x}", param.name)
+            let bytes = CType::int(*width, false);
+            let (name, ty) = if let Some((offset, ty)) = field {
+                (format!("{}.f_{offset:x}", param.name), ty.clone())
             } else if aggregate && *width == 1 {
-                format!("*((uint8_t *)&{} + 0x{within:x})", param.name)
+                let name = format!("*((uint8_t *)&{} + 0x{within:x})", param.name);
+                (name, bytes)
             } else if aggregate {
-                part_of(&param.name, *width, within)
+                (part_of(&param.name, *width, within), bytes)
             } else if scalar_storage_size(&param.ty, ir.isa) == Some(*width) && within == 0 {
-                param.name.clone()
+                (param.name.clone(), param.ty.clone())
             } else {
                 // Partial scalar accesses use the width-specific byte address below.
                 return None;
@@ -568,7 +557,7 @@ pub(super) fn stack_locals_with_roles(
             {
                 return None;
             }
-            Some((name, *width))
+            Some(Variable::new(name, *width, ty))
         })();
         // A partial scalar view does not compete with its whole-storage name.
         if binding.is_none() && has_part(*key, *width) {
@@ -580,9 +569,8 @@ pub(super) fn stack_locals_with_roles(
         }
     }
     for (key, binding) in bindings {
-        if let Some((name, width)) = binding {
-            widths.insert(name.clone(), width);
-            slots.insert(key, name);
+        if let Some(variable) = binding {
+            slots.insert(key, variable);
         }
     }
     let mut places = Places::default();
@@ -604,11 +592,24 @@ pub(super) fn stack_locals_with_roles(
             ));
         }
     }
-    for (key, name) in slots {
-        places.at(key).name = Some(name);
+    for (key, variable) in slots {
+        places.at(key).variable = Some(variable);
     }
     for (key, address) in parts {
-        places.at(key).address = Some(address);
+        let place = places.at(key);
+        place.address = Some(address);
+        place.structure = rendered
+            .get(&key)
+            .copied()
+            .flatten()
+            .and_then(|slot| slot_names.get(&slot))
+            .filter(|local| local.size > 0)
+            .and_then(|local| match &local.ty {
+                Some(ty @ CType::Named(name)) if name.starts_with("struct ") => {
+                    Some((local.name.clone(), ty.clone()))
+                }
+                _ => None,
+            });
     }
     for (key, bound) in bounds {
         places.at(key).bound = Some(bound);
@@ -619,8 +620,6 @@ pub(super) fn stack_locals_with_roles(
     let mut locals = Locals {
         caller_argument: None,
         places,
-        widths,
-        views,
         declarations: order
             .into_iter()
             .filter_map(|slot| slot_names.remove(&slot))
@@ -702,448 +701,6 @@ fn scalar_parameter_parts(
     parts
 }
 
-fn ty_width(ty: &CType) -> Option<u8> {
-    match ty {
-        CType::Pointer(_) => Some(8),
-        CType::Named(name) if name == "double" => Some(8),
-        CType::Named(name) if name == "float" => Some(4),
-        _ => None,
-    }
-}
-
-fn float_type(precision: vlk_types::types::Precision) -> CType {
-    CType::Named(precision.name().to_owned())
-}
-
-/// From the variables stored in or loaded from each slot where they agree, else a float
-/// when a float operation reads it, a pointer when an address adds offsets to it.
-/// Pointers that disagree on what they point at point at `void`.
-fn slot_types(
-    ir: &FunctionIr,
-    sp: u16,
-    frames: &[Option<i64>],
-    variables: &std::collections::BTreeMap<u16, CType>,
-    symbols: &super::Symbols,
-) -> (
-    FxHashMap<i64, CType>,
-    FxHashMap<i64, bool>,
-    FxHashMap<i64, i64>,
-) {
-    let typed = |index: u16| -> Option<CType> {
-        let Some(ty) = variables.get(&index).cloned().or_else(|| {
-            ir.params
-                .iter()
-                .find(|param| param.index == index)
-                .map(|param| param.ty.clone())
-        }) else {
-            return None;
-        };
-        ty_width(&ty).map(|_| ty)
-    };
-    let stack = Stack::at(ir, sp);
-    let mut walk = Walk {
-        frame: 0,
-        sp,
-        strong: Vec::new(),
-        weak: Vec::new(),
-        signs: Vec::new(),
-        integer_uses: rustc_hash::FxHashSet::default(),
-        offsets: rustc_hash::FxHashSet::default(),
-    };
-    let mut points_to: FxHashMap<i64, Option<i64>> = FxHashMap::default();
-    let mut constant_slots = rustc_hash::FxHashSet::default();
-    let literal_offsets = vlk_analysis::analysis::variables::literal_offsets(ir);
-    for (position, block) in ir.blocks.iter().enumerate() {
-        let Some(frame) = frames[position] else {
-            continue;
-        };
-        walk.frame = frame;
-        for stmt in &block.stmts {
-            match &stmt.kind {
-                StmtKind::Store {
-                    addr, value, width, ..
-                } => {
-                    if let Some(slot) = walk.local(addr) {
-                        if *width == 8
-                            && (matches!(value, Expr::Const(_))
-                                || matches!(value, Expr::Reg { index, .. } if literal_offsets.contains(index)))
-                        {
-                            constant_slots.insert(slot);
-                        }
-                        let ty = match value {
-                            Expr::Reg { index, .. } => typed(*index),
-                            Expr::Apply { op, .. } => op.result_precision().map(float_type),
-                            _ => None,
-                        };
-                        if let Some(ty) = ty.filter(|ty| ty_width(ty) == Some(*width)) {
-                            walk.strong.push((slot, ty));
-                        }
-                        if let Some(target) = walk.local(value) {
-                            points_to.entry(slot).or_insert(Some(target));
-                            if points_to[&slot] != Some(target) {
-                                points_to.insert(slot, None);
-                            }
-                        }
-                    }
-                    walk.address(addr, CType::int(*width, false));
-                }
-                StmtKind::Assign { dest, value, .. } => {
-                    if let Expr::Load { addr, width, .. } = value
-                        && let Some(slot) = walk.local(addr)
-                    {
-                        match typed(dest.index) {
-                            Some(ty) => walk.strong.push((slot, ty)),
-                            // A value loaded into a variable no type is known
-                            // for is used as an integer.
-                            None if *width == 8 && dest.width == 64 => {
-                                walk.strong.push((slot, CType::int(8, false)))
-                            }
-                            None => {}
-                        }
-                        if !typed(dest.index).is_some_and(|ty| ty.is_pointer()) {
-                            walk.integer_uses.insert(slot);
-                        }
-                    }
-                }
-                StmtKind::Brif { cond, lhs, rhs, .. } => walk.compare(*cond, &[lhs, rhs]),
-                StmtKind::Call(Call {
-                    target: Some(target),
-                    through: None,
-                    args: Some(args),
-                    ..
-                }) => {
-                    let parameters: Option<Vec<&CType>> = ir
-                        .callee_signatures
-                        .get(target)
-                        .map(|signature| signature.params.iter().map(|(_, ty)| ty).collect())
-                        .or_else(|| {
-                            symbols
-                                .function_parameters
-                                .get(target)
-                                .map(|parameters| parameters.iter().collect())
-                        })
-                        .or_else(|| {
-                            symbols
-                                .runtime_parameters
-                                .get(target)
-                                .map(|parameters| parameters.iter().collect())
-                        });
-                    if let Some(parameters) = parameters
-                        && parameters.len() <= args.len()
-                    {
-                        let fixed = parameters.len();
-                        for (arg, ty) in args.iter().zip(parameters) {
-                            if vlk_arch::arch::pointer_bytes(ir.isa) == 8
-                                && ty.is_pointer()
-                                && let Expr::Load { addr, width: 8, .. } = arg
-                                && let Some(slot) = walk.local(addr)
-                            {
-                                walk.weak.push((slot, ty.clone()));
-                            } else if !ty.is_pointer() {
-                                walk.integer_use(arg);
-                            }
-                        }
-                        for arg in args.iter().skip(fixed) {
-                            walk.integer_use(arg);
-                        }
-                    } else {
-                        for arg in args {
-                            walk.integer_use(arg);
-                        }
-                    }
-                }
-                StmtKind::Call(Call {
-                    through: Some(_),
-                    args: Some(args),
-                    ..
-                }) => {
-                    for arg in args {
-                        walk.integer_use(arg);
-                    }
-                }
-                StmtKind::Ret { value, .. } if !ir.ret_type.is_pointer() => walk.integer_use(value),
-                _ => {}
-            }
-            match stmt {
-                Stmt {
-                    kind: StmtKind::Store { addr, value, .. },
-                    ..
-                } => {
-                    walk.visit_address(addr);
-                    walk.visit(value);
-                }
-                Stmt {
-                    kind:
-                        StmtKind::Machine {
-                            instruction: vlk_ir::ir::MachineInstruction::Atomic { width, .. },
-                            inputs,
-                            ..
-                        },
-                    ..
-                } => {
-                    if let Some(addr) = inputs.first() {
-                        walk.address(addr, CType::int(*width, false));
-                        walk.visit_address(addr);
-                        for value in inputs.iter().skip(1) {
-                            walk.visit(value);
-                        }
-                    }
-                }
-                other => {
-                    for value in frame_operands(other) {
-                        walk.visit(value);
-                    }
-                }
-            }
-            if let StmtKind::Assign { dest, value, .. } = &stmt.kind
-                && dest.index == sp
-            {
-                match stack.step(walk.frame, value) {
-                    Step::Moves(next) => walk.frame = next,
-                    // The rest of the block is in a frame no slot names.
-                    Step::Unknown => break,
-                    Step::Other => {}
-                }
-            }
-        }
-    }
-    let settle = |evidence: Vec<(i64, CType)>| {
-        let mut found: FxHashMap<i64, Option<CType>> = FxHashMap::default();
-        for (slot, ty) in evidence {
-            match found.get_mut(&slot) {
-                None => {
-                    found.insert(slot, Some(ty));
-                }
-                Some(Some(known)) if *known == ty => {}
-                // `char` is the byte type, so a byte pointer is the char
-                // pointer it was stored from.
-                Some(Some(known)) if char_pointer(known) && byte_pointer(&ty) => {}
-                Some(Some(known)) if byte_pointer(known) && char_pointer(&ty) => {
-                    *known = ty;
-                }
-                Some(Some(CType::Pointer(_))) if matches!(ty, CType::Pointer(_)) => {
-                    found.insert(slot, Some(CType::pointer_to(CType::Void)));
-                }
-                Some(entry) => *entry = None,
-            }
-        }
-        found
-    };
-    let strong = settle(std::mem::take(&mut walk.strong));
-    let weak = settle(std::mem::take(&mut walk.weak));
-    let mut types: FxHashMap<i64, CType> = weak
-        .into_iter()
-        .filter_map(|(slot, ty)| ty.map(|ty| (slot, ty)))
-        .collect();
-    for (slot, ty) in strong {
-        match ty {
-            Some(ty)
-                if ty.integer().is_some_and(|(bits, _)| bits == 64)
-                    && types.get(&slot).is_some_and(CType::is_pointer)
-                    && !walk.integer_uses.contains(&slot)
-                    && !walk.offsets.contains(&slot)
-                    && !constant_slots.contains(&slot) => {}
-            Some(ty) => {
-                types.insert(slot, ty);
-            }
-            None => {
-                types.remove(&slot);
-            }
-        }
-    }
-    // A slot whose loads the code dereferences as one structure is a pointer to it,
-    // whatever else the loaded value takes part in.
-    for (slot, ty) in &ir.slot_types {
-        types.insert(*slot, ty.clone());
-    }
-    constant_slots.retain(|slot| walk.offsets.contains(slot));
-    types.retain(|slot, ty| !constant_slots.contains(slot) || !ty.is_pointer());
-    let mut signs: FxHashMap<i64, bool> = FxHashMap::default();
-    for (slot, signed) in walk.signs {
-        *signs.entry(slot).or_insert(signed) |= signed;
-    }
-    let points_to = points_to
-        .into_iter()
-        .filter_map(|(slot, target)| target.map(|target| (slot, target)))
-        .filter(|(slot, _)| !types.contains_key(slot) && !constant_slots.contains(slot))
-        .collect();
-    (types, signs, points_to)
-}
-
-fn char_pointer(ty: &CType) -> bool {
-    matches!(ty, CType::Pointer(target) if target.is_plain_char())
-}
-
-fn byte_pointer(ty: &CType) -> bool {
-    matches!(ty, CType::Pointer(target) if matches!(target.as_ref(), CType::Int { bytes: 1, .. }))
-}
-
-struct Walk {
-    frame: i64,
-    sp: u16,
-    strong: Vec<(i64, CType)>,
-    weak: Vec<(i64, CType)>,
-    /// The slots signed (`true`) and unsigned operations read.
-    signs: Vec<(i64, bool)>,
-    integer_uses: rustc_hash::FxHashSet<i64>,
-    /// Offset arithmetic outside a memory address reads a spilled pointer as an integer.
-    offsets: rustc_hash::FxHashSet<i64>,
-}
-
-impl Walk {
-    fn local(&self, addr: &Expr) -> Option<i64> {
-        frame_slot(addr, self.frame, self.sp).filter(|slot| *slot < 0)
-    }
-
-    fn loaded(&self, expr: &Expr) -> Option<i64> {
-        match expr {
-            Expr::Load { addr, .. } => self.local(addr),
-            Expr::Bin {
-                op: BinOp::And,
-                lhs,
-                rhs,
-            } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => self.loaded(lhs),
-            Expr::SignExtend { value, .. } => self.loaded(value),
-            _ => None,
-        }
-    }
-
-    fn sign(&mut self, signed: bool, operands: &[&Expr]) {
-        for operand in operands {
-            if let Some(slot) = self.loaded(operand) {
-                self.signs.push((slot, signed));
-                self.integer_uses.insert(slot);
-            } else if !matches!(operand, Expr::Load { .. }) {
-                let children: Vec<_> = vlk_ir::ir::visit::children(operand).into_iter().collect();
-                self.sign(signed, &children);
-            }
-        }
-    }
-
-    fn integer_use(&mut self, expr: &Expr) {
-        if let Some(slot) = self.loaded(expr) {
-            self.integer_uses.insert(slot);
-            return;
-        }
-        if !matches!(expr, Expr::Load { .. }) {
-            for child in vlk_ir::ir::visit::children(expr) {
-                self.integer_use(child);
-            }
-        }
-    }
-
-    fn compare(&mut self, cond: vlk_ir::ir::Cond, operands: &[&Expr]) {
-        use vlk_ir::ir::Cond;
-        match cond {
-            Cond::Lt | Cond::Le | Cond::Gt | Cond::Ge => self.sign(true, operands),
-            Cond::Cc | Cond::Cs | Cond::Hi | Cond::Ls => self.sign(false, operands),
-            Cond::Eq | Cond::Ne
-                if !operands
-                    .iter()
-                    .any(|operand| matches!(operand, Expr::Const(0))) =>
-            {
-                for operand in operands {
-                    self.integer_use(operand);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn visit(&mut self, expr: &Expr) {
-        self.visit_in_address(expr, false);
-    }
-
-    fn visit_address(&mut self, expr: &Expr) {
-        self.visit_in_address(expr, true);
-    }
-
-    fn visit_in_address(&mut self, expr: &Expr, address: bool) {
-        match expr {
-            Expr::Load { addr, width, .. } => {
-                self.address(addr, CType::int(*width, false));
-                self.visit_in_address(addr, true);
-                return;
-            }
-            Expr::Apply { op, args } => {
-                for arg in args {
-                    // A float read from memory: the slot holds one, or the
-                    // pointer it goes through points at one.
-                    if let (Some(precision), Expr::Load { addr, width, .. }) =
-                        (op.argument_precision(), arg)
-                        && u32::from(*width) * 8 == u32::from(precision.bits())
-                    {
-                        match self.loaded(arg) {
-                            Some(slot) => self.weak.push((slot, float_type(precision))),
-                            None => self.address(addr, float_type(precision)),
-                        }
-                        self.visit_in_address(addr, true);
-                    } else {
-                        self.visit_in_address(arg, address);
-                    }
-                }
-                return;
-            }
-            Expr::Bin { op, lhs, rhs } => match op {
-                BinOp::Add | BinOp::Sub => {
-                    for operand in [lhs, rhs] {
-                        if !address && let Some(slot) = self.loaded(operand) {
-                            self.offsets.insert(slot);
-                        }
-                    }
-                }
-                BinOp::DivS | BinOp::ModS => self.sign(true, &[lhs, rhs]),
-                BinOp::DivU | BinOp::ModU => self.sign(false, &[lhs, rhs]),
-                BinOp::Sar => self.sign(true, &[lhs]),
-                BinOp::Shr => self.sign(false, &[lhs]),
-                _ => {
-                    self.integer_use(lhs);
-                    self.integer_use(rhs);
-                }
-            },
-            Expr::SignExtend { value, .. } => self.sign(true, &[value]),
-            Expr::Select { cond, lhs, rhs, .. } => self.compare(*cond, &[lhs, rhs]),
-            _ => {}
-        }
-        for child in vlk_ir::ir::visit::children(expr) {
-            self.visit_in_address(child, address);
-        }
-    }
-
-    /// A slot is the base only when every other term is an offset. Another
-    /// register or load could be the base, leaving the slot an index.
-    fn address(&mut self, addr: &Expr, element: CType) {
-        let mut terms = vec![addr];
-        let mut bases = Vec::new();
-        while let Some(term) = terms.pop() {
-            match term {
-                Expr::Bin {
-                    op: BinOp::Add,
-                    lhs,
-                    rhs,
-                } => terms.extend([lhs.as_ref(), rhs.as_ref()]),
-                Expr::Bin {
-                    op: BinOp::Sub,
-                    lhs,
-                    rhs,
-                } if matches!(rhs.as_ref(), Expr::Const(_)) => terms.push(lhs),
-                Expr::Load { width: 8, .. } if let Some(slot) = self.loaded(term) => {
-                    bases.push(slot);
-                }
-                Expr::Const(_)
-                | Expr::Bin {
-                    op: BinOp::Mul | BinOp::Shl,
-                    ..
-                } => {}
-                _ => return,
-            }
-        }
-        if let [slot] = bases.as_slice() {
-            self.weak.push((*slot, CType::pointer_to(element)));
-        }
-    }
-}
-
 pub(super) fn bind_return_slot(ir: &FunctionIr, provider: &str, ctx: &mut Ctx<'_>) {
     let sp = stack_pointer(ir.isa);
     let frames = vlk_analysis::passes::frame_slots::block_entry_frame_offsets(ir, sp);
@@ -1181,15 +738,16 @@ pub(super) fn bind_return_slot(ir: &FunctionIr, provider: &str, ctx: &mut Ctx<'_
                     ctx.frame_addresses.push((address, pointer));
                 } else if matches!(width, 1 | 2 | 4 | 8) {
                     let name = format!("*({} *){pointer}", type_of(width, false));
-                    ctx.local_widths.insert(name.clone(), width);
-                    place.name = Some(name);
+                    let ty = CType::int(width, false);
+                    place.variable = Some(Variable::new(name, width, ty));
                 }
             }
             (Some(0), 8) => {
                 let name = format!("*{provider}()");
-                ctx.local_widths.insert(name.clone(), 8);
                 let place = ctx.places.at(key);
-                place.name.get_or_insert(name);
+                place
+                    .variable
+                    .get_or_insert_with(|| Variable::new(name, 8, CType::U64));
                 place.address.get_or_insert_with(|| format!("{provider}()"));
             }
             (Some(0), 0) if ir.convention == vlk_types::types::Convention::Win64 => {

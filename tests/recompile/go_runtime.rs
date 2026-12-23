@@ -23,7 +23,7 @@ fn integer_runtime_results_used_as_pointers_are_typed_once() {
             Some(vlk::types::Registers::from_low(1)),
         )
     };
-    let ir = synthetic_ir(
+    let mut ir = synthetic_ir(
         "split_runtime_results",
         vec![],
         CType::U64,
@@ -33,6 +33,7 @@ fn integer_runtime_results_used_as_pointers_are_typed_once() {
             Stmt::ret(Expr::Const(0)),
         ],
     );
+    ir.callee_mut(0x2000).arguments = Some(vec![CType::pointer_to(CType::Void)]);
     let symbols = vlk::render::Symbols {
         functions: [
             (0x1000, "runtime_word".into()),
@@ -40,9 +41,6 @@ fn integer_runtime_results_used_as_pointers_are_typed_once() {
         ]
         .into_iter()
         .collect(),
-        function_parameters: [(0x2000, vec![CType::pointer_to(CType::Void)])]
-            .into_iter()
-            .collect(),
         function_returns: [(0x1000, CType::U64), (0x2000, CType::Void)]
             .into_iter()
             .collect(),
@@ -114,10 +112,14 @@ fn runtime_pointer_return_variables_keep_their_pointer_type() {
         };
         let code = vlk::render::render(&ir, &[], &symbols, &[]);
         assert!(
-            code.contains("void *v1") || code.contains("uint8_t *v1"),
+            common::unnumbered(&code).contains("void *v")
+                || common::unnumbered(&code).contains("uint8_t *v"),
             "{code}"
         );
-        assert!(!code.contains("(uint8_t *)v1"), "{code}");
+        assert!(
+            !common::unnumbered(&code).contains("(uint8_t *)v"),
+            "{code}"
+        );
         syntax::run_printed(
             &code,
             "static uint8_t storage; void *runtime_allocate(void) { return &storage; }",
@@ -171,11 +173,10 @@ fn go_spilled_pointer_arguments_preserve_full_and_partial_writes() {
             } else {
                 Convention::Aapcs64
             };
+            ir.callee_mut(0x1000).arguments =
+                Some(vec![CType::pointer_to(CType::Void), CType::I64]);
             let symbols = vlk::render::Symbols {
                 functions: [(0x1000, "consume_pointer".into())].into_iter().collect(),
-                function_parameters: [(0x1000, vec![CType::pointer_to(CType::Void), CType::I64])]
-                    .into_iter()
-                    .collect(),
                 function_returns: [(0x1000, CType::Void)].into_iter().collect(),
                 ..Default::default()
             };
@@ -208,7 +209,7 @@ fn go_interface_conversions_return_full_pointers_and_copy_values() {
         let mut bodies = String::new();
         for name in ["runtime.convT", "runtime.convTnoptr"] {
             let address = binary.find(name).unwrap().addr;
-            let code = binary.decompile(address, None, None).unwrap();
+            let code = binary.decompile(address, None).unwrap();
             assert!(
                 code.contains(&format!("void *{}(", name.replace('.', "_"))),
                 "{code}"
@@ -268,7 +269,7 @@ fn go_runtime_function_signatures_preserve_pointer_results_and_arguments() {
             assert_eq!(analysis.ir.params.len(), parameters, "{fixture}: {name}");
         }
         let address = binary.find("runtime.readGOMEMLIMIT").unwrap().addr;
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         assert!(
             code.contains("runtime_printstring(\"GOMEMLIMIT=\", 11)"),
             "{code}"

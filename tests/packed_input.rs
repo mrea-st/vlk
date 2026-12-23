@@ -8,14 +8,6 @@ use std::process::Command;
 
 use vlk::service::Binary;
 
-fn directory(name: &str) -> PathBuf {
-    let directory = common::root()
-        .join("target/packed-tests")
-        .join(format!("{name}-{}", std::process::id()));
-    fs::create_dir_all(&directory).expect("creating packed input test directory");
-    directory
-}
-
 fn run(command: &mut Command) {
     let output = command.output().expect("running a fixture command");
     assert!(output.status.success(), "{command:?}: {output:?}");
@@ -89,7 +81,7 @@ fn upx_methods_and_filters_preserve_printed_functions() {
     ] {
         for method in ["nrv2b", "nrv2d", "nrv2e", "lzma"] {
             for filtered in [false, true] {
-                let directory = directory(&format!("{name}-{method}-{filtered}"));
+                let directory = common::scratch(&format!("{name}-{method}-{filtered}"));
                 let original_path = fixture(&directory, target, pe);
                 let packed_path = directory.join("packed");
                 run(Command::new("upx")
@@ -119,8 +111,8 @@ fn upx_methods_and_filters_preserve_printed_functions() {
                 let recovered_address = recovered.find("add3").unwrap().addr;
                 assert_eq!(original_address, recovered_address, "{name}");
                 assert_eq!(
-                    original.decompile(original_address, None, None).unwrap(),
-                    recovered.decompile(recovered_address, None, None).unwrap(),
+                    original.decompile(original_address, None).unwrap(),
+                    recovered.decompile(recovered_address, None).unwrap(),
                     "{name}"
                 );
                 assert!(
@@ -146,10 +138,10 @@ fn upx_methods_and_filters_preserve_printed_functions() {
                 for address in starts {
                     assert_eq!(
                         original
-                            .decompile(address, None, None)
+                            .decompile(address, None)
                             .map_err(|error| error.to_string()),
                         recovered
-                            .decompile(address, None, None)
+                            .decompile(address, None)
                             .map_err(|error| error.to_string()),
                         "{name}: 0x{address:x}"
                     );
@@ -173,7 +165,7 @@ fn upx_methods_and_filters_preserve_printed_functions() {
 
 #[test]
 fn damaged_upx_and_unpacked_save_requests_fail_clearly() {
-    let directory = directory("invalid");
+    let directory = common::scratch("invalid");
     let path = directory.join("damaged");
     let mut bytes = vec![0; 256];
     bytes[..4].copy_from_slice(b"\x7fELF");
@@ -197,7 +189,7 @@ fn an_unsupported_pe_overlay_uses_the_bounded_external_fallback() {
     if !common::tool_available("upx", "packed input") {
         return;
     }
-    let directory = directory("overlay");
+    let directory = common::scratch("overlay");
     let path = directory.join("packed.exe");
     let mut bytes =
         fs::read(common::root().join("tests/data/upx/x86_64.nrv2b.filter49.exe")).unwrap();

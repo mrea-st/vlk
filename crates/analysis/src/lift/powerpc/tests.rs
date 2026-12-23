@@ -1,9 +1,10 @@
 use rustc_hash::FxHashSet;
 
-use super::{decode, function_starts, text};
+use super::{decode, text};
+use crate::lift::testing;
 use vlk_base::target::Isa;
 use vlk_eval::eval;
-use vlk_ir::ir::{FunctionIr, StmtKind};
+use vlk_ir::ir::{Call, FunctionIr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 
 const RETURN: u32 = 0x4e80_0020;
@@ -17,33 +18,30 @@ fn code(words: &[u32]) -> Vec<u8> {
 }
 
 fn lifted(words: &[u32]) -> FunctionIr {
-    let bytes = code(words);
-    let size = bytes.len() as u64;
-    let program = vlk_program::program::Program::new(Image::from_code(Isa::PowerPc, 0x1000, bytes));
-    let mut ir = FunctionIr::single_block(Isa::PowerPc, Vec::new());
-    ir.big_endian = true;
-    ir.blocks = crate::lift::lift(&program, 0x1000, size, &FxHashSet::default()).unwrap();
-    ir
+    testing::lifted(Isa::PowerPc, code(words))
 }
 
-/// What the code returns given r3 and r4.
-fn run(ir: &FunctionIr, r3: u32, r4: u32) -> u64 {
+fn function_starts(bytes: &[u8], base: u64, variant: super::Variant) -> Vec<u64> {
+    crate::lift::scan::starts::function_starts(
+        &super::units(bytes, base, variant),
+        base,
+        bytes.len() as u64,
+        &FxHashSet::default(),
+    )
+}
+
+fn outcome(ir: &FunctionIr, r3: u32, r4: u32) -> eval::Outcome {
     let registers = [
         (0, u64::from(r3)),
         (1, u64::from(r4)),
         (vlk_arch::arch::powerpc::SP, 0x7f00_0000),
     ];
-    let setup = eval::Setup {
-        seed: 0,
-        convention: eval::Convention {
-            arguments: &[],
-            clobbered: &[],
-        },
-        registers: &registers,
-        memory: &[],
-        step_limit: 100,
-    };
-    match eval::run(ir, &setup) {
+    eval::run(ir, &testing::setup(&registers))
+}
+
+/// What the code returns given r3 and r4.
+fn run(ir: &FunctionIr, r3: u32, r4: u32) -> u64 {
+    match outcome(ir, r3, r4) {
         eval::Outcome::Return { value, .. } => value,
         outcome => panic!("{outcome:?}\n{}", ir.render()),
     }
@@ -126,17 +124,7 @@ fn a_load_into_its_index_updates_the_base_with_the_address_it_read() {
         (1, 0x10),
         (vlk_arch::arch::powerpc::SP, 0x7f00_0000),
     ];
-    let setup = eval::Setup {
-        seed: 0,
-        convention: eval::Convention {
-            arguments: &[],
-            clobbered: &[],
-        },
-        registers: &registers,
-        memory: &[],
-        step_limit: 100,
-    };
-    match eval::run(&ir, &setup) {
+    match eval::run(&ir, &testing::setup(&registers)) {
         eval::Outcome::Return { value, .. } => assert_eq!(value & 0xffff_ffff, 0x5010),
         outcome => panic!("{outcome:?}\n{}", ir.render()),
     }
@@ -148,26 +136,12 @@ fn a_division_that_records_overflow_sets_it_for_a_zero_or_negated_least_divisor(
         if isa == Isa::PowerPc {
             return lifted(words);
         }
-        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
-        let size = bytes.len() as u64;
-        let program = vlk_program::program::Program::new(Image::from_code(isa, 0x1000, bytes));
-        let mut ir = FunctionIr::single_block(isa, Vec::new());
-        ir.blocks = crate::lift::lift(&program, 0x1000, size, &FxHashSet::default()).unwrap();
-        ir
+        let bytes = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        testing::lifted(isa, bytes)
     };
     let run = |ir: &FunctionIr, r3: u64, r4: u64| {
         let registers = [(0, r3), (1, r4), (vlk_arch::arch::powerpc::SP, 0x7f00_0000)];
-        let setup = eval::Setup {
-            seed: 0,
-            convention: eval::Convention {
-                arguments: &[],
-                clobbered: &[],
-            },
-            registers: &registers,
-            memory: &[],
-            step_limit: 100,
-        };
-        match eval::run(ir, &setup) {
+        match eval::run(ir, &testing::setup(&registers)) {
             eval::Outcome::Return { value, .. } => value,
             outcome => panic!("{outcome:?}\n{}", ir.render()),
         }
@@ -293,7 +267,7 @@ fn functions_start_after_returns_and_at_frames_opened_after_calls() {
 }
 
 #[test]
-fn an_unsupported_conditional_call_names_its_whole_64_bit_target() {
+fn a_conditional_call_goes_to_its_whole_64_bit_target() {
     // bcl 4, 2, +0x10 above 4 GiB; blr
     let bytes: Vec<u8> = [0x4082_0011, RETURN]
         .iter()
@@ -303,17 +277,11 @@ fn an_unsupported_conditional_call_names_its_whole_64_bit_target() {
     let base = 0x1_0000_1000;
     let program = vlk_program::program::Program::new(Image::from_code(Isa::PowerPc64, base, bytes));
     let blocks = crate::lift::lift(&program, base, size, &FxHashSet::default()).unwrap();
-    let texts: Vec<&str> = blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .filter_map(|stmt| match &stmt.kind {
-            StmtKind::Unsupported { text, .. } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect();
     assert!(
-        texts.iter().any(|text| text.contains("0x100001010")),
-        "{texts:?}"
+        blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
+            matches!(&stmt.kind, StmtKind::Call(Call { target, .. }) if *target == Some(0x1_0000_1010))
+        }),
+        "{blocks:?}"
     );
 }
 
@@ -329,4 +297,170 @@ fn a_counter_in_r30_keeps_counting() {
         RETURN,
     ]);
     assert_eq!(run(&ir, 0, 0), 10, "{}", ir.render());
+}
+
+#[test]
+fn a_trap_happens_always_only_where_its_conditions_leave_no_order_out() {
+    // twi TO, 3, 5; li 3, 1; blr
+    let trapping = |to: u32| lifted(&[0x0c03_0005 | to << 21, 0x3860_0001, RETURN]);
+    for (to, traps) in [
+        // Below or above is any value but five, as signed less or greater is.
+        (0x03, [true, false, true, true]),
+        (0x0b, [true, false, true, true]),
+        (0x13, [true, false, true, true]),
+        (0x18, [true, false, true, true]),
+        (0x1b, [true, false, true, true]),
+        (0x01, [false, false, true, true]),
+        (0x02, [true, false, false, false]),
+        (0x07, [true; 4]),
+        (0x1c, [true; 4]),
+        (0x1f, [true; 4]),
+    ] {
+        let ir = trapping(to);
+        for (value, traps) in [4, 5, 6, u32::MAX].into_iter().zip(traps) {
+            let outcome = outcome(&ir, value, 0);
+            if traps {
+                assert!(
+                    matches!(outcome, eval::Outcome::Trap { .. }),
+                    "{to:#x} {value:#x}"
+                );
+            } else {
+                assert!(
+                    matches!(outcome, eval::Outcome::Return { value: 1, .. }),
+                    "{to:#x} {value:#x} {outcome:?}"
+                );
+            }
+        }
+        let starts = function_starts(
+            &code(&[0x0c03_0005 | to << 21, 0x3860_0001, RETURN]),
+            0x1000,
+            BIG,
+        );
+        assert_eq!(starts.contains(&0x1004), traps == [true; 4], "{to:#x}");
+    }
+}
+
+#[test]
+fn a_link_to_the_next_instruction_only_sets_the_link_register() {
+    // bl to the next instruction; mflr 3; blr
+    let ir = lifted(&[0x4800_0005, 0x7c68_02a6, RETURN]);
+    assert_eq!(run(&ir, 0, 0), 0x1004);
+    // stwu 1, -16(1); bl to the next instruction; mflr 0; addi 1, 1, 16; blr
+    let starts = function_starts(
+        &code(&[0x9421_fff0, 0x4800_0005, 0x7c08_02a6, 0x3821_0010, RETURN]),
+        0x1000,
+        BIG,
+    );
+    assert_eq!(starts, [0u64; 0], "{starts:x?}");
+}
+
+#[test]
+fn a_conditional_link_calls_only_when_its_condition_holds() {
+    const MTLR: u32 = 0x7c88_03a6; // mtlr 4
+    const MTCTR: u32 = 0x7c88_03a6 | 1 << 16; // mtctr 4
+    for (name, set, call) in [
+        ("bltl", MTLR, 0x4180_0011),
+        ("bltlrl", MTLR, 0x4d80_0021),
+        ("bltctrl", MTCTR, 0x4d80_0421),
+    ] {
+        // cmpwi 3, 0; the call; li 3, 6; blr
+        let ir = lifted(&[set, 0x2c03_0000, call, 0x3860_0006, RETURN]);
+        for (r3, called) in [(5, 0), (u32::MAX, 1)] {
+            let outcome = outcome(&ir, r3, 0x2000);
+            let eval::Outcome::Return {
+                value: 6, calls, ..
+            } = &outcome
+            else {
+                panic!("{name}: {outcome:?}\n{}", ir.render());
+            };
+            assert_eq!(calls.len(), called, "{name}\n{}", ir.render());
+        }
+    }
+    // mtctr 3; bdnzl +16; li 3, 6; blr
+    let ir = lifted(&[0x7c69_03a6, 0x4200_0011, 0x3860_0006, RETURN]);
+    for (r3, called) in [(1, 0), (2, 1)] {
+        let eval::Outcome::Return { calls, .. } = outcome(&ir, r3, 0) else {
+            panic!("{}", ir.render());
+        };
+        assert_eq!(calls.len(), called, "{}", ir.render());
+    }
+}
+
+#[test]
+fn code_goes_on_past_a_word_that_does_not_decode() {
+    // addi 3, 3, 1; a word of no instruction; li 3, 6; blr
+    let words = [0x3863_0001, 0x1400_0000, 0x3860_0006, RETURN];
+    let ir = lifted(&words);
+    let stmts: Vec<&Stmt> = ir.blocks.iter().flat_map(|block| &block.stmts).collect();
+    assert!(
+        stmts.iter().any(
+            |stmt| matches!(&stmt.kind, StmtKind::Unsupported { text, .. } if text.starts_with("undecodable"))
+        ) && matches!(stmts.last(), Some(Stmt { kind: StmtKind::Ret { .. }, .. })),
+        "{}",
+        ir.render()
+    );
+    assert_eq!(function_starts(&code(&words), 0x1000, BIG), [0u64; 0]);
+}
+
+#[test]
+fn zero_words_after_a_function_are_padding() {
+    // blr; three zero words; li 3, 6; blr
+    let words = [RETURN, 0, 0, 0, 0x3860_0006, RETURN];
+    assert_eq!(function_starts(&code(&words), 0x1000, BIG), [0x1010]);
+}
+
+#[test]
+fn the_traceback_table_after_a_function_is_no_code() {
+    // blr; the table; li 3, 6; blr
+    for table in [
+        // No optional field.
+        &[0u8, 0, 0, 0, 0, 0, 0, 1, 0x80, 0, 0, 0][..],
+        // The parameters, the offset of the table, the name `f` and padding.
+        &[
+            0, 0, 0, 0, 0, 0, 0x20, 0x41, 0x80, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 1, b'f', 0,
+        ],
+    ] {
+        let mut bytes = code(&[RETURN]);
+        bytes.extend_from_slice(table);
+        let next = 0x1000 + bytes.len() as u64;
+        bytes.extend(code(&[0x3860_0006, RETURN]));
+        let wide = super::Variant {
+            wide: true,
+            big: true,
+        };
+        assert_eq!(function_starts(&bytes, 0x1000, wide), [next]);
+    }
+}
+
+#[test]
+fn the_return_address_stored_in_the_frame_is_a_value_like_any_other() {
+    // mflr 0; stwu 1, -32(1); stw 0, 8(1); lwz 3, 8(1); stw 0, 36(1); addi 1, 1, 32; blr
+    let ir = lifted(&[
+        0x7c08_02a6,
+        0x9421_ffe0,
+        0x9001_0008,
+        0x8061_0008,
+        0x9001_0024,
+        0x3821_0020,
+        RETURN,
+    ]);
+    // mflr 3; blr
+    let link = lifted(&[0x7c68_02a6, RETURN]);
+    assert_eq!(run(&ir, 0, 0), run(&link, 0, 0), "{}", ir.render());
+}
+
+#[test]
+fn a_jump_to_the_test_of_a_rotated_loop_starts_no_function() {
+    // li 5, 0; b test; body: addi 5, 5, 1; test: cmpw 5, 3; blt body;
+    // mr 3, 5; blr
+    let words = [
+        0x38a0_0000,
+        0x4800_0008,
+        0x38a5_0001,
+        0x7c05_1800,
+        0x4180_fff8,
+        0x7ca3_2b78,
+        RETURN,
+    ];
+    assert_eq!(function_starts(&code(&words), 0x1000, BIG), [0u64; 0]);
 }

@@ -44,11 +44,11 @@ fn executable_section_stores_compile_and_match_native_memory() {
                 widths.contains(&8) || widths.iter().filter(|width| **width == 4).count() >= 3,
                 "{arch}/{name}: {widths:?}"
             );
-            let rendered = binary.decompile(address, None, None).unwrap();
+            let rendered = binary.decompile(address, None).unwrap();
             code.push_str(&rendered);
         }
         let address = binary.find("call_hidden").unwrap().addr;
-        let caller = binary.decompile(address, None, None).unwrap();
+        let caller = binary.decompile(address, None).unwrap();
         assert!(caller.contains("hidden_stores("), "{arch}: {caller}");
         code.push_str(&caller);
         let mut code = vlk::render::combine(&code);
@@ -151,7 +151,7 @@ fn caller_memory_stores_use_named_stack_arguments() {
             .filter(|stmt| matches!(&stmt.kind, StmtKind::Store { .. }))
             .count();
         assert_eq!(stores, 4, "{name}: {}", ir.render());
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         assert!(!code.contains("vlk_entry_stack_pointer"), "{name}: {code}");
         assert!(!code.contains("rsp"), "{name}: {code}");
         assert!(code.contains("arg_8"), "{name}: {code}");
@@ -283,7 +283,7 @@ fn go_register_spills_disappear() {
     ] {
         let path = common::root().join("tests/fixtures").join(fixture);
         let mut binary = Binary::open(&path).unwrap();
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         assert!(
             !code.contains("vlk_entry_stack_pointer"),
             "{fixture}: {code}"
@@ -320,7 +320,7 @@ fn executable_memory_loads_and_stores_remain() {
         let mut code = String::new();
         for name in ["write_executable", "read_executable"] {
             let address = binary.find(name).unwrap().addr;
-            let rendered = binary.decompile(address, None, None).unwrap();
+            let rendered = binary.decompile(address, None).unwrap();
             assert!(rendered.contains("0x810000"), "{arch}/{name}: {rendered}");
             code.push_str(&rendered);
         }

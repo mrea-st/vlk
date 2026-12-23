@@ -46,8 +46,7 @@ fn loader_paths(bytes: &[u8]) -> String {
 /// every run.
 #[test]
 fn damaged_fixtures_never_panic() {
-    let scratch = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("damaged");
-    std::fs::create_dir_all(&scratch).expect("creating the scratch directory");
+    let scratch = common::scratch("damaged");
     let mut smallest: std::collections::BTreeMap<String, (usize, std::path::PathBuf)> =
         std::collections::BTreeMap::new();
     for fixture in common::fixtures() {
@@ -83,15 +82,14 @@ fn damaged_fixtures_never_panic() {
         };
         let addrs: Vec<u64> = binary.image().functions.keys().copied().take(20).collect();
         for addr in addrs {
-            let _ = binary.decompile(addr, None, None);
+            let _ = binary.decompile(addr, None);
         }
     });
 }
 
 #[test]
 fn universal_macho_selects_host_and_lists_unavailable_architectures() {
-    let scratch = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
-    std::fs::create_dir_all(&scratch).unwrap();
+    let scratch = common::scratch("robustness");
     let arm = std::fs::read(common::fixtures_dir().join("universal_arm64.o")).unwrap();
     let x86 = std::fs::read(common::fixtures_dir().join("universal_x86_64.o")).unwrap();
     for (name, magic) in [("fat32", 0xcafe_babe_u32), ("fat64", 0xcafe_babf_u32)] {
@@ -176,8 +174,7 @@ fn decompile_continues_after_an_undecodable_function() {
             flags: SymbolFlags::None,
         });
     }
-    let scratch = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
-    std::fs::create_dir_all(&scratch).unwrap();
+    let scratch = common::scratch("robustness");
     let path = scratch.join("undecodable-function.o");
     std::fs::write(&path, object.write().unwrap()).unwrap();
     for targets in [&["undecodable", "last"][..], &["*"][..]] {
@@ -226,8 +223,7 @@ fn large_symbol_tables_preserve_function_boundaries() {
             flags: SymbolFlags::None,
         });
     }
-    let scratch = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
-    std::fs::create_dir_all(&scratch).unwrap();
+    let scratch = common::scratch("robustness");
     let path = scratch.join("many-functions.o");
     std::fs::write(&path, object.write().unwrap()).unwrap();
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_vlk"))
@@ -245,9 +241,7 @@ fn large_symbol_tables_preserve_function_boundaries() {
         assert_eq!(function["size"], 6);
     }
     let mut binary = Binary::open(&path).unwrap();
-    let code = binary
-        .decompile(u64::from(count - 1) * 6, None, None)
-        .unwrap();
+    let code = binary.decompile(u64::from(count - 1) * 6, None).unwrap();
     assert!(code.contains("return 0x4e1f;"), "{code}");
     std::fs::remove_file(path).unwrap();
 }
@@ -264,7 +258,7 @@ fn go_function_table_near_address_limit_does_not_overflow() {
     let mut binary = Binary::open(&path).expect("the file is a valid ELF");
     let addrs: Vec<u64> = binary.image().functions.keys().copied().take(20).collect();
     for addr in addrs {
-        let _ = binary.decompile(addr, None, None);
+        let _ = binary.decompile(addr, None);
     }
 }
 
@@ -281,7 +275,7 @@ fn cyclic_export_tries_finish_loading() {
             let mut binary = Binary::open(&path).expect("the file is a valid Mach-O");
             let addrs: Vec<u64> = binary.image().functions.keys().copied().take(20).collect();
             for addr in addrs {
-                let _ = binary.decompile(addr, None, None);
+                let _ = binary.decompile(addr, None);
             }
             let _ = sender.send(());
         });

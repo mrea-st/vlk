@@ -1,10 +1,12 @@
 mod build;
+mod callee;
 mod print;
 #[cfg(kani)]
 mod proofs;
 mod registers;
 
 pub use build::Origin;
+pub use callee::{Callee, FloatBits, Passed, Unread};
 pub use print::*;
 pub use registers::{
     EXCEPTION, EXCHANGE, FLAG_CARRIED, FLAG_OPERANDS, PARAMETER_BASE, SELECTOR,
@@ -351,6 +353,18 @@ pub enum LaneOp {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum StringFunction {
+    /// The number of bytes before the terminating zero.
+    Length,
+    /// A signed number whose sign orders two strings, of which a third argument limits the
+    /// bytes compared.
+    Compare,
+    /// The address of the first byte equal to the second argument, or zero where the string
+    /// ends before one.
+    Find,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Operation {
     /// IEEE arithmetic, rounding to nearest.
     FloatAdd(Precision),
@@ -440,6 +454,8 @@ pub enum Operation {
     /// The argument list at the address in the argument, or for a list that
     /// is a pointer the pointer itself, as a call takes it: that value.
     VaList,
+    /// What a C string function gives for the strings at its arguments.
+    String(StringFunction),
     /// What a register holds after a call that changes it without returning
     /// anything in it: no value the code may rely on. It takes no
     /// arguments, and the interpreter reads it as zero.
@@ -591,9 +607,12 @@ impl Operation {
         }
     }
 
+    /// How many operands the operation takes; none for one that takes any
+    /// number.
     #[must_use]
-    pub fn arity(self) -> usize {
-        match self {
+    pub fn arity(self) -> Option<usize> {
+        Some(match self {
+            Operation::Results => return None,
             Operation::FloatSqrt(_)
             | Operation::FloatNegate(_)
             | Operation::FloatAbs(_)
@@ -620,6 +639,7 @@ impl Operation {
             Operation::LongDouble(words) => usize::from(words),
             Operation::Compress { parts, .. } => 2 + usize::from(parts),
             Operation::Undefined => 0,
+            Operation::String(StringFunction::Length) => 1,
             Operation::FloatMulAdd(_) => 3,
             Operation::Aes { .. } => 4,
             Operation::WideDivide { .. } => 3,
@@ -631,7 +651,7 @@ impl Operation {
                 _ => 4,
             },
             _ => 2,
-        }
+        })
     }
 }
 
@@ -672,10 +692,10 @@ pub enum Expr {
 impl Expr {
     #[must_use]
     pub fn apply(op: Operation, args: Vec<Expr>) -> Self {
-        debug_assert_eq!(
-            args.len(),
-            op.arity(),
-            "operation operands must match its arity"
+        debug_assert!(
+            op.arity().is_none_or(|count| count == args.len()),
+            "{op:?} does not take {} operands",
+            args.len()
         );
         // Comparing or subtracting a value's lanes with themselves, as `pcmpeqd x, x`
         // does to set every bit, reads nothing of them.
@@ -1232,8 +1252,6 @@ pub enum StmtKind {
         /// The registers it may write, when known; otherwise it may write any machine
         /// register.
         writes: Option<Vec<u16>>,
-        /// Whether it is modelled but for flags the code before it does not decide.
-        wants_flags: bool,
     },
     /// A trap the CPU cannot return from (`int3`, `ud2`, `brk`).
     Trap,
@@ -1503,26 +1521,6 @@ pub struct ConstantTable {
     pub values: Vec<u64>,
 }
 
-/// The objects a frame holds as C declares them: an access that reaches an
-/// object's bytes may reach no others, nor may a callee through its address.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct FrameObjects {
-    /// Each object's offset past the stack pointer's entry value and its
-    /// size, in order of offset.
-    pub objects: Vec<(i64, u64)>,
-    /// The bytes calls reach through an argument, as their callees'
-    /// declarations say.
-    pub reaches: Vec<ArgumentReach>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ArgumentReach {
-    /// The call's instruction.
-    pub at: u64,
-    pub argument: usize,
-    pub bytes: u64,
-}
-
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct FunctionIr {
     pub isa: Isa,
@@ -1590,49 +1588,12 @@ pub struct FunctionIr {
     /// than the result register, and how the convention has them extend
     /// the result.
     pub result_extensions: ResultExtensions,
-    /// The declarations of functions called directly or addressed, from
-    /// their debug information, where every parameter and the result is an
-    /// integer or a pointer passed whole as the convention orders.
-    pub callee_signatures: std::collections::BTreeMap<u64, DeclaredSignature>,
-    /// The parameters that the functions called directly declare as pointers to void, by
-    /// function and position.
-    pub untyped_parameters: std::collections::BTreeSet<(u64, usize)>,
-    /// The parameters that the functions called directly take as 64-bit
-    /// integers, by function and position.
-    pub wide_parameters: std::collections::BTreeSet<(u64, usize)>,
-    /// The declarations of functions called directly that return a structure
-    /// or union, or on 32-bit ARM take one, whose words the calls pass.
-    pub callee_composites: std::collections::BTreeMap<u64, DeclaredSignature>,
+    pub callees: std::collections::BTreeMap<u64, Callee>,
     pub big_endian: bool,
     pub float_abi: vlk_base::target::FloatAbi,
-    /// How many values each Go function called directly returns in the
-    /// integer result registers, where its callers read more than one.
-    pub callee_results: std::collections::BTreeMap<u64, usize>,
-    /// How many arguments each function called directly names before the
-    /// ones it reads as its last named argument, a format, asks for.
-    pub callee_named_arguments: std::collections::BTreeMap<u64, u8>,
-    /// The callees whose calls pass the address of the result memory in a
-    /// register of its own: the last argument printed, unless
-    /// `callee_composites` says that they return a structure by value.
-    pub callee_result_addresses: std::collections::BTreeSet<u64>,
-    /// The functions called here that return a float in the float return
-    /// register, with its type.
-    pub callee_float_returns: std::collections::BTreeMap<u64, CType>,
     /// The function type the debug information declares for the pointer
     /// each call, by its address, goes through.
     pub pointer_calls: std::collections::BTreeMap<u64, CType>,
-    /// The Go functions called directly whose function data lists the
-    /// registers of their arguments: a call to one passes no more.
-    pub listed_callees: std::collections::BTreeSet<u64>,
-    /// How many floating-point registers each Go function called directly
-    /// takes arguments in: the last arguments of a call to it.
-    pub callee_floats: std::collections::BTreeMap<u64, usize>,
-    /// For each function called directly that takes or returns floats as
-    /// their bits, in integer registers or in ARM's float registers, the
-    /// precision of each such argument and of the result; for an import nothing
-    /// declares, those of its arguments in floating-point registers.
-    pub callee_float_bits:
-        std::collections::BTreeMap<u64, (Vec<Option<Precision>>, Option<Precision>)>,
     /// The calls, by address, that may pass more arguments than is known, each with the
     /// positions of the parameters it hands on in floating-point registers.
     pub undecided_calls: std::collections::BTreeMap<u64, Vec<usize>>,
@@ -1643,9 +1604,6 @@ pub struct FunctionIr {
     /// give the variables it passes them and those holding their results.
     pub value_types: std::collections::BTreeMap<u16, CType>,
     pub variable_registers: std::collections::BTreeMap<u16, u16>,
-    /// The objects the frame is printed as, for the checker to hold the
-    /// accesses to.
-    pub frame_objects: FrameObjects,
     pub addr: u64,
     pub name: Option<String>,
     pub size: u64,
@@ -1653,6 +1611,24 @@ pub struct FunctionIr {
 }
 
 impl FunctionIr {
+    pub fn callee(&self, address: u64) -> Option<&Callee> {
+        self.callees.get(&address)
+    }
+
+    pub fn callee_mut(&mut self, address: u64) -> &mut Callee {
+        self.callees.entry(address).or_default()
+    }
+
+    /// The scalar declaration of the function at `address`.
+    pub fn callee_signature(&self, address: u64) -> Option<&DeclaredSignature> {
+        self.callee(address)?.signature.as_ref()
+    }
+
+    /// The declaration of the function at `address`, where it takes or returns a structure.
+    pub fn callee_composite(&self, address: u64) -> Option<&DeclaredSignature> {
+        self.callee(address)?.composite.as_ref()
+    }
+
     pub fn single_block(isa: Isa, stmts: Vec<Stmt>) -> Self {
         Self {
             isa,
@@ -1686,25 +1662,14 @@ impl FunctionIr {
             entry_alignment: None,
             entry_extensions: Default::default(),
             result_extensions: Default::default(),
-            callee_signatures: Default::default(),
-            untyped_parameters: Default::default(),
-            wide_parameters: Default::default(),
-            callee_composites: Default::default(),
+            callees: Default::default(),
             big_endian: false,
             float_abi: vlk_base::target::FloatAbi::default(),
-            callee_results: Default::default(),
-            callee_named_arguments: Default::default(),
-            callee_result_addresses: Default::default(),
-            callee_float_returns: Default::default(),
             pointer_calls: Default::default(),
-            listed_callees: Default::default(),
-            callee_floats: Default::default(),
-            callee_float_bits: Default::default(),
             undecided_calls: Default::default(),
             double_arguments: Default::default(),
             value_types: std::collections::BTreeMap::new(),
             variable_registers: std::collections::BTreeMap::new(),
-            frame_objects: FrameObjects::default(),
             addr: 0,
             name: None,
             size: 0,

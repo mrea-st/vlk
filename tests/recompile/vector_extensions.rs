@@ -25,6 +25,7 @@ fn printed_packed_extensions_keep_every_lane_and_read_only_the_source_width() {
             }
         }
     }
+    let mut checked = syntax::Checked::default();
     let mut binary =
         common::compiler::assembled("vector-extensions", "x86_64-unknown-linux-gnu", &source);
     for signed in [false, true] {
@@ -39,7 +40,7 @@ fn printed_packed_extensions_keep_every_lane_and_read_only_the_source_width() {
                 let input_type = binary.analysis(address, None).unwrap().ir.params[0]
                     .ty
                     .to_string();
-                let code = binary.decompile(address, None, None).unwrap();
+                let code = binary.decompile(address, None).unwrap();
                 assert!(!code.contains("unsupported"), "{code}");
                 let bytes_read = if memory {
                     128 / destination_width * source_width / 8
@@ -49,9 +50,9 @@ fn printed_packed_extensions_keep_every_lane_and_read_only_the_source_width() {
                 let source_type = format!("{}int{source_width}_t", if signed { "" } else { "u" });
                 let destination_type =
                     format!("{}int{destination_width}_t", if signed { "" } else { "u" });
-                syntax::run_printed(
+                checked.add(
+                    &name,
                     &code,
-                    "#include <string.h>\n#include <sys/mman.h>\n#include <unistd.h>\n",
                     &format!(
                         "uint64_t input = UINT64_C(0x807fff01fedcba98); size_t page = sysconf(_SC_PAGESIZE); uint8_t *mapping = mmap(0, 2*page, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0); if(mapping==MAP_FAILED || mprotect(mapping+page,page,PROT_NONE)) return 2; uint8_t *source = mapping+page-{bytes_read}; memcpy(source,&input,{bytes_read}); uint64_t out[2] = {{0,0}}; uint64_t expected[2] = {{0,0}}; for (unsigned i=0; i<128/{destination_width}; ++i) {{ {source_type} lane; memcpy(&lane, (uint8_t *)&input+i*({source_width}/8), sizeof lane); {destination_type} wide=lane; memcpy((uint8_t *)expected+i*({destination_width}/8), &wide, sizeof wide); }} if ({name}(({input_type})(uintptr_t)source,(uintptr_t)out)!=7 || memcmp(out,expected,16)) return 1; munmap(mapping,2*page);"
                     ),
@@ -59,6 +60,7 @@ fn printed_packed_extensions_keep_every_lane_and_read_only_the_source_width() {
             }
         }
     }
+    checked.run("#include <string.h>\n#include <sys/mman.h>\n#include <unistd.h>\n");
 }
 
 #[test]
@@ -76,7 +78,7 @@ fn unsigned_dword_packing_saturates_each_lane_and_preserves_the_callers_frame() 
     let mut code = String::new();
     for name in ["pack_register", "pack_memory", "packing_caller"] {
         let address = binary.find(name).unwrap().addr;
-        let printed = binary.decompile(address, None, None).unwrap();
+        let printed = binary.decompile(address, None).unwrap();
         assert!(!printed.contains("unsupported"), "{printed}");
         assert!(!printed.contains("undefined"), "{printed}");
         code.push_str(&printed);

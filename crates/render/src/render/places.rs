@@ -2,6 +2,9 @@
 
 use rustc_hash::FxHashMap;
 use vlk_ir::ir::{BinOp, Expr};
+use vlk_types::types::{CType, Precision};
+
+use super::locals::Local;
 
 /// An address as the register it is counted from and the bytes added to it.
 pub(super) type Key = (u16, i64);
@@ -45,11 +48,67 @@ pub(super) struct ParameterRead {
     pub(super) signed: bool,
 }
 
+/// A local, a field of one or a parameter on the stack, as the body names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Variable {
+    pub(super) name: String,
+    /// The bytes it is declared with.
+    pub(super) width: u8,
+    pub(super) ty: CType,
+    /// The slot of the local it is a field of.
+    pub(super) within: Option<i64>,
+    /// The other members of a union at the same address.
+    pub(super) views: Vec<Variable>,
+}
+
+impl Variable {
+    pub(super) fn new(name: String, width: u8, ty: CType) -> Self {
+        Self {
+            name,
+            width,
+            ty,
+            within: None,
+            views: Vec::new(),
+        }
+    }
+
+    pub(super) fn of(local: &Local) -> Self {
+        let ty = local.ty.clone();
+        let ty = ty.unwrap_or_else(|| CType::int(local.width, local.signed));
+        Self::new(local.name.clone(), local.width, ty)
+    }
+
+    /// The variable, or the member of its union, that is `width` bytes wide.
+    pub(super) fn member(&self, width: u8) -> Option<&Self> {
+        std::iter::once(self)
+            .chain(&self.views)
+            .find(|member| member.width == width)
+    }
+
+    pub(super) fn signed(&self) -> bool {
+        self.ty.integer().is_some_and(|(_, signed)| signed)
+    }
+
+    pub(super) fn precision(&self) -> Option<Precision> {
+        self.ty.precision()
+    }
+
+    /// What it points at, when it is a pointer.
+    pub(super) fn target(&self) -> Option<&CType> {
+        match &self.ty {
+            CType::Pointer(target) => Some(target),
+            _ => None,
+        }
+    }
+}
+
 /// What is known of one address.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Place {
     /// The local, field or parameter that starts there.
-    pub(super) name: Option<String>,
+    pub(super) variable: Option<Variable>,
+    /// The structure that starts there: its name and type.
+    pub(super) structure: Option<(String, CType)>,
     /// The address as bytes into the object around it.
     pub(super) address: Option<String>,
     /// The address as the end of an object, where nothing is read or written.
@@ -71,6 +130,7 @@ impl Places {
         self.0.entry(key).or_default()
     }
 
+    #[cfg(test)]
     pub(super) fn values(&self) -> impl Iterator<Item = &Place> {
         self.0.values()
     }
@@ -86,9 +146,13 @@ impl super::Ctx<'_> {
             .get(key(addr, vlk_arch::arch::stack_pointer(self.isa))?)
     }
 
-    /// The local, field or parameter that starts at `addr`.
+    pub(super) fn variable_at(&self, addr: &Expr) -> Option<&Variable> {
+        self.place(addr)?.variable.as_ref()
+    }
+
+    /// The name of the local, field or parameter that starts at `addr`.
     pub(super) fn named_at(&self, addr: &Expr) -> Option<&String> {
-        self.place(addr)?.name.as_ref()
+        Some(&self.variable_at(addr)?.name)
     }
 
     /// `addr` as bytes into the object around it.

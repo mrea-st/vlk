@@ -1,5 +1,8 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use vlk_ir::ir::cfg::{Cfg, Forward, Place, forward, leaving};
+use vlk_ir::ir::semantics::evaluate_reading;
+use vlk_ir::ir::visit::low_word;
 use vlk_ir::ir::{Block, Call, Expr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 
@@ -42,6 +45,16 @@ impl Facts {
         }
     }
 
+    /// Adds what `kept` knows where nothing is known.
+    fn supply(&mut self, kept: &Self) {
+        for (register, value) in &kept.registers {
+            self.registers.entry(*register).or_insert(*value);
+        }
+        for (slot, value) in &kept.slots {
+            self.slots.entry(*slot).or_insert(*value);
+        }
+    }
+
     fn forget_taken(&mut self) {
         let taken = &self.taken;
         self.slots.retain(|(register, offset), _| {
@@ -56,7 +69,7 @@ impl Facts {
 /// the slot it would without the mask.
 fn slot(frame: &[u16], addr: &Expr, image: &Image) -> Option<Slot> {
     let addr = if vlk_arch::arch::pointer_bytes(image.isa) == 4 {
-        word(addr)
+        low_word(addr)
     } else {
         addr
     };
@@ -97,21 +110,8 @@ pub(super) struct Rules {
     pub calls_through_registers: bool,
 }
 
-/// `expr` without the mask that keeps a 32-bit register's value to its
-/// width.
-pub(super) fn word(expr: &Expr) -> &Expr {
-    match expr {
-        Expr::Bin {
-            op: vlk_ir::ir::BinOp::And,
-            lhs,
-            rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => lhs,
-        expr => expr,
-    }
-}
-
 pub(super) fn frame_load(frame: &[u16], expr: &Expr) -> bool {
-    let expr = word(expr);
+    let expr = low_word(expr);
     let based = |expr: &Expr| matches!(expr, Expr::Reg { index, .. } if frame.contains(index));
     matches!(expr, Expr::Load { addr, .. }
         if based(addr) || matches!(addr.as_ref(), Expr::Bin { lhs, .. } if based(lhs)))
@@ -120,33 +120,23 @@ pub(super) fn frame_load(frame: &[u16], expr: &Expr) -> bool {
 /// The constant `expr` computes, where its registers are known. Under
 /// rules that fold, a word the image fixes is known too.
 pub(super) fn value(known: &Facts, expr: &Expr, image: &Image, rules: &Rules) -> Option<u64> {
-    match expr {
-        Expr::Const(value) => Some(*value),
-        Expr::Reg { index, width } => known.registers.get(index).map(|value| {
-            if *width < 64 {
-                value & vlk_ir::ir::semantics::mask(u32::from(*width))
-            } else {
-                *value
+    evaluate_reading(
+        expr,
+        &|register| known.registers.get(&register).copied(),
+        &|load| {
+            let Expr::Load { addr, width, .. } = load else {
+                return None;
+            };
+            if !rules.folds || *width != vlk_arch::arch::pointer_bytes(image.isa) {
+                return None;
             }
-        }),
-        Expr::Bin { op, lhs, rhs } => match (
-            value(known, lhs, image, rules),
-            value(known, rhs, image, rules),
-        ) {
-            (Some(lhs), Some(rhs)) => vlk_ir::ir::semantics::scalar(*op, lhs, rhs, 64),
-            _ => None,
-        },
-        Expr::Load { addr, width, .. }
-            if rules.folds && *width == vlk_arch::arch::pointer_bytes(image.isa) =>
-        {
             match slot(rules.frame, addr, image) {
                 Some(slot) => known.slots.get(&slot).copied(),
                 None => value(known, addr, image, rules)
                     .and_then(|address| image.fixed_table_entry(address)),
             }
-        }
-        _ => None,
-    }
+        },
+    )
 }
 
 /// A call keeps known what its convention or callee's summary says it does not change.
@@ -173,7 +163,7 @@ pub(super) fn apply(known: &mut Facts, stmt: &Stmt, image: &Image, rules: &Rules
         } => {
             if rules.folds
                 && !rules.frame.contains(&dest.index)
-                && let Some((register, offset)) = slot(rules.frame, word(assigned), image)
+                && let Some((register, offset)) = slot(rules.frame, low_word(assigned), image)
             {
                 let lowest = known.taken.entry(register).or_insert(offset);
                 if (offset as i64) < (*lowest as i64) {
@@ -244,6 +234,29 @@ pub(super) fn apply(known: &mut Facts, stmt: &Stmt, image: &Image, rules: &Rules
 /// block that lacks it. None for a block no branch was followed into.
 type Reached = Vec<Option<Facts>>;
 
+struct Solve<'a> {
+    image: &'a Image,
+    rules: &'a Rules,
+    kept: &'a Facts,
+}
+
+impl Forward for Solve<'_> {
+    type State = Facts;
+
+    fn step(&mut self, known: &mut Facts, at: Place, stmt: &Stmt) {
+        if at.position == 0 && at.block != 0 {
+            known.supply(self.kept);
+        }
+        apply(known, stmt, self.image, self.rules);
+    }
+
+    fn join(&self, known: &mut Facts, other: &Facts, _: usize) -> bool {
+        let before = known.clone();
+        known.meet(other);
+        *known != before
+    }
+}
+
 fn solve(
     image: &Image,
     blocks: &[Block],
@@ -251,50 +264,21 @@ fn solve(
     rules: &Rules,
     kept: &Facts,
 ) -> (Reached, Reached) {
-    let predecessors = super::flag_predecessors(blocks);
-    let mut begins: Reached = vec![None; blocks.len()];
-    let mut ends: Reached = vec![None; blocks.len()];
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for (index, block) in blocks.iter().enumerate() {
-            let begin = if index == 0 {
-                Some(Facts::of(&rules.at_entry))
-            } else if extra_targets.contains(&block.start) {
-                Some(kept.clone())
-            } else {
-                let mut reached = predecessors[index]
-                    .iter()
-                    .filter_map(|before| ends[*before].as_ref());
-                reached.next().map(|first| {
-                    let mut common = first.clone();
-                    for other in reached {
-                        common.meet(other);
-                    }
-                    for (register, value) in &kept.registers {
-                        common.registers.entry(*register).or_insert(*value);
-                    }
-                    for (slot, value) in &kept.slots {
-                        common.slots.entry(*slot).or_insert(*value);
-                    }
-                    common
-                })
-            };
-            let Some(begin) = begin else {
-                continue;
-            };
-            if begins[index].as_ref() == Some(&begin) {
-                continue;
-            }
-            let mut end = begin.clone();
-            for stmt in &block.stmts {
-                apply(&mut end, stmt, image, rules);
-            }
-            begins[index] = Some(begin);
-            ends[index] = Some(end);
-            changed = true;
+    let mut analysis = Solve { image, rules, kept };
+    let starts = blocks.iter().enumerate().filter_map(|(index, block)| {
+        if index == 0 {
+            Some((index, Facts::of(&rules.at_entry)))
+        } else {
+            extra_targets
+                .contains(&block.start)
+                .then(|| (index, kept.clone()))
         }
+    });
+    let mut begins = forward(&mut analysis, blocks, &Cfg::normal(blocks), starts);
+    for begin in begins.iter_mut().skip(1).flatten() {
+        begin.supply(kept);
     }
+    let ends = leaving(&mut analysis, blocks, begins.clone());
     (begins, ends)
 }
 

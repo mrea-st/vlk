@@ -3,6 +3,9 @@ pub(crate) mod tls;
 pub(crate) use memory::Layout;
 pub use memory::{Access, HEAP_SIZE, Memory};
 
+/// Where errno is in thread-local memory.
+pub(crate) const ERRNO: u64 = 0x100;
+
 use std::collections::BTreeMap;
 use std::time::Instant;
 

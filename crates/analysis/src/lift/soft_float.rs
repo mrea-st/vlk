@@ -43,24 +43,22 @@ pub(crate) fn imported_float_abi(image: &Image, variadic: bool) -> FloatAbi {
 /// a call passes their bits: in integer registers, or for arguments in
 /// ARM's float registers. A result in a float register is the call's float
 /// result.
-pub(crate) fn bits(
-    program: &Program,
-    address: u64,
-) -> Option<(Vec<Option<Precision>>, Option<Precision>)> {
+pub(crate) fn bits(program: &Program, address: u64) -> Option<vlk_ir::ir::FloatBits> {
     let image = program.image();
     let (params, ret) = super::pairs32::declared_scalars(image, address).or_else(|| {
         super::pairs32::inference::declaration(program, address, 2)
             .map(|declaration| (declaration.params, declaration.ret.unwrap_or(CType::Void)))
     })?;
     let abi = float_abi_at(image, address);
-    let params: Vec<_> = params
+    let arguments: Vec<_> = params
         .iter()
         .map(|ty| super::pairs32::argument_bits(image.isa, abi, ty))
         .collect();
-    let ret = ret
+    let result = ret
         .precision()
         .filter(|_| super::pairs32::passed_as(&ret, abi) != ret);
-    (ret.is_some() || params.iter().any(Option::is_some)).then_some((params, ret))
+    (result.is_some() || arguments.iter().any(Option::is_some))
+        .then_some(vlk_ir::ir::FloatBits { arguments, result })
 }
 
 /// Where a convention without register pairs passes floats as integer
@@ -116,7 +114,7 @@ pub(crate) fn lower(image: &Image, target: Option<u64>, stmt: &mut Stmt) {
 fn value(name: &str, args: &[Expr]) -> Option<Expr> {
     use Precision::{Double, Single};
     let apply = |op: Operation, args: &[&Expr]| {
-        (args.len() == op.arity())
+        (op.arity() == Some(args.len()))
             .then(|| Expr::apply(op, args.iter().map(|arg| (*arg).clone()).collect()))
     };
     let (a, b) = (args.first(), args.get(1));

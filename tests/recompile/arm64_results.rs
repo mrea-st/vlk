@@ -33,7 +33,7 @@ fn vector_extremes_clear_upper_bits_and_preserve_saved_registers() {
     for (index, ((_, lane, replaces), (_, _, bits, count))) in forms.iter().enumerate() {
         let name = format!("maximum_{index}");
         let address = binary.find(&name).unwrap().addr;
-        let printed = binary.decompile(address, None, None).unwrap();
+        let printed = binary.decompile(address, None).unwrap();
         assert!(!printed.contains("unsupported"), "{printed}");
         let mut assertions = String::new();
         // One lane differs from the rest, at every position and either way, then mixed lanes.
@@ -58,7 +58,7 @@ if ((uint32_t){name}(&input, &output) != (uint{bits}_t)expected || (uint64_t)out
         syntax::run_printed(&printed, "", &assertions);
     }
     let address = binary.find("preserved_maximum").unwrap().addr;
-    let printed = binary.decompile(address, None, None).unwrap();
+    let printed = binary.decompile(address, None).unwrap();
     assert!(!printed.contains("undefined"), "{printed}");
     let code = format!(
         "static uint64_t maximum_0(void *a, void *b) {{ (void)a; (void)b; return 0; }}\n{printed}"
@@ -110,7 +110,7 @@ ret
     let mut code = String::new();
     for name in ["clear_byte", "compare_store", "dead_epilogue"] {
         let address = binary.find(name).unwrap().addr;
-        let printed = binary.decompile(address, None, None).unwrap();
+        let printed = binary.decompile(address, None).unwrap();
         assert!(!printed.contains("vlk_entry_stack_pointer"), "{printed}");
         assert!(!printed.contains(&format!("void {name}(")), "{printed}");
         assert!(printed.contains("a0"), "{printed}");
@@ -205,14 +205,14 @@ ret
 ",
     );
     let address = binary.find("spilled_address").unwrap().addr;
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     assert!(!code.contains("0x400000000"), "{code}");
     assert!(code.contains("0x400000010"), "{code}");
     let changed = binary.find("changed_address").unwrap().addr;
-    let changed_code = binary.decompile(changed, None, None).unwrap();
+    let changed_code = binary.decompile(changed, None).unwrap();
     assert!(!changed_code.contains("0x400000010"), "{changed_code}");
     let replaced = binary.find("replaced_address").unwrap().addr;
-    let replaced_code = binary.decompile(replaced, None, None).unwrap();
+    let replaced_code = binary.decompile(replaced, None).unwrap();
     assert!(replaced_code.contains("0x400000010"), "{replaced_code}");
     let text = format!(
         "#include <sys/mman.h>\nstatic uint64_t spill_helper(uint64_t x) {{ (void)x; return 0; }}\nstatic uint64_t write_spill(uint64_t *p) {{ *p = 0x500000000ULL; return 0; }}\n{code}\n{changed_code}\n{replaced_code}"
@@ -264,7 +264,7 @@ ret
 ",
     );
     let address = binary.find("mixed_arguments").unwrap().addr;
-    let printed = binary.decompile(address, None, None).unwrap();
+    let printed = binary.decompile(address, None).unwrap();
     assert!(
         printed.contains("uint64_t v") || printed.contains("int64_t v"),
         "{printed}"

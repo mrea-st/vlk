@@ -632,10 +632,7 @@ fn batch_decompilation_prints_one_prelude() {
 
 #[test]
 fn project_methods_persist_and_apply_annotations() {
-    let directory = common::root()
-        .join("target")
-        .join(format!("api-project-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
+    let directory = common::scratch("api-project");
     let path = directory.join("app.o");
     std::fs::copy(common::fixtures_dir().join("arm64.o"), &path).unwrap();
     let script = format!(
@@ -663,7 +660,6 @@ catch (error) {{ if (error.code !== "invalid_identifier") throw error; }}
     let outcome = Engine::new().unwrap().run(&script, None);
     assert!(!vlk::project::path(&path).exists());
     assert!(directory.join("annotations.json").exists());
-    let _ = std::fs::remove_dir_all(directory);
     assert!(outcome.error.is_none(), "{:?}", outcome.error);
 }
 

@@ -583,3 +583,57 @@ fn the_pointers_of_every_slide_version_are_listed_with_their_targets() {
         );
     }
 }
+
+/// The offset in the test cache of the first section of its image's
+/// `__TEXT` segment.
+const FIRST_SECTION: usize = 0x4020 + size_of::<macho::SegmentCommand64<LE>>();
+
+fn damaged(slide: Slide, locals: bool, at: usize, value: &[u8]) -> Result<Rebuilt> {
+    let mut cache = cache(slide, locals);
+    put(&mut cache.bytes, at, value);
+    rebuild(cache.bytes.as_slice(), &[], Some(PATH))
+}
+
+#[test]
+fn a_section_that_wraps_past_the_address_space_is_left_out() {
+    let size = FIRST_SECTION + offset_of!(macho::Section64<LE>, size);
+    for value in [u64::MAX, u64::MAX - 0x3ff, u64::MAX - 0x43f] {
+        assert!(damaged(Slide::V5, false, size, &value.to_le_bytes()).is_ok());
+    }
+    let address = FIRST_SECTION + offset_of!(macho::Section64<LE>, addr);
+    for value in [0, IMAGE - 1, u64::MAX] {
+        assert!(damaged(Slide::V5, false, address, &value.to_le_bytes()).is_ok());
+    }
+}
+
+#[test]
+fn damaged_sizes_are_errors_and_end_no_process() {
+    // A first segment shorter than the load commands it should hold.
+    let size = 0x4020 + offset_of!(macho::SegmentCommand64<LE>, filesize);
+    assert!(damaged(Slide::V5, false, size, &0x40u64.to_le_bytes()).is_err());
+    // A mapping past the end of the address space.
+    let mapping = size_of::<Header>();
+    assert!(damaged(Slide::V5, false, mapping + 8, &u64::MAX.to_le_bytes()).is_err());
+    // Local symbols past the end of the file.
+    let locals = offset_of!(Header, local_symbols_offset);
+    assert!(damaged(Slide::V5, true, locals, &(u64::MAX - 8).to_le_bytes()).is_err());
+    // A chain step made of every bit of a pointer, and one made of none.
+    for mask in [0, u64::MAX] {
+        let _ = damaged(Slide::V2, false, 0x10000 + 24, &u64::to_le_bytes(mask));
+    }
+}
+
+#[test]
+fn damaged_bytes_anywhere_in_the_tables_end_no_process() {
+    let headers = 0..size_of::<Header>() + 0x200;
+    let image = 0x4000..0x4000 + 0x380;
+    let slide = 0x10000..0x10000 + 0x30;
+    let locals = 0x11000..0x11000 + 0x40;
+    for at in headers.chain(image).chain(slide).chain(locals).step_by(4) {
+        for value in [0u32, 1, 0x7fff_ffff, 0x8000_0000, u32::MAX] {
+            for slide in [Slide::V1, Slide::V2, Slide::V5] {
+                let _ = damaged(slide, true, at, &value.to_le_bytes());
+            }
+        }
+    }
+}

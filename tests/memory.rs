@@ -58,14 +58,12 @@ fn bytes_values_and_constants_are_found_on_each_architecture() {
                 "{arch}: {matched}"
             );
         }
-        if matches!(*arch, "x86_64" | "i386") {
-            assert!(
-                matches
-                    .iter()
-                    .any(|value| value["name"] == "tea_delta" && value["kind"] == "immediates"),
-                "{arch}: {expected}"
-            );
-        }
+        assert!(
+            matches
+                .iter()
+                .any(|value| value["name"] == "tea_delta" && value["kind"] == "immediates"),
+            "{arch}: {expected}"
+        );
     }
 }
 
@@ -103,7 +101,7 @@ fn text_integers_structs_arrays_and_global_names_are_visible() {
         );
         let mut binary = Binary::open(&path).unwrap();
         let address = binary.find("table_byte").unwrap().addr;
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         assert!(code.contains("aes_sbox"), "{arch}: {code}");
         assert!(!code.contains("substitution"), "{arch}: {code}");
     }
@@ -138,7 +136,7 @@ fn detected_names_compile_and_preserve_every_table_element() {
     let path = common::root().join("tests/data/byte_search/aarch64.elf");
     let mut binary = Binary::open(&path).unwrap();
     let address = binary.find("table_byte").unwrap().addr;
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     // The table is defined with the function, as far as the index reaches.
     assert!(
         code.contains("static const uint8_t aes_sbox[256] = {"),

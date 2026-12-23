@@ -228,7 +228,6 @@ fn target(
 }
 
 pub(super) fn carry(
-    first: &Binary,
     second: &Binary,
     left: &Snapshot,
     right: &Snapshot,
@@ -236,19 +235,19 @@ pub(super) fn carry(
     deadline: Option<Instant>,
 ) -> Result<Report> {
     let same_project = match (
-        std::fs::canonicalize(first.project_path()),
-        std::fs::canonicalize(second.project_path()),
+        std::fs::canonicalize(&left.project_path),
+        std::fs::canonicalize(&right.project_path),
     ) {
         (Ok(first), Ok(second)) => first == second,
-        _ => first.project_path() == second.project_path(),
+        _ => left.project_path == right.project_path,
     };
-    if first.path() == second.path() || same_project {
+    if left.path == right.path || same_project {
         return Err(project::error(
             "comparison_destination",
             "annotation transfer requires distinct binaries and project files",
         ));
     }
-    let Some(source) = project::load_at(first.path(), first.project_path(), &mut None)? else {
+    let Some(source) = project::load_at(&left.path, &left.project_path, &mut None)? else {
         return Ok(Report::default());
     };
     let globals = globals(left, right, pairs);

@@ -14,7 +14,7 @@ fn compiler_available() -> bool {
     let probe = Command::new("clang")
         .args([
             "--target=riscv32-linux-gnu",
-            "-march=rv32gc",
+            "-march=rv32gc_zba_zbb_zbs",
             "--print-supported-cpus",
         ])
         .output();
@@ -33,7 +33,7 @@ fn compile(assembly: &Path, executable: &Path) {
     let build = Command::new("clang")
         .args([
             "--target=riscv32-linux-gnu",
-            "-march=rv32gc",
+            "-march=rv32gc_zba_zbb_zbs",
             "-mabi=ilp32d",
             "-fuse-ld=lld",
             "-nostdlib",
@@ -108,6 +108,26 @@ fn double_results() -> [String; 2] {
 fn cases() -> Vec<String> {
     let mut cases: Vec<String> = Vec::new();
     let mut case = |code: String| cases.push(code);
+    for name in [
+        "sh1add", "sh2add", "sh3add", "andn", "orn", "xnor", "min", "minu", "max", "maxu", "rol",
+        "ror", "bclr", "bext", "binv", "bset",
+    ] {
+        case(format!("{name} a0, a0, a1"));
+    }
+    for name in [
+        "clz", "ctz", "cpop", "sext.b", "sext.h", "zext.h", "orc.b", "rev8",
+    ] {
+        case(format!("{name} a0, a0"));
+    }
+    for (name, amount) in [
+        ("rori", 13),
+        ("bclri", 7),
+        ("bexti", 31),
+        ("binvi", 0),
+        ("bseti", 30),
+    ] {
+        case(format!("{name} a0, a0, {amount}"));
+    }
     for name in [
         "add", "sub", "sll", "slt", "sltu", "xor", "srl", "sra", "or", "and", "mul", "mulh",
         "mulhsu", "mulhu", "div", "divu", "rem", "remu",

@@ -10,7 +10,7 @@ fn decompiled(fixture: &str, address: u64) -> String {
     let mut binary =
         Binary::open(&common::root().join("tests/data/cgo").join(fixture)).expect("a fixture");
     binary
-        .decompile(address, None, None)
+        .decompile(address, None)
         .expect("the function's code")
 }
 

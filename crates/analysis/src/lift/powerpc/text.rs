@@ -3,7 +3,7 @@
 
 use super::decode::{
     Arith, Barrier, ConditionLogic, FloatArith, FloatTest, FloatUnary, Instruction, LaneOp, Logic,
-    Op, Rotate, Rounding, Shift, VectorMemory, decode,
+    Op, Rotate, Rounding, Second, Shift, Size, VectorMemory,
 };
 
 fn branch_suffix(instruction: &Instruction) -> &'static str {
@@ -128,7 +128,8 @@ pub fn text(instruction: &Instruction, pc: u64, wide: bool) -> String {
             .map_or_else(String::new, |target| format!("0x{target:x}"))
     };
     match instruction.op {
-        Op::Illegal => ".long 0x0".to_owned(),
+        _ if instruction.vector_scalar() => vector_text(instruction),
+        Op::Illegal | Op::Unknown => format!(".long {:#x}", instruction.word),
         Op::AddImmediate { shifted } => match (shifted, ra) {
             (false, 0) => format!("li {rt}, {simm}"),
             (true, 0) => format!("lis {rt}, {simm}"),
@@ -162,14 +163,18 @@ pub fn text(instruction: &Instruction, pc: u64, wide: bool) -> String {
                 format!("cmp{logical}{size} {field}{ra}, {rb}")
             }
         }
-        Op::Trap { immediate, double } => {
-            let size = if double { "d" } else { "w" };
-            match (immediate, trap_condition(rt)) {
-                (false, _) if rt == 31 && ra == 0 && rb == 0 && !double => "trap".to_owned(),
-                (true, Some(condition)) => format!("t{size}{condition}i {ra}, {simm}"),
-                (true, None) => format!("t{size}i {rt}, {ra}, {simm}"),
-                (false, Some(condition)) => format!("t{size}{condition} {ra}, {rb}"),
-                (false, None) => format!("t{size} {rt}, {ra}, {rb}"),
+        Op::Trap { size, second } => {
+            let trap = (size, second) == (Size::Word, Second::Register);
+            let size = match size {
+                Size::Word => "w",
+                Size::Double => "d",
+            };
+            match (second, trap_condition(rt)) {
+                _ if trap && rt == 31 && ra == 0 && rb == 0 => "trap".to_owned(),
+                (Second::Immediate, Some(condition)) => format!("t{size}{condition}i {ra}, {simm}"),
+                (Second::Immediate, None) => format!("t{size}i {rt}, {ra}, {simm}"),
+                (Second::Register, Some(condition)) => format!("t{size}{condition} {ra}, {rb}"),
+                (Second::Register, None) => format!("t{size} {rt}, {ra}, {rb}"),
             }
         }
         Op::LogicalImmediate { op, shifted } => {
@@ -236,6 +241,20 @@ pub fn text(instruction: &Instruction, pc: u64, wide: bool) -> String {
             };
             format!("{name}{dot} {ra}, {rt}")
         }
+        Op::CountTrailingZeros { double } => {
+            let name = if double { "cnttzd" } else { "cnttzw" };
+            format!("{name}{dot} {ra}, {rt}")
+        }
+        Op::ExtendShift => format!("extswsli{dot} {ra}, {rt}, {}", instruction.shift6()),
+        Op::Modulo { double, signed } => format!(
+            "mod{}{} {rt}, {ra}, {rb}",
+            if signed { 's' } else { 'u' },
+            if double { 'd' } else { 'w' }
+        ),
+        Op::CompareBytes => format!("cmpb {ra}, {rt}, {rb}"),
+        Op::TimeBase if instruction.special() == 269 => format!("mftbu {rt}"),
+        Op::TimeBase => format!("mftb {rt}"),
+        Op::ClearCacheBlock => format!("dcbz {ra}, {rb}"),
         Op::CountLeadingZeros { double } => {
             let name = if double { "cntlzd" } else { "cntlzw" };
             format!("{name}{dot} {ra}, {rt}")
@@ -439,6 +458,12 @@ pub fn text(instruction: &Instruction, pc: u64, wide: bool) -> String {
                 FloatUnary::Absolute => "fabs",
                 FloatUnary::NegativeAbsolute => "fnabs",
                 FloatUnary::RoundToSingle => "frsp",
+                FloatUnary::Round(rounding) => match rounding {
+                    Rounding::TowardZero => "friz",
+                    Rounding::Up => "frip",
+                    Rounding::Down => "frim",
+                    _ => "frin",
+                },
             };
             format!("{name}{dot} {rt}, {rb}")
         }
@@ -500,6 +525,15 @@ fn vector_text(instruction: &Instruction) -> String {
     let three = |name: &str| format!("{name} {vt}, {va}, {vb}");
     let two = |name: &str| format!("{name} {xt}, {xb}");
     match instruction.op {
+        Op::VectorPermute => format!("vperm {vt}, {va}, {vb}, {}", instruction.rc()),
+        Op::VectorLoad(VectorMemory::Quadword) => {
+            format!("lxv {xt}, {}({ra})", instruction.displacement())
+        }
+        Op::VectorStore(VectorMemory::Quadword) => {
+            format!("stxv {xt}, {}({ra})", instruction.displacement())
+        }
+        Op::VectorLoad(VectorMemory::Aligned) => format!("lvx {}, {ra}, {rb}", xt - 32),
+        Op::VectorStore(VectorMemory::Aligned) => format!("stvx {}, {ra}, {rb}", xt - 32),
         Op::VectorLoad(memory) => {
             let name = match memory {
                 VectorMemory::Double => "lxsdx",
@@ -509,6 +543,7 @@ fn vector_text(instruction: &Instruction) -> String {
                 VectorMemory::Doublewords => "lxvd2x",
                 VectorMemory::Words => "lxvw4x",
                 VectorMemory::SplatDouble => "lxvdsx",
+                VectorMemory::Aligned | VectorMemory::Quadword => unreachable!("named above"),
             };
             format!("{name} {xt}, {ra}, {rb}")
         }
@@ -519,6 +554,7 @@ fn vector_text(instruction: &Instruction) -> String {
                 VectorMemory::Single => "stxsspx",
                 VectorMemory::Words => "stxvw4x",
                 VectorMemory::Doublewords | VectorMemory::SplatDouble => "stxvd2x",
+                VectorMemory::Aligned | VectorMemory::Quadword => unreachable!("named above"),
             };
             format!("{name} {xt}, {ra}, {rb}")
         }
@@ -536,13 +572,13 @@ fn vector_text(instruction: &Instruction) -> String {
             };
             format!("mt{kind}{size} {xt}, {ra}")
         }
-        Op::VectorScalar {
-            op,
-            single,
-            target_multiplies,
-        } => {
+        Op::Float { op, single } => {
             let precision = if single { "sp" } else { "dp" };
-            let form = if target_multiplies { "m" } else { "a" };
+            let form = if instruction.word & 1 << 6 != 0 {
+                "m"
+            } else {
+                "a"
+            };
             let name = match op {
                 FloatArith::Add => "xsadd",
                 FloatArith::Subtract => "xssub",
@@ -558,31 +594,31 @@ fn vector_text(instruction: &Instruction) -> String {
             };
             three(&format!("{name}{precision}"))
         }
-        Op::VectorScalarUnary(op) => two(match op {
+        Op::FloatUnary(op) => two(match op {
             FloatUnary::Absolute => "xsabsdp",
             FloatUnary::NegativeAbsolute => "xsnabsdp",
             FloatUnary::Negate => "xsnegdp",
+            FloatUnary::Round(Rounding::NearestAway) => "xsrdpi",
+            FloatUnary::Round(Rounding::TowardZero) => "xsrdpiz",
+            FloatUnary::Round(Rounding::Up) => "xsrdpip",
+            FloatUnary::Round(_) => "xsrdpim",
             _ => "xsrsp",
         }),
         Op::VectorScalarWord { to_word } => two(if to_word { "xscvdpspn" } else { "xscvspdpn" }),
-        Op::VectorScalarRound(rounding) => two(match rounding {
-            Rounding::NearestAway => "xsrdpi",
-            Rounding::TowardZero => "xsrdpiz",
-            Rounding::Up => "xsrdpip",
-            _ => "xsrdpim",
-        }),
-        Op::VectorScalarCompare { ordered } => format!(
+        Op::FloatCompare { ordered } => format!(
             "{} {}, {xa}, {xb}",
             if ordered { "xscmpodp" } else { "xscmpudp" },
             instruction.field_written()
         ),
         Op::VectorScalarCopySign => three("xscpsgndp"),
-        Op::VectorScalarToInteger { double, unsigned } => two(&format!(
+        Op::FloatToInteger {
+            double, unsigned, ..
+        } => two(&format!(
             "xscvdp{}x{}s",
             if unsigned { "u" } else { "s" },
             if double { "d" } else { "w" }
         )),
-        Op::VectorScalarFromInteger { unsigned, single } => two(&format!(
+        Op::IntegerToFloat { unsigned, single } => two(&format!(
             "xscv{}xd{}",
             if unsigned { "u" } else { "s" },
             if single { "sp" } else { "dp" }
@@ -751,10 +787,4 @@ fn rotate_text(instruction: &Instruction, rotate: Rotate) -> String {
             format!("{name}{dot} {ra}, {rs}, {sh}, {}", instruction.mask6())
         }
     }
-}
-
-/// The text of the instruction in `word`, or None when it does not decode.
-#[must_use]
-pub fn word_text(word: u32, pc: u64, wide: bool) -> Option<String> {
-    decode(word, wide).map(|instruction| text(&instruction, pc, wide))
 }

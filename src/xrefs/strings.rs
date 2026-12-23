@@ -1,5 +1,6 @@
-use super::StringLiteral;
+use super::{Encoding, StringLiteral};
 use crate::loader::Image;
+use object::Endianness;
 
 pub(super) fn strings(image: &Image) -> Vec<StringLiteral> {
     let mut result = Vec::new();
@@ -11,7 +12,13 @@ pub(super) fn strings(image: &Image) -> Vec<StringLiteral> {
         let Some(bytes) = image.read_vaddr(section.vaddr, section.size) else {
             continue;
         };
-        extract(bytes, section.vaddr, &section.name, &mut result);
+        extract(
+            bytes,
+            section.vaddr,
+            &section.name,
+            image.byte_order().unwrap_or(Endianness::Little),
+            &mut result,
+        );
     }
     result.sort_by_key(|literal| literal.addr);
     result
@@ -25,10 +32,22 @@ pub(super) fn at(image: &Image, address: u64) -> Option<String> {
             && address < section.vaddr.saturating_add(section.size)
     })?;
     let bytes = image.read_vaddr(section.vaddr, section.size)?;
-    at_bytes(bytes, section.vaddr, address, &section.name)
+    at_bytes(
+        bytes,
+        section.vaddr,
+        address,
+        &section.name,
+        image.byte_order().unwrap_or(Endianness::Little),
+    )
 }
 
-pub(super) fn at_bytes(bytes: &[u8], base: u64, address: u64, section: &str) -> Option<String> {
+pub(super) fn at_bytes(
+    bytes: &[u8],
+    base: u64,
+    address: u64,
+    section: &str,
+    order: Endianness,
+) -> Option<String> {
     const WINDOW: usize = 200;
 
     let relative = address.checked_sub(base)?;
@@ -46,16 +65,33 @@ pub(super) fn at_bytes(bytes: &[u8], base: u64, address: u64, section: &str) -> 
     let end = offset.saturating_add(WINDOW).min(bytes.len());
     let bytes = bytes.get(offset..end)?;
     let mut literals = Vec::new();
-    extract(bytes, address, section, &mut literals);
+    extract(bytes, address, section, order, &mut literals);
     literals
         .into_iter()
         .find(|literal| literal.addr == address)
         .map(|literal| literal.text)
 }
 
-pub(super) fn extract(bytes: &[u8], base: u64, section: &str, result: &mut Vec<StringLiteral>) {
+pub(super) fn extract(
+    bytes: &[u8],
+    base: u64,
+    section: &str,
+    order: Endianness,
+    result: &mut Vec<StringLiteral>,
+) {
+    let (wide, unit_at): (_, fn([u8; 2]) -> u16) = match order {
+        Endianness::Little => (Encoding::Utf16le, u16::from_le_bytes),
+        Endianness::Big => (Encoding::Utf16be, u16::from_be_bytes),
+    };
+    let narrow_encoding = |text: &str| {
+        if text.is_ascii() {
+            Encoding::Ascii
+        } else {
+            Encoding::Utf8
+        }
+    };
     let first = result.len();
-    let mut add = |start: usize, end: usize, encoding: &str, text: String| {
+    let mut add = |start: usize, end: usize, encoding: Encoding, text: String| {
         if text.chars().count() < 4
             || !text
                 .chars()
@@ -69,22 +105,16 @@ pub(super) fn extract(bytes: &[u8], base: u64, section: &str, result: &mut Vec<S
         result.push(StringLiteral {
             addr,
             section: section.to_owned(),
-            encoding: encoding.to_owned(),
+            encoding,
             text,
             bytes: end - start,
-            xrefs: Vec::new(),
         });
     };
     let mut utf8 = |mut start: usize, end: usize| {
         while start < end {
             match std::str::from_utf8(&bytes[start..end]) {
                 Ok(text) => {
-                    add(
-                        start,
-                        end,
-                        if text.is_ascii() { "ascii" } else { "utf8" },
-                        text.to_owned(),
-                    );
+                    add(start, end, narrow_encoding(text), text.to_owned());
                     break;
                 }
                 Err(error) => {
@@ -92,12 +122,7 @@ pub(super) fn extract(bytes: &[u8], base: u64, section: &str, result: &mut Vec<S
                     if valid_end > start
                         && let Ok(text) = std::str::from_utf8(&bytes[start..valid_end])
                     {
-                        add(
-                            start,
-                            valid_end,
-                            if text.is_ascii() { "ascii" } else { "utf8" },
-                            text.to_owned(),
-                        );
+                        add(start, valid_end, narrow_encoding(text), text.to_owned());
                     }
                     start = valid_end.saturating_add(error.error_len().unwrap_or(1));
                 }
@@ -118,13 +143,13 @@ pub(super) fn extract(bytes: &[u8], base: u64, section: &str, result: &mut Vec<S
         let mut start = alignment;
         let mut units = Vec::new();
         for at in (alignment..bytes.len().saturating_sub(1)).step_by(2) {
-            let unit = u16::from_le_bytes([bytes[at], bytes[at + 1]]);
+            let unit = unit_at([bytes[at], bytes[at + 1]]);
             if unit != 0 && !(unit < 0x20 && !matches!(unit, 9 | 10 | 13)) {
                 units.push(unit);
                 continue;
             }
             if let Ok(text) = String::from_utf16(&units) {
-                add(start, at, "utf16le", text);
+                add(start, at, wide, text);
             }
             units.clear();
             start = at + 2;
@@ -133,7 +158,7 @@ pub(super) fn extract(bytes: &[u8], base: u64, section: &str, result: &mut Vec<S
             add(
                 start,
                 start.saturating_add(units.len().saturating_mul(2)),
-                "utf16le",
+                wide,
                 text,
             );
         }
@@ -143,7 +168,7 @@ pub(super) fn extract(bytes: &[u8], base: u64, section: &str, result: &mut Vec<S
     let narrow: rustc_hash::FxHashMap<u64, usize> = result[first..]
         .iter()
         .filter(|literal| {
-            literal.encoding != "utf16le"
+            literal.encoding != wide
                 && usize::try_from(literal.addr - base)
                     .ok()
                     .and_then(|start| bytes.get(start + literal.bytes))
@@ -155,7 +180,7 @@ pub(super) fn extract(bytes: &[u8], base: u64, section: &str, result: &mut Vec<S
     result.retain(|literal| {
         at += 1;
         at <= first
-            || literal.encoding != "utf16le"
+            || literal.encoding != wide
             || narrow
                 .get(&literal.addr)
                 .is_none_or(|bytes| *bytes >= literal.bytes)

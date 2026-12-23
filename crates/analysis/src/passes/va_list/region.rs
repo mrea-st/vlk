@@ -1,97 +1,222 @@
-//! Recovers several arguments a loop reads each turn, where its compiler let
-//! the ways of one read run into those of the next: no single read then
-//! starts and ends in one place. The region from the loop's header to past
-//! the last read is found first, by running it from every state the list may
-//! be in, and then replaced as a whole.
+//! Finds the arguments the code takes from a list. The code from some
+//! statement on runs once for every count of registers the list may have
+//! taken, with the arguments it loads kept as symbols. Where every run comes
+//! by one place with the list as a sequence of `va_arg` leaves it, and with
+//! the same values in the registers and the frame, that sequence stands for
+//! the code in between, whatever branches it took.
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
+use vlk_ir::ir::cfg::{self, Cfg, UnusedStarts};
 use vlk_ir::ir::va_list::Arg;
-use vlk_ir::ir::{Expr, FunctionIr, MachineInstruction, RegRef, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Block, Expr, FunctionIr, MachineInstruction, RegRef, Stmt, StmtKind};
 
 use super::{
-    ARGUMENT, Known, List, STACK, State, TOP, UNKNOWN, address, fresh_register, list_reached,
-    only_low_bits, slot, step_held, take_argument,
+    ARGUMENT, FLOAT_TOP, Known, List, STACK, State, TOP, UNKNOWN, address, fresh_register,
+    list_reached, loop_seed, only_low_bits, reads_double, reads_slots, references_ranges, slot,
+    step_held, take_argument,
 };
 
-/// The top of the floating-point save area, where the list keeps its own.
-const FLOAT_TOP: u16 = u16::MAX - 4;
-/// The arguments a turn reads, from here down.
+/// The arguments of a region, from here down.
 const ARGUMENTS: u16 = u16::MAX - 5;
-const MOST_READS: usize = 3;
 
-struct Region {
-    start: usize,
-    /// The first statement past it.
-    end: (usize, usize),
-    /// Whether each argument is a float, its width, and whether it is read signed.
-    reads: Vec<(bool, u8, bool)>,
-    /// The stores to the frame outside the list, in order.
-    stores: Vec<Stmt>,
-    /// What each register read past the region holds there.
-    values: Vec<(u16, Expr)>,
-    /// The registers that hold fields of the list as each turn starts.
-    held: Vec<u16>,
+/// The constants and frame addresses that frame slots hold.
+type Slots = FxHashMap<(i64, u8), Expr>;
+
+/// What is known where a run starts.
+struct Entry {
+    at: (usize, usize),
+    slots: Slots,
+    /// Registers with their values in terms of the list.
+    registers: Vec<(u16, Expr)>,
+    symbols: FxHashSet<u16>,
+    bits: u32,
+    /// Those of the registers that hold a field again as each turn of a loop
+    /// ends.
+    fields: Vec<(u16, (i64, u8))>,
 }
 
-/// Where one state's run stands before a statement, past every read.
+/// Where a run stands before a statement, past a load of an argument.
 struct Point {
     at: (usize, usize),
     state: State,
-    stores: Vec<Stmt>,
+    /// Where each register was set last, and how many bits of it.
+    origins: FxHashMap<u16, (Option<u64>, u8)>,
 }
 
-/// The list before and after the reads, for one pair of register counts.
-struct Turn<'a> {
-    reads: Vec<(&'a List, Expr)>,
+/// The registers of each class taken as a run starts, where it depends on them.
+type Counts = [Option<i64>; 2];
+
+/// A statement whose effect is not known, and the state before it.
+type Stopped = ((usize, usize), State);
+
+struct Run {
+    counts: Counts,
     before: State,
-    after: Vec<((i64, u8), Expr)>,
+    points: Vec<Point>,
 }
 
-pub(super) fn recover(
-    ir: &mut FunctionIr,
-    classes: &[List],
-    first_block: usize,
-    fresh: &mut FxHashSet<u16>,
-) -> bool {
-    let mut orders: Vec<Vec<usize>> = vec![Vec::new()];
-    let mut longer = Vec::new();
-    for _ in 0..MOST_READS {
-        orders = orders
-            .iter()
-            .flat_map(|order| {
-                (0..classes.len()).map(|class| order.iter().copied().chain([class]).collect())
-            })
-            .collect();
-        longer.extend(orders.iter().filter(|order| order.len() > 1).cloned());
-    }
-    (first_block..ir.blocks.len()).any(|start| {
-        let Some(held) = held_at(ir, &classes[0], start) else {
-            return false;
+/// One argument: its class, its width, and whether it is read signed.
+struct Read {
+    class: usize,
+    width: u8,
+    signed: bool,
+}
+
+struct Region {
+    end: (usize, usize),
+    reads: Vec<Read>,
+    /// What the region leaves in the frame and in registers read past it.
+    leaves: Vec<Stmt>,
+}
+
+/// Replaces one region with the arguments it takes.
+pub(super) fn recover(ir: &mut FunctionIr, classes: &[List], fresh: &mut FxHashSet<u16>) -> bool {
+    let list = &classes[0];
+    let slots = constant_slots(ir, list);
+    let fields: Vec<(i64, u8)> = list.fields();
+    for block in 0..ir.blocks.len() {
+        let Some(mut known) = slots[block].clone() else {
+            continue;
         };
-        longer.iter().any(|order| {
-            let order: Vec<&List> = order.iter().map(|class| &classes[*class]).collect();
-            find(ir, &order, start, &held).is_some_and(|region| replace(ir, &region, &order, fresh))
-        })
-    })
+        let mut entries = Vec::new();
+        for (position, stmt) in ir.blocks[block].stmts.iter().enumerate() {
+            let starts = stmt
+                .operands()
+                .into_iter()
+                .any(|expr| reads_slots(expr, list.sp, &fields));
+            if starts {
+                entries.push(Entry {
+                    at: (block, position),
+                    slots: known.clone(),
+                    registers: Vec::new(),
+                    symbols: FxHashSet::default(),
+                    bits: 0,
+                    fields: Vec::new(),
+                });
+            }
+            step_slots(&mut known, stmt, list, ir.big_endian);
+        }
+        entries.extend(loop_entries(ir, list, block, &slots));
+        for entry in &entries {
+            if let Some(region) = find(ir, classes, entry)
+                && let Some(replaced) = replace(ir, classes, entry, region, fresh)
+            {
+                *ir = replaced;
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// The entries of a loop headed by `block` whose compiler keeps fields of the
+/// list in registers from one turn to the next.
+fn loop_entries(ir: &FunctionIr, list: &List, block: usize, slots: &[Option<Slots>]) -> Vec<Entry> {
+    let known = slots[block].clone().unwrap_or_default();
+    let mut entries = Vec::new();
+    if let Some(fields) = held_at(ir, list, block).filter(|fields| !fields.is_empty()) {
+        entries.push(Entry {
+            at: (block, 0),
+            slots: known.clone(),
+            registers: Vec::new(),
+            symbols: FxHashSet::default(),
+            bits: 0,
+            fields,
+        });
+    }
+    if let Some(seed) = loop_seed(ir, list, block) {
+        entries.push(Entry {
+            at: (block, 0),
+            slots: known,
+            registers: seed.values,
+            symbols: seed.symbols,
+            bits: seed.bits,
+            fields: Vec::new(),
+        });
+    }
+    entries
+}
+
+fn overlap((start, size): (i64, u8), (other, width): (i64, u8)) -> bool {
+    start < other + i64::from(width) && other < start + i64::from(size)
+}
+
+/// The slots of the frame that hold a constant or a frame address as each
+/// block starts, on whatever way it is reached.
+fn constant_slots(ir: &FunctionIr, list: &List) -> Vec<Option<Slots>> {
+    cfg::forward(
+        &mut cfg::analysis(
+            |known: &mut Slots, _, stmt| step_slots(known, stmt, list, ir.big_endian),
+            cfg::agree,
+        ),
+        &ir.blocks,
+        &Cfg::of(ir),
+        [(0, Slots::default())],
+    )
+}
+
+fn step_slots(known: &mut Slots, stmt: &Stmt, list: &List, big_endian: bool) {
+    match &stmt.kind {
+        StmtKind::Store {
+            addr, value, width, ..
+        } => {
+            let Some(at) = slot(addr, list.sp) else {
+                known.clear();
+                return;
+            };
+            known.retain(|slot, _| !overlap(*slot, (at, *width)));
+            let value = match value {
+                Expr::Const(value) => {
+                    let mask = vlk_ir::ir::semantics::mask(u32::from(*width) * 8);
+                    Some(Expr::Const(value & mask))
+                }
+                value => slot(value, list.sp).map(|offset| address(list.sp, offset)),
+            };
+            known.extend(value.map(|value| ((at, *width), value)));
+        }
+        StmtKind::Machine {
+            instruction: MachineInstruction::VaArg(_),
+            inputs,
+            ..
+        } if let Some(base) = inputs.first().and_then(|input| slot(input, list.sp)) => {
+            let size = list.layout.descriptor().size;
+            known.retain(|(at, width), _| *at >= base + size || at + i64::from(*width) <= base);
+        }
+        StmtKind::Machine {
+            instruction: MachineInstruction::VaStart(_),
+            ..
+        } => {
+            let stores = vlk_ir::ir::va_list::expansion(stmt, big_endian);
+            for store in stores.into_iter().flatten() {
+                step_slots(known, &store, list, big_endian);
+            }
+        }
+        StmtKind::Assign { .. }
+        | StmtKind::Br { .. }
+        | StmtKind::Brif { .. }
+        | StmtKind::BrifFlags { .. }
+        | StmtKind::Switch { .. } => {}
+        _ => known.clear(),
+    }
 }
 
 /// The registers that hold a field of the list where control first enters
 /// the loop at `start`, and are read from there; none where it is no loop.
 fn held_at(ir: &FunctionIr, list: &List, start: usize) -> Option<Vec<(u16, (i64, u8))>> {
-    let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
+    let cfg = Cfg::of(ir);
     let within = cfg.after([start]);
     if !within[start] {
         return None;
     }
     let reached = list_reached(ir, list);
-    let mut analysis = vlk_ir::ir::cfg::analysis(
+    let mut analysis = cfg::analysis(
         |known: &mut Known, _, stmt| step_held(stmt, list, reached, known),
-        vlk_ir::ir::cfg::agree,
+        cfg::agree,
     );
-    let entry = vlk_ir::ir::cfg::forward(&mut analysis, &ir.blocks, &cfg, [(0, Known::default())]);
-    let leaving = vlk_ir::ir::cfg::leaving(&mut analysis, &ir.blocks, entry);
-    let live = &vlk_ir::ir::cfg::live_in(ir)[start];
+    let entry = cfg::forward(&mut analysis, &ir.blocks, &cfg, [(0, Known::default())]);
+    let leaving = cfg::leaving(&mut analysis, &ir.blocks, entry);
+    let live = &cfg::live_in(ir)[start];
     let mut held: Option<Vec<(u16, (i64, u8))>> = None;
     for &before in cfg.predecessors[start]
         .iter()
@@ -117,62 +242,6 @@ fn held_at(ir: &FunctionIr, list: &List, start: usize) -> Option<Vec<(u16, (i64,
     held
 }
 
-/// The turn that reads `order` with `counts` registers of each class taken.
-fn turn<'a>(ir: &FunctionIr, order: &[&'a List], mut counts: [Option<i64>; 2]) -> Option<Turn<'a>> {
-    let list = order[0];
-    let descriptor = list.layout.descriptor();
-    let mut before = State::new(ir);
-    let own_top = descriptor.tops[0] != descriptor.tops[1];
-    let mut after = Vec::new();
-    for (top, register) in descriptor.tops.into_iter().zip([TOP, FLOAT_TOP]) {
-        if register == TOP || own_top {
-            let field = (list.base + top, descriptor.pointer);
-            before.memory.insert(field, Expr::reg(register, 64));
-            after.push((field, Expr::reg(register, 64)));
-        }
-    }
-    let pointer = (list.stack(), descriptor.pointer);
-    let mut stack = Expr::reg(STACK, 64);
-    before.memory.insert(pointer, stack.clone());
-    for (count, offset) in counts.iter().zip(descriptor.offsets) {
-        let field = (list.base + offset?, descriptor.counter);
-        if let Some(count) = count {
-            before.memory.insert(field, list.counter(*count));
-        }
-    }
-    let mut reads = Vec::new();
-    for class in order {
-        let count = counts[usize::from(class.floating)].as_mut()?;
-        let at = if class.in_registers(*count) {
-            let mut at = class.saved(*count);
-            if class.floating && own_top {
-                super::replace_expr(&mut at, &Expr::reg(TOP, 64), &Expr::reg(FLOAT_TOP, 64));
-            }
-            at
-        } else {
-            let (at, next) = class.overflow_from(stack);
-            stack = next;
-            at
-        };
-        *count = class.after(*count);
-        reads.push((*class, at));
-    }
-    after.push((pointer, stack));
-    for (count, offset) in counts.iter().zip(descriptor.offsets) {
-        let field = (list.base + offset?, descriptor.counter);
-        let value = match count {
-            Some(count) => list.counter(*count),
-            None => field_value(&before, field, list.sp),
-        };
-        after.push((field, value));
-    }
-    Some(Turn {
-        reads,
-        before,
-        after,
-    })
-}
-
 fn field_value(state: &State, (offset, width): (i64, u8), sp: u16) -> Expr {
     state.read(offset, width).unwrap_or(Expr::Load {
         addr: Box::new(address(sp, offset)),
@@ -181,328 +250,625 @@ fn field_value(state: &State, (offset, width): (i64, u8), sp: u16) -> Expr {
     })
 }
 
-/// The region that reads `order` from `start`, when it ends in one place
-/// where every state the list may be in leaves the same values.
-fn find(
-    ir: &FunctionIr,
-    order: &[&List],
-    start: usize,
-    held: &[(u16, (i64, u8))],
-) -> Option<Region> {
-    let states = |floating: bool| -> Vec<Option<i64>> {
-        order
+/// The list as `counts` registers of each class taken leave it.
+fn before(ir: &FunctionIr, list: &List, entry: &Entry, counts: Counts) -> State {
+    let descriptor = list.layout.descriptor();
+    let mut state = State::new(ir);
+    state.symbols.clone_from(&entry.symbols);
+    state.bits = entry.bits;
+    state.memory.extend(
+        entry
+            .slots
             .iter()
-            .find(|class| class.floating == floating)
-            .map_or(vec![None], |class| {
-                class.states().into_iter().map(Some).collect()
-            })
-    };
-    let mut runs: Vec<(Turn<'_>, Vec<Point>)> = Vec::new();
-    for general in states(false) {
-        for floating in states(true) {
-            let turn = turn(ir, order, [general, floating])?;
-            let points = run(ir, &turn, start, held);
-            if points.is_empty() {
-                return None;
-            }
-            runs.push((turn, points));
+            .filter(|((offset, _), _)| !list.holds(*offset))
+            .map(|(slot, value)| (*slot, value.clone())),
+    );
+    if list.layout.has_register_area() {
+        for (top, register) in descriptor.tops.into_iter().zip([TOP, float_top(list)]) {
+            let field = (list.base + top, descriptor.pointer);
+            state.memory.insert(field, Expr::reg(register, 64));
         }
     }
-    let ends: Vec<(usize, usize)> = runs[0].1.iter().rev().map(|point| point.at).collect();
-    let live_out = vlk_ir::ir::cfg::live_out(ir);
-    ends.into_iter().find_map(|end| {
-        let ends: Vec<(&Turn<'_>, &Point)> = runs
-            .iter()
-            .map(|(turn, points)| Some((turn, points.iter().find(|point| point.at == end)?)))
-            .collect::<Option<_>>()?;
-        let mut live = live_out[end.0].clone();
-        for stmt in ir.blocks[end.0].stmts[end.1..].iter().rev() {
-            let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
-            live.retain(|register| !writes.contains(register));
-            live.extend(reads);
+    let pointer = (list.stack(), descriptor.pointer);
+    state.memory.insert(pointer, Expr::reg(STACK, 64));
+    for (count, offset) in counts.iter().zip(descriptor.offsets) {
+        if let (Some(count), Some(offset)) = (count, offset) {
+            let field = (list.base + offset, descriptor.counter);
+            state.memory.insert(field, list.counter(*count));
         }
-        agreed(ir, &ends, start, held, &live)
-    })
-}
-
-/// Runs the blocks from `start` on with the list as `turn` finds it, and
-/// gives each place past the reads up to the first statement whose effect
-/// is not known.
-fn run(ir: &FunctionIr, turn: &Turn<'_>, start: usize, held: &[(u16, (i64, u8))]) -> Vec<Point> {
-    let list = turn.reads[0].0;
-    let mut state = turn.before.clone();
-    for (register, field) in held {
+    }
+    state.regs.extend(entry.registers.iter().cloned());
+    for (register, field) in &entry.fields {
         let value = field_value(&state, *field, list.sp);
         state.regs.insert(*register, value);
     }
-    let mut left: Vec<usize> = (0..turn.reads.len()).collect();
-    let mut stores = Vec::new();
-    let mut points = Vec::new();
-    let mut seen = FxHashSet::default();
-    let mut block = start;
-    while seen.insert(block) {
-        let mut next = block + 1;
-        let Some(contents) = ir.blocks.get(block) else {
-            return points;
-        };
-        for (position, stmt) in contents.stmts.iter().enumerate() {
-            if left.is_empty() {
-                points.push(Point {
-                    at: (block, position),
-                    state: state.clone(),
-                    stores: stores.clone(),
-                });
-            }
-            let Some(known) = evaluate(&mut state, stmt, turn, &mut left) else {
-                return points;
-            };
-            match known.kind {
-                StmtKind::Assign { dest, value, .. } if matches!(dest.width, 32 | 64) => {
-                    let value = if dest.width == 32 {
-                        list.low_word(value)
-                    } else {
-                        value
-                    };
-                    state.regs.insert(dest.index, value);
-                }
-                StmtKind::Store {
-                    ref addr,
-                    ref value,
-                    width,
-                } => {
-                    let Some(offset) = slot(addr, list.sp) else {
-                        return points;
-                    };
-                    let value = match value {
-                        Expr::Const(value) => {
-                            Expr::Const(value & vlk_ir::ir::semantics::mask(u32::from(width) * 8))
-                        }
-                        value => value.clone(),
-                    };
-                    let fields = list.fields();
-                    let apart = fields.iter().all(|(field, size)| {
-                        offset + i64::from(width) <= *field || offset >= field + i64::from(*size)
-                    });
-                    if !apart && !fields.contains(&(offset, width))
-                        || state.store(offset, width, value).is_none()
-                    {
-                        return points;
-                    }
-                    if apart {
-                        stores.push(known);
-                    }
-                }
-                StmtKind::Br { target, .. } => {
-                    let Some(at) = ir.blocks.iter().position(|block| block.start == target) else {
-                        return points;
-                    };
-                    next = at;
-                }
-                StmtKind::Brif {
-                    cond,
-                    lhs: Expr::Const(left),
-                    rhs: Expr::Const(right),
-                    target,
-                    ..
-                } => {
-                    let StmtKind::Brif { lhs, rhs, .. } = &stmt.kind else {
-                        return points;
-                    };
-                    let bits = vlk_ir::ir::semantics::operand_width(lhs, rhs);
-                    if vlk_ir::ir::semantics::holds(cond, left, right, bits) {
-                        let Some(at) = ir.blocks.iter().position(|block| block.start == target)
-                        else {
-                            return points;
-                        };
-                        next = at;
-                    }
-                }
-                _ => return points,
-            }
-        }
-        block = next;
-    }
-    points
+    state
 }
 
-/// `stmt` with its operands as `state` knows them, taking the argument it
-/// reads, if any, off `left`.
-fn evaluate(
-    state: &mut State,
-    stmt: &Stmt,
-    turn: &Turn<'_>,
-    left: &mut Vec<usize>,
-) -> Option<Stmt> {
-    let operands = |state: &mut State, list: &List, expected: Option<&Expr>| {
-        let mut known = stmt.clone();
-        for operand in known.operands_mut() {
-            *operand = state.eval(operand, list, expected)?;
+fn float_top(list: &List) -> u16 {
+    let [general, floating] = list.layout.descriptor().tops;
+    if general == floating { TOP } else { FLOAT_TOP }
+}
+
+/// The counts of one class that the list may have where a run starts.
+fn states(ir: &FunctionIr, classes: &[List], entry: &Entry, class: usize) -> Vec<i64> {
+    let list = &classes[class];
+    let descriptor = list.layout.descriptor();
+    let states = list.states();
+    let known = descriptor.offsets[class].and_then(|offset| {
+        let field = (list.base + offset, descriptor.counter);
+        let mut state = State::new(ir);
+        state.memory.extend(entry.slots.clone());
+        let value = state.read(field.0, field.1)?;
+        states
+            .iter()
+            .copied()
+            .find(|count| list.counter(*count) == value)
+    });
+    known.map_or(states, |count| vec![count])
+}
+
+/// The region from `entry` to the nearest place where one can end.
+fn find(ir: &FunctionIr, classes: &[List], entry: &Entry) -> Option<Region> {
+    let live_out = cfg::live_out(ir);
+    // A run that has loaded an argument need not go on into the next one, so
+    // it is told apart by further counts only where that is not enough.
+    [false, true].into_iter().find_map(|further| {
+        let runs = runs(ir, classes, entry, further)?;
+        let ends: Vec<(usize, usize)> = runs[0].points.iter().map(|point| point.at).collect();
+        ends.into_iter().find_map(|end| {
+            let ends: Vec<(&Run, &Point)> = runs
+                .iter()
+                .map(|run| Some((run, run.points.iter().find(|point| point.at == end)?)))
+                .collect::<Option<_>>()?;
+            let mut live = live_out[end.0].clone();
+            for stmt in ir.blocks[end.0].stmts[end.1..].iter().rev() {
+                let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
+                live.retain(|register| !writes.contains(register));
+                live.extend(reads);
+            }
+            let start = Progress::new(&ends);
+            ordered(ir, classes, entry, &ends, &live, start, &mut Vec::new())
+        })
+    })
+}
+
+/// The runs from `entry` for every count they depend on.
+fn runs(ir: &FunctionIr, classes: &[List], entry: &Entry, further: bool) -> Option<Vec<Run>> {
+    let mut found = Vec::new();
+    let mut pending: Vec<Counts> = vec![[None, None]];
+    while let Some(counts) = pending.pop() {
+        let before = before(ir, &classes[0], entry, counts);
+        let (points, stopped) = run(ir, &classes[0], entry.at, before.clone());
+        let depends = stopped.filter(|_| further || points.is_empty());
+        let class = depends.and_then(|(at, state)| {
+            (0..2).find(|class| {
+                counts[*class].is_none() && depends_on_count(ir, &classes[*class], at, &state)
+            })
+        });
+        match class {
+            Some(class) => {
+                pending.extend(states(ir, classes, entry, class).into_iter().map(|count| {
+                    let mut counts = counts;
+                    counts[class] = Some(count);
+                    counts
+                }))
+            }
+            None if points.is_empty() => return None,
+            None => found.push(Run {
+                counts,
+                before,
+                points,
+            }),
         }
-        Some(known)
+    }
+    Some(found)
+}
+
+/// Whether the statement at `at` reads the count of the class of `list`, or a
+/// register that `state` knows as computed from it.
+fn depends_on_count(
+    ir: &FunctionIr,
+    list: &List,
+    (block, position): (usize, usize),
+    state: &State,
+) -> bool {
+    let Some(offset) = list.offset() else {
+        return false;
     };
-    if let Some(known) = operands(state, turn.reads[0].0, None) {
-        return Some(known);
+    let field = [(offset, list.layout.descriptor().counter)];
+    let stmt = &ir.blocks[block].stmts[position];
+    stmt.operands()
+        .into_iter()
+        .any(|expr| reads_slots(expr, list.sp, &field))
+        || vlk_ir::ir::visit::statement_reads(stmt)
+            .iter()
+            .filter_map(|register| state.regs.get(register))
+            .any(|value| reads_slots(value, list.sp, &field))
+}
+
+/// Runs the code from `start` on and gives each place past the first load of
+/// an argument, up to the first statement whose effect is not known, with
+/// that statement.
+fn run(
+    ir: &FunctionIr,
+    list: &List,
+    start: (usize, usize),
+    mut state: State,
+) -> (Vec<Point>, Option<Stopped>) {
+    let mut points = Vec::new();
+    let mut origins = FxHashMap::default();
+    let mut seen = FxHashSet::default();
+    let (mut block, mut from) = start;
+    while seen.insert(block) {
+        let Some(contents) = ir.blocks.get(block) else {
+            break;
+        };
+        let mut next = Some(block + 1);
+        for (position, stmt) in contents.stmts.iter().enumerate().skip(from) {
+            let at = (block, position);
+            if !state.loaded.is_empty() {
+                points.push(Point {
+                    at,
+                    state: state.clone(),
+                    origins: origins.clone(),
+                });
+            }
+            let stopped = state.clone();
+            match step(ir, list, &mut state, stmt) {
+                Some(Flow::On) => {}
+                Some(Flow::To(target)) => {
+                    next = target;
+                    break;
+                }
+                None => return (points, Some((at, stopped))),
+            }
+            if let StmtKind::Assign { dest, .. } = &stmt.kind {
+                origins.insert(dest.index, (stmt.origin(), dest.width));
+            }
+        }
+        let Some(target) = next else {
+            break;
+        };
+        (block, from) = (target, 0);
     }
-    let (place, mut known) = left.iter().enumerate().find_map(|(place, read)| {
-        let (list, at) = &turn.reads[*read];
-        state.argument = None;
-        let known = operands(state, list, Some(at));
-        known
-            .filter(|_| state.argument.is_some())
-            .map(|known| (place, known))
-    })?;
-    state.argument = None;
-    let read = left.remove(place);
+    (points, None)
+}
+
+enum Flow {
+    On,
+    /// To a block, or out of the function.
+    To(Option<usize>),
+}
+
+fn step(ir: &FunctionIr, list: &List, state: &mut State, stmt: &Stmt) -> Option<Flow> {
+    let mut known = stmt.clone();
     for operand in known.operands_mut() {
-        super::replace_expr(operand, &Expr::reg(ARGUMENT, 64), &argument(read));
+        *operand = state.eval(operand, list)?;
     }
-    Some(known)
+    let block = |start: u64| ir.blocks.iter().position(|block| block.start == start);
+    match known.kind {
+        StmtKind::Assign { dest, value, .. } if matches!(dest.width, 32 | 64) => {
+            let value = if dest.width == 32 {
+                list.low_word(value)
+            } else {
+                value
+            };
+            state.regs.insert(dest.index, value);
+        }
+        StmtKind::Store {
+            addr, value, width, ..
+        } => {
+            let at = (slot(&addr, list.sp)?, width);
+            let fields = list.fields();
+            if !fields.contains(&at) && fields.iter().any(|field| overlap(*field, at)) {
+                return None;
+            }
+            let value = match value {
+                Expr::Const(value) => {
+                    Expr::Const(value & vlk_ir::ir::semantics::mask(u32::from(width) * 8))
+                }
+                value => value,
+            };
+            state.store(at.0, width, value)?;
+        }
+        StmtKind::Br { target, .. } => return Some(Flow::To(block(target))),
+        StmtKind::Brif {
+            cond,
+            lhs: Expr::Const(left),
+            rhs: Expr::Const(right),
+            target,
+            ..
+        } => {
+            let StmtKind::Brif { lhs, rhs, .. } = &stmt.kind else {
+                return None;
+            };
+            let bits = vlk_ir::ir::semantics::operand_width(lhs, rhs);
+            if vlk_ir::ir::semantics::holds(cond, left, right, bits) {
+                return Some(Flow::To(block(target)));
+            }
+        }
+        StmtKind::Switch {
+            index: Expr::Const(index),
+            cases,
+            default,
+            open: false,
+            ..
+        } => {
+            let target = cases
+                .iter()
+                .find(|(case, _)| *case as u64 == index)
+                .map(|(_, target)| *target)
+                .or(default)?;
+            return Some(Flow::To(block(target)));
+        }
+        _ => return None,
+    }
+    Some(Flow::On)
+}
+
+/// How far a sequence of arguments has moved the list in each run, and where
+/// each run finds the arguments.
+#[derive(Clone)]
+struct Progress {
+    runs: Vec<(Counts, Expr, Vec<Expr>)>,
+}
+
+impl Progress {
+    fn new(ends: &[(&Run, &Point)]) -> Self {
+        Self {
+            runs: ends
+                .iter()
+                .map(|(run, _)| (run.counts, Expr::reg(STACK, 64), Vec::new()))
+                .collect(),
+        }
+    }
+
+    /// The same past one more argument of `list`; none where a run does not
+    /// load it.
+    fn past(&self, list: &List, ends: &[(&Run, &Point)], big_endian: bool) -> Option<(Self, u8)> {
+        let mut next = self.clone();
+        let mut width = None;
+        for ((counts, stack, places), (_, point)) in next.runs.iter_mut().zip(ends) {
+            let in_registers = match counts[usize::from(list.floating)].as_mut() {
+                Some(count) => {
+                    let at = list.in_registers(*count).then(|| list.saved(*count));
+                    *count = list.after(*count);
+                    at
+                }
+                None if list.layout.has_register_area() => return None,
+                None => None,
+            };
+            let place = match in_registers {
+                Some(mut at) => {
+                    if list.floating {
+                        let top = Expr::reg(float_top(list), 64);
+                        super::replace_expr(&mut at, &Expr::reg(TOP, 64), &top);
+                    }
+                    at
+                }
+                None => {
+                    let (at, after) = list.overflow(stack.clone());
+                    *stack = after;
+                    at
+                }
+            };
+            let loaded = [1, 2, 4, 8].into_iter().find(|width| {
+                list.argument_width(*width)
+                    && loads(list, &place, *width, big_endian)
+                        .iter()
+                        .all(|load| point.state.loaded.contains(load))
+            })?;
+            if places.contains(&place) || *width.get_or_insert(loaded) != loaded {
+                return None;
+            }
+            places.push(place);
+        }
+        Some((next, width?))
+    }
+
+    /// Whether each run ends with the list moved so far and no further.
+    fn complete(&self, list: &List, ends: &[(&Run, &Point)]) -> bool {
+        let descriptor = list.layout.descriptor();
+        let read = |state: &State, field| field_value(state, field, list.sp);
+        self.runs
+            .iter()
+            .zip(ends)
+            .all(|((counts, stack, _), (run, point))| {
+                let counted = counts
+                    .iter()
+                    .zip(descriptor.offsets)
+                    .all(|(count, offset)| {
+                        offset.is_none_or(|offset| {
+                            let field = (list.base + offset, descriptor.counter);
+                            let expected = match count {
+                                Some(count) => list.counter(*count),
+                                None => read(&run.before, field),
+                            };
+                            read(&point.state, field) == expected
+                        })
+                    });
+                let tops = descriptor.tops.into_iter().all(|top| {
+                    let field = (list.base + top, descriptor.pointer);
+                    !list.layout.has_register_area()
+                        || read(&point.state, field) == read(&run.before, field)
+                });
+                counted && tops && read(&point.state, (list.stack(), descriptor.pointer)) == *stack
+            })
+    }
+}
+
+/// The loads that read an argument `width` bytes wide from `place`: two where
+/// it takes two registers.
+fn loads(list: &List, place: &Expr, width: u8, big_endian: bool) -> Vec<(Expr, u8)> {
+    if list.pair {
+        let low = super::add(place.clone(), Expr::Const(4));
+        return vec![(place.clone(), 4), (low, 4)];
+    }
+    vec![(list.argument_address(place, width, big_endian), width)]
+}
+
+/// The region for the first sequence of arguments, extending `reads`, that
+/// every run took.
+fn ordered(
+    ir: &FunctionIr,
+    classes: &[List],
+    entry: &Entry,
+    ends: &[(&Run, &Point)],
+    live: &FxHashSet<u16>,
+    progress: Progress,
+    reads: &mut Vec<Read>,
+) -> Option<Region> {
+    if !reads.is_empty()
+        && progress.complete(&classes[0], ends)
+        && let Some(region) = agreed(ir, classes, entry, ends, live, &progress, reads)
+    {
+        return Some(region);
+    }
+    (0..classes.len()).find_map(|class| {
+        let (next, width) = progress.past(&classes[class], ends, ir.big_endian)?;
+        reads.push(Read {
+            class,
+            width,
+            signed: false,
+        });
+        let found = ordered(ir, classes, entry, ends, live, next, reads);
+        reads.pop();
+        found
+    })
 }
 
 fn argument(read: usize) -> Expr {
     Expr::reg(ARGUMENTS - read as u16, 64)
 }
 
-/// The region from `start` to `ends`, when the list is there as the reads
-/// leave it and every state leaves the same stores and live registers.
+/// `expr` with each argument it loads from `places` named by its number.
+fn name_arguments(
+    expr: &mut Expr,
+    classes: &[List],
+    reads: &[Read],
+    places: &[Expr],
+    big_endian: bool,
+) {
+    for (number, (read, place)) in reads.iter().zip(places).enumerate() {
+        let list = &classes[read.class];
+        let parts = loads(list, place, read.width, big_endian);
+        let named = |signed| Expr::Load {
+            addr: Box::new(argument(number)),
+            width: read.width,
+            signed,
+        };
+        let load = |(addr, width): &(Expr, u8), signed| Expr::Load {
+            addr: Box::new(addr.clone()),
+            width: *width,
+            signed,
+        };
+        if let [high, low] = parts.as_slice() {
+            let whole = Expr::bin(
+                BinOp::Or,
+                Expr::bin(BinOp::Shl, load(high, false), Expr::Const(32)),
+                load(low, false),
+            );
+            super::replace_expr(expr, &whole, &named(false));
+        } else {
+            for signed in [false, true] {
+                super::replace_expr(expr, &load(&parts[0], signed), &named(signed));
+            }
+        }
+    }
+}
+
+/// The region to the end of `ends`, when every run leaves the same values
+/// there.
 fn agreed(
     ir: &FunctionIr,
-    ends: &[(&Turn<'_>, &Point)],
-    start: usize,
-    held: &[(u16, (i64, u8))],
+    classes: &[List],
+    entry: &Entry,
+    ends: &[(&Run, &Point)],
     live: &FxHashSet<u16>,
+    progress: &Progress,
+    reads: &[Read],
 ) -> Option<Region> {
-    let (turn, first) = ends.first()?;
-    let list = turn.reads[0].0;
+    let list = &classes[0];
+    let (_, first) = ends.first()?;
     let end = first.at;
-    let mut values: Vec<(u16, Expr)> = Vec::new();
-    for register in first
-        .state
-        .regs
-        .keys()
-        .filter(|register| live.contains(register))
-    {
-        if let Some((_, field)) = held.iter().find(|(held, _)| held == register) {
+    let held = |register: u16| {
+        entry
+            .fields
+            .iter()
+            .find(|(held, _)| *held == register)
+            .map(|(_, field)| *field)
+    };
+    let seeded = |register: u16| {
+        entry
+            .registers
+            .iter()
+            .any(|(seeded, _)| *seeded == register)
+    };
+    let written: FxHashSet<(i64, u8)> = ends
+        .iter()
+        .flat_map(|(_, point)| &point.state.writes)
+        .filter(|(offset, _)| !list.holds(*offset))
+        .copied()
+        .collect();
+    let named = |run: usize, value: &Expr| {
+        let mut value = value.clone();
+        name_arguments(
+            &mut value,
+            classes,
+            reads,
+            &progress.runs[run].2,
+            ir.big_endian,
+        );
+        value
+    };
+    // What each run leaves in a register or a slot, when they agree.
+    let common = |value: &dyn Fn(&State) -> Option<Expr>| {
+        let mut values = ends
+            .iter()
+            .enumerate()
+            .map(|(run, (_, point))| Some(named(run, &value(&point.state)?)));
+        let first = values.next()??;
+        values
+            .all(|value| value.as_ref() == Some(&first))
+            .then_some(first)
+    };
+    let mut leaves = Vec::new();
+    let mut slots: Vec<(i64, u8)> = written.iter().copied().collect();
+    slots.sort_unstable();
+    for (offset, width) in slots {
+        let value = common(&|state| state.memory.get(&(offset, width)).cloned());
+        match value {
+            Some(value) => leaves.push(Stmt::store(address(list.sp, offset), value, width)),
+            None if read_past(ir, list, end, (offset, width)) => return None,
+            None => {}
+        }
+    }
+    let mut registers: Vec<u16> = ends
+        .iter()
+        .flat_map(|(_, point)| point.state.regs.keys().copied())
+        .filter(|register| live.contains(register) && !seeded(*register))
+        .collect();
+    registers.sort_unstable();
+    registers.dedup();
+    let mut values = Vec::new();
+    for register in registers {
+        if let Some(field) = held(register) {
             if ends.iter().any(|(_, point)| {
-                point.state.regs.get(register) != Some(&field_value(&point.state, *field, list.sp))
+                point.state.regs.get(&register) != Some(&field_value(&point.state, field, list.sp))
             }) {
                 return None;
             }
-        } else {
-            values.push((*register, first.state.regs[register].clone()));
+            continue;
+        }
+        let whole = Expr::reg(register, 64);
+        let value =
+            common(&|state| Some(state.regs.get(&register).cloned().unwrap_or(whole.clone())))?;
+        if value != whole {
+            values.push((register, value));
         }
     }
-    for (turn, point) in ends {
-        if turn
-            .after
-            .iter()
-            .any(|(field, value)| field_value(&point.state, *field, list.sp) != *value)
-            || values
-                .iter()
-                .any(|(register, value)| point.state.regs.get(register) != Some(value))
-            || point
-                .state
-                .regs
-                .keys()
-                .any(|register| live.contains(register) && !first.state.regs.contains_key(register))
-            || point.stores.len() != first.stores.len()
-            || point
-                .stores
-                .iter()
-                .zip(&first.stores)
-                .any(|(one, other)| !one.operands().into_iter().eq(other.operands()))
+    let placeholders = [TOP, FLOAT_TOP, STACK, UNKNOWN];
+    for value in leaves
+        .iter()
+        .flat_map(Stmt::operands)
+        .chain(values.iter().map(|(_, value)| value))
+    {
+        let mut read = FxHashSet::default();
+        vlk_ir::ir::visit::collect_reads(value, &mut read);
+        let written: Vec<(i64, u8)> = written.iter().copied().collect();
+        if placeholders.iter().any(|register| read.contains(register))
+            || reads_slots(value, list.sp, &written)
         {
             return None;
         }
     }
-    // Each turn starts with the registers as the last one left them.
-    let rest = &ir.blocks[end.0].stmts[end.1..];
-    let predecessors = vlk_ir::ir::cfg::Cfg::of(ir).predecessors;
-    let changed = rest.iter().any(|stmt| {
-        matches!(&stmt.kind, StmtKind::Store { .. })
-            || held
-                .iter()
-                .any(|(register, _)| vlk_ir::ir::visit::statement_writes_register(stmt, *register))
-    });
-    let returns = predecessors[start].contains(&end.0);
-    if !held.is_empty() && (changed || !returns || back_edges(ir, start) != 1) {
-        return None;
-    }
-    let exprs = || {
-        values
+    // Each turn of a loop starts with the registers as the last one left them.
+    if !entry.fields.is_empty() {
+        let cfg = Cfg::of(ir);
+        let within = cfg.after([entry.at.0]);
+        let again: Vec<usize> = cfg.predecessors[entry.at.0]
             .iter()
-            .map(|(_, value)| value)
-            .chain(first.stores.iter().flat_map(Stmt::operands))
-    };
-    let placeholders = [TOP, FLOAT_TOP, STACK, UNKNOWN];
-    let mut loads_frame = false;
-    for expr in exprs() {
-        let mut reads = FxHashSet::default();
-        vlk_ir::ir::visit::collect_reads(expr, &mut reads);
-        if placeholders.iter().any(|register| reads.contains(register)) {
+            .copied()
+            .filter(|before| within[*before])
+            .collect();
+        let changed = ir.blocks[end.0].stmts[end.1..].iter().any(|stmt| {
+            matches!(&stmt.kind, StmtKind::Store { .. })
+                || entry.fields.iter().any(|(register, _)| {
+                    vlk_ir::ir::visit::statement_writes_register(stmt, *register)
+                })
+        });
+        if changed || again != [end.0] {
             return None;
         }
-        loads_frame |= reads_frame(expr, list.sp);
     }
-    if loads_frame && !first.stores.is_empty() {
-        return None;
+    for (register, value) in in_order(values)? {
+        let (at, width) = first.origins.get(&register).copied().unwrap_or((None, 64));
+        // The register takes the low bits by itself.
+        let value = match value {
+            Expr::Bin {
+                op: BinOp::And,
+                lhs,
+                rhs,
+            } if width == 32 && *rhs == Expr::Const(0xffff_ffff) => *lhs,
+            value => value,
+        };
+        let dest = RegRef {
+            index: register,
+            width,
+        };
+        leaves.push(Stmt::assign(dest, value).with_origin(at));
     }
-    let reads = (0..turn.reads.len())
-        .map(|read| {
-            let mut found = exprs().filter_map(|expr| argument_load(expr, &argument(read)));
-            let (width, signed) = found.next()?;
-            found.all(|other| other == (width, signed)).then_some((
-                turn.reads[read].0.floating,
-                width,
-                signed,
-            ))
+    let reads = reads
+        .iter()
+        .enumerate()
+        .map(|(number, read)| {
+            let signed = leaves
+                .iter()
+                .flat_map(Stmt::operands)
+                .find_map(|expr| signedness(expr, &argument(number)))
+                .unwrap_or(false);
+            // A pointer list reads integers and doubles alike; the use tells
+            // them apart.
+            let double = || {
+                leaves
+                    .iter()
+                    .any(|stmt| reads_double(ir, stmt, ARGUMENTS - number as u16))
+            };
+            (list.layout.has_register_area() || double() == classes[read.class].floating)
+                .then_some(Read { signed, ..*read })
         })
         .collect::<Option<_>>()?;
-    Some(Region {
-        start,
-        end,
-        reads,
-        stores: first.stores.clone(),
-        values: in_order(values)?,
-        held: held.iter().map(|(register, _)| *register).collect(),
+    Some(Region { end, reads, leaves })
+}
+
+/// Whether a statement past `end`, or before the region, may read `slot`,
+/// which the runs leave with different values.
+fn read_past(ir: &FunctionIr, list: &List, end: (usize, usize), slot: (i64, u8)) -> bool {
+    let after = Cfg::of(ir).after([end.0]);
+    ir.blocks.iter().enumerate().any(|(block, contents)| {
+        let from = if after[block] {
+            0
+        } else if block == end.0 {
+            end.1
+        } else {
+            return false;
+        };
+        contents.stmts[from..]
+            .iter()
+            .flat_map(Stmt::operands)
+            .any(|expr| {
+                references_ranges(expr, list.sp, &[slot]) || reads_slots(expr, list.sp, &[slot])
+            })
     })
 }
 
-/// How many blocks of the loop at `start` lead back to it.
-fn back_edges(ir: &FunctionIr, start: usize) -> usize {
-    let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
-    let mut within = FxHashSet::default();
-    let mut pending = vec![start];
-    while let Some(block) = pending.pop() {
-        for next in &cfg.successors[block] {
-            if within.insert(*next) {
-                pending.push(*next);
-            }
-        }
-    }
-    cfg.predecessors[start]
-        .iter()
-        .filter(|before| within.contains(before))
-        .count()
-}
-
-fn reads_frame(expr: &Expr, sp: u16) -> bool {
-    matches!(expr, Expr::Load { addr, .. } if slot(addr, sp).is_some())
-        || vlk_ir::ir::visit::children(expr)
-            .into_iter()
-            .any(|expr| reads_frame(expr, sp))
-}
-
-fn argument_load(expr: &Expr, argument: &Expr) -> Option<(u8, bool)> {
+fn signedness(expr: &Expr, argument: &Expr) -> Option<bool> {
     match expr {
-        Expr::Load {
-            addr,
-            width,
-            signed,
-        } if **addr == *argument => Some((*width, *signed)),
+        Expr::Load { addr, signed, .. } if **addr == *argument => Some(*signed),
         _ => vlk_ir::ir::visit::children(expr)
             .into_iter()
-            .find_map(|expr| argument_load(expr, argument)),
+            .find_map(|expr| signedness(expr, argument)),
     }
 }
 
@@ -512,9 +878,7 @@ fn in_order(mut values: Vec<(u16, Expr)>) -> Option<Vec<(u16, Expr)>> {
     while !values.is_empty() {
         let next = values.iter().position(|(register, _)| {
             values.iter().all(|(other, value)| {
-                let mut reads = FxHashSet::default();
-                vlk_ir::ir::visit::collect_reads(value, &mut reads);
-                other == register || !reads.contains(register)
+                other == register || !vlk_ir::ir::visit::reads_register(value, *register)
             })
         })?;
         ordered.push(values.remove(next));
@@ -522,42 +886,31 @@ fn in_order(mut values: Vec<(u16, Expr)>) -> Option<Vec<(u16, Expr)>> {
     Some(ordered)
 }
 
-/// Puts `va_arg` for each read, and what the region leaves, in its place.
-/// `ir` stays as it was where something else enters the region or reads a
-/// register that held a field of the list.
+/// `ir` with `va_arg` for each argument of `region`, and what it leaves, in
+/// its place. None where something still reads a register that held a field of
+/// the list.
 fn replace(
-    ir: &mut FunctionIr,
-    region: &Region,
-    order: &[&List],
+    ir: &FunctionIr,
+    classes: &[List],
+    entry: &Entry,
+    region: Region,
     fresh: &mut FxHashSet<u16>,
-) -> bool {
-    let list = order[0];
-    let (end, from) = region.end;
+) -> Option<FunctionIr> {
+    let list = &classes[0];
+    let mut set = region.leaves;
     let mut stmts = Vec::new();
-    let mut set = region.stores.clone();
-    set.extend(region.values.iter().map(|(register, value)| {
-        Stmt::assign(
-            RegRef {
-                index: *register,
-                width: 64,
-            },
-            value.clone(),
-        )
-    }));
-    for (read, (float, width, signed)) in region.reads.iter().enumerate() {
-        let Some(dest) = fresh_register(fresh) else {
-            return false;
-        };
-        let mut low = *width < 8;
+    for (number, read) in region.reads.iter().enumerate() {
+        let dest = fresh_register(fresh)?;
+        let mut low = read.width < 8;
         for stmt in &mut set {
             for operand in stmt.operands_mut() {
-                super::replace_expr(operand, &argument(read), &Expr::reg(ARGUMENT, 64));
+                super::replace_expr(operand, &argument(number), &Expr::reg(ARGUMENT, 64));
             }
             let reads = stmt
                 .operands()
                 .into_iter()
-                .any(|expr| argument_load(expr, &Expr::reg(ARGUMENT, 64)).is_some());
-            low &= !reads || only_low_bits(stmt, *width);
+                .any(|expr| vlk_ir::ir::visit::reads_register(expr, ARGUMENT));
+            low &= !reads || only_low_bits(stmt, read.width);
             for operand in stmt.operands_mut() {
                 take_argument(operand, dest);
             }
@@ -565,9 +918,9 @@ fn replace(
         stmts.push(Stmt::machine(
             MachineInstruction::VaArg(Arg {
                 layout: list.layout.ir(),
-                float: *float,
-                width: *width,
-                signed: *signed || low,
+                float: classes[read.class].floating,
+                width: read.width,
+                signed: read.signed || low,
             }),
             vec![address(list.sp, list.base)],
             vec![RegRef {
@@ -577,44 +930,87 @@ fn replace(
         ));
     }
     stmts.extend(set);
+    let (start, from) = entry.at;
+    let (end, to) = region.end;
     let mut replaced = ir.clone();
-    let rest = replaced.blocks[end].stmts.split_off(from);
-    if end == region.start {
-        stmts.extend(rest);
-    } else {
-        stmts.push(Stmt::branch(ir.blocks[end].start));
-        replaced.blocks[end].stmts = rest;
-    }
-    replaced.blocks[region.start].stmts = stmts;
-    let cfg = vlk_ir::ir::cfg::Cfg::of(&replaced);
-    let live = cfg.reached();
-    if end != region.start
-        && cfg.predecessors[end]
-            .iter()
-            .any(|before| live[*before] && *before != region.start)
-    {
-        return false;
-    }
-    let mut block = 0;
-    replaced.blocks.retain(|_| {
-        block += 1;
-        live[block - 1]
-    });
-    if replaced
+    // The rest becomes a block of its own, as other ways may lead to where
+    // the region ends, or on from a statement before it.
+    let rest = replaced.blocks[end].stmts.split_off(to);
+    let target = UnusedStarts::of(ir).take();
+    replaced.blocks[start].stmts.truncate(from);
+    stmts.push(Stmt::branch(target));
+    replaced.blocks[start].stmts.extend(stmts);
+    replaced.blocks.insert(
+        end + 1,
+        Block {
+            start: target,
+            stmts: rest,
+        },
+    );
+    let graph = Cfg::of(&replaced);
+    let mut kept = graph.reached().iter();
+    replaced.blocks.retain(|_| kept.next() == Some(&true));
+    join_only_successor(&mut replaced, target);
+    let held = |register: &u16| {
+        entry.fields.iter().any(|(held, _)| held == register)
+            || entry.registers.iter().any(|(held, _)| held == register)
+    };
+    let last = Cfg::of(&replaced).after([replaced
         .blocks
         .iter()
-        .flat_map(|block| &block.stmts)
-        .any(|stmt| {
-            region
-                .held
-                .iter()
-                .any(|register| vlk_ir::ir::visit::statement_reads_register(stmt, *register))
-        })
-    {
-        return false;
+        .position(|block| block.start == ir.blocks[start].start)?]);
+    let read = replaced
+        .blocks
+        .iter()
+        .zip(last)
+        .filter(|(_, after)| *after)
+        .flat_map(|(block, _)| &block.stmts)
+        .any(|stmt| vlk_ir::ir::visit::statement_reads(stmt).iter().any(held));
+    (!read).then_some(replaced)
+}
+
+/// Puts the block at `start` at the end of the one before it on every way
+/// there, if there is only one and the graph still sees every branch.
+fn join_only_successor(ir: &mut FunctionIr, start: u64) {
+    let cfg = Cfg::of(ir);
+    let Some(&block) = cfg.index.get(&start) else {
+        return;
+    };
+    let [before] = cfg.predecessors[block].as_slice() else {
+        return;
+    };
+    let before = *before;
+    if cfg.successors[before] != [block] || before == block {
+        return;
     }
-    *ir = replaced;
-    true
+    // A block that runs on into the next one can only move with a branch,
+    // which cannot follow a conditional one in the same block.
+    let last = ir.blocks[block].stmts.last();
+    let onward = if cfg::runs_on(last) && before + 1 != block {
+        if last.is_some_and(|last| last.targets().next().is_some()) {
+            return;
+        }
+        let Some(next) = ir.blocks.get(block + 1) else {
+            return;
+        };
+        Some(Stmt::branch(next.start))
+    } else {
+        None
+    };
+    let mut rest = std::mem::take(&mut ir.blocks[block].stmts);
+    rest.extend(onward);
+    let stmts = &mut ir.blocks[before].stmts;
+    if matches!(
+        stmts.last(),
+        Some(Stmt {
+            kind: StmtKind::Br { .. },
+            ..
+        })
+    ) {
+        stmts.pop();
+    }
+    stmts.extend(rest);
+    ir.blocks.remove(block);
 }
 
 #[cfg(test)]

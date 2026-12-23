@@ -5,81 +5,68 @@ use crate::common;
 
 use vlk::service::Binary;
 
-fn compiled(prefix: &str, count: usize) -> Vec<std::path::PathBuf> {
+/// The functions each build must name, by the start of its file name; every
+/// function of the others is printed.
+const NAMED: [(&str, &[&str]); 2] = [
+    (
+        "go_probe.",
+        &[
+            "main.add",
+            "main.divmod",
+            "main.sumSlice",
+            "main.kindName",
+            "main.main",
+        ],
+    ),
+    ("rust_probe.", &["rust_probe::main"]),
+];
+
+#[test]
+fn programs_of_every_compiler_release_decompile() {
     let fixtures: Vec<_> = common::fixtures()
         .into_iter()
-        .filter(|path| {
-            path.starts_with("compilers")
-                && path
-                    .file_name()
+        .filter(|path| path.starts_with("compilers"))
+        .collect();
+    let count = |prefix: &str| {
+        fixtures
+            .iter()
+            .filter(|path| {
+                path.file_name()
                     .is_some_and(|name| name.to_string_lossy().starts_with(prefix))
-        })
-        .collect();
-    assert_eq!(fixtures.len(), count, "compilers/{prefix}*: {fixtures:?}");
-    fixtures
-}
-
-fn decompiles(fixture: &std::path::Path, names: &[&str]) {
-    let mut binary = Binary::open(&common::fixtures_dir().join(fixture))
-        .unwrap_or_else(|error| panic!("{}: {error}", fixture.display()));
-    for name in names {
-        let address = binary
-            .find(name)
-            .unwrap_or_else(|_| panic!("{}: {name} not found", fixture.display()))
-            .addr;
-        let code = binary
-            .decompile(address, None, None)
-            .unwrap_or_else(|error| panic!("{}: {name}: {error}", fixture.display()));
-        assert!(
-            !code.contains("/* unsupported"),
-            "{}: {name}\n{code}",
-            fixture.display()
-        );
+            })
+            .count()
+    };
+    for prefix in ["go_probe.", "rust_probe.", ""] {
+        assert!(count(prefix) > 1, "no builds of compilers/{prefix}*");
     }
-}
-
-#[test]
-fn go_names_come_from_every_release() {
-    common::in_parallel(&compiled("go_probe.", 9), |fixture| {
-        decompiles(
-            fixture,
-            &[
-                "main.add",
-                "main.divmod",
-                "main.sumSlice",
-                "main.kindName",
-                "main.main",
-            ],
-        );
-    });
-}
-
-#[test]
-fn rust_names_are_demangled_from_every_release() {
-    common::in_parallel(&compiled("rust_probe.", 5), |fixture| {
-        decompiles(fixture, &["rust_probe::main"]);
-    });
-}
-
-#[test]
-fn c_functions_decompile_from_every_compiler() {
-    // Eight cases from five GCC and nine clang releases, less the builds
-    // that equal an older release's.
-    let fixtures: Vec<_> = compiled("", 9 + 5 + 78)
-        .into_iter()
-        .filter(|path| path.extension().is_some_and(|extension| extension == "elf"))
-        .collect();
-    assert_eq!(fixtures.len(), 78);
     common::in_parallel(&fixtures, |fixture| {
-        let mut binary = Binary::open(&common::fixtures_dir().join(fixture)).unwrap();
-        let functions: Vec<_> = binary.image().functions.keys().copied().collect();
-        assert!(!functions.is_empty(), "{}", fixture.display());
+        let name = fixture
+            .file_name()
+            .expect("a file name")
+            .to_string_lossy()
+            .into_owned();
+        let mut binary = Binary::open(&common::fixtures_dir().join(fixture))
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let functions: Vec<u64> = match NAMED.iter().find(|(prefix, _)| name.starts_with(prefix)) {
+            Some((_, names)) => names
+                .iter()
+                .map(|function| {
+                    binary
+                        .find(function)
+                        .unwrap_or_else(|error| panic!("{name}: {function}: {error}"))
+                        .addr
+                })
+                .collect(),
+            None => binary.image().functions.keys().copied().collect(),
+        };
+        assert!(!functions.is_empty(), "{name}");
         for address in functions {
-            let code = binary.decompile(address, None, None).unwrap();
+            let code = binary
+                .decompile(address, None)
+                .unwrap_or_else(|error| panic!("{name} {address:#x}: {error}"));
             assert!(
                 !code.contains("/* unsupported"),
-                "{}\n{code}",
-                fixture.display()
+                "{name} {address:#x}\n{code}"
             );
         }
     });

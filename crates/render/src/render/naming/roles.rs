@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 
+use rustc_hash::FxHashMap;
+
 use crate::render::Symbols;
+use crate::render::places::{Key, key};
 use crate::render::structure::Node;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::CType;
@@ -210,7 +213,7 @@ fn integer_or_unknown(
     ir: &FunctionIr,
     symbols: &Symbols,
     types: &std::collections::BTreeMap<u16, CType>,
-    slot_types: &mut Option<Vec<(Expr, CType)>>,
+    slot_types: &mut Option<FxHashMap<Key, CType>>,
     place: &NamedPlace,
 ) -> bool {
     match place {
@@ -224,12 +227,11 @@ fn integer_or_unknown(
             }
         }
         NamedPlace::Slot(addr) => {
-            let slot_types = slot_types
-                .get_or_insert_with(|| crate::render::locals::stack_slot_types(ir, symbols));
-            slot_types
-                .iter()
-                .find(|(address, _)| address == addr)
-                .is_none_or(|(_, ty)| ty.integer().is_some())
+            let slot_types =
+                slot_types.get_or_insert_with(|| crate::render::locals::stored_types(ir, symbols));
+            key(addr, vlk_arch::arch::stack_pointer(ir.isa))
+                .and_then(|key| slot_types.get(&key))
+                .is_none_or(|ty| ty.integer().is_some())
         }
     }
 }
@@ -299,24 +301,10 @@ pub(in crate::render) fn infer_with_nodes(
                 _ => None,
             });
         let signature = target
-            .and_then(|target| ir.callee_signatures.get(&target))
-            .or_else(|| target.and_then(|target| symbols.cpp_signatures.get(&target)));
+            .and_then(|target| ir.callee(target))
+            .and_then(|callee| callee.signature.as_ref().or(callee.method.as_ref()));
         let callee = name.map(|name| name.strip_prefix('_').unwrap_or(name));
-        let prototype = target
-            .and_then(|target| symbols.unused_parameters.get(&target))
-            .or_else(|| {
-                callee.and_then(|name| {
-                    symbols
-                        .library_prototypes
-                        .get(&vlk_types::types::sanitize(name))
-                        .or_else(|| {
-                            vlk_prototypes::prototypes::of(
-                                name,
-                                symbols.target_format == Some(vlk_base::target::Format::MachO),
-                            )
-                        })
-                })
-            });
+        let prototype = callee.and_then(|name| symbols.library_prototype(name));
         let hints = callee.and_then(vlk_prototypes::prototypes::effects::lookup);
         let naming = hints.and_then(|effects| effects.naming.as_ref());
         if let Some(args) = args {

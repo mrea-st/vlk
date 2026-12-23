@@ -8,7 +8,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::error::{Error, Result};
-use crate::script::{Engine, Outcome};
+use crate::operations::Request;
+use crate::script::Engine;
 
 type RpcError = (i32, &'static str);
 
@@ -20,8 +21,44 @@ const MIN_OUTPUT_CHARS: usize = 256;
 const DEFAULT_OUTPUT_CHARS: usize = 4_000;
 const MAX_OUTPUT_CHARS: usize = 20_000;
 const MAX_ERROR_CHARS: usize = 2_000;
-const DEFAULT_TIMEOUT_MS: u64 = 10_000;
-const MAX_TIMEOUT_MS: u64 = 120_000;
+/// The time a script gets unless it asks for more, also over `serve`.
+pub(crate) const DEFAULT_TIMEOUT_MS: u64 = 10_000;
+pub(crate) const MAX_TIMEOUT_MS: u64 = 120_000;
+
+/// The tools that run one operation, and the arguments each takes besides those for
+/// opening the binary.
+const OPERATIONS: [(&str, &str, &[&str], &str); 5] = [
+    (
+        "vlk_classes",
+        "classes",
+        &[],
+        "List C++ classes recovered from RTTI, with vtable addresses, direct bases and offsets, and virtual methods. Unknown method names and dynamic offsets are null.",
+    ),
+    (
+        "vlk_emulate",
+        "emulate",
+        &["start"],
+        "Execute a function or virtual address through the IR interpreter. Returns stdout, stderr, requested memory reads, final registers, return value, changed memory, steps, stop reason and optional trace. Read the emulation API topic for options. No system calls or host code execute.",
+    ),
+    (
+        "vlk_explore",
+        "explore",
+        &["start", "options"],
+        "Find a satisfiable path to a virtual address, returning concrete inputs and visited addresses. Requires an external SMT solver. Read the symbolic API topic for options and limits.",
+    ),
+    (
+        "vlk_solve",
+        "solve",
+        &["start", "options"],
+        "Find inputs satisfying a return condition, returning concrete inputs and visited addresses. Requires an external SMT solver. Read the symbolic API topic for options and limits.",
+    ),
+    (
+        "vlk_branch_feasibility",
+        "branchFeasibility",
+        &["start", "options"],
+        "Report infeasible conditional branch sides with unsat or unknown proof status and incomplete-search diagnostics. Requires an external SMT solver. Read the symbolic API topic for options and limits.",
+    ),
+];
 
 const TRUNCATION_NOTICE: &str = "\n[truncated; filter or slice inside the script]";
 const KEPT_PAGES: usize = 16;
@@ -157,8 +194,8 @@ fn reply(id: Value, result: std::result::Result<Value, RpcError>) -> Value {
 }
 
 fn tools() -> Value {
-    json!([
-        {
+    let mut tools = vec![
+        json!({
             "name": "vlk_run_script",
             "description": RUN_DESCRIPTION,
             "inputSchema": {
@@ -183,24 +220,10 @@ fn tools() -> Value {
                 "required": ["code"],
                 "additionalProperties": false
             }
-        },
-        {
-            "name": "vlk_classes",
-            "description": "List C++ classes recovered from RTTI, with vtable addresses, direct bases and offsets, and virtual methods. Unknown method names and dynamic offsets are null.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string" },
-                    "cache": { "type": ["string", "boolean"], "description": "Cache file path, or false to disable persistence" },
-                    "arch": { "type": "string", "enum": ["arm64", "arm64e", "x86_64"] }
-                },
-                "required": ["path"],
-                "additionalProperties": false
-            }
-        },
-        {
+        }),
+        json!({
             "name": "vlk_next_page",
-            "description": "Continue an output that vlk_run_script or vlk_classes cut short, from the cursor its last line gives. The server keeps the last 16 such outputs.",
+            "description": "Continue an output that was cut short, from the cursor its last line gives. The server keeps the last 16 such outputs.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -215,8 +238,8 @@ fn tools() -> Value {
                 "required": ["cursor"],
                 "additionalProperties": false
             }
-        },
-        {
+        }),
+        json!({
             "name": "vlk_read_api",
             "description": READ_DESCRIPTION,
             "inputSchema": {
@@ -226,112 +249,62 @@ fn tools() -> Value {
                 },
                 "additionalProperties": false
             }
-        },
-        {
-            "name": "vlk_emulate",
-            "description": "Execute a function or virtual address through the IR interpreter. Returns stdout, stderr, requested memory reads, final registers, return value, changed memory, steps, stop reason and optional trace. Read the emulation API topic for options. No system calls or host code execute.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string" },
-                    "cache": { "type": ["string", "boolean"], "description": "Cache file path, or false to disable persistence" },
-                    "start": { "type": "string", "description": "Function name or virtual address" },
-                    "options": { "type": "object", "description": "EmulationOptions from the emulation API topic" },
-                    "arch": { "type": "string", "enum": ["x86_64", "arm64", "arm64e"] },
-                    "raw": { "type": "object", "description": "RawOptions from the binary API topic" }
-                },
-                "required": ["path", "start"],
-                "additionalProperties": false
-            }
-        },
-        {
-            "name": "vlk_explore",
-            "description": "Find a satisfiable path to a virtual address, returning concrete inputs and visited addresses. Requires an external SMT solver. Read the symbolic API topic for options and limits.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string"}, "start": {"type": "string"},
-                    "options": {"type": "object"}, "cache": {"type": ["string", "boolean"]},
-                    "arch": {"type": "string"}, "raw": {"type": "object"}
-                },
-                "required": ["path", "start", "options"], "additionalProperties": false
-            }
-        },
-        {
-            "name": "vlk_solve",
-            "description": "Find inputs satisfying a return condition, returning concrete inputs and visited addresses. Requires an external SMT solver. Read the symbolic API topic for options and limits.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string"}, "start": {"type": "string"},
-                    "options": {"type": "object"}, "cache": {"type": ["string", "boolean"]},
-                    "arch": {"type": "string"}, "raw": {"type": "object"}
-                },
-                "required": ["path", "start", "options"], "additionalProperties": false
-            }
-        },
-        {
-            "name": "vlk_branch_feasibility",
-            "description": "Report infeasible conditional branch sides with unsat or unknown proof status and incomplete-search diagnostics. Requires an external SMT solver. Read the symbolic API topic for options and limits.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string"}, "start": {"type": "string"},
-                    "options": {"type": "object"}, "cache": {"type": ["string", "boolean"]},
-                    "arch": {"type": "string"}, "raw": {"type": "object"}
-                },
-                "required": ["path", "start", "options"], "additionalProperties": false
-            }
+        }),
+    ];
+    tools.extend(
+        OPERATIONS
+            .map(|(name, _, arguments, description)| operation_tool(name, arguments, description)),
+    );
+    Value::Array(tools)
+}
+
+fn operation_tool(name: &str, arguments: &[&str], description: &str) -> Value {
+    let mut properties = json!({
+        "path": { "type": "string" },
+        "arch": { "type": "string", "enum": ["arm64", "arm64e", "x86_64"], "description": "Image of a Mach-O file with several" },
+        "member": { "type": "string", "description": "Member of a static library or ZIP file" },
+        "raw": { "type": "object", "description": "RawOptions from the binary API topic" },
+        "unpack": { "type": "object", "description": "UnpackOptions from the binary API topic" },
+        "cache": { "type": ["string", "boolean"], "description": "Cache file path, or false to disable persistence" },
+        "project": { "type": "string", "description": "Annotation file" },
+        "signatures": { "type": "object", "description": "defaults: whether to match the embedded sets; files: further databases", "properties": { "defaults": { "type": "boolean" }, "files": { "type": "array", "items": { "type": "string" } } } },
+        "max_output_chars": { "type": "integer", "minimum": MIN_OUTPUT_CHARS, "maximum": MAX_OUTPUT_CHARS, "default": MAX_OUTPUT_CHARS },
+        "timeout_ms": { "type": "integer", "minimum": 1, "maximum": MAX_TIMEOUT_MS, "default": MAX_TIMEOUT_MS },
+    });
+    if arguments.contains(&"start") {
+        properties["start"] =
+            json!({ "type": "string", "description": "Function name or virtual address" });
+        properties["options"] =
+            json!({ "type": "object", "description": "Options from the API topic" });
+    }
+    let required: Vec<_> = std::iter::once("path")
+        .chain(arguments.iter().copied())
+        .collect();
+    json!({
+        "name": name,
+        "description": description,
+        "inputSchema": {
+            "type": "object",
+            "properties": properties,
+            "required": required,
+            "additionalProperties": false
         }
-    ])
+    })
 }
 
 fn call_tool(engine: &Engine, request: &Value) -> std::result::Result<Value, RpcError> {
     let arguments = request.pointer("/params/arguments").unwrap_or(&Value::Null);
-    let (text, is_error) = match request.pointer("/params/name").and_then(Value::as_str) {
-        Some(name @ ("vlk_explore" | "vlk_solve" | "vlk_branch_feasibility")) => {
-            let Some(path) = arguments.get("path").and_then(Value::as_str) else {
-                return Err((-32602, "missing path"));
-            };
-            let Some(start) = arguments.get("start").and_then(Value::as_str) else {
-                return Err((-32602, "missing start"));
-            };
-            let action = match name {
-                "vlk_solve" => "solve",
-                "vlk_branch_feasibility" => "branchFeasibility",
-                _ => "explore",
-            };
-            let code = execution_script(path, start, arguments, action);
-            let outcome = evaluate_script(engine, &code, MAX_TIMEOUT_MS);
-            match outcome.error {
-                Some(error) => (error, true),
-                None => {
-                    let failed = serde_json::from_str::<Value>(&outcome.output)
-                        .ok()
-                        .and_then(|value| value.get("found").and_then(Value::as_bool))
-                        .is_none_or(|found| !found);
-                    (outcome.output, failed && name != "vlk_branch_feasibility")
-                }
-            }
-        }
-        Some("vlk_emulate") => emulate(engine, arguments),
-        Some("vlk_run_script") => run_script(engine, arguments),
-        Some("vlk_classes") => {
-            let Some(path) = arguments.get("path").and_then(Value::as_str) else {
-                return Ok(
-                    json!({ "content": [{ "type": "text", "text": "missing path" }], "isError": true }),
-                );
-            };
-            let code = classes_script(path, arguments);
-            run_script(
-                engine,
-                &json!({"code": code, "max_output_chars": MAX_OUTPUT_CHARS}),
-            )
-        }
-        Some("vlk_read_api") => read_api(arguments),
-        Some("vlk_next_page") => next_page(arguments),
-        Some(_) => return Err((-32602, "unknown tool")),
-        None => return Err((-32602, "missing tool name")),
+    let Some(name) = request.pointer("/params/name").and_then(Value::as_str) else {
+        return Err((-32602, "missing tool name"));
+    };
+    let (text, is_error) = match name {
+        "vlk_run_script" => run_script(engine, arguments),
+        "vlk_read_api" => read_api(arguments),
+        "vlk_next_page" => next_page(arguments),
+        _ => match OPERATIONS.iter().find(|(tool, ..)| *tool == name) {
+            Some((_, operation, ..)) => run_operation(engine, operation, arguments),
+            None => return Err((-32602, "unknown tool")),
+        },
     };
     Ok(json!({
         "content": [{ "type": "text", "text": text }],
@@ -339,79 +312,66 @@ fn call_tool(engine: &Engine, request: &Value) -> std::result::Result<Value, Rpc
     }))
 }
 
-fn classes_script(path: &str, arguments: &Value) -> String {
-    let path = json!(path);
-    let options = json!({"arch": arguments.get("arch"), "cache": arguments.get("cache")});
-    format!("vlk.open({path}, {options}).classes()")
-}
-
-fn execution_script(path: &str, start: &str, arguments: &Value, method: &str) -> String {
-    let options = arguments
-        .get("options")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    let open = json!({ "arch": arguments.get("arch"), "raw": arguments.get("raw"), "cache": arguments.get("cache") });
-    format!(
-        "vlk.open({}, {}).{method}({}, {})",
-        json!(path),
-        open,
-        json!(start),
-        options
-    )
-}
-
-fn evaluate_script(engine: &Engine, code: &str, millis: u64) -> Outcome {
-    engine.run(code, Some(Duration::from_millis(millis)))
-}
-
-fn emulate(engine: &Engine, arguments: &Value) -> (String, bool) {
-    let Some(path) = arguments.get("path").and_then(Value::as_str) else {
-        return ("missing path".to_owned(), true);
-    };
-    let Some(start) = arguments.get("start").and_then(Value::as_str) else {
-        return ("missing start".to_owned(), true);
-    };
-    let code = execution_script(path, start, arguments, "emulate");
-    let outcome = evaluate_script(engine, &code, MAX_TIMEOUT_MS);
-    match outcome.error {
-        Some(error) => (error, true),
-        None => {
-            let failed = serde_json::from_str::<Value>(&outcome.output)
-                .ok()
-                .and_then(|value| {
-                    value
-                        .get("reason")
-                        .and_then(Value::as_str)
-                        .map(|reason| !matches!(reason, "return" | "end address" | "exit"))
-                })
-                .unwrap_or(true);
-            (outcome.output, failed)
+/// Runs one operation. What is not an argument of the operation is an option for opening
+/// the binary.
+fn run_operation(engine: &Engine, operation: &str, arguments: &Value) -> (String, bool) {
+    let limit = output_limit(arguments, MAX_OUTPUT_CHARS);
+    let timeout = timeout(arguments, MAX_TIMEOUT_MS);
+    let mut options = arguments.as_object().cloned().unwrap_or_default();
+    options.remove("max_output_chars");
+    options.remove("timeout_ms");
+    let mut request = json!({ "op": operation });
+    for name in ["start", "options"] {
+        if let Some(value) = options.remove(name) {
+            request[name] = value;
         }
     }
+    let Some(path) = options.remove("path") else {
+        return ("missing path".to_owned(), true);
+    };
+    request["bin"] = json!({ "path": path, "options": options });
+    let answer = match serde_json::from_value::<Request>(request) {
+        Ok(request) => engine.operate(request, timeout),
+        Err(error) => return (format!("invalid arguments: {error}"), true),
+    };
+    match answer {
+        Ok(answer) => (
+            script_output(&answer.value.to_string(), None, limit),
+            !answer.reached,
+        ),
+        Err(Error::TimedOut) => {
+            let error = format!("timed out after {} ms", timeout.as_millis());
+            (script_output("", Some(&error), limit), true)
+        }
+        Err(error) => (script_output("", Some(&error.to_string()), limit), true),
+    }
+}
+
+fn timeout(arguments: &Value, default: u64) -> Duration {
+    let millis = arguments
+        .get("timeout_ms")
+        .and_then(Value::as_u64)
+        .unwrap_or(default);
+    Duration::from_millis(millis.clamp(1, MAX_TIMEOUT_MS))
 }
 
 fn run_script(engine: &Engine, arguments: &Value) -> (String, bool) {
     let Some(code) = arguments.get("code").and_then(Value::as_str) else {
         return ("missing code".to_owned(), true);
     };
-    let millis = arguments
-        .get("timeout_ms")
-        .and_then(Value::as_u64)
-        .unwrap_or(DEFAULT_TIMEOUT_MS)
-        .clamp(1, MAX_TIMEOUT_MS);
-    let limit = output_limit(arguments);
-    let outcome = evaluate_script(engine, code, millis);
+    let limit = output_limit(arguments, DEFAULT_OUTPUT_CHARS);
+    let outcome = engine.run(code, Some(timeout(arguments, DEFAULT_TIMEOUT_MS)));
     (
         script_output(&outcome.output, outcome.error.as_deref(), limit),
         outcome.error.is_some(),
     )
 }
 
-fn output_limit(arguments: &Value) -> usize {
+fn output_limit(arguments: &Value, default: usize) -> usize {
     arguments
         .get("max_output_chars")
         .and_then(Value::as_u64)
-        .unwrap_or(DEFAULT_OUTPUT_CHARS as u64)
+        .unwrap_or(default as u64)
         .clamp(MIN_OUTPUT_CHARS as u64, MAX_OUTPUT_CHARS as u64) as usize
 }
 
@@ -427,7 +387,15 @@ fn next_page(arguments: &Value) -> (String, bool) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     match pages.kept.iter().find(|(kept, _)| *kept == id) {
-        Some((_, text)) => (page(id, text, offset, output_limit(arguments)), false),
+        Some((_, text)) => (
+            page(
+                id,
+                text,
+                offset,
+                output_limit(arguments, DEFAULT_OUTPUT_CHARS),
+            ),
+            false,
+        ),
         None => (
             "unknown or expired cursor; run the script again".to_owned(),
             true,
@@ -459,7 +427,7 @@ fn script_output(output: &str, error: Option<&str>, limit: usize) -> String {
     let error = error
         .map(|error| {
             if error.starts_with("timed out after ") {
-                format!("error: {error}; reduce the work per script or increase timeout_ms (maximum {MAX_TIMEOUT_MS}); interrupted navigation indexing restarts on retry")
+                format!("error: {error}; reduce the work per script or increase timeout_ms (maximum {MAX_TIMEOUT_MS}); interrupted navigation indexing restarts on retry, opening a file goes on")
             } else {
                 format!("error: {error}")
             }

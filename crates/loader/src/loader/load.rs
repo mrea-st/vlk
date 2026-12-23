@@ -2,7 +2,6 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 use std::ops::Bound;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use object::read::{File as ObjFile, Object, ObjectSection, ObjectSegment, ObjectSymbol};
 use vlk_base::error::{Error, Result};
@@ -10,7 +9,9 @@ use vlk_base::target::{Format, Isa};
 
 use super::discover::{self, Scan, estimate_sizes};
 use super::float_abi;
-use super::{Architecture, ArmMode, Function, Image, NameSource, RawOptions, Section, upsert};
+use super::{
+    Architecture, ArmMode, Function, Image, NameSource, RawOptions, Section, Unread, upsert,
+};
 use super::{
     bytes, classes, codeview, container, dyld_cache, img4, input, macho, objc, packed, plt,
     relocate, seh, swift, universal, unwind,
@@ -23,8 +24,6 @@ pub(crate) fn limited_exports<T>(exports: impl Iterator<Item = T>) -> impl Itera
 /// Upper bound on export entries read from one file; a cyclic or self-sharing export trie
 /// would otherwise be walked for ever.
 pub(crate) const MAX_EXPORTS: usize = 1 << 20;
-
-static NEXT_UNPACKED_IMAGE: AtomicU64 = AtomicU64::new(0);
 
 /// Loads a normal or explicitly described raw image. `restore` may put back what an
 /// earlier load found and return true, and the rest of loading is then left out.
@@ -49,6 +48,17 @@ pub fn load(
         }
         return input::load_raw(path, raw, scan, restore);
     }
+    load_input(path, read_input(path, member)?, arch, scan, restore)
+}
+
+/// Loads what was taken out of the file at `path`.
+fn load_input(
+    path: &Path,
+    file: InputFile,
+    arch: Option<Architecture>,
+    scan: &dyn Fn(Isa) -> Option<&'static dyn Scan>,
+    restore: impl FnOnce(&mut Image) -> bool,
+) -> Result<Image> {
     let InputFile {
         input,
         digest: input_digest,
@@ -58,10 +68,7 @@ pub fn load(
         authenticated: cache_authenticated,
         outside,
         fileset,
-    } = match read_input(path, member) {
-        Ok(file) => file,
-        Err(error) => return Err(error),
-    };
+    } = file;
     if super::wasm::is_module(&input) {
         if arch.is_some() {
             return Err(Error::Architecture(
@@ -72,10 +79,7 @@ pub fn load(
         image.container = container;
         return Ok(image);
     }
-    let (bytes, slices, slice_offset) = match universal::select(&input, arch) {
-        Ok(selection) => selection,
-        Err(error) => return Err(error),
-    };
+    let (bytes, slices, slice_offset) = universal::select(&input, arch)?;
     let object_error = |source| Error::Object {
         path: path.to_owned(),
         source,
@@ -100,14 +104,21 @@ pub fn load(
         &file,
         &bases,
         &externals,
-        externals.end().next_multiple_of(16),
+        externals
+            .end()
+            .checked_next_multiple_of(16)
+            .unwrap_or(u64::MAX),
     );
     let mut relocated = std::borrow::Cow::Borrowed(bytes);
     let arm_be32 = relocate::arm_be32(&file);
     if arm_be32 {
         relocate::arm_be32_to_be8(&file, &mut relocated);
     }
-    let (relocated_addresses, relocated_distances) = relocate::apply(
+    let relocate::Applied {
+        addresses: relocated_addresses,
+        distances: relocated_distances,
+        mut unresolved,
+    } = relocate::apply(
         &file,
         &bases,
         &externals,
@@ -116,7 +127,8 @@ pub fn load(
         &mut relocated,
     );
     // A MIPS object: its table follows the file's bytes.
-    let mips_table = relocate::apply_mips(&file, &bases, &externals, &mut relocated);
+    let mips_table =
+        relocate::apply_mips(&file, &bases, &externals, &mut unresolved, &mut relocated);
     let mips_table_offset = relocated.len() as u64;
     if let Some(table) = &mips_table {
         relocated.to_mut().extend_from_slice(&table.bytes);
@@ -126,13 +138,11 @@ pub fn load(
         relocated.to_mut().extend_from_slice(&got.bytes);
     }
     relocate::apply_dynamic(&file, &mut relocated);
+    let mut unread = Unread::default();
     let macho::fixups::Applied {
         bindings,
         authenticated: mut authenticated_pointers,
-    } = match macho::fixups::apply(&file, &mut relocated) {
-        Ok(applied) => applied,
-        Err(cause) => return Err(Error::MachOFixups(cause)),
-    };
+    } = macho::fixups::apply(&file, &mut relocated, &mut unread);
 
     authenticated_pointers.extend(cache_authenticated);
 
@@ -239,7 +249,7 @@ pub fn load(
     let mut constant_sections = constant_regions(&file, &bases);
     // What the table holds is known: nothing writes it.
     if !got.bytes.is_empty() {
-        constant_sections.push(got.address..got.address + got.bytes.len() as u64);
+        constant_sections.push(got.address..got.address.saturating_add(got.bytes.len() as u64));
     }
     let mut image = Image {
         input_digest,
@@ -278,6 +288,7 @@ pub fn load(
         mips_r6: matches!(isa_of(file.architecture()), Isa::Mips32 | Isa::Mips64)
             && matches!(file.flags(), object::FileFlags::Elf { e_flags, .. }
                 if matches!(e_flags.0 & 0xf000_0000, 0x9000_0000 | 0xa000_0000)),
+        mips_wide_floats: float_abi::mips_wide_registers(&file),
         x87_precision: None,
         entry,
         stripped,
@@ -292,51 +303,33 @@ pub fn load(
                 }
             },
         },
-        sections,
-        load_segments,
+        sections: sections.into(),
+        load_segments: load_segments.into(),
         functions,
         data_symbols,
         data_sizes,
-        objc_selectors: BTreeMap::new(),
         authenticated_pointers,
         objc_selector_base: outside.selector_base,
         modules,
         scope,
-        fragments: BTreeMap::new(),
-        call_declarations: Default::default(),
-        subprograms: Default::default(),
-        function_types: Default::default(),
-        outside_calls: Default::default(),
         local_stubs: plt::local_stubs(&file)
             .into_iter()
             .map(|(stub, target)| (stub, physical(target, arm)))
             .collect(),
-        go_types: Default::default(),
-        go_stack_spills: Default::default(),
-        go_argument_registers: Default::default(),
-        go_results: Default::default(),
-        go_argument_sizes: Default::default(),
         global_functions: global_functions(&file, &bases, arm),
-        stack_rows: Default::default(),
-        landing_sites: Default::default(),
         relocations,
         relocation_symbols,
         relocated_addresses,
         relocated_fields,
         relocated_distances,
+        unresolved_relocations: unresolved,
+        unread,
         relocatable: file.kind() == object::ObjectKind::Relocatable,
         imports: plt::imports(&file).into_iter().collect(),
-        import_addends: BTreeMap::new(),
         qualified_imports: plt::qualified_imports(&file),
+        import_names: std::sync::OnceLock::new(),
         local_table: plt::mips_local_entries(&file),
-        landing_pads: BTreeMap::new(),
-        exception_regions: Vec::new(),
-        exception_handlers: Vec::new(),
-        go: false,
-        languages: Default::default(),
-        uncompressed: Default::default(),
-        classes: Default::default(),
-        wasm: None,
+        ..Image::code_image(Isa::Unsupported, 0, bytes::Bytes::Owned(Vec::new()))
     };
 
     image.imports.extend(got.imports);
@@ -346,9 +339,25 @@ pub fn load(
         image.imports.extend(table.imports);
         image.outside_calls.extend(table.outside_calls);
     }
+    // Instructions show what their fields hold; data does not.
+    for &place in image.unresolved_relocations.keys() {
+        if image
+            .sections
+            .at(place)
+            .is_some_and(|section| !section.executable)
+        {
+            image.unread.hide(place..place.saturating_add(1));
+        }
+    }
     find_global_pointer(&mut image, scan);
     image.x87_precision =
         super::x87::on_entry(&image, file.kind() == object::ObjectKind::Executable);
+    for (address, (name, addend)) in plt::macho_bindings(&file) {
+        if let std::collections::btree_map::Entry::Vacant(slot) = image.imports.entry(address) {
+            slot.insert(name);
+            image.import_addends.insert(address, addend);
+        }
+    }
     for (address, binding) in bindings {
         image.imports.insert(address, binding.name);
         image.import_addends.insert(address, binding.addend);
@@ -398,10 +407,11 @@ fn read_input(path: &Path, member: Option<&str>) -> Result<InputFile> {
             fileset: None,
         });
     }
-    let input = match bytes::Bytes::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) => return Err(error),
-    };
+    select_input(bytes::Bytes::read(path)?, member)
+}
+
+/// Takes the member out of an archive in memory, and unpacks it.
+fn select_input(input: bytes::Bytes, member: Option<&str>) -> Result<InputFile> {
     let input_digest = input.digest();
     let (input, image4) = match img4::payload(&input)? {
         Some((bytes, container)) => (bytes::Bytes::Owned(bytes), Some(container)),
@@ -417,10 +427,7 @@ fn read_input(path: &Path, member: Option<&str>) -> Result<InputFile> {
         None => (input, image4),
     };
     let (input, packing, recovered) = if let Some(mut report) = packed::detect(&input) {
-        let recovered = match packed::unpack(&input, &mut report) {
-            Ok(bytes) => bytes,
-            Err(error) => return Err(error),
-        };
+        let recovered = packed::unpack(&input, &mut report)?;
         (
             bytes::Bytes::Owned(recovered.clone()),
             Some(report),
@@ -608,6 +615,7 @@ fn branch_relocations(
     // program does: the place of each, by name.
     let outside_base = relocate::end_of_sections(file, bases, 0x1000);
     let mut outside: Vec<(String, u64)> = Vec::new();
+    let mut places: FxHashMap<String, u64> = FxHashMap::default();
     for section in file.sections() {
         // Data sections such as `.eh_frame` also hold PC-relative relocations;
         // since every section of an object starts at zero, their offsets would
@@ -664,14 +672,11 @@ fn branch_relocations(
                 let (Some(base), Some(name)) = (outside_base, symbol_name(&symbol)) else {
                     continue;
                 };
-                match outside.iter().find(|(known, _)| *known == name) {
-                    Some((_, place)) => *place,
-                    None => {
-                        let place = base + outside.len() as u64 * 16;
-                        outside.push((name, place));
-                        place
-                    }
-                }
+                *places.entry(name).or_insert_with_key(|name| {
+                    let place = base.saturating_add(outside.len() as u64 * 16);
+                    outside.push((name.clone(), place));
+                    place
+                })
             } else {
                 physical(
                     relocate::symbol_address(file, &symbol, bases),
@@ -835,10 +840,15 @@ fn has_branch_type(isa: Isa, file: &ObjFile, relocation: &object::Relocation) ->
                 | object::elf::R_PPC_PLTREL24
                 | object::elf::R_PPC_LOCAL24PC
                 | object::elf::R_PPC_REL14
+                | object::elf::R_PPC_REL14_BRTAKEN
+                | object::elf::R_PPC_REL14_BRNTAKEN
         ),
         Isa::PowerPc64 => matches!(
             r_type,
-            object::elf::R_PPC64_REL24 | object::elf::R_PPC64_REL14
+            object::elf::R_PPC64_REL24
+                | object::elf::R_PPC64_REL14
+                | object::elf::R_PPC64_REL14_BRTAKEN
+                | object::elf::R_PPC64_REL14_BRNTAKEN
         ),
         _ => false,
     }
@@ -853,19 +863,13 @@ fn x86_branch_address(
     offset: u64,
     bytes: &[u8],
 ) -> Option<u64> {
-    let Some((section_file_offset, _)) = section.file_range() else {
-        return None;
-    };
-    let Some(field_offset) = usize::try_from(section_file_offset).ok().and_then(|base| {
+    let (section_file_offset, _) = section.file_range()?;
+    let field_offset = usize::try_from(section_file_offset).ok().and_then(|base| {
         usize::try_from(offset)
             .ok()
             .and_then(|offset| base.checked_add(offset))
-    }) else {
-        return None;
-    };
-    let Some(opcode_offset) = field_offset.checked_sub(1) else {
-        return None;
-    };
+    })?;
+    let opcode_offset = field_offset.checked_sub(1)?;
     // A conditional jump has two bytes of opcode.
     let before = match bytes.get(..=opcode_offset)? {
         [.., 0xe8 | 0xe9] => 1,
@@ -943,7 +947,7 @@ fn arm_modes(
 
 /// The address the code at `address` is at: on ARM the low bit tells the mode
 /// and is not part of it.
-fn physical(address: u64, arm: bool) -> u64 {
+pub(super) fn physical(address: u64, arm: bool) -> u64 {
     if arm { address & !1 } else { address }
 }
 
@@ -1270,7 +1274,7 @@ fn find_global_pointer(image: &mut Image, scan: &dyn Fn(Isa) -> Option<&'static 
             .sections
             .iter()
             .find(|section| section.name == ".reginfo" && section.size == 24)
-        && let Some(bytes) = image.read_vaddr(section.vaddr + 20, 4)
+        && let Some(bytes) = image.read_vaddr(section.vaddr.wrapping_add(20), 4)
     {
         image.global_pointer = Some(image.value(bytes)).filter(|gp| *gp != 0);
     }
@@ -1292,12 +1296,12 @@ fn find_global_pointer(image: &mut Image, scan: &dyn Fn(Isa) -> Option<&'static 
         {
             if header[0] == REGISTER_INFORMATION
                 && header[1] == 40
-                && let Some(bytes) = image.read_vaddr(at + 32, 8)
+                && let Some(bytes) = image.read_vaddr(at.wrapping_add(32), 8)
             {
                 image.global_pointer = Some(image.value(bytes)).filter(|gp| *gp != 0);
                 break;
             }
-            at += u64::from(header[1]);
+            at = at.saturating_add(u64::from(header[1]));
         }
     }
     if image.global_pointer.is_none()
@@ -1322,13 +1326,14 @@ fn discover(image: &mut Image, file: &ObjFile, scan: Option<&'static dyn Scan>) 
             NameSource::CodeView,
         );
     }
-    image.add_unwind_functions();
+    let frames = unwind::frames(image);
+    image.add_unwind_functions(&frames);
     image.add_arm_exception_index_functions();
     macho::add_functions(file, image);
     objc::read(image);
     swift::read(image);
-    image.exception_handlers = seh::read(image);
-    seh::discover(image);
+    image.exception_handlers = seh::read(image, &frames);
+    seh::discover(image, &frames);
     image.exception_regions = unwind::exception_regions(image);
     for handler in &image.exception_handlers {
         image
@@ -1345,6 +1350,9 @@ fn discover(image: &mut Image, file: &ObjFile, scan: Option<&'static dyn Scan>) 
             .or_default()
             .push((region.start, region.end));
     }
+    image
+        .exception_regions
+        .sort_by_key(|region| region.function);
     // Only an image without symbols, debug info or a Go pclntab needs the
     // prologue scan, and only for the code no unwind entry covers.
     let exported = scan.is_some_and(Scan::scans_beside_exports);
@@ -1363,9 +1371,11 @@ fn discover(image: &mut Image, file: &ObjFile, scan: Option<&'static dyn Scan>) 
     {
         image.scan_prologues(scan);
     }
-    if let Some(scan) = scan {
-        discover::startup_main(image, scan);
-    }
+    settle_functions(image, scan);
+}
+
+/// Adds the functions that those known call and settles the extents of all of them.
+pub(super) fn settle_functions(image: &mut Image, scan: Option<&'static dyn Scan>) {
     let decode = scan.and_then(Scan::decoder);
     if let Some(decode) = decode {
         discover::direct_calls(image, decode);
@@ -1494,38 +1504,28 @@ impl Image {
     }
 
     pub(super) fn add_go_functions(&mut self) {
-        let mut discovered = crate::loader::go::functions_with_args(self);
+        let discovered = crate::loader::go::functions(self);
         self.go = !discovered.is_empty();
-        discovered.sort_by_key(|(function, _)| function.addr);
-        discovered.dedup_by_key(|(function, _)| function.addr);
         let argument_sizes: FxHashMap<u64, u32> = discovered
             .iter()
-            .filter_map(|(function, size)| size.map(|size| (function.addr, size)))
+            .filter_map(|function| Some((function.addr, function.args?)))
             .collect();
         self.go_argument_sizes
             .set(argument_sizes)
             .expect("Go argument sizes are stored once during loading");
-        let addresses: Vec<u64> = discovered
-            .iter()
-            .map(|(function, _)| function.addr)
-            .collect();
-        for (index, (function, _)) in discovered.into_iter().enumerate() {
-            let size = addresses
-                .get(index + 1)
-                .map(|next| next.saturating_sub(function.addr))
-                .filter(|size| *size > 0 && *size <= 0x4000);
+        for function in discovered {
             upsert(
                 &mut self.functions,
                 function.addr,
-                Some(function.name),
-                size,
+                function.name,
+                function.size,
                 NameSource::Pclntab,
             );
         }
     }
 
-    fn add_unwind_functions(&mut self) {
-        for frame in unwind::frames(self) {
+    fn add_unwind_functions(&mut self, frames: &[unwind::Frame]) {
+        for frame in frames {
             // Linkage stubs are found from their slots, one by one.
             if self
                 .section_at(frame.start)
@@ -1588,45 +1588,34 @@ impl Image {
             .map(|(entry, bytes)| {
                 let first = [bytes[0], bytes[1], bytes[2], bytes[3]];
                 let offset = i64::from(((word(first, big) << 1) as i32) >> 1);
-                (index.vaddr + entry as u64 * 8).wrapping_add_signed(offset) & !1
+                (index.vaddr.wrapping_add(entry as u64 * 8)).wrapping_add_signed(offset) & !1
             })
             .filter(|start| {
                 self.section_at(*start).is_some_and(|section| {
-                    section.executable && *start < section.vaddr + section.size
+                    section.executable && *start - section.vaddr < section.size
                 })
             })
             .collect();
         starts.sort_unstable();
         starts.dedup();
         if self.arm_modes.is_empty() {
-            // Instructions may be stored in either byte order in a big-endian image.
             let shares: Vec<(usize, usize)> = starts
                 .iter()
                 .enumerate()
                 .map(|(position, &start)| {
                     let end = starts.get(position + 1).copied().unwrap_or_else(|| {
                         self.section_at(start)
-                            .map_or(start, |section| section.vaddr + section.size)
+                            .map_or(start, |section| section.vaddr.saturating_add(section.size))
                     });
                     let code = self.read_vaddr(start, end - start).unwrap_or_default();
-                    let always = [false, true]
-                        .into_iter()
-                        .map(|big| {
-                            code.as_chunks::<4>()
-                                .0
-                                .iter()
-                                .filter(|bytes| word(**bytes, big) >> 28 == 0xe)
-                                .count()
-                        })
-                        .max()
-                        .unwrap_or(0);
+                    let (always, _) = discover::arm_instructions(self, code);
                     (always, code.len() / 4)
                 })
                 .collect();
             let (always, words) = shares
                 .iter()
                 .fold((0, 0), |(a, w), (always, words)| (a + always, w + words));
-            let arm_overall = always * 8 >= words * 3;
+            let arm_overall = discover::mostly_arm(always, words);
             for (&start, &(always, words)) in starts.iter().zip(&shares) {
                 let arm = if always * 4 > words * 3 {
                     true
@@ -1645,7 +1634,10 @@ impl Image {
     }
 
     fn add_dwarf_functions(&mut self) {
-        let discovered = crate::loader::dwarf::functions(self);
+        let (discovered, unread) = crate::loader::dwarf::functions(self);
+        for cause in unread {
+            self.unread.note("debug information", cause);
+        }
         for function in discovered {
             upsert_authoritative(
                 &mut self.functions,
@@ -1765,55 +1757,13 @@ pub fn load_unpacked(
     recovered: Vec<u8>,
     scan: &dyn Fn(Isa) -> Option<&'static dyn Scan>,
 ) -> Result<Image> {
-    let mut unpacked = match load_dumped(&recovered, scan) {
-        Ok(unpacked) => unpacked,
-        Err(error) => return Err(error),
-    };
+    let input = select_input(bytes::Bytes::Owned(recovered.clone()), None)?;
+    let mut unpacked = load_input(Path::new("unpacked image"), input, None, scan, |_| false)?;
     unpacked.input_digest = packed.input_digest;
     unpacked.debug_path = packed.debug_path.clone();
     unpacked.packing = packed.packing.clone();
     unpacked.recovered = Some(recovered);
     Ok(unpacked)
-}
-
-fn load_dumped(bytes: &[u8], scan: &dyn Fn(Isa) -> Option<&'static dyn Scan>) -> Result<Image> {
-    use std::io::Write;
-
-    for _ in 0..8 {
-        let sequence = NEXT_UNPACKED_IMAGE.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("vlk-image-{}-{sequence}.bin", std::process::id()));
-        let mut file = match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => {
-                return Err(Error::Emulation(format!(
-                    "cannot create an image snapshot: {error}"
-                )));
-            }
-        };
-        if let Err(error) = file.write_all(bytes) {
-            let _ = std::fs::remove_file(&path);
-            return Err(Error::Emulation(format!(
-                "cannot write the unpacked image snapshot: {error}"
-            )));
-        }
-        drop(file);
-        let result = load(&path, None, None, None, scan, |_| false);
-        if let Err(error) = std::fs::remove_file(&path) {
-            return Err(Error::Emulation(format!(
-                "cannot remove the image snapshot: {error}"
-            )));
-        }
-        return result;
-    }
-    Err(Error::Emulation(
-        "cannot create a unique image snapshot".to_owned(),
-    ))
 }
 
 #[cfg(test)]

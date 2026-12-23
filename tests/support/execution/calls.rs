@@ -228,8 +228,11 @@ fn result_type(ir: &FunctionIr, code: &str, name: &str) -> Option<String> {
                 .then(|| before.trim().trim_start_matches("extern ").to_owned())
         });
     declared.or_else(|| {
-        let own = ir.name.as_deref().map(vlk::types::sanitize);
-        (own.as_deref() == Some(name)).then(|| ir.ret_type.to_string())
+        let own = ir.name.as_deref().map_or_else(
+            || format!("sub_{:x}", ir.blocks.first().map_or(0, |block| block.start)),
+            vlk::types::sanitize,
+        );
+        (own == name).then(|| ir.ret_type.to_string())
     })
 }
 

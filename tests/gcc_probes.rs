@@ -167,7 +167,7 @@ fn compare(target: &Target, object: &Path) -> Vec<String> {
     functions.sort_unstable();
     let addresses: Vec<u64> = functions.iter().map(|(address, _)| *address).collect();
     let printed = binary
-        .decompile_program(&addresses, None, None)
+        .decompile_program(&addresses, None)
         .expect("the functions are printed");
     let mut wrong = Vec::new();
     let mut left_out = Vec::new();
@@ -334,8 +334,7 @@ fn run(
 
 #[test]
 fn optimized_code_of_gcc_does_what_its_source_does() {
-    let scratch = common::root().join("target/gcc-probes");
-    std::fs::create_dir_all(&scratch).expect("the scratch directory");
+    let scratch = common::scratch("gcc-probes");
     let source = common::root().join("tests/gcc_probes.c");
     let builds: Vec<(&Target, &str)> = TARGETS
         .iter()

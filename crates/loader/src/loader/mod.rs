@@ -23,12 +23,14 @@ mod plt;
 #[cfg(kani)]
 mod proofs;
 mod relocate;
+mod sections;
 pub mod seh;
 mod swift;
 mod symbols;
 #[cfg(test)]
 mod tests;
 mod universal;
+mod unread;
 pub mod unwind;
 pub mod wasm;
 mod x87;
@@ -47,7 +49,9 @@ pub(crate) use load::limited_exports;
 pub use load::{debug_path, isa_of, load, load_unpacked};
 #[cfg(test)]
 pub(crate) use load::{load_file, named};
+pub use sections::Sections;
 pub use universal::{Architecture, Slice};
+pub use unread::Unread;
 pub use x87::X87Precision;
 
 pub fn demangle_name(name: &str) -> String {

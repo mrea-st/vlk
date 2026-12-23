@@ -1,13 +1,14 @@
 //! Serves the script API as newline-delimited JSON.
 
-use rustc_hash::FxHashMap;
 use std::io::{BufRead, Write};
 use std::time::Duration;
 
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 use serde_json::value::RawValue;
-use serde_json::{Value, json};
 
 use crate::error::{Error, Result};
+use crate::mcp::{DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS};
 use crate::script::{Engine, ScriptSession};
 
 /// Answers each line of the standard input with a line on the standard output, or with
@@ -26,57 +27,92 @@ pub(crate) fn answer_lines(mut answer: impl FnMut(&[u8]) -> Result<Option<String
     Ok(())
 }
 
+#[derive(Deserialize)]
+struct Request<'a> {
+    /// Kept as it was written, so that a number of any size comes back unchanged.
+    #[serde(borrow, default, deserialize_with = "present")]
+    id: Option<&'a RawValue>,
+    #[serde(default)]
+    code: Value,
+    #[serde(default)]
+    timeout_ms: Value,
+}
+
+/// An id that is null is still an id.
+fn present<'a, D: Deserializer<'a>>(
+    deserializer: D,
+) -> std::result::Result<Option<&'a RawValue>, D::Error> {
+    <&RawValue>::deserialize(deserializer).map(Some)
+}
+
+#[derive(Serialize)]
+struct Response<'a> {
+    id: Option<&'a RawValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<Failure>,
+    log: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    result: Option<Value>,
+}
+
+#[derive(Serialize)]
+struct Failure {
+    message: String,
+    stack: Option<String>,
+}
+
+impl Response<'_> {
+    fn rejected(message: impl Into<String>) -> Self {
+        Self {
+            id: None,
+            error: Some(Failure {
+                message: message.into(),
+                stack: None,
+            }),
+            log: Vec::new(),
+            result: None,
+        }
+    }
+}
+
 pub fn serve() -> Result<()> {
     let engine = Engine::new()?;
     let session = engine.session()?;
     answer_lines(|line| {
-        let request = serde_json::from_slice::<FxHashMap<String, Box<RawValue>>>(line);
-        let (mut response, id) = match request {
-            Ok(mut request) => {
-                let id = request.remove("id");
-                let mut request = serde_json::to_value(request)
-                    .map_err(|error| Error::Stdio(std::io::Error::other(error)))?;
-                if id.is_some() {
-                    request["id"] = json!(true);
-                }
-                let response = handle(&session, &request);
-                let id = if response.get("id").is_some_and(|id| !id.is_null()) {
-                    id.as_ref().map_or("null", |id| id.get()).to_owned()
-                } else {
-                    "null".to_owned()
-                };
-                (response, id)
-            }
-            Err(error) => (
-                json!({"id": null, "error": {"message": error.to_string(), "stack": null}, "log": []}),
-                "null".to_owned(),
-            ),
+        let response = match serde_json::from_slice(line) {
+            Ok(request) => handle(&session, &request),
+            Err(error) => Response::rejected(error.to_string()),
         };
-        if let Some(object) = response.as_object_mut() {
-            object.remove("id");
-        }
-        let fields = response.to_string();
-        Ok(Some(format!("{{\"id\":{id},{}", &fields[1..])))
+        serde_json::to_string(&response)
+            .map(Some)
+            .map_err(|error| Error::Stdio(std::io::Error::other(error)))
     })
 }
 
-fn handle(session: &ScriptSession<'_>, request: &Value) -> Value {
-    let Some(id) = request.get("id") else {
-        return json!({"id": null, "error": {"message": "missing id", "stack": null}, "log": []});
+fn handle<'a>(session: &ScriptSession<'_>, request: &Request<'a>) -> Response<'a> {
+    let Some(id) = request.id else {
+        return Response::rejected("missing id");
     };
-    let Some(code) = request.get("code").and_then(Value::as_str) else {
-        return json!({"id": null, "error": {"message": "missing or invalid code", "stack": null}, "log": []});
+    let Some(code) = request.code.as_str() else {
+        return Response::rejected("missing or invalid code");
     };
     let millis = request
-        .get("timeout_ms")
-        .and_then(Value::as_u64)
-        .unwrap_or(10_000)
-        .clamp(1, 120_000);
+        .timeout_ms
+        .as_u64()
+        .unwrap_or(DEFAULT_TIMEOUT_MS)
+        .clamp(1, MAX_TIMEOUT_MS);
     let outcome = session.run_structured(code, Some(Duration::from_millis(millis)));
-    match outcome.error {
-        Some(error) => {
-            json!({"id": id, "error": {"message": error, "stack": outcome.stack}, "log": outcome.log})
+    let (error, result) = match outcome.error {
+        Some(message) => {
+            let stack = outcome.stack;
+            (Some(Failure { message, stack }), None)
         }
-        None => json!({"id": id, "result": outcome.result, "log": outcome.log}),
+        None => (None, Some(outcome.result)),
+    };
+    Response {
+        id: Some(id),
+        error,
+        log: outcome.log,
+        result,
     }
 }

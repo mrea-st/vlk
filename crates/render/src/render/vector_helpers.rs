@@ -1,3 +1,4 @@
+use super::support::guarded;
 use std::collections::BTreeMap;
 use vlk_ir::ir::{Expr, FunctionIr, LaneOp, Operation};
 mod aes;
@@ -30,7 +31,7 @@ pub(super) fn definitions(ir: &FunctionIr, code: &str) -> String {
         }
     }
     for (name, body) in super::expr::extended::HELPERS {
-        found.insert(name.to_owned(), float_bits::guarded(name, body));
+        found.insert(name.to_owned(), guarded(name, body));
     }
     let called: rustc_hash::FxHashSet<&str> = super::function::code_names(code).collect();
     found
@@ -53,10 +54,7 @@ fn definition(op: Operation) -> Option<String> {
         _ => {}
     }
     if let Some(body) = table_definition(op) {
-        let guard = name(op).to_uppercase();
-        return Some(format!(
-            "#ifndef {guard}\n#define {guard}\n{body}#endif\n\n"
-        ));
+        return Some(guarded(&name(op), &body));
     }
     let name = name(op);
     let (bits, body) = match op {
@@ -93,17 +91,17 @@ fn definition(op: Operation) -> Option<String> {
     if !matches!(bits, 8 | 16 | 32 | 64) {
         return None;
     }
-    let parameters = if op.arity() == 1 {
+    let parameters = if op.arity() == Some(1) {
         "uint64_t a"
     } else {
         "uint64_t a, uint64_t b"
     };
     let body = body.replace("BITS", &bits.to_string());
-    let guard = name.to_uppercase();
-    Some(format!(
-        "#ifndef {guard}\n#define {guard}\nstatic inline uint64_t {name}({parameters}) {{\n    const uint64_t mask = UINT64_MAX >> {};\n    uint64_t out = 0;\n{body}    return out;\n}}\n#endif\n\n",
+    let body = format!(
+        "static inline uint64_t {name}({parameters}) {{\n    const uint64_t mask = UINT64_MAX >> {};\n    uint64_t out = 0;\n{body}    return out;\n}}\n",
         64 - bits
-    ))
+    );
+    Some(guarded(&name, &body))
 }
 
 /// The definitions of the operations on more than two halves, or on a

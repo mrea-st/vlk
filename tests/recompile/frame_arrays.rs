@@ -9,31 +9,28 @@ pub(crate) fn check_against_original(
     functions: &[&str],
     inputs: &[u32],
 ) -> Vec<String> {
-    check_against_original_with_flags(pass, source, functions, inputs, &[])
+    check_against_original_on(None, pass, source, functions, inputs)
 }
 
-fn check_against_original_with_flags(
+/// The same with the source built for `target` where one is given, whose integers are
+/// the host's.
+fn check_against_original_on(
+    target: Option<&str>,
     pass: &str,
     source: &str,
     functions: &[&str],
     inputs: &[u32],
-    flags: &[&str],
 ) -> Vec<String> {
-    let scratch = scratch_dir(pass);
-    let original = scratch.join("original.c");
-    let executable = scratch.join("original");
-    std::fs::write(&original, source).expect("the generated test files must be writable");
-    let compiled = Command::new(compiler())
-        .args(["-O0", "-fno-stack-protector"])
-        .args(flags)
-        .arg(&original)
-        .arg("-o")
-        .arg(&executable)
-        .output()
-        .expect("the test compiler must be executable");
-    assert!(compiled.status.success(), "{compiled:?}");
-    let mut binary = Binary::open(&executable).expect("the compiled fixture must be readable");
-    let prefix = if cfg!(target_os = "macos") { "_" } else { "" };
+    let built = target.map_or_else(Vec::new, |target| {
+        vec![format!("--target={target}"), "-ffreestanding".into()]
+    });
+    let mut options = vec!["-O0", "-fno-stack-protector"];
+    options.extend(built.iter().map(String::as_str));
+    let Some(mut binary) = common::compiler::object(pass, &options, source) else {
+        return Vec::new();
+    };
+    let apple = target.map_or(cfg!(target_os = "macos"), |target| target.contains("apple"));
+    let prefix = if apple { "_" } else { "" };
     let mut text = String::from(HEADER);
     text.push_str(&source.replace("int main(", "int original_main("));
     let mut checks = String::new();
@@ -118,7 +115,6 @@ fn check_against_original_with_flags(
     text.push_str(&checks);
     text.push_str("return 0;\n}\n");
     common::compiler::run_c(pass, &text);
-    std::fs::remove_dir_all(scratch).ok();
     printed_code
 }
 
@@ -143,14 +139,13 @@ fn printed_large_frames_keep_arguments_across_the_stack_probe() {
 }
 
 #[test]
-#[cfg(target_os = "macos")]
 fn printed_x64_large_frames_keep_arguments_across_the_stack_probe() {
-    let printed = check_against_original_with_flags(
+    let printed = check_against_original_on(
+        Some("x86_64-apple-macos11"),
         "x64-stack-probe",
         include_str!("stack_probe.c"),
         &["large_frame", "calls_large_frame", "large_frame_pair"],
         &[0, 1, 0x55, 0x1234_5678, 0xffff_fffe],
-        &["-arch", "x86_64"],
     );
     for code in printed {
         assert!(!code.contains("chkstk"), "{code}");
@@ -215,7 +210,7 @@ fn optimized_frame_array_pointers_share_storage_and_loop_bounds() {
         );
         let mut binary = Binary::open(&executable).unwrap();
         let address = binary.find("frame_array").unwrap().addr;
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         assert!(
             !code.contains("vlk_entry_stack_pointer"),
             "{architecture}: {code}"
@@ -278,7 +273,7 @@ fn vector_constants_read_from_read_only_data_are_printed_as_values() {
     );
     let mut binary = Binary::open(&executable).unwrap();
     let address = binary.find("frame_array").unwrap().addr;
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     assert!(!code.contains(".rodata"), "{code}");
     assert!(code.contains("0xe85c1e65e85c1e65"), "{code}");
     let program = Program {

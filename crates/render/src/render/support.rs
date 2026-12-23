@@ -1,6 +1,12 @@
 use super::function::code_names;
 use vlk_prototypes::prototypes::headers::{Declared, Platform, header, needed};
 
+/// The definition `body` of the helper `name`, for code that may already hold it.
+pub(super) fn guarded(name: &str, body: &str) -> String {
+    let guard = name.to_uppercase();
+    format!("#ifndef {guard}\n#define {guard}\n{body}#endif\n\n")
+}
+
 pub(super) fn definitions(code: &str, platform: Platform) -> String {
     let names_in_code: rustc_hash::FxHashSet<&str> = code_names(code).collect();
     let mut definitions = super::prelude::platform_mark(platform);

@@ -5,6 +5,7 @@ mod references;
 pub(crate) use itanium::type_name as itanium_type_name;
 pub(crate) use msvc::type_name as msvc_type_name;
 
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
 use super::Image;
@@ -83,51 +84,23 @@ pub struct Method {
 }
 
 impl Image {
-    pub fn classes(&self) -> &[Class] {
+    pub fn classes(&self) -> &Classes {
         self.classes.get_or_init(|| {
-            if !matches!(
-                self.isa,
-                Isa::I386
-                    | Isa::X86_64
-                    | Isa::Arm32
-                    | Isa::AArch64
-                    | Isa::RiscV32
-                    | Isa::RiscV64
-                    | Isa::Mips32
-                    | Isa::Mips64
-            ) || self.byte_order() != Some(object::Endianness::Little)
-                || self.go
-            {
-                return Vec::new();
+            if self.go {
+                return Classes::default();
             }
             match self.format {
                 Format::Elf | Format::MachO => itanium::read(self),
                 Format::Pe => msvc::read(self),
                 _ => Vec::new(),
             }
+            .into()
         })
     }
 }
 
+pub(super) use super::image_reads::text;
 pub use super::image_reads::word;
-
-pub(super) fn text(image: &Image, address: u64) -> Option<&str> {
-    let Some(section) = image.section_at(address) else {
-        return None;
-    };
-    let size = section
-        .vaddr
-        .saturating_add(section.size)
-        .saturating_sub(address)
-        .min(4096);
-    let Some(bytes) = image.read_vaddr(address, size) else {
-        return None;
-    };
-    let Some(end) = bytes.iter().position(|byte| *byte == 0) else {
-        return None;
-    };
-    std::str::from_utf8(&bytes[..end]).ok()
-}
 
 fn methods(image: &Image, address: u64) -> Vec<Method> {
     let mut methods = Vec::new();
@@ -242,41 +215,127 @@ pub(super) fn discover(image: &mut Image) {
     }
 }
 
-fn derived_classes<'a>(classes: &'a [Class], name: &'a str) -> rustc_hash::FxHashSet<&'a str> {
-    let mut names = rustc_hash::FxHashSet::from_iter([name]);
-    loop {
-        let mut changed = false;
-        for class in classes {
-            if class
-                .bases
-                .iter()
-                .any(|base| names.contains(base.name.as_str()))
-            {
-                changed |= names.insert(class.name.as_str());
+/// The classes of an image, with what derives from what.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(transparent)]
+pub struct Classes {
+    list: Vec<Class>,
+    /// The first class of each name.
+    #[serde(skip)]
+    by_name: FxHashMap<String, usize>,
+    /// The classes that name each as a direct base.
+    #[serde(skip)]
+    derived: FxHashMap<String, Vec<usize>>,
+    /// The addresses of the methods in virtual tables.
+    #[serde(skip)]
+    methods: FxHashSet<u64>,
+}
+
+impl From<Vec<Class>> for Classes {
+    fn from(list: Vec<Class>) -> Self {
+        let mut by_name = FxHashMap::default();
+        let mut derived: FxHashMap<String, Vec<usize>> = FxHashMap::default();
+        for (index, class) in list.iter().enumerate() {
+            by_name.entry(class.name.clone()).or_insert(index);
+            for base in &class.bases {
+                derived.entry(base.name.clone()).or_default().push(index);
             }
         }
-        if !changed {
-            return names;
+        let methods = list
+            .iter()
+            .flat_map(|class| &class.vtables)
+            .flat_map(|table| &table.methods)
+            .map(|method| method.address)
+            .collect();
+        Self {
+            list,
+            by_name,
+            derived,
+            methods,
         }
     }
 }
 
-/// Possible methods at a slot of a pointer to the named base subobject.
-pub fn virtual_targets(classes: &[Class], name: &str, slot: u64) -> rustc_hash::FxHashSet<u64> {
-    let names = derived_classes(classes, name);
-    let mut targets = rustc_hash::FxHashSet::default();
-    for class in classes {
-        if !names.contains(class.name.as_str()) {
-            continue;
+impl std::ops::Deref for Classes {
+    type Target = [Class];
+
+    fn deref(&self) -> &[Class] {
+        &self.list
+    }
+}
+
+impl<'a> IntoIterator for &'a Classes {
+    type Item = &'a Class;
+    type IntoIter = std::slice::Iter<'a, Class>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.list.iter()
+    }
+}
+
+impl Classes {
+    pub fn is_method(&self, address: u64) -> bool {
+        self.methods.contains(&address)
+    }
+
+    pub fn index(&self, name: &str) -> Option<usize> {
+        self.by_name.get(name).copied()
+    }
+
+    /// The classes named `name` and all that derive from them.
+    fn family(&self, name: &str) -> FxHashSet<usize> {
+        let mut family = FxHashSet::default();
+        let mut names = FxHashSet::from_iter([name]);
+        let mut pending = vec![name];
+        family.extend(self.index(name));
+        while let Some(name) = pending.pop() {
+            for &index in self.derived.get(name).into_iter().flatten() {
+                family.insert(index);
+                let name = self.list[index].name.as_str();
+                if names.insert(name) {
+                    pending.push(name);
+                }
+            }
         }
+        // Another class of a derived one's name counts as derived too.
+        if self.by_name.len() < self.list.len() {
+            family.extend(
+                (0..self.list.len())
+                    .filter(|index| names.contains(self.list[*index].name.as_str())),
+            );
+        }
+        family
+    }
+
+    /// Possible methods at a slot of a pointer to the named base subobject.
+    pub fn virtual_targets(&self, name: &str, slot: u64) -> FxHashSet<u64> {
+        let mut targets = FxHashSet::default();
+        for index in self.family(name) {
+            let class = &self.list[index];
+            let (offsets, unknown) = self.base_offsets(class, name);
+            for table in &class.vtables {
+                if unknown || offsets.contains(&table.offset) {
+                    for method in &table.methods {
+                        if method.slot == slot {
+                            targets.insert(method.address);
+                        }
+                    }
+                }
+            }
+        }
+        targets
+    }
+
+    /// Where objects of `class` hold their subobjects named `name`, and
+    /// whether there may be others.
+    fn base_offsets(&self, class: &Class, name: &str) -> (FxHashSet<i64>, bool) {
         let mut pending = vec![(class.name.as_str(), 0i64)];
-        let mut visited = rustc_hash::FxHashSet::default();
-        let mut offsets = rustc_hash::FxHashSet::default();
+        let mut visited = FxHashSet::default();
+        let mut offsets = FxHashSet::default();
         let mut unknown = false;
         while let Some((current, offset)) = pending.pop() {
             if visited.len() >= 4096 {
-                unknown = true;
-                break;
+                return (offsets, true);
             }
             if !visited.insert((current, offset)) {
                 continue;
@@ -285,7 +344,7 @@ pub fn virtual_targets(classes: &[Class], name: &str, slot: u64) -> rustc_hash::
                 offsets.insert(offset);
                 continue;
             }
-            let Some(current) = classes.iter().find(|class| class.name == current) else {
+            let Some(current) = self.index(current).map(|index| &self.list[index]) else {
                 unknown = true;
                 continue;
             };
@@ -301,15 +360,6 @@ pub fn virtual_targets(classes: &[Class], name: &str, slot: u64) -> rustc_hash::
                 pending.push((base.name.as_str(), next));
             }
         }
-        for table in &class.vtables {
-            if unknown || offsets.contains(&table.offset) {
-                for method in &table.methods {
-                    if method.slot == slot {
-                        targets.insert(method.address);
-                    }
-                }
-            }
-        }
+        (offsets, unknown)
     }
-    targets
 }

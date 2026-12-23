@@ -1,4 +1,6 @@
-use super::{attribute, attribute_string, plausible_type, resolve_low, type_name, type_size};
+use super::{
+    Types, attribute, attribute_string, plausible_type, resolve_low, type_name, type_size,
+};
 use crate::loader::Image;
 use gimli::{AttributeValue, Dwarf, EndianSlice, Operation, Register, RunTimeEndian, Unit};
 use vlk_base::target::Isa;
@@ -84,9 +86,7 @@ fn location(
         if entry.range.begin > covered {
             return None;
         }
-        let Some(current) = expression(entry.data, unit, frame_base) else {
-            return None;
-        };
+        let current = expression(entry.data, unit, frame_base)?;
         if result.is_some_and(|previous| previous != current) {
             return None;
         }
@@ -206,12 +206,9 @@ fn stack_offset(
                 if row.cfa.0 != register || (frame_base && register == sp && row.at_entry) {
                     continue;
                 }
-                let Some(value) = entry_offset
+                let value = entry_offset
                     .checked_sub(row.cfa.1)
-                    .and_then(|base| base.checked_add(offset))
-                else {
-                    return None;
-                };
+                    .and_then(|base| base.checked_add(offset))?;
                 if base.is_some_and(|base| base != value) {
                     return None;
                 }
@@ -229,7 +226,7 @@ fn code_range<'a>(
     function: &gimli::DebuggingInformationEntry<Reader<'a>>,
 ) -> Option<(u64, u64)> {
     let start = resolve_low(dwarf, unit, function)?;
-    let range = dwarf.die_ranges(unit, function).ok()?.next().ok()??;
+    let range = super::die_ranges(dwarf, unit, function)?.next().ok()??;
     (range.begin == start && range.end > start).then_some((start, range.end))
 }
 
@@ -264,7 +261,7 @@ fn slot(
 pub fn read<'a>(
     image: &Image,
     dwarf: &Dwarf<Reader<'a>>,
-    unit: &Unit<Reader<'a>>,
+    unit: &Types<'a>,
     function: &gimli::DebuggingInformationEntry<Reader<'a>>,
     registers: &mut Vec<(u16, String)>,
 ) -> Vec<DebugLocal> {

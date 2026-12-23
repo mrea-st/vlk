@@ -70,7 +70,7 @@ impl Runner<'_> {
             };
             if let Err(cause) = super::initialize_arguments(
                 &mut self.machine,
-                &self.program,
+                self.program,
                 start,
                 &options,
                 stack,
@@ -125,10 +125,9 @@ impl Runner<'_> {
                     {
                         return Err(format!("standard stream import: {stop:?}"));
                     }
-                    for (offset, byte) in
-                        object.to_le_bytes()[..pointer as usize].iter().enumerate()
-                    {
-                        self.machine.memory.insert(slot + offset as u64, *byte);
+                    let bytes = self.machine.bytes_of(object, pointer);
+                    for (offset, byte) in bytes.into_iter().enumerate() {
+                        self.machine.memory.insert(slot + offset as u64, byte);
                     }
                 }
             }
@@ -146,9 +145,9 @@ impl Runner<'_> {
     /// Writes to standard output (1) or standard error (2).
     pub(super) fn emit(&mut self, stream: usize, bytes: &[u8]) -> Result<(), Stop> {
         let output = if stream == 1 {
-            &mut self.stdout
+            &mut self.console.stdout
         } else {
-            &mut self.stderr
+            &mut self.console.stderr
         };
         if output.len().saturating_add(bytes.len()) > HEAP_SIZE as usize {
             return Err(error("captured output exceeds 16 MiB"));

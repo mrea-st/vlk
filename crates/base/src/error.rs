@@ -41,8 +41,6 @@ pub enum Error {
     Member(String),
     #[error("Mach-O architecture selection: {0}")]
     Architecture(String),
-    #[error("Mach-O fixups: {0}")]
-    MachOFixups(String),
     #[error("dyld shared cache: {0}")]
     DyldCache(String),
     #[error("kernel collection: {0}")]
@@ -77,6 +75,8 @@ pub enum Error {
     ClientConfig { path: PathBuf, message: String },
     #[error("the time allowed ran out")]
     TimedOut,
+    #[error("{} is not opened yet; opening it again goes on from the last stage finished", path.display())]
+    OpeningTimedOut { path: PathBuf },
 }
 
 #[derive(Debug, Clone, thiserror::Error)]

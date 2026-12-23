@@ -488,41 +488,27 @@ impl Runner<'_> {
             }
             Err(stop) => return Some(Err(stop)),
         };
-        self.external_result(
-            convention,
-            if !overridden
-                && ((crt(&export.dll) && export.name == "free")
-                    || (kernel(&export.dll)
-                        && matches!(
-                            export.name.as_str(),
-                            "SetLastError" | "Sleep" | "GetSystemTimeAsFileTime"
-                        )))
-            {
-                None
-            } else {
-                Some(if self.program.image().isa == Isa::I386 {
-                    u64::from(value as u32)
-                } else {
-                    value
-                })
-            },
-        );
-        if self.program.image().isa == Isa::I386 {
-            if export.name == "GetTickCount64" && kernel(&export.dll) {
-                self.assign_fact(
-                    RegRef {
-                        index: 2,
-                        width: 32,
-                    },
-                    vlk_analysis::ssa::ranges::Fact::constant(value >> 32),
-                );
-            }
-            if convention == Convention::Stdcall
-                && let Err(stop) =
-                    self.stdcall_cleanup(&export, arguments.len(), original, through, kind)
-            {
-                return Some(Err(stop));
-            }
+        let without_result = (crt(&export.dll) && export.name == "free")
+            || (kernel(&export.dll)
+                && matches!(
+                    export.name.as_str(),
+                    "SetLastError" | "Sleep" | "GetSystemTimeAsFileTime"
+                ));
+        let is_32_bit = self.program.image().isa == Isa::I386;
+        if without_result && !overridden {
+            self.external_result(convention, None);
+        } else if is_32_bit {
+            // The declarations have the types of 32-bit code.
+            self.library_result(&export.name, convention, value);
+        } else {
+            self.external_result(convention, Some(value));
+        }
+        if is_32_bit
+            && convention == Convention::Stdcall
+            && let Err(stop) =
+                self.stdcall_cleanup(&export, arguments.len(), original, through, kind)
+        {
+            return Some(Err(stop));
         }
         Some(Ok(()))
     }
@@ -549,7 +535,7 @@ impl Runner<'_> {
         self.return_cleanup = cleanup;
         // Known imported calls already have a stack adjustment in their lifted IR.
         let lifted_cleanup = original
-            .and_then(|address| vlk_analysis::lift::callee_cleanup(&self.program, address))
+            .and_then(|address| vlk_analysis::lift::callee_cleanup(self.program, address))
             .or_else(|| match through {
                 Some(Expr::Load { addr, .. }) => match addr.as_ref() {
                     Expr::Const(slot) => self
@@ -874,37 +860,8 @@ impl Runner<'_> {
         let facts = self.facts.clone();
         let address = self.address;
         let cleanup = self.return_cleanup;
-        let width = vlk_arch::arch::pointer_bytes(self.program.image().isa);
         let sp = vlk_arch::arch::stack_pointer(self.program.image().isa);
-        let Some(stack) = self.machine.register(sp).checked_sub(0x100) else {
-            return Err(Stop::Error("Windows callback stack underflows".to_owned()));
-        };
-        let stack = stack & !15;
-        self.assign_fact(
-            RegRef {
-                index: sp,
-                width: width * 8,
-            },
-            Fact::constant(stack),
-        );
-        for (index, &value) in arguments.iter().enumerate() {
-            if let Some(&register) = convention.arguments().get(index) {
-                self.assign_fact(
-                    RegRef {
-                        index: register,
-                        width: width * 8,
-                    },
-                    Fact::constant(value),
-                );
-            } else {
-                let offset = if width == 8 {
-                    32 + (index - 4) * 8
-                } else {
-                    index * 4
-                };
-                self.machine.store(stack + offset as u64, value, width);
-            }
-        }
+        self.place_arguments(convention, arguments, self.machine.register(sp))?;
         self.call(callback, convention, CallKind::Invoke, 0)?;
         let value = self.machine.register(vlk_arch::arch::RETURN);
         self.machine.registers = registers;

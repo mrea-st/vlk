@@ -200,3 +200,63 @@ fn a_64_bit_value_takes_two_registers_of_a_call_through_a_pointer() {
     assert_eq!(outputs.len(), 1);
     assert_eq!(outputs[0].dest.width, 64);
 }
+
+#[test]
+fn a_method_of_a_library_interface_takes_what_its_header_declares() {
+    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .join("tests/fixtures/com_i686.dll");
+    let program = Program::new(crate::lift::load(&path).unwrap());
+    let function = program
+        .image()
+        .functions
+        .values()
+        .find(|function| function.name.as_deref() == Some("_com_release"))
+        .unwrap();
+    let types = vlk_loader::loader::dwarf::function_types(program.image(), function.addr).unwrap();
+    let mut lifted = FunctionIr::single_block(program.image().isa, Vec::new());
+    lifted.convention = crate::lift::convention_of(&program, function.addr);
+    lifted.blocks = crate::lift::lift(
+        &program,
+        function.addr,
+        function.size.unwrap(),
+        &Default::default(),
+    )
+    .unwrap();
+    let methods = |ir: &FunctionIr, types: &FunctionTypes| {
+        let mut ir = ir.clone();
+        super::place_arguments(&mut ir, program.image(), Some(types));
+        ir.blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .filter(|stmt| {
+                matches!(&stmt.kind, StmtKind::Call(Call { convention: Convention::Stdcall, args: Some(args), .. })
+                    if args.len() == 1)
+            })
+            .count()
+    };
+    assert_eq!(methods(&lifted, &types), 1);
+    // After a branch too.
+    let mut branching = lifted.clone();
+    let skipped = Stmt {
+        at: None,
+        kind: StmtKind::Brif {
+            cond: vlk_ir::ir::Cond::Eq,
+            lhs: Expr::reg(1, 32),
+            rhs: Expr::Const(0),
+            target: function.addr,
+        },
+    };
+    branching.blocks.insert(
+        0,
+        vlk_ir::ir::Block {
+            start: 0,
+            stmts: vec![skipped],
+        },
+    );
+    assert_eq!(methods(&branching, &types), 1);
+    for ty in [CType::pointer_to(CType::Void), CType::U32] {
+        let mut other = types.clone();
+        other.params[0].1 = Some(ty);
+        assert_eq!(methods(&lifted, &other), 0);
+    }
+}

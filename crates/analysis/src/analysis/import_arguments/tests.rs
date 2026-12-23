@@ -1,4 +1,7 @@
-use super::{Register, Site, arguments, count, positions, results_of, sites_of, undecided};
+use super::{
+    Register, Site, arguments, count, parameters_read, positions, results_of, sites_of, undecided,
+    unshown,
+};
 use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, RegRef, Stmt, StmtKind};
 use vlk_types::types::{CallKind, Convention, Precision};
 
@@ -236,7 +239,6 @@ fn code_nothing_reaches_shows_nothing() {
     let unknown = Stmt {
         at: at(100),
         kind: StmtKind::Unsupported {
-            wants_flags: false,
             text: String::new(),
             writes: None,
         },
@@ -462,6 +464,27 @@ fn a_parameter_handed_on_is_passed_before_a_later_argument_and_open_after_the_la
 }
 
 #[test]
+fn a_call_that_shows_no_argument_is_open_while_the_first_register_is_untouched() {
+    use Register::{Entered, Held, Lost, Set};
+    let call = site([Entered; 4], [Entered; 3]);
+    for convention in [Convention::SysV, Convention::Win64] {
+        let open = |others: &[Site]| {
+            let sites = [std::slice::from_ref(&call), others].concat();
+            unshown(&call, &sites, convention).is_some()
+        };
+        assert!(open(&[]), "{convention:?}");
+        // Another call shows what the import takes, or that it takes nothing.
+        assert!(!open(&[site([Set, Held, Held, Held], [Held; 3])]));
+        assert!(!open(&[site([Lost; 4], [Lost; 3])]));
+        let held = site([Held; 4], [Held; 3]);
+        assert_eq!(
+            unshown(&held, std::slice::from_ref(&held), convention),
+            None
+        );
+    }
+}
+
+#[test]
 fn an_open_call_hands_on_the_parameters_up_to_the_first_other_register() {
     use Register::{Handed, Held, Lost, Set};
     let handed = |sites: &[Site], convention: Convention| {
@@ -512,4 +535,24 @@ fn leading_floats_of_o32_take_the_words_of_the_integer_registers() {
     assert_eq!(shown(integers, [Set, Held, Held]), (Some(1), 0b1, 2));
     assert_eq!(shown([Held; 4], [Set, Set, Held]), (Some(2), 0b11, 0));
     assert_eq!(shown([Set, Set, Held, Held], [Held; 3]), (None, 0, 2));
+}
+
+#[test]
+fn a_write_of_part_of_a_register_reads_no_parameter() {
+    let low = |rest: Expr| {
+        Expr::bin(
+            BinOp::Or,
+            Expr::bin(BinOp::And, rest, Expr::Const(!0xff)),
+            Expr::Const(1),
+        )
+    };
+    let read = |value: Expr| {
+        let blocks = [Block {
+            start: 0,
+            stmts: vec![assign(3, value)],
+        }];
+        parameters_read(&image(), &blocks, Convention::Aapcs64)
+    };
+    assert!(read(low(Expr::reg(3, 64))).is_empty());
+    assert!(read(low(Expr::reg(2, 64))).contains(&2));
 }

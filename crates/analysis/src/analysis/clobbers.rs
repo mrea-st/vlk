@@ -1,5 +1,8 @@
 //! A register stored on entry and loaded back before every return keeps its value
 //! for the caller.
+//!
+//! This follows addresses itself because it tells how far one only partly known may
+//! reach, where the frame analysis forgets every slot at a store through it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -831,19 +834,7 @@ pub(crate) fn clobbers_knowing(
         return None;
     }
     let clobbered = convention.clobbered();
-    let narrow = match convention {
-        Convention::Cdecl
-        | Convention::Stdcall
-        | Convention::Fastcall
-        | Convention::Thiscall
-        | Convention::Regparm
-        | Convention::Aapcs32 => 16,
-        // The general registers; HI and LO follow them.
-        Convention::O32 => vlk_arch::arch::mips32::HI,
-        Convention::Ilp32 => vlk_arch::arch::riscv64::F0,
-        Convention::PowerPc => vlk_arch::arch::powerpc::F0,
-        _ => 0,
-    };
+    let narrow = convention.narrow_registers();
     let alignment = convention.entry_alignment().map_or(1, |alignment| {
         1 << (alignment.residue | alignment.modulus).trailing_zeros()
     });

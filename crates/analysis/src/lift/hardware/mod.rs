@@ -28,6 +28,7 @@ use rustc_hash::FxHashSet;
 use std::collections::BTreeMap;
 
 use super::lift;
+use super::testing::setup;
 use vlk_base::target::Isa;
 use vlk_eval::eval::{self, hash};
 use vlk_ir::ir::{FunctionIr, StmtKind};
@@ -134,21 +135,6 @@ fn lifted(isa: Isa, code: Vec<u8>) -> Option<FunctionIr> {
         Err(_) => return None,
     };
     Some(ir)
-}
-
-fn setup<'a>(registers: &'a [(u16, u64)]) -> eval::Setup<'a> {
-    eval::Setup {
-        seed: 0,
-        convention: eval::Convention {
-            arguments: &[],
-            clobbered: &[],
-        },
-        registers,
-        memory: &[],
-        // A wide vector instruction lifts to a statement for each slot it
-        // holds and writes.
-        step_limit: 1000,
-    }
 }
 
 fn unsupported(ir: &FunctionIr) -> Option<String> {

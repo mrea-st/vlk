@@ -7,43 +7,13 @@ use std::time::Instant;
 use super::Binary;
 use super::spill::Spill;
 use crate::analysis::shared_structures::{Sharing, Summary};
-use crate::analysis::{self, Analysis, Passed};
+use crate::analysis::sharing::{NEIGHBORS, Placed, calls, neighbors, placed_parameters, shared};
+use crate::analysis::{self, Analysis};
 use crate::deadline::passed;
 use crate::error::{Error, LiftError, Result};
 use crate::program::Program;
-use crate::sigs::Database;
 
 type Analyses = FxHashMap<u64, Arc<Result<Analysis, LiftError>>>;
-
-/// The structures of the binaries this process shared last, by what their
-/// analysis depends on, with the bytes they encode to, so that a binary opened
-/// again shares them without another pass over all its functions.
-static SHARINGS: Mutex<Vec<(String, Arc<Sharing>, usize)>> = Mutex::new(Vec::new());
-const SHARINGS_KEPT: usize = 8;
-/// The most bytes the kept structures encode to together, so that a process
-/// opening many binaries holds a bounded amount of them.
-const SHARINGS_BYTES: usize = 64 << 20;
-
-/// Keeps `entry` last among `kept`, in place of one with its key, dropping the
-/// oldest until at most `count` entries of at most `bytes` together remain; an entry
-/// larger than `bytes` by itself is not kept.
-fn keep_within<T>(
-    kept: &mut Vec<(String, T, usize)>,
-    entry: (String, T, usize),
-    count: usize,
-    bytes: usize,
-) {
-    kept.retain(|(known, _, _)| *known != entry.0);
-    if entry.2 > bytes {
-        return;
-    }
-    while kept.len() >= count
-        || kept.iter().map(|(_, _, held)| held).sum::<usize>() + entry.2 > bytes
-    {
-        kept.remove(0);
-    }
-    kept.push(entry);
-}
 
 /// The analyses a request holds while it renders, and for a large request
 /// how many of its functions still want each of them.
@@ -131,199 +101,6 @@ const KEPT_ANALYSES: usize = 256;
 /// to answer what its callers ask of it before then, or after.
 const LIFTS_DROPPED_EVERY: usize = 512;
 
-const NEIGHBORS: usize = 8;
-
-pub(super) fn neighbors(program: &Program, analysis: &Analysis) -> Vec<u64> {
-    let image = program.image();
-    let addr = analysis.ir.addr;
-    let ir = &analysis.ir;
-    let pointer = |register| {
-        ir.pointer_values.contains(&register)
-            || ir
-                .value_types
-                .get(&register)
-                .is_some_and(crate::types::CType::is_pointer)
-            || ir
-                .params
-                .iter()
-                .any(|param| param.index == register && param.ty.is_pointer())
-    };
-    let mut neighbors = std::collections::BTreeSet::new();
-    let mut required = std::collections::BTreeSet::new();
-    let statements = ir.blocks.iter().flat_map(|block| &block.stmts);
-    for stmt in statements {
-        let crate::ir::StmtKind::Call(crate::ir::Call {
-            target: Some(target),
-            through: None,
-            args: Some(args),
-            outputs,
-            ..
-        }) = &stmt.kind
-        else {
-            continue;
-        };
-        let Some(function) = image.functions.get(target) else {
-            continue;
-        };
-        let mut pointer_arguments = false;
-        let mut stack_arguments = false;
-        for arg in args {
-            let mut reads = rustc_hash::FxHashSet::default();
-            crate::ir::visit::collect_reads(arg, &mut reads);
-            stack_arguments |=
-                !image.go_code(addr) && reads.contains(&crate::arch::stack_pointer(ir.isa));
-            pointer_arguments |= reads.into_iter().any(pointer);
-        }
-        let pointer_dependency = pointer_arguments
-            || outputs.iter().any(|output| pointer(output.dest.index))
-            || (!image.go_code(*target)
-                && analysis::summary::parameter_kinds(program, *target).pointers != 0);
-        if pointer_dependency
-            || stack_arguments
-            || (!image.go_code(*target)
-                && !function.sources.contains(&crate::loader::NameSource::Plt))
-        {
-            neighbors.insert(*target);
-            if pointer_dependency
-                || (!image.go_code(addr) && !ir.structures.is_empty())
-                || (!image.go_code(*target)
-                    && analysis::summary::needs_parameter_analysis(program, *target))
-            {
-                required.insert(*target);
-            }
-        }
-    }
-    if ir.params.iter().any(|param| param.ty.is_pointer()) {
-        let callers = analysis::results::callers(program, addr);
-        neighbors.extend(callers.iter());
-        required.extend(callers.iter());
-    }
-    neighbors.remove(&addr);
-    // Prune after the limit so skipped callees do not change the sharing neighborhood.
-    neighbors
-        .into_iter()
-        .take(NEIGHBORS)
-        .filter(|addr| required.contains(addr))
-        .collect()
-}
-
-/// The types of the arguments a call of a definition passes, in the order it
-/// passes them, and which of them each parameter takes.
-#[derive(Clone)]
-pub(super) struct Placed {
-    convention: crate::types::Convention,
-    types: Vec<crate::types::CType>,
-    order: Vec<Passed>,
-    /// The structures the parameters are, and those within them.
-    structures: Vec<crate::types::Structure>,
-    returns: crate::types::CType,
-}
-
-/// The parameters of `ir` as its definition declares them, or None for a
-/// definition whose calls take what it declares some other way. Its calls
-/// list the arguments in that order already when `as_declared`.
-fn placed_parameters(ir: &crate::ir::FunctionIr, as_declared: bool) -> Option<Placed> {
-    if ir.variadic
-        || matches!(
-            ir.convention,
-            crate::types::Convention::GoAmd64
-                | crate::types::Convention::GoArm64
-                | crate::types::Convention::GoAbi0
-                | crate::types::Convention::GoAbi0Arm64
-        )
-        || ir.params.iter().any(|param| {
-            !param.ty.is_pointer() && param.ty.integer().is_none() && !param.ty.is_sse_float()
-        })
-    {
-        return None;
-    }
-    // A definition that prints its declaration's aggregate parameters
-    // takes them as the declaration says, not as recovered.
-    if crate::render::prints_declaration(ir) {
-        return None;
-    }
-    // The parameters, each with where a call passes it: a call lists
-    // the integer registers, then the stack, then the float registers,
-    // then the address of a result returned in memory.
-    let integers = ir.convention.arguments();
-    let floats = ir.convention.float_arguments();
-    let word = crate::arch::pointer_bytes(ir.isa);
-    let mut declared = Vec::new();
-    let mut structures: Vec<crate::types::Structure> = Vec::new();
-    let mut registers = ir.params.iter();
-    for position in 0..ir.params.len().saturating_add(ir.stack_params.len()) {
-        if let Some(param) = ir
-            .stack_params
-            .iter()
-            .find(|param| param.position == position)
-        {
-            let carried = match &param.ty {
-                crate::types::CType::Named(name) => name
-                    .strip_prefix("struct ")
-                    .map(|name| analysis::indirect_result::carried(&ir.structures, name))
-                    .unwrap_or_default(),
-                _ => Vec::new(),
-            };
-            let words = if carried.is_empty() {
-                1
-            } else {
-                param.size.div_ceil(u64::from(word)) as usize
-            };
-            for structure in carried {
-                if !structures.iter().any(|known| known.name == structure.name) {
-                    structures.push(structure);
-                }
-            }
-            declared.push(((1, position), param.ty.clone(), words));
-        } else if let Some(param) = registers.next() {
-            let place = integers
-                .iter()
-                .position(|register| *register == param.index)
-                .map(|at| (0, at))
-                .or_else(|| {
-                    floats
-                        .iter()
-                        .position(|register| *register == param.index)
-                        .map(|at| (2, at))
-                })
-                .or_else(|| {
-                    (ir.convention.indirect_result() == Some(param.index)).then_some((3, 0))
-                });
-            declared.push((place?, param.ty.clone(), 1));
-        }
-    }
-    let mut passed: Vec<usize> = (0..declared.len()).collect();
-    if !as_declared {
-        passed.sort_by_key(|index| declared[*index].0);
-    }
-    let mut types = Vec::new();
-    let mut order = vec![Passed::Argument(0); declared.len()];
-    for index in passed {
-        let (_, ty, words) = &declared[index];
-        let first = types.len();
-        if structures.iter().any(|structure| {
-            matches!(ty, crate::types::CType::Named(name)
-                if name.strip_prefix("struct ") == Some(&structure.name))
-        }) {
-            types.extend(std::iter::repeat_n(
-                crate::types::CType::int(word, true),
-                *words,
-            ));
-            order[index] = Passed::Structure(ty.clone(), first..types.len());
-        } else {
-            types.push(ty.clone());
-            order[index] = Passed::Argument(first);
-        }
-    }
-    Some(Placed {
-        convention: ir.convention,
-        types,
-        order,
-        structures,
-        returns: ir.ret_type.clone(),
-    })
-}
-
 type Rendered = Result<String>;
 
 /// The analyses a request made, as made, by address.
@@ -335,24 +112,7 @@ struct Request<'a> {
     spill: &'a Spill,
     sharing: &'a Sharing,
     overrides: &'a std::collections::BTreeMap<u64, crate::types::DeclaredSignature>,
-    identified: &'a FxHashMap<u64, String>,
     deadline: Option<Instant>,
-}
-
-/// The functions that `ir` calls directly with known arguments.
-fn calls(ir: &crate::ir::FunctionIr) -> impl Iterator<Item = u64> + '_ {
-    ir.blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .filter_map(|stmt| match &stmt.kind {
-            crate::ir::StmtKind::Call(crate::ir::Call {
-                target: Some(target),
-                through: None,
-                args: Some(_),
-                ..
-            }) => Some(*target),
-            _ => None,
-        })
 }
 
 /// The definitions of a program placed so far, and the functions waiting
@@ -414,230 +174,6 @@ impl<T> Pending<T> {
         }
         ready
     }
-}
-
-/// Types the calls `analysis` makes to the definitions of `parameters`.
-fn apply_parameters(analysis: &mut Analysis, parameters: &FxHashMap<u64, Placed>) {
-    apply_returns(analysis, parameters);
-    let mut structures = Vec::new();
-    for stmt in analysis.ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let crate::ir::StmtKind::Call(crate::ir::Call {
-            target: Some(target),
-            through: None,
-            args: Some(args),
-            convention,
-            ..
-        }) = &stmt.kind
-            && let Some(placed) = parameters.get(target)
-            && *convention == placed.convention
-            && args.len() == placed.types.len()
-        {
-            analysis
-                .callee_parameters
-                .insert(*target, placed.types.clone());
-            if placed
-                .order
-                .iter()
-                .enumerate()
-                .any(|(index, passed)| *passed != Passed::Argument(index))
-            {
-                structures.extend(&placed.structures);
-                analysis.callee_orders.insert(*target, placed.order.clone());
-            } else {
-                analysis.callee_orders.remove(target);
-            }
-        }
-    }
-    for structure in structures {
-        if !analysis
-            .ir
-            .structures
-            .iter()
-            .any(|known| known.name == structure.name)
-        {
-            analysis.ir.structures.push(structure.clone());
-        }
-    }
-}
-
-/// Gives the calls `analysis` makes to the definitions of `parameters` the type
-/// those return, where it is nothing or an integer.
-fn apply_returns(analysis: &mut Analysis, parameters: &FxHashMap<u64, Placed>) {
-    for stmt in analysis.ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let crate::ir::StmtKind::Call(crate::ir::Call {
-            target: Some(target),
-            through: None,
-            args: Some(args),
-            convention,
-            ..
-        }) = &stmt.kind
-            && let Some(placed) = parameters.get(target)
-            && *convention == placed.convention
-            && args.len() == placed.types.len()
-            && (placed.returns == crate::types::CType::Void || placed.returns.integer().is_some())
-        {
-            analysis
-                .callee_returns
-                .insert(*target, placed.returns.clone());
-        }
-    }
-}
-
-/// Shares with the calls between `functions` the parameter types a call
-/// cannot pass without knowing them: promoted integers, floats, and the
-/// pointers the debug information types, which a caller's buffer converts
-/// to only when the call knows its type, and to every call the type its
-/// definition returns where that is nothing or an integer, as a batch does.
-/// A function `left_out` names shares nothing: a linkage stub, whose
-/// import's own declaration types the calls, or a Go function, whose
-/// parameters Go's own metadata types.
-/// `as_declared` tells the functions whose calls list the arguments in the
-/// order of the declaration.
-pub(super) fn share_parameters(
-    functions: &mut [Analysis],
-    left_out: &dyn Fn(u64) -> bool,
-    as_declared: &dyn Fn(u64) -> bool,
-) {
-    let placed: FxHashMap<u64, Placed> = functions
-        .iter()
-        .filter(|analysis| !left_out(analysis.ir.addr))
-        .filter_map(|analysis| {
-            placed_parameters(&analysis.ir, as_declared(analysis.ir.addr))
-                .map(|placed| (analysis.ir.addr, placed))
-        })
-        .collect();
-    let parameters: FxHashMap<u64, Placed> = functions
-        .iter()
-        .filter_map(|analysis| {
-            let declared_types = analysis.ir.declared_signature.is_some();
-            placed
-                .get(&analysis.ir.addr)
-                .filter(|placed| {
-                    !placed.structures.is_empty()
-                        || placed.types.iter().any(|ty| {
-                            crate::types::promoted_parameter(ty)
-                                || ty.is_sse_float()
-                                || (declared_types && ty.is_pointer())
-                        })
-                })
-                .map(|placed| (analysis.ir.addr, placed.clone()))
-        })
-        .collect();
-    for analysis in functions {
-        apply_parameters(analysis, &parameters);
-        apply_returns(analysis, &placed);
-    }
-}
-
-/// The functions that size the results `root` and its callees return in
-/// memory the caller passes: the callees that take such memory, those they
-/// pass it on to, and the callers of each.
-fn result_dependencies(program: &Program, functions: &[Analysis], root: u64) -> Vec<u64> {
-    let image = program.image();
-    if image.isa != crate::target::Isa::AArch64 || image.go_code(root) {
-        return Vec::new();
-    }
-    let takes = |target: u64| {
-        image.functions.contains_key(&target)
-            && !image.go_code(target)
-            && analysis::summary::summary(program, target).indirect_result
-    };
-    let body = |addr: u64| {
-        functions
-            .iter()
-            .find(|analysis| analysis.ir.addr == addr)
-            .map(|analysis| &analysis.ir)
-    };
-    let direct: Vec<u64> = body(root)
-        .into_iter()
-        .flat_map(calls)
-        .filter(|target| takes(*target))
-        .collect();
-    let mut wanted = direct.clone();
-    for addr in std::iter::once(root).chain(direct) {
-        if takes(addr) {
-            let callers = analysis::results::callers(program, addr);
-            if callers.len() <= crate::analysis::indirect_result::READ_CALLERS {
-                wanted.extend(callers.iter());
-            }
-        }
-    }
-    // A callee passes the memory on to callees of its own.
-    let mut chain = vec![root];
-    let mut seen = FxHashSet::default();
-    while let Some(addr) = chain.pop() {
-        if !seen.insert(addr) {
-            continue;
-        }
-        let Some(ir) = body(addr) else {
-            continue;
-        };
-        for target in calls(ir).filter(|target| takes(*target)) {
-            wanted.push(target);
-            chain.push(target);
-        }
-    }
-    wanted.sort_unstable();
-    wanted.dedup();
-    wanted
-}
-
-/// The analysis of `root` after it shared parameter types and declarations
-/// with the functions around it. `other` gives the analysis of one of those,
-/// or None for one to leave out. The analyses already hold the structures the
-/// binary shares.
-pub(super) fn shared(
-    program: &Program,
-    root: Analysis,
-    mut other: impl FnMut(u64) -> Result<Option<Analysis>>,
-) -> Result<Analysis> {
-    let image = program.image();
-    let addr = root.ir.addr;
-    let neighbors = neighbors(program, &root);
-    let dependencies = super::declarations::dependencies(program, &root);
-    let mut functions = vec![root];
-    for neighbor in neighbors {
-        functions.extend(other(neighbor)?);
-    }
-    functions.sort_by_key(|analysis| analysis.ir.addr);
-    for address in dependencies {
-        if functions.iter().any(|analysis| analysis.ir.addr == address) {
-            continue;
-        }
-        functions.extend(other(address)?);
-    }
-    let mut asked = FxHashSet::default();
-    loop {
-        let wanted: Vec<u64> = result_dependencies(program, &functions, addr)
-            .into_iter()
-            .filter(|address| asked.insert(*address))
-            .collect();
-        if wanted.is_empty() {
-            break;
-        }
-        for address in wanted {
-            if functions.iter().any(|analysis| analysis.ir.addr == address) {
-                continue;
-            }
-            functions.extend(other(address)?);
-        }
-    }
-    crate::analysis::indirect_result::settle(program, &mut functions, addr);
-    share_parameters(
-        &mut functions,
-        &|address| {
-            image.go_code(address)
-                || image.functions.get(&address).is_some_and(|function| {
-                    function.sources.contains(&crate::loader::NameSource::Plt)
-                })
-        },
-        &|address| crate::lift::pairs32::listed_as_declared(program, address),
-    );
-    crate::analysis::declarations::recover(program, &mut functions);
-    Ok(functions
-        .into_iter()
-        .find(|analysis| analysis.ir.addr == addr)
-        .expect("root belongs to its neighborhood"))
 }
 
 /// The analysis of `addr` with the structures the request shares: kept while
@@ -703,10 +239,9 @@ impl Binary {
     pub fn decompile_many(
         &mut self,
         addresses: &[u64],
-        signatures: Option<&Database>,
         deadline: Option<Instant>,
     ) -> Result<Vec<Result<String>>> {
-        self.render_batch(addresses, signatures, deadline, false)
+        self.render_batch(addresses, deadline, false)
     }
 
     /// Renders functions to be printed together as one program: as
@@ -720,37 +255,26 @@ impl Binary {
     pub fn decompile_program(
         &mut self,
         addresses: &[u64],
-        signatures: Option<&Database>,
         deadline: Option<Instant>,
     ) -> Result<Vec<Result<String>>> {
-        self.render_batch(addresses, signatures, deadline, true)
+        self.render_batch(addresses, deadline, true)
     }
 
     fn render_batch(
         &mut self,
         addresses: &[u64],
-        signatures: Option<&Database>,
         deadline: Option<Instant>,
         program: bool,
     ) -> Result<Vec<Result<String>>> {
-        self.refresh_project()?;
+        self.refresh_project(deadline)?;
         passed(deadline)?;
         if addresses.is_empty() {
             return Ok(Vec::new());
         }
         if addresses.len() == 1 && !program {
-            return Ok(vec![self.decompile(addresses[0], signatures, deadline)]);
+            return Ok(vec![self.decompile(addresses[0], deadline)]);
         }
-        let identified: FxHashMap<_, _> = match signatures {
-            Some(database) => self
-                .identify(database, deadline)?
-                .matches
-                .into_iter()
-                .map(|matched| (matched.addr, matched.matched))
-                .collect(),
-            None => FxHashMap::default(),
-        };
-        let overrides = self.project_signatures(deadline)?;
+        let overrides = self.declared_signatures(deadline)?;
         self.prepare_summaries(deadline)?;
         let spill = Spill::new()?;
         let kept = addresses.len() <= KEPT_ANALYSES;
@@ -761,8 +285,7 @@ impl Binary {
             Some(sharing) => sharing,
             None => {
                 let sharing = Arc::new(made_sharing.expect("the structures were shared"));
-                self.keep_sharing(&sharing);
-                self.sharing = Some((Arc::clone(&sharing), true));
+                self.derived.sharing = Some((Arc::clone(&sharing), true));
                 sharing
             }
         };
@@ -783,7 +306,6 @@ impl Binary {
                 spill: &spill,
                 sharing: &sharing,
                 overrides: &overrides,
-                identified: &identified,
                 deadline,
             };
             if program {
@@ -805,7 +327,7 @@ impl Binary {
         // The analyses as made, before the request shared its structures, serve
         // later requests; what the request shared is its own.
         for (addr, analysis) in made {
-            self.analyses.entry(addr).or_insert(analysis);
+            self.derived.analyses.entry(addr).or_insert(analysis);
         }
         Ok(results)
     }
@@ -823,57 +345,20 @@ impl Binary {
         Ok(())
     }
 
-    /// The structures every function of the binary shares, if this process or
-    /// the analysis cache holds them.
+    /// The structures every function of the binary shares, if an earlier request made them
+    /// or the analysis cache holds them.
     fn held_sharing(&mut self) -> Option<Arc<Sharing>> {
-        if self.sharing.is_none()
-            && let Some(key) = &self.analysis_key
-        {
-            let kept = SHARINGS
-                .lock()
-                .expect("sharings lock")
-                .iter()
-                .find(|(known, _, _)| known == key)
-                .map(|(_, sharing, _)| Arc::clone(sharing));
-            self.sharing = match kept {
-                Some(sharing) => {
-                    let unsaved = self
-                        .cache
-                        .as_ref()
-                        .is_some_and(|cache| !cache.holds_structures());
-                    Some((sharing, unsaved))
-                }
-                None => {
-                    let read = self
-                        .cache
-                        .as_mut()
-                        .and_then(super::cache::Cache::read_structures)
-                        .map(Arc::new);
-                    if let Some(sharing) = &read {
-                        self.keep_sharing(sharing);
-                    }
-                    read.map(|sharing| (sharing, false))
-                }
-            };
+        if self.derived.sharing.is_none() {
+            self.derived.sharing = self
+                .cache
+                .as_mut()
+                .and_then(super::cache::Cache::read_structures)
+                .map(|sharing| (Arc::new(sharing), false));
         }
-        self.sharing
+        self.derived
+            .sharing
             .as_ref()
             .map(|(sharing, _)| Arc::clone(sharing))
-    }
-
-    fn keep_sharing(&self, sharing: &Arc<Sharing>) {
-        let Some(key) = &self.analysis_key else {
-            return;
-        };
-        let Ok(bytes) = postcard::to_stdvec(sharing.as_ref()).map(|encoded| encoded.len()) else {
-            return;
-        };
-        keep_within(
-            &mut SHARINGS.lock().expect("sharings lock"),
-            (key.clone(), Arc::clone(sharing), bytes),
-            SHARINGS_KEPT,
-            SHARINGS_BYTES,
-        );
     }
 
     /// The structures every function of the binary shares, unified once along
@@ -886,8 +371,7 @@ impl Binary {
         self.prepare_summaries(deadline)?;
         let (sharing, _) = self.share_program(&[], None, true, deadline)?;
         let sharing = Arc::new(sharing.expect("the structures were shared"));
-        self.keep_sharing(&sharing);
-        self.sharing = Some((Arc::clone(&sharing), true));
+        self.derived.sharing = Some((Arc::clone(&sharing), true));
         Ok(sharing)
     }
 
@@ -912,12 +396,16 @@ impl Binary {
             |addr: u64, around: bool, kept_here: bool| -> Result<(Option<Summary>, Vec<u64>)> {
                 passed(deadline)?;
                 if resumed
-                    && let Some(summary) =
-                        self.summaries.lock().expect("summaries lock").remove(&addr)
+                    && let Some(summary) = self
+                        .derived
+                        .summaries
+                        .lock()
+                        .expect("summaries lock")
+                        .remove(&addr)
                 {
                     return Ok((summary, Vec::new()));
                 }
-                let analyzed = match self.analyses.get(&addr) {
+                let analyzed = match self.derived.analyses.get(&addr) {
                     Some(analysis) => std::borrow::Cow::Borrowed(analysis),
                     None => {
                         let Some(function) = image.functions.get(&addr) else {
@@ -976,7 +464,8 @@ impl Binary {
         }
         let keep = |summaries: Vec<(u64, Option<Summary>)>| {
             if resumed {
-                self.summaries
+                self.derived
+                    .summaries
                     .lock()
                     .expect("summaries lock")
                     .extend(summaries);
@@ -1164,7 +653,7 @@ impl Binary {
         request: &Request<'_>,
     ) -> Rendered {
         let decoded_strings = if self.string_decoding {
-            match self.decoded_strings.get(&addr) {
+            match self.derived.decoded_strings.get(&addr) {
                 Some(strings) => strings.clone(),
                 None => crate::string_decoding::recover(&self.program, addr, request.deadline)?,
             }
@@ -1173,14 +662,13 @@ impl Binary {
         };
         let typed = parameters.map(|parameters| {
             let mut typed = analysis.clone();
-            apply_parameters(&mut typed, parameters);
+            crate::analysis::sharing::apply(&mut typed, parameters);
             typed
         });
         Ok(self
             .render_analysis(
                 typed.as_ref().unwrap_or(analysis),
                 request.overrides,
-                request.identified.get(&addr).map(String::as_str),
                 &decoded_strings,
                 request.deadline,
             )?
@@ -1213,29 +701,6 @@ mod tests {
         let mut left: Vec<u64> = held.analyses.keys().copied().collect();
         left.sort_unstable();
         left
-    }
-
-    #[test]
-    fn kept_structures_stay_within_their_count_and_bytes() {
-        let entry = |key: &str, bytes| (key.to_owned(), (), bytes);
-        let keys = |kept: &Vec<(String, (), usize)>| {
-            kept.iter()
-                .map(|(key, _, _)| key.clone())
-                .collect::<Vec<_>>()
-        };
-        let mut kept = Vec::new();
-        for key in ["a", "b", "c"] {
-            keep_within(&mut kept, entry(key, 10), 2, 100);
-        }
-        assert_eq!(keys(&kept), ["b", "c"]);
-        keep_within(&mut kept, entry("d", 85), 2, 100);
-        assert_eq!(keys(&kept), ["c", "d"]);
-        keep_within(&mut kept, entry("e", 95), 3, 100);
-        assert_eq!(keys(&kept), ["e"]);
-        keep_within(&mut kept, entry("e", 20), 3, 100);
-        keep_within(&mut kept, entry("f", 101), 3, 100);
-        assert_eq!(keys(&kept), ["e"]);
-        assert_eq!(kept[0].2, 20);
     }
 
     #[test]

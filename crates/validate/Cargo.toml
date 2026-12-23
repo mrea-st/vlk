@@ -1,0 +1,28 @@
+[package]
+name = "vlk-validate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Checks of the rewrites the vlk decompiler applies"
+
+[features]
+# The passes report what they rewrite only with it.
+validate = ["vlk-analysis/validate"]
+
+[build-dependencies]
+sha2.workspace = true
+
+[dependencies]
+rustc-hash.workspace = true
+sha2.workspace = true
+vlk-analysis.workspace = true
+vlk-arch.workspace = true
+vlk-base.workspace = true
+vlk-ir.workspace = true
+vlk-loader.workspace = true
+vlk-smt.workspace = true
+vlk-types.workspace = true
+
+[lints]
+workspace = true

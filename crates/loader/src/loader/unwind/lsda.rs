@@ -23,19 +23,13 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn new(image: &'a Image, at: u64) -> Option<Self> {
-        let Some(section) = image.section_at(at) else {
-            return None;
-        };
-        let Some(end) = section.vaddr.checked_add(section.size) else {
-            return None;
-        };
+        let section = image.section_at(at)?;
+        let end = section.vaddr.checked_add(section.size)?;
         Some(Self { image, at, end })
     }
 
     fn take(&mut self, size: u64) -> Option<u64> {
-        let Some(end) = self.at.checked_add(size) else {
-            return None;
-        };
+        let end = self.at.checked_add(size)?;
         if end > self.end {
             return None;
         }
@@ -62,7 +56,14 @@ impl<'a> Reader<'a> {
     }
 }
 
-pub fn read(image: &Image, lsda: u64, function: u64) -> Vec<Region> {
+/// How many call sites and actions the exception tables of the image may give
+/// together. Each takes bytes of its own unless functions or call sites share
+/// tables, which a file can do so often that the regions fill the memory.
+pub(crate) fn most_rows(image: &Image) -> usize {
+    image.bytes.len().max(1 << 16)
+}
+
+pub fn read(image: &Image, lsda: u64, function: u64, left: &mut usize) -> Vec<Region> {
     let mut regions = Vec::new();
     let Some(mut reader) = Reader::new(image, lsda) else {
         return regions;
@@ -126,6 +127,10 @@ pub fn read(image: &Image, lsda: u64, function: u64) -> Vec<Region> {
         ) else {
             break;
         };
+        let Some(rest) = left.checked_sub(1) else {
+            break;
+        };
+        *left = rest;
         if pad == 0 || size == 0 {
             continue;
         }
@@ -164,6 +169,7 @@ pub fn read(image: &Image, lsda: u64, function: u64) -> Vec<Region> {
                 type_table,
                 type_encoding as u8,
                 &mut region,
+                left,
             );
         }
         regions.push(region);
@@ -178,9 +184,11 @@ fn decode_actions(
     types: Option<u64>,
     encoding: u8,
     region: &mut Region,
+    left: &mut usize,
 ) {
     let mut visited = BTreeSet::new();
-    for _ in 0..4096 {
+    while let Some(rest) = left.checked_sub(1) {
+        *left = rest;
         if at < actions || types.is_some_and(|end| at >= end) || !visited.insert(at) {
             break;
         }
@@ -225,18 +233,11 @@ fn catch_type(image: &Image, table: Option<u64>, encoding: u8, filter: u64) -> O
         4 | 12 => 8,
         _ => return None,
     };
-    let Some(at) = filter
+    let at = filter
         .checked_mul(size)
-        .and_then(|offset| table.and_then(|table| table.checked_sub(offset)))
-    else {
-        return None;
-    };
-    let Some(mut reader) = Reader::new(image, at) else {
-        return None;
-    };
-    let Some(mut type_info_address) = reader.encoded(encoding) else {
-        return None;
-    };
+        .and_then(|offset| table.and_then(|table| table.checked_sub(offset)))?;
+    let mut reader = Reader::new(image, at)?;
+    let mut type_info_address = reader.encoded(encoding)?;
     if type_info_address == 0 {
         return Some("...".to_owned());
     }
@@ -248,13 +249,11 @@ fn catch_type(image: &Image, table: Option<u64>, encoding: u8, filter: u64) -> O
                 .strip_prefix("typeinfo for ")
                 .map(str::to_owned);
         }
-        let Some(pointer) = classes::word(
+        let pointer = classes::word(
             image,
             type_info_address,
             u64::from(vlk_arch::arch::pointer_bytes(image.isa)),
-        ) else {
-            return None;
-        };
+        )?;
         type_info_address = pointer;
     }
     classes::itanium_type_name(image, type_info_address)
@@ -296,15 +295,32 @@ mod malformed {
             vec![0xff, 0xff, 1, 0xff],
             vec![0xff, 0xff, 1, 4, 0xff, 0xff, 0xff, 0xff],
         ] {
-            assert!(read(&image(bytes), 0x1000, 0x1000).is_empty());
+            assert!(read(&image(bytes), 0x1000, 0x1000, &mut 64).is_empty());
         }
         let mut bytes = vec![0xff, 0xff, 1, 4, 0, 1, 1, 1, 0, 0x7f];
         bytes.resize(32, 0);
         let image = image(bytes);
-        let regions = read(&image, 0x1000, 0x1000);
+        let regions = read(&image, 0x1000, 0x1000, &mut 64);
         assert_eq!(regions.len(), 1);
         assert!(regions[0].cleanup);
         assert!(regions[0].catches.is_empty());
+    }
+
+    #[test]
+    fn call_sites_that_share_their_actions_give_a_limited_number_of_catches() {
+        // 4096 call sites, each naming the first of 4096 actions.
+        let mut bytes = vec![0xff, 0xff, 1, 0x80, 0x80, 1];
+        bytes.extend([0, 1, 1, 1].repeat(4096));
+        bytes.extend([1, 1].repeat(4096));
+        bytes.extend([0, 0]);
+        let image = image(bytes);
+        let mut left = most_rows(&image);
+        let rows = left;
+        let regions = read(&image, 0x1000, 0x1000, &mut left);
+        assert_eq!(regions[0].catches.len(), 4096);
+        let catches: usize = regions.iter().map(|region| region.catches.len()).sum();
+        assert!(catches <= rows);
+        assert_eq!(left, 0);
     }
 
     #[test]

@@ -1,5 +1,3 @@
-use std::collections::BTreeSet;
-
 use vlk_ir::ir::FunctionIr;
 
 /// The variable that holds an object's address, with its name and the
@@ -20,27 +18,21 @@ pub(super) fn bindings(
     objects: &[String],
     symbols: &super::Symbols,
 ) -> Vec<Binding> {
-    let mut names: BTreeSet<String> = ir.params.iter().map(|param| param.name.clone()).collect();
-    names.extend(ir.stack_params.iter().map(|param| param.name.clone()));
-    names.extend(objects.iter().cloned());
-    let symbol = |name: &String| {
-        symbols.reserved_names.contains(name)
-            || symbols
-                .functions
-                .values()
-                .chain(symbols.data.values())
-                .any(|symbol| vlk_types::types::sanitize(symbol) == *name)
-    };
+    let mut names = super::names::Names::over(
+        [
+            &symbols.reserved_names,
+            &symbols.shared().functions,
+            &symbols.shared().data,
+        ],
+        ir.params
+            .iter()
+            .map(|param| param.name.clone())
+            .chain(ir.stack_params.iter().map(|param| param.name.clone()))
+            .chain(objects.iter().cloned()),
+    );
     let mut bindings = Vec::new();
     for (pointer, object) in pointers.iter().zip(objects) {
-        let base = format!("{object}_address");
-        let mut name = base.clone();
-        let mut suffix = 1;
-        while names.contains(&name) || symbol(&name) {
-            name = format!("{base}_{suffix}");
-            suffix += 1;
-        }
-        names.insert(name.clone());
+        let name = super::vacant_name(&format!("{object}_address"), &mut names);
         bindings.push(Binding {
             register: pointer.register,
             name,

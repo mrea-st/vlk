@@ -1,4 +1,3 @@
-use gimli::{Dwarf, EndianSlice, RunTimeEndian};
 use object::{Object, ObjectSymbol};
 use rustc_hash::FxHashMap;
 
@@ -184,14 +183,7 @@ impl Image {
 }
 
 fn unit_languages(image: &Image) -> Vec<(u64, u64, Language)> {
-    let Ok(dwarf) = Dwarf::load(|id| -> Result<EndianSlice<'_, RunTimeEndian>, ()> {
-        Ok(EndianSlice::new(
-            dwarf::section(image, id),
-            dwarf::order(image),
-        ))
-    }) else {
-        return Vec::new();
-    };
+    let dwarf = dwarf::load(image);
     let mut found = Vec::new();
     let mut headers = dwarf.units();
     while let Ok(Some(header)) = headers.next() {
@@ -212,7 +204,7 @@ fn unit_languages(image: &Image) -> Vec<(u64, u64, Language)> {
         let Some(language) = language else {
             continue;
         };
-        let Ok(mut ranges) = dwarf.unit_ranges(&unit) else {
+        let Some(mut ranges) = super::dwarf::unit_ranges(&dwarf, &unit) else {
             continue;
         };
         while let Ok(Some(range)) = ranges.next() {

@@ -5,6 +5,7 @@ mod transfer;
 pub use transfer::{Item as AnnotationTransfer, Report as TransferReport};
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 use std::time::Instant;
 
 use serde::Serialize;
@@ -17,7 +18,7 @@ use crate::project::Target;
 use crate::service::Binary;
 use crate::target::Isa;
 use crate::types::{CType, Convention};
-use crate::xrefs::{Kind, Xref};
+use crate::xrefs::Xref;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -70,7 +71,10 @@ struct StorageLayout {
     variadic: bool,
 }
 
-struct Snapshot {
+/// What a comparison reads of one binary.
+pub(crate) struct Snapshot {
+    path: PathBuf,
+    project_path: PathBuf,
     entries: Vec<Entry>,
     references: Vec<Xref>,
     failures: Vec<String>,
@@ -121,9 +125,13 @@ impl Entry {
 }
 
 impl Snapshot {
-    fn read(binary: &mut Binary, deadline: Option<Instant>) -> Result<Self> {
-        binary.refresh_project()?;
+    pub(crate) fn read(binary: &mut Binary, deadline: Option<Instant>) -> Result<Self> {
+        binary.refresh_project(deadline)?;
+        binary.set_string_decoding(true);
+        binary.set_instruction_addresses(false);
         let mut snapshot = Self {
+            path: binary.path().to_owned(),
+            project_path: binary.project_path().to_owned(),
             entries: Vec::new(),
             references: Vec::new(),
             failures: Vec::new(),
@@ -137,8 +145,23 @@ impl Snapshot {
                 .failures
                 .push(format!("0x{:x}: {}", failure.function, failure.error));
         }
-        let strings = index.strings().to_vec();
+        let mut strings = BTreeMap::<u64, BTreeSet<String>>::new();
+        for literal in index.strings() {
+            for reference in index.references(literal) {
+                strings
+                    .entry(reference.function)
+                    .or_default()
+                    .insert(literal.text.clone());
+            }
+        }
+        let mut calls = BTreeMap::<u64, BTreeSet<u64>>::new();
         for reference in &snapshot.references {
+            if reference.kind.call() {
+                calls
+                    .entry(reference.function)
+                    .or_default()
+                    .insert(reference.target);
+            }
             if binary
                 .image()
                 .section_at(reference.target)
@@ -148,15 +171,12 @@ impl Snapshot {
             }
         }
         // Use binary names, not names supplied by the annotations being transferred.
-        let functions: Vec<_> = binary
-            .image()
-            .functions
-            .values()
-            .filter(|function| binary.image().has_code(function.addr))
-            .cloned()
+        let addresses = binary.code_functions();
+        let functions: Vec<_> = addresses
+            .iter()
+            .map(|addr| binary.image().functions[addr].clone())
             .collect();
-        let addresses: Vec<_> = functions.iter().map(|function| function.addr).collect();
-        let rendered = binary.decompile_many(&addresses, None, deadline)?;
+        let rendered = binary.decompile_many(&addresses, deadline)?;
         for (function, code) in std::iter::zip(functions, rendered) {
             passed(deadline)?;
             let bytes = function.size.and_then(|size| {
@@ -166,11 +186,11 @@ impl Snapshot {
                     .map(<[u8]>::to_vec)
             });
             let mut entry = Entry {
-                function,
                 hash: None,
                 constants: BTreeSet::new(),
-                strings: BTreeSet::new(),
-                calls: BTreeSet::new(),
+                strings: strings.remove(&function.addr).unwrap_or_default(),
+                calls: calls.remove(&function.addr).unwrap_or_default(),
+                function,
                 code: None,
                 blocks: String::new(),
                 block_starts: Vec::new(),
@@ -178,20 +198,6 @@ impl Snapshot {
                 layout: None,
                 origins: Vec::new(),
             };
-            for literal in &strings {
-                if literal
-                    .xrefs
-                    .iter()
-                    .any(|reference| reference.function == entry.function.addr)
-                {
-                    entry.strings.insert(literal.text.clone());
-                }
-            }
-            for reference in &snapshot.references {
-                if reference.function == entry.function.addr && is_call(reference.kind) {
-                    entry.calls.insert(reference.target);
-                }
-            }
             match binary.analysis(entry.function.addr, deadline) {
                 Ok(analysis) => entry.record_analysis(&analysis.ir),
                 Err(error) => snapshot
@@ -221,10 +227,6 @@ fn constants(expression: &Expr, values: &mut BTreeSet<u64>) {
     for child in crate::ir::visit::children(expression) {
         constants(child, values);
     }
-}
-
-fn is_call(kind: Kind) -> bool {
-    matches!(kind, Kind::Call | Kind::TailCall | Kind::ResolvedCall)
 }
 
 fn names(function: &Function) -> BTreeSet<String> {
@@ -399,11 +401,7 @@ pub fn compare(
 ) -> Result<Report> {
     let left = Snapshot::read(first, deadline)?;
     let right = Snapshot::read(second, deadline)?;
-    let report = finish(first, second, left, right, carry, deadline)?;
-    if carry {
-        second.refresh_project()?;
-    }
-    Ok(report)
+    finish(&left, &right, second, carry, deadline)
 }
 
 /// Pairs the functions of two snapshots: by name, then, where both are of
@@ -445,15 +443,15 @@ fn pair_functions(
     Ok(pairs)
 }
 
-fn finish(
-    first: &Binary,
-    second: &Binary,
-    left: Snapshot,
-    right: Snapshot,
+/// Compares what was read of two binaries, `right` of `second`.
+pub(crate) fn finish(
+    left: &Snapshot,
+    right: &Snapshot,
+    second: &mut Binary,
     carry: bool,
     deadline: Option<Instant>,
 ) -> Result<Report> {
-    let pairs = pair_functions(&left, &right, deadline)?;
+    let pairs = pair_functions(left, right, deadline)?;
     let mut report = Report {
         changed: Vec::new(),
         identical: Vec::new(),
@@ -510,9 +508,8 @@ fn finish(
     }
     passed(deadline)?;
     if carry {
-        report.transfer = Some(transfer::carry(
-            first, second, &left, &right, &pairs, deadline,
-        )?);
+        report.transfer = Some(transfer::carry(second, left, right, &pairs, deadline)?);
+        second.refresh_project(deadline)?;
     }
     Ok(report)
 }

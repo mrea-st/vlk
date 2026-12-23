@@ -1,6 +1,26 @@
 use object::read::{File as ObjFile, Object, ObjectSection};
 use vlk_base::target::FloatAbi;
 
+/// The float ABI field of the MIPS ABI flags.
+fn mips_recorded(file: &ObjFile<'_>) -> Option<u8> {
+    file.section_by_name(".MIPS.abiflags")
+        .and_then(|section| section.data().ok())
+        .and_then(|data| data.get(7).copied())
+}
+
+/// Whether a MIPS32 file's float registers hold 64 bits each: release 6
+/// code, and what its header or its ABI flags say is for such registers.
+/// Code for either kind keeps to what holds for registers in pairs.
+pub(super) fn mips_wide_registers(file: &ObjFile<'_>) -> bool {
+    const FP_64: u8 = 6;
+    const FP_64A: u8 = 7;
+    file.architecture() == object::Architecture::Mips
+        && matches!(file.flags(), object::FileFlags::Elf { e_flags, .. }
+            if e_flags.contains(object::elf::EF_MIPS_FP64)
+                || matches!(e_flags.0 & 0xf000_0000, 0x9000_0000 | 0xa000_0000)
+                || matches!(mips_recorded(file), Some(FP_64 | FP_64A)))
+}
+
 /// The float ABI an ELF file records: RISC-V in its header flags, ARM in
 /// its header flags or build attributes, MIPS in its ABI flags or GNU
 /// attributes, PowerPC in its GNU attributes. Where MIPS or PowerPC
@@ -42,8 +62,8 @@ pub(super) fn of(file: &ObjFile<'_>) -> FloatAbi {
             }
         }
         object::Architecture::Mips | object::Architecture::Mips64 => {
-            let recorded = section(".MIPS.abiflags")
-                .and_then(|data| data.get(7).map(|abi| u64::from(*abi)))
+            let recorded = mips_recorded(file)
+                .map(u64::from)
                 .filter(|abi| *abi != 0)
                 .or_else(|| attribute("gnu", TAG_GNU_ABI_FP));
             match recorded {

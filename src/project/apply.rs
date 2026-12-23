@@ -1,15 +1,17 @@
 mod signatures;
 
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+
 use rustc_hash::FxHashSet;
 
 use crate::error::Result;
 use crate::ir::FunctionIr;
 use crate::loader::{Function, Image};
 use crate::render::Symbols;
-use crate::types::CType;
-use crate::types::DebugLocal;
+use crate::types::{CType, Convention, DebugLocal};
 
-use super::types::Types;
+use super::types::{Layout, Types};
 use super::{Annotation, Project, Storage, Target, error};
 
 impl Project {
@@ -40,23 +42,39 @@ impl Project {
         Ok(())
     }
 
-    pub(crate) fn apply(&self, ir: &mut FunctionIr, symbols: &mut Symbols) -> Result<()> {
-        if ir.isa == crate::target::Isa::Arm32
-            && self.annotations.iter().any(|entry| {
-                entry.c_type.is_some()
-                    || matches!(
-                        entry.target,
-                        Target::Declaration { .. } | Target::Signature { .. }
-                    )
+    /// The annotations that decide what is a function and what is data, by address.
+    pub(crate) fn classifications(&self) -> Vec<&Annotation> {
+        let mut found: Vec<_> = self
+            .annotations
+            .iter()
+            .filter_map(|entry| match entry.target {
+                Target::Classification { address } => Some((address, entry)),
+                _ => None,
             })
-        {
-            return Err(error(
-                "unsupported_type",
-                "type annotations require a 64-bit target layout",
-            ));
-        }
+            .collect();
+        found.sort_by_key(|(address, _)| *address);
+        found.into_iter().map(|(_, entry)| entry).collect()
+    }
 
-        let types = Types::new(self)?;
+    /// The names the annotations give functions and data, by address.
+    pub(crate) fn names(&self) -> BTreeMap<u64, &str> {
+        self.annotations
+            .iter()
+            .filter_map(|entry| match entry.target {
+                Target::Function { address } | Target::Global { address } => {
+                    Some((address, entry.name.as_deref()?))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Reads the declarations for a target of `layout` and names the functions and
+    /// data of `symbols`: what the annotations change for every function alike.
+    pub(crate) fn prepare(&self, layout: Layout, symbols: &Symbols) -> Result<Prepared> {
+        let types = Types::new(self, layout)?;
+        let mut symbols = symbols.clone();
+        let mut globals = Vec::new();
         for name in &types.ordinary_names {
             if symbols
                 .functions
@@ -72,6 +90,45 @@ impl Project {
             }
         }
         for definition in &types.definitions {
+            symbols.user_definitions.insert(definition.name.clone());
+        }
+        for entry in &self.annotations {
+            match entry.target {
+                Target::Function { address } => {
+                    if let Some(name) = &entry.name {
+                        rename_function(name, address, &types, &mut symbols)?;
+                    }
+                }
+                Target::Global { address } => {
+                    if let Some(name) = &entry.name {
+                        name_global(name, address, &types, &mut symbols)?;
+                    }
+                    if let Some(ty) = &entry.c_type {
+                        let ty = types.parse(ty)?;
+                        let (size, _) = types.layout(&ty)?;
+                        globals.push((address, ty, size));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(Prepared {
+            types,
+            symbols,
+            globals,
+        })
+    }
+
+    /// Applies the annotations to `ir`. `symbols` start as those of `prepared` and
+    /// take the names of the function's own parameters and locals.
+    pub(crate) fn apply(
+        &self,
+        prepared: &Prepared,
+        ir: &mut FunctionIr,
+        symbols: &mut Cow<'_, Symbols>,
+    ) -> Result<()> {
+        let types = &prepared.types;
+        for definition in &types.definitions {
             if let Some(tag) = definition.name.strip_prefix("struct ")
                 && ir.structures.iter().any(|structure| structure.name == tag)
             {
@@ -83,7 +140,6 @@ impl Project {
                     ),
                 ));
             }
-            symbols.user_definitions.insert(definition.name.clone());
             ir.definitions.retain(|old| old.name != definition.name);
             ir.members.retain(|old| {
                 Some(old.structure.as_str()) != definition.name.strip_prefix("struct ")
@@ -91,6 +147,16 @@ impl Project {
             ir.definitions.push(definition.clone());
         }
         ir.members.extend(types.members.clone());
+        for (address, ty, size) in &prepared.globals {
+            ir.debug_globals.retain(|(old, _, _)| old != address);
+            ir.debug_globals.push((*address, ty.clone(), *size));
+        }
+        if let Some(name) = self
+            .get(&Target::Function { address: ir.addr })
+            .and_then(|entry| entry.name.clone())
+        {
+            ir.name = Some(name);
+        }
         let signatures = self
             .annotations
             .iter()
@@ -99,36 +165,27 @@ impl Project {
             .annotations
             .iter()
             .filter(|entry| !matches!(entry.target, Target::Signature { .. }));
-        for entry in signatures.chain(others) {
-            let ty = entry
+        let ty = |entry: &Annotation| -> Result<Option<CType>> {
+            entry
                 .c_type
                 .as_deref()
                 .map(|ty| types.parse(ty))
-                .transpose()?;
+                .transpose()
+        };
+        for entry in signatures.chain(others) {
             match &entry.target {
-                Target::Function { address } => {
-                    if let Some(name) = &entry.name {
-                        rename_function(name, *address, &types, ir, symbols)?;
-                    }
-                }
-                Target::Global { address } => {
-                    annotate_global(entry, ty, *address, &types, ir, symbols)?;
-                }
                 Target::Parameter { function, storage } if *function == ir.addr => {
-                    annotate_parameter(entry, ty, storage, ir, symbols)?;
+                    annotate_parameter(entry, ty(entry)?, storage, ir, symbols)?;
                 }
-                Target::Local { function, storage } if *function == ir.addr => {
-                    let annotated = match storage {
-                        Storage::Stack { offset } => {
-                            annotate_stack_local(entry, ty, *offset, &types, ir, symbols)
-                        }
-                        _ => annotate_register_local(entry, ty, storage, ir, symbols),
-                    };
-                    annotated?;
-                }
+                Target::Local { function, storage } if *function == ir.addr => match storage {
+                    Storage::Stack { offset } => {
+                        annotate_stack_local(entry, ty(entry)?, *offset, types, ir, symbols)?;
+                    }
+                    _ => annotate_register_local(entry, ty(entry)?, storage, ir, symbols)?,
+                },
                 Target::Signature { function } => {
                     signatures::apply(
-                        &types,
+                        types,
                         entry.text.as_deref().unwrap_or_default(),
                         function,
                         ir,
@@ -198,16 +255,37 @@ impl Project {
         }
         text
     }
+}
 
-    pub(crate) fn declarations(&self) -> Result<String> {
-        let types = Types::new(self)?;
-        if types.declarations.is_empty() {
-            return Ok(String::new());
+/// A project read for one binary.
+pub(crate) struct Prepared {
+    types: Types,
+    /// The symbols of the binary with the names the project gives them.
+    pub(crate) symbols: Symbols,
+    /// The type and the size of the data the project types, by address.
+    globals: Vec<(u64, CType, u64)>,
+}
+
+impl Prepared {
+    pub(crate) fn declarations(&self) -> String {
+        if self.types.declarations.is_empty() {
+            return String::new();
         }
-        Ok(crate::render::project_section(
-            &types.declarations.join("\n"),
-        ))
+        crate::render::project_section(&self.types.declarations.join("\n"))
     }
+}
+
+/// Whether each integer or pointer argument of the convention is one place.
+fn scalar_convention(convention: Convention) -> bool {
+    matches!(
+        convention,
+        Convention::SysV
+            | Convention::Win64
+            | Convention::Aapcs64
+            | Convention::AppleArm64
+            | Convention::Lp64
+            | Convention::N64
+    )
 }
 
 fn resolve_local_storage(ir: &FunctionIr, storage: &Storage) -> Result<u16> {
@@ -292,17 +370,7 @@ pub fn origins(ir: &FunctionIr) -> Vec<serde_json::Value> {
 }
 
 pub(crate) fn scalar_parameters(ir: &FunctionIr) -> Result<Vec<(String, CType)>> {
-    if ir.variadic
-        || !matches!(
-            ir.convention,
-            crate::types::Convention::SysV
-                | crate::types::Convention::Win64
-                | crate::types::Convention::Aapcs64
-                | crate::types::Convention::AppleArm64
-                | crate::types::Convention::Lp64
-                | crate::types::Convention::N64
-        )
-    {
+    if ir.variadic || !scalar_convention(ir.convention) {
         return Err(error(
             "unsupported_signature",
             "override requires a nonvariadic scalar ABI",
@@ -353,13 +421,7 @@ pub(crate) fn scalar_parameters(ir: &FunctionIr) -> Result<Vec<(String, CType)>>
 
 /// Names the function at `address`. A name of a known library function, of
 /// a declaration or of another symbol is refused.
-fn rename_function(
-    name: &str,
-    address: u64,
-    types: &Types,
-    ir: &mut FunctionIr,
-    symbols: &mut Symbols,
-) -> Result<()> {
+fn rename_function(name: &str, address: u64, types: &Types, symbols: &mut Symbols) -> Result<()> {
     let existing = symbols.functions.get(&address).map(String::as_str);
     if (crate::prototypes::of(name, false).is_some() || crate::prototypes::runtime(name).is_some())
         && existing != Some(name)
@@ -400,50 +462,34 @@ fn rename_function(
     symbols.original_functions.insert(address, original);
     symbols.functions.insert(address, name.to_owned());
     symbols.renamed();
-    if address == ir.addr {
-        ir.name = Some(name.to_owned());
-    }
     Ok(())
 }
 
-/// Gives the data at `address` the name and the type of the annotation. A
-/// name of a declaration or of another symbol is refused.
-fn annotate_global(
-    entry: &Annotation,
-    ty: Option<CType>,
-    address: u64,
-    types: &Types,
-    ir: &mut FunctionIr,
-    symbols: &mut Symbols,
-) -> Result<()> {
-    if let Some(name) = &entry.name {
-        if types.ordinary_names.contains(name)
-            || symbols
-                .import_slots
-                .values()
-                .any(|symbol| crate::types::sanitize(symbol) == *name)
-            || symbols.data.iter().any(|(other, existing)| {
-                *other != address && crate::types::sanitize(existing) == *name
-            })
-            || symbols
-                .functions
-                .values()
-                .any(|existing| crate::types::sanitize(existing) == *name)
-        {
-            return Err(error(
-                "name_collision",
-                format!("symbol name is already used: {name}"),
-            ));
-        }
-        symbols.constant_names.remove(&address);
-        symbols.data.insert(address, name.clone());
-        symbols.renamed();
+/// Names the data at `address`. A name of a declaration or of another symbol is
+/// refused.
+fn name_global(name: &str, address: u64, types: &Types, symbols: &mut Symbols) -> Result<()> {
+    if types.ordinary_names.contains(name)
+        || symbols
+            .import_slots
+            .values()
+            .any(|symbol| crate::types::sanitize(symbol) == *name)
+        || symbols
+            .data
+            .iter()
+            .any(|(other, existing)| *other != address && crate::types::sanitize(existing) == *name)
+        || symbols
+            .functions
+            .values()
+            .any(|existing| crate::types::sanitize(existing) == *name)
+    {
+        return Err(error(
+            "name_collision",
+            format!("symbol name is already used: {name}"),
+        ));
     }
-    if let Some(ty) = ty {
-        let (size, _) = types.layout(&ty)?;
-        ir.debug_globals.retain(|(old, _, _)| *old != address);
-        ir.debug_globals.push((address, ty, size));
-    }
+    symbols.constant_names.remove(&address);
+    symbols.data.insert(address, name.to_owned());
+    symbols.renamed();
     Ok(())
 }
 
@@ -455,7 +501,7 @@ fn annotate_parameter(
     ty: Option<CType>,
     storage: &Storage,
     ir: &mut FunctionIr,
-    symbols: &mut Symbols,
+    symbols: &mut Cow<'_, Symbols>,
 ) -> Result<()> {
     if ir
         .declared_signature
@@ -498,6 +544,7 @@ fn annotate_parameter(
         *name = given.clone();
         if let Storage::Register { register } = storage {
             symbols
+                .to_mut()
                 .variable_names
                 .insert((function, *register), given.clone());
         }
@@ -522,7 +569,7 @@ fn annotate_stack_local(
     offset: i64,
     types: &Types,
     ir: &mut FunctionIr,
-    symbols: &mut Symbols,
+    symbols: &mut Cow<'_, Symbols>,
 ) -> Result<()> {
     let function = ir.addr;
     let locals = crate::render::project_locals(ir);
@@ -533,7 +580,10 @@ fn annotate_stack_local(
         ));
     }
     if let Some(name) = &entry.name {
-        symbols.stack_names.insert((ir.addr, offset), name.clone());
+        symbols
+            .to_mut()
+            .stack_names
+            .insert((ir.addr, offset), name.clone());
     }
     let Some(ty) = ty else {
         return Ok(());
@@ -549,7 +599,10 @@ fn annotate_stack_local(
         ));
     }
     if ty.is_pointer() || ty.integer().is_some() {
-        symbols.stack_types.insert((ir.addr, offset), ty.clone());
+        symbols
+            .to_mut()
+            .stack_types
+            .insert((ir.addr, offset), ty.clone());
     }
     let name = entry
         .name
@@ -578,11 +631,12 @@ fn annotate_register_local(
     ty: Option<CType>,
     storage: &Storage,
     ir: &FunctionIr,
-    symbols: &mut Symbols,
+    symbols: &mut Cow<'_, Symbols>,
 ) -> Result<()> {
     let index = resolve_local_storage(ir, storage)?;
     if let Some(name) = &entry.name {
         symbols
+            .to_mut()
             .variable_names
             .insert((ir.addr, index), name.clone());
     }
@@ -593,7 +647,7 @@ fn annotate_register_local(
                 "register locals require integer or pointer types",
             ));
         }
-        symbols.variable_types.insert((ir.addr, index), ty);
+        symbols.to_mut().variable_types.insert((ir.addr, index), ty);
     }
     Ok(())
 }

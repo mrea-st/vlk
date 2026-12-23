@@ -5,16 +5,18 @@
 use rustc_hash::FxHashMap;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod arguments;
+mod atomics;
 mod code;
 mod cxx;
 mod domain;
 pub mod emulation;
 mod library;
+mod nan;
 mod random;
 mod results;
 mod stdio;
 pub(crate) mod symbolic;
-mod syscalls;
 pub mod trials;
 
 use vlk_ir::ir::semantics::{holds, mask, operand_width, sign_extend};
@@ -380,46 +382,6 @@ fn in_stack(addr: u64, isa: vlk_base::target::Isa) -> bool {
     (top - vlk_arch::arch::STACK_SPAN..top + vlk_arch::arch::STACK_SPAN).contains(&addr)
 }
 
-/// The NaN an x86 SSE operation gives, where the processor running the
-/// tests would give its own: the first NaN operand made quiet, or with none
-/// the negative quiet NaN x86 calls indefinite.
-fn x86_nan(op: vlk_ir::ir::Operation, args: &[u64], result: u64) -> u64 {
-    use vlk_ir::ir::Operation;
-    use vlk_types::types::Precision;
-    let (Operation::FloatAdd(precision)
-    | Operation::FloatSub(precision)
-    | Operation::FloatMul(precision)
-    | Operation::FloatDiv(precision)
-    | Operation::FloatSqrt(precision)
-    | Operation::FloatMulAdd(precision)) = op
-    else {
-        return result;
-    };
-    let (nan, quiet, indefinite) = match precision {
-        Precision::Double => (
-            (|bits: u64| f64::from_bits(bits).is_nan()) as fn(u64) -> bool,
-            1u64 << 51,
-            0xfff8_0000_0000_0000,
-        ),
-        Precision::Single => (
-            (|bits: u64| f32::from_bits(bits as u32).is_nan()) as fn(u64) -> bool,
-            1 << 22,
-            0xffc0_0000,
-        ),
-    };
-    if !nan(result) {
-        return result;
-    }
-    let low = |bits: u64| match precision {
-        Precision::Double => bits,
-        Precision::Single => bits & 0xffff_ffff,
-    };
-    match args.iter().find(|arg| nan(**arg)) {
-        Some(first) => low(*first) | quiet,
-        None => indefinite,
-    }
-}
-
 #[must_use]
 pub fn hash(seed: u64, key: u64) -> u64 {
     let mut value = seed ^ key.wrapping_mul(0x9e37_79b9_7f4a_7c15);
@@ -487,6 +449,13 @@ impl Machine<'_> {
         } else {
             offset
         }
+    }
+
+    /// The bytes that hold `value` in memory.
+    fn bytes_of(&self, value: u64, bytes: u8) -> Vec<u8> {
+        (0..u64::from(bytes))
+            .map(|offset| (value >> (self.place(offset, bytes) * 8)) as u8)
+            .collect()
     }
 
     /// The address of the byte `offset` bytes after `addr`. The address
@@ -589,11 +558,7 @@ impl Machine<'_> {
                     return Err("division by zero");
                 }
                 let result = vlk_ir::ir::semantics::apply(*op, &values);
-                if self.isa == vlk_base::target::Isa::X86_64 {
-                    x86_nan(*op, &values, result)
-                } else {
-                    result
-                }
+                nan::result(self.isa, *op, &values, result)
             }
             Expr::Reg { index, width } => {
                 if self.strict_memory.is_some() && !self.registers.contains_key(index) {

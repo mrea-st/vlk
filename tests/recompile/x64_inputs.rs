@@ -181,7 +181,7 @@ fn printed_inputs_keep_wide_reads_before_narrow_register_reuse() {
     let address = binary.find("input_reuse").unwrap().addr;
     let analysis = binary.analysis(address, None).unwrap();
     assert!(!analysis.ir.params[0].ty.is_32_bit_int());
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     syntax::run_printed(
         &code,
         "",
@@ -197,7 +197,7 @@ fn printed_short_arrays_include_four_byte_initializers() {
         ".text\n.globl short_array\n.type short_array,@function\nshort_array:\npushq %rbp\nmovq %rsp, %rbp\nsubq $32, %rsp\nmovabsq $0x0004000400040004, %rax\nmovq %rax, -16(%rbp)\nmovl $0x00040004, -8(%rbp)\nmovw $4, -4(%rbp)\nmovswl -16(%rbp,%rdi,2), %eax\nleave\nret\n.size short_array, .-short_array\n",
     );
     let address = binary.find("short_array").unwrap().addr;
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     syntax::run_printed(
         &code,
         "",

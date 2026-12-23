@@ -115,9 +115,7 @@ fn check_word_pairs(debug: bool) {
                 "signed_mod64",
             ] {
                 let address = binary.find(function).expect("fixture function exists").addr;
-                let printed = binary
-                    .decompile(address, None, None)
-                    .expect("decompile fixture");
+                let printed = binary.decompile(address, None).expect("decompile fixture");
                 assert!(
                     !printed.contains("unsupported"),
                     "{tag} {function}: {printed}"
@@ -334,7 +332,7 @@ fn arm_carry_flags_and_vfp_stack_saves_match_printed_c() {
         for (name, _) in cases {
             let address = binary.find(name).unwrap().addr;
             let params = binary.analysis(address, None).unwrap().ir.params.clone();
-            let printed = binary.decompile(address, None, None).unwrap();
+            let printed = binary.decompile(address, None).unwrap();
             if name == "load_literal" {
                 assert!(!printed.contains("*(uint64_t *)"), "{printed}");
             }
@@ -424,7 +422,7 @@ fn arm_import_stubs_use_the_declared_argument_count() {
     );
     let mut binary = Binary::open(&image).unwrap();
     let address = binary.find("copy_known").unwrap().addr;
-    let printed = binary.decompile(address, None, None).unwrap();
+    let printed = binary.decompile(address, None).unwrap();
     assert!(printed.contains("memcpy("), "{printed}");
     assert!(!printed.contains("unsupported"), "{printed}");
 
@@ -484,7 +482,7 @@ fn word_runtime_calls_and_indexed_frames_compile_and_run() {
                 "advancing_buffers",
             ] {
                 let address = binary.find(function).unwrap().addr;
-                let printed = binary.decompile(address, None, None).unwrap();
+                let printed = binary.decompile(address, None).unwrap();
                 assert!(!printed.contains("unsupported"), "{tag}: {printed}");
                 assert!(
                     !printed.contains("vlk_entry_stack_pointer"),
@@ -546,7 +544,7 @@ fn aligned_i386_frame_addresses_use_local_storage() {
     let mut printed = String::new();
     for function in ["aligned_frame", "frame_distance"] {
         let address = binary.find(function).unwrap().addr;
-        printed.push_str(&binary.decompile(address, None, None).unwrap());
+        printed.push_str(&binary.decompile(address, None).unwrap());
     }
     assert!(!printed.contains("vlk_entry_stack_pointer"), "{printed}");
     common::compiler::run_c_with(
@@ -586,7 +584,7 @@ fn format_arguments_after_wide_values_take_their_own_places() {
             };
             for (function, expected) in &calls {
                 let address = binary.find(function).unwrap().addr;
-                let printed = binary.decompile(address, None, None).unwrap();
+                let printed = binary.decompile(address, None).unwrap();
                 let arguments =
                     printf_arguments(&printed).unwrap_or_else(|| panic!("{tag}: {printed}"));
                 let parameters = parameter_names(&printed, function)
@@ -683,7 +681,7 @@ fn a_stack_argument_is_declared_after_every_argument_register() {
         let Some(mut binary) = common::compiler::object(
             "stack-argument-declared",
             &["--target=armv7a-linux-gnueabihf", mode, "-O2"],
-            &source_text,
+            source_text,
         ) else {
             continue;
         };
@@ -704,7 +702,7 @@ fn a_stack_argument_is_declared_after_every_argument_register() {
             ),
         ] {
             let address = binary.find(function).unwrap().addr;
-            let printed = binary.decompile(address, None, None).unwrap();
+            let printed = binary.decompile(address, None).unwrap();
             assert!(printed.contains(declared), "{mode}: {printed}");
             assert!(printed.contains(call), "{mode}: {printed}");
             assert!(!printed.contains("a2 = a2"), "{mode}: {printed}");
@@ -742,14 +740,14 @@ fn i386_word_pairs_are_inferred_from_the_code_alone() {
         let Some(mut binary) = common::compiler::object(
             "i386-word-pairs",
             &["--target=i386-linux-gnu", "-fno-pic", level],
-            &source_text,
+            source_text,
         ) else {
             continue;
         };
         let mut printed = String::from("#include <stdint.h>\n#include <stdbool.h>\n");
         for (function, signature) in signatures {
             let address = binary.find(function).unwrap().addr;
-            let function = binary.decompile(address, None, None).unwrap();
+            let function = binary.decompile(address, None).unwrap();
             assert!(function.contains(signature), "{level}: {function}");
             printed.push_str(&function);
         }
@@ -772,17 +770,19 @@ fn i386_word_pairs_are_inferred_from_the_code_alone() {
     }
 }
 
-/// Without debug information or a caller, what the code leaves in the second
-/// result register shows a 64-bit result: the other half of an operation on
-/// both words, or a word nothing but the caller can want.
+/// Without debug information a 64-bit result shows in a second result
+/// register that holds the other half of an operation on both words or the
+/// sign of the first, and in a caller that reads it.
 #[test]
 fn the_second_result_register_shows_a_64_bit_result() {
     let source = "long long bits(long long a, long long b) { return a ^ b; }\n\
          long long flip(long long a) { return ~a; }\n\
          long long scaled(long long a, int b, long long c) { return a * b - c; }\n\
+         long long less(long long a, long long b, long long c) { return a + b - c; }\n\
          long long extend(int a) { return a; }\n\
-         long long up(long long a, int n) { return a << n; }\n\
-         long long choice(int a) { return a ? 5 : -7; }\n\
+         __attribute__((noinline)) long long up(long long a, int n) { return a << n; }\n\
+         __attribute__((noinline)) long long choice(int a) { return a ? 5 : -7; }\n\
+         long long reads(long long a, int n) { return up(a, n) ^ choice(n); }\n\
          __attribute__((noinline)) long long line(long long a, long long b) { return a * b + 3; }\n\
          long long pass(long long a) { return line(a, 5); }\n\
          long long next(long long a) { return line(a, 5) + 1; }\n\
@@ -791,7 +791,8 @@ fn the_second_result_register_shows_a_64_bit_result() {
          int equal(long long a, long long b) { return a == b; }\n\
          int tenth(unsigned a) { return a / 10; }\n";
     let wide = [
-        "line", "bits", "flip", "scaled", "extend", "up", "choice", "pass", "next", "both",
+        "line", "bits", "flip", "scaled", "less", "extend", "up", "choice", "pass", "next", "both",
+        "reads",
     ];
     let narrow = ["fold", "equal", "tenth"];
     for target in [
@@ -815,7 +816,7 @@ fn the_second_result_register_shows_a_64_bit_result() {
             .chain(narrow.iter().map(|name| (name, 1)))
         {
             let address = binary.find(function).unwrap().addr;
-            let code = binary.decompile(address, None, None).unwrap();
+            let code = binary.decompile(address, None).unwrap();
             assert_eq!(
                 code.contains(&format!("int64_t {function}(")),
                 words == 2,
@@ -830,11 +831,36 @@ fn the_second_result_register_shows_a_64_bit_result() {
                 "{printed}\nint main(void) {{\n\
                  uint64_t a = 0x00000001ffffffffull, b = 0x0000000200000003ull;\n\
                  return bits(a, b) != (a ^ b) || flip(a) != ~a\n\
-                 || scaled(a, -3, b) != a * -3 - b || extend(-2) != -2ull\n\
+                 || scaled(a, -3, b) != a * -3 - b || less(a, b, a + 7) != b - 7 || extend(-2) != -2ull\n\
                  || up(a, 4) != a << 4 || up(a, 40) != a << 40\n\
-                 || choice(1) != 5 || choice(0) != -7ull\n\
+                 || reads(a, 4) != ((a << 4) ^ 5) || choice(1) != 5 || choice(0) != -7ull\n\
                  || pass(a) != a * 5 + 3 || next(a) != a * 5 + 4 || both(a) != a * 16 + 6;\n}}\n"
             ),
         );
+    }
+}
+
+/// Where the high word comes first it is in the register of a 32-bit result:
+/// a caller that reads that one, after a call of an unknown function too,
+/// shows no second word.
+#[test]
+fn the_first_result_register_is_no_second_word() {
+    for (target, second) in [("mips-linux-gnu", "$3"), ("powerpc-linux-gnu", "4")] {
+        let Some(mut binary) = common::compiler::object(
+            "first-result-register",
+            &["-target", target, "-fno-pic", "-O2"],
+            &format!(
+                "__attribute__((noinline)) int narrow(int a) {{\n\
+                 register int left __asm__(\"{second}\") = a ^ 5;\n\
+                 __asm__ volatile(\"\" : : \"r\"(left));\n\
+                 return a * 3;\n}}\n\
+                 int after(void (*f)(void), int a) {{ f(); return narrow(a) + 1; }}\n"
+            ),
+        ) else {
+            continue;
+        };
+        let address = binary.find("narrow").unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        assert!(!code.contains("int64_t"), "{target}: {code}");
     }
 }

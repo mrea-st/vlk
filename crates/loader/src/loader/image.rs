@@ -30,6 +30,14 @@ pub struct Section {
     pub read_only: bool,
 }
 
+impl Section {
+    /// Whether the program writes nothing there once it runs.
+    #[must_use]
+    pub fn fixed(&self) -> bool {
+        self.read_only || self.executable
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum NameSource {
@@ -163,13 +171,21 @@ pub struct Authentication {
     pub address_diversity: bool,
 }
 
+/// The names a PE image imports.
+#[derive(Debug, Default)]
+pub(super) struct ImportNames {
+    /// The DLL-qualified name of each, `None` where several DLLs export it.
+    qualified: FxHashMap<String, Option<String>>,
+    dlls: rustc_hash::FxHashSet<String>,
+}
+
 #[derive(Debug)]
 pub struct Image {
     /// Architectures and byte ranges in a universal Mach-O file.
     pub slices: Vec<Slice>,
     /// Offset of the selected Mach-O slice in the input file.
     pub slice_offset: u64,
-    pub codeview: codeview::CodeViewData,
+    pub(crate) codeview: codeview::CodeViewData,
     pub format: Format,
     /// Successful recovery of a packed input, when applicable.
     pub packing: Option<packed::Report>,
@@ -203,8 +219,11 @@ pub struct Image {
     /// limit, where legacy code gets the greatest value for all of them.
     pub mips_nan2008: bool,
     /// MIPS release 6 code, whose encodings reuse those of instructions
-    /// the release removed, and whose float registers each hold a double.
+    /// the release removed.
     pub mips_r6: bool,
+    /// MIPS32 code whose float registers each hold a double, as release 6
+    /// and some release 2 code has, rather than half of one.
+    pub mips_wide_floats: bool,
     /// The bits x87 arithmetic keeps when a function starts, where the image tells.
     pub x87_precision: Option<super::x87::X87Precision>,
     pub entry: Option<u64>,
@@ -213,8 +232,8 @@ pub struct Image {
     pub bytes: bytes::Bytes,
     pub input_digest: [u8; 32],
     pub debug_path: Option<std::path::PathBuf>,
-    pub sections: Vec<Section>,
-    pub load_segments: Vec<Section>,
+    pub sections: super::Sections,
+    pub load_segments: super::Sections,
     pub functions: BTreeMap<u64, Function>,
     pub data_symbols: BTreeMap<u64, String>,
     /// The size of each named datum whose size is known.
@@ -226,7 +245,7 @@ pub struct Image {
     pub authenticated_pointers: BTreeMap<u64, Authentication>,
     /// The address the Objective-C method lists of a dyld shared cache
     /// image give their selectors as offsets from.
-    pub objc_selector_base: Option<u64>,
+    pub(crate) objc_selector_base: Option<u64>,
     /// The entries of a kernel collection: the kernel and each kext.
     pub modules: Vec<Module>,
     /// The module of `modules` that listings and work on every function
@@ -243,8 +262,7 @@ pub struct Image {
     pub(crate) subprograms: std::sync::OnceLock<dwarf::Subprograms>,
     /// The debug-information types of functions by address, read on first
     /// use. They depend on the function's name, so renaming one clears them.
-    pub function_types:
-        std::sync::Mutex<FxHashMap<u64, Option<std::sync::Arc<dwarf::FunctionTypes>>>>,
+    pub function_types: dwarf::TypeCache,
     /// The direct calls and jumps of a MIPS object file to symbols it does
     /// not define: the address of each, and the table entry that stands
     /// for its symbol.
@@ -275,6 +293,10 @@ pub struct Image {
     /// The words beside the ARM code of an object that relocations make the distance to an
     /// address from an instruction that adds its own.
     pub relocated_distances: BTreeSet<u64>,
+    /// The relocations of an object that were not applied, by the address of the
+    /// field each patches, which does not hold what it does in a linked image.
+    pub unresolved_relocations: BTreeMap<u64, String>,
+    pub unread: super::Unread,
     /// The file is a relocatable object, whose branches to other modules
     /// stay unresolved.
     pub relocatable: bool,
@@ -285,24 +307,29 @@ pub struct Image {
     pub import_addends: BTreeMap<u64, i64>,
     /// DLL-qualified names of PE imports, keyed by their slots.
     pub qualified_imports: FxHashMap<u64, String>,
+    /// The same by name. Built on first use.
+    pub(super) import_names: std::sync::OnceLock<ImportNames>,
     /// The entries of a MIPS global offset table that hold local addresses,
     /// as the dynamic tags give them.
-    pub local_table: Option<std::ops::Range<u64>>,
+    pub(crate) local_table: Option<std::ops::Range<u64>>,
     pub exception_regions: Vec<unwind::Region>,
     /// The landing pads of the exception tables, each with the code ranges
     /// whose calls unwind into it. Changed through `set_landing_pad` once
     /// functions have been analyzed.
     pub landing_pads: BTreeMap<u64, Vec<(u64, u64)>>,
     pub exception_handlers: Vec<seh::Handler>,
+    /// The base of a PE image, and the file range of its exception directory.
+    pub(crate) exception_directory: std::sync::OnceLock<Option<(u64, std::ops::Range<usize>)>>,
     /// The image carries a Go pclntab, so its functions follow the Go ABI.
     pub go: bool,
+    pub(crate) go_module: std::sync::OnceLock<Option<go::Module>>,
     pub go_types: std::sync::OnceLock<go::types::Types>,
     /// The evidence of the source languages of the image's code. Built on
     /// first use.
     pub languages: std::sync::OnceLock<super::language::Languages>,
     /// The contents of the sections the file keeps compressed, as Go's
     /// linker does its debug information, by name. Built on first use.
-    pub(crate) uncompressed: std::sync::OnceLock<FxHashMap<String, Vec<u8>>>,
+    pub(crate) uncompressed: std::sync::OnceLock<FxHashMap<String, Compressed>>,
     pub(crate) go_stack_spills: std::sync::OnceLock<FxHashMap<u64, (i64, i64)>>,
     pub(crate) go_argument_registers: std::sync::OnceLock<FxHashMap<u64, usize>>,
     /// The integer registers the results of each Go function its debug
@@ -310,7 +337,7 @@ pub struct Image {
     pub(crate) go_results: std::sync::OnceLock<FxHashMap<u64, usize>>,
     /// The stack argument byte sizes stored in Go's pclntab, by function entry.
     pub go_argument_sizes: std::sync::OnceLock<FxHashMap<u64, u32>>,
-    pub classes: std::sync::OnceLock<Vec<classes::Class>>,
+    pub classes: std::sync::OnceLock<classes::Classes>,
     /// The types, globals and tables of a WebAssembly module.
     pub wasm: Option<std::sync::Arc<super::wasm::Module>>,
 }
@@ -342,6 +369,41 @@ pub(super) struct LandingSite {
 }
 
 impl Image {
+    fn import_names(&self) -> &ImportNames {
+        self.import_names.get_or_init(|| {
+            let mut names = ImportNames::default();
+            for (slot, name) in &self.imports {
+                let Some(qualified) = self.qualified_imports.get(slot) else {
+                    continue;
+                };
+                names
+                    .qualified
+                    .entry(name.clone())
+                    .and_modify(|known| {
+                        if known.as_ref() != Some(qualified) {
+                            *known = None;
+                        }
+                    })
+                    .or_insert_with(|| Some(qualified.clone()));
+            }
+            names.dlls = self
+                .qualified_imports
+                .values()
+                .filter_map(|name| Some(name.split_once('!')?.0.to_owned()))
+                .collect();
+            names
+        })
+    }
+
+    /// The DLL-qualified name of the import `name`, unless several DLLs export it.
+    pub fn qualified_import(&self, name: &str) -> Option<&str> {
+        self.import_names().qualified.get(name)?.as_deref()
+    }
+
+    pub fn imports_from(&self, dll: &str) -> bool {
+        self.import_names().dlls.contains(dll)
+    }
+
     /// The module whose segments hold `address`.
     pub fn module_at(&self, address: u64) -> Option<&Module> {
         self.modules
@@ -430,9 +492,7 @@ impl Image {
             return None;
         }
         let bytes = u64::from(vlk_arch::arch::pointer_bytes(self.isa));
-        let Some(bytes) = self.read_vaddr(address, bytes) else {
-            return None;
-        };
+        let bytes = self.read_vaddr(address, bytes)?;
         Some(self.value(bytes)).filter(|value| *value != 0 || self.local_entry(address))
     }
 
@@ -474,6 +534,7 @@ impl Image {
             float_abi: vlk_base::target::FloatAbi::default(),
             mips_nan2008: false,
             mips_r6: false,
+            mips_wide_floats: false,
             x87_precision: matches!(isa, Isa::I386 | Isa::X86_64)
                 .then_some(super::x87::X87Precision::Extended),
             byte_order: match isa {
@@ -492,7 +553,7 @@ impl Image {
             },
             entry: None,
             stripped: false,
-            load_segments: Vec::new(),
+            load_segments: Default::default(),
             sections: vec![Section {
                 name: ".text".to_owned(),
                 vaddr: addr,
@@ -502,7 +563,8 @@ impl Image {
                 executable: true,
                 loaded: true,
                 read_only: false,
-            }],
+            }]
+            .into(),
             bytes: code,
             functions: Default::default(),
             data_symbols: BTreeMap::new(),
@@ -517,6 +579,7 @@ impl Image {
             subprograms: Default::default(),
             function_types: Default::default(),
             outside_calls: Default::default(),
+            go_module: Default::default(),
             local_stubs: Default::default(),
             go_types: Default::default(),
             go_stack_spills: Default::default(),
@@ -529,15 +592,19 @@ impl Image {
             imports: BTreeMap::new(),
             import_addends: BTreeMap::new(),
             qualified_imports: FxHashMap::default(),
+            import_names: std::sync::OnceLock::new(),
             local_table: None,
             landing_pads: BTreeMap::new(),
             exception_regions: Vec::new(),
             exception_handlers: Vec::new(),
+            exception_directory: Default::default(),
             relocations: BTreeMap::new(),
             relocation_symbols: BTreeMap::new(),
             relocated_addresses: BTreeMap::new(),
             relocated_fields: BTreeSet::new(),
             relocated_distances: BTreeSet::new(),
+            unresolved_relocations: BTreeMap::new(),
+            unread: Default::default(),
             relocatable: false,
             go: false,
             languages: Default::default(),
@@ -581,7 +648,7 @@ impl Image {
     }
 
     pub fn section_at(&self, vaddr: u64) -> Option<&Section> {
-        let section = section_holding(&self.sections, vaddr);
+        let section = self.sections.at(vaddr);
         if section.is_some()
             || self.format != Format::Elf
             || self.sections.iter().any(|section| section.loaded)
@@ -589,7 +656,19 @@ impl Image {
             return section;
         }
         // Program headers remain available when an ELF has no section table.
-        section_holding(&self.load_segments, vaddr)
+        self.load_segments.at(vaddr)
+    }
+
+    /// The bytes from `address` to the zero byte after them, at most `longest`, in memory
+    /// the program does not write.
+    pub fn c_string(&self, address: u64, longest: u64) -> Option<&[u8]> {
+        let section = self.section_at(address).filter(|section| section.fixed())?;
+        let available = section
+            .size
+            .checked_sub(address.checked_sub(section.vaddr)?)?;
+        let bytes = self.read_vaddr(address, available.min(longest.saturating_add(1)))?;
+        let end = bytes.iter().position(|byte| *byte == 0)?;
+        Some(&bytes[..end])
     }
 
     /// Whether the file holds code for the function at `address`. An imported
@@ -601,18 +680,10 @@ impl Image {
     }
 
     pub fn virtual_offset(&self, vaddr: u64) -> Option<u64> {
-        let Some(section) = self.section_at(vaddr) else {
-            return None;
-        };
-        let Some(start) = section.file_offset else {
-            return None;
-        };
-        let Some(offset) = start.checked_add(vaddr - section.vaddr) else {
-            return None;
-        };
-        let Some(relative) = offset.checked_sub(self.slice_offset) else {
-            return None;
-        };
+        let section = self.section_at(vaddr)?;
+        let start = section.file_offset?;
+        let offset = start.checked_add(vaddr - section.vaddr)?;
+        let relative = offset.checked_sub(self.slice_offset)?;
         (relative < self.bytes.len() as u64).then_some(offset)
     }
 
@@ -651,22 +722,16 @@ impl Image {
     }
 
     pub fn section_data(&self, name: &str) -> Option<&[u8]> {
-        if let Some(data) = self
+        if let Some(section) = self
             .uncompressed
-            .get_or_init(|| uncompressed_sections(&self.bytes))
+            .get_or_init(|| compressed_sections(&self.bytes))
             .get(name)
         {
-            return Some(data);
+            return section.data(&self.bytes);
         }
-        let Some(section) = self.sections.iter().find(|section| section.name == name) else {
-            return None;
-        };
-        let Some(start) = section.file_offset else {
-            return None;
-        };
-        let Some(end) = start.checked_add(section.size) else {
-            return None;
-        };
+        let section = self.sections.iter().find(|section| section.name == name)?;
+        let start = section.file_offset?;
+        let end = start.checked_add(section.size)?;
         self.read(start, end - start)
     }
 
@@ -729,11 +794,10 @@ impl Image {
                 .range(section.start.saturating_sub(pointer - 1)..section.end)
                 .copied();
             for end in slots.chain([section.end]) {
-                if let Some(bytes) = (start < end)
-                    .then(|| self.read_vaddr(start, end - start))
-                    .flatten()
-                {
-                    ranges.push((start, bytes));
+                for known in self.unread.known(start..end) {
+                    if let Some(bytes) = self.read_vaddr(known.start, known.end - known.start) {
+                        ranges.push((known.start, bytes));
+                    }
                 }
                 start = start.max(end.saturating_add(pointer));
             }
@@ -741,10 +805,14 @@ impl Image {
         ranges
     }
 
-    /// Relocated image bytes at a virtual address; absent for unbacked data.
+    /// Relocated image bytes at a virtual address; absent for unbacked data,
+    /// and for data whose relocated contents are unknown.
     /// Chained rebases contain addresses. Unresolved chained imports contain zero;
     /// use `read_pointer` to retain their symbol names and byte addends.
     pub fn read_vaddr(&self, vaddr: u64, len: u64) -> Option<&[u8]> {
+        if self.unread.hides(&(vaddr..vaddr.saturating_add(len))) {
+            return None;
+        }
         self.virtual_offset(vaddr)
             .and_then(|offset| self.read(offset, len))
     }
@@ -758,9 +826,7 @@ impl Image {
             });
         }
         let width = u64::from(vlk_arch::arch::pointer_bytes(self.isa));
-        let Some(section) = self.section_at(address) else {
-            return None;
-        };
+        let section = self.section_at(address)?;
         let (Some(end), Some(section_end)) = (
             address.checked_add(width),
             section.vaddr.checked_add(section.size),
@@ -770,9 +836,7 @@ impl Image {
         if end > section_end {
             return None;
         }
-        let Some(bytes) = self.read_vaddr(address, width) else {
-            return None;
-        };
+        let bytes = self.read_vaddr(address, width)?;
         let little = match self.byte_order {
             Some(object::Endianness::Little) => true,
             Some(object::Endianness::Big) => false,
@@ -834,9 +898,7 @@ impl Image {
     /// function's entry at `pc`; `None` where no table covers `pc`.
     pub fn stack_at_entry(&self, pc: u64) -> Option<bool> {
         let rows = self.stack_rows.get_or_init(|| unwind::stack_rows(self));
-        let Some(index) = rows.partition_point(|row| row.start <= pc).checked_sub(1) else {
-            return None;
-        };
+        let index = rows.partition_point(|row| row.start <= pc).checked_sub(1)?;
         let row = rows[index];
         (pc < row.end).then_some(row.at_entry)
     }
@@ -861,15 +923,6 @@ impl Image {
     }
 }
 
-/// The loaded section among `sections` that holds `vaddr`: an executable
-/// one before others, and the smallest of those.
-fn section_holding(sections: &[Section], vaddr: u64) -> Option<&Section> {
-    sections
-        .iter()
-        .filter(|s| s.loaded && vaddr >= s.vaddr && vaddr < s.vaddr.saturating_add(s.size))
-        .min_by_key(|s| (!s.executable, s.size))
-}
-
 pub fn upsert(
     functions: &mut BTreeMap<u64, Function>,
     addr: u64,
@@ -891,43 +944,66 @@ pub fn upsert(
         .merge(name, size, source);
 }
 
+/// A section the file stores compressed, and its contents once asked for.
+#[derive(Debug, Clone)]
+pub(crate) struct Compressed {
+    range: object::CompressedFileRange,
+    data: std::sync::OnceLock<Option<Vec<u8>>>,
+}
+
+impl Compressed {
+    fn data(&self, bytes: &[u8]) -> Option<&[u8]> {
+        self.data
+            .get_or_init(|| {
+                let compressed = self.range.data(bytes).ok()?;
+                Some(compressed.decompress().ok()?.into_owned())
+            })
+            .as_deref()
+    }
+}
+
 /// The sections `bytes` stores compressed, as ELF allows for those not
-/// loaded, by name, each with its contents uncompressed.
-fn uncompressed_sections(bytes: &[u8]) -> FxHashMap<String, Vec<u8>> {
+/// loaded, by name.
+fn compressed_sections(bytes: &[u8]) -> FxHashMap<String, Compressed> {
     use object::{Object, ObjectSection};
+    let mut left = MAX_UNCOMPRESSED;
     let mut found = FxHashMap::default();
     let Ok(file) = object::File::parse(bytes) else {
         return found;
     };
     for section in file.sections() {
-        let Ok(compressed) = section.compressed_data() else {
+        let Ok(range) = section.compressed_file_range() else {
             continue;
         };
-        if !expands_to(
-            compressed.format,
-            compressed.data.len(),
-            compressed.uncompressed_size,
-        ) {
+        if !expands_to(range.format, range.compressed_size, range.uncompressed_size) {
             continue;
         }
-        if let (Ok(name), Ok(data)) = (section.name(), compressed.decompress()) {
-            found.insert(name.to_owned(), data.into_owned());
+        let Some(rest) = left.checked_sub(range.uncompressed_size) else {
+            continue;
+        };
+        if let Ok(name) = section.name() {
+            left = rest;
+            let data = Default::default();
+            found.insert(name.to_owned(), Compressed { range, data });
         }
     }
     found
 }
 
+/// What the compressed sections of one file may expand to together.
+const MAX_UNCOMPRESSED: u64 = 4 << 30;
+
 /// Whether `len` compressed bytes can expand to `size`. A header claiming
 /// more than the format's largest ratio cannot be valid, and reserving that
 /// much would only fail. A deflate stream writes at most 258 bytes for each
 /// two bits; a zstd block of 4 bytes repeats one byte up to 128 KiB.
-fn expands_to(format: object::CompressionFormat, len: usize, size: u64) -> bool {
+fn expands_to(format: object::CompressionFormat, len: u64, size: u64) -> bool {
     let ratio = match format {
         object::CompressionFormat::Zlib => 1032,
         object::CompressionFormat::Zstandard => 32 * 1024,
         _ => return false,
     };
-    size <= (len as u64).saturating_mul(ratio)
+    size <= len.saturating_mul(ratio)
 }
 
 #[cfg(test)]

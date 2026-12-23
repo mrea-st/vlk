@@ -29,7 +29,7 @@ ret
 ",
     );
     let address = binary.find("shared_result").unwrap().addr;
-    let printed = binary.decompile(address, None, None).unwrap();
+    let printed = binary.decompile(address, None).unwrap();
     assert!(!printed.contains("void shared_result"), "{printed}");
     syntax::run_printed(
         &printed,

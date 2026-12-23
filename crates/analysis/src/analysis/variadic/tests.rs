@@ -22,14 +22,18 @@ fn an_o32_function_that_saves_its_last_registers_takes_further_arguments() {
         SP,
         Expr::bin(BinOp::Sub, Expr::reg(SP, 64), Expr::Const(0x28)),
     );
-    let from = |stmts: Vec<Stmt>, convention| {
-        super::mips_further_arguments_from(
+    let from = |stmts: Vec<Stmt>| {
+        super::further_arguments(
+            Isa::Mips32,
+            None,
+            Convention::O32,
             &[Block {
                 start: 0x1000,
                 stmts,
             }],
-            convention,
+            &[],
         )
+        .from
     };
     // a1..a3 go to their places above a frame of 0x28 bytes, and the
     // address of the first is taken: f(a0, ...).
@@ -40,12 +44,14 @@ fn an_o32_function_that_saves_its_last_registers_takes_further_arguments() {
         save(5, 0x34),
         assign(3, slot(0x2c)),
     ];
-    assert_eq!(from(saves.clone(), Convention::O32), 1);
-    assert_eq!(from(saves, Convention::SysV), 0);
+    assert_eq!(from(saves), 1);
     // The address taken in a later block, where only some paths need the
     // list; not past a move of the stack pointer.
     let later = |second: Vec<Stmt>| {
-        super::mips_further_arguments_from(
+        super::further_arguments(
+            Isa::Mips32,
+            None,
+            Convention::O32,
             &[
                 Block {
                     start: 0x1000,
@@ -56,8 +62,9 @@ fn an_o32_function_that_saves_its_last_registers_takes_further_arguments() {
                     stmts: second,
                 },
             ],
-            Convention::O32,
+            &[],
         )
+        .from
     };
     assert_eq!(later(vec![assign(3, slot(0x2c))]), 1);
     let close = assign(
@@ -66,50 +73,43 @@ fn an_o32_function_that_saves_its_last_registers_takes_further_arguments() {
     );
     assert_eq!(later(vec![close, assign(3, slot(0x2c))]), 0);
     assert_eq!(
-        from(
-            vec![
-                open.clone(),
-                save(4, 0x30),
-                save(5, 0x34),
-                assign(3, slot(0x30))
-            ],
-            Convention::O32
-        ),
+        from(vec![
+            open.clone(),
+            save(4, 0x30),
+            save(5, 0x34),
+            assign(3, slot(0x30))
+        ]),
         2
     );
     // No address taken: the saves are those of unoptimized code.
     assert_eq!(
-        from(
-            vec![open.clone(), save(3, 0x2c), save(4, 0x30), save(5, 0x34)],
-            Convention::O32
-        ),
+        from(vec![
+            open.clone(),
+            save(3, 0x2c),
+            save(4, 0x30),
+            save(5, 0x34)
+        ]),
         0
     );
     assert_eq!(
-        from(
-            vec![
-                open.clone(),
-                save(3, 0x2c),
-                save(4, 0x30),
-                assign(3, slot(0x2c))
-            ],
-            Convention::O32
-        ),
+        from(vec![
+            open.clone(),
+            save(3, 0x2c),
+            save(4, 0x30),
+            assign(3, slot(0x2c))
+        ]),
         0
     );
     // A register written before it is stored holds no argument.
     assert_eq!(
-        from(
-            vec![
-                open,
-                assign(5, Expr::Const(0)),
-                save(3, 0x2c),
-                save(4, 0x30),
-                save(5, 0x34),
-                assign(3, slot(0x2c)),
-            ],
-            Convention::O32
-        ),
+        from(vec![
+            open,
+            assign(5, Expr::Const(0)),
+            save(3, 0x2c),
+            save(4, 0x30),
+            save(5, 0x34),
+            assign(3, slot(0x2c)),
+        ]),
         0
     );
 }
@@ -707,8 +707,9 @@ fn a_powerpc_argument_saved_from_its_copy_is_a_saved_argument() {
 #[test]
 fn a_function_that_saves_its_registers_names_the_ones_before() {
     use vlk_types::types::Convention;
-    let from =
-        |ir: &FunctionIr| super::further_arguments(ir.isa, None, ir.convention, &ir.blocks).from;
+    let from = |ir: &FunctionIr| {
+        super::further_arguments(ir.isa, None, ir.convention, &ir.blocks, &ir.landing_pads).from
+    };
     let mut ir = saves_from_register(3);
     let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
     // The list keeps the end of the saved registers.
@@ -762,12 +763,77 @@ fn a_list_of_stack_arguments_starts_after_the_last_one_read() {
                 Stmt::ret(word(read)),
             ],
         );
-        super::further_arguments(ir.isa, None, ir.convention, &ir.blocks).from
+        super::further_arguments(ir.isa, None, ir.convention, &ir.blocks, &ir.landing_pads).from
     };
     assert_eq!(from(8, 4), 1);
     assert_eq!(from(12, 8), 2);
     // The address of a named argument, with one read after it.
     assert_eq!(from(8, 12), 0);
+}
+
+/// A function that keeps its integer arguments from the one at `named` on and, where it
+/// has a `count`, the list `va_start` makes of them, with no floating-point argument read.
+fn counted(isa: Isa, named: usize, count: Option<u64>) -> FunctionIr {
+    let sp = vlk_arch::arch::stack_pointer(isa);
+    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64));
+    let store = |addr: Expr, value: Expr, width: u8| Stmt::store(addr, value, width);
+    let mut ir = FunctionIr::single_block(isa, Vec::new());
+    let arguments = ir.convention.arguments();
+    let area = -0x40;
+    let mut stmts: Vec<Stmt> = (named as i64..)
+        .zip(&arguments[named..])
+        .map(|(position, register)| store(slot(area + 8 * position), Expr::reg(*register, 64), 8))
+        .collect();
+    let list = -0x80;
+    if let Some(count) = count
+        && isa == Isa::X86_64
+    {
+        stmts.push(store(slot(list), Expr::Const(count), 4));
+        stmts.push(store(slot(list + 8), slot(8), 8));
+        stmts.push(store(slot(list + 16), slot(area), 8));
+    } else if let Some(count) = count {
+        let end = area + 8 * arguments.len() as i64;
+        stmts.push(store(slot(list), slot(end), 8));
+        stmts.push(store(slot(list + 8), slot(end), 8));
+        stmts.push(store(slot(list + 24), Expr::Const(count), 4));
+    }
+    stmts.push(Stmt::ret(Expr::reg(arguments[0], 64)));
+    ir.params = arguments
+        .iter()
+        .map(|index| Param {
+            index: *index,
+            name: format!("a{index}"),
+            ty: CType::I64,
+        })
+        .collect();
+    ir.blocks[0].stmts = stmts;
+    ir
+}
+
+#[test]
+fn the_count_of_a_list_names_the_arguments_where_no_float_is_saved() {
+    for isa in [Isa::X86_64, Isa::AArch64] {
+        for named in 1..=3 {
+            let first = 8 * named as i32;
+            let count = match isa {
+                Isa::X86_64 => first,
+                _ => first - 64,
+            };
+            let mut ir = counted(isa, named, Some(u64::from(count as u32)));
+            super::mark_variadic(&mut ir);
+            assert!(ir.variadic, "{isa:?}: {}", ir.render());
+            assert_eq!(ir.params.len(), named, "{isa:?}");
+            super::drop_register_saves(&mut ir);
+            assert_eq!(ir.blocks[0].stmts.len(), 4, "{isa:?}: {}", ir.render());
+        }
+        // A count that names none of the registers saved is no list, and code
+        // that is not optimized saves its parameters without one.
+        for count in [Some(3), None] {
+            let mut other = counted(isa, 1, count);
+            super::mark_variadic(&mut other);
+            assert!(!other.variadic, "{isa:?}: {count:?}");
+        }
+    }
 }
 
 #[test]
@@ -824,7 +890,8 @@ fn a_list_whose_count_of_a_kind_is_unread_takes_none_from_registers() {
             }
             ir.blocks[0].stmts = stmts;
         }
-        let found = super::further_arguments(ir.isa, None, ir.convention, &ir.blocks);
+        let found =
+            super::further_arguments(ir.isa, None, ir.convention, &ir.blocks, &ir.landing_pads);
         assert_eq!(found.from, 1);
         (found.skips_integers, found.skips_floats)
     };
@@ -850,7 +917,14 @@ fn an_apple_list_starts_where_the_caller_keeps_the_stack_arguments() {
     let from = |mut stmts: Vec<Stmt>, named: usize| {
         stmts.push(Stmt::ret(Expr::reg(0, 64)));
         let ir = FunctionIr::single_block(Isa::AArch64, stmts);
-        super::further_arguments(ir.isa, Some(named), ir.convention, &ir.blocks).from
+        super::further_arguments(
+            ir.isa,
+            Some(named),
+            ir.convention,
+            &ir.blocks,
+            &ir.landing_pads,
+        )
+        .from
     };
     let link = vlk_arch::arch::link_register(Isa::AArch64).expect("a link register");
     let record = || store(slot(-8), Expr::reg(link, 64));
@@ -885,4 +959,82 @@ fn an_apple_list_starts_where_the_caller_keeps_the_stack_arguments() {
     ];
     assert_eq!(from(through, 1), 1);
     assert_eq!(from(vec![record()], 1), 0);
+}
+
+/// The stack pointer of a landing pad is that of the call that unwinds to it.
+#[test]
+fn a_local_a_landing_pad_passes_on_is_no_apple_list() {
+    use vlk_ir::ir::{Block, RegRef};
+    use vlk_types::types::{CallKind, Convention};
+    let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
+    let link = vlk_arch::arch::link_register(Isa::AArch64).expect("a link register");
+    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64));
+    let moved = |offset: i64| {
+        Stmt::assign(
+            RegRef {
+                index: sp,
+                width: 64,
+            },
+            slot(offset),
+        )
+    };
+    let call = |at: u64| Stmt {
+        at: Some(at),
+        kind: StmtKind::Call(Call {
+            target: Some(0x1000),
+            args: Some(vec![Expr::reg(sp, 64)]),
+            ..Call::new(CallKind::Invoke, Convention::Aapcs64)
+        }),
+    };
+    let blocks = [
+        Block {
+            start: 0,
+            stmts: vec![
+                moved(-0x30),
+                Stmt::store(slot(0x28), Expr::reg(link, 64), 8),
+                call(8),
+            ],
+        },
+        Block {
+            start: 12,
+            stmts: vec![moved(0x30), Stmt::ret(Expr::reg(0, 64))],
+        },
+        Block {
+            start: 0x20,
+            stmts: vec![
+                Stmt::assign(
+                    RegRef {
+                        index: 0,
+                        width: 64,
+                    },
+                    Expr::reg(sp, 64),
+                ),
+                call(0x20),
+                Stmt::trap(),
+            ],
+        },
+    ];
+    let pads = [(0x20, vec![(8, 12)])];
+    let found =
+        super::further_arguments(Isa::AArch64, Some(1), Convention::Aapcs64, &blocks, &pads);
+    assert_eq!(found.from, 0);
+}
+
+#[test]
+fn a_named_parameter_nothing_reads_comes_before_the_further_arguments() {
+    use vlk_types::types::Convention;
+    let mut ir = FunctionIr::single_block(Isa::AArch64, vec![Stmt::ret(Expr::Const(0))]);
+    ir.convention = Convention::AppleArm64;
+    let registers =
+        |ir: &FunctionIr| -> Vec<u16> { ir.params.iter().map(|param| param.index).collect() };
+    let arguments = Convention::AppleArm64.arguments();
+    super::name_unread(&mut ir, 1);
+    assert_eq!(registers(&ir), arguments[..1]);
+    super::name_unread(&mut ir, 3);
+    assert_eq!(registers(&ir), arguments[..3]);
+    assert_eq!(ir.params[2].name, "a2");
+    // A register read past one that is not leaves it open which are named.
+    ir.params.remove(0);
+    super::name_unread(&mut ir, 4);
+    assert_eq!(registers(&ir), arguments[1..3]);
 }

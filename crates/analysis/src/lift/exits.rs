@@ -6,7 +6,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 
 use crate::lift::{Summaries, tail_call};
-use vlk_ir::ir::{BinOp, Block, Expr, Stmt, StmtKind};
+use vlk_ir::ir::cfg::Cfg;
+use vlk_ir::ir::frame::{Frame, Rules};
+use vlk_ir::ir::{Block, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 
@@ -34,7 +36,7 @@ pub(super) fn resolve_exits(
     let exact = own.is_some_and(|function| function.size.is_some() && !function.size_estimated);
     let extent = own.and_then(|function| function.size).unwrap_or(0);
     let starts: FxHashSet<u64> = blocks.iter().map(|block| block.start).collect();
-    let heights = stack_heights(blocks, image.isa);
+    let heights = stack_heights(blocks, image, function);
     // The place each is reached from first.
     let mut exits: BTreeMap<u64, Option<u64>> = BTreeMap::new();
     let mut continued_code = ContinuedCode::new();
@@ -180,89 +182,12 @@ fn leaving(image: &Image, function: u64, target: u64, at_entry: Option<bool>) ->
         })
 }
 
-type Offsets = rustc_hash::FxHashMap<u16, i64>;
-
-/// The stack pointer's offset from entry at the end of each block, where every path
-/// agrees. Registers holding such an offset, as a frame pointer does, carry it back.
-pub(crate) fn stack_heights(blocks: &[Block], isa: vlk_base::target::Isa) -> Vec<Option<i64>> {
-    let sp = vlk_arch::arch::stack_pointer(isa);
-    let count = blocks.len();
-    if count == 0 {
-        return Vec::new();
-    }
-    let successors = vlk_ir::ir::cfg::Cfg::normal(blocks).successors;
-    let mut entry: Vec<Option<Offsets>> = vec![None; count];
-    let mut exit: Vec<Option<Offsets>> = vec![None; count];
-    entry[0] = Some([(sp, 0)].into_iter().collect());
-    // A block's exit only loses registers as its entry does, so meeting
-    // the new exit with what its successor had is meeting them all, and
-    // the work ends.
-    let mut pending = std::collections::BTreeSet::from([0]);
-    while let Some(index) = pending.pop_first() {
-        let Some(mut state) = entry[index].clone() else {
-            continue;
-        };
-        for stmt in &blocks[index].stmts {
-            step(stmt, &mut state);
-        }
-        if exit[index].as_ref() == Some(&state) {
-            continue;
-        }
-        for &successor in &successors[index] {
-            let met = match &entry[successor] {
-                None => state.clone(),
-                Some(known) => known
-                    .iter()
-                    .filter(|(register, offset)| state.get(register) == Some(offset))
-                    .map(|(register, offset)| (*register, *offset))
-                    .collect(),
-            };
-            if entry[successor].as_ref() != Some(&met) {
-                entry[successor] = Some(met);
-                pending.insert(successor);
-            }
-        }
-        exit[index] = Some(state);
-    }
-    exit.into_iter()
-        .map(|state| state.and_then(|state| state.get(&sp).copied()))
-        .collect()
-}
-
-fn step(stmt: &Stmt, state: &mut Offsets) {
-    if let StmtKind::Assign { dest, value, .. } = &stmt.kind
-        && dest.width == 64
-    {
-        match offset_of(value, state) {
-            Some(offset) => state.insert(dest.index, offset),
-            None => state.remove(&dest.index),
-        };
-        return;
-    }
-    // The state holds a few registers and a call writes many.
-    state.retain(|register, _| !vlk_ir::ir::visit::statement_writes_register(stmt, *register));
-}
-
-/// The offset from the entry stack pointer `value` computes, when it is
-/// `r`, `r + k` or `r - k` for a register holding one.
-fn offset_of(value: &Expr, state: &Offsets) -> Option<i64> {
-    match value {
-        Expr::Reg { index, width: 64 } => state.get(index).copied(),
-        Expr::Bin { op, lhs, rhs } => {
-            let Expr::Const(by) = rhs.as_ref() else {
-                return None;
-            };
-            let Some(base) = offset_of(lhs, state) else {
-                return None;
-            };
-            match op {
-                BinOp::Add => Some(base.wrapping_add(*by as i64)),
-                BinOp::Sub => Some(base.wrapping_sub(*by as i64)),
-                _ => None,
-            }
-        }
-        _ => None,
-    }
+/// The stack pointer's distance from its value on entry at the end of each block
+/// of `function`, where every path agrees.
+pub(crate) fn stack_heights(blocks: &[Block], image: &Image, function: u64) -> Vec<Option<i64>> {
+    let convention = super::language_convention(image, function);
+    let rules = Rules::new(image.isa, convention, None);
+    Frame::new(blocks, &Cfg::normal(blocks), rules).heights(blocks)
 }
 
 #[cfg(test)]

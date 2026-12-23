@@ -2,12 +2,24 @@
 
 use rustc_hash::FxHashSet;
 
-use super::{Decode, Transfer};
+use super::{Decode, Extents, Transfer};
 use crate::loader::{Image, NameSource};
 
 pub fn refine(image: &mut Image, decode: &dyn Decode) {
     let mut sizes = Vec::new();
-    for function in image.functions.values() {
+    let known = Extents::new(
+        image
+            .functions
+            .values()
+            .filter(|function| !function.size_estimated),
+    );
+    // The nearest later function that more than a call shows to be one.
+    let mut next = u64::MAX;
+    for function in image.functions.values().rev() {
+        let following = next;
+        if !function.sources.contains(&NameSource::Call) {
+            next = function.addr;
+        }
         if !function.size_estimated {
             continue;
         }
@@ -15,25 +27,13 @@ pub fn refine(image: &mut Image, decode: &dyn Decode) {
             continue;
         };
         let section_end = section.vaddr.saturating_add(section.file_size);
-        let mut limit = section_end;
-        for next in image.functions.range(function.addr.saturating_add(1)..) {
-            if !next.1.sources.contains(&NameSource::Call) {
-                limit = limit.min(*next.0);
-                break;
-            }
-        }
-        limit = limit.max(function.addr.saturating_add(function.size.unwrap_or(0)));
-        if function.sources.contains(&NameSource::Call) {
-            for (_, enclosing) in image.functions.range(..function.addr).rev() {
-                if enclosing.size_estimated {
-                    continue;
-                }
-                let end = enclosing.addr.saturating_add(enclosing.size.unwrap_or(0));
-                if function.addr < end {
-                    limit = limit.min(end);
-                    break;
-                }
-            }
+        let mut limit = section_end
+            .min(following)
+            .max(function.addr.saturating_add(function.size.unwrap_or(0)));
+        if function.sources.contains(&NameSource::Call)
+            && let Some(end) = known.end(function.addr)
+        {
+            limit = limit.min(end);
         }
         if let Some((&start, _)) = image
             .fragments
@@ -47,16 +47,11 @@ pub fn refine(image: &mut Image, decode: &dyn Decode) {
             continue;
         }
         let reached = reachable_end(image, decode, function.addr, limit);
-        let mut end = limit;
-        for (&start, _) in image
+        let end = image
             .functions
-            .range(function.addr.saturating_add(1)..limit)
-        {
-            if start >= reached {
-                end = start;
-                break;
-            }
-        }
+            .range(reached.max(function.addr.saturating_add(1))..)
+            .next()
+            .map_or(limit, |(start, _)| limit.min(*start));
         sizes.push((function.addr, end - function.addr));
     }
     for (address, size) in sizes {

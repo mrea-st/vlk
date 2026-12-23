@@ -1,10 +1,16 @@
 use super::records::{Reader, records};
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 use vlk_types::types::abi::{LayoutField, LayoutKind, TypeLayout};
 use vlk_types::types::{CType, Convention, Definition, Member, Precision};
 
 #[derive(Debug, Default)]
-pub struct Types(pub BTreeMap<u32, (u16, Vec<u8>)>);
+pub struct Types {
+    pub records: BTreeMap<u32, (u16, Vec<u8>)>,
+    /// The complete record of each structure by name, none where several
+    /// records have the name. Read on first use, once the records are settled.
+    complete: std::sync::OnceLock<FxHashMap<String, Option<u32>>>,
+}
 
 pub(super) fn valid_identifier(text: &str) -> bool {
     let mut chars = text.chars();
@@ -25,18 +31,23 @@ fn modifier(mut data: Reader<'_>) -> Option<u32> {
 
 impl Types {
     pub fn read(bytes: &[u8], start: u32) -> Self {
-        let mut types = BTreeMap::new();
+        let mut found = BTreeMap::new();
         for (index, (kind, data)) in records(bytes).enumerate() {
             let Some(index) = u32::try_from(index).ok().and_then(|i| start.checked_add(i)) else {
                 break;
             };
-            types.insert(index, (kind, data.to_vec()));
+            found.insert(index, (kind, data.to_vec()));
         }
-        Self(types)
+        Self {
+            records: found,
+            complete: Default::default(),
+        }
     }
 
     pub fn record(&self, index: u32) -> Option<(u16, Reader<'_>)> {
-        self.0.get(&index).map(|(kind, data)| (*kind, Reader(data)))
+        self.records
+            .get(&index)
+            .map(|(kind, data)| (*kind, Reader(data)))
     }
 
     fn primitive(index: u32) -> Option<(CType, TypeLayout)> {
@@ -47,9 +58,7 @@ impl Types {
             if index & 0xf00 != 0x600 {
                 return None;
             }
-            let Some((target, _)) = Self::primitive(index & 0xff) else {
-                return None;
-            };
+            let (target, _) = Self::primitive(index & 0xff)?;
             return Some((
                 CType::pointer_to(target),
                 TypeLayout {
@@ -101,14 +110,10 @@ impl Types {
         if let Some((ty, _)) = Self::primitive(index) {
             return Some(ty);
         }
-        let Some((kind, mut data)) = self.record(index) else {
-            return None;
-        };
+        let (kind, mut data) = self.record(index)?;
         match kind {
             0x1001 => {
-                let Some(inner) = modifier(data) else {
-                    return None;
-                };
+                let inner = modifier(data)?;
                 self.spelling(inner, depth - 1)
             }
             0x1002 => {
@@ -128,13 +133,11 @@ impl Types {
                 }
             }
             0x1505 | 0x1504 => {
-                let Some((_, _, text, _)) = self.structure(index) else {
-                    return None;
-                };
+                let (_, _, text, _) = self.structure(index)?;
                 valid_identifier(&text).then(|| CType::Named(format!("struct {text}")))
             }
             0x1503 => {
-                let Some(inner) = data.u32() else { return None };
+                let inner = data.u32()?;
                 self.spelling(inner, depth - 1)
                     .map(|ty| CType::Array(Box::new(ty)))
             }
@@ -143,9 +146,7 @@ impl Types {
     }
 
     pub(super) fn structure(&self, index: u32) -> Option<(u16, u32, String, u64)> {
-        let Some((kind, mut data)) = self.record(index) else {
-            return None;
-        };
+        let (kind, mut data) = self.record(index)?;
         if !matches!(kind, 0x1504 | 0x1505) {
             return None;
         }
@@ -163,24 +164,26 @@ impl Types {
     }
 
     pub(super) fn complete(&self, index: u32) -> Option<u32> {
-        let Some((_, _, name, _)) = self.structure(index) else {
-            return None;
-        };
-        let mut matching = self.0.keys().copied().filter(|other| {
-            self.structure(*other)
-                .is_some_and(|(flags, _, other_name, _)| flags & 0x80 == 0 && name == other_name)
+        let (_, _, name, _) = self.structure(index)?;
+        let complete = self.complete.get_or_init(|| {
+            let mut complete = FxHashMap::default();
+            for index in self.records.keys().copied() {
+                if let Some((flags, _, name, _)) = self.structure(index)
+                    && flags & 0x80 == 0
+                {
+                    complete
+                        .entry(name)
+                        .and_modify(|known| *known = None)
+                        .or_insert(Some(index));
+                }
+            }
+            complete
         });
-        let result = matching.next();
-        if matching.next().is_some() {
-            return None;
-        }
-        result
+        complete.get(&name).copied().flatten()
     }
 
     pub fn fields(&self, index: u32) -> Option<Vec<(String, u32, u64)>> {
-        let Some((kind, mut data)) = self.record(index) else {
-            return None;
-        };
+        let (kind, mut data) = self.record(index)?;
         if kind != 0x1203 {
             return None;
         }
@@ -227,14 +230,10 @@ impl Types {
         if let Some((_, layout)) = Self::primitive(index) {
             return Some(layout);
         }
-        let Some((kind, mut data)) = self.record(index) else {
-            return None;
-        };
+        let (kind, mut data) = self.record(index)?;
         match kind {
             0x1001 => {
-                let Some(inner) = modifier(data) else {
-                    return None;
-                };
+                let inner = modifier(data)?;
                 self.layout_with_budget(inner, depth - 1, budget)
             }
             0x1002 => {
@@ -252,12 +251,8 @@ impl Types {
                 let (Some(inner), Some(_)) = (data.u32(), data.u32()) else {
                     return None;
                 };
-                let Some(size) = data.number() else {
-                    return None;
-                };
-                let Some(element) = self.layout_with_budget(inner, depth - 1, budget) else {
-                    return None;
-                };
+                let size = data.number()?;
+                let element = self.layout_with_budget(inner, depth - 1, budget)?;
                 if element.size == 0 || size == 0 || size % element.size != 0 {
                     return None;
                 }
@@ -279,22 +274,14 @@ impl Types {
     /// `None` for a packed or non-trivial record, where members overlap or are misaligned,
     /// or where the size is not the end of the last member rounded up to the alignment.
     fn structure_layout(&self, index: u32, depth: usize, budget: &mut usize) -> Option<TypeLayout> {
-        let Some(index) = self.complete(index) else {
-            return None;
-        };
-        let Some((flags, fields, _, size)) = self.structure(index) else {
-            return None;
-        };
+        let index = self.complete(index)?;
+        let (flags, fields, _, size) = self.structure(index)?;
         // Packed and nontrivial C++ layouts require more than member offsets.
         if flags & !0x600 != 0 {
             return None;
         }
-        let Some(fields) = self.fields(fields) else {
-            return None;
-        };
-        let Some((_, mut header)) = self.record(index) else {
-            return None;
-        };
+        let fields = self.fields(fields)?;
+        let (_, mut header) = self.record(index)?;
         if header.u16().map(usize::from) != Some(fields.len()) {
             return None;
         }
@@ -310,26 +297,18 @@ impl Types {
             if at > end && names.contains(&format!("gap_0x{end:x}")) {
                 return None;
             }
-            let Some(layout) = self.layout_with_budget(ty, depth - 1, budget) else {
-                return None;
-            };
-            let Some(align) = layout.alignment else {
-                return None;
-            };
+            let layout = self.layout_with_budget(ty, depth - 1, budget)?;
+            let align = layout.alignment?;
             if layout.size == 0 || at < end || at % align != 0 {
                 return None;
             }
-            let Some(next) = at.checked_add(layout.size) else {
-                return None;
-            };
+            let next = at.checked_add(layout.size)?;
             if next > size {
                 return None;
             }
             end = next;
             alignment = alignment.max(align);
-            let Some(bit_offset) = at.checked_mul(8) else {
-                return None;
-            };
+            let bit_offset = at.checked_mul(8)?;
             layouts.push(LayoutField {
                 bit_offset,
                 bit_size: None,
@@ -355,16 +334,12 @@ impl Types {
     }
 
     pub fn procedure(&self, index: u32) -> Option<(u32, Vec<u32>, bool)> {
-        let Some((kind, mut data)) = self.record(index) else {
-            return None;
-        };
+        let (kind, mut data) = self.record(index)?;
         if kind != 0x1008 {
             return None;
         }
-        let Some(ret) = data.u32() else { return None };
-        let Some(convention) = data.take(2) else {
-            return None;
-        };
+        let ret = data.u32()?;
+        let convention = data.take(2)?;
         if !matches!(convention[0], 0 | 4) || convention[1] != 0 {
             return None;
         }
@@ -374,15 +349,13 @@ impl Types {
         let Some((0x1201, mut data)) = self.record(args) else {
             return None;
         };
-        let Some(length) = data.u32().map(|n| n as usize) else {
-            return None;
-        };
+        let length = data.u32().map(|n| n as usize)?;
         if length > data.0.len() / 4 || length > 4096 {
             return None;
         }
         let mut args = Vec::new();
         for _ in 0..length {
-            let Some(arg) = data.u32() else { return None };
+            let arg = data.u32()?;
             args.push(arg);
         }
         let variadic = args.last() == Some(&0);
@@ -397,8 +370,12 @@ impl Types {
 
     pub fn definitions(&self) -> (Vec<Definition>, Vec<Member>) {
         let mut definitions = Vec::new();
-        let mut budget = self.0.values().map(|(_, bytes)| bytes.len() / 4).sum();
-        for index in self.0.keys().copied() {
+        let mut budget = self
+            .records
+            .values()
+            .map(|(_, bytes)| bytes.len() / 4)
+            .sum();
+        for index in self.records.keys().copied() {
             let Some((flags, fields, text, size)) = self.structure(index) else {
                 continue;
             };
@@ -463,16 +440,16 @@ impl Types {
                 compatible_with: vec![Convention::Win64],
             });
         }
+        let defined: FxHashSet<&str> = definitions
+            .iter()
+            .map(|definition: &Definition| definition.name.as_str())
+            .collect();
         let mut members = Vec::new();
-        for index in self.0.keys().copied() {
+        for index in self.records.keys().copied() {
             let Some((flags, _, text, _)) = self.structure(index) else {
                 continue;
             };
-            if flags & 0x80 != 0
-                || !definitions
-                    .iter()
-                    .any(|definition| definition.name == format!("struct {text}"))
-            {
+            if flags & 0x80 != 0 || !defined.contains(format!("struct {text}").as_str()) {
                 continue;
             }
             self.flatten(index, &text, "", 0, 8, &mut members);
@@ -530,14 +507,12 @@ impl Types {
         }
         if let Some((kind, mut data)) = self.record(index) {
             if kind == 0x1001 {
-                let Some(inner) = data.u32() else { return None };
+                let inner = data.u32()?;
                 return self.declaration(inner, text, depth - 1);
             }
             if kind == 0x1503 {
-                let Some(inner) = data.u32() else { return None };
-                let Some(layout) = self.layout(index, depth) else {
-                    return None;
-                };
+                let inner = data.u32()?;
+                let layout = self.layout(index, depth)?;
                 let LayoutKind::Array { count, .. } = layout.kind else {
                     return None;
                 };

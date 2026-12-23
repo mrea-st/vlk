@@ -14,13 +14,14 @@ fn printed_half_vector_moves_preserve_the_other_half_and_store_eight_bytes() {
             writeln!(source, ".globl {name}\n.type {name},@function\n{name}:\nmovdqu (%rdi), %xmm0\n{body}\nmovl $7, %eax\nret\n.size {name}, .-{name}").unwrap();
         }
     }
+    let mut checked = syntax::Checked::default();
     let mut binary =
         common::compiler::assembled("x64-half-moves", "x86_64-unknown-linux-gnu", &source);
     for instruction in ["movlps", "movlpd", "movhps", "movhpd"] {
         for load in [false, true] {
             let name = format!("half_{instruction}_{load}");
             let address = binary.find(&name).unwrap().addr;
-            let code = binary.decompile(address, None, None).unwrap();
+            let code = binary.decompile(address, None).unwrap();
             assert!(!code.contains("unsupported"), "{code}");
             let high = instruction.starts_with("movh");
             let checks = if load {
@@ -34,66 +35,16 @@ fn printed_half_vector_moves_preserve_the_other_half_and_store_eight_bytes() {
                     "if ({name}((uintptr_t)a, (uintptr_t)out) != 7 || out[0] != a[{half}] || out[1] != UINT64_MAX) return 1;"
                 )
             };
-            syntax::run_printed(
+            checked.add(
+                &name,
                 &code,
-                "#include <string.h>\n",
                 &format!(
                     "uint64_t a[2] = {{UINT64_C(0xfedcba9876543210), UINT64_C(0x0123456789abcdef)}}; uint64_t b = UINT64_C(0x8877665544332211); uint64_t out[2] = {{UINT64_MAX, UINT64_MAX}}; {checks}"
                 ),
             );
         }
     }
-}
-
-#[test]
-fn printed_vector_extractions_select_lanes_and_zero_extend_registers() {
-    let mut source = String::from(".text\n");
-    for (instruction, bytes) in [("pextrb", 1), ("pextrw", 2), ("pextrd", 4), ("pextrq", 8)] {
-        for lane in 0..16 / bytes {
-            let register = if bytes == 8 { "%rax" } else { "%eax" };
-            for memory in [false, true] {
-                let name = format!("extract_{instruction}_{lane}_{memory}");
-                let target = if memory { "(%rsi)" } else { register };
-                writeln!(source, ".globl {name}\n.type {name},@function\n{name}:\nmovdqu (%rdi), %xmm0\nmovq $-1, %rax\n{instruction} ${lane}, %xmm0, {target}\nret\n.size {name}, .-{name}").unwrap();
-            }
-        }
-    }
-    let mut binary =
-        common::compiler::assembled("x64-extractions", "x86_64-unknown-linux-gnu", &source);
-    for (instruction, bytes) in [("pextrb", 1), ("pextrw", 2), ("pextrd", 4), ("pextrq", 8)] {
-        for lane in 0..16 / bytes {
-            for memory in [false, true] {
-                let name = format!("extract_{instruction}_{lane}_{memory}");
-                let address = binary.find(&name).unwrap().addr;
-                let code = binary.decompile(address, None, None).unwrap();
-                assert!(!code.contains("unsupported"), "{code}");
-                let output = if code.contains(" *a1") {
-                    "(void *)out"
-                } else {
-                    "(uintptr_t)out"
-                };
-                let call = if memory {
-                    format!("{name}((uintptr_t)a, {output});")
-                } else {
-                    format!("if ({name}((uintptr_t)a) != expected) return 1;")
-                };
-                let check = if memory {
-                    format!(
-                        "if (memcmp(out, a + {lane} * {bytes}, {bytes}) || out[{bytes}] != 0xa5) return 1;"
-                    )
-                } else {
-                    String::new()
-                };
-                syntax::run_printed(
-                    &code,
-                    "#include <string.h>\n",
-                    &format!(
-                        "unsigned char a[16]; for (unsigned i = 0; i < 16; ++i) a[i] = 0x80 + i; unsigned char out[16]; memset(out, 0xa5, sizeof out); uint64_t expected = 0; memcpy(&expected, a + {lane} * {bytes}, {bytes}); {call} {check}"
-                    ),
-                );
-            }
-        }
-    }
+    checked.run("#include <string.h>\n");
 }
 
 #[test]
@@ -104,7 +55,7 @@ fn printed_partial_writes_keep_address_derived_upper_bits_as_numbers() {
         ".text\n.globl partial_address\n.type partial_address,@function\npartial_address:\nmovabsq $0x100019118, %rax\nmovw (%rdi), %ax\nmovq %rax, (%rsi)\nxorl %eax, %eax\nret\n.size partial_address, .-partial_address\n",
     );
     let address = binary.find("partial_address").unwrap().addr;
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     assert!(code.contains("0x100010000"), "{code}");
     syntax::run_printed(
         &code,

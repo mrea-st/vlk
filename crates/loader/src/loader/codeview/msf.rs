@@ -12,57 +12,39 @@ impl<'a> Msf<'a> {
         if !bytes.starts_with(b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\0\0\0") {
             return None;
         }
-        let Some(block_size) = u32_at(bytes, 32).map(|n| n as usize) else {
-            return None;
-        };
+        let block_size = u32_at(bytes, 32).map(|n| n as usize)?;
         if !matches!(block_size, 512 | 1024 | 2048 | 4096) {
             return None;
         }
-        let Some(count) = u32_at(bytes, 40).map(|n| n as usize) else {
-            return None;
-        };
+        let count = u32_at(bytes, 40).map(|n| n as usize)?;
         if count > bytes.len() / block_size {
             return None;
         }
-        let Some(size) = u32_at(bytes, 44).map(|n| n as usize) else {
-            return None;
-        };
+        let size = u32_at(bytes, 44).map(|n| n as usize)?;
         if size > bytes.len() {
             return None;
         }
-        let Some(map) = u32_at(bytes, 52).and_then(|n| (n as usize).checked_mul(block_size)) else {
-            return None;
-        };
+        let map = u32_at(bytes, 52).and_then(|n| (n as usize).checked_mul(block_size))?;
         let directory_blocks = size.div_ceil(block_size);
         if directory_blocks > block_size / 4 {
             return None;
         }
         let mut directory = Vec::new();
         for i in 0..directory_blocks {
-            let Some(block) = u32_at(bytes, map.saturating_add(i * 4)) else {
-                return None;
-            };
-            let Some(start) = (block as usize).checked_mul(block_size) else {
-                return None;
-            };
-            let Some(block_bytes) = bytes.get(start..start.saturating_add(block_size)) else {
-                return None;
-            };
+            let block = u32_at(bytes, map.saturating_add(i * 4))?;
+            let start = (block as usize).checked_mul(block_size)?;
+            let block_bytes = bytes.get(start..start.saturating_add(block_size))?;
             directory.extend_from_slice(block_bytes);
         }
         directory.truncate(size);
         let mut reader = Reader(&directory);
-        let Some(streams) = reader.u32().map(|n| n as usize) else {
-            return None;
-        };
+        let streams = reader.u32().map(|n| n as usize)?;
         if streams > reader.0.len() / 4 {
             return None;
         }
         let mut sizes = Vec::new();
         for _ in 0..streams {
-            let Some(size) = reader.u32() else {
-                return None;
-            };
+            let size = reader.u32()?;
             sizes.push(if size == u32::MAX { 0 } else { size as usize });
         }
         let mut blocks = Vec::new();
@@ -76,9 +58,7 @@ impl<'a> Msf<'a> {
             }
             let mut stream_blocks = Vec::new();
             for _ in 0..count {
-                let Some(block) = reader.u32() else {
-                    return None;
-                };
+                let block = reader.u32()?;
                 stream_blocks.push(block);
             }
             blocks.push(stream_blocks);
@@ -92,9 +72,7 @@ impl<'a> Msf<'a> {
     }
 
     pub fn stream(&self, index: usize) -> Option<Vec<u8>> {
-        let Some(size) = self.sizes.get(index).copied() else {
-            return None;
-        };
+        let size = self.sizes.get(index).copied()?;
         self.prefix(index, size)
     }
 
@@ -107,12 +85,10 @@ impl<'a> Msf<'a> {
             .iter()
             .take(size.div_ceil(self.block_size))
         {
-            let Some(start) = (*block as usize).checked_mul(self.block_size) else {
-                return None;
-            };
-            let Some(bytes) = self.bytes.get(start..start.saturating_add(self.block_size)) else {
-                return None;
-            };
+            let start = (*block as usize).checked_mul(self.block_size)?;
+            let bytes = self
+                .bytes
+                .get(start..start.saturating_add(self.block_size))?;
             out.extend_from_slice(bytes);
         }
         out.truncate(size);

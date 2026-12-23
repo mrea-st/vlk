@@ -18,9 +18,9 @@ fn macho_function_starts_separate_adjacent_leaf_functions() {
                 .contains(&vlk::loader::NameSource::FunctionStarts)
         );
         assert!(binary.image().functions.contains_key(&0x10002e66c));
-        let code = binary.decompile(0x10002e658, None, None).unwrap();
+        let code = binary.decompile(0x10002e658, None).unwrap();
         assert!(!code.contains("L_10002e66c"), "{code}");
-        let next = binary.decompile(0x10002e66c, None, None).unwrap();
+        let next = binary.decompile(0x10002e66c, None).unwrap();
         assert!(next.contains("a0"), "{next}");
     }
 }
@@ -45,10 +45,10 @@ fn malformed_macho_function_start_deltas_do_not_panic() {
         }
     }
     bytes[range.expect("function starts")].fill(0xff);
-    let path = common::root().join("target/malformed-macho-starts");
+    let directory = common::scratch("malformed-macho-starts");
+    let path = directory.join("malformed");
     std::fs::write(&path, bytes).unwrap();
     Binary::open(&path).expect("damaged start deltas leave other function sources usable");
-    std::fs::remove_file(path).unwrap();
 }
 
 #[test]
@@ -259,18 +259,16 @@ fn a_section_past_the_address_space_is_left_out() {
     for fixture in ["cpp_virtual_x64.elf", "l5_switch.elf", "cold_gcc"] {
         let mut bytes = std::fs::read(common::fixtures_dir().join(fixture)).expect("a fixture");
         place_section(&mut bytes, b".text", 0xffff_ffff_ffff_fff0);
-        let path =
-            std::env::temp_dir().join(format!("vlk-placed-{}-{fixture}", std::process::id()));
+        let directory = common::scratch("placed");
+        let path = directory.join(fixture);
         std::fs::write(&path, &bytes).expect("a scratch file");
-        let binary = Binary::open(&path);
-        std::fs::remove_file(&path).ok();
-        let mut binary = binary.unwrap_or_else(|error| panic!("{fixture}: {error}"));
+        let mut binary = Binary::open(&path).unwrap_or_else(|error| panic!("{fixture}: {error}"));
         let sections = &binary.image().sections;
         assert!(sections.iter().all(|section| section.name != ".text"));
         assert!(sections.iter().any(|section| section.loaded), "{fixture}");
         let addrs: Vec<u64> = binary.image().functions.keys().copied().collect();
         for addr in addrs {
-            let _ = binary.decompile(addr, None, None);
+            let _ = binary.decompile(addr, None);
         }
     }
 }
@@ -427,18 +425,16 @@ fn macho_executable(import: &str) -> Vec<u8> {
 }
 
 fn open_macho(test: &str) -> Binary {
-    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("macho-{}-{test}", std::process::id()));
+    let directory = common::scratch(&format!("macho-{test}"));
+    let path = directory.join("program");
     std::fs::write(&path, macho_executable("_memset_pattern16")).expect("a scratch file");
-    let binary = Binary::open(&path).unwrap_or_else(|error| panic!("{error}"));
-    std::fs::remove_file(&path).ok();
-    binary
+    Binary::open(&path).unwrap_or_else(|error| panic!("{error}"))
 }
 
 fn decompiled(binary: &mut Binary, name: &str) -> String {
     let addr = binary.find(name).expect("a function").addr;
     binary
-        .decompile(addr, None, None)
+        .decompile(addr, None)
         .unwrap_or_else(|error| panic!("{error}"))
 }
 
@@ -519,9 +515,7 @@ fn c_symbol_prefixes_depend_on_the_binary_format() {
 
 #[test]
 fn macho_library_calls_compile_with_c_headers() {
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("macho-c-names-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = common::scratch("macho-c-names");
     let executable = dir.join("calls");
     for call in ["memcpy", "memset"] {
         std::fs::write(&executable, macho_executable(&format!("_{call}"))).unwrap();
@@ -541,7 +535,6 @@ fn macho_library_calls_compile_with_c_headers() {
             &format!("#include <stdint.h>\n#include <string.h>\n{code}"),
         );
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -550,11 +543,10 @@ fn void_stub_clobbered_register_is_undefined() {
     let offset = (MACHO_TEXT + MACHO_F + 0x1c) as usize;
     // str x0, [sp], #0x20: consume x0 and restore the stack pointer.
     bytes[offset..offset + 4].copy_from_slice(&0xf802_07e0u32.to_le_bytes());
-    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("macho-{}-void-read", std::process::id()));
+    let directory = common::scratch("macho-void-read");
+    let path = directory.join("program");
     std::fs::write(&path, bytes).expect("a scratch file");
     let mut binary = Binary::open(&path).expect("a Mach-O executable");
-    std::fs::remove_file(&path).ok();
     let code = decompiled(&mut binary, "_f");
     assert!(code.contains("0 /* undefined */"), "{code}");
     assert!(!code.contains("also returned by the call"), "{code}");
@@ -643,7 +635,7 @@ fn macho_objects_apply_their_relocations_and_read_their_debug_types() {
         let mut binary = Binary::open(&common::fixtures_dir().join(fixture)).unwrap();
         let mut code = |name: &str| {
             let function = binary.find(name).unwrap();
-            binary.decompile(function.addr, None, None).unwrap()
+            binary.decompile(function.addr, None).unwrap()
         };
         let counter = code("counter_plus");
         assert!(
@@ -689,7 +681,7 @@ fn object_constants_that_no_relocation_writes_are_read() {
             continue;
         };
         let address = binary.find("scaled").unwrap().addr;
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         assert!(code.contains("3.3e0"), "{target} {debug}: {code}");
     }
 }
@@ -716,7 +708,7 @@ fn a_conditional_jump_out_of_an_object_is_a_call() {
         let prefix = if target.contains("apple") { "_" } else { "" };
         for (name, callee) in [("out", "outside("), ("in", "inside(")] {
             let address = binary.find(&format!("{prefix}{name}")).unwrap().addr;
-            let code = binary.decompile(address, None, None).unwrap();
+            let code = binary.decompile(address, None).unwrap();
             let body = &code[code.find("vlk pseudo-C").unwrap()..];
             assert!(body.contains(callee), "{target}: {code}");
         }
@@ -727,8 +719,7 @@ fn a_conditional_jump_out_of_an_object_is_a_call() {
 /// pointer once the library is loaded. Skipped for a target the compiler does not have.
 #[test]
 fn a_function_address_in_a_shared_library_is_held_whole() {
-    let scratch = common::root().join("target/low-functions");
-    std::fs::create_dir_all(&scratch).unwrap();
+    let scratch = common::scratch("low-functions");
     let source = scratch.join("low.c");
     std::fs::write(
         &source,
@@ -759,7 +750,7 @@ fn a_function_address_in_a_shared_library_is_held_whole() {
         let mut binary = Binary::open(&library).unwrap();
         for name in ["pick", "back", "only"] {
             let address = binary.find(name).unwrap().addr;
-            let code = binary.decompile(address, None, None).unwrap();
+            let code = binary.decompile(address, None).unwrap();
             assert!(code.contains("(uintptr_t)one"), "{target}: {code}");
             for narrow in [
                 "int8_t v",
@@ -825,11 +816,11 @@ fn numbers_in_an_object_are_not_named_after_the_functions_at_them() {
                 ("local", "hand(hidden"),
             ] {
                 let address = binary.find(&format!("{prefix}{name}")).unwrap().addr;
-                let code = binary.decompile(address, None, None).unwrap();
+                let code = binary.decompile(address, None).unwrap();
                 assert!(code.contains(text), "{target} {level} {pic}: {code}");
             }
             let address = binary.find(&format!("{prefix}named")).unwrap().addr;
-            let code = binary.decompile(address, None, None).unwrap();
+            let code = binary.decompile(address, None).unwrap();
             assert!(
                 code.contains("hand(") && code.contains("shown"),
                 "{target} {level} {pic}: {code}"

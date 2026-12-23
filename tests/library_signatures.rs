@@ -174,8 +174,14 @@ fn library_sets_agree_with_stripped_library_symbols() {
                             Vec::new()
                         },
                     };
-                    let binary =
-                        Binary::open_with_signatures(&target, None, None, &options).unwrap();
+                    let binary = Binary::open_with(
+                        &target,
+                        &vlk::service::OpenOptions {
+                            signatures: options.clone(),
+                            ..vlk::service::OpenOptions::default()
+                        },
+                    )
+                    .unwrap();
                     let mut correct = 0;
                     let mut wrong = Vec::new();
                     for function in binary.functions() {
@@ -310,7 +316,7 @@ fn default_names_compile_and_compute_the_library_result() {
     let path = fixture("zlib.x86_64.Os.stripped.elf", "library-c-test");
     let mut binary = Binary::open(&path).unwrap();
     let address = binary.find("adler32_combine_").unwrap().addr;
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     assert!(
         code.contains("/* identified: adler32_combine_; zlib-1.3.2-x86_64-Os-clang21; exact */")
     );
@@ -343,7 +349,7 @@ fn recovered_musl_name_compiles_and_computes_the_source_result() {
     let path = fixture("musl.x86_64.O0.stripped.elf", "musl-c-test");
     let mut binary = Binary::open(&path).unwrap();
     let address = binary.find("memcmp").unwrap().addr;
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     assert!(code.contains("/* identified: memcmp; musl.x86_64.O0.0; exact */"));
     assert!(code.contains("int32_t memcmp("));
     let code = code.replacen("int32_t memcmp(", "int32_t recovered_memcmp(", 1);
@@ -385,7 +391,7 @@ fn disabled_defaults_and_user_aliases_do_not_leave_stale_names() {
     let path = fixture("xxhash.x86_64.O2.stripped.elf", "library-options-test");
     let mut binary = Binary::open(&path).unwrap();
     let address = binary.find("XXH32").unwrap().addr;
-    let _ = binary.decompile(address, None, None).unwrap();
+    let _ = binary.decompile(address, None).unwrap();
     let mut aliases = vlk::sigs::bundled(binary.image().isa).clone();
     for entry in &mut aliases.entries {
         entry.name = format!("alias_{}", entry.name);
@@ -393,17 +399,19 @@ fn disabled_defaults_and_user_aliases_do_not_leave_stale_names() {
     let result = binary.identify(&aliases, None).unwrap();
     assert!(!result.candidates.is_empty());
     assert!(binary.image().functions[&address].name.is_none());
-    assert!(
-        !binary
-            .decompile(address, None, None)
-            .unwrap()
-            .contains("XXH32(")
-    );
+    assert!(!binary.decompile(address, None).unwrap().contains("XXH32("));
     let options = SignatureOptions {
         defaults: false,
         files: Vec::new(),
     };
-    let binary = Binary::open_with_signatures(&path, None, None, &options).unwrap();
+    let binary = Binary::open_with(
+        &path,
+        &vlk::service::OpenOptions {
+            signatures: options,
+            ..vlk::service::OpenOptions::default()
+        },
+    )
+    .unwrap();
     assert!(
         binary
             .functions()
@@ -444,7 +452,14 @@ fn default_and_added_sets_name_functions_in_scripts() {
         defaults: true,
         files: vec![empty_path.clone()],
     };
-    let named = Binary::open_with_signatures(&named_path, None, None, &options).unwrap();
+    let named = Binary::open_with(
+        &named_path,
+        &vlk::service::OpenOptions {
+            signatures: options,
+            ..vlk::service::OpenOptions::default()
+        },
+    )
+    .unwrap();
     let function = named.find("XXH32").unwrap();
     assert_eq!(
         function.library.as_ref().unwrap().certainty,
@@ -481,8 +496,7 @@ if (!extra.functions().some(f=>f.name === null && f.library?.certainty === "ambi
 
 #[test]
 fn invalid_compressed_databases_report_the_file_and_cause() {
-    let directory = Path::new("target/signature-file-errors");
-    fs::create_dir_all(directory).unwrap();
+    let directory = common::scratch("signature-file-errors");
     for (name, bytes) in [
         ("invalid.json.gz", &[0x1f, 0x8b, 0][..]),
         ("invalid.json", b"{invalid".as_slice()),
@@ -496,8 +510,7 @@ fn invalid_compressed_databases_report_the_file_and_cause() {
 
 #[test]
 fn scratch_register_match_names_printed_c_and_preserves_reference_results() {
-    let directory = Path::new("target/signature-register-c");
-    fs::create_dir_all(directory).unwrap();
+    let directory = common::scratch("signature-register-c");
     let assembly = |name: &str, register: &str| {
         format!(
             ".text\n.globl {name}\n.type {name},@function\n{name}:\nmov %rdi,%{register}\n.rept 12\nadd $1,%{register}\n.endr\nmov %{register},%rax\nret\n.size {name},.-{name}\n.section .note.GNU-stack,\"\",@progbits\n"
@@ -545,9 +558,16 @@ fn scratch_register_match_names_printed_c_and_preserves_reference_results() {
         defaults: false,
         files: vec![database_path],
     };
-    let mut binary = Binary::open_with_signatures(&target, None, None, &options).unwrap();
+    let mut binary = Binary::open_with(
+        &target,
+        &vlk::service::OpenOptions {
+            signatures: options,
+            ..vlk::service::OpenOptions::default()
+        },
+    )
+    .unwrap();
     let address = binary.find("library_sum").unwrap().addr;
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     assert!(code.contains("library_sum("), "{code}");
     let source = directory.join("check.c");
     let native_source = directory.join("native.s");

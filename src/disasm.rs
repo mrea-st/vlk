@@ -585,7 +585,7 @@ fn powerpc(
         let Some(end) = pc.checked_add(4) else {
             break;
         };
-        let Some(instruction) = decode(crate::lift::powerpc::word(*word, variant.big), wide) else {
+        let Some(instruction) = decode(crate::lift::word(*word, variant.big), wide) else {
             lines.push(RawInstruction {
                 addr: pc,
                 end,

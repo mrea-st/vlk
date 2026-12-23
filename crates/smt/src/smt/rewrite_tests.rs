@@ -386,7 +386,6 @@ fn cfg_propagation_and_demand_are_equivalent() {
             vlk_analysis::passes::read_once::fold_values_read_once,
         ),
         ("CSE", vlk_analysis::passes::cse::cse),
-        ("SCCP", vlk_analysis::ssa::propagate_constants),
         ("ranges", |ir| {
             vlk_analysis::ssa::ranges::simplify(ir);
         }),
@@ -1022,13 +1021,6 @@ fn range_branches_and_switch_pruning_preserve_results() {
             );
             proofs.function(
                 format!("switch/ranges/{bits}/{:?}", before.blocks),
-                &before,
-                &after,
-            );
-            let mut after = before.clone();
-            vlk_analysis::ssa::propagate_constants(&mut after);
-            proofs.function(
-                format!("SCCP switch/{bits}/{:?}", before.blocks),
                 &before,
                 &after,
             );

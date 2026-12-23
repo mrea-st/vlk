@@ -9,10 +9,6 @@ use vlk::emulation;
 use vlk::service::Binary;
 use vlk::symbolic;
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 #[test]
 fn file_streams_match_native() {
     let directory = matrix::fixtures().join("native-streams");
@@ -43,7 +39,7 @@ fn file_streams_match_native() {
                 ] {
                     let native = Command::new(matrix::fixtures().join("host.streams.native"))
                         .current_dir(&directory)
-                        .args([name, &hex(input)])
+                        .args([name, &common::hex(input)])
                         .output()
                         .expect("native streams");
                     assert!(native.status.success(), "{native:?}");
@@ -65,7 +61,7 @@ fn file_streams_match_native() {
                         let bytes: Vec<u8> = serde_json::from_value(report["files"][file].clone())
                             .expect("file bytes");
                         assert_eq!(
-                            hex(&bytes),
+                            common::hex(&bytes),
                             lines.next().expect("file bytes"),
                             "{architecture} {name} {file}"
                         );
@@ -176,7 +172,7 @@ fn symbolic_file_solutions_replay() {
                     &binary,
                     name,
                     &serde_json::from_value(
-                        json!({"files":inputs.files,"stdin":{"hex":hex(&inputs.stdin)}}),
+                        json!({"files":inputs.files,"stdin":{"hex":common::hex(&inputs.stdin)}}),
                     )
                     .expect("replay options"),
                     None,

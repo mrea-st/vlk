@@ -10,7 +10,7 @@ use std::fmt;
 use super::Lifter;
 use super::simd::{Op, lanes};
 use crate::lift::Write;
-use crate::lift::flags::{Flags, Test};
+use crate::lift::flags::Flags;
 use crate::lift::lanes::{complement, lanewise, replicated};
 use vlk_arch::arch::arm32::{GE, Q};
 use vlk_base::target::Isa;
@@ -907,10 +907,7 @@ impl Instruction {
                 let flag = |cond| {
                     lifter
                         .out
-                        .flags
-                        .pending
-                        .as_ref()
-                        .map_or(Test::Unknown, |flags| flags.test(cond, Isa::Arm32))
+                        .test(cond, Isa::Arm32)
                         .select(Expr::constant(1), Expr::constant(0))
                 };
                 let Some(flags) = [Cond::Mi, Cond::Eq, Cond::Cs, Cond::Vs]

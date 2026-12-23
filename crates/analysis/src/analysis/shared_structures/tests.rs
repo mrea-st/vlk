@@ -1,9 +1,23 @@
-use super::share;
+use super::{Sharing, Summary};
 use vlk_base::target::Isa;
 use vlk_ir::ir::{
     BinOp, Call, CallOutput, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE,
 };
 use vlk_types::types::{CType, CallKind, Convention, Param};
+
+/// Shares the layouts of whole pointer values whose register has a single definition
+/// along the pointer flow between the functions. Nodes whose evidence conflicts stay
+/// apart, each keeping its own layout.
+fn share(functions: &mut [&mut FunctionIr], data_ranges: &[(u64, u64)]) {
+    let summaries: Vec<Summary> = functions
+        .iter()
+        .map(|ir| Summary::of(ir, data_ranges))
+        .collect();
+    let sharing = Sharing::of(&summaries.iter().collect::<Vec<_>>());
+    for ir in functions.iter_mut() {
+        sharing.apply(ir);
+    }
+}
 
 fn put(register: u16, offset: u64, width: u8) -> Stmt {
     Stmt::store(
@@ -1052,4 +1066,44 @@ fn a_result_or_parameter_whose_callers_conflict_takes_no_structure() {
         }
         assert_ne!(callers[0].structures[0].name, callers[1].structures[0].name);
     }
+}
+
+#[test]
+fn functions_share_a_structure_where_pointers_have_32_bits() {
+    let field = |offset: u64| {
+        Expr::bin(
+            BinOp::And,
+            Expr::bin(BinOp::Add, Expr::reg(0, 32), Expr::Const(offset)),
+            Expr::Const(0xffff_ffff),
+        )
+    };
+    let function = |addr: u64, offsets: [u64; 2]| {
+        let stores = offsets.map(|offset| Stmt::store(field(offset), Expr::Const(offset), 4));
+        let mut ir = FunctionIr::single_block(Isa::Arm32, stores.to_vec());
+        ir.addr = addr;
+        ir.name = Some(format!("f{addr}"));
+        ir.ret_type = CType::Void;
+        ir.params.push(Param {
+            index: 0,
+            name: "a0".into(),
+            ty: CType::pointer_to(CType::U32),
+        });
+        super::super::structures::recover(&mut ir);
+        ir
+    };
+    let mut caller = function(1, [4, 12]);
+    let mut callee = function(2, [8, 16]);
+    let mut handed_on = call(2, Expr::reg(0, 32));
+    if let StmtKind::Call(Call { convention, .. }) = &mut handed_on.kind {
+        *convention = caller.convention;
+    }
+    caller.blocks[0].stmts.push(handed_on);
+    share(&mut [&mut caller, &mut callee], &[]);
+    assert_eq!(caller.params[0].ty, callee.params[0].ty);
+    let offsets: Vec<u64> = caller.structures[0]
+        .fields
+        .iter()
+        .map(|(offset, _)| *offset)
+        .collect();
+    assert_eq!(offsets, [4, 8, 12, 16]);
 }

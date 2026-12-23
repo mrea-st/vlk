@@ -284,7 +284,11 @@ fn returned_address_copies_keep_pointer_types() {
                 "{}",
                 candidate.code
             );
-            assert!(!candidate.code.contains("v2 = ("), "{}", candidate.code);
+            assert!(
+                !common::unnumbered(&candidate.code).contains("v = ("),
+                "{}",
+                candidate.code
+            );
             candidates.push(candidate);
         }
     }
@@ -423,19 +427,25 @@ fn selected_global_addresses_keep_the_requested_access_width() {
                 cond: Cond::Ne,
                 lhs: Box::new(Expr::reg(7, 64)),
                 rhs: Box::new(Expr::Const(0)),
-                then: Box::new(Expr::Const(0x2000)),
-                els: Box::new(Expr::Const(0x3000)),
+                then: Box::new(Expr::Const(0x3000_0000_0000)),
+                els: Box::new(Expr::Const(0x3000_0000_0008)),
             }),
             width: 8,
             signed: false,
         })],
     );
-    ir.debug_globals = vec![(0x2000, CType::U64, 8), (0x3000, CType::U64, 8)];
+    ir.debug_globals = vec![
+        (0x3000_0000_0000, CType::U64, 8),
+        (0x3000_0000_0008, CType::U64, 8),
+    ];
     let symbols = vlk::render::Symbols {
-        data: [(0x2000, "first".into()), (0x3000, "second".into())]
-            .into_iter()
-            .collect(),
-        library_variables: [(0x2000, "first"), (0x3000, "second")]
+        data: [
+            (0x3000_0000_0000, "first".into()),
+            (0x3000_0000_0008, "second".into()),
+        ]
+        .into_iter()
+        .collect(),
+        library_variables: [(0x3000_0000_0000, "first"), (0x3000_0000_0008, "second")]
             .map(|(address, name)| {
                 (
                     address,
@@ -451,16 +461,22 @@ fn selected_global_addresses_keep_the_requested_access_width() {
             .collect(),
         ..Default::default()
     };
-    let code = vlk::render::render(&ir, &[], &symbols, &[(0x2000, 8), (0x3000, 8)]);
+    let code = vlk::render::render(
+        &ir,
+        &[],
+        &symbols,
+        &[(0x3000_0000_0000, 8), (0x3000_0000_0008, 8)],
+    );
     assert!(code.contains("*(uint64_t *)"), "{code}");
-    let code = code
-        .replace("0x2000", "((uintptr_t)&first)")
-        .replace("0x3000", "((uintptr_t)&second)");
-    let code = format!("#include <stdint.h>\nextern uint64_t first, second;\n{code}");
     syntax::run_printed(
-        &code,
-        "uint64_t first = UINT64_C(0x123456789abcdef0); uint64_t second = UINT64_C(0xfedcba9876543210);",
-        "return selected_global(0) != second || selected_global(1) != first;",
+        &format!("#include <sys/mman.h>\n{code}"),
+        "",
+        "uint64_t *first = mmap((void *)0x300000000000ULL, 16384, PROT_READ | PROT_WRITE,
+            MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
+        if (first == MAP_FAILED) return 1;
+        first[0] = UINT64_C(0x123456789abcdef0);
+        first[1] = UINT64_C(0xfedcba9876543210);
+        return selected_global(0) != first[1] || selected_global(1) != first[0];",
     );
 }
 
@@ -515,7 +531,7 @@ fn a_pointer_on_a_32_bit_target_reads_as_its_whole_address() {
         .expect("short_circuit fixture function")
         .addr;
     let code = binary
-        .decompile(addr, None, None)
+        .decompile(addr, None)
         .expect("decompile short_circuit");
     assert!(code.contains(" = (uintptr_t)p;"), "{code}");
 }
@@ -533,7 +549,7 @@ fn a_loop_end_compared_with_a_pointer_on_a_32_bit_target_is_a_pointer() {
         .expect("skip_negatives fixture function")
         .addr;
     let code = binary
-        .decompile(addr, None, None)
+        .decompile(addr, None)
         .expect("decompile skip_negatives");
     assert!(
         code.contains("p != v") && !code.contains("(uintptr_t)p != "),
@@ -635,7 +651,11 @@ fn mixed_width_pointer_variables_use_bytes_without_changing_accesses() {
                 ],
             );
             let candidate = printed_candidate(ir, vec![vec![REGION + 16]]);
-            assert!(candidate.code.contains("uint8_t *v1"), "{}", candidate.code);
+            assert!(
+                common::unnumbered(&candidate.code).contains("uint8_t *v"),
+                "{}",
+                candidate.code
+            );
             assert!(
                 !candidate.code.contains("*(uint8_t *)"),
                 "{}",
@@ -1070,7 +1090,7 @@ fn printed_local_types_preserve_byte_values_and_integer_uses() {
         let candidate = printed_candidate(ir, inputs.clone());
         if name == "byte_local" {
             assert!(
-                candidate.code.contains("uint8_t v1 ="),
+                common::unnumbered(&candidate.code).contains("uint8_t v ="),
                 "{}",
                 candidate.code
             );
@@ -1080,7 +1100,7 @@ fn printed_local_types_preserve_byte_values_and_integer_uses() {
             "shift_local" | "logical_shift_local" | "narrow_read_wide_local"
         ) {
             assert!(
-                candidate.code.contains("uint64_t v1 ="),
+                common::unnumbered(&candidate.code).contains("uint64_t v ="),
                 "{}",
                 candidate.code
             );
@@ -1262,7 +1282,7 @@ fn printed_byte_load_locals_extend_every_value_exactly() {
         let candidate = printed_candidate(ir, BYTES.map(|value| vec![value]).to_vec());
         if !signed {
             assert!(
-                candidate.code.contains("uint8_t v1 ="),
+                common::unnumbered(&candidate.code).contains("uint8_t v ="),
                 "{}",
                 candidate.code
             );
@@ -1605,13 +1625,13 @@ fn printed_bitstream_ranges_preserve_bytes_shifts_and_wrapping() {
         ir.value_types.insert(VARIABLE_BASE, CType::int(8, true));
         let candidate = printed_candidate(ir, inputs.clone());
         assert!(
-            candidate.code.contains("\n    int64_t v1 ="),
+            common::unnumbered(&candidate.code).contains("\n    int64_t v ="),
             "{}",
             candidate.code
         );
         assert!(candidate.code.contains("& 0x3f"), "{}", candidate.code);
         assert!(
-            !candidate.code.contains("(uint64_t)v1 >"),
+            !common::unnumbered(&candidate.code).contains("(uint64_t)v >"),
             "{}",
             candidate.code
         );
@@ -2011,136 +2031,67 @@ fn boolean_returns_keep_truncation_before_testing_for_zero() {
     syntax::run_printed(&code, "", "return byte_nonzero(256) || !byte_nonzero(128);");
 }
 
+/// The high half of a product is that of a multiplication in 128 bits, whose
+/// operands and result convert only where their types differ from its own.
 #[test]
-fn high_products_keep_sign_conversion_and_the_sixty_four_bit_result() {
+fn high_products_convert_only_what_differs_in_type() {
     let mut candidates = Vec::new();
-    let edges = [0, 1, 0x7fff_ffff, 0x8000_0000, 1 << 63, u64::MAX];
+    let edges = [
+        0,
+        1,
+        0x7fff_ffff,
+        0x8000_0000,
+        (1 << 63) - 1,
+        1 << 63,
+        u64::MAX,
+    ];
     for signed in [false, true] {
-        for operand_signed in [false, true] {
-            for shift in [0, 1, 63] {
-                let ty = CType::int(8, operand_signed);
-                let ir = synthetic_ir(
-                    &format!("high_product_{signed}_{operand_signed}_{shift}"),
-                    vec![
-                        Param {
-                            index: 7,
-                            name: "a".into(),
-                            ty: ty.clone(),
-                        },
-                        Param {
-                            index: 6,
-                            name: "b".into(),
-                            ty,
-                        },
-                    ],
-                    CType::U64,
-                    vec![Stmt::ret(Expr::bin(
-                        BinOp::Shr,
-                        Expr::bin(
-                            if signed {
-                                BinOp::MulHighS
-                            } else {
-                                BinOp::MulHigh
-                            },
-                            Expr::reg(7, 64),
-                            Expr::reg(6, 64),
-                        ),
-                        Expr::Const(shift),
-                    ))],
-                );
+        for operands_signed in [false, true] {
+            for (width, shift) in [(8, 0), (8, 1), (8, 63), (4, 0), (4, 1)] {
+                let param = |index, name: &str| Param {
+                    index,
+                    name: name.into(),
+                    ty: CType::int(8, operands_signed),
+                };
+                let op = if signed {
+                    BinOp::MulHighS
+                } else {
+                    BinOp::MulHigh
+                };
+                let mut value = Expr::bin(op, Expr::reg(7, 64), Expr::reg(6, 64));
+                if shift != 0 {
+                    value = Expr::bin(BinOp::Shr, value, Expr::Const(shift));
+                }
                 let candidate = printed_candidate(
-                    ir,
+                    synthetic_ir(
+                        &format!("high_product_{signed}_{operands_signed}_{width}_{shift}"),
+                        vec![param(7, "a"), param(6, "b")],
+                        CType::int(width, signed),
+                        vec![Stmt::ret(value)],
+                    ),
                     edges
                         .iter()
                         .flat_map(|a| edges.iter().map(move |b| vec![*a, *b]))
                         .collect(),
                 );
-                if signed == operand_signed {
-                    assert!(!candidate.code.contains("(int64_t)a"), "{}", candidate.code);
-                    assert!(
-                        !candidate.code.contains("(uint64_t)a"),
-                        "{}",
-                        candidate.code
-                    );
-                    assert!(!candidate.code.contains("(int64_t)b"), "{}", candidate.code);
-                    assert!(
-                        !candidate.code.contains("(uint64_t)b"),
-                        "{}",
-                        candidate.code
-                    );
+                let code = &candidate.code;
+                assert!(code.contains("__int128"), "{code}");
+                assert!(!code.contains("mulh"), "{code}");
+                if signed == operands_signed {
+                    for cast in ["(int64_t)a", "(uint64_t)a", "(int64_t)b", "(uint64_t)b"] {
+                        assert!(!code.contains(cast), "{code}");
+                    }
+                    if shift == 0 {
+                        for cast in ["return (uint64_t)", "return (int64_t)"] {
+                            assert!(!code.contains(cast), "{code}");
+                        }
+                    }
                 }
                 candidates.push(candidate);
             }
         }
     }
-    check_candidates("typed-high-products", candidates, Mode::Registers, &[]);
-}
-
-#[test]
-fn high_products_use_the_destination_conversion_only_at_the_assignment_boundary() {
-    let mut candidates = Vec::new();
-    for signed in [false, true] {
-        for bits in [32, 64] {
-            for nested in [false, true] {
-                let product = Expr::bin(
-                    if signed {
-                        BinOp::MulHighS
-                    } else {
-                        BinOp::MulHigh
-                    },
-                    Expr::reg(7, 64),
-                    Expr::reg(6, 64),
-                );
-                let value = if nested {
-                    Expr::bin(BinOp::Shr, product, Expr::Const(1))
-                } else {
-                    product
-                };
-                let candidate = printed_candidate(
-                    synthetic_ir(
-                        &format!("high_destination_{signed}_{bits}_{nested}"),
-                        vec![
-                            Param {
-                                index: 7,
-                                name: "a".into(),
-                                ty: CType::int(8, signed),
-                            },
-                            Param {
-                                index: 6,
-                                name: "b".into(),
-                                ty: CType::int(8, signed),
-                            },
-                        ],
-                        CType::int(bits / 8, signed),
-                        vec![Stmt::ret(value)],
-                    ),
-                    [0, 1, 1 << 31, 1 << 63, u64::MAX]
-                        .into_iter()
-                        .flat_map(|a| [0, 1, 1 << 63, u64::MAX].map(|b| vec![a, b]))
-                        .collect(),
-                );
-                if !nested {
-                    assert!(
-                        !candidate.code.contains("return (uint64_t)"),
-                        "{}",
-                        candidate.code
-                    );
-                    assert!(
-                        !candidate.code.contains("return (int64_t)"),
-                        "{}",
-                        candidate.code
-                    );
-                }
-                candidates.push(candidate);
-            }
-        }
-    }
-    check_candidates(
-        "high-product-destinations",
-        candidates,
-        Mode::Registers,
-        &[],
-    );
+    check_candidates("high-products", candidates, Mode::Registers, &[]);
 }
 
 #[test]
@@ -2272,7 +2223,10 @@ fn floating_assignments_supply_conversions_and_keep_arithmetic_precision() {
         );
         let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
         assert!(code.contains(&format!("{target} v1 = x;")), "{code}");
-        assert!(code.contains("return v1 + v1;"), "{code}");
+        assert!(
+            common::unnumbered(&code).contains("return v + v;"),
+            "{code}"
+        );
         syntax::run_printed(
             &code,
             "",
@@ -2376,14 +2330,18 @@ fn derived_structure_pointers_keep_validated_field_types() {
             let candidate = printed_candidate(ir, [0, 1, 2].map(|i| vec![REGION + 16, i]).to_vec());
             if offset == 0 && !duplicate {
                 assert!(
-                    candidate.code.contains("struct item *v1 = items + i;"),
+                    common::unnumbered(&candidate.code).contains("struct item *v = items + i;"),
                     "{}",
                     candidate.code
                 );
-                assert!(candidate.code.contains("v1->kind"), "{}", candidate.code);
+                assert!(
+                    common::unnumbered(&candidate.code).contains("v->kind"),
+                    "{}",
+                    candidate.code
+                );
             } else {
                 assert!(
-                    !candidate.code.contains("struct item *v1"),
+                    !common::unnumbered(&candidate.code).contains("struct item *v"),
                     "{}",
                     candidate.code
                 );

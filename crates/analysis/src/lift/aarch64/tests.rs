@@ -380,7 +380,7 @@ fn sqdmulh_status_accesses_stay_unsupported_after_optimization() {
         let mut ir = lifted(&words);
         for optimized in [false, true] {
             if optimized {
-                crate::passes::optimize(&mut ir, false);
+                crate::passes::optimize(&mut ir);
             }
             let statements: Vec<_> = ir.blocks.iter().flat_map(|block| &block.stmts).collect();
             assert!(
@@ -558,7 +558,7 @@ fn scalar_half_immediate_does_not_enable_other_half_operations() {
         let mut ir = lifted(&[word, RET]);
         for optimized in [false, true] {
             if optimized {
-                crate::passes::optimize(&mut ir, false);
+                crate::passes::optimize(&mut ir);
             }
             assert!(
                 ir.blocks

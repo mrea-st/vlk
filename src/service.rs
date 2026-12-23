@@ -1,13 +1,20 @@
+mod annotations;
 mod batch;
 pub(crate) mod cache;
+#[cfg(test)]
 mod declarations;
 mod decompile;
+mod description;
 mod indicators;
 mod open;
 mod signatures;
 mod spill;
 
 pub use cache::Location as CacheLocation;
+pub(crate) use description::signature as function_signature;
+pub use description::{
+    Argument, ArgumentValue, Call, CallSite, CallSites, Gaps, Parameter, Signature, Summary,
+};
 
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;
@@ -15,7 +22,7 @@ use std::collections::BTreeMap;
 use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::{Instant, SystemTime};
+use std::time::Instant;
 
 use crate::analysis::{self, Analysis};
 use crate::card::{self, Card};
@@ -25,39 +32,6 @@ use crate::loader::{self, Function, Image};
 use crate::program::Program;
 use crate::sigs::Database;
 use crate::{disasm, render};
-
-pub(crate) fn function_signature(ir: &crate::ir::FunctionIr) -> serde_json::Value {
-    let params: Vec<_> = if let Ok(scalar) = crate::project::scalar_parameters(ir) {
-        scalar
-            .iter()
-            .map(|(name, ty)| serde_json::json!({"name": name, "type": ty.to_string()}))
-            .collect()
-    } else {
-        let mut params: Vec<_> = ir
-            .params
-            .iter()
-            .map(|param| serde_json::json!({"name": param.name, "type": param.ty.to_string()}))
-            .collect();
-        let mut stack: Vec<_> = ir.stack_params.iter().collect();
-        stack.sort_by_key(|param| param.position);
-        for param in stack {
-            params.insert(
-                param.position.min(params.len()),
-                serde_json::json!({
-                    "name": param.name, "type": param.ty.to_string(),
-                }),
-            );
-        }
-        params
-    };
-    serde_json::json!({
-        "return": ir.ret_type.to_string(),
-        "parameterCount": params.len(),
-        "params": params,
-        "callingConvention": format!("{:?}", ir.convention),
-        "variadic": ir.variadic,
-    })
-}
 
 const SHOWN_CANDIDATES: usize = 10;
 
@@ -81,48 +55,57 @@ impl Default for SignatureOptions {
 /// Loaded binaries, kept across calls so repeated queries reuse the analysis.
 #[derive(Default)]
 pub struct Session {
-    binaries: FxHashMap<(PathBuf, OpenOptions, SignatureOptions), Binary>,
+    binaries: FxHashMap<(PathBuf, OpenOptions), Binary>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct OpenOptions {
+    /// The image of a Mach-O file with several.
     pub arch: Option<loader::Architecture>,
     /// The member of a static library or ZIP file to analyze.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub member: Option<String>,
+    /// The mapping of headerless code.
     pub raw: Option<loader::RawOptions>,
-    /// Emulation bounds and stop address for ELF unpacking.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Emulation bounds and stop address for unpacking.
     pub unpack: Option<crate::unpack::Options>,
     /// Persistent cache path or false to disable it; omission uses `VLK_CACHE`.
-    #[serde(default)]
     pub cache: Option<CacheLocation>,
+    /// The annotation file; omission uses the one beside the binary.
+    pub project: Option<PathBuf>,
+    pub signatures: SignatureOptions,
 }
 
 pub struct Binary {
+    /// What is left of opening the file, until all of it is done.
+    opening: Option<open::Opening>,
+    /// The file opened again for a changed project file, until that is done.
+    reopened: Option<Box<Binary>>,
     cache: Option<cache::Cache>,
-    source_digest: Option<String>,
-    /// What the files behind `source_digest` looked like when it was made.
-    stamp: std::sync::Mutex<cache::Stamp>,
+    sources: cache::Sources,
     string_decoding: bool,
     instruction_addresses: bool,
-    decoded_strings: FxHashMap<u64, Vec<crate::eval::emulation::DecodedString>>,
-    navigation: Option<crate::xrefs::Index>,
-    similarity: Option<crate::similar::Index>,
     path: PathBuf,
-    modified: SystemTime,
     project: Option<crate::project::Project>,
     project_path: PathBuf,
     pub(crate) project_digest: Option<String>,
     program: Program,
     unpacking: Option<crate::unpack::Report>,
     options: OpenOptions,
-    signature_options: SignatureOptions,
     signature_database: Cow<'static, Database>,
     symbolic_identifications: OnceLock<BTreeMap<u64, crate::loader::library::Evidence>>,
     symbols: render::Symbols,
     data_ranges: Vec<(u64, u64)>,
+    derived: Derived,
+}
+
+/// What was found out from the names and functions of the image. It is replaced
+/// whole when those change.
+#[derive(Default)]
+struct Derived {
+    decoded_strings: FxHashMap<u64, Vec<crate::eval::emulation::DecodedString>>,
+    navigation: Option<crate::xrefs::Index>,
+    similarity: Option<crate::similar::Index>,
     analyses: FxHashMap<u64, Result<Analysis, LiftError>>,
     shared_analyses: FxHashMap<u64, Result<Analysis, LiftError>>,
     /// The structures every function of the binary shares, and whether the
@@ -131,23 +114,13 @@ pub struct Binary {
     /// The summaries of the functions an interrupted pass of sharing made, by address,
     /// so that the next request goes on from them.
     summaries: std::sync::Mutex<FxHashMap<u64, Option<analysis::shared_structures::Summary>>>,
-    /// What the analysis depends on, while nothing else changed it.
-    analysis_key: Option<String>,
-}
-
-pub struct Failure {
-    pub addr: u64,
-    pub error: LiftError,
-}
-
-pub struct SignatureBuild {
-    pub database: Database,
-    pub failures: Vec<Failure>,
+    /// The annotation project as read for the binary, and the signatures it declares.
+    prepared: OnceLock<crate::project::Prepared>,
+    declared_signatures: Option<std::sync::Arc<BTreeMap<u64, crate::types::DeclaredSignature>>>,
 }
 
 pub struct Identification {
     pub matches: Vec<Match>,
-    pub failures: Vec<Failure>,
     pub candidates: Vec<(u64, crate::loader::library::Evidence)>,
 }
 
@@ -168,9 +141,8 @@ impl Binary {
         &self.project_path
     }
 
-    /// Lists discovered functions with project names applied.
-    /// The functions, keeping to the module `--member` chose in a kernel
-    /// collection.
+    /// The discovered functions with project names applied, keeping to the module
+    /// `--member` chose in a kernel collection.
     pub fn functions(&self) -> Vec<Function> {
         let image = self.program.image();
         image
@@ -182,6 +154,17 @@ impl Binary {
                 function.name = self.function_name(function.addr).map(str::to_owned);
                 function
             })
+            .collect()
+    }
+
+    /// The addresses of those of `functions` whose code the image holds.
+    pub fn code_functions(&self) -> Vec<u64> {
+        let image = self.program.image();
+        image
+            .functions
+            .keys()
+            .copied()
+            .filter(|addr| image.in_scope(*addr) && image.has_code(*addr))
             .collect()
     }
 
@@ -221,7 +204,7 @@ impl Binary {
         deadline: Option<Instant>,
     ) -> Result<&[crate::eval::emulation::DecodedString]> {
         let function_address = self.program.image().code_address(function_address);
-        let strings = match self.decoded_strings.entry(function_address) {
+        let strings = match self.derived.decoded_strings.entry(function_address) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => entry.insert(crate::string_decoding::recover(
                 &self.program,
@@ -236,12 +219,11 @@ impl Binary {
         &mut self,
         deadline: Option<Instant>,
     ) -> Result<Vec<crate::eval::emulation::DecodedString>> {
-        let mut functions: Vec<_> = self.program.image().functions.keys().copied().collect();
-        functions.sort_unstable();
+        let functions = self.code_functions();
         let pending: Vec<_> = functions
             .iter()
             .copied()
-            .filter(|function| !self.decoded_strings.contains_key(function))
+            .filter(|function| !self.derived.decoded_strings.contains_key(function))
             .collect();
         let recovered = crate::parallel::map(&pending, |&function| {
             crate::string_decoding::recover(&self.program, function, deadline)
@@ -250,7 +232,7 @@ impl Binary {
         for (function, strings) in pending.into_iter().zip(recovered) {
             match strings {
                 Ok(strings) => {
-                    self.decoded_strings.insert(function, strings);
+                    self.derived.decoded_strings.insert(function, strings);
                 }
                 Err(error) => failed = Err(error),
             }
@@ -258,7 +240,7 @@ impl Binary {
         failed?;
         let mut result = Vec::new();
         for function in functions {
-            if let Some(strings) = self.decoded_strings.get(&function) {
+            if let Some(strings) = self.derived.decoded_strings.get(&function) {
                 result.extend_from_slice(strings);
             }
         }
@@ -269,7 +251,7 @@ impl Binary {
         Ok(result)
     }
 
-    fn function_name(&self, address: u64) -> Option<&str> {
+    pub(crate) fn function_name(&self, address: u64) -> Option<&str> {
         if let Some(project) = &self.project
             && let Some(annotation) = project.get(&crate::project::Target::Function { address })
         {
@@ -289,26 +271,36 @@ impl Binary {
     /// Panics if a successful index build leaves the navigation cache empty.
     pub fn navigation(&mut self, deadline: Option<Instant>) -> Result<&crate::xrefs::Index> {
         passed(deadline)?;
-        if self.navigation.is_none() {
-            self.navigation = self.cache.as_mut().and_then(cache::Cache::read_navigation);
+        if self.derived.navigation.is_none() {
+            self.derived.navigation = self.cache.as_mut().and_then(cache::Cache::read_navigation);
         }
-        if self.navigation.is_none() {
-            let mut index = crate::xrefs::Index::build(&self.program, deadline)?;
-            if let Some(project) = &self.project {
-                for annotation in &project.annotations {
-                    let (crate::project::Target::Function { address }
-                    | crate::project::Target::Global { address }) = annotation.target
-                    else {
-                        continue;
-                    };
-                    if let Some(name) = &annotation.name {
-                        index.rename(address, name);
-                    }
-                }
-            }
-            self.navigation = Some(index);
+        if self.derived.navigation.is_none() {
+            self.derived.navigation = Some(crate::xrefs::Index::build(&self.program, deadline)?);
         }
-        Ok(self.navigation.as_ref().expect("index was inserted"))
+        Ok(self
+            .derived
+            .navigation
+            .as_ref()
+            .expect("index was inserted"))
+    }
+
+    /// The navigation index, whose references carry the names of the binary, and the
+    /// names the annotations give in their place.
+    pub(crate) fn navigation_with_names(
+        &mut self,
+        deadline: Option<Instant>,
+    ) -> Result<(&crate::xrefs::Index, BTreeMap<u64, &str>)> {
+        self.navigation(deadline)?;
+        Ok(self.built_navigation())
+    }
+
+    fn built_navigation(&self) -> (&crate::xrefs::Index, BTreeMap<u64, &str>) {
+        let names = self.project.as_ref().map(crate::project::Project::names);
+        let index = self.derived.navigation.as_ref();
+        (
+            index.expect("the index was built"),
+            names.unwrap_or_default(),
+        )
     }
 
     pub fn find_address(&self, target: &str) -> Result<u64> {
@@ -343,239 +335,22 @@ impl Binary {
         self.find(target).map(|function| function.addr)
     }
 
-    pub fn signature(&mut self, addr: u64, deadline: Option<Instant>) -> Result<serde_json::Value> {
-        let ir = self.annotated_ir(addr, deadline)?;
-        Ok(self.signature_of(&ir))
+    /// `find_address` for a target that is code: its address without a mode bit.
+    pub(crate) fn find_code(&self, target: &str) -> Result<u64> {
+        self.find_address(target)
+            .map(|addr| self.program.image().code_address(addr))
     }
 
-    fn signature_of(&self, ir: &crate::ir::FunctionIr) -> serde_json::Value {
-        let mut signature = function_signature(ir);
-        if self.symbols.variadic_functions.get(&ir.addr).copied()
-            == Some(ir.params.len().saturating_add(ir.stack_params.len()))
-        {
-            signature["variadic"] = serde_json::Value::Bool(true);
-        }
-        signature
-    }
-
-    pub fn summary(&mut self, addr: u64, deadline: Option<Instant>) -> Result<serde_json::Value> {
-        let mut function = self.function(addr)?.clone();
-        function.name = self.function_name(function.addr).map(str::to_owned);
-        let annotated = self.annotated_ir(addr, deadline)?;
-        let signature = self.signature_of(&annotated);
-        let annotated_signature = self.project.as_ref().is_some_and(|project| {
-            project.annotations.iter().any(|entry| {
-                matches!(entry.target, crate::project::Target::Signature { function } if function == addr)
-            })
-        });
-        let signature_source = if annotated_signature {
-            "annotation"
-        } else if crate::loader::dwarf::function_types(self.program.image(), addr).is_some() {
-            "debug information"
-        } else {
-            "recovered"
-        };
-        let analysis = self.analysis(addr, deadline)?;
-        let (ir, simplification) = (&analysis.ir, analysis.simplification);
-        let untranslated = ir
-            .blocks
-            .iter()
-            .flat_map(|block| &block.stmts)
-            .filter(|stmt| matches!(&stmt.kind, crate::ir::StmtKind::Unsupported { .. }))
-            .count();
-        let (mut calls, targets) = call_records(ir);
-        let unresolved = calls
-            .iter()
-            .filter(|call| {
-                call["target"].is_null() && call["candidates"].as_array().is_none_or(Vec::is_empty)
-            })
-            .count();
-        let unknown_arguments = calls
-            .iter()
-            .filter(|call| call["argumentCount"].is_null())
-            .count();
-        let complete = untranslated == 0
-            && unresolved == 0
-            && unknown_arguments == 0
-            && function.size.is_some();
-        let gaps = serde_json::json!({
-            "untranslatedInstructions": untranslated,
-            "unresolvedIndirectCalls": unresolved,
-            "unknownArgumentCounts": unknown_arguments,
-            "extentUnknown": function.size.is_none(),
-        });
-        for (position, target) in targets {
-            if !calls[position]["signature"].is_null()
-                || !self.program.image().functions.contains_key(&target)
-            {
-                continue;
-            }
-            let recovered = if target == addr {
-                signature.clone()
-            } else {
-                match self.signature(target, deadline) {
-                    Ok(signature) => signature,
-                    Err(Error::TimedOut) => return Err(Error::TimedOut),
-                    Err(_) => continue,
-                }
-            };
-            calls[position]["signature"] = recovered;
-        }
-        let api_hashes = match self.shared_analyses.get(&addr) {
-            Some(Ok(analysis)) => {
-                crate::api_hashes::recover(&self.program, &analysis.ir, deadline)?
-            }
-            _ => Vec::new(),
-        };
-        let imports: std::collections::BTreeMap<_, _> = self
-            .program
-            .image()
-            .imports
-            .iter()
-            .map(|(addr, name)| (*addr, name.clone()))
-            .chain(
-                self.program
-                    .image()
-                    .functions
-                    .values()
-                    .filter(|function| function.sources.contains(&loader::NameSource::Plt))
-                    .filter_map(|function| function.name.clone().map(|name| (function.addr, name))),
-            )
-            .collect();
-        let inline_functions = self
-            .decompile_with_dependencies(addr, None, deadline)?
-            .inline_functions;
-        let index = self.navigation(deadline)?;
-        let outgoing = index.from(addr);
-        Ok(serde_json::json!({
-            "addr": crate::addr::format(addr), "name": function.name, "size": function.size,
-            "status": if complete { "complete" } else { "partial" }, "gaps": gaps,
-            "signature": signature, "signatureSource": signature_source,
-            "calls": calls, "simplification": simplification,
-            "inlineFunctions": inline_functions,
-            "apiHashes": api_hashes,
-            "callees": index.graph(addr, false, 1).into_iter().map(crate::addr::format).collect::<Vec<_>>(),
-            "imports": outgoing.iter().filter_map(|xref| imports.get(&xref.target))
-                .collect::<std::collections::BTreeSet<_>>(),
-            "strings": index.strings().iter().filter(|string| string.xrefs.iter().any(|xref| xref.function == addr)).collect::<Vec<_>>(),
-            "incomingXrefs": index.to(addr).len(), "outgoingXrefs": outgoing.len(),
-            "failures": index.failures,
-        }))
-    }
-
-    /// The direct calls of `addr` that its callers make, with the arguments
-    /// each passes as the analysis recovered them, and the callers' C when
-    /// `decompile` asks for it.
-    pub fn call_sites(
-        &mut self,
-        addr: u64,
-        decompile: bool,
-        deadline: Option<Instant>,
-    ) -> Result<serde_json::Value> {
-        let index = self.navigation(deadline)?;
-        let callers: std::collections::BTreeSet<u64> = index
-            .to(addr)
-            .into_iter()
-            .filter(|xref| xref.kind.call())
-            .map(|xref| xref.function)
-            .collect();
-        let strings: std::collections::BTreeMap<u64, String> = index
-            .strings()
-            .iter()
-            .map(|literal| (literal.addr, literal.text.clone()))
-            .collect();
-        let mut failures = index.failures.clone();
-        let mut sites = Vec::new();
-        let mut code = serde_json::Map::new();
-        for caller in callers {
-            let name = self.function_name(caller).map(str::to_owned);
-            let analysis = match self.analysis(caller, deadline) {
-                Ok(analysis) => analysis,
-                Err(Error::TimedOut) => return Err(Error::TimedOut),
-                Err(error) => {
-                    failures.push(crate::xrefs::Failure {
-                        function: caller,
-                        error: error.to_string(),
-                    });
-                    continue;
-                }
-            };
-            let isa = analysis.ir.isa;
-            let mut entry = None;
-            for stmt in analysis.ir.blocks.iter().flat_map(|block| &block.stmts) {
-                let crate::ir::Stmt {
-                    at,
-                    kind:
-                        crate::ir::StmtKind::Call(crate::ir::Call {
-                            target: Some(target),
-                            args,
-                            ..
-                        }),
-                } = stmt
-                else {
-                    continue;
-                };
-                if *target != addr {
-                    continue;
-                }
-                let constant = |value: u64| {
-                    serde_json::json!({
-                        "value": crate::addr::format(value),
-                        "string": strings.get(&value),
-                    })
-                };
-                let args = args.as_ref().map(|args| {
-                    args.iter()
-                        .map(|arg| {
-                            let (value, values) = match arg {
-                                crate::ir::Expr::Const(value) => (Some(*value), Some(vec![*value])),
-                                crate::ir::Expr::Reg { index, width } => {
-                                    let entry = entry.get_or_insert_with(|| {
-                                        crate::ir::cfg::live_in(&analysis.ir)
-                                            .into_iter()
-                                            .next()
-                                            .unwrap_or_default()
-                                    });
-                                    (None, register_constants(&analysis.ir, entry, *index, *width))
-                                }
-                                _ => (None, None),
-                            };
-                            serde_json::json!({
-                                "ir": arg.render(isa),
-                                "value": value.map(crate::addr::format),
-                                "string": value.and_then(|value| strings.get(&value)),
-                                "values": values.map(|values| values.into_iter().map(constant).collect::<Vec<_>>()),
-                            })
-                        })
-                        .collect::<Vec<_>>()
-                });
-                sites.push(serde_json::json!({
-                    "function": crate::addr::format(caller),
-                    "name": name,
-                    "at": at.map(crate::addr::format),
-                    "args": args,
-                }));
-            }
-            if decompile {
-                let text = match self.decompile(caller, None, deadline) {
-                    Ok(text) => serde_json::Value::String(text),
-                    Err(Error::TimedOut) => return Err(Error::TimedOut),
-                    Err(error) => {
-                        failures.push(crate::xrefs::Failure {
-                            function: caller,
-                            error: error.to_string(),
-                        });
-                        serde_json::Value::Null
-                    }
-                };
-                code.insert(crate::addr::format(caller), text);
-            }
-        }
-        let mut result = serde_json::json!({ "sites": sites, "failures": failures });
-        if decompile {
-            result["code"] = serde_json::Value::Object(code);
-        }
-        Ok(result)
+    /// The name of the import whose slot or linkage stub is at `addr`.
+    fn imported_name(&self, addr: u64) -> Option<&str> {
+        let image = self.program.image();
+        let stub = image
+            .functions
+            .get(&addr)
+            .filter(|function| function.sources.contains(&loader::NameSource::Plt))
+            .and_then(|function| function.name.as_ref());
+        stub.or_else(|| image.imports.get(&addr))
+            .map(String::as_str)
     }
 
     /// Resolves an address (`0x1e0` or decimal), an exact name, or a
@@ -665,7 +440,12 @@ impl Binary {
         let Some(function) = self.program.image().functions.get(&addr) else {
             return Err(Error::NoFunctionAt(addr));
         };
-        let analyzed = cached(&mut self.shared_analyses, &self.program, function, deadline)?;
+        let analyzed = cached(
+            &mut self.derived.shared_analyses,
+            &self.program,
+            function,
+            deadline,
+        )?;
         analyzed.as_ref().map_err(|source| Error::Lift {
             addr,
             source: source.clone(),
@@ -678,30 +458,35 @@ impl Binary {
         deadline: Option<Instant>,
     ) -> Result<crate::ir::FunctionIr> {
         let mut ir = self.analysis(addr, deadline)?.ir.clone();
-        if let Some(project) = &self.project {
-            project.apply(&mut ir, &mut self.symbols.clone())?;
+        if let Some((project, prepared)) = self.annotations()? {
+            project.apply(
+                prepared,
+                &mut ir,
+                &mut std::borrow::Cow::Borrowed(&prepared.symbols),
+            )?;
         }
         Ok(ir)
     }
 
-    pub fn card(
-        &mut self,
-        addr: u64,
-        budget: usize,
-        signatures: Option<&Database>,
-        deadline: Option<Instant>,
-    ) -> Result<Card> {
+    pub fn card(&mut self, addr: u64, budget: usize, deadline: Option<Instant>) -> Result<Card> {
         let addr = self.program.image().code_address(addr);
         if !self.program.image().functions.contains_key(&addr) {
             return Err(Error::NoFunctionAt(addr));
         }
-        let identified = self.identify_selected(addr, signatures, deadline)?;
+        let identified = self
+            .identified(addr)
+            .map(|evidence| evidence.candidates[0].name.clone());
         self.prepare_structures(addr, deadline)?;
         let Some(function) = self.program.image().functions.get(&addr) else {
             return Err(Error::NoFunctionAt(addr));
         };
-        let analysis =
-            cached(&mut self.shared_analyses, &self.program, function, deadline)?.as_ref();
+        let analysis = cached(
+            &mut self.derived.shared_analyses,
+            &self.program,
+            function,
+            deadline,
+        )?
+        .as_ref();
         passed(deadline)?;
         Ok(card::build(
             self.program.image(),
@@ -715,15 +500,20 @@ impl Binary {
     fn prepare_structures(&mut self, addr: u64, deadline: Option<Instant>) -> Result<()> {
         crate::timing::scope!("service::prepare_structures");
         passed(deadline)?;
-        if self.shared_analyses.contains_key(&addr) {
+        if self.derived.shared_analyses.contains_key(&addr) {
             return Ok(());
         }
         let Some(function) = self.program.image().functions.get(&addr) else {
             return Err(Error::NoFunctionAt(addr));
         };
-        let root = cached(&mut self.analyses, &self.program, function, deadline)?;
+        let root = cached(
+            &mut self.derived.analyses,
+            &self.program,
+            function,
+            deadline,
+        )?;
         let Ok(root_analysis) = root else {
-            self.shared_analyses.insert(addr, root.clone());
+            self.derived.shared_analyses.insert(addr, root.clone());
             return Ok(());
         };
         let mut root_analysis = root_analysis.clone();
@@ -731,8 +521,8 @@ impl Binary {
         sharing.apply(&mut root_analysis.ir);
         let program = &self.program;
         let image = program.image();
-        let analyses = &mut self.analyses;
-        let analysis = batch::shared(program, root_analysis, |address| {
+        let analyses = &mut self.derived.analyses;
+        let analysis = crate::analysis::sharing::shared(program, root_analysis, |address| {
             let Some(function) = image.functions.get(&address) else {
                 return Ok(None);
             };
@@ -744,7 +534,7 @@ impl Binary {
             })
         })?;
         passed(deadline)?;
-        self.shared_analyses.insert(addr, Ok(analysis));
+        self.derived.shared_analyses.insert(addr, Ok(analysis));
         Ok(())
     }
 
@@ -757,6 +547,7 @@ impl Binary {
         let function = self.function(addr)?;
         let len = function.size.unwrap_or(analysis::UNKNOWN_SIZE);
         let decoded_strings = self
+            .derived
             .decoded_strings
             .get(&addr)
             .map_or(&[][..], Vec::as_slice);
@@ -774,13 +565,14 @@ impl Binary {
         &mut self,
         deadline: Option<Instant>,
     ) -> Result<&crate::similar::Index> {
-        self.refresh_project()?;
+        self.refresh_project(deadline)?;
         passed(deadline)?;
-        if self.similarity.is_none() {
+        if self.derived.similarity.is_none() {
             let index = crate::similar::Index::build(self, deadline)?;
-            self.similarity = Some(index);
+            self.derived.similarity = Some(index);
         }
         Ok(self
+            .derived
             .similarity
             .as_ref()
             .expect("successful build inserted the index"))
@@ -806,86 +598,6 @@ impl Binary {
         let analysis = self.analysis(addr, deadline)?;
         Ok(crate::shape::shape_hash(&analysis.ir))
     }
-}
-
-/// Every constant `register` can hold where it is read at `width` bits:
-/// the ones its writes assign, when each of them assigns one and the
-/// function does not bring the register in.
-fn register_constants(
-    ir: &crate::ir::FunctionIr,
-    entry: &rustc_hash::FxHashSet<u16>,
-    register: u16,
-    width: u8,
-) -> Option<Vec<u64>> {
-    if entry.contains(&register) {
-        return None;
-    }
-    let mask = |bits: u8| u64::MAX >> (64 - u32::from(bits.clamp(1, 64)));
-    let mut values = Vec::new();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let crate::ir::StmtKind::Assign {
-            dest,
-            value: crate::ir::Expr::Const(value),
-            ..
-        } = &stmt.kind
-            && dest.index == register
-        {
-            values.push(value & mask(dest.width) & mask(width));
-            continue;
-        }
-        let mut written = false;
-        crate::ir::visit::for_each_write(stmt, |other| written |= other == register);
-        if written {
-            return None;
-        }
-    }
-    values.sort_unstable();
-    values.dedup();
-    (!values.is_empty()).then_some(values)
-}
-
-fn call_records(ir: &crate::ir::FunctionIr) -> (Vec<serde_json::Value>, Vec<(usize, u64)>) {
-    let mut calls = Vec::new();
-    let mut targets = Vec::new();
-    for block in &ir.blocks {
-        for (position, stmt) in block.stmts.iter().enumerate() {
-            let crate::ir::StmtKind::Call(crate::ir::Call {
-                target,
-                through,
-                convention,
-                args,
-                via,
-                ..
-            }) = &stmt.kind
-            else {
-                continue;
-            };
-            calls.push(serde_json::json!({
-                "block": crate::addr::format(block.start),
-                "statement": position,
-                "target": target.map(crate::addr::format),
-                "indirect": through.is_some(),
-                "callingConvention": format!("{convention:?}"),
-                "argumentCount": args.as_ref().map(Vec::len),
-                "candidates": via.iter().flat_map(|via| &via.candidates)
-                    .copied().map(crate::addr::format).collect::<Vec<_>>(),
-                "signature": target.and_then(|target| ir.callee_signatures.get(&target))
-                    .map(|signature| serde_json::json!({
-                        "return": signature.ret.to_string(),
-                        "params": signature.params.iter().map(|(name, ty)|
-                            serde_json::json!({"name": name, "type": ty.to_string()})
-                        ).collect::<Vec<_>>(),
-                        "parameterCount": signature.params.len(),
-                        "callingConvention": format!("{convention:?}"),
-                        "variadic": signature.variadic,
-                    })),
-            }));
-            if let Some(target) = target {
-                targets.push((calls.len() - 1, *target));
-            }
-        }
-    }
-    (calls, targets)
 }
 
 fn cached<'a>(
@@ -938,23 +650,24 @@ impl crate::emulation::Executable for Binary {
 
 impl Binary {
     /// Writes what the analysis cache does not hold yet; dropping the binary
-    /// does the same.
-    pub fn save_cache(&mut self) {
-        if let Some(mut cache) = self.cache.take() {
-            let structures = self
-                .sharing
-                .as_ref()
-                .filter(|(_, unsaved)| *unsaved)
-                .map(|(sharing, _)| sharing.as_ref());
-            cache.write(&self.program, self.navigation.as_ref(), structures);
-        }
+    /// does the same. Gives what stopped it, if anything did.
+    pub fn save_cache(&mut self) -> Option<String> {
+        let mut cache = self.cache.take()?;
+        let structures = self
+            .derived
+            .sharing
+            .as_ref()
+            .filter(|(_, unsaved)| *unsaved)
+            .map(|(sharing, _)| sharing.as_ref());
+        cache.write(&self.program, self.derived.navigation.as_ref(), structures);
+        cache.into_warning()
     }
 }
 
 impl Drop for Binary {
     fn drop(&mut self) {
         if !std::thread::panicking() {
-            self.save_cache();
+            let _ = self.save_cache();
         }
     }
 }

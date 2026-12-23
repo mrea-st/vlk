@@ -2,7 +2,6 @@
 
 use crate::common;
 
-use std::fs;
 use std::process::Command;
 
 use vlk::service::Binary;
@@ -24,7 +23,7 @@ fn printed_control_flow_matches_originals() {
                 let mut checks = String::new();
                 for (address, name) in functions {
                     let name = name.as_deref().unwrap();
-                    let printed = binary.decompile(address, None, None).unwrap();
+                    let printed = binary.decompile(address, None).unwrap();
                     code.push_str(&printed);
                     let expected = match name {
                         "original_line" | "flattened_line" => "((x + 3u) ^ 85u)",
@@ -81,10 +80,8 @@ int main(void) {{
 }}
 "#
                 ));
-                let directory = common::root().join(format!(
-                    "target/control-flow/{fixture}_{isa}_{optimization}"
-                ));
-                fs::create_dir_all(&directory).unwrap();
+                let directory =
+                    common::scratch(&format!("control-flow-{fixture}_{isa}_{optimization}"));
                 let source = directory.join("printed.c");
                 for level in ["-O0", "-O2"] {
                     let executable = directory.join(format!("printed{level}"));
@@ -117,10 +114,8 @@ fn summaries_expose_simplification_counts() {
     let path = common::fixtures_dir().join("flattened_x86_64_O0.o");
     let mut binary = Binary::open(&path).unwrap();
     let addr = binary.find("flattened_branch").unwrap().addr;
-    let card = binary
-        .card(addr, vlk::card::DEFAULT_BUDGET, None, None)
-        .unwrap();
-    let summary = binary.summary(addr, None).unwrap();
+    let card = binary.card(addr, vlk::card::DEFAULT_BUDGET, None).unwrap();
+    let summary = common::json(&binary.summary(addr, None).unwrap());
     assert!(card.simplification.simplified);
     assert_eq!(
         summary["simplification"]["dispatcherStatesRemoved"],

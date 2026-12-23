@@ -63,7 +63,7 @@ fn extended() -> Vec<(u64, u64)> {
 
 /// The printed function that returns `op` of its integer parameters.
 fn printed(op: Operation, name: &str, ret: &str) -> String {
-    let registers = &[7, 6][..op.arity()];
+    let registers = &[7, 6][..op.arity().expect("a fixed count")];
     let args = registers
         .iter()
         .map(|index| Expr::reg(*index, 64))
@@ -96,7 +96,7 @@ fn the_printed_conversions_compute_what_the_interpreter_does() {
             let expected = semantics::apply(op, args);
             write!(checks, "{{{}u, {second}u, {expected}u}},", args[0]).unwrap();
         }
-        let call = if op.arity() == 2 {
+        let call = if op.arity() == Some(2) {
             "row[0], row[1]"
         } else {
             "row[0]"
@@ -140,8 +140,7 @@ fn the_printed_conversions_compute_what_the_interpreter_does() {
     let program = format!(
         "#include <stdio.h>\n{source}\nint main(void) {{\n    int failed = 0;\n{checks}    return failed;\n}}\n"
     );
-    let directory = common::root().join("target/x87");
-    std::fs::create_dir_all(&directory).expect("a directory for the program");
+    let directory = common::scratch("x87");
     let path = directory.join("conversions.c");
     std::fs::write(&path, &program).expect("write the program");
     common::compiler::compile_and_run(&path).unwrap_or_else(|error| panic!("{error}"));
@@ -173,7 +172,7 @@ fn returned(target: &str, level: &str) -> impl Fn(&str) -> String {
         let mut binary = binary.borrow_mut();
         let address = binary.find(name).expect("the function").addr;
         binary
-            .decompile(address, None, None)
+            .decompile(address, None)
             .expect("the function decompiles")
     }
 }
@@ -275,7 +274,7 @@ fn a_result_no_declaration_names_is_found_on_the_x87_stack() {
         ] {
             let address = binary.find(name).expect("the function").addr;
             let code = binary
-                .decompile(address, None, None)
+                .decompile(address, None)
                 .expect("the function decompiles");
             assert!(code.contains(start), "{level}\n{code}");
             assert!(!code.contains("unsupported"), "{level}\n{code}");
@@ -287,7 +286,8 @@ fn a_result_no_declaration_names_is_found_on_the_x87_stack() {
 fn code_using_the_x87_type_refuses_another_long_double() {
     let code = returned("i386-linux-gnu", "-O2")("same");
     assert!(code.contains("long double same("), "{code}");
-    let input = common::root().join("target/x87/refused.c");
+    let directory = common::scratch("x87-refused");
+    let input = directory.join("refused.c");
     std::fs::write(&input, format!("#include <stdint.h>\n{code}"))
         .expect("the source must be writable");
     let compiles = |target: &str| {
@@ -398,8 +398,7 @@ static double call_clamped(double x, double y, double z) { return clamped(x, y, 
         .map(|name| format!("CHECK({});\n", name.trim_end_matches("_of")))
         .collect();
     let (compiler, _) = common::compiler::cross();
-    let dir = common::root().join("target/x87");
-    std::fs::create_dir_all(&dir).expect("the test output directory must be creatable");
+    let dir = common::scratch("x87");
     // Compiles to an object or a program at a level.
     type Compile<'a> = &'a dyn Fn(&str, &std::path::Path) -> std::process::Command;
     let object: Compile = &|level, input| {
@@ -452,7 +451,7 @@ static double call_clamped(double x, double y, double z) { return clamped(x, y, 
             .map(|name| {
                 let address = binary.find(name).expect("the function").addr;
                 let code = binary
-                    .decompile(address, None, None)
+                    .decompile(address, None)
                     .expect("the function decompiles");
                 assert!(!code.contains("unsupported"), "{level}\n{code}");
                 assert!(!code.contains("undefined"), "{level}\n{code}");
@@ -551,7 +550,7 @@ fn declared_floats_are_read_where_each_i386_convention_passes_them() {
             let mut printed = |name: &str| {
                 let address = binary.find(name).expect("the function").addr;
                 binary
-                    .decompile(address, None, None)
+                    .decompile(address, None)
                     .expect("the function decompiles")
             };
             let code = printed(name);
@@ -599,7 +598,7 @@ fn the_words_of_the_x87_unit_are_read_from_it() {
     ] {
         let address = binary.find(name).expect("the function").addr;
         let code = binary
-            .decompile(address, None, None)
+            .decompile(address, None)
             .expect("the function decompiles");
         assert!(
             code.contains(&format!("__asm__ volatile (\"{instruction} %0\"")),

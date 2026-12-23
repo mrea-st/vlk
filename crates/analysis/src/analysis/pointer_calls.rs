@@ -69,6 +69,7 @@ struct Site {
 
 struct Pointers<'a> {
     ir: &'a FunctionIr,
+    image: &'a Image,
     types: &'a FunctionTypes,
     stack: Stack,
     /// The convention of a type that names none. Not every i386 compiler
@@ -233,18 +234,38 @@ impl Pointers<'_> {
                 _ => None,
             },
             CType::Named(name) => {
-                let structure = name.strip_prefix("struct ")?.trim();
                 let offset = offset?;
-                self.types
+                let mut members = self
+                    .types
                     .members
                     .iter()
-                    .chain(&self.types.embedded_members)
-                    .find(|member| member.structure == structure && member.offset == offset)
-                    .filter(|member| member.ty.is_pointer())
-                    .map(|member| Held::Typed(member.ty.clone()))
+                    .chain(&self.types.embedded_members);
+                let declared = name
+                    .strip_prefix("struct ")
+                    .and_then(|structure| {
+                        members.find(|member| {
+                            member.structure == structure.trim() && member.offset == offset
+                        })
+                    })
+                    .map(|member| member.ty.clone());
+                declared
+                    .or_else(|| self.library_field(name, offset))
+                    .filter(CType::is_pointer)
+                    .map(Held::Typed)
             }
             _ => None,
         }
+    }
+
+    /// The type of the word `offset` bytes into the structure a library header declares as
+    /// `name`.
+    fn library_field(&self, name: &str, offset: i64) -> Option<CType> {
+        let offset = u64::try_from(offset).ok()?;
+        vlk_prototypes::prototypes::record(name, self.image)?
+            .fields
+            .iter()
+            .find(|field| field.offset == offset && field.width == 4)
+            .map(|field| vlk_prototypes::prototypes::parse_type(&field.c_type))
     }
 
     /// The declared function `call` reaches, with the convention it is
@@ -432,6 +453,7 @@ pub(super) fn place_arguments(ir: &mut FunctionIr, image: &Image, types: Option<
     let under = |unnamed| {
         Pointers {
             ir,
+            image,
             types,
             stack: Stack::of(ir),
             unnamed,

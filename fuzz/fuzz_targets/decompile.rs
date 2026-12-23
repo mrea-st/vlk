@@ -2,12 +2,18 @@
 
 mod input;
 
+/// How many functions of one input are rendered. The count bounds a run instead of a clock,
+/// so that an input gives the same run every time.
+const FUNCTIONS: usize = 4;
+const INPUT_BYTES: usize = 64 << 10;
+
 libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
+    if bytes.len() > INPUT_BYTES {
+        return;
+    }
     if let Ok(mut binary) = vlk::service::Binary::open(input::path(bytes)) {
-        let functions = binary.functions();
-        if let Some(function) = functions.first() {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
-            let _ = binary.decompile(function.addr, None, Some(deadline));
+        for addr in binary.code_functions().into_iter().take(FUNCTIONS) {
+            let _ = binary.decompile(addr, None);
         }
     }
 });

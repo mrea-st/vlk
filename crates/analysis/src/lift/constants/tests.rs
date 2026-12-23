@@ -319,3 +319,27 @@ fn a_fixed_register_a_block_changes_unknowably_is_not_kept() {
         );
     }
 }
+
+#[test]
+fn a_value_is_computed_in_the_width_of_its_operands() {
+    let known = follow(&[
+        assign(1, Expr::Const(0x8000_0000)),
+        assign(
+            2,
+            Expr::Bin {
+                op: BinOp::Sar,
+                lhs: Box::new(Expr::reg(1, 32)),
+                rhs: Box::new(Expr::Const(4)),
+            },
+        ),
+        assign(
+            3,
+            Expr::SignExtend {
+                value: Box::new(Expr::reg(1, 32)),
+                width: 4,
+            },
+        ),
+    ]);
+    assert_eq!(known.registers.get(&2), Some(&0xf800_0000));
+    assert_eq!(known.registers.get(&3), Some(&0xffff_ffff_8000_0000));
+}

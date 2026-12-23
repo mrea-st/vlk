@@ -2,12 +2,8 @@ use super::{Image, NameSource, upsert};
 use vlk_base::target::Format;
 
 fn word(image: &Image, address: u64, offset: u64, width: u64) -> Option<u64> {
-    let Some(address) = address.checked_add(offset) else {
-        return None;
-    };
-    let Some(section) = image.section_at(address) else {
-        return None;
-    };
+    let address = address.checked_add(offset)?;
+    let section = image.section_at(address)?;
     let (Some(end), Some(section_end)) = (
         address.checked_add(width),
         section.vaddr.checked_add(section.size),
@@ -21,29 +17,13 @@ fn word(image: &Image, address: u64, offset: u64, width: u64) -> Option<u64> {
 }
 
 fn string(image: &Image, address: u64, selector: bool) -> Option<String> {
-    let Some(section) = image.section_at(address) else {
-        return None;
-    };
+    let section = image.section_at(address)?;
     // A dyld shared cache image's selectors lie in another image, whose
     // strings the loader copies.
     if selector && section.name != "__objc_methname" && section.name != "__cache_strings" {
         return None;
     }
-    let Some(section_offset) = address.checked_sub(section.vaddr) else {
-        return None;
-    };
-    let Some(remaining) = section.size.checked_sub(section_offset) else {
-        return None;
-    };
-    let Some(bytes) = image.read_vaddr(address, remaining.min(4096)) else {
-        return None;
-    };
-    let Some(end) = bytes.iter().position(|byte| *byte == 0) else {
-        return None;
-    };
-    let Some(name) = std::str::from_utf8(&bytes[..end]).ok() else {
-        return None;
-    };
+    let name = super::image_reads::text(image, address)?;
     // Restrict annotations to runtime identifiers so metadata cannot end a C comment.
     if name.is_empty()
         || !name
@@ -56,12 +36,8 @@ fn string(image: &Image, address: u64, selector: bool) -> Option<String> {
 }
 
 fn relative(image: &Image, address: u64, offset: u64) -> Option<u64> {
-    let Some(field) = address.checked_add(offset) else {
-        return None;
-    };
-    let Some(raw_displacement) = word(image, field, 0, 4) else {
-        return None;
-    };
+    let field = address.checked_add(offset)?;
+    let raw_displacement = word(image, field, 0, 4)?;
     let displacement = raw_displacement as u32 as i32;
     field.checked_add_signed(displacement as i64)
 }
@@ -72,12 +48,8 @@ fn class_ro(image: &Image, address: u64) -> Option<u64> {
 }
 
 fn class_name(image: &Image, address: u64) -> Option<String> {
-    let Some(ro) = class_ro(image, address) else {
-        return None;
-    };
-    let Some(string_address) = word(image, ro, 24, 8) else {
-        return None;
-    };
+    let ro = class_ro(image, address)?;
+    let string_address = word(image, ro, 24, 8)?;
     string(image, string_address, false)
 }
 

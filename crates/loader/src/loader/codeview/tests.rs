@@ -47,7 +47,7 @@ fn record_readers_bound_untrusted_lengths() {
     }
     let mut types = types::Types::default();
     types
-        .0
+        .records
         .insert(0x1000, (0x1001, 0x1000u32.to_le_bytes().to_vec()));
     assert!(types.spelling(0x1000, 16).is_none());
     assert!(types.layout(0x1000, 16).is_none());
@@ -200,7 +200,7 @@ fn damaged_msf_pages_and_type_streams_are_bounded() {
         }
     }
     let mut types = scalar_types();
-    types.0.insert(
+    types.records.insert(
         0x1002,
         (
             0x1001,
@@ -213,22 +213,44 @@ fn damaged_msf_pages_and_type_streams_are_bounded() {
     assert!(types.procedure(0x1001).is_some());
 }
 
+/// An `UNWIND_INFO` of a prologue of `prologue` bytes, its last operation first.
+fn unwind_record(prologue: u8, register: u8, codes: &[u8]) -> Vec<u8> {
+    [&[1, prologue, codes.len() as u8 / 2, register], codes].concat()
+}
+
 #[test]
-fn partial_frame_register_writes_and_unknown_allocations_are_rejected() {
-    let image = Image::from_code(
-        vlk_base::target::Isa::X86_64,
-        0x1000,
-        vec![
-            0x55, 0x48, 0x89, 0xe5, 0x31, 0xed, 0x48, 0x83, 0xec, 0x20, 0xc3,
-        ],
-    );
-    assert_eq!(locations::frame(&image, 0x1000, 11, 40), Some((-40, None)));
-    let image = Image::from_code(
-        vlk_base::target::Isa::X86_64,
-        0x1000,
-        vec![0x48, 0x29, 0xc4, 0xc3],
-    );
-    assert_eq!(locations::frame(&image, 0x1000, 4, 32), None);
+fn a_frame_is_as_large_as_its_unwind_information_says() {
+    // push rbx; mov eax, 0x1010; call __chkstk; sub rsp, rax
+    let record = unwind_record(0x0e, 0, &[0x0e, 0x01, 0x02, 0x02, 0x01, 0x30]);
+    let frame = locations::Frame::read(&record).expect("a frame");
+    assert_eq!(frame.sp, -0x1018);
+    // The same allocation with its size in 32 bits.
+    let record = unwind_record(0x0e, 0, &[0x0e, 0x11, 0x10, 0x10, 0, 0, 0x01, 0x30]);
+    let frame = locations::Frame::read(&record).expect("a frame");
+    assert_eq!(frame.sp, -0x1018);
+    let mut chained = record.clone();
+    chained[0] |= 4 << 3;
+    assert_eq!(locations::Frame::read(&chained), None);
+    assert_eq!(locations::Frame::read(&record[..record.len() - 1]), None);
+}
+
+#[test]
+fn rbp_is_found_as_the_frame_register_and_as_a_plain_base() {
+    // push rbp; sub rsp, 0x20; lea rbp, [rsp + 0x20]
+    let record = unwind_record(0x0a, 0x25, &[0x0a, 0x03, 0x05, 0x32, 0x01, 0x50]);
+    let frame = locations::Frame::read(&record).expect("a frame");
+    assert_eq!((frame.sp, frame.base_pointer(&[])), (-40, Some(-8)));
+    // push rbp; lea rbp, [rsp - 0x27]; sub rsp, 0x90
+    let record = unwind_record(0x0d, 0, &[0x0d, 0x01, 0x12, 0x00, 0x01, 0x50]);
+    let frame = locations::Frame::read(&record).expect("a frame");
+    let mut code = vec![0x55, 0x48, 0x8d, 0x6c, 0x24, 0xd9];
+    code.extend([0x48, 0x81, 0xec, 0x90, 0, 0, 0]);
+    assert_eq!((frame.sp, frame.base_pointer(&code)), (-152, Some(-47)));
+    // push rbp; mov rbp, rsp; xor ebp, ebp; sub rsp, 0x20
+    let record = unwind_record(0x0a, 0, &[0x0a, 0x32, 0x01, 0x50]);
+    let frame = locations::Frame::read(&record).expect("a frame");
+    let code = [0x55, 0x48, 0x89, 0xe5, 0x31, 0xed, 0x48, 0x83, 0xec, 0x20];
+    assert_eq!((frame.sp, frame.base_pointer(&code)), (-40, None));
 }
 
 #[test]
@@ -238,7 +260,7 @@ fn arrays_preserve_element_counts_and_reject_fractional_sizes() {
     array.extend_from_slice(&0x75u32.to_le_bytes());
     array.extend_from_slice(&12u16.to_le_bytes());
     array.push(0);
-    data.0.insert(0x1002, (0x1503, array.clone()));
+    data.records.insert(0x1002, (0x1503, array.clone()));
     let layout = data.layout(0x1002, 16).expect("array layout");
     assert!(matches!(
         layout.kind,
@@ -251,7 +273,7 @@ fn arrays_preserve_element_counts_and_reject_fractional_sizes() {
         )))
     );
     array[8..10].copy_from_slice(&11u16.to_le_bytes());
-    data.0.insert(0x1003, (0x1503, array));
+    data.records.insert(0x1003, (0x1503, array));
     assert!(data.layout(0x1003, 16).is_none());
 }
 
@@ -333,7 +355,7 @@ fn shared_type_references_cannot_expand_without_a_work_bound() {
             field.extend((1..=padding).rev().map(|n| 0xf0 + n as u8));
             fields.extend(field);
         }
-        types.0.insert(field_index, (0x1203, fields));
+        types.records.insert(field_index, (0x1203, fields));
         size *= 2;
         let mut structure = 2u16.to_le_bytes().to_vec();
         structure.extend_from_slice(&0u16.to_le_bytes());
@@ -341,7 +363,7 @@ fn shared_type_references_cannot_expand_without_a_work_bound() {
         structure.extend_from_slice(&[0; 8]);
         structure.extend(number(size));
         structure.extend(format!("tree_{level}\0").as_bytes());
-        types.0.insert(structure_index, (0x1505, structure));
+        types.records.insert(structure_index, (0x1505, structure));
         previous = structure_index;
     }
     assert_eq!(types.layout(0x2007, 16).unwrap().size, 64);

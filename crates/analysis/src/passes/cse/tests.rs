@@ -199,8 +199,8 @@ fn cse_repeated_on_the_same_ir_keeps_a_live_generated_temporary() {
     cse(&mut ir);
     cse(&mut ir);
     let mut optimized = before.clone();
-    crate::passes::optimize(&mut optimized, false);
-    crate::passes::optimize(&mut optimized, false);
+    crate::passes::optimize(&mut optimized);
+    crate::passes::optimize(&mut optimized);
     for (left, right) in [(2u64, 5u64), (0x1234_5678_9abc_def0, u64::MAX)] {
         let registers = [(7, left), (6, right)];
         let outcome = run(&before, &registers);
@@ -272,7 +272,6 @@ fn temporary_slots_exclude_all_fixed_roles_and_actual_register_uses() {
             Stmt {
                 at: None,
                 kind: StmtKind::Unsupported {
-                    wants_flags: false,
                     text: String::new(),
                     writes: Some(vec![TEMP_BASE + 2]),
                 },
@@ -527,8 +526,8 @@ fn conditional_division_survives_repeated_full_optimization() {
     let quotient = Expr::bin(BinOp::DivU, Expr::reg(6, 64), Expr::reg(1, 64));
     let original = function(choose(Expr::Const(ANSWER), twice(quotient)));
     let mut optimized = original.clone();
-    crate::passes::optimize(&mut optimized, false);
-    crate::passes::optimize(&mut optimized, false);
+    crate::passes::optimize(&mut optimized);
+    crate::passes::optimize(&mut optimized);
     for (condition, divisor, expected) in [(0u64, 0u64, ANSWER), (1, 7, 12)] {
         let registers = [(7, condition), (6, 42), (1, divisor)];
         assert_eq!(

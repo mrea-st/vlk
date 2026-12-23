@@ -11,23 +11,27 @@ use vlk_types::types::{
 
 use super::dead_code::drop_unreached;
 use super::exceptions::{exception_starts, receive_exceptions, split_at_unwinding_calls};
-use super::float_result::{float_result_of, float_return_slot};
 use super::go_entry::{drop_stack_growth_check, initialize_go_registers};
 use super::mips_calls::keep_registers_read_after_calls;
 use super::x87_result::{self, X87Result};
-use super::{UNKNOWN_SIZE, abi, go_types, indirect, jump_table, results, signature, summary};
+use super::{
+    UNKNOWN_SIZE, abi, declared_result, go_types, indirect, jump_table, results, signature, summary,
+};
 use crate::lift;
 
 pub(super) struct Lifted {
     pub(super) ir: FunctionIr,
-    pub(super) estimated_tables: bool,
     pub(super) types: Option<vlk_loader::loader::dwarf::FunctionTypes>,
 }
 
 /// The prologue scan takes a jump table case, which follows a return, for a function
 /// start; this folds such cases back into their functions.
-pub fn absorb_jump_table_cases(program: &mut Program) {
-    for _ in 0..4 {
+/// A round the deadline interrupts drops nothing.
+pub fn absorb_jump_table_cases(
+    program: &mut Program,
+    deadline: Option<std::time::Instant>,
+) -> vlk_base::error::Result<()> {
+    loop {
         let functions: Vec<_> = program
             .image()
             .functions
@@ -39,6 +43,7 @@ pub fn absorb_jump_table_cases(program: &mut Program) {
             })
             .collect();
         let found = vlk_base::parallel::map(&functions, |function| {
+            vlk_base::deadline::passed(deadline)?;
             let mut cases = FxHashSet::default();
             let size = function.size.unwrap_or(UNKNOWN_SIZE);
             // Function extents are still settling, so no callee is summarized yet.
@@ -47,7 +52,7 @@ pub fn absorb_jump_table_cases(program: &mut Program) {
                     vlk_program::program::Summary::default()
                 })
             else {
-                return cases;
+                return Ok(cases);
             };
             let reach = function.addr..function.addr.saturating_add(0x1_0000);
             for table in jump_table::recover(&blocks, program, reach) {
@@ -58,18 +63,18 @@ pub fn absorb_jump_table_cases(program: &mut Program) {
                         .filter(|target| *target != function.addr),
                 );
             }
-            cases
+            Ok(cases)
         });
         let mut cases = FxHashSet::default();
         for found in found {
-            cases.extend(found);
+            cases.extend(found?);
         }
         let (dropped, _) = program.rename(|image| {
             let scan = crate::lift::scan(image.isa);
             image.drop_scanned_starts(&cases, scan)
         });
         if !dropped {
-            return;
+            return Ok(());
         }
     }
 }
@@ -101,14 +106,13 @@ pub(super) fn stack_results(program: &Program, addr: u64) -> Vec<vlk_ir::ir::Exp
 /// a tail call; one to a computed address or with the stack off its entry height stays.
 pub(super) fn tail_calls_through_pointers(
     blocks: &mut [vlk_ir::ir::Block],
-    switched: &FxHashSet<u64>,
     image: &Image,
     addr: u64,
 ) {
     let convention = lift::language_convention(image, addr);
-    let heights = crate::lift::stack_heights(blocks, image.isa);
+    let heights = crate::lift::stack_heights(blocks, image, addr);
     for (block, height) in blocks.iter_mut().zip(heights) {
-        if switched.contains(&block.start) || height.is_some_and(|height| height != 0) {
+        if height.is_some_and(|height| height != 0) {
             continue;
         }
         let Some(Stmt {
@@ -165,32 +169,9 @@ pub(super) fn tail_calls_through_pointers(
     }
 }
 
-/// On MIPS a table's address may be kept in a frame slot, read once the tables found
-/// so far say where the other jumps go; then tables are looked for again.
-pub(super) fn recover_tables(
-    program: &Program,
-    blocks: &mut [vlk_ir::ir::Block],
-    extent: std::ops::Range<u64>,
-) -> Vec<jump_table::Recovered> {
-    let image = program.image();
-    let mut tables = jump_table::recover(blocks, program, extent.clone());
-    if image.isa.mips() {
-        for _ in 0..4 {
-            let known: Vec<(u64, Vec<u64>)> = tables
-                .iter()
-                .map(|table| (table.block_start, table.targets()))
-                .collect();
-            if !lift::mips32::fold_table_slots(image, blocks, &FxHashSet::default(), &known) {
-                break;
-            }
-            tables = jump_table::recover(blocks, program, extent.clone());
-        }
-    }
-    tables
-}
-
 /// The blocks lifted from `starts`, lifted again from the targets of the jump tables
-/// they hold until no new one turns up, with those tables.
+/// they hold until no new one turns up, with a switch for the jump through each table,
+/// and those tables.
 pub(super) fn lift_with_tables<E>(
     program: &Program,
     extent: std::ops::Range<u64>,
@@ -209,19 +190,19 @@ pub(super) fn tables_of<E>(
     mut blocks: Vec<Block>,
     mut lift: impl FnMut(&FxHashSet<u64>) -> Result<Vec<Block>, E>,
 ) -> Result<(Vec<Block>, Vec<jump_table::Recovered>), E> {
-    let mut tables = recover_tables(program, &mut blocks, extent.clone());
-    for _ in 0..4 {
+    let tables = loop {
+        let tables = jump_table::recover(&blocks, program, extent.clone());
         let found: FxHashSet<u64> = tables
             .iter()
             .flat_map(jump_table::Recovered::targets)
             .collect();
         if found.is_subset(starts) {
-            break;
+            break tables;
         }
         starts.extend(found);
         blocks = lift(starts)?;
-        tables = recover_tables(program, &mut blocks, extent.clone());
-    }
+    };
+    jump_table::apply(&mut blocks, &tables);
     Ok((blocks, tables))
 }
 
@@ -259,11 +240,15 @@ fn settle_register_return(
             &lift::pairs32::join(Expr::reg(low, 32), Expr::reg(high, 32)),
         );
     }
-    let x87 = match declared {
-        None if !stack_results => x87_result::x87_result(program, function.addr, blocks),
-        _ => None,
+    let float = if stack_results {
+        None
+    } else {
+        declared_result::float_result(program, function.addr, blocks, declared, abi, &|target| {
+            summary::summary(program, target).float_return
+        })
     };
-    if x87.is_none() {
+    let extended = float == Some(X87Result::Extended);
+    if declared.is_some() || float.is_none() {
         // What the x87 stack holds is no result of this function.
         for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
             if let StmtKind::Ret { value, .. } = &mut stmt.kind
@@ -273,14 +258,9 @@ fn settle_register_return(
             }
         }
     }
-    // A function returning a float returns it in xmm0 or v0.
-    let float = match declared {
-        None if let Some(X87Result::Float(precision)) = x87 => Some(precision),
-        Some(_) => declared_bits.as_ref().and_then(CType::precision),
-        None if stack_results => None,
-        None => float_result_of(blocks, program, function.addr, &|target| {
-            summary::summary(program, target).float_return
-        }),
+    let float = match float {
+        Some(X87Result::Float(precision)) => Some(precision),
+        Some(X87Result::Extended) | None => None,
     };
     // A PowerPC float register holds a float result as a double.
     let float = match float {
@@ -290,7 +270,7 @@ fn settle_register_return(
     // Without debug info, a function whose callers all ignore the return register returns
     // nothing; a linkage stub returns what its library function does. A Go function
     // returns as many values as its callers read.
-    let further = if x87.is_none()
+    let further = if !extended
         && (image.go_code(function.addr) || declared.is_none())
         && float.is_none()
         && !stack_results
@@ -307,7 +287,7 @@ fn settle_register_return(
         None
     };
     let ignored = declared.is_none()
-        && x87.is_none()
+        && !extended
         && float.is_none()
         && !stack_results
         && further == 0
@@ -326,19 +306,14 @@ fn settle_register_return(
     if declared == Some(&CType::Void) || ignored {
         set_returns(blocks, &Expr::constant(0));
     }
-    // ARM returns a float a declaration types in s0 or d0. Without one, its
-    // code tells too little of a value's precision to find a float result.
-    let slot = match image.isa {
-        vlk_base::target::Isa::Arm32 => Some(vlk_arch::arch::arm32::D0),
-        isa => float_return_slot(isa),
-    };
-    if let (Some(precision), Some(slot)) = (float, slot) {
-        set_returns(blocks, &Expr::reg(slot, precision.bits()));
+    if let Some(precision) = float {
+        let convention = vlk_types::types::Convention::of(image.isa, image.format, false);
+        if image.isa == Isa::I386 {
+            set_returns(blocks, &lift::x87_float_result(precision));
+        } else if let Some(slot) = convention.float_result() {
+            set_returns(blocks, &Expr::reg(slot, precision.bits()));
+        }
     }
-    if let (Some(precision), Isa::I386) = (float, image.isa) {
-        set_returns(blocks, &lift::x87_float_result(precision));
-    }
-    let extended = x87 == Some(X87Result::Extended);
     if extended
         || declared.is_some_and(CType::is_long_double)
             && matches!(image.isa, Isa::I386 | Isa::X86_64)
@@ -419,11 +394,10 @@ fn recover_signature(
     if let Some(listed) = vlk_loader::loader::go::argument_registers(image, function.addr) {
         let arguments = lift::convention_of(program, function.addr).arguments();
         signature.params.retain(|param| {
-            param.name == "closure"
-                || arguments
-                    .iter()
-                    .position(|register| *register == param.index)
-                    .is_none_or(|position| position < listed)
+            arguments
+                .iter()
+                .position(|register| *register == param.index)
+                .is_none_or(|position| position < listed)
         });
     }
     signature
@@ -683,7 +657,11 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         drop_stack_growth_check(&mut blocks, image);
         initialize_go_registers(&mut blocks, image.isa);
     }
-    receive_exceptions(&mut blocks, &pads, image.isa);
+    receive_exceptions(
+        &mut blocks,
+        &pads,
+        lift::convention_of(program, function.addr),
+    );
     if !landing_pads.is_empty() {
         for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
             if let Stmt {
@@ -695,8 +673,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
             }
         }
     }
-    let switched: FxHashSet<u64> = tables.iter().map(|table| table.block_start).collect();
-    tail_calls_through_pointers(&mut blocks, &switched, image, function.addr);
+    tail_calls_through_pointers(&mut blocks, image, function.addr);
     indirect::resolve(&mut blocks, &landing_pads, program);
     if image.isa.mips() {
         keep_registers_read_after_calls(&mut blocks);
@@ -715,29 +692,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     } else {
         None
     };
-    // A runtime function's known declaration says what it returns, Go's
-    // as the runtime of the image passes it.
-    let runtime = if go {
-        go_types::runtime(program, function.addr)
-    } else if types.is_none() && !function.is_import_stub() {
-        function
-            .name
-            .as_deref()
-            .and_then(vlk_prototypes::prototypes::runtime)
-    } else {
-        None
-    };
-    let typed = image
-        .wasm
-        .as_ref()
-        .and_then(|module| module.type_at(function.addr))
-        .and_then(lift::wasm::result_type);
-    let declared = types
-        .as_ref()
-        .and_then(|types| types.ret.as_ref())
-        .or(typed.as_ref())
-        .or_else(|| inferred.as_ref().map(|(_, ret)| ret))
-        .or_else(|| runtime.map(|prototype| &prototype.ret));
+    let declared = declared_result::declared_result(program, function.addr);
     // A function of Go's assembly ABI returns what it writes past its
     // arguments.
     let stack_results = stack_results(program, function.addr);
@@ -749,7 +704,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         program,
         function,
         &mut blocks,
-        declared,
+        declared.as_ref(),
         !stack_results.is_empty(),
         float_abi,
     );
@@ -761,7 +716,6 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     {
         set_returns(&mut blocks, &returned);
     }
-    jump_table::apply(&mut blocks, &tables);
     jump_table::drop_data(&mut blocks, &tables, &landing_pads);
     if matches!(image.isa, Isa::I386 | Isa::X86_64) {
         crate::passes::x87::drop_unread(&mut blocks);
@@ -845,25 +799,14 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         entry_alignment: entry_alignment(program, function.addr),
         entry_extensions: Default::default(),
         result_extensions: Default::default(),
-        callee_signatures: Default::default(),
-        untyped_parameters: Default::default(),
-        wide_parameters: Default::default(),
+        callees: Default::default(),
         big_endian: image.byte_order() == Some(object::Endianness::Big),
         float_abi,
-        callee_results: Default::default(),
-        callee_composites: Default::default(),
-        callee_named_arguments: Default::default(),
-        callee_result_addresses: Default::default(),
-        callee_float_returns: Default::default(),
         pointer_calls: Default::default(),
-        listed_callees: Default::default(),
-        callee_floats: Default::default(),
-        callee_float_bits: Default::default(),
         undecided_calls: Default::default(),
         double_arguments: Default::default(),
         value_types: std::collections::BTreeMap::new(),
         variable_registers: std::collections::BTreeMap::new(),
-        frame_objects: Default::default(),
         addr: function.addr,
         name: function.name.clone(),
         size,
@@ -889,11 +832,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         ir.ret_type = prototype.ret.clone();
     }
     split_at_unwinding_calls(&mut ir);
-    Ok(Lifted {
-        ir,
-        estimated_tables: tables.iter().any(|table| table.estimated),
-        types,
-    })
+    Ok(Lifted { ir, types })
 }
 
 /// The kernel enters an ELF entry point with the stack pointer at the argument count,

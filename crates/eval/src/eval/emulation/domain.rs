@@ -173,12 +173,8 @@ impl Domain for Adapter<'_, '_> {
         let width = vlk_arch::arch::pointer_bytes(self.image().isa);
         self.runner
             .check_memory_range(address, u64::from(width), /* write */ false)?;
-        for (offset, byte) in value
-            .to_le_bytes()
-            .into_iter()
-            .take(width.into())
-            .enumerate()
-        {
+        let bytes = self.runner.machine.bytes_of(value, width);
+        for (offset, byte) in bytes.into_iter().enumerate() {
             self.runner
                 .machine
                 .memory
@@ -201,7 +197,7 @@ impl Domain for Adapter<'_, '_> {
         self.write(to, &bytes)
     }
     fn allocations(&mut self) -> &mut BTreeMap<u64, u64> {
-        &mut self.runner.allocations
+        &mut self.runner.heap.allocations
     }
     fn errno_address(&self) -> Result<u64, Stop> {
         Ok(self.runner.errno_address)
@@ -209,14 +205,19 @@ impl Domain for Adapter<'_, '_> {
 
     fn input(&mut self, consume: bool) -> Result<Option<u64>, Stop> {
         self.runner.tick()?;
-        let byte = self.runner.input.get(self.runner.input_position).copied();
+        let byte = self
+            .runner
+            .console
+            .input
+            .get(self.runner.console.position)
+            .copied();
         if consume && byte.is_some() {
-            self.runner.input_position += 1;
+            self.runner.console.position += 1;
         }
         Ok(byte.map(u64::from))
     }
     fn remaining_input(&self) -> Vec<u64> {
-        self.runner.input[self.runner.input_position..]
+        self.runner.console.input[self.runner.console.position..]
             .iter()
             .map(|&byte| u64::from(byte))
             .collect()

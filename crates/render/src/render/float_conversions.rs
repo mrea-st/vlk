@@ -100,16 +100,16 @@ fn definition(name: &str, op: Operation) -> String {
         Some(function) => format!("{function}{}(x)", from.suffix()),
         None => "x".to_owned(),
     };
-    let guard = name.to_uppercase();
-    format!(
-        "#ifndef {guard}\n#define {guard}\nstatic inline {integer} {name}({} x) {{\n    if (x != x) return {};\n    if (x < {}) return {};\n    if (x > {}) return {};\n    return ({integer}){converted};\n}}\n#endif\n\n",
+    let body = format!(
+        "static inline {integer} {name}({} x) {{\n    if (x != x) return {};\n    if (x < {}) return {};\n    if (x > {}) return {};\n    return ({integer}){converted};\n}}\n",
         from.name(),
         limit(invalid.nan),
         literal(least, from),
         limit(invalid.below),
         literal(greatest, from),
         limit(invalid.above),
-    )
+    );
+    super::support::guarded(name, &body)
 }
 
 /// The C function rounding as the conversion does before a cast truncates,
@@ -121,6 +121,16 @@ pub(super) fn rounding_function(rounding: Rounding) -> Option<&'static str> {
         Rounding::NearestAway => Some("round"),
         Rounding::Down => Some("floor"),
         Rounding::Up => Some("ceil"),
+    }
+}
+
+/// The least value of an integer type and the first beyond its greatest.
+pub(super) fn integer_range(signed: bool, bits: u8) -> (f64, f64) {
+    let bits = i32::from(bits);
+    if signed {
+        (-(2f64.powi(bits - 1)), 2f64.powi(bits - 1))
+    } else {
+        (0.0, 2f64.powi(bits))
     }
 }
 
@@ -163,12 +173,7 @@ fn valid_inputs(op: Operation) -> (u64, u64) {
             Precision::Double => f64::from_bits(bits),
         }
     };
-    let bits = i32::from(bits);
-    let (low, high) = if signed {
-        (-(2f64.powi(bits - 1)), 2f64.powi(bits - 1))
-    } else {
-        (0.0, 2f64.powi(bits))
-    };
+    let (low, high) = integer_range(signed, bits);
     let infinity = match from {
         Precision::Single => u64::from(f32::INFINITY.to_bits()),
         Precision::Double => f64::INFINITY.to_bits(),

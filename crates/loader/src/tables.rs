@@ -103,9 +103,7 @@ pub fn data(image: &Image, deadline: Option<Instant>) -> Result<Vec<DataMatch>> 
         let finder = Finder::new(&pattern.bytes);
         let mut start = 0usize;
         while start < bytes.len() {
-            if let Err(error) = passed(deadline) {
-                return Err(error);
-            }
+            passed(deadline)?;
             let Some(found) = finder.find(&bytes[start..]) else {
                 break;
             };
@@ -131,10 +129,7 @@ pub fn data(image: &Image, deadline: Option<Instant>) -> Result<Vec<DataMatch>> 
     });
     let mut result = Vec::new();
     for matches in found {
-        match matches {
-            Ok(matches) => result.extend(matches),
-            Err(error) => return Err(error),
-        }
+        result.extend(matches?);
     }
     // A longer exact match supplies the unambiguous name for shared prefixes.
     result.sort_by_key(|matched| {

@@ -31,6 +31,9 @@ pub const AARCH64_OUTPUTS: u16 = TEMP_BASE + 0x50;
 /// them, and the overflow flag.
 pub const CONDITION_BYTE: u16 = TEMP_BASE + 0x55;
 pub const CONDITION_OVERFLOW: u16 = TEMP_BASE + 0x56;
+/// The value of a register the flags pass in, while the values of several
+/// that read each other are assigned.
+pub const FLAG_DISPLACED: u16 = TEMP_BASE + 0x54;
 /// The outputs of x86 `cpuid`, `rdtsc` and the other machine instructions.
 pub const X86_OUTPUTS: u16 = TEMP_BASE + 0x58;
 /// The operands of an ARM32 floating-point compare, and the status it sets.
@@ -149,6 +152,7 @@ pub const ALL: &[Temporary] = &[
     },
     one("condition byte", CONDITION_BYTE, FLAGS),
     one("condition overflow", CONDITION_OVERFLOW, FLAGS),
+    one("flag displaced", FLAG_DISPLACED, EVERY),
     Temporary {
         name: "x86 outputs",
         first: X86_OUTPUTS,

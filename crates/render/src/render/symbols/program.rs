@@ -14,7 +14,17 @@ pub fn callee_names(program: &Program) -> Symbols {
             vlk_base::target::Format::Pe | vlk_base::target::Format::Coff
         );
     let named = named_functions(image, import_wrappers);
-    let functions = distinct_names(&named, import_wrappers);
+    let imports = printed_imports(image, &named, import_wrappers);
+    let functions = distinct_names(&named, &imports, import_wrappers);
+    let go_type_names = super::super::go_values::type_names(image);
+    let import_prototypes: Vec<_> = image
+        .imports
+        .iter()
+        .filter_map(|(slot, name)| {
+            vlk_prototypes::prototypes::for_image(name, image)
+                .map(|prototype| (*slot, name, prototype))
+        })
+        .collect();
     let mut symbols = Symbols {
         import_thunks: image
             .functions
@@ -29,14 +39,11 @@ pub fn callee_names(program: &Program) -> Symbols {
             .map(|(address, name)| (*address, name.clone()))
             .collect(),
         target_format: image.byte_order().is_some().then_some(image.format),
+        dialect: vlk_prototypes::prototypes::Dialect::of(image),
         library_records: vlk_prototypes::prototypes::LibraryRecords::of(image),
-        library_prototypes: image
-            .imports
-            .values()
-            .filter_map(|name| {
-                vlk_prototypes::prototypes::for_image(name, image)
-                    .map(|prototype| (sanitize(name), prototype.clone()))
-            })
+        library_prototypes: import_prototypes
+            .iter()
+            .map(|(_, name, prototype)| (sanitize(name), (*prototype).clone()))
             .collect(),
         variadic_functions: vlk_loader::loader::dwarf::variadic::functions(image),
         runtime_parameters: image
@@ -48,22 +55,9 @@ pub fn callee_names(program: &Program) -> Symbols {
             })
             .collect(),
         functions,
-        cpp_classes: image.classes().to_vec(),
-        cpp_signatures: image
-            .classes()
-            .iter()
-            .flat_map(|class| &class.vtables)
-            .flat_map(|table| &table.methods)
-            .filter_map(|method| {
-                vlk_analysis::analysis::calls::virtual_signature(program, method.address)
-                    .map(|signature| (method.address, signature))
-            })
-            .collect(),
+        cpp_classes: image.classes().clone(),
         cpp_methods: method_names(image),
-        go_types: super::super::go_values::type_names(image)
-            .into_iter()
-            .map(|(address, _)| address)
-            .collect(),
+        go_types: go_type_names.iter().map(|(address, _)| *address).collect(),
         go_value_shapes: image
             .functions
             .iter()
@@ -89,16 +83,9 @@ pub fn callee_names(program: &Program) -> Symbols {
             })
             .collect(),
         function_returns: function_returns(image),
-        import_returns: image
-            .imports
+        import_returns: import_prototypes
             .iter()
-            .filter_map(|(address, name)| {
-                let prototype = vlk_prototypes::prototypes::for_image(name, image);
-                let Some(prototype) = prototype else {
-                    return None;
-                };
-                Some((*address, prototype.ret.clone()))
-            })
+            .map(|(slot, _, prototype)| (*slot, prototype.ret.clone()))
             .collect(),
         import_slots: image
             .imports
@@ -129,7 +116,7 @@ pub fn callee_names(program: &Program) -> Symbols {
             .iter()
             .map(|(address, name)| (*address, name.clone()))
             .chain(
-                super::super::go_values::type_names(image)
+                go_type_names
                     .into_iter()
                     .filter(|(address, _)| !image.data_symbols.contains_key(address)),
             )
@@ -188,9 +175,37 @@ fn named_functions(image: &Image, import_wrappers: bool) -> Vec<Named<'_>> {
     })
 }
 
+/// The identifiers the imports are printed by, called through a slot or a stub.
+fn printed_imports(image: &Image, named: &[Named<'_>], import_wrappers: bool) -> FxHashSet<String> {
+    let imported: FxHashSet<&str> = image
+        .imports
+        .values()
+        .map(String::as_str)
+        .filter(|name| vlk_prototypes::prototypes::variable(name, image).is_none())
+        .collect();
+    let stubs = named.iter().filter(|(_, function, ..)| {
+        !import_wrappers
+            && function.is_import_stub()
+            && function
+                .name
+                .as_deref()
+                .is_some_and(|name| imported.contains(name))
+    });
+    imported
+        .iter()
+        .map(|name| sanitize(name))
+        .chain(stubs.map(|(_, _, base, _)| base.clone()))
+        .collect()
+}
+
 /// The name each function goes by: its identifier, with its address
-/// appended where another function has the same identifier.
-fn distinct_names(named: &[Named<'_>], import_wrappers: bool) -> FxHashMap<u64, String> {
+/// appended where another function has the same identifier. A function of the image that
+/// is named like one it imports is another function: a static one.
+fn distinct_names(
+    named: &[Named<'_>],
+    imports: &FxHashSet<String>,
+    import_wrappers: bool,
+) -> FxHashMap<u64, String> {
     let mut bases: FxHashMap<&str, usize> = FxHashMap::default();
     for (_, function, base, _) in named {
         if !import_wrappers && function.is_import_stub() {
@@ -206,11 +221,14 @@ fn distinct_names(named: &[Named<'_>], import_wrappers: bool) -> FxHashMap<u64, 
                 return (*address, base.clone());
             }
             let mut name = base.clone();
-            if bases.get(base.as_str()) != Some(&1) {
+            if bases.get(base.as_str()) != Some(&1) || imports.contains(base) {
                 let candidate = format!("{base}_{address:x}");
                 name = candidate.clone();
                 let mut suffix = 2usize;
-                while bases.contains_key(name.as_str()) || used.contains(&name) {
+                while bases.contains_key(name.as_str())
+                    || imports.contains(&name)
+                    || used.contains(&name)
+                {
                     name = format!("{candidate}_{suffix}");
                     suffix += 1;
                 }

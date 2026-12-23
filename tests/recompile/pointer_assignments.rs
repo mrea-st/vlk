@@ -80,15 +80,12 @@ fn word_buffer_arguments_compile_with_separately_printed_byte_parameters() {
             ir.isa = isa;
             ir.convention = convention;
             if known == 1 {
-                ir.callee_signatures.insert(
-                    0x1000,
-                    DeclaredSignature {
-                        params: vec![("bytes".into(), CType::pointer_to(CType::int(1, false)))],
-                        ret: CType::U64,
-                        variadic: false,
-                        abi: Err(vlk::types::AbiIssue::UnknownLayout),
-                    },
-                );
+                ir.callee_mut(0x1000).signature = Some(DeclaredSignature {
+                    params: vec![("bytes".into(), CType::pointer_to(CType::int(1, false)))],
+                    ret: CType::U64,
+                    variadic: false,
+                    abi: Err(vlk::types::AbiIssue::UnknownLayout),
+                });
             }
             let caller = vlk::render::render(&ir, &[], &symbols, &[]);
             let code = vlk::render::combine(&format!(
@@ -362,7 +359,7 @@ fn printed_indexed_stack_pointer_assignments_preserve_byte_offsets() {
     );
     let candidate = printed_candidate(ir, (0..38).map(|index| vec![index]).collect());
     assert!(
-        candidate.code.contains("uint32_t *v1 ="),
+        common::unnumbered(&candidate.code).contains("uint32_t *v ="),
         "{}",
         candidate.code
     );
@@ -599,8 +596,16 @@ fn negative_literal_offsets_wrap_as_integers() {
         },
     ];
     let candidate = printed_candidate(ir, vec![Vec::new()]);
-    assert!(candidate.code.contains("uint64_t v1"), "{}", candidate.code);
-    assert!(!candidate.code.contains("*v1"), "{}", candidate.code);
+    assert!(
+        common::unnumbered(&candidate.code).contains("uint64_t v"),
+        "{}",
+        candidate.code
+    );
+    assert!(
+        !common::unnumbered(&candidate.code).contains("*v"),
+        "{}",
+        candidate.code
+    );
     let code = format!(
         "static uint16_t data[160];\n{}",
         candidate

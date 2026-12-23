@@ -1,109 +1,5 @@
 use super::*;
-
-#[test]
-fn a_flagless_check_bounds_the_table() {
-    // v0 = idx < 24 ? 1 : 0; if (v0 == 0) goto default
-    let check = |limit: Expr, then: u64| Block {
-        start: 0x1000,
-        stmts: vec![
-            Stmt::assign(
-                vlk_ir::ir::RegRef {
-                    index: 0,
-                    width: 64,
-                },
-                Expr::bin(
-                    BinOp::And,
-                    Expr::Select {
-                        cond: vlk_ir::ir::Cond::Cc,
-                        lhs: Box::new(Expr::reg(3, 32)),
-                        rhs: Box::new(limit),
-                        then: Box::new(Expr::Const(then)),
-                        els: Box::new(Expr::Const(0)),
-                    },
-                    Expr::Const(0xffff_ffff),
-                ),
-            ),
-            Stmt {
-                at: None,
-                kind: StmtKind::Brif {
-                    cond: vlk_ir::ir::Cond::Eq,
-                    lhs: Expr::reg(0, 32),
-                    rhs: Expr::Const(0),
-                    target: 0x2000,
-                },
-            },
-        ],
-    };
-    let found = bound(&check(Expr::Const(24), 1)).expect("a bound");
-    assert_eq!(
-        (found.count, found.default, found.minimum),
-        (24, Some(0x2000), 0)
-    );
-    assert_eq!(found.switch_base, Expr::reg(3, 32));
-    assert!(bound(&check(Expr::reg(5, 32), 1)).is_none());
-    assert!(bound(&check(Expr::Const(24), 2)).is_none());
-}
-
-#[test]
-fn a_table_address_plus_an_index_is_held_until_a_register_of_it_is_written() {
-    const WORD: u64 = 0xffff_ffff;
-    let assign = |register: u16, value: Expr| {
-        Stmt::assign(
-            vlk_ir::ir::RegRef {
-                index: register,
-                width: 64,
-            },
-            value,
-        )
-    };
-    // s5 = table; v0 = s6 << 2; s5 = s5 + v0; v0 = 7; then `after`,
-    // and a second block that the first falls into.
-    let held = |after: Vec<Stmt>, table: Option<&dyn Fn(u64) -> bool>| {
-        let mut stmts = vec![
-            assign(21, Expr::Const(0x2000)),
-            assign(
-                0,
-                Expr::bin(
-                    BinOp::And,
-                    Expr::bin(BinOp::Shl, Expr::reg(22, 32), Expr::Const(2)),
-                    Expr::Const(WORD),
-                ),
-            ),
-            assign(
-                21,
-                Expr::bin(
-                    BinOp::And,
-                    Expr::bin(BinOp::Add, Expr::reg(21, 32), Expr::reg(0, 32)),
-                    Expr::Const(WORD),
-                ),
-            ),
-            assign(0, Expr::Const(7)),
-        ];
-        stmts.extend(after);
-        let blocks = [
-            Block {
-                start: 0x1000,
-                stmts,
-            },
-            Block {
-                start: 0x1010,
-                stmts: vec![Stmt::ret(Expr::reg(0, 32))],
-            },
-        ];
-        held_constants(&blocks, &[], table).remove(1)
-    };
-    let table = |address: u64| address == 0x2000;
-    // The sum is held in what v0 was computed from, which v0 no
-    // longer is.
-    let kept = held(Vec::new(), Some(&table));
-    let sum = kept.get(&21).expect("the sum");
-    let mut read = rustc_hash::FxHashSet::default();
-    vlk_ir::ir::visit::collect_reads(sum, &mut read);
-    assert_eq!(read, rustc_hash::FxHashSet::from_iter([22]));
-    assert!(!held(vec![assign(22, Expr::Const(1))], Some(&table)).contains_key(&21));
-    assert!(!held(Vec::new(), Some(&|_| false)).contains_key(&21));
-    assert!(!held(Vec::new(), None).contains_key(&21));
-}
+use vlk_ir::ir::{Call, Cond};
 
 #[test]
 fn absolute32_entries_are_unsigned_and_checked() {
@@ -130,8 +26,8 @@ fn absolute32_entries_are_unsigned_and_checked() {
     for table in [start + 20, start + 38, u64::MAX - 1] {
         assert!(recover(&[block(table)], &program, start..start + 40).is_empty());
     }
-    assert_eq!(entry_address(u64::MAX - 3, 1, 4), None);
-    for stride in [1, 2, 4, 8] {
+    // Only an index times four reads whole entries.
+    for (stride, found) in [(1, 0), (2, 0), (4, 1), (8, 0)] {
         let target = Expr::Load {
             addr: Box::new(Expr::bin(
                 BinOp::And,
@@ -145,14 +41,24 @@ fn absolute32_entries_are_unsigned_and_checked() {
             width: 4,
             signed: false,
         };
-        let pattern = table_pattern(&target);
-        if stride == 4 {
-            let (_, table, index, _, entry) = pattern.unwrap();
-            assert_eq!(table, start + 16);
-            assert_eq!(index, Expr::reg(0, 32));
-            assert!(entry == Entry::Absolute32);
-        } else {
-            assert!(pattern.is_none());
+        let mut words = vec![0; 40];
+        for at in [16, 20, 24] {
+            words[at..at + 4].copy_from_slice(&((start + 32) as u32).to_le_bytes());
+        }
+        let program = vlk_program::program::Program::new(Image::from_code(
+            vlk_base::target::Isa::I386,
+            start,
+            words,
+        ));
+        let block = Block {
+            start,
+            stmts: vec![Stmt::jump(target)],
+        };
+        let recovered = recover(&[block], &program, start..start + 40);
+        assert_eq!(recovered.len(), found, "{stride}");
+        for table in recovered {
+            assert_eq!(table.index, Expr::reg(0, 32));
+            assert_eq!(table.table, (start + 16, 12));
         }
     }
 }
@@ -246,7 +152,7 @@ fn an_index_scaled_by_a_shift_up_and_a_shorter_shift_down_counts_entries() {
         stmts: vec![Stmt {
             at: None,
             kind: StmtKind::Brif {
-                cond: vlk_ir::ir::Cond::Cc,
+                cond: Cond::Cc,
                 lhs: Expr::Const(3),
                 rhs: Expr::reg(0, 64),
                 target: start + 40,
@@ -366,68 +272,6 @@ fn a_table_is_estimated_only_where_its_end_and_not_its_index_limits_it() {
 }
 
 #[test]
-fn bounds_checks_with_extreme_constants_do_not_overflow() {
-    let check_at = |cond, bits, op, offset: u64, limit: u64| Block {
-        start: 0,
-        stmts: vec![Stmt {
-            at: None,
-            kind: StmtKind::Brif {
-                cond,
-                lhs: Expr::bin(op, Expr::reg(0, bits), Expr::Const(offset)),
-                rhs: Expr::Const(limit),
-                target: 8,
-            },
-        }],
-    };
-    let check = |op, offset, limit| check_at(vlk_ir::ir::Cond::Hi, 64, op, offset, limit);
-    let counted = |block| {
-        let bound = bound(&block).unwrap();
-        (bound.count, bound.minimum)
-    };
-    assert_eq!(counted(check(BinOp::Add, 1 << 63, 3)), (4, i64::MIN));
-    assert_eq!(counted(check(BinOp::Sub, 5, i64::MAX as u64)), (0, 5));
-    assert_eq!(counted(check(BinOp::Sub, 5, u64::MAX)).0, 0);
-    assert_eq!(case_value(i64::MAX, 2, 64), i64::MIN + 1);
-    // `x >= 6` takes the default, so six cases pass; `x > 6` passes seven.
-    assert_eq!(
-        counted(check_at(vlk_ir::ir::Cond::Cs, 64, BinOp::Sub, 5, 6)),
-        (6, 5)
-    );
-    assert_eq!(
-        counted(check_at(vlk_ir::ir::Cond::Hi, 64, BinOp::Sub, 5, 6)),
-        (7, 5)
-    );
-    assert_eq!(
-        counted(check_at(
-            vlk_ir::ir::Cond::Hi,
-            32,
-            BinOp::Sub,
-            5,
-            0x1_0000_0003
-        ))
-        .0,
-        4
-    );
-    // `x + 6 > 7` at 32 bits passes -6 to 1, each zero-extended.
-    let narrow = bound(&check_at(vlk_ir::ir::Cond::Hi, 32, BinOp::Add, 6, 7)).unwrap();
-    let case = |position| case_value(narrow.minimum, position, narrow.bits);
-    assert_eq!([case(0), case(6), case(7)], [0xffff_fffa, 0, 1]);
-    // `sub eax, 6; ja` compares what `eax` was, not what it holds after.
-    let before = Expr::bin(
-        BinOp::And,
-        Expr::bin(BinOp::Sub, Expr::reg(0, 32), Expr::Const(6)),
-        Expr::Const(0xffff_ffff),
-    );
-    let sum = Expr::bin(BinOp::Add, before, Expr::Const(6));
-    assert_eq!(without_offset(&sum, 32), (&Expr::reg(0, 32), 0));
-    assert_eq!(unsigned_offset(1, 64), None);
-    assert_eq!(unsigned_offset(1, -1), None);
-    assert_eq!(unsigned_offset(3, 2), Some(12));
-    assert_eq!(unsigned_offset(0x759, 1), Some(0xeb2));
-    assert_eq!(entry_address(u64::MAX - 7, 1, 8), None);
-}
-
-#[test]
 fn direct_control_flow_does_not_scan_table_addresses() {
     let program = vlk_program::program::Program::new(Image::from_code(
         vlk_base::target::Isa::X86_64,
@@ -440,7 +284,7 @@ fn direct_control_flow_does_not_scan_table_addresses() {
             stmts: vec![Stmt {
                 at: None,
                 kind: StmtKind::Brif {
-                    cond: vlk_ir::ir::Cond::Eq,
+                    cond: Cond::Eq,
                     lhs: Expr::reg(0, 32),
                     rhs: Expr::Const(0),
                     target: 8,
@@ -465,6 +309,7 @@ fn table_data_keeps_normal_exceptional_and_unknown_entries() {
     let table = Recovered {
         block_start: 0,
         index: Expr::Const(0),
+        read_at: None,
         cases: vec![(0, 20)],
         default: None,
         table: (10, 4),
@@ -504,7 +349,6 @@ fn table_data_keeps_normal_exceptional_and_unknown_entries() {
         Stmt {
             at: None,
             kind: StmtKind::Unsupported {
-                wants_flags: false,
                 text: "unknown call".into(),
                 writes: Some(Vec::new()),
             },
@@ -537,7 +381,7 @@ fn registers_doubled_in_place_are_not_resolved_for_the_table() {
             .chain([Stmt {
                 at: None,
                 kind: StmtKind::Brif {
-                    cond: vlk_ir::ir::Cond::Hi,
+                    cond: Cond::Hi,
                     lhs: Expr::reg(0, 32),
                     rhs: Expr::Const(2),
                     target: START + 4,
@@ -562,4 +406,440 @@ fn registers_doubled_in_place_are_not_resolved_for_the_table() {
         blocks[1].stmts.last(),
         Some(Stmt { kind: StmtKind::Switch { index, .. }, .. }) if *index == Expr::reg(0, 32)
     ));
+}
+
+const TABLE: u64 = START + 0x1000;
+
+fn case(position: u64) -> u64 {
+    START + 0x100 + position * 4
+}
+
+/// Code with a table of 4-byte offsets from itself at `TABLE`, one to each case.
+fn table_of(entries: u64) -> vlk_program::program::Program {
+    let mut bytes = vec![0xff; 0x1000 + 4 * entries as usize + 0x100];
+    for position in 0..entries {
+        let offset = case(position).wrapping_sub(TABLE) as u32;
+        let at = 0x1000 + 4 * position as usize;
+        bytes[at..at + 4].copy_from_slice(&offset.to_le_bytes());
+    }
+    vlk_program::program::Program::new(Image::from_code(
+        vlk_base::target::Isa::X86_64,
+        START,
+        bytes,
+    ))
+}
+
+fn entry_at(address: Expr) -> Expr {
+    Expr::bin(
+        BinOp::Add,
+        Expr::Load {
+            addr: Box::new(address),
+            width: 4,
+            signed: true,
+        },
+        Expr::Const(TABLE),
+    )
+}
+
+fn through(index: Expr) -> Stmt {
+    Stmt::jump(entry_at(Expr::bin(
+        BinOp::Add,
+        Expr::Const(TABLE),
+        Expr::bin(BinOp::Shl, index, Expr::Const(2)),
+    )))
+}
+
+fn set(register: u16, value: Expr) -> Stmt {
+    Stmt::assign(
+        vlk_ir::ir::RegRef {
+            index: register,
+            width: 64,
+        },
+        value,
+    )
+}
+
+fn branch(cond: Cond, lhs: Expr, rhs: Expr, target: usize) -> Stmt {
+    Stmt {
+        at: None,
+        kind: StmtKind::Brif {
+            cond,
+            lhs,
+            rhs,
+            target: START + 8 * target as u64,
+        },
+    }
+}
+
+fn returned() -> Vec<Stmt> {
+    vec![Stmt::ret(Expr::Const(0))]
+}
+
+/// Blocks eight bytes apart from `START` on.
+fn blocks_of(bodies: Vec<Vec<Stmt>>) -> Vec<Block> {
+    bodies
+        .into_iter()
+        .enumerate()
+        .map(|(position, stmts)| Block {
+            start: START + 8 * position as u64,
+            stmts,
+        })
+        .collect()
+}
+
+fn only(program: &vlk_program::program::Program, bodies: Vec<Vec<Stmt>>) -> Recovered {
+    let recovered = recover(&blocks_of(bodies), program, START..TABLE);
+    let [table] = &recovered[..] else {
+        panic!("{recovered:?}");
+    };
+    table.clone()
+}
+
+fn labels(table: &Recovered) -> Vec<i64> {
+    table.cases.iter().map(|(value, _)| *value).collect()
+}
+
+#[test]
+fn a_check_of_another_value_does_not_bound_the_table() {
+    let table = only(
+        &table_of(6),
+        vec![
+            vec![branch(Cond::Hi, Expr::reg(1, 32), Expr::Const(3), 2)],
+            vec![set(2, low(Expr::reg(0, 32))), through(Expr::reg(2, 64))],
+            returned(),
+        ],
+    );
+    assert_eq!(labels(&table), [0, 1, 2, 3, 4, 5]);
+    assert_eq!((table.default, table.estimated), (None, true));
+}
+
+#[test]
+fn a_check_bounds_the_table_wherever_it_lies_before_the_jump() {
+    let program = table_of(6);
+    let bounded = |table: Recovered| {
+        assert_eq!(labels(&table), [0, 1, 2, 3]);
+        assert_eq!(table.default, Some(START + 8));
+        assert!(!table.estimated);
+    };
+    // if (x <= 3) goto third; return; third: goto fourth; fourth: the jump
+    bounded(only(
+        &program,
+        vec![
+            vec![branch(Cond::Ls, Expr::reg(0, 32), Expr::Const(3), 2)],
+            returned(),
+            vec![Stmt::branch(START + 24)],
+            vec![set(2, low(Expr::reg(0, 32))), through(Expr::reg(2, 64))],
+        ],
+    ));
+    // Without flags: v = x < 4 ? 1 : 0; if (v == 0) goto third
+    let check = |then: u64| {
+        vec![
+            vec![Stmt::branch(START + 16)],
+            returned(),
+            vec![
+                set(
+                    3,
+                    low(Expr::Select {
+                        cond: Cond::Cc,
+                        lhs: Box::new(Expr::reg(0, 64)),
+                        rhs: Box::new(Expr::Const(4)),
+                        then: Box::new(Expr::Const(then)),
+                        els: Box::new(Expr::Const(0)),
+                    }),
+                ),
+                branch(Cond::Eq, Expr::reg(3, 32), Expr::Const(0), 1),
+            ],
+            vec![through(Expr::reg(0, 64))],
+        ]
+    };
+    bounded(only(&program, check(1)));
+    // Where both answers may be zero, the check says nothing.
+    assert!(only(&program, check(0)).estimated);
+}
+
+#[test]
+fn every_way_to_the_jump_adds_the_values_it_brings() {
+    // if (x > 1) goto third; goto the jump; third: x = 4; the jump
+    let table = only(
+        &table_of(6),
+        vec![
+            vec![branch(Cond::Hi, Expr::reg(0, 64), Expr::Const(1), 2)],
+            vec![Stmt::branch(START + 24)],
+            vec![set(0, Expr::Const(4))],
+            vec![through(Expr::reg(0, 64))],
+        ],
+    );
+    assert_eq!(labels(&table), [0, 1, 2, 3, 4]);
+    assert!(!table.estimated);
+}
+
+#[test]
+fn a_bounded_table_has_as_many_entries_as_its_bound() {
+    let program = table_of(5000);
+    let table = only(
+        &program,
+        vec![
+            vec![branch(Cond::Cs, Expr::reg(0, 32), Expr::Const(5000), 2)],
+            vec![through(low(Expr::reg(0, 32)))],
+            returned(),
+        ],
+    );
+    assert_eq!(table.cases.len(), 5000);
+    assert_eq!(table.table, (TABLE, 20000));
+    assert!(!table.estimated);
+}
+
+#[test]
+fn an_index_moves_through_the_table_by_what_it_is_scaled_by() {
+    // Every other entry.
+    let bodies = |bound: Vec<Stmt>| {
+        vec![
+            bound,
+            vec![Stmt::jump(entry_at(Expr::bin(
+                BinOp::Add,
+                Expr::Const(TABLE),
+                Expr::bin(BinOp::Shl, Expr::reg(0, 64), Expr::Const(3)),
+            )))],
+            returned(),
+        ]
+    };
+    let check = vec![branch(Cond::Hi, Expr::reg(0, 64), Expr::Const(2), 2)];
+    let table = only(&table_of(6), bodies(check));
+    assert_eq!(table.cases, [(0, case(0)), (1, case(2)), (2, case(4))]);
+    let unbounded = blocks_of(bodies(vec![set(1, Expr::Const(0))]));
+    assert!(recover(&unbounded, &table_of(6), START..TABLE).is_empty());
+}
+
+#[test]
+fn cases_name_the_value_a_constant_was_added_to() {
+    // if (x + 6 > 7) goto third; the jump on x + 6, at `bits`
+    let shifted = |bits: u8, by: u64| {
+        let sum = Expr::bin(
+            BinOp::And,
+            Expr::bin(BinOp::Add, Expr::reg(0, bits), Expr::Const(by)),
+            Expr::Const(mask(u32::from(bits))),
+        );
+        only(
+            &table_of(8),
+            vec![
+                vec![
+                    set(2, sum),
+                    branch(Cond::Hi, Expr::reg(2, bits), Expr::Const(7), 2),
+                ],
+                vec![through(Expr::reg(2, 64))],
+                returned(),
+            ],
+        )
+    };
+    let negative = shifted(32, 6);
+    assert_eq!(
+        labels(&negative),
+        [
+            0xffff_fffa,
+            0xffff_fffb,
+            0xffff_fffc,
+            0xffff_fffd,
+            0xffff_fffe,
+            0xffff_ffff,
+            0,
+            1
+        ]
+    );
+    assert_eq!(negative.index, Expr::reg(0, 32));
+    assert_eq!(labels(&shifted(64, 6)), [-6, -5, -4, -3, -2, -1, 0, 1]);
+    assert_eq!(
+        labels(&shifted(32, 0xffff_fffb)),
+        [5, 6, 7, 8, 9, 10, 11, 12]
+    );
+    assert_eq!(case_value(i64::MIN as u64 + 1, 1 << 63, 64), 1);
+}
+
+#[test]
+fn tables_reached_only_through_others_are_found() {
+    // Each table's one case is the next jump.
+    let count = 6;
+    let next = |position: u64| START + 8 * (position + 1);
+    let mut bytes = vec![0xff; 0x1000 + 8 * count as usize];
+    for position in 0..count {
+        let at = 0x1000 + 8 * position as usize;
+        bytes[at..at + 8].copy_from_slice(&next(position).to_le_bytes());
+    }
+    let program = vlk_program::program::Program::new(Image::from_code(
+        vlk_base::target::Isa::X86_64,
+        START,
+        bytes,
+    ));
+    let mut bodies: Vec<Vec<Stmt>> = (0..count)
+        .map(|_| {
+            // The table each jump goes through follows the last one's.
+            vec![
+                set(1, Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::Const(8))),
+                Stmt::jump(Expr::Load {
+                    addr: Box::new(Expr::reg(1, 64)),
+                    width: 8,
+                    signed: false,
+                }),
+            ]
+        })
+        .collect();
+    bodies[0].insert(0, set(1, Expr::Const(TABLE - 8)));
+    bodies.push(returned());
+    let recovered = recover(&blocks_of(bodies), &program, START..TABLE);
+    let targets: Vec<u64> = recovered.iter().flat_map(Recovered::targets).collect();
+    assert_eq!(targets, (0..count).map(next).collect::<Vec<_>>());
+}
+
+#[test]
+fn what_a_check_read_from_memory_is_what_the_jump_reads_there() {
+    let slot = || Expr::Load {
+        addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(5, 64), Expr::Const(8))),
+        width: 4,
+        signed: false,
+    };
+    let bodies = |between: Vec<Stmt>| {
+        let mut jump = between;
+        jump.extend([set(2, slot()), through(Expr::reg(2, 64))]);
+        vec![
+            vec![branch(Cond::Hi, slot(), Expr::Const(3), 2)],
+            jump,
+            returned(),
+        ]
+    };
+    let program = table_of(6);
+    assert!(!only(&program, bodies(Vec::new())).estimated);
+    let store = |register: u16, offset: u64| {
+        Stmt::store(
+            Expr::bin(BinOp::Add, Expr::reg(register, 64), Expr::Const(offset)),
+            Expr::Const(1 << 40),
+            8,
+        )
+    };
+    assert!(!only(&program, bodies(vec![store(5, 12)])).estimated);
+    assert!(only(&program, bodies(vec![store(6, 12)])).estimated);
+}
+
+#[test]
+fn an_index_overwritten_on_the_way_to_the_jump_is_read_before() {
+    // r2 = [r2]; r2 = r2 & 3; r2 = the entry; jump to r2
+    let mut blocks = blocks_of(vec![vec![
+        set(
+            2,
+            Expr::Load {
+                addr: Box::new(Expr::reg(2, 64)),
+                width: 8,
+                signed: false,
+            },
+        ),
+        set(2, Expr::bin(BinOp::And, Expr::reg(2, 64), Expr::Const(3))),
+        set(
+            2,
+            entry_at(Expr::bin(
+                BinOp::Add,
+                Expr::Const(TABLE),
+                Expr::bin(BinOp::Shl, Expr::reg(2, 64), Expr::Const(2)),
+            )),
+        ),
+        Stmt::jump(Expr::reg(2, 64)),
+    ]]);
+    let recovered = recover(&blocks, &table_of(6), START..TABLE);
+    assert_eq!(recovered[0].cases.len(), 4);
+    assert!(!recovered[0].estimated);
+    assert_eq!(recovered[0].read_at, Some(2));
+    apply(&mut blocks, &recovered);
+    assert!(matches!(
+        &blocks[0].stmts[2].kind,
+        StmtKind::Assign { dest, value, .. }
+            if dest.index == vlk_ir::ir::SWITCH_INDEX && *value == Expr::reg(2, 64)
+    ));
+}
+
+#[test]
+fn a_table_address_kept_in_a_frame_slot_is_read_only_where_every_path_stores_it() {
+    let sp = vlk_arch::arch::stack_pointer(vlk_base::target::Isa::X86_64);
+    let slot = |offset: u64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset));
+    let store = |offset: u64, value: Expr, width: u8| Stmt::store(slot(offset), value, width);
+    let when_zero = |target| branch(Cond::Eq, Expr::reg(0, 32), Expr::Const(0), target);
+    let jump = || {
+        let table = Expr::Load {
+            addr: Box::new(slot(0x20)),
+            width: 8,
+            signed: false,
+        };
+        let index = Expr::bin(BinOp::And, Expr::reg(1, 64), Expr::Const(3));
+        vec![
+            set(3, table),
+            Stmt::jump(Expr::bin(
+                BinOp::Add,
+                Expr::Load {
+                    addr: Box::new(Expr::bin(
+                        BinOp::Add,
+                        Expr::reg(3, 64),
+                        Expr::bin(BinOp::Shl, index, Expr::Const(2)),
+                    )),
+                    width: 4,
+                    signed: true,
+                },
+                Expr::reg(3, 64),
+            )),
+        ]
+    };
+    let on_entry = |second: Stmt| {
+        vec![
+            vec![store(0x20, Expr::Const(TABLE), 8), when_zero(2)],
+            vec![second],
+            jump(),
+        ]
+    };
+    for (name, bodies, found) in [
+        ("stored on entry", on_entry(set(4, Expr::Const(1))), true),
+        (
+            "another slot stored to",
+            on_entry(store(0x28, Expr::reg(4, 64), 8)),
+            true,
+        ),
+        (
+            "a call that may write other locals",
+            {
+                let mut bodies = on_entry(store(0x28, Expr::reg(4, 64), 8));
+                bodies[1].push(Stmt {
+                    at: None,
+                    kind: StmtKind::Call(Call {
+                        target: Some(START + 0x80),
+                        ..Call::new(
+                            vlk_types::types::CallKind::Invoke,
+                            vlk_types::types::Convention::of(
+                                vlk_base::target::Isa::X86_64,
+                                vlk_base::target::Format::Elf,
+                                false,
+                            ),
+                        )
+                    }),
+                });
+                bodies
+            },
+            true,
+        ),
+        (
+            "another word stored on one path",
+            on_entry(store(0x20, Expr::reg(4, 64), 8)),
+            false,
+        ),
+        (
+            "a byte stored over it on one path",
+            on_entry(store(0x22, Expr::reg(4, 32), 1)),
+            false,
+        ),
+        (
+            "stored on one path only",
+            vec![
+                vec![when_zero(2)],
+                vec![store(0x20, Expr::Const(TABLE), 8)],
+                jump(),
+            ],
+            false,
+        ),
+    ] {
+        let recovered = recover(&blocks_of(bodies), &table_of(6), START..TABLE);
+        assert_eq!(recovered.len(), usize::from(found), "{name}");
+    }
 }

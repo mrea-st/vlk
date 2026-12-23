@@ -28,12 +28,12 @@ fn protocol_errors_have_their_json_rpc_codes_and_notifications_no_reply() {
         .stderr(Stdio::piped())
         .spawn()
         .expect("the MCP server starts");
-    writeln!(
-        server.stdin.take().expect("piped input"),
-        "{}",
-        requests.join("\n")
-    )
-    .expect("the requests are written");
+    let mut input = server.stdin.take().expect("piped input");
+    input
+        .write_all(b"\xff\n")
+        .expect("a line that is not UTF-8 is written");
+    writeln!(input, "{}", requests.join("\n")).expect("the requests are written");
+    drop(input);
     let output = server.wait_with_output().expect("the MCP server exits");
     assert!(
         output.status.success() && output.stderr.is_empty(),
@@ -45,6 +45,7 @@ fn protocol_errors_have_their_json_rpc_codes_and_notifications_no_reply() {
         .map(|line| serde_json::from_str(line).expect("a JSON-RPC response"))
         .collect();
     let expected = [
+        (Value::Null, Some(-32700)),
         (Value::Null, Some(-32700)),
         (json!(1), Some(-32601)),
         (json!("two"), Some(-32600)),
@@ -102,7 +103,7 @@ fn discovery_and_fresh_scripts_work_over_stdio() {
     let addr = binary.find("sum3").unwrap().addr;
     assert_eq!(
         tool_text(&responses[3]),
-        binary.decompile(addr, None, None).unwrap()
+        binary.decompile(addr, None).unwrap()
     );
     assert_eq!(tool_text(&responses[4]), "undefined");
 }
@@ -180,7 +181,7 @@ fn large_results_are_bounded_and_slices_retrieve_the_rest() {
     }
     let mut binary = vlk::service::Binary::open(&path).unwrap();
     let address = binary.find("sum_arr").unwrap().addr;
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     assert_eq!(
         format!("{}\n{}", tool_text(&responses[2]), tool_text(&responses[3])),
         code
@@ -189,10 +190,7 @@ fn large_results_are_bounded_and_slices_retrieve_the_rest() {
 
 #[test]
 fn annotations_refresh_navigation_and_later_scripts() {
-    let directory = common::root()
-        .join("target")
-        .join(format!("mcp-project-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
+    let directory = common::scratch("mcp-project");
     let path = directory.join("calls.o");
     let project = directory.join("analysis.json");
     std::fs::copy(common::fixtures_dir().join("tail_calls.o"), &path).unwrap();
@@ -224,5 +222,4 @@ fn annotations_refresh_navigation_and_later_scripts() {
     assert_eq!(navigation["callees"][0]["name"], "analyzed_tail");
     assert_eq!(navigation["xrefs"][0]["name"], "analyzed_tail");
     assert_eq!(tool_text(&responses[5]), "tail_one");
-    std::fs::remove_dir_all(directory).unwrap();
 }

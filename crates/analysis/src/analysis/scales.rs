@@ -1,6 +1,6 @@
 use rustc_hash::FxHashMap;
 
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, StmtKind, VARIABLE_BASE};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, StmtKind, VALUE_BASE, VARIABLE_BASE};
 
 pub(crate) fn register_scales(ir: &FunctionIr) -> FxHashMap<u16, u64> {
     let mut scales = FxHashMap::default();
@@ -61,66 +61,31 @@ pub(crate) fn register_scales(ir: &FunctionIr) -> FxHashMap<u16, u64> {
     scales
 }
 
+/// The scales of [`register_scales`], and the alignment of every other variable that
+/// has one in all its values.
 pub fn address_register_scales(ir: &FunctionIr) -> FxHashMap<u16, u64> {
     let mut scales = register_scales(ir);
-    if !ir.landing_pads.is_empty() {
-        return scales;
-    }
-    let mut written = rustc_hash::FxHashSet::default();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        vlk_ir::ir::visit::for_each_write(stmt, |register| {
-            if register >= VARIABLE_BASE {
-                written.insert(register);
-            }
-        });
-    }
-    for param in &ir.params {
-        written.remove(&param.index);
-    }
-    let Some(defined) = crate::ssa::unobserved_on_entry(ir, &[u64::MAX], written) else {
+    let Some(ssa) = crate::ssa::build(ir) else {
         return scales;
     };
-    for (register, scale) in aligned_registers(ir, &defined) {
-        scales.entry(register).or_insert(scale);
+    let ranges = crate::ssa::ranges::Ranges::solve(&ssa);
+    let mut zeros: FxHashMap<u16, u32> = FxHashMap::default();
+    for (value, register) in (VALUE_BASE..).zip(&ssa.origin) {
+        if *register >= VARIABLE_BASE
+            && let Some(fact) = ranges.fact(value)
+        {
+            let clear = fact.zeros.trailing_ones();
+            let known = zeros.entry(*register).or_insert(clear);
+            *known = (*known).min(clear);
+        }
+    }
+    for param in &ir.params {
+        zeros.remove(&param.index);
+    }
+    for (register, bits) in zeros {
+        if bits > 0 {
+            scales.entry(register).or_insert(1 << bits.min(31));
+        }
     }
     scales
-}
-
-/// The alignment of each register of `defined`, whose definitions alone give
-/// the values it is read with; any other holds unknown bits.
-fn aligned_registers(ir: &FunctionIr, defined: &rustc_hash::FxHashSet<u16>) -> FxHashMap<u16, u64> {
-    let mut zeros: FxHashMap<u16, u32> = defined.iter().map(|register| (*register, 64)).collect();
-    // Start with all low bits clear, then discard every bit any definition
-    // can set. This also proves alignment for initialized loop counters.
-    for _ in 0..=64 {
-        let mut changed = false;
-        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-            let read = |register, _| {
-                let bits = zeros.get(&register).copied().unwrap_or(0);
-                crate::ssa::ranges::Fact::bits(vlk_ir::ir::semantics::mask(bits), 0)
-            };
-            let bits = match &stmt.kind {
-                StmtKind::Assign { dest, value, .. } if dest.width == 64 => {
-                    crate::ssa::ranges::expression(value, &read)
-                        .map_or(0, |fact| fact.zeros.trailing_ones())
-                }
-                _ => 0,
-            };
-            vlk_ir::ir::visit::for_each_write(stmt, |register| {
-                if let Some(known) = zeros.get_mut(&register) {
-                    let next = (*known).min(bits);
-                    changed |= next != *known;
-                    *known = next;
-                }
-            });
-        }
-        if !changed {
-            zeros.retain(|_, bits| *bits > 0);
-            return zeros
-                .into_iter()
-                .map(|(register, bits)| (register, 1u64 << bits.min(31)))
-                .collect();
-        }
-    }
-    FxHashMap::default()
 }

@@ -155,7 +155,7 @@ fn join_unchecked(ir: &mut FunctionIr) -> bool {
         changed |= words.join_stores(index, &mut block.stmts);
     }
     if changed {
-        *ir = crate::ssa::lower(&ssa);
+        *ir = crate::ssa::lower(ssa);
     }
     changed
 }

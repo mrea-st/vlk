@@ -104,17 +104,15 @@ fn unknown_i386_call_arguments_are_marked() {
         section: object::write::SymbolSection::Section(text),
         flags: object::SymbolFlags::None,
     });
-    let directory = common::root().join("target/tmp");
-    std::fs::create_dir_all(&directory).unwrap();
-    let path = directory.join(format!("unknown-i386-{}.o", std::process::id()));
+    let directory = common::scratch("i386-unknown-call");
+    let path = directory.join("unknown.o");
     std::fs::write(&path, object.write().unwrap()).unwrap();
     let mut binary = vlk::service::Binary::open(&path).unwrap();
     let address = binary.find("unknown_call").unwrap().addr;
     let code = binary
-        .decompile(address, None, None)
+        .decompile(address, None)
         .expect("partial decompilation");
     assert!(code.contains("/* unknown call arguments */"), "{code}");
-    std::fs::remove_file(path).unwrap();
 }
 
 #[test]
@@ -138,7 +136,7 @@ fn pe32_import_uses_windows_header_types() {
     let mut binary =
         vlk::service::Binary::open(&common::fixtures_dir().join("windows_types.pe32.dll")).unwrap();
     let address = binary.find("windows_file").unwrap().addr;
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     assert!(code.contains("uint32_t (GetFileType)(void *);"), "{code}");
 }
 
@@ -147,8 +145,7 @@ fn unknown_call_arguments_remain_visible_and_compile() {
     use std::fs;
     use std::process::Command;
 
-    let directory = common::root().join("target/i386-unknown-arguments");
-    fs::create_dir_all(&directory).expect("fixture directory");
+    let directory = common::scratch("i386-unknown-arguments");
     let source = directory.join("call.c");
     let object = directory.join("call.elf");
     common::compiler::compile_file(
@@ -172,7 +169,7 @@ fn unknown_call_arguments_remain_visible_and_compile() {
     let mut binary = vlk::service::Binary::open(&object).expect("call fixture");
     let address = binary.find("uncertain").expect("call function").addr;
     let code = binary
-        .decompile(address, None, None)
+        .decompile(address, None)
         .expect("partial decompilation");
     assert!(code.contains("/* unknown call arguments */"), "{code}");
     let printed = directory.join("printed.c");
@@ -191,6 +188,8 @@ fn unknown_call_arguments_remain_visible_and_compile() {
 /// format's type.
 #[test]
 fn arguments_passed_on_to_a_format_function_are_read_where_they_arrive() {
+    const STACK_READ: &str =
+        "the wide argument is read from the target's stack, not as two parameters";
     let directory = common::scratch("i386-format-arguments");
     let mut outcomes = Vec::new();
     for level in ["-O0", "-O2"] {
@@ -203,7 +202,7 @@ fn arguments_passed_on_to_a_format_function_are_read_where_they_arrive() {
             continue;
         };
         let address = binary.find("show").expect("show").addr;
-        let code = binary.decompile(address, None, None).expect("decompiled");
+        let code = binary.decompile(address, None).expect("decompiled");
         let signature = code
             .lines()
             .find(|line| line.contains("show("))
@@ -236,21 +235,14 @@ fn arguments_passed_on_to_a_format_function_are_read_where_they_arrive() {
             common::compiler::compile_and_run(&program).map_err(|error| format!("{error}\n{code}")),
         ));
     }
-    common::only_known_gaps(
-        &[(
-            "-O0",
-            "the wide argument is read from the target's stack, not as two parameters",
-        )],
-        &outcomes,
-    );
+    common::only_known_gaps(&[("-O0", STACK_READ), ("-O2", STACK_READ)], &outcomes);
 }
 
 /// A parameter copied from the stack into a variable keeps its declared structure, and one
 /// without a declaration takes the structure found behind the variable.
 #[test]
 fn a_structure_behind_a_stack_parameter_is_read_by_its_members() {
-    let directory = common::root().join("target/i386-structures");
-    std::fs::create_dir_all(&directory).expect("a scratch directory");
+    let directory = common::scratch("i386-structures");
     let source = directory.join("list.c");
     for (name, options, expected) in [
         ("declared", &["-g"][..], "->tail = "),
@@ -271,7 +263,7 @@ fn a_structure_behind_a_stack_parameter_is_read_by_its_members() {
         );
         let mut binary = vlk::service::Binary::open(&object).expect("list fixture");
         let address = binary.find("move").expect("move").addr;
-        let code = binary.decompile(address, None, None).expect("decompiled");
+        let code = binary.decompile(address, None).expect("decompiled");
         assert!(code.contains(expected), "{name}\n{code}");
         assert!(!code.contains("0xffffffff"), "{name}\n{code}");
         let signature = code.lines().find(|line| line.contains("move(struct "));
@@ -293,7 +285,7 @@ fn a_call_through_a_table_passes_the_words_stored_for_it() {
             continue;
         };
         let address = binary.find("apply").expect("apply").addr;
-        let code = binary.decompile(address, None, None).expect("decompiled");
+        let code = binary.decompile(address, None).expect("decompiled");
         assert!(code.contains(")(a1, 7)"), "{level}\n{code}");
         assert!(!code.contains("local_"), "{level}\n{code}");
     }

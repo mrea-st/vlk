@@ -7,8 +7,9 @@ use serde_json::{Value, json};
 
 #[test]
 fn requests_share_a_process_and_preserve_json_values() {
-    let binary = "target/serve-return.bin";
-    std::fs::write(binary, [0xc3]).expect("write raw binary");
+    let directory = common::scratch("serve-return");
+    let binary = directory.join("return.bin");
+    std::fs::write(&binary, [0xc3]).expect("write raw binary");
     let mut child = Command::new(env!("CARGO_BIN_EXE_vlk"))
         .arg("--serve")
         .stdin(Stdio::piped())
@@ -24,7 +25,7 @@ fn requests_share_a_process_and_preserve_json_values() {
         json!({"id":3,"code":"globalThis.saved = 41; throw new Error('failure')"}).to_string(),
         json!({"id":4,"code":"console.log('before timeout'); while (true) {}","timeout_ms":5}).to_string(),
         "invalid".to_owned(),
-        json!({"id":7,"code":"vlk.open('target/serve-return.bin', {raw:{arch:'x86_64',base:'0xffffffffffff0000'},cache:false}).entry"}).to_string(),
+        json!({"id":7,"code":format!("vlk.open({binary:?}, {{raw:{{arch:'x86_64',base:'0xffffffffffff0000'}},cache:false}}).entry")}).to_string(),
         json!({"id":5,"code":"saved + 1"}).to_string(),
     ];
     let mut replies = Vec::new();
@@ -77,7 +78,6 @@ fn requests_share_a_process_and_preserve_json_values() {
     assert_eq!(reply["result"], 7);
     drop(input);
     assert!(child.wait().expect("wait for EOF").success());
-    std::fs::remove_file(binary).expect("remove raw binary");
 }
 
 #[test]
@@ -85,8 +85,9 @@ fn symbolic_states_persist_until_disposed() {
     if !common::solver_available("symbolic states over the server") {
         return;
     }
-    let binary = "target/serve-symbolic.bin";
-    std::fs::write(binary, [0xc3]).expect("write raw binary");
+    let directory = common::scratch("serve-symbolic");
+    let binary = directory.join("symbolic.bin");
+    std::fs::write(&binary, [0xc3]).expect("write raw binary");
     let mut child = Command::new(env!("CARGO_BIN_EXE_vlk"))
         .arg("--serve")
         .stdin(Stdio::piped())
@@ -96,7 +97,9 @@ fn symbolic_states_persist_until_disposed() {
     let mut input = child.stdin.take().expect("stdin");
     let mut output = BufReader::new(child.stdout.take().expect("stdout"));
     let scripts = [
-        "globalThis.b = vlk.open('target/serve-symbolic.bin', {raw:{arch:'x86_64',base:'0x1000'},cache:false}); globalThis.s = b.symbolic('0x1000', {arguments:[0]}); globalThis.x = s.readRegister(7); globalThis.c = s.constant(42); 'created'",
+        &format!(
+            "globalThis.b = vlk.open({binary:?}, {{raw:{{arch:'x86_64',base:'0x1000'}},cache:false}}); globalThis.s = b.symbolic('0x1000', {{arguments:[0]}}); globalThis.x = s.readRegister(7); globalThis.c = s.constant(42); 'created'"
+        ),
         "s.step([s.address()]).reason",
         "s.constrain(x, 'eq', c); s.satisfiable()",
         "s.evaluate(x)",
@@ -151,5 +154,4 @@ fn symbolic_states_persist_until_disposed() {
     assert_eq!(replies[10]["result"], "0x1000");
     drop(input);
     assert!(child.wait().expect("wait").success());
-    std::fs::remove_file(binary).expect("remove raw binary");
 }

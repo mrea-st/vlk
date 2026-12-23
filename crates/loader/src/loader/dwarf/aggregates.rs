@@ -1,10 +1,10 @@
 use super::{
-    attribute, attribute_offset, attribute_string, byte_count, layout, plausible_type, source_id,
-    type_name, type_size, typedef_tags,
+    Types, attribute, attribute_string, byte_count, layout, member_offset, plausible_type,
+    source_id, type_name, type_size, typedef_tags,
 };
-use gimli::{AttributeValue, Dwarf, EndianSlice, RunTimeEndian, Unit};
+use gimli::{AttributeValue, Dwarf, EndianSlice, RunTimeEndian};
 use vlk_types::types::calls::CallMember;
-use vlk_types::types::{Abi, CType, Convention, Definition, Member};
+use vlk_types::types::{Abi, AbiIssue, CType, Convention, Definition, Member};
 
 #[cfg(test)]
 mod tests;
@@ -14,7 +14,7 @@ mod tests;
 /// or of an unnamed type, is left a gap of its bytes.
 pub(super) fn definitions(
     dwarf: &Dwarf<EndianSlice<'_, RunTimeEndian>>,
-    unit: &Unit<EndianSlice<'_, RunTimeEndian>>,
+    unit: &Types<'_>,
     abi: Option<Abi>,
 ) -> Vec<Definition> {
     definitions_with_sources(dwarf, unit, abi)
@@ -25,7 +25,7 @@ pub(super) fn definitions(
 
 pub(super) fn definitions_with_sources(
     dwarf: &Dwarf<EndianSlice<'_, RunTimeEndian>>,
-    unit: &Unit<EndianSlice<'_, RunTimeEndian>>,
+    unit: &Types<'_>,
     abi: Option<Abi>,
 ) -> Vec<(gimli::UnitOffset<usize>, Definition, Vec<CallMember>)> {
     let padding = if abi.is_some_and(|abi| abi.convention == Convention::Lp64) {
@@ -79,7 +79,7 @@ pub(super) fn definitions_with_sources(
 /// offset of each, its name, whether it is a union, and its size.
 fn named_aggregates(
     dwarf: &Dwarf<EndianSlice<'_, RunTimeEndian>>,
-    unit: &Unit<EndianSlice<'_, RunTimeEndian>>,
+    unit: &Types<'_>,
 ) -> Vec<(gimli::UnitOffset<usize>, String, bool, u64)> {
     let tags = typedef_tags(dwarf, unit);
     let mut entries = unit.entries();
@@ -122,7 +122,7 @@ struct AggregateMembers {
 /// size is unknown, or nothing is left to declare.
 fn aggregate_members(
     dwarf: &Dwarf<EndianSlice<'_, RunTimeEndian>>,
-    unit: &Unit<EndianSlice<'_, RunTimeEndian>>,
+    unit: &Types<'_>,
     offset: gimli::UnitOffset<usize>,
     union: bool,
     size: u64,
@@ -138,31 +138,15 @@ fn aggregate_members(
     let mut fields = Vec::new();
     let mut contains = Vec::new();
     let mut end = 0u64;
-    let Ok(mut tree) = unit.entries_tree(Some(offset)) else {
-        return None;
-    };
-    let Ok(root) = tree.root() else {
-        return None;
-    };
-    let mut children = root.children();
-    while let Ok(Some(child)) = children.next() {
-        let child = child.entry();
+    for child in &unit.children(offset).ok()? {
         if child.tag() != gimli::DW_TAG_member {
             continue;
         }
-        let at = if union {
-            0
-        } else {
-            attribute(child, gimli::DW_AT_data_member_location)
-                .and_then(|value| attribute_offset(dwarf, unit, value))
-                .unwrap_or(0)
-        };
+        let at = if union { 0 } else { member_offset(child)? };
         let Some(AttributeValue::UnitRef(ty_offset)) = attribute(child, gimli::DW_AT_type) else {
             return None;
         };
-        let Some(width) = type_size(unit, ty_offset, 8) else {
-            return None;
-        };
+        let width = type_size(unit, ty_offset, 8)?;
         if at < end {
             // A bit-field sharing bytes with the one before.
             continue;
@@ -187,9 +171,7 @@ fn aggregate_members(
                     contains.push(named.clone());
                 }
                 fields.push(member_name.clone());
-                let Some(ty) = source_id(unit, ty_offset) else {
-                    return None;
-                };
+                let ty = source_id(unit, ty_offset)?;
                 Some((
                     declaration,
                     CallMember::Field {
@@ -277,7 +259,7 @@ type StructureFields = rustc_hash::FxHashMap<
 /// has the first and the third list the others.
 pub(super) fn structure_members(
     dwarf: &Dwarf<EndianSlice<'_, RunTimeEndian>>,
-    unit: &Unit<EndianSlice<'_, RunTimeEndian>>,
+    unit: &Types<'_>,
     definitions: &[Definition],
 ) -> (Vec<Member>, Vec<Member>, Vec<Member>) {
     let (fields, aliases) = direct_fields(dwarf, unit, definitions);
@@ -298,7 +280,9 @@ pub(super) fn structure_members(
             continue;
         };
         let mut flat = Vec::new();
-        flatten(*offset, 0, "", 0, &fields, &resolve, &mut flat);
+        if flatten(unit, *offset, 0, "", 0, &fields, &resolve, &mut flat).is_err() {
+            continue;
+        }
         let mut seen = rustc_hash::FxHashSet::default();
         for (field_offset, path, ty_offset, aggregate) in flat {
             let Some(ty) = type_name(dwarf, unit, ty_offset, 8).filter(plausible_type) else {
@@ -337,7 +321,7 @@ pub(super) fn structure_members(
 /// qualified type stands for.
 fn direct_fields(
     dwarf: &Dwarf<EndianSlice<'_, RunTimeEndian>>,
-    unit: &Unit<EndianSlice<'_, RunTimeEndian>>,
+    unit: &Types<'_>,
     definitions: &[Definition],
 ) -> (
     StructureFields,
@@ -414,9 +398,9 @@ fn direct_fields(
                 let Some(ty) = type_of(entry) else {
                     continue;
                 };
-                let offset = attribute(entry, gimli::DW_AT_data_member_location)
-                    .and_then(|value| attribute_offset(dwarf, unit, value))
-                    .unwrap_or(0);
+                let Some(offset) = member_offset(entry) else {
+                    continue;
+                };
                 if let Some((_, list)) = fields.get_mut(structure) {
                     list.push((offset, name, ty));
                 }
@@ -430,7 +414,9 @@ fn direct_fields(
 /// Adds to `out` the fields of `structure` at `base`, each named by its
 /// path from `prefix`; a field that is itself a structure is marked an
 /// aggregate and followed by its own fields, to four levels.
+#[expect(clippy::too_many_arguments, reason = "The recursion's own state.")]
 fn flatten(
+    unit: &Types<'_>,
     structure: gimli::UnitOffset,
     base: u64,
     prefix: &str,
@@ -438,11 +424,12 @@ fn flatten(
     fields: &StructureFields,
     resolve: &dyn Fn(gimli::UnitOffset) -> gimli::UnitOffset,
     out: &mut Vec<(u64, String, gimli::UnitOffset, bool)>,
-) {
+) -> Result<(), AbiIssue> {
     let Some((_, list)) = fields.get(&structure) else {
-        return;
+        return Ok(());
     };
     for (offset, name, ty) in list {
+        unit.count()?;
         let Some(at) = base.checked_add(*offset) else {
             continue;
         };
@@ -451,6 +438,7 @@ fn flatten(
         if fields.contains_key(&inner) && depth < 4 {
             out.push((at, path.clone(), *ty, true));
             flatten(
+                unit,
                 inner,
                 at,
                 &format!("{path}."),
@@ -458,9 +446,10 @@ fn flatten(
                 fields,
                 resolve,
                 out,
-            );
+            )?;
         } else {
             out.push((at, path, *ty, false));
         }
     }
+    Ok(())
 }

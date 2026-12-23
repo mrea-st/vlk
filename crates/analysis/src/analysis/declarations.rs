@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::analysis::Analysis;
-use vlk_ir::ir::{Call, Expr, Stmt, StmtKind};
+use vlk_ir::ir::{Call, Expr, Stmt, StmtKind, Unread};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 use vlk_types::types::CType;
@@ -9,7 +9,7 @@ use vlk_types::types::CType;
 pub fn recover(program: &Program, functions: &mut [Analysis]) {
     let image = program.image();
     let available: BTreeSet<_> = functions.iter().map(|analysis| analysis.ir.addr).collect();
-    let imports = import_parameters(program, functions, &available);
+    let imports = import_arguments(program, functions, &available);
     let targets: BTreeSet<_> = functions
         .iter()
         .filter_map(|analysis| {
@@ -59,23 +59,22 @@ pub fn recover(program: &Program, functions: &mut [Analysis]) {
         .iter()
         .map(|analysis| (analysis.ir.addr, analysis.ir.ret_type.clone()))
         .collect();
+    let unread: BTreeMap<u64, Unread> = parameters
+        .into_iter()
+        .filter_map(|(target, params)| {
+            let ret = returns.get(&target)?.clone();
+            Some((target, Unread { params, ret }))
+        })
+        .collect();
     for analysis in functions {
-        analysis.import_parameters.extend(imports.clone());
-        for (&target, types) in &parameters {
-            let Some(callee) = returns.get(&target) else {
-                continue;
-            };
-            analysis.unused_parameters.insert(
-                target,
-                vlk_prototypes::prototypes::Prototype {
-                    params: types.clone(),
-                    parameter_names: Vec::new(),
-                    ret: callee.clone(),
-                    variadic: false,
-                    format: None,
-                    scans: false,
-                },
-            );
+        let ir = &mut analysis.ir;
+        for target in super::sharing::mentioned(image, ir) {
+            if let Some(types) = imports.get(&target) {
+                ir.callee_mut(target).import_arguments = Some(types.clone());
+            }
+            if let Some(unread) = unread.get(&target) {
+                ir.callee_mut(target).unread = Some(unread.clone());
+            }
         }
     }
 }
@@ -99,7 +98,7 @@ pub fn unknown_import(image: &Image, target: u64) -> bool {
             .is_some_and(|name| vlk_prototypes::prototypes::for_image(name, image).is_none())
 }
 
-fn import_parameters(
+fn import_arguments(
     program: &Program,
     functions: &[Analysis],
     available: &BTreeSet<u64>,
@@ -123,7 +122,10 @@ fn import_parameters(
                 continue;
             };
             if !unknown_import(image, *target)
-                || analysis.ir.callee_float_bits.contains_key(target)
+                || analysis
+                    .ir
+                    .callee(*target)
+                    .is_some_and(|callee| callee.float_bits.is_some())
                 || !crate::analysis::results::callers(program, *target)
                     .iter()
                     .all(|caller| available.contains(caller))

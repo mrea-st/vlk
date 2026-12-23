@@ -167,41 +167,52 @@ fn body_match<'database>(
     ))
 }
 
+/// The possible matches that call each address.
+fn callers(possible: &BTreeMap<u64, PossibleMatch<'_>>) -> FxHashMap<u64, Vec<u64>> {
+    let mut callers: FxHashMap<u64, Vec<u64>> = FxHashMap::default();
+    for (addr, body) in possible {
+        for call in &body.calls {
+            callers.entry(call.target).or_default().push(*addr);
+        }
+    }
+    callers
+}
+
 /// A callee must have the expected name already or an entry of that name among its own.
-/// Repeats, since removing a callee's entry can leave its callers without a match.
+/// Removing a callee's entry can leave its callers without a match, so they are asked again.
 fn reject_unmatched_calls(
     image: &Image,
     possible: &mut BTreeMap<u64, PossibleMatch<'_>>,
     deadline: Option<Instant>,
 ) -> Result<()> {
-    // Keep alternatives until the graph can distinguish their destinations.
-    loop {
+    let callers = callers(possible);
+    let mut pending: BTreeSet<u64> = possible.keys().copied().collect();
+    while let Some(addr) = pending.pop_first() {
         passed(deadline)?;
-        let mut rejected = Vec::new();
-        for (addr, body) in possible.iter() {
-            for (index, entry) in body.entries.iter().enumerate() {
-                if entry.calls.len() != body.calls.len()
-                    || body.calls.iter().zip(&entry.calls).any(|(call, expected)| {
-                        !known_name(image, call.target, expected)
-                            && possible.get(&call.target).is_none_or(|callee| {
-                                !callee.entries.iter().any(|entry| entry.name == *expected)
-                            })
-                    })
-                {
-                    rejected.push((*addr, index));
-                }
-            }
+        let Some(body) = possible.get(&addr) else {
+            continue;
+        };
+        let matches = |entry: &&Entry| {
+            entry.calls.len() == body.calls.len()
+                && body.calls.iter().zip(&entry.calls).all(|(call, expected)| {
+                    known_name(image, call.target, expected)
+                        || possible.get(&call.target).is_some_and(|callee| {
+                            callee.entries.iter().any(|entry| entry.name == *expected)
+                        })
+                })
+        };
+        let entries: Vec<_> = body.entries.iter().copied().filter(matches).collect();
+        if entries.len() == body.entries.len() {
+            continue;
         }
-        if rejected.is_empty() {
-            return Ok(());
+        if entries.is_empty() {
+            possible.remove(&addr);
+        } else if let Some(body) = possible.get_mut(&addr) {
+            body.entries = entries;
         }
-        for (addr, index) in rejected.into_iter().rev() {
-            if let Some(body) = possible.get_mut(&addr) {
-                body.entries.remove(index);
-            }
-        }
-        possible.retain(|_, body| !body.entries.is_empty());
+        pending.extend(callers.get(&addr).into_iter().flatten());
     }
+    Ok(())
 }
 
 /// The addresses that may hold each name among the possible matches: those
@@ -247,26 +258,24 @@ fn unconfirm_callers(
     deadline: Option<Instant>,
 ) -> Result<()> {
     // Ambiguous destinations cannot confirm a caller, even in a cycle.
-    loop {
+    let callers = callers(possible);
+    let mut pending: BTreeSet<u64> = confirmed.iter().copied().collect();
+    while let Some(addr) = pending.pop_first() {
         passed(deadline)?;
-        let mut rejected = Vec::new();
-        for addr in confirmed.iter() {
-            let body = &possible[addr];
-            let valid = body
-                .entries
-                .iter()
-                .any(|entry| destinations_confirmed(image, body, entry, confirmed, possible));
-            if !valid {
-                rejected.push(*addr);
-            }
+        if !confirmed.contains(&addr) {
+            continue;
         }
-        if rejected.is_empty() {
-            return Ok(());
-        }
-        for addr in rejected {
+        let body = &possible[&addr];
+        if !body
+            .entries
+            .iter()
+            .any(|entry| destinations_confirmed(image, body, entry, confirmed, possible))
+        {
             confirmed.remove(&addr);
+            pending.extend(callers.get(&addr).into_iter().flatten());
         }
     }
+    Ok(())
 }
 
 fn destinations_confirmed(

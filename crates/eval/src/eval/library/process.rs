@@ -1,9 +1,9 @@
 use super::Hook;
 use crate::eval::domain::Domain;
-use crate::eval::syscalls::library_call_numbers;
 use std::collections::BTreeMap;
 use vlk_base::target::Format;
 use vlk_ir::ir::{Cond, semantics};
+use vlk_prototypes::prototypes::syscalls;
 
 /// What the system keeps for the program.
 #[derive(Clone)]
@@ -55,20 +55,24 @@ pub(super) fn call<D: Domain>(domain: &mut D, hook: Hook) -> Result<Option<D::Va
         Hook::MemoryProtect => protect(domain, 0)?,
         Hook::SystemCall => {
             let number = domain.argument(0)?;
-            let Some(numbers) = library_call_numbers(domain.image().isa) else {
-                return Err(domain.error("unsupported syscall architecture"));
-            };
-            match number {
-                _ if number == numbers.ptrace => trace(domain, 1)?,
-                _ if number == numbers.prctl => control(domain, 1)?,
-                _ if number == numbers.mprotect => protect(domain, 1)?,
-                _ if number == numbers.getppid => parent(domain),
-                _ => return Err(domain.error(&format!("unsupported Linux syscall {number}"))),
+            match syscalls::of(domain.image().isa, number).map(|call| call.name) {
+                Some("ptrace") => trace(domain, 1)?,
+                Some("prctl") => control(domain, 1)?,
+                Some("mprotect") => protect(domain, 1)?,
+                Some("getppid") => parent(domain),
+                name => return Err(domain.error(&unsupported_system_call(name, number))),
             }
         }
         _ => return Ok(None),
     };
     Ok(Some(domain.constant(result)))
+}
+
+pub(in crate::eval) fn unsupported_system_call(name: Option<&str>, number: u64) -> String {
+    match name {
+        Some(name) => format!("unsupported Linux syscall {number} ({name})"),
+        None => format!("unsupported Linux syscall {number}"),
+    }
 }
 
 /// Accepts a signal that can be caught, and returns the previous handler.

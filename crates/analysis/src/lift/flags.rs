@@ -2,6 +2,8 @@
 //! flags are a comparison of its operands, but a sum's carry and overflow, and the
 //! carry a logical operation clears, are not.
 
+use std::cell::Cell;
+
 use vlk_base::target::Isa;
 use vlk_ir::ir::semantics::{mask, operand_width};
 use vlk_ir::ir::{BinOp, Cond, Expr, Operation, Stmt, StmtKind};
@@ -15,6 +17,8 @@ pub(super) struct State {
     pub pending: Option<Flags>,
     pub touched: bool,
     pub written: bool,
+    /// Whether an instruction of the block read a flag that is not known.
+    pub wanted: Cell<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

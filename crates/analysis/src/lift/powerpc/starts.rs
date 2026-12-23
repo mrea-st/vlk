@@ -1,4 +1,5 @@
 use super::decode::{self, Instruction, Op};
+use crate::lift::scan::starts::{Flow, Unit};
 
 /// How code is laid out: whether it is 64-bit, and whether its words are
 /// most significant byte first.
@@ -23,45 +24,32 @@ fn instructions(bytes: &[u8], variant: Variant) -> Vec<Option<Instruction>> {
         .as_chunks::<4>()
         .0
         .iter()
-        .map(|word| decode::decode(super::word(*word, variant.big), variant.wide))
+        .map(|word| decode::decode(crate::lift::word(*word, variant.big), variant.wide))
         .collect()
+}
+
+/// Whether the instructions from `index` on set the TOC pointer from the
+/// address of the function they begin, or from a constant.
+fn sets_toc(instructions: &[Option<Instruction>], index: usize) -> bool {
+    let word = |index: usize| Some(instructions.get(index)?.as_ref()?.word);
+    word(index)
+        .zip(word(index + 1))
+        .is_some_and(|(high, low)| super::toc_setup(high, low).is_some())
 }
 
 /// Where a call to `target` enters its function: at the setup of the TOC
 /// pointer that a 64-bit function's local entry follows, when `bytes` hold
 /// it.
 fn entered(instructions: &[Option<Instruction>], base: u64, target: u64) -> u64 {
-    let at = |address: u64| {
-        address
-            .checked_sub(base)
-            .and_then(|offset| instructions.get(usize::try_from(offset / 4).ok()?))
-            .and_then(|instruction| instruction.as_ref())
-            .map(|instruction| instruction.word & 0xffff_0000)
-    };
-    let Some(start) = target.checked_sub(8) else {
-        return target;
-    };
-    let sets_up =
-        matches!(at(start), Some(0x3c4c_0000 | 0x3c40_0000)) && at(start + 4) == Some(0x3842_0000);
-    if sets_up { start } else { target }
-}
-
-/// Every direct call and jump in `bytes`, as its address and its target.
-pub(crate) fn direct_transfers(bytes: &[u8], base: u64, variant: Variant) -> Vec<(u64, u64)> {
-    let instructions = instructions(bytes, variant);
-    let mut out = Vec::new();
-    for (index, instruction) in instructions.iter().enumerate() {
-        let pc = base.wrapping_add(index as u64 * 4);
-        let Some(instruction) = instruction else {
-            continue;
-        };
-        if instruction.op == Op::Branch
-            && let Some(target) = instruction.target(pc, variant.wide)
-        {
-            out.push((pc, entered(&instructions, base, target)));
-        }
-    }
-    out
+    target
+        .checked_sub(8)
+        .filter(|start| {
+            start
+                .checked_sub(base)
+                .and_then(|offset| usize::try_from(offset / 4).ok())
+                .is_some_and(|index| sets_toc(instructions, index))
+        })
+        .unwrap_or(target)
 }
 
 /// Whether the instruction is `stwu r1, -n(r1)`, or in 64-bit code `stdu`,
@@ -79,107 +67,106 @@ fn opens_frame(instruction: &Instruction, variant: Variant) -> bool {
         && instruction.displacement() < 0
 }
 
-/// Function starts in code without symbols: call targets, and the first instruction
-/// after a return, jump or data unless a branch of the same function goes to it.
-/// A jump from another function is a tail call, so its target starts one too.
-pub(crate) fn function_starts(bytes: &[u8], base: u64, variant: Variant) -> Vec<u64> {
-    let instructions = instructions(bytes, variant);
-    let inside = |address: u64| address >= base && address - base < bytes.len() as u64;
-    let mut jumps: rustc_hash::FxHashMap<u64, Vec<u64>> = rustc_hash::FxHashMap::default();
-    let mut starts = std::collections::BTreeSet::new();
-    // A conditional branch stays in its function, so nothing between it
-    // and where it goes starts another.
-    let mut spans: Vec<(u64, u64)> = Vec::new();
-    for (index, instruction) in instructions.iter().enumerate() {
-        let pc = base.wrapping_add(index as u64 * 4);
-        let Some(instruction) = instruction else {
-            continue;
-        };
-        let Some(target) = instruction.target(pc, variant.wide) else {
-            continue;
-        };
-        let target = if instruction.op == Op::Branch {
-            entered(&instructions, base, target)
-        } else {
-            target
-        };
-        match instruction.op {
-            Op::Branch if instruction.record() => {
-                if inside(target) {
-                    starts.insert(target);
-                }
-            }
-            Op::Branch => jumps.entry(target).or_default().push(pc),
-            Op::BranchConditional if target != pc.wrapping_add(4) => {
-                spans.push((pc.min(target), pc.max(target)));
-            }
-            _ => {}
-        }
-    }
-    spans.sort_unstable();
-    let mut merged: Vec<(u64, u64)> = Vec::new();
-    for (low, high) in spans {
-        match merged.last_mut() {
-            Some(last) if low <= last.1 => last.1 = last.1.max(high),
-            _ => merged.push((low, high)),
-        }
-    }
-    let spanned = |address: u64| {
-        let after = merged.partition_point(|(low, _)| *low < address);
-        after > 0 && address <= merged[after - 1].1
+/// The size in words of the traceback table `bytes` begin with, which 64-bit
+/// code may keep after each function: a zero word, eight bytes that say which
+/// fields follow, and those fields. None where the bytes are no such table.
+fn traceback_table(bytes: &[u8], big: bool) -> Option<usize> {
+    const HAS_OFFSET: u8 = 0x20;
+    const HAS_CONTROLLED_STORAGE: u8 = 0x08;
+    const HANDLES_INTERRUPTS: u8 = 0x80;
+    const HAS_NAME: u8 = 0x40;
+    const USES_ALLOCA: u8 = 0x20;
+    const HAS_VECTORS: u8 = 0x80;
+    let &[0, 0, 0, 0, 0, _, first, second, _, saved, fixed, floats] = bytes.first_chunk()? else {
+        return None;
     };
-    let mut candidates = Vec::new();
-    let mut closed = false;
-    let mut after_call = false;
+    if saved & HAS_VECTORS != 0 {
+        return None;
+    }
+    let mut size = 12;
+    if fixed != 0 || floats >> 1 != 0 {
+        size += 4;
+    }
+    if first & HAS_OFFSET != 0 {
+        size += 4;
+    }
+    if second & HANDLES_INTERRUPTS != 0 {
+        size += 4;
+    }
+    if first & HAS_CONTROLLED_STORAGE != 0 {
+        let count = crate::lift::word(*bytes.get(size..)?.first_chunk()?, big);
+        size += 4 + 4 * usize::try_from(count).ok()?;
+    }
+    if second & HAS_NAME != 0 {
+        let length = *bytes.get(size..)?.first_chunk()?;
+        size += 2 + usize::from(if big {
+            u16::from_be_bytes(length)
+        } else {
+            u16::from_le_bytes(length)
+        });
+    }
+    if second & USES_ALLOCA != 0 {
+        size += 1;
+    }
+    (size <= bytes.len()).then(|| size.div_ceil(4))
+}
+
+/// The instructions of `bytes` as the search for function starts sees them.
+pub(in crate::lift) fn units(bytes: &[u8], base: u64, variant: Variant) -> Vec<Unit> {
+    let instructions = instructions(bytes, variant);
+    let mut units: Vec<Unit> = Vec::new();
+    // Past the table being stepped over.
+    let mut resume = 0;
     for (index, instruction) in instructions.iter().enumerate() {
-        let pc = base.wrapping_add(index as u64 * 4);
+        if index < resume {
+            continue;
+        }
+        let at = base.wrapping_add(index as u64 * 4);
         let Some(instruction) = instruction else {
-            closed = true;
-            after_call = false;
             continue;
         };
-        // nop, the padding between functions.
-        if instruction.word == 0x6000_0000 {
-            continue;
-        }
-        // A frame is not opened right after a call that returns: the
-        // caller's frame is still open there. So that call does not
-        // return, and a function starts.
-        let opens = opens_frame(instruction, variant) || instruction.word == 0x7c08_02a6;
-        if (closed || (opens && after_call)) && !spanned(pc) {
-            candidates.push(pc);
-        }
-        // A jump through ctr may choose a switch case, which follows it.
-        closed = match instruction.op {
-            Op::Branch => !instruction.record(),
-            Op::BranchToLink => instruction.rt() & 0x14 == 0x14 && !instruction.record(),
-            Op::Trap { .. } => instruction.rt() == 31,
-            Op::Illegal => true,
-            _ => false,
-        };
-        after_call = instruction.record()
-            && matches!(
-                instruction.op,
-                Op::Branch | Op::BranchToLink | Op::BranchToCount
-            );
-    }
-    loop {
-        let function = |address: u64| starts.range(..=address).next_back().copied();
-        let found: Vec<u64> = candidates
-            .iter()
-            .copied()
-            .filter(|candidate| !starts.contains(candidate))
-            .filter(|candidate| {
-                let own = function(candidate.saturating_sub(1));
-                !jumps
-                    .get(candidate)
-                    .is_some_and(|sources| sources.iter().any(|source| function(*source) == own))
+        // The setup of the TOC pointer reads as a table's fields too.
+        if variant.wide
+            && instruction.op == Op::Illegal
+            && !sets_toc(&instructions, index + 1)
+            && units.last().is_some_and(|before| {
+                !before.padding && matches!(before.flow, Flow::Jump(_) | Flow::End)
             })
-            .collect();
-        if found.is_empty() {
-            break;
+            && let Some(words) = traceback_table(&bytes[index * 4..], variant.big)
+        {
+            resume = index + words;
         }
-        starts.extend(found);
+        let target = instruction
+            .target(at, variant.wide)
+            .map(|target| match instruction.op {
+                Op::Branch => entered(&instructions, base, target),
+                _ => target,
+            });
+        let transfers = matches!(
+            instruction.op,
+            Op::Branch | Op::BranchConditional | Op::BranchToLink | Op::BranchToCount
+        );
+        let flow = match (instruction.op, target) {
+            _ if transfers && instruction.record() => Flow::Call(target),
+            (Op::Branch, _) => Flow::Jump(target),
+            (Op::BranchConditional, Some(target)) => Flow::Branch(target),
+            (Op::BranchToLink, _) if instruction.rt() & 0x14 == 0x14 => Flow::End,
+            // A jump through ctr may choose a switch case, which follows it.
+            (Op::Trap { .. }, _) if instruction.always_traps() => Flow::End,
+            (Op::Illegal, _) => Flow::End,
+            _ => Flow::Next,
+        };
+        let enters = sets_toc(&instructions, index);
+        units.push(Unit {
+            at,
+            next: at.wrapping_add(4),
+            flow,
+            // nop, and a zero word, which begins the table that may follow a
+            // function.
+            padding: instruction.word == 0x6000_0000 || instruction.op == Op::Illegal,
+            opens: enters || opens_frame(instruction, variant) || instruction.word == 0x7c08_02a6,
+            enters,
+        });
     }
-    starts.into_iter().collect()
+    units
 }

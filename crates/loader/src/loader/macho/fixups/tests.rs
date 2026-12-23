@@ -63,12 +63,19 @@ fn decode(bytes: &[u8]) -> Result<(Vec<u8>, BTreeMap<u64, Binding>), String> {
 }
 
 fn decode_all(bytes: &[u8]) -> Result<(Vec<u8>, Applied), String> {
+    let (bytes, applied, unread) = decode_partly(bytes);
+    match unread.parts().next() {
+        Some((_, _, cause)) => Err(cause.to_owned()),
+        None => Ok((bytes, applied)),
+    }
+}
+
+fn decode_partly(bytes: &[u8]) -> (Vec<u8>, Applied, Unread) {
     let file = object::File::parse(bytes).unwrap();
     let mut patched = std::borrow::Cow::Borrowed(bytes);
-    match apply(&file, &mut patched) {
-        Ok(applied) => Ok((patched.into_owned(), applied)),
-        Err(error) => Err(error),
-    }
+    let mut unread = Unread::default();
+    let applied = apply(&file, &mut patched, &mut unread);
+    (patched.into_owned(), applied, unread)
 }
 
 fn pointer(bytes: &[u8], offset: usize) -> u64 {
@@ -189,6 +196,27 @@ fn malformed_chains_fail_with_context() {
 }
 
 #[test]
+fn what_a_damaged_chain_leaves_out_is_hidden() {
+    let data = BASE + 0x1000;
+    let next = 2 << 51;
+    let hidden = |bytes: &[u8]| {
+        let (bytes, _, unread) = decode_partly(bytes);
+        (bytes, unread.known(data..data + 0x1000))
+    };
+    // A pointer without an import; the chain goes on.
+    let (bytes, known) = hidden(&fixture(6, &[1 << 63 | 1 | next, 0x456], 1, 0));
+    assert_eq!(pointer(&bytes, 0x1008), BASE + 0x456);
+    assert_eq!(known, std::slice::from_ref(&(data + 8..data + 0x1000)));
+    // A chain that leaves its page.
+    let (bytes, known) = hidden(&fixture(6, &[0x123 | next, 0xfff << 51], 1, 0));
+    assert_eq!(pointer(&bytes, 0x1000), BASE + 0x123);
+    assert_eq!(known, std::slice::from_ref(&(data..data + 8)));
+    // A pointer format without a model.
+    let (_, known) = hidden(&fixture(13, &[0x123], 1, 0));
+    assert!(known.is_empty());
+}
+
+#[test]
 fn multiple_starts_in_a_page_are_independent_chains() {
     let mut bytes = fixture(6, &[0x123, 0x456], 1, 0);
     u32_at(&mut bytes, FIXUPS_OFFSET + 8, 80);
@@ -262,9 +290,11 @@ fn kernel_collection_formats_add_the_text_base_and_keep_signing_data() {
             applied.authenticated[&(BASE + 0x1008)].key,
             crate::loader::PointerKey::Ib
         );
-        // A target in another collection cannot be placed.
+        // A target in another collection has a place there, but no address.
         let other = 0x888 | 1 << 30;
-        assert!(decode(&fixture(format, &[other], 1, 0)).is_err());
+        let (bytes, bindings) = decode(&fixture(format, &[other], 1, 0)).unwrap();
+        assert_eq!(pointer(&bytes, 0x1000), 0);
+        assert_eq!(bindings[&(BASE + 0x1000)].name, "collection1_888");
     }
 }
 

@@ -39,6 +39,9 @@ jobs:
       - run: cargo clippy --workspace --all-targets --features validate -- -D warnings
       # The tests build without the feature, where code only it uses is dead.
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # Building the tests turns on the features that only dev-dependencies ask for;
+      # this build shows library code that needs one of them.
+      - run: cargo check --workspace --locked
 
   # The seconds every test took in the last run that finished, as one table for
   # all the test jobs; tests/test_seconds.tsv stands in when no run left them.
@@ -126,7 +129,7 @@ jobs:
           -e CARGO_TERM_COLOR -e CARGO_INCREMENTAL
           -e CARGO_PROFILE_DEV_DEBUG -e CARGO_PROFILE_TEST_DEBUG
           -e VLK_REQUIRE_TOOLS=1 vlk-reference
-          cargo nextest run -p vlk-smt --lib --features validate --profile ci
+          cargo nextest run -p vlk-validate --lib --features validate --profile ci
       - run: sudo chown -R "$(id -u):$(id -g)" target ~/.cargo/registry
 
   # The tests are shared among five runners by the seconds each took, so no
@@ -171,7 +174,7 @@ jobs:
         run: >
           docker run --rm -v "$PWD:/work" vlk-reference
           sh -c 'python3 tests/scripts/fuzz_runner_test.py
-          && python3 tests/scripts/test_generate_type_library.py
+          && python3 tools/test_generate_type_library.py
           && python3 tools/signatures/test_fetch_sources.py'
       - if: always()
         run: |

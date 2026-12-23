@@ -5,7 +5,7 @@ use crate::{abi_probes, common, gcc_probes};
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use vlk::loader::NameSource;
@@ -150,7 +150,7 @@ fn compare(object: &Path, divisions: &[Division]) -> Vec<String> {
         .collect();
     let addresses: Vec<u64> = functions.iter().map(|(address, _)| *address).collect();
     let printed = binary
-        .decompile_program(&addresses, None, None)
+        .decompile_program(&addresses, None)
         .expect("the functions are printed");
     let printed: std::collections::HashMap<&str, String> = functions
         .iter()
@@ -231,12 +231,6 @@ static uint64_t value(int i, uint64_t d) {
 }
 ";
 
-fn scratch() -> PathBuf {
-    let path = common::root().join("target/divisions");
-    std::fs::create_dir_all(&path).expect("the scratch directory");
-    path
-}
-
 #[test]
 fn divisions_by_constants_are_recovered_from_optimized_code() {
     let clang = common::compiler::cross().0.display().to_string();
@@ -260,7 +254,7 @@ fn divisions_by_constants_are_recovered_from_optimized_code() {
         .iter()
         .flat_map(|build| ["-O1", "-O2", "-Os"].map(|level| (build, level)))
         .collect();
-    let scratch = scratch();
+    let scratch = common::scratch("divisions");
     let outcomes = common::in_parallel(&builds, |((name, compiler, flags), level)| {
         // A 32-bit target divides 64 bits by a call.
         let narrow = [

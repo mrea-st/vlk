@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 
 use super::Symbols;
 use super::names::vacant_name;
+use super::places::Variable;
 use vlk_ir::ir::{Call, Expr, FunctionIr, StmtKind};
 use vlk_types::types::{CType, Convention};
 
@@ -245,15 +246,13 @@ pub(super) fn definitions(groups: &[Group]) -> String {
 pub(super) fn bind_stack(groups: &[Group], ctx: &mut super::Ctx<'_>) {
     for group in groups {
         for (source, name, ty) in &group.stack_fields {
-            ctx.local_widths.insert(name.clone(), 8);
-            for held in ctx
+            for variable in ctx
                 .places
                 .values_mut()
-                .filter_map(|place| place.name.as_mut())
+                .filter_map(|place| place.variable.as_mut())
+                .filter(|variable| variable.name == *source)
             {
-                if held == source {
-                    held.clone_from(name);
-                }
+                *variable = Variable::new(name.clone(), 8, ty.clone());
             }
             let addresses = ctx.places.values_mut().flat_map(|place| {
                 let parts = place.parts.iter_mut().map(|part| &mut part.address);
@@ -290,11 +289,6 @@ pub(super) fn bind_stack(groups: &[Group], ctx: &mut super::Ctx<'_>) {
                     };
                     read.signed = !ty.is_pointer();
                 }
-            }
-            if ty.is_pointer() {
-                ctx.local_pointer_types.insert(name.clone(), ty.clone());
-            } else {
-                ctx.signed_locals.insert(name.clone());
             }
         }
     }

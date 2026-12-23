@@ -25,12 +25,7 @@ pub(super) fn representable(arg: &Expr, op: Operation, ctx: &Ctx<'_>) -> bool {
     let (Some(lo), Some(hi)) = (rounded(lo), rounded(hi)) else {
         return false;
     };
-    let bits = i32::from(bits);
-    let (low, high) = if signed {
-        (-(2f64.powi(bits - 1)), 2f64.powi(bits - 1))
-    } else {
-        (0.0, 2f64.powi(bits))
-    };
+    let (low, high) = crate::render::float_conversions::integer_range(signed, bits);
     number(lo, from) >= low && number(hi, from) < high
 }
 

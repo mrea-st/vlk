@@ -1,7 +1,7 @@
 use super::super::set_up_arguments;
 use super::*;
 use vlk_base::target::Isa;
-use vlk_ir::ir::RegRef;
+use vlk_ir::ir::{BinOp, RegRef};
 use vlk_types::types::CallKind;
 
 const ISA: Isa = Isa::Arm32;
@@ -81,11 +81,12 @@ fn with(mut stmts: Vec<Stmt>, more: Vec<Stmt>) -> Vec<Stmt> {
 
 #[test]
 fn stored_words_follow_the_registers() {
-    let word = |offset| Expr::Load {
+    let load = |offset, width| Expr::Load {
         addr: Box::new(at(offset)),
-        width: 4,
+        width,
         signed: false,
     };
+    let word = |offset| load(offset, 4);
     let stores = |offsets: &[i64]| {
         offsets
             .iter()
@@ -93,55 +94,67 @@ fn stored_words_follow_the_registers() {
             .collect::<Vec<_>>()
     };
     let read = set(4, word(4));
-    let address = set(4, at(4));
+    let address = Stmt::store(Expr::Const(0x3000), at(4), 4);
     let link = store(0, Expr::reg(14, 32));
     for (what, before, after, expected) in [
-        ("two words", with(registers(4), stores(&[0, 4])), vec![], 2),
-        ("a gap", with(registers(4), stores(&[0, 8])), vec![], 1),
+        (
+            "two words",
+            with(registers(4), stores(&[0, 4])),
+            vec![],
+            vec![word(0), word(4)],
+        ),
+        (
+            "a gap",
+            with(registers(4), stores(&[0, 8])),
+            vec![],
+            vec![word(0)],
+        ),
         (
             "a gap before an aligned value in two words",
             with(registers(4), stores(&[0, 8, 12])),
             vec![],
-            4,
+            vec![word(0), load(8, 8)],
         ),
         (
             "a gap before two words that are not aligned",
             with(registers(4), stores(&[0, 4, 12, 16])),
             vec![],
-            2,
+            vec![word(0), word(4)],
         ),
-        ("no first word", with(registers(4), stores(&[4])), vec![], 0),
+        (
+            "no first word",
+            with(registers(4), stores(&[4])),
+            vec![],
+            vec![],
+        ),
         (
             "a register left",
             with(registers(3), stores(&[0])),
             vec![],
-            0,
+            vec![],
         ),
         (
             "a word read again",
             with(registers(4), stores(&[0, 4])),
             vec![read],
-            1,
+            vec![word(0)],
         ),
         (
             "a word whose address is taken",
             with(registers(4), stores(&[0, 4])),
             vec![address],
-            1,
+            vec![word(0)],
         ),
         (
             "a saved register",
             with(vec![link], registers(4)),
             vec![],
-            0,
+            vec![],
         ),
     ] {
         let count = if what == "a register left" { 3 } else { 4 };
         let args = passed(before, after);
-        assert_eq!(args.len(), count + expected, "{what}");
-        for (position, arg) in args[count..].iter().enumerate() {
-            assert_eq!(*arg, word(4 * position as i64), "{what}");
-        }
+        assert_eq!(args[count..], expected, "{what}");
     }
 }
 
@@ -200,9 +213,10 @@ fn a_word_stored_through_a_copy_of_the_stack_pointer_is_passed() {
         set(5, Expr::Const(0)),
     ];
     assert_eq!(passed(with(registers(4), copied), vec![]).len(), 6);
-    // A callee may write through one that stays in a register.
-    let kept = vec![set(5, at(0)), through(0)];
-    assert_eq!(passed(with(registers(4), kept), vec![]).len(), 4);
+    // A later call may write through one it is passed.
+    let copied = vec![set(5, at(0)), through(0)];
+    let next = vec![Stmt::store(Expr::Const(0x3000), Expr::reg(5, 32), 4)];
+    assert_eq!(passed(with(registers(4), copied), next).len(), 4);
 }
 
 #[test]
@@ -219,31 +233,29 @@ fn doubles_past_the_registers_are_read_whole() {
         Some(0x1000),
         0,
     );
+    let call = call.call().expect("a call");
     let first = Convention::PowerPc.stack_arguments().expect("a stack area");
+    let mut ir = FunctionIr::single_block(Isa::PowerPc, vec![Stmt::trap()]);
+    ir.big_endian = true;
+    let frame = Frame::of(&ir);
+    let entry = frame.entry(0).expect("the entry");
     let widths = |stored: &[(i64, u8)], doubles: bool| {
-        let stored: Stored = stored
-            .iter()
-            .map(|(at, width)| {
-                let value = Value {
-                    width: *width,
-                    certain: true,
-                };
-                (first + at, value)
-            })
-            .collect();
+        let word = |(at, width): &(i64, u8)| {
+            let word = Word {
+                width: *width,
+                certain: true,
+            };
+            (Address::stack(first + at), word)
+        };
+        let stored: Stored = stored.iter().map(word).collect();
         let shown = Shown {
-            floats_named: true,
             registers: Vec::new(),
             words: 0,
             doubles_follow: doubles,
         };
-        let (args, _) = arguments(Isa::PowerPc, true, &stored, &call, Some(&shown));
-        args.iter()
-            .map(|arg| match arg {
-                Expr::Load { width, .. } => *width,
-                _ => panic!("a word of the stack"),
-            })
-            .collect::<Vec<_>>()
+        let passed = super::passed(&ir, &stored, entry, call, Some(&shown));
+        let widths = passed.places.iter().map(|(_, width)| *width);
+        widths.collect::<Vec<_>>()
     };
     // A constant in two words, then one from a register.
     let stored = [(0, 4), (4, 4), (8, 8)];

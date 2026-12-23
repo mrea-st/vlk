@@ -37,9 +37,7 @@ struct Reader<'a> {
 
 impl Reader<'_> {
     fn bytes(&self, addr: u64, size: u64) -> Option<&[u8]> {
-        let Some(end) = addr.checked_add(size) else {
-            return None;
-        };
+        let end = addr.checked_add(size)?;
         if addr < self.start || end > self.end {
             return None;
         }
@@ -54,23 +52,15 @@ impl Reader<'_> {
     fn name(&self, addr: u64) -> Option<String> {
         let mut length = 0u64;
         for index in 0..5 {
-            let Some(at) = addr.checked_add(1 + index) else {
-                return None;
-            };
-            let Some(bytes) = self.bytes(at, 1) else {
-                return None;
-            };
+            let at = addr.checked_add(1 + index)?;
+            let bytes = self.bytes(at, 1)?;
             length |= u64::from(bytes[0] & 127) << (7 * index);
             if bytes[0] & 128 == 0 {
                 if length == 0 || length > 4096 {
                     return None;
                 }
-                let Some(at) = at.checked_add(1) else {
-                    return None;
-                };
-                let Some(bytes) = self.bytes(at, length) else {
-                    return None;
-                };
+                let at = at.checked_add(1)?;
+                let bytes = self.bytes(at, length)?;
                 return std::str::from_utf8(bytes).ok().map(str::to_owned);
             }
         }
@@ -78,9 +68,7 @@ impl Reader<'_> {
     }
 
     fn header(&self, addr: u64) -> Option<(u64, u8, u8)> {
-        let Some(bytes) = self.bytes(addr, 48) else {
-            return None;
-        };
+        let bytes = self.bytes(addr, 48)?;
         let size = u64::from_le_bytes(bytes[..8].try_into().expect("eight bytes"));
         let alignment = bytes[21];
         if size > 1 << 30 || !alignment.is_power_of_two() || alignment > 8 || bytes[22] != alignment
@@ -91,17 +79,12 @@ impl Reader<'_> {
     }
 
     fn type_name(&self, addr: u64) -> Option<String> {
-        let Some(header) = self.bytes(addr, 48) else {
-            return None;
-        };
+        let header = self.bytes(addr, 48)?;
         let offset = i32::from_le_bytes(header[40..44].try_into().expect("four bytes"));
-        let Some(name) = self
+        let name = self
             .start
             .checked_add_signed(i64::from(offset))
-            .and_then(|at| self.name(at))
-        else {
-            return None;
-        };
+            .and_then(|at| self.name(at))?;
         // The name of a pointer to the type is kept, for both.
         if header[20] & 2 == 0 {
             Some(name)
@@ -116,9 +99,7 @@ impl Reader<'_> {
         let word = |at: u64| addr.checked_add(at).and_then(|at| self.word(at));
         // A type named by its distance from the start of the region.
         let offset = |at: Option<u64>| {
-            let Some(bytes) = at.and_then(|at| self.bytes(at, 4)) else {
-                return None;
-            };
+            let bytes = at.and_then(|at| self.bytes(at, 4))?;
             let offset = i32::from_le_bytes(bytes.try_into().expect("four bytes"));
             (offset > 0)
                 .then(|| self.start.checked_add_signed(i64::from(offset)))
@@ -139,7 +120,7 @@ impl Reader<'_> {
                     .bytes(addr + 20, 1)
                     .is_some_and(|flags| flags[0] & 1 != 0);
                 let first = if methods { 72 } else { 56 };
-                for index in 0..counts.unwrap_or(0).min(512) {
+                for index in 0..counts.unwrap_or(0) {
                     found.push(word(first + index * 8));
                 }
             }
@@ -168,11 +149,10 @@ impl Reader<'_> {
 
     /// One register per word of a string, slice or interface, and those of each field of a
     /// structure. `None` for a type holding a float and for an array of several elements,
-    /// which go on the stack.
-    fn registers(&self, addr: u64, depth: u8) -> Option<usize> {
-        let Some((size, _, kind)) = self.header(addr) else {
-            return None;
-        };
+    /// which go on the stack. Reads no more than `left` types.
+    fn registers(&self, addr: u64, depth: u8, left: &mut usize) -> Option<usize> {
+        *left = left.checked_sub(1)?;
+        let (size, _, kind) = self.header(addr)?;
         if size == 0 {
             return Some(0);
         }
@@ -182,7 +162,7 @@ impl Reader<'_> {
             23 => Some(3),
             17 if depth < 8 && self.word(addr + 64) == Some(1) => self
                 .word(addr + 48)
-                .and_then(|element| self.registers(element, depth + 1)),
+                .and_then(|element| self.registers(element, depth + 1, left)),
             25 if depth < 8 => {
                 let (Some(fields), Some(count)) = (self.word(addr + 56), self.word(addr + 64))
                 else {
@@ -190,13 +170,10 @@ impl Reader<'_> {
                 };
                 let mut total = 0;
                 for index in 0..count.min(4096) {
-                    let Some(field) = fields
+                    let field = fields
                         .checked_add(index * 24 + 8)
                         .and_then(|at| self.word(at))
-                        .and_then(|field| self.registers(field, depth + 1))
-                    else {
-                        return None;
-                    };
+                        .and_then(|field| self.registers(field, depth + 1, left))?;
                     total += field;
                 }
                 Some(total)
@@ -249,10 +226,11 @@ impl Reader<'_> {
                 .is_some_and(|flags| flags[0] & 1 != 0);
             let types = signature + if listed { 72 } else { 56 };
             let mut results = Some(0);
+            let mut left = 4096;
             for index in inputs..inputs + outputs {
                 let filled = self
                     .word(types + index * 8)
-                    .and_then(|ty| self.registers(ty, 0));
+                    .and_then(|ty| self.registers(ty, 0, &mut left));
                 results = results.zip(filled).map(|(total, filled)| total + filled);
             }
             let results = results.filter(|total| *total <= limit);
@@ -276,7 +254,7 @@ impl Reader<'_> {
         let Some(stop) = at.checked_add(length) else {
             return found;
         };
-        while at < stop && found.len() < 100_000 {
+        while at < stop {
             let (Some(interface), Some(ty)) = (self.word(at), self.word(at + 8)) else {
                 break;
             };
@@ -305,7 +283,7 @@ impl Reader<'_> {
         };
         // One word comes before the first descriptor.
         let mut at = self.start.saturating_add(8);
-        while at < stop && found.len() < 100_000 {
+        while at < stop {
             let Some(size) = self.descriptor_size(at) else {
                 break;
             };
@@ -322,12 +300,8 @@ impl Reader<'_> {
     /// the record of its methods when it has one, what its kind appends,
     /// and the methods.
     fn descriptor_size(&self, addr: u64) -> Option<u64> {
-        let Some((_, _, kind)) = self.header(addr) else {
-            return None;
-        };
-        let Some(flags) = self.bytes(addr + 20, 1) else {
-            return None;
-        };
+        let (_, _, kind) = self.header(addr)?;
+        let flags = self.bytes(addr + 20, 1)?;
         let count = |at: u64, size: u64| {
             self.bytes(addr + at, size).map(|bytes| {
                 let mut word = [0; 8];
@@ -346,17 +320,13 @@ impl Reader<'_> {
                 (56, (inputs + (outputs & 0x7fff)) * 8)
             }
             20 => {
-                let Some(methods) = count(64, 8) else {
-                    return None;
-                };
+                let methods = count(64, 8)?;
                 (80, methods.saturating_mul(8))
             }
             21 => (136, 0),
             22 | 23 => (56, 0),
             25 => {
-                let Some(fields) = count(64, 8) else {
-                    return None;
-                };
+                let fields = count(64, 8)?;
                 (80, fields.saturating_mul(24))
             }
             _ => return None,
@@ -364,9 +334,7 @@ impl Reader<'_> {
         let methods = if flags[0] & 1 == 0 {
             0
         } else {
-            let Some(methods) = count(base + 4, 2) else {
-                return None;
-            };
+            let methods = count(base + 4, 2)?;
             16 + methods * 16
         };
         base.checked_add(appended)
@@ -374,9 +342,7 @@ impl Reader<'_> {
     }
 
     fn scalar(&self, addr: u64) -> Option<(CType, u64, u8)> {
-        let Some((size, align, kind)) = self.header(addr) else {
-            return None;
-        };
+        let (size, align, kind) = self.header(addr)?;
         let ty = match (kind, size, align) {
             (1 | 8, 1, 1) => CType::int(1, false),
             (3, 1, 1) => CType::int(1, true),
@@ -386,7 +352,10 @@ impl Reader<'_> {
             (9, 2, 2) => CType::int(2, false),
             (10, 4, 4) => CType::int(4, false),
             (7 | 11 | 12, 8, 8) => CType::U64,
-            (22 | 26, 8, 8) => CType::pointer_to(CType::Void),
+            // A channel, a function and a map are pointers to what they hold.
+            (18 | 19 | 21 | 22 | 26, 8, 8) => CType::pointer_to(CType::Void),
+            (13, 4, 4) => CType::Named("float".into()),
+            (14, 8, 8) => CType::Named("double".into()),
             (24, 16, 8) => CType::Named("struct go_string".into()),
             (23, 24, 8) => CType::Named("struct go_slice".into()),
             (20, 16, 8) => CType::Named("struct go_iface".into()),
@@ -399,20 +368,12 @@ impl Reader<'_> {
         let Some((size, align, 25)) = self.header(addr) else {
             return None;
         };
-        let Some(header) = self.bytes(addr, 80) else {
-            return None;
-        };
+        let header = self.bytes(addr, 80)?;
         let name_offset = i32::from_le_bytes(header[40..44].try_into().expect("four bytes"));
-        let Some(name_addr) = self.start.checked_add_signed(i64::from(name_offset)) else {
-            return None;
-        };
-        let Some(mut name) = self.name(name_addr) else {
-            return None;
-        };
+        let name_addr = self.start.checked_add_signed(i64::from(name_offset))?;
+        let mut name = self.name(name_addr)?;
         if header[20] & 2 != 0 {
-            let Some(short) = name.strip_prefix('*') else {
-                return None;
-            };
+            let short = name.strip_prefix('*')?;
             name = short.to_owned();
         }
         let name = format!("go_{}_{addr:x}", vlk_types::types::sanitize(&name));
@@ -429,16 +390,10 @@ impl Reader<'_> {
         let mut end = 0;
         let mut max_align = 1;
         for index in 0..count {
-            let Some(at) = fields.checked_add(index * 24) else {
-                return None;
-            };
-            let Some(bytes) = self.bytes(at, 24) else {
-                return None;
-            };
+            let at = fields.checked_add(index * 24)?;
+            let bytes = self.bytes(at, 24)?;
             let word = |at| u64::from_le_bytes(bytes[at..at + 8].try_into().expect("eight bytes"));
-            let Some(field_name) = self.name(word(0)) else {
-                return None;
-            };
+            let field_name = self.name(word(0))?;
             let field_name = vlk_types::types::sanitize(&field_name);
             if field_name.is_empty()
                 || field_name.starts_with(|c: char| c.is_ascii_digit())
@@ -448,17 +403,17 @@ impl Reader<'_> {
             {
                 return None;
             }
-            let Some((ty, width, field_align)) = self.scalar(word(8)) else {
-                return None;
-            };
+            let (width, field_align, _) = self.header(word(8))?;
             let offset = word(16);
-            let Some(next) = offset.checked_add(width) else {
-                return None;
-            };
+            let next = offset.checked_add(width)?;
             if offset < end || next > size || offset % u64::from(field_align) != 0 {
                 return None;
             }
             max_align = max_align.max(field_align);
+            // A field without a model leaves a gap of its bytes.
+            let Some((ty, ..)) = self.scalar(word(8)) else {
+                continue;
+            };
             if offset > end {
                 declarations.push(format!("uint8_t go_padding_{end:x}[{}];", offset - end));
             }
@@ -556,22 +511,15 @@ pub fn read(image: &Image) -> Types {
     {
         return types;
     }
-    let Some(tab) = super::pclntab(image) else {
+    let Some(module) = super::module(image).filter(|module| module.current) else {
         return types;
     };
-    if image.read_vaddr(tab.vaddr, 8) != Some(&[0xf1, 0xff, 0xff, 0xff, 0, 0, 1, 8])
-        && image.read_vaddr(tab.vaddr, 8) != Some(&[0xf1, 0xff, 0xff, 0xff, 0, 0, 4, 8])
-    {
-        return types;
-    }
-    let Some(module) = super::moduledata(image, tab.vaddr) else {
-        return types;
-    };
-    let Some(layout) = super::module_layout(image, module, tab.vaddr) else {
+    let Some(layout) = module.layout else {
         return types;
     };
     let word = |at: u64| {
         module
+            .address
             .checked_add(at)
             .and_then(|address| super::u64_at(image, address))
             .unwrap_or(0)
@@ -593,10 +541,13 @@ pub fn read(image: &Image) -> Types {
         .map(|(types, interfaces)| [(types, 4u64), (interfaces, 8)]);
     for (at, width) in links.into_iter().flatten() {
         let count = word(at + 8);
-        if count > 100_000 || count > word(at + 16) {
+        if count > word(at + 16) {
             continue;
         }
-        let Some(bytes) = image.read_vaddr(word(at), count * width) else {
+        let Some(bytes) = count
+            .checked_mul(width)
+            .and_then(|size| image.read_vaddr(word(at), size))
+        else {
             continue;
         };
         for bytes in bytes.chunks_exact(width as usize) {
@@ -624,12 +575,14 @@ pub fn read(image: &Image) -> Types {
             pending.extend([interface, ty]);
         }
     }
-    let text = word(super::MODULE_TEXT);
+    let text = module.text;
+    // Each descriptor takes 48 bytes or more.
+    let most = (reader.end - reader.start) / 48;
     let registers = if image.isa == Isa::X86_64 { 9 } else { 16 };
     let flags = |addr: u64| reader.bytes(addr + 20, 1).map_or(0, |flags| flags[0]);
     let mut visited = BTreeSet::new();
     while let Some(addr) = pending.pop() {
-        if visited.len() >= 100_000 || !visited.insert(addr) {
+        if visited.len() as u64 >= most || !visited.insert(addr) {
             continue;
         }
         let Some((_, _, kind)) = reader.header(addr) else {
@@ -684,9 +637,7 @@ impl Types {
             let Some((CType::Named(name), _, _)) = reader.scalar(addr) else {
                 return None;
             };
-            let Some(definition) = shapes().into_iter().find(|shape| shape.name == name) else {
-                return None;
-            };
+            let definition = shapes().into_iter().find(|shape| shape.name == name)?;
             let members = shape_fields(&name)
                 .into_iter()
                 .map(|(field, ty, offset)| Member {

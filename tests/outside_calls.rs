@@ -32,7 +32,7 @@ fn object_calls_to_outside_functions_are_named() {
             continue;
         };
         let address = binary.find("twice").unwrap().addr;
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         // Each call passes the registers set before it, or on i386 the
         // words stored where the stack pointer is at the call.
         assert!(code.contains(" + 1)"), "{target} {flags:?}:\n{code}");
@@ -42,7 +42,7 @@ fn object_calls_to_outside_functions_are_named() {
         assert!(!code.contains("sub_"), "{target} {flags:?}:\n{code}");
         // A call the function ends with is a jump to the other function.
         let address = binary.find("last").unwrap().addr;
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         assert!(code.contains("other("), "{target} {flags:?}:\n{code}");
         assert!(!code.contains("vlk_dynamic"), "{target} {flags:?}:\n{code}");
     }
@@ -87,7 +87,7 @@ fn object_references_to_data_are_named() {
                 continue;
             };
             let address = binary.find("bump").unwrap().addr;
-            let code = binary.decompile(address, None, None).unwrap();
+            let code = binary.decompile(address, None).unwrap();
             let body = &code[code.find("bump(").unwrap()..];
             assert!(
                 body.contains("counter = "),

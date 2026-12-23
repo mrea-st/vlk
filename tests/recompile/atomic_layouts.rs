@@ -42,7 +42,7 @@ fn printed_atomic_layouts_preserve_adjacent_and_overlapping_fields() {
         } else {
             assert!(code.contains("f_8"), "{code}");
             assert!(
-                code.contains("&a0->f_") || code.contains("&v1->f_"),
+                code.contains("&a0->f_") || common::unnumbered(&code).contains("&v->f_"),
                 "{code}"
             );
             assert!(!code.contains("(uint8_t *)"), "{code}");

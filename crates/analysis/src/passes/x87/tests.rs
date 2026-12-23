@@ -1,6 +1,7 @@
 use super::{float, read_floats};
-use vlk_arch::arch::x86::st;
+use vlk_arch::arch::x86::{X87_RESULT, st};
 use vlk_base::target::Isa;
+use vlk_ir::ir::temporaries::X86_HELD;
 use vlk_ir::ir::{Block, Expr, FunctionIr, Operation, RegRef, Stmt, StmtKind};
 use vlk_types::types::Precision::{self, Double, Single};
 
@@ -151,7 +152,6 @@ fn a_place_written_otherwise_is_no_float_known() {
     let unmodeled = Stmt {
         at: None,
         kind: StmtKind::Unsupported {
-            wants_flags: false,
             text: String::new(),
             writes: Some(vec![st(0, false), st(0, true)]),
         },
@@ -162,5 +162,23 @@ fn a_place_written_otherwise_is_no_float_known() {
             .into_iter()
             .chain([written, rounded(0, Double)]);
         assert_eq!(returned(vec![block(0, stmts)]), pair_read);
+    }
+}
+
+#[test]
+fn a_write_of_each_register_of_the_stack_goes_where_nothing_reads_it() {
+    let registers: Vec<u16> = (st(0, false)..X87_RESULT)
+        .chain(X86_HELD..X86_HELD + 4)
+        .collect();
+    for &read in &registers {
+        let mut stmts: Vec<Stmt> = registers
+            .iter()
+            .map(|&register| assign(register, Expr::Const(1)))
+            .collect();
+        let ret = Stmt::ret(Expr::reg(read, 64));
+        stmts.push(ret.clone());
+        let mut blocks = vec![Block { start: 0, stmts }];
+        super::drop_unread(&mut blocks);
+        assert_eq!(blocks[0].stmts, [assign(read, Expr::Const(1)), ret]);
     }
 }

@@ -4,34 +4,71 @@ use std::fmt::Write as _;
 
 use vlk::service::Binary;
 
-const SOURCE: &str = r#"
-int sum(int count, ...) {
+/// A function that sums a list: the type of its elements, of its sum and
+/// result, the value it starts from, and the arguments it is called with.
+struct List {
+    element: &'static str,
+    result: &'static str,
+    initial: &'static str,
+    arguments: &'static [&'static str],
+}
+
+const INTEGERS: List = List {
+    element: "int",
+    result: "int",
+    initial: "0",
+    arguments: &[
+        "(char)-7, (short)12, -21, 33, -45, 57, -69, 81, -93, 105, -117, 129",
+        "2147483647, 1, 2147483647, 1, -1, -1, 2147483647, 1, 1, 1, 1, 1",
+    ],
+};
+const WIDE: List = List {
+    element: "long long",
+    result: "long long",
+    initial: "0",
+    arguments: &[
+        "-0x123456789LL, 0x234567890LL, -3LL, 4LL, -5LL, 6LL, -7LL, 8LL, -9LL, 10LL, -11LL, 0x345678901LL",
+    ],
+};
+const DOUBLES: List = List {
+    element: "double",
+    result: "double",
+    initial: "0",
+    arguments: &[
+        "(float)1.25, -2.5, 3.75, -4.0, 5.25, -6.5, 7.75, -8.0, 9.25, -10.5, 11.75, -12.0",
+    ],
+};
+
+impl List {
+    fn source(&self) -> String {
+        let Self {
+            element,
+            result,
+            initial,
+            ..
+        } = self;
+        format!(
+            "{result} sum(int count, ...) {{
     __builtin_va_list args;
     __builtin_va_start(args, count);
-    int total = 0;
-    for (int i = 0; i < count; ++i) total += __builtin_va_arg(args, int);
+    {element} total = {initial};
+    for (int i = 0; i < count; ++i) total += __builtin_va_arg(args, {element});
     __builtin_va_end(args);
     return total;
-}
-"#;
+}}
+"
+        )
+    }
 
-#[test]
-fn integer_lists_recompile_across_target_abis() {
-    integer_lists_recompile(&[
-        ("sysv", "x86_64-unknown-linux-gnu", "-O0"),
-        ("aapcs", "aarch64-unknown-linux-gnu", "-O0"),
-        ("apple", "arm64-apple-macos11", "-O0"),
-    ]);
-}
-
-fn integer_lists_recompile(targets: &[(&str, &str, &str)]) {
-    for &(name, target, optimization) in targets {
-        let Some(mut binary) = common::compiler::object(
-            "variadic-integers",
-            &[&format!("--target={target}"), optimization, "-g"],
-            SOURCE,
-        ) else {
-            continue;
+    /// The printed function is a variadic one that reads its list with
+    /// `va_arg` and returns what the source does.
+    fn recompiles(&self, target: &str, flags: &[&str]) {
+        let source = self.source();
+        let target_flag = format!("--target={target}");
+        let mut all = vec![target_flag.as_str(), "-g"];
+        all.extend(flags);
+        let Some(mut binary) = common::compiler::object("variadic-list", &all, &source) else {
+            return;
         };
         let address = binary
             .find("sum")
@@ -41,40 +78,65 @@ fn integer_lists_recompile(targets: &[(&str, &str, &str)]) {
         let summary = binary
             .summary(address, None)
             .expect("variadic function summary");
-        assert_eq!(summary["signature"]["variadic"], true, "{name}: {summary}");
-        assert_eq!(
-            summary["signature"]["parameterCount"], 1,
-            "{name}: {summary}"
-        );
+        let signature = &common::json(&summary)["signature"];
+        assert_eq!(signature["variadic"], true, "{target}: {signature}");
+        assert_eq!(signature["parameterCount"], 1, "{target}: {signature}");
         let code = binary
-            .decompile(address, None, None)
+            .decompile(address, None)
             .expect("the compiled fixture must support decompilation");
-        assert!(code.contains("va_start("), "{name}: {code}");
-        assert!(code.contains("va_arg("), "{name}: {code}");
-        assert!(code.contains("va_end("), "{name}: {code}");
-        assert!(!code.contains("vlk_entry_stack_pointer"), "{name}: {code}");
-        let driver = format!(
-            r#"
-#include <stdint.h>
-#include <stdbool.h>
-{code}
-#define sum expected
-{SOURCE}
-#undef sum
-int main(void) {{
-    for (int count = -1; count <= 12; ++count) {{
-        int a = sum(count, (char)-7, (short)12, -21, 33, -45, 57, -69, 81, -93, 105, -117, 129);
-        int b = expected(count, (char)-7, (short)12, -21, 33, -45, 57, -69, 81, -93, 105, -117, 129);
-        if (a != b) return 1;
-    }}
-    if (sum(8, 2147483647, 1, 2147483647, 1, -1, -1, 2147483647, 1)
-        != expected(8, 2147483647, 1, 2147483647, 1, -1, -1, 2147483647, 1)) return 2;
-    return 0;
-}}
-"#
+        let read = format!("va_arg(varargs, {})", self.element);
+        for text in ["va_start(", &read, "va_end("] {
+            assert!(code.contains(text), "{target}: {code}");
+        }
+        assert!(
+            !code.contains("vlk_entry_stack_pointer"),
+            "{target}: {code}"
         );
-        common::compiler::run_c("integer-lists-recompile", &driver);
+        let mut calls = String::new();
+        for arguments in self.arguments {
+            writeln!(
+                calls,
+                "if (sum(count, {arguments}) != expected(count, {arguments})) return 1;"
+            )
+            .expect("writing to a String");
+        }
+        common::compiler::run_c(
+            "variadic-list",
+            &format!(
+                "#include <stdint.h>\n#include <stdbool.h>\n{code}\n#define sum expected\n{source}#undef sum\n\
+                 int main(void) {{\nfor (int count = -1; count <= 12; ++count) {{\n{calls}}}\nreturn 0;\n}}\n"
+            ),
+        );
     }
+}
+
+#[test]
+fn lists_recompile_across_target_abis() {
+    for target in [
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "arm64-apple-macos11",
+    ] {
+        for list in [&INTEGERS, &WIDE, &DOUBLES] {
+            list.recompiles(target, &["-O0"]);
+        }
+    }
+    INTEGERS.recompiles("aarch64-unknown-linux-gnu", &["-O2"]);
+}
+
+#[test]
+fn powerpc_lists_recompile() {
+    // An object leaves the 64-bit constant pool unrelocated; a zero computed
+    // from the count needs none.
+    let doubles = List {
+        initial: "count - count",
+        ..DOUBLES
+    };
+    for target in ["powerpc-unknown-linux-gnu", "powerpc64le-unknown-linux-gnu"] {
+        INTEGERS.recompiles(target, &["-O0"]);
+        doubles.recompiles(target, &["-O0"]);
+    }
+    WIDE.recompiles("powerpc64le-unknown-linux-gnu", &["-O0"]);
 }
 
 #[test]
@@ -87,7 +149,7 @@ fn metrics_lists_use_stdarg() {
         let mut binary =
             Binary::open(&common::fixtures_dir().join("metrics").join(fixture)).unwrap();
         let address = binary.find("sum_varargs").unwrap().addr;
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         assert!(code.contains("va_arg("), "{fixture}: {code}");
     }
 }
@@ -256,7 +318,7 @@ unsigned long long widened_values(int count, ...) {
                 .or_else(|_| binary.find("_widened_values"))
                 .unwrap()
                 .addr;
-            let code = binary.decompile(widened, None, None).unwrap();
+            let code = binary.decompile(widened, None).unwrap();
             assert!(
                 code.contains("va_arg(varargs, unsigned int)"),
                 "{name}: {code}"
@@ -268,7 +330,7 @@ unsigned long long widened_values(int count, ...) {
             .or_else(|_| binary.find("_aligned_values"))
             .unwrap()
             .addr;
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         assert!(!code.contains("va_arg("), "{name}: {code}");
         // Where a list is a pointer, the reads go through it as they are.
         assert_eq!(
@@ -335,7 +397,7 @@ int skipped(int count, int unused, ...) {
     // The debug information names the parameter the code never reads, so
     // a list may only start past it.
     assert_eq!(ir.params.len(), 2);
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     assert!(
         code.contains("int skipped(int count, int unused, ...)"),
         "{code}"
@@ -347,244 +409,132 @@ int skipped(int count, int unused, ...) {
 }
 
 #[test]
-fn eight_byte_integer_arguments_keep_their_width_and_stack_alignment() {
-    wide_lists_recompile(
-        &[
-            ("sysv", "x86_64-unknown-linux-gnu"),
-            ("aapcs", "aarch64-unknown-linux-gnu"),
-            ("apple", "arm64-apple-macos11"),
-        ],
-        "-O0",
-    );
-}
-
-fn wide_lists_recompile(targets: &[(&str, &str)], level: &str) {
-    let text = SOURCE
-        .replace("int sum(", "long long sum(")
-        .replace("int total =", "long long total =")
-        .replace("va_arg(args, int)", "va_arg(args, long long)");
-    for &(name, target) in targets {
-        let Some(mut binary) = common::compiler::object(
-            "variadic-wide",
-            &[&format!("--target={target}"), level, "-g"],
-            &text,
-        ) else {
-            continue;
-        };
-        let address = binary
-            .find("sum")
-            .or_else(|_| binary.find("_sum"))
-            .expect("the compiled fixture must contain the requested function")
-            .addr;
-        let code = binary
-            .decompile(address, None, None)
-            .expect("the compiled fixture must support decompilation");
-        assert!(
-            code.contains("va_arg(varargs, long long)"),
-            "{name}: {code}"
-        );
-        let driver = format!(
-            r#"
-#include <stdint.h>
-{code}
-#define sum expected
-{text}
-#undef sum
-int main(void) {{
-    for (int count = 0; count <= 12; ++count) {{
-        long long a = sum(count, -0x123456789LL, 0x234567890LL, -3LL, 4LL, -5LL, 6LL, -7LL, 8LL, -9LL, 10LL, -11LL, 0x345678901LL);
-        long long b = expected(count, -0x123456789LL, 0x234567890LL, -3LL, 4LL, -5LL, 6LL, -7LL, 8LL, -9LL, 10LL, -11LL, 0x345678901LL);
-        if (a != b) return 1;
-    }}
-    return 0;
-}}
-"#
-        );
-        common::compiler::run_c("wide-lists-recompile", &driver);
-    }
-}
-
-#[test]
-fn promoted_floating_arguments_use_the_floating_register_state() {
-    floating_lists_recompile(
-        "double",
-        "0",
-        &[
-            ("sysv", "x86_64-unknown-linux-gnu"),
-            ("aapcs", "aarch64-unknown-linux-gnu"),
-            ("apple", "arm64-apple-macos11"),
-        ],
-        "-O0",
-    );
-}
-
-/// Recompiles a sum of doubles that starts from `initial` and is returned
-/// as `result`.
-fn floating_lists_recompile(result: &str, initial: &str, targets: &[(&str, &str)], level: &str) {
-    let text = SOURCE
-        .replace("int sum(", &format!("{result} sum("))
-        .replace("int total = 0", &format!("double total = {initial}"))
-        .replace("va_arg(args, int)", "va_arg(args, double)");
-    for &(name, target) in targets {
-        // Compilers differ in whether code for the soft-float convention
-        // uses float instructions; this case reads the doubles with them.
-        let fpu: &[&str] = if target.ends_with("gnueabi") {
-            &["-mfloat-abi=softfp", "-mfpu=vfpv3-d16"]
-        } else {
-            &[]
-        };
-        let target_flag = format!("--target={target}");
-        let mut flags = vec![target_flag.as_str(), level, "-g"];
-        flags.extend(fpu);
-        let Some(mut binary) = common::compiler::object("variadic-floats", &flags, &text) else {
-            continue;
-        };
-        let address = binary
-            .find("sum")
-            .or_else(|_| binary.find("_sum"))
-            .expect("the compiled fixture must contain the requested function")
-            .addr;
-        let code = binary
-            .decompile(address, None, None)
-            .expect("the compiled fixture must support decompilation");
-        assert!(code.contains("va_arg(varargs, double)"), "{name}: {code}");
-        let driver = format!(
-            r#"
-#include <stdint.h>
-{code}
-#define sum expected
-{text}
-#undef sum
-int main(void) {{
-    for (int count = -1; count <= 12; ++count) {{
-        double a = sum(count, (float)1.25, -2.5, 3.75, -4.0, 5.25, -6.5, 7.75, -8.0, 9.25, -10.5, 11.75, -12.0);
-        double b = expected(count, (float)1.25, -2.5, 3.75, -4.0, 5.25, -6.5, 7.75, -8.0, 9.25, -10.5, 11.75, -12.0);
-        if (a != b) return 1;
-    }}
-    return 0;
-}}
-"#
-        );
-        common::compiler::run_c("floating-lists-recompile", &driver);
-    }
-}
-
-#[test]
 fn optimized_integer_loops_require_exact_offset_and_stack_updates() {
-    use vlk::ir::{Cond, Expr, StmtKind};
+    use vlk::ir::{BinOp, Cond, Expr, StmtKind};
     let mut binary =
         Binary::open(&common::fixtures_dir().join("metrics/calls.aarch64.O2.debug.elf")).unwrap();
     let address = binary.find("sum_varargs").unwrap().addr;
     let original = binary.analysis(address, None).unwrap().ir.clone();
     let symbols = vlk::render::callee_names(binary.program());
     assert!(vlk::render::render(&original, &[], &symbols, &[]).contains("va_arg("));
-    for mutation in 0..9 {
+    let sp = vlk::arch::stack_pointer(original.isa);
+    let field = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64));
+    // The list keeps the next stack argument in its first word and the offset of the next
+    // register, negative until they are used up, 24 bytes later.
+    let (stack_field, offset_field) = (field(-32), field(-8));
+    let loaded = |field: &Expr| {
+        original
+            .blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .find_map(|stmt| match &stmt.kind {
+                StmtKind::Assign {
+                    dest,
+                    value: Expr::Load { addr, .. },
+                } if **addr == *field => Some(dest.index),
+                _ => None,
+            })
+            .expect("a field of the list is loaded")
+    };
+    let (stack, offset) = (loaded(&stack_field), loaded(&offset_field));
+    let end = original.blocks.last().expect("a returning block").start;
+    let reads = |value: &Expr, register: u16| {
+        let mut found = rustc_hash::FxHashSet::default();
+        vlk::ir::visit::collect_reads(value, &mut found);
+        found.contains(&register)
+    };
+    let copies = |value: &Expr, register: u16| matches!(value, Expr::Reg { index, .. } if *index == register);
+    let steps = |value: &Expr, register: u16| {
+        matches!(value, Expr::Bin { op: BinOp::Add, rhs, .. } if **rhs == Expr::Const(8))
+            && reads(value, register)
+    };
+    for change in [
+        "offset width",
+        "stack copy",
+        "sign test",
+        "exhausted offset",
+        "offset step",
+        "register limit",
+        "stack step",
+        "stack edge",
+        "argument use",
+    ] {
         let mut ir = original.clone();
-        let exit_target = ir.blocks[9].start;
-        match mutation {
-            0 => {
-                let StmtKind::Assign {
-                    value: Expr::Load { width, .. },
-                    ..
-                } = &mut ir.blocks[1].stmts[3].kind
-                else {
-                    panic!("offset load")
+        let mut changed = 0;
+        for block in &mut ir.blocks {
+            let stores_stack = block.stmts.iter().any(|stmt| {
+                matches!(&stmt.kind, StmtKind::Store { addr, value: Expr::Reg { index, .. }, .. }
+                    if *addr == stack_field && *index != sp)
+            });
+            for stmt in &mut block.stmts {
+                let replaced = match (change, &mut stmt.kind) {
+                    (
+                        "offset width",
+                        StmtKind::Assign {
+                            value: Expr::Load { addr, width, .. },
+                            ..
+                        },
+                    ) if **addr == offset_field => {
+                        *width = 8;
+                        true
+                    }
+                    ("stack copy", StmtKind::Assign { value, .. }) if copies(value, stack) => {
+                        *value = Expr::Const(0);
+                        true
+                    }
+                    ("exhausted offset", StmtKind::Assign { value, .. })
+                        if copies(value, offset) =>
+                    {
+                        *value = Expr::Const(8);
+                        true
+                    }
+                    ("offset step", StmtKind::Assign { value, .. }) if steps(value, offset) => {
+                        *value = Expr::bin(BinOp::Add, value.clone(), Expr::Const(8));
+                        true
+                    }
+                    ("stack step", StmtKind::Assign { value, .. }) if steps(value, stack) => {
+                        *value = Expr::bin(BinOp::Add, value.clone(), Expr::Const(8));
+                        true
+                    }
+                    ("sign test", StmtKind::Brif { lhs, rhs, .. })
+                        if reads(lhs, offset) && *rhs == Expr::Const(0) =>
+                    {
+                        *rhs = Expr::Const(1);
+                        true
+                    }
+                    ("register limit", StmtKind::Brif { lhs, rhs, .. })
+                        if reads(lhs, offset) && *rhs == Expr::Const(0xffff_fff8) =>
+                    {
+                        *rhs = Expr::Const(0xffff_fff0);
+                        true
+                    }
+                    ("stack edge", StmtKind::Br { target, .. }) if stores_stack => {
+                        *target = end;
+                        true
+                    }
+                    ("argument use", StmtKind::Assign { value, .. })
+                        if reads(value, stack) && vlk::ir::visit::reads_memory(value) =>
+                    {
+                        *value = Expr::Select {
+                            cond: Cond::Eq,
+                            lhs: Box::new(Expr::Const(0)),
+                            rhs: Box::new(Expr::Const(1)),
+                            then: Box::new(value.clone()),
+                            els: Box::new(Expr::Const(0)),
+                        };
+                        true
+                    }
+                    _ => false,
                 };
-                *width = 8;
-            }
-            1 => {
-                let StmtKind::Assign { value, .. } = &mut ir.blocks[2].stmts[0].kind else {
-                    panic!("stack copy")
-                };
-                *value = Expr::Const(0);
-            }
-            2 => {
-                let StmtKind::Brif { rhs, .. } = &mut ir.blocks[4].stmts[0].kind else {
-                    panic!("sign test")
-                };
-                *rhs = Expr::Const(1);
-            }
-            3 => {
-                let StmtKind::Assign { value, .. } = &mut ir.blocks[5].stmts[0].kind else {
-                    panic!("exhausted offset")
-                };
-                *value = Expr::Const(8);
-            }
-            4 => {
-                let StmtKind::Assign {
-                    value: Expr::Bin { rhs, .. },
-                    ..
-                } = &mut ir.blocks[6].stmts[0].kind
-                else {
-                    panic!("offset step")
-                };
-                **rhs = Expr::Const(16);
-            }
-            5 => {
-                let StmtKind::Brif { rhs, .. } = &mut ir.blocks[6].stmts[2].kind else {
-                    panic!("register limit")
-                };
-                *rhs = Expr::Const(0xffff_fff0);
-            }
-            6 => {
-                let StmtKind::Assign {
-                    value: Expr::Bin { rhs, .. },
-                    ..
-                } = &mut ir.blocks[7].stmts[0].kind
-                else {
-                    panic!("stack step")
-                };
-                **rhs = Expr::Const(16);
-            }
-            7 => {
-                let StmtKind::Br { target, .. } = &mut ir.blocks[7].stmts[2].kind else {
-                    panic!("stack edge")
-                };
-                *target = exit_target;
-            }
-            _ => {
-                let StmtKind::Assign { value, .. } = &mut ir.blocks[3].stmts[2].kind else {
-                    panic!("argument use")
-                };
-                *value = Expr::Select {
-                    cond: Cond::Eq,
-                    lhs: Box::new(Expr::Const(0)),
-                    rhs: Box::new(Expr::Const(1)),
-                    then: Box::new(value.clone()),
-                    els: Box::new(Expr::Const(0)),
-                };
+                changed += usize::from(replaced);
             }
         }
+        assert_eq!(changed, 1, "{change}");
         let code = vlk::render::render(&ir, &[], &symbols, &[]);
-        assert!(!code.contains("va_arg("), "mutation {mutation}: {code}");
-        assert!(!code.contains("va_start("), "mutation {mutation}: {code}");
-        assert!(
-            code.contains("vlk_entry_stack_pointer"),
-            "mutation {mutation}: {code}"
-        );
+        assert!(!code.contains("va_arg("), "{change}: {code}");
+        assert!(!code.contains("va_start("), "{change}: {code}");
+        assert!(code.contains("vlk_entry_stack_pointer"), "{change}: {code}");
     }
-}
-#[test]
-fn optimized_integer_lists_recompile() {
-    integer_lists_recompile(&[("aapcs-o2", "aarch64-unknown-linux-gnu", "-O2")]);
-}
-
-const POWERPC_TARGETS: [(&str, &str); 2] = [
-    ("powerpc", "powerpc-unknown-linux-gnu"),
-    ("elfv2", "powerpc64le-unknown-linux-gnu"),
-];
-
-#[test]
-fn powerpc_lists_recompile() {
-    let integers: Vec<_> = POWERPC_TARGETS
-        .iter()
-        .map(|(name, target)| (*name, *target, "-O0"))
-        .collect();
-    integer_lists_recompile(&integers);
-    // An object leaves the 64-bit constant pool unrelocated; a zero computed
-    // from the count needs none.
-    floating_lists_recompile("double", "count - count", &POWERPC_TARGETS, "-O0");
-    wide_lists_recompile(&POWERPC_TARGETS[1..], "-O0");
 }
 
 /// A 64-bit integer that a 32-bit machine passes in an aligned pair of
@@ -593,10 +543,7 @@ fn wide_pairs_keep_their_accesses(target: &str) {
     let Some(mut binary) = common::compiler::object(
         "wide-pairs-keep",
         &[&format!("--target={target}"), "-O0", "-g"],
-        &SOURCE
-            .replace("int sum(", "long long sum(")
-            .replace("int total =", "long long total =")
-            .replace("va_arg(args, int)", "va_arg(args, long long)"),
+        &WIDE.source(),
     ) else {
         return;
     };
@@ -605,7 +552,7 @@ fn wide_pairs_keep_their_accesses(target: &str) {
         .expect("the compiled fixture must contain the requested function")
         .addr;
     let code = binary
-        .decompile(address, None, None)
+        .decompile(address, None)
         .expect("the compiled fixture must support decompilation");
     assert!(!code.contains("va_arg("), "{target}: {code}");
     // They go through the list, which is a pointer on these targets.
@@ -617,7 +564,7 @@ fn powerpc_fixture_lists_use_stdarg() {
     for fixture in ["powerpc/calls.O0.elf", "powerpc64/calls.O0.elf"] {
         let mut binary = Binary::open(&common::fixtures_dir().join(fixture)).unwrap();
         let address = binary.find("sum_varargs").unwrap().addr;
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         assert!(
             code.contains("va_start(varargs, count);"),
             "{fixture}: {code}"
@@ -782,51 +729,56 @@ fn uncertain_powerpc_layouts_keep_the_original_accesses() {
     }
 }
 
-/// Targets whose list is a pointer into the saved argument registers, which
-/// the arguments on the stack follow.
-const POINTER_TARGETS: [(&str, &str); 8] = [
-    ("mips64el", "mips64el-unknown-linux-gnuabi64"),
-    ("mips64", "mips64-unknown-linux-gnuabi64"),
-    ("riscv64", "riscv64-unknown-linux-gnu"),
-    ("riscv32", "riscv32-unknown-linux-gnu"),
-    ("mipsel", "mipsel-unknown-linux-gnu"),
-    ("mips", "mips-unknown-linux-gnu"),
-    ("arm", "armv7-unknown-linux-gnueabihf"),
-    ("thumb", "thumbv7-unknown-linux-gnueabi"),
+/// Targets whose list is a pointer to the arguments in memory.
+const POINTER_TARGETS: [&str; 8] = [
+    "mips64el-unknown-linux-gnuabi64",
+    "mips64-unknown-linux-gnuabi64",
+    "riscv64-unknown-linux-gnu",
+    "riscv32-unknown-linux-gnu",
+    "mipsel-unknown-linux-gnu",
+    "mips-unknown-linux-gnu",
+    "armv7-unknown-linux-gnueabihf",
+    "thumbv7-unknown-linux-gnueabi",
 ];
 
 #[test]
 fn pointer_lists_recompile() {
-    let targets = POINTER_TARGETS;
-    let integers: Vec<_> = targets
-        .iter()
-        .map(|(name, target)| (*name, *target, "-O0"))
-        .collect();
-    integer_lists_recompile(&integers);
-    // A double returned on 32-bit Arm is not followed; one read and
-    // converted is.
-    let (arm, others): (Vec<_>, Vec<_>) = targets
-        .iter()
-        .partition(|(_, target)| target.starts_with("arm") || target.starts_with("thumb"));
-    // Optimized, the list is walked with a pointer the loop keeps, which
-    // becomes a count of the arguments taken.
-    let optimized: Vec<_> = others
-        .iter()
-        .map(|(name, target)| (*name, *target, "-O2"))
-        .collect();
-    integer_lists_recompile(&optimized);
-    floating_lists_recompile("double", "count - count", &others, "-O0");
-    floating_lists_recompile("int", "count - count", &arm, "-O0");
-    let (wide, narrow): (Vec<_>, Vec<_>) = targets
-        .iter()
-        .partition(|(_, target)| target.contains("64"));
-    wide_lists_recompile(&wide, "-O0");
-    // A 64-bit machine takes each double and long long from one slot, also
-    // in an optimized loop.
-    floating_lists_recompile("double", "count - count", &wide, "-O2");
-    wide_lists_recompile(&wide, "-O2");
-    for (_, target) in narrow {
-        wide_pairs_keep_their_accesses(target);
+    let doubles = List {
+        initial: "count - count",
+        ..DOUBLES
+    };
+    for target in POINTER_TARGETS {
+        INTEGERS.recompiles(target, &["-O0"]);
+        if target.starts_with("arm") || target.starts_with("thumb") {
+            // A double returned on 32-bit Arm is not followed; one read and
+            // converted is. Compilers differ in whether code for the
+            // soft-float convention uses float instructions; this case reads
+            // the doubles with them.
+            let fpu: &[&str] = if target.ends_with("gnueabi") {
+                &["-O0", "-mfloat-abi=softfp", "-mfpu=vfpv3-d16"]
+            } else {
+                &["-O0"]
+            };
+            List {
+                result: "int",
+                ..doubles
+            }
+            .recompiles(target, fpu);
+        } else {
+            // Optimized, the list is walked with a pointer the loop keeps,
+            // which becomes a count of the arguments taken.
+            INTEGERS.recompiles(target, &["-O2"]);
+            doubles.recompiles(target, &["-O0"]);
+        }
+        if target.contains("64") {
+            // A 64-bit machine takes each double and long long from one slot,
+            // also in an optimized loop.
+            WIDE.recompiles(target, &["-O0"]);
+            WIDE.recompiles(target, &["-O2"]);
+            doubles.recompiles(target, &["-O2"]);
+        } else {
+            wide_pairs_keep_their_accesses(target);
+        }
     }
 }
 
@@ -845,7 +797,7 @@ fn pointer_fixture_lists_use_stdarg() {
     ] {
         let mut binary = Binary::open(&common::fixtures_dir().join(fixture)).unwrap();
         let address = binary.find("sum_varargs").unwrap().addr;
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         assert!(
             code.contains("va_start(varargs, count);"),
             "{fixture}: {code}"
@@ -1146,7 +1098,7 @@ fn single_and_wide_reads_recompile() {
             let mut checks = String::new();
             for &(function_name, function, call) in READS {
                 let address = binary.find(function_name).unwrap().addr;
-                let code = binary.decompile(address, None, None).unwrap();
+                let code = binary.decompile(address, None).unwrap();
                 let tag = format!("{name}{level}-{function_name}");
                 if UNRECOVERED.contains(&tag.as_str()) {
                     assert!(!code.contains("va_arg("), "{tag}: {code}");
@@ -1217,7 +1169,7 @@ fn a_long_double_passed_to_a_format_function_is_built_from_its_words() {
         };
         let mut call = |name: &str| {
             let address = binary.find(name).expect("the fixture's function").addr;
-            let code = binary.decompile(address, None, None).expect("decompiled");
+            let code = binary.decompile(address, None).expect("decompiled");
             code.lines()
                 .find(|line| line.contains("printf("))
                 .unwrap_or_else(|| panic!("{target}\n{code}"))
@@ -1310,7 +1262,7 @@ fn doubles_passed_to_a_format_function_print_as_the_machine_code_prints_them() {
         let mut code = String::new();
         for name in ["shown", "many"] {
             let address = binary.find(name).expect("the fixture's function").addr;
-            let decompiled = binary.decompile(address, None, None).expect("decompiled");
+            let decompiled = binary.decompile(address, None).expect("decompiled");
             let body = decompiled
                 .split("/* end vlk prelude */")
                 .last()
@@ -1362,7 +1314,7 @@ fn an_x87_long_double_parameter_is_declared_and_passed_on_as_one() {
         let mut code = String::new();
         for (name, declared) in ["passed", "last"].into_iter().zip(declared) {
             let address = binary.find(name).expect("the fixture's function").addr;
-            let decompiled = binary.decompile(address, None, None).expect("decompiled");
+            let decompiled = binary.decompile(address, None).expect("decompiled");
             assert!(decompiled.contains(declared), "{target}\n{decompiled}");
             code.push_str(
                 decompiled
@@ -1521,7 +1473,7 @@ size_t strlen(const char *);
             for (function_name, function) in WRAPPERS {
                 let tag = format!("{name}{level}-{function_name}");
                 let address = binary.find(function_name).unwrap().addr;
-                let code = binary.decompile(address, None, None).unwrap();
+                let code = binary.decompile(address, None).unwrap();
                 assert!(code.contains(", varargs)"), "{tag}: {code}");
                 assert!(code.contains("va_end(varargs);"), "{tag}: {code}");
                 assert!(!code.contains("vlk_entry_stack_pointer"), "{tag}: {code}");
@@ -1616,7 +1568,7 @@ char *strcpy(char *, const char *);
             for (function_name, _) in RECEIVERS {
                 let tag = format!("{name}{level}{debug}-{function_name}");
                 let address = binary.find(function_name).unwrap().addr;
-                let code = binary.decompile(address, None, None).unwrap();
+                let code = binary.decompile(address, None).unwrap();
                 assert!(code.contains("vsnprintf"), "{tag}: {code}");
                 // The code of a 32-bit target keeps addresses in 32 bits,
                 // which cannot hold the host's.
@@ -1667,17 +1619,23 @@ int hands_on_the_rest(int unused, ...) {
             };
             for function in ["hands_on", "hands_on_the_rest"] {
                 let address = binary.find(function).unwrap().addr;
-                let code = binary.decompile(address, None, None).unwrap();
+                let code = binary.decompile(address, None).unwrap();
                 let tag = format!("{name}{level}{debug}-{function}");
                 // Without debug information nothing says that a function whose
                 // arguments are in slots that every function has takes more
-                // than its named ones.
-                let shows = ["sysv", "sysv-macho", "powerpc", "apple", "i386"].contains(name);
+                // than its named ones, or that the first word on the stack, read
+                // for itself, is not a parameter past eight unread ones.
+                let shows = match *name {
+                    "sysv" | "sysv-macho" | "powerpc" | "i386" => true,
+                    "apple" => (level, function) != ("-O2", "hands_on_the_rest"),
+                    _ => false,
+                };
                 if debug == "-g" || shows {
                     assert_eq!(code.contains(")varargs)"), !structure, "{tag}: {code}");
-                }
-                if *name == "apple" {
-                    assert!(!code.contains("vlk_entry_stack_pointer"), "{tag}: {code}");
+                    assert!(
+                        structure || !code.contains("vlk_entry_stack_pointer"),
+                        "{tag}: {code}"
+                    );
                 }
                 if !target.contains("64") {
                     continue;
@@ -1709,7 +1667,7 @@ fn integers_read_from_the_stack_of_i386_print_as_va_arg() {
             continue;
         };
         let address = binary.find("sum").unwrap().addr;
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         for part in ["va_start(varargs, ", "va_arg(varargs, ", "va_end(varargs);"] {
             assert!(code.contains(part), "{level} {part}: {code}");
         }
@@ -1744,7 +1702,7 @@ int five(int x) { return plain(\"name\", x, x + 1, x + 2, x + 3); }
             };
             for (function, callee, count) in [("nine", "logger(", 11), ("five", "plain(", 5)] {
                 let address = binary.find(function).unwrap().addr;
-                let code = binary.decompile(address, None, None).unwrap();
+                let code = binary.decompile(address, None).unwrap();
                 let body = code.split("/* end vlk prelude */").last().unwrap();
                 let call = body
                     .lines()

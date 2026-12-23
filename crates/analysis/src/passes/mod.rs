@@ -1,5 +1,6 @@
 pub mod abi_objects;
 pub mod abi_plan;
+pub mod call_results;
 pub mod call_targets;
 pub mod coalesce;
 pub mod copies;
@@ -7,6 +8,7 @@ pub mod cse;
 pub mod dce;
 pub mod deobfuscation;
 pub mod division;
+pub mod format_arguments;
 pub mod frame;
 pub mod frame_objects;
 pub mod frame_registers;
@@ -29,7 +31,7 @@ pub mod word_arithmetic;
 pub mod word_members;
 pub mod x87;
 
-use vlk_ir::ir::FunctionIr;
+use vlk_ir::ir::{FunctionIr, Stmt};
 
 /// Runs the pass `site`; with the `validate` feature, records an SMT
 /// obligation for each statement it rewrites.
@@ -40,6 +42,22 @@ pub(crate) fn checked<R>(
     run: impl FnOnce(&mut FunctionIr) -> R,
 ) -> R {
     checked_assuming(site, ir, &Callees::default(), run)
+}
+
+/// The first block with a branch, or an end of the function, before its last
+/// statement, where the graph does not see it.
+fn control_within(ir: &FunctionIr) -> Option<u64> {
+    let control =
+        |stmt: &Stmt| stmt.targets().next().is_some() || !vlk_ir::ir::cfg::runs_on(Some(stmt));
+    ir.blocks
+        .iter()
+        .find(|block| {
+            block
+                .stmts
+                .split_last()
+                .is_some_and(|(_, within)| within.iter().any(control))
+        })
+        .map(|block| block.start)
 }
 
 #[derive(Debug, Default)]
@@ -56,6 +74,11 @@ pub(crate) fn checked_assuming<R>(
     callees: &Callees,
     run: impl FnOnce(&mut FunctionIr) -> R,
 ) -> R {
+    let run = |ir: &mut FunctionIr| {
+        let result = run(ir);
+        debug_assert_eq!(control_within(ir), None, "{site} at {:#x}", ir.addr);
+        result
+    };
     #[cfg(feature = "validate")]
     if let Some(validation) = VALIDATION.get()
         && (validation.enabled)()
@@ -184,18 +207,18 @@ pub fn printed<'s>(function: u64, steps: impl IntoIterator<Item = &'s Step>) {
     let _ = (function, steps.into_iter());
 }
 
-/// Reports what the pass `site` recorded in `ir` for the checker to hold the
-/// function to.
+/// Reports the objects the pass `site` places in the frame of `ir`, for the checker to
+/// hold the accesses to.
 #[inline]
-pub(crate) fn recorded(site: &'static str, ir: &FunctionIr) {
+pub(crate) fn placed(site: &'static str, ir: &FunctionIr, layout: &frame_objects::Layout) {
     #[cfg(feature = "validate")]
     if let Some(validation) = VALIDATION.get()
         && (validation.enabled)()
     {
-        (validation.recorded)(site, ir);
+        (validation.placed)(site, ir, &layout.placement());
     }
     #[cfg(not(feature = "validate"))]
-    let _ = (site, ir);
+    let _ = (site, ir, layout);
 }
 
 /// Runs `run`, the pipeline that analyzes the function at `function` for its own
@@ -248,15 +271,13 @@ pub struct Validation {
     pub applied: fn(&'static str, usize, FunctionIr, &FunctionIr, &Callees),
     /// Called with what the pass `site` recorded of the function for the
     /// checker besides its meaning, wherever the pass runs.
-    pub recorded: fn(&'static str, &FunctionIr),
+    pub placed: fn(&'static str, &FunctionIr, &frame_objects::FrameObjects),
 }
 
 #[cfg(feature = "validate")]
 pub static VALIDATION: std::sync::OnceLock<Validation> = std::sync::OnceLock::new();
 
-/// A function with a jump table of estimated length may jump to cases its switch leaves
-/// out, so it skips the flow-sensitive cleanups.
-pub fn optimize(ir: &mut FunctionIr, estimated_tables: bool) -> deobfuscation::Simplification {
+pub fn optimize(ir: &mut FunctionIr) -> deobfuscation::Simplification {
     cse::cse(ir);
     simplify::simplify(ir);
     division::recover_divisions(ir);
@@ -268,22 +289,18 @@ pub fn optimize(ir: &mut FunctionIr, estimated_tables: bool) -> deobfuscation::S
     dce::dce(ir);
     // The pop matching the push goes first when nothing reads it.
     frame::drop_alignment_pushes(ir);
-    if !estimated_tables {
-        dce::dce_flow(ir);
-    }
+    dce::dce_flow(ir);
     frame::fold_frame_address_registers(ir);
     frame::rebase_frame_accesses(ir);
     simplify::simplify(ir);
     copies::copy_propagate(ir);
     dce::dce(ir);
-    if !estimated_tables {
-        dce::dce_flow(ir);
-        memory::forward_stored_values(ir);
-        copies::inline_local_copies(ir);
-        copies::copy_propagate(ir);
-        simplify::simplify(ir);
-        dce::dce(ir);
-    }
+    dce::dce_flow(ir);
+    memory::forward_stored_values(ir);
+    copies::inline_local_copies(ir);
+    copies::copy_propagate(ir);
+    simplify::simplify(ir);
+    dce::dce(ir);
     memory::fuse_load_op_store(ir);
     let facts = crate::ssa::propagate_facts(ir);
     let found = deobfuscation::Simplification::new(facts.branches, 0, mba::simplify(ir));

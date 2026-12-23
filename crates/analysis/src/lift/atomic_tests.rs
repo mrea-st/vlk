@@ -50,7 +50,7 @@ fn check_atomic_result(
     };
     for optimize in [false, true] {
         if optimize {
-            crate::passes::optimize(&mut ir, false);
+            crate::passes::optimize(&mut ir);
         }
         assert!(
             matches!(eval::run(&ir, &setup), Outcome::Return { value, .. } if value == expected),
@@ -316,7 +316,7 @@ fn wide_compare_exchange_compiles_and_updates_both_halves() {
         let mut ir = lifted(Isa::X86_64, &bytes, result);
         for optimize in [false, true] {
             if optimize {
-                crate::passes::optimize(&mut ir, false);
+                crate::passes::optimize(&mut ir);
             }
             for equal in [false, true] {
                 let inputs = [

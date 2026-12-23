@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_base::target::Isa;
+use vlk_ir::ir::cfg::{Cfg, Place, analysis, forward};
 use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::{ImportArguments, Program, Summary, Undecided};
@@ -41,7 +42,7 @@ enum Register {
     /// kept for later, or a variable whose value the register still holds.
     Kept,
     Held,
-    /// Still what the function was entered with, not known to be a parameter of it.
+    /// Still what the function was entered with, whether or not that is a parameter of it.
     Entered,
     /// Still a parameter of the function.
     Handed,
@@ -144,7 +145,9 @@ fn placed(site: &Site, convention: Convention) -> Placed {
             (_, Register::Set, _) => Register::Set,
             (true, _, _) if in_order && place < passed => Register::Set,
             (true, _, float) => float,
-            (false, Register::Lost, Register::Held) if !in_order => Register::Held,
+            (false, Register::Lost, Register::Held | Register::Entered) if !in_order => {
+                Register::Held
+            }
             (false, integer, _) => integer,
         });
     }
@@ -332,6 +335,24 @@ fn undecided(
     })
 }
 
+/// The call at `site`, which shows no argument, where its first argument register is
+/// untouched since its function was entered: it may hold a parameter nothing tells of.
+fn unshown(site: &Site, sites: &[Site], convention: Convention) -> Option<Undecided> {
+    let first = |site: &Site| {
+        if convention.counts_floats_with_integers() {
+            placed(site, convention).registers.first().copied()
+        } else {
+            site.integers.first().copied()
+        }
+    };
+    let sets = |site: &Site| [&site.integers, &site.floats].map(|kind| last_set(kind)) != [None; 2];
+    (first(site) == Some(Register::Entered)
+        && !sites
+            .iter()
+            .any(|site| sets(site) || first(site) == Some(Register::Lost)))
+    .then(Undecided::default)
+}
+
 /// Whether [`hand_on`] has parameters to list in `blocks`.
 pub(super) fn hands_on(program: &Program, blocks: &[Block]) -> bool {
     blocks
@@ -415,7 +436,7 @@ pub(super) fn floats(
     program: &Program,
     addr: u64,
     ir: &FunctionIr,
-) -> Option<(Vec<Option<Precision>>, Option<Precision>)> {
+) -> Option<vlk_ir::ir::FloatBits> {
     if !undeclared(program.image(), addr) {
         return None;
     }
@@ -457,7 +478,10 @@ pub(super) fn floats(
             }
             _ => true,
         })
-        .then_some((params, None))
+        .then_some(vlk_ir::ir::FloatBits {
+            arguments: params,
+            result: None,
+        })
 }
 
 /// The calls in `ir` of imports nothing declares that may pass more than is known, each
@@ -603,6 +627,7 @@ fn all(program: &Program) -> ImportArguments {
             .map(|site| {
                 let float_registers = float_registers(image, convention);
                 undecided(site, &different, &summary, convention, float_registers)
+                    .or_else(|| unshown(site, &different, convention))
             })
             .collect();
         found.undecided.extend(
@@ -658,8 +683,13 @@ fn parameters_read(image: &Image, blocks: &[Block], convention: Convention) -> F
         for stmt in &block.stmts {
             if !matches!(&stmt.kind, StmtKind::Call(_)) {
                 let mut used = FxHashSet::default();
-                for operand in stmt.operands() {
-                    vlk_ir::ir::visit::collect_reads(operand, &mut used);
+                if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
+                    let source = super::signature::assigned_source(value, dest.index);
+                    vlk_ir::ir::visit::collect_reads(source, &mut used);
+                } else {
+                    for operand in stmt.operands() {
+                        vlk_ir::ir::visit::collect_reads(operand, &mut used);
+                    }
                 }
                 for (register, sources) in registers.iter().zip(&sources) {
                     if used.contains(register) && sources.iter().eq([&Source::Entered]) {
@@ -847,7 +877,7 @@ impl Parameters<'_> {
                 {
                     Some(true) => Register::Handed,
                     Some(false) => Register::Lost,
-                    None => Register::Held,
+                    None => Register::Entered,
                 };
             }
         }
@@ -992,7 +1022,7 @@ fn float_result_register(image: &Image) -> Option<u16> {
     if image.isa == vlk_base::target::Isa::Arm32 {
         float_registers(image, Convention::Aapcs32).first().copied()
     } else {
-        super::float_result::float_return_slot(image.isa)
+        super::float_result::float_return_slot(image)
     }
 }
 
@@ -1245,38 +1275,24 @@ fn pass(registers: &[u16], sources: &mut Sources, stmt: &Stmt, at: (usize, usize
 
 /// What each block starts with, or none where no path is seen to reach it.
 fn entries(blocks: &[Block], registers: &[u16]) -> Vec<Option<Sources>> {
-    let successors = vlk_ir::ir::cfg::Cfg::normal(blocks).successors;
-    let mut entries: Vec<Option<Sources>> = vec![None; blocks.len()];
-    entries[0] = Some(vec![BTreeSet::from([Source::Entered]); registers.len()]);
-    let mut pending = vec![0];
-    while let Some(block) = pending.pop() {
-        let Some(mut sources) = entries[block].clone() else {
-            continue;
-        };
-        for (position, stmt) in blocks[block].stmts.iter().enumerate() {
-            pass(registers, &mut sources, stmt, (block, position));
+    let step = |sources: &mut Sources, at: Place, stmt: &Stmt| {
+        pass(registers, sources, stmt, (at.block, at.position));
+    };
+    let join = |known: &mut Sources, other: &Sources| {
+        let count = |sources: &Sources| sources.iter().map(BTreeSet::len).sum::<usize>();
+        let before = count(known);
+        for (known, other) in known.iter_mut().zip(other) {
+            known.extend(other);
         }
-        for &next in &successors[block] {
-            let changed = match &mut entries[next] {
-                None => {
-                    entries[next] = Some(sources.clone());
-                    true
-                }
-                Some(known) => known
-                    .iter_mut()
-                    .zip(&sources)
-                    .fold(false, |changed, (a, b)| {
-                        let before = a.len();
-                        a.extend(b);
-                        changed | (a.len() != before)
-                    }),
-            };
-            if changed {
-                pending.push(next);
-            }
-        }
-    }
-    entries
+        count(known) != before
+    };
+    let start = vec![BTreeSet::from([Source::Entered]); registers.len()];
+    forward(
+        &mut analysis(step, join),
+        blocks,
+        &Cfg::normal(blocks),
+        [(0, start)],
+    )
 }
 
 /// Whether the write has no other purpose than its value: the instruction

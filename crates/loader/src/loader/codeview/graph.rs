@@ -13,13 +13,19 @@ fn source(index: u32) -> TypeSource {
 pub fn read(types: &Types) -> TypeGraph {
     let mut graph = TypeGraph::default();
     let (definitions, _) = types.definitions();
+    let mut by_name = rustc_hash::FxHashMap::default();
+    for definition in &definitions {
+        by_name
+            .entry(definition.name.as_str())
+            .or_insert(definition);
+    }
     let mut budget = types
-        .0
+        .records
         .values()
         .map(|(_, bytes)| bytes.len() / 4)
         .sum::<usize>()
         .saturating_add(4096);
-    let type_indices = (0..0x1000).chain(types.0.keys().copied());
+    let type_indices = (0..0x1000).chain(types.records.keys().copied());
     for index in type_indices {
         let Some(spelling) = types.spelling(index, 16) else {
             continue;
@@ -73,9 +79,9 @@ pub fn read(types: &Types) -> TypeGraph {
                     }
                 }
             }
-            if let Some(definition) = definitions.iter().find(
-                |definition| matches!(&spelling, CType::Named(name) if definition.name == *name),
-            ) {
+            if let CType::Named(name) = &spelling
+                && let Some(&definition) = by_name.get(name.as_str())
+            {
                 graph.definitions.insert(source(index), definition.clone());
                 graph.generated_members.insert(source(index), generated);
             }

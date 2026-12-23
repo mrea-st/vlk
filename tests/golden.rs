@@ -199,7 +199,7 @@ fn render_fixture(path: &Path, fixture: &Path) -> Pass {
     let mut violations = Vec::new();
     let mut printed = Vec::new();
     for function in &functions {
-        let decompiled = binary.decompile(function.addr, None, None);
+        let decompiled = binary.decompile(function.addr, None);
         printed.push(decompiled.as_ref().map_err(ToString::to_string).cloned());
         violations.extend(invariants::violations(
             &mut binary,
@@ -221,7 +221,7 @@ fn render_fixture(path: &Path, fixture: &Path) -> Pass {
         gotos += decompiled.matches("goto ").count();
         readability.add(&decompiled);
         readability.tokens += binary
-            .card(function.addr, vlk::card::DEFAULT_BUDGET, None, None)
+            .card(function.addr, vlk::card::DEFAULT_BUDGET, None)
             .expect("fixture card")
             .approx_tokens;
         if let Ok(analysis) = binary.analysis(function.addr, None) {
@@ -270,9 +270,10 @@ fn render_fixture(path: &Path, fixture: &Path) -> Pass {
     readability.prelude_lines = prelude.lines().count();
     out.push_str(&details_prelude.render());
     out.push_str(&details);
-    let detected =
-        vlk::xrefs::query::run(&mut binary, vlk::xrefs::query::Query::DetectConstants, None)
-            .unwrap_or_else(|error| panic!("{}: {error}", fixture.display()));
+    let detected = vlk::operations::Operation::DetectConstants
+        .run(&mut binary, None)
+        .unwrap_or_else(|error| panic!("{}: {error}", fixture.display()))
+        .value;
     let constants = detected["matches"]
         .as_array()
         .expect("constant matches")
@@ -345,7 +346,7 @@ fn from_cache(
         ..OpenOptions::default()
     };
     let open = || {
-        Binary::open_input(path, None, &options)
+        Binary::open_with(path, &options)
             .unwrap_or_else(|error| panic!("{}: {error}", fixture.display()))
     };
     drop(open());
@@ -354,7 +355,7 @@ fn from_cache(
         let mut binary = open();
         for (function, expected) in functions.iter().zip(printed) {
             let actual = binary
-                .decompile(function.addr, None, None)
+                .decompile(function.addr, None)
                 .map_err(|error| error.to_string());
             if actual != *expected {
                 differing.push(format!(

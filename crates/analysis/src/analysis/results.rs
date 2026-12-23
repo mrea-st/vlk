@@ -4,7 +4,6 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_arch::arch::RETURN;
-use vlk_base::target::Isa;
 use vlk_ir::ir::{Block, Call, Expr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
@@ -64,34 +63,8 @@ fn further(program: &Program, addr: u64, passes: u8) -> usize {
     })
 }
 
-/// The functions `ir` calls directly that return a float, with its type.
-/// A function of the image with a known prototype is left to that.
-pub(crate) fn callee_float_returns(
-    program: &Program,
-    ir: &vlk_ir::ir::FunctionIr,
-) -> std::collections::BTreeMap<u64, vlk_types::types::CType> {
-    let image = program.image();
-    let mut found = std::collections::BTreeMap::new();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        let Some(target) = crate::lift::called(image, stmt) else {
-            continue;
-        };
-        let known = image.functions.contains_key(&target)
-            || super::import_arguments::undeclared(image, target);
-        if found.contains_key(&target) || !known || image.go_code(target) {
-            continue;
-        }
-        let name = match super::summary::summary(program, target).float_return {
-            4 => "float",
-            8 => "double",
-            super::x87_result::EXTENDED_BYTES => "long double",
-            _ => continue,
-        };
-        found.insert(target, vlk_types::types::CType::Named(name.to_owned()));
-    }
-    found
-}
-
+/// How many values each Go function `ir` calls directly returns in the integer result
+/// registers, where its callers read more than one.
 pub fn callee_results(
     program: &Program,
     ir: &vlk_ir::ir::FunctionIr,
@@ -351,6 +324,7 @@ fn read_further_results(program: &Program, addr: u64, passes: u8) -> (usize, boo
         taken,
         &mut |call| returned::callee_results(program, call, &mut active).0,
         &mut |call| returned::never_returns(program, call),
+        None,
     )
     .saturating_sub(1);
     // A caller that returns without reading it tells less: there the
@@ -471,6 +445,7 @@ pub(crate) fn returns_unset(
         taken.min(1),
         &mut |call| returned::callee_results(program, call, &mut active).0,
         &mut |call| returned::never_returns(program, call),
+        returned::table_distance(program, addr),
     ) == 0
 }
 
@@ -510,6 +485,7 @@ fn reads(program: &Program, addr: u64, active: &mut FxHashSet<u64>) -> (bool, bo
         .decide(addr, active, false, |active| {
             let mut provisional = false;
             let mut read = false;
+            let mut known = FxHashMap::default();
             for &caller in callers(program, addr).iter() {
                 let Some(blocks) = body(program, caller) else {
                     read = true;
@@ -525,13 +501,9 @@ fn reads(program: &Program, addr: u64, active: &mut FxHashSet<u64>) -> (bool, bo
                         }) = &stmt.kind
                             && *target == addr
                         {
-                            match fate(
-                                &blocks,
-                                &successors,
-                                index,
-                                position + 1,
-                                &mut FxHashMap::default(),
-                            ) {
+                            match fate(&blocks, &successors, index, position + 1, &mut |target| {
+                                handed(program, target, &mut known)
+                            }) {
                                 Fate::Read => read = true,
                                 Fate::Returned => returned = true,
                                 Fate::Unused => {}
@@ -577,7 +549,10 @@ fn reads(program: &Program, addr: u64, active: &mut FxHashSet<u64>) -> (bool, bo
 pub fn callers(program: &Program, addr: u64) -> std::sync::Arc<[u64]> {
     program.facts().callers.get_or(addr, || {
         let image = program.image();
-        let index = program.facts().branches_to.get_or_init(|| branches(image));
+        let index = program
+            .facts()
+            .branches_to
+            .get_or_init(|| crate::lift::transfers(image));
         let callers: std::collections::BTreeSet<u64> = index
             .get(&addr)
             .into_iter()
@@ -591,151 +566,6 @@ pub fn callers(program: &Program, addr: u64) -> std::sync::Arc<[u64]> {
             .collect();
         callers.into_iter().collect()
     })
-}
-
-fn branches(image: &Image) -> FxHashMap<u64, Vec<u64>> {
-    let mut out: FxHashMap<u64, Vec<u64>> = FxHashMap::default();
-    for section in image.sections.iter().filter(|section| section.executable) {
-        let Some(bytes) = image.read_vaddr(section.vaddr, section.size) else {
-            continue;
-        };
-        match image.isa {
-            Isa::I386 | Isa::X86_64 => {
-                for at in 0..bytes.len().saturating_sub(4) {
-                    // A call or jump through a slot the linker fills
-                    // with the address of a function.
-                    if image.isa == Isa::X86_64
-                        && bytes[at] == 0xff
-                        && matches!(bytes[at + 1], 0x15 | 0x25)
-                        && let Some(displacement) = bytes.get(at + 2..at + 6)
-                    {
-                        let displacement =
-                            i32::from_le_bytes(displacement.try_into().expect("four bytes"));
-                        let site = section.vaddr + at as u64;
-                        let slot = site
-                            .wrapping_add(6)
-                            .wrapping_add(displacement as i64 as u64);
-                        if let Some(vlk_loader::loader::Pointer::Address(target)) =
-                            image.read_pointer(slot)
-                            && image.functions.contains_key(&target)
-                        {
-                            out.entry(target).or_default().push(site);
-                        } else if image.imports.contains_key(&slot) {
-                            out.entry(slot).or_default().push(site);
-                        }
-                        continue;
-                    }
-                    // A conditional jump to a function, as its last call.
-                    if bytes[at] == 0x0f
-                        && bytes[at + 1] & 0xf0 == 0x80
-                        && let Some(displacement) = bytes.get(at + 2..at + 6)
-                    {
-                        let displacement =
-                            i32::from_le_bytes(displacement.try_into().expect("four bytes"));
-                        let site = section.vaddr + at as u64;
-                        let target = site
-                            .wrapping_add(6)
-                            .wrapping_add(displacement as i64 as u64);
-                        if image.functions.contains_key(&target) {
-                            out.entry(target).or_default().push(site);
-                        }
-                        continue;
-                    }
-                    if !matches!(bytes[at], 0xe8 | 0xe9) {
-                        continue;
-                    }
-                    let displacement =
-                        i32::from_le_bytes(bytes[at + 1..at + 5].try_into().expect("four bytes"));
-                    let site = section.vaddr + at as u64;
-                    let target = site
-                        .wrapping_add(5)
-                        .wrapping_add(displacement as i64 as u64);
-                    out.entry(target).or_default().push(site);
-                }
-            }
-            Isa::AArch64 => {
-                for (word, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
-                    let instruction = u32::from_le_bytes(*chunk);
-                    // B and BL.
-                    if instruction & 0x7c00_0000 != 0x1400_0000 {
-                        continue;
-                    }
-                    let offset = ((instruction << 6) as i32 >> 4) as i64;
-                    let site = section.vaddr + word as u64 * 4;
-                    out.entry(site.wrapping_add(offset as u64))
-                        .or_default()
-                        .push(site);
-                }
-            }
-            Isa::RiscV32 | Isa::RiscV64 => {
-                for (site, target) in crate::lift::riscv64::direct_transfers(
-                    bytes,
-                    section.vaddr,
-                    crate::lift::riscv64::decode::Xlen::of(image.isa),
-                ) {
-                    out.entry(target).or_default().push(site);
-                }
-            }
-            Isa::Mips32 | Isa::Mips64 => {
-                for (site, target) in crate::lift::mips32::direct_transfers(
-                    bytes,
-                    section.vaddr,
-                    crate::lift::mips32::decode::Variant::of(image),
-                )
-                .into_iter()
-                .filter(|(site, _)| !image.outside_calls.contains_key(site))
-                {
-                    out.entry(target).or_default().push(site);
-                }
-                for (word, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
-                    // lw or ld of t9 from the table of addresses, before a
-                    // call through it.
-                    let instruction = image.value(chunk) as u32;
-                    if let Some(table) = image.global_pointer
-                        && matches!(instruction >> 16, 0x8f99 | 0xdf99)
-                        && let slot = table.wrapping_add_signed(i64::from(instruction as i16))
-                        && let Some(vlk_loader::loader::Pointer::Address(target)) =
-                            image.read_pointer(slot)
-                        && image.functions.contains_key(&target)
-                    {
-                        let site = section.vaddr + word as u64 * 4;
-                        out.entry(target).or_default().push(site);
-                    }
-                }
-            }
-            Isa::PowerPc | Isa::PowerPc64 => {
-                for (site, target) in crate::lift::powerpc::direct_transfers(
-                    bytes,
-                    section.vaddr,
-                    crate::lift::powerpc::Variant::of(image),
-                ) {
-                    out.entry(target).or_default().push(site);
-                }
-            }
-            Isa::Arm32 => {
-                for (site, target) in
-                    crate::lift::arm32_direct_transfers(image, bytes, section.vaddr)
-                {
-                    out.entry(target).or_default().push(site);
-                }
-            }
-            Isa::Wasm32 | Isa::Unsupported => {}
-        }
-    }
-    if image.isa.mips() {
-        for (site, target) in crate::lift::mips32::function_loads(image) {
-            out.entry(target).or_default().push(site);
-        }
-    }
-    for (site, target) in &image.relocations {
-        out.entry(*target).or_default().push(*site);
-    }
-    for (stub, target) in &image.local_stubs {
-        if let Some(sites) = out.remove(stub) {
-            out.entry(*target).or_default().extend(sites);
-        }
-    }
-    out
 }
 
 fn writes_result(blocks: &[Block]) -> bool {
@@ -792,51 +622,53 @@ fn returns_value(blocks: &[Block]) -> bool {
     false
 }
 
+/// What the function at `target` does with the value the return register has when it
+/// is called. `known` holds the answers so far, None for a function under way.
+fn handed(program: &Program, target: u64, known: &mut FxHashMap<u64, Option<Fate>>) -> Fate {
+    const UNDER_WAY: usize = 64;
+    if let Some(fate) = known.get(&target) {
+        return fate.unwrap_or(Fate::Read);
+    }
+    if known.values().filter(|fate| fate.is_none()).count() == UNDER_WAY {
+        return Fate::Read;
+    }
+    known.insert(target, None);
+    let fate = body(program, target).map_or(Fate::Read, |blocks| {
+        let successors = vlk_ir::ir::cfg::Cfg::normal(&blocks).successors;
+        fate(&blocks, &successors, 0, 0, &mut |target| {
+            handed(program, target, known)
+        })
+    });
+    known.insert(target, Some(fate));
+    fate
+}
+
+/// The most that is done with the return register's value on the paths from
+/// statement `position` of block `index`. `handed` tells what a function
+/// called with that value in its first argument register does with it.
 fn fate(
     blocks: &[Block],
     successors: &[Vec<usize>],
     index: usize,
     position: usize,
-    memo: &mut FxHashMap<usize, Fate>,
+    handed: &mut dyn FnMut(u64) -> Fate,
 ) -> Fate {
-    for stmt in &blocks[index].stmts[position..] {
-        if let Some(fate) = event(stmt) {
-            return fate;
-        }
-    }
     let mut worst = Fate::Unused;
-    for &next in &successors[index] {
-        let fate = match memo.get(&next) {
-            Some(fate) => *fate,
-            None => {
-                // A loop back to a block under way adds nothing new.
-                memo.insert(next, Fate::Unused);
-                let fate = fate(blocks, successors, next, 0, memo);
-                memo.insert(next, fate);
-                fate
-            }
-        };
-        worst = worst.max(fate);
-    }
-    // A block that ends without a successor runs into unknown code.
-    if successors[index].is_empty()
-        && !matches!(
-            blocks[index].stmts.last(),
-            Some(
-                Stmt {
-                    kind: StmtKind::Trap,
-                    ..
-                } | Stmt {
-                    kind: StmtKind::ExceptionReturn,
-                    ..
-                } | Stmt {
-                    kind: StmtKind::Ret { .. },
-                    ..
-                }
-            )
-        )
-    {
-        return Fate::Read;
+    let mut seen = FxHashSet::default();
+    let mut pending = vec![(index, position)];
+    while let Some((index, position)) = pending.pop() {
+        if let Some(fate) = blocks[index].stmts[position..]
+            .iter()
+            .find_map(|stmt| event(stmt, handed))
+        {
+            worst = worst.max(fate);
+        } else if successors[index].is_empty() {
+            // A block that ends without a successor runs into unknown code.
+            return Fate::Read;
+        } else {
+            let unseen = successors[index].iter().filter(|next| seen.insert(**next));
+            pending.extend(unseen.map(|next| (*next, 0)));
+        }
     }
     worst
 }
@@ -850,7 +682,7 @@ fn first_argument(stmt: &Stmt) -> u16 {
     }
 }
 
-fn event(stmt: &Stmt) -> Option<Fate> {
+fn event(stmt: &Stmt, handed: &mut dyn FnMut(u64) -> Fate) -> Option<Fate> {
     let reads = |expr: &Expr| {
         let mut read = rustc_hash::FxHashSet::default();
         vlk_ir::ir::visit::collect_reads(expr, &mut read);
@@ -893,9 +725,15 @@ fn event(stmt: &Stmt) -> Option<Fate> {
         // A call whose arguments are unknown may take the result as one,
         // where the return register is also the first argument.
         Stmt {
-            kind: StmtKind::Call(Call { args: None, .. }),
+            kind: StmtKind::Call(Call {
+                args: None, target, ..
+            }),
             ..
-        } if RETURN == first_argument(stmt) => Some(Fate::Read),
+        } if RETURN == first_argument(stmt) => match target.map_or(Fate::Read, handed) {
+            // It leaves the value where it was.
+            Fate::Returned => None,
+            fate => Some(fate),
+        },
         Stmt {
             kind: StmtKind::Call(_),
             ..

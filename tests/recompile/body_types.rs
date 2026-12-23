@@ -66,58 +66,40 @@ fn library_format_and_distant_integer_parameters_compile() {
     let executable = link(&scratch, "parameters.so", &[object], /* shared */ true);
     let mut binary = Binary::open(&executable).unwrap();
     let address = binary.find("forward_format").unwrap().addr;
-    let format = binary.decompile(address, None, None).unwrap();
+    let format = binary.decompile(address, None).unwrap();
     assert!(format.contains("const char *"), "{format}");
     assert!(format.contains("vprintf("), "{format}");
     for function in ["forward_format", "main"] {
         let address = binary.find(function).unwrap().addr;
-        let expected = binary.decompile(address, None, None).unwrap();
+        let expected = binary.decompile(address, None).unwrap();
         if function == "main" {
             assert!(expected.contains("pointer_bits(envp)"), "{expected}");
             assert!(expected.contains("pointer_bits();"), "{expected}");
         }
     }
-    let original = binary.analysis(address, None).unwrap().ir.clone();
-    {
-        let mut ir = original;
-        ir.params[1].ty = CType::pointer_to(CType::U64);
-        let symbols = vlk::render::callee_names(binary.program());
-        let format = vlk::render::render(&ir, &[], &symbols, &[]);
-        assert!(format.contains("(void *)"), "{format}");
-        let source = scratch.join("format.c");
-        std::fs::write(&source, &format).unwrap();
-        let checked = Command::new(compiler())
-            .args([
-                "-target",
-                if cfg!(target_os = "macos") {
-                    "x86_64-apple-darwin"
-                } else {
-                    "x86_64-unknown-linux-gnu"
-                },
-                "-std=gnu11",
-                "-fsyntax-only",
-                "-Werror=int-conversion",
-                "-Werror=incompatible-pointer-types",
-            ])
-            .arg(&source)
-            .output()
-            .unwrap();
-        if cfg!(target_os = "macos") || cfg!(target_arch = "x86_64") {
-            assert!(
-                checked.status.success(),
-                "{}\n{format}",
-                String::from_utf8_lossy(&checked.stderr)
-            );
-        }
-        let format = format.replace("vprintf(", "format_probe(");
-        syntax::run_printed(
-            &format!(
-                "#include <stdio.h>\n#include <stdarg.h>\n#include <string.h>\nint format_probe(const char *, void *);\n{format}"
-            ),
-            "char actual[128]; int format_probe(const char *format, void *args) { return vsnprintf(actual, sizeof actual, format, *(va_list *)args); }\nint invoke(const char *format, ...) { va_list args; va_start(args, format); int result = forward_format(format, (void *)&args); va_end(args); return result; }",
-            "char expected[128]; for(int i=-128;i<128;++i) { int n=snprintf(expected,sizeof expected,\"%d:%s\",i,\"value\"); if(invoke(\"%d:%s\",i,\"value\")!=n || strcmp(actual,expected)) return 1; } return 0;",
-        );
-    }
+    let mut ir = binary.analysis(address, None).unwrap().ir.clone();
+    ir.params[1].ty = CType::pointer_to(CType::U64);
+    let symbols = vlk::render::callee_names(binary.program());
+    let format = vlk::render::render(&ir, &[], &symbols, &[]);
+    assert!(format.contains("(void *)"), "{format}");
+    common::compiler::object_file(
+        "forwarded-format",
+        &[
+            "--target=x86_64-unknown-linux-gnu",
+            "-std=gnu11",
+            "-Werror=int-conversion",
+            "-Werror=incompatible-pointer-types",
+        ],
+        &format,
+    );
+    let format = format.replace("vprintf(", "format_probe(");
+    syntax::run_printed(
+        &format!(
+            "#include <stdio.h>\n#include <stdarg.h>\n#include <string.h>\nint format_probe(const char *, void *);\n{format}"
+        ),
+        "char actual[128]; int format_probe(const char *format, void *args) { return vsnprintf(actual, sizeof actual, format, *(va_list *)args); }\nint invoke(const char *format, ...) { va_list args; va_start(args, format); int result = forward_format(format, (void *)&args); va_end(args); return result; }",
+        "char expected[128]; for(int i=-128;i<128;++i) { int n=snprintf(expected,sizeof expected,\"%d:%s\",i,\"value\"); if(invoke(\"%d:%s\",i,\"value\")!=n || strcmp(actual,expected)) return 1; } return 0;",
+    );
     for arch in ["x86_64", "aarch64", "i386", "armv7"] {
         let target = format!("{arch}-unknown-linux-gnu");
         let object = compile_source(
@@ -141,7 +123,7 @@ fn library_format_and_distant_integer_parameters_compile() {
         let mut definitions = Vec::new();
         for name in names {
             let address = binary.find(&name).unwrap().addr;
-            definitions.push(binary.decompile(address, None, None).unwrap());
+            definitions.push(binary.decompile(address, None).unwrap());
         }
         let code = vlk::render::combine(&definitions.join("\n")).replace("main(", "entry_body(");
         if matches!(arch, "x86_64" | "aarch64") {
@@ -186,7 +168,7 @@ fn i386_stack_protected_register_inputs_preserve_bytes() {
         let mut definitions = Vec::new();
         for name in ["first", "last", "check"] {
             let address = binary.find(name).unwrap().addr;
-            let code = binary.decompile(address, None, None).unwrap();
+            let code = binary.decompile(address, None).unwrap();
             assert!(!code.contains("unused_arg"), "{code}");
             definitions.push(code);
         }
@@ -236,7 +218,7 @@ fn i386_array_arguments_to_integer_stubs_compile() {
     );
     let mut binary = Binary::open(&executable).unwrap();
     let addresses: Vec<_> = binary.image().functions.keys().copied().collect();
-    let definitions = binary.decompile_many(&addresses, None, None).unwrap();
+    let definitions = binary.decompile_many(&addresses, None).unwrap();
     let code = vlk::render::combine(
         &definitions
             .into_iter()
@@ -265,7 +247,7 @@ fn i386_array_arguments_to_integer_stubs_compile() {
     );
     let address = binary.find("memset").unwrap().addr;
     let name = vlk::render::callee_names(binary.program()).functions[&address].clone();
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     syntax::run_printed(
         &code,
         "",
@@ -328,26 +310,20 @@ fn matching_pointer_arguments_type_the_local_and_convert_void_pointers_implicitl
         });
         let mut symbols = vlk::render::Symbols::default();
         symbols.functions.insert(0x1000, "observe_pointer".into());
-        ir.callee_signatures.insert(
-            0x1000,
-            DeclaredSignature {
-                params: vec![("value".into(), pointer)],
-                ret: CType::Void,
-                variadic: false,
-                abi: Err(vlk::types::AbiIssue::UnknownLayout),
-            },
-        );
+        ir.callee_mut(0x1000).signature = Some(DeclaredSignature {
+            params: vec![("value".into(), pointer)],
+            ret: CType::Void,
+            variadic: false,
+            abi: Err(vlk::types::AbiIssue::UnknownLayout),
+        });
         symbols.function_returns.insert(0x1000, CType::Void);
         symbols.functions.insert(0x2000, "observe_void".into());
-        ir.callee_signatures.insert(
-            0x2000,
-            DeclaredSignature {
-                params: vec![("value".into(), CType::pointer_to(CType::Void))],
-                ret: CType::Void,
-                variadic: false,
-                abi: Err(vlk::types::AbiIssue::UnknownLayout),
-            },
-        );
+        ir.callee_mut(0x2000).signature = Some(DeclaredSignature {
+            params: vec![("value".into(), CType::pointer_to(CType::Void))],
+            ret: CType::Void,
+            variadic: false,
+            abi: Err(vlk::types::AbiIssue::UnknownLayout),
+        });
         symbols.function_returns.insert(0x2000, CType::Void);
         let code = vlk::render::render(&ir, &[], &symbols, &[]);
         assert!(code.contains("char *"), "{isa}: {code}");
@@ -359,7 +335,7 @@ fn matching_pointer_arguments_type_the_local_and_convert_void_pointers_implicitl
             "char bytes[256]; for(int i=0;i<256;++i) { expected=bytes+i; calls=0; forward_pointer(&expected); if(calls!=3) return 1; } return 0;",
         );
         symbols.functions.insert(0x2000, "observe_integer".into());
-        ir.callee_signatures.get_mut(&0x2000).unwrap().params[0].1 = CType::U64;
+        ir.callee_mut(0x2000).signature.as_mut().unwrap().params[0].1 = CType::U64;
         let code = vlk::render::render(&ir, &[], &symbols, &[]);
         assert!(code.contains("(char *)"), "{isa}: {code}");
         syntax::run_printed(
@@ -461,15 +437,12 @@ fn pointer_register_arguments_preserve_whole_addresses_and_partial_bits() {
             ir.convention = convention;
             let mut symbols = vlk::render::Symbols::default();
             symbols.functions.insert(0x1000, "observe_pointer".into());
-            ir.callee_signatures.insert(
-                0x1000,
-                DeclaredSignature {
-                    params: vec![("value".into(), pointer)],
-                    ret: CType::Void,
-                    variadic: false,
-                    abi: Err(vlk::types::AbiIssue::UnknownLayout),
-                },
-            );
+            ir.callee_mut(0x1000).signature = Some(DeclaredSignature {
+                params: vec![("value".into(), pointer)],
+                ret: CType::Void,
+                variadic: false,
+                abi: Err(vlk::types::AbiIssue::UnknownLayout),
+            });
             symbols.function_returns.insert(0x1000, CType::Void);
             let code = vlk::render::render(&ir, &[], &symbols, &[]);
             let narrow = width

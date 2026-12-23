@@ -45,8 +45,7 @@ def workspace(function):
 def model(function):
     """The SMT model the rule checks translate into, as against the code they check;
     the whole-function checker is code under test."""
-    path = owner(function)
-    return path.startswith("vlk_smt::") and not path.startswith("vlk_smt::smt::validate::")
+    return owner(function).startswith("vlk_smt::")
 
 
 def build():

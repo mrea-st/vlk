@@ -7,32 +7,25 @@ use crate::render::structure::Node;
 
 /// A call reached with several formats passes what the longest of them reads; printed
 /// once for each, it passes what that one reads.
-pub(in crate::render) fn trim(
-    nodes: &mut [Node],
-    ir: &FunctionIr,
-    strings: &FxHashMap<u64, &str>,
-) -> Vec<(Stmt, Stmt)> {
-    let mut changed = Vec::new();
-    if !ir.callee_named_arguments.is_empty() {
-        trim_sequence(nodes, ir, strings, &mut changed);
+pub(in crate::render) fn trim(nodes: &mut [Node], ir: &FunctionIr, strings: &FxHashMap<u64, &str>) {
+    if ir
+        .callees
+        .values()
+        .any(|callee| callee.named_arguments.is_some())
+    {
+        trim_sequence(nodes, ir, strings);
     }
-    changed
 }
 
-fn trim_sequence(
-    nodes: &mut [Node],
-    ir: &FunctionIr,
-    strings: &FxHashMap<u64, &str>,
-    changed: &mut Vec<(Stmt, Stmt)>,
-) {
+fn trim_sequence(nodes: &mut [Node], ir: &FunctionIr, strings: &FxHashMap<u64, &str>) {
     let mut held: FxHashMap<u16, u64> = FxHashMap::default();
     for node in nodes {
         match node {
-            Node::Stmt(stmt) => statement(stmt, ir, strings, &mut held, changed),
+            Node::Stmt(stmt) => statement(stmt, ir, strings, &mut held),
             other => {
                 held.clear();
                 for body in other.bodies_mut() {
-                    trim_sequence(body, ir, strings, changed);
+                    trim_sequence(body, ir, strings);
                 }
             }
         }
@@ -44,18 +37,15 @@ fn statement(
     ir: &FunctionIr,
     strings: &FxHashMap<u64, &str>,
     held: &mut FxHashMap<u16, u64>,
-    changed: &mut Vec<(Stmt, Stmt)>,
 ) {
-    let before = stmt.clone();
-    let mut trimmed = false;
     if let StmtKind::Call(Call {
         target: Some(target),
         convention: convention @ (Convention::O32 | Convention::N64),
         args: Some(args),
         ..
     }) = &mut stmt.kind
-        && let Some(named) = ir.callee_named_arguments.get(target)
-        && let Some(format) = args.get(usize::from(*named) - 1)
+        && let Some(named) = ir.callee(*target).and_then(|callee| callee.named_arguments)
+        && let Some(format) = args.get(usize::from(named) - 1)
         && let Some(address) = match format {
             Expr::Const(address) => Some(*address),
             Expr::Reg { index, .. } => held.get(index).copied(),
@@ -63,17 +53,13 @@ fn statement(
         }
         && let Some(text) = strings.get(&address)
         && let Some((words, skipped)) =
-            vlk_analysis::analysis::variadic::argument_words(*convention, text, usize::from(*named))
+            vlk_analysis::analysis::variadic::argument_words(*convention, text, usize::from(named))
     {
         // Each argument printed is one word while none was skipped. A text that asks
         // for nothing need not be a format.
-        if words > usize::from(*named) && skipped.is_empty() && words < args.len() {
+        if words > usize::from(named) && skipped.is_empty() && words < args.len() {
             args.truncate(words);
-            trimmed = true;
         }
-    }
-    if trimmed {
-        changed.push((before, stmt.clone()));
     }
     match stmt {
         Stmt {
@@ -147,7 +133,7 @@ mod tests {
     #[test]
     fn a_call_keeps_what_the_format_of_its_own_path_reads() {
         let mut ir = FunctionIr::single_block(Isa::Mips32, Vec::new());
-        ir.callee_named_arguments.insert(CALLEE, 1);
+        ir.callee_mut(CALLEE).named_arguments = Some(1);
         let strings =
             FxHashMap::from_iter([(0x100, "no value"), (0x200, "%d of %s"), (0x300, "%lld")]);
         let four = || {
@@ -175,7 +161,7 @@ mod tests {
         let mut constant = four();
         constant[0] = Expr::Const(0x100);
         nodes.push(Node::Stmt(call(constant)));
-        let changed = trim(&mut nodes, &ir, &strings);
+        trim(&mut nodes, &ir, &strings);
         let Node::If { then, els, .. } = &nodes[0] else {
             panic!("{nodes:?}");
         };
@@ -184,11 +170,10 @@ mod tests {
         assert_eq!(arguments(&nodes[1]), 4);
         assert_eq!(arguments(&nodes[3]), 4);
         assert_eq!(arguments(&nodes[4]), 4);
-        assert_eq!(changed.len(), 1);
         // A function with no such callee is left as it is.
-        ir.callee_named_arguments.clear();
+        ir.callees.clear();
         let mut nodes = vec![set(70, 0x200), Node::Stmt(call(four()))];
-        assert!(trim(&mut nodes, &ir, &strings).is_empty());
+        trim(&mut nodes, &ir, &strings);
         assert_eq!(arguments(&nodes[1]), 4);
     }
 }

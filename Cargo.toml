@@ -7,6 +7,46 @@ edition = "2024"
 license = "MIT"
 repository = "https://github.com/mrea-st/vlk"
 
+[workspace.dependencies]
+vlk-analysis = { version = "=0.3.0", path = "crates/analysis" }
+vlk-arch = { version = "=0.3.0", path = "crates/arch" }
+vlk-base = { version = "=0.3.0", path = "crates/base" }
+vlk-eval = { version = "=0.3.0", path = "crates/eval" }
+vlk-ir = { version = "=0.3.0", path = "crates/ir" }
+vlk-loader = { version = "=0.3.0", path = "crates/loader" }
+vlk-program = { version = "=0.3.0", path = "crates/program" }
+vlk-prototypes = { version = "=0.3.0", path = "crates/prototypes" }
+vlk-render = { version = "=0.3.0", path = "crates/render" }
+vlk-sigs = { version = "=0.3.0", path = "crates/sigs" }
+vlk-smt = { version = "=0.3.0", path = "crates/smt" }
+vlk-types = { version = "=0.3.0", path = "crates/types" }
+vlk-validate = { version = "=0.3.0", path = "crates/validate" }
+clap = { version = "4.6.7", features = ["derive"] }
+cpp_demangle = "0.5.1"
+ferrosys-lzfse = "0.9.0"
+flate2 = "1.1.10"
+gimli = { version = "0.34.0", features = ["read"] }
+iced-x86 = "1.21.0"
+indexmap = { version = "2.14.2", features = ["serde"] }
+libc = "0.2"
+lzma-rs = "0.3.0"
+memchr = "2.8.3"
+memmap2 = "0.9.8"
+object = { version = "0.40.0", features = ["all"] }
+postcard = { version = "1.2.0", default-features = false, features = ["use-std"] }
+rayon = "1.12.0"
+rquickjs = "0.14.0"
+rustc-demangle = "0.1.28"
+rustc-hash = "2"
+rustix = { version = "1.0.7", features = ["fs"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.1"
+syn = { version = "3.0.9", features = ["full", "visit"] }
+thiserror = "2.0.21"
+yaxpeax-arch = "0.3"
+yaxpeax-arm = "0.5.0"
+
 # The lints of every member but the root package, which adds the two that
 # ask a published interface to be documented.
 [workspace.lints.clippy]
@@ -58,50 +98,43 @@ include = ["/src", "/build.rs", "/README.md", "/LICENSE"]
 timing = ["vlk-base/timing"]
 fuzzing = []
 # Checks each rewrite with z3 as decompilation applies it (tests/validate.rs).
-validate = ["vlk-analysis/validate", "vlk-smt/validate"]
+validate = ["vlk-analysis/validate", "vlk-validate/validate"]
 
 [dependencies]
-vlk-analysis = { version = "0.3.0", path = "crates/analysis" }
-vlk-arch = { version = "0.3.0", path = "crates/arch" }
-vlk-base = { version = "0.3.0", path = "crates/base" }
-vlk-eval = { version = "0.3.0", path = "crates/eval" }
-vlk-ir = { version = "0.3.0", path = "crates/ir" }
-vlk-loader = { version = "0.3.0", path = "crates/loader" }
-vlk-program = { version = "0.3.0", path = "crates/program" }
-vlk-prototypes = { version = "0.3.0", path = "crates/prototypes" }
-vlk-render = { version = "0.3.0", path = "crates/render" }
-vlk-sigs = { version = "0.3.0", path = "crates/sigs" }
-vlk-smt = { version = "0.3.0", path = "crates/smt" }
-vlk-types = { version = "0.3.0", path = "crates/types" }
-clap = { version = "4.6.7", features = ["derive"] }
-cpp_demangle = "0.5.1"
-flate2 = "1.1.10"
-gimli = { version = "0.34.0", features = ["read"] }
-iced-x86 = "1.21.0"
-libc = "0.2"
-lzma-rs = "0.3.0"
-memchr = "2.8.3"
-memmap2 = "0.9.8"
-object = { version = "0.40.0", features = ["all"] }
-rayon = "1.12.0"
-rquickjs = "0.14.0"
-rustc-demangle = "0.1.28"
-rustc-hash = "2"
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = { version = "1.0.154", features = ["raw_value"] }
-indexmap = { version = "2.14.2", features = ["serde"] }
-sha2 = "0.11.1"
-thiserror = "2.0.21"
-yaxpeax-arch = "0.3"
-yaxpeax-arm = "0.5.0"
-postcard = { version = "1.2.0", default-features = false, features = ["use-std"] }
+vlk-analysis.workspace = true
+vlk-arch.workspace = true
+vlk-base.workspace = true
+vlk-eval.workspace = true
+vlk-ir.workspace = true
+vlk-loader = { workspace = true, features = ["clap"] }
+vlk-program.workspace = true
+vlk-prototypes.workspace = true
+vlk-render.workspace = true
+vlk-sigs.workspace = true
+vlk-smt.workspace = true
+vlk-types.workspace = true
+vlk-validate.workspace = true
+clap.workspace = true
+iced-x86.workspace = true
+libc.workspace = true
+object.workspace = true
+rquickjs.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+indexmap.workspace = true
+sha2.workspace = true
+yaxpeax-arch.workspace = true
+yaxpeax-arm.workspace = true
+postcard.workspace = true
 
 [build-dependencies]
-sha2 = "0.11.1"
+sha2.workspace = true
 
 [dev-dependencies]
-proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
-syn = { version = "3.0.9", features = ["full", "visit"] }
+flate2.workspace = true
+gimli.workspace = true
+rustc-demangle.workspace = true
 
 # The integration tests are modules of one crate, so that vlk is linked for
 # them once.

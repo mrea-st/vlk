@@ -117,7 +117,8 @@ impl Values {
             values.define(*value, node, Definition::Start(0));
         }
         let sp = vlk_arch::arch::stack_pointer(ir.isa);
-        let unreachable = (1..ir.blocks.len()).filter(|block| !ssa.dominators.reachable(*block));
+        let unreachable =
+            (1..ir.blocks.len()).filter(|block| !ssa.cfg.dominators().reachable(*block));
         let mut pending: Vec<usize> = unreachable.chain([0]).collect();
         while let Some(block) = pending.pop() {
             for phi in &ssa.phis[block] {
@@ -152,7 +153,7 @@ impl Values {
                 }
                 values.parts.insert(place, parts);
             }
-            pending.extend(ssa.dominators.children(block));
+            pending.extend(ssa.cfg.dominators().children(block));
         }
         values
     }

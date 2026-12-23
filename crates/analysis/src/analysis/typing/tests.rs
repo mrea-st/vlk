@@ -1,4 +1,4 @@
-use super::{apply_partial_return, apply_void_return, apply_width_types};
+use super::{apply_partial_return, apply_void_return};
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::CType;
@@ -326,7 +326,6 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
                     Stmt {
                         at: None,
                         kind: StmtKind::Unsupported {
-                            wants_flags: false,
                             text: "unknown".to_owned(),
                             writes: Some(vec![1]),
                         },
@@ -420,6 +419,15 @@ fn a_register_the_machine_code_uses_only_at_32_bits_is_a_32_bit_parameter() {
         apply_width_types(&mut ir, &uniform.iter().copied().collect(), &|_| false);
         assert_eq!(ir.params[0].ty, expected, "{uniform:?}");
     }
+}
+
+fn apply_width_types(
+    ir: &mut FunctionIr,
+    uniform_32: &rustc_hash::FxHashSet<u16>,
+    narrow_return: &dyn Fn(u64) -> bool,
+) {
+    let returned = crate::analysis::returned_width::returned_width(ir, narrow_return);
+    super::apply_width_types(ir, uniform_32, returned.as_ref());
 }
 
 fn pointer_case(stmts: Vec<Stmt>) -> FunctionIr {
@@ -1288,7 +1296,6 @@ fn a_return_is_wide_where_its_value_may_need_more_than_32_bits() {
         stmts.push(Stmt::ret(Expr::reg(9, 64)));
         stmts
     };
-    let step = || Expr::bin(BinOp::Add, Expr::reg(9, 64), Expr::Const(1));
     for (name, stmts, wide) in [
         ("a sum of two words", of_words(sum.clone()), true),
         (
@@ -1392,42 +1399,68 @@ fn a_return_is_wide_where_its_value_may_need_more_than_32_bits() {
             of_words(choice(Expr::reg(1, 64), load(8))),
             true,
         ),
+        // Only what reaches the return counts.
         (
             "a wide sum overwritten by a constant",
             returns_nine(vec![
                 Expr::bin(BinOp::Add, load(8), Expr::reg(9, 64)),
                 Expr::Const(0),
             ]),
-            true,
+            false,
         ),
         (
             "a word overwritten by a constant",
             returns_nine(vec![load(4), Expr::Const(0)]),
             false,
         ),
-        (
-            "a counter beside a negative word",
-            returns_nine(vec![Expr::Const(0), step(), Expr::Const(0xffff_ffff)]),
-            false,
-        ),
-        // Nothing says the count stays below bit 32.
-        (
-            "a counter beside zero",
-            returns_nine(vec![Expr::Const(0), step(), Expr::Const(0)]),
-            true,
-        ),
-        // An accumulation of words is no counter.
-        (
-            "an accumulation of words",
-            returns_nine(vec![
-                Expr::Const(0xffff_ffff),
-                Expr::bin(BinOp::Add, Expr::reg(9, 64), Expr::reg(1, 64)),
-            ]),
-            true,
-        ),
     ] {
         assert_eq!(wide_return(stmts), wide, "{name}");
     }
+}
+
+#[test]
+fn a_counter_is_as_wide_as_what_it_counts_from_and_to() {
+    let one = Expr::Const(1);
+    let word = Expr::Load {
+        addr: Box::new(Expr::Const(0x1000)),
+        width: 4,
+        signed: false,
+    };
+    // Register 9 starts at zero, changes in a loop, and is returned after it
+    // or in the place of a constant.
+    let looping = |moved: Expr, other: u64| {
+        let block = |start, stmts| vlk_ir::ir::Block { start, stmts };
+        let branch = |register, target| Stmt {
+            at: None,
+            kind: StmtKind::Brif {
+                cond: vlk_ir::ir::Cond::Eq,
+                lhs: Expr::reg(register, 64),
+                rhs: Expr::Const(0),
+                target,
+            },
+        };
+        let mut ir =
+            FunctionIr::single_block(Isa::AArch64, vec![assign(9, Expr::Const(0)), branch(3, 3)]);
+        ir.blocks.extend([
+            block(
+                1,
+                vec![
+                    assign(9, Expr::bin(BinOp::Add, Expr::reg(9, 64), moved)),
+                    branch(4, 1),
+                ],
+            ),
+            block(2, vec![Stmt::branch(4)]),
+            block(3, vec![assign(9, Expr::Const(other))]),
+            block(4, vec![Stmt::ret(Expr::reg(9, 64))]),
+        ]);
+        ir.ret_type = CType::U32;
+        apply_width_types(&mut ir, &Default::default(), &|_| false);
+        ir.ret_type.integer().is_some_and(|(bits, _)| bits == 64)
+    };
+    assert!(!looping(one.clone(), 0xffff_ffff), "beside a negative word");
+    // Nothing says the count stays below bit 32.
+    assert!(looping(one, 0), "beside zero");
+    assert!(looping(word, 0xffff_ffff), "an accumulation of words");
 }
 
 #[test]
@@ -1815,7 +1848,7 @@ fn a_masked_right_shift_reads_the_high_half() {
             name: "a1".into(),
             ty: CType::U64,
         });
-        super::apply_width_types(&mut ir, &Default::default(), &|_| false);
+        apply_width_types(&mut ir, &Default::default(), &|_| false);
         ir.params[0].ty.integer().expect("an integer").0
     };
     let whole = || Expr::reg(1, 64);

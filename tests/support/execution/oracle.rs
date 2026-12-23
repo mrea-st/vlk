@@ -99,9 +99,14 @@ fn result_addresses(ir: &FunctionIr) -> BTreeSet<u64> {
     else {
         return BTreeSet::new();
     };
-    ir.callee_composites
+    ir.callees
         .iter()
-        .chain(&ir.callee_signatures)
+        .flat_map(|(address, callee)| {
+            [&callee.composite, &callee.signature]
+                .into_iter()
+                .flatten()
+                .map(move |signature| (address, signature))
+        })
         .filter(|(_, signature)| {
             let result = signature
                 .abi
@@ -846,7 +851,7 @@ fn case(
         return Err(UNPRINTED.to_owned().into());
     };
     let optimized = analysis.ir.clone();
-    let Ok(rendered) = binary.decompile_with_dependencies(function.addr, None, None) else {
+    let Ok(rendered) = binary.decompile_with_dependencies(function.addr, None) else {
         return Err(UNPRINTED.to_owned().into());
     };
     // An import stub prints no definition; its callers print the import.
@@ -1118,10 +1123,9 @@ fn case(
                 }),
         } = stmt
         {
-            let addressed = target.is_some_and(|target| {
-                optimized.callee_result_addresses.contains(&target)
-                    && !optimized.callee_composites.contains_key(&target)
-            });
+            let addressed = target
+                .and_then(|target| optimized.callee(target))
+                .is_some_and(|callee| callee.result_address && callee.composite.is_none());
             // The address of the result, printed last, is in a register no
             // argument takes.
             let args = &args[..args.len() - usize::from(addressed && !args.is_empty())];
@@ -3924,8 +3928,8 @@ pub fn report(results: &[UnitResults<'_>]) -> (Counts, String) {
 
 /// The verdicts of the rewrite validation by fixture and function, as
 /// `tests/validate.rs` writes them to `target/validate-verdicts.tsv`: the
-/// fixtures validated, and every application checked as a whole; one
-/// checked only by its statements was proved by them.
+/// fixtures validated, every fact refuted, and every application checked as a
+/// whole; one checked only by its statements was proved by them.
 #[derive(Debug, Default)]
 pub struct Rewrites {
     pub validated: BTreeSet<String>,
@@ -3967,17 +3971,25 @@ impl Rewrites {
         if !self.validated.contains(tag) {
             return None;
         }
-        let verdicts = self.verdicts.get(&(tag.to_owned(), function));
-        let count = |name: &str| verdicts.and_then(|map| map.get(name)).copied().unwrap_or(0);
-        let all = count("not proved") + count("undecided") + count("unchecked") == 0;
-        let shown = format!(
-            "{} proved, {} not proved, {} undecided, {} unchecked",
-            count("proved"),
-            count("not proved"),
-            count("undecided"),
-            count("unchecked")
-        );
-        Some((all, count("not proved") > 0, shown))
+        let none = BTreeMap::new();
+        let verdicts = self
+            .verdicts
+            .get(&(tag.to_owned(), function))
+            .unwrap_or(&none);
+        let all = verdicts.keys().all(|verdict| verdict == "proved");
+        let refuted = ["not proved", "fact refuted"]
+            .iter()
+            .any(|verdict| verdicts.contains_key(*verdict));
+        let shown = if verdicts.is_empty() {
+            "0 proved".to_owned()
+        } else {
+            let counts: Vec<String> = verdicts
+                .iter()
+                .map(|(verdict, count)| format!("{count} {verdict}"))
+                .collect();
+            counts.join(", ")
+        };
+        Some((all, refuted, shown))
     }
 }
 

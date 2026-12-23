@@ -170,9 +170,12 @@ fn virtual_targets_follow_the_base_subobject_offset() {
         target("Multiple", 0),
         target("Virtual", 16),
     ]);
-    assert_eq!(virtual_targets(&classes, "Root", 0), expected);
     assert_eq!(
-        virtual_targets(&classes, "Other", 0),
+        Classes::from(classes.clone()).virtual_targets("Root", 0),
+        expected
+    );
+    assert_eq!(
+        Classes::from(classes.clone()).virtual_targets("Other", 0),
         FxHashSet::from_iter([target("Other", 0), target("Multiple", 16),])
     );
     let virtual_class = classes
@@ -185,7 +188,7 @@ fn virtual_targets_follow_the_base_subobject_offset() {
         .iter()
         .map(|table| table.methods[0].address)
         .collect();
-    let targets = virtual_targets(&classes, "Root", 0);
+    let targets = Classes::from(classes.clone()).virtual_targets("Root", 0);
     assert!(possible.iter().all(|target| targets.contains(target)));
     let virtual_class = classes
         .iter_mut()
@@ -205,5 +208,9 @@ fn virtual_targets_follow_the_base_subobject_offset() {
         .unwrap()
         .methods[0]
         .address;
-    assert!(virtual_targets(&classes, "Root", 0).contains(&secondary));
+    assert!(
+        Classes::from(classes.clone())
+            .virtual_targets("Root", 0)
+            .contains(&secondary)
+    );
 }

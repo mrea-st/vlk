@@ -47,7 +47,7 @@ fn stack_parameters_require_the_same_object_at_every_caller() {
             assert!(output.status.success(), "{output:?}");
             let mut binary = Binary::open(&image).unwrap();
             let address = binary.find("stack_object").unwrap().addr;
-            let code = binary.decompile(address, None, None).unwrap();
+            let code = binary.decompile(address, None).unwrap();
             let ir = &binary.analysis(address, None).unwrap().ir;
             if scalar_caller {
                 assert!(
@@ -193,7 +193,7 @@ fn stack_words_and_call_results_match_original_c() {
                 let mut definitions = String::new();
                 for function in functions {
                     let address = binary.find(function).unwrap().addr;
-                    let code = binary.decompile(address, None, None).unwrap();
+                    let code = binary.decompile(address, None).unwrap();
                     if matches!(
                         function,
                         "g" | "return_callee"

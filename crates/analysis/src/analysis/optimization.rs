@@ -26,11 +26,7 @@ pub(super) fn optimize(
     if let Err(error) = passed(deadline) {
         return Err(error);
     }
-    let Lifted {
-        mut ir,
-        estimated_tables,
-        types,
-    } = lifted;
+    let Lifted { mut ir, types } = lifted;
     passes::x87::read_floats(&mut ir);
     if !vlk_arch::arch::x87_registers(ir.isa).is_empty() {
         passes::checked("x87::drop_unread", &mut ir, |ir| {
@@ -43,22 +39,20 @@ pub(super) fn optimize(
     prepare_frame(&mut ir, image, types.as_ref());
     let declared_return = types.as_ref().is_some_and(|types| types.ret.is_some())
         || go_types::runtime(program, ir.addr).is_some();
-    let (uniform_32, mut simplification) =
-        match simplify_registers(&mut ir, program, estimated_tables, deadline) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-    if let Err(error) = split_into_variables(
-        &mut ir,
-        program,
-        types.as_ref(),
-        &consumed,
-        estimated_tables,
-        deadline,
-    ) {
+    let (uniform_32, returned, mut simplification) =
+        simplify_registers(&mut ir, program, deadline)?;
+    if let Err(error) = split_into_variables(&mut ir, program, types.as_ref(), &consumed, deadline)
+    {
         return Err(error);
     }
-    if let Err(error) = apply_types(&mut ir, program, types, &uniform_32, deadline) {
+    if let Err(error) = apply_types(
+        &mut ir,
+        program,
+        types,
+        &uniform_32,
+        returned.as_ref(),
+        deadline,
+    ) {
         return Err(error);
     }
     if let Err(error) = recover_structures(&mut ir, image, declared_return, deadline) {
@@ -82,7 +76,7 @@ pub(super) fn optimize(
     passes::checked("dce::drop_unread_state", &mut ir, |ir| {
         passes::dce::drop_unread_state(ir);
     });
-    record_callees(&mut ir, program);
+    super::callees::record(&mut ir, program);
     ir.constant_tables = super::constant_tables::constant_tables(&ir, image);
     ir.numbers = refs::numbers(&ir, program);
     let functions = refs::functions(&ir, image);
@@ -93,11 +87,6 @@ pub(super) fn optimize(
         });
     }
     Ok(Analysis {
-        callee_parameters: Default::default(),
-        callee_orders: Default::default(),
-        callee_returns: Default::default(),
-        unused_parameters: Default::default(),
-        import_parameters: Default::default(),
         ir,
         references,
         simplification,
@@ -109,18 +98,15 @@ fn prepare_frame(
     image: &vlk_loader::loader::Image,
     types: Option<&vlk_loader::loader::dwarf::FunctionTypes>,
 ) {
-    if ir.isa == vlk_base::target::Isa::I386 {
-        passes::checked("analysis::com::recover_i386", ir, |ir| {
-            super::com::recover_i386(ir, image, types)
-        });
-    }
     passes::checked("analysis::pointer_calls::place_arguments", ir, |ir| {
         super::pointer_calls::place_arguments(ir, image, types)
     });
     if ir.isa == vlk_base::target::Isa::I386 {
-        passes::checked("ssa::count_variadic_arguments", ir, |ir| {
-            crate::ssa::count_variadic_arguments(ir, image)
-        });
+        passes::checked(
+            "passes::format_arguments::count_variadic_arguments",
+            ir,
+            |ir| passes::format_arguments::count_variadic_arguments(ir, image),
+        );
         passes::checked("lift::guess_stack_arguments", ir, |ir| {
             let pointer = |target: Option<u64>| target.is_none().then_some(0);
             crate::lift::guess_stack_arguments(ir.isa, ir.convention, pointer, &mut ir.blocks)
@@ -129,9 +115,11 @@ fn prepare_frame(
     } else if ir.isa == vlk_base::target::Isa::Arm32 {
         // The arguments past the registers are read from the stack as the
         // call finds it, before the stack adjustments are dropped.
-        passes::checked("ssa::count_variadic_arguments", ir, |ir| {
-            crate::ssa::count_variadic_arguments(ir, image)
-        });
+        passes::checked(
+            "passes::format_arguments::count_variadic_arguments",
+            ir,
+            |ir| passes::format_arguments::count_variadic_arguments(ir, image),
+        );
         passes::frame_slots::settle(ir);
     }
 }
@@ -139,12 +127,19 @@ fn prepare_frame(
 fn simplify_registers(
     ir: &mut FunctionIr,
     program: &Program,
-    estimated_tables: bool,
     deadline: Option<Instant>,
-) -> Result<(FxHashSet<u16>, passes::deobfuscation::Simplification), Error> {
+) -> Result<
+    (
+        FxHashSet<u16>,
+        Option<super::returned_width::Returned>,
+        passes::deobfuscation::Simplification,
+    ),
+    Error,
+> {
     let image = program.image();
     let narrow_return = |target| summary::summary(program, target).narrow_return;
     let called = callees(ir, program);
+    let returned = super::returned_width::returned_width(ir, &narrow_return);
     let uniform_32 =
         passes::checked_assuming("passes::widths::specialize_widths", ir, &called, |ir| {
             passes::widths::specialize_widths(ir, &narrow_return)
@@ -155,21 +150,19 @@ fn simplify_registers(
         return Err(error);
     }
     if ir.isa != vlk_base::target::Isa::I386 {
-        passes::checked("ssa::count_variadic_arguments", ir, |ir| {
-            crate::ssa::count_variadic_arguments(ir, image)
-        });
+        passes::checked(
+            "passes::format_arguments::count_variadic_arguments",
+            ir,
+            |ir| passes::format_arguments::count_variadic_arguments(ir, image),
+        );
     }
     if let Err(error) = passed(deadline) {
         return Err(error);
     }
-    crate::ssa::undefine_clobbered_reads(ir);
+    passes::call_results::undefine_clobbered_reads(ir);
     let reached = vlk_ir::ir::cfg::Cfg::of(ir);
-    let simplification =
-        match cleanup_before_split(ir, program, estimated_tables, &reached, deadline) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-    Ok((uniform_32, simplification))
+    let simplification = cleanup_before_split(ir, program, &reached, deadline)?;
+    Ok((uniform_32, returned, simplification))
 }
 
 fn split_into_variables(
@@ -177,7 +170,6 @@ fn split_into_variables(
     program: &Program,
     types: Option<&vlk_loader::loader::dwarf::FunctionTypes>,
     consumed: &super::call_arguments::Consumed,
-    estimated_tables: bool,
     deadline: Option<Instant>,
 ) -> Result<(), Error> {
     let image = program.image();
@@ -233,7 +225,7 @@ fn split_into_variables(
     } else {
         FrameSlotPromotion::Blocked
     };
-    if let Err(error) = cleanup_after_split(ir, estimated_tables, frame_slot_promotion, deadline) {
+    if let Err(error) = cleanup_after_split(ir, frame_slot_promotion, deadline) {
         return Err(error);
     }
     Ok(())
@@ -264,19 +256,7 @@ fn may_promote_frame_slots(ir: &FunctionIr, image: &vlk_loader::loader::Image) -
                 Some(through) => vlk_prototypes::prototypes::import_name(image, through),
                 None => None,
             });
-        !name.is_some_and(|name| {
-            matches!(
-                name.trim_start_matches('_'),
-                "setjmp"
-                    | "sigsetjmp"
-                    | "longjmp"
-                    | "siglongjmp"
-                    | "longjmp_chk"
-                    | "savectx"
-                    | "getcontext"
-                    | "swapcontext"
-            )
-        })
+        !name.is_some_and(vlk_prototypes::prototypes::moves_control)
     })
 }
 
@@ -401,6 +381,7 @@ fn apply_types(
     program: &Program,
     types: Option<vlk_loader::loader::dwarf::FunctionTypes>,
     uniform_32: &FxHashSet<u16>,
+    returned: Option<&super::returned_width::Returned>,
     deadline: Option<Instant>,
 ) -> Result<(), Error> {
     if let Err(error) = passed(deadline) {
@@ -412,9 +393,7 @@ fn apply_types(
         });
     }
     passes::checked("analysis::typing::apply_width_types", ir, |ir| {
-        typing::apply_width_types(ir, uniform_32, &|target| {
-            summary::summary(program, target).narrow_return
-        })
+        typing::apply_width_types(ir, uniform_32, returned)
     });
     if let Err(error) = passed(deadline) {
         return Err(error);
@@ -479,9 +458,13 @@ fn recover_structures(
     if let Err(error) = passed(deadline) {
         return Err(error);
     }
-    passes::checked("analysis::name_indirect_result", ir, |ir| {
-        name_indirect_result(ir)
-    });
+    let result = if declared_return {
+        None
+    } else {
+        passes::checked("analysis::name_indirect_result", ir, |ir| {
+            name_indirect_result(ir)
+        })
+    };
     if let Err(error) = passed(deadline) {
         return Err(error);
     }
@@ -498,10 +481,7 @@ fn recover_structures(
         });
     }
     // It returns the pointer it wrote the result through.
-    if !declared_return
-        && ir.declared_signature.is_none()
-        && let Some(result) = ir.params.iter().find(|param| param.name == "result")
-    {
+    if let Some(result) = ir.params.iter().find(|param| Some(param.index) == result) {
         ir.ret_type = result.ty.clone();
     }
     Ok(())
@@ -523,21 +503,14 @@ fn settle_frame(
     passes::checked("analysis::fold_constant_data", ir, |ir| {
         super::constant_data::fold_constant_data(ir, image)
     });
-    if ir.isa.mips() {
-        passes::checked("lift::mips32::fold_fixed_entries", ir, |ir| {
-            crate::lift::mips32::fold_fixed_entries(ir, image)
-        });
-    }
     let references = refs::collect(&*ir, program);
     if let Err(error) = passed(deadline) {
         return Err(error);
     }
     passes::frame_slots::settle(ir);
-    if ir.isa.mips() {
-        passes::checked("lift::mips32::drop_global_pointer_saves", ir, |ir| {
-            crate::lift::mips32::drop_global_pointer_saves(ir, image)
-        });
-    }
+    passes::checked("lift::drop_global_pointer_saves", ir, |ir| {
+        crate::lift::drop_global_pointer_saves(ir, image)
+    });
     if let Err(error) = passed(deadline) {
         return Err(error);
     }
@@ -554,7 +527,7 @@ fn settle_frame(
     if let Err(error) = passed(deadline) {
         return Err(error);
     }
-    crate::ssa::take_results_directly(ir);
+    passes::call_results::take_results_directly(ir);
     if let Err(error) = passed(deadline) {
         return Err(error);
     }
@@ -594,6 +567,7 @@ fn settle_frame(
 }
 
 fn pointer_arguments(ir: &FunctionIr, program: &Program) -> Vec<u16> {
+    let pointer = 8 * vlk_arch::arch::pointer_bytes(ir.isa);
     let mut pointer_values = Vec::new();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         if let StmtKind::Call(Call {
@@ -606,7 +580,8 @@ fn pointer_arguments(ir: &FunctionIr, program: &Program) -> Vec<u16> {
             let first_arguments = args.iter().enumerate().take(32);
             for (position, arg) in first_arguments {
                 if pointers & 1 << position != 0
-                    && let vlk_ir::ir::Expr::Reg { index, width: 64 } = arg
+                    && let vlk_ir::ir::Expr::Reg { index, width } = arg
+                    && *width >= pointer
                     && *index >= vlk_ir::ir::VARIABLE_BASE
                 {
                     pointer_values.push(*index);
@@ -657,145 +632,16 @@ fn apply_prototype_types(
     Ok(())
 }
 
-fn record_callees(ir: &mut FunctionIr, program: &Program) {
-    let image = program.image();
-    ir.callee_signatures = crate::analysis::calls::printable_signatures(program, &*ir);
-    ir.untyped_parameters = crate::analysis::calls::untyped_parameters(program.image(), &*ir);
-    ir.wide_parameters = crate::analysis::calls::wide_parameters(program, &*ir);
-    ir.callee_float_returns = crate::analysis::results::callee_float_returns(program, &*ir);
-    ir.callee_composites = crate::analysis::abi::callee_composites(program, &*ir);
-    // A structure a callee is declared to return, or its code shows it
-    // returns, is defined here too.
-    for target in ir.callee_composites.keys() {
-        if image.isa == vlk_base::target::Isa::Arm32
-            && vlk_loader::loader::dwarf::function_types(image, *target).is_some()
-        {
-            continue;
-        }
-        let Some(types) = crate::lift::pairs32::function_types(program, *target) else {
-            continue;
-        };
-        for definition in types.definitions {
-            if !ir
-                .definitions
-                .iter()
-                .any(|known| known.name == definition.name)
-            {
-                let structure = definition.name.trim_start_matches("struct ");
-                ir.members.extend(
-                    types
-                        .members
-                        .iter()
-                        .filter(|member| member.structure == structure)
-                        .cloned(),
-                );
-                ir.definitions.push(definition);
-            }
-        }
-    }
-    ir.callee_result_addresses = ir
-        .blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .filter_map(|stmt| match &stmt.kind {
-            vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call {
-                target: Some(target),
-                args: Some(_),
-                convention,
-                ..
-            }) if convention.indirect_result().is_some() => Some(*target),
-            _ => None,
-        })
-        .filter(|target| summary::summary(program, *target).indirect_result)
-        .collect();
-    ir.callee_named_arguments = ir
-        .blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .filter_map(|stmt| match &stmt.kind {
-            vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call {
-                target: Some(target),
-                convention: vlk_types::types::Convention::O32 | vlk_types::types::Convention::N64,
-                ..
-            }) => Some(*target),
-            _ => None,
-        })
-        .filter_map(|target| {
-            let named = crate::analysis::summary::summary(program, target).further_from;
-            (named != 0).then_some((target, named))
-        })
-        .collect();
-    if image.go_code(ir.addr) {
-        ir.listed_callees = ir
-            .blocks
-            .iter()
-            .flat_map(|block| &block.stmts)
-            .filter_map(|stmt| match &stmt.kind {
-                vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call {
-                    target: Some(target),
-                    through: None,
-                    ..
-                }) => Some(*target),
-                _ => None,
-            })
-            .filter(|target| vlk_loader::loader::go::argument_registers(image, *target).is_some())
-            .collect();
-        ir.callee_floats = ir
-            .blocks
-            .iter()
-            .flat_map(|block| &block.stmts)
-            .filter_map(|stmt| match &stmt.kind {
-                vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call {
-                    target: Some(target),
-                    through: None,
-                    floats_named: true,
-                    convention,
-                    ..
-                }) if convention.go_registers() => Some(*target),
-                _ => None,
-            })
-            .filter_map(|target| {
-                crate::analysis::summary::summary(program, target)
-                    .floats
-                    .filter(|floats| *floats > 0)
-                    .map(|floats| (target, floats))
-            })
-            .collect();
-    }
-    ir.callee_float_bits = ir
-        .blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .filter(|stmt| {
-            matches!(
-                &stmt.kind,
-                vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call { args: Some(_), .. })
-            )
-        })
-        .filter_map(|stmt| crate::lift::called(program.image(), stmt))
-        .filter_map(|target| {
-            let bits = Some(target)
-                .filter(|target| program.image().functions.contains_key(target))
-                .and_then(|target| crate::lift::soft_float::bits(program, target))
-                .or_else(|| super::import_arguments::floats(program, target, &*ir))?;
-            Some((target, bits))
-        })
-        .collect();
-    let undecided = super::import_arguments::undecided_calls(program, &*ir);
-    ir.undecided_calls.extend(undecided);
-}
-
 fn cleanup_before_split(
     ir: &mut FunctionIr,
     program: &Program,
-    estimated_tables: bool,
     reached: &vlk_ir::ir::cfg::Cfg,
     deadline: Option<Instant>,
 ) -> Result<passes::deobfuscation::Simplification, Error> {
     if let Err(error) = passed(deadline) {
         return Err(error);
     }
-    let changes = passes::optimize(ir, estimated_tables);
+    let changes = passes::optimize(ir);
     passes::checked("analysis::lower_soft_float_calls", ir, |ir| {
         crate::lift::soft_float::lower_calls(ir, program);
     });
@@ -818,7 +664,6 @@ enum FrameSlotPromotion {
 
 fn cleanup_after_split(
     ir: &mut FunctionIr,
-    estimated_tables: bool,
     frame_slot_promotion: FrameSlotPromotion,
     deadline: Option<Instant>,
 ) -> Result<(), Error> {
@@ -828,18 +673,16 @@ fn cleanup_after_split(
         return Err(error);
     }
     passes::copies::copy_propagate(ir);
-    if !estimated_tables {
-        if let Err(error) = passed(deadline) {
-            return Err(error);
-        }
-        passes::memory::forward_stored_values(ir);
-        if let Err(error) = passed(deadline) {
-            return Err(error);
-        }
-        passes::memory::forward_spilled_variables(ir);
-        if matches!(frame_slot_promotion, FrameSlotPromotion::Allowed) {
-            passes::memory::promote_frame_slots(ir);
-        }
+    if let Err(error) = passed(deadline) {
+        return Err(error);
+    }
+    passes::memory::forward_stored_values(ir);
+    if let Err(error) = passed(deadline) {
+        return Err(error);
+    }
+    passes::memory::forward_spilled_variables(ir);
+    if matches!(frame_slot_promotion, FrameSlotPromotion::Allowed) {
+        passes::memory::promote_frame_slots(ir);
     }
     if let Err(error) = passed(deadline) {
         return Err(error);
@@ -860,7 +703,6 @@ fn cleanup_after_types(ir: &mut FunctionIr, deadline: Option<Instant>) -> Result
         return Err(error);
     }
     passes::copies::copy_propagate(ir);
-    super::extensions::assume(ir);
     if let Err(error) = passed(deadline) {
         return Err(error);
     }
@@ -873,7 +715,6 @@ fn cleanup_after_types(ir: &mut FunctionIr, deadline: Option<Instant>) -> Result
         return Err(error);
     }
     crate::ssa::ranges::simplify(ir);
-    super::extensions::forget(ir);
     if let Err(error) = passed(deadline) {
         return Err(error);
     }

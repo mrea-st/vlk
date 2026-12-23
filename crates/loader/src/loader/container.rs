@@ -114,18 +114,31 @@ fn object_kind(bytes: &[u8]) -> bool {
 fn ar_entries(input: &[u8]) -> Result<Vec<Entry<'_>>> {
     let archive = object::read::archive::ArchiveFile::parse(input)
         .map_err(|error| Error::Member(format!("static library: {error}")))?;
+    if archive.is_thin() {
+        return Err(Error::Member(
+            "static library: a thin one, which keeps its members in other files".to_owned(),
+        ));
+    }
     let mut entries = Vec::new();
     for member in archive.members() {
         let member = member.map_err(|error| Error::Member(format!("static library: {error}")))?;
         let name = String::from_utf8_lossy(member.name()).into_owned();
-        let Ok(data) = member.data(input) else {
-            continue;
-        };
-        entries.push(Entry {
-            name,
-            object: object_kind(data),
-            read: Box::new(move || Ok(data.to_vec())),
-        });
+        match member.data(input) {
+            Ok(data) => entries.push(Entry {
+                name,
+                object: object_kind(data),
+                read: Box::new(move || Ok(data.to_vec())),
+            }),
+            // What it holds is unknown, so it stays in the list.
+            Err(error) => entries.push(Entry {
+                object: true,
+                read: Box::new({
+                    let name = name.clone();
+                    move || Err(Error::Member(format!("member \"{name}\": {error}")))
+                }),
+                name,
+            }),
+        }
     }
     Ok(entries)
 }

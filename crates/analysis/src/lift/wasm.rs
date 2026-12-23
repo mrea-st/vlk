@@ -299,7 +299,7 @@ impl<'a> Lifter<'a> {
     /// A block of its own at `start`, an address inside the instruction.
     fn extra_block(&mut self, start: u64, stmts: Vec<Stmt>) {
         self.extra
-            .push((Block { start, stmts }, super::carry::Exit::untouched()));
+            .push((Block { start, stmts }, super::carry::Exit::default()));
     }
 
     /// Moves the arguments of a call from the top `count` slots below
@@ -327,7 +327,6 @@ impl<'a> Lifter<'a> {
         self.out.stmts.push(Stmt {
             at: None,
             kind: StmtKind::Unsupported {
-                wants_flags: false,
                 text: text::text(op),
                 writes: Some(writes),
             },

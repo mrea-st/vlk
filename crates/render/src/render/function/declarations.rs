@@ -16,7 +16,6 @@ pub(super) struct Input<'a> {
     pub(super) segment_bases: &'a [&'a (SegmentBase, u16, String, String)],
     pub(super) machine: &'a [(u16, String)],
     pub(super) float_entries: &'a rustc_hash::FxHashSet<u16>,
-    pub(super) shared_call_values: Option<&'a str>,
     pub(super) go_groups: &'a [super::super::go_values::Group],
     pub(super) vector_groups: &'a [super::super::vector_values::Group],
     pub(super) variable_types: &'a std::collections::BTreeMap<u16, CType>,
@@ -184,15 +183,11 @@ fn declare_machine_registers(input: Input<'_>, out: &mut String) {
 }
 
 fn declare_call_values(input: Input<'_>, out: &mut String) {
-    let Input {
-        ctx,
-        mentions,
-        shared_call_values,
-        ..
-    } = input;
-    if let Some(declaration) = shared_call_values {
-        out.push_str("    ");
-        out.push_str(declaration);
+    let Input { ctx, mentions, .. } = input;
+    if let Some(declaration) = ctx.call_outputs.held_values()
+        && mentions.contains(&ctx.call_outputs.temporary)
+    {
+        out.push_str(&format!("    {declaration}\n"));
     }
     for name in &ctx.call_outputs.declarations {
         if mentions.contains(name) {

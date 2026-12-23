@@ -1,6 +1,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 
+use crate::analysis::signature::unwrapped;
 use crate::analysis::typing::SignEvidence;
 use crate::analysis::widths::Narrow;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
@@ -555,7 +556,8 @@ fn derived_structure(ir: &FunctionIr, index: u16) -> Option<CType> {
     else {
         return None;
     };
-    if dest.width != 64 || assignments.next().is_some() {
+    let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
+    if dest.width < 8 * pointer || assignments.next().is_some() {
         return None;
     }
     let Some(source) = base(value) else {
@@ -588,17 +590,16 @@ fn derived_structure(ir: &FunctionIr, index: u16) -> Option<CType> {
         op: BinOp::Add,
         lhs,
         rhs,
-    } = value
+    } = unwrapped(value, pointer)
     else {
         return None;
     };
-    let offset = match (lhs.as_ref(), rhs.as_ref()) {
-        (Expr::Reg { index, width: 64 }, offset) | (offset, Expr::Reg { index, width: 64 })
-            if *index == source =>
-        {
-            offset
-        }
-        _ => return None,
+    let offset = if whole_register(lhs, pointer) == Some(source) {
+        rhs
+    } else if whole_register(rhs, pointer) == Some(source) {
+        lhs
+    } else {
+        return None;
     };
     is_multiple_of_size(offset, definition.size).then(|| param.ty.clone())
 }
@@ -633,6 +634,7 @@ fn is_multiple_of_size(expr: &Expr, size: u64) -> bool {
 
 pub fn literal_offsets(ir: &FunctionIr) -> FxHashSet<u16> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
     let statements = || ir.blocks.iter().flat_map(|block| &block.stmts);
     let mut known: FxHashSet<u16> = statements()
         .filter_map(|stmt| match &stmt.kind {
@@ -659,18 +661,19 @@ pub fn literal_offsets(ir: &FunctionIr) -> FxHashSet<u16> {
         for stmt in statements() {
             match &stmt.kind {
                 StmtKind::Store {
-                    addr,
-                    value: Expr::Reg { index, width: 64 },
-                    width: 8,
-                    ..
-                } if frame(addr) && known.contains(index) => {
+                    addr, value, width, ..
+                } if *width == pointer
+                    && frame(addr)
+                    && whole_register(value, pointer)
+                        .is_some_and(|index| known.contains(&index)) =>
+                {
                     slots.insert(addr.clone());
                 }
                 StmtKind::Assign {
                     dest,
-                    value: Expr::Load { addr, width: 8, .. },
+                    value: Expr::Load { addr, width, .. },
                     ..
-                } if slots.contains(addr.as_ref()) => {
+                } if *width == pointer && slots.contains(addr.as_ref()) => {
                     known.insert(dest.index);
                 }
                 StmtKind::Assign {
@@ -751,14 +754,14 @@ pub type FieldPointers = FxHashMap<(String, u64), Option<Vec<CType>>>;
 /// What `ir` shows of the fields that may hold pointers, with `types` giving the
 /// types of its registers.
 pub fn field_pointers(ir: &FunctionIr, types: &BTreeMap<u16, CType>) -> FieldPointers {
+    let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
     let type_of = type_of(ir, types);
     let field = field_of(ir, types);
     let mut held: FxHashMap<(String, u64), Option<Vec<CType>>> = FxHashMap::default();
     let loaded = loaded_fields(ir, &field);
-    let field_value = |term: &Expr| match term {
-        Expr::Load { addr, width: 8, .. } => field(addr),
-        Expr::Reg { index, width: 64 } => loaded.get(index).cloned().flatten(),
-        _ => None,
+    let field_value = |term: &Expr| match whole_register(term, pointer) {
+        Some(index) => loaded.get(&index).cloned().flatten(),
+        None => pointer_load(term, pointer).and_then(&field),
     };
     let mut note = |key: (String, u64), ty: Option<CType>| {
         let entry = held.entry(key).or_insert_with(|| Some(Vec::new()));
@@ -779,24 +782,22 @@ pub fn field_pointers(ir: &FunctionIr, types: &BTreeMap<u16, CType>) -> FieldPoi
                     note(key, Some(ty));
                 }
                 if let Some(key) = field(addr) {
-                    match (width, value) {
-                        (8, Expr::Reg { index, width: 64 }) => note(key, type_of(*index)),
-                        // A null pointer is any pointer.
-                        (8, Expr::Const(0)) => {}
-                        // A pointer stepped from the field's own value.
-                        (8, value)
-                            if stepped(value, &|load| field(load).as_ref() == Some(&key)) => {}
-                        (8, value) => match stepped_pointer(value, &type_of) {
-                            Some(ty) => note(key, Some(ty)),
-                            None => note(key, None),
-                        },
-                        _ => note(key, None),
+                    if *width != pointer {
+                        note(key, None);
+                    } else if let Some(index) = whole_register(value, pointer) {
+                        note(key, type_of(index));
+                    } else if !matches!(value, Expr::Const(0))
+                        // Neither a null pointer, which is any pointer, nor
+                        // one stepped from the field's own value.
+                        && !stepped(value, pointer, &|load| field(load).as_ref() == Some(&key))
+                    {
+                        note(key, stepped_pointer(value, pointer, &type_of));
                     }
                 }
             }
             StmtKind::Assign { dest, value, .. } => {
-                if let Expr::Load { addr, width: 8, .. } = value
-                    && dest.width == 64
+                if let Some(addr) = pointer_load(value, pointer)
+                    && dest.width >= 8 * pointer
                     && let Some(key) = field(addr)
                     && let Some(ty) = type_of(dest.index).filter(CType::is_pointer)
                 {
@@ -808,11 +809,11 @@ pub fn field_pointers(ir: &FunctionIr, types: &BTreeMap<u16, CType>) -> FieldPoi
                 args: Some(args),
                 ..
             }) => {
-                let Some(signature) = ir.callee_signatures.get(target) else {
+                let Some(signature) = ir.callee_signature(*target) else {
                     continue;
                 };
                 for (arg, (_, ty)) in args.iter().zip(&signature.params) {
-                    if let Expr::Load { addr, width: 8, .. } = arg
+                    if let Some(addr) = pointer_load(arg, pointer)
                         && ty.is_pointer()
                         && let Some(key) = field(addr)
                     {
@@ -851,10 +852,12 @@ fn field_of<'a>(
     ir: &'a FunctionIr,
     types: &'a BTreeMap<u16, CType>,
 ) -> impl Fn(&Expr) -> Option<(String, u64)> + 'a {
+    let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
     let type_of = type_of(ir, types);
     // The pointers to recovered structures frame slots hold, by slot address.
     let slots = super::structures::slot_pointers(ir);
     move |addr| {
+        let addr = unwrapped(addr, pointer);
         let (base, offset) = match addr {
             Expr::Bin {
                 op: BinOp::Add,
@@ -866,14 +869,11 @@ fn field_of<'a>(
             },
             _ => (addr, 0),
         };
-        match base {
-            Expr::Reg { index, width: 64 } => {
-                type_of(*index).and_then(|ty| ty.pointee_struct().map(str::to_owned))
-            }
-            Expr::Load { addr, width: 8, .. } => slots
-                .get(addr.as_ref())
+        match whole_register(base, pointer) {
+            Some(index) => type_of(index).and_then(|ty| ty.pointee_struct().map(str::to_owned)),
+            None => pointer_load(base, pointer)
+                .and_then(|addr| slots.get(addr))
                 .and_then(|ty| ty.pointee_struct().map(str::to_owned)),
-            _ => None,
         }
         .map(|name| (name, offset))
     }
@@ -884,16 +884,15 @@ fn loaded_fields(
     ir: &FunctionIr,
     field: &impl Fn(&Expr) -> Option<(String, u64)>,
 ) -> FxHashMap<u16, Option<(String, u64)>> {
+    let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
     // A parameter holds its entry value too.
     let mut loaded: FxHashMap<u16, Option<(String, u64)>> =
         ir.params.iter().map(|param| (param.index, None)).collect();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         let key = match &stmt.kind {
-            StmtKind::Assign {
-                dest,
-                value: Expr::Load { addr, width: 8, .. },
-                ..
-            } if dest.width == 64 => field(addr),
+            StmtKind::Assign { dest, value, .. } if dest.width >= 8 * pointer => {
+                pointer_load(value, pointer).and_then(field)
+            }
             _ => None,
         };
         for register in vlk_ir::ir::visit::statement_writes(stmt) {
@@ -918,6 +917,7 @@ fn held_fields(
         Null,
         Other,
     }
+    let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
     // A parameter holds its entry value too.
     let mut values: FxHashMap<u16, Vec<Value>> = ir
         .params
@@ -928,15 +928,16 @@ fn held_fields(
         for register in vlk_ir::ir::visit::statement_writes(stmt) {
             let value = match &stmt.kind {
                 StmtKind::Assign { dest, value, .. }
-                    if dest.index == register && dest.width == 64 =>
+                    if dest.index == register && dest.width >= 8 * pointer =>
                 {
-                    match value {
-                        Expr::Load { addr, width: 8, .. } => {
-                            field(addr).map_or(Value::Other, Value::Field)
-                        }
-                        Expr::Reg { index, width: 64 } => Value::Copy(*index),
-                        Expr::Const(0) => Value::Null,
-                        _ => Value::Other,
+                    if matches!(value, Expr::Const(0)) {
+                        Value::Null
+                    } else if let Some(index) = whole_register(value, pointer) {
+                        Value::Copy(index)
+                    } else {
+                        pointer_load(value, pointer)
+                            .and_then(field)
+                            .map_or(Value::Other, Value::Field)
                     }
                 }
                 _ => Value::Other,
@@ -1072,27 +1073,47 @@ fn read_through(
 }
 
 /// Whether `value` is the value one of `loads` reads, stepped by a constant.
-fn stepped(value: &Expr, loads: &dyn Fn(&Expr) -> bool) -> bool {
-    match value {
+fn stepped(value: &Expr, pointer: u8, loads: &dyn Fn(&Expr) -> bool) -> bool {
+    match unwrapped(value, pointer) {
         Expr::Bin {
             op: BinOp::Add | BinOp::Sub,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(_)) => stepped(lhs, loads),
-        Expr::Load { addr, width: 8, .. } => loads(addr),
-        _ => false,
+        } if matches!(rhs.as_ref(), Expr::Const(_)) => stepped(lhs, pointer, loads),
+        value => pointer_load(value, pointer).is_some_and(loads),
     }
 }
 
 /// The type of the pointer variable `value` steps by a constant.
-fn stepped_pointer(value: &Expr, type_of: &dyn Fn(u16) -> Option<CType>) -> Option<CType> {
-    match value {
+fn stepped_pointer(
+    value: &Expr,
+    pointer: u8,
+    type_of: &dyn Fn(u16) -> Option<CType>,
+) -> Option<CType> {
+    match unwrapped(value, pointer) {
         Expr::Bin {
             op: BinOp::Add | BinOp::Sub,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(_)) => stepped_pointer(lhs, type_of),
-        Expr::Reg { index, width: 64 } => type_of(*index).filter(CType::is_pointer),
+        } if matches!(rhs.as_ref(), Expr::Const(_)) => stepped_pointer(lhs, pointer, type_of),
+        value => whole_register(value, pointer)
+            .and_then(type_of)
+            .filter(CType::is_pointer),
+    }
+}
+
+/// The register `expr` reads a whole pointer of `pointer` bytes from.
+fn whole_register(expr: &Expr, pointer: u8) -> Option<u16> {
+    match unwrapped(expr, pointer) {
+        Expr::Reg { index, width } if *width >= 8 * pointer => Some(*index),
+        _ => None,
+    }
+}
+
+/// The address `expr` loads a pointer of `pointer` bytes from.
+fn pointer_load(expr: &Expr, pointer: u8) -> Option<&Expr> {
+    match unwrapped(expr, pointer) {
+        Expr::Load { addr, width, .. } if *width == pointer => Some(addr),
         _ => None,
     }
 }

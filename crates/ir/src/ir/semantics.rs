@@ -4,7 +4,7 @@
 
 mod extended;
 
-use super::{BinOp, Cond, Expr, ExtendedOp, LaneOp, Operation, Rounding};
+use super::{BinOp, Cond, Expr, ExtendedOp, LaneOp, Operation, Rounding, StringFunction};
 use vlk_types::types::Precision;
 
 pub fn mask(bits: u32) -> u64 {
@@ -72,7 +72,9 @@ pub fn width(expr: &Expr) -> u32 {
             | Operation::Results
             | Operation::LongDouble(_)
             | Operation::VaList
+            | Operation::String(StringFunction::Length | StringFunction::Find)
             | Operation::ExtendSignificand(_) => 64,
+            Operation::String(StringFunction::Compare) => 32,
             Operation::SumLanesLong { bits, .. } => 2 * u32::from(*bits),
             Operation::Crc32 { .. } | Operation::ReciprocalEstimate { .. } => 32,
             Operation::HalfToFloat(precision) => u32::from(precision.bits()),
@@ -135,6 +137,15 @@ pub fn holds(cond: Cond, a: u64, b: u64, bits: u32) -> bool {
 /// The value of an expression whose registers `register` gives, or None
 /// when it reads memory, an unknown register, or divides by zero.
 pub fn evaluate(expr: &Expr, register: &dyn Fn(u16) -> Option<u64>) -> Option<u64> {
+    evaluate_reading(expr, register, &|_| None)
+}
+
+/// As [`evaluate`], where `load` gives the value of each load it knows.
+pub fn evaluate_reading(
+    expr: &Expr,
+    register: &dyn Fn(u16) -> Option<u64>,
+    load: &dyn Fn(&Expr) -> Option<u64>,
+) -> Option<u64> {
     Some(match expr {
         Expr::Reg { index, width } => {
             let Some(raw) = register(*index) else {
@@ -143,9 +154,9 @@ pub fn evaluate(expr: &Expr, register: &dyn Fn(u16) -> Option<u64>) -> Option<u6
             raw & mask(u32::from(*width))
         }
         Expr::Const(value) => *value,
-        Expr::Load { .. } => return None,
+        Expr::Load { .. } => return load(expr),
         Expr::SignExtend { value, width } => {
-            let Some(operand) = evaluate(value, register) else {
+            let Some(operand) = evaluate_reading(value, register, load) else {
                 return None;
             };
             sign_extend(operand, u32::from(*width) * 8) as u64
@@ -158,19 +169,19 @@ pub fn evaluate(expr: &Expr, register: &dyn Fn(u16) -> Option<u64>) -> Option<u6
             els,
         } => {
             let bits = operand_width(lhs, rhs);
-            let Some(left) = evaluate(lhs, register) else {
+            let Some(left) = evaluate_reading(lhs, register, load) else {
                 return None;
             };
-            let Some(right) = evaluate(rhs, register) else {
+            let Some(right) = evaluate_reading(rhs, register, load) else {
                 return None;
             };
             if holds(*cond, left, right, bits) {
-                match evaluate(then, register) {
+                match evaluate_reading(then, register, load) {
                     Some(value) => value,
                     None => return None,
                 }
             } else {
-                match evaluate(els, register) {
+                match evaluate_reading(els, register, load) {
                     Some(value) => value,
                     None => return None,
                 }
@@ -179,7 +190,7 @@ pub fn evaluate(expr: &Expr, register: &dyn Fn(u16) -> Option<u64>) -> Option<u6
         Expr::Apply { op, args } => {
             let Some(values) = args
                 .iter()
-                .map(|arg| evaluate(arg, register))
+                .map(|arg| evaluate_reading(arg, register, load))
                 .collect::<Option<Vec<u64>>>()
             else {
                 return None;
@@ -187,10 +198,10 @@ pub fn evaluate(expr: &Expr, register: &dyn Fn(u16) -> Option<u64>) -> Option<u6
             return fold(*op, &values);
         }
         Expr::Bin { op, lhs, rhs } => {
-            let Some(a) = evaluate(lhs, register) else {
+            let Some(a) = evaluate_reading(lhs, register, load) else {
                 return None;
             };
-            let Some(b) = evaluate(rhs, register) else {
+            let Some(b) = evaluate_reading(rhs, register, load) else {
                 return None;
             };
             let bits = operand_width(lhs, rhs);
@@ -241,6 +252,7 @@ pub fn fold(op: Operation, args: &[u64]) -> Option<u64> {
                 | Operation::Results
                 | Operation::LongDouble(_)
                 | Operation::VaList
+                | Operation::String(_)
         )
     {
         return None;
@@ -416,6 +428,7 @@ pub fn argument_bits(op: Operation) -> u32 {
         | Operation::Results
         | Operation::LongDouble(_)
         | Operation::VaList
+        | Operation::String(_)
         | Operation::RoundExtended(_)
         | Operation::Extended(_)
         | Operation::Undefined => 64,
@@ -515,16 +528,18 @@ pub fn apply(op: Operation, args: &[u64]) -> u64 {
                 Precision::Double => 1 << 51,
                 Precision::Single => 1 << 22,
             };
-            let (a, b) = (float(precision, args[0]), float(precision, args[1]));
+            let [first, second] =
+                [args[0], args[1]].map(|bits| bits & mask(u32::from(precision.bits())));
+            let (a, b) = (float(precision, first), float(precision, second));
             let lost = |value: f64, bits: u64| numbers && value.is_nan() && bits & quiet != 0;
             match a.partial_cmp(&b) {
-                None if lost(a, args[0]) && !b.is_nan() => args[1],
-                None if lost(b, args[1]) && !a.is_nan() => args[0],
+                None if lost(a, first) && !b.is_nan() => second,
+                None if lost(b, second) && !a.is_nan() => first,
                 None => arithmetic(precision, |a, b| a + b, |a, b| a + b),
-                Some(std::cmp::Ordering::Equal) if larger => args[0] & args[1],
-                Some(std::cmp::Ordering::Equal) => args[0] | args[1],
-                Some(order) if (order == std::cmp::Ordering::Greater) == larger => args[0],
-                Some(_) => args[1],
+                Some(std::cmp::Ordering::Equal) if larger => first & second,
+                Some(std::cmp::Ordering::Equal) => first | second,
+                Some(order) if (order == std::cmp::Ordering::Greater) == larger => first,
+                Some(_) => second,
             }
         }
         Operation::FloatEqual(p) => compare(p, |a, b| a == b),
@@ -672,6 +687,7 @@ pub fn apply(op: Operation, args: &[u64]) -> u64 {
         Operation::Results | Operation::LongDouble(_) | Operation::VaList => {
             args.first().copied().unwrap_or(0)
         }
+        Operation::String(_) => unreachable!("only the printer calls a string function"),
         Operation::Undefined => 0,
         Operation::Crc32 { castagnoli, bits } => {
             let polynomial: u32 = if castagnoli { 0x82f6_3b78 } else { 0xedb8_8320 };

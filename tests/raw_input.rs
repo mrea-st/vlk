@@ -65,19 +65,19 @@ fn extracted_functions_print_and_run_like_the_original_on_every_architecture() {
             .expect("the code")
             .to_vec();
         if arch == RawArchitecture::PowerPc64 && byte_order == ByteOrder::Big {
-            for word in bytes.chunks_exact_mut(4) {
+            for word in bytes.as_chunks_mut::<4>().0 {
                 word.reverse();
             }
         }
         fs::write(&path, &bytes).expect("the raw file");
         let options = at_0x7000(arch, byte_order);
-        let mut raw = Binary::open_input(&path, None, &options).expect("raw code");
-        let code = raw.decompile(0x7000, None, None).expect("raw code");
+        let mut raw = Binary::open_with(&path, &options).expect("raw code");
+        let code = raw.decompile(0x7000, None).expect("raw code");
         assert_eq!(
             normalized(&code, "sub_7000", 0x7000),
             normalized(
                 &original
-                    .decompile(function.addr, None, None)
+                    .decompile(function.addr, None)
                     .expect("the original"),
                 "add3",
                 function.addr
@@ -93,9 +93,9 @@ fn extracted_functions_print_and_run_like_the_original_on_every_architecture() {
                 ByteOrder::Little => ByteOrder::Big,
                 ByteOrder::Big => ByteOrder::Little,
             };
-            let other = Binary::open_input(&path, None, &at_0x7000(arch, other))
+            let other = Binary::open_with(&path, &at_0x7000(arch, other))
                 .expect("raw code")
-                .decompile(0x7000, None, None);
+                .decompile(0x7000, None);
             assert!(other.is_err() || other.is_ok_and(|other| other != code));
         }
         let start = |options: &Options| emulation::run(&raw, "0x7000", options, None);
@@ -146,9 +146,9 @@ fn every_interface_takes_a_mapping() {
     // `lea eax, [rdi + rsi]` and `ret`.
     fs::write(&path, [0x8d, 0x04, 0x37, 0xc3]).expect("the raw file");
     let options = at_0x7000(RawArchitecture::X86_64, ByteOrder::Little);
-    let expected = Binary::open_input(&path, None, &options)
+    let expected = Binary::open_with(&path, &options)
         .expect("raw code")
-        .decompile(0x7000, None, None)
+        .decompile(0x7000, None)
         .expect("raw code");
     let printed = common::command_line()
         .args(["-D", "--raw-arch", "x86_64", "--load-address", "0x7000"])
@@ -186,30 +186,18 @@ fn raw_strings_search_annotations_and_cached_mappings_work() {
     });
     let mut session = Session::default();
     assert_eq!(
-        session
-            .open_input(&path, None, &options)
-            .unwrap()
-            .image()
-            .entry,
+        session.open_with(&path, &options).unwrap().image().entry,
         Some(0x7000)
     );
     let mut alternate = options.clone();
     alternate.raw.as_mut().unwrap().base = 0x8000;
     alternate.raw.as_mut().unwrap().entries = vec![0x8000];
     assert_eq!(
-        session
-            .open_input(&path, None, &alternate)
-            .unwrap()
-            .image()
-            .entry,
+        session.open_with(&path, &alternate).unwrap().image().entry,
         Some(0x8000)
     );
     assert_eq!(
-        session
-            .open_input(&path, None, &options)
-            .unwrap()
-            .image()
-            .entry,
+        session.open_with(&path, &options).unwrap().image().entry,
         Some(0x7000)
     );
     let project = directory.join("analysis.json");
@@ -226,15 +214,31 @@ b.getFunction('answer').decompile()
         json!(project)
     );
     common::script(&code);
-    let mut reopened = Binary::open_with_project(&path, Some(&project)).unwrap();
+    let mut reopened = Binary::open_with(
+        &path,
+        &OpenOptions {
+            project: Some(project.clone()),
+            ..OpenOptions::default()
+        },
+    )
+    .unwrap();
     assert_eq!(reopened.image().entry, Some(0x7000));
     assert!(
         reopened
-            .decompile(0x7000, None, None)
+            .decompile(0x7000, None)
             .unwrap()
             .contains("answer(")
     );
-    assert!(Binary::open_input(&path, Some(&project), &alternate).is_err());
+    assert!(
+        Binary::open_with(
+            &path,
+            &OpenOptions {
+                project: Some(project.clone()),
+                ..alternate.clone()
+            }
+        )
+        .is_err()
+    );
     let other = directory.join("other.bin");
     fs::copy(&path, &other).unwrap();
     let other_project = directory.join("other.json");
@@ -247,7 +251,14 @@ b.getFunction('answer').decompile()
         json!(alternate.raw)
     );
     common::script(&code);
-    let reopened = Binary::open_with_project(&other, Some(&other_project)).unwrap();
+    let reopened = Binary::open_with(
+        &other,
+        &OpenOptions {
+            project: Some(other_project),
+            ..OpenOptions::default()
+        },
+    )
+    .unwrap();
     assert_eq!(reopened.image().entry, Some(0x8000));
     assert_eq!(reopened.find("answer").unwrap().addr, 0x8000);
 }
@@ -260,9 +271,8 @@ fn the_documented_big_endian_architectures_are_the_accepted_ones() {
     let accepted: Vec<String> = RawArchitecture::value_variants()
         .iter()
         .filter(|arch| {
-            let error = Binary::open_input(
+            let error = Binary::open_with(
                 &path,
-                None,
                 &mapped(RawOptions {
                     arch: **arch,
                     base: 0,
@@ -332,11 +342,11 @@ fn malformed_mappings_fail_without_guessing_an_architecture() {
             ..valid.clone()
         },
     ] {
-        let error = Binary::open_input(&path, None, &mapped(raw)).err().unwrap();
+        let error = Binary::open_with(&path, &mapped(raw)).err().unwrap();
         assert!(error.to_string().contains("raw input:"), "{error}");
     }
     fs::write(&path, []).unwrap();
-    assert!(Binary::open_input(&path, None, &mapped(valid)).is_err());
+    assert!(Binary::open_with(&path, &mapped(valid)).is_err());
 }
 
 #[test]

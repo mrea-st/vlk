@@ -914,11 +914,7 @@ fn forward_spilled_variables_unchecked(ir: &mut FunctionIr) {
     use rustc_hash::FxHashMap;
     let sp = stack_pointer(ir.isa);
     if frame_address_escapes(ir, sp)
-        || ir
-            .blocks
-            .iter()
-            .flat_map(|block| &block.stmts)
-            .any(|stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. }))
+        || ir.blocks.iter().any(vlk_ir::ir::cfg::opaque)
         || ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
             stmt.operands()
                 .into_iter()

@@ -226,7 +226,6 @@ fn opaque_protected_blocks_keep_the_exception_edge() {
             stmts: vec![Stmt {
                 at: None,
                 kind: StmtKind::Unsupported {
-                    wants_flags: false,
                     text: "opaque".to_owned(),
                     writes: Some(Vec::new()),
                 },
@@ -323,7 +322,8 @@ fn closed_blocks_name_every_target() {
     let pads = [(8, vec![(0, 8)])];
     assert!(super::closed(&blocks, &[], Branches));
     assert!(super::closed(&blocks, &[], Function));
-    assert!(!super::closed(&blocks, &pads, Branches));
+    assert!(super::closed(&blocks, &pads, Branches));
+    assert!(!super::closed(&blocks, &[(16, vec![(0, 8)])], Branches));
     assert!(!super::closed(&blocks, &pads, Function));
     // A pad no call in the blocks unwinds to leaves the function closed.
     assert!(super::closed(&blocks, &[(8, vec![(64, 72)])], Function));
@@ -376,7 +376,6 @@ fn live_registers_flow_back_through_writes_calls_and_opaque_blocks() {
                 Stmt {
                     at: None,
                     kind: StmtKind::Unsupported {
-                        wants_flags: false,
                         text: "opaque".to_owned(),
                         writes: Some(Vec::new()),
                     },
@@ -440,4 +439,41 @@ fn a_landing_pad_reads_what_the_call_found() {
         before.push(live.contains(19));
     }
     assert_eq!(before, [false, false, true, false]);
+}
+
+#[test]
+fn an_open_graph_leads_from_a_jump_to_anywhere_to_every_block() {
+    let blocks = vec![
+        Block {
+            start: 0,
+            stmts: vec![Stmt::branch(16)],
+        },
+        Block {
+            start: 8,
+            stmts: vec![Stmt::ret(Expr::Const(0))],
+        },
+        Block {
+            start: 16,
+            stmts: vec![Stmt::jump(Expr::reg(1, 64))],
+        },
+    ];
+    let cfg = Cfg::open(&blocks, &[]);
+    assert_eq!(cfg.successors, [vec![2], vec![], vec![0, 1, 2]]);
+    assert_eq!(cfg.predecessors, [vec![2], vec![2], vec![0, 2]]);
+
+    // An unwinding call leaves before what follows it has run.
+    let call = Stmt::unsupported("may unwind").with_origin(Some(0));
+    let blocks = [Block {
+        start: 0,
+        stmts: vec![call, Stmt::ret(Expr::Const(0))],
+    }];
+    let cfg = Cfg::open(&blocks, &[(0x100, vec![(0, 4)])]);
+    assert_eq!(
+        cfg.unwinds,
+        [[super::Unwind {
+            position: 0,
+            pad: 0
+        }]]
+    );
+    assert!(cfg.branches(0).is_empty());
 }

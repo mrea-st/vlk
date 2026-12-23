@@ -13,7 +13,7 @@ narrow_fn which(narrow_fn *table, int x) { return table[x]; }
 fn decompiled(binary: &mut Binary, name: &str) -> String {
     let address = binary.find(name).expect("a function").addr;
     binary
-        .decompile(address, None, None)
+        .decompile(address, None)
         .unwrap_or_else(|error| panic!("{error}"))
 }
 

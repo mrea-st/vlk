@@ -98,7 +98,6 @@ fn explicit_scalar_return_types_take_precedence_over_pointer_producer_inference(
             &program,
             super::lifted::Lifted {
                 ir,
-                estimated_tables: false,
                 types: Some(types),
             },
             None,
@@ -434,16 +433,19 @@ fn a_mips_function_whose_float_register_a_caller_reads_returns_a_float() {
     );
 }
 
+fn float_result(
+    blocks: &[vlk_ir::ir::Block],
+    image: &Image,
+    callee_float: &dyn Fn(u64) -> u8,
+) -> Option<vlk_types::types::Precision> {
+    super::float_result::float_result_read(blocks, image, callee_float, false, || None)
+}
+
 fn ends_through_pointer(isa: Isa, code: Vec<u8>) -> Option<Stmt> {
     let size = code.len() as u64;
     let program = vlk_program::program::Program::new(Image::from_code(isa, 0, code));
     let mut blocks = crate::lift::lift(&program, 0, size, &FxHashSet::default()).expect("lifts");
-    super::lifted::tail_calls_through_pointers(
-        &mut blocks,
-        &FxHashSet::default(),
-        program.image(),
-        0,
-    );
+    super::lifted::tail_calls_through_pointers(&mut blocks, program.image(), 0);
     blocks[0].stmts.iter().rev().nth(1).cloned()
 }
 
@@ -599,19 +601,11 @@ fn floating_return_evidence_survives_only_preserving_calls() {
                 ],
             }];
             assert_eq!(
-                super::float_result::float_result(
-                    &blocks,
-                    &Image::from_code(isa, 0, Vec::new()),
-                    &|_| 0
-                ),
+                float_result(&blocks, &Image::from_code(isa, 0, Vec::new()), &|_| 0),
                 (!changed).then_some(Precision::Single)
             );
             assert_eq!(
-                super::float_result::float_result(
-                    &blocks,
-                    &Image::from_code(isa, 0, Vec::new()),
-                    &|_| 8
-                ),
+                float_result(&blocks, &Image::from_code(isa, 0, Vec::new()), &|_| 8),
                 Some(if changed {
                     Precision::Double
                 } else {
@@ -663,14 +657,11 @@ fn a_pop_that_undoes_an_aligning_push_is_no_integer_result() {
     };
     let image = Image::from_code(Isa::X86_64, 0, Vec::new());
     assert_eq!(
-        super::float_result::float_result(&body(true), &image, &|_| 0),
+        float_result(&body(true), &image, &|_| 0),
         Some(Precision::Double)
     );
     // Without the push the load is a value of the function's own.
-    assert_eq!(
-        super::float_result::float_result(&body(false), &image, &|_| 0),
-        None
-    );
+    assert_eq!(float_result(&body(false), &image, &|_| 0), None);
 }
 
 #[test]
@@ -1070,7 +1061,7 @@ fn a_zero_result_takes_the_precision_of_the_other_paths() {
             block(4, vec![written(second)]),
             block(8, vec![Stmt::ret(Expr::reg(0, 64))]),
         ];
-        super::float_result::float_result(
+        float_result(
             &blocks,
             &Image::from_code(Isa::AArch64, 0, Vec::new()),
             &|_| 0,

@@ -204,17 +204,7 @@ impl Facts {
             return a.offset.wrapping_sub(b.offset) >= bytes
                 && b.offset.wrapping_sub(a.offset) >= bytes;
         }
-        let global = |p: Pointer| {
-            p.base == Base::Absolute
-                && ctx.data_ranges.iter().any(|(start, size)| {
-                    let (Some(end), Some(limit)) =
-                        (p.offset.checked_add(bytes), start.checked_add(*size))
-                    else {
-                        return false;
-                    };
-                    p.offset >= *start && end <= limit
-                })
-        };
+        let global = |p: Pointer| p.base == Base::Absolute && ctx.is_data(p.offset, bytes);
         let frame = |p: Pointer| {
             p.base == Base::Frame
                 && (p.offset as i64) < 0

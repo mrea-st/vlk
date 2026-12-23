@@ -1,4 +1,5 @@
 use super::{Evaluation, Failure, State, Stop, Term};
+use crate::eval::arguments::{self, Argument};
 use crate::eval::library::{self, Hook};
 use crate::symbolic::invalid;
 use std::rc::Rc;
@@ -13,40 +14,17 @@ impl State {
         convention: Convention,
         index: usize,
     ) -> Evaluation<Term> {
-        let index = index
-            + usize::from(matches!(
-                convention,
-                Convention::SyscallX86
-                    | Convention::SyscallI386
-                    | Convention::SyscallArm
-                    | Convention::SyscallRiscv
-                    | Convention::SyscallMips
-                    | Convention::SyscallMips64
-                    | Convention::SyscallPowerPc
-                    | Convention::SyscallPowerPc64
-            ));
+        let index = index + usize::from(convention.is_system_call());
         if let Some(&register) = convention.arguments().get(index) {
             return Ok(self.read_register(register)?);
         }
-        let Some(base) = convention.stack_arguments() else {
-            return Err(invalid("unsupported hook argument convention").into());
-        };
-        let Some(offset) = self
-            .model_call_kind
-            .stack_offset(self.isa, convention, base)
-        else {
-            return Err(invalid("invalid hook stack argument offset").into());
-        };
         let stack = self.resolve(self.read_register(vlk_arch::arch::stack_pointer(self.isa))?)?;
-        let width = vlk_arch::arch::pointer_bytes(self.isa);
-        let address = super::super::emulation::stack_argument_address(
-            stack.checked_add_signed(offset),
-            (index - convention.arguments().len()) as u64,
-            width,
-        );
-        let Some(address) = address else {
-            return Err(invalid("hook argument address overflows").into());
+        let place = arguments::at_call(self.isa, convention, self.model_call_kind, index, stack);
+        let address = match place.map_err(invalid)? {
+            Argument::Stack(address) => address,
+            Argument::Register(register) => return Ok(self.read_register(register)?),
         };
+        let width = vlk_arch::arch::pointer_bytes(self.isa);
         self.eval(
             binary,
             &Expr::Load {
@@ -144,7 +122,7 @@ impl State {
         let memory = self.mapped_memory(binary.image());
         memory
             .tls_base
-            .checked_add(0x100)
+            .checked_add(crate::emulation::ERRNO)
             .ok_or_else(|| invalid("errno address overflows").into())
     }
 }

@@ -1,10 +1,11 @@
 use rustc_hash::FxHashSet;
 
-use super::{decode, function_starts, text};
+use super::{decode, text};
+use crate::lift::testing;
 use vlk_arch::arch::mips32::{FP, GP, SP};
 use vlk_base::target::Isa;
 use vlk_eval::eval;
-use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_types::types::CallKind;
 
@@ -16,12 +17,22 @@ fn code(words: &[u32]) -> Vec<u8> {
     words.iter().flat_map(|word| word.to_le_bytes()).collect()
 }
 
+fn function_starts(
+    bytes: &[u8],
+    base: u64,
+    variant: decode::Variant,
+    tabled: &FxHashSet<u64>,
+) -> Vec<u64> {
+    crate::lift::scan::starts::function_starts(
+        &super::units(bytes, base, variant, &FxHashSet::default()),
+        base,
+        bytes.len() as u64,
+        tabled,
+    )
+}
+
 fn lifted(bytes: Vec<u8>) -> FunctionIr {
-    let size = bytes.len() as u64;
-    let program = vlk_program::program::Program::new(Image::from_code(Isa::Mips32, 0x1000, bytes));
-    let mut ir = FunctionIr::single_block(Isa::Mips32, Vec::new());
-    ir.blocks = crate::lift::lift(&program, 0x1000, size, &FxHashSet::default()).unwrap();
-    ir
+    testing::lifted(Isa::Mips32, bytes)
 }
 
 #[test]
@@ -42,6 +53,9 @@ fn instructions_decode_to_their_usual_text() {
         (0x7c82_0900, "ext $v0, $a0, 0x4, 0x2"),
         (0x3c02_0012, "lui $v0, 0x12"),
         (0x0000_000c, "syscall"),
+        (0xcc84_0020, "pref 0x4, 0x20($a0)"),
+        (0x049f_0000, "synci 0x0($a0)"),
+        (0x7c02_103b, "rdhwr $v0, $2"),
     ] {
         let instruction = decode::decode_word(word, false).unwrap();
         assert_eq!(text::text(&instruction, 0x1000), expected, "{word:#x}");
@@ -135,7 +149,7 @@ fn the_halves_of_an_unaligned_word_are_one_access_unless_something_comes_between
     let registers = [(2, 0x101)];
     let unaligned = eval::Setup {
         memory: &[(0x100, 0x8877_6655_4433_2211)],
-        ..setup(&registers)
+        ..testing::setup(&registers)
     };
     assert!(
         matches!(eval::run(&ir, &unaligned), eval::Outcome::Return { value, .. } if value & 0xffff_ffff == 0x5544_3322),
@@ -146,19 +160,6 @@ fn the_halves_of_an_unaligned_word_are_one_access_unless_something_comes_between
 
 /// t9, which holds the address of the function it calls.
 const T9: u16 = 15;
-
-fn setup<'a>(registers: &'a [(u16, u64)]) -> eval::Setup<'a> {
-    eval::Setup {
-        seed: 0,
-        convention: eval::Convention {
-            arguments: &[],
-            clobbered: &[],
-        },
-        registers,
-        memory: &[],
-        step_limit: 100,
-    }
-}
 
 /// The constant the last assignment to `register` in `ir` writes.
 fn constant_assigned(ir: &FunctionIr, register: u16) -> Option<u64> {
@@ -227,7 +228,7 @@ fn a_global_pointer_set_from_constants_is_known_where_it_is_read() {
             "{name}\n{}",
             ir.render()
         );
-        let (registers, _) = eval::state_after(&ir, &setup(&[(T9, 0x1000)])).unwrap();
+        let (registers, _) = eval::state_after(&ir, &testing::setup(&[(T9, 0x1000)])).unwrap();
         assert_eq!(
             registers.get(&register).map(|value| value & 0xffff_ffff),
             Some(value),
@@ -237,36 +238,41 @@ fn a_global_pointer_set_from_constants_is_known_where_it_is_read() {
 }
 
 #[test]
-fn a_jump_through_t9_is_a_call_that_does_not_return() {
-    let tail_call = |ir: &FunctionIr| {
-        ir.blocks
-            .iter()
-            .flat_map(|block| &block.stmts)
-            .find_map(|stmt| match &stmt.kind {
-                StmtKind::Call(Call {
-                    kind: CallKind::Tail,
-                    target,
+fn a_jump_through_t9_is_a_jump_as_through_any_register() {
+    // lw through a0, then jr: what it reads may be a function or the case of
+    // a switch, which the analysis of the whole function tells apart.
+    for words in [
+        // lw $t9, 12($a0); jr $t9; nop
+        [0x8c99_000c, 0x0320_0008, NOP],
+        // lw $v0, 12($a0); jr $v0; nop
+        [0x8c82_000c, 0x0040_0008, NOP],
+    ] {
+        let ir = lifted(code(&words));
+        assert!(
+            matches!(
+                ir.blocks[0].stmts.last(),
+                Some(Stmt {
+                    kind: StmtKind::BrIndirect { .. },
                     ..
-                }) => Some(*target),
-                _ => None,
-            })
-    };
-    // lw $t9, 12($a0); jr $t9; nop
-    let ir = lifted(code(&[0x8c99_000c, 0x0320_0008, NOP]));
-    assert_eq!(tail_call(&ir), Some(None), "{}", ir.render());
-    // So is one to an address the code sets:
+                })
+            ),
+            "{}",
+            ir.render()
+        );
+    }
     // lui $t9, 0x40; addiu $t9, $t9, 0x46a4; jr $t9; nop
     let ir = lifted(code(&[0x3c19_0040, 0x2739_46a4, 0x0320_0008, NOP]));
-    assert_eq!(tail_call(&ir), Some(Some(0x40_46a4)), "{}", ir.render());
-    // Through another register it may follow the table of a switch:
-    // lw $v0, 12($a0); jr $v0; nop
-    let ir = lifted(code(&[0x8c82_000c, 0x0040_0008, NOP]));
-    assert_eq!(tail_call(&ir), None, "{}", ir.render());
     assert!(
-        ir.blocks
-            .iter()
-            .flat_map(|block| &block.stmts)
-            .any(|stmt| matches!(&stmt.kind, StmtKind::BrIndirect { .. })),
+        matches!(
+            ir.blocks[0].stmts.last(),
+            Some(Stmt {
+                kind: StmtKind::Br {
+                    target: 0x40_46a4,
+                    ..
+                },
+                ..
+            })
+        ),
         "{}",
         ir.render()
     );
@@ -512,13 +518,7 @@ fn a_sweep_starts_functions_past_their_ends_and_not_inside_them() {
     ];
     for (name, words, variant, tabled, expected) in rows {
         let tabled = tabled.iter().copied().collect();
-        let starts = function_starts(
-            &code(words),
-            0x1000,
-            variant,
-            &tabled,
-            &FxHashSet::default(),
-        );
+        let starts = function_starts(&code(words), 0x1000, variant, &tabled);
         assert_eq!(starts, expected, "{name}");
     }
 }
@@ -530,18 +530,10 @@ fn an_argument_the_callee_does_not_read_keeps_its_place() {
     let arguments = |floats: usize| {
         let mut program =
             vlk_program::program::Program::new(Image::from_code(Isa::Mips32, 0x1000, code(&words)));
-        program.image_mut().functions.insert(
-            0x1010,
-            vlk_loader::loader::Function {
-                addr: 0x1010,
-                size: None,
-                size_estimated: false,
-                name: None,
-                aliases: Vec::new(),
-                library: None,
-                sources: Vec::new(),
-            },
-        );
+        program
+            .image_mut()
+            .functions
+            .insert(0x1010, testing::function(0x1010));
         // The callee reads a0 and a3 of its four registers.
         let blocks =
             crate::lift::lift_shared(&program, 0x1000, 0x10, &|_| vlk_program::program::Summary {
@@ -586,18 +578,10 @@ fn an_argument_the_callee_does_not_read_keeps_its_place() {
 fn format_call(words: &[u32], size: u64) -> Option<(CallKind, usize)> {
     let mut program =
         vlk_program::program::Program::new(Image::from_code(Isa::Mips32, 0x1000, code(words)));
-    program.image_mut().functions.insert(
-        0x1040,
-        vlk_loader::loader::Function {
-            addr: 0x1040,
-            size: None,
-            size_estimated: false,
-            name: None,
-            aliases: Vec::new(),
-            library: None,
-            sources: Vec::new(),
-        },
-    );
+    program
+        .image_mut()
+        .functions
+        .insert(0x1040, testing::function(0x1040));
     let blocks =
         crate::lift::lift_shared(&program, 0x1000, size, &|_| vlk_program::program::Summary {
             arity: Some(4),
@@ -658,18 +642,10 @@ fn a_call_whose_address_is_set_across_a_block_start_names_its_callee() {
         let size = bytes.len() as u64;
         let mut program =
             vlk_program::program::Program::new(Image::from_code(Isa::Mips32, 0x1000, bytes));
-        program.image_mut().functions.insert(
-            0x1028,
-            vlk_loader::loader::Function {
-                addr: 0x1028,
-                size: None,
-                size_estimated: false,
-                name: None,
-                aliases: Vec::new(),
-                library: None,
-                sources: Vec::new(),
-            },
-        );
+        program
+            .image_mut()
+            .functions
+            .insert(0x1028, testing::function(0x1028));
         let blocks =
             crate::lift::lift_shared(&program, 0x1000, size, &|_| vlk_program::program::Summary {
                 noreturn,
@@ -745,31 +721,13 @@ fn store(offset: u64, value: Expr, width: u8) -> Stmt {
     Stmt::store(slot(offset), value, width)
 }
 
-/// The word in the slot at sp + 0x20, where the table address is kept.
+/// The word in the slot at sp + 0x20.
 fn kept() -> Expr {
     Expr::Load {
         addr: Box::new(slot(0x20)),
         width: 4,
         signed: false,
     }
-}
-
-/// if (a0 == 0) goto `target`
-fn when_zero(target: u64) -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: Cond::Eq,
-            lhs: Expr::reg(2, 32),
-            rhs: Expr::Const(0),
-            target,
-        },
-    }
-}
-
-/// A jump through the table at `table`, indexed by a1.
-fn jump(table: Expr) -> Stmt {
-    Stmt::jump(Expr::bin(BinOp::Add, table, Expr::reg(3, 32)))
 }
 
 /// Every expression in `blocks`, subexpressions included.
@@ -791,216 +749,6 @@ fn expressions(blocks: &[Block]) -> Vec<&Expr> {
         all.push(expr);
     }
     all
-}
-
-#[test]
-fn a_table_address_kept_in_a_frame_slot_is_folded_only_where_every_path_stores_it() {
-    let ret = Stmt::ret(Expr::reg(0, 32));
-    // open; v0 = `table`; [sp + 0x20] = v0; if (a0 == 0) goto third;
-    // second: `second`; third: v1 = [sp + 0x20]; jump through [v1 + a1]
-    let kept_on_entry = |table: u64, second: Stmt| {
-        vec![
-            vec![
-                frame(BinOp::Sub),
-                set(0, Expr::Const(table)),
-                store(0x20, Expr::reg(0, 32), 4),
-                when_zero(0x1020),
-            ],
-            vec![second],
-            vec![
-                set(1, kept()),
-                Stmt::jump(Expr::Load {
-                    addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(1, 32), Expr::reg(3, 32))),
-                    width: 4,
-                    signed: false,
-                }),
-            ],
-        ]
-    };
-    // open; v0 = 0x2000; if (a0 == 0) goto third; second: v0 = `other`;
-    // third: v0 += 0x10; [sp + 0x20] = v0; jump through [sp + 0x20]
-    let set_across_a_block_start = |other: u64| {
-        vec![
-            vec![
-                frame(BinOp::Sub),
-                set(0, Expr::Const(0x2000)),
-                when_zero(0x1020),
-            ],
-            vec![set(0, Expr::Const(other))],
-            vec![
-                set(
-                    0,
-                    Expr::bin(
-                        BinOp::And,
-                        Expr::bin(BinOp::Add, Expr::reg(0, 32), Expr::Const(0x10)),
-                        Expr::Const(0xffff_ffff),
-                    ),
-                ),
-                store(0x20, Expr::reg(0, 32), 4),
-                jump(kept()),
-            ],
-        ]
-    };
-    // open; `first`; stores: [sp + 0x20] = 0x2000, falling into
-    // jumps: jump through [sp + 0x20]; loose: goto jumps, which no path
-    // shown reaches.
-    let another_jump = |first: Stmt| {
-        vec![
-            vec![frame(BinOp::Sub), first],
-            vec![store(0x20, Expr::Const(0x2000), 4)],
-            vec![jump(kept())],
-            vec![Stmt::branch(0x1020)],
-        ]
-    };
-    let to_the_store = Stmt::branch(0x1010);
-    let through_a1 = Stmt::jump(Expr::reg(3, 32));
-    // open; [sp + 0x20] = 0x2000; jump through [sp + 0x20];
-    // case: close; last: `last`
-    let closed_before = |last: Vec<Stmt>| {
-        vec![
-            vec![
-                frame(BinOp::Sub),
-                store(0x20, Expr::Const(0x2000), 4),
-                jump(kept()),
-            ],
-            vec![frame(BinOp::Add)],
-            last,
-        ]
-    };
-    let rows = [
-        (
-            "stored on entry",
-            kept_on_entry(0x2000, set(1, Expr::Const(1))),
-            vec![],
-            Some(0x2000),
-        ),
-        (
-            "an address of code",
-            kept_on_entry(0x1008, set(1, Expr::Const(1))),
-            vec![],
-            None,
-        ),
-        (
-            "an address of data the program may write",
-            kept_on_entry(0x5000, set(1, Expr::Const(1))),
-            vec![],
-            None,
-        ),
-        (
-            "another word stored on one path",
-            kept_on_entry(0x2000, store(0x20, Expr::reg(4, 32), 4)),
-            vec![],
-            None,
-        ),
-        (
-            "a byte stored over the word on one path",
-            kept_on_entry(0x2000, store(0x22, Expr::reg(4, 32), 1)),
-            vec![],
-            None,
-        ),
-        (
-            "sp moved on one path",
-            kept_on_entry(
-                0x2000,
-                set(SP, Expr::bin(BinOp::Sub, Expr::reg(SP, 64), Expr::Const(8))),
-            ),
-            vec![],
-            None,
-        ),
-        (
-            "the frame pointer set on one path",
-            kept_on_entry(0x2000, set(FP, Expr::reg(SP, 64))),
-            vec![],
-            None,
-        ),
-        (
-            "the same address set on both paths before the store",
-            set_across_a_block_start(0x2000),
-            vec![],
-            Some(0x2010),
-        ),
-        (
-            "another address set on one path before the store",
-            set_across_a_block_start(0x2040),
-            vec![],
-            None,
-        ),
-        (
-            "a block no path reaches is a case of the jump that reads the slot",
-            another_jump(to_the_store),
-            vec![],
-            Some(0x2000),
-        ),
-        (
-            "another jump through a register may reach it without the store",
-            another_jump(through_a1.clone()),
-            vec![],
-            None,
-        ),
-        (
-            "the other jump's table goes to the store alone",
-            another_jump(through_a1),
-            vec![(0x1000, vec![0x1010])],
-            Some(0x2000),
-        ),
-        (
-            "the frame closed before a block that only returns",
-            closed_before(vec![ret.clone()]),
-            vec![],
-            Some(0x2000),
-        ),
-        (
-            "the frame closed before a block that does more than return",
-            closed_before(vec![set(0, Expr::Const(1)), ret]),
-            vec![],
-            None,
-        ),
-        (
-            "the store on one path only",
-            vec![
-                vec![frame(BinOp::Sub), when_zero(0x1020)],
-                vec![store(0x20, Expr::Const(0x2000), 4)],
-                vec![jump(kept())],
-            ],
-            vec![],
-            None,
-        ),
-    ];
-    let rodata = vlk_loader::loader::Section {
-        name: ".rodata".to_owned(),
-        vaddr: 0x2000,
-        size: 0x100,
-        file_offset: None,
-        file_size: 0,
-        executable: false,
-        loaded: true,
-        read_only: true,
-    };
-    let mut image = Image::from_code(Isa::Mips32, 0x1000, vec![0; 0x40]);
-    image.sections.push(rodata);
-    for (name, bodies, tables, folded) in rows {
-        let mut blocks: Vec<Block> = bodies
-            .into_iter()
-            .enumerate()
-            .map(|(index, stmts)| Block {
-                start: 0x1000 + 0x10 * index as u64,
-                stmts,
-            })
-            .collect();
-        let count = |blocks: &[Block], value: u64| {
-            expressions(blocks)
-                .into_iter()
-                .filter(|expr| **expr == Expr::Const(value))
-                .count()
-        };
-        let before = folded.map(|value| count(&blocks, value));
-        super::fold_table_slots(&image, &mut blocks, &FxHashSet::default(), &tables);
-        let reads = expressions(&blocks).into_iter().any(|expr| *expr == kept());
-        assert_eq!(reads, folded.is_none(), "{name}: {blocks:?}");
-        if let (Some(value), Some(before)) = (folded, before) {
-            assert_eq!(count(&blocks, value), before + 1, "{name}: {blocks:?}");
-        }
-    }
 }
 
 #[test]
@@ -1042,10 +790,8 @@ fn float_instructions_decode_to_their_usual_text() {
         assert_eq!(text::text(&instruction, 0x1000), expected, "{word:#x}");
     }
     assert_eq!(decode::decode_word(0x4600_0120, false), None);
-    assert_eq!(
-        decode::decode_word(0x4080_6000, false).unwrap().op,
-        decode::Op::Other
-    );
+    // mtc0 $zero, $12
+    assert_eq!(decode::decode_word(0x4080_6000, false), None);
 }
 
 #[test]
@@ -1068,7 +814,7 @@ fn a_conversion_rounds_as_the_control_register_was_just_told_to() {
     let converted = |words: &[u32], value: f64| {
         let ir = lifted(code(words));
         let registers = [(vlk_arch::arch::mips32::F0, value.to_bits())];
-        match eval::run_with_machine(&ir, &setup(&registers), &control) {
+        match eval::run_with_machine(&ir, &testing::setup(&registers), &control) {
             eval::Outcome::Return { value, .. } => Some(value as u32 as i32),
             eval::Outcome::Unknown(_) => None,
             other => panic!("{other:?}\n{}", ir.render()),
@@ -1120,14 +866,10 @@ fn a_jump_to_a_function_that_takes_a_format_counts_its_arguments() {
 }
 
 fn lifted_r6(isa: Isa, words: &[u32]) -> FunctionIr {
-    let bytes = code(words);
-    let size = bytes.len() as u64;
-    let mut image = Image::from_code(isa, 0x1000, bytes);
+    let mut image = Image::from_code(isa, 0x1000, code(words));
     image.mips_r6 = true;
-    let program = vlk_program::program::Program::new(image);
-    let mut ir = FunctionIr::single_block(isa, Vec::new());
-    ir.blocks = crate::lift::lift(&program, 0x1000, size, &FxHashSet::default()).unwrap();
-    ir
+    image.mips_wide_floats = true;
+    testing::lifted_image(image)
 }
 
 const R6: decode::Variant = decode::Variant {
@@ -1287,7 +1029,7 @@ fn compact_calls_link_to_the_next_instruction() {
     ] {
         let ir = lifted_r6(Isa::Mips32, words);
         let registers = [(16, 5), (2, a0), (vlk_arch::arch::mips32::RA, 0x2000)];
-        let outcome = eval::run(&ir, &setup(&registers));
+        let outcome = eval::run(&ir, &testing::setup(&registers));
         let eval::Outcome::Return { value, calls, .. } = &outcome else {
             panic!("{name}: {outcome:?}\n{}", ir.render());
         };
@@ -1303,7 +1045,7 @@ fn release6_float_registers_each_hold_a_double_on_mips32() {
     // mov.d $f3, $f1; mfhc1 $v0, $f3; jrc $ra
     let ir = lifted_r6(Isa::Mips32, &[0x4620_08c6, 0x4462_1800, COMPACT_RETURN]);
     let f1 = vlk_arch::arch::mips32::F1;
-    let outcome = eval::run(&ir, &setup(&[(f1, 0x1234_5678_9abc_def0)]));
+    let outcome = eval::run(&ir, &testing::setup(&[(f1, 0x1234_5678_9abc_def0)]));
     assert!(
         matches!(outcome, eval::Outcome::Return { value, .. } if value & 0xffff_ffff == 0x1234_5678),
         "{outcome:?}\n{}",
@@ -1326,7 +1068,7 @@ fn the_frame_pointer_written_from_itself_wraps_at_32_bits() {
     ]));
     let registers = [(FP, 0xffff_ffff)];
     assert!(
-        matches!(eval::run(&ir, &setup(&registers)), eval::Outcome::Return { value, .. } if value & 0xffff_ffff == 2),
+        matches!(eval::run(&ir, &testing::setup(&registers)), eval::Outcome::Return { value, .. } if value & 0xffff_ffff == 2),
         "{}",
         ir.render()
     );
@@ -1379,7 +1121,7 @@ fn a_copy_of_the_frame_pointer_wraps_at_32_bits() {
     let registers = [(FP, 0xffff_ffff)];
     assert!(
         matches!(
-            eval::run(&ir, &setup(&registers)),
+            eval::run(&ir, &testing::setup(&registers)),
             eval::Outcome::Return { value: 0, .. }
         ),
         "{}",
@@ -1389,7 +1131,7 @@ fn a_copy_of_the_frame_pointer_wraps_at_32_bits() {
 
 #[test]
 fn a_global_pointer_kept_in_the_frame_goes_only_where_nothing_else_names_the_slot() {
-    use super::drop_global_pointer_saves;
+    use crate::lift::drop_global_pointer_saves;
     const TABLE: u64 = 0x1_0110;
     let mut image = Image::from_code(Isa::Mips32, 0x1000, vec![0; 8]);
     image.global_pointer = Some(TABLE);
@@ -1413,4 +1155,243 @@ fn a_global_pointer_kept_in_the_frame_goes_only_where_nothing_else_names_the_slo
             "{name}"
         );
     }
+}
+
+#[test]
+fn a_link_to_the_instruction_it_returns_to_only_sets_the_link_register() {
+    const MOVE: u32 = 0x03e0_1025; // move $v0, $ra
+    for (name, ir, link) in [
+        (
+            "bal",
+            lifted(code(&[0x0411_0001, NOP, MOVE, RETURN, NOP])),
+            0x1008,
+        ),
+        (
+            "jal",
+            lifted(code(&[0x0c00_0402, NOP, MOVE, RETURN, NOP])),
+            0x1008,
+        ),
+        (
+            "balc",
+            lifted_r6(Isa::Mips32, &[0xe800_0000, MOVE, COMPACT_RETURN]),
+            0x1004,
+        ),
+    ] {
+        let outcome = eval::run(&ir, &testing::setup(&[]));
+        let eval::Outcome::Return { value, calls, .. } = &outcome else {
+            panic!("{name}: {outcome:?}\n{}", ir.render());
+        };
+        assert_eq!(*value & 0xffff_ffff, link, "{name}");
+        assert!(calls.is_empty(), "{name}: {calls:?}");
+    }
+}
+
+#[test]
+fn a_conditional_link_calls_only_when_its_condition_holds() {
+    const COUNT: u32 = 0x2610_0001; // addiu $s0, $s0, 1
+    const RESULT: u32 = 0x2602_0000; // addiu $v0, $s0, 0
+    for (name, branch, slot, a0, called, counted) in [
+        ("bltzal taken", 0x0490_0003, COUNT, 0xffff_ffff, 1, 6),
+        ("bltzal not taken", 0x0490_0003, COUNT, 0, 0, 6),
+        ("bgezal taken", 0x0491_0003, COUNT, 0, 1, 6),
+        ("bgezal not taken", 0x0491_0003, COUNT, 0xffff_ffff, 0, 6),
+        // The slot of a likely branch runs only when the branch is taken.
+        ("bltzall taken", 0x0492_0003, COUNT, 0xffff_ffff, 1, 6),
+        ("bltzall not taken", 0x0492_0003, COUNT, 0, 0, 5),
+        ("bgezall taken", 0x0493_0003, COUNT, 0, 1, 6),
+        ("bgezall not taken", 0x0493_0003, COUNT, 0xffff_ffff, 0, 5),
+        // li $a0, 0 in the slot, past the test.
+        (
+            "the slot writes what is tested",
+            0x0490_0003,
+            0x2404_0000,
+            0xffff_ffff,
+            1,
+            5,
+        ),
+    ] {
+        let ir = lifted(code(&[branch, slot, RESULT, RETURN, NOP]));
+        let outcome = eval::run(&ir, &testing::setup(&[(16, 5), (2, a0)]));
+        let eval::Outcome::Return { value, calls, .. } = &outcome else {
+            panic!("{name}: {outcome:?}\n{}", ir.render());
+        };
+        assert_eq!(*value & 0xffff_ffff, counted, "{name}\n{}", ir.render());
+        let targets: Vec<_> = calls.iter().map(|call| call.target).collect();
+        assert_eq!(
+            targets,
+            vec![Some(0x1010); called],
+            "{name}\n{}",
+            ir.render()
+        );
+    }
+    // The link is written whether or not the branch is taken:
+    // bltzal $a0; nop; move $v0, $ra; jr $ra; nop
+    let ir = lifted(code(&[0x0490_0003, NOP, 0x03e0_1025, RETURN, NOP]));
+    assert!(matches!(
+        eval::run(&ir, &testing::setup(&[(2, 0)])),
+        eval::Outcome::Return { value: 0x1008, .. }
+    ));
+}
+
+#[test]
+fn a_conditional_trap_ends_the_run_when_its_test_holds() {
+    for (name, trap, traps) in [
+        // a0 = 4, 5, 6, -1 against a1 = 5 or the immediate 5.
+        ("tge", 0x0085_0030, [false, true, true, false]),
+        ("tgeu", 0x0085_0031, [false, true, true, true]),
+        ("tlt", 0x0085_0032, [true, false, false, true]),
+        ("tltu", 0x0085_0033, [true, false, false, false]),
+        ("teq", 0x0085_0034, [false, true, false, false]),
+        ("tne", 0x0085_0036, [true, false, true, true]),
+        ("tgei", 0x0488_0005, [false, true, true, false]),
+        ("tgeiu", 0x0489_0005, [false, true, true, true]),
+        ("tlti", 0x048a_0005, [true, false, false, true]),
+        ("tltiu", 0x048b_0005, [true, false, false, false]),
+        ("teqi", 0x048c_0005, [false, true, false, false]),
+        ("tnei", 0x048e_0005, [true, false, true, true]),
+        ("teq of a register with itself", 0x0084_0034, [true; 4]),
+    ] {
+        // the trap; li $v0, 1; jr $ra; nop
+        let words = [trap, 0x2402_0001, RETURN, NOP];
+        let ir = lifted(code(&words));
+        for (a0, traps) in [4, 5, 6, 0xffff_ffff].into_iter().zip(traps) {
+            let outcome = eval::run(&ir, &testing::setup(&[(2, a0), (3, 5)]));
+            assert!(
+                match outcome {
+                    eval::Outcome::Trap { .. } => traps,
+                    eval::Outcome::Return { value, .. } => !traps && value & 0xffff_ffff == 1,
+                    eval::Outcome::Unknown(_) => false,
+                },
+                "{name} {a0:#x} {outcome:?}\n{}",
+                ir.render()
+            );
+        }
+        let starts = function_starts(
+            &code(&words),
+            0x1000,
+            decode::Variant::default(),
+            &FxHashSet::default(),
+        );
+        assert_eq!(starts.contains(&0x1004), traps == [true; 4], "{name}");
+    }
+}
+
+#[test]
+fn a_trap_on_a_zero_divisor_beside_its_division_is_the_division() {
+    // divu $zero, $a0, $a1; teq $a1, $zero, 7; mflo $v0; jr $ra; nop
+    const DIVIDE: u32 = 0x0085_001b;
+    const GUARD: u32 = 0x00a0_01f4;
+    for (words, traps) in [
+        ([DIVIDE, GUARD, 0x0000_1012, RETURN, NOP], 0),
+        ([GUARD, DIVIDE, 0x0000_1012, RETURN, NOP], 1),
+        // teq $a0, $zero, 7 tests what is divided.
+        ([DIVIDE, 0x0080_01f4, 0x0000_1012, RETURN, NOP], 1),
+    ] {
+        let ir = lifted(code(&words));
+        let found = ir
+            .blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .filter(|stmt| matches!(&stmt.kind, StmtKind::Trap))
+            .count();
+        assert_eq!(found, traps, "{}", ir.render());
+    }
+}
+
+#[test]
+fn code_goes_on_past_a_word_that_does_not_decode() {
+    // addiu $v0, $v0, 1; a word of no base instruction; li $v0, 6; jr $ra; nop
+    let words = [0x2442_0001, 0x7800_0006, 0x2402_0006, RETURN, NOP];
+    let ir = lifted(code(&words));
+    let stmts: Vec<&Stmt> = ir.blocks.iter().flat_map(|block| &block.stmts).collect();
+    assert!(
+        stmts.iter().any(
+            |stmt| matches!(&stmt.kind, StmtKind::Unsupported { text, .. } if text.starts_with("undecodable"))
+        ) && matches!(stmts.last(), Some(Stmt { kind: StmtKind::Ret { .. }, .. })),
+        "{}",
+        ir.render()
+    );
+    let starts = function_starts(
+        &code(&words),
+        0x1000,
+        decode::Variant::default(),
+        &FxHashSet::default(),
+    );
+    assert_eq!(starts, [0u64; 0]);
+}
+
+#[test]
+fn a_double_fills_one_register_where_registers_are_wide() {
+    // add.d $f1, $f3, $f5; mfc1 $v0, $f1; jr $ra; nop
+    let words = [0x4625_1840, 0x4402_0800, RETURN, NOP];
+    let mut image = Image::from_code(Isa::Mips32, 0x1000, code(&words));
+    image.mips_wide_floats = true;
+    let ir = testing::lifted_image(image);
+    let registers = [
+        (vlk_arch::arch::mips32::F1 + 1, 1.5f64.to_bits()),
+        (vlk_arch::arch::mips32::F1 + 2, 0.1f64.to_bits()),
+    ];
+    let eval::Outcome::Return { value, .. } = eval::run(&ir, &testing::setup(&registers)) else {
+        panic!("{}", ir.render());
+    };
+    assert_eq!(
+        value,
+        (1.5f64 + 0.1).to_bits() & 0xffff_ffff,
+        "{}",
+        ir.render()
+    );
+}
+
+#[test]
+fn code_goes_on_past_a_transfer_with_another_in_its_delay_slot() {
+    // b +2; b +1; nop; li $v0, 6; jr $ra; nop
+    let ir = lifted(code(&[
+        0x1000_0002,
+        0x1000_0001,
+        NOP,
+        0x2402_0006,
+        RETURN,
+        NOP,
+    ]));
+    let stmts: Vec<&Stmt> = ir.blocks.iter().flat_map(|block| &block.stmts).collect();
+    assert!(
+        matches!(
+            stmts.first(),
+            Some(Stmt {
+                kind: StmtKind::Unsupported { .. },
+                ..
+            })
+        ) && matches!(
+            stmts.last(),
+            Some(Stmt {
+                kind: StmtKind::Ret { .. },
+                ..
+            })
+        ),
+        "{}",
+        ir.render()
+    );
+}
+
+#[test]
+fn a_load_reads_the_table_only_through_the_global_pointer() {
+    // sw $gp, 16($sp); lw $a0, 0x20($gp); lw $a0, 0x20($a1); lw $t0, 16($sp);
+    // lw $a0, 0x20($t0); jr $ra; nop; lw $a0, 0x20($t0)
+    let words = [
+        0xafbc_0010,
+        0x8f84_0020,
+        0x8ca4_0020,
+        0x8fa8_0010,
+        0x8d04_0020,
+        RETURN,
+        NOP,
+        0x8d04_0020,
+    ];
+    let mut image = Image::from_code(Isa::Mips32, 0x1000, code(&words));
+    image.global_pointer = Some(0x8000);
+    image.imports.insert(0x8020, "puts".to_owned());
+    assert_eq!(
+        super::function_loads(&image),
+        [(0x1004, 0x8020), (0x1010, 0x8020)]
+    );
 }

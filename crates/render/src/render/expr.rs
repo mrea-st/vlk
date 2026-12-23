@@ -14,16 +14,17 @@ pub(crate) use condition::{condition, switch_index};
 pub(crate) use memo::Memo;
 pub(super) use memory::byte_pointer;
 pub(super) use memory::local_offset_integer;
+pub(crate) use memory::local_plus_offset;
+pub(super) use memory::reinterpreted;
 use memory::{byte_sum, load};
 pub(super) use memory::{copy_address, unmasked_object_address};
-pub(crate) use memory::{local_plus_offset, slot_access};
 pub(super) use operation::bits_to_float;
 pub(super) use operation::float_assignment;
 pub(super) use operation::float_bits;
-pub(crate) use operation::float_operand;
 use operation::operation;
 #[cfg(test)]
 use operation::unmasked_float;
+pub(crate) use operation::{float, float_operand};
 use vlk_types::types::type_of;
 
 use rustc_hash::FxHashMap;
@@ -132,7 +133,7 @@ fn value_at(value: &Expr, ctx: &Ctx<'_>, bits: u32, integer: bool) -> Printed {
                 // Small integers would match Thumb functions in the first page, but in
                 // an object the numbers are known.
                 && let address = if address & 1 != 0
-                    && *address > if ctx.numbers.is_some() { 1 } else { 0x1000 }
+                    && *address > if ctx.ir.numbers.is_some() { 1 } else { 0x1000 }
                     && ctx.symbols.thumb_functions.contains(&(address - 1))
                 {
                     address - 1
@@ -181,7 +182,7 @@ pub(super) fn pointer(value: &Expr, text: String, precedence: u8, ctx: &Ctx<'_>)
 /// The type the function at `address` is declared with. One of an unknown type
 /// is that of a function declared without parameters.
 fn function_type(address: u64, ctx: &Ctx<'_>) -> CType {
-    let signature = ctx.callee_signatures.get(&address);
+    let signature = ctx.ir.callee_signature(address);
     CType::Function {
         params: signature.map_or_else(Vec::new, |signature| {
             signature.params.iter().map(|(_, ty)| ty.clone()).collect()
@@ -477,14 +478,7 @@ fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Print
         }
         // An address in the image's data stays hexadecimal: it names a place. Below a
         // page, as in an object whose sections start at zero, it is likely a number.
-        Expr::Const(value)
-            if *value >= 0x1000
-                && ctx.data_ranges.iter().any(|(start, size)| {
-                    value
-                        .checked_sub(*start)
-                        .is_some_and(|offset| offset < *size)
-                }) =>
-        {
+        Expr::Const(value) if *value >= 0x1000 && ctx.is_data(*value, 1) => {
             constant(*value, ConstantUse::Hex)
         }
         Expr::Const(value) => constant(*value, usage),

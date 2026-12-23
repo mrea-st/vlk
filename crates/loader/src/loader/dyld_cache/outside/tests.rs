@@ -14,13 +14,6 @@ fn a_function_of_another_image_ends_at_the_next_start_or_its_code() {
 }
 
 #[test]
-fn function_starts_read_as_unsigned_numbers() {
-    assert_eq!(uleb128(&[0x80, 0x08]), Some((0x400, 2)));
-    assert_eq!(uleb128(&[0x10, 0]), Some((0x10, 1)));
-    assert_eq!(uleb128(&[0x80]), None);
-}
-
-#[test]
 fn a_page_and_an_offset_address_data() {
     let pc = 0x1_8000_4000;
     let mut pages = [None; 32];
@@ -76,4 +69,30 @@ fn x86_64_code_reaches_its_branch_targets_and_rip_relative_places() {
             start + 23,
         ]
     );
+}
+
+#[test]
+fn a_pair_and_a_written_back_base_leave_no_page() {
+    let pc = 0x1_8000_4000;
+    let page = Some(0x1_8001_4000);
+    let mut pages = [None; 32];
+    pages[8] = page;
+    pages[9] = page;
+    // ldp x10, x9, [x8, #0x10]
+    assert_eq!(addressed(0xa941_250a, pc, &mut pages), None);
+    assert_eq!((pages[8], pages[9]), (page, None));
+    // ldr x0, [x8], #8
+    assert_eq!(addressed(0xf840_8500, pc, &mut pages), None);
+    assert_eq!(pages[8], None);
+}
+
+#[test]
+fn a_method_list_ends_with_its_section() {
+    let mut list = Vec::new();
+    for word in [0xc000_000cu32, u32::MAX, 0x10, 0, 0, 0x20] {
+        list.extend_from_slice(&word.to_le_bytes());
+    }
+    let mut addresses = Vec::new();
+    method_list_selectors(Endianness::Little, &list, 0x1000, &mut addresses);
+    assert_eq!(addresses, [0x1010, 0x1020]);
 }

@@ -2,6 +2,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 
 use vlk_arch::arch::pointer_bytes;
+use vlk_ir::ir::frame::Frame;
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::{CType, Member, Structure};
 
@@ -159,7 +160,7 @@ fn parameter_structures(ir: &mut FunctionIr, function: &str) -> Vec<Structure> {
 
 /// Whether `width` bits of a register hold a whole pointer where pointers have `bits`:
 /// that many, or all 64 of a register that an address is widened to.
-fn holds_pointer(width: u8, bits: u8) -> bool {
+pub(super) fn holds_pointer(width: u8, bits: u8) -> bool {
     width == 64 || width == bits
 }
 
@@ -940,15 +941,6 @@ pub(super) struct FrameSlots {
 
 impl FrameSlots {
     pub(super) fn of(ir: &FunctionIr) -> Self {
-        use vlk_ir::ir::memory::{frame_offset, statement_frame_bases};
-        fn loads<'e>(expr: &'e Expr, out: &mut Vec<&'e Expr>) {
-            if let Expr::Load { addr, .. } = expr {
-                out.push(addr);
-            }
-            for child in vlk_ir::ir::visit::children(expr) {
-                loads(child, out);
-            }
-        }
         let pointer = pointer_bytes(ir.isa);
         let mut slots = FrameSlots {
             places: FxHashMap::default(),
@@ -956,51 +948,47 @@ impl FrameSlots {
             held: BTreeMap::new(),
             pointer,
         };
-        let sp = vlk_arch::arch::stack_pointer(ir.isa);
-        let Some(bases) = statement_frame_bases(&ir.blocks, sp, &[]) else {
-            return slots;
-        };
         // The writes to the frame as the bytes they cover, with the value of
-        // each whole 64-bit store.
-        let mut places: FxHashMap<&Expr, Option<i64>> = FxHashMap::default();
-        let mut writes: Vec<(i64, i64, Option<&Expr>)> = Vec::new();
-        for (block, before) in ir.blocks.iter().zip(&bases) {
-            for (stmt, bases) in block.stmts.iter().zip(before) {
-                let mut addresses = Vec::new();
-                for operand in stmt.operands() {
-                    loads(operand, &mut addresses);
-                }
-                if let StmtKind::Store {
-                    addr, value, width, ..
-                } = &stmt.kind
-                {
-                    addresses.push(addr);
-                    if let Some(start) = frame_offset(addr, bases) {
-                        writes.push((
-                            start,
-                            start.saturating_add(i64::from(*width)),
-                            (*width == pointer).then_some(value),
-                        ));
-                    }
-                }
-                for addr in addresses {
-                    let offset = frame_offset(addr, bases);
-                    let place = places.entry(addr).or_insert(offset);
-                    if *place != offset {
-                        *place = None;
-                    }
+        // each whole store of a pointer's width.
+        let mut places: FxHashMap<Expr, Option<i64>> = FxHashMap::default();
+        let mut writes: Vec<(i64, i64, Option<Expr>)> = Vec::new();
+        let mut escapes = false;
+        Frame::of(ir).visit(&ir.blocks, |state, _, stmt| {
+            escapes |= state.escaped();
+            let mut addresses: Vec<&Expr> = vlk_ir::ir::visit::statement_loads(stmt)
+                .into_iter()
+                .map(|(addr, _)| addr)
+                .collect();
+            if let StmtKind::Store {
+                addr, value, width, ..
+            } = &stmt.kind
+            {
+                addresses.push(addr);
+                if let Some(start) = state.stack(addr) {
+                    writes.push((
+                        start,
+                        start.saturating_add(i64::from(*width)),
+                        (*width == pointer).then(|| value.clone()),
+                    ));
                 }
             }
+            for addr in addresses {
+                let offset = state.stack(addr);
+                let place = places.entry(addr.clone()).or_insert(offset);
+                if *place != offset {
+                    *place = None;
+                }
+            }
+        });
+        // Other code may write to a slot it has the address of.
+        if escapes {
+            return slots;
         }
         for (start, end, value) in &writes {
             if let Some(value) = value
                 && start.checked_add(i64::from(pointer)) == Some(*end)
             {
-                slots
-                    .stored
-                    .entry(*start)
-                    .or_default()
-                    .push((*value).clone());
+                slots.stored.entry(*start).or_default().push(value.clone());
             }
         }
         slots.stored.retain(|slot, _| {
@@ -1017,7 +1005,7 @@ impl FrameSlots {
             .filter_map(|(addr, place)| {
                 place
                     .filter(|slot| slots.stored.contains_key(slot))
-                    .map(|slot| (addr.clone(), slot))
+                    .map(|slot| (addr, slot))
             })
             .collect();
         let mut written = FxHashSet::default();
@@ -1375,13 +1363,10 @@ fn whole_elements(term: &Expr, size: u64) -> bool {
 
 /// What `value` adds to `variable`, a pointer of `bits`, where it is that variable moved.
 fn moved_by(value: &Expr, variable: u16, bits: u8) -> Option<Vec<&Expr>> {
-    let value = match value {
-        Expr::Bin {
-            op: BinOp::And,
-            lhs,
-            rhs,
-        } if bits == 32 && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => lhs,
-        _ => value,
+    let value = if bits == 32 {
+        vlk_ir::ir::visit::low_word(value)
+    } else {
+        value
     };
     let mut terms = Vec::new();
     vlk_ir::ir::visit::sum_terms(value, false, &mut terms);
@@ -1558,13 +1543,10 @@ impl<'ir> DeclaredPointers<'ir> {
     ) -> Option<PointerType> {
         let pointer = pointer_bytes(self.ir.isa);
         // A member lies within the address space, so its address never wraps.
-        let addr = match addr {
-            Expr::Bin {
-                op: BinOp::And,
-                lhs,
-                rhs,
-            } if pointer == 4 && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => lhs,
-            _ => addr,
+        let addr = if pointer == 4 {
+            vlk_ir::ir::visit::low_word(addr)
+        } else {
+            addr
         };
         let (base, offset) = match addr {
             Expr::Bin {
@@ -2287,7 +2269,7 @@ impl Writes {
         if atomic && !crate::passes::memory::fixed_private_frame(ir, sp) {
             stored.clear();
         } else if atomic {
-            stored.retain(|addr, _| crate::passes::memory::private_address(addr, 8, sp));
+            stored.retain(|addr, _| crate::passes::memory::private_address(addr, pointer, sp));
         }
         let stored: FxHashMap<_, _> = stored
             .into_iter()

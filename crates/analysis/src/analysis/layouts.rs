@@ -13,44 +13,22 @@ pub fn usable(ir: &FunctionIr, definition: &Definition, name: &str) -> bool {
     {
         return false;
     }
-    let fields: Vec<_> = ir
+    let mut fields: Vec<_> = ir
         .members
         .iter()
         .filter(|field| field.structure == name)
         .collect();
-    let mut end = 0u64;
-    let mut named = 0;
-    for text in &definition.members {
-        if let Some(gap) = text.strip_prefix("uint8_t gap_0x") {
-            let Some((offset, width)) = gap.split_once("[0x") else {
-                return false;
-            };
-            let (Ok(offset), Some(width)) =
-                (u64::from_str_radix(offset, 16), width.strip_suffix("];"))
-            else {
-                return false;
-            };
-            let Ok(width) = u64::from_str_radix(width, 16) else {
-                return false;
-            };
-            if offset != end || width == 0 {
-                return false;
-            }
-            let Some(next) = end.checked_add(width) else {
-                return false;
-            };
-            end = next;
-            continue;
-        }
-        let mut matches = fields
+    fields.sort_by_key(|field| field.offset);
+    if fields.is_empty()
+        || !fields
             .iter()
-            .filter(|field| format!("{};", field.ty.declaration(&field.name)) == *text);
-        let Some(field) = matches.next() else {
-            return false;
-        };
-        if matches.next().is_some() {
-            return false;
-        }
+            .map(|field| &field.name)
+            .eq(&definition.fields)
+    {
+        return false;
+    }
+    let mut end = 0u64;
+    for field in fields {
         let width = match &field.ty {
             CType::Pointer(_) => u64::from(vlk_arch::arch::pointer_bytes(ir.isa)),
             ty => match CType::pointer_to(ty.clone()).pointee_size() {
@@ -58,23 +36,20 @@ pub fn usable(ir: &FunctionIr, definition: &Definition, name: &str) -> bool {
                 None => return false,
             },
         };
+        let Ok(offset) = u64::try_from(field.offset) else {
+            return false;
+        };
         if !matches!(width, 1 | 2 | 4 | 8)
             || field.width != width
             || alignment < width
-            || field.offset < 0
-            // Padding the member's alignment makes may be left undeclared.
-            || field.offset as u64 != end.next_multiple_of(width)
-            || !definition.fields.contains(&field.name)
+            || offset < end
+            || !offset.is_multiple_of(width)
         {
             return false;
         }
-        let Some(next) = (field.offset as u64).checked_add(width) else {
-            return false;
-        };
-        end = next;
-        named += 1;
+        end = offset + width;
     }
-    named > 0 && named == fields.len() && end.next_multiple_of(alignment) == definition.size
+    end <= definition.size
 }
 
 /// A scalar a structure or union holds at some depth: its access path

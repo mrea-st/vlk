@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::{CType, CallKind, Structure};
 
-use super::structures::{FrameSlots, Layout, Strides, element_name};
+use super::structures::{FrameSlots, Layout, Strides, element_name, holds_pointer};
 
 #[cfg(test)]
 mod tests;
@@ -22,17 +22,24 @@ enum Node {
     SlotField(usize, i64, u64),
 }
 
-fn field_address(value: &Expr) -> Option<(u16, u64)> {
+/// A pointer in a register plus a constant: the register and the constant. An address
+/// computed at 32 bits is read without the wrap, which no object reaches.
+fn field_address(value: &Expr, bits: u8) -> Option<(u16, u64)> {
     match value {
-        Expr::Reg { index, width: 64 } => Some((*index, 0)),
+        Expr::Reg { index, width } if holds_pointer(*width, bits) => Some((*index, 0)),
+        Expr::Bin {
+            op: vlk_ir::ir::BinOp::And,
+            lhs,
+            rhs,
+        } if bits == 32 && **rhs == Expr::Const(0xffff_ffff) => field_address(lhs, bits),
         Expr::Bin {
             op: vlk_ir::ir::BinOp::Add,
             lhs,
             rhs,
         } => match (lhs.as_ref(), rhs.as_ref()) {
-            (Expr::Reg { index, width: 64 }, Expr::Const(offset))
-            | (Expr::Const(offset), Expr::Reg { index, width: 64 })
-                if *offset < 1 << 31 =>
+            (Expr::Reg { index, width }, Expr::Const(offset))
+            | (Expr::Const(offset), Expr::Reg { index, width })
+                if holds_pointer(*width, bits) && *offset < 1 << 31 =>
             {
                 Some((*index, *offset))
             }
@@ -61,21 +68,11 @@ fn slot_field(frame: &FrameSlots, value: &Expr) -> Option<(i64, u64)> {
     }
 }
 
-fn structure_name(ty: &CType) -> Option<&str> {
-    match ty {
-        CType::Pointer(target) => match target.as_ref() {
-            CType::Named(name) => name.strip_prefix("struct "),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-fn immutable(value: &Expr, stable: &dyn Fn(u16) -> bool) -> bool {
+fn immutable(value: &Expr, bits: u8, stable: &dyn Fn(u16) -> bool) -> bool {
     match value {
-        Expr::Reg { index, width: 64 } => stable(*index),
+        Expr::Reg { index, width } => holds_pointer(*width, bits) && stable(*index),
         Expr::Const(_) => true,
-        Expr::Bin { lhs, rhs, .. } => immutable(lhs, stable) && immutable(rhs, stable),
+        Expr::Bin { lhs, rhs, .. } => immutable(lhs, bits, stable) && immutable(rhs, bits, stable),
         _ => false,
     }
 }
@@ -162,6 +159,8 @@ pub struct Summary {
 impl Summary {
     /// The summary of `ir`, whose nodes name it as function 0.
     pub fn of(ir: &FunctionIr, data_ranges: &[(u64, u64)]) -> Self {
+        let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
+        let bits = pointer * 8;
         let mut writes: FxHashMap<u16, usize> = FxHashMap::default();
         for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
             // Call clobbers describe machine registers, while the IR's
@@ -197,10 +196,11 @@ impl Summary {
         for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
             if let StmtKind::Assign {
                 dest,
-                value: Expr::Reg { index, width: 64 },
+                value: Expr::Reg { index, width },
                 ..
             } = &stmt.kind
-                && dest.width == 64
+                && holds_pointer(dest.width, bits)
+                && holds_pointer(*width, bits)
                 && stable(dest.index)
                 && stable(*index)
             {
@@ -220,7 +220,7 @@ impl Summary {
             None => Some(Node::Slot(0, slot)),
         };
         let field = |address: &Expr| {
-            let (register, offset) = match field_address(address) {
+            let (register, offset) = match field_address(address, bits) {
                 Some(found) => found,
                 None => {
                     let Some((slot, offset)) = slot_field(&frame, address) else {
@@ -249,17 +249,19 @@ impl Summary {
             .flat_map(|block| &block.stmts)
             .flat_map(Stmt::operands)
         {
-            if matches!(value, Expr::Bin { .. }) && immutable(value, &stable) {
+            if matches!(value, Expr::Bin { .. }) && immutable(value, bits, &stable) {
                 let next = computed.len();
                 computed.entry(value).or_insert(next);
             }
         }
         let node = |value: &Expr| match value {
-            Expr::Reg { index, width: 64 } if stable(*index) => Some(Node::Register(0, *index)),
+            Expr::Reg { index, width } if holds_pointer(*width, bits) && stable(*index) => {
+                Some(Node::Register(0, *index))
+            }
             Expr::Load { .. } if frame.loaded(value).is_some() => {
                 frame.loaded(value).and_then(slot_node)
             }
-            Expr::Load { addr, width: 8, .. } => match addr.as_ref() {
+            Expr::Load { addr, width, .. } if *width == pointer => match addr.as_ref() {
                 Expr::Const(address) if data_address(*address) => Some(Node::Global(*address)),
                 other => field(other),
             },
@@ -293,7 +295,7 @@ impl Summary {
             .chain(ir.value_types.iter().map(|(register, ty)| (*register, ty)))
         {
             if stable(register)
-                && let Some(name) = structure_name(ty)
+                && let Some(name) = ty.pointee_struct()
             {
                 seed(Node::Register(0, register), name, &mut edges);
             }
@@ -301,12 +303,16 @@ impl Summary {
         for (slot, ty) in &ir.slot_types {
             if frame.stored.contains_key(slot)
                 && !frame.held.contains_key(slot)
-                && let Some(name) = structure_name(ty)
+                && let Some(name) = ty.pointee_struct()
             {
                 seed(Node::Slot(0, *slot), name, &mut edges);
             }
         }
         let returns_pointer = ir.ret_type.is_pointer();
+        let returns_node = returns_pointer
+            && ir.blocks.iter().flat_map(|block| &block.stmts).all(
+                |stmt| !matches!(&stmt.kind, StmtKind::Ret { value, .. } if node(value).is_none()),
+            );
         for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
             match &stmt.kind {
                 StmtKind::Store { addr, value, .. }
@@ -319,20 +325,14 @@ impl Summary {
                         edges.push(Edge::Flow(Node::Slot(0, frame.places[addr]), from));
                     }
                 }
-                StmtKind::Assign { dest, value, .. } if dest.width == 64 && stable(dest.index) => {
+                StmtKind::Assign { dest, value, .. }
+                    if holds_pointer(dest.width, bits) && stable(dest.index) =>
+                {
                     if let Some(from) = node(value) {
                         edges.push(Edge::Flow(Node::Register(0, dest.index), from));
                     }
                 }
-                StmtKind::Ret { value, .. }
-                    if returns_pointer
-                        && ir.blocks.iter().flat_map(|block| &block.stmts).all(
-                            |stmt| match &stmt.kind {
-                                StmtKind::Ret { value, .. } => node(value).is_some(),
-                                _ => true,
-                            },
-                        ) =>
-                {
+                StmtKind::Ret { value, .. } if returns_node => {
                     if let Some(from) = node(value) {
                         edges.push(Edge::Flow(Node::Return(0), from));
                     }
@@ -340,19 +340,16 @@ impl Summary {
                 StmtKind::Store {
                     addr: Expr::Const(address),
                     value,
-                    width: 8,
+                    width,
                     ..
-                } if data_address(*address) => {
+                } if *width == pointer && data_address(*address) => {
                     if let Some(from) = node(value) {
                         edges.push(Edge::Flow(Node::Global(*address), from));
                     }
                 }
                 StmtKind::Store {
-                    addr,
-                    value,
-                    width: 8,
-                    ..
-                } => {
+                    addr, value, width, ..
+                } if *width == pointer => {
                     if let Some(field) = field(addr)
                         && let Some(from) = node(value)
                     {
@@ -375,7 +372,7 @@ impl Summary {
                     }
                     for output in outputs {
                         if Some(&output.register) == convention.results().first()
-                            && output.dest.width == 64
+                            && holds_pointer(output.dest.width, bits)
                             && stable(output.dest.index)
                         {
                             edges.push(Edge::Result(Node::Register(0, output.dest.index), *target));
@@ -424,7 +421,7 @@ impl Summary {
         };
         Summary {
             addr: ir.addr,
-            pointer: vlk_arch::arch::pointer_bytes(ir.isa),
+            pointer,
             edges,
             seeds,
             facts,
@@ -561,29 +558,28 @@ fn flow<'s>(summaries: &[&'s Summary]) -> Flow<'s> {
     flow
 }
 
+/// The node that stands for the set `node` is in, bringing those on the way closer to it.
+fn root_of(roots: &mut BTreeMap<Node, Node>, mut node: Node) -> Node {
+    while let Some(&parent) = roots.get(&node).filter(|parent| **parent != node) {
+        let above = roots.get(&parent).copied().unwrap_or(parent);
+        roots.insert(node, above);
+        node = above;
+    }
+    node
+}
+
 fn group_nodes(edges: &[(Node, Node)]) -> Components {
-    let mut groups: BTreeMap<Node, Node> = edges
+    let mut roots: BTreeMap<Node, Node> = edges
         .iter()
         .flat_map(|(a, b)| [(*a, *a), (*b, *b)])
         .collect();
-    // Propagate the lowest node to a fixed point, including recursive calls.
-    loop {
-        let mut changed = false;
-        for (a, b) in edges {
-            let root = groups[a].min(groups[b]);
-            for node in [a, b] {
-                if groups[node] != root {
-                    groups.insert(*node, root);
-                    changed = true;
-                }
-            }
-        }
-        if !changed {
-            break;
-        }
+    for (a, b) in edges {
+        let (a, b) = (root_of(&mut roots, *a), root_of(&mut roots, *b));
+        roots.insert(a.max(b), a.min(b));
     }
     let mut components: BTreeMap<Node, Vec<Node>> = BTreeMap::new();
-    for (node, root) in groups {
+    for node in roots.keys().copied().collect::<Vec<_>>() {
+        let root = root_of(&mut roots, node);
         components.entry(root).or_default().push(node);
     }
     Components { nodes: components }
@@ -628,12 +624,8 @@ struct Unifier<'a, 's> {
 }
 
 impl Unifier<'_, '_> {
-    fn find(&self, node: Node) -> Node {
-        let mut node = node;
-        while let Some(parent) = self.root.get(&node).filter(|parent| **parent != node) {
-            node = *parent;
-        }
-        node
+    fn find(&mut self, node: Node) -> Node {
+        root_of(&mut self.root, node)
     }
 
     fn facts(&self, node: Node) -> Option<&Facts> {
@@ -751,13 +743,16 @@ impl Unifier<'_, '_> {
         if a == b {
             return false;
         }
-        let (first, second) = (self.classes[&a].clone(), self.classes[&b].clone());
+        let (Some(first), Some(second)) = (self.classes.remove(&a), self.classes.remove(&b)) else {
+            return false;
+        };
         let Some(class) = self.merged(&first, &second, argument) else {
+            self.classes.insert(a, first);
+            self.classes.insert(b, second);
             return false;
         };
         let (keep, gone) = (a.min(b), a.max(b));
         self.root.insert(gone, keep);
-        self.classes.remove(&gone);
         self.classes.insert(keep, class);
         true
     }
@@ -1191,7 +1186,10 @@ fn share_one<'n>(
             .chain(ir.slot_types.values_mut())
             .chain(std::iter::once(&mut ir.ret_type))
         {
-            if structure_name(current).is_some_and(|name| old.contains(name)) {
+            if current
+                .pointee_struct()
+                .is_some_and(|name| old.contains(name))
+            {
                 *current = ty.clone();
             }
         }
@@ -1216,19 +1214,5 @@ fn share_one<'n>(
         && !ir.structures.iter().any(|layout| layout.name == *name)
     {
         declare(ir, Vec::new());
-    }
-}
-
-/// Shares the layouts of whole pointer values whose register has a single definition
-/// along the pointer flow between the functions. Nodes whose evidence conflicts stay
-/// apart, each keeping its own layout.
-pub fn share(functions: &mut [&mut FunctionIr], data_ranges: &[(u64, u64)]) {
-    let summaries: Vec<Summary> = functions
-        .iter()
-        .map(|ir| Summary::of(ir, data_ranges))
-        .collect();
-    let sharing = Sharing::of(&summaries.iter().collect::<Vec<_>>());
-    for ir in functions.iter_mut() {
-        sharing.apply(ir);
     }
 }

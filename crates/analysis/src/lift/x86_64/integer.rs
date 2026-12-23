@@ -1,8 +1,9 @@
 use super::{
     BinOp, Cond, ConditionCode, Expr, Flags, Instruction, Lifter, Mnemonic, OpKind, Operation, RAX,
-    RDX, RSP, Stmt, gpr, load_at, memory_address, operand, operand_width, write_destination,
+    RDX, RSP, Stmt, Test, gpr, load_at, memory_address, operand, operand_width, write_destination,
     write_operand,
 };
+use vlk_base::target::Isa;
 use vlk_ir::ir::semantics::mask;
 
 /// A division of the dividend in rdx:rax (or ah:al for bytes) by `divisor`
@@ -470,8 +471,9 @@ pub(super) fn shift(lifter: &mut Lifter, instruction: &Instruction, op: BinOp) -
             }
         }
         amount => {
-            if let Some(old) = lifter
-                .test(Cond::Eq)
+            let pending = lifter.out.flags.pending.as_ref();
+            if let Some(old) = pending
+                .map_or(Test::Unknown, |flags| flags.test(Cond::Eq, Isa::X86_64))
                 .select(Expr::constant(1), Expr::constant(0))
             {
                 let result = truncated(shifted.clone(), width);
@@ -665,6 +667,7 @@ pub(super) fn unknown_flags(
     instruction: &Instruction,
     read: &str,
 ) -> Option<()> {
+    lifter.out.flags.wanted.set(true);
     lifter.out.stmts.push(Stmt::unsupported(format!(
         "{:?} on {read} not modelled at 0x{:x}",
         instruction.mnemonic(),

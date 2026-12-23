@@ -2,9 +2,6 @@ use super::lines::Body;
 use super::{Ctx, Node, render_expr, render_stmt};
 use vlk_ir::ir::{BinOp, Cond, Expr, RegRef, Stmt, StmtKind};
 
-#[cfg(test)]
-mod tests;
-
 fn advanced_register(stmt: &Stmt, size: u64) -> Option<RegRef> {
     let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
         return None;
@@ -264,3 +261,6 @@ fn print_replacement(replacement: Replacement<'_>, depth: usize, ctx: &Ctx<'_>) 
     out.statement(depth, &render_stmt(&last, ctx), None);
     out
 }
+
+#[cfg(test)]
+mod tests;

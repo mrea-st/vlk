@@ -425,9 +425,9 @@ impl Structurer<'_> {
                     index: value,
                     cases,
                     default,
-                    ..
+                    open,
                 } => {
-                    index = self.emit_switch(index..to, value, cases, *default, &mut out);
+                    index = self.emit_switch(index..to, value, cases, *default, *open, &mut out);
                 }
                 _ => {
                     out.extend(self.statement_nodes(&block.stmts));
@@ -634,6 +634,7 @@ impl Structurer<'_> {
         value: &Expr,
         cases: &[(i64, u64)],
         default: Option<u64>,
+        open: bool,
         out: &mut Vec<Node>,
     ) -> usize {
         let (index, to) = (range.start, range.end);
@@ -726,7 +727,7 @@ impl Structurer<'_> {
                     },
                 ),
             },
-            None => None,
+            None => super::unknown_cases(open),
         };
         rendered.sort_by_key(|(values, _)| values.first().copied().unwrap_or(0));
         out.push(Node::Switch {

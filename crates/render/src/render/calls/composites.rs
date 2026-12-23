@@ -21,7 +21,7 @@ pub(super) fn signature<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<&'a Declare
     else {
         return None;
     };
-    ctx.ir.callee_composites.get(target)
+    ctx.ir.callee_composite(*target)
 }
 
 /// Whether the declaration is one the program's code shows rather than its
@@ -87,7 +87,7 @@ pub(super) fn arguments<'a>(
     let mut printed = Vec::new();
     for ((_, ty), value) in signature.params.iter().zip(&abi.arguments) {
         let Passing::Direct(pieces) = &value.passing else {
-            let address = crate::render::argument(values.next()?, ctx);
+            let address = crate::render::argument(values.next()?, ctx).text;
             printed.push(format!("*({} *)({address})", ty.to_string().trim_end()));
             continue;
         };
@@ -254,7 +254,11 @@ pub(super) fn returned(
         .as_ref()
         .filter(|value| value.aggregate || value.size > 8)?;
     let ty = &signature.ret;
-    if let Passing::Indirect { .. } = result.passing {
+    if let Passing::Indirect {
+        pointer,
+        returned_pointer,
+    } = &result.passing
+    {
         let StmtKind::Call(Call {
             args: Some(values),
             convention,
@@ -263,17 +267,18 @@ pub(super) fn returned(
         else {
             return None;
         };
-        let Passing::Indirect { pointer, .. } = &result.passing else {
-            return None;
-        };
         let address = if last_address(pointer, *convention) {
             values.last()?
         } else {
             values.first()?
         };
-        let address = crate::render::argument(address, ctx);
-        // The callee returns the address of its result too.
-        if let [output] = used {
+        let object = ctx
+            .place(address)
+            .and_then(|place| place.structure.as_ref());
+        let address = crate::render::argument(address, ctx).text;
+        if let [output] = used
+            && *returned_pointer == Some(output.register)
+        {
             let name = &ctx.call_outputs.temporary;
             let pointer = CType::pointer_to(ty.clone());
             return Some(format!(
@@ -282,11 +287,7 @@ pub(super) fn returned(
                 assign(output, outputs::declared(name.clone(), &pointer)),
             ));
         }
-        if let Some((local, _)) = ctx
-            .local_structures
-            .get(&address)
-            .filter(|(_, local)| local == ty)
-        {
+        if let Some((local, _)) = object.filter(|(_, local)| local == ty) {
             return Some(format!("{local} = {text};"));
         }
         // A structure padded past what it defines, to be returned in memory

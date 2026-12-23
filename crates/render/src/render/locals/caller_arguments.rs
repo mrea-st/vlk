@@ -33,7 +33,7 @@ impl Locals {
                 continue;
             }
             let printed = self.places.get(*key).is_some_and(|place| {
-                place.name.is_some()
+                place.variable.is_some()
                     || place.address.is_some()
                     || place.parts.iter().any(|part| part.width == *width)
             });
@@ -68,7 +68,7 @@ impl Locals {
             let printed = self
                 .places
                 .get(*key)
-                .is_some_and(|place| place.name.is_some() || place.address.is_some());
+                .is_some_and(|place| place.variable.is_some() || place.address.is_some());
             if origins.get(key) != Some(&Some(*slot)) || printed {
                 continue;
             }

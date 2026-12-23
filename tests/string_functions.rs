@@ -16,15 +16,21 @@ fn declared_binary(path: &std::path::Path, label: &str, name: &str, signature: &
         "binary_sha256": sha2::Sha256::digest(fs::read(path).expect("read compiler fixture")).iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
         "annotations": [{"target": {"kind":"signature", "function":format!("0x{address:x}")}, "text":signature}]
     });
-    let directory = common::root().join("target/string-function-projects");
-    fs::create_dir_all(&directory).expect("create fixture declaration directory");
+    let directory = common::scratch("string-function-projects");
     let project_path = directory.join(format!("{label}.{name}.json"));
     fs::write(
         &project_path,
         serde_json::to_vec(&project).expect("serialize fixture declaration"),
     )
     .expect("write fixture declaration");
-    Binary::open_with_project(path, Some(&project_path)).expect("open fixture with declaration")
+    Binary::open_with(
+        path,
+        &vlk::service::OpenOptions {
+            project: Some(project_path),
+            ..vlk::service::OpenOptions::default()
+        },
+    )
+    .expect("open fixture with declaration")
 }
 
 fn fixture_binary(path: &std::path::Path, label: &str) -> Binary {
@@ -220,20 +226,17 @@ fn optimized_fixtures_compile_and_match_reference_execution() {
                 let mut binary = fixture_binary(&path, &label);
                 for name in FUNCTIONS {
                     let addr = binary.find_address(name).unwrap();
-                    let rendered = binary
-                        .decompile_with_dependencies(addr, None, None)
-                        .unwrap();
+                    let rendered = binary.decompile_with_dependencies(addr, None).unwrap();
                     let (expected_function, expected_bytes) = match *name {
-                        "length" | "word_length" | "vector_length" => ("strlen", None),
-                        "memory_compare" => ("memcmp", None),
+                        "length" | "length_plus_one" | "word_length" | "vector_length" => {
+                            ("strlen", None)
+                        }
                         "string_compare" => ("strcmp", None),
                         "bounded_compare" => ("strncmp", None),
                         "find" => ("strchr", None),
                         "copy_literal" => ("strcpy", Some(5)),
                         "string_copy" => ("strcpy", None),
-                        "short_compare" => ("memcmp", Some(3)),
                         "short_string_compare" => ("strncmp", Some(3)),
-                        "vector_compare" => ("memcmp", Some(32)),
                         _ => ("", None),
                     };
                     if expected_function.is_empty() {
@@ -299,20 +302,18 @@ fn summaries_list_the_recognized_functions() {
                     "short_string_compare",
                 ] {
                     let addr = binary.find_address(name).unwrap();
-                    let rendered = binary
-                        .decompile_with_dependencies(addr, None, None)
-                        .unwrap();
+                    let rendered = binary.decompile_with_dependencies(addr, None).unwrap();
                     let expected = serde_json::to_value(&rendered.inline_functions).unwrap();
                     for call in &rendered.inline_functions {
                         seen.insert(call.function.clone());
                     }
-                    let summary = binary.summary(addr, None).unwrap();
+                    let summary = common::json(&binary.summary(addr, None).unwrap());
                     assert_eq!(summary["inlineFunctions"], expected);
                 }
             }
         }
     }
-    for function in ["strlen", "strcmp", "strncmp", "memcmp", "strchr", "strcpy"] {
+    for function in ["strlen", "strcmp", "strncmp", "strchr", "strcpy"] {
         assert!(seen.contains(function), "{function}: {seen:?}");
     }
 }
@@ -339,9 +340,7 @@ fn byte_pairs_bounds_terminators_and_search_targets_match_native() {
                 "copy_literal",
             ] {
                 let addr = binary.find_address(name).unwrap();
-                let rendered = binary
-                    .decompile_with_dependencies(addr, None, None)
-                    .unwrap();
+                let rendered = binary.decompile_with_dependencies(addr, None).unwrap();
                 let expressions: &[&str] = match name {
                     "length" => &["a"],
                     "copy_literal" => &["destination+1"],
@@ -403,25 +402,23 @@ fn pointer_typed_counts_compile_and_preserve_their_integer_value() {
         let mut binary = declared_binary(
             &path,
             &label,
-            "memory_compare",
+            "bounded_compare",
             "int (unsigned char *a, unsigned char *b, void *n)",
         );
-        let addr = binary.find_address("memory_compare").unwrap();
-        let rendered = binary
-            .decompile_with_dependencies(addr, None, None)
-            .unwrap();
+        let addr = binary.find_address("bounded_compare").unwrap();
+        let rendered = binary.decompile_with_dependencies(addr, None).unwrap();
         assert!(
             rendered
                 .inline_functions
                 .iter()
-                .any(|call| call.function == "memcmp"),
+                .any(|call| call.function == "strncmp"),
             "{}",
             rendered.code
         );
-        let args = arguments(&rendered.code, "memory_compare", &["a", "b", "n"]);
-        let empty = arguments(&rendered.code, "memory_compare", &["0", "0", "0"]);
+        let args = arguments(&rendered.code, "bounded_compare", &["a", "b", "n"]);
+        let empty = arguments(&rendered.code, "bounded_compare", &["0", "0", "0"]);
         let source = format!(
-            "#include <stdint.h>\n#include <string.h>\n{}\nint main(void) {{ unsigned char a[8],b[8]; if(memory_compare({empty})!=0) return 1; for(unsigned n=0;n<=8;++n) for(unsigned x=0;x<256;++x) for(unsigned position=0;position<8;++position) {{ memset(a,1,8); memset(b,1,8); a[position]=x; b[position]=255-x; int reference=memcmp(a,b,n); if(memory_compare({args})!=(reference>0)-(reference<0)) return 2; }} return 0; }}\n",
+            "#include <stdint.h>\n#include <string.h>\n{}\nint main(void) {{ unsigned char a[8],b[8]; if(bounded_compare({empty})!=0) return 1; for(unsigned n=0;n<=8;++n) for(unsigned x=0;x<256;++x) for(unsigned position=0;position<8;++position) {{ memset(a,1,8); memset(b,1,8); a[position]=x; b[position]=255-x; int reference=strncmp(a,b,n); if(bounded_compare({args})!=(reference>0)-(reference<0)) return 2; }} return 0; }}\n",
             rendered.code
         );
 
@@ -485,21 +482,16 @@ fn library_names_do_not_introduce_recursive_calls() {
     }
 }
 
+/// `memcmp` may read every byte of both ranges, where the loop stops at a difference.
 #[test]
-fn memory_comparison_accepts_object_pointers_without_casts() {
+fn a_comparison_that_stops_at_a_difference_is_not_memcmp() {
     for architecture in ["x86_64", "aarch64"] {
         let label = format!("{architecture}.clang.O2.debug");
         let path = common::root().join(format!("tests/data/string_functions/{label}.elf"));
         let mut binary = fixture_binary(&path, &label);
         let address = binary.find_address("memory_compare").unwrap();
-        let rendered = binary
-            .decompile_with_dependencies(address, None, None)
-            .unwrap();
-        assert!(
-            rendered.code.contains("__builtin_memcmp(a, b, n)"),
-            "{}",
-            rendered.code
-        );
+        let rendered = binary.decompile_with_dependencies(address, None).unwrap();
+        assert!(!rendered.code.contains("memcmp"), "{}", rendered.code);
     }
 }
 

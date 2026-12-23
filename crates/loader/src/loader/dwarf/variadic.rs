@@ -1,7 +1,5 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use gimli::{Dwarf, EndianSlice, RunTimeEndian};
-
 use crate::loader::Image;
 
 /// Mach-O uses native section names for the declaration that distinguishes a
@@ -15,15 +13,7 @@ pub fn functions(image: &Image) -> FxHashMap<u64, usize> {
     {
         return found;
     }
-    let dwarf = Dwarf::load(|id| -> Result<EndianSlice<'_, RunTimeEndian>, ()> {
-        Ok(EndianSlice::new(
-            super::section(image, id),
-            super::order(image),
-        ))
-    });
-    let Ok(dwarf) = dwarf else {
-        return found;
-    };
+    let dwarf = super::load(image);
     let mut units = dwarf.units();
     while let Ok(Some(header)) = units.next() {
         let Ok(unit) = dwarf.unit(header) else {

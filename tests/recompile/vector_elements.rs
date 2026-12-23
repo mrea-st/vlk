@@ -10,6 +10,7 @@ fn printed_byte_insertions_preserve_other_lanes_and_read_one_memory_byte() {
             writeln!(source, ".globl {name}\n.type {name},@function\n{name}:\nmovdqu (%rdi), %xmm0\npinsrb ${}, {operand}, %xmm0\nmovdqu %xmm0, (%rdx)\nmovl $7, %eax\nret\n.size {name}, .-{name}", lane + 16).unwrap();
         }
     }
+    let mut checked = syntax::Checked::default();
     let mut binary =
         common::compiler::assembled("byte-insertions", "x86_64-unknown-linux-gnu", &source);
     for memory in [false, true] {
@@ -18,109 +19,102 @@ fn printed_byte_insertions_preserve_other_lanes_and_read_one_memory_byte() {
             let address = binary.find(&name).unwrap().addr;
             let ir = &binary.analysis(address, None).unwrap().ir;
             let argument_type = ir.params[1].ty.to_string();
-            let code = binary.decompile(address, None, None).unwrap();
+            let code = binary.decompile(address, None).unwrap();
             assert!(!code.contains("unsupported"), "{code}");
             let value = if memory {
                 "(uintptr_t)byte"
             } else {
                 "0xffffffabU"
             };
-            syntax::run_printed(
+            checked.add(
+                &name,
                 &code,
-                "#include <string.h>\n#include <sys/mman.h>\n#include <unistd.h>\n",
                 &format!(
                     "size_t page = sysconf(_SC_PAGESIZE); uint8_t *p = mmap(0,2*page,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0); if(p==MAP_FAILED || mprotect(p+page,page,PROT_NONE)) return 2; uint8_t *byte=p+page-1; *byte=0xab; uint8_t input[16], output[16], expected[16]; for(unsigned i=0;i<16;++i) input[i]=i*13+7; memcpy(expected,input,16); expected[{lane}]=0xab; if({name}((uintptr_t)input,({argument_type})({value}),(uintptr_t)output)!=7 || memcmp(output,expected,16)) return 1; munmap(p,2*page);"
                 ),
             );
         }
     }
+    checked.run("#include <string.h>\n#include <sys/mman.h>\n#include <unistd.h>\n");
 }
 
+/// The lane an extraction names counts within the vector, a register takes it
+/// zero-extended, and memory only its bytes.
 #[test]
-fn printed_word_extractions_store_two_bytes_and_preserve_saved_registers() {
-    let mut source = String::from(".text\n");
-    for instruction in ["pextrw", "vpextrw"] {
-        for lane in 0..8 {
-            let name = format!("extract_{instruction}_{lane}");
-            writeln!(source, ".globl {name}\n.type {name},@function\n{name}:\npushq %rbp\nmovq %rsp, %rbp\nmovdqu (%rdi), %xmm0\n{instruction} ${}, %xmm0, (%rsi)\nmovl $7, %eax\npopq %rbp\nret\n.size {name}, .-{name}", lane + 8).unwrap();
-        }
-    }
-    source.push_str(".globl extraction_caller\n.type extraction_caller,@function\nextraction_caller:\npushq %rbp\nmovq %rsp,%rbp\nsubq $16,%rsp\nmovq $123,-8(%rbp)\ncall extract_pextrw_0\nmovq -8(%rbp),%rax\naddq $16,%rsp\npopq %rbp\nret\n.size extraction_caller,.-extraction_caller\n");
-    let mut binary =
-        common::compiler::assembled("word-extractions", "x86_64-unknown-linux-gnu", &source);
-    let mut combined_code = String::new();
-    for instruction in ["pextrw", "vpextrw"] {
-        for lane in 0..8 {
-            let name = format!("extract_{instruction}_{lane}");
-            let address = binary.find(&name).unwrap().addr;
-            let output_type = binary.analysis(address, None).unwrap().ir.params[1]
-                .ty
-                .to_string();
-            let code = binary.decompile(address, None, None).unwrap();
-            assert!(!code.contains("unsupported"), "{code}");
-            syntax::run_printed(
-                &code,
-                "#include <string.h>\n",
-                &format!(
-                    "uint16_t input[8]={{0x807f,0x1234,0xfedc,0x4321,0xabcd,0x9876,0x1357,0x2468}}; uint16_t out[3]={{0x5555,0,0xaaaa}}; if({name}((uintptr_t)input,({output_type})&out[1])!=7 || out[0]!=0x5555 || out[1]!=input[{lane}] || out[2]!=0xaaaa) return 1;"
-                ),
-            );
-            if instruction == "pextrw" && lane == 0 {
-                combined_code.push_str(&code);
+fn printed_vector_extractions_select_lanes_and_zero_extend_registers() {
+    let mut forms = Vec::new();
+    for (instruction, bytes) in [("pextrb", 1), ("pextrw", 2), ("pextrd", 4), ("pextrq", 8)] {
+        for prefix in ["", "v"] {
+            for lane in 0..16 / bytes {
+                for memory in [false, true] {
+                    let instruction = format!("{prefix}{instruction}");
+                    let name = format!("extract_{instruction}_{lane}_{memory}");
+                    forms.push((name, instruction, bytes, lane, memory));
+                }
             }
         }
     }
-    let address = binary.find("extraction_caller").unwrap().addr;
-    let code = binary.decompile(address, None, None).unwrap();
-    assert!(!code.contains("undefined"), "{code}");
-    combined_code.push_str(&code);
+    let mut source = String::from(".text\n");
+    for (name, instruction, bytes, lane, memory) in &forms {
+        let target = match (memory, bytes) {
+            (true, _) => "(%rsi)",
+            (false, 8) => "%rax",
+            (false, _) => "%eax",
+        };
+        // Only the low bits of the number select the lane.
+        let number = if instruction.starts_with('v') {
+            lane + 16 / bytes
+        } else {
+            *lane
+        };
+        writeln!(source, ".globl {name}\n.type {name},@function\n{name}:\nmovdqu (%rdi), %xmm0\nmovq $-1, %rax\n{instruction} ${number}, %xmm0, {target}\nret\n.size {name}, .-{name}").unwrap();
+    }
+    let mut binary =
+        common::compiler::assembled("x64-extractions", "x86_64-unknown-linux-gnu", &source);
+    let mut checked = syntax::Checked::default();
+    for (name, _, bytes, lane, memory) in &forms {
+        let address = binary.find(name).unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        assert!(!code.contains("unsupported"), "{code}");
+        let check = if *memory {
+            let output = binary.analysis(address, None).unwrap().ir.params[1]
+                .ty
+                .to_string();
+            format!(
+                "{name}((uintptr_t)a, ({output})(out + 1)); if (out[0] != 0xa5 || memcmp(out + 1, a + {lane} * {bytes}, {bytes}) || out[{bytes} + 1] != 0xa5) return 1;"
+            )
+        } else {
+            format!("if ((uint64_t){name}((uintptr_t)a) != expected) return 1;")
+        };
+        checked.add(
+            name,
+            &code,
+            &format!(
+                "unsigned char a[16]; for (unsigned i = 0; i < 16; ++i) a[i] = 0x80 + i; unsigned char out[17]; memset(out, 0xa5, sizeof out); uint64_t expected = 0; memcpy(&expected, a + {lane} * {bytes}, {bytes}); {check}"
+            ),
+        );
+    }
+    checked.run("#include <string.h>\n");
+}
+
+#[test]
+fn a_frame_survives_a_call_to_a_callee_that_stores_a_vector_lane() {
+    let mut binary = common::compiler::assembled(
+        "extraction-caller",
+        "x86_64-unknown-linux-gnu",
+        ".text\n.globl extract\n.type extract,@function\nextract:\npushq %rbp\nmovq %rsp, %rbp\nmovdqu (%rdi), %xmm0\npextrw $0, %xmm0, (%rsi)\nmovl $7, %eax\npopq %rbp\nret\n.size extract, .-extract\n\
+         .globl extraction_caller\n.type extraction_caller,@function\nextraction_caller:\npushq %rbp\nmovq %rsp,%rbp\nsubq $16,%rsp\nmovq $123,-8(%rbp)\ncall extract\nmovq -8(%rbp),%rax\naddq $16,%rsp\npopq %rbp\nret\n.size extraction_caller,.-extraction_caller\n",
+    );
+    let mut code = String::new();
+    for name in ["extract", "extraction_caller"] {
+        let address = binary.find(name).unwrap().addr;
+        let printed = binary.decompile(address, None).unwrap();
+        assert!(!printed.contains("undefined"), "{printed}");
+        code.push_str(&printed);
+    }
     syntax::run_printed(
-        &vlk::render::combine(&combined_code),
+        &code,
         "",
         "uint16_t input[8]={9}; uint16_t out=0; if(extraction_caller((uintptr_t)input,(uintptr_t)&out)!=123 || out!=9) return 1;",
     );
-}
-
-#[test]
-fn printed_dword_extractions_zero_extend_registers_and_store_four_bytes() {
-    let mut source = String::from(".text\n");
-    for instruction in ["pextrd", "vpextrd"] {
-        for memory in [false, true] {
-            for lane in 0..4 {
-                let name = format!("extract_{instruction}_{memory}_{lane}");
-                let target = if memory { "(%rsi)" } else { "%eax" };
-                let return_instruction = if memory { "movl $7,%eax\n" } else { "" };
-                writeln!(source, ".globl {name}\n.type {name},@function\n{name}:\nmovdqu (%rdi),%xmm0\nmovq $-1,%rax\n{instruction} ${},%xmm0,{target}\n{return_instruction}ret\n.size {name},.-{name}",lane+4).unwrap();
-            }
-        }
-    }
-    let mut binary =
-        common::compiler::assembled("dword-extractions", "x86_64-unknown-linux-gnu", &source);
-    for instruction in ["pextrd", "vpextrd"] {
-        for memory in [false, true] {
-            for lane in 0..4 {
-                let name = format!("extract_{instruction}_{memory}_{lane}");
-                let address = binary.find(&name).unwrap().addr;
-                let code = binary.decompile(address, None, None).unwrap();
-                assert!(!code.contains("unsupported"), "{code}");
-                let check = if memory {
-                    let output_type = binary.analysis(address, None).unwrap().ir.params[1]
-                        .ty
-                        .to_string();
-                    format!(
-                        "if({name}((uintptr_t)input,({output_type})&out[1])!=7 || out[0]!=0x55555555 || out[1]!=input[{lane}] || out[2]!=0xaaaaaaaa) return 1;"
-                    )
-                } else {
-                    format!("if((uint64_t){name}((uintptr_t)input)!=input[{lane}]) return 1;")
-                };
-                syntax::run_printed(
-                    &code,
-                    "",
-                    &format!(
-                        "uint32_t input[4]={{0x807fffff,0x12345678,0xfedcba98,0x43210123}}; uint32_t out[3]={{0x55555555,0,0xaaaaaaaa}}; {check}"
-                    ),
-                );
-            }
-        }
-    }
 }

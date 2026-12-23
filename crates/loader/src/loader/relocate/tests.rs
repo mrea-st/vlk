@@ -329,3 +329,299 @@ fn mach_o_instruction_relocations_take_the_elf_types_that_do_the_same() {
     assert_eq!(typed(macho::ARM64_RELOC_PAGEOFF12, 0xd503_201f), None);
     assert_eq!(typed(macho::ARM64_RELOC_UNSIGNED, 0), None);
 }
+
+/// A shared object whose data at 0x10200 holds 0x40 in the first word and 0x7000 in
+/// the second, with a relocation of each given type for each word in turn; the
+/// second dynamic symbol is at 0x11230.
+fn shared_object(
+    machine: u16,
+    word: usize,
+    order: object::Endianness,
+    types: &[u32],
+    explicit: bool,
+) -> Vec<u8> {
+    let wide = word == 8;
+    let big = order == object::Endianness::Big;
+    let mut bytes = vec![0; 0x800];
+    let word = if wide { 8 } else { 4 };
+    let mut put = |at: &mut usize, size: usize, value: u64| {
+        super::write_field(&mut bytes, *at, size, big, value).unwrap();
+        *at += size;
+    };
+    for (at, value) in [(0x200, 0x40), (0x200 + word, 0x7000)] {
+        put(&mut { at }, word, value);
+    }
+    let (header, program, section) = if wide { (64, 56, 64) } else { (52, 32, 40) };
+    let mut at = 16;
+    for (size, value) in [
+        (2, 3),
+        (2, u64::from(machine)),
+        (4, 1),
+        (word, 0),
+        (word, header),
+        (word, 0x600),
+        (4, 0),
+        (2, header),
+        (2, program),
+        (2, 1),
+        (2, section),
+        (2, 4),
+        (2, 1),
+    ] {
+        put(&mut at, size, value);
+    }
+    put(&mut at, 4, 1);
+    if wide {
+        put(&mut at, 4, 6);
+    }
+    for value in [0, 0x10000, 0x10000, 0x600, 0x600] {
+        put(&mut at, word, value);
+    }
+    let mut at = 0x300 + if wide { 24 } else { 16 };
+    put(&mut at, 4, 0);
+    if wide {
+        for (size, value) in [(1, 0x11), (1, 0), (2, 1), (8, 0x11230), (8, 0)] {
+            put(&mut at, size, value);
+        }
+    } else {
+        for (size, value) in [(4, 0x11230), (4, 0), (1, 0x11), (1, 0), (2, 1)] {
+            put(&mut at, size, value);
+        }
+    }
+    let mut at = 0x400;
+    for (index, r_type) in types.iter().enumerate() {
+        put(&mut at, word, 0x10200 + (index * word) as u64);
+        let symbol = 1u64 << if wide { 32 } else { 8 };
+        put(&mut at, word, symbol | u64::from(*r_type));
+        if explicit {
+            put(&mut at, word, 0x40);
+        }
+    }
+    let table = (at - 0x400) as u64;
+    let entry = table / types.len() as u64;
+    let symbol = if wide { 24 } else { 16 };
+    for (index, (kind, offset, size, link, entry)) in [
+        (0, 0, 0, 0, 0),
+        (3, 0x500, 1, 0, 0),
+        (11, 0x300, symbol * 2, 1, symbol),
+        (if explicit { 4 } else { 9 }, 0x400, table, 2, entry),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut at = 0x600 + index * section as usize;
+        for (size, value) in [
+            (4, 0),
+            (4, kind),
+            (word, 2),
+            (word, 0x10000 + offset),
+            (word, offset),
+            (word, size),
+            (4, link),
+            (4, 0),
+            (word, 1),
+            (word, entry),
+        ] {
+            put(&mut at, size, value);
+        }
+    }
+    bytes[..7].copy_from_slice(&[
+        0x7f,
+        b'E',
+        b'L',
+        b'F',
+        if wide { 2 } else { 1 },
+        if big { 2 } else { 1 },
+        1,
+    ]);
+    bytes
+}
+
+#[test]
+fn dynamic_relocations_fill_words_in_the_byte_order_of_the_file() {
+    let filled = |machine, wide, big, types: &[u32], explicit| {
+        let order = if big {
+            object::Endianness::Big
+        } else {
+            object::Endianness::Little
+        };
+        let bytes = shared_object(machine, if wide { 8 } else { 4 }, order, types, explicit);
+        let file = object::File::parse(bytes.as_slice()).unwrap();
+        let mut relocated = std::borrow::Cow::Borrowed(bytes.as_slice());
+        super::apply_dynamic(&file, &mut relocated);
+        let word = if wide { 8 } else { 4 };
+        let read = |at| super::read_field(&relocated, at, word, big).unwrap();
+        [read(0x200), read(0x200 + word)]
+    };
+    // PowerPC64: an address and a slot, then a relative word.
+    for big in [false, true] {
+        assert_eq!(filled(21, true, big, &[38, 21], true), [0x11270, 0x11270]);
+        assert_eq!(filled(21, true, big, &[22], true), [0x40, 0x7000]);
+    }
+    // ARM: the address takes the addend it holds, the slot holds the address of
+    // the code that binds it.
+    for big in [false, true] {
+        assert_eq!(filled(40, false, big, &[2, 22], false), [0x11270, 0x11230]);
+        assert_eq!(filled(40, false, big, &[23], false), [0x40, 0x7000]);
+    }
+    assert_eq!(filled(3, false, false, &[1, 7], false), [0x11270, 0x11230]);
+    assert_eq!(filled(8, false, true, &[3, 127], false), [0x11270, 0x11230]);
+}
+
+#[test]
+fn aarch64_fields_take_the_distance_or_the_part_of_the_value_they_name() {
+    // b.eq, tbz w0, #0, ldr x0 (literal) and adr x0, each to 0x10 before them.
+    assert_eq!(
+        patched(0x5400_0000, 0x20, 0x10, elf::R_AARCH64_CONDBR19),
+        0x54ff_ff80
+    );
+    assert_eq!(
+        patched(0x3600_0000, 0x20, 0x10, elf::R_AARCH64_TSTBR14),
+        0x3607_ff80
+    );
+    assert_eq!(
+        patched(0x5800_0000, 0x20, 0x10, elf::R_AARCH64_LD_PREL_LO19),
+        0x58ff_ff80
+    );
+    assert_eq!(
+        patched(0x1000_0000, 0x20, 0x11, elf::R_AARCH64_ADR_PREL_LO21),
+        0x30ff_ff80
+    );
+    // movz x0, #0 and movk x0, #0, lsl #16.
+    let value = 0x1234_5678_9abc_def0;
+    assert_eq!(
+        patched(0xd280_0000, 0, value, elf::R_AARCH64_MOVW_UABS_G0_NC),
+        0xd29b_de00
+    );
+    assert_eq!(
+        patched(0xf2a0_0000, 0, value, elf::R_AARCH64_MOVW_UABS_G1_NC),
+        0xf2b3_5780
+    );
+    // A negative value makes the movz a movn of the inverse.
+    assert_eq!(
+        patched(0xd280_0000, 0, (-2i64) as u64, elf::R_AARCH64_MOVW_SABS_G0),
+        0x9280_0020
+    );
+}
+
+#[test]
+fn powerpc_halves_of_a_distance_and_predicted_branches_are_filled() {
+    let filled = |word: u32, r_type| {
+        let mut bytes = word.to_be_bytes().to_vec();
+        super::patch_powerpc(&mut bytes, 0, 0x1000, 0x2_9010, r_type).unwrap();
+        u32::from_be_bytes(bytes.try_into().unwrap())
+    };
+    assert_eq!(filled(0, elf::R_PPC_REL16_HA) >> 16, 3);
+    assert_eq!(filled(0, elf::R_PPC_REL16_HI) >> 16, 2);
+    assert_eq!(filled(0, elf::R_PPC_REL16_LO) >> 16, 0x8010);
+    assert_eq!(filled(0x4182_0000, elf::R_PPC_REL14_BRTAKEN), 0x4182_8010);
+}
+
+#[test]
+fn a_riscv_number_in_base_128_keeps_its_length() {
+    let mut bytes = [0x80, 0x80, 0];
+    let places = FxHashMap::default();
+    let mut patch = |value, r_type| {
+        super::patch_riscv(&mut bytes, 0, 0, value, r_type, &places).unwrap();
+        bytes
+    };
+    assert_eq!(patch(0x1234, elf::R_RISCV_SET_ULEB128), [0xb4, 0xa4, 0]);
+    assert_eq!(patch(0x1200, elf::R_RISCV_SUB_ULEB128), [0xb4, 0x80, 0]);
+}
+
+/// An object with one function of `code` and the relocations given, each at an
+/// offset and against the function or an undefined symbol.
+fn object_file(
+    format: object::BinaryFormat,
+    code: &[u32],
+    relocations: &[(u64, object::RelocationFlags, bool)],
+) -> Vec<u8> {
+    use object::write::{Object, Relocation, StandardSection, Symbol, SymbolSection};
+    let mut object = Object::new(
+        format,
+        object::Architecture::Aarch64,
+        object::Endianness::Little,
+    );
+    let text = object.section_id(StandardSection::Text);
+    let bytes: Vec<u8> = code.iter().flat_map(|word| word.to_le_bytes()).collect();
+    object.append_section_data(text, &bytes, 4);
+    let mut symbol = |name: &str, section| {
+        object.add_symbol(Symbol {
+            name: name.into(),
+            value: 0,
+            size: bytes.len() as u64,
+            kind: object::SymbolKind::Text,
+            scope: object::SymbolScope::Linkage,
+            weak: false,
+            section,
+            flags: object::SymbolFlags::None,
+        })
+    };
+    let own = symbol("own", SymbolSection::Section(text));
+    let other = symbol("other", SymbolSection::Undefined);
+    for &(offset, flags, defined) in relocations {
+        let symbol = if defined { own } else { other };
+        object
+            .add_relocation(
+                text,
+                Relocation {
+                    offset,
+                    symbol,
+                    addend: 0,
+                    flags,
+                },
+            )
+            .unwrap();
+    }
+    object.write().unwrap()
+}
+
+fn loaded(bytes: &[u8], name: &str) -> crate::loader::Image {
+    let path = std::env::temp_dir().join(format!("vlk-{name}-{}", std::process::id()));
+    std::fs::write(&path, bytes).unwrap();
+    let image = crate::loader::load_file(&path);
+    std::fs::remove_file(&path).unwrap();
+    image.unwrap()
+}
+
+#[test]
+fn a_relocation_without_a_model_is_recorded() {
+    let elf = |r_type| object::RelocationFlags::Elf { r_type };
+    let bytes = object_file(
+        object::BinaryFormat::Elf,
+        // b.eq, add x0, x0, #0 twice, ret
+        &[0x5400_0000, 0x9100_0000, 0x9100_0000, 0xd65f_03c0],
+        &[
+            (0, elf(elf::R_AARCH64_CONDBR19), true),
+            (4, elf(elf::R_AARCH64_TLSLE_ADD_TPREL_LO12_NC), true),
+            (8, elf(elf::R_AARCH64_TLSDESC_CALL), false),
+        ],
+    );
+    let image = loaded(&bytes, "unresolved");
+    let start = crate::loader::named(&image, "own").addr;
+    assert_eq!(
+        image.unresolved_relocations,
+        std::collections::BTreeMap::from([(start + 4, "type 551 against own".to_owned())])
+    );
+}
+
+#[test]
+fn coff_aarch64_addresses_take_the_addend_the_instructions_hold() {
+    let coff = |typ| object::RelocationFlags::Coff { typ };
+    let bytes = object_file(
+        object::BinaryFormat::Coff,
+        // adrp x0, 8 and ldr x0, [x0, #8], then ret
+        &[0x9000_0040, 0xf940_0400, 0xd65f_03c0],
+        &[
+            (0, coff(object::pe::IMAGE_REL_ARM64_PAGEBASE_REL21), true),
+            (4, coff(object::pe::IMAGE_REL_ARM64_PAGEOFFSET_12L), true),
+        ],
+    );
+    let image = loaded(&bytes, "coff-page");
+    let start = crate::loader::named(&image, "own").addr;
+    assert_eq!(image.unresolved_relocations, Default::default());
+    let bytes = image.read_vaddr(start, 8).unwrap();
+    let words = [&bytes[..4], &bytes[4..]].map(|word| u32::from_le_bytes(word.try_into().unwrap()));
+    let offset = (start as u32 + 8) & 0xfff;
+    assert_eq!(words, [0x9000_0000, 0xf940_0000 | (offset >> 3) << 10]);
+}

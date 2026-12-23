@@ -144,7 +144,7 @@ fn chained_calls_and_names_print_as_compilable_c() {
                 "-[Counter add:with:]",
             ] {
                 let address = binary.find(name).unwrap().addr;
-                let code = binary.decompile(address, None, None).unwrap();
+                let code = binary.decompile(address, None).unwrap();
                 common::compiler::compiles("chained-calls-names", &code);
                 if name == "single" {
                     assert!(code.contains("Single__Single"), "{code}");
@@ -163,7 +163,8 @@ fn fixup_load_errors_identify_the_invalid_pointer() {
     let offset = binary.image().virtual_offset(slot).unwrap() as usize;
     let raw = u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap());
     bytes[offset..offset + 8].copy_from_slice(&(raw | 0xff_ffff).to_le_bytes());
-    let path = common::root().join("target/chained-invalid-ordinal.dylib");
+    let directory = common::scratch("chained-invalid-ordinal");
+    let path = directory.join("invalid.dylib");
     std::fs::write(&path, bytes).unwrap();
     let error = Binary::open(&path).err().unwrap().to_string();
     assert!(
@@ -178,7 +179,7 @@ fn imported_data_slots_preserve_addends_and_runtime_writes_in_printed_c() {
         for mode in ["classic", "chained"] {
             let mut binary = fixture(arch, mode);
             let address = binary.find("data_read").unwrap().addr;
-            let code = binary.decompile(address, None, None).unwrap();
+            let code = binary.decompile(address, None).unwrap();
             if mode == "chained" {
                 assert!(
                     code.contains("Initial pointer: imported_data, byte addend 12."),
@@ -209,7 +210,8 @@ fn chained_metadata_survives_removal_of_the_symbol_table() {
             }
             at += size as usize;
         }
-        let path = common::root().join(format!("target/chained-no-symbols-{arch}.dylib"));
+        let directory = common::scratch("chained-no-symbols");
+        let path = directory.join("stripped.dylib");
         std::fs::write(&path, bytes).unwrap();
         let stripped = Binary::open(&path).unwrap();
         let names = |binary: &Binary| {
@@ -259,14 +261,22 @@ fn universal_slice_offsets_do_not_change_decoded_pointers() {
         }
         bytes.resize(4096, 0);
         bytes.extend(slice);
-        let path = common::root().join(format!("target/chained-universal-{arch}.dylib"));
+        let directory = common::scratch("chained-universal");
+        let path = directory.join("universal.dylib");
         std::fs::write(&path, bytes).unwrap();
         let architecture = if arch == "arm64" {
             vlk::loader::Architecture::Arm64
         } else {
             vlk::loader::Architecture::X86_64
         };
-        let binary = Binary::open_with_options(&path, None, Some(architecture)).unwrap();
+        let binary = Binary::open_with(
+            &path,
+            &vlk::service::OpenOptions {
+                arch: Some(architecture),
+                ..vlk::service::OpenOptions::default()
+            },
+        )
+        .unwrap();
         assert_eq!(binary.image().slice_offset, 4096);
         for name in ["_function_table", "_data_pointer", "_text_pointer"] {
             let address = data_address(&thin, name);

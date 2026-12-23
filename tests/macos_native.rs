@@ -1,7 +1,6 @@
 use crate::common;
 
 use std::fs;
-use std::process::Command;
 
 use vlk::loader::Architecture;
 use vlk::service::Binary;
@@ -15,7 +14,14 @@ fn universal_slices_match_thin_images_and_original_file_offsets() {
         (Architecture::Arm64, "universal_arm64.o", Isa::AArch64),
         (Architecture::X86_64, "universal_x86_64.o", Isa::X86_64),
     ] {
-        let mut fat = Binary::open_with_options(&path, None, Some(arch)).unwrap();
+        let mut fat = Binary::open_with(
+            &path,
+            &vlk::service::OpenOptions {
+                arch: Some(arch),
+                ..vlk::service::OpenOptions::default()
+            },
+        )
+        .unwrap();
         let mut thin = Binary::open(&common::fixtures_dir().join(name)).unwrap();
         assert_eq!(fat.image().isa, isa);
         assert_eq!(fat.image().slices.len(), 2);
@@ -28,8 +34,8 @@ fn universal_slices_match_thin_images_and_original_file_offsets() {
                 &bytes[offset as usize..offset as usize + size]
             );
             assert_eq!(
-                fat.decompile(function.addr, None, None).unwrap(),
-                thin.decompile(function.addr, None, None).unwrap()
+                fat.decompile(function.addr, None).unwrap(),
+                thin.decompile(function.addr, None).unwrap()
             );
         }
         assert!(fat.image().read(fat.image().slice_offset - 1, 1).is_none());
@@ -43,10 +49,16 @@ fn universal_slices_match_thin_images_and_original_file_offsets() {
             Isa::X86_64
         }
     );
-    let error = Binary::open_with_options(&path, None, Some(Architecture::Arm64e))
-        .err()
-        .unwrap()
-        .to_string();
+    let error = Binary::open_with(
+        &path,
+        &vlk::service::OpenOptions {
+            arch: Some(Architecture::Arm64e),
+            ..vlk::service::OpenOptions::default()
+        },
+    )
+    .err()
+    .unwrap()
+    .to_string();
     assert!(error.contains("available slices: x86_64, arm64"), "{error}");
 }
 
@@ -92,7 +104,8 @@ fn fat64(slice: &[u8], offset: u64, size: u64) -> Vec<u8> {
 #[test]
 fn fat64_bounds_and_malformed_architecture_tables() {
     let thin = fs::read(common::fixtures_dir().join("universal_arm64.o")).unwrap();
-    let path = common::root().join("target/macos-native-fat64");
+    let directory = common::scratch("fat64");
+    let path = directory.join("fat64");
     for (offset, size, valid) in [
         (64, thin.len() as u64, true),
         (u64::MAX, 16, false),
@@ -100,7 +113,13 @@ fn fat64_bounds_and_malformed_architecture_tables() {
         (64, 4, false),
     ] {
         fs::write(&path, fat64(&thin, offset, size)).unwrap();
-        let result = Binary::open_with_options(&path, None, Some(Architecture::Arm64));
+        let result = Binary::open_with(
+            &path,
+            &vlk::service::OpenOptions {
+                arch: Some(Architecture::Arm64),
+                ..vlk::service::OpenOptions::default()
+            },
+        );
         assert_eq!(result.is_ok(), valid);
         if let Err(error) = result {
             assert!(
@@ -113,7 +132,6 @@ fn fat64_bounds_and_malformed_architecture_tables() {
     bytes[4..8].copy_from_slice(&u32::MAX.to_be_bytes());
     fs::write(&path, bytes).unwrap();
     assert!(Binary::open(&path).is_err());
-    fs::remove_file(path).unwrap();
 }
 
 #[test]
@@ -142,7 +160,7 @@ fn signed_returns_and_pointer_loads_run_as_printed() {
         "return_b_register",
     ] {
         let function = binary.find(name).unwrap();
-        code.push_str(&binary.decompile(function.addr, None, None).unwrap());
+        code.push_str(&binary.decompile(function.addr, None).unwrap());
     }
     assert!(!code.contains("__asm"), "{code}");
     code.push_str(
@@ -173,7 +191,7 @@ int main(void) {
 fn a_generic_authentication_code_keeps_its_inputs_in_order() {
     let mut binary = Binary::open(&common::fixtures_dir().join("arm64e.o")).unwrap();
     let function = binary.find("generic_code").unwrap();
-    let code = binary.decompile(function.addr, None, None).unwrap();
+    let code = binary.decompile(function.addr, None).unwrap();
     assert!(code.contains("pacga %0, %1, %2"), "{code}");
     assert!(
         code.contains("vlk_pacga((uint64_t)(a0), (uint64_t)(a1))"),
@@ -191,7 +209,7 @@ fn a_generic_authentication_code_keeps_its_inputs_in_order() {
 fn an_exception_return_ends_the_function_as_the_instruction() {
     let mut binary = Binary::open(&common::fixtures_dir().join("arm64e.o")).unwrap();
     let function = binary.find("exception_return").unwrap();
-    let code = binary.decompile(function.addr, None, None).unwrap();
+    let code = binary.decompile(function.addr, None).unwrap();
     assert!(code.contains("__asm__ volatile (\"eret\")"), "{code}");
     assert!(
         code.contains(") {\n    vlk_exception_return();\n}\n"),
@@ -207,8 +225,9 @@ fn an_exception_return_ends_the_function_as_the_instruction() {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn arm64e_hardware_validates_authenticated_returns_calls_and_loads() {
-    let executable = common::root().join("target/macos-native-hardware");
-    let result = Command::new("clang")
+    let directory = common::scratch("arm64e-hardware");
+    let executable = directory.join("hardware");
+    let result = std::process::Command::new("clang")
         .args(["-arch", "arm64e"])
         .arg(common::root().join("tests/arm64e_hardware.c"))
         .arg(common::fixtures_dir().join("arm64e.o"))
@@ -221,7 +240,12 @@ fn arm64e_hardware_validates_authenticated_returns_calls_and_loads() {
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    assert!(Command::new(executable).status().unwrap().success());
+    assert!(
+        std::process::Command::new(executable)
+            .status()
+            .unwrap()
+            .success()
+    );
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -233,7 +257,7 @@ fn printed_code_takes_narrow_and_stacked_arguments_as_apple_callers_pass_them() 
     let names = ["widen", "clamp_byte", "pass_down", "scaled"];
     for name in names {
         let function = binary.find(name).unwrap();
-        code.push_str(&binary.decompile(function.addr, None, None).unwrap());
+        code.push_str(&binary.decompile(function.addr, None).unwrap());
     }
     let defines = names.map(|name| format!("-D{name}=printed_{name}"));
     let mut flags = vec!["-Werror=implicit-function-declaration"];
@@ -253,18 +277,25 @@ fn printed_code_takes_narrow_and_stacked_arguments_as_apple_callers_pass_them() 
 fn universal_linked_image_keeps_function_starts_and_imports() {
     let fixture = common::fixtures_dir().join("rust_probe_arm64_stripped");
     let bytes = fs::read(&fixture).unwrap();
-    let path = common::root().join("target/macos-native-linked-fat64");
+    let directory = common::scratch("linked-fat64");
+    let path = directory.join("fat64");
     fs::write(&path, fat64(&bytes, 64, bytes.len() as u64)).unwrap();
     let mut thin = Binary::open(&fixture).unwrap();
-    let mut fat = Binary::open_with_options(&path, None, Some(Architecture::Arm64)).unwrap();
+    let mut fat = Binary::open_with(
+        &path,
+        &vlk::service::OpenOptions {
+            arch: Some(Architecture::Arm64),
+            ..vlk::service::OpenOptions::default()
+        },
+    )
+    .unwrap();
     assert_eq!(fat.image().entry, thin.image().entry);
     assert_eq!(fat.image().imports, thin.image().imports);
     assert_eq!(fat.functions().len(), thin.functions().len());
     for address in [0x10002e658, 0x10002e66c] {
         assert_eq!(
-            fat.decompile(address, None, None).unwrap(),
-            thin.decompile(address, None, None).unwrap()
+            fat.decompile(address, None).unwrap(),
+            thin.decompile(address, None).unwrap()
         );
     }
-    fs::remove_file(path).unwrap();
 }

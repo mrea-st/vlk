@@ -118,7 +118,7 @@ fn prepared(mut ir: FunctionIr, inputs: &Inputs<'_>) -> Variant {
     let frames =
         super::frame_slots::block_entry_frame_offsets(&ir, vlk_arch::arch::stack_pointer(ir.isa));
     let frame = super::frame_objects::layout(&ir, frames, &objects, inputs.call_names);
-    super::frame_objects::place(&mut ir, &frame);
+    super::frame_objects::place(&ir, &frame);
     Variant {
         ir,
         float_entries,

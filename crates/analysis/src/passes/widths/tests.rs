@@ -1,4 +1,4 @@
-use super::{returns_32, specialize_widths};
+use super::specialize_widths;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind, VARIABLE_BASE};
 use vlk_types::types::Convention;
@@ -24,19 +24,6 @@ fn two_outputs() -> Stmt {
             ..Call::new(vlk_types::types::CallKind::Invoke, Convention::Aapcs64)
         }),
     }
-}
-
-#[test]
-fn a_secondary_only_call_is_not_a_narrow_primary() {
-    let mut call = two_outputs();
-    if let StmtKind::Call(Call { outputs, .. }) = &mut call.kind {
-        outputs.retain(|output| output.register == 1);
-    }
-    let blocks = vec![Block {
-        start: 0,
-        stmts: vec![call, Stmt::ret(Expr::reg(VARIABLE_BASE + 1, 64))],
-    }];
-    assert!(!returns_32(&blocks, &|_| true));
 }
 
 #[test]
@@ -203,44 +190,4 @@ fn a_comparison_with_a_value_no_word_holds_stays_wide() {
         matches!(&ir.blocks[0].stmts[1].kind, StmtKind::Brif { lhs, rhs, .. }
         if *lhs == word(Expr::reg(variable, 32)) && *rhs == Expr::Const(0x8000_0000))
     );
-}
-
-#[test]
-fn a_low_byte_written_over_a_narrow_value_in_the_block_returns_32_bits() {
-    use vlk_ir::ir::BinOp;
-    let low_byte = Expr::bin(
-        BinOp::Or,
-        Expr::bin(
-            BinOp::And,
-            Expr::reg(0, 64),
-            Expr::Const(0xffff_ffff_ffff_ff00),
-        ),
-        Expr::reg(1, 64),
-    );
-    let ret = Stmt::ret(Expr::reg(0, 64));
-    let narrow = vec![Block {
-        start: 0,
-        stmts: vec![
-            assign(0, Expr::Const(0)),
-            assign(0, low_byte.clone()),
-            ret.clone(),
-        ],
-    }];
-    assert!(returns_32(&narrow, &|_| false));
-    // The upper bits are the entry value's when nothing narrow precedes it.
-    let entry = vec![Block {
-        start: 0,
-        stmts: vec![assign(0, low_byte.clone()), ret.clone()],
-    }];
-    assert!(!returns_32(&entry, &|_| false));
-    let wide = vec![Block {
-        start: 0,
-        stmts: vec![
-            assign(0, Expr::Const(0)),
-            assign(0, Expr::reg(2, 64)),
-            assign(0, low_byte),
-            ret,
-        ],
-    }];
-    assert!(!returns_32(&wide, &|_| false));
 }

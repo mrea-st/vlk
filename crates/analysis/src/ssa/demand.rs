@@ -1,65 +1,67 @@
 use super::{Ssa, build, lower};
 use rustc_hash::{FxHashMap, FxHashSet};
-use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::semantics::mask;
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
 
-/// A store needs its width, a mask its bits, and the low bits of a sum, product or
-/// bitwise operation only the operands' bits up to the highest one needed. Anything
-/// else needs every bit.
-pub(crate) fn demanded_bits(
-    ssa: &Ssa,
-    returns: Option<&[u64]>,
-    stores: &FxHashMap<(usize, usize), u64>,
-) -> FxHashMap<u16, u64> {
-    use vlk_ir::ir::BinOp;
-    use vlk_ir::ir::semantics::mask;
-    fn up_to_highest(bits: u64) -> u64 {
-        if bits == 0 {
-            0
-        } else {
-            mask(64 - bits.leading_zeros())
-        }
+/// The bits of each value that something needs, while they are gathered.
+#[derive(Default)]
+struct Demand {
+    bits: FxHashMap<u16, u64>,
+    grew: bool,
+}
+
+impl Demand {
+    fn of(&self, value: u16) -> u64 {
+        self.bits.get(&value).copied().unwrap_or(0)
     }
-    fn walk(expr: &Expr, needed: u64, demand: &mut FxHashMap<u16, u64>, precise: bool) {
+
+    fn need(&mut self, value: u16, bits: u64) {
+        let needed = self.bits.entry(value).or_insert(0);
+        self.grew |= bits & !*needed != 0;
+        *needed |= bits;
+    }
+
+    /// Needs what `expr` reads for its `needed` bits.
+    fn walk(&mut self, expr: &Expr, needed: u64) {
         match expr {
-            Expr::Reg { index, width } => {
-                *demand.entry(*index).or_insert(0) |= needed & mask(u32::from(*width));
-            }
+            Expr::Reg { index, width } => self.need(*index, needed & mask(u32::from(*width))),
             Expr::Const(_) => {}
             Expr::Bin { op, lhs, rhs } => match op {
                 BinOp::And => {
                     let (left, right) = match (lhs.as_ref(), rhs.as_ref()) {
-                        (_, Expr::Const(m)) => (needed & m, 0),
-                        (Expr::Const(m), _) => (0, needed & m),
+                        (_, Expr::Const(kept)) => (needed & kept, 0),
+                        (Expr::Const(kept), _) => (0, needed & kept),
                         _ => (needed, needed),
                     };
-                    walk(lhs, left, demand, precise);
-                    walk(rhs, right, demand, precise);
+                    self.walk(lhs, left);
+                    self.walk(rhs, right);
                 }
                 BinOp::Or | BinOp::Xor => {
-                    walk(lhs, needed, demand, precise);
-                    walk(rhs, needed, demand, precise);
+                    self.walk(lhs, needed);
+                    self.walk(rhs, needed);
                 }
-                BinOp::Shr if precise && let Expr::Const(count) = rhs.as_ref() => {
-                    walk(lhs, needed << (count & 63), demand, precise);
-                }
+                BinOp::Shr => match rhs.as_ref() {
+                    Expr::Const(count) => self.walk(lhs, needed << (count & 63)),
+                    count => {
+                        self.walk(lhs, u64::MAX);
+                        self.walk(count, u64::MAX);
+                    }
+                },
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Shl => {
-                    let low = up_to_highest(needed);
-                    walk(lhs, low, demand, precise);
+                    let low = needed
+                        .checked_ilog2()
+                        .map_or(0, |highest| mask(highest + 1));
+                    self.walk(lhs, low);
                     // A shift amount is needed whole.
-                    walk(
-                        rhs,
-                        if *op == BinOp::Shl { u64::MAX } else { low },
-                        demand,
-                        precise,
-                    );
+                    self.walk(rhs, if *op == BinOp::Shl { u64::MAX } else { low });
                 }
                 _ => {
-                    walk(lhs, u64::MAX, demand, precise);
-                    walk(rhs, u64::MAX, demand, precise);
+                    self.walk(lhs, u64::MAX);
+                    self.walk(rhs, u64::MAX);
                 }
             },
             Expr::SignExtend { value, width } => {
-                walk(value, mask(u32::from(*width) * 8), demand, precise);
+                self.walk(value, mask(u32::from(*width) * 8));
             }
             Expr::Select {
                 lhs,
@@ -67,121 +69,124 @@ pub(crate) fn demanded_bits(
                 then,
                 els,
                 ..
-            } if precise => {
-                walk(lhs, u64::MAX, demand, precise);
-                walk(rhs, u64::MAX, demand, precise);
-                walk(then, needed, demand, precise);
-                walk(els, needed, demand, precise);
+            } => {
+                self.walk(lhs, u64::MAX);
+                self.walk(rhs, u64::MAX);
+                self.walk(then, needed);
+                self.walk(els, needed);
             }
-            Expr::Apply { op, args } if precise && let Some(operands) = op.argument_precision() => {
+            Expr::Apply { op, args } => {
+                let bits = op
+                    .argument_precision()
+                    .map_or(64, |precision| u32::from(precision.bits()));
                 for arg in args {
-                    walk(arg, mask(u32::from(operands.bits())), demand, precise);
+                    self.walk(arg, mask(bits));
                 }
             }
-            _ => {
-                for child in vlk_ir::ir::visit::children(expr) {
-                    walk(child, u64::MAX, demand, precise);
+            Expr::Load { addr, .. } => self.walk(addr, u64::MAX),
+        }
+    }
+}
+
+/// A store needs its width, a mask its bits, and the low bits of a sum, product or
+/// bitwise operation only the operands' bits up to the highest one needed. Anything
+/// else needs every bit.
+pub(crate) fn demanded_bits(
+    ssa: &Ssa,
+    returns: &[u64],
+    stores: &FxHashMap<(usize, usize), u64>,
+) -> FxHashMap<u16, u64> {
+    let mut demand = Demand::default();
+    // What an assignment or a φ needs of its operands is what its own uses
+    // need of it, so the needs flow back from the uses until they settle.
+    loop {
+        demand.grew = false;
+        for (block, body) in ssa.ir.blocks.iter().enumerate().rev() {
+            for (position, stmt) in body.stmts.iter().enumerate().rev() {
+                statement(ssa, stmt, (block, position), returns, stores, &mut demand);
+            }
+            for phi in &ssa.phis[block] {
+                let needed = demand.of(phi.value);
+                for arg in &phi.args {
+                    demand.need(*arg, needed);
                 }
+            }
+        }
+        if !demand.grew {
+            return demand.bits;
+        }
+    }
+}
+
+fn statement(
+    ssa: &Ssa,
+    stmt: &Stmt,
+    position: (usize, usize),
+    returns: &[u64],
+    stores: &FxHashMap<(usize, usize), u64>,
+    demand: &mut Demand,
+) {
+    match stmt {
+        Stmt {
+            kind: StmtKind::Store {
+                addr, value, width, ..
+            },
+            ..
+        } => {
+            demand.walk(addr, u64::MAX);
+            let needed = stores
+                .get(&position)
+                .copied()
+                .unwrap_or_else(|| mask(u32::from(*width) * 8));
+            demand.walk(value, needed);
+        }
+        Stmt {
+            kind: StmtKind::Assign { dest, value, .. },
+            ..
+        } => {
+            let needed = demand.of(dest.index) & mask(u32::from(dest.width));
+            demand.walk(value, needed);
+        }
+        Stmt {
+            kind: StmtKind::Ret { value, .. },
+            ..
+        } if !returns.is_empty() => {
+            let values = match value {
+                Expr::Apply {
+                    op: Operation::Results,
+                    args,
+                } => args.as_slice(),
+                value => std::slice::from_ref(value),
+            };
+            for (value, needed) in values.iter().zip(returns) {
+                demand.walk(value, *needed);
+            }
+        }
+        other => {
+            for expr in other.operands() {
+                demand.walk(expr, u64::MAX);
             }
         }
     }
-    // What an assignment or a φ needs of its operands is what its own uses
-    // need of it, so the needs flow back from the uses until they settle.
-    let precise = returns.is_some();
-    let mut demand: FxHashMap<u16, u64> = FxHashMap::default();
-    loop {
-        let mut next: FxHashMap<u16, u64> = FxHashMap::default();
-        let positioned_statements = ssa.ir.blocks.iter().enumerate().flat_map(|(block, body)| {
-            body.stmts
+    let Some(reads) = ssa.implicit_reads.get(&position) else {
+        return;
+    };
+    let named = stmt.unnamed_call_reads();
+    let sources = stmt.preserved_output_sources();
+    let outputs = stmt.call_outputs();
+    for (register, value) in reads {
+        let needed = if !matches!(&stmt.kind, StmtKind::Call(_)) || named.contains(register) {
+            u64::MAX
+        } else {
+            sources
                 .iter()
-                .enumerate()
-                .map(move |(at, stmt)| ((block, at), stmt))
-        });
-        for (position, stmt) in positioned_statements {
-            match stmt {
-                Stmt {
-                    kind:
-                        StmtKind::Store {
-                            addr, value, width, ..
-                        },
-                    ..
-                } => {
-                    walk(addr, u64::MAX, &mut next, precise);
-                    let needed = stores
-                        .get(&position)
-                        .copied()
-                        .unwrap_or_else(|| mask(u32::from(*width) * 8));
-                    walk(value, needed, &mut next, precise);
-                }
-                Stmt {
-                    kind: StmtKind::Assign { dest, value, .. },
-                    ..
-                } => {
-                    let needed = demand.get(&dest.index).copied().unwrap_or(0);
-                    walk(
-                        value,
-                        needed & mask(u32::from(dest.width)),
-                        &mut next,
-                        precise,
-                    );
-                }
-                Stmt {
-                    kind: StmtKind::Ret { value, .. },
-                    ..
-                } if let Some(masks) = returns
-                    && !masks.is_empty() =>
-                {
-                    let values = match value {
-                        Expr::Apply {
-                            op: vlk_ir::ir::Operation::Results,
-                            args,
-                        } => args.as_slice(),
-                        value => std::slice::from_ref(value),
-                    };
-                    for (value, needed) in values.iter().zip(masks) {
-                        walk(value, *needed, &mut next, precise);
-                    }
-                }
-                other => {
-                    for expr in other.operands() {
-                        walk(expr, u64::MAX, &mut next, precise);
-                    }
-                }
-            }
-        }
-        for phi in ssa.phis.iter().flatten() {
-            let needed = demand.get(&phi.value).copied().unwrap_or(0);
-            for arg in &phi.args {
-                *next.entry(*arg).or_insert(0) |= needed;
-            }
-        }
-        for (&(block, position), reads) in &ssa.implicit_reads {
-            let stmt = &ssa.ir.blocks[block].stmts[position];
-            let abi = stmt.unnamed_call_reads();
-            let sources = stmt.preserved_output_sources();
-            for (register, value) in reads {
-                let needed = if !matches!(&stmt.kind, StmtKind::Call(_)) || abi.contains(register) {
-                    u64::MAX
-                } else {
-                    sources
-                        .iter()
-                        .filter(|(_, source)| source == register)
-                        .fold(0, |needed, (index, _)| {
-                            needed
-                                | (demand
-                                    .get(&stmt.call_outputs()[*index].dest.index)
-                                    .copied()
-                                    .unwrap_or(0)
-                                    & mask(u32::from(stmt.call_outputs()[*index].dest.width)))
-                        })
-                };
-                *next.entry(*value).or_insert(0) |= needed;
-            }
-        }
-        if next == demand {
-            return demand;
-        }
-        demand = next;
+                .filter(|(_, source)| source == register)
+                .map(|(index, _)| &outputs[*index].dest)
+                .fold(0, |needed, dest| {
+                    needed | demand.of(dest.index) & mask(u32::from(dest.width))
+                })
+        };
+        demand.need(*value, needed);
     }
 }
 
@@ -296,6 +301,15 @@ fn private_store_demands(ir: &FunctionIr) -> Option<FxHashMap<(usize, usize), u6
     )
 }
 
+/// Whether a switch has a case for every value its index can be computed to.
+fn cases_cover(index: &Expr, cases: &[(i64, u64)]) -> bool {
+    use super::ranges::{Fact, expression};
+    let values: FxHashSet<u64> = cases.iter().map(|(value, _)| *value as u64).collect();
+    expression(index, &|_, _| Some(Fact::TOP)).is_some_and(|fact| {
+        fact.hi < values.len() as u64 && (0..=fact.hi).all(|value| values.contains(&value))
+    })
+}
+
 /// Whether every statement and edge of the function is modeled, and it returns
 /// as many values as `returns` has masks, if it has any.
 fn demands_known(ir: &FunctionIr, returns: &[u64]) -> bool {
@@ -316,17 +330,21 @@ fn demands_known(ir: &FunctionIr, returns: &[u64]) -> bool {
             {
                 return false;
             }
-            StmtKind::Switch { cases, default, .. }
-                if default.is_none()
-                    || cases.iter().any(|(_, target)| !starts.contains(target))
-                    || default.is_some_and(|target| !starts.contains(&target)) =>
+            StmtKind::Switch {
+                index,
+                cases,
+                default,
+                ..
+            } if (default.is_none() && !cases_cover(index, cases))
+                || cases.iter().any(|(_, target)| !starts.contains(target))
+                || default.is_some_and(|target| !starts.contains(&target)) =>
             {
                 return false;
             }
             StmtKind::Ret { value, .. } if !returns.is_empty() => {
                 let count = match value {
                     Expr::Apply {
-                        op: vlk_ir::ir::Operation::Results,
+                        op: Operation::Results,
                         args,
                     } => args.len(),
                     _ => 1,
@@ -351,7 +369,7 @@ pub fn entry_demands(ir: &FunctionIr, returns: &[u64]) -> Option<FxHashMap<u16, 
     let Some(ssa) = build(ir) else {
         return None;
     };
-    let demand = demanded_bits(&ssa, Some(returns), &stores);
+    let demand = demanded_bits(&ssa, returns, &stores);
     Some(
         ssa.entry
             .iter()
@@ -402,7 +420,7 @@ fn narrow_partial_writes_unchecked(ir: &mut FunctionIr) {
             &stmt.kind,
             StmtKind::Assign {
                 value: Expr::Bin {
-                    op: vlk_ir::ir::BinOp::Or | vlk_ir::ir::BinOp::And,
+                    op: BinOp::Or | BinOp::And,
                     ..
                 },
                 ..
@@ -423,7 +441,7 @@ fn narrow_partial_writes_unchecked(ir: &mut FunctionIr) {
     let Some(mut ssa) = build(ir) else {
         return;
     };
-    let demand = demanded_bits(&ssa, Some(&[]), &FxHashMap::default());
+    let demand = demanded_bits(&ssa, &[], &FxHashMap::default());
     let mut changed = false;
     for stmt in ssa.ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         let StmtKind::Assign { dest, value, .. } = &mut stmt.kind else {
@@ -431,7 +449,7 @@ fn narrow_partial_writes_unchecked(ir: &mut FunctionIr) {
         };
         let needed = demand.get(&dest.index).copied().unwrap_or(0);
         if let Expr::Bin {
-            op: vlk_ir::ir::BinOp::And,
+            op: BinOp::And,
             rhs,
             ..
         } = value
@@ -443,7 +461,7 @@ fn narrow_partial_writes_unchecked(ir: &mut FunctionIr) {
             continue;
         }
         let Expr::Bin {
-            op: vlk_ir::ir::BinOp::Or,
+            op: BinOp::Or,
             lhs,
             rhs,
         } = value
@@ -453,7 +471,7 @@ fn narrow_partial_writes_unchecked(ir: &mut FunctionIr) {
         let kept = |expr: &Expr| match expr {
             Expr::Const(keep) => Some(*keep),
             Expr::Bin {
-                op: vlk_ir::ir::BinOp::And,
+                op: BinOp::And,
                 rhs,
                 ..
             } => match rhs.as_ref() {
@@ -474,6 +492,6 @@ fn narrow_partial_writes_unchecked(ir: &mut FunctionIr) {
         changed = true;
     }
     if changed {
-        *ir = lower(&ssa);
+        *ir = lower(ssa);
     }
 }

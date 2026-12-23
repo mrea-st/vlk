@@ -137,8 +137,11 @@ fn standard_streams_match_native() {
             };
             for input in inputs {
                 let reference = native(path, function, input);
-                let report =
-                    super::matrix::run(&binary, function, json!({"stdin":{"hex":hex(input)}}));
+                let report = super::matrix::run(
+                    &binary,
+                    function,
+                    json!({"stdin":{"hex":common::hex(input)}}),
+                );
                 assert_eq!(
                     report["reason"],
                     "return",
@@ -180,7 +183,7 @@ fn strings_and_formats_behave_as_native_ones_do() {
                 let report = super::matrix::run(
                     &binary,
                     function,
-                    json!({"stdin":{"hex":hex(input)},"stepLimit":2000000}),
+                    json!({"stdin":{"hex":common::hex(input)},"stepLimit":2000000}),
                 );
                 assert_eq!(
                     report["stdout"],
@@ -197,10 +200,6 @@ fn strings_and_formats_behave_as_native_ones_do() {
             }
         }
     }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 #[test]
@@ -407,7 +406,8 @@ fn stream_abi_layouts_on_both_instruction_sets() {
 fn unsupported_stream_operations_stop() {
     for path in fixtures() {
         let binary = Binary::open(path).expect("C++ binary");
-        for (function, input) in [("unsupported", "")] {
+        {
+            let (function, input) = ("unsupported", "");
             let report = super::matrix::run(&binary, function, json!({"stdin":{"text":input}}));
             assert_eq!(
                 report["reason"],
@@ -461,8 +461,11 @@ fn stream_extraction_failures_match_native() {
         ] {
             for input in inputs {
                 let reference = native(path, function, input);
-                let report =
-                    super::matrix::run(&binary, function, json!({"stdin":{"hex":hex(input)}}));
+                let report = super::matrix::run(
+                    &binary,
+                    function,
+                    json!({"stdin":{"hex":common::hex(input)}}),
+                );
                 assert_eq!(
                     report["reason"],
                     "return",
@@ -531,7 +534,8 @@ fn symbolic_unsupported_calls_report_the_import() {
     }
     let path = fixtures().first().expect("native C++ fixture");
     let binary = Binary::open(path).expect("native C++ binary");
-    for function in ["unsupported"] {
+    {
+        let function = "unsupported";
         let options = serde_json::from_value(
             json!({"find":[format!("0x{:x}", binary.find("accepted").expect("target").addr)]}),
         )

@@ -205,7 +205,7 @@ fn printed_single_use_call_arithmetic_keeps_width_and_effects() {
                 ..Default::default()
             };
             let code = vlk::render::render(&ir, &[], &symbols, &[]);
-            assert!(!code.contains(" v1;"), "{code}");
+            assert!(!common::unnumbered(&code).contains(" v;"), "{code}");
             assert!(
                 code.contains("return ") && code.contains("helper(x)"),
                 "{code}"

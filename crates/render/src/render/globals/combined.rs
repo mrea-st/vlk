@@ -332,8 +332,113 @@ pub(in crate::render) fn resolve(code: &str) -> String {
             replacements.insert(format!("{}[", declaration.name), format!("{value}["));
             replacements.insert(declaration.name, value);
         }
-        output.push_str(&super::replace_expressions(&body.text, &replacements));
+        output.push_str(&replace_expressions(&body.text, &replacements));
     }
+    output
+}
+
+/// `code` with the names and addresses of globals written as `replacements` has them.
+fn replace_expressions(code: &str, replacements: &FxHashMap<String, String>) -> String {
+    let mut output = String::new();
+    let bytes = code.as_bytes();
+    let mut at = 0;
+    let mut copied = 0;
+    let mut member = false;
+    let mut record_type = false;
+    let mut record_tag = false;
+    let mut record_braces = 0usize;
+    while at < bytes.len() {
+        if bytes[at..].starts_with(b"//") {
+            while at < bytes.len() && bytes[at] != b'\n' {
+                at += 1;
+            }
+        } else if bytes[at..].starts_with(b"/*") {
+            at += 2;
+            while at < bytes.len() && !bytes[at..].starts_with(b"*/") {
+                at += 1;
+            }
+            at = at.saturating_add(2).min(bytes.len());
+        } else if matches!(bytes[at], b'\'' | b'"') {
+            let quote = bytes[at];
+            at += 1;
+            while at < bytes.len() {
+                let next = bytes[at];
+                at += 1;
+                if next == b'\\' {
+                    at = at.saturating_add(1).min(bytes.len());
+                } else if next == quote {
+                    break;
+                }
+            }
+        } else if (record_type || record_tag) && bytes[at..].starts_with(b"__attribute__(") {
+            at += b"__attribute__(".len();
+            let mut depth = 1usize;
+            while at < bytes.len() && depth != 0 {
+                if bytes[at] == b'(' {
+                    depth += 1;
+                }
+                if bytes[at] == b')' {
+                    depth -= 1;
+                }
+                at += 1;
+            }
+        } else {
+            let start = at;
+            let was_member = member;
+            member = false;
+            if bytes[at..].starts_with(b"*(&") || bytes[at..].starts_with(b"(&") {
+                let prefix = if bytes[at] == b'*' { 3 } else { 2 };
+                at += prefix;
+                while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
+                    at += 1;
+                }
+                if bytes.get(at) == Some(&b')') {
+                    at += 1;
+                }
+            } else if bytes[at].is_ascii_alphabetic() || bytes[at] == b'_' {
+                while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
+                    at += 1;
+                }
+                if bytes.get(at) == Some(&b'[') {
+                    at += 1;
+                }
+            } else {
+                if bytes[at] == b'{' && (record_type || record_tag || record_braces != 0) {
+                    record_braces += 1;
+                    record_type = false;
+                } else if bytes[at] == b'}' && record_braces != 0 {
+                    record_braces -= 1;
+                }
+                if bytes[at..].starts_with(b"->") {
+                    member = true;
+                    at += 2;
+                    continue;
+                }
+                member = if bytes[at].is_ascii_whitespace() {
+                    was_member
+                } else {
+                    record_tag = false;
+                    bytes[at] == b'.'
+                };
+                at += 1;
+                continue;
+            }
+            if !was_member
+                && !record_type
+                && record_braces == 0
+                && let Some(to) = replacements.get(&code[start..at])
+            {
+                output.push_str(&code[copied..start]);
+                output.push_str(to);
+                copied = at;
+            }
+            if bytes[start].is_ascii_alphabetic() || bytes[start] == b'_' {
+                record_tag = record_type;
+                record_type = matches!(&code[start..at], "struct" | "union");
+            }
+        }
+    }
+    output.push_str(&code[copied..]);
     output
 }
 

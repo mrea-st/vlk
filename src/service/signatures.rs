@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use super::{Binary, Identification, Match, SignatureBuild};
+use super::{Binary, Derived, Identification, Match};
 use crate::deadline::passed;
 use crate::error::Result;
 use crate::loader;
@@ -11,36 +11,21 @@ use crate::sigs::{self, Database, MatchScope};
 use std::borrow::Cow;
 
 impl Binary {
-    pub(super) fn identify_selected(
-        &mut self,
-        addr: u64,
-        signatures: Option<&Database>,
-        deadline: Option<Instant>,
-    ) -> Result<Option<String>> {
-        match signatures {
-            Some(database) => Ok(self
-                .identify(database, deadline)?
-                .matches
-                .into_iter()
-                .find(|matched| matched.addr == addr)
-                .map(|matched| matched.matched)),
-            None => Ok(self
-                .program
-                .image()
-                .functions
-                .get(&addr)
-                .and_then(|function| {
-                    let evidence = function.library.as_ref()?;
-                    (evidence.certainty == Certainty::Exact)
-                        .then(|| evidence.candidates[0].name.clone())
-                })),
-        }
+    /// What the signatures show the function to be, where they leave no doubt.
+    pub(super) fn identified(&self, addr: u64) -> Option<&crate::loader::library::Evidence> {
+        self.program
+            .image()
+            .functions
+            .get(&addr)?
+            .library
+            .as_deref()
+            .filter(|evidence| evidence.certainty == Certainty::Exact)
     }
 
     /// Signatures of the named functions; Err once `deadline` passes.
-    pub fn build_signatures(&mut self, deadline: Option<Instant>) -> Result<SignatureBuild> {
+    pub fn build_signatures(&mut self, deadline: Option<Instant>) -> Result<Database> {
         passed(deadline)?;
-        let database = if self.options.arch.is_some() || self.options.raw.is_some() {
+        if self.options.arch.is_some() || self.options.raw.is_some() {
             let entries = sigs::image_entries(self.program.image(), deadline)?;
             let mut database = Database::new(entries);
             database.sources.push(
@@ -50,14 +35,10 @@ impl Binary {
                     .to_string_lossy()
                     .into_owned(),
             );
-            database
+            Ok(database)
         } else {
-            sigs::build(&self.path, deadline)?
-        };
-        Ok(SignatureBuild {
-            database,
-            failures: Vec::new(),
-        })
+            sigs::build(&self.path, deadline)
+        }
     }
 
     pub(crate) fn symbolic_identifications(
@@ -67,7 +48,7 @@ impl Binary {
             return Ok(matches);
         }
         let database =
-            if self.signature_options.defaults && self.signature_database.entries.is_empty() {
+            if self.options.signatures.defaults && self.signature_database.entries.is_empty() {
                 sigs::bundled(self.program.image().isa)
             } else {
                 self.signature_database.as_ref()
@@ -90,9 +71,9 @@ impl Binary {
         deadline: Option<Instant>,
     ) -> Result<Identification> {
         self.cache = None;
-        self.similarity = None;
+        self.derived.similarity = None;
         let mut combined =
-            if self.signature_options.defaults && self.signature_database.entries.is_empty() {
+            if self.options.signatures.defaults && self.signature_database.entries.is_empty() {
                 sigs::bundled(self.program.image().isa).clone()
             } else {
                 self.signature_database.as_ref().clone()
@@ -134,21 +115,13 @@ impl Binary {
         scope: MatchScope,
     ) -> Result<Identification> {
         crate::timing::scope!("service::apply_signatures");
-        let _ = self.symbolic_identifications.take();
         let (result, renamed) = self
             .program
             .rename(|image| name_functions(image, database, deadline, scope));
         if renamed {
-            self.navigation = None;
-            self.similarity = None;
             self.symbols = render::callee_names(&self.program);
-            self.analyses.clear();
-            self.shared_analyses.clear();
-            self.sharing = None;
-            self.summaries = Default::default();
-            self.decoded_strings.clear();
             self.data_ranges = render::data_ranges(self.program.image());
-            self.analysis_key = None;
+            self.derived = Derived::default();
         }
         result
     }
@@ -215,6 +188,5 @@ fn name_functions(
     Ok(Identification {
         matches,
         candidates,
-        failures: Vec::new(),
     })
 }

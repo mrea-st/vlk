@@ -45,19 +45,17 @@ pub(super) fn lift(lifter: &mut Lifter<'_>, mnemonic: Mnemonic) -> Option<()> {
         Mnemonic::Pushf | Mnemonic::Pushfd | Mnemonic::Pushfq => {
             let mut known = 1 << 10;
             let mut bits = Expr::bin(BinOp::Shl, Expr::reg(DIRECTION, 64), Expr::constant(10));
-            if let Some(flags) = &lifter.out.flags.pending {
-                for (test, bit) in [
-                    (lifter.test(Cond::Cc), 0),
-                    (flags.parity(true), 2),
-                    (flags.adjust(), 4),
-                    (lifter.test(Cond::Eq), 6),
-                    (lifter.test(Cond::Mi), 7),
-                    (lifter.test(Cond::Vs), 11),
-                ] {
-                    if let Some(value) = test.select(Expr::constant(1 << bit), Expr::constant(0)) {
-                        known |= 1 << bit;
-                        bits = Expr::bin(BinOp::Or, bits, value);
-                    }
+            for (test, bit) in [
+                (lifter.test(Cond::Cc), 0),
+                (lifter.out.ask(|flags| flags.parity(true)), 2),
+                (lifter.out.ask(Flags::adjust), 4),
+                (lifter.test(Cond::Eq), 6),
+                (lifter.test(Cond::Mi), 7),
+                (lifter.test(Cond::Vs), 11),
+            ] {
+                if let Some(value) = test.select(Expr::constant(1 << bit), Expr::constant(0)) {
+                    known |= 1 << bit;
+                    bits = Expr::bin(BinOp::Or, bits, value);
                 }
             }
             let inputs = vec![Expr::constant(known), bits];

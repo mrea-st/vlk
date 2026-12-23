@@ -1,5 +1,5 @@
 use super::{
-    CodeViewData, Procedure, locations,
+    CodeViewData, Procedure,
     records::{Reader, records, u32_at},
     types::{Types, valid_identifier},
 };
@@ -33,7 +33,6 @@ struct PendingProcedure {
     size: u64,
     name: String,
     ty: u32,
-    total: Option<u32>,
     flags: u32,
     variables: Vec<Variable>,
     depth: usize,
@@ -83,12 +82,9 @@ pub fn read(data: &mut CodeViewData, bytes: &[u8], sections: &[(u64, u64)], ids:
                 let Some(function) = pending.as_mut() else {
                     continue;
                 };
-                let Some(flags) = u32_at(bytes, 22) else {
-                    function.total = None;
-                    continue;
-                };
-                function.total = reader.u32();
-                function.flags = flags;
+                if let Some(flags) = u32_at(bytes, 22) {
+                    function.flags = flags;
+                }
             }
             0x113e => {
                 let Some(function) = pending.as_mut() else {
@@ -176,9 +172,7 @@ fn procedure_start(
     if reader.take(12).is_none() {
         return None;
     }
-    let Some(size) = reader.u32() else {
-        return None;
-    };
+    let size = reader.u32()?;
     if reader.take(8).is_none() {
         return None;
     }
@@ -189,22 +183,15 @@ fn procedure_start(
     if reader.take(1).is_none() {
         return None;
     }
-    let Some(text) = reader.name() else {
-        return None;
-    };
-    let Some((base, length)) = segment
+    let text = reader.name()?;
+    let (base, length) = segment
         .checked_sub(1)
         .and_then(|i| sections.get(usize::from(i)))
-        .copied()
-    else {
-        return None;
-    };
+        .copied()?;
     if u64::from(offset).saturating_add(u64::from(size)) > length || size == 0 {
         return None;
     }
-    let Some(addr) = base.checked_add(u64::from(offset)) else {
-        return None;
-    };
+    let addr = base.checked_add(u64::from(offset))?;
     if matches!(kind, 0x1146 | 0x1147) {
         let types = if ids { &data.ids } else { &data.types };
         ty = match types.record(ty) {
@@ -223,7 +210,6 @@ fn procedure_start(
         size: u64::from(size),
         name: text,
         ty,
-        total: None,
         flags: 0,
         variables: Vec::new(),
         depth: 0,
@@ -430,7 +416,7 @@ fn finish(data: &mut CodeViewData, function: PendingProcedure, budget: &mut usiz
         size: function.size,
         name: function.name,
         signature,
-        total: function.total,
+        frame: None,
         variables: function
             .variables
             .into_iter()
@@ -455,24 +441,22 @@ fn aggregate_size(types: &Types, index: u32) -> Option<u64> {
 }
 
 pub(super) fn locals(data: &CodeViewData, image: &Image, procedure: &Procedure) -> Vec<DebugLocal> {
-    let Some(total) = procedure.total else {
+    let Some(frame) = &procedure.frame else {
         return Vec::new();
     };
-    let Some((sp, bp)) = locations::frame(image, procedure.addr, procedure.size, total) else {
-        return Vec::new();
-    };
+    let bp = image
+        .read_vaddr(procedure.addr, procedure.size.min(frame.prologue.into()))
+        .and_then(|code| frame.base_pointer(code));
     procedure
         .variables
         .iter()
         .filter_map(|(name, ty, register, offset)| {
             let base = match register {
-                335 => Some(sp),
+                335 => Some(frame.sp),
                 334 => bp,
                 _ => None,
             };
-            let Some(slot) = base.and_then(|base| base.checked_add(*offset)) else {
-                return None;
-            };
+            let slot = base.and_then(|base| base.checked_add(*offset))?;
             let (Some(ty), Some(layout)) =
                 (data.types.spelling(*ty, 16), data.types.layout(*ty, 16))
             else {

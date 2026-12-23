@@ -97,7 +97,6 @@ fn two_reads_whose_ways_share_blocks_are_replaced_together() {
     assert!(recover(
         &mut recovered,
         &classes(),
-        1,
         &mut (0..16).map(variable).collect()
     ));
     let reads = recovered
@@ -131,7 +130,6 @@ fn a_turn_that_leaves_something_else_stays() {
         assert!(!recover(
             &mut same,
             &classes(),
-            1,
             &mut (0..16).map(variable).collect()
         ));
         assert_eq!(same.render(), ir.render());
@@ -149,4 +147,76 @@ fn registers_are_set_after_the_last_read_of_what_they_held() {
         .collect();
     assert_eq!(order, [variable(2), variable(1)]);
     assert!(in_order(vec![(variable(1), sum(2)), (variable(2), sum(1))]).is_none());
+}
+
+#[test]
+fn a_slot_is_constant_where_every_way_leaves_the_same_in_it() {
+    let blocks = |turn: Vec<Stmt>| {
+        function(
+            Isa::X86_64,
+            false,
+            vec![
+                vec![
+                    put(field(0), Expr::Const(8), 4),
+                    put(field(4), Expr::Const(48), 4),
+                ],
+                turn,
+                vec![give(Expr::Const(0))],
+            ],
+        )
+    };
+    let again = || branch(Cond::Eq, value(COUNTED, 8), 0, 1);
+    let known = |turn: Vec<Stmt>, at: i64| {
+        constant_slots(&blocks(turn), &classes()[0])[1]
+            .as_ref()
+            .and_then(|slots| slots.get(&(at, 4)).cloned())
+    };
+    assert_eq!(known(vec![again()], 0), Some(Expr::Const(8)));
+    // A turn of the loop moves one count and leaves the other.
+    let moved = || vec![put(field(0), Expr::Const(16), 4), again()];
+    assert_eq!(known(moved(), 0), None);
+    assert_eq!(known(moved(), 4), Some(Expr::Const(48)));
+    // A store to an unknown place may reach both.
+    let anywhere = vec![put(value(1, 8), Expr::Const(0), 4), again()];
+    assert_eq!(known(anywhere, 4), None);
+}
+
+#[test]
+fn a_block_joins_the_only_one_before_it_without_losing_a_branch() {
+    let joined = |blocks: Vec<Vec<Stmt>>, block: usize| {
+        let mut ir = function(Isa::X86_64, false, blocks);
+        let start = ir.blocks[block].start;
+        join_only_successor(&mut ir, start);
+        ir
+    };
+    let set_one = || set(1, 8, Expr::Const(1));
+    // The block lies before the one that jumps to it.
+    let ir = joined(
+        vec![
+            vec![jump(2)],
+            vec![set_one(), give(value(1, 8))],
+            vec![set(2, 8, Expr::Const(2)), jump(1)],
+        ],
+        1,
+    );
+    assert_eq!(ir.blocks.len(), 2);
+    assert_eq!(ir.blocks[1].stmts.len(), 3);
+    assert!(matches!(
+        ir.blocks[1].stmts.last(),
+        Some(Stmt {
+            kind: StmtKind::Ret { .. },
+            ..
+        })
+    ));
+    // Its conditional branch needs the block after it.
+    let ir = joined(
+        vec![
+            vec![jump(2)],
+            vec![set_one(), branch(Cond::Eq, value(1, 8), 0, 3)],
+            vec![set(2, 8, Expr::Const(2)), jump(1)],
+            vec![give(value(1, 8))],
+        ],
+        1,
+    );
+    assert_eq!(ir.blocks.len(), 4);
 }

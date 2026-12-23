@@ -18,14 +18,14 @@ use vlk_base::target::Isa;
 /// One frame description: the code it covers and whether that code starts
 /// a function, or continues one inside its frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Frame {
+pub struct Frame {
     pub start: u64,
     pub size: u64,
     pub kind: FrameKind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FrameKind {
+pub enum FrameKind {
     /// Only the return address is saved: a function starts here.
     Entry,
     /// The frame is already set up: code split off a function.
@@ -63,23 +63,18 @@ fn eh_frame_and_bases(
     EhFrame<gimli::EndianSlice<'_, RunTimeEndian>>,
     BaseAddresses,
 )> {
-    let Some(section) = image
+    let section = image
         .sections
         .iter()
-        .find(|section| matches!(section.name.as_str(), ".eh_frame" | "__eh_frame"))
-    else {
-        return None;
-    };
-    let Some(bytes) = image.section_data(&section.name) else {
-        return None;
-    };
+        .find(|section| matches!(section.name.as_str(), ".eh_frame" | "__eh_frame"))?;
+    let bytes = image.section_data(&section.name)?;
     let mut eh_frame = EhFrame::new(bytes, super::dwarf::order(image));
     eh_frame.set_address_size(vlk_arch::arch::pointer_bytes(image.isa));
     let bases = BaseAddresses::default().set_eh_frame(section.vaddr);
     Some((eh_frame, bases))
 }
 
-pub(crate) fn frames(image: &Image) -> Vec<Frame> {
+pub fn frames(image: &Image) -> Vec<Frame> {
     if image.format == vlk_base::target::Format::Pe {
         return pe::frames(image);
     }
@@ -197,7 +192,8 @@ pub(crate) fn stack_rows(image: &Image) -> Vec<StackRow> {
 }
 
 pub(crate) fn exception_regions(image: &Image) -> Vec<Region> {
-    let mut regions = macho::regions(image);
+    let mut left = lsda::most_rows(image);
+    let mut regions = macho::regions(image, &mut left);
     let Some((eh_frame, bases)) = eh_frame_and_bases(image) else {
         return regions;
     };
@@ -212,7 +208,7 @@ pub(crate) fn exception_regions(image: &Image) -> Vec<Region> {
         let Some(gimli::Pointer::Direct(lsda)) = fde.lsda() else {
             continue;
         };
-        regions.extend(lsda::read(image, lsda, fde.initial_address()));
+        regions.extend(lsda::read(image, lsda, fde.initial_address(), &mut left));
     }
     regions.sort_by_key(|region| {
         (

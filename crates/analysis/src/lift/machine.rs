@@ -2,7 +2,7 @@ use rustc_hash::FxHashSet;
 
 use vlk_base::target::Isa;
 use vlk_ir::ir::visit::{collect_reads, reads_memory};
-use vlk_ir::ir::{Block, Expr, FLAG_OPERANDS, RegRef, Stmt};
+use vlk_ir::ir::{Block, Cond, Expr, FLAG_OPERANDS, MachineInstruction, RegRef, Stmt, StmtKind};
 
 use super::{carry, constants, flags};
 
@@ -56,8 +56,48 @@ pub(super) trait Machine {
     /// the flags: an x86 `rep` string instruction's body, or the body of an
     /// instruction run only under a condition.
     fn take_extra_blocks(&mut self) -> Vec<(Block, carry::Exit)> {
-        Vec::new()
+        std::mem::take(&mut self.out().extra)
     }
+}
+
+/// A word that does not decode, which may change anything.
+pub(super) fn undecodable(pc: u64) -> Stmt {
+    Stmt::unsupported(format!("undecodable instruction at 0x{pc:x}"))
+}
+
+/// The load or store, of `value`, of an exclusive pair; `output` receives the
+/// value loaded, or zero where the store took place.
+pub(super) fn exclusive(
+    address: Expr,
+    value: Option<Expr>,
+    width: u8,
+    ordered: bool,
+    output: u16,
+) -> Stmt {
+    Stmt::machine(
+        MachineInstruction::ArmExclusive {
+            load: value.is_none(),
+            width,
+            pair: false,
+            ordered,
+        },
+        std::iter::once(address).chain(value).collect(),
+        vec![RegRef {
+            index: output,
+            width: 64,
+        }],
+    )
+}
+
+/// The instructions of a function: none where not one of them decodes.
+pub(super) fn known<I>(
+    decoded: Vec<Decoded<I>>,
+    unknown: impl Fn(&I) -> bool,
+) -> (Vec<Decoded<I>>, Option<String>) {
+    if decoded.iter().all(|decoded| unknown(&decoded.instruction)) {
+        return (Vec::new(), None);
+    }
+    (decoded, None)
 }
 
 pub(super) enum Write<'a> {
@@ -73,6 +113,8 @@ pub(super) struct Emitter {
     /// Whether the instruction being lifted runs only under a condition, so
     /// that a register it writes need not hold the value it computes.
     pub(super) conditional: bool,
+    /// The blocks the instruction being lifted adds after its own.
+    pub(super) extra: Vec<(Block, carry::Exit)>,
 }
 
 impl Emitter {
@@ -82,11 +124,61 @@ impl Emitter {
             stmts: Vec::new(),
             flags: flags::State {
                 pending: flags,
-                touched: false,
-                written: false,
+                ..Default::default()
             },
             conditional: false,
+            extra: Vec::new(),
         }
+    }
+
+    /// Ends the block with a branch past the instruction at `pc`, to `next`,
+    /// unless `test` holds; `stmts` run when it does, in a block of their own.
+    pub(super) fn when(
+        &mut self,
+        pc: u64,
+        next: u64,
+        (cond, lhs, rhs): (Cond, Expr, Expr),
+        mut stmts: Vec<Stmt>,
+    ) {
+        self.stmts.push(Stmt {
+            at: None,
+            kind: StmtKind::Brif {
+                cond: cond.invert(),
+                lhs,
+                rhs,
+                target: next,
+            },
+        });
+        if !matches!(
+            stmts.last(),
+            Some(
+                Stmt {
+                    kind: StmtKind::Ret { .. },
+                    ..
+                } | Stmt {
+                    kind: StmtKind::Trap,
+                    ..
+                } | Stmt {
+                    kind: StmtKind::BrIndirect { .. },
+                    ..
+                }
+            )
+        ) {
+            stmts.push(Stmt::branch(next));
+        }
+        for stmt in &mut stmts {
+            if !matches!(&mut stmt.kind, StmtKind::Assign { dest, .. } if vlk_ir::ir::is_temp(dest.index))
+            {
+                stmt.set_origin(Some(pc));
+            }
+        }
+        self.extra.push((
+            Block {
+                start: pc + 1,
+                stmts,
+            },
+            carry::Exit::default(),
+        ));
     }
 
     pub(super) fn set_flags(&mut self, flags: Option<flags::Flags>) {
@@ -113,10 +205,21 @@ impl Emitter {
     /// `cond` under the pending flags; flags set in another block are
     /// unknown.
     pub(super) fn test(&self, cond: vlk_ir::ir::Cond, isa: Isa) -> flags::Test {
-        self.flags
+        self.ask(|flags| flags.test(cond, isa))
+    }
+
+    /// What `test` finds in the pending flags. An unknown answer makes the
+    /// block one that the blocks before it may pass their flags to.
+    pub(super) fn ask(&self, test: impl FnOnce(&flags::Flags) -> flags::Test) -> flags::Test {
+        let answer = self
+            .flags
             .pending
             .as_ref()
-            .map_or(flags::Test::Unknown, |flags| flags.test(cond, isa))
+            .map_or(flags::Test::Unknown, test);
+        if matches!(answer, flags::Test::Unknown) {
+            self.flags.wanted.set(true);
+        }
+        answer
     }
 
     pub(super) fn hold(&mut self, value: Expr) -> Expr {

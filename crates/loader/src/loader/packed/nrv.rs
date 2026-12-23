@@ -23,10 +23,7 @@ impl Bits<'_> {
         if self.remaining == 0 {
             self.word = 0;
             for index in 0..self.word_bytes {
-                let byte = match self.byte() {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
+                let byte = self.byte()?;
                 self.word |= u32::from(byte) << (index * 8);
             }
             self.remaining = self.word_bytes * 8;
@@ -36,10 +33,7 @@ impl Bits<'_> {
     }
 
     fn extend(&mut self, value: usize, limit: usize) -> Result<usize, DecodeError> {
-        let bit = match self.bit() {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let bit = self.bit()?;
         match value
             .checked_mul(2)
             .and_then(|value| value.checked_add(bit))
@@ -85,10 +79,7 @@ pub(super) fn decode(input: &[u8], size: usize, method: u8) -> Result<Vec<u8>, D
     let mut previous = 1;
     loop {
         loop {
-            let bit = match bits.bit() {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let bit = bits.bit()?;
             if bit == 0 {
                 break;
             }
@@ -96,44 +87,26 @@ pub(super) fn decode(input: &[u8], size: usize, method: u8) -> Result<Vec<u8>, D
             if output.len() == size {
                 return Err(DecodeError::invalid(bits.position, "too many NRV literals"));
             }
-            let literal = match bits.byte() {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let literal = bits.byte()?;
             output.push(literal);
         }
         let mut offset = 1;
         loop {
-            offset = match bits.extend(offset, 0x1000002) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            let bit = match bits.bit() {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            offset = bits.extend(offset, 0x1000002)?;
+            let bit = bits.bit()?;
             if bit != 0 {
                 break;
             }
             if method != 2 {
-                offset = match bits.extend(offset - 1, 0x1000002) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
+                offset = bits.extend(offset - 1, 0x1000002)?;
             }
         }
         let mut length;
         if offset == 2 {
             offset = previous;
-            length = match bits.bit() {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            length = bits.bit()?;
         } else {
-            let byte = match bits.byte() {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let byte = bits.byte()?;
             offset = (offset - 3) * 256 + usize::from(byte);
             if offset == 0xffffffff {
                 break;
@@ -142,43 +115,25 @@ pub(super) fn decode(input: &[u8], size: usize, method: u8) -> Result<Vec<u8>, D
                 length = (!offset) & 1;
                 offset >>= 1;
             } else {
-                length = match bits.bit() {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
+                length = bits.bit()?;
             }
             offset += 1;
             previous = offset;
         }
         if method == 8 {
             if length != 0 {
-                let bit = match bits.bit() {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
+                let bit = bits.bit()?;
                 length = 1 + bit;
             } else {
-                let flag = match bits.bit() {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
+                let flag = bits.bit()?;
                 if flag != 0 {
-                    let bit = match bits.bit() {
-                        Ok(value) => value,
-                        Err(error) => return Err(error),
-                    };
+                    let bit = bits.bit()?;
                     length = 3 + bit;
                 } else {
                     length = 1;
                     loop {
-                        length = match bits.extend(length, size) {
-                            Ok(value) => value,
-                            Err(error) => return Err(error),
-                        };
-                        let bit = match bits.bit() {
-                            Ok(value) => value,
-                            Err(error) => return Err(error),
-                        };
+                        length = bits.extend(length, size)?;
+                        let bit = bits.bit()?;
                         if bit != 0 {
                             break;
                         }
@@ -187,22 +142,13 @@ pub(super) fn decode(input: &[u8], size: usize, method: u8) -> Result<Vec<u8>, D
                 }
             }
         } else {
-            let bit = match bits.bit() {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let bit = bits.bit()?;
             length = length * 2 + bit;
             if length == 0 {
                 length = 1;
                 loop {
-                    length = match bits.extend(length, size) {
-                        Ok(value) => value,
-                        Err(error) => return Err(error),
-                    };
-                    let bit = match bits.bit() {
-                        Ok(value) => value,
-                        Err(error) => return Err(error),
-                    };
+                    length = bits.extend(length, size)?;
+                    let bit = bits.bit()?;
                     if bit != 0 {
                         break;
                     }

@@ -41,7 +41,10 @@ pub(super) fn frames(image: &Image) -> Vec<Frame> {
             continue;
         };
         // Chained unwind records describe additional ranges of an existing function.
-        if header[0] & 7 != 1 || header[0] >> 3 & !3 != 0 || u64::from(header[1]) > end - start {
+        if !matches!(header[0] & 7, 1 | 2)
+            || header[0] >> 3 & !3 != 0
+            || u64::from(header[1]) > end - start
+        {
             continue;
         }
         let codes_size = 4 + u64::from(header[2]) * 2;

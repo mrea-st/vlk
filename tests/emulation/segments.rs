@@ -5,8 +5,7 @@ fn elf_segments_include_zero_filled_pages() {
     use object::{Object, ObjectSection};
 
     for arch in ["x86_64", "i386", "aarch64", "armv7", "thumbv7"] {
-        let directory = common::root().join(format!("target/segment-memory-{arch}"));
-        fs::create_dir_all(&directory).unwrap();
+        let directory = common::scratch(&format!("segment-memory-{arch}"));
         let source = directory.join("memory.c");
         let object = directory.join("memory.o");
         common::compiler::compile_file(

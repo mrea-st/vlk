@@ -1004,7 +1004,7 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
     }
     if let Some(start) = blocks.first().map(|block| block.start) {
         let convention = crate::lift::convention_of(program, start);
-        crate::lift::count_further_arguments(image, &summaries, convention, blocks);
+        crate::lift::count_further_arguments(program, &summaries, convention, blocks);
     }
 }
 
@@ -1129,10 +1129,9 @@ fn decide(
                     .position(|arg| arg == register)
                 && let Some((_, Some(ty))) = types.params.get(position)
                 && let Some(name) = ty.pointee_struct()
-                && image.classes().iter().any(|class| class.name == name)
+                && image.classes().index(name).is_some()
             {
-                let targets =
-                    vlk_loader::loader::classes::virtual_targets(image.classes(), name, slot);
+                let targets = image.classes().virtual_targets(name, slot);
                 candidates = functions
                     .iter()
                     .copied()

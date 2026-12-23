@@ -71,10 +71,16 @@ pub(crate) fn initial(
             words.push((address, value));
         }
     }
+    let big_endian = image.byte_order() == Some(object::Endianness::Big);
     let mut bytes = Vec::new();
     for (address, value) in words {
         for offset in 0..width {
-            bytes.push((address + u64::from(offset), (value >> (offset * 8)) as u8));
+            let place = if big_endian {
+                width - 1 - offset
+            } else {
+                offset
+            };
+            bytes.push((address + u64::from(offset), (value >> (place * 8)) as u8));
         }
     }
     Ok(bytes)

@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use rustc_hash::FxHashSet;
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind, cfg, visit};
+use vlk_ir::ir::{FunctionIr, Stmt, StmtKind, cfg};
 use vlk_types::types::{CType, Precision};
 
 use super::signature::Prototypes;
@@ -76,7 +76,6 @@ pub fn types(
     prototypes: &Prototypes,
     ret: Option<Precision>,
 ) -> BTreeMap<u16, CType> {
-    drop_counter_types(ir);
     super::signature::call_pointer_types(ir, prototypes);
     crate::analysis::structures::declare_split_variables(ir);
     let typed = |ir: &FunctionIr| {
@@ -93,42 +92,6 @@ pub fn types(
         types = typed(ir);
     }
     types
-}
-
-/// Takes the pointer types from the variables that only count: a variable split into
-/// its webs leaves its name to the first of them, with a type that another one gave it.
-fn drop_counter_types(ir: &mut FunctionIr) {
-    let mut started = FxHashSet::default();
-    let mut other = FxHashSet::default();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        match &stmt.kind {
-            StmtKind::Assign { dest, value, .. } => match value {
-                Expr::Const(value) if *value != 0 && !ir.addresses.contains(value) => {
-                    started.insert(dest.index);
-                }
-                Expr::Bin {
-                    op: BinOp::Add | BinOp::Sub,
-                    lhs,
-                    rhs,
-                } if matches!((lhs.as_ref(), rhs.as_ref()),
-                    (Expr::Reg { index, .. }, Expr::Const(_)) if *index == dest.index) => {}
-                _ => {
-                    other.insert(dest.index);
-                    visit::collect_reads(value, &mut other);
-                }
-            },
-            StmtKind::Brif { lhs, rhs, .. }
-                if matches!((lhs, rhs), (Expr::Reg { .. }, Expr::Const(_))) => {}
-            _ => {
-                let (writes, reads) = visit::statement_registers(stmt);
-                other.extend(writes.into_iter().chain(reads));
-            }
-        }
-    }
-    let counts = |variable: &u16| started.contains(variable) && !other.contains(variable);
-    ir.value_types
-        .retain(|variable, ty| !ty.is_pointer() || !counts(variable));
-    ir.pointer_values.retain(|variable| !counts(variable));
 }
 
 /// Coalesces the copies between the variables of `lowered` that `types` lets one

@@ -5,7 +5,7 @@ use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 
-const MAX_STRING: u64 = 96;
+const MAX_STRING: u64 = 95;
 
 /// The fewest characters a constant needs to read as a string when nothing
 /// says it points at one: shorter text is as likely any other data.
@@ -50,19 +50,13 @@ fn escape(text: &str) -> String {
 /// The text from `addr` to its terminating zero byte, when every byte before
 /// that zero is printable and there are at least `shortest` of them.
 fn string_at(image: &Image, addr: u64, shortest: usize) -> Option<String> {
-    let section = image.section_at(addr)?;
-    if section.executable || !section.read_only {
+    if image.section_at(addr)?.executable {
         return None;
     }
-    let available = (section.vaddr + section.size)
-        .saturating_sub(addr)
-        .min(MAX_STRING);
-    let bytes = image.read_vaddr(addr, available)?;
-    let end = bytes.iter().position(|b| *b == 0)?;
-    if end < shortest {
+    let text = image.c_string(addr, MAX_STRING)?;
+    if text.len() < shortest {
         return None;
     }
-    let text = &bytes[..end];
     if !text
         .iter()
         .all(|b| (0x20..0x7f).contains(b) || matches!(b, b'\t' | b'\n' | b'\r'))
@@ -99,24 +93,6 @@ pub fn name_hints(strings: &[String]) -> Vec<String> {
 
 pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
     let image = program.image();
-    let relocated = relocated_constants(ir, program);
-    let address = |value: u64| value > SMALL_CONSTANT || relocated.contains(&value);
-    let mut candidates = Vec::new();
-    for block in &ir.blocks {
-        for stmt in &block.stmts {
-            for operand in stmt.operands() {
-                expr_constants(operand, &address, &mut candidates);
-            }
-        }
-    }
-
-    candidates.sort_unstable();
-    candidates.dedup();
-
-    let mut references = Vec::new();
-    // Strings not guessed: a prototype declares them C strings, or a call
-    // passes them with their length.
-    let mut settled = Vec::new();
     // The literals of code in C and the languages built on it end at their
     // zero byte, so a length passed with one counts only where that byte
     // follows; those of Go and Rust code have exactly the length passed.
@@ -129,70 +105,131 @@ pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
             None
         }
     });
-    // A literal of Go or Rust has no zero byte after it: the bytes that
-    // follow are those of the next literal, so its text is known only from
-    // a length passed or stored with it, or a parameter a prototype
-    // declares a C string. Without that, the constant stays an address
-    // rather than run on.
-    let guessed = literals != Some(false);
-    for addr in candidates {
-        let Some(section) = image.section_at(addr) else {
-            continue;
-        };
-        let guid = vlk_prototypes::prototypes::guid_at(image, addr);
-        let mut text = if guid.is_none() && guessed {
-            string_at(image, addr, SHORTEST_GUESSED)
-        } else {
-            None
-        };
-        let mut pointer = None;
-        if text.is_none() && guid.is_none() && !section.executable {
-            let resolved = if guessed {
-                pointed_string(image, addr)
-            } else {
-                string_header(image, addr)
-            };
-            if let Some((target, resolved)) = resolved {
-                text = Some(resolved);
-                pointer = Some(target);
+    let mut found = Found {
+        ir,
+        program,
+        image,
+        literals,
+        predecessors: vlk_ir::ir::cfg::Cfg::of(ir).predecessors,
+        references: Vec::new(),
+        settled: Vec::new(),
+    };
+    found.constants();
+    for (block, contents) in ir.blocks.iter().enumerate() {
+        for (index, stmt) in contents.stmts.iter().enumerate() {
+            match &stmt.kind {
+                StmtKind::Call(Call {
+                    args: Some(args),
+                    target,
+                    through,
+                    ..
+                }) => found.call((block, index), *target, through.as_ref(), args),
+                // A string among the values a function returns is a pointer and a
+                // length too, as Go returns one.
+                StmtKind::Ret {
+                    value:
+                        Expr::Apply {
+                            op: vlk_ir::ir::Operation::Results,
+                            args,
+                        },
+                    ..
+                } => {
+                    for pair in args.windows(2) {
+                        found.sized((block, index), pair, literals == Some(true));
+                    }
+                }
+                _ => {}
             }
         }
-        if text.is_none() && section.executable {
-            continue;
-        }
-        references.push(Reference {
-            addr,
-            section: section.name.clone(),
-            text,
-            pointer,
-            guid,
-        });
     }
-    // A pointer and a length, as Go and Rust pass a string, name that many characters
-    // with no terminating zero. A small constant passed as a pointer or format points
-    // into read-only data too, as in a PIE whose data starts low.
-    let predecessors = vlk_ir::ir::cfg::Cfg::of(ir).predecessors;
-    let calls = ir
-        .blocks
-        .iter()
-        .enumerate()
-        .flat_map(|(block, statements)| {
-            statements
-                .stmts
-                .iter()
-                .enumerate()
-                .map(move |(index, stmt)| (block, index, stmt))
-        });
-    for (block, index, stmt) in calls {
-        let StmtKind::Call(Call {
-            args: Some(args),
-            target,
-            through,
-            ..
-        }) = &stmt.kind
-        else {
-            continue;
-        };
+    found.references.sort_by_key(|reference| reference.addr);
+    found.references
+}
+
+struct Found<'a> {
+    ir: &'a FunctionIr,
+    program: &'a Program,
+    image: &'a Image,
+    /// Whether a literal of the code's language ends at a zero byte, where the language
+    /// is known.
+    literals: Option<bool>,
+    predecessors: Vec<Vec<usize>>,
+    references: Vec<Reference>,
+    /// Strings not guessed: a prototype declares them C strings, or a call
+    /// passes them with their length.
+    settled: Vec<u64>,
+}
+
+impl Found<'_> {
+    /// A literal of Go or Rust has no zero byte after it: the bytes that
+    /// follow are those of the next literal, so its text is known only from
+    /// a length passed or stored with it, or a parameter a prototype
+    /// declares a C string. Without that, the constant stays an address
+    /// rather than run on.
+    fn guessed(&self) -> bool {
+        self.literals != Some(false)
+    }
+
+    /// The constants that are addresses, with the text there.
+    fn constants(&mut self) {
+        let image = self.image;
+        let relocated = relocated_constants(self.ir, self.program);
+        let address = |value: u64| value > SMALL_CONSTANT || relocated.contains(&value);
+        let mut candidates = Vec::new();
+        for stmt in self.ir.blocks.iter().flat_map(|block| &block.stmts) {
+            for value in stmt.operands() {
+                expr_constants(value, &address, &mut candidates);
+            }
+        }
+        candidates.sort_unstable();
+        candidates.dedup();
+        let guessed = self.guessed();
+        for addr in candidates {
+            let Some(section) = image.section_at(addr) else {
+                continue;
+            };
+            let guid = vlk_prototypes::prototypes::guid_at(image, addr);
+            let mut text = if guid.is_none() && guessed {
+                string_at(image, addr, SHORTEST_GUESSED)
+            } else {
+                None
+            };
+            let mut pointer = None;
+            if text.is_none() && guid.is_none() && !section.executable {
+                let resolved = if guessed {
+                    pointed_string(image, addr)
+                } else {
+                    string_header(image, addr)
+                };
+                if let Some((target, resolved)) = resolved {
+                    text = Some(resolved);
+                    pointer = Some(target);
+                }
+            }
+            if text.is_none() && section.executable {
+                continue;
+            }
+            self.references.push(Reference {
+                addr,
+                section: section.name.clone(),
+                text,
+                pointer,
+                guid,
+            });
+        }
+    }
+
+    /// The strings a call takes. A small constant passed as a pointer or format points
+    /// into read-only data too, as in a PIE whose data starts low.
+    fn call(
+        &mut self,
+        at: (usize, usize),
+        target: Option<u64>,
+        through: Option<&Expr>,
+        args: &[Expr],
+    ) {
+        let image = self.image;
+        let guessed = self.guessed();
         let prototype = target
             .and_then(|target| image.functions.get(&target))
             .and_then(|function| function.name.as_deref())
@@ -219,7 +256,7 @@ pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
         let pointers = named
             | strings
             | target.map_or(0, |target| {
-                u64::from(crate::analysis::summary::parameter_kinds(program, target).pointers)
+                u64::from(crate::analysis::summary::parameter_kinds(self.program, target).pointers)
             });
         let first_arguments = args.iter().enumerate().take(64);
         for (position, arg) in first_arguments {
@@ -229,20 +266,20 @@ pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
             if pointers & 1 << position == 0 {
                 continue;
             }
-            if references
+            if self
+                .references
                 .iter()
                 .any(|known| known.addr == *addr && known.text.is_some())
             {
                 if c_string(position) {
-                    settled.push(*addr);
+                    self.settled.push(*addr);
                 }
                 continue;
             }
             let Some(section) = image.section_at(*addr) else {
                 continue;
             };
-            let read_only = string_section(&section.name);
-            if !read_only {
+            if section.executable || !section.read_only {
                 continue;
             }
             if vlk_prototypes::prototypes::guid_at(image, *addr).is_some() {
@@ -258,10 +295,10 @@ pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
             };
             if let Some(text) = string_at(image, *addr, shortest) {
                 if c_string(position) {
-                    settled.push(*addr);
+                    self.settled.push(*addr);
                 }
-                references.retain(|known| known.addr != *addr);
-                references.push(Reference {
+                self.references.retain(|known| known.addr != *addr);
+                self.references.push(Reference {
                     addr: *addr,
                     section: section.name.clone(),
                     text: Some(text),
@@ -275,9 +312,9 @@ pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
         // zero byte, so a number passed after the text is its length only
         // where that zero byte follows. Any other callee given a pointer and
         // a length reads that many bytes, whatever follows them.
-        let terminated = literals.unwrap_or_else(|| {
+        let terminated = self.literals.unwrap_or_else(|| {
             prototype.is_none()
-                && (through.as_ref().is_some_and(|through| {
+                && (through.is_some_and(|through| {
                     vlk_prototypes::prototypes::import_name(image, through).is_some()
                 }) || target
                     .and_then(|target| image.functions.get(&target))
@@ -287,62 +324,31 @@ pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
             if c_string(position) {
                 continue;
             }
-            for (addr, length) in
-                constant_pairs(ir, &predecessors, block, index, &pair[0], &pair[1])
-            {
-                note_sized_string(
-                    &mut references,
-                    &mut settled,
-                    image,
-                    addr,
-                    length,
-                    terminated,
-                );
-            }
+            self.sized(at, pair, terminated);
         }
     }
-    // A string among the values a function returns is a pointer and a
-    // length too, as Go returns one.
-    let returns = ir
-        .blocks
-        .iter()
-        .enumerate()
-        .flat_map(|(block, statements)| {
-            statements
-                .stmts
-                .iter()
-                .enumerate()
-                .map(move |(index, stmt)| (block, index, stmt))
-        });
-    for (block, index, stmt) in returns {
-        let StmtKind::Ret {
-            value:
-                Expr::Apply {
-                    op: vlk_ir::ir::Operation::Results,
-                    args,
-                },
-            ..
-        } = &stmt.kind
-        else {
-            continue;
-        };
-        for pair in args.windows(2) {
-            for (addr, length) in
-                constant_pairs(ir, &predecessors, block, index, &pair[0], &pair[1])
-            {
-                note_sized_string(
-                    &mut references,
-                    &mut settled,
-                    image,
-                    addr,
-                    length,
-                    literals == Some(true),
-                );
-            }
+
+    /// A pointer and a length, as Go and Rust pass a string, name that many characters
+    /// with no terminating zero.
+    fn sized(&mut self, (block, index): (usize, usize), pair: &[Expr], terminated: bool) {
+        for (addr, length) in constant_pairs(
+            self.ir,
+            &self.predecessors,
+            block,
+            index,
+            &pair[0],
+            &pair[1],
+        ) {
+            note_sized_string(
+                &mut self.references,
+                &mut self.settled,
+                self.image,
+                addr,
+                length,
+                terminated,
+            );
         }
     }
-    references.sort_by_key(|reference| reference.addr);
-    references
 }
 
 /// The small constants of `ir` that are addresses, as relocations put them into the code
@@ -589,16 +595,8 @@ fn follow_numbers(
 /// The address and text of a string the word at `addr` points to, up to
 /// its zero byte.
 fn pointed_string(image: &Image, addr: u64) -> Option<(u64, String)> {
-    // A big-endian pointer shorter than eight bytes is not the low part of
-    // the eight bytes at its address.
-    let bytes = image.read_vaddr(
-        addr,
-        if image.byte_order() == Some(object::Endianness::Big) {
-            u64::from(vlk_arch::arch::pointer_bytes(image.isa))
-        } else {
-            8
-        },
-    )?;
+    let word = u64::from(vlk_arch::arch::pointer_bytes(image.isa));
+    let bytes = image.read_vaddr(addr, word)?;
     let target = image.value(bytes);
     if target == 0 || image.section_at(target).is_none() {
         return None;
@@ -821,12 +819,6 @@ fn last_constant(stmts: &[Stmt], register: u16) -> Option<Option<u64>> {
     })
 }
 
-fn string_section(name: &str) -> bool {
-    ["rodata", "rdata", "cstring", "__const"]
-        .iter()
-        .any(|kind| name.contains(kind))
-}
-
 /// The `length` characters at `addr`, followed by a zero byte when
 /// `terminated` asks for one.
 fn sized_string(
@@ -843,8 +835,7 @@ fn sized_string(
     let Some(section) = image.section_at(addr) else {
         return None;
     };
-    let read_only = string_section(&section.name);
-    if section.executable || !read_only {
+    if section.executable || !section.read_only {
         return None;
     }
     let Some(bytes) = image.read_vaddr(addr, length + u64::from(terminated)) else {
@@ -882,6 +873,23 @@ mod tests {
     use vlk_base::target::{Format, Isa};
     use vlk_loader::loader::{Function, NameSource, Section};
     use vlk_types::types::{CallKind, Convention};
+
+    #[test]
+    fn a_pointer_to_a_string_is_as_wide_as_the_target_has_them() {
+        for (isa, word) in [(Isa::I386, 4), (Isa::X86_64, 8)] {
+            // Two pointers to the text after them.
+            let mut bytes = Vec::new();
+            for _ in 0..2 {
+                bytes.extend_from_slice(&(0x1000u64 + 2 * word).to_le_bytes()[..word as usize]);
+            }
+            bytes.extend_from_slice(b"some text\0");
+            let mut image = Image::from_code(isa, 0x1000, bytes);
+            image.sections[0].executable = false;
+            image.sections[0].read_only = true;
+            let text = Some((0x1000 + 2 * word, "some text".to_owned()));
+            assert_eq!(pointed_string(&image, 0x1000), text, "{isa:?}");
+        }
+    }
 
     const UNKNOWN_IMPORT: u64 = 0x1000;
     const SETLOCALE: u64 = 0x1010;

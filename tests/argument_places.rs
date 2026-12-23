@@ -943,8 +943,7 @@ fn build(target: &Target, path: &Path, text: &str) -> bool {
 
 #[test]
 fn values_go_where_the_compiler_passes_them() {
-    let scratch = common::root().join("target/argument-places");
-    std::fs::create_dir_all(&scratch).expect("the scratch directory");
+    let scratch = common::scratch("argument-places");
     let wrong: Vec<String> = common::in_parallel(TARGETS, |target| {
         let mut random = Random(0);
         let signatures: Vec<_> = (0..SIGNATURES)

@@ -5,8 +5,8 @@ use crate::render::globals::View;
 use crate::render::int::{ALL, Int, Printed, Range};
 use crate::render::locals::part_of;
 use crate::render::naming::{global_pointer, member_access};
-use vlk_ir::ir::{BinOp, Expr, Operation};
-use vlk_types::types::Precision;
+use vlk_ir::ir::{BinOp, Expr, Operation, StringFunction};
+use vlk_types::types::{CType, Precision};
 
 pub(super) fn unmasked_float(expr: &Expr, precision: Precision) -> Option<&Expr> {
     let Expr::Bin {
@@ -38,7 +38,7 @@ pub(crate) fn float_operand(
 }
 
 /// `expr` as a float of `precision`: a constant reads as the number its bits hold.
-fn float(expr: &Expr, precision: Precision, ctx: &Ctx<'_>) -> Printed {
+pub(crate) fn float(expr: &Expr, precision: Precision, ctx: &Ctx<'_>) -> Printed {
     let value = |text, precedence| Printed::float(text, precision, precedence);
     let expr = unmasked_float(expr, precision).unwrap_or(expr);
     match expr {
@@ -154,17 +154,17 @@ fn loaded(addr: &Expr, width: u8, precision: Precision, ctx: &Ctx<'_>) -> Printe
         return bits_to_float(Printed::opaque(bits, 12), precision);
     }
     let view = View::Float(precision);
-    if let Some(indexed) = crate::render::naming::array_access_as(addr, width, view, ctx)
-        .or_else(|| crate::render::naming::flat_array_access_as(addr, width, view, ctx))
-    {
-        return value(indexed, 13);
+    if let Some(indexed) = crate::render::naming::array_access(addr, view, ctx) {
+        return indexed;
     }
     let ty = precision.name();
-    match ctx.named_at(addr) {
-        Some(name) if ctx.local_floats.get(name) == Some(&precision) => value(name.clone(), 13),
-        Some(name) => value(format!("*({ty} *)&{name}"), 12),
+    match ctx.variable_at(addr) {
+        Some(variable) if variable.precision() == Some(precision) => {
+            value(variable.name.clone(), 13)
+        }
+        Some(variable) => value(format!("*({ty} *)&{}", variable.name), 12),
         None => match global_pointer(addr, view, ctx) {
-            Some(name) => value(format!("*{name}"), 12),
+            Some(pointer) => value(crate::render::naming::dereferenced(&pointer), 12),
             None => value(super::dereferenced(ty, addr, ctx), 12),
         },
     }
@@ -379,6 +379,7 @@ pub(super) fn operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> Printed 
             )
         }
         Operation::VaList => Printed::opaque(super::super::variadic::address(ctx), 13),
+        Operation::String(function) => string_function(function, args, ctx),
         // Any value would do; the comment says none was meant.
         Operation::Undefined => Printed::opaque("0 /* undefined */".to_owned(), 13),
         Operation::CountLeadingZeros(bits) => zero_count("clz", bits, &args[0], ctx),
@@ -400,6 +401,49 @@ pub(super) fn operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> Printed 
             13,
         ),
         Operation::WideDivide { .. } => wide_division(op, args, ctx),
+    }
+}
+
+fn string_function(function: StringFunction, args: &[Expr], ctx: &Ctx<'_>) -> Printed {
+    let string = |value: &Expr| {
+        let text = CType::pointer_to(CType::Named("const char".to_owned()));
+        let printed = super::print_value_at(value, ctx, 64, false);
+        super::super::conformed(value, printed, Some(&text), ctx).text
+    };
+    match (function, args) {
+        (StringFunction::Length, [text]) => Printed::new(
+            format!("__builtin_strlen({})", string(text)),
+            Int::U64,
+            ALL,
+            13,
+        ),
+        (StringFunction::Find, [text, byte]) => Printed::pointer(
+            format!(
+                "__builtin_strchr({}, {})",
+                string(text),
+                integral(byte, ctx, 32).text
+            ),
+            13,
+            Some(CType::Named("char".to_owned())),
+        ),
+        (StringFunction::Compare, [left, right]) => Printed::new(
+            format!("__builtin_strcmp({}, {})", string(left), string(right)),
+            Int::INT,
+            64,
+            13,
+        ),
+        (StringFunction::Compare, [left, right, count]) => Printed::new(
+            format!(
+                "__builtin_strncmp({}, {}, {})",
+                string(left),
+                string(right),
+                integral(count, ctx, 64).text
+            ),
+            Int::INT,
+            64,
+            13,
+        ),
+        _ => unreachable!("the arguments of a string function"),
     }
 }
 

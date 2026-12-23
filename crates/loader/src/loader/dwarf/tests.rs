@@ -56,6 +56,7 @@ fn function_ranges_distinguish_address_and_constant_high_pc() {
     }
     let (abbrev, dies) = function_range_data();
     let ranges: Vec<_> = functions(&image(&information(&dies), &abbrev))
+        .0
         .into_iter()
         .map(|function| (function.name, function.addr, function.size))
         .collect();

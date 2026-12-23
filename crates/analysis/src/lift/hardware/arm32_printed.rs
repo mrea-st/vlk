@@ -299,7 +299,7 @@ fn compare(name: &str, flags: &[&str], edges: bool, minimum: usize) {
         let mut objects = Vec::new();
         for prototype in prototypes(&source) {
             let address = binary.find(&prototype.name).unwrap().addr;
-            let code = binary.decompile(address, None, None).unwrap();
+            let code = binary.decompile(address, None).unwrap();
             if code.contains("unsupported") {
                 assert!(
                     code.contains("AAPCS32 multiword, floating-point or aggregate declaration"),

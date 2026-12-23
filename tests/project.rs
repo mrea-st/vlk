@@ -3,24 +3,16 @@ use crate::common;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use vlk::project::{self, Annotation, Project, Target};
 use vlk::service::Binary;
 
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-
 struct Fixture {
-    directory: PathBuf,
+    directory: common::Scratch,
     binary: PathBuf,
 }
 impl Fixture {
     fn new() -> Self {
-        let directory = common::root().join("target/project-tests").join(format!(
-            "{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&directory).expect("test directory can be created");
+        let directory = common::scratch("project");
         let binary = directory.join("app.o");
         std::fs::copy(common::fixtures_dir().join("arm64.o"), &binary)
             .expect("test binary can be copied");
@@ -132,12 +124,6 @@ __attribute__((nodebug)) int32_t stack_work(int32_t x) { int32_t slots[4]; slots
         );
     }
 }
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.directory);
-    }
-}
-
 #[test]
 fn cli_round_trip_persistence_and_json_errors() {
     let fixture = Fixture::new();
@@ -256,7 +242,7 @@ fn concurrent_process_writers_preserve_every_edit() {
             .len(),
         12
     );
-    assert_eq!(std::fs::read_dir(&fixture.directory).unwrap().count(), 2);
+    assert_eq!(std::fs::read_dir(&*fixture.directory).unwrap().count(), 2);
 }
 
 #[test]
@@ -278,7 +264,7 @@ fn names_comments_and_parameters_preserve_computation() {
     fixture.set(json!({"target":{"kind":"function","address":address},"name":"multiply_three"}));
     fixture.set(json!({"target":parameter["target"],"name":"input"}));
     fixture.set(json!({"target":{"kind":"comment","address":address},"text":"checked */ *??/\n/ return 99; /* \\\nreturn 99; /*"}));
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     assert!(
         code.contains(&format!("multiply_three({parameter_type} input)")),
         "{code}"
@@ -290,12 +276,7 @@ fn names_comments_and_parameters_preserve_computation() {
         Ok(())
     })
     .unwrap();
-    assert!(
-        binary
-            .decompile(address, None, None)
-            .unwrap()
-            .contains("triple(")
-    );
+    assert!(binary.decompile(address, None).unwrap().contains("triple("));
 }
 
 #[test]
@@ -315,7 +296,7 @@ fn structures_typedefs_enums_and_signatures_apply_and_compile() {
     fixture.set(json!({"target":{"kind":"declaration","name":"enum mode"},"text":"enum mode { idle, ready = 2 };"}));
     fixture.set(json!({"target":parameter,"name":"record","c_type":"struct record *"}));
     fixture.set(json!({"target":{"kind":"function","address":address},"name":"record_sum"}));
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     assert!(
         code.contains("record->left") && code.contains("record->right"),
         "{code}"
@@ -327,12 +308,12 @@ fn structures_typedefs_enums_and_signatures_apply_and_compile() {
     fixture.set(
         json!({"target":{"kind":"signature","function":triple},"text":"int32_t (int32_t value)"}),
     );
-    let caller = binary.decompile(invoke, None, None).unwrap();
+    let caller = binary.decompile(invoke, None).unwrap();
     assert!(caller.contains("int32_t triple(int32_t);"), "{caller}");
-    let callee = binary.decompile(triple, None, None).unwrap();
+    let callee = binary.decompile(triple, None).unwrap();
     assert!(callee.contains("triple(int32_t value)"), "{callee}");
     assert_eq!(
-        binary.summary(triple, None).unwrap()["signatureSource"],
+        common::json(&binary.summary(triple, None).unwrap())["signatureSource"],
         "annotation"
     );
 }
@@ -353,7 +334,7 @@ fn classification_is_persistent_and_reversible() {
     assert!(
         Binary::open(&fixture.binary)
             .unwrap()
-            .decompile(address, None, None)
+            .decompile(address, None)
             .unwrap()
             .contains("return")
     );
@@ -373,7 +354,7 @@ fn unsupported_types_and_ambiguous_storage_fail_explicitly() {
     fixture.set(json!({"target":{"kind":"local","function":0,"storage":{"kind":"register","register":65535}},"name":"missing"}));
     let error = Binary::open(&fixture.binary)
         .unwrap()
-        .decompile(0, None, None)
+        .decompile(0, None)
         .unwrap_err();
     assert!(error.to_string().contains("unknown_storage"));
 }
@@ -391,7 +372,7 @@ fn globals_and_local_definition_names_apply() {
         .0;
     let address = binary.find("global_add").unwrap().addr;
     fixture.set(json!({"target":{"kind":"global","address":global},"name":"running_total"}));
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     assert!(code.contains("running_total"), "{code}");
     let stack = binary.find("stack_work").unwrap().addr;
     let origins = project::origins(&binary.analysis(stack, None).unwrap().ir);
@@ -407,7 +388,7 @@ fn globals_and_local_definition_names_apply() {
         .expect("a frame field")["target"]
         .clone();
     fixture.set(json!({"target":target,"name":"saved_input","c_type":"int32_t"}));
-    let code = binary.decompile(stack, None, None).unwrap();
+    let code = binary.decompile(stack, None).unwrap();
     assert!(code.contains("int32_t saved_input"), "{code}");
 }
 
@@ -443,7 +424,7 @@ fn definition_origins_rename_locals_without_changing_results() {
         row["target"]["kind"] == "local" && row["target"]["storage"]["kind"] == "definition"
     }) {
         fixture.set(json!({"target":row["target"],"name":"partial_sum"}));
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         if code.contains("partial_sum") {
             renamed = Some(code);
             break;
@@ -541,7 +522,7 @@ fn renaming_to_a_library_function_cannot_enable_library_assumptions() {
     let mut binary = Binary::open(&fixture.binary).unwrap();
     let address = binary.find("triple").unwrap().addr;
     fixture.set(json!({"target":{"kind":"function","address":address},"name":"malloc"}));
-    let error = binary.decompile(address, None, None).unwrap_err();
+    let error = binary.decompile(address, None).unwrap_err();
     assert!(error.to_string().contains("name_collision"));
 }
 
@@ -563,16 +544,16 @@ fn stack_parameter_types_and_signatures_propagate_to_callers() {
         .expect("a stack parameter")["target"]
         .clone();
     fixture.set(json!({"target":target,"name":"last_value","c_type":"uint32_t"}));
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     assert!(code.contains("uint32_t last_value"), "{code}");
-    let code = binary.decompile(caller, None, None).unwrap();
+    let code = binary.decompile(caller, None).unwrap();
     assert!(
         code.lines()
             .any(|line| line.contains("ninth(") && line.ends_with(", uint32_t);")),
         "{code}"
     );
     fixture.set(json!({"target":{"kind":"signature","function":address},"text":"int32_t (int32_t first, int32_t second, int32_t third, int32_t fourth, int32_t fifth, int32_t sixth, int32_t seventh, int32_t eighth, uint32_t ninth_value)"}));
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     assert!(
         code.contains("int32_t first") && code.contains("uint32_t last_value"),
         "{code}"
@@ -594,7 +575,7 @@ fn global_types_apply_and_compile_with_the_renamed_object() {
     fixture.set(json!({"target":{"kind":"global","address":global},"name":"running_total","c_type":"int32_t"}));
     fixture
         .set(json!({"target":{"kind":"function","address":address},"name":"annotated_global_add"}));
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     assert!(code.contains("extern int32_t running_total;"), "{code}");
     fixture.compile_and_run(&format!("{code}\nint32_t running_total; extern int32_t total; int32_t global_add(int32_t);\nint main(void) {{ total=running_total=17; for(int32_t i=-20;i<20;i++) if(annotated_global_add(i)!=global_add(i)) return 1; return 0; }}"));
 }
@@ -657,12 +638,12 @@ fn a_name_like_an_operation_helper_is_kept_apart_from_it() {
     let address = binary.find("factorial").unwrap().addr;
     assert!(
         binary
-            .decompile(address, None, None)
+            .decompile(address, None)
             .unwrap()
             .contains("static inline uint64_t vlk_add_lanes32(")
     );
     fixture.set(json!({"target":{"kind":"function","address":address},"name":"add_lanes32"}));
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     assert!(code.contains(" add_lanes32("), "{code}");
     assert!(code.contains("vlk_add_lanes32("), "{code}");
 }
@@ -683,8 +664,8 @@ fn shared_declarations_compile_once_across_callees_and_callers() {
         fixture.set(json!({"target":target,"name":"record","c_type":"struct record *"}));
         fixture.set(json!({"target":{"kind":"function","address":address},"name":name}));
     }
-    let first = binary.decompile(add, None, None).unwrap();
-    let second = binary.decompile(relay, None, None).unwrap();
+    let first = binary.decompile(add, None).unwrap();
+    let second = binary.decompile(relay, None).unwrap();
     let combined = vlk::render::combine(&format!("{first}{second}"));
     assert_eq!(combined.matches("struct record {").count(), 1, "{combined}");
     fixture.compile_and_run(&format!("{combined}\nstruct pair {{int32_t first; int32_t second;}}; int32_t add_pair(struct pair *); int32_t relay_pair(struct pair *);\nint main(void) {{ struct record r={{17,-5}}; struct pair expected={{17,-5}}; return user_add(&r)!=add_pair(&expected) || user_relay(&r)!=relay_pair(&expected); }}"));
@@ -718,11 +699,18 @@ fn custom_project_path_supports_read_only_binary_directories() {
     );
     assert!(destination.exists());
     assert!(!project::path(&binary).exists());
-    let mut loaded = Binary::open_with_project(&binary, Some(&destination)).unwrap();
+    let mut loaded = Binary::open_with(
+        &binary,
+        &vlk::service::OpenOptions {
+            project: Some(destination),
+            ..vlk::service::OpenOptions::default()
+        },
+    )
+    .unwrap();
     let address = loaded.find("renamed").unwrap().addr;
     assert!(
         loaded
-            .decompile(address, None, None)
+            .decompile(address, None)
             .unwrap()
             .contains("renamed(")
     );

@@ -1,0 +1,56 @@
+name: Newer compiler
+
+# Compiles the C printed for every function of every fixture with a clang newer
+# than the reference environment's: once a week, since what it finds comes from
+# the compiler and not from a change here.
+on:
+  schedule:
+    - cron: "0 12 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # One more than LLVM_MAJOR in docker/Dockerfile.
+  CLANG: 24
+  LLVM_KEY_SHA256: 8b2a587ffd672c4687e7581dad4b2f6c1bb2ad6b480cd9771ba2ff48e0b8c75d
+
+jobs:
+  syntax:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/reference
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # A version has a repository of its own from its release branch on, and is
+      # in the one without a number before that.
+      - name: Compile every function
+        run: |
+          docker run --rm -i \
+            -v "$PWD:/work" \
+            -v "$HOME/.cargo/registry:/root/.cargo/registry" \
+            -e CARGO_TERM_COLOR -e CARGO_INCREMENTAL -e CLANG -e LLVM_KEY_SHA256 \
+            -e VLK_REQUIRE_TOOLS=1 -e VLK_TEST_CC="clang-$CLANG" vlk-reference bash -e <<'EOF'
+          curl -fsSLo /tmp/llvm.key https://apt.llvm.org/llvm-snapshot.gpg.key
+          echo "$LLVM_KEY_SHA256  /tmp/llvm.key" | sha256sum -c -
+          gpg --dearmor -o /usr/share/keyrings/newer-llvm.gpg /tmp/llvm.key
+          suite=llvm-toolchain-noble-$CLANG
+          curl -fsSLo /dev/null "https://apt.llvm.org/noble/dists/$suite/Release" || suite=llvm-toolchain-noble
+          echo "deb [signed-by=/usr/share/keyrings/newer-llvm.gpg] https://apt.llvm.org/noble/ $suite main" \
+            > /etc/apt/sources.list.d/newer-llvm.list
+          apt-get update
+          apt-get install -y --no-install-recommends "clang-$CLANG" < /dev/null
+          "clang-$CLANG" --version
+          cargo nextest run --test suite --profile ci -E 'test(every_fixture_function_compiles)' < /dev/null
+          EOF
+      # The container writes as root, whose files the cache cannot save.
+      - if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" target ~/.cargo/registry

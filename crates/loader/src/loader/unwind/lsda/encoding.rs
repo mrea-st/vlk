@@ -3,9 +3,7 @@
 pub(crate) fn uleb(mut take: impl FnMut(u64) -> Option<u64>) -> Option<u64> {
     let mut value = 0;
     for shift in (0..64).step_by(7) {
-        let Some(byte) = take(1) else {
-            return None;
-        };
+        let byte = take(1)?;
         if shift == 63 && byte > 1 {
             return None;
         }
@@ -20,9 +18,7 @@ pub(crate) fn uleb(mut take: impl FnMut(u64) -> Option<u64>) -> Option<u64> {
 pub(super) fn sleb(mut take: impl FnMut(u64) -> Option<u64>) -> Option<i64> {
     let mut value = 0u64;
     for shift in (0..64).step_by(7) {
-        let Some(byte) = take(1) else {
-            return None;
-        };
+        let byte = take(1)?;
         if shift == 63 && byte != 0 && byte != 0x7f {
             return None;
         }
@@ -54,9 +50,7 @@ pub(super) fn encoded(
         11 => take(4).map(|value| value as i32 as i64 as u64),
         _ => None,
     };
-    let Some(value) = value else {
-        return None;
-    };
+    let value = value?;
     if value == 0 {
         return Some(0);
     }

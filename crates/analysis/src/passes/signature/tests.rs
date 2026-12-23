@@ -47,6 +47,17 @@ fn a_float_parameter_read_as_a_float_stays_one_under_a_landing_pad() {
 }
 
 #[test]
+fn a_float_parameter_no_call_names_stays_one() {
+    let mut ir = passed_on_under_a_landing_pad(Expr::Const(1));
+    let StmtKind::Call(Call { floats_named, .. }) = &mut ir.blocks[0].stmts[0].kind else {
+        unreachable!("the function begins with its call");
+    };
+    *floats_named = false;
+    super::physical_float_parameters(&mut ir, &super::Prototypes::default());
+    assert_eq!(ir.params[0].ty, CType::Named("double".into()));
+}
+
+#[test]
 fn a_single_read_past_its_bits_under_a_landing_pad_is_a_whole_register() {
     let mut ir = passed_on_under_a_landing_pad(Expr::bin(
         vlk_ir::ir::BinOp::Shr,

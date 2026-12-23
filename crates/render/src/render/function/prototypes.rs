@@ -3,7 +3,6 @@ use std::collections::BTreeSet;
 
 use super::{CType, FunctionIr, declaration, unused_signature, variables};
 use crate::render::symbols::FunctionSymbols;
-use vlk_types::types::sanitize;
 
 pub(super) struct Input<'a> {
     pub(super) ir: &'a FunctionIr,
@@ -27,43 +26,30 @@ pub(super) fn callees(input: &Input<'_>) -> String {
         call_returns_used,
         ..
     } = *input;
-    let mut call_returns: rustc_hash::FxHashMap<String, &CType> = rustc_hash::FxHashMap::default();
-    for (address, ty) in &symbols.import_returns {
-        if let Some(name) = symbols.import_name(address) {
-            call_returns.insert(sanitize(name), ty);
+    // What a function of that name returns, as far as it is known.
+    let returned = |name: &str| -> Option<CType> {
+        let addresses = symbols.addresses(name);
+        let results = addresses.iter().find_map(|at| ir.callee(*at)?.results);
+        if let Some(count) = results {
+            return Some(CType::Named(crate::render::results::type_name(count)));
         }
-    }
-    for (address, ty) in symbols.function_returns.iter() {
-        let name = symbols.function_name(*address);
-        call_returns.insert(name, ty);
-    }
-    for (address, ty) in &ir.callee_float_returns {
-        let name = match symbols.import_name(address) {
-            Some(name) => sanitize(name),
-            None => symbols.function_name(*address),
-        };
-        call_returns.entry(name).or_insert(ty);
-    }
-    let results: Vec<(String, CType)> = ir
-        .callee_results
-        .iter()
-        .map(|(address, count)| {
-            let name = symbols.function_name(*address);
-            (
-                name,
-                CType::Named(crate::render::results::type_name(*count)),
-            )
-        })
-        .collect();
-    for (name, ty) in &results {
-        call_returns.insert(name.clone(), ty);
-    }
+        let known = |types: &dyn Fn(&u64) -> Option<CType>| addresses.iter().find_map(types);
+        known(&|at| ir.callee(*at)?.returns.clone())
+            .or_else(|| known(&|at| symbols.function_returns.get(at).cloned()))
+            .or_else(|| known(&|at| symbols.import_returns.get(at).cloned()))
+            .or_else(|| known(&|at| ir.callee(*at)?.float_return.clone()))
+    };
     // The callees whose calls are printed with their declarations are
     // declared as their debug information declares them.
     let mut declared_callees: FxHashMap<String, String> = ir
-        .callee_signatures
+        .callees
         .iter()
-        .chain(&ir.callee_composites)
+        .filter_map(|(target, callee)| {
+            Some((
+                target,
+                callee.composite.as_ref().or(callee.signature.as_ref())?,
+            ))
+        })
         .filter_map(|(target, signature)| {
             let callee = symbols.function_name(*target);
             if callee == input.own || !mentions.contains(&callee) {
@@ -148,17 +134,10 @@ pub(super) fn callees(input: &Input<'_>) -> String {
             if taken == "main" && !call_returns_used.contains_key("main") {
                 return "int main(int, char **, char **);\n".to_owned();
             }
-            if let Some(types) = symbols
-                .import_parameters
-                .iter()
-                .find_map(|(address, types)| {
-                    let Some(name) = symbols.functions.get(address) else {
-                        return None;
-                    };
-                    (sanitize(name) == *taken).then_some(types)
-                })
-            {
-                let ty = call_returns.get(taken).copied().unwrap_or(&CType::U64);
+            let addresses = symbols.addresses(taken);
+            let called = || addresses.iter().filter_map(|address| ir.callee(*address));
+            if let Some(types) = called().find_map(|callee| callee.import_arguments.as_ref()) {
+                let ty = returned(taken).unwrap_or(CType::U64);
                 let params = if types.is_empty() {
                     "void".to_owned()
                 } else {
@@ -168,50 +147,41 @@ pub(super) fn callees(input: &Input<'_>) -> String {
                         .collect::<Vec<_>>()
                         .join(", ")
                 };
-                let specified = declaration(ty, &format!("{taken}({params})"));
-                let unspecified = declaration(ty, &format!("{taken}()"));
+                let specified = declaration(&ty, &format!("{taken}({params})"));
+                let unspecified = declaration(&ty, &format!("{taken}()"));
                 return format!("#if defined(__x86_64__) && !defined(_WIN32)\n{unspecified};\n#else\n{specified};\n#endif\n");
             }
-            if let Some(types) = symbols
-                .unused_parameters
-                .iter()
-                .find_map(|(address, types)| {
-                    let name = symbols.function_name(*address);
-                    (name == *taken).then_some(types)
-                })
-            {
-                let ret = if let Some((_, ty)) = results.iter().find(|(name, _)| name == taken) {
-                    ty
-                } else if types.params.is_empty()
+            if let Some(types) = called().find_map(|callee| callee.unread.as_ref()) {
+                let several = called().any(|callee| callee.results.is_some());
+                let unknown = types.params.is_empty()
                     && types.ret == CType::Void
-                    && call_returns_used.get(taken) == Some(&true)
-                {
-                    call_returns.get(taken).copied().unwrap_or(&CType::U64)
+                    && call_returns_used.get(taken) == Some(&true);
+                let ret = if several || unknown {
+                    returned(taken).unwrap_or(CType::U64)
                 } else {
-                    &types.ret
+                    types.ret.clone()
                 };
                 let parameters = if types.params.iter().any(vlk_types::types::promoted_parameter) {
                     unused_signature(&types.params, &mut rustc_hash::FxHashSet::<String>::default())
                 } else {
                     String::new()
                 };
-                let prototype = declaration(ret, &format!("{taken}({parameters})"));
+                let prototype = declaration(&ret, &format!("{taken}({parameters})"));
                 return format!("{prototype};\n");
             }
-            if let Some((address, types)) = symbols.function_parameters.iter().find(|(address, _)| {
-                let name = symbols.function_name(**address);
-                name == *taken
-            }) {
-                let ret = call_returns.get(taken).copied().unwrap_or(&CType::U64);
-                let ordered: Vec<CType> = match symbols.function_orders.get(address) {
+            if let Some((callee, types)) =
+                called().find_map(|callee| Some((callee, callee.arguments.as_ref()?)))
+            {
+                let ret = returned(taken).unwrap_or(CType::U64);
+                let ordered: Vec<CType> = match &callee.order {
                     Some(order)
-                        if vlk_analysis::analysis::Passed::cover(order, types.len()) =>
+                        if vlk_ir::ir::Passed::cover(order, types.len()) =>
                     {
                         order
                             .iter()
                             .map(|passed| match passed {
-                                vlk_analysis::analysis::Passed::Argument(at) => types[*at].clone(),
-                                vlk_analysis::analysis::Passed::Structure(ty, _) => ty.clone(),
+                                vlk_ir::ir::Passed::Argument(at) => types[*at].clone(),
+                                vlk_ir::ir::Passed::Structure(ty, _) => ty.clone(),
                             })
                             .collect()
                     }
@@ -230,16 +200,22 @@ pub(super) fn callees(input: &Input<'_>) -> String {
                     })
                     .collect();
                 let params = unused_signature(&ordered, &mut rustc_hash::FxHashSet::<String>::default());
-                return format!("{};\n", declaration(ret, &format!("{taken}({params})")));
+                return format!("{};\n", declaration(&ret, &format!("{taken}({params})")));
             }
+            let further = called()
+                .find_map(|callee| callee.named_parameters.as_ref())
+                .map_or(String::new(), |params| {
+                    let named = params.iter().map(ToString::to_string);
+                    named.chain(["...".to_owned()]).collect::<Vec<_>>().join(", ")
+                });
             if call_returns_used.contains_key(taken)
                 || super::super::support::header_declares_import(taken, symbols)
             {
-                let ty = call_returns.get(taken).copied().unwrap_or(&CType::U64);
-                format!("{ty} {taken}();\n")
+                let ty = returned(taken).unwrap_or(CType::U64);
+                format!("{ty} {taken}({further});\n")
             } else {
-                let ty = call_returns.get(taken).copied().unwrap_or(&CType::Void);
-                format!("{ty} {taken}();\n")
+                let ty = returned(taken).unwrap_or(CType::Void);
+                format!("{ty} {taken}({further});\n")
             }
         })
         .collect();

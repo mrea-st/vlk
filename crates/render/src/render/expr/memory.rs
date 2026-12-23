@@ -1,6 +1,8 @@
 use super::{ConstantUse, Ctx, print, print_in, render_expr, type_of};
+use crate::render::globals::View;
 use crate::render::int::{ALL, Form, Int, Printed, Range};
 use crate::render::naming::{array_access, global_access, member_access};
+use crate::render::places::Variable;
 use vlk_ir::ir::{BinOp, Expr};
 use vlk_types::types::CType;
 
@@ -17,10 +19,10 @@ pub(in crate::render) fn byte_pointer(expr: &Expr, ctx: &Ctx<'_>) -> Option<Stri
             Some(format!("(uint8_t *){name}"))
         }
         Expr::Load { addr, width: 8, .. }
-            if let Some(name) = ctx.named_at(addr)
-                && ctx.local_scaled.contains(name) =>
+            if let Some(variable) = ctx.variable_at(addr)
+                && crate::render::function::scales(&variable.ty) =>
         {
-            Some(format!("(uint8_t *){name}"))
+            Some(format!("(uint8_t *){}", variable.name))
         }
         Expr::Load { width: 8, .. }
             if let Some(target) = crate::render::naming::pointer_target(expr, ctx)
@@ -213,10 +215,9 @@ pub(super) fn load(addr: &Expr, width: u8, signed: bool, ctx: &Ctx<'_>) -> Print
         return value.cast(bits, signed, if signed { 64 } else { ALL });
     }
     if crate::render::naming::object_access(addr, width, ctx).is_none()
-        && let Some(indexed) = crate::render::naming::flat_array_access(addr, width, ctx)
+        && let Some(indexed) = array_access(addr, View::Unsigned(width), ctx)
     {
-        let strength = if indexed.starts_with('*') { 12 } else { 13 };
-        return global_load(indexed, width, signed, strength);
+        return extended(indexed, width, signed);
     }
     let member = member_access(addr, width, ctx)
         .filter(|member| member.integer().is_some() || member.ty.is_pointer());
@@ -224,7 +225,7 @@ pub(super) fn load(addr: &Expr, width: u8, signed: bool, ctx: &Ctx<'_>) -> Print
         .is_none_or(|member| member.precision().is_some())
         && let Some(text) = copied_load(addr, width, ctx)
     {
-        return global_load(text, width, signed, 12);
+        return extended(View::Unsigned(width).printed(text, 12), width, signed);
     }
     let mut plain_char = false;
     let mut memory = None;
@@ -236,36 +237,26 @@ pub(super) fn load(addr: &Expr, width: u8, signed: bool, ctx: &Ctx<'_>) -> Print
         plain_char = member.plain_char();
         let (_, declared_signed) = member.integer().expect("an integer member");
         (member.text, declared_signed)
-    } else if let Some(indexed) = array_access(addr, width, ctx)
-        .or_else(|| crate::render::naming::flat_array_access(addr, width, ctx))
-    {
-        return global_load(indexed, width, signed, 13);
+    } else if let Some(indexed) = array_access(addr, View::Unsigned(width), ctx) {
+        return extended(indexed, width, signed);
     } else {
-        match ctx.named_at(addr) {
-            Some(name) => {
-                let mut text = slot_access(name, width, signed, ctx);
-                if &text == name && ctx.local_floats.contains_key(name) {
-                    text = format!("*({} *)&{name}", type_of(width, signed));
-                }
-                if width == vlk_arch::arch::pointer_bytes(ctx.isa)
-                    && &text == name
-                    && let Some(CType::Pointer(target)) = ctx.local_pointer_types.get(name)
+        match ctx.variable_at(addr) {
+            Some(variable) => match variable.member(width) {
+                Some(member)
+                    if let Some(target) = member.target()
+                        && width == vlk_arch::arch::pointer_bytes(ctx.isa) =>
                 {
-                    return Printed::pointer(text, 13, Some(target.as_ref().clone()));
+                    return Printed::pointer(member.name.clone(), 13, Some(target.clone()));
                 }
-                let viewed = ctx
-                    .local_views
-                    .get(name)
-                    .is_some_and(|views| views.iter().any(|(_, view)| *view == text));
-                let declared = if &text == name || viewed {
-                    ctx.signed_locals.contains(&text)
-                } else {
-                    signed
-                };
-                (text, declared)
-            }
+                Some(member) if member.precision().is_none() => {
+                    (member.name.clone(), member.signed())
+                }
+                _ => (reinterpreted(variable, width, signed), signed),
+            },
             None => match global_access(addr, width, ctx) {
-                Some(name) => return global_load(name, width, signed, 12),
+                Some(name) => {
+                    return extended(View::Unsigned(width).printed(name, 12), width, signed);
+                }
                 None => {
                     let ty = type_of(width, signed);
                     // Already a byte pointer.
@@ -311,12 +302,10 @@ pub(super) fn load(addr: &Expr, width: u8, signed: bool, ctx: &Ctx<'_>) -> Print
     })
 }
 
-fn global_load(text: String, width: u8, signed: bool, strength: u8) -> Printed {
-    let bits = u32::from(width) * 8;
-    let value = Printed::new(text, Int::promoted(bits, false), ALL, strength)
-        .ranging(Range::Unsigned(bits));
+/// An unsigned load as the machine extends it.
+fn extended(value: Printed, width: u8, signed: bool) -> Printed {
     if signed {
-        value.cast(bits, true, 64)
+        value.cast(u32::from(width) * 8, true, 64)
     } else {
         value
     }
@@ -339,10 +328,8 @@ pub(in crate::render) fn local_offset_integer(value: &Expr, ctx: &Ctx<'_>) -> Op
     };
     let place = ctx.place(&slot)?;
     let address = place.address.clone().or_else(|| {
-        place
-            .name
-            .as_ref()
-            .map(|name| format!("(uint8_t *)&{name}"))
+        let variable = place.variable.as_ref()?;
+        Some(format!("(uint8_t *)&{}", variable.name))
     })?;
     let rest = rest
         .into_iter()
@@ -356,18 +343,7 @@ pub(in crate::render) fn local_offset_integer(value: &Expr, ctx: &Ctx<'_>) -> Op
     ))
 }
 
-/// A local read or written whole by name, and through a cast when the access
-/// covers only part of it.
-pub(crate) fn slot_access(name: &str, width: u8, signed: bool, ctx: &Ctx<'_>) -> String {
-    match ctx.local_widths.get(name) {
-        Some(declared) if *declared != width => match ctx
-            .local_views
-            .get(name)
-            .and_then(|views| views.iter().find(|(view, _)| *view == width))
-        {
-            Some((_, view)) => view.clone(),
-            None => format!("*({} *)&{name}", type_of(width, signed)),
-        },
-        _ => name.to_owned(),
-    }
+/// The first `width` bytes of a variable as an integer of that width.
+pub(in crate::render) fn reinterpreted(variable: &Variable, width: u8, signed: bool) -> String {
+    format!("*({} *)&{}", type_of(width, signed), variable.name)
 }

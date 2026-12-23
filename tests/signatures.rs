@@ -132,12 +132,16 @@ fn renamed_function_prints_c_that_runs() {
     let db = sigs::build(Path::new("tests/fixtures/arm64_loops.o"), None).unwrap();
     let mut binary = Binary::open(Path::new("tests/fixtures/arm64_loops_stripped.o")).unwrap();
     // Populate the analysis cache before identification to check its invalidation.
-    let before = binary.decompile(0, None, None).unwrap();
+    let before = binary.decompile(0, None).unwrap();
     let _ = binary.navigation(None).unwrap();
     assert!(!before.contains("count_bits("));
-    let code = binary.decompile(0, Some(&db), None).unwrap();
+    binary.identify(&db, None).unwrap();
+    let code = binary.decompile(0, None).unwrap();
     assert!(code.contains("count_bits("), "{code}");
-    assert_eq!(binary.summary(0, None).unwrap()["name"], "count_bits");
+    assert_eq!(
+        binary.summary(0, None).unwrap().name.as_deref(),
+        Some("count_bits")
+    );
     common::compiler::run_c_with(
         "renamed-function-prints",
         &["-Werror"],
@@ -149,8 +153,7 @@ fn renamed_function_prints_c_that_runs() {
 
 #[test]
 fn script_identification_refreshes_functions_and_decompilation() {
-    let dir = Path::new("target/signature-script-test");
-    std::fs::create_dir_all(dir).unwrap();
+    let dir = common::scratch("signature-script-test");
     let script = dir.join("identify.js");
     std::fs::write(&script, r#"
 const db = vlk.buildSignatures("tests/fixtures/arm64_loops.o").database;
@@ -174,4 +177,20 @@ console.log("signatures applied");
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(String::from_utf8_lossy(&output.stdout).contains("signatures applied"));
+}
+
+#[test]
+fn a_script_compares_the_functions_it_identified() {
+    let code = r#"
+const b = vlk.open("tests/fixtures/arm64_loops_stripped.o");
+const { database } = vlk.buildSignatures("tests/fixtures/arm64_loops.o");
+b.identify(database);
+const report = b.compare(vlk.open("tests/fixtures/arm64_loops.o"));
+const pairs = [...report.identical, ...report.changed];
+const found = pairs.find(pair => pair.first.name === "count_bits");
+[found?.second.name, b.getFunction("0x0").name];
+"#;
+    let outcome = vlk::script::Engine::new().unwrap().run(code, None);
+    assert_eq!(outcome.error, None);
+    assert_eq!(outcome.output, r#"["count_bits","count_bits"]"#);
 }

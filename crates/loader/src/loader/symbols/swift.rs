@@ -289,6 +289,7 @@ pub(crate) fn demangle(name: &str) -> Option<String> {
     let mut printer = Printer {
         out: String::new(),
         depth: 0,
+        nodes: 0,
         valid: true,
     };
     printer.print(&global, false);
@@ -614,7 +615,10 @@ impl Demangler<'_> {
             } else if byte.is_ascii_uppercase() {
                 return self.repeated(repeat, usize::from(byte - b'A'));
             } else if byte == b'_' {
-                let index = usize::try_from(repeat.map_or(0, |count| count + 1)).ok()? + 26;
+                let index = match repeat {
+                    Some(count) => usize::try_from(count).ok()?.checked_add(27)?,
+                    None => 26,
+                };
                 return self.substitutions.get(index).cloned();
             } else if byte.is_ascii_digit() {
                 self.push_back();
@@ -1529,6 +1533,9 @@ enum Style {
 struct Printer {
     out: String,
     depth: usize,
+    /// How many nodes were printed. Substitutions share nodes, so a short
+    /// name can stand for a text that doubles with each of its steps.
+    nodes: usize,
     valid: bool,
 }
 
@@ -1550,7 +1557,11 @@ impl Printer {
     /// Prints `node`; a context printed before what it holds may leave
     /// itself to be printed after, which this returns.
     fn print(&mut self, node: &Pointer, prefix: bool) -> Option<Pointer> {
-        if !self.valid || self.depth >= MAX_DEPTH {
+        self.nodes += 1;
+        if !self.valid
+            || self.depth >= MAX_DEPTH
+            || self.nodes.max(self.out.len()) > super::MAX_TEXT
+        {
             return self.fail();
         }
         self.depth += 1;
@@ -1612,7 +1623,8 @@ impl Printer {
                     return self.fail();
                 };
                 self.print(name, false);
-                self.out.push_str(&format!(" #{}", index.index + 1));
+                self.out
+                    .push_str(&format!(" #{}", index.index.saturating_add(1)));
             }
             K::Type => self.print_first(node),
             K::Class | K::Structure | K::Enum | K::Protocol | K::TypeAlias => {
@@ -1708,7 +1720,7 @@ impl Printer {
                 );
             }
             K::ExplicitClosure | K::ImplicitClosure => {
-                let index = node.child(1).map(|index| index.index + 1);
+                let index = node.child(1).map(|index| index.index.saturating_add(1));
                 let name = if node.kind == K::ExplicitClosure {
                     "closure #"
                 } else {

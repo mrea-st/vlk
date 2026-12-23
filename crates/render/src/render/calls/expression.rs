@@ -1,9 +1,9 @@
 use super::arguments::{Argument, ParameterTypes, Parameters, arguments, declared_argument};
 use super::{
-    Call, Ctx, Expr, Stmt, StmtKind, identity_output, pointer_function, pointer_type, precision,
-    results, return_type,
+    Call, Ctx, Expr, Stmt, StmtKind, identity_output, pointer_function, pointer_type, results,
+    return_type,
 };
-use vlk_analysis::analysis::Passed;
+use vlk_ir::ir::Passed;
 use vlk_types::types::CType;
 
 /// The expression that names the function a call reaches.
@@ -159,9 +159,13 @@ pub(in crate::render) fn expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
             target: Some(target),
             through: None,
             ..
-        }) => match ctx.ir.callee_float_bits.get(target) {
-            Some((_, Some(precision))) => super::super::expr::float_bits(text, *precision).text,
-            _ => text,
+        }) => match ctx
+            .ir
+            .callee(*target)
+            .and_then(|callee| callee.float_bits.as_ref()?.result)
+        {
+            Some(precision) => super::super::expr::float_bits(text, precision).text,
+            None => text,
         },
         _ => text,
     }
@@ -187,10 +191,9 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
             recovered: super::composites::recovered(signature, ctx.ir),
             unread: false,
         };
-        let scalar = |value: &Expr, ty: &CType| match precision(Some(ty)) {
-            Some(precision) => super::super::expr::float_operand(value, precision, ctx, 0, false),
-            None => declared_argument(value, ty, known, ctx)
-                .unwrap_or_else(|| super::super::argument(value, ctx)),
+        let scalar = |value: &Expr, ty: &CType| match ty.precision() {
+            Some(precision) => super::super::expr::float(value, precision, ctx).text,
+            None => declared_argument(value, ty, known, ctx).text,
         };
         if let Some((_, arguments)) = super::composites::arguments(call, signature, &scalar, ctx) {
             ctx.taken.borrow_mut().insert(callee.clone());
@@ -202,7 +205,7 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
                 .entry(callee.clone())
                 .and_modify(|seen| *seen |= returns_used)
                 .or_insert(returns_used);
-            return format!("{callee}({})", whole(arguments, ctx));
+            return format!("{callee}({})", whole(arguments));
         }
     }
     let unknown_arguments = args.is_none() && ctx.isa == vlk_base::target::Isa::I386;
@@ -225,8 +228,9 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
     }
     let direct = target.filter(|_| through.is_none());
     let own = direct == Some(ctx.ir.addr);
-    let signature = target.and_then(|target| ctx.callee_signatures.get(&target));
-    let unused = target.and_then(|target| ctx.symbols.unused_parameters.get(&target));
+    let called = target.and_then(|target| ctx.ir.callee(target));
+    let signature = called.and_then(|callee| callee.signature.as_ref());
+    let unused = called.and_then(|callee| callee.unread.as_ref());
     let promoted = unused.filter(|types| {
         types
             .params
@@ -235,7 +239,7 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
     });
     let recovered_types = promoted
         .map(|types| &types.params)
-        .or_else(|| target.and_then(|target| ctx.symbols.function_parameters.get(&target)));
+        .or_else(|| called?.arguments.as_ref());
     let virtual_signature = ctx.virtual_tables.signature(call, ctx);
     let parameters: Option<Vec<&CType>> = if let Some(signature) = virtual_signature {
         Some(signature.params.iter().map(|(_, ty)| ty).collect())
@@ -264,7 +268,22 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
         semantic_name.as_deref().unwrap_or(&callee),
         ctx.symbols.target_format == Some(vlk_base::target::Format::MachO),
     );
-    let library = ctx.symbols.library_prototypes.get(&callee);
+    let variadic = called
+        .filter(|_| direct.is_some())
+        .and_then(|callee| callee.named_parameters.as_ref())
+        .map(|params| vlk_prototypes::prototypes::Prototype {
+            params: params.clone(),
+            parameter_names: Vec::new(),
+            ret: CType::U64,
+            variadic: true,
+            format: None,
+            scans: false,
+        });
+    let library = ctx
+        .symbols
+        .library_prototypes
+        .get(&callee)
+        .or(variadic.as_ref());
     let unread = open.is_some() && promoted.is_none();
     // A callee whose declaration is known takes each argument as the type
     // it declares: an integer converts to its parameter's width as C
@@ -374,7 +393,7 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
         passed.truncate(set);
     }
     if recovered
-        && let Some(order) = target.and_then(|address| ctx.symbols.function_orders.get(&address))
+        && let Some(order) = called.and_then(|callee| callee.order.as_ref())
         && let Some(values) = args
         && values.len() == passed.len()
         && Passed::cover(order, passed.len())
@@ -388,7 +407,7 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
                 }
             })
             .collect();
-        return format!("{callee}({})", whole(ordered, ctx));
+        return format!("{callee}({})", whole(ordered));
     }
     format!("{callee}({})", written(&passed, ctx))
 }
@@ -399,14 +418,13 @@ fn written(arguments: &[Argument<'_>], ctx: &Ctx<'_>) -> String {
             .iter()
             .map(|argument| argument.text(ctx))
             .collect(),
-        ctx,
     )
 }
 
-fn whole(arguments: Vec<String>, ctx: &Ctx<'_>) -> String {
+fn whole(arguments: Vec<String>) -> String {
     arguments
         .into_iter()
-        .map(|argument| super::super::naming::whole(argument, ctx))
+        .map(super::super::naming::whole)
         .collect::<Vec<_>>()
         .join(", ")
 }

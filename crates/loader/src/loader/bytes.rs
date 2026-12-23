@@ -44,21 +44,13 @@ impl Bytes {
         let Ok(start) = usize::try_from(offset) else {
             return None;
         };
-        let Some(end) = start.checked_add(len) else {
-            return None;
-        };
-        let Some(bytes) = self.get(start..end) else {
-            return None;
-        };
+        let end = start.checked_add(len)?;
+        let bytes = self.get(start..end)?;
         match self {
             #[cfg(target_os = "linux")]
             Self::Mapped { map, range } => {
-                let Some(start) = range.start.checked_add(start) else {
-                    return None;
-                };
-                let Some(end) = start.checked_add(len) else {
-                    return None;
-                };
+                let start = range.start.checked_add(start)?;
+                let end = start.checked_add(len)?;
                 Some(Self::Mapped {
                     map: Arc::clone(map),
                     range: start..end,
@@ -121,27 +113,17 @@ fn snapshot(path: &Path) -> std::io::Result<Mmap> {
     use std::fs::File;
     use std::io;
 
-    let mut input = match File::open(path) {
-        Ok(input) => input,
-        Err(error) => return Err(error),
-    };
+    let mut input = File::open(path)?;
     let descriptor =
-        match fs::memfd_create("vlk-input", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING) {
-            Ok(descriptor) => descriptor,
-            Err(error) => return Err(error.into()),
-        };
+        fs::memfd_create("vlk-input", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?;
     let mut snapshot = File::from(descriptor);
-    match io::copy(&mut input, &mut snapshot) {
-        Ok(0) => return Err(io::Error::new(io::ErrorKind::Unsupported, "empty input")),
-        Ok(_) => {}
-        Err(error) => return Err(error),
+    if io::copy(&mut input, &mut snapshot)? == 0 {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "empty input"));
     }
-    if let Err(error) = fs::fcntl_add_seals(
+    fs::fcntl_add_seals(
         &snapshot,
         SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL,
-    ) {
-        return Err(error.into());
-    }
+    )?;
     // SAFETY: The sealed snapshot cannot be written or resized, including through
     // another descriptor. A safe file API cannot provide a borrowed mapped slice.
     unsafe { memmap2::MmapOptions::new().map(&snapshot) }

@@ -111,12 +111,6 @@ interface Match {
   evidence: LibraryEvidence;
 }
 
-/** A function whose analysis failed, so it took no part in the result. */
-interface Failure {
-  addr: Addr;
-  error: string;
-}
-
 interface Xref {
   function: Addr;
   block: Addr;
@@ -176,7 +170,7 @@ interface PathResult {
 interface StringLiteral {
   addr: Addr;
   section: string;
-  encoding: "ascii" | "utf8" | "utf16le";
+  encoding: "ascii" | "utf8" | "utf16le" | "utf16be";
   text: string;
   bytes: number;
   xrefs: Xref[];
@@ -233,12 +227,12 @@ interface ConfigurationField {
 interface ConstantMatch {
   instruction: Addr;
   value: Addr;
-  operand: number;
-  function: Addr | null;
+  function: Addr;
 }
 
 interface ConstantsResult {
   matches: ConstantMatch[];
+  failures: NavigationFailure[];
 }
 
 interface FunctionSummary {
@@ -368,7 +362,7 @@ interface DetectedConstant {
 }
 interface DetectedConstantsResult {
   matches: DetectedConstant[];
-  failures: Failure[];
+  failures: NavigationFailure[];
 }
 /** A structure layout extracted from target compiler headers. */
 interface LibraryRecord {

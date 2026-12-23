@@ -152,29 +152,7 @@ pub(super) fn startup_main_64(image: &Image) -> Option<u64> {
             instruction.flow_control(),
             FlowControl::Call | FlowControl::IndirectCall
         ) {
-            let name = if instruction.flow_control() == FlowControl::Call {
-                image
-                    .functions
-                    .get(&instruction.near_branch_target())
-                    .and_then(|function| function.name.as_deref())
-            } else if instruction.is_ip_rel_memory_operand()
-                && !matches!(instruction.segment_prefix(), Register::FS | Register::GS)
-                && image
-                    .import_addends
-                    .get(&instruction.ip_rel_memory_address())
-                    .is_none_or(|addend| *addend == 0)
-            {
-                image
-                    .imports
-                    .get(&instruction.ip_rel_memory_address())
-                    .map(String::as_str)
-            } else {
-                None
-            };
-            if name == Some("__libc_start_main") || startup_arguments == 0b1_1111 {
-                return argument;
-            }
-            break;
+            return argument.filter(|_| startup_arguments == 0b1_1111);
         }
         if instruction.flow_control() != FlowControl::Next {
             break;
@@ -253,12 +231,7 @@ pub(super) fn startup_main_32(image: &Image) -> Option<u64> {
             return None;
         }
         if instruction.flow_control() == FlowControl::Call {
-            let name = image
-                .functions
-                .get(&instruction.near_branch_target())
-                .and_then(|function| function.name.as_deref());
-            if name == Some("__libc_start_main") || (startup_arguments == 3 && startup_pushes >= 6)
-            {
+            if startup_arguments == 3 && startup_pushes >= 6 {
                 return argument;
             }
             return None;

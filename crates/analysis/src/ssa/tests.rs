@@ -81,19 +81,18 @@ fn all_call_outputs_keep_provenance_through_ssa_and_splitting() {
         let before = eval::run(&ir, &setup);
         assert!(matches!(before, Outcome::Return { .. }), "{before:?}");
         let mut defined = ir.clone();
-        super::undefine_clobbered_reads(&mut defined);
+        crate::passes::call_results::undefine_clobbered_reads(&mut defined);
         assert_eq!(eval::run(&defined, &setup), before);
-        let mut ssa = build(&ir).unwrap();
+        let ssa = build(&ir).unwrap();
         verify(&ssa).unwrap();
-        let constants = super::sccp::constants(&ssa);
-        let ranges = super::ranges::Ranges::solve(&ssa).unwrap();
+        let ranges = super::ranges::Ranges::solve(&ssa);
         for (output, register) in ssa.ir.blocks[0].stmts[0]
             .call_outputs()
             .iter()
             .zip(output_registers)
         {
             assert_eq!(output.register, *register);
-            assert!(!constants.contains_key(&output.dest.index));
+            assert_eq!(ranges.constant(output.dest.index), None);
             assert_eq!(
                 ranges.read(output.dest.index, 64, 0, 0),
                 Some(super::ranges::Fact::TOP)
@@ -106,9 +105,9 @@ fn all_call_outputs_keep_provenance_through_ssa_and_splitting() {
                     .any(|(physical, _)| physical == register)
             );
         }
-        super::sccp::propagate(&mut ssa);
-        verify(&ssa).unwrap();
-        assert_eq!(eval::run(&lower(&ssa), &setup), before);
+        let mut simplified = ir.clone();
+        super::ranges::simplify(&mut simplified);
+        assert_eq!(eval::run(&simplified, &setup), before);
         let mut renamed = ir.clone();
         super::split_variables(&mut renamed, &(0..64).collect::<Vec<_>>());
         assert_eq!(eval::run(&renamed, &setup), before);
@@ -130,7 +129,7 @@ fn all_call_outputs_keep_provenance_through_ssa_and_splitting() {
                     .any(|(physical, _)| physical == register)
             );
         }
-        assert_eq!(eval::run(&lower(&rebuilt), &setup), before);
+        assert_eq!(eval::run(&lower(rebuilt), &setup), before);
         crate::passes::dce::dce_flow(&mut renamed);
         assert_eq!(eval::run(&renamed, &setup), before);
     }
@@ -201,9 +200,9 @@ fn canonical_call_aliases_preserve_both_readers_and_unnamed_inputs() {
             };
             assert_eq!(*value, Expr::reg(source, 64));
             assert_ne!(alias.index, source);
-            assert_eq!(eval::run(&lower(&ssa), &setup), before);
+            assert_eq!(eval::run(&lower(ssa), &setup), before);
             super::split_variables(&mut ir, &(0..31).collect::<Vec<_>>());
-            super::take_results_directly(&mut ir);
+            crate::passes::call_results::take_results_directly(&mut ir);
             assert_eq!(eval::run(&ir, &setup), before);
             let rebuilt = build(&ir).unwrap();
             verify(&rebuilt).unwrap();
@@ -240,7 +239,7 @@ fn canonical_call_aliases_preserve_both_readers_and_unnamed_inputs() {
                     .unwrap();
                 assert!(rebuilt.implicit_reads[&(0, next)].contains(&(0, physical)));
             }
-            assert_eq!(eval::run(&lower(&rebuilt), &setup), before);
+            assert_eq!(eval::run(&lower(rebuilt), &setup), before);
             crate::passes::dce::dce_flow(&mut ir);
             assert_eq!(eval::run(&ir, &setup), before);
         }
@@ -321,7 +320,7 @@ fn preserved_call_output_keeps_its_producer_and_snapshots_crossed_destinations()
     assert!(matches!(before, eval::Outcome::Return { value, .. } if value == 0xabcd - 0x1234));
     let ssa = build(&ir).unwrap();
     verify(&ssa).unwrap();
-    assert_eq!(eval::run(&lower(&ssa), &setup), before);
+    assert_eq!(eval::run(&lower(ssa), &setup), before);
     super::split_variables(&mut ir, &[0, 1]);
     assert_eq!(eval::run(&ir, &setup), before);
     crate::passes::dce::dce_flow(&mut ir);
@@ -448,6 +447,17 @@ fn entry_demands_cover_every_bit_the_function_reads() {
         ))],
     );
     let single = |stmt: Stmt| FunctionIr::single_block(Isa::X86_64, vec![stmt]);
+    let masked_switch = |mask| {
+        single(Stmt {
+            at: None,
+            kind: StmtKind::Switch {
+                index: Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::Const(mask)),
+                cases: vec![(0, 0), (1, 0)],
+                default: None,
+                open: false,
+            },
+        })
+    };
     let negation = |precision| {
         single(ret(Expr::apply(
             Operation::FloatNegate(precision),
@@ -562,7 +572,6 @@ fn entry_demands_cover_every_bit_the_function_reads() {
             single(Stmt {
                 at: None,
                 kind: StmtKind::Unsupported {
-                    wants_flags: false,
                     text: "unknown".to_owned(),
                     writes: Some(Vec::new()),
                 },
@@ -601,6 +610,18 @@ fn entry_demands_cover_every_bit_the_function_reads() {
             }),
             Vec::new(),
             None,
+        ),
+        (
+            "a switch on more values than it has cases for".into(),
+            masked_switch(3),
+            Vec::new(),
+            None,
+        ),
+        (
+            "a switch with a case for each value of its index".into(),
+            masked_switch(1),
+            Vec::new(),
+            Some(vec![(0, 1)]),
         ),
         (
             "a counter compared by its low byte in a loop".into(),
@@ -1124,7 +1145,7 @@ fn a_read_keeps_the_value_a_register_holds_only_where_the_abi_keeps_it() {
         ),
     ];
     for (name, mut ir, position, register, kept) in rows {
-        super::undefine_clobbered_reads(&mut ir);
+        crate::passes::call_results::undefine_clobbered_reads(&mut ir);
         crate::passes::simplify::simplify(&mut ir);
         assert_eq!(
             reads(&ir.blocks[0].stmts[position]).contains(&register),
@@ -1231,7 +1252,7 @@ fn call_results_moved_on_go_to_their_variables_unless_that_changes_a_read() {
     ];
     for (name, before, expected) in rows {
         let mut after = before.clone();
-        super::take_results_directly(&mut after);
+        crate::passes::call_results::take_results_directly(&mut after);
         let outputs = after.blocks[0].stmts[0].call_outputs();
         for (register, dest) in expected {
             let output = outputs
@@ -1464,7 +1485,7 @@ fn variadic_stack_arguments_follow_the_call_kind() {
         );
         // The pass names no argument a call that names none would not pass:
         // the stack's are placed where the call is lifted.
-        super::count_variadic_arguments(&mut ir, &image);
+        crate::passes::format_arguments::count_variadic_arguments(&mut ir, &image);
         assert!(
             matches!(
                 &ir.blocks[0].stmts[1].kind,

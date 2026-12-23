@@ -56,7 +56,6 @@ fn an_unsupported_statement_keeps_the_registers_it_names() {
     machine.out.stmts.push(Stmt {
         at: None,
         kind: StmtKind::Unsupported {
-            wants_flags: false,
             text: "frob".to_owned(),
             writes: Some(vec![9]),
         },

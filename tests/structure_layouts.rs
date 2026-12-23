@@ -61,7 +61,7 @@ fn wrong_layouts(path: &Path, scratch: &Path) -> (String, usize) {
     let mut binary = Binary::open(path).unwrap_or_else(|error| panic!("{error}"));
     let addresses: Vec<u64> = binary.image().functions.keys().copied().collect();
     let code: String = binary
-        .decompile_program(&addresses, None, None)
+        .decompile_program(&addresses, None)
         .expect("the program is printed")
         .into_iter()
         .flatten()
@@ -144,15 +144,9 @@ fn wrong_layouts(path: &Path, scratch: &Path) -> (String, usize) {
     (errors, definitions.len())
 }
 
-fn scratch(name: &str) -> std::path::PathBuf {
-    let path = common::root().join("target/structure-layouts").join(name);
-    std::fs::create_dir_all(&path).expect("the scratch directory");
-    path
-}
-
 #[test]
 fn printed_structures_have_the_layout_of_the_target_on_this_host() {
-    let scratch = scratch("cases");
+    let scratch = common::scratch("cases");
     let case = common::root().join("tests/cases/structure_layouts.c");
     let (compiler, every_target) = common::compiler::cross();
     let mut wrong = String::new();
@@ -208,7 +202,7 @@ fn printed_structures_have_the_layout_of_the_target_on_this_host() {
 
 #[test]
 fn printed_structures_of_the_32_bit_fixtures_have_the_layout_of_the_target() {
-    let scratch = scratch("fixtures");
+    let scratch = common::scratch("fixtures");
     let mut wrong = String::new();
     let mut printed = 0;
     for directory in [

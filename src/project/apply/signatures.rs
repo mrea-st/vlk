@@ -1,4 +1,6 @@
-use super::scalar_parameters;
+use std::borrow::Cow;
+
+use super::{scalar_convention, scalar_parameters};
 use crate::error::Result;
 use crate::ir::{Call, FunctionIr, StmtKind};
 use crate::project::error;
@@ -10,21 +12,13 @@ pub(super) fn apply(
     text: &str,
     function: &u64,
     ir: &mut FunctionIr,
-    symbols: &mut Symbols,
+    symbols: &mut Cow<'_, Symbols>,
 ) -> Result<()> {
     let signature = types.signature(text)?;
     if *function == ir.addr {
         if ir.ret_type.is_sse_float()
             || ir.params.iter().any(|p| p.ty.is_sse_float())
-            || !matches!(
-                ir.convention,
-                crate::types::Convention::SysV
-                    | crate::types::Convention::Win64
-                    | crate::types::Convention::Aapcs64
-                    | crate::types::Convention::AppleArm64
-                    | crate::types::Convention::Lp64
-                    | crate::types::Convention::N64
-            )
+            || !scalar_convention(ir.convention)
         {
             return Err(error(
                 "unsupported_signature",
@@ -64,6 +58,7 @@ pub(super) fn apply(
                 param.name = name.clone();
                 param.ty = ty.clone();
                 symbols
+                    .to_mut()
                     .variable_names
                     .insert((ir.addr, param.index), name.clone());
             }
@@ -92,6 +87,6 @@ pub(super) fn apply(
             ));
         }
     }
-    ir.callee_signatures.insert(*function, signature);
+    ir.callee_mut(*function).signature = Some(signature);
     Ok(())
 }

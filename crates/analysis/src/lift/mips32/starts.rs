@@ -1,24 +1,9 @@
 use rustc_hash::FxHashSet;
 
 use super::decode::{self, Alu, Instruction, Op, Variant};
-use super::steps::always_taken;
+use super::steps::{always_taken, written_register};
 use super::text;
-
-pub(crate) fn direct_transfers(bytes: &[u8], base: u64, variant: Variant) -> Vec<(u64, u64)> {
-    let mut out = Vec::new();
-    for (index, word) in bytes.as_chunks::<4>().0.iter().enumerate() {
-        let pc = base.wrapping_add(index as u64 * 4);
-        let Some(instruction) = decode::decode(word, variant) else {
-            continue;
-        };
-        if (matches!(instruction.op, Op::Jump { .. }) || always_taken(&instruction))
-            && let Some(target) = text::target(&instruction, pc)
-        {
-            out.push((pc, target));
-        }
-    }
-    out
-}
+use crate::lift::scan::starts::{Flow, Unit};
 
 /// The code that loads the address of a function from the global offset table, or calls
 /// an import through its slot there: each with the function, or an import's slot.
@@ -36,11 +21,14 @@ pub(crate) fn function_loads(image: &vlk_loader::loader::Image) -> Vec<(u64, u64
         let Some(bytes) = image.read_vaddr(section.vaddr, section.size) else {
             continue;
         };
+        let mut holders = PointerHolders::default();
         for (index, word) in bytes.as_chunks::<4>().0.iter().enumerate() {
             let Some(instruction) = decode::decode(word, variant) else {
                 continue;
             };
-            if matches!(instruction.op, Op::Load { .. }) {
+            let relative = holders.holds(instruction.rs);
+            holders.step(&instruction);
+            if relative && matches!(instruction.op, Op::Load { .. }) {
                 let slot = global_pointer.wrapping_add(instruction.imm as u64);
                 if image.imports.contains_key(&slot) {
                     found.push((section.vaddr + index as u64 * 4, slot));
@@ -54,6 +42,54 @@ pub(crate) fn function_loads(image: &vlk_loader::loader::Image) -> Vec<(u64, u64
         }
     }
     found
+}
+
+/// The registers that hold the global pointer beside $gp, as straight code
+/// leaves them: a copy, or a load from where the function saved it.
+#[derive(Default)]
+struct PointerHolders {
+    copies: u32,
+    /// The offset from the stack pointer the global pointer was last saved at.
+    saved: Option<i64>,
+    /// Whether the instruction before transfers control, after which the
+    /// registers may hold anything.
+    transferred: bool,
+}
+
+impl PointerHolders {
+    const GP: u8 = 28;
+    const SP: u8 = 29;
+
+    fn holds(&self, register: u8) -> bool {
+        register == Self::GP || self.copies >> register & 1 != 0
+    }
+
+    fn step(&mut self, instruction: &Instruction) {
+        let Instruction {
+            op, rs, rt, imm, ..
+        } = *instruction;
+        let copied = match op {
+            Op::Register(Alu::Or | Alu::Add) | Op::DoubleRegister(Alu::Or | Alu::Add) => {
+                (rt == 0 && self.holds(rs)) || (rs == 0 && self.holds(rt))
+            }
+            Op::Load { .. } => rs == Self::SP && self.saved == Some(imm),
+            _ => false,
+        };
+        if matches!(op, Op::Store { .. }) && rs == Self::SP {
+            if rt == Self::GP {
+                self.saved = Some(imm);
+            } else if self.saved == Some(imm) {
+                self.saved = None;
+            }
+        }
+        if let Some(written) = written_register(instruction) {
+            self.copies &= !(1 << written);
+            self.copies |= u32::from(copied) << written;
+        }
+        if std::mem::replace(&mut self.transferred, instruction.has_delay_slot()) {
+            self.copies = 0;
+        }
+    }
 }
 
 /// Whether the instruction moves the stack pointer down, as a function
@@ -93,239 +129,95 @@ fn begins_gp(instructions: &[Option<Instruction>], index: usize) -> bool {
             .any(|next| next.op == Op::Immediate(Alu::Add) && next.rs == 28 && next.rt == 28)
 }
 
-/// Function starts in code without symbols: call targets, and the instruction past the
-/// delay slot of a return or unreferenced jump. One in `tabled` is a switch case unless
-/// it opens a frame, sets gp, or follows padding.
-pub(crate) fn function_starts(
+/// The instructions of `bytes` as the search for function starts sees them.
+/// The calls and jumps in `outside` go to another module's function, whatever
+/// address they name.
+pub(in crate::lift) fn units(
     bytes: &[u8],
     base: u64,
     variant: Variant,
-    tabled: &FxHashSet<u64>,
     outside: &FxHashSet<u64>,
-) -> Vec<u64> {
-    let words = bytes.as_chunks::<4>().0;
-    let inside = |address: u64| address >= base && address - base < bytes.len() as u64;
-    let instructions: Vec<Option<Instruction>> = words
+) -> Vec<Unit> {
+    let instructions: Vec<Option<Instruction>> = bytes
+        .as_chunks::<4>()
+        .0
         .iter()
         .map(|word| decode::decode(word, variant))
         .collect();
-    let mut starts = std::collections::BTreeSet::new();
-    let mut spans: Vec<(u64, u64)> = Vec::new();
-    let mut jumps: rustc_hash::FxHashMap<u64, Vec<u64>> = rustc_hash::FxHashMap::default();
-    for (index, instruction) in instructions.iter().enumerate() {
-        let Some(instruction) = instruction else {
+    let at = |index: usize| instructions.get(index).copied().flatten();
+    let mut units = Vec::new();
+    let mut index = 0;
+    while index < instructions.len() {
+        let here = index;
+        index += 1;
+        let Some(instruction) = at(here) else {
             continue;
         };
-        let pc = base.wrapping_add(index as u64 * 4);
-        // A call of another module's function names no address here.
-        if outside.contains(&pc) {
-            continue;
+        if instruction.has_delay_slot() {
+            index += 1;
         }
-        let Some(target) = text::target(instruction, pc) else {
-            continue;
+        let pc = base.wrapping_add(here as u64 * 4);
+        let target = text::target(&instruction, pc).filter(|_| !outside.contains(&pc));
+        // The sum before a jump through a register chose a jump table's case.
+        let through = match instruction.op {
+            Op::JumpIndexed { .. } => instruction.rt,
+            _ => instruction.rs,
         };
-        let always = always_taken(instruction);
-        match instruction.op {
-            Op::Jump { link: true } | Op::Branch { link: true, .. } => {
-                if inside(target) && target != pc.wrapping_add(8) {
-                    starts.insert(target);
-                }
-            }
-            Op::CompactJump { link: true } | Op::CompactBranch { link: true, .. } => {
-                if inside(target) && target != pc.wrapping_add(4) {
-                    starts.insert(target);
-                }
-            }
-            Op::Branch { .. } if !always => spans.push((pc.min(target), pc.max(target))),
-            Op::FloatBranch { .. } | Op::FloatBitBranch { .. } | Op::CompactBranch { .. } => {
-                spans.push((pc.min(target), pc.max(target)));
-            }
-            _ => jumps.entry(target).or_default().push(pc),
-        }
-    }
-    spans.sort_unstable();
-    let mut merged: Vec<(u64, u64)> = Vec::new();
-    for (low, high) in spans {
-        match merged.last_mut() {
-            Some(last) if low <= last.1 => last.1 = last.1.max(high),
-            _ => merged.push((low, high)),
-        }
-    }
-    let spanned = |address: u64| {
-        let after = merged.partition_point(|(low, _)| *low < address);
-        after > 0 && address <= merged[after - 1].1
-    };
-    let mut candidates = Vec::new();
-    // The candidates read-only data points at that do not begin as a
-    // function does.
-    let mut doubtful = FxHashSet::default();
-    let mut entries = FxHashSet::default();
-    // Counts down the delay slot of what closed the code.
-    let mut closing = 0;
-    let mut closed = false;
-    let mut padded = false;
-    for (index, instruction) in instructions.iter().enumerate() {
-        let pc = base.wrapping_add(index as u64 * 4);
-        let Some(instruction) = instruction else {
-            closed = true;
-            closing = 0;
-            continue;
-        };
-        if closing == 1 {
-            closing = 0;
-            closed = true;
-            continue;
-        }
-        if instruction.word == 0 {
-            // Past the delay slot this is padding, which aligns a function.
-            padded |= closed;
-            continue;
-        }
-        let opens = |index: usize| {
-            (index..index + 3).any(|at| {
-                instructions
-                    .get(at)
-                    .copied()
-                    .flatten()
-                    .is_some_and(|opening| {
-                        opens_frame(&opening)
-                            || (opening.op == Op::Lui
-                                && (opening.rt == 28 || begins_gp(&instructions, at)))
-                    })
-            })
-        };
-        let sets_gp = begins_gp(&instructions, index);
-        // A call that does not return has the next function right after
-        // its delay slot, or right after it when it has none.
-        let after_call = (index >= 2
-            && instructions[index - 2].is_some_and(|before| {
-                matches!(
-                    before.op,
-                    Op::Jump { link: true }
-                        | Op::JumpRegister { link: true }
-                        | Op::Branch { link: true, .. }
-                )
-                // A call to the instruction past its slot only reads
-                // the address it runs at.
-                && text::target(&before, pc.wrapping_sub(8)) != Some(pc)
-            }))
-            || (index >= 1
-                && instructions[index - 1].is_some_and(|before| {
-                    matches!(
-                        before.op,
-                        Op::CompactJump { link: true } | Op::JumpIndexed { link: true }
-                    ) && text::target(&before, pc.wrapping_sub(4)) != Some(pc)
-                }));
-        // Or second, after it opens its frame.
-        let frame_then_gp = opens_frame(instruction)
-            && instructions
-                .get(index + 1)
-                .copied()
-                .flatten()
-                .is_some_and(|next| {
-                    next.op == Op::Lui && (next.rt == 28 || begins_gp(&instructions, index + 1))
-                });
-        if closed && !spanned(pc) {
-            candidates.push(pc);
-            if tabled.contains(&pc) && !opens(index) && !padded {
-                doubtful.insert(pc);
-            }
-            if sets_gp || frame_then_gp {
-                entries.insert(pc);
-            }
-        } else if sets_gp && after_call && !closed && !spanned(pc) {
-            candidates.push(pc);
-            entries.insert(pc);
-        }
-        closed = false;
-        padded = false;
-        let always =
-            matches!(instruction.op, Op::Branch { link: false, .. }) && always_taken(instruction);
-        let previous_add = index
+        let chosen = here
             .checked_sub(1)
-            .and_then(|previous| instructions[previous])
-            .is_some_and(|previous| {
-                previous.op == Op::Register(Alu::Add) && previous.rd == instruction.rs
-            });
-        if matches!(instruction.op, Op::Jump { link: false })
-            || always
-            || (matches!(instruction.op, Op::JumpRegister { link: false }) && !previous_add)
-        {
-            closing = 1;
-        }
-        // A break and the compact jumps have no delay slot: the code ends
-        // with them.
-        if instruction.op == Op::Break
-            || matches!(instruction.op, Op::CompactJump { link: false })
-            || (matches!(instruction.op, Op::JumpIndexed { link: false }) && !previous_add)
-        {
-            closed = true;
-        }
-    }
-    let possible: FxHashSet<u64> = candidates.iter().copied().collect();
-    let mut leaving: Vec<(u64, u64)> = jumps
-        .iter()
-        .flat_map(|(target, sources)| sources.iter().map(|source| (*source, *target)))
-        .collect();
-    leaving.sort_unstable();
-    loop {
-        let function = |address: u64| starts.range(..=address).next_back().copied();
-        let found: Vec<u64> = candidates
-            .iter()
-            .copied()
-            .filter(|candidate| !starts.contains(candidate))
-            .filter(|candidate| {
-                let own = function(candidate.saturating_sub(1));
-                // One that sets gp is a function though the code before
-                // it jumps there, as a function that ends by going on to
-                // the next does.
-                entries.contains(candidate)
-                    // A jump back to it from further on is the candidate's
-                    // own, when it is a function.
-                    || !jumps.get(candidate).is_some_and(|sources| {
-                        sources
-                            .iter()
-                            .any(|source| source < candidate && function(*source) == own)
-                    })
+            .and_then(at)
+            .is_some_and(|before| before.op == Op::Register(Alu::Add) && before.rd == through);
+        let flow = match (instruction.op, target) {
+            (
+                Op::Jump { link: true }
+                | Op::JumpRegister { link: true }
+                | Op::Branch { link: true, .. }
+                | Op::CompactJump { link: true }
+                | Op::CompactBranch { link: true, .. }
+                | Op::JumpIndexed { link: true },
+                _,
+            ) => Flow::Call(target),
+            (Op::JumpRegister { .. } | Op::JumpIndexed { .. }, _) if chosen => Flow::Next,
+            (
+                Op::Jump { .. }
+                | Op::JumpRegister { .. }
+                | Op::CompactJump { .. }
+                | Op::JumpIndexed { .. },
+                _,
+            ) => Flow::Jump(target),
+            _ if always_taken(&instruction) => Flow::Jump(target),
+            (
+                Op::Branch { .. }
+                | Op::FloatBranch { .. }
+                | Op::FloatBitBranch { .. }
+                | Op::CompactBranch { .. },
+                Some(target),
+            ) => Flow::Branch(target),
+            (Op::Break, _) => Flow::End,
+            _ if instruction.always_traps() => Flow::End,
+            _ => Flow::Next,
+        };
+        let opens = |index: usize| {
+            at(index).is_some_and(|instruction| {
+                opens_frame(&instruction)
+                    || (instruction.op == Op::Lui && instruction.rt == 28)
+                    || begins_gp(&instructions, index)
             })
-            // A doubtful one is a function only when a jump from another
-            // function goes to it.
-            .filter(|candidate| !doubtful.contains(candidate) || jumps.contains_key(candidate))
-            // Code that jumps back into the middle of the function before
-            // it is a part of that function.
-            .filter(|candidate| {
-                // The code before the first start found is a function too.
-                let own = function(candidate.saturating_sub(1)).unwrap_or(base);
-                let end = candidates
-                    .iter()
-                    .copied()
-                    .chain(starts.range(candidate + 1..).next().copied())
-                    .filter(|next| next > candidate)
-                    .min()
-                    .unwrap_or(u64::MAX);
-                let first = leaving.partition_point(|(source, _)| source < candidate);
-                !leaving[first..]
-                    .iter()
-                    .take_while(|(source, _)| *source < end)
-                    // A jump to what may be a function's start is a call
-                    // that does not return here.
-                    .any(|(_, target)| {
-                        own < *target && target < candidate && !possible.contains(target)
-                    })
-                    // So is code the function before it jumps into the
-                    // middle of.
-                    && {
-                        let before = leaving.partition_point(|(source, _)| *source < own);
-                        !leaving[before..first].iter().any(|(_, target)| {
-                            candidate < target && *target < end && !possible.contains(target)
-                        })
-                    }
-            })
-            .collect();
-        if found.is_empty() {
-            break;
-        }
-        starts.extend(found);
+        };
+        let sets_gp = |index: usize| {
+            begins_gp(&instructions, index)
+                || at(index)
+                    .is_some_and(|instruction| instruction.op == Op::Lui && instruction.rt == 28)
+        };
+        units.push(Unit {
+            at: pc,
+            next: base.wrapping_add(index as u64 * 4),
+            flow,
+            padding: instruction.word == 0,
+            opens: opens(here),
+            enters: begins_gp(&instructions, here)
+                || (opens_frame(&instruction) && sets_gp(here + 1)),
+        });
     }
-    starts.into_iter().collect()
+    units
 }

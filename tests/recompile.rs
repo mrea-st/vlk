@@ -1416,7 +1416,7 @@ fn segment_state_checks_ignore_void_returns_but_preserve_effects() {
         eval::run(
             ir,
             &eval::Setup {
-                seed: seed,
+                seed,
                 convention: eval::Convention {
                     arguments: Convention::SysV.arguments(),
                     ..Default::default()
@@ -1590,8 +1590,7 @@ fn aggregate_object_view_leaves_non_object_bits_undefined() {
             __builtin_memcpy(&value, &bits, 4);\n\
             return (uint32_t)aggregate_bytes_4_scalar(value, 0) != bits;\n\
         }\n";
-    let directory = common::root().join("target/aggregate-padding");
-    std::fs::create_dir_all(&directory).expect("a scratch directory");
+    let directory = common::scratch("aggregate-padding");
     let source = directory.join("padding.c");
     std::fs::write(&source, format!("{code}{driver}")).expect("printed C");
     common::compiler::compile_and_run(&source).unwrap_or_else(|error| panic!("{error}\n{code}"));
@@ -3164,7 +3163,7 @@ fn aggregate_result_projection_keeps_unknown_loads_and_faults() {
         eval::run(
             ir,
             &eval::Setup {
-                seed: seed,
+                seed,
                 step_limit: trials::STEP_LIMIT,
                 ..Default::default()
             },
@@ -3904,9 +3903,13 @@ static uint64_t output_callee(uint64_t value) {
         let body = vlk::render::Prelude::default().extract(&printed);
         assert_eq!(body.matches("output_callee(").count(), 1, "{printed}");
         if direct {
-            assert!(printed.contains("v1 = output_callee(left);"), "{printed}");
             assert!(
-                printed.contains("v2 = (uint32_t)(v3); /* also returned by the call */"),
+                common::unnumbered(&printed).contains("v = output_callee(left);"),
+                "{printed}"
+            );
+            assert!(
+                common::unnumbered(&printed)
+                    .contains("v = (uint32_t)(v); /* also returned by the call */"),
                 "{printed}"
             );
         }
@@ -4454,7 +4457,7 @@ static __attribute__((noinline)) uint64_t width_callee(uint64_t value) {
                 Stmt::ret(Expr::reg(vlk::ir::VARIABLE_BASE, 64)),
             ],
         );
-        vlk::ssa::take_results_directly(&mut ir);
+        vlk::passes::call_results::take_results_directly(&mut ir);
         text.push_str(&vlk::render::render(&ir, &[], &symbols, &[]));
     }
     text.push_str(
@@ -4634,7 +4637,7 @@ fn single_use_structure_addresses_preserve_printed_memory_reads() {
         };
         let code = render(&ir);
         if case == 0 {
-            assert!(!code.contains("*v1;"), "{code}");
+            assert!(!common::unnumbered(&code).contains("*v;"), "{code}");
             assert!(code.contains("struct record {"), "{code}");
             assert!(code.contains("items[index].f_8"), "{code}");
         } else {
@@ -4999,7 +5002,7 @@ fn printed_scalar_half_immediate_wrappers_preserve_raw_patterns() {
             .expect("original wrapper lift");
         for optimized in [false, true] {
             if optimized {
-                vlk::passes::optimize(&mut ir, false);
+                vlk::passes::optimize(&mut ir);
             }
             assert!(
                 !ir.blocks

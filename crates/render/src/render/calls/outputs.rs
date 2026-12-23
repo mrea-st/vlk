@@ -4,19 +4,9 @@ use super::{expression, identity_output, return_type, scalar_fusion, scalar_outp
 use crate::render::expr::{self, Ctx};
 use crate::render::int::{ALL, Int, Printed, Range, ValueKind};
 use crate::render::stmt::Assignment;
+use vlk_analysis::analysis::pointer_results;
 use vlk_ir::ir::{Call, CallOutput, Expr, Stmt, StmtKind, VARIABLE_BASE};
 use vlk_types::types::CType;
-
-pub(super) fn precision(
-    ty: Option<&vlk_types::types::CType>,
-) -> Option<vlk_types::types::Precision> {
-    let Some(ty) = ty else { return None };
-    match ty.to_string().as_str() {
-        "float" => Some(vlk_types::types::Precision::Single),
-        "double" => Some(vlk_types::types::Precision::Double),
-        _ => None,
-    }
-}
 
 /// The value of a register when no variable is known to hold another type.
 fn held(index: u16, ctx: &Ctx<'_>) -> Printed {
@@ -146,14 +136,10 @@ fn value(call: &Stmt, ctx: &Ctx<'_>) -> Printed {
         return member(&text, 0);
     }
     let ty = return_type(call, ctx);
-    if let Some(precision) = precision(ty) {
-        return Printed::float(text, precision, 13);
-    }
-    if let Some(CType::Pointer(target)) = ty {
-        return Printed::pointer(text, 13, Some(target.as_ref().clone()));
-    }
     let Some((bits, signed)) = ty.and_then(CType::integer) else {
-        return if super::expression::returns_word(call, ctx) {
+        return if let Some(ty) = ty.filter(|ty| ty.is_pointer() || ty.precision().is_some()) {
+            declared(text, ty)
+        } else if super::expression::returns_word(call, ctx) {
             let word = u32::from(vlk_arch::arch::pointer_bytes(ctx.isa)) * 8;
             integer(text, word, false, ALL)
         } else {
@@ -166,10 +152,12 @@ fn value(call: &Stmt, ctx: &Ctx<'_>) -> Printed {
         || matches!(
             &call.kind,
             StmtKind::Call(Call { target: Some(target), through: None, .. })
-                if ctx.callee_signatures.contains_key(target)
-                    || ctx.symbols.unused_parameters.get(target)
-                        .is_some_and(|prototype| prototype.params.is_empty())
-                    || *target == ctx.ir.addr
+                if *target == ctx.ir.addr
+                    || ctx.ir.callee(*target).is_some_and(|callee| {
+                        callee.signature.is_some()
+                            || callee.unread.as_ref()
+                                .is_some_and(|unread| unread.params.is_empty())
+                    })
         );
     let exact = if zero_extended && signed && bits == 32 {
         32
@@ -198,7 +186,7 @@ fn members(
         if preserved.iter().any(|(at, _)| at == index) {
             return None;
         }
-        match super::result_position(call, output) {
+        match pointer_results::position(call, output) {
             Some(position) if position < count => positions.push((*output, position)),
             _ => past.push(*output),
         }
@@ -261,7 +249,7 @@ fn passed_on(call: &Stmt, value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
         let output = call
             .call_outputs()
             .iter()
-            .find(|output| super::result_position(call, output) == Some(position));
+            .find(|output| pointer_results::position(call, output) == Some(position));
         if !output.is_some_and(|output| *arg == Expr::reg(output.dest.index, 64)) {
             return None;
         }
@@ -427,14 +415,9 @@ pub(in crate::render) fn render(call: &Stmt, ctx: &Ctx<'_>) -> String {
         return lines.join("\n");
     }
     let temporary = &ctx.call_outputs.temporary;
-    ctx.call_outputs
-        .snapshot_sizes
-        .borrow_mut()
-        .insert(used.len());
-    let mut lines = vec![
-        "{".to_owned(),
-        format!("    uint64_t {temporary}[{}];", used.len()),
-    ];
+    let most = &ctx.call_outputs.most_held;
+    most.set(most.get().max(used.len()));
+    let mut lines = vec!["{".to_owned()];
     for (at, (index, _)) in used.iter().enumerate() {
         if let Some((_, source)) = preserved.iter().find(|(preserved, _)| preserved == index) {
             let value = match ctx.names.get(source) {

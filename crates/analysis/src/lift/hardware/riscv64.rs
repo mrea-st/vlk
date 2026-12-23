@@ -11,7 +11,7 @@ fn compiler_available() -> bool {
     let probe = Command::new("clang")
         .args([
             "--target=riscv64-linux-gnu",
-            "-march=rv64gc",
+            "-march=rv64gc_zba_zbb_zbs",
             "--print-supported-cpus",
         ])
         .output();
@@ -30,7 +30,7 @@ fn compile(assembly: &Path, executable: &Path) {
     let build = Command::new("clang")
         .args([
             "--target=riscv64-linux-gnu",
-            "-march=rv64gc",
+            "-march=rv64gc_zba_zbb_zbs",
             "-fuse-ld=lld",
             "-nostdlib",
             "-static",
@@ -64,6 +64,52 @@ const SINGLE: &str = "fmv.w.x fa0, a0\nfmv.w.x fa1, a1\n";
 fn cases() -> Vec<(String, Kind)> {
     let mut cases: Vec<(String, Kind)> = Vec::new();
     let mut integer = |code: &str| cases.push((code.to_owned(), Kind::Integer));
+    for name in [
+        "sh1add",
+        "sh2add",
+        "sh3add",
+        "andn",
+        "orn",
+        "xnor",
+        "min",
+        "minu",
+        "max",
+        "maxu",
+        "rol",
+        "ror",
+        "bclr",
+        "bext",
+        "binv",
+        "bset",
+        "add.uw",
+        "sh1add.uw",
+        "sh2add.uw",
+        "sh3add.uw",
+        "rolw",
+        "rorw",
+    ] {
+        integer(&format!("{name} a0, a0, a1"));
+    }
+    for name in [
+        "clz", "ctz", "cpop", "sext.b", "sext.h", "zext.h", "orc.b", "rev8", "clzw", "ctzw",
+        "cpopw", "zext.w",
+    ] {
+        integer(&format!("{name} a0, a0"));
+    }
+    for (name, amount) in [
+        ("rori", 13),
+        ("bclri", 7),
+        ("bexti", 31),
+        ("binvi", 0),
+        ("bseti", 30),
+        ("rori", 40),
+        ("bseti", 63),
+        ("roriw", 9),
+        ("slli.uw", 3),
+        ("slli.uw", 40),
+    ] {
+        integer(&format!("{name} a0, a0, {amount}"));
+    }
     for name in [
         "add", "sub", "sll", "slt", "sltu", "xor", "srl", "sra", "or", "and", "mul", "mulh",
         "mulhsu", "mulhu", "div", "divu", "rem", "remu", "addw", "subw", "sllw", "srlw", "sraw",

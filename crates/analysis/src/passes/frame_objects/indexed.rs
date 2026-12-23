@@ -216,9 +216,7 @@ pub(super) fn extents(ir: &FunctionIr, sp: u16) -> FxHashMap<i64, i64> {
     let Some(&renamed_sp) = ssa.entry.get(&sp) else {
         return extents;
     };
-    let Some(ranges) = crate::ssa::ranges::Ranges::solve(&ssa) else {
-        return extents;
-    };
+    let ranges = crate::ssa::ranges::Ranges::solve(&ssa);
     let frames = crate::passes::frame_slots::block_entry_frame_offsets(ir, sp);
     let block_pairs = ir.blocks.iter().zip(&ssa.ir.blocks).enumerate();
     for (index, (block, renamed)) in block_pairs {

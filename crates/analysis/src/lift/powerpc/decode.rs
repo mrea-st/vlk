@@ -114,16 +114,24 @@ pub enum FloatUnary {
     Absolute,
     NegativeAbsolute,
     RoundToSingle,
+    /// To an integral value.
+    Round(Rounding),
 }
 
 /// What a vector-scalar load or store moves, by the part of the register.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VectorMemory {
+    /// Both doublewords in the order of the bytes in memory, at an address
+    /// whose low four bits are ignored, or at any.
+    Aligned,
+    Quadword,
     /// lxsdx and stxsdx: the first doubleword.
     Double,
     /// lxsiwax, lxsiwzx and stxsiwx: the low word of the first doubleword,
     /// an integer.
-    Word { signed: bool },
+    Word {
+        signed: bool,
+    },
     /// lxsspx and stxsspx: a single, which the register holds as a double.
     Single,
     /// lxvd2x and stxvd2x: both doublewords, the first at the lower address.
@@ -142,10 +150,24 @@ pub enum Barrier {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Size {
+    Word,
+    Double,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Second {
+    Register,
+    Immediate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Op {
     /// The word zero, which the architecture keeps an illegal instruction:
     /// it traps. Compilers pad code with it.
     Illegal,
+    /// A word that does not decode.
+    Unknown,
     /// addi and addis; ra 0 reads as zero.
     AddImmediate {
         shifted: bool,
@@ -161,8 +183,8 @@ pub enum Op {
         immediate: bool,
     },
     Trap {
-        immediate: bool,
-        double: bool,
+        size: Size,
+        second: Second,
     },
     /// ori, oris, xori, xoris, andi. and andis.
     LogicalImmediate {
@@ -174,6 +196,22 @@ pub enum Op {
     Shift(Shift),
     /// extsb, extsh and extsw, by the bytes kept.
     Extend(u8),
+    CountTrailingZeros {
+        double: bool,
+    },
+    /// extswsli: a sign-extended word shifted left.
+    ExtendShift,
+    /// The remainder of a division.
+    Modulo {
+        double: bool,
+        signed: bool,
+    },
+    /// cmpb: each byte all ones where the two are equal, else zero.
+    CompareBytes,
+    /// A read of the time base.
+    TimeBase,
+    /// dcbz, which clears a cache block, whose size the processor sets.
+    ClearCacheBlock,
     CountLeadingZeros {
         double: bool,
     },
@@ -231,6 +269,9 @@ pub enum Op {
     CacheHint,
     /// isel: rt is ra (or zero) when a condition bit is set, else rb.
     Select,
+    /// The scalar float instructions, on float registers or, of primary
+    /// opcode 60, on the first doublewords of vector-scalar registers;
+    /// `scalar_operands` names them.
     Float {
         op: FloatArith,
         single: bool,
@@ -279,36 +320,17 @@ pub enum Op {
         bytes: u8,
         signed: bool,
     },
-    /// The scalar arithmetic on first doublewords. A fused form whose
-    /// target multiplies takes the product of the first source and the
-    /// target, plus the second source; otherwise the target is the addend.
-    VectorScalar {
-        op: FloatArith,
-        single: bool,
-        target_multiplies: bool,
-    },
-    VectorScalarUnary(FloatUnary),
+    /// vperm: each byte one of the 32 of the first two sources, chosen by
+    /// the byte of the third.
+    VectorPermute,
     /// xscvdpspn and xscvspdpn: between a double and the single in the first
     /// word of a register.
     VectorScalarWord {
         to_word: bool,
     },
-    VectorScalarRound(Rounding),
-    VectorScalarCompare {
-        ordered: bool,
-    },
     /// xscpsgndp: the magnitude of the second source with the sign of the
     /// first.
     VectorScalarCopySign,
-    /// The conversions to an integer, which round toward zero.
-    VectorScalarToInteger {
-        double: bool,
-        unsigned: bool,
-    },
-    VectorScalarFromInteger {
-        unsigned: bool,
-        single: bool,
-    },
     /// xvadddp, xvsubdp, xvmuldp and xvdivdp: on the double each
     /// doubleword holds.
     VectorFloat(FloatArith),
@@ -355,6 +377,18 @@ pub enum Op {
     },
 }
 
+/// Vector-scalar registers, of which the first 32 are the float registers.
+#[derive(Debug, Clone, Copy)]
+pub struct ScalarOperands {
+    pub target: u8,
+    pub a: u8,
+    pub b: u8,
+    /// The second factor of a product, fused or not.
+    pub multiplier: u8,
+    /// What a fused form adds.
+    pub addend: u8,
+}
+
 /// A decoded instruction: what it does and its word, whose fields the
 /// accessors give.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -377,6 +411,13 @@ impl Instruction {
     #[must_use]
     pub fn rt(&self) -> u8 {
         self.field(21, 5)
+    }
+
+    /// Whether a trap's conditions hold for any two values: they name equal,
+    /// and less and greater of the signed or of the unsigned order.
+    pub(crate) fn always_traps(&self) -> bool {
+        let conditions = self.rt();
+        conditions & 0x1c == 0x1c || conditions & 0x07 == 0x07
     }
 
     /// ra, fra or a branch's BI field.
@@ -407,7 +448,7 @@ impl Instruction {
     /// one), or the LK bit of a branch.
     #[must_use]
     pub fn record(&self) -> bool {
-        self.word & 1 != 0
+        self.word & 1 != 0 && !self.vector_scalar()
     }
 
     /// The OE bit of the XO-form arithmetic.
@@ -443,6 +484,9 @@ impl Instruction {
                 indexed: false,
                 ..
             } => i64::from((self.word & !3) as u16 as i16),
+            Op::VectorLoad(VectorMemory::Quadword) | Op::VectorStore(VectorMemory::Quadword) => {
+                i64::from((self.word & !15) as u16 as i16)
+            }
             _ => self.signed_immediate(),
         }
     }
@@ -492,10 +536,13 @@ impl Instruction {
     /// bit is the word's lowest, or a vector register past the first 32.
     #[must_use]
     pub fn xt(&self) -> u8 {
-        if self.word >> 26 == 4 {
-            32 + self.rt()
-        } else {
-            self.rt() | self.field(0, 1) << 5
+        match (self.word >> 26, self.op) {
+            (4, _)
+            | (_, Op::VectorLoad(VectorMemory::Aligned) | Op::VectorStore(VectorMemory::Aligned)) => {
+                32 + self.rt()
+            }
+            (61, _) => self.rt() | self.field(3, 1) << 5,
+            _ => self.rt() | self.field(0, 1) << 5,
         }
     }
 
@@ -516,6 +563,43 @@ impl Instruction {
             32 + self.rb()
         } else {
             self.rb() | self.field(1, 1) << 5
+        }
+    }
+
+    /// Whether the instruction is one of primary opcode 60, whose operands
+    /// are vector-scalar registers.
+    #[must_use]
+    pub fn vector_scalar(&self) -> bool {
+        self.word >> 26 == 60
+    }
+
+    /// The registers of a scalar float instruction.
+    #[must_use]
+    pub fn scalar_operands(&self) -> ScalarOperands {
+        if !self.vector_scalar() {
+            return ScalarOperands {
+                target: self.rt(),
+                a: self.ra(),
+                b: self.rb(),
+                multiplier: self.rc(),
+                addend: self.rb(),
+            };
+        }
+        let (target, b) = (self.xt(), self.xb());
+        // A fused form whose target multiplies adds the second source;
+        // otherwise the target is the addend.
+        let fused = self.word >> 3 & 7 == 1;
+        let (multiplier, addend) = if fused && self.field(6, 1) == 1 {
+            (target, b)
+        } else {
+            (b, target)
+        };
+        ScalarOperands {
+            target,
+            a: self.xa(),
+            b,
+            multiplier,
+            addend,
         }
     }
 
@@ -621,12 +705,12 @@ fn operation(word: u32, wide: bool) -> Option<Op> {
     let op = match primary {
         0 if word == 0 => Op::Illegal,
         2 if wide => Op::Trap {
-            immediate: true,
-            double: true,
+            size: Size::Double,
+            second: Second::Immediate,
         },
         3 => Op::Trap {
-            immediate: true,
-            double: false,
+            size: Size::Word,
+            second: Second::Immediate,
         },
         7 => Op::MultiplyImmediate,
         8 => Op::SubtractFromImmediate,
@@ -718,6 +802,13 @@ fn operation(word: u32, wide: bool) -> Option<Op> {
             2 => load(4, true, false),
             _ => return None,
         },
+        61 if matches!(word & 7, 1 | 5) => {
+            if word & 7 == 1 {
+                Op::VectorLoad(VectorMemory::Quadword)
+            } else {
+                Op::VectorStore(VectorMemory::Quadword)
+            }
+        }
         62 if wide => match word & 3 {
             0 => store(8, false),
             1 => store(8, true),
@@ -773,12 +864,11 @@ fn vector_scalar(word: u32) -> Option<Op> {
         FloatArith::Divide,
     ];
     let op = match xx3 {
-        _ if xx3 & 0xc7 == 0 => Op::VectorScalar {
+        _ if xx3 & 0xc7 == 0 => Op::Float {
             op: arith[(xx3 >> 3) as usize & 3],
             single: xx3 & 32 == 0,
-            target_multiplies: false,
         },
-        _ if xx3 & 0x47 == 1 => Op::VectorScalar {
+        _ if xx3 & 0x47 == 1 => Op::Float {
             op: match (xx3 & 128 != 0, xx3 & 16 != 0) {
                 (false, false) => FloatArith::MultiplyAdd,
                 (false, true) => FloatArith::MultiplySubtract,
@@ -786,9 +876,8 @@ fn vector_scalar(word: u32) -> Option<Op> {
                 (true, true) => FloatArith::NegativeMultiplySubtract,
             },
             single: xx3 & 32 == 0,
-            target_multiplies: xx3 & 8 != 0,
         },
-        35 | 43 if word & 0x0060_0001 == 0 => Op::VectorScalarCompare { ordered: xx3 == 43 },
+        35 | 43 if word & 0x0060_0001 == 0 => Op::FloatCompare { ordered: xx3 == 43 },
         176 => Op::VectorScalarCopySign,
         130 => Op::VectorLogical(Logic::And),
         138 => Op::VectorLogical(Logic::AndComplement),
@@ -819,34 +908,34 @@ fn vector_scalar(word: u32) -> Option<Op> {
                 return None;
             }
             match xx2 {
-                88 | 72 | 344 | 328 => Op::VectorScalarToInteger {
+                88 | 72 | 344 | 328 => Op::FloatToInteger {
                     double: xx2 >= 328,
+                    toward_zero: true,
                     unsigned: xx2 & 16 == 0,
                 },
                 248 | 232 | 504 | 488 => Op::VectorFromInteger {
                     unsigned: xx2 & 16 == 0,
                     words: xx2 < 488,
                 },
-                376 | 360 | 312 | 296 => Op::VectorScalarFromInteger {
+                376 | 360 | 312 | 296 => Op::IntegerToFloat {
                     unsigned: xx2 & 16 == 0,
                     single: xx2 < 360,
                 },
-                75 | 11 => Op::VectorScalar {
+                75 | 11 => Op::Float {
                     op: FloatArith::SquareRoot,
                     single: xx2 == 11,
-                    target_multiplies: false,
                 },
-                345 => Op::VectorScalarUnary(FloatUnary::Absolute),
-                361 => Op::VectorScalarUnary(FloatUnary::NegativeAbsolute),
-                377 => Op::VectorScalarUnary(FloatUnary::Negate),
-                281 => Op::VectorScalarUnary(FloatUnary::RoundToSingle),
+                345 => Op::FloatUnary(FloatUnary::Absolute),
+                361 => Op::FloatUnary(FloatUnary::NegativeAbsolute),
+                377 => Op::FloatUnary(FloatUnary::Negate),
+                281 => Op::FloatUnary(FloatUnary::RoundToSingle),
                 267 | 331 => Op::VectorScalarWord {
                     to_word: xx2 == 267,
                 },
-                73 => Op::VectorScalarRound(Rounding::NearestAway),
-                89 => Op::VectorScalarRound(Rounding::TowardZero),
-                105 => Op::VectorScalarRound(Rounding::Up),
-                121 => Op::VectorScalarRound(Rounding::Down),
+                73 => Op::FloatUnary(FloatUnary::Round(Rounding::NearestAway)),
+                89 => Op::FloatUnary(FloatUnary::Round(Rounding::TowardZero)),
+                105 => Op::FloatUnary(FloatUnary::Round(Rounding::Up)),
+                121 => Op::FloatUnary(FloatUnary::Round(Rounding::Down)),
                 _ => return None,
             }
         }
@@ -857,6 +946,9 @@ fn vector_scalar(word: u32) -> Option<Op> {
 /// The vector instructions, of primary opcode 4, on the integer lanes of
 /// the vector registers.
 fn vector(word: u32) -> Option<Op> {
+    if word & 0x3f == 43 {
+        return Some(Op::VectorPermute);
+    }
     let xo = word & 0x7ff;
     let ra = (word >> 16) & 31;
     let rb = (word >> 11) & 31;
@@ -941,6 +1033,9 @@ fn extended(word: u32, wide: bool) -> Option<Op> {
     if xo & 31 == 15 {
         return (!record).then_some(Op::Select);
     }
+    if wide && (xo >> 1) == 445 {
+        return Some(Op::ExtendShift);
+    }
     if wide && (xo >> 1) == 413 {
         return Some(Op::Shift(Shift::RightAlgebraicDoubleImmediate));
     }
@@ -973,12 +1068,12 @@ fn extended(word: u32, wide: bool) -> Option<Op> {
             }
         }
         4 if !record => Op::Trap {
-            immediate: false,
-            double: false,
+            size: Size::Word,
+            second: Second::Register,
         },
         68 if wide && !record => Op::Trap {
-            immediate: false,
-            double: true,
+            size: Size::Double,
+            second: Second::Register,
         },
         19 if word & 0x0000_0801 == 0 && one_field(word) => Op::MoveFromCondition,
         20 => Op::LoadReserved { bytes: 4 },
@@ -1012,6 +1107,21 @@ fn extended(word: u32, wide: bool) -> Option<Op> {
         122 | 378 if rb == 0 && !record => Op::PopCount {
             bytes: if xo == 122 { 1 } else { 4 },
         },
+        508 if !record => Op::CompareBytes,
+        267 | 779 if !record => Op::Modulo {
+            double: false,
+            signed: xo == 779,
+        },
+        265 | 777 if wide && !record => Op::Modulo {
+            double: true,
+            signed: xo == 777,
+        },
+        538 if rb == 0 => Op::CountTrailingZeros { double: false },
+        570 if wide && rb == 0 => Op::CountTrailingZeros { double: true },
+        371 if !record && matches!(special(word), 268 | 269) => Op::TimeBase,
+        1014 if !record && (word >> 21) & 31 == 0 => Op::ClearCacheBlock,
+        103 if !record => Op::VectorLoad(VectorMemory::Aligned),
+        231 if !record => Op::VectorStore(VectorMemory::Aligned),
         506 if wide && rb == 0 && !record => Op::PopCount { bytes: 8 },
         790 => return indexed(Op::LoadReversed { bytes: 2 }),
         662 => return indexed(Op::StoreReversed { bytes: 4 }),
@@ -1103,6 +1213,10 @@ fn float(word: u32, wide: bool) -> Option<Op> {
         72 => unary(FloatUnary::Move),
         136 => unary(FloatUnary::NegativeAbsolute),
         264 => unary(FloatUnary::Absolute),
+        392 => unary(FloatUnary::Round(Rounding::NearestAway)),
+        424 => unary(FloatUnary::Round(Rounding::TowardZero)),
+        456 => unary(FloatUnary::Round(Rounding::Up)),
+        488 => unary(FloatUnary::Round(Rounding::Down)),
         14 | 15 if ra == 0 => Some(Op::FloatToInteger {
             double: false,
             toward_zero: op == 15,

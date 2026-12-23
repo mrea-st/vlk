@@ -4,36 +4,22 @@
 //! instructions: compact branches, PC-relative addressing, and three-operand
 //! products and quotients.
 
-use super::{Compare, Extreme, FloatChoice, Instruction, Op};
+use super::{Compare, Extreme, Fields, FloatChoice, Hint, Instruction, Op};
 
 fn signed_field(word: u32, bits: u32) -> i64 {
     i64::from((word << (32 - bits)) as i32 >> (32 - bits))
 }
 
 pub(crate) fn decode_word(word: u32, wide: bool) -> Option<Instruction> {
-    let rs = (word >> 21 & 31) as u8;
-    let rt = (word >> 16 & 31) as u8;
-    let rd = (word >> 11 & 31) as u8;
-    let signed = signed_field(word, 16);
-    let instruction = |op: Op, rs: u8, rt: u8, imm: i64| Instruction {
-        op,
-        rs,
-        rt,
-        rd,
-        imm,
-        word,
-        wide,
-    };
-    let make = |op: Op, imm: i64| instruction(op, rs, rt, imm);
+    let fields = Fields::of(word, wide);
+    let Fields { rs, rt, signed, .. } = fields;
+    let make = |op, imm| fields.make(op, imm);
+    let instruction = |op, rs, rt, imm| Fields { rs, rt, ..fields }.make(op, imm);
     // A compact branch compares `first` with `second`, either of which
     // may be zero.
     let compact = |compare: Compare, link: bool, first: u8, second: u8, offset: i64| {
         instruction(
-            Op::CompactBranch {
-                compare,
-                link,
-                guard: false,
-            },
+            Op::CompactBranch { compare, link },
             first,
             second,
             offset * 4,
@@ -65,7 +51,7 @@ pub(crate) fn decode_word(word: u32, wide: bool) -> Option<Instruction> {
                 rs,
                 signed,
             ),
-            31 => make(Op::Other, 0),
+            31 => make(Op::Hint(Hint::SynchronizeInstructions), signed),
             _ => return None,
         },
         // POP06 and POP07: blez and bgtz when rt is zero.
@@ -159,20 +145,14 @@ pub(crate) fn decode_word(word: u32, wide: bool) -> Option<Instruction> {
 }
 
 fn special(word: u32, wide: bool) -> Option<Instruction> {
-    let rs = (word >> 21 & 31) as u8;
-    let rt = (word >> 16 & 31) as u8;
-    let rd = (word >> 11 & 31) as u8;
-    let amount = word >> 6 & 31;
-    let function = word & 63;
-    let make = |op: Op, imm: i64| Instruction {
-        op,
-        rs,
+    let fields = Fields::of(word, wide);
+    let Fields {
         rt,
-        rd,
-        imm,
-        word,
-        wide,
-    };
+        amount,
+        function,
+        ..
+    } = fields;
+    let make = |op, imm| fields.make(op, imm);
     let double = function & 4 != 0;
     Some(match function {
         5 | 21 if amount < 4 && (function == 5 || wide) => make(
@@ -181,10 +161,13 @@ fn special(word: u32, wide: bool) -> Option<Instruction> {
             },
             i64::from(amount + 1),
         ),
-        16 if rt == 0 && amount == 1 => make(Op::CountLeadingZeros, 0),
-        17 if rt == 0 && amount == 1 => make(Op::CountLeadingOnes, 0),
-        18 if wide && rt == 0 && amount == 1 => make(Op::DoubleCountLeadingZeros, 0),
-        19 if wide && rt == 0 && amount == 1 => make(Op::DoubleCountLeadingOnes, 0),
+        16..=19 if rt == 0 && amount == 1 && (wide || function < 18) => make(
+            Op::CountLeading {
+                ones: function & 1 == 1,
+                double: function >= 18,
+            },
+            0,
+        ),
         24..=31 if matches!(amount, 2 | 3) && (!double || wide) => {
             let high = amount == 3;
             let signed = function & 1 == 0;
@@ -222,20 +205,14 @@ fn special(word: u32, wide: bool) -> Option<Instruction> {
 }
 
 fn special3(word: u32, wide: bool) -> Option<Instruction> {
-    let rs = (word >> 21 & 31) as u8;
-    let rt = (word >> 16 & 31) as u8;
-    let rd = (word >> 11 & 31) as u8;
-    let amount = word >> 6 & 31;
-    let function = word & 63;
-    let make = |op: Op, imm: i64| Instruction {
-        op,
+    let fields = Fields::of(word, wide);
+    let Fields {
         rs,
-        rt,
-        rd,
-        imm,
-        word,
-        wide,
-    };
+        amount,
+        function,
+        ..
+    } = fields;
+    let make = |op, imm| fields.make(op, imm);
     // The linked accesses take a 9-bit offset.
     let offset = i64::from((word as i32) << 16 >> 23);
     Some(match function {
@@ -245,31 +222,25 @@ fn special3(word: u32, wide: bool) -> Option<Instruction> {
         36 if wide && amount >> 3 == 1 => make(Op::Align { double: true }, i64::from(amount & 7)),
         54 if word & 0x40 == 0 => make(Op::LoadLinked { double: false }, offset),
         38 if word & 0x40 == 0 => make(Op::StoreConditional { double: false }, offset),
+        53 if word & 0x40 == 0 => make(Op::Hint(Hint::Prefetch), offset),
         55 if wide && word & 0x40 == 0 => make(Op::LoadLinked { double: true }, offset),
         39 if wide && word & 0x40 == 0 => make(Op::StoreConditional { double: true }, offset),
-        // Cache control and prefetch hints.
-        37 | 53 => make(Op::Other, 0),
         _ => return super::decode_word(word, wide),
     })
 }
 
 fn float(word: u32, wide: bool) -> Option<Instruction> {
-    let rs = (word >> 21 & 31) as u8;
-    let rt = (word >> 16 & 31) as u8;
-    let rd = (word >> 11 & 31) as u8;
-    let format = word >> 21 & 31;
-    let fd = i64::from(word >> 6 & 31);
-    let function = word & 63;
-    let make = |op: Op, imm: i64| Instruction {
-        op,
-        rs,
+    let fields = Fields::of(word, wide);
+    let Fields {
         rt,
-        rd,
-        imm,
-        word,
-        wide,
-    };
-    let signed = signed_field(word, 16);
+        amount,
+        function,
+        signed,
+        ..
+    } = fields;
+    let make = |op, imm| fields.make(op, imm);
+    let fd = i64::from(amount);
+    let format = word >> 21 & 31;
     let double = format & 1 == 1;
     Some(match format {
         // The branches and selections on condition flags are gone.
@@ -317,16 +288,7 @@ fn float(word: u32, wide: bool) -> Option<Instruction> {
             ),
             17..=19 | 48..=63 => return None,
             _ => {
-                return super::float(
-                    word,
-                    &make,
-                    signed,
-                    super::Variant {
-                        big: false,
-                        wide,
-                        r6: true,
-                    },
-                );
+                return super::float(&fields);
             }
         },
         // The word and doubleword formats name the comparisons of singles
@@ -344,16 +306,7 @@ fn float(word: u32, wide: bool) -> Option<Instruction> {
             )
         }
         _ => {
-            return super::float(
-                word,
-                &make,
-                signed,
-                super::Variant {
-                    big: false,
-                    wide,
-                    r6: true,
-                },
-            );
+            return super::float(&fields);
         }
     })
 }

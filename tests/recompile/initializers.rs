@@ -54,8 +54,11 @@ fn branch_local_initializers_preserve_loads_and_stores() {
         });
     }
     let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
-    assert!(code.contains("        uint32_t v2 = *p;"), "{code}");
-    assert!(!code.contains("uint32_t v2;"), "{code}");
+    assert!(
+        common::unnumbered(&code).contains("        uint32_t v = *p;"),
+        "{code}"
+    );
+    assert!(!common::unnumbered(&code).contains("uint32_t v;"), "{code}");
     syntax::run_printed(
         &code,
         "",
@@ -119,8 +122,11 @@ fn initializers_after_guards_preserve_control_and_memory_order() {
         },
     ];
     let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
-    assert!(code.contains("uint32_t v1 = *p;"), "{code}");
-    assert!(!code.contains("uint32_t v1;"), "{code}");
+    assert!(
+        common::unnumbered(&code).contains("uint32_t v = *p;"),
+        "{code}"
+    );
+    assert!(!common::unnumbered(&code).contains("uint32_t v;"), "{code}");
     syntax::run_printed(
         &code,
         "",
@@ -164,17 +170,17 @@ fn initial_assignments_declare_locals_in_execution_order() {
     );
     let candidate = printed_candidate(ir, [0, 1, u64::MAX].into_iter().map(|x| vec![x]).collect());
     assert!(
-        candidate.code.contains("uint64_t v1 = x + 1;"),
+        common::unnumbered(&candidate.code).contains("uint64_t v = x + 1;"),
         "{}",
         candidate.code
     );
     assert!(
-        candidate.code.contains("uint64_t v2 = v1 * 2;"),
+        common::unnumbered(&candidate.code).contains("uint64_t v = v * 2;"),
         "{}",
         candidate.code
     );
     assert!(
-        !candidate.code.contains("uint64_t v1;"),
+        !common::unnumbered(&candidate.code).contains("uint64_t v;"),
         "{}",
         candidate.code
     );
@@ -222,8 +228,11 @@ fn local_initializers_keep_loads_on_each_side_of_a_store() {
         ],
     );
     let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
-    assert!(code.contains("int64_t v1 = *p;"), "{code}");
-    assert!(code.contains("int64_t v2 = *p;"), "{code}");
+    assert_eq!(
+        common::unnumbered(&code).matches("int64_t v = *p;").count(),
+        2,
+        "{code}"
+    );
     syntax::run_printed(
         &code,
         "",

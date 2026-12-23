@@ -7,8 +7,7 @@ use vlk::service::Binary;
 
 #[test]
 fn stripped_main_is_found_in_the_cli_and_scripts() {
-    let directory = common::root().join("target/output-polish-errors");
-    fs::create_dir_all(&directory).unwrap();
+    let directory = common::scratch("output-polish-errors");
     let source = directory.join("input.c");
     fs::write(&source, "int main(void) { return 0; }\n").unwrap();
     let executable = directory.join("input");
@@ -42,7 +41,7 @@ fn stripped_main_is_found_in_the_cli_and_scripts() {
     let mut binary = Binary::open(&executable).unwrap();
     assert!(binary.image().stripped);
     let address = binary.find("main").unwrap().addr;
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     assert!(code.contains("int main(void)"), "{code}");
     common::compiler::run_c("stripped-main", &code);
 }
@@ -68,7 +67,7 @@ int main(void) { return 0; }
     let mut functions = String::new();
     for name in ["format", "copy"] {
         let address = binary.find(name).unwrap().addr;
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         assert!(!code.contains("/* undefined */"), "{code}");
         assert!(!code.contains("(const char *)\""), "{code}");
         assert!(!code.contains("(char *)\""), "{code}");
@@ -108,7 +107,7 @@ fn named_function(fixture: &str, name: &str) -> String {
         .expect("a named function")
         .addr;
     binary
-        .decompile(address, None, None)
+        .decompile(address, None)
         .expect("the function's code")
 }
 
@@ -244,7 +243,7 @@ fn global_elements_and_members_are_named() {
         ("put", &["table[3] = v;", "pr.b = v;"]),
     ] {
         let address = binary.find(function).unwrap().addr;
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         for text in expected {
             assert!(code.contains(text), "{function}:\n{code}");
         }
@@ -271,7 +270,7 @@ fn places_inside_a_sized_symbol_are_its_elements() {
         ("put", &["table[3] = a0;"]),
     ] {
         let address = binary.find(function).unwrap().addr;
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         for text in expected {
             assert!(code.contains(text), "{function}:\n{code}");
         }
@@ -280,4 +279,51 @@ fn places_inside_a_sized_symbol_are_its_elements() {
             "{function}:\n{code}"
         );
     }
+}
+
+/// C lets one file define a static function named like a function another file takes
+/// from a library.
+#[test]
+fn a_static_function_named_like_an_import_is_another_function() {
+    let target = "--target=x86_64-unknown-linux-gnu";
+    let built = |name: &str, source: &str| {
+        common::compiler::object_file(name, &[target, "-O1", "-fPIC"], source)
+            .expect("an object for x86-64")
+    };
+    let library = common::compiler::link(
+        "same-name-library",
+        &["-shared"],
+        &[&built(
+            "same-name-imported",
+            "double measure(double x) { return x * 2; }",
+        )],
+    );
+    let image = common::compiler::link(
+        "same-name-image",
+        &["-shared"],
+        &[
+            &built(
+                "same-name-static",
+                "__attribute__((noinline)) static int measure(int *x) { return ++*x; }\n\
+                 int own(int *x) { return measure(x) + 1; }",
+            ),
+            &built(
+                "same-name-caller",
+                "double measure(double);\ndouble other(double x) { return measure(x) + 1; }",
+            ),
+            &library,
+        ],
+    );
+    let mut binary = vlk::service::Binary::open(&image).unwrap();
+    let mut printed = |name: &str| {
+        let address = binary.find(name).unwrap().addr;
+        binary.decompile(address, None).unwrap()
+    };
+    let own = printed("own");
+    assert!(
+        own.contains("measure_") && !own.contains("measure("),
+        "{own}"
+    );
+    let other = printed("other");
+    assert!(other.contains("double measure("), "{other}");
 }

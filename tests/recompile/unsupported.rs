@@ -233,7 +233,7 @@ fn printed_arm64_table_shift_and_aes_preserve_results() {
     check_candidates("arm64-simd", candidates, Mode::Registers, &[]);
 }
 
-#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+#[cfg(target_arch = "aarch64")]
 #[test]
 fn printed_arm64_exclusive_and_system_operations_preserve_memory() {
     for (name, words, result, initialization, assertion, expected) in [
@@ -372,7 +372,7 @@ fn printed_arm64_exclusive_and_system_operations_preserve_memory() {
                 *value = Expr::reg(result, 64);
             }
         }
-        vlk::passes::optimize(&mut ir, false);
+        vlk::passes::optimize(&mut ir);
         let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
         assert!(!code.contains("unsupported:"), "{code}");
         assert!(!code.contains("x86intrin.h"), "{code}");
@@ -473,7 +473,7 @@ fn printed_arm64_structure_accesses_preserve_lanes_and_writeback() {
                     *return_value = value.clone();
                 }
             }
-            vlk::passes::optimize(&mut ir, false);
+            vlk::passes::optimize(&mut ir);
             let rendered = vlk::render::render(&ir, &[], &Default::default(), &[]);
             assert!(!rendered.contains("unsupported:"), "{rendered}");
             code.push_str(&rendered);
@@ -493,7 +493,7 @@ fn printed_arm64_structure_accesses_preserve_lanes_and_writeback() {
 #[test]
 fn printed_arm64_atomic_stack_addresses_have_pointer_operands() {
     let mut binary = Binary::open(&common::fixtures_dir().join("go_probe_arm64")).unwrap();
-    let code = binary.decompile(0x527d0, None, None).unwrap();
+    let code = binary.decompile(0x527d0, None).unwrap();
     assert!(code.contains("__atomic_compare_exchange_n"), "{code}");
     let scratch = scratch_dir("arm64-atomic-stack");
     let error = syntax::check(&code, &scratch.join("function.c"));
@@ -572,7 +572,7 @@ fn printed_aes_round_helpers_preserve_results() {
     check_candidates("aes-round-helpers", candidates, Mode::Registers, &[]);
 }
 
-#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+#[cfg(target_arch = "aarch64")]
 #[test]
 fn printed_arm64_machine_loads_share_recovered_stack_storage() {
     use vlk::ir::{MachineInstruction, RegRef, TEMP_BASE};
@@ -641,7 +641,7 @@ fn printed_arm64_machine_loads_share_recovered_stack_storage() {
     }
 }
 
-#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+#[cfg(target_arch = "aarch64")]
 #[test]
 fn printed_arm64_machine_memory_keeps_fixed_string_addresses() {
     use vlk::ir::{MachineInstruction, RegRef, TEMP_BASE};

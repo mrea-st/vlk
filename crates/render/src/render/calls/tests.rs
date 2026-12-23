@@ -1,6 +1,5 @@
 use rustc_hash::FxHashMap;
 
-use crate::render::lines::Body;
 use vlk_analysis::analysis::refs::Reference;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Call, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
@@ -43,30 +42,6 @@ fn void_call_outputs_keep_identity_values_and_define_other_destinations() {
             }
         }
     }
-}
-
-#[test]
-fn shared_snapshot_declaration_uses_only_final_blocks() {
-    let outputs = super::Outputs {
-        temporary: "call_values".into(),
-        snapshot_sizes: std::cell::RefCell::new([2, 3, 9].into_iter().collect()),
-        ..Default::default()
-    };
-    let single = "    {\n        uint64_t call_values[2];\n        call_values[0] = left;\n    }\n";
-    let mut body = Body::parsed(single);
-    assert_eq!(outputs.shared_declaration(&mut body), None);
-    assert_eq!(body.text(), single);
-    body.append(Body::parsed(
-        "    {\n        uint64_t call_values[3];\n        right = call_values[2];\n    }\n",
-    ));
-    assert_eq!(
-        outputs.shared_declaration(&mut body).as_deref(),
-        Some("uint64_t call_values[3];\n")
-    );
-    assert_eq!(
-        body.text(),
-        "    {\n        call_values[0] = left;\n    }\n    {\n        right = call_values[2];\n    }\n"
-    );
 }
 
 fn call(target: u64, args: Vec<Expr>) -> Stmt {
@@ -117,7 +92,7 @@ fn read_once_by(reader: Stmt, ret: CType) -> String {
         },
     ];
     vlk_analysis::ssa::split_variables(&mut ir, Convention::SysV.results());
-    vlk_analysis::ssa::take_results_directly(&mut ir);
+    vlk_analysis::passes::call_results::take_results_directly(&mut ir);
     crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[])
 }
 
@@ -134,7 +109,7 @@ fn a_result_read_once_reads_as_the_call_where_that_keeps_its_value() {
             "an argument",
             call(0x2000, vec![variable(), Expr::Const(1)]),
             CType::U64,
-            "sub_2000(((int64_t)(sub_1000(a0))), 1);",
+            "sub_2000((int64_t)sub_1000(a0), 1);",
             Some("v1"),
         ),
         (
@@ -170,7 +145,7 @@ fn a_result_read_once_reads_as_the_call_where_that_keeps_its_value() {
                 Expr::Const(3),
             )),
             CType::I64,
-            "(int64_t)(sub_1000(a0))",
+            "(int64_t)sub_1000(a0)",
             None,
         ),
     ] {
@@ -212,7 +187,7 @@ fn reordered_outputs_keep_the_primary_and_narrow_secondary_destinations() {
         " v1 =",
         "uint64_t v3;",
         "v1 = sub_1000();",
-        "v2 = (uint32_t)(v3); /* also returned by the call */",
+        "v2 = (uint32_t)v3; /* also returned by the call */",
     ] {
         assert!(text.contains(expected), "{expected}: {text}");
     }
@@ -365,7 +340,7 @@ fn a_float_register_holds_the_call_value_only_when_the_callee_is_known_to_return
             FunctionIr::single_block(Isa::X86_64, vec![call, Stmt::ret(Expr::reg(float, 64))]);
         ir.ret_type = double();
         if analysed {
-            ir.callee_float_returns.insert(0x1000, double());
+            ir.callee_mut(0x1000).float_return = Some(double());
         }
         let mut symbols = crate::render::Symbols {
             functions: FxHashMap::from_iter([(0x1000, callee.to_owned())]),
@@ -554,7 +529,7 @@ fn narrow_call_outputs_keep_truncation_when_returned_as_u64() {
     }
     assert!(observed_high);
     let text = crate::render::render(&narrow, &[], &Default::default(), &[]);
-    assert!(text.contains("return (uint32_t)(sub_1000());"), "{text}");
+    assert!(text.contains("return (uint32_t)sub_1000();"), "{text}");
     assert!(!text.contains(" v1;"), "{text}");
     assert!(!text.contains("return sub_1000();"), "{text}");
 }
@@ -621,20 +596,15 @@ fn full_width_self_copies_disappear_but_narrow_copies_keep_their_effect() {
 }
 
 #[test]
-fn distinct_call_contents_do_not_share_live_outputs() {
-    for (target, argument, shared) in [(0x2000, 1, false), (0x1000, 2, false), (0x1000, 1, true)] {
+fn copies_of_one_call_share_the_results_that_are_read() {
+    for (at, argument, shared) in [(0x20, 1, false), (0x10, 2, true), (0x10, 1, true)] {
         let mut first = call(0x1000, vec![Expr::Const(1)]);
         if let StmtKind::Call(Call { outputs, .. }) = &mut first.kind {
             *outputs = vec![output(2, 2, 64)];
         }
-        let mut second = first.clone();
-        if let StmtKind::Call(Call {
-            target: called,
-            args,
-            ..
-        }) = &mut second.kind
-        {
-            *called = Some(target);
+        first.set_origin(Some(0x10));
+        let mut second = first.clone().with_origin(Some(at));
+        if let StmtKind::Call(Call { args, .. }) = &mut second.kind {
             *args = Some(vec![Expr::Const(argument)]);
         }
         let ir = FunctionIr::single_block(
@@ -669,7 +639,7 @@ fn canonical_physical_outputs_keep_definitions_without_identity_moves() {
         assert_eq!(body.matches("sub_1000()").count(), 1, "{text}");
         assert_eq!(text.contains("call_values"), width == 32, "{text}");
         if width == 32 {
-            assert!(text.contains("v1 = (uint32_t)(call_values[0]);"), "{text}");
+            assert!(text.contains("v1 = (uint32_t)call_values[0];"), "{text}");
         }
         assert_eq!(ir.blocks[0].stmts[0].call_outputs(), &[output(2, 2, width)]);
     }
@@ -693,7 +663,7 @@ fn projected_call_returns_keep_low_bits_and_natural_signed_return_widths() {
             text.contains(if narrow_return {
                 "return sub_1000();"
             } else {
-                "return (uint32_t)(sub_1000());"
+                "return (uint32_t)sub_1000();"
             }),
             "{text}"
         );
@@ -728,7 +698,7 @@ fn projected_call_returns_keep_low_bits_and_natural_signed_return_widths() {
         ir.blocks[0].stmts[1] = Stmt::ret(Expr::reg(VARIABLE_BASE, 64));
         ir.ret_type = CType::U64;
         let text = crate::render::render(&ir, &[], &Default::default(), &[]);
-        assert!(text.contains("return ((uint32_t)(sub_1000()));"), "{text}");
+        assert!(text.contains("return (uint32_t)sub_1000();"), "{text}");
         assert!(!text.contains("return sub_1000();"), "{text}");
     }
 }
@@ -736,31 +706,17 @@ fn projected_call_returns_keep_low_bits_and_natural_signed_return_widths() {
 #[test]
 fn a_callee_an_analysis_knows_returns_nothing_gives_no_result() {
     // return f(a0); where the definition of f returns nothing.
-    let ir = FunctionIr::single_block(
+    let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![
             call(0x1000, vec![Expr::reg(7, 64)]),
             Stmt::ret(Expr::reg(0, 64)),
         ],
     );
-    let analysis = vlk_analysis::analysis::Analysis {
-        import_parameters: Default::default(),
-        unused_parameters: Default::default(),
-        callee_parameters: [(0x1000, vec![CType::U64])].into(),
-        callee_orders: Default::default(),
-        callee_returns: [(0x1000, CType::Void)].into(),
-        simplification: Default::default(),
-        ir: ir.clone(),
-        references: Vec::new(),
-    };
-    let symbols = crate::render::Symbols::default();
-    let text = crate::render::function::render_with_symbols(
-        &ir,
-        &[],
-        &crate::render::FunctionSymbols::new_with_analysis(&symbols, &analysis),
-        &[],
-    )
-    .code;
+    let callee = ir.callee_mut(0x1000);
+    callee.arguments = Some(vec![CType::U64]);
+    callee.returns = Some(CType::Void);
+    let text = crate::render::render(&ir, &[], &Default::default(), &[]);
     assert!(!text.contains("return sub_1000("), "{text}");
     assert!(text.contains("\n    sub_1000("), "{text}");
 }
@@ -925,7 +881,7 @@ fn an_unsigned_argument_a_callee_reads_whole_is_passed_whole() {
             ty: CType::U32,
         }];
         if wide {
-            ir.wide_parameters.insert((0x1000, 0));
+            ir.callee_mut(0x1000).wide.insert(0);
         }
         crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[])
     };

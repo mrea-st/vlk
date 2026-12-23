@@ -1,28 +1,7 @@
 use crate::terminal::{Language, Terminal};
 use serde_json::json;
 use vlk::addr;
-use vlk::service::{Binary, Failure};
-
-pub(crate) fn report_failures(failures: &[Failure]) {
-    if failures.is_empty() {
-        return;
-    }
-    let terminal = Terminal::stderr();
-    eprintln!(
-        "{}",
-        terminal.warning(&format!(
-            "{} functions could not be lifted:",
-            failures.len()
-        ))
-    );
-    for failure in failures {
-        eprintln!(
-            "  {}: {}",
-            terminal.address(&addr::format(failure.addr)),
-            failure.error
-        );
-    }
-}
+use vlk::service::Binary;
 
 pub(crate) fn print_code(
     binary: &Binary,
@@ -174,6 +153,14 @@ pub(crate) fn print_functions_json(binary: &Binary, limit: usize) {
         "entry": image.entry.map(addr::format),
         "sections": image.sections.len(),
         "functionCount": image.functions.len(),
+        "unresolvedRelocations": image.unresolved_relocations.len(),
+        "unread": image
+            .unread
+            .parts()
+            .map(|(part, count, first)| {
+                serde_json::json!({"part": part, "count": count, "first": first})
+            })
+            .collect::<Vec<_>>(),
         "functions": binary.functions().iter().take(limit).collect::<Vec<_>>(),
     });
     println!("{summary:#}");
@@ -196,6 +183,15 @@ pub(crate) fn print_functions(binary: &Binary, limit: usize) {
         image.functions.len(),
         functions.iter().filter(|f| f.name.is_some()).count(),
     );
+    if !image.unresolved_relocations.is_empty() {
+        println!(
+            "relocations not applied: {}",
+            image.unresolved_relocations.len()
+        );
+    }
+    for (part, count, first) in image.unread.parts() {
+        println!("not read: {part}, {count} ({first})");
+    }
     print_slices(image);
     println!("{:<14} {:>10} {:<26} sources", "addr", "size", "name");
     for function in functions.iter().take(limit) {
@@ -337,7 +333,6 @@ pub(crate) fn print_identification(
     for (address, evidence) in identification.candidates.iter().take(limit) {
         println!("{}: {}", addr::format(*address), evidence_text(evidence));
     }
-    report_failures(&identification.failures);
 }
 
 fn evidence_text(evidence: &vlk::loader::library::Evidence) -> String {

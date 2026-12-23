@@ -20,7 +20,7 @@ fn printed_seh_regions_and_discovered_functions() {
                 .find(|f| f.name.as_deref() == Some(name))
                 .unwrap();
             let address = function.addr;
-            let code = binary.decompile(address, None, None).unwrap();
+            let code = binary.decompile(address, None).unwrap();
             assert!(
                 code.contains("Windows x64 exception handler: __C_specific_handler"),
                 "{optimization}: {code}"
@@ -56,7 +56,7 @@ fn printed_seh_regions_and_discovered_functions() {
                 })
                 .unwrap_or_else(|| panic!("{optimization}: missing {name}"));
             assert!(function.sources.contains(&loader::NameSource::Unwind));
-            assert!(binary.decompile(function.addr, None, None).is_ok());
+            assert!(binary.decompile(function.addr, None).is_ok());
         }
     }
 }
@@ -74,7 +74,7 @@ fn cpp_frame_handler3_catches_are_printed_and_named() {
             .find(|f| f.name.as_deref() == Some("cpp_catch"))
             .unwrap();
         let address = function.addr;
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         assert!(
             code.contains("__CxxFrameHandler3"),
             "{optimization}: {code}"
@@ -100,7 +100,7 @@ fn disconnected_exception_returns_read_the_assigned_local() {
     let mut binary =
         vlk::service::Binary::open(&common::fixtures_dir().join("seh.O2.dll")).unwrap();
     let address = binary.find("seh_nested").unwrap().addr;
-    let code = binary.decompile(address, None, None).unwrap();
+    let code = binary.decompile(address, None).unwrap();
     let returns: std::collections::BTreeSet<_> = code
         .lines()
         .map(str::trim)

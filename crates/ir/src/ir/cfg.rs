@@ -51,6 +51,7 @@ pub struct Unwind {
 /// The control flow graph of a function's blocks. The constructor names which
 /// ways out of a block are its edges; a way out to a place that is no block of
 /// the function is no edge, and [`Cfg::leaves`] tells of it.
+#[derive(Clone, Debug)]
 pub struct Cfg {
     pub index: FxHashMap<u64, usize>,
     /// The blocks each block leads to: those its last statement names, in its
@@ -59,6 +60,7 @@ pub struct Cfg {
     /// The blocks each block is entered from, in block order, one for each edge.
     pub predecessors: Vec<Vec<usize>>,
     /// The calls of each block that unwind into a landing pad, in order.
+    /// In [`Cfg::open`], a branch before the last statement of a block is one too.
     pub unwinds: Vec<Vec<Unwind>>,
     /// How many of the successors are no landing pads.
     branches: Vec<usize>,
@@ -78,6 +80,10 @@ impl Cfg {
 
     /// The edges of [`Cfg::of`], for blocks not yet in a function.
     pub fn new(blocks: &[Block], landing_pads: &LandingPads) -> Cfg {
+        Cfg::build(blocks, landing_pads, false)
+    }
+
+    fn build(blocks: &[Block], landing_pads: &LandingPads, open: bool) -> Cfg {
         let index = index(blocks);
         let mut successors = Vec::with_capacity(blocks.len());
         let mut branches = Vec::with_capacity(blocks.len());
@@ -85,6 +91,8 @@ impl Cfg {
         let mut leaves = Vec::with_capacity(blocks.len());
         for (block, code) in blocks.iter().enumerate() {
             let mut next = Vec::new();
+            let mut unwinding = Vec::new();
+            let anywhere = |position| (0..blocks.len()).map(move |pad| Unwind { position, pad });
             let mut outside = matches!(
                 code.stmts.last(),
                 Some(
@@ -98,8 +106,14 @@ impl Cfg {
                 )
             );
             // The edges are those of the last statement.
-            if let Some((_, before)) = code.stmts.split_last() {
-                outside |= before.iter().any(|stmt| stmt.targets().next().is_some());
+            let mut early = false;
+            for (position, stmt) in code.stmts.iter().enumerate().rev().skip(1) {
+                if stmt.targets().next().is_some() {
+                    early = true;
+                    if open {
+                        unwinding.extend(anywhere(position));
+                    }
+                }
             }
             for target in code.stmts.last().into_iter().flat_map(Stmt::targets) {
                 match index.get(target) {
@@ -110,14 +124,24 @@ impl Cfg {
             if runs_on(code.stmts.last()) && block + 1 < blocks.len() {
                 next.push(block + 1);
             }
+            if open && outside {
+                next.extend(0..blocks.len());
+                next.sort_unstable();
+                next.dedup();
+            }
+            outside |= early;
             branches.push(next.len());
-            let mut unwinding = Vec::new();
             for (pad, sites) in landing_pads {
                 let pad = index.get(pad);
                 for position in unwinding_calls(blocks, block, sites) {
                     match pad {
                         Some(&pad) => unwinding.push(Unwind { position, pad }),
-                        None => outside = true,
+                        None => {
+                            outside = true;
+                            if open {
+                                unwinding.extend(anywhere(position));
+                            }
+                        }
                     }
                 }
             }
@@ -149,6 +173,45 @@ impl Cfg {
     /// question about runs in which no call unwinds.
     pub fn normal(blocks: &[Block]) -> Cfg {
         Cfg::new(blocks, &[])
+    }
+
+    /// The edges of [`Cfg::new`], and one to every block from each that may lead
+    /// where none is known: for what must hold wherever such a jump goes.
+    pub fn open(blocks: &[Block], landing_pads: &LandingPads) -> Cfg {
+        Cfg::build(blocks, landing_pads, true)
+    }
+
+    /// The edges of [`Cfg::of`] and one from each switch with cases its table does
+    /// not show to every block after it, as a case may lead to any of them.
+    pub fn with_unknown_cases(ir: &FunctionIr) -> Cfg {
+        let mut cfg = Cfg::of(ir);
+        let open: Vec<usize> = (0..cfg.len())
+            .filter(|block| {
+                matches!(
+                    ir.blocks[*block].stmts.last(),
+                    Some(Stmt {
+                        kind: StmtKind::Switch { open: true, .. },
+                        ..
+                    })
+                )
+            })
+            .collect();
+        if open.is_empty() {
+            return cfg;
+        }
+        // A new edge leads only where a path led already, so no block waits for another.
+        for block in open {
+            let after = cfg.after([block]);
+            let known = &mut cfg.successors[block];
+            let further: Vec<usize> = (0..after.len())
+                .filter(|next| after[*next] && !known.contains(next))
+                .collect();
+            let end = cfg.branches[block];
+            cfg.branches[block] += further.len();
+            known.splice(end..end, further);
+        }
+        cfg.predecessors = predecessors(&cfg.successors);
+        cfg
     }
 
     pub fn len(&self) -> usize {
@@ -309,7 +372,7 @@ fn unwinding_calls(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Closure {
-    /// Every branch names one of the blocks, and there is no landing pad.
+    /// Every branch and every landing pad names one of the blocks.
     Branches,
     /// Every branch names one of the blocks, no call unwinds to a landing
     /// pad, and the last block does not run on past the end.
@@ -319,19 +382,18 @@ pub enum Closure {
 /// Whether the blocks hold all of their control flow: no statement with
 /// unmodeled effects, no jump to an unknown target or on raw flags.
 pub fn closed(blocks: &[Block], landing_pads: &LandingPads, closure: Closure) -> bool {
-    let ends = match closure {
-        Closure::Branches => landing_pads.is_empty(),
-        Closure::Function => blocks
+    let whole = closure == Closure::Function;
+    if whole
+        && blocks
             .last()
-            .is_none_or(|block| !runs_on(block.stmts.last())),
-    };
-    if !ends {
+            .is_some_and(|block| runs_on(block.stmts.last()))
+    {
         return false;
     }
     let cfg = Cfg::new(blocks, landing_pads);
     (0..cfg.len()).all(|block| {
         !cfg.leaves(block)
-            && cfg.unwinds[block].is_empty()
+            && (!whole || cfg.unwinds[block].is_empty())
             && blocks[block].stmts.iter().all(|stmt| {
                 !matches!(
                     &stmt.kind,

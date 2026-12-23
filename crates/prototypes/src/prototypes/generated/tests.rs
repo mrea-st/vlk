@@ -600,7 +600,7 @@ fn the_linux_data_is_made_from_the_headers_the_macos_data_is() {
     assert!(
         missing.is_empty(),
         "linux.json predates {missing:?}: regenerate it with \
-         tests/scripts/generate_type_library.py --platform linux"
+         tools/generate_type_library.py --platform linux"
     );
 }
 

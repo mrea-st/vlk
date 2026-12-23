@@ -2,14 +2,16 @@ use rustc_hash::FxHashMap;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use object::read::{File as ObjFile, Object, ObjectSection, ObjectSymbol, ObjectSymbolTable};
+use object::read::{
+    File as ObjFile, Object, ObjectSection, ObjectSegment, ObjectSymbol, ObjectSymbolTable,
+};
 use object::{
     RelocationFlags, RelocationKind, RelocationTarget, SectionIndex, SectionKind, SymbolIndex,
 };
 
-/// The ELF type of `relocation`, or for a Mach-O `AArch64` relocation of an
-/// instruction the ELF type that does the same to it, so that one model
-/// applies both.
+/// The ELF type of `relocation`, or for a Mach-O or COFF `AArch64` relocation of
+/// an instruction the ELF type that does the same to it, so that one model
+/// applies them all.
 pub(super) fn elf_type(
     architecture: object::Architecture,
     relocation: &object::Relocation,
@@ -26,6 +28,9 @@ pub(super) fn elf_type(
             },
             _ => None,
         },
+        RelocationFlags::Coff { typ } if architecture == object::Architecture::Aarch64 => {
+            coff_aarch64_type(typ, instruction)
+        }
         _ => None,
     }
 }
@@ -39,13 +44,16 @@ pub(super) fn field_holds_addend(
 ) -> bool {
     use object::macho;
     let instruction = architecture == object::Architecture::Aarch64
-        && matches!(
-            relocation.flags(),
-            RelocationFlags::MachO { r_type, .. } if !matches!(
+        && match relocation.flags() {
+            RelocationFlags::MachO { r_type, .. } => !matches!(
                 r_type,
                 macho::ARM64_RELOC_UNSIGNED | macho::ARM64_RELOC_POINTER_TO_GOT
-            )
-        );
+            ),
+            RelocationFlags::Coff { .. } => {
+                elf_type(architecture, relocation, || Some(0x1100_0000)).is_some()
+            }
+            _ => false,
+        };
     relocation.has_implicit_addend() && !instruction
 }
 
@@ -63,26 +71,133 @@ fn macho_aarch64_type(
         macho::ARM64_RELOC_PAGE21 => elf::R_AARCH64_ADR_PREL_PG_HI21,
         macho::ARM64_RELOC_GOT_LOAD_PAGE21 => elf::R_AARCH64_ADR_GOT_PAGE,
         macho::ARM64_RELOC_GOT_LOAD_PAGEOFF12 => elf::R_AARCH64_LD64_GOT_LO12_NC,
-        macho::ARM64_RELOC_PAGEOFF12 => {
-            let word = instruction()?;
-            // Add (immediate), and load or store with an unsigned offset,
-            // whose size is in bits 31:30, a vector's 128 bits also in bit 23.
-            if word & 0x1f00_0000 == 0x1100_0000 {
-                elf::R_AARCH64_ADD_ABS_LO12_NC
-            } else if word & 0x3b00_0000 == 0x3900_0000 {
-                match (word >> 30, word & (1 << 26) != 0 && word & (1 << 23) != 0) {
-                    (_, true) => elf::R_AARCH64_LDST128_ABS_LO12_NC,
-                    (0, _) => elf::R_AARCH64_LDST8_ABS_LO12_NC,
-                    (1, _) => elf::R_AARCH64_LDST16_ABS_LO12_NC,
-                    (2, _) => elf::R_AARCH64_LDST32_ABS_LO12_NC,
-                    _ => elf::R_AARCH64_LDST64_ABS_LO12_NC,
-                }
-            } else {
-                return None;
-            }
-        }
+        macho::ARM64_RELOC_PAGEOFF12 => page_offset_type(instruction()?)?,
         _ => return None,
     })
+}
+
+/// As `macho_aarch64_type`, for the COFF relocation `r_type`.
+fn coff_aarch64_type(
+    r_type: object::pe::RelocationType,
+    instruction: impl FnOnce() -> Option<u32>,
+) -> Option<object::elf::RelocationType> {
+    use object::{elf, pe};
+    Some(match r_type {
+        pe::IMAGE_REL_ARM64_BRANCH26 => elf::R_AARCH64_CALL26,
+        pe::IMAGE_REL_ARM64_BRANCH19 => elf::R_AARCH64_CONDBR19,
+        pe::IMAGE_REL_ARM64_BRANCH14 => elf::R_AARCH64_TSTBR14,
+        pe::IMAGE_REL_ARM64_PAGEBASE_REL21 => elf::R_AARCH64_ADR_PREL_PG_HI21,
+        pe::IMAGE_REL_ARM64_REL21 => elf::R_AARCH64_ADR_PREL_LO21,
+        pe::IMAGE_REL_ARM64_PAGEOFFSET_12A => elf::R_AARCH64_ADD_ABS_LO12_NC,
+        pe::IMAGE_REL_ARM64_PAGEOFFSET_12L => page_offset_type(instruction()?)?,
+        _ => return None,
+    })
+}
+
+/// The type of a page offset in `word`: an add (immediate), or a load or store
+/// with an unsigned offset, whose size is in bits 31:30, a vector's 128 bits
+/// also in bit 23.
+fn page_offset_type(word: u32) -> Option<object::elf::RelocationType> {
+    use object::elf;
+    if word & 0x1f00_0000 == 0x1100_0000 {
+        return Some(elf::R_AARCH64_ADD_ABS_LO12_NC);
+    }
+    if word & 0x3b00_0000 != 0x3900_0000 {
+        return None;
+    }
+    let vector = word & (1 << 26) != 0 && word & (1 << 23) != 0;
+    Some(match (word >> 30, vector) {
+        (_, true) => elf::R_AARCH64_LDST128_ABS_LO12_NC,
+        (0, _) => elf::R_AARCH64_LDST8_ABS_LO12_NC,
+        (1, _) => elf::R_AARCH64_LDST16_ABS_LO12_NC,
+        (2, _) => elf::R_AARCH64_LDST32_ABS_LO12_NC,
+        _ => elf::R_AARCH64_LDST64_ABS_LO12_NC,
+    })
+}
+
+/// The addend a COFF `AArch64` instruction holds in the field a relocation of
+/// `r_type` patches.
+fn instruction_addend(word: u32, r_type: object::elf::RelocationType) -> i64 {
+    use object::elf;
+    let signed = |field: u32, width: u32| i64::from((field << (32 - width)) as i32 >> (32 - width));
+    match r_type {
+        elf::R_AARCH64_CALL26 => signed(word & 0x3ff_ffff, 26) << 2,
+        elf::R_AARCH64_CONDBR19 => signed(word >> 5 & 0x7_ffff, 19) << 2,
+        elf::R_AARCH64_TSTBR14 => signed(word >> 5 & 0x3fff, 14) << 2,
+        // In bytes, also for a page.
+        elf::R_AARCH64_ADR_PREL_LO21 | elf::R_AARCH64_ADR_PREL_PG_HI21 => {
+            signed((word >> 5 & 0x7_ffff) << 2 | word >> 29 & 3, 21)
+        }
+        elf::R_AARCH64_ADD_ABS_LO12_NC | elf::R_AARCH64_LDST8_ABS_LO12_NC => {
+            i64::from(word >> 10 & 0xfff)
+        }
+        elf::R_AARCH64_LDST16_ABS_LO12_NC => i64::from(word >> 10 & 0xfff) << 1,
+        elf::R_AARCH64_LDST32_ABS_LO12_NC => i64::from(word >> 10 & 0xfff) << 2,
+        elf::R_AARCH64_LDST64_ABS_LO12_NC => i64::from(word >> 10 & 0xfff) << 3,
+        elf::R_AARCH64_LDST128_ABS_LO12_NC => i64::from(word >> 10 & 0xfff) << 4,
+        _ => 0,
+    }
+}
+
+/// Marks the code at a function's start that sets up the TOC pointer.
+const R_PPC64_ENTRY: u32 = 118;
+
+/// Whether a relocation asks for nothing to be written: one that marks code a
+/// linker may change or that keeps a dependency.
+fn asks_nothing(architecture: object::Architecture, relocation: &object::Relocation) -> bool {
+    use object::{Architecture, elf};
+    match relocation.flags() {
+        RelocationFlags::Elf { r_type } => {
+            r_type.0 == 0
+                || match architecture {
+                    Architecture::X86_64 => r_type == elf::R_X86_64_TLSDESC_CALL,
+                    Architecture::I386 => r_type == elf::R_386_TLS_DESC_CALL,
+                    Architecture::Aarch64 => r_type == elf::R_AARCH64_TLSDESC_CALL,
+                    Architecture::Arm => r_type == elf::R_ARM_V4BX,
+                    Architecture::Riscv32 | Architecture::Riscv64 => matches!(
+                        r_type,
+                        elf::R_RISCV_RELAX | elf::R_RISCV_ALIGN | elf::R_RISCV_TPREL_ADD
+                    ),
+                    Architecture::PowerPc => {
+                        matches!(r_type, elf::R_PPC_TLS | elf::R_PPC_TLSGD | elf::R_PPC_TLSLD)
+                    }
+                    Architecture::PowerPc64 => matches!(
+                        r_type,
+                        elf::R_PPC64_TLS
+                            | elf::R_PPC64_TLSGD
+                            | elf::R_PPC64_TLSLD
+                            | elf::R_PPC64_TOCSAVE
+                            | elf::RelocationType(R_PPC64_ENTRY)
+                    ),
+                    Architecture::Mips | Architecture::Mips64 => r_type == elf::R_MIPS_JALR,
+                    _ => false,
+                }
+        }
+        // The absolute type of each machine's COFF relocations.
+        RelocationFlags::Coff { typ } => typ.0 == 0,
+        _ => false,
+    }
+}
+
+/// What a message says of a relocation that was not applied.
+fn described(file: &ObjFile, relocation: &object::Relocation) -> String {
+    let r_type = match relocation.flags() {
+        RelocationFlags::Elf { r_type } => r_type.0,
+        RelocationFlags::MachO { r_type, .. } => u32::from(r_type.0),
+        RelocationFlags::Coff { typ } => u32::from(typ.0),
+        _ => 0,
+    };
+    let name = match relocation.target() {
+        RelocationTarget::Symbol(index) => file
+            .symbol_by_index(index)
+            .ok()
+            .and_then(|symbol| Some(symbol.name().ok()?.to_owned())),
+        _ => None,
+    };
+    match name.filter(|name| !name.is_empty()) {
+        Some(name) => format!("type {r_type} against {name}"),
+        None => format!("type {r_type}"),
+    }
 }
 
 /// Base addresses for the sections of an ELF or COFF relocatable object,
@@ -191,7 +306,8 @@ pub(super) struct Externals {
 impl Externals {
     /// Where the places end.
     pub fn end(&self) -> u64 {
-        self.start + self.named.len() as u64 * self.size
+        self.start
+            .saturating_add(self.named.len() as u64 * self.size)
     }
 }
 
@@ -256,7 +372,9 @@ pub(super) fn externals(
         return externals;
     }
     for (position, index) in referred.into_iter().enumerate() {
-        let place = start + position as u64 * size;
+        let Some(place) = start.checked_add(position as u64 * size) else {
+            break;
+        };
         externals.places.insert(index, place);
         if let Ok(symbol) = file.symbol_by_index(index)
             && let Ok(name) = symbol.name()
@@ -315,9 +433,19 @@ fn riscv_high_parts(
     high_parts
 }
 
-/// A relocation against an undefined symbol, or of a kind this does not model, leaves
-/// its place as the object has it. Returns the addresses put into code, but for those of
-/// branches, by the address of the field each is put in.
+/// What applying the relocations of an object tells, by the address of the field each
+/// relocation patches.
+#[derive(Default)]
+pub(super) struct Applied {
+    /// The addresses put into code, but for those of branches.
+    pub addresses: BTreeMap<u64, u64>,
+    /// The words of code that hold the distance from themselves to an address.
+    pub distances: BTreeSet<u64>,
+    /// The relocations against a symbol without a place, or of a kind this does not
+    /// model, but for branches: the field holds what the object has there.
+    pub unresolved: BTreeMap<u64, String>,
+}
+
 pub(super) fn apply(
     file: &ObjFile,
     bases: &FxHashMap<SectionIndex, u64>,
@@ -325,9 +453,12 @@ pub(super) fn apply(
     got: &got::Got,
     branch: impl Fn(&object::Section<'_, '_>, u64, &object::Relocation) -> bool,
     bytes: &mut Cow<'_, [u8]>,
-) -> (BTreeMap<u64, u64>, BTreeSet<u64>) {
-    let mut addresses = BTreeMap::new();
-    let mut distances = BTreeSet::new();
+) -> Applied {
+    let Applied {
+        mut addresses,
+        mut distances,
+        mut unresolved,
+    } = Applied::default();
     // Debug information is not loaded: it and the offsets into it start at
     // zero.
     let debug = |index: SectionIndex| {
@@ -347,6 +478,7 @@ pub(super) fn apply(
         FxHashMap::default()
     };
     let toc = toc_base(file, bases);
+    let arm_words = file.is_little_endian() || arm_be32(file);
     for section in file.sections() {
         let base = match bases.get(&section.index()) {
             Some(base) => *base,
@@ -366,163 +498,200 @@ pub(super) fn apply(
                     addresses.insert(pc, address);
                 }
             };
-            if got::reaches_through(file.architecture(), &relocation)
-                && let Ok(place) = usize::try_from(file_offset.saturating_add(offset))
-            {
-                let at = got::Place { place, pc };
-                got::patch(
-                    file,
-                    bases,
-                    externals,
-                    got,
-                    bytes.to_mut(),
-                    &at,
-                    &relocation,
-                );
-                if let Some(address) = got::reached_from_table(file, got, bytes, place, &relocation)
+            let applied = 'applied: {
+                if got::reaches_through(file.architecture(), &relocation)
+                    && let Ok(place) = usize::try_from(file_offset.saturating_add(offset))
                 {
-                    put(address);
-                }
-                continue;
-            }
-            let target = match relocation.target() {
-                RelocationTarget::Symbol(index) => match file.symbol_by_index(index) {
-                    Ok(symbol) if !symbol.is_undefined() => symbol_address(file, &symbol, bases)
-                        .wrapping_add(local_entry(&symbol, &relocation)),
-                    Ok(symbol)
-                        if symbol.name() == Ok(".TOC.")
-                            && let Some(toc) = toc =>
+                    let at = got::Place { place, pc };
+                    let applied = got::patch(
+                        file,
+                        bases,
+                        externals,
+                        got,
+                        bytes.to_mut(),
+                        &at,
+                        &relocation,
+                    );
+                    if let Some(address) =
+                        got::reached_from_table(file, got, bytes, place, &relocation)
                     {
-                        toc
+                        put(address);
                     }
-                    _ => match externals.places.get(&index) {
-                        Some(place) if !branch(&section, offset, &relocation) => *place,
-                        _ => continue,
+                    break 'applied applied;
+                }
+                let target = match relocation.target() {
+                    RelocationTarget::Symbol(index) => match file.symbol_by_index(index) {
+                        Ok(symbol) if !symbol.is_undefined() => {
+                            symbol_address(file, &symbol, bases)
+                                .wrapping_add(local_entry(&symbol, &relocation))
+                        }
+                        Ok(symbol)
+                            if symbol.name() == Ok(".TOC.")
+                                && let Some(toc) = toc =>
+                        {
+                            toc
+                        }
+                        _ => match externals.places.get(&index) {
+                            Some(place) if !branch(&section, offset, &relocation) => *place,
+                            _ => break 'applied false,
+                        },
                     },
-                },
-                // A Mach-O place holds the address in the section as the
-                // object places it, which the layout keeps.
-                RelocationTarget::Section(_) if file.format() == object::BinaryFormat::MachO => {
-                    if file.architecture() == object::Architecture::X86_64
-                        && relocation.kind() == RelocationKind::Relative
-                        && relocation.size() == 32
-                        && let Ok(place) = usize::try_from(file_offset.saturating_add(offset))
-                        && let Some(distance) = read_u32(bytes, place)
+                    // A Mach-O place holds the address in the section as the
+                    // object places it, which the layout keeps.
+                    RelocationTarget::Section(_)
+                        if file.format() == object::BinaryFormat::MachO =>
                     {
-                        let end = pc.wrapping_add(4);
-                        put(end.wrapping_add_signed(i64::from(distance as i32)));
+                        if file.architecture() == object::Architecture::X86_64
+                            && relocation.kind() == RelocationKind::Relative
+                            && relocation.size() == 32
+                            && let Ok(place) = usize::try_from(file_offset.saturating_add(offset))
+                            && let Some(distance) = read_u32(bytes, place)
+                        {
+                            let end = pc.wrapping_add(4);
+                            put(end.wrapping_add_signed(i64::from(distance as i32)));
+                        }
+                        break 'applied true;
                     }
-                    continue;
-                }
-                RelocationTarget::Section(index) => match bases.get(&index) {
-                    Some(base) => *base,
-                    None if debug(index) => 0,
-                    None => continue,
-                },
-                _ => continue,
-            };
-            // A Mach-O pair takes the address of one symbol from another's.
-            let target = match relocation.subtractor() {
-                None => target,
-                Some(index) => match file.symbol_by_index(index) {
-                    Ok(symbol) if !symbol.is_undefined() => {
-                        target.wrapping_sub(symbol_address(file, &symbol, bases))
-                    }
-                    _ => continue,
-                },
-            };
-            let Some(place) = usize::try_from(file_offset.saturating_add(offset)).ok() else {
-                continue;
-            };
-            if riscv {
-                if let RelocationFlags::Elf { r_type } = relocation.flags() {
+                    RelocationTarget::Section(index) => match bases.get(&index) {
+                        Some(base) => *base,
+                        None if debug(index) => 0,
+                        None => break 'applied false,
+                    },
+                    RelocationTarget::Absolute => 0,
+                    _ => break 'applied false,
+                };
+                // A Mach-O pair takes the address of one symbol from another's.
+                let target = match relocation.subtractor() {
+                    None => target,
+                    Some(index) => match file.symbol_by_index(index) {
+                        Ok(symbol) if !symbol.is_undefined() => {
+                            target.wrapping_sub(symbol_address(file, &symbol, bases))
+                        }
+                        _ => break 'applied false,
+                    },
+                };
+                let Some(place) = usize::try_from(file_offset.saturating_add(offset)).ok() else {
+                    break 'applied false;
+                };
+                if riscv {
+                    let RelocationFlags::Elf { r_type } = relocation.flags() else {
+                        break 'applied false;
+                    };
                     let value = target.wrapping_add_signed(relocation.addend());
                     // The relocation of a pc-relative low part names the instruction
                     // with the high part.
                     put(high_parts.get(&value).copied().unwrap_or(value));
-                    patch_riscv(bytes.to_mut(), place, pc, value, r_type, &high_parts);
+                    break 'applied patch_riscv(
+                        bytes.to_mut(),
+                        place,
+                        pc,
+                        value,
+                        r_type,
+                        &high_parts,
+                    )
+                    .is_some();
                 }
-                continue;
-            }
-            if file.architecture() == object::Architecture::Arm
-                && (file.is_little_endian() || arm_be32(file))
-                && let RelocationFlags::Elf { r_type } = relocation.flags()
-                && let Some(value) = patch_arm(
-                    bytes.to_mut(),
-                    place,
-                    pc,
-                    target,
-                    r_type,
-                    !file.is_little_endian(),
-                )
-            {
-                match r_type {
-                    // The code adds its own address to the word.
-                    object::elf::R_ARM_REL32
-                        if !bases.is_empty() && section.kind() == SectionKind::Text =>
-                    {
-                        distances.insert(pc);
+                if file.architecture() == object::Architecture::Arm
+                    && arm_words
+                    && let RelocationFlags::Elf { r_type } = relocation.flags()
+                    && let Some(value) = patch_arm(
+                        bytes.to_mut(),
+                        place,
+                        pc,
+                        target,
+                        r_type,
+                        !file.is_little_endian(),
+                    )
+                {
+                    match r_type {
+                        // The code adds its own address to the word.
+                        object::elf::R_ARM_REL32
+                            if !bases.is_empty() && section.kind() == SectionKind::Text =>
+                        {
+                            distances.insert(pc);
+                        }
+                        object::elf::R_ARM_REL32 | object::elf::R_ARM_PREL31 => {}
+                        _ => put(value),
                     }
-                    object::elf::R_ARM_REL32 | object::elf::R_ARM_PREL31 => {}
-                    _ => put(value),
+                    break 'applied true;
                 }
-                continue;
-            }
-            if file.architecture() == object::Architecture::PowerPc {
-                if let RelocationFlags::Elf { r_type } = relocation.flags() {
+                if let (object::Architecture::PowerPc, RelocationFlags::Elf { r_type }) =
+                    (file.architecture(), relocation.flags())
+                {
                     let value = target.wrapping_add_signed(relocation.addend());
-                    patch_powerpc(bytes.to_mut(), place, pc, value, r_type);
+                    break 'applied patch_powerpc(bytes.to_mut(), place, pc, value, r_type)
+                        .is_some();
                 }
-                continue;
-            }
-            if file.architecture() == object::Architecture::PowerPc64 {
-                if let RelocationFlags::Elf { r_type } = relocation.flags() {
+                if let (object::Architecture::PowerPc64, RelocationFlags::Elf { r_type }) =
+                    (file.architecture(), relocation.flags())
+                {
                     let value = target.wrapping_add_signed(relocation.addend());
                     let fields = Fields {
                         place,
                         pc,
                         big: !file.is_little_endian(),
                     };
-                    patch_powerpc64(bytes.to_mut(), fields, value, toc.unwrap_or(0), r_type);
+                    break 'applied patch_powerpc64(
+                        bytes.to_mut(),
+                        fields,
+                        value,
+                        toc.unwrap_or(0),
+                        r_type,
+                    )
+                    .is_some();
                 }
-                continue;
-            }
-            // The patch reads and writes its field least significant byte
-            // first: a big-endian file's field is turned round for it.
-            let field = usize::from(relocation.size() / 8);
-            let turn = |bytes: &mut [u8]| {
-                if !file.is_little_endian()
-                    && let Some(field) = place
-                        .checked_add(field)
-                        .and_then(|end| bytes.get_mut(place..end))
-                {
-                    field.reverse();
+                // The patch reads and writes its field least significant byte
+                // first: a big-endian file's field is turned round for it.
+                let field = usize::from(relocation.size() / 8);
+                let turn = |bytes: &mut [u8]| {
+                    if !file.is_little_endian()
+                        && let Some(field) = place
+                            .checked_add(field)
+                            .and_then(|end| bytes.get_mut(place..end))
+                    {
+                        field.reverse();
+                    }
+                };
+                turn(bytes.to_mut());
+                let value = patch(
+                    file.architecture(),
+                    bytes.to_mut(),
+                    place,
+                    pc,
+                    target,
+                    &relocation,
+                );
+                turn(bytes.to_mut());
+                let Some(value) = value else {
+                    break 'applied false;
+                };
+                let x86 = matches!(
+                    file.architecture(),
+                    object::Architecture::I386 | object::Architecture::X86_64
+                );
+                match relocation.kind() {
+                    // Counted from the end of the instruction, whose last four bytes the
+                    // field is where the instruction takes an address.
+                    RelocationKind::Relative if x86 => put(value.wrapping_add(4)),
+                    RelocationKind::Relative => {}
+                    _ => put(value),
                 }
+                true
             };
-            turn(bytes.to_mut());
-            let value = patch(
-                file.architecture(),
-                bytes.to_mut(),
-                place,
-                pc,
-                target,
-                &relocation,
-            );
-            turn(bytes.to_mut());
-            let x86 = matches!(
-                file.architecture(),
-                object::Architecture::I386 | object::Architecture::X86_64
-            );
-            match relocation.kind() {
-                // Counted from the end of the instruction, whose last four bytes the
-                // field is where the instruction takes an address.
-                RelocationKind::Relative if x86 => put(value.wrapping_add(4)),
-                RelocationKind::Relative => {}
-                _ => put(value),
+            if !applied
+                && bases.contains_key(&section.index())
+                && !asks_nothing(file.architecture(), &relocation)
+                && !branch(&section, offset, &relocation)
+            {
+                unresolved.insert(pc, described(file, &relocation));
             }
         }
     }
-    (addresses, distances)
+    Applied {
+        addresses,
+        distances,
+        unresolved,
+    }
 }
 
 pub(super) fn end_of_sections(
@@ -590,6 +759,7 @@ pub(super) fn apply_mips(
     file: &ObjFile,
     bases: &FxHashMap<SectionIndex, u64>,
     externals: &Externals,
+    unresolved: &mut BTreeMap<u64, String>,
     bytes: &mut Cow<'_, [u8]>,
 ) -> Option<MipsTable> {
     use object::elf::{
@@ -597,14 +767,12 @@ pub(super) fn apply_mips(
         R_MIPS_LO16, R_MIPS_PC16,
     };
     if file.architecture() == object::Architecture::Mips64 && !bases.is_empty() {
-        return mips64::apply(file, bases, externals, bytes);
+        return mips64::apply(file, bases, externals, unresolved, bytes);
     }
     if file.architecture() != object::Architecture::Mips || bases.is_empty() {
         return None;
     }
-    let Some(address) = end_of_sections(file, bases, 16) else {
-        return None;
-    };
+    let address = end_of_sections(file, bases, 16)?;
     let global_pointer = address;
     let mut entries: Vec<u64> = Vec::new();
     let mut pages: FxHashMap<u64, usize> = FxHashMap::default();
@@ -658,11 +826,13 @@ pub(super) fn apply_mips(
             match r_type {
                 R_MIPS_HI16 if displaced || placed.is_some() => {
                     waiting.push((place, pc, false, placed, displaced));
+                    continue;
                 }
                 // A local symbol's entry holds the high half of its
                 // address, and a low half follows.
                 R_MIPS_GOT16 if symbol.is_local() && defined.is_some() => {
                     waiting.push((place, pc, true, defined, false));
+                    continue;
                 }
                 R_MIPS_LO16 if displaced || placed.is_some() => {
                     let low = i64::from(word as u16 as i16);
@@ -689,6 +859,7 @@ pub(super) fn apply_mips(
                             (page >> 16) as u32
                         };
                         write(bytes.to_mut(), place, with_low(high, field));
+                        unresolved.remove(&high_pc);
                     }
                     let value = if displaced {
                         global_pointer
@@ -705,7 +876,7 @@ pub(super) fn apply_mips(
                 R_MIPS_GOT16 | R_MIPS_CALL16 => {
                     let index = *symbols.entry(index).or_insert_with(|| {
                         entries.push(defined.unwrap_or(0));
-                        let slot = address + (entries.len() as u64 - 1) * 4;
+                        let slot = address.wrapping_add((entries.len() as u64 - 1) * 4);
                         if defined.is_none()
                             && let Ok(name) = symbol.name()
                         {
@@ -717,6 +888,7 @@ pub(super) fn apply_mips(
                 }
                 R_MIPS_PCHI16 if let Some(target) = placed => {
                     pc_waiting.push((place, pc, target));
+                    continue;
                 }
                 R_MIPS_PCLO16 if let Some(target) = placed => {
                     let low = i64::from(word as u16 as i16);
@@ -728,6 +900,7 @@ pub(super) fn apply_mips(
                         let distance = target.wrapping_add_signed(addend).wrapping_sub(high_pc);
                         let field = (distance.wrapping_add(0x8000) >> 16) as u32;
                         write(bytes.to_mut(), place, with_low(high, field));
+                        unresolved.remove(&high_pc);
                     }
                     let distance = target.wrapping_add_signed(low).wrapping_sub(pc);
                     write(bytes.to_mut(), place, with_low(word, distance as u32));
@@ -749,11 +922,13 @@ pub(super) fn apply_mips(
                     {
                         let index = *symbols.entry(index).or_insert_with(|| {
                             entries.push(0);
-                            let slot = address + (entries.len() as u64 - 1) * 4;
+                            let slot = address.wrapping_add((entries.len() as u64 - 1) * 4);
                             imports.push((slot, name.to_owned()));
                             entries.len() - 1
                         });
-                        outside_calls.push((pc, address + index as u64 * 4));
+                        outside_calls.push((pc, address.wrapping_add(index as u64 * 4)));
+                    } else {
+                        continue;
                     }
                 }
                 R_MIPS_26 => {
@@ -766,38 +941,42 @@ pub(super) fn apply_mips(
                         // module defines: an entry stands for it.
                         let index = *symbols.entry(index).or_insert_with(|| {
                             entries.push(0);
-                            let slot = address + (entries.len() as u64 - 1) * 4;
+                            let slot = address.wrapping_add((entries.len() as u64 - 1) * 4);
                             imports.push((slot, name.to_owned()));
                             entries.len() - 1
                         });
-                        outside_calls.push((pc, address + index as u64 * 4));
+                        outside_calls.push((pc, address.wrapping_add(index as u64 * 4)));
                     }
                 }
                 R_MIPS_PC16 => {
-                    if let Some(target) = defined {
-                        let addend = i64::from(word as u16 as i16) << 2;
-                        let value = target.wrapping_add_signed(addend).wrapping_sub(pc);
-                        write(bytes.to_mut(), place, with_low(word, (value >> 2) as u32));
-                    }
+                    let Some(target) = defined else {
+                        continue;
+                    };
+                    let addend = i64::from(word as u16 as i16) << 2;
+                    let value = target.wrapping_add_signed(addend).wrapping_sub(pc);
+                    write(bytes.to_mut(), place, with_low(word, (value >> 2) as u32));
                 }
                 R_MIPS_GPREL16 => {
-                    if let Some(target) = placed {
-                        let value = target
-                            .wrapping_add_signed(i64::from(word as u16 as i16))
-                            .wrapping_sub(global_pointer);
-                        write(bytes.to_mut(), place, with_low(word, value as u32));
-                    }
+                    let Some(target) = placed else {
+                        continue;
+                    };
+                    let value = target
+                        .wrapping_add_signed(i64::from(word as u16 as i16))
+                        .wrapping_sub(global_pointer);
+                    write(bytes.to_mut(), place, with_low(word, value as u32));
                 }
                 R_MIPS_GPREL32 => {
-                    if let Some(target) = placed {
-                        let value = target
-                            .wrapping_add(u64::from(word))
-                            .wrapping_sub(global_pointer);
-                        write(bytes.to_mut(), place, value as u32);
-                    }
+                    let Some(target) = placed else {
+                        continue;
+                    };
+                    let value = target
+                        .wrapping_add(u64::from(word))
+                        .wrapping_sub(global_pointer);
+                    write(bytes.to_mut(), place, value as u32);
                 }
-                _ => {}
+                _ => continue,
             }
+            unresolved.remove(&pc);
         }
     }
     Some(MipsTable {
@@ -818,9 +997,88 @@ pub(super) fn apply_mips(
     })
 }
 
+/// What a dynamic loader writes for a relocation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pointer {
+    /// The addend, from the load address.
+    Relative,
+    /// The address of a symbol and the addend.
+    Absolute,
+    /// The address of a symbol. Without an addend of its own the relocation has
+    /// none: the place holds what the loader starts from, such as the address of
+    /// the code that binds the slot.
+    Slot,
+}
+
+fn dynamic_kind(architecture: object::Architecture, r_type: u32) -> Option<Pointer> {
+    use object::elf;
+    // The first two types a MIPS N64 relocation composes, the first in the low byte.
+    const MIPS_REL32_64: u32 = (elf::R_MIPS_64.0 << 8) | elf::R_MIPS_REL32.0;
+    let r_type = elf::RelocationType(r_type);
+    let (relative, absolute, slots) = match architecture {
+        object::Architecture::I386 => (
+            elf::R_386_RELATIVE,
+            elf::R_386_32,
+            [elf::R_386_GLOB_DAT, elf::R_386_JMP_SLOT],
+        ),
+        object::Architecture::X86_64 => (
+            elf::R_X86_64_RELATIVE,
+            elf::R_X86_64_64,
+            [elf::R_X86_64_GLOB_DAT, elf::R_X86_64_JUMP_SLOT],
+        ),
+        object::Architecture::Aarch64 => (
+            elf::R_AARCH64_RELATIVE,
+            elf::R_AARCH64_ABS64,
+            [elf::R_AARCH64_GLOB_DAT, elf::R_AARCH64_JUMP_SLOT],
+        ),
+        object::Architecture::Arm => (
+            elf::R_ARM_RELATIVE,
+            elf::R_ARM_ABS32,
+            [elf::R_ARM_GLOB_DAT, elf::R_ARM_JUMP_SLOT],
+        ),
+        object::Architecture::Riscv32 => (
+            elf::R_RISCV_RELATIVE,
+            elf::R_RISCV_32,
+            [elf::R_RISCV_JUMP_SLOT; 2],
+        ),
+        object::Architecture::Riscv64 => (
+            elf::R_RISCV_RELATIVE,
+            elf::R_RISCV_64,
+            [elf::R_RISCV_JUMP_SLOT; 2],
+        ),
+        object::Architecture::PowerPc => (
+            elf::R_PPC_RELATIVE,
+            elf::R_PPC_ADDR32,
+            [elf::R_PPC_GLOB_DAT, elf::R_PPC_JMP_SLOT],
+        ),
+        object::Architecture::PowerPc64 => (
+            elf::R_PPC64_RELATIVE,
+            elf::R_PPC64_ADDR64,
+            [elf::R_PPC64_GLOB_DAT, elf::R_PPC64_JMP_SLOT],
+        ),
+        // One without a symbol is relative; its place holds the address already.
+        object::Architecture::Mips | object::Architecture::Mips64 => {
+            return match r_type {
+                elf::R_MIPS_REL32 | elf::RelocationType(MIPS_REL32_64) => Some(Pointer::Absolute),
+                elf::R_MIPS_JUMP_SLOT => Some(Pointer::Slot),
+                _ => None,
+            };
+        }
+        _ => return None,
+    };
+    if r_type == relative {
+        Some(Pointer::Relative)
+    } else if r_type == absolute {
+        Some(Pointer::Absolute)
+    } else {
+        slots.contains(&r_type).then_some(Pointer::Slot)
+    }
+}
+
 /// Fills the pointers a dynamic loader would, at a load address of zero: a
 /// relative relocation's addend, and the address of a symbol the image
-/// defines itself. Pointers to symbols of other modules stay as they are.
+/// defines itself. Pointers to symbols of other modules stay as they are, and
+/// so do the compact relative relocations, whose places hold their addresses.
 pub(super) fn apply_dynamic(file: &ObjFile, bytes: &mut Cow<'_, [u8]>) {
     let Some(relocations) = file.dynamic_relocations() else {
         return;
@@ -829,60 +1087,44 @@ pub(super) fn apply_dynamic(file: &ObjFile, bytes: &mut Cow<'_, [u8]>) {
     let Some(symbols) = file.dynamic_symbol_table() else {
         return;
     };
-    let file_offset = |address: u64| {
-        file.sections().find_map(|section| {
-            let Some((offset, size)) = section.file_range() else {
-                return None;
-            };
-            if address < section.address() || address - section.address() >= size {
-                return None;
-            }
-            offset.checked_add(address - section.address())
+    let mut segments: Vec<(u64, u64, u64)> = file
+        .segments()
+        .map(|segment| {
+            let (offset, size) = segment.file_range();
+            (segment.address(), size, offset)
         })
+        .collect();
+    segments.sort_unstable();
+    let place = |address: u64| {
+        let after = segments.partition_point(|(start, ..)| *start <= address);
+        let (start, size, offset) = *segments.get(after.checked_sub(1)?)?;
+        let within = Some(address - start).filter(|within| *within < size)?;
+        usize::try_from(offset.checked_add(within)?).ok()
     };
-    // The ELF types by machine: relative, then those holding a symbol's
-    // address (absolute, GOT entry, PLT slot).
-    let (relative, absolute): (u32, &[u32]) = match file.architecture() {
-        object::Architecture::I386 => (8, &[1, 6, 7]),
-        object::Architecture::X86_64 => (8, &[1, 6, 7]),
-        object::Architecture::Aarch64 => (1027, &[257, 1025, 1026]),
-        object::Architecture::Arm => (23, &[21]),
-        object::Architecture::Riscv32 => (3, &[1, 5]),
-        object::Architecture::Riscv64 => (3, &[2, 5]),
-        object::Architecture::PowerPc => (22, &[1, 20, 21]),
-        object::Architecture::PowerPc64 => (22, &[38, 20, 21]),
-        _ => return,
-    };
-    let word = if file.is_64() { 8 } else { 4 };
+    let size = if file.is_64() { 8 } else { 4 };
     let big = !file.is_little_endian();
     for (address, relocation) in relocations {
         let RelocationFlags::Elf { r_type } = relocation.flags() else {
             continue;
         };
-        let r_type = r_type.0;
-        let Some(place) = file_offset(address).and_then(|offset| usize::try_from(offset).ok())
-        else {
+        let Some(kind) = dynamic_kind(file.architecture(), r_type.0) else {
             continue;
         };
-        let implicit = if relocation.has_implicit_addend() {
-            if word == 4 {
-                read_u32(bytes, place).map(|value| u64::from(turned(value, big)))
-            } else {
-                read_u64(bytes, place)
-            }
-        } else {
-            Some(0)
+        let Some(place) = place(address) else {
+            continue;
         };
-        let Some(implicit) = implicit else { continue };
-        let addend = if file.architecture() == object::Architecture::I386 && matches!(r_type, 6 | 7)
-        {
+        let Some(held) = read_field(bytes, place, size, big) else {
+            continue;
+        };
+        let addend = if !relocation.has_implicit_addend() {
+            relocation.addend() as u64
+        } else if kind == Pointer::Slot {
             0
         } else {
-            (relocation.addend() as u64).wrapping_add(implicit)
+            held
         };
         let value = match relocation.target() {
-            _ if r_type == relative => addend,
-            _ if !absolute.contains(&r_type) => continue,
+            _ if kind == Pointer::Relative => addend,
             RelocationTarget::Symbol(index) => match symbols.symbol_by_index(index) {
                 Ok(symbol) if !symbol.is_undefined() && symbol.address() != 0 => {
                     symbol.address().wrapping_add(addend)
@@ -891,20 +1133,14 @@ pub(super) fn apply_dynamic(file: &ObjFile, bytes: &mut Cow<'_, [u8]>) {
             },
             _ => continue,
         };
-        if word == 4 {
-            let value = turned(value as u32, big);
-            if read_u32(bytes, place) != Some(value) {
-                write_u32(bytes.to_mut(), place, value);
-            }
-        } else {
-            if read_u64(bytes, place) != Some(value) {
-                write_u64(bytes.to_mut(), place, value);
-            }
+        if value != held {
+            write_field(bytes.to_mut(), place, size, big, value);
         }
     }
 }
 
-/// Puts `symbol` and its addend into the field at `place`, and returns their sum.
+/// Puts `symbol` and its addend into the field at `place`, and returns their sum;
+/// leaves the field where the relocation is of a kind this does not model.
 fn patch(
     architecture: object::Architecture,
     bytes: &mut [u8],
@@ -912,47 +1148,44 @@ fn patch(
     pc: u64,
     symbol: u64,
     relocation: &object::Relocation,
-) -> u64 {
-    let r_type = elf_type(architecture, relocation, || read_u32(bytes, place));
+) -> Option<u64> {
+    let instruction = read_u32(bytes, place);
+    let r_type = elf_type(architecture, relocation, || instruction);
+    let size = usize::from(relocation.size() / 8);
     let implicit = if field_holds_addend(architecture, relocation) {
-        match relocation.size() {
-            32 => read_u32(bytes, place).map(|value| i64::from(value as i32)),
-            64 => read_u64(bytes, place).map(|value| value as i64),
-            _ => None,
-        }
-        .unwrap_or(0)
+        let unused = 64 - u32::from(relocation.size());
+        let held = read_field(bytes, place, size.min(8), false)?;
+        (held.checked_shl(unused).unwrap_or(0) as i64) >> unused.min(63)
+    } else if let (RelocationFlags::Coff { .. }, Some(r_type)) = (relocation.flags(), r_type) {
+        instruction_addend(instruction?, r_type)
     } else {
         0
     };
     let value = symbol.wrapping_add_signed(relocation.addend().wrapping_add(implicit));
-    let relative = value.wrapping_sub(pc);
     if let Some(r_type) = r_type
         && let Some(()) = patch_aarch64(bytes, place, pc, value, r_type)
     {
-        return value;
+        return Some(value);
     }
-    match (relocation.kind(), relocation.encoding(), relocation.size()) {
-        (RelocationKind::Absolute, object::RelocationEncoding::Generic, 64) => {
-            write_u64(bytes, place, value)
-        }
-        (
-            RelocationKind::Absolute,
-            object::RelocationEncoding::Generic | object::RelocationEncoding::X86Signed,
-            32,
-        ) => write_u32(bytes, place, value as u32),
-        (
-            RelocationKind::Relative | RelocationKind::PltRelative,
-            object::RelocationEncoding::Generic
+    let generic = matches!(
+        relocation.encoding(),
+        object::RelocationEncoding::Generic
+            | object::RelocationEncoding::X86Signed
             | object::RelocationEncoding::X86Branch
-            | object::RelocationEncoding::X86RipRelative,
-            32,
-        ) => write_u32(bytes, place, relative as u32),
-        (RelocationKind::Relative, object::RelocationEncoding::Generic, 64) => {
-            write_u64(bytes, place, relative)
-        }
-        _ => {}
+            | object::RelocationEncoding::X86RipRelative
+    );
+    let field = match relocation.kind() {
+        RelocationKind::Absolute => value,
+        // An object is laid out as an image at address zero.
+        RelocationKind::ImageOffset => value,
+        RelocationKind::Relative | RelocationKind::PltRelative => value.wrapping_sub(pc),
+        _ => return None,
+    };
+    if !generic || !matches!(relocation.size(), 8 | 16 | 32 | 64) {
+        return None;
     }
-    value
+    write_field(bytes, place, size, false, field)?;
+    Some(value)
 }
 
 fn patch_aarch64(
@@ -963,43 +1196,67 @@ fn patch_aarch64(
     r_type: object::elf::RelocationType,
 ) -> Option<()> {
     use object::elf;
-    let Some(instruction) = read_u32(bytes, place) else {
-        return None;
-    };
+    let instruction = read_u32(bytes, place)?;
     let low12 = (value & 0xfff) as u32;
+    let relative = value.wrapping_sub(pc);
+    let page = |distance: u32| {
+        instruction & !((0x3 << 29) | (0x7ffff << 5))
+            | ((distance & 0x3) << 29)
+            | (((distance >> 2) & 0x7ffff) << 5)
+    };
+    // A distance in words, in `width` bits from `at`.
+    let words = |width: u32, at: u32| {
+        let field = (1 << width) - 1;
+        instruction & !(field << at) | ((relative >> 2) as u32 & field) << at
+    };
+    let offset = |scale: u32| instruction & !(0xfff << 10) | ((low12 >> scale) << 10);
+    let half = |value: u64, group: u32| {
+        instruction & !(0xffff << 5) | (((value >> (16 * group)) & 0xffff) as u32 * 32)
+    };
+    // Bit 30 makes the move one of the value, or without it of its inverse.
+    let signed_half = |value: u64, group: u32| {
+        if value as i64 >= 0 {
+            half(value, group) | 1 << 30
+        } else {
+            half(!value, group) & !(1 << 30)
+        }
+    };
     let patched = match r_type {
         elf::R_AARCH64_ADR_PREL_PG_HI21 | elf::R_AARCH64_ADR_PREL_PG_HI21_NC => {
-            let pages = ((value & !0xfff).wrapping_sub(pc & !0xfff) as i64 >> 12) as u32;
-            instruction & !((0x3 << 29) | (0x7ffff << 5))
-                | ((pages & 0x3) << 29)
-                | (((pages >> 2) & 0x7ffff) << 5)
+            page(((value & !0xfff).wrapping_sub(pc & !0xfff) as i64 >> 12) as u32)
         }
-        elf::R_AARCH64_ADD_ABS_LO12_NC | elf::R_AARCH64_LDST8_ABS_LO12_NC => {
-            instruction & !(0xfff << 10) | (low12 << 10)
-        }
-        elf::R_AARCH64_CALL26 | elf::R_AARCH64_JUMP26 => {
-            let words = (value.wrapping_sub(pc) as i64 >> 2) as u32;
-            instruction & !0x3ff_ffff | (words & 0x3ff_ffff)
-        }
-        _ => {
-            let shifts = [
-                (elf::R_AARCH64_LDST16_ABS_LO12_NC, 1),
-                (elf::R_AARCH64_LDST32_ABS_LO12_NC, 2),
-                (elf::R_AARCH64_LDST64_ABS_LO12_NC, 3),
-                (elf::R_AARCH64_LDST128_ABS_LO12_NC, 4),
-            ];
-            let Some((_, shift)) = shifts.iter().find(|(kind, _)| *kind == r_type) else {
-                return None;
-            };
-            instruction & !(0xfff << 10) | ((low12 >> shift) << 10)
-        }
+        elf::R_AARCH64_ADR_PREL_LO21 => page(relative as u32),
+        elf::R_AARCH64_ADD_ABS_LO12_NC | elf::R_AARCH64_LDST8_ABS_LO12_NC => offset(0),
+        elf::R_AARCH64_LDST16_ABS_LO12_NC => offset(1),
+        elf::R_AARCH64_LDST32_ABS_LO12_NC => offset(2),
+        elf::R_AARCH64_LDST64_ABS_LO12_NC => offset(3),
+        elf::R_AARCH64_LDST128_ABS_LO12_NC => offset(4),
+        elf::R_AARCH64_CALL26 | elf::R_AARCH64_JUMP26 => words(26, 0),
+        elf::R_AARCH64_CONDBR19 | elf::R_AARCH64_LD_PREL_LO19 => words(19, 5),
+        elf::R_AARCH64_TSTBR14 => words(14, 5),
+        elf::R_AARCH64_MOVW_UABS_G0 | elf::R_AARCH64_MOVW_UABS_G0_NC => half(value, 0),
+        elf::R_AARCH64_MOVW_UABS_G1 | elf::R_AARCH64_MOVW_UABS_G1_NC => half(value, 1),
+        elf::R_AARCH64_MOVW_UABS_G2 | elf::R_AARCH64_MOVW_UABS_G2_NC => half(value, 2),
+        elf::R_AARCH64_MOVW_UABS_G3 => half(value, 3),
+        elf::R_AARCH64_MOVW_SABS_G0 => signed_half(value, 0),
+        elf::R_AARCH64_MOVW_SABS_G1 => signed_half(value, 1),
+        elf::R_AARCH64_MOVW_SABS_G2 => signed_half(value, 2),
+        elf::R_AARCH64_MOVW_PREL_G0 => signed_half(relative, 0),
+        elf::R_AARCH64_MOVW_PREL_G0_NC => half(relative, 0),
+        elf::R_AARCH64_MOVW_PREL_G1 => signed_half(relative, 1),
+        elf::R_AARCH64_MOVW_PREL_G1_NC => half(relative, 1),
+        elf::R_AARCH64_MOVW_PREL_G2 => signed_half(relative, 2),
+        elf::R_AARCH64_MOVW_PREL_G2_NC => half(relative, 2),
+        elf::R_AARCH64_MOVW_PREL_G3 => half(relative, 3),
+        _ => return None,
     };
     write_u32(bytes, place, patched);
     Some(())
 }
 
 /// The RISC-V relocations, including the sums and differences debug information is
-/// written with. One of a kind this does not model leaves its place as it is.
+/// written with. `None` for one of a kind this does not model, which leaves its place as
+/// it is.
 fn patch_riscv(
     bytes: &mut [u8],
     place: usize,
@@ -1007,7 +1264,7 @@ fn patch_riscv(
     value: u64,
     r_type: object::elf::RelocationType,
     high_parts: &FxHashMap<u64, u64>,
-) {
+) -> Option<()> {
     use object::elf;
     let relative = value.wrapping_sub(pc);
     let upper = |instruction: u32, value: u64| {
@@ -1068,9 +1325,7 @@ fn patch_riscv(
         elf::R_RISCV_PCREL_HI20 => word(bytes, &|instruction| upper(instruction, relative)),
         elf::R_RISCV_PCREL_LO12_I | elf::R_RISCV_PCREL_LO12_S => {
             // `value` is the address of the instruction with the high part.
-            let Some(target) = high_parts.get(&value) else {
-                return;
-            };
+            let target = high_parts.get(&value)?;
             let low = target.wrapping_sub(value);
             if r_type == elf::R_RISCV_PCREL_LO12_I {
                 word(bytes, &|instruction| immediate(instruction, low));
@@ -1117,8 +1372,28 @@ fn patch_riscv(
         elf::R_RISCV_SUB16 => stored(bytes, 2, &|held| held.wrapping_sub(value)),
         elf::R_RISCV_SUB32 => stored(bytes, 4, &|held| held.wrapping_sub(value)),
         elf::R_RISCV_SUB64 => stored(bytes, 8, &|held| held.wrapping_sub(value)),
-        _ => {}
+        // A number in base 128, which keeps the length it has.
+        elf::R_RISCV_SET_ULEB128 | elf::R_RISCV_SUB_ULEB128 => {
+            let field = bytes.get_mut(place..)?;
+            let end = field.iter().position(|byte| byte & 0x80 == 0)?;
+            let field = &mut field[..=end];
+            let held = field
+                .iter()
+                .rev()
+                .fold(0u64, |held, byte| held << 7 | u64::from(byte & 0x7f));
+            let mut changed = if r_type == elf::R_RISCV_SET_ULEB128 {
+                value
+            } else {
+                held.wrapping_sub(value)
+            };
+            for byte in field {
+                *byte = *byte & 0x80 | (changed & 0x7f) as u8;
+                changed >>= 7;
+            }
+        }
+        _ => return None,
     }
+    Some(())
 }
 
 /// Whether `file` is big-endian ARM code whose instructions are big-endian too
@@ -1146,6 +1421,15 @@ fn mapping_mode(symbol: &object::Symbol<'_, '_>) -> Option<Option<bool>> {
 /// `BE8`: each ARM word and each Thumb halfword from a mapping symbol of its
 /// mode to the next, data left as it is.
 pub(super) fn arm_be32_to_be8(file: &ObjFile, bytes: &mut Cow<'_, [u8]>) {
+    let mut modes: FxHashMap<SectionIndex, Vec<(u64, Option<bool>)>> = FxHashMap::default();
+    for symbol in file.symbols() {
+        if let (Some(section), Some(mode)) = (symbol.section_index(), mapping_mode(&symbol)) {
+            modes
+                .entry(section)
+                .or_default()
+                .push((symbol.address(), mode));
+        }
+    }
     for section in file.sections() {
         if section.kind() != object::SectionKind::Text {
             continue;
@@ -1153,15 +1437,13 @@ pub(super) fn arm_be32_to_be8(file: &ObjFile, bytes: &mut Cow<'_, [u8]>) {
         let Some((start, size)) = section.file_range() else {
             continue;
         };
-        let mut marks: Vec<(u64, Option<bool>)> = file
-            .symbols()
-            .filter(|symbol| symbol.section_index() == Some(section.index()))
-            .filter_map(|symbol| {
-                let mode = mapping_mode(&symbol)?;
-                Some((symbol.address().checked_sub(section.address())?, mode))
-            })
+        let mut marks: Vec<(u64, Option<bool>)> = modes
+            .remove(&section.index())
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(address, mode)| Some((address.checked_sub(section.address())?, mode)))
             .collect();
-        marks.sort_unstable_by_key(|&(offset, _)| offset);
+        marks.sort_by_key(|&(offset, _)| offset);
         for (position, &(from, mode)) in marks.iter().enumerate() {
             let Some(thumb) = mode else { continue };
             let to = marks
@@ -1169,14 +1451,11 @@ pub(super) fn arm_be32_to_be8(file: &ObjFile, bytes: &mut Cow<'_, [u8]>) {
                 .map_or(size, |&(next, _)| next)
                 .min(size);
             let unit = if thumb { 2 } else { 4 };
-            let (Ok(from), Ok(to), Ok(start)) = (
-                usize::try_from(from),
-                usize::try_from(to),
-                usize::try_from(start),
-            ) else {
+            let place = |offset: u64| usize::try_from(start.checked_add(offset)?).ok();
+            let (Some(from), Some(to)) = (place(from), place(to)) else {
                 continue;
             };
-            let Some(code) = bytes.to_mut().get_mut(start + from..start + to) else {
+            let Some(code) = bytes.to_mut().get_mut(from..to) else {
                 continue;
             };
             for chunk in code.chunks_exact_mut(unit) {
@@ -1265,38 +1544,38 @@ fn patch_powerpc(
     pc: u64,
     value: u64,
     r_type: object::elf::RelocationType,
-) {
+) -> Option<()> {
     use object::elf;
+    let relative = value.wrapping_sub(pc) as u32;
     // A half of an address fills the 16-bit field the relocation is at.
     let half = match r_type {
         elf::R_PPC_ADDR16_LO => Some(value as u16),
         elf::R_PPC_ADDR16_HI => Some((value >> 16) as u16),
         elf::R_PPC_ADDR16_HA => Some((value.wrapping_add(0x8000) >> 16) as u16),
+        elf::R_PPC_ADDR16 => Some(value as u16),
+        elf::R_PPC_REL16 | elf::R_PPC_REL16_LO => Some(relative as u16),
+        elf::R_PPC_REL16_HI => Some((relative >> 16) as u16),
+        elf::R_PPC_REL16_HA => Some((relative.wrapping_add(0x8000) >> 16) as u16),
         _ => None,
     };
     if let Some(half) = half {
-        if let Some(field) = place
-            .checked_add(2)
-            .and_then(|end| bytes.get_mut(place..end))
-        {
-            field.copy_from_slice(&half.to_be_bytes());
-        }
-        return;
+        return write_field(bytes, place, 2, true, u64::from(half));
     }
-    let Some(word) = read_u32(bytes, place).map(u32::swap_bytes) else {
-        return;
-    };
-    let relative = value.wrapping_sub(pc) as u32;
+    let word = read_u32(bytes, place)?.swap_bytes();
     let patched = match r_type {
         elf::R_PPC_ADDR32 => value as u32,
         elf::R_PPC_REL32 => relative,
         elf::R_PPC_REL24 | elf::R_PPC_PLTREL24 | elf::R_PPC_LOCAL24PC => {
             word & !0x03ff_fffc | relative & 0x03ff_fffc
         }
-        elf::R_PPC_REL14 => word & !0xfffc | relative & 0xfffc,
-        _ => return,
+        elf::R_PPC_ADDR24 => word & !0x03ff_fffc | value as u32 & 0x03ff_fffc,
+        elf::R_PPC_REL14 | elf::R_PPC_REL14_BRTAKEN | elf::R_PPC_REL14_BRNTAKEN => {
+            word & !0xfffc | relative & 0xfffc
+        }
+        _ => return None,
     };
     write_u32(bytes, place, patched.swap_bytes());
+    Some(())
 }
 
 /// The TOC pointer a linker gives a 64-bit PowerPC object it links: 0x8000
@@ -1351,7 +1630,7 @@ fn patch_powerpc64(
     value: u64,
     toc: u64,
     r_type: object::elf::RelocationType,
-) {
+) -> Option<()> {
     use object::elf;
     let Fields { place, pc, big } = fields;
     let turn32 = |word: u32| if big { word.swap_bytes() } else { word };
@@ -1362,16 +1641,7 @@ fn patch_powerpc64(
         _ => None,
     };
     if let Some(doubleword) = doubleword {
-        write_u64(
-            bytes,
-            place,
-            if big {
-                doubleword.swap_bytes()
-            } else {
-                doubleword
-            },
-        );
-        return;
+        return write_field(bytes, place, 8, big, doubleword);
     }
     // A half of an address fills the 16-bit field the relocation is at,
     // keeping the low two bits of a DS form's field.
@@ -1393,66 +1663,55 @@ fn patch_powerpc64(
         _ => None,
     };
     if let Some((half, ds)) = half {
-        let Some(field) = place
-            .checked_add(2)
-            .and_then(|end| bytes.get_mut(place..end))
-        else {
-            return;
-        };
-        let old = if big {
-            u16::from_be_bytes([field[0], field[1]])
+        let half = if ds {
+            read_field(bytes, place, 2, big)? & 0x3 | half & 0xfffc
         } else {
-            u16::from_le_bytes([field[0], field[1]])
+            half
         };
-        let new = if ds {
-            old & 0x3 | half as u16 & 0xfffc
-        } else {
-            half as u16
-        };
-        field.copy_from_slice(&if big {
-            new.to_be_bytes()
-        } else {
-            new.to_le_bytes()
-        });
-        return;
+        return write_field(bytes, place, 2, big, half);
     }
-    let Some(word) = read_u32(bytes, place).map(turn32) else {
-        return;
-    };
+    let word = turn32(read_u32(bytes, place)?);
     let patched = match r_type {
         elf::R_PPC64_ADDR32 => value as u32,
         elf::R_PPC64_REL32 => relative as u32,
         elf::R_PPC64_REL24 => word & !0x03ff_fffc | relative as u32 & 0x03ff_fffc,
-        elf::R_PPC64_REL14 => word & !0xfffc | relative as u32 & 0xfffc,
-        _ => return,
+        elf::R_PPC64_REL14 | elf::R_PPC64_REL14_BRTAKEN | elf::R_PPC64_REL14_BRNTAKEN => {
+            word & !0xfffc | relative as u32 & 0xfffc
+        }
+        _ => return None,
     };
     write_u32(bytes, place, turn32(patched));
+    Some(())
+}
+
+/// The `size` bytes at `place`, no more than eight, as a number.
+fn read_field(bytes: &[u8], place: usize, size: usize, big: bool) -> Option<u64> {
+    let field = bytes.get(place..place.checked_add(size)?)?;
+    let mut wide = [0; 8];
+    if big {
+        wide[8 - size..].copy_from_slice(field);
+        Some(u64::from_be_bytes(wide))
+    } else {
+        wide[..size].copy_from_slice(field);
+        Some(u64::from_le_bytes(wide))
+    }
+}
+
+fn write_field(bytes: &mut [u8], place: usize, size: usize, big: bool, value: u64) -> Option<()> {
+    let field = bytes.get_mut(place..place.checked_add(size)?)?;
+    if big {
+        field.copy_from_slice(&value.to_be_bytes()[8 - size..]);
+    } else {
+        field.copy_from_slice(&value.to_le_bytes()[..size]);
+    }
+    Some(())
 }
 
 fn read_u32(bytes: &[u8], place: usize) -> Option<u32> {
-    let Some(end) = place.checked_add(4) else {
-        return None;
-    };
-    let Some(field) = bytes.get(place..end) else {
-        return None;
-    };
-    let Some(value) = field.try_into().ok() else {
-        return None;
-    };
+    let end = place.checked_add(4)?;
+    let field = bytes.get(place..end)?;
+    let value = field.try_into().ok()?;
     Some(u32::from_le_bytes(value))
-}
-
-fn read_u64(bytes: &[u8], place: usize) -> Option<u64> {
-    let Some(end) = place.checked_add(8) else {
-        return None;
-    };
-    let Some(field) = bytes.get(place..end) else {
-        return None;
-    };
-    let Some(value) = field.try_into().ok() else {
-        return None;
-    };
-    Some(u64::from_le_bytes(value))
 }
 
 fn write_u32(bytes: &mut [u8], place: usize, value: u32) {

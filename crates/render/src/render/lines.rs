@@ -11,6 +11,8 @@ pub(super) struct Line {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Body {
     pub(super) lines: Vec<Line>,
+    /// The calls, by address, that stand in the lines with their comments.
+    pub(super) commented: Vec<u64>,
 }
 
 impl Body {
@@ -32,6 +34,7 @@ impl Body {
 
     pub(super) fn append(&mut self, mut other: Body) {
         self.lines.append(&mut other.lines);
+        self.commented.append(&mut other.commented);
     }
 
     pub(super) fn text(&self) -> String {

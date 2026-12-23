@@ -56,6 +56,28 @@ fn crc32_steps_give_the_check_values() {
 }
 
 #[test]
+fn the_extreme_of_two_singles_reads_and_gives_their_bits_alone() {
+    let above = 0xdead_beef << 32;
+    let single = |value: f32| u64::from(value.to_bits());
+    let quiet = single(f32::NAN);
+    for (larger, numbers, first, second, expected) in [
+        (true, false, single(1.0), single(2.0), single(2.0)),
+        (false, false, single(1.0), single(2.0), single(1.0)),
+        (true, false, single(-0.0), single(0.0), single(0.0)),
+        (false, false, single(0.0), single(-0.0), single(-0.0)),
+        (true, true, quiet, single(3.0), single(3.0)),
+        (true, true, single(3.0), quiet, single(3.0)),
+    ] {
+        let extreme = Operation::FloatExtreme {
+            precision: vlk_types::types::Precision::Single,
+            larger,
+            numbers,
+        };
+        assert_eq!(apply(extreme, &[above | first, above | second]), expected);
+    }
+}
+
+#[test]
 fn halves_round_trip_and_round_to_the_nearest_half() {
     use vlk_types::types::Precision::{Double, Single};
     for half in 0..=u16::MAX {

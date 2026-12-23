@@ -87,7 +87,7 @@ fn check(label: &str) {
     for (name, returns, kinds) in FUNCTIONS {
         let address = binary.find(name).expect("the function is exported").addr;
         let printed = binary
-            .decompile(address, None, None)
+            .decompile(address, None)
             .expect("the function decompiles");
         if let Err(error) = compare(&scratch, name, returns, kinds, &printed) {
             wrong.push(format!("{name}: {error}\n{printed}"));

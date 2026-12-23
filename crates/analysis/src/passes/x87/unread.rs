@@ -2,7 +2,7 @@
 
 use rustc_hash::FxHashSet;
 
-use vlk_arch::arch::x86::{RSP, X87_RESULT, st};
+use vlk_arch::arch::x86::{RSP, ST0, X87_RESULT};
 use vlk_base::target::Isa;
 use vlk_ir::ir::temporaries::X86_HELD;
 use vlk_ir::ir::visit::{collect_reads, for_each_write};
@@ -10,20 +10,23 @@ use vlk_ir::ir::{Block, Expr, Stmt, StmtKind};
 
 use crate::passes::frame::reads_outside_frame;
 
+const STACK: std::ops::Range<u16> = ST0..X87_RESULT;
+const HELD: std::ops::Range<u16> = X86_HELD..X86_HELD + 4;
+const _: () = assert!(STACK.end - STACK.start + HELD.end - HELD.start <= u64::BITS as u16);
+
 /// The registers of the stack, then the places its values are held in while an
 /// instruction writes it, each as a bit; zero for any other register.
-fn bit(register: u16) -> u32 {
-    let stack = st(0, false)..X87_RESULT;
-    if stack.contains(&register) {
-        1 << (register - stack.start)
-    } else if (X86_HELD..X86_HELD + 4).contains(&register) {
-        1 << (stack.len() as u16 + register - X86_HELD)
+fn bit(register: u16) -> u64 {
+    if STACK.contains(&register) {
+        1 << (register - STACK.start)
+    } else if HELD.contains(&register) {
+        1 << (STACK.end - STACK.start + register - HELD.start)
     } else {
         0
     }
 }
 
-fn read(value: &Expr) -> u32 {
+fn read(value: &Expr) -> u64 {
     let mut reads = FxHashSet::default();
     collect_reads(value, &mut reads);
     reads
@@ -33,7 +36,7 @@ fn read(value: &Expr) -> u32 {
 
 /// Whether `stmt` stays where the bits of `live` are read after it; if so `live` becomes
 /// what is read from it on.
-fn keep(stmt: &Stmt, live: &mut u32, outside: &dyn Fn(&Expr) -> bool) -> bool {
+fn keep(stmt: &Stmt, live: &mut u64, outside: &dyn Fn(&Expr) -> bool) -> bool {
     if let StmtKind::Assign { dest, value, .. } = &stmt.kind
         && bit(dest.index) != 0
         && *live & bit(dest.index) == 0
@@ -64,7 +67,7 @@ pub(crate) fn drop_unread(blocks: &mut [Block]) {
             && frame_pointer.is_none_or(|register| reads_outside_frame(value, register))
     };
     let cfg = vlk_ir::ir::cfg::Cfg::normal(blocks);
-    let after = |entries: &[u32], index: usize| {
+    let after = |entries: &[u64], index: usize| {
         cfg.successors[index]
             .iter()
             .fold(0, |live, next| live | entries[*next])

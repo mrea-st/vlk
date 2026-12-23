@@ -76,7 +76,7 @@ fn condition_joins() {
                         ty: CType::U64,
                     })
                     .collect();
-                vlk::passes::optimize(&mut ir, false);
+                vlk::passes::optimize(&mut ir);
                 printed.push_str(&vlk::render::render(&ir, &[], &Default::default(), &[]));
                 let mask = u64::MAX >> (64 - width);
                 let sign = 1u64 << (width - 1);
@@ -170,7 +170,7 @@ fn internal_pc_targets() {
     let out = fixtures();
     let mut binary = Binary::open(&out.join("arm32.elf")).unwrap();
     let ip = binary.find("pc_load_ip").unwrap().addr;
-    let ip_code = binary.decompile(ip, None, None).unwrap();
+    let ip_code = binary.decompile(ip, None).unwrap();
     assert!(ip_code.contains("unsupported:"), "{ip_code}");
     for name in [
         "arm",
@@ -228,7 +228,7 @@ fn internal_pc_targets() {
             "{}",
             ir.render()
         );
-        let code = binary.decompile(function.addr, None, None).unwrap();
+        let code = binary.decompile(function.addr, None).unwrap();
         assert!(!code.contains("unsupported:"), "{code}");
         let source = vlk::render::combine(&format!(
             "#include <stdint.h>\n{code}\nint main(void) {{ return pc_internal_{name}() != {expected}u; }}"
@@ -256,7 +256,7 @@ fn rejected_pc_targets() {
     let mut binary = Binary::open(&out.join("arm32.elf")).unwrap();
     for name in ["invalid_mode", "unaligned", "outside"] {
         let function = binary.find(&format!("pc_internal_{name}")).unwrap().clone();
-        let code = binary.decompile(function.addr, None, None).unwrap();
+        let code = binary.decompile(function.addr, None).unwrap();
         assert!(
             code.contains("ARM PC load with writeback requires a proven internal target"),
             "{code}"
@@ -341,7 +341,7 @@ fn pc_load_modes() {
             "{}",
             ir.render()
         );
-        let code = binary.decompile(function.addr, None, None).unwrap();
+        let code = binary.decompile(function.addr, None).unwrap();
         assert!(!code.contains("unsupported:"), "{code}");
         #[cfg(target_os = "linux")]
         {

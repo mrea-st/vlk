@@ -280,6 +280,12 @@ struct Parsed {
     /// The initial size of the linear memory, in bytes.
     memory: u64,
     segments: Vec<Segment>,
+    unread: super::Unread,
+}
+
+/// The bytes of a memory of `pages`, which a 32-bit address reaches.
+fn memory_size(pages: u64) -> Option<u64> {
+    (pages <= 1 << 16).then_some(pages << 16)
 }
 
 fn malformed(what: &str) -> Error {
@@ -303,6 +309,7 @@ fn parse(bytes: &[u8]) -> Result<Parsed> {
         code: None,
         memory: 0,
         segments: Vec::new(),
+        unread: Default::default(),
     };
     let mut defined_types = Vec::new();
     let mut segment_names = BTreeMap::new();
@@ -317,7 +324,10 @@ fn parse(bytes: &[u8]) -> Result<Parsed> {
         };
         let mut section = Reader::new(&bytes[..start + contents.len()], start);
         let read = match id {
-            0 => custom(&mut section, &mut parsed, &mut segment_names),
+            0 => {
+                custom(&mut section, &mut parsed, &mut segment_names);
+                Some(())
+            }
             1 => types(&mut section, &mut parsed.module),
             2 => imports(&mut section, &mut parsed),
             3 => (|| {
@@ -337,7 +347,7 @@ fn parse(bytes: &[u8]) -> Result<Parsed> {
             5 => (|| {
                 for _ in 0..section.u32()? {
                     let (minimum, _) = section.limits()?;
-                    parsed.memory = minimum.saturating_mul(1 << 16);
+                    parsed.memory = memory_size(minimum)?;
                 }
                 Some(())
             })(),
@@ -366,10 +376,19 @@ fn parse(bytes: &[u8]) -> Result<Parsed> {
             })(),
             11 => data(&mut section, &mut parsed),
             12 => section.u32().map(|_| ()),
+            // The tags of exceptions, which name no address.
+            13 => Some(()),
             _ => None,
         };
         if read.is_none() {
-            return Err(malformed(&format!("section {id}")));
+            // Without these there is no telling a function from another.
+            if matches!(id, 1..=6 | 10) {
+                return Err(malformed(&format!("section {id}")));
+            }
+            parsed.unread.note(
+                "WebAssembly sections",
+                format!("section {id} at {start:#x}"),
+            );
         }
         // A function's address is known once the code section is read; the
         // defined functions follow the imported ones.
@@ -466,7 +485,7 @@ fn imports(section: &mut Reader<'_>, parsed: &mut Parsed) -> Option<()> {
             }
             2 => {
                 let (minimum, _) = section.limits()?;
-                parsed.memory = minimum.saturating_mul(1 << 16);
+                parsed.memory = memory_size(minimum)?;
             }
             3 => {
                 let ty = section.val_type()?;
@@ -645,19 +664,27 @@ pub(super) fn load(
     let mut image = Image::code_image(Isa::Wasm32, CODE, bytes::Bytes::Owned(contents));
     image.input_digest = input_digest;
     image.format = Format::Wasm;
-    image.sections = sections;
+    image.sections = sections.into();
     image.constant_sections = constant_sections;
+    image.unread = parsed.unread;
+    for (index, segment) in parsed.segments.iter().enumerate() {
+        if segment.address >= 1 << 32 && segment.length > 0 {
+            image.unread.note(
+                "WebAssembly data",
+                format!("segment {index} has no address before the module runs"),
+            );
+        }
+    }
     let mut module = parsed.module;
     for (index, (_, address)) in module.functions.iter().enumerate() {
         module.by_address.insert(*address, index as u32);
     }
-    let export_name = |kind: u8, index: u32| {
-        parsed
-            .exports
-            .iter()
-            .find(|(_, exported, exported_index)| *exported == kind && *exported_index == index)
-            .map(|(name, ..)| name.clone())
-    };
+    let mut exports = rustc_hash::FxHashMap::default();
+    for (name, kind, index) in &parsed.exports {
+        exports.entry((*kind, *index)).or_insert(name);
+    }
+    let export_name =
+        |kind: u8, index: u32| exports.get(&(kind, index)).map(|name| (*name).clone());
     for (index, (_, address)) in module.functions.iter().enumerate() {
         let index = index as u32;
         let named = parsed.function_names.get(&index).cloned();
@@ -740,6 +767,24 @@ fn zeros(name: &str, vaddr: u64, size: u64) -> Section {
 #[cfg(test)]
 mod tests {
     use super::Reader;
+
+    #[test]
+    fn sections_without_a_model_do_not_refuse_the_module() {
+        let module = |sections: &[u8]| {
+            let mut bytes = b"\0asm\x01\0\0\0".to_vec();
+            bytes.extend(sections);
+            super::parse(&bytes)
+        };
+        // Memory of one page, a tag section and one nobody defined.
+        let parsed = module(&[5, 3, 1, 0, 1, 13, 3, 1, 0, 0, 77, 1, 9]).unwrap();
+        assert_eq!(parsed.memory, 1 << 16);
+        let parts: Vec<_> = parsed.unread.parts().collect();
+        assert_eq!(parts.len(), 1);
+        assert_eq!((parts[0].0, parts[0].1), ("WebAssembly sections", 1));
+        // 65537 pages do not fit in 32 bits.
+        assert!(module(&[5, 5, 1, 0, 0x81, 0x80, 4]).is_err());
+        assert!(module(&[1, 9, 1]).is_err());
+    }
 
     #[test]
     fn reads_numbers_as_the_format_encodes_them() {

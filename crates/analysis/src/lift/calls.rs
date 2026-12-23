@@ -14,7 +14,10 @@ use vlk_types::types::{
 };
 
 use super::Summaries;
-use super::constants::{Facts, Rules, apply, value, word};
+use super::constants::{Facts, Rules, apply, value};
+use vlk_ir::ir::cfg::{Cfg, Place};
+use vlk_ir::ir::frame::{Address, Base, Frame, State, Value};
+use vlk_ir::ir::visit::low_word;
 
 /// A call as an instruction gives it, which [`Calls::settle`] completes
 /// once the blocks are known: the callee's convention where the target is
@@ -39,6 +42,26 @@ pub(super) fn bare(
     }
 }
 
+/// A call as [`bare`] gives it, or one through the register or word that
+/// holds its target.
+pub(super) fn bare_through(
+    program: &vlk_program::program::Program,
+    target: Option<u64>,
+    through: Option<Expr>,
+) -> Option<Stmt> {
+    let image = program.image();
+    match (target, through) {
+        (Some(target), _) => Some(bare(CallKind::Invoke, program, Some(target))),
+        (None, Some(through)) => Some(super::call_through_as(
+            CallKind::Invoke,
+            image,
+            through,
+            Convention::of(image.isa, image.format, image.go),
+        )),
+        (None, None) => None,
+    }
+}
+
 /// A system call, whose arguments the convention names where `args` does not.
 pub(super) fn syscall(convention: Convention, isa: Isa, args: Option<Vec<Expr>>) -> Stmt {
     Stmt {
@@ -51,6 +74,12 @@ pub(super) fn syscall(convention: Convention, isa: Isa, args: Option<Vec<Expr>>)
             ..Call::new(CallKind::Syscall, convention)
         }),
     }
+}
+
+/// Whether a branch with link to `target`, which returns to `next`, only
+/// writes the link register: it goes on at `next`, where no function starts.
+pub(super) fn links_only(image: &Image, target: u64, next: u64) -> bool {
+    target == next && !image.functions.contains_key(&next)
 }
 
 /// The stack pointer's move past the arguments that the callee at `target`
@@ -158,7 +187,7 @@ impl Calls {
             } => {
                 if let Some(constant) = value(&self.known, assigned, image, &self.rules) {
                     *assigned = Expr::Const(constant);
-                } else if let Expr::Load { addr, width, .. } = word(assigned)
+                } else if let Expr::Load { addr, width, .. } = low_word(assigned)
                     && *width == vlk_arch::arch::pointer_bytes(image.isa)
                     && let Some(address) = value(&self.known, addr, image, &self.rules)
                 {
@@ -199,7 +228,7 @@ impl Calls {
                 kind: StmtKind::Assign { dest, value, .. },
                 ..
             } => {
-                let slot = match word(value) {
+                let slot = match low_word(value) {
                     Expr::Load { addr, width, .. }
                         if *width == vlk_arch::arch::pointer_bytes(image.isa) =>
                     {
@@ -428,22 +457,12 @@ pub(super) fn count_formats(
             && crate::lift::called(image, stmt)
                 .is_some_and(|callee| counted_by_call(summaries(callee)))
     };
-    let mut leaves_unread = false;
     let holds = blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .fold(false, |any, stmt| {
-            let unread = unread_arguments(image, summaries, stmt).next().is_some();
-            leaves_unread |= unread;
-            any || unread || further(stmt)
-        })
-        .then(|| Held::at_entries(convention, blocks));
-    let own = match &holds {
-        Some(holds) if leaves_unread => {
-            own_arguments(program, summaries, convention, blocks, holds)
-        }
-        _ => Registers::default(),
-    };
+        .any(|stmt| further(stmt) || unread_arguments(image, summaries, stmt).next().is_some())
+        .then(|| Held::at_entries(program, summaries, convention, blocks));
+    let counts = counts_floats_in(convention);
     for (position, block) in blocks.iter_mut().enumerate() {
         let mut known = begins.get(&block.start).cloned().unwrap_or_default();
         // The slots whose words registers were loaded from, where the
@@ -465,12 +484,12 @@ pub(super) fn count_formats(
                 drop_unset(image, summaries, stmt, |register, declared| {
                     held.set.contains(register)
                         || (declared && held.written.contains(register))
-                        || (own.contains(register) && held.entered.contains(register))
+                        || held.own.contains(register)
                 });
                 count_further(image, summaries, stmt, held, |register| {
                     known.registers.get(&register).copied()
                 });
-                held.pass(stmt);
+                held.pass(stmt, counts);
             }
             vlk_ir::ir::visit::for_each_write(stmt, |register| {
                 loaded.remove(&register);
@@ -510,9 +529,21 @@ struct Held {
     set: Registers,
     /// Still what the function was entered with.
     entered: Registers,
-    /// The low byte of the first register, in which a System V call of a
-    /// variadic function counts the vector registers it passes.
+    /// Those of them known to be the function's own parameters.
+    own: Registers,
+    /// The low byte of the register [`counts_floats_in`] names.
     count: Option<u8>,
+}
+
+/// Where a call of a variadic function tells how many floating-point registers it
+/// passes: System V x86-64 calls count them in al, and 32-bit PowerPC calls set
+/// condition bit 6 where they pass any.
+fn counts_floats_in(convention: Convention) -> Option<u16> {
+    match convention {
+        Convention::SysV => Some(vlk_arch::arch::RETURN),
+        Convention::PowerPc => Some(vlk_arch::arch::powerpc::condition(6)),
+        _ => None,
+    }
 }
 
 /// The low byte of `value`, where it is known: a write of the byte alone
@@ -538,7 +569,7 @@ fn low_byte(value: &Expr) -> Option<u8> {
 }
 
 impl Held {
-    fn pass(&mut self, stmt: &Stmt) {
+    fn pass(&mut self, stmt: &Stmt, counts: Option<u16>) {
         if matches!(&stmt.kind, StmtKind::Call(Call { kind, .. }) if *kind != CallKind::Syscall) {
             *self = Self::default();
             return;
@@ -551,16 +582,15 @@ impl Held {
             self.set.remove(register);
         }
         let counted = match &stmt.kind {
-            StmtKind::Assign { dest, value, .. } if dest.index == vlk_arch::arch::RETURN => {
-                low_byte(value)
-            }
+            StmtKind::Assign { dest, value, .. } if Some(dest.index) == counts => low_byte(value),
             _ => None,
         };
         vlk_ir::ir::visit::for_each_write(stmt, |register| {
             self.written.insert(register);
             self.set.insert(register);
             self.entered.remove(register);
-            if register == vlk_arch::arch::RETURN {
+            self.own.remove(register);
+            if Some(register) == counts {
                 self.count = counted;
             }
         });
@@ -569,11 +599,12 @@ impl Held {
     /// What each block starts with, where a call to a function that takes further
     /// arguments is not counted yet.
     fn before_further(
-        image: &Image,
+        program: &vlk_program::program::Program,
         summaries: Summaries<'_>,
         convention: Convention,
         blocks: &[vlk_ir::ir::Block],
     ) -> Option<Vec<Self>> {
+        let image = program.image();
         blocks
             .iter()
             .flat_map(|block| &block.stmts)
@@ -582,12 +613,18 @@ impl Held {
                     && crate::lift::called(image, stmt)
                         .is_some_and(|callee| counted_by_call(summaries(callee)))
             })
-            .then(|| Self::at_entries(convention, blocks))
+            .then(|| Self::at_entries(program, summaries, convention, blocks))
     }
 
     /// What each block starts with. A block no path reaches holds nothing.
-    fn at_entries(convention: Convention, blocks: &[vlk_ir::ir::Block]) -> Vec<Self> {
+    fn at_entries(
+        program: &vlk_program::program::Program,
+        summaries: Summaries<'_>,
+        convention: Convention,
+        blocks: &[vlk_ir::ir::Block],
+    ) -> Vec<Self> {
         use vlk_ir::ir::cfg;
+        let counts = counts_floats_in(convention);
         let entered = Self {
             entered: convention
                 .arguments()
@@ -598,18 +635,19 @@ impl Held {
             ..Self::default()
         };
         let mut analysis = cfg::analysis(
-            |held: &mut Self, _, stmt| held.pass(stmt),
+            |held: &mut Self, _, stmt| held.pass(stmt, counts),
             |known, other| {
                 let joined = Self {
                     written: known.written.intersection(other.written),
                     set: known.set.intersection(other.set),
                     entered: known.entered.intersection(other.entered),
+                    own: Registers::default(),
                     count: known.count.filter(|count| other.count == Some(*count)),
                 };
                 cfg::replace(known, joined)
             },
         );
-        cfg::forward(
+        let mut entries: Vec<Self> = cfg::forward(
             &mut analysis,
             blocks,
             &cfg::Cfg::normal(blocks),
@@ -617,7 +655,12 @@ impl Held {
         )
         .into_iter()
         .map(Option::unwrap_or_default)
-        .collect()
+        .collect();
+        let own = own_arguments(program, summaries, convention, blocks, &entries);
+        for held in &mut entries {
+            held.own = own.intersection(held.entered);
+        }
+        entries
     }
 }
 
@@ -678,21 +721,23 @@ fn by_position(summary: vlk_program::program::Summary, abi: Abi) -> Vec<u16> {
 /// Counts the arguments of the calls that became calls to functions of the program
 /// after the blocks were lifted, by the formats their own blocks set.
 pub(crate) fn count_further_arguments(
-    image: &Image,
+    program: &vlk_program::program::Program,
     summaries: Summaries<'_>,
     convention: Convention,
     blocks: &mut [vlk_ir::ir::Block],
 ) {
-    let Some(holds) = Held::before_further(image, summaries, convention, blocks) else {
+    let Some(holds) = Held::before_further(program, summaries, convention, blocks) else {
         return;
     };
+    let image = program.image();
+    let counts = counts_floats_in(convention);
     for (block, mut held) in blocks.iter_mut().zip(holds) {
         let mut constants = FxHashMap::<u16, u64>::default();
         for stmt in &mut block.stmts {
             count_further(image, summaries, stmt, &held, |register| {
                 constants.get(&register).copied()
             });
-            held.pass(stmt);
+            held.pass(stmt, counts);
             vlk_ir::ir::visit::for_each_write(stmt, |register| {
                 constants.remove(&register);
             });
@@ -797,7 +842,7 @@ fn own_arguments(
                     own.insert(register);
                 }
             }
-            held.pass(stmt);
+            held.pass(stmt, None);
         }
     }
     let registers = convention.arguments();
@@ -811,8 +856,14 @@ fn own_arguments(
 /// Gives a call to a function of the program that takes further arguments
 /// those its caller passes: what the last named one asks for, where it is a
 /// constant format that covers every argument register the caller sets, or
-/// the registers up to the last one set. A caller that sets none of the
-/// further ones may pass on its own.
+/// the registers up to the last one set.
+///
+/// A register is set for the call where it is written after the call before
+/// and nothing else reads that value. One before it that is not set is passed
+/// too: it holds a parameter of the caller already, or is left out before a
+/// value of two registers. A caller that sets none of the further ones may
+/// pass on its own parameters: those known to be, or all it was entered with
+/// where it leaves the last named one as it was too.
 fn count_further(
     image: &Image,
     summaries: Summaries<'_>,
@@ -892,7 +943,7 @@ fn count_further(
     let format = registers
         .get(named - 1)
         .and_then(|register| constant(*register))
-        .and_then(|address| crate::ssa::c_string(image, address));
+        .and_then(|address| format_string(image, address));
     if let Some(format) = format {
         let prototype = vlk_prototypes::prototypes::Prototype {
             params: vec![CType::pointer_to(CType::Void); named],
@@ -918,34 +969,42 @@ fn count_further(
             return;
         }
     }
-    // Up to the last one set, or those the caller was entered with.
-    let passed = |registers: &[u16], named: usize| {
+    let last_set = |registers: &[u16]| {
         registers
             .iter()
             .rposition(|register| held.set.contains(*register))
-            .map(|last| last + 1)
-            .filter(|set| *set > named)
-            .unwrap_or_else(|| {
-                let passed_on = registers
-                    .iter()
-                    .skip(named)
-                    .take_while(|register| held.entered.contains(**register));
-                named + passed_on.count()
-            })
+            .map_or(0, |last| last + 1)
     };
+    let leading = |registers: &[u16], held: Registers| {
+        registers
+            .iter()
+            .take_while(|register| held.contains(**register))
+            .count()
+    };
+    let further = registers.get(named..).unwrap_or_default();
     let count = if summary.skips_further_integers {
-        named
+        0
+    } else if let set @ 1.. = last_set(further) {
+        set
+    } else if registers[..named.min(registers.len())]
+        .last()
+        .is_some_and(|last| held.entered.contains(*last))
+    {
+        leading(further, held.entered)
     } else {
-        passed(registers, named)
+        leading(further, held.own)
     };
-    *args = arguments(*kind, *convention, image.isa, Some(count), 0);
+    *args = arguments(*kind, *convention, image.isa, Some(named + count), 0);
     if convention.counts_floats_apart() {
-        let floats = if summary.skips_further_floats {
-            0
-        } else if let (Convention::SysV, Some(count)) = (*convention, held.count) {
-            usize::from(count)
-        } else {
-            passed(convention.float_arguments(), 0)
+        let registers = convention.float_arguments();
+        let floats = match (*convention, held.count, last_set(registers)) {
+            _ if summary.skips_further_floats => 0,
+            (Convention::SysV, Some(count), _) => usize::from(count),
+            (_, Some(0), _) => 0,
+            // At least one is passed, set here or not.
+            (_, Some(_), set) => set.max(1),
+            (_, None, 0) => leading(registers, held.entered),
+            (_, None, set) => set,
         };
         *floats_named = append_float_arguments(args, *convention, Some(floats));
     }
@@ -1010,12 +1069,17 @@ fn format_call_lifted(
         .format
         .and_then(|format| convention.arguments().get(format))
         .and_then(|register| value(&Expr::reg(*register, 64)))
-        .and_then(|address| crate::ssa::c_string(image, address))
+        .and_then(|address| format_string(image, address))
     else {
         return;
     };
     *args = format_call_arguments(image, *kind, *convention, prototype, &format);
     *floats_named = args.is_some() && names_floats(*convention);
+}
+
+/// The format string at `address`.
+pub(crate) fn format_string(image: &Image, address: u64) -> Option<String> {
+    String::from_utf8(image.c_string(address, 0x1000)?.to_vec()).ok()
 }
 
 /// The arguments of a call of the variadic `prototype` with the constant
@@ -1288,12 +1352,10 @@ fn placed_call(
         None => crate::lift::language_convention(image, caller),
     };
     let variadic = target.is_some_and(|target| named_variadic(image, target));
+    let known = target.filter(|_| !variadic).map(summaries);
     // The callee's code shows how many arguments it names, not how many a
     // call passes.
-    let summary = target
-        .filter(|_| !variadic)
-        .map(summaries)
-        .filter(|summary| summary.further_from == 0);
+    let summary = known.filter(|summary| summary.further_from == 0);
     let cleanup_slots = if convention == Convention::Stdcall {
         target
             .and_then(|target| crate::lift::callee_cleanup(program, target))
@@ -1393,9 +1455,9 @@ fn placed_call(
     {
         args.push(Expr::reg(register, 64));
     }
-    let mut clobbers = summary.and_then(|summary| summary.clobbers);
+    let mut clobbers = known.and_then(|summary| summary.clobbers);
     let mut outputs = vlk_ir::ir::fallback_call_outputs(convention, image.isa, clobbers);
-    if let Some(output) = x87_result(image, summary.as_ref()) {
+    if let Some(output) = x87_result(image, known.as_ref()) {
         if let Some(clobbers) = &mut clobbers {
             clobbers.insert(output.register);
         }
@@ -1500,7 +1562,8 @@ pub(crate) fn call_through_as(
         .is_some_and(|prototype| prototype.variadic);
     let summary = import_called(image, &through).filter(|_| !variadic);
     let arity = summary.as_ref().and_then(|summary| summary.arity);
-    let mut args = arguments(kind, convention, image.isa, arity, 0);
+    let stack = summary.as_ref().map_or(0, |summary| summary.stack);
+    let mut args = arguments(kind, convention, image.isa, arity, stack);
     let floats_named = append_float_arguments(
         &mut args,
         convention,
@@ -1614,49 +1677,7 @@ pub(crate) fn guess_stack_arguments(
     named: impl Fn(Option<u64>) -> Option<usize>,
     blocks: &mut [vlk_ir::ir::Block],
 ) {
-    let sp = vlk_arch::arch::stack_pointer(isa);
-    let word = i64::from(vlk_arch::arch::pointer_bytes(isa));
-    let mask = u64::MAX >> (64 - 8 * word);
-    // The stack pointer plus a constant, as the lifter writes it: within the
-    // pointer's width.
-    fn offset(expr: &Expr, sp: u16, mask: u64) -> Option<i64> {
-        match expr {
-            Expr::Reg { index, .. } if *index == sp => Some(0),
-            Expr::Bin {
-                op: BinOp::And,
-                lhs,
-                rhs,
-            } if matches!(rhs.as_ref(), Expr::Const(value) if *value == mask) => {
-                offset(lhs, sp, mask)
-            }
-            Expr::Bin { op, lhs, rhs } if matches!(op, BinOp::Add | BinOp::Sub) => {
-                let Expr::Const(value) = rhs.as_ref() else {
-                    return None;
-                };
-                let base = offset(lhs, sp, mask)?;
-                let value = *value as i64;
-                Some(if *op == BinOp::Add {
-                    base + value
-                } else {
-                    base - value
-                })
-            }
-            _ => None,
-        }
-    }
-    let offset = |expr: &Expr| offset(expr, sp, mask);
-    let register = |expr: &Expr| match expr {
-        Expr::Bin {
-            op: BinOp::And,
-            lhs,
-            rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(value) if *value == mask) => match lhs.as_ref() {
-            Expr::Reg { index, .. } => Some(*index),
-            _ => None,
-        },
-        Expr::Reg { index, .. } => Some(*index),
-        _ => None,
-    };
+    let word = vlk_arch::arch::pointer_bytes(isa);
     let guessed = |stmt: &Stmt| match &stmt.kind {
         StmtKind::Call(Call {
             kind: CallKind::Invoke,
@@ -1675,86 +1696,48 @@ pub(crate) fn guess_stack_arguments(
     {
         return;
     }
-    let (entries, reads) = frame_reads(blocks, sp, offset);
+    let (accesses, reads) = frame_accesses(isa, own, blocks);
     for (position, block) in blocks.iter_mut().enumerate() {
-        let mut depth = entries[position];
         for at in 0..block.stmts.len() {
-            if let StmtKind::Assign { dest, value, .. } = &block.stmts[at].kind
-                && dest.index == sp
-            {
-                depth = moved(depth, value, offset);
-            }
             let Some((convention, named)) = guessed(&block.stmts[at]) else {
                 continue;
             };
-            // Where the stack pointer is, from where it is at the call.
-            let mut shift = 0i64;
-            let mut stored: Vec<(i64, i64)> = Vec::new();
-            let mut read: Vec<(i64, i64)> = Vec::new();
-            let saves = |before: &[Stmt], value: &Expr| {
-                position == 0
-                    && register(value).is_some_and(|register| {
-                        !own.arguments().contains(&register)
-                            && !before.iter().any(|stmt| {
-                                vlk_ir::ir::visit::statement_writes_register(stmt, register)
-                            })
-                    })
-            };
-            for (place, stmt) in block.stmts[..at].iter().enumerate().rev() {
-                if matches!(&stmt.kind, StmtKind::Call(_)) {
+            let sp = accesses[position][at].sp;
+            // From where the stack pointer is at the call.
+            let mut stored: Vec<(i64, u8)> = Vec::new();
+            let mut read: Vec<Bytes> = Vec::new();
+            for place in (0..at).rev() {
+                if !matches!(
+                    &block.stmts[place].kind,
+                    StmtKind::Assign { .. }
+                        | StmtKind::Ret { .. }
+                        | StmtKind::Store { .. }
+                        | StmtKind::Brif { .. }
+                ) {
                     break;
                 }
-                let read_by = |expr: &Expr, read: &mut Vec<(i64, i64)>| {
-                    loads(expr, &mut |addr, width| {
-                        if let Some(at) = offset(addr) {
-                            read.push((at + shift, width));
-                        }
-                    });
-                };
-                match &stmt.kind {
-                    StmtKind::Assign { value, .. } | StmtKind::Ret { value, .. } => {
-                        read_by(value, &mut read)
-                    }
-                    StmtKind::Store { addr, value, .. } => {
-                        read_by(addr, &mut read);
-                        read_by(value, &mut read);
-                    }
-                    StmtKind::Brif { lhs, rhs, .. } => {
-                        read_by(lhs, &mut read);
-                        read_by(rhs, &mut read);
-                    }
-                    _ => break,
-                }
-                match &stmt.kind {
-                    StmtKind::Store {
-                        addr, value, width, ..
-                    } if [word, 2 * word].contains(&i64::from(*width)) => {
-                        let width = i64::from(*width);
-                        if let Some(at) = offset(addr).map(|at| at + shift)
-                            && !read.iter().any(|read| overlap(*read, (at, width)))
-                            && !depth.is_some_and(|depth| {
-                                reads.iter().any(|read| {
-                                    overlap(read.place, (at + depth, width))
-                                        && (read.block != position
-                                            || read.stored.is_none_or(|stored| stored <= place))
-                                })
-                            })
-                            && !saves(&block.stmts[..place], value)
-                        {
-                            stored.push((at, width));
-                        }
-                    }
-                    StmtKind::Assign { dest, value, .. } if dest.index == sp => match offset(value)
-                    {
-                        Some(moved) => shift -= moved,
-                        None => break,
-                    },
-                    _ => {}
+                let access = &accesses[position][place];
+                read.extend(&access.reads);
+                if let Some(bytes @ (address, width)) = access.stored
+                    && let Some(sp) = sp.filter(|sp| sp.base == address.base)
+                    && [word, 2 * word].contains(&width)
+                    && !access.saves
+                    && !read.iter().any(|read| overlap(*read, bytes))
+                    && !reads.iter().any(|read| {
+                        overlap(read.bytes, bytes)
+                            && (read.block != position
+                                || read.stored.is_none_or(|stored| stored <= place))
+                    })
+                {
+                    stored.push((address.offset - sp.offset, width));
                 }
             }
             let mut count = 0;
             let mut pairs = Vec::new();
-            while let Some((_, width)) = stored.iter().find(|(at, _)| *at == count as i64 * word) {
+            while let Some((_, width)) = stored
+                .iter()
+                .find(|(at, _)| *at == count as i64 * i64::from(word))
+            {
                 if *width != word {
                     pairs.push(count);
                     count += 1;
@@ -1781,86 +1764,86 @@ pub(crate) fn guess_stack_arguments(
     }
 }
 
+/// Bytes of the frame, by the first and how many.
+type Bytes = (Address, u8);
+
+fn overlap((one, bytes): Bytes, (other, other_bytes): Bytes) -> bool {
+    one.base == other.base && !one.apart(bytes, other, other_bytes)
+}
+
+/// What a statement does to the frame.
+struct FrameAccess {
+    /// Where the stack pointer is before it.
+    sp: Option<Address>,
+    reads: Vec<Bytes>,
+    stored: Option<Bytes>,
+    /// Whether it stores a register that is no argument as the function found it.
+    saves: bool,
+}
+
 /// A read of the frame that sees more than what its block stored there before it.
 struct FrameRead {
     block: usize,
-    /// Its first byte, from where the stack pointer is as the function starts, and its
-    /// width.
-    place: (i64, i64),
+    bytes: Bytes,
     /// The last statement of the block before the read that stores there.
     stored: Option<usize>,
 }
 
-fn overlap((left, left_width): (i64, i64), (right, right_width): (i64, i64)) -> bool {
-    left < right + right_width && right < left + left_width
-}
-
-/// Where the stack pointer is after `value` is assigned to it.
-fn moved(depth: Option<i64>, value: &Expr, offset: impl Fn(&Expr) -> Option<i64>) -> Option<i64> {
-    depth?.checked_add(offset(value)?)
-}
-
-/// Where the stack pointer is as each block starts, from where it is as the function
-/// does, and the reads of the frame through it.
-fn frame_reads(
+/// What each statement of a function of convention `own` does to its frame, and the
+/// reads in the blocks whose place in it is known.
+fn frame_accesses(
+    isa: Isa,
+    own: Convention,
     blocks: &[vlk_ir::ir::Block],
-    sp: u16,
-    offset: impl Fn(&Expr) -> Option<i64> + Copy,
-) -> (Vec<Option<i64>>, Vec<FrameRead>) {
-    let successors = vlk_ir::ir::cfg::Cfg::normal(blocks).successors;
-    let mut entries: Vec<Option<i64>> = vec![None; blocks.len()];
-    entries[0] = Some(0);
-    let mut reads = Vec::new();
-    let mut seen = vec![false; blocks.len()];
-    seen[0] = true;
-    let mut pending = vec![0];
-    while let Some(position) = pending.pop() {
-        let mut depth = entries[position];
-        let mut written: Vec<(i64, i64, usize)> = Vec::new();
-        for (index, stmt) in blocks[position].stmts.iter().enumerate() {
-            for operand in stmt.operands() {
-                loads(operand, &mut |addr, width| {
-                    if let Some(at) = depth.and_then(|depth| depth.checked_add(offset(addr)?)) {
-                        let stored = written
-                            .iter()
-                            .rev()
-                            .find(|(from, bytes, _)| overlap((*from, *bytes), (at, width)))
-                            .map(|(.., index)| *index);
-                        reads.push(FrameRead {
-                            block: position,
-                            place: (at, width),
-                            stored,
-                        });
-                    }
-                });
-            }
-            match &stmt.kind {
-                StmtKind::Store { addr, width, .. } => {
-                    if let Some(at) = depth.and_then(|depth| depth.checked_add(offset(addr)?)) {
-                        written.push((at, i64::from(*width), index));
-                    }
+) -> (Vec<Vec<FrameAccess>>, Vec<FrameRead>) {
+    let rules = vlk_ir::ir::frame::Rules::new(isa, own, None);
+    let frame = Frame::new(blocks, &Cfg::normal(blocks), rules);
+    let mut reads: Vec<FrameRead> = Vec::new();
+    let accesses = blocks
+        .iter()
+        .enumerate()
+        .map(|(block, code)| {
+            // A block only a jump of unknown target leads to is followed alone.
+            let entry = frame.entry(block);
+            let mut state = entry.cloned().unwrap_or_else(|| State::on_entry(rules, []));
+            let mut accesses: Vec<FrameAccess> = Vec::new();
+            for (position, stmt) in code.stmts.iter().enumerate() {
+                let mut access = FrameAccess {
+                    sp: state.value(&Expr::reg(rules.sp, 64)).in_frame(),
+                    reads: vlk_ir::ir::visit::statement_loads(stmt)
+                        .into_iter()
+                        .filter_map(|(addr, width)| Some((state.value(addr).in_frame()?, width)))
+                        .collect(),
+                    stored: None,
+                    saves: false,
+                };
+                if entry.is_some() {
+                    reads.extend(access.reads.iter().map(|bytes| FrameRead {
+                        block,
+                        bytes: *bytes,
+                        stored: accesses.iter().rposition(|before| {
+                            before.stored.is_some_and(|stored| overlap(stored, *bytes))
+                        }),
+                    }));
                 }
-                StmtKind::Assign { dest, value, .. } if dest.index == sp => {
-                    depth = moved(depth, value, offset);
+                if let StmtKind::Store {
+                    addr, value, width, ..
+                } = &stmt.kind
+                {
+                    access.stored = state
+                        .value(addr)
+                        .in_frame()
+                        .map(|address| (address, *width));
+                    access.saves = matches!(state.value(value), Value::At(Address {
+                        base: Base::Entry(register),
+                        offset: 0,
+                    }) if !own.arguments().contains(&register));
                 }
-                _ => {}
+                accesses.push(access);
+                state.step(Place { block, position }, stmt);
             }
-        }
-        for &next in &successors[position] {
-            if !std::mem::replace(&mut seen[next], true) {
-                entries[next] = depth;
-                pending.push(next);
-            }
-        }
-    }
-    (entries, reads)
-}
-
-fn loads(expr: &Expr, found: &mut impl FnMut(&Expr, i64)) {
-    if let Expr::Load { addr, width, .. } = expr {
-        found(addr, i64::from(*width));
-    }
-    for child in vlk_ir::ir::visit::children(expr) {
-        loads(child, found);
-    }
+            accesses
+        })
+        .collect();
+    (accesses, reads)
 }

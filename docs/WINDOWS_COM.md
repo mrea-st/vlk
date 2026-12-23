@@ -21,9 +21,8 @@ integer or pointer parameters, and a result whose used bits fit the method's
 integer return type of at most 32 bits. A saved vtable is substituted only when
 its load immediately precedes the call and has one reader. Other calls retain
 their indirect form. Interface types are not inferred from slot numbers alone.
-On x86-32, recovery of an otherwise unknown stdcall argument count covers a
-single call in a single block with complete integer or pointer debug parameter types.
-A call whose argument count stays unknown is printed without arguments, under the comment
+On x86-32, a method called through a pointer whose type the debug information declares
+takes its argument count and convention from the header's type of the method. A call whose argument count stays unknown is printed without arguments, under the comment
 `unknown call arguments`.
 
 Referenced IID and CLSID values are matched against generated header constants.

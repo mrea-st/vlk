@@ -479,8 +479,7 @@ impl Lifter<'_> {
                     self.out
                         .stmts
                         .push(super::calls::bare(CallKind::Invoke, self.program, target));
-                    self.out.flags.pending = None;
-                    self.out.flags.touched = true;
+                    self.out.set_flags(None);
                 }
             }
             Opcode::MOV | Opcode::MVN | Opcode::MOVT => {
@@ -1164,8 +1163,7 @@ impl Lifter<'_> {
             Expr::reg(vlk_ir::ir::EXCHANGE, 64),
         ));
         self.float_compared = false;
-        self.out.flags.pending = None;
-        self.out.flags.touched = true;
+        self.out.set_flags(None);
     }
 
     /// The constant a general register holds, when the block's last write
@@ -1506,12 +1504,7 @@ impl Lifter<'_> {
                 if self.guarded && !first {
                     return false;
                 }
-                let test = self
-                    .out
-                    .flags
-                    .pending
-                    .as_ref()
-                    .map_or(Test::Unknown, |flags| flags.test(*condition, Isa::Arm32));
+                let test = self.out.test(*condition, Isa::Arm32);
                 if let Some(branch) = test.branch(*condition, *target) {
                     self.out.stmts.push(branch);
                     return true;
@@ -1565,6 +1558,8 @@ impl Lifter<'_> {
         match self.execute(instruction, pc, next, target) {
             Some(ended) => ended,
             None => {
+                // It may be the carry that is missing.
+                self.out.test(Cond::Cs, Isa::Arm32);
                 self.out.stmts.truncate(first);
                 self.out
                     .stmts
@@ -1629,6 +1624,7 @@ impl Lifter<'_> {
             super::carry::Exit {
                 flags: after.filter(|_| changed),
                 touched: changed,
+                wanted: false,
             },
         ));
         let test = self.out.test(condition, Isa::Arm32).invert();

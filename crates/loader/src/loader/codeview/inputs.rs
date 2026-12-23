@@ -20,7 +20,7 @@ pub(super) fn type_stream(bytes: &[u8]) -> types::Types {
         return types::Types::default();
     };
     let mut types = types::Types::read(bytes, start);
-    types.0.retain(|index, _| *index < end);
+    types.records.retain(|index, _| *index < end);
     types
 }
 

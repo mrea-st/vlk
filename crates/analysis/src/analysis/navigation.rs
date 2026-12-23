@@ -14,7 +14,7 @@ pub fn blocks(program: &Program, function: &Function) -> Result<Vec<Block>, Lift
     let targets = super::exceptions::exception_starts(&pads, extent.clone());
     // Navigation needs no inferred argument or return types from other functions.
     let summaries = |_| Summary::default();
-    let (mut blocks, tables) =
+    let (mut blocks, _) =
         match super::lifted::lift_with_tables(program, extent, targets, |targets| {
             crate::lift::lift_shared_with_targets(program, function.addr, size, targets, &summaries)
                 .map(|blocks| (*blocks).clone())
@@ -22,10 +22,8 @@ pub fn blocks(program: &Program, function: &Function) -> Result<Vec<Block>, Lift
             Ok(lifted) => lifted,
             Err(error) => return Err(error),
         };
-    let switched = tables.iter().map(|table| table.block_start).collect();
-    super::lifted::tail_calls_through_pointers(&mut blocks, &switched, image, function.addr);
+    super::lifted::tail_calls_through_pointers(&mut blocks, image, function.addr);
     super::indirect::resolve(&mut blocks, &pads, program);
-    super::jump_table::apply(&mut blocks, &tables);
     Ok(blocks)
 }
 

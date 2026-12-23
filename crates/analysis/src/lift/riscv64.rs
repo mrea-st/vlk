@@ -3,21 +3,24 @@
 //! holds a frame address, are followed at full width for the stack analysis. A single is
 //! kept in the low half of a float register with the high half set.
 
+mod bits;
 pub mod decode;
 pub mod text;
 
 use decode::{Alu, Atomic, Branch, FloatBinary, FloatCompare, Fused, Instruction, Op, Width, Xlen};
 
-use super::calls::bare;
+use super::calls::{self, bare, links_only};
+use super::machine::exclusive;
+use super::registers::{self, WORD, is_frame_address, low, offset_by, sign_extend};
 use super::{Decoded, Machine};
 use vlk_arch::arch::riscv64::{F0, GP, RA, S0, SP, slot};
+use vlk_base::target::Isa;
 use vlk_ir::ir::{
-    AtomicOp, BinOp, Call, Cond, Expr, MachineInstruction, Operation, Ordering, RegRef,
-    RoundedOperation, Rounding, Stmt, StmtKind,
+    AtomicOp, BinOp, Cond, Expr, MachineInstruction, Operation, Ordering, RegRef, RoundedOperation,
+    Rounding, Stmt, StmtKind,
 };
 use vlk_types::types::{CallKind, Convention, Precision};
 
-const WORD: u64 = 0xffff_ffff;
 /// The high half of a float register that holds a single.
 const BOXED: u64 = 0xffff_ffff_0000_0000;
 
@@ -36,48 +39,16 @@ pub(super) struct Lifter<'a> {
 }
 
 fn sign_extend_word(value: Expr) -> Expr {
-    if let Expr::Const(value) = value {
-        return Expr::constant(value as u32 as i32 as i64 as u64);
-    }
-    Expr::SignExtend {
-        value: Box::new(value),
-        width: 4,
-    }
-}
-
-fn low_word(value: Expr) -> Expr {
-    Expr::bin(BinOp::And, value, Expr::constant(WORD))
-}
-
-/// `value` plus `offset`, a negative one read as a subtraction.
-fn offset_by(value: Expr, offset: i64) -> Expr {
-    if offset < 0 {
-        Expr::bin(BinOp::Sub, value, Expr::constant(offset.unsigned_abs()))
-    } else {
-        Expr::bin(BinOp::Add, value, Expr::constant(offset as u64))
-    }
+    sign_extend(value, 4)
 }
 
 /// What an RV32 register keeps of `value`: its low 32 bits, or the whole
 /// of a frame address that sp gives s0, or sp or s0 give sp.
 fn narrowed(index: u16, value: Expr) -> Expr {
-    let base = match &value {
-        Expr::Reg { index, width: 64 } => Some(*index),
-        Expr::Bin { lhs, .. } => match lhs.as_ref() {
-            Expr::Reg { index, width: 64 } => Some(*index),
-            _ => None,
-        },
-        _ => None,
-    };
-    let frame = match index {
-        SP => matches!(base, Some(SP | S0)),
-        S0 => base == Some(SP),
-        _ => false,
-    };
-    match value {
-        _ if frame => value,
-        Expr::Const(value) => Expr::constant(value & WORD),
-        value => low_word(value),
+    if is_frame_address(Isa::RiscV32, index, &value) {
+        value
+    } else {
+        low(value)
     }
 }
 
@@ -253,14 +224,7 @@ impl<'a> Lifter<'a> {
         match slot(register) {
             None => Expr::constant(0),
             Some(GP) if let Some(address) = self.image.global_pointer => Expr::constant(address),
-            Some(index)
-                if self.narrow()
-                    && !vlk_arch::arch::frame_registers(vlk_base::target::Isa::RiscV32)
-                        .contains(&index) =>
-            {
-                Expr::reg(index, 32)
-            }
-            Some(index) => Expr::reg(index, 64),
+            Some(index) => registers::read(self.image.isa, index),
         }
     }
 
@@ -294,7 +258,7 @@ impl<'a> Lifter<'a> {
                     && !vlk_arch::arch::frame_registers(vlk_base::target::Isa::RiscV32)
                         .contains(&index) =>
             {
-                low_word(offset_by(self.read(base), offset))
+                low(offset_by(self.read(base), offset))
             }
             _ => Expr::bin(BinOp::Add, self.read(base), Expr::constant(offset as u64)),
         }
@@ -309,7 +273,7 @@ impl<'a> Lifter<'a> {
         let whole = Expr::reg(F0 + u16::from(register & 31), 64);
         match precision {
             Precision::Double => whole,
-            Precision::Single => low_word(whole),
+            Precision::Single => low(whole),
         }
     }
 
@@ -331,7 +295,6 @@ impl<'a> Lifter<'a> {
         self.out.stmts.push(Stmt {
             at: None,
             kind: StmtKind::Unsupported {
-                wants_flags: false,
                 text: format!("{} at 0x{pc:x}", text::text(instruction, pc)),
                 writes: Some(writes),
             },
@@ -358,16 +321,22 @@ impl<'a> Lifter<'a> {
                 Alu::Sub => narrow(BinOp::Sub, a, b),
                 Alu::Multiply => narrow(BinOp::Mul, a, b),
                 Alu::ShiftLeft => narrow(BinOp::Shl, a, count()),
-                Alu::ShiftRight => narrow(BinOp::Shr, low_word(a), count()),
+                Alu::ShiftRight => narrow(BinOp::Shr, low(a), count()),
                 // Shifting the sign-extended word keeps the shift from
                 // depending on the width of the count.
                 Alu::ShiftRightArithmetic => narrow(BinOp::Sar, sign_extend_word(a), count()),
-                Alu::Divide => narrow(BinOp::DivS, low_word(a), low_word(b)),
-                Alu::DivideUnsigned => narrow(BinOp::DivU, low_word(a), low_word(b)),
-                Alu::Remainder => narrow(BinOp::ModS, low_word(a), low_word(b)),
-                Alu::RemainderUnsigned => narrow(BinOp::ModU, low_word(a), low_word(b)),
-                // The decoder gives no word form of the rest.
-                _ => Expr::constant(0),
+                Alu::Divide => narrow(BinOp::DivS, low(a), low(b)),
+                Alu::DivideUnsigned => narrow(BinOp::DivU, low(a), low(b)),
+                Alu::Remainder => narrow(BinOp::ModS, low(a), low(b)),
+                Alu::RemainderUnsigned => narrow(BinOp::ModU, low(a), low(b)),
+                Alu::Less
+                | Alu::LessUnsigned
+                | Alu::Xor
+                | Alu::Or
+                | Alu::And
+                | Alu::MultiplyHigh
+                | Alu::MultiplyHighSignedUnsigned
+                | Alu::MultiplyHighUnsigned => unreachable!("a word form of {op:?}"),
             };
         }
         match op {
@@ -403,22 +372,9 @@ impl<'a> Lifter<'a> {
     }
 
     fn call(&mut self, target: Option<u64>, through: Option<Expr>) {
-        match (target, through) {
-            (Some(target), _) => {
-                self.out
-                    .stmts
-                    .push(bare(CallKind::Invoke, self.program, Some(target)));
-            }
-            (None, Some(through)) => {
-                self.out.stmts.push(super::call_through_as(
-                    CallKind::Invoke,
-                    self.image,
-                    through,
-                    Convention::of(self.image.isa, self.image.format, self.image.go),
-                ));
-            }
-            (None, None) => {}
-        }
+        self.out
+            .stmts
+            .extend(calls::bare_through(self.program, target, through));
     }
 
     fn float(&mut self, instruction: &Instruction, pc: u64) {
@@ -577,7 +533,7 @@ impl<'a> Lifter<'a> {
             {
                 let to = precision(to);
                 let source = if word && !self.narrow() {
-                    low_word(self.read(rs1))
+                    low(self.read(rs1))
                 } else {
                     self.operand(rs1)
                 };
@@ -606,7 +562,7 @@ impl<'a> Lifter<'a> {
                 let value = match p {
                     Precision::Double => self.read(rs1),
                     Precision::Single if self.narrow() => self.operand(rs1),
-                    Precision::Single => low_word(self.read(rs1)),
+                    Precision::Single => low(self.read(rs1)),
                 };
                 self.write_float(rd, p, value);
             }
@@ -693,7 +649,7 @@ impl<'a> Lifter<'a> {
         let result = operation.result();
         let bits = match result {
             Precision::Double => Expr::reg(output.index, 64),
-            Precision::Single => low_word(Expr::reg(output.index, 64)),
+            Precision::Single => low(Expr::reg(output.index, 64)),
         };
         self.write_float(rd, result, bits);
     }
@@ -718,34 +674,28 @@ impl<'a> Lifter<'a> {
             _ => value,
         };
         let operand = |width: Width, value: Expr| match width {
-            Width::Word if !narrow => low_word(value),
+            Width::Word if !narrow => low(value),
             _ => value,
         };
         match op {
             Op::LoadReserved(width) => {
-                self.out.stmts.push(Stmt::machine(
-                    MachineInstruction::ArmExclusive {
-                        load: true,
-                        width: width.bytes(),
-                        pair: false,
-                        ordered: order != 0,
-                    },
-                    vec![address],
-                    vec![output],
+                self.out.stmts.push(exclusive(
+                    address,
+                    None,
+                    width.bytes(),
+                    order != 0,
+                    output.index,
                 ));
                 self.write(rd, extend(width, Expr::reg(output.index, 64)));
             }
             Op::StoreConditional(width) => {
                 let value = operand(width, self.operand(rs2));
-                self.out.stmts.push(Stmt::machine(
-                    MachineInstruction::ArmExclusive {
-                        load: false,
-                        width: width.bytes(),
-                        pair: false,
-                        ordered: order != 0,
-                    },
-                    vec![address, value],
-                    vec![output],
+                self.out.stmts.push(exclusive(
+                    address,
+                    Some(value),
+                    width.bytes(),
+                    order != 0,
+                    output.index,
                 ));
                 self.write(rd, Expr::reg(output.index, 64));
             }
@@ -789,6 +739,124 @@ impl<'a> Lifter<'a> {
         }
     }
 
+    /// A jump, a call or a return. Returns whether it ends the block.
+    fn jump(&mut self, step: &Step, pc: u64) -> bool {
+        let Instruction {
+            op,
+            rd,
+            rs1,
+            imm,
+            length,
+            ..
+        } = step.instruction;
+        let next = pc.wrapping_add(u64::from(length));
+        if op == Op::Jal {
+            let target = match self.image.relocations.get(&pc) {
+                Some(target) => *target,
+                None => self.destination(pc, imm),
+            };
+            if rd == 0 {
+                // In an object a jump to itself is an unresolved
+                // reference to another function.
+                if target == pc && self.image.relocatable {
+                    self.out.stmts.extend([
+                        bare(CallKind::Tail, self.program, None),
+                        Stmt::ret(Expr::reg(
+                            vlk_arch::arch::RETURN,
+                            if self.narrow() { 32 } else { 64 },
+                        )),
+                    ]);
+                    return true;
+                }
+                self.out.stmts.push(Stmt::branch(target));
+                return true;
+            }
+            self.link(rd, next);
+            if !links_only(self.image, target, next) {
+                self.call(Some(target), None);
+            }
+            return false;
+        }
+        // A jump goes to a known place only where the instructions alone show it; a
+        // call through a register is completed when the block is built.
+        let outside = self
+            .image
+            .relocations
+            .get(&pc.wrapping_sub(4))
+            .copied()
+            .filter(|_| self.image.relocatable && step.far.is_some());
+        let known = outside.or(step.far);
+        if rd == 0 {
+            if slot(rs1) == Some(RA) && imm == 0 {
+                self.out.stmts.push(Stmt::ret(Expr::reg(
+                    vlk_arch::arch::RETURN,
+                    if self.narrow() { 32 } else { 64 },
+                )));
+            } else if let Some(target) = known {
+                self.out.stmts.push(Stmt::branch(target));
+            } else {
+                self.out.stmts.push(Stmt::jump(self.address(rs1, imm)));
+            }
+            return true;
+        }
+        if let Some(target) = known {
+            self.link(rd, next);
+            if !links_only(self.image, target, next) {
+                self.call(Some(target), None);
+            }
+            return false;
+        }
+        // `jalr ra, 0(ra)` calls the address ra held before the link.
+        let through = self.address(rs1, imm);
+        let through = if rs1 == rd {
+            self.hold(through)
+        } else {
+            through
+        };
+        self.link(rd, next);
+        self.call(None, Some(through));
+        false
+    }
+
+    /// A read or a change of a control and status register.
+    fn status(&mut self, instruction: &Instruction, op: decode::Csr, immediate: bool) {
+        let Instruction { rd, rs1, imm, .. } = *instruction;
+        let change = match op {
+            decode::Csr::Write => 1,
+            decode::Csr::Set => 2,
+            decode::Csr::Clear => 3,
+        };
+        // Setting or clearing no bits only reads the register.
+        let reads_only = change != 1 && rs1 == 0;
+        let inputs = if reads_only {
+            Vec::new()
+        } else if immediate {
+            vec![Expr::constant(u64::from(rs1))]
+        } else {
+            vec![self.operand(rs1)]
+        };
+        let output = RegRef {
+            index: vlk_ir::ir::temporaries::RISCV_OUTPUT,
+            width: 64,
+        };
+        // A read with no destination still happens when nothing
+        // is written, so that the statement has an effect to show.
+        let outputs = if rd != 0 || reads_only {
+            vec![output]
+        } else {
+            Vec::new()
+        };
+        self.out.stmts.push(Stmt::machine(
+            MachineInstruction::RiscvCsr {
+                register: imm as u16,
+                change,
+            },
+            inputs,
+            outputs,
+        ));
+        self.write(rd, Expr::reg(output.index, 64));
+    }
+
     fn instruction(&mut self, step: &Step, pc: u64) -> bool {
         let instruction = &step.instruction;
         let Instruction {
@@ -797,10 +865,8 @@ impl<'a> Lifter<'a> {
             rs1,
             rs2,
             imm,
-            length,
             ..
         } = *instruction;
-        let next = pc.wrapping_add(u64::from(length));
         match op {
             Op::Lui => {
                 self.write(rd, Expr::constant(imm as u64));
@@ -809,70 +875,7 @@ impl<'a> Lifter<'a> {
                 let value = self.destination(pc, imm);
                 self.write(rd, Expr::constant(value));
             }
-            Op::Jal => {
-                let target = match self.image.relocations.get(&pc) {
-                    Some(target) => *target,
-                    None => self.destination(pc, imm),
-                };
-                if rd == 0 {
-                    // In an object a jump to itself is an unresolved
-                    // reference to another function.
-                    if target == pc && self.image.relocatable {
-                        self.out.stmts.extend([
-                            bare(CallKind::Tail, self.program, None),
-                            Stmt::ret(Expr::reg(
-                                vlk_arch::arch::RETURN,
-                                if self.narrow() { 32 } else { 64 },
-                            )),
-                        ]);
-                        return true;
-                    }
-                    self.out.stmts.push(Stmt::branch(target));
-                    return true;
-                }
-                self.link(rd, next);
-                self.call(Some(target), None);
-                return false;
-            }
-            Op::Jalr => {
-                // A jump goes to a known place only where the instructions alone show it; a
-                // call through a register is completed when the block is built.
-                let outside = self
-                    .image
-                    .relocations
-                    .get(&pc.wrapping_sub(4))
-                    .copied()
-                    .filter(|_| self.image.relocatable && step.far.is_some());
-                let known = outside.or(step.far);
-                if rd == 0 {
-                    if slot(rs1) == Some(RA) && imm == 0 {
-                        self.out.stmts.push(Stmt::ret(Expr::reg(
-                            vlk_arch::arch::RETURN,
-                            if self.narrow() { 32 } else { 64 },
-                        )));
-                    } else if let Some(target) = known {
-                        self.out.stmts.push(Stmt::branch(target));
-                    } else {
-                        self.out.stmts.push(Stmt::jump(self.address(rs1, imm)));
-                    }
-                    return true;
-                }
-                if let Some(target) = known {
-                    self.link(rd, next);
-                    self.call(Some(target), None);
-                    return false;
-                }
-                // `jalr ra, 0(ra)` calls the address ra held before the link.
-                let through = self.address(rs1, imm);
-                let through = if rs1 == rd {
-                    self.hold(through)
-                } else {
-                    through
-                };
-                self.link(rd, next);
-                self.call(None, Some(through));
-                return false;
-            }
+            Op::Jal | Op::Jalr => return self.jump(step, pc),
             Op::Branch(branch) => {
                 let cond = match branch {
                     Branch::Equal => Cond::Eq,
@@ -907,7 +910,7 @@ impl<'a> Lifter<'a> {
                 let value = match width {
                     Width::Double => self.read(rs2),
                     _ if self.narrow() => self.operand(rs2),
-                    _ => low_word(self.read(rs2)),
+                    _ => low(self.read(rs2)),
                 };
                 self.out
                     .stmts
@@ -946,60 +949,19 @@ impl<'a> Lifter<'a> {
             }
             Op::Fence | Op::FenceInstructions => {}
             Op::Ecall => {
-                self.out.stmts.push(Stmt {
-                    at: None,
-                    kind: StmtKind::Call(Call {
-                        // The kernel reads no floating-point register.
-                        floats_named: true,
-                        outputs: vlk_ir::ir::fallback_call_outputs(
-                            Convention::SyscallRiscv,
-                            self.image.isa,
-                            None,
-                        ),
-                        ..Call::new(CallKind::Syscall, Convention::SyscallRiscv)
-                    }),
-                });
+                self.out.stmts.push(calls::syscall(
+                    Convention::SyscallRiscv,
+                    self.image.isa,
+                    None,
+                ));
             }
-            Op::Ebreak => {
+            Op::Bits { op, extent, second } => self.bits(instruction, op, extent, second),
+            Op::Unknown => self.out.stmts.push(super::undecodable(pc)),
+            Op::Ebreak | Op::Illegal => {
                 self.out.stmts.push(Stmt::trap());
                 return true;
             }
-            Op::Csr { op, immediate } => {
-                let change = match op {
-                    decode::Csr::Write => 1,
-                    decode::Csr::Set => 2,
-                    decode::Csr::Clear => 3,
-                };
-                // Setting or clearing no bits only reads the register.
-                let reads_only = change != 1 && rs1 == 0;
-                let inputs = if reads_only {
-                    Vec::new()
-                } else if immediate {
-                    vec![Expr::constant(u64::from(rs1))]
-                } else {
-                    vec![self.operand(rs1)]
-                };
-                let output = RegRef {
-                    index: vlk_ir::ir::temporaries::RISCV_OUTPUT,
-                    width: 64,
-                };
-                // A read with no destination still happens when nothing
-                // is written, so that the statement has an effect to show.
-                let outputs = if rd != 0 || reads_only {
-                    vec![output]
-                } else {
-                    Vec::new()
-                };
-                self.out.stmts.push(Stmt::machine(
-                    MachineInstruction::RiscvCsr {
-                        register: imm as u16,
-                        change,
-                    },
-                    inputs,
-                    outputs,
-                ));
-                self.write(rd, Expr::reg(output.index, 64));
-            }
+            Op::Csr { op, immediate } => self.status(instruction, op, immediate),
             Op::LoadReserved(_) | Op::StoreConditional(_) | Op::Atomic { .. } => {
                 self.atomic(instruction);
             }
@@ -1030,12 +992,14 @@ fn branch_target(xlen: Xlen, step: &Step, pc: u64) -> Option<u64> {
     }
 }
 
-pub(super) fn decode(bytes: &[u8], addr: u64) -> (Vec<Decoded<Step>>, Option<String>) {
-    decode_steps(bytes, addr, Xlen::Rv64)
-}
-
-pub(super) fn decode32(bytes: &[u8], addr: u64) -> (Vec<Decoded<Step>>, Option<String>) {
-    decode_steps(bytes, addr, Xlen::Rv32)
+pub(super) fn decode_known(
+    bytes: &[u8],
+    addr: u64,
+    xlen: Xlen,
+) -> (Vec<Decoded<Step>>, Option<String>) {
+    let (decoded, stop) = decode_steps(bytes, addr, xlen);
+    let (decoded, _) = super::known(decoded, |step| step.instruction.op == Op::Unknown);
+    (decoded, stop)
 }
 
 pub(super) fn decode_steps(
@@ -1048,7 +1012,11 @@ pub(super) fn decode_steps(
     let mut upper: Option<(u8, u64)> = None;
     while offset < bytes.len() {
         let pc = addr.wrapping_add(offset as u64);
-        let Some(instruction) = decode::decode(&bytes[offset..], xlen) else {
+        let Some(instruction) = decode::decode(&bytes[offset..], xlen).or_else(|| {
+            let low = u16::from_le_bytes(*bytes[offset..].first_chunk()?);
+            decode::undecoded(low)
+                .filter(|unknown| offset + usize::from(unknown.length) <= bytes.len())
+        }) else {
             return (
                 decoded,
                 Some(format!("undecodable instruction at 0x{pc:x}")),
@@ -1109,6 +1077,7 @@ impl Machine for Lifter<'_> {
 
 mod starts;
 
-pub(crate) use starts::{direct_transfers, function_starts, global_pointer_at_entry, opens};
+pub(super) use starts::units;
+pub(crate) use starts::{global_pointer_at_entry, opens};
 #[cfg(test)]
 mod tests;

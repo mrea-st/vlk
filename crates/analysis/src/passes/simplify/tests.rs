@@ -5,19 +5,17 @@ use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 #[test]
 fn result_groups_keep_every_value_when_their_children_fold() {
     use vlk_ir::ir::{BinOp, Expr, FunctionIr, Operation, Stmt, StmtKind};
-    for last in [2, 3] {
+    for count in 1..=4 {
+        let sum = |last| Expr::Bin {
+            op: BinOp::Add,
+            lhs: Box::new(Expr::Const(last)),
+            rhs: Box::new(Expr::Const(4)),
+        };
         let mut ir = FunctionIr::single_block(
             vlk_base::target::Isa::X86_64,
             vec![Stmt::ret(Expr::apply(
                 Operation::Results,
-                vec![
-                    Expr::Const(7),
-                    Expr::Bin {
-                        op: BinOp::Add,
-                        lhs: Box::new(Expr::Const(last)),
-                        rhs: Box::new(Expr::Const(4)),
-                    },
-                ],
+                (0..count).map(sum).collect(),
             ))],
         );
         simplify(&mut ir);
@@ -25,7 +23,7 @@ fn result_groups_keep_every_value_when_their_children_fold() {
             matches!(
                 &ir.blocks[0].stmts[0].kind,
                 StmtKind::Ret { value: Expr::Apply { op: Operation::Results, args }, .. }
-                    if *args == vec![Expr::Const(7), Expr::Const(last + 4)]
+                    if *args == (0..count).map(|last| Expr::Const(last + 4)).collect::<Vec<_>>()
             ),
             "{}",
             ir.render()
@@ -1125,7 +1123,7 @@ fn a_remainder_is_taken_only_of_the_value_that_was_divided() {
     for (from, divided) in [
         (whole.clone(), whole.clone()),
         (half.clone(), half.clone()),
-        (mask(whole.clone()), half.clone()),
+        (mask(whole), half),
     ] {
         let taken = algebraic(less(&from, &divided));
         assert_eq!(taken, Expr::bin(BinOp::ModU, divided, Expr::Const(10)));

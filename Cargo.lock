@@ -771,27 +771,19 @@ name = "vlk"
 version = "0.3.0"
 dependencies = [
  "clap",
- "cpp_demangle",
  "flate2",
  "gimli",
  "iced-x86",
  "indexmap",
  "libc",
- "lzma-rs",
- "memchr",
- "memmap2",
  "object",
  "postcard",
- "proc-macro2",
- "rayon",
  "rquickjs",
  "rustc-demangle",
  "rustc-hash",
  "serde",
  "serde_json",
  "sha2",
- "syn",
- "thiserror",
  "vlk-analysis",
  "vlk-arch",
  "vlk-base",
@@ -804,6 +796,7 @@ dependencies = [
  "vlk-sigs",
  "vlk-smt",
  "vlk-types",
+ "vlk-validate",
  "yaxpeax-arch",
  "yaxpeax-arm",
 ]
@@ -903,15 +896,12 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "vlk",
  "vlk-analysis",
  "vlk-arch",
  "vlk-base",
  "vlk-ir",
- "vlk-program",
  "vlk-render",
  "vlk-types",
- "yaxpeax-arch",
 ]
 
 [[package]]
@@ -952,7 +942,6 @@ dependencies = [
  "object",
  "rustc-hash",
  "serde",
- "serde_json",
  "vlk-analysis",
  "vlk-arch",
  "vlk-base",
@@ -992,14 +981,11 @@ version = "0.3.0"
 dependencies = [
  "rustc-hash",
  "serde_json",
- "sha2",
  "syn",
  "vlk-analysis",
  "vlk-arch",
  "vlk-base",
- "vlk-eval",
  "vlk-ir",
- "vlk-loader",
  "vlk-render",
  "vlk-types",
 ]
@@ -1012,6 +998,21 @@ dependencies = [
  "serde",
  "vlk-arch",
  "vlk-base",
+]
+
+[[package]]
+name = "vlk-validate"
+version = "0.3.0"
+dependencies = [
+ "rustc-hash",
+ "sha2",
+ "vlk-analysis",
+ "vlk-arch",
+ "vlk-base",
+ "vlk-ir",
+ "vlk-loader",
+ "vlk-smt",
+ "vlk-types",
 ]
 
 [[package]]

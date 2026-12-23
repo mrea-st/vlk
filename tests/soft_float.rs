@@ -106,7 +106,7 @@ fn soft_float_code_prints_the_float_operations_it_calls_for() {
             let mut code = String::new();
             for function in FUNCTIONS {
                 let address = binary.find(function).expect("function exists").addr;
-                let printed = binary.decompile(address, None, None).expect("decompile");
+                let printed = binary.decompile(address, None).expect("decompile");
                 assert!(!printed.contains("unsupported"), "{tag}: {printed}");
                 assert!(
                     !["__aeabi_", "df3(", "sf3(", "df2(", "sf2(", "idf(", "isf("]

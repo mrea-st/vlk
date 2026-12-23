@@ -1,9 +1,11 @@
 mod pe;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 
-use object::read::{File as ObjFile, Object, ObjectSection, ObjectSymbol, ObjectSymbolTable};
+use object::read::{
+    File as ObjFile, Object, ObjectSection, ObjectSegment, ObjectSymbol, ObjectSymbolTable,
+};
 use object::{RelocationTarget, SymbolIndex};
 
 /// Whether a section holds linkage stubs, whose code no prologue scan
@@ -41,12 +43,8 @@ pub(super) fn imports(file: &ObjFile) -> FxHashMap<u64, String> {
             let RelocationTarget::Symbol(index) = relocation.target() else {
                 return None;
             };
-            let Some(symbol) = symbols.symbol_by_index(index).ok() else {
-                return None;
-            };
-            let Some(name) = symbol.name().ok() else {
-                return None;
-            };
+            let symbol = symbols.symbol_by_index(index).ok()?;
+            let name = symbol.name().ok()?;
             (!name.is_empty() && symbol.is_undefined()).then(|| (slot, name.to_owned()))
         })
         .collect()
@@ -150,12 +148,8 @@ pub(super) fn stubs(file: &ObjFile) -> Vec<(u64, String)> {
             let RelocationTarget::Symbol(index) = relocation.target() else {
                 return None;
             };
-            let Some(symbol) = symbols.symbol_by_index(index).ok() else {
-                return None;
-            };
-            let Some(name) = symbol.name().ok() else {
-                return None;
-            };
+            let symbol = symbols.symbol_by_index(index).ok()?;
+            let name = symbol.name().ok()?;
             (!name.is_empty()).then(|| (slot, name.to_owned()))
         })
         .collect();
@@ -186,8 +180,13 @@ pub(super) fn stubs(file: &ObjFile) -> Vec<(u64, String)> {
         let Ok(bytes) = section.data() else {
             continue;
         };
-        // `.plt.got` holds 8-byte stubs; the others 16-byte ones.
-        let stride = if name == ".plt.got" { 8 } else { 16 };
+        // `.plt.got` holds 8-byte stubs; the others 16-byte ones. Those of
+        // AArch64 may take 24 bytes, and are found by their first instruction.
+        let stride = match file.architecture() {
+            object::Architecture::Aarch64 => 4,
+            _ if name == ".plt.got" => 8,
+            _ => 16,
+        };
         let found = match file.architecture() {
             object::Architecture::I386 => x86_slots_mode(bytes, section.address(), 32, got),
             object::Architecture::X86_64 => x86_slots(bytes, section.address()),
@@ -260,7 +259,7 @@ fn powerpc_stubs(file: &ObjFile, slots: &FxHashMap<u64, String>) -> Vec<(u64, St
                 0x3d60_0000 => vec![u64::from(offset)],
                 _ => continue,
             };
-            let address = section.address() + index as u64 * 4;
+            let address = section.address().wrapping_add(index as u64 * 4);
             if let Some(name) = candidates
                 .into_iter()
                 .find_map(|slot| slots.get(&(slot & 0xffff_ffff)))
@@ -310,7 +309,7 @@ fn powerpc64_stubs(file: &ObjFile, slots: &FxHashMap<u64, String>) -> Vec<(u64, 
                 }
             })
             .collect();
-        let at = |index: usize| section.address() + index as u64 * 4;
+        let at = |index: usize| section.address().wrapping_add(index as u64 * 4);
         let low = |word: u32| i64::from(word as u16 as i16);
         for index in 0..words.len() {
             let found = match words[index..] {
@@ -395,6 +394,63 @@ fn arm_slots(bytes: &[u8], base: u64) -> Vec<(u64, u64)> {
         slots.push((pc, u64::from(slot)));
     }
     slots
+}
+
+/// The slots a Mach-O image's binding opcodes fill with what other modules
+/// define, each with the name and what is added to its address.
+pub(super) fn macho_bindings(file: &ObjFile) -> BTreeMap<u64, (String, i64)> {
+    let mut found = BTreeMap::new();
+    let ObjFile::MachO64(macho) = file else {
+        return found;
+    };
+    let segments: Vec<_> = macho
+        .segments()
+        .map(|segment| (segment.address(), segment.size()))
+        .collect();
+    let Ok(mut commands) = macho.macho_load_commands() else {
+        return found;
+    };
+    let defined: FxHashSet<&[u8]> = file
+        .symbols()
+        .filter(|symbol| !symbol.is_undefined())
+        .filter_map(|symbol| symbol.name_bytes().ok())
+        .collect();
+    while let Ok(Some(command)) = commands.next() {
+        let Ok(Some(info)) = command.dyld_info() else {
+            continue;
+        };
+        for binds in [
+            info.binds(macho.endian(), macho.data(), 8),
+            info.lazy_binds(macho.endian(), macho.data(), 8),
+            info.weak_binds(macho.endian(), macho.data(), 8),
+        ] {
+            let Ok(mut binds) = binds else {
+                continue;
+            };
+            // A malformed repeat opcode must not cause unbounded work.
+            for _ in 0..macho.data().len() {
+                let Ok(Some(bind)) = binds.next() else {
+                    break;
+                };
+                let Some((base, size)) = segments.get(usize::from(bind.segment_index)) else {
+                    continue;
+                };
+                if bind.segment_offset >= *size || defined.contains(bind.symbol) {
+                    continue;
+                }
+                let (Some(address), Ok(name)) = (
+                    base.checked_add(bind.segment_offset),
+                    std::str::from_utf8(bind.symbol),
+                ) else {
+                    continue;
+                };
+                found
+                    .entry(address)
+                    .or_insert_with(|| (name.to_owned(), bind.addend));
+            }
+        }
+    }
+    found
 }
 
 /// `(address, imported name)` for each entry of a Mach-O image's sections
@@ -499,7 +555,8 @@ fn x86_slots_mode(bytes: &[u8], base: u64, bitness: u32, got: Option<u64>) -> Ve
     slots
 }
 
-/// `(adrp address, slot)` for each `adrp x16, page; ldr x17, [x16, #offset]`.
+/// `(stub address, slot)` for each `adrp x16, page; ldr x17, [x16, #offset]`,
+/// with the `bti c` before it.
 fn aarch64_slots(bytes: &[u8], base: u64) -> Vec<(u64, u64)> {
     let words: Vec<u32> = bytes
         .as_chunks::<4>()
@@ -519,7 +576,9 @@ fn aarch64_slots(bytes: &[u8], base: u64) -> Vec<(u64, u64)> {
         let pages = (immediate << 43) >> 43;
         let page = (pc & !0xfff).wrapping_add((pages << 12) as u64);
         let offset = u64::from((ldr >> 10) & 0xfff) * 8;
-        slots.push((pc, page.wrapping_add(offset)));
+        let guarded = index > 0 && words[index - 1] == 0xd503_245f;
+        let start = if guarded { pc.wrapping_sub(4) } else { pc };
+        slots.push((start, page.wrapping_add(offset)));
     }
     slots
 }
@@ -582,6 +641,24 @@ mod tests {
     use super::{aarch64_slots, x86_slots};
 
     #[test]
+    fn i386_stubs_reach_slots_in_a_table_without_a_section_of_its_own() {
+        let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+            .join("tests/fixtures/metrics/relocations.i386.O2.stripped.elf");
+        let mut bytes = std::fs::read(path).unwrap();
+        let stubs = |bytes: &[u8]| super::stubs(&object::File::parse(bytes).unwrap());
+        let expected = stubs(&bytes);
+        assert!(!expected.is_empty());
+        // The section that holds the slots is then called `.got`.
+        let name = b".got.plt\0";
+        let at = bytes
+            .windows(name.len())
+            .position(|window| window == name)
+            .unwrap();
+        bytes[at + 4] = 0;
+        assert_eq!(stubs(&bytes), expected);
+    }
+
+    #[test]
     fn stubs_jump_through_their_slots() {
         // jmp [rip + 0x10] at 0x1000: the slot is 0x1016.
         assert_eq!(
@@ -594,6 +671,9 @@ mod tests {
             .flat_map(|word| word.to_le_bytes())
             .collect();
         assert_eq!(aarch64_slots(&code, 0x2000), vec![(0x2000, 0x3018)]);
+        let mut guarded = 0xd503_245f_u32.to_le_bytes().to_vec();
+        guarded.extend(code);
+        assert_eq!(aarch64_slots(&guarded, 0x1ffc), vec![(0x1ffc, 0x3018)]);
         let words = [0xe28f_c600u32, 0xe28c_ca01, 0xe5bc_f024];
         let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         for base in [0x1000, u64::from(u32::MAX) - 11] {

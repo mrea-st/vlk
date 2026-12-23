@@ -15,19 +15,13 @@ struct Header {
 }
 
 fn header(bytes: &[u8]) -> Result<Header, DecodeError> {
-    let identity = match slice(bytes, 0, 6) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
+    let identity = slice(bytes, 0, 6)?;
     if &identity[..4] != b"\x7fELF" || identity[5] != 1 || !matches!(identity[4], 1 | 2) {
         return Err(DecodeError::Unsupported(
             "ELF class or byte order".to_owned(),
         ));
     }
-    let machine = match number(bytes, 18, 2) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
+    let machine = number(bytes, 18, 2)?;
     let (size, word, format) = match (identity[4], machine) {
         (2, 62) => (64, 8, 22),
         (2, 183) => (64, 8, 42),
@@ -40,53 +34,27 @@ fn header(bytes: &[u8]) -> Result<Header, DecodeError> {
             )));
         }
     };
-    let offset = match number(bytes, if word == 8 { 32 } else { 28 }, word) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
-    let width = match number(bytes, size - 10, 2) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
-    let count = match number(bytes, size - 8, 2) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
+    let offset = number(bytes, if word == 8 { 32 } else { 28 }, word)?;
+    let width = number(bytes, size - 10, 2)?;
+    let count = number(bytes, size - 8, 2)?;
     if offset != size || width != if word == 8 { 56 } else { 32 } || count == 0 || count > 128 {
         return Err(DecodeError::Unsupported(
             "ELF program header layout".to_owned(),
         ));
     }
     let end = offset + width * count;
-    if let Err(error) = slice(bytes, 0, end) {
-        return Err(error);
-    }
+    slice(bytes, 0, end)?;
     let mut segments = Vec::new();
     for index in 0..count {
         let start = offset + width * index;
-        let segment_type = match number(bytes, start, 4) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let segment_type = number(bytes, start, 4)?;
         if segment_type != 1 {
             continue;
         }
-        let offset = match number(bytes, start + if word == 8 { 8 } else { 4 }, word) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        let size = match number(bytes, start + if word == 8 { 32 } else { 16 }, word) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        let memory_size = match number(bytes, start + if word == 8 { 40 } else { 20 }, word) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        let address = match number(bytes, start + if word == 8 { 16 } else { 8 }, word) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let offset = number(bytes, start + if word == 8 { 8 } else { 4 }, word)?;
+        let size = number(bytes, start + if word == 8 { 32 } else { 16 }, word)?;
+        let memory_size = number(bytes, start + if word == 8 { 40 } else { 20 }, word)?;
+        let address = number(bytes, start + if word == 8 { 16 } else { 8 }, word)?;
         if memory_size < size || address.checked_add(memory_size).is_none() {
             return Err(DecodeError::invalid(
                 start,
@@ -96,10 +64,7 @@ fn header(bytes: &[u8]) -> Result<Header, DecodeError> {
         if offset > MAX_FILE_SIZE as usize || size > MAX_FILE_SIZE as usize - offset {
             return Err(DecodeError::invalid(start, "ELF segment exceeds 128 MiB"));
         }
-        let segment_flags = match number(bytes, start + if word == 8 { 4 } else { 24 }, 4) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let segment_flags = number(bytes, start + if word == 8 { 4 } else { 24 }, 4)?;
         segments.push(Segment {
             offset,
             size,
@@ -142,18 +107,9 @@ struct Stream<'input> {
 impl Stream<'_> {
     fn block(&mut self, limit: usize) -> Result<Vec<u8>, DecodeError> {
         let start = self.position;
-        let info = match slice(self.input, start, 12) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        let size = match number(info, 0, 4) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        let compressed = match number(info, 4, 4) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let info = slice(self.input, start, 12)?;
+        let size = number(info, 0, 4)?;
+        let compressed = number(info, 4, 4)?;
         let supported_filter = match self.machine {
             3 | 62 => matches!(info[9], 0 | 0x26 | 0x46 | 0x49),
             40 => matches!(info[9], 0 | 0x50),
@@ -175,23 +131,15 @@ impl Stream<'_> {
         if size == 0 || size > limit.min(self.block_size) || compressed == 0 || compressed > size {
             return Err(DecodeError::invalid(start, "invalid UPX block sizes"));
         }
-        let data = match slice(self.input, start + 12, compressed) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let data = slice(self.input, start + 12, compressed)?;
         self.position = start + 12 + compressed;
         self.compressed.update(data);
         let mut output = if compressed == size {
             data.to_vec()
         } else {
-            match decompress(data, size, info[8]) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            }
+            decompress(data, size, info[8])?
         };
-        if let Err(error) = filter::decode(&mut output, info[9], info[10]) {
-            return Err(error);
-        }
+        filter::decode(&mut output, info[9], info[10])?;
         self.uncompressed.update(&output);
         Ok(output)
     }
@@ -199,10 +147,7 @@ impl Stream<'_> {
     fn fill(&mut self, output: &mut [u8]) -> Result<(), DecodeError> {
         let mut offset = 0;
         while offset < output.len() {
-            let block = match self.block(output.len() - offset) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let block = self.block(output.len() - offset)?;
             output[offset..offset + block.len()].copy_from_slice(&block);
             offset += block.len();
         }
@@ -211,22 +156,10 @@ impl Stream<'_> {
 }
 
 pub(super) fn unpack(bytes: &[u8]) -> Result<Vec<u8>, DecodeError> {
-    let packed = match header(bytes) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
-    let info = match slice(bytes, packed.end, 24) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
-    let (size, block_size) = match file_sizes(info, &packed) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
-    let (pack, pack_offset) = match pack_header(bytes, info, size, packed.end) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
+    let packed = header(bytes)?;
+    let info = slice(bytes, packed.end, 24)?;
+    let (size, block_size) = file_sizes(info, &packed)?;
+    let (pack, pack_offset) = pack_header(bytes, info, size, packed.end)?;
     let mut stream = Stream {
         input: bytes,
         position: packed.end + 24,
@@ -235,13 +168,8 @@ pub(super) fn unpack(bytes: &[u8]) -> Result<Vec<u8>, DecodeError> {
         compressed: Checksum::new(),
         uncompressed: Checksum::new(),
     };
-    let output = match recover(&mut stream, bytes, &packed, size) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
-    if let Err(error) = check_totals(pack, pack_offset, &stream) {
-        return Err(error);
-    }
+    let output = recover(&mut stream, bytes, &packed, size)?;
+    check_totals(pack, pack_offset, &stream)?;
     Ok(output)
 }
 
@@ -254,14 +182,8 @@ fn file_sizes(info: &[u8], packed: &Header) -> Result<(usize, usize), DecodeErro
             info[10], info[11]
         )));
     }
-    let size = match number(info, 16, 4) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
-    let block_size = match number(info, 20, 4) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
+    let size = number(info, 16, 4)?;
+    let block_size = number(info, 20, 4)?;
     if !(64..=MAX_FILE_SIZE as usize).contains(&size) || block_size == 0 || block_size > size {
         return Err(DecodeError::invalid(
             packed.end + 12,
@@ -283,10 +205,7 @@ fn pack_header<'a>(
     let Some(pack_offset) = bytes.len().checked_sub(36) else {
         return Err(DecodeError::invalid(bytes.len(), "missing UPX PackHeader"));
     };
-    let pack = match slice(bytes, pack_offset, 36) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
+    let pack = slice(bytes, pack_offset, 36)?;
     if pack[30] != 0 {
         return Err(DecodeError::Unsupported(format!(
             "UPX PackHeader parameter at byte 30: 0x{:02x}",
@@ -296,42 +215,12 @@ fn pack_header<'a>(
     let checksum: u32 = pack[4..31].iter().map(|byte| u32::from(*byte)).sum();
     let mut mismatch =
         checksum % 251 != u32::from(pack[31]) || pack[4] != info[10] || pack[5] != info[11];
-    if !mismatch {
-        mismatch = match number(pack, 16, 4) {
-            Ok(value) => value != size,
-            Err(error) => return Err(error),
-        };
-    }
-    if !mismatch {
-        mismatch = match number(pack, 24, 4) {
-            Ok(value) => value != size,
-            Err(error) => return Err(error),
-        };
-    }
-    if !mismatch {
-        mismatch = match number(pack, 20, 4) {
-            Ok(value) => value != pack_offset,
-            Err(error) => return Err(error),
-        };
-    }
-    if !mismatch {
-        mismatch = match number(pack, 32, 4) {
-            Ok(value) => value != packed_end + 12,
-            Err(error) => return Err(error),
-        };
-    }
-    if !mismatch {
-        mismatch = match number(info, 8, 2) {
-            Ok(value) => value == 0,
-            Err(error) => return Err(error),
-        };
-    }
-    if !mismatch {
-        mismatch = match number(info, 8, 2) {
-            Ok(value) => value > bytes.len(),
-            Err(error) => return Err(error),
-        };
-    }
+    mismatch = mismatch || number(pack, 16, 4)? != size;
+    mismatch = mismatch || number(pack, 24, 4)? != size;
+    mismatch = mismatch || number(pack, 20, 4)? != pack_offset;
+    mismatch = mismatch || number(pack, 32, 4)? != packed_end + 12;
+    mismatch = mismatch || number(info, 8, 2)? == 0;
+    mismatch = mismatch || number(info, 8, 2)? > bytes.len();
     if mismatch {
         return Err(DecodeError::invalid(
             pack_offset,
@@ -349,14 +238,8 @@ fn recover(
     packed: &Header,
     size: usize,
 ) -> Result<Vec<u8>, DecodeError> {
-    let first = match stream.block(size) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
-    let original = match header(&first) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
+    let first = stream.block(size)?;
+    let original = header(&first)?;
     if original.machine != packed.machine || first.len() != original.end {
         return Err(DecodeError::invalid(
             stream.position,
@@ -393,9 +276,7 @@ fn recover(
                 "ELF headers exceed the first segment",
             ));
         }
-        if let Err(error) = stream.fill(&mut output[start..end]) {
-            return Err(error);
-        }
+        stream.fill(&mut output[start..end])?;
     }
     let Some(loader) = packed
         .segments
@@ -404,9 +285,7 @@ fn recover(
     else {
         return Err(DecodeError::invalid(0, "UPX ELF has no load segments"));
     };
-    if let Err(error) = slice(bytes, loader.offset, loader.size) {
-        return Err(error);
-    }
+    slice(bytes, loader.offset, loader.size)?;
     if stream.position > loader.offset + loader.size {
         return Err(DecodeError::invalid(
             stream.position,
@@ -416,29 +295,17 @@ fn recover(
     stream.position = (loader.offset + loader.size + 3) & !3;
     end = 0;
     for segment in &original.segments {
-        if let Err(error) = stream.fill(&mut output[end..segment.offset]) {
-            return Err(error);
-        }
+        stream.fill(&mut output[end..segment.offset])?;
         end = segment.offset + segment.size;
     }
-    if let Err(error) = stream.fill(&mut output[end..]) {
-        return Err(error);
-    }
+    stream.fill(&mut output[end..])?;
     Ok(output)
 }
 
 fn check_totals(pack: &[u8], pack_offset: usize, stream: &Stream<'_>) -> Result<(), DecodeError> {
-    let stored_uncompressed_size = match number(pack, 8, 4) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
+    let stored_uncompressed_size = number(pack, 8, 4)?;
     let mut mismatch = stored_uncompressed_size != stream.uncompressed.value();
-    if !mismatch {
-        mismatch = match number(pack, 12, 4) {
-            Ok(value) => value != stream.compressed.value(),
-            Err(error) => return Err(error),
-        };
-    }
+    mismatch = mismatch || number(pack, 12, 4)? != stream.compressed.value();
     if mismatch {
         return Err(DecodeError::invalid(
             pack_offset,

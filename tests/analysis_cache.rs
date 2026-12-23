@@ -37,9 +37,8 @@ fn c_and_navigation_match_uncached_results_on_every_architecture() {
     ] {
         let path = common::fixtures_dir().join(fixture);
         let cache = directory.join(format!("{name}.json"));
-        let mut uncached = Binary::open_input(
+        let mut uncached = Binary::open_with(
             &path,
-            None,
             &OpenOptions {
                 cache: Some(CacheLocation::Enabled(false)),
                 ..OpenOptions::default()
@@ -47,21 +46,17 @@ fn c_and_navigation_match_uncached_results_on_every_architecture() {
         )
         .unwrap();
         let address = uncached.find("add3").unwrap().addr;
-        let expected = uncached.decompile(address, None, None).unwrap();
+        let expected = uncached.decompile(address, None).unwrap();
         let functions = serde_json::to_value(uncached.functions()).unwrap();
         let navigation = serde_json::to_value(uncached.navigation(None).unwrap()).unwrap();
         for _ in 0..2 {
-            let mut binary = Binary::open_input(&path, None, &options(&cache)).unwrap();
+            let mut binary = Binary::open_with(&path, &options(&cache)).unwrap();
             assert_eq!(
                 serde_json::to_value(binary.functions()).unwrap(),
                 functions,
                 "{name}"
             );
-            assert_eq!(
-                binary.decompile(address, None, None).unwrap(),
-                expected,
-                "{name}"
-            );
+            assert_eq!(binary.decompile(address, None).unwrap(), expected, "{name}");
             assert_eq!(
                 serde_json::to_value(binary.navigation(None).unwrap()).unwrap(),
                 navigation,
@@ -69,15 +64,13 @@ fn c_and_navigation_match_uncached_results_on_every_architecture() {
             );
         }
         let bytes = fs::read(&cache).unwrap();
-        let envelope: Value =
+        let header: Value =
             serde_json::from_slice(bytes.split(|byte| *byte == b'\n').next().unwrap()).unwrap();
-        let saved: Value = serde_json::from_str(envelope["payload"].as_str().unwrap()).unwrap();
-        assert!(
-            !saved["summaries"].as_object().unwrap().is_empty(),
-            "{name}"
-        );
-        assert!(envelope["navigation"]["checksum"].is_string(), "{name}");
-        assert!(envelope["structures"]["checksum"].is_string(), "{name}");
+        let sections = header["sections"].as_array().unwrap();
+        assert_eq!(sections.len(), 4, "{name}");
+        for section in sections {
+            assert!(section["checksum"].is_string(), "{name}: {header}");
+        }
     }
 }
 
@@ -88,9 +81,8 @@ fn go_functions_print_the_same_from_a_saved_analysis() {
     let directory = common::scratch("cache-go");
     let path = common::fixtures_dir().join("go_probe");
     let cache = directory.join("analysis.json");
-    let mut uncached = Binary::open_input(
+    let mut uncached = Binary::open_with(
         &path,
-        None,
         &OpenOptions {
             cache: Some(CacheLocation::Enabled(false)),
             ..OpenOptions::default()
@@ -104,7 +96,7 @@ fn go_functions_print_the_same_from_a_saved_analysis() {
         .collect();
     let print = |binary: &mut Binary| -> Vec<String> {
         binary
-            .decompile_many(&addresses, None, None)
+            .decompile_many(&addresses, None)
             .unwrap()
             .into_iter()
             .map(|result| result.unwrap_or_else(|error| error.to_string()))
@@ -113,9 +105,9 @@ fn go_functions_print_the_same_from_a_saved_analysis() {
     let expected = print(&mut uncached);
     // Opening saves the functions before anything is analysed, so the
     // opens after it analyse from what the cache alone restores.
-    drop(Binary::open_input(&path, None, &options(&cache)).unwrap());
+    drop(Binary::open_with(&path, &options(&cache)).unwrap());
     for round in ["read before any analysis", "read after it"] {
-        let mut binary = Binary::open_input(&path, None, &options(&cache)).unwrap();
+        let mut binary = Binary::open_with(&path, &options(&cache)).unwrap();
         let printed = print(&mut binary);
         for ((address, expected), printed) in addresses.iter().zip(&expected).zip(&printed) {
             assert_eq!(printed, expected, "0x{address:x} with the cache {round}");
@@ -132,12 +124,7 @@ fn the_command_line_handles_damage_parallel_writers_and_disabled_cache() {
     let path_text = path.to_str().unwrap();
     let expected = list_functions_cli(&binary, "off");
     assert!(expected.status.success(), "{expected:?}");
-    for bytes in [
-        b"{".as_slice(),
-        b"{}",
-        b"null",
-        b"{\"payload\":\"partial\"}",
-    ] {
+    for bytes in [b"{".as_slice(), b"{}", b"null", b"{\"build\":\"partial\"}"] {
         fs::write(&path, bytes).unwrap();
         let result = list_functions_cli(&binary, path_text);
         assert!(result.status.success(), "{result:?}");
@@ -270,9 +257,8 @@ fn cached_metadata_preserves_entries_classes_and_exception_information() {
     ] {
         let path = common::fixtures_dir().join(fixture);
         let cache = directory.join(fixture.replace('/', "-"));
-        let baseline = Binary::open_input(
+        let baseline = Binary::open_with(
             &path,
-            None,
             &OpenOptions {
                 cache: Some(CacheLocation::Enabled(false)),
                 ..OpenOptions::default()
@@ -281,7 +267,7 @@ fn cached_metadata_preserves_entries_classes_and_exception_information() {
         .unwrap();
         let expected = json!({"entry":baseline.image().entry,"functions":baseline.functions(),"classes":baseline.image().classes()});
         for _ in 0..2 {
-            let cached = Binary::open_input(&path, None, &options(&cache)).unwrap();
+            let cached = Binary::open_with(&path, &options(&cache)).unwrap();
             assert_eq!(
                 json!({"entry":cached.image().entry,"functions":cached.functions(),"classes":cached.image().classes()}),
                 expected,
@@ -304,7 +290,14 @@ fn project_changes_rebuild_function_lists_and_reference_names() {
         cache: Some(CacheLocation::Enabled(false)),
         ..OpenOptions::default()
     };
-    let mut binary = Binary::open_input(&path, Some(&project_path), &cached).unwrap();
+    let mut binary = Binary::open_with(
+        &path,
+        &OpenOptions {
+            project: Some(project_path.clone()),
+            ..cached.clone()
+        },
+    )
+    .unwrap();
     let address = binary.find("tail_one").unwrap().addr;
     binary.navigation(None).unwrap();
     drop(binary);
@@ -324,11 +317,25 @@ fn project_changes_rebuild_function_lists_and_reference_names() {
             .unwrap(),
         )
         .unwrap();
-        let mut baseline = Binary::open_input(&path, Some(&project_path), &disabled).unwrap();
+        let mut baseline = Binary::open_with(
+            &path,
+            &OpenOptions {
+                project: Some(project_path.clone()),
+                ..disabled.clone()
+            },
+        )
+        .unwrap();
         let functions = serde_json::to_value(baseline.functions()).unwrap();
         let xrefs = serde_json::to_value(baseline.navigation(None).unwrap()).unwrap();
         for _ in 0..2 {
-            let mut binary = Binary::open_input(&path, Some(&project_path), &cached).unwrap();
+            let mut binary = Binary::open_with(
+                &path,
+                &OpenOptions {
+                    project: Some(project_path.clone()),
+                    ..cached.clone()
+                },
+            )
+            .unwrap();
             assert_eq!(serde_json::to_value(binary.functions()).unwrap(), functions);
             assert_eq!(
                 serde_json::to_value(binary.navigation(None).unwrap()).unwrap(),

@@ -3,9 +3,6 @@ use super::{CType, Ctx, Expr, Node, Stmt, StmtKind, expr, naming};
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_ir::ir::{BinOp, VARIABLE_BASE};
 
-#[cfg(test)]
-mod tests;
-
 struct Transfer {
     consumed: usize,
     text: String,
@@ -76,20 +73,13 @@ pub(super) fn single_use_loads(ir: &vlk_ir::ir::FunctionIr) -> FxHashSet<(u16, E
 fn is_pure_address(value: &Expr, ctx: &Ctx<'_>) -> bool {
     if ctx
         .place(value)
-        .is_some_and(|place| place.name.is_some() || place.address.is_some())
+        .is_some_and(|place| place.variable.is_some() || place.address.is_some())
     {
         return false;
     }
     match value {
         Expr::Reg { index, width: 64 } => *index != vlk_arch::arch::stack_pointer(ctx.isa),
-        Expr::Const(value) => {
-            !ctx.symbols.data.contains_key(value)
-                && !ctx.data_ranges.iter().any(|(start, size)| {
-                    value
-                        .checked_sub(*start)
-                        .is_some_and(|offset| offset < *size)
-                })
-        }
+        Expr::Const(value) => !ctx.symbols.data.contains_key(value) && !ctx.is_data(*value, 1),
         Expr::Bin {
             op: BinOp::Add | BinOp::Sub | BinOp::Mul,
             lhs,
@@ -110,11 +100,7 @@ fn is_transfer_address(value: &Expr, bytes: u64, ctx: &Ctx<'_>) -> bool {
         return *remaining >= bytes;
     }
     if let Expr::Const(value) = value {
-        return ctx.data_ranges.iter().any(|(start, size)| {
-            value
-                .checked_sub(*start)
-                .is_some_and(|offset| offset.checked_add(bytes).is_some_and(|end| end <= *size))
-        });
+        return ctx.is_data(*value, bytes);
     }
     is_pure_address(value, ctx)
 }
@@ -139,7 +125,7 @@ fn copy_address(value: &Expr, bytes: u64, view: View, ctx: &Ctx<'_>) -> Option<S
     }
     let address = expr::pointer_operand(value, ctx);
     Some(if address.is_pointer() {
-        naming::whole(address.text, ctx)
+        naming::whole(address.text)
     } else {
         format!("(void *){}", address.within(12, false).text)
     })
@@ -269,11 +255,7 @@ fn copyable_record_type(
 pub(super) fn render(nodes: &[Node], ctx: &Ctx<'_>) -> Option<(usize, String)> {
     let transfer = fill(nodes, ctx)
         .or_else(|| string_copy(nodes, ctx))
-        .or_else(|| ordered_copy(nodes, ctx))
-        .or_else(|| reordered_copy(nodes, ctx));
-    let Some(transfer) = transfer else {
-        return None;
-    };
+        .or_else(|| copy(nodes, ctx))?;
     if let Some(function) = transfer.function {
         ctx.inline_functions.borrow_mut().push(function);
     }
@@ -354,20 +336,12 @@ fn string_copy(nodes: &[Node], ctx: &Ctx<'_>) -> Option<Transfer> {
         let mut literal = String::new();
         for byte in stored.values().take(stored.len() - 1) {
             match byte {
-                0 => {
-                    literal.clear();
-                    break;
-                }
                 b'"' => literal.push_str("\\\""),
                 b'\\' => literal.push_str("\\\\"),
                 b'?' => literal.push_str("\\?"),
                 b'\t' => literal.push_str("\\t"),
-                0x20..=0x7e => literal.push(char::from(*byte)),
-                _ => literal.push_str(&format!("\\{byte:03o}")),
+                byte => literal.push(char::from(*byte)),
             }
-        }
-        if literal.is_empty() {
-            continue;
         }
         let Some(destination) = copy_address(next.start, bytes, View::Unsigned(1), ctx) else {
             continue;
@@ -478,19 +452,6 @@ fn fill(nodes: &[Node], ctx: &Ctx<'_>) -> Option<Transfer> {
         return None;
     };
     let text = format!("__builtin_memset({destination}, 0x{byte:x}, {bytes});");
-    let new_casts = super::cost::casts(&text);
-    if new_casts != 0 {
-        let original_casts: usize = nodes[..count]
-            .iter()
-            .filter_map(|node| match node {
-                Node::Stmt(stmt) => Some(super::cost::casts(&super::render_stmt(stmt, ctx))),
-                _ => None,
-            })
-            .sum();
-        if new_casts > original_casts {
-            return None;
-        }
-    }
     Some(Transfer {
         consumed: count,
         text,
@@ -498,68 +459,92 @@ fn fill(nodes: &[Node], ctx: &Ctx<'_>) -> Option<Transfer> {
     })
 }
 
-fn ordered_copy(nodes: &[Node], ctx: &Ctx<'_>) -> Option<Transfer> {
-    let mut loads: Vec<(u16, &Expr)> = Vec::new();
-    let mut bytes = 0u64;
-    for node in nodes.iter().take(4) {
-        let Node::Stmt(Stmt {
-            kind:
-                StmtKind::Assign {
-                    dest,
-                    value:
-                        value @ Expr::Load {
-                            addr,
-                            width: 8,
-                            signed: false,
-                        },
+/// The words a copy reads, each once, before the first it writes: in registers, and the last
+/// one in the first store itself.
+fn copied_words<'a>(nodes: &'a [Node], ctx: &Ctx<'_>) -> Vec<(Option<u16>, &'a Expr)> {
+    let mut words: Vec<(Option<u16>, &Expr)> = Vec::new();
+    for node in nodes {
+        match node {
+            Node::Stmt(Stmt {
+                kind:
+                    StmtKind::Assign {
+                        dest,
+                        value:
+                            value @ Expr::Load {
+                                addr,
+                                width: 8,
+                                signed: false,
+                            },
+                        ..
+                    },
+                ..
+            }) if eligible_load(dest, value, ctx)
+                && is_transfer_address(addr, 8, ctx)
+                && words.iter().all(|(word, _)| *word != Some(dest.index)) =>
+            {
+                words.push((Some(dest.index), addr));
+            }
+            Node::Stmt(Stmt {
+                kind:
+                    StmtKind::Store {
+                        value:
+                            Expr::Load {
+                                addr,
+                                width: 8,
+                                signed: false,
+                            },
+                        width: 8,
+                        ..
+                    },
+                ..
+            }) if is_transfer_address(addr, 8, ctx) => {
+                words.push((None, addr));
+                break;
+            }
+            _ => break,
+        }
+    }
+    words
+}
+
+/// Words read from one range and written to another, in any order as long as every one is
+/// read before the first is written and keeps its place.
+fn copy(nodes: &[Node], ctx: &Ctx<'_>) -> Option<Transfer> {
+    let words = copied_words(nodes, ctx);
+    let direct = words.iter().filter(|(word, _)| word.is_none()).count();
+    let mut between = Vec::new();
+    if direct == 0 {
+        for node in &nodes[words.len()..] {
+            let Node::Stmt(
+                stmt @ Stmt {
+                    kind: StmtKind::Assign { value, dest, .. },
                     ..
                 },
-            ..
-        }) = node
-        else {
-            break;
-        };
-        if !eligible_load(dest, value, ctx)
-            || !is_transfer_address(addr, 8, ctx)
-            || loads.iter().any(|(index, _)| *index == dest.index)
-        {
-            break;
+            ) = node
+            else {
+                break;
+            };
+            if words.iter().any(|(word, _)| {
+                word.is_some_and(|word| {
+                    word == dest.index || vlk_ir::ir::visit::reads_register(value, word)
+                })
+            }) {
+                return None;
+            }
+            between.push(stmt);
         }
-        if let Some((_, first)) = loads.first()
-            && !follows(first, addr, bytes)
-        {
-            break;
-        }
-        loads.push((dest.index, addr.as_ref()));
-        bytes += 8;
     }
-    if !matches!(loads.len(), 2 | 4) {
+    if words.len() < 2 {
         return None;
     }
-    let mut intervening_statements = Vec::new();
-    for node in nodes.iter().skip(loads.len()).take(4) {
-        let Node::Stmt(
-            stmt @ Stmt {
-                kind: StmtKind::Assign { dest, value, .. },
-                ..
-            },
-        ) = node
-        else {
-            break;
-        };
-        let mut reads = FxHashSet::default();
-        vlk_ir::ir::visit::collect_reads(value, &mut reads);
-        if loads
-            .iter()
-            .any(|(register, _)| *register == dest.index || reads.contains(register))
-        {
-            return None;
-        }
-        intervening_statements.push(stmt);
-    }
-    let mut destination = None;
-    for (part, (register, _)) in loads.iter().enumerate() {
-        let Some(Node::Stmt(Stmt {
+    let first_store = words.len() - direct + between.len();
+    let mut stores = Vec::new();
+    for (part, node) in nodes
+        .get(first_store..first_store + words.len())?
+        .iter()
+        .enumerate()
+    {
+        let Node::Stmt(Stmt {
             kind:
                 StmtKind::Store {
                     addr,
@@ -568,51 +553,77 @@ fn ordered_copy(nodes: &[Node], ctx: &Ctx<'_>) -> Option<Transfer> {
                     ..
                 },
             ..
-        })) = nodes.get(loads.len() + intervening_statements.len() + part)
+        }) = node
         else {
             return None;
         };
-        if *value != Expr::reg(*register, 64) || !is_transfer_address(addr, 8, ctx) {
+        let read = match value {
+            Expr::Reg { index, width: 64 } => Some(*index),
+            Expr::Load { .. } if part == 0 && direct != 0 => None,
+            _ => return None,
+        };
+        let word = words.iter().position(|(word, _)| *word == read)?;
+        if stores.iter().any(|(other, _)| *other == word) || !is_transfer_address(addr, 8, ctx) {
             return None;
         }
-        if let Some(first) = destination {
-            if !follows(first, addr, part as u64 * 8) {
-                return None;
-            }
-        } else {
-            destination = Some(addr);
+        stores.push((word, addr));
+    }
+    let places = words
+        .iter()
+        .map(|(_, source)| address_terms(source))
+        .collect::<Option<Vec<_>>>()?;
+    let (base, lowest) = places.iter().min_by_key(|(_, offset)| *offset)?;
+    let mut distances = Vec::new();
+    for (other, offset) in &places {
+        if other != base {
+            return None;
         }
+        distances.push(u64::try_from(offset.checked_sub(*lowest)?).ok()?);
     }
-    let Some(destination) = destination else {
+    let mut sorted = distances.clone();
+    sorted.sort_unstable();
+    if !sorted
+        .iter()
+        .enumerate()
+        .all(|(part, distance)| *distance == part as u64 * 8)
+    {
         return None;
-    };
+    }
+    let start = distances.iter().position(|distance| *distance == 0)?;
+    let source = words[start].1;
+    let (_, destination) = stores.iter().find(|(word, _)| *word == start)?;
+    if !stores
+        .iter()
+        .all(|(word, addr)| follows(destination, addr, distances[*word]))
+    {
+        return None;
+    }
     // Recovering storage should not introduce a longer snapshot block.
-    if loads.len() == 2
-        && !intervening_statements.is_empty()
-        && (!is_pure_address(loads[0].1, ctx) || !is_pure_address(destination, ctx))
+    if words.len() == 2
+        && !between.is_empty()
+        && (!is_pure_address(source, ctx) || !is_pure_address(destination, ctx))
     {
         return None;
     }
-    let mut reads = rustc_hash::FxHashSet::default();
-    vlk_ir::ir::visit::collect_reads(destination, &mut reads);
-    let mut source_reads = FxHashSet::default();
-    for (_, source) in &loads {
-        vlk_ir::ir::visit::collect_reads(source, &mut source_reads);
-    }
-    reads.extend(source_reads);
-    if loads.iter().any(|(register, _)| reads.contains(register)) {
-        return None;
-    }
-    if !is_transfer_address(loads[0].1, bytes, ctx) || !is_transfer_address(destination, bytes, ctx)
-    {
+    let addresses = || {
+        words
+            .iter()
+            .map(|(_, addr)| *addr)
+            .chain(stores.iter().map(|(_, addr)| *addr))
+    };
+    if words.iter().any(|(word, _)| {
+        word.is_some_and(|word| {
+            addresses().any(|addr| vlk_ir::ir::visit::reads_register(addr, word))
+        })
+    }) {
         return None;
     }
     print_copy(
-        loads[0].1,
+        source,
         destination,
-        bytes,
-        loads.len(),
-        &intervening_statements,
+        words.len() as u64 * 8,
+        first_store + words.len(),
+        &between,
         ctx,
     )
 }
@@ -623,7 +634,7 @@ fn print_copy(
     source: &Expr,
     destination: &Expr,
     bytes: u64,
-    words: usize,
+    consumed: usize,
     intervening_statements: &[&Stmt],
     ctx: &Ctx<'_>,
 ) -> Option<Transfer> {
@@ -638,7 +649,6 @@ fn print_copy(
     let Some(destination) = copy_address(destination, bytes, View::Unsigned(1), ctx) else {
         return None;
     };
-    let consumed = words * 2 + intervening_statements.len();
     if !intervening_statements.is_empty() {
         let statements = intervening_statements
             .iter()
@@ -679,181 +689,6 @@ fn print_copy(
     })
 }
 
-/// Stores may visit the words in a different order, provided every read
-/// happens before the first write and each word keeps its relative offset.
-fn reordered_copy(nodes: &[Node], ctx: &Ctx<'_>) -> Option<Transfer> {
-    let mut loads = Vec::new();
-    for node in nodes.iter().take(4) {
-        let Node::Stmt(Stmt {
-            kind:
-                StmtKind::Assign {
-                    dest,
-                    value:
-                        value @ Expr::Load {
-                            addr,
-                            width: 8,
-                            signed: false,
-                        },
-                    ..
-                },
-            ..
-        }) = node
-        else {
-            break;
-        };
-        if !eligible_load(dest, value, ctx)
-            || loads.iter().any(|(register, _)| *register == dest.index)
-            || !is_transfer_address(addr, 8, ctx)
-        {
-            return None;
-        }
-        loads.push((dest.index, addr.as_ref()));
-    }
-    if loads.is_empty() {
-        return None;
-    }
-    let mut sources: Vec<&Expr> = loads.iter().map(|(_, addr)| *addr).collect();
-    if let Some(Node::Stmt(Stmt {
-        kind:
-            StmtKind::Store {
-                value:
-                    Expr::Load {
-                        addr,
-                        width: 8,
-                        signed: false,
-                    },
-                width: 8,
-                ..
-            },
-        ..
-    })) = nodes.get(loads.len())
-    {
-        sources.push(addr);
-    }
-    if !(2..=4).contains(&sources.len()) {
-        return None;
-    }
-    let mut ordered = Vec::new();
-    for source in &sources {
-        let Some((base, offset)) = address_terms(source) else {
-            return None;
-        };
-        ordered.push((base, offset, *source));
-    }
-    ordered.sort_by_key(|(_, offset, _)| *offset);
-    let source = ordered[0].2;
-    for (part, (base, offset, _)) in ordered.iter().enumerate() {
-        if *base != ordered[0].0 || ordered[0].1.checked_add(part as i64 * 8) != Some(*offset) {
-            return None;
-        }
-    }
-    let mut stores = Vec::new();
-    for part in 0..sources.len() {
-        let Some(Node::Stmt(Stmt {
-            kind:
-                StmtKind::Store {
-                    addr,
-                    value,
-                    width: 8,
-                    ..
-                },
-            ..
-        })) = nodes.get(loads.len() + part)
-        else {
-            return None;
-        };
-        let index = match value {
-            Expr::Reg { index, width: 64 } => {
-                let Some(index) = loads.iter().position(|(register, _)| register == index) else {
-                    return None;
-                };
-                index
-            }
-            Expr::Load {
-                width: 8,
-                signed: false,
-                ..
-            } if part == 0 && sources.len() > loads.len() => loads.len(),
-            _ => return None,
-        };
-        if stores.iter().any(|(other, _)| *other == index) || !is_transfer_address(addr, 8, ctx) {
-            return None;
-        }
-        stores.push((index, addr));
-    }
-    let Some((_, destination)) = stores.iter().find(|(index, _)| sources[*index] == source) else {
-        return None;
-    };
-    for (index, addr) in &stores {
-        let Some((_, offset)) = address_terms(sources[*index]) else {
-            return None;
-        };
-        let Some(distance) = offset.checked_sub(ordered[0].1) else {
-            return None;
-        };
-        if !follows(destination, addr, distance as u64) {
-            return None;
-        }
-    }
-    let bytes = sources.len() as u64 * 8;
-    let mut reads = FxHashSet::default();
-    for addr in sources
-        .iter()
-        .copied()
-        .chain(stores.iter().map(|(_, addr)| *addr))
-    {
-        vlk_ir::ir::visit::collect_reads(addr, &mut reads);
-    }
-    if loads.iter().any(|(register, _)| reads.contains(register)) {
-        return None;
-    }
-    let (Some(source), Some(destination)) = (
-        copy_address(source, bytes, View::Unsigned(1), ctx),
-        copy_address(destination, bytes, View::Unsigned(1), ctx),
-    ) else {
-        return None;
-    };
-    let consumed = loads.len() + sources.len();
-    let text = format!("__builtin_memmove({destination}, {source}, {bytes});");
-    let new_casts = super::cost::casts(&text);
-    if new_casts != 0 {
-        let Some(original_casts) = casts_without_reordering(&nodes[..consumed], ctx) else {
-            return None;
-        };
-        if new_casts > original_casts {
-            return None;
-        }
-    }
-    Some(Transfer {
-        consumed,
-        text,
-        function: Some(memory_function("memmove", bytes)),
-    })
-}
-
-/// The casts `nodes` print with when no reordered copy replaces them:
-/// each run as an aggregate or an ordered copy where it is one, else
-/// statement by statement. `None` where a node is no statement.
-fn casts_without_reordering(nodes: &[Node], ctx: &Ctx<'_>) -> Option<usize> {
-    let mut casts = 0;
-    let mut position = 0;
-    while position < nodes.len() {
-        let remaining = &nodes[position..];
-        if let Some((count, text)) = super::aggregates::render(remaining, ctx).or_else(|| {
-            ordered_copy(remaining, ctx).map(|transfer| (transfer.consumed, transfer.text))
-        }) {
-            casts += super::cost::casts(&text);
-            position += count;
-        } else if let Node::Stmt(stmt) = &nodes[position] {
-            casts += super::cost::casts(&super::render_stmt(stmt, ctx));
-            position += 1;
-        } else {
-            return None;
-        }
-    }
-    Some(casts)
-}
-
 fn eligible_load(dest: &vlk_ir::ir::RegRef, value: &Expr, ctx: &Ctx<'_>) -> bool {
     dest.width == 64
         && (dest.index >= VARIABLE_BASE
@@ -861,3 +696,6 @@ fn eligible_load(dest: &vlk_ir::ir::RegRef, value: &Expr, ctx: &Ctx<'_>) -> bool
         && (ctx.read_once.contains(&dest.index)
             || ctx.transfer_values.contains(&(dest.index, value.clone())))
 }
+
+#[cfg(test)]
+mod tests;

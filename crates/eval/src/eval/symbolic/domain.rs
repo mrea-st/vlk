@@ -74,6 +74,23 @@ impl State {
         )
     }
 
+    pub(super) fn exchange(
+        &mut self,
+        binary: &dyn crate::emulation::Executable,
+        op: vlk_ir::ir::AtomicOp,
+        width: u8,
+        args: &[Term],
+        parts: usize,
+    ) -> Evaluation<Vec<Term>> {
+        let convention = self.convention;
+        let mut domain = Adapter {
+            state: self,
+            binary,
+            convention,
+        };
+        crate::eval::atomics::execute(&mut domain, op, width, args, parts)
+    }
+
     /// The result of an allocation function: no block of more than half the
     /// address space exists.
     fn allocate(
@@ -237,14 +254,16 @@ impl Domain for Adapter<'_, '_> {
         Ok(self.state.write_memory(self.binary, address, bytes)?)
     }
     fn load(&mut self, address: u64, width: u8) -> Evaluation<Term> {
-        self.state.eval(
+        let value = self.state.eval(
             self.binary,
             &Expr::Load {
                 addr: Box::new(Expr::Const(address)),
                 width,
                 signed: false,
             },
-        )
+        )?;
+        self.state.require_defined(&value, u32::from(width) * 8)?;
+        Ok(value)
     }
     fn store(&mut self, address: u64, value: &Term, width: u8) -> Evaluation<()> {
         Ok(self

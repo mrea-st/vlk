@@ -707,6 +707,10 @@ fn lifted_calls(program: &Program, address: u64) -> Calls {
     }
     let high_first = super::high_first(image);
     let entry = entry_state(program, function);
+    let unknown = State {
+        high_first,
+        ..State::default()
+    };
     // Only a complete straight-line body authorizes parameter changes. Branches can hide
     // another call or a store between the two loads.
     let complete = blocks.len() == 1
@@ -766,7 +770,7 @@ fn lifted_calls(program: &Program, address: u64) -> Calls {
                     ..
                 } => {
                     let Some(target) = target else {
-                        state = State::default();
+                        state = unknown.clone();
                         continue;
                     };
                     for word in declared_argument_words(program, *target, *kind, *convention) {
@@ -828,8 +832,10 @@ fn lifted_calls(program: &Program, address: u64) -> Calls {
                     kind: StmtKind::Ret { .. },
                     ..
                 } => {
-                    if let Value::Word(Object::Result(target, _), true) =
-                        state.register(super::result_registers(image).1)
+                    let (low, high) = super::result_registers(image);
+                    if let Value::Word(Object::Result(target, _), high) =
+                        state.register(low.max(high))
+                        && high != high_first
                     {
                         out.returned.insert(target);
                         if super::declared_types(image, function.addr).is_some_and(|(_, ret)| {
@@ -850,7 +856,7 @@ fn lifted_calls(program: &Program, address: u64) -> Calls {
                     kind: StmtKind::Machine { .. },
                     ..
                 } => {
-                    state = State::default();
+                    state = unknown.clone();
                 }
                 other => {
                     for operand in other.operands() {

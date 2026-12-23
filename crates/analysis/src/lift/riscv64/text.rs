@@ -1,19 +1,14 @@
 use super::decode::{
     Alu, Atomic, Branch, Csr, FloatBinary, FloatCompare, Fused, Instruction, Op, Precision, Width,
 };
-
-const INTEGER: [&str; 32] = [
-    "zero", "ra", "sp", "gp", "tp", "t0", "t1", "t2", "s0", "s1", "a0", "a1", "a2", "a3", "a4",
-    "a5", "a6", "a7", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "t3", "t4",
-    "t5", "t6",
-];
+use vlk_arch::arch::riscv64;
 
 pub(crate) fn integer_name(register: u8) -> &'static str {
-    INTEGER[usize::from(register & 31)]
+    riscv64::slot(register).map_or("zero", |slot| riscv64::NAMES[usize::from(slot)])
 }
 
 pub(crate) fn float_name(register: u8) -> &'static str {
-    vlk_arch::arch::riscv64::FLOAT_NAMES[usize::from(register & 31)]
+    riscv64::FLOAT_NAMES[usize::from(register & 31)]
 }
 
 fn hex(value: i64) -> String {
@@ -230,6 +225,9 @@ pub fn text(instruction: &Instruction, pc: u64) -> String {
         Op::FenceInstructions => "fence.i".to_owned(),
         Op::Ecall => "ecall".to_owned(),
         Op::Ebreak => "ebreak".to_owned(),
+        Op::Illegal => "unimp".to_owned(),
+        Op::Bits { op, extent, second } => super::bits::text(instruction, op, extent, second),
+        Op::Unknown => "undecodable instruction".to_owned(),
         Op::Csr { op, immediate } => {
             let name = csr_name(imm);
             let base = match op {

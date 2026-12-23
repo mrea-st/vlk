@@ -16,13 +16,15 @@ fn fixtures() -> &'static Path {
 
 fn assert_decompiled_code_compiles(binary: &mut Binary, address: u64, label: &str) {
     let code = binary
-        .decompile(address, None, None)
+        .decompile(address, None)
         .unwrap_or_else(|error| panic!("{label}: {error}"));
     common::compiler::compiles("assert-decompiled-code", &code);
 }
 
-const UNRESOLVED: &[(&str, &str)] = &[("x86_64 O2 elf", ELF_HASH), ("i386 O2 elf", ELF_HASH)];
-const ELF_HASH: &str = "the compiler's form of the ELF hash loop is not followed to the comparison";
+const UNRESOLVED: &[(&str, &str)] = &[(
+    "x86_64 O2 elf",
+    "the compiler's form of the ELF hash loop is not followed to the comparison",
+)];
 
 #[test]
 fn hash_comparisons_reach_indirect_calls() {
@@ -38,7 +40,7 @@ fn hash_comparisons_reach_indirect_calls() {
                 let name = format!("case_{routine}");
                 let case = format!("{architecture} {optimization} {routine}");
                 let address = binary.find(&name).unwrap().addr;
-                let summary = binary.summary(address, None).unwrap();
+                let summary = common::json(&binary.summary(address, None).unwrap());
                 let hashes = summary["apiHashes"].as_array().unwrap();
                 if hashes.is_empty() {
                     outcomes.push((case, Err("unresolved".to_owned())));
@@ -57,7 +59,7 @@ fn hash_comparisons_reach_indirect_calls() {
                     })
                     .unwrap();
                 assert_eq!(call["indirect"], hashes[0]["indirectCall"]);
-                let code = binary.decompile(address, None, None).unwrap();
+                let code = binary.decompile(address, None).unwrap();
                 assert!(code.contains("candidates puts"), "{code}");
                 outcomes.push((case, Ok(())));
             }
@@ -74,7 +76,7 @@ fn collisions_and_unknown_names_remain_explicit() {
                 Binary::open(&fixtures().join(format!("{architecture}.{optimization}.elf")))
                     .unwrap();
             let address = binary.find("case_unknown").unwrap().addr;
-            let summary = binary.summary(address, None).unwrap();
+            let summary = common::json(&binary.summary(address, None).unwrap());
             assert_eq!(
                 summary["apiHashes"].as_array().unwrap().len(),
                 1,
@@ -87,7 +89,7 @@ fn collisions_and_unknown_names_remain_explicit() {
             );
             assert_eq!(summary["apiHashes"][0]["complete"], true);
             let address = binary.find("case_collision").unwrap().addr;
-            let summary = binary.summary(address, None).unwrap();
+            let summary = common::json(&binary.summary(address, None).unwrap());
             let hashes = summary["apiHashes"].as_array().unwrap();
             if optimization == "O2" {
                 assert!(
@@ -124,7 +126,7 @@ fn inlined_and_dynamic_symbol_resolvers_are_emulated() {
                 ("case_dynamic_unknown", json!([]), true),
             ] {
                 let address = binary.find(name).unwrap().addr;
-                let summary = binary.summary(address, None).unwrap();
+                let summary = common::json(&binary.summary(address, None).unwrap());
                 let hashes = summary["apiHashes"].as_array().unwrap();
                 assert_eq!(
                     hashes.len(),
@@ -133,7 +135,7 @@ fn inlined_and_dynamic_symbol_resolvers_are_emulated() {
                 );
                 assert_eq!(hashes[0]["candidates"], candidate);
                 assert_eq!(hashes[0]["complete"], complete);
-                let code = binary.decompile(address, None, None).unwrap();
+                let code = binary.decompile(address, None).unwrap();
                 if name != "case_dynamic_unknown" {
                     assert!(code.contains("candidates puts"), "{code}");
                 }
@@ -148,12 +150,12 @@ fn peb_resolver_uses_synthetic_windows_exports() {
         let path = fixtures().join(format!("windows.{architecture}.dll"));
         let mut binary = Binary::open(&path).unwrap();
         let address = binary.find("case_pe").unwrap().addr;
-        let summary = binary.summary(address, None).unwrap();
+        let summary = common::json(&binary.summary(address, None).unwrap());
         let hashes = summary["apiHashes"].as_array().unwrap();
         assert_eq!(hashes.len(), 1, "{architecture}: {summary}");
         assert_eq!(hashes[0]["candidates"], json!(["GetCurrentProcessId"]));
         assert_eq!(hashes[0]["complete"], false);
-        let code = binary.decompile(address, None, None).unwrap();
+        let code = binary.decompile(address, None).unwrap();
         assert!(code.contains("candidates GetCurrentProcessId"), "{code}");
     }
 }
@@ -166,11 +168,11 @@ fn long_hash_stops_consistently() {
         for _ in 0..2 {
             let mut binary = Binary::open(&path).unwrap();
             let address = binary.find("case_long_hash").unwrap().addr;
-            let summary = binary.summary(address, None).unwrap();
+            let summary = common::json(&binary.summary(address, None).unwrap());
             let hashes = &summary["apiHashes"];
             assert_eq!(hashes.as_array().unwrap().len(), 1, "{summary}");
             assert_eq!(hashes[0]["complete"], false, "{summary}");
-            let code = binary.decompile(address, None, None).unwrap();
+            let code = binary.decompile(address, None).unwrap();
             let result = (hashes.clone(), code);
             if let Some(previous) = &previous {
                 assert_eq!(&result, previous);
@@ -198,7 +200,7 @@ fn printed_calls_execute_with_matching_and_missing_exports() {
             ] {
                 let name = format!("case_{routine}");
                 let address = binary.find(&name).unwrap().addr;
-                let mut code = binary.decompile(address, None, None).unwrap();
+                let mut code = binary.decompile(address, None).unwrap();
                 code.push_str(&format!(
                     r#"
 static int missing;
@@ -251,7 +253,7 @@ fn every_fixture_function_compiles_as_c() {
                     .unwrap();
             for function in binary.functions() {
                 let code = binary
-                    .decompile(function.addr, None, None)
+                    .decompile(function.addr, None)
                     .unwrap_or_else(|error| {
                         panic!("{architecture} {optimization} {:?}: {error}", function.name)
                     });

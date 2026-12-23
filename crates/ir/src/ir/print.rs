@@ -1,6 +1,6 @@
 use super::{
     AesRound, BinOp, Call, CallOutput, Expr, ExtendedArithmetic, ExtendedOp, FunctionIr, LaneOp,
-    Limit, Operation, Rounding, Stmt, StmtKind, Unrepresentable, reg_name,
+    Limit, Operation, Rounding, Stmt, StmtKind, StringFunction, Unrepresentable, reg_name,
 };
 use vlk_base::target::Isa;
 use vlk_types::types::{Param, Precision};
@@ -211,6 +211,9 @@ pub fn operation_name(op: Operation) -> String {
         Operation::Results => "results".to_owned(),
         Operation::LongDouble(words) => format!("long_double{words}"),
         Operation::VaList => "va_list".to_owned(),
+        Operation::String(StringFunction::Length) => "strlen".to_owned(),
+        Operation::String(StringFunction::Compare) => "strcmp".to_owned(),
+        Operation::String(StringFunction::Find) => "strchr".to_owned(),
         Operation::Undefined => "undefined".to_owned(),
         Operation::CountLeadingZeros(bits) => format!("clz{bits}"),
         Operation::CountTrailingZeros(bits) => format!("ctz{bits}"),
@@ -302,19 +305,20 @@ fn render_stmt(stmt: &Stmt, isa: Isa) -> String {
             index,
             cases,
             default,
-            ..
+            open,
         } => {
             let entries: Vec<String> = cases
                 .iter()
                 .map(|(value, target)| format!("{value}->0x{target:x}"))
                 .collect();
             format!(
-                "switch {} [{}] default {}",
+                "switch {} [{}] default {}{}",
                 index.render(isa),
                 entries.join(", "),
                 default
                     .map(|t| format!("0x{t:x}"))
-                    .unwrap_or_else(|| "<none>".to_owned())
+                    .unwrap_or_else(|| "<none>".to_owned()),
+                if *open { ", open" } else { "" }
             )
         }
         StmtKind::Call(Call {

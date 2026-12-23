@@ -2,12 +2,16 @@ use std::fmt::Write;
 
 use vlk_loader::loader::seh::Handler;
 
+/// The entries of `function` among `entries`, which the loader sorts by function.
+fn entries_of<T>(entries: &[T], function: u64, owner: impl Fn(&T) -> u64) -> &[T] {
+    let first = entries.partition_point(|entry| owner(entry) < function);
+    let count = entries[first..].partition_point(|entry| owner(entry) == function);
+    &entries[first..first + count]
+}
+
 pub fn comments(handlers: &[Handler], function: u64) -> String {
     let mut output = String::new();
-    for handler in handlers
-        .iter()
-        .filter(|handler| handler.function == function)
-    {
+    for handler in entries_of(handlers, function, |handler| handler.function) {
         let name = match handler.name.as_deref() {
             Some("__C_specific_handler") => "__C_specific_handler",
             Some("__CxxFrameHandler3") => "__CxxFrameHandler3",
@@ -53,8 +57,8 @@ pub fn comments(handlers: &[Handler], function: u64) -> String {
 pub fn cpp_comments(regions: &[vlk_loader::loader::unwind::Region], function: u64) -> String {
     let mut output = String::new();
     let mut grouped = std::collections::BTreeMap::<(u64, u64), Vec<_>>::new();
-    for region in regions {
-        if region.function == function && !region.catches.is_empty() {
+    for region in entries_of(regions, function, |region| region.function) {
+        if !region.catches.is_empty() {
             grouped
                 .entry((region.start, region.end))
                 .or_default()
@@ -90,6 +94,7 @@ mod tests {
     use super::*;
     use vlk_loader::loader::Image;
     use vlk_loader::loader::seh::{discover, read};
+    use vlk_loader::loader::unwind::frames;
 
     fn fixture() -> Image {
         let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
@@ -108,14 +113,14 @@ mod tests {
         let table = image.exception_handlers[0].data;
         let address = image.exception_handlers[0].address;
         image.functions.get_mut(&address).unwrap().name = Some("unknown_personality*/".to_owned());
-        let handlers = read(&image);
+        let handlers = read(&image, &frames(&image));
         assert!(handlers.iter().all(|h| h.scopes.is_empty()));
         let output = comments(&handlers, handlers[0].function);
         assert!(!output.contains("unknown_personality"));
         assert!(output.contains("unknown (tables not decoded)"));
         // The count is not interpreted for an unidentified personality.
         write_word(&mut image, table, u32::MAX);
-        assert_eq!(read(&image).len(), handlers.len());
+        assert_eq!(read(&image, &frames(&image)).len(), handlers.len());
     }
 
     #[test]
@@ -125,7 +130,7 @@ mod tests {
             let table = image.exception_handlers[0].data;
             let address = image.exception_handlers[0].function;
             write_word(&mut image, table + 12, value);
-            let handlers = read(&image);
+            let handlers = read(&image, &frames(&image));
             let output = comments(&handlers, address);
             if value == 1 {
                 assert_eq!(handlers[0].scopes[0].filter, 1);
@@ -139,7 +144,8 @@ mod tests {
             image
                 .functions
                 .retain(|_, f| f.name.as_deref() != Some(filter_name));
-            discover(&mut image);
+            let found = frames(&image);
+            discover(&mut image, &found);
             assert!(
                 !image
                     .functions

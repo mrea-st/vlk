@@ -240,7 +240,7 @@ fn check(fixture: &Path, program: &vlk_program::program::Program, function: &Fun
             continue;
         };
         let broken = crate::ssa::verify(&ssa).err().or_else(|| {
-            (crate::ssa::lower(&ssa).render() != ir.render())
+            (crate::ssa::lower(ssa).render() != ir.render())
                 .then(|| "lowering changes the function".to_owned())
         });
         if let Some(reason) = broken {
@@ -358,7 +358,7 @@ fn constant_reads(
         return Vec::new();
     }
     let mut propagated = ir.clone();
-    crate::ssa::propagate_constants(&mut propagated);
+    crate::ssa::ranges::simplify(&mut propagated);
     let mut found = Vec::new();
     for stmt in propagated.blocks.iter().flat_map(|block| &block.stmts) {
         for operand in stmt.operands() {
@@ -419,7 +419,7 @@ fn open(path: &std::path::Path) -> vlk_program::program::Program {
     let mut program = vlk_program::program::Program::new(
         crate::lift::load(path).unwrap_or_else(|error| panic!("{error}")),
     );
-    super::absorb_jump_table_cases(&mut program);
+    super::absorb_jump_table_cases(&mut program, None).expect("no deadline");
     program
 }
 

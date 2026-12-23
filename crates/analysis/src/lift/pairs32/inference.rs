@@ -93,6 +93,8 @@ pub struct Value {
     number: Option<u32>,
     /// The word this is, the same for every copy of it.
     held: Option<Operand>,
+    /// The word whose sign fills this one.
+    sign_of: Option<Operand>,
     /// The call whose 64-bit result this is a word of, and whether it is the
     /// high one.
     call: Option<(u32, bool)>,
@@ -100,10 +102,12 @@ pub struct Value {
     bitwise: Option<u32>,
 }
 
-/// A word a sum is made of: zero, an argument word, or one written later.
+/// A word a sum is made of: a constant, an argument word, or one written
+/// later.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Operand {
     Zero,
+    Constant(u32),
     Word(u32),
     Written(u32),
 }
@@ -112,6 +116,7 @@ impl Operand {
     fn of(expr: &Expr, state: &State) -> Option<Self> {
         match word_of(expr) {
             Expr::Const(0) => Some(Self::Zero),
+            Expr::Const(value) => Some(Self::Constant(*value as u32)),
             Expr::Reg { index, .. } => state.registers.get(index)?.held,
             _ => None,
         }
@@ -129,7 +134,7 @@ struct Sum {
 impl Sum {
     /// The sum or difference whose carry out `carry` computes from its
     /// operands alone: `a + b` carries where `a > ~b`, and `a - b` borrows
-    /// nothing where `a >= b`.
+    /// where `a < b`.
     fn carried_by(carry: &Expr, state: &State) -> Option<Self> {
         let Expr::Select {
             cond,
@@ -137,7 +142,7 @@ impl Sum {
             rhs,
             then,
             els,
-        } = carry
+        } = word_of(carry)
         else {
             return None;
         };
@@ -153,7 +158,15 @@ impl Sum {
                     rhs: ones,
                 },
             ) if **ones == Expr::Const(0xffff_ffff) => (BinOp::Add, value.as_ref()),
-            (Cond::Cs, rhs) => (BinOp::Sub, rhs),
+            (Cond::Hi, Expr::Const(value)) => {
+                let constant = Expr::Const(!value & 0xffff_ffff);
+                return Self::of(BinOp::Add, lhs, &constant, state);
+            }
+            // Nothing but zero is below one.
+            (Cond::Eq, Expr::Const(0)) => {
+                return Self::of(BinOp::Sub, lhs, &Expr::Const(1), state);
+            }
+            (Cond::Cs | Cond::Cc, rhs) => (BinOp::Sub, rhs),
             _ => return None,
         };
         Self::of(op, lhs, rhs, state)
@@ -172,9 +185,20 @@ impl Sum {
             .then_some(sum)
     }
 
+    /// The word and the constant this adds to it.
+    fn added(&self) -> Option<(Operand, u32)> {
+        match (self.op, self.lhs, self.rhs) {
+            (BinOp::Add, word, Operand::Constant(value))
+            | (BinOp::Add, Operand::Constant(value), word) => Some((word, value)),
+            (BinOp::Sub, word, Operand::Constant(value)) => Some((word, value.wrapping_neg())),
+            _ => None,
+        }
+    }
+
     /// Whether `other` is this, whichever way round it adds.
     fn is(&self, other: &Self) -> bool {
         self == other
+            || self.added().is_some() && self.added() == other.added()
             || self.op == BinOp::Add
                 && other.op == BinOp::Add
                 && (self.lhs, self.rhs) == (other.rhs, other.lhs)
@@ -271,6 +295,7 @@ impl Value {
             place: self.place.filter(|place| Some(*place) == other.place),
             number: self.number.filter(|number| Some(*number) == other.number),
             held: self.held.filter(|held| Some(*held) == other.held),
+            sign_of: self.sign_of.filter(|word| Some(*word) == other.sign_of),
             call: self.call.filter(|call| Some(*call) == other.call),
             bitwise: self.bitwise.filter(|id| Some(*id) == other.bitwise),
         }
@@ -289,12 +314,6 @@ struct State {
     /// The single registers s0 to s15 written so far, one bit each.
     floats_written: u16,
     results: Results,
-    /// Whether the function or a call it made left a result in the first
-    /// result register.
-    first_result: bool,
-    /// The block and position of the statement that wrote what the second
-    /// result register holds, where its instruction does nothing else.
-    second_result: Option<(usize, usize)>,
 }
 
 /// What the singles s0 to s7 hold, one bit each, where a result would be.
@@ -359,54 +378,6 @@ impl Results {
 }
 
 impl State {
-    /// Notes what the statement at `position` of `block`, the one at `index`,
-    /// does with the result registers, the second of which is `second`, and
-    /// in `read` the write whose value it reads.
-    fn note_results(
-        &mut self,
-        block: &vlk_ir::ir::Block,
-        (index, position): (usize, usize),
-        (second, image): (u16, &Image),
-        read: &mut FxHashSet<(usize, usize)>,
-    ) {
-        use vlk_ir::ir::visit::{statement_reads_register, statement_writes_register};
-        let stmt = &block.stmts[position];
-        if matches!(&stmt.kind, StmtKind::Call(_)) {
-            self.first_result = true;
-            read.extend(self.second_result.take());
-            return;
-        }
-        self.first_result |= statement_writes_register(stmt, 0);
-        if statement_reads_register(stmt, second) {
-            read.extend(self.second_result);
-        }
-        if let Stmt {
-            at: Some(at),
-            kind: StmtKind::Assign { dest, value },
-        } = stmt
-            && dest.index == second
-        {
-            // A product or a quotient leaves its other word there, in one of
-            // the general registers, which come first, and a word popped off
-            // the stack may only make room. An address was wanted for the
-            // access it is already resolved in.
-            let elsewhere = match word_of(value) {
-                Expr::Load { .. } => true,
-                Expr::Const(value) => {
-                    image.global_pointer == Some(*value) || image.section_at(*value).is_some()
-                }
-                _ => false,
-            };
-            let result = !elsewhere
-                && !block.stmts.iter().any(|other| {
-                    other.origin() == Some(*at)
-                        && matches!(&other.kind, StmtKind::Assign { dest, .. }
-                            if dest.index < 32 && dest.index != second)
-                });
-            self.second_result = result.then_some((index, position));
-        }
-    }
-
     fn invalidate_call_registers(&mut self, convention: vlk_types::types::Convention) {
         for register in convention.clobbered() {
             self.registers.remove(register);
@@ -445,6 +416,8 @@ struct Evidence {
     /// The ids of the sums and differences of which only the carry out was
     /// computed so far.
     carried: FxHashSet<u32>,
+    /// The ids of the products.
+    products: FxHashSet<u32>,
     /// The operands of the bitwise operations computed.
     bitwise: Vec<(BinOp, Value, Value)>,
     /// Where the VFP variant of the ARM standard passes floats in float
@@ -566,6 +539,7 @@ impl Evidence {
                         value.word = None;
                         value.frame = None;
                         value.held = None;
+                        value.sign_of = None;
                         value.call = None;
                         value.bitwise = None;
                         value.constant = value.constant.map(|constant| constant & mask);
@@ -612,6 +586,16 @@ impl Evidence {
                     value.low_of = Some(*id);
                     self.carried.remove(id);
                 }
+                // The high word and the borrow may be taken away together.
+                if *op == BinOp::Sub
+                    && value.high_of.is_none()
+                    && state
+                        .sums
+                        .iter()
+                        .any(|(sum, id)| sum.op == BinOp::Sub && right.high_of == Some(*id))
+                {
+                    value.high_of = right.high_of;
+                }
                 value
             }
             Expr::Select {
@@ -640,9 +624,12 @@ impl Evidence {
                         other => vec![other],
                     })
                     .find_map(|compared| match compared {
-                        Expr::Reg { index, .. } => {
-                            state.registers.get(index).and_then(|value| value.low_of)
-                        }
+                        // A product carries nothing out.
+                        Expr::Reg { index, .. } => state
+                            .registers
+                            .get(index)
+                            .and_then(|value| value.low_of)
+                            .filter(|id| !self.products.contains(id)),
                         _ => None,
                     });
 
@@ -675,6 +662,7 @@ impl Evidence {
                 let mut value = self.eval(value, state);
                 if *width < 4 {
                     value.held = None;
+                    value.sign_of = None;
                     value.call = None;
                     value.bitwise = None;
                 }
@@ -716,18 +704,50 @@ impl Evidence {
             }
             _ => None,
         };
+        // A sum of one more is zero where it carries, and one less borrows
+        // from zero.
+        let wrapped = match word_of(value) {
+            Expr::Select {
+                cond: Cond::Eq,
+                lhs,
+                ..
+            } => carried.as_ref().and_then(|sum| {
+                let low_of = self.eval(lhs, state).low_of;
+                state.sums.iter().find(|(known, id)| {
+                    known.is(sum)
+                        || Some(*id) == low_of
+                            && known.added().is_some_and(|(_, constant)| constant == 1)
+                })
+            }),
+            _ => None,
+        }
+        .map(|(_, id)| *id);
         let mut value = self.eval(value, state);
         if register == vlk_ir::ir::EXCHANGE && value.boolean {
             value.carry = true;
         }
+        if wrapped.is_some() {
+            value.carry = true;
+            value.carry_of = wrapped;
+        }
         if let Some(sum) = carried
             && value.carry
+            && wrapped.is_none()
         {
             // A comparison with a word that is itself a sum may be that
             // sum's carry out, or that of the difference it computes.
             if let Some((_, id)) = state.sums.iter().find(|(known, _)| known.is(&sum)) {
                 value.carry_of = Some(*id);
-            } else if sum.op == BinOp::Add || value.carry_of.is_none() {
+            } else if sum.op == BinOp::Add
+                || value.carry_of.is_none_or(|id| {
+                    state.sums.iter().any(|(known, other)| {
+                        *other == id
+                            && ![known.lhs, known.rhs]
+                                .iter()
+                                .any(|word| [sum.lhs, sum.rhs].contains(word))
+                    })
+                })
+            {
                 self.values += 1;
                 self.carried.insert(self.values);
                 value.carry_of = Some(self.values);
@@ -1260,6 +1280,9 @@ impl Evidence {
             self.values += 1;
             self.values
         });
+        if *op == BinOp::Mul {
+            self.products.extend(fresh);
+        }
         let bitwise = (matches!(op, BinOp::And | BinOp::Or | BinOp::Xor)
             && !word_mask
             && constant.is_none()
@@ -1286,6 +1309,12 @@ impl Evidence {
                 self.number(*op, left, right)
             },
             held: left.held.filter(|_| word_mask),
+            sign_of: if word_mask {
+                left.sign_of
+            } else {
+                left.held
+                    .filter(|_| *op == BinOp::Sar && right.constant == Some(31))
+            },
             call: left.call.filter(|_| word_mask),
             bitwise: if word_mask { left.bitwise } else { bitwise },
             carry_of: if keeps_carry { left.carry_of } else { None },
@@ -1362,6 +1391,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         values: 0,
         numbers: FxHashMap::default(),
         carried: FxHashSet::default(),
+        products: FxHashSet::default(),
         bitwise: Vec::new(),
         floats: (image.isa == Isa::Arm32
             && crate::lift::soft_float::float_abi_at(image, address).in_registers(8))
@@ -1377,9 +1407,6 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         },
     );
     let (low, high) = super::result_registers(image);
-    let second = low.max(high);
-    entry.first_result = super::register_words(convention) != 0
-        && super::argument_register(convention, 0) == vlk_arch::arch::RETURN;
     for index in 0..super::register_words(convention) {
         entry.registers.insert(
             super::argument_register(convention, index),
@@ -1392,10 +1419,8 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
     // Whether each return leaves in the result registers the two words of
     // one 64-bit value.
     let mut paired = Vec::new();
-    // For each return, the write that left the second result register as it
-    // is, and those whose value something reads.
-    let mut second_results = Vec::new();
-    let mut read = FxHashSet::default();
+    // Whether the function wrote both result registers before each return.
+    let mut written = Vec::new();
     let mut visited = 0;
     let mut narrow_call = false;
     // Whether not every path was followed to its return.
@@ -1410,18 +1435,6 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
             break;
         }
         if !path.insert(index) {
-            // What is written before a loop starts again may be read there.
-            let overwritten = blocks[index]
-                .stmts
-                .iter()
-                .find(|stmt| {
-                    vlk_ir::ir::visit::statement_reads_register(stmt, second)
-                        || vlk_ir::ir::visit::statement_writes_register(stmt, second)
-                })
-                .is_some_and(|stmt| !vlk_ir::ir::visit::statement_reads_register(stmt, second));
-            if !overwritten {
-                read.extend(state.second_result);
-            }
             partial = true;
             continue;
         }
@@ -1429,8 +1442,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
             continue;
         }
         let block = &blocks[index];
-        for (position, stmt) in block.stmts.iter().enumerate() {
-            state.note_results(block, (index, position), (second, image), &mut read);
+        for stmt in &block.stmts {
             if evidence.floats.is_some() {
                 evidence.float_statement(stmt, &mut state);
             }
@@ -1595,11 +1607,19 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
                                 .is_some_and(|id| high_value.high_of == Some(id))
                             || low_value.bitwise.is_some()
                                 && evidence.halves(&low_value, &high_value)
+                            || low_value.held.is_some() && low_value.held == high_value.sign_of
                             // A call's result nothing touched.
                             || low_value.call.is_some()
                                 && evidence.halves(&low_value, &high_value),
                     );
-                    second_results.push(state.second_result.filter(|_| state.first_result));
+                    written.push([low, high].into_iter().all(|register| {
+                        state.registers.get(&register).is_some_and(|value| {
+                            value.word.is_none_or(|word| {
+                                word >= u32::from(super::register_words(convention))
+                                    || super::argument_register(convention, word as u16) != register
+                            })
+                        })
+                    }));
                     returns.push((low_value, high_value));
                 }
                 StmtKind::Brif { lhs, rhs, .. } => {
@@ -1649,10 +1669,6 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
             pending.push((next, state.clone(), path.clone(), next_conditions));
         }
     }
-    // A word nothing reads is one only the caller can want.
-    for (paired, written) in paired.iter_mut().zip(second_results) {
-        *paired |= written.is_some_and(|written| !read.contains(&written));
-    }
     if evidence.reads >> 16 != 0 || evidence.pairs & (evidence.pairs << 1) != 0 {
         return None;
     }
@@ -1675,9 +1691,15 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
     let ret = if !truncated
         && !returns.is_empty()
         && changes_high
-        && returns.iter().zip(&paired).all(|((low, high), paired)| {
-            *paired || !partial && caller_evidence.high_result && low.known && high.known
-        }) {
+        && returns
+            .iter()
+            .zip(&paired)
+            .zip(&written)
+            .all(|(((low, high), paired), written)| {
+                *paired
+                    || caller_evidence.high_result
+                        && (*written || !partial && low.known && high.known)
+            }) {
         for ((low, high), paired) in returns.iter().zip(&paired) {
             evidence.used |= low.inputs | high.inputs;
             if *paired {
