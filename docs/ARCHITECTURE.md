@@ -137,12 +137,14 @@ instruction set, such as where functions start in code without symbols, is in
   convention: integers in `a0` to `a7`, floats in `fa0` to `fa7`, further arguments on the stack.
   `auipc` and `jalr` pairs resolve to the address they name, linkage stubs carry the names of their
   imports, and `gp` reads as the address of `__global_pointer$`. Accesses to control and status
-  registers, and float arithmetic with a rounding mode other than to nearest, are printed as inline
-  assembly. Other extensions (bit manipulation, vectors) do not decode. Division by zero is left
-  undefined as in C. Go's own calling convention and aggregates passed by value are not modeled, and
-  no library signatures are bundled. RV32GC shares the decoder and lifter. Registers hold 32-bit
-  values, and calls follow ILP32D: a 64-bit integer takes two registers in a row, or the last
-  register and the first stack word, and is aligned to eight bytes on the stack.
+  registers are printed as inline assembly. Float arithmetic whose instruction names a rounding
+  other than to nearest, ties to even, calls a helper that sets the mode and restores it, or that
+  is inline assembly for ties away from zero, which C has no mode for. Other extensions (bit
+  manipulation, vectors) do not decode. Division by zero is left undefined as in C. Go's own
+  calling convention and aggregates passed by value are not modeled, and no library signatures are
+  bundled. RV32GC shares the decoder and lifter. Registers hold 32-bit values, and calls follow
+  ILP32D: a 64-bit integer takes two registers in a row, or the last register and the first stack
+  word, and is aligned to eight bytes on the stack.
 - **MIPS** handles MIPS32 release 2 integer and floating-point instructions in little- and
   big-endian ELF executables, shared objects, relocatable objects and raw code, and release 6 in ELF
   files whose header names it. A branch and its delay slot are lifted together, the slot first. The

@@ -162,7 +162,7 @@ fn every_interface_gives_what_the_engine_gives() {
     assert!(child.wait().expect("the server exits").success());
 }
 
-/// Every option of a search but `returns` and `find`, one of which each kind
+/// Every option of a search but `argv`, and `returns` and `find`, one of which each kind
 /// of search needs.
 fn search_options() -> Value {
     json!({
@@ -176,9 +176,8 @@ fn search_options() -> Value {
         "stdin": 1,
         "arguments": [0],
         "argumentValues": [1, 3],
-        "argv": [1],
         "registerValues": {"9": 5},
-        "memory": [{"address": "0x30000000", "size": 2}],
+        "memory": [{"address": "0x10000000", "size": 2}],
         "stepLimit": 1000,
         "pathLimit": 16,
         "addressLimit": 4,
@@ -249,8 +248,8 @@ fn the_option_objects_here_name_every_declared_option() {
         declared_options("emulation.d.ts", "EmulationOptions")
     );
     let mut search = names(&search_options());
-    // `registers` chooses symbolic registers, which `arguments` excludes.
-    search.extend(["find", "avoid", "returns", "registers"].map(str::to_owned));
+    // `arguments` excludes `argv` and the symbolic registers `registers` chooses.
+    search.extend(["argv", "find", "avoid", "returns", "registers"].map(str::to_owned));
     assert_eq!(search, declared_options("symbolic.d.ts", "SymbolicOptions"));
 }
 
@@ -340,6 +339,11 @@ fn analysis_tools_give_what_their_scripts_give() {
                 format!("vlk.open({arm64:?}).{method}('sum3', {options})"),
             ));
         }
+        rows.push((
+            "vlk_branch_feasibility",
+            json!({"path": program, "start": "main", "options": {"argv": [1]}}),
+            format!("vlk.open({program:?}).branchFeasibility('main', {{argv: [1]}})"),
+        ));
     }
     let listed = &mcp(&[json!({"jsonrpc": "2.0", "id": 0, "method": "tools/list"})])[0];
     for tool in listed["result"]["tools"].as_array().expect("the tools") {

@@ -497,14 +497,11 @@ impl LibraryRecords {
     }
 }
 
+/// The record that `ty` is, or that it points to or holds elements of.
 pub fn record_name(ty: &CType) -> Option<&str> {
     match ty {
         CType::Pointer(target) | CType::Array(target) => record_name(target),
-        CType::Named(name) => {
-            let name = name.strip_prefix("const ").unwrap_or(name);
-            name.starts_with("struct ").then_some(name)
-        }
-        _ => None,
+        ty => ty.record(),
     }
 }
 

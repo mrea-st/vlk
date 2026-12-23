@@ -1,7 +1,9 @@
 //! What an expression means: every operation and comparison acts on as many low bits of
 //! its operands as it says.
 
+mod exact;
 mod extended;
+mod rounded;
 
 use super::{BinOp, Cond, Expr, ExtendedOp, LaneOp, Operation, Origin, Rounding, StringFunction};
 use vlk_types::types::Precision;
@@ -170,6 +172,18 @@ pub type Constant = (u64, Origin);
 pub(super) fn combined(op: BinOp, a: Constant, b: Constant, bits: u32) -> Option<Constant> {
     let result = scalar(op, a.0, b.0, bits)?;
     Some(a.1.computing(op, a.0, b, result))
+}
+
+/// `a + b` of 64 bits.
+#[must_use]
+pub fn sum(a: Constant, b: Constant) -> Constant {
+    a.1.computing(BinOp::Add, a.0, b, a.0.wrapping_add(b.0))
+}
+
+/// `a - b` of 64 bits.
+#[must_use]
+pub fn difference(a: Constant, b: Constant) -> Constant {
+    a.1.computing(BinOp::Sub, a.0, b, a.0.wrapping_sub(b.0))
 }
 
 /// The value of an expression whose registers `register` gives, or None
@@ -396,6 +410,7 @@ fn round(value: f64, rounding: Rounding) -> f64 {
 
 pub fn argument_bits(op: Operation) -> u32 {
     u32::from(match op {
+        Operation::Rounded { operation, .. } => return argument_bits(operation.nearest()),
         Operation::FloatAdd(p)
         | Operation::FloatSub(p)
         | Operation::FloatMul(p)
@@ -571,6 +586,11 @@ pub fn apply(op: Operation, args: &[u64]) -> u64 {
                 (false, Precision::Single) => u64::from((value as f32).to_bits()),
             }
         }
+        Operation::Rounded {
+            operation,
+            rounding,
+        } => rounded::apply(operation, rounding, args)
+            .unwrap_or_else(|| apply(operation.nearest(), args)),
         Operation::FloatRound(precision, rounding) => match precision {
             Precision::Double => round(double(args[0]), rounding).to_bits(),
             // Rounding a single as a double gives the same integral value.
@@ -809,7 +829,7 @@ pub fn apply(op: Operation, args: &[u64]) -> u64 {
         })),
         Operation::ExtendSignificand { from, quiet } => extended::widen(args[0], from, quiet).0,
         Operation::ExtendTop(precision) => extended::widen(args[0], precision, true).1,
-        Operation::RoundExtended(precision) => extended::round(args[0], args[1], precision),
+        Operation::RoundExtended(precision) => extended::narrow(args[0], args[1], precision),
         Operation::FloatQuiet(precision) => extended::quiet(args[0], precision),
         Operation::Extended(op) => {
             let pair = |at: usize| (args[at], args[at + 1]);

@@ -32,8 +32,10 @@ pub(in crate::render) fn recovered(
     signature: &DeclaredSignature,
     ir: &vlk_ir::ir::FunctionIr,
 ) -> bool {
-    matches!(&signature.ret, CType::Named(name)
-        if name.strip_prefix("struct ").is_some_and(|name| ir.structures.iter().any(|structure| structure.name == name)))
+    signature
+        .ret
+        .structure()
+        .is_some_and(|name| (ir.structures.iter()).any(|structure| structure.name == name))
 }
 
 /// The output a call of such a function returns a scalar in: the register
@@ -253,7 +255,7 @@ pub(super) fn gathered(ty: &CType, words: &[Expr], ctx: &Ctx<'_>) -> String {
         !field.is_pointer() && field.integer().is_some_and(|(width, _)| width == bits)
     };
     let one_by_one = ctx.ir.structures.iter().any(|structure| {
-        matches!(ty, CType::Named(name) if name.strip_prefix("struct ") == Some(&structure.name))
+        ty.structure() == Some(structure.name.as_str())
             && structure.fields.len() == words.len()
             && structure.fields.iter().all(|(_, field)| whole(field))
     });
@@ -344,6 +346,7 @@ pub(super) fn returned(
     }
     let leaves = vlk_analysis::analysis::layouts::leaves(&ctx.ir.members, ty, &result.defined_bits)
         .unwrap_or_default();
+    let word = word_bytes(pieces, abi.convention, ctx.ir.big_endian);
     let named: Option<Vec<_>> = used
         .iter()
         .map(|output| {
@@ -353,14 +356,23 @@ pub(super) fn returned(
             let (piece, None) = (held.next()?, held.next()) else {
                 return None;
             };
+            let whole =
+                |leaf: &&Leaf| leaf.offset == piece.object_offset && leaf.width == piece.bytes;
+            if let Some(leaf) = leaves
+                .iter()
+                .find(|leaf| whole(leaf) && leaf.ty.precision().is_some())
+            {
+                return Some((*output, leaf));
+            }
+            // The low bits of the register are the member there where it has as many as the
+            // variable that takes them.
+            let declared = ctx.known(output.dest.index).declared.as_ref();
             let leaf = leaves
                 .iter()
-                .find(|leaf| leaf.offset == piece.object_offset && leaf.width == piece.bytes)?;
-            // A big-endian register holds a narrow integer from its top.
-            if leaf.ty.precision().is_none() && ctx.ir.big_endian && leaf.width < 8 {
-                return None;
-            }
-            Some((*output, leaf))
+                .find(|leaf| lowest(leaf, piece, word, ctx.ir.big_endian))?;
+            (whole(&leaf)
+                || declared.is_some_and(|declared| u64::from(declared.bits) == leaf.width * 8))
+            .then_some((*output, leaf))
         })
         .collect();
     if let Some(named) = named {
@@ -393,7 +405,6 @@ pub(super) fn returned(
     {
         return None;
     }
-    let word = word_bytes(pieces, abi.convention, ctx.ir.big_endian);
     let unsigned = type_of(word as u8, false);
     let name = &ctx.call_outputs.temporary;
     let mut lines = vec![
@@ -436,6 +447,18 @@ pub(super) fn returned(
     }
     lines.push("}".to_owned());
     Some(Body::of_text(&lines.join("\n")))
+}
+
+/// Whether the lowest bits of the register of `word` bytes that holds `piece` are `leaf`.
+fn lowest(leaf: &Leaf, piece: &AbiPiece, word: u64, big_endian: bool) -> bool {
+    let Some(offset) = leaf.offset.checked_sub(piece.object_offset) else {
+        return false;
+    };
+    if big_endian {
+        piece.start(word, true) + offset + leaf.width == word
+    } else {
+        offset == 0
+    }
 }
 
 /// The register a result piece comes back in, and whether it is the upper

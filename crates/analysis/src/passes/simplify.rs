@@ -38,7 +38,7 @@ fn simplify_unchecked(ir: &mut FunctionIr) {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let narrow = vlk_arch::arch::pointer_bytes(ir.isa) == 4;
     for block in &mut ir.blocks {
-        let mut constants: FxHashMap<u16, u64> = FxHashMap::default();
+        let mut constants: FxHashMap<u16, Expr> = FxHashMap::default();
         let mut signs = Signs::default();
         let mut words = Words::default();
         let mut packed = Packed::default();
@@ -298,15 +298,12 @@ fn stores_what_it_holds(stmt: &Stmt, sp: u16) -> bool {
     )
 }
 
-fn simplify_stmt(stmt: &mut Stmt, constants: &mut FxHashMap<u16, u64>) {
+fn simplify_stmt(stmt: &mut Stmt, constants: &mut FxHashMap<u16, Expr>) {
     match &mut stmt.kind {
         StmtKind::Assign { dest, value, .. } => {
             simplify_expr(value, constants);
-            if let Expr::Const(value, _) = value {
-                constants.insert(
-                    dest.index,
-                    *value & vlk_ir::ir::semantics::mask(u32::from(dest.width)),
-                );
+            if matches!(value, Expr::Const(..)) {
+                constants.insert(dest.index, value.clone().low(dest.width));
             } else {
                 constants.remove(&dest.index);
             }
@@ -450,29 +447,28 @@ fn move_offset_across(lhs: &mut Expr, rhs: &mut Expr, width: u8) {
             rhs: offset,
             ..
         },
-        Expr::Const(k, _),
+        Expr::Const(..),
     ) = (&*lhs, &*rhs)
     else {
         return;
     };
-    let Expr::Const(displacement, _) = offset.as_ref() else {
+    if !matches!(offset.as_ref(), Expr::Const(..)) {
         return;
-    };
-    let moved = match op {
-        BinOp::Add => k.wrapping_sub(*displacement),
-        BinOp::Sub => k.wrapping_add(*displacement),
+    }
+    let back = match op {
+        BinOp::Add => BinOp::Sub,
+        BinOp::Sub => BinOp::Add,
         _ => return,
     };
-    *rhs = Expr::number(moved).low(width);
+    *rhs = Expr::bin(back, rhs.clone(), offset.as_ref().clone()).low(width);
     *lhs = inner.as_ref().clone();
 }
 
-fn simplify_expr(expr: &mut Expr, constants: &FxHashMap<u16, u64>) {
+fn simplify_expr(expr: &mut Expr, constants: &FxHashMap<u16, Expr>) {
     match expr {
         Expr::Reg { index, width } => {
             if let Some(value) = constants.get(index) {
-                let read = vlk_ir::ir::semantics::mask(u32::from(*width));
-                *expr = Expr::number(value & read);
+                *expr = value.clone().low(*width);
             }
         }
         Expr::Const(..) => {}
@@ -1302,17 +1298,14 @@ fn fold_offsets(expr: Expr) -> Expr {
             Expr::number(offset ^ delta),
         );
     }
-    let outer = match op {
-        BinOp::Add => *delta,
-        BinOp::Sub => delta.wrapping_neg(),
+    let (first, second) = (inner.as_ref().clone(), rhs.as_ref().clone());
+    let total = match (inner_op, op) {
+        (BinOp::Add, BinOp::Add | BinOp::Sub) => Expr::bin(op, first, second),
+        (BinOp::Sub, BinOp::Add) => Expr::bin(BinOp::Sub, second, first),
+        (BinOp::Sub, BinOp::Sub) => Expr::number(offset.wrapping_add(*delta).wrapping_neg()),
         _ => return Expr::op(op, width, *lhs, *rhs),
     };
-    let total = match inner_op {
-        BinOp::Add => offset.wrapping_add(outer),
-        BinOp::Sub => outer.wrapping_sub(*offset),
-        _ => return Expr::op(op, width, *lhs, *rhs),
-    };
-    Expr::bin(BinOp::Add, base.as_ref().clone(), Expr::number(total))
+    Expr::bin(BinOp::Add, base.as_ref().clone(), total)
 }
 
 /// The alternative of a select comparing `lhs` with `rhs` by `cond` that it
@@ -1430,7 +1423,7 @@ mod select_tests {
     use super::*;
     use vlk_ir::ir::Cond;
 
-    fn simplified(mut expr: Expr, constants: &FxHashMap<u16, u64>) -> Expr {
+    fn simplified(mut expr: Expr, constants: &FxHashMap<u16, Expr>) -> Expr {
         simplify_expr(&mut expr, constants);
         expr
     }
@@ -1465,7 +1458,7 @@ mod select_tests {
                 (
                     Expr::reg(0, 8),
                     Expr::number(255),
-                    FxHashMap::from_iter([(0, 127)]),
+                    FxHashMap::from_iter([(0, Expr::number(127))]),
                     127,
                     255,
                     8,

@@ -306,9 +306,7 @@ pub(crate) fn share_switch_tails(nodes: &mut [Node], merge_calls: bool) {
             match node {
                 Node::Break { .. } if position + 1 == body.len() => out.push(None),
                 Node::Stmt(stmt) => {
-                    let Some(stmt) = comparable_statement(stmt) else {
-                        return None;
-                    };
+                    let stmt = comparable_statement(stmt)?;
                     if matches!(stmt, Statement::Branch(_))
                         || (matches!(stmt, Statement::Return(_)) && position + 1 != body.len())
                     {
@@ -460,9 +458,7 @@ fn share_case_prefixes(node: &Node) -> Option<Node> {
             if value != expected {
                 return None;
             }
-            let Some(next) = expected.checked_add(1) else {
-                return None;
-            };
+            let next = expected.checked_add(1)?;
             expected = next;
         }
         let mut keys = Vec::new();
@@ -483,9 +479,7 @@ fn share_case_prefixes(node: &Node) -> Option<Node> {
             if matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == *register) {
                 return None;
             }
-            let Some(key) = comparable_statement(stmt) else {
-                return None;
-            };
+            let key = comparable_statement(stmt)?;
             keys.push(key);
         }
         if !keys.starts_with(&previous) {

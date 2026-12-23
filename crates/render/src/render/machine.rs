@@ -3,7 +3,6 @@ use super::int::Printed;
 use super::lines::{Body, Code, Line};
 use super::stmt::Assignment;
 use vlk_ir::ir::{AtomicOp, Expr, MachineInstruction, Ordering, RegRef};
-use vlk_types::types::Precision;
 
 /// A generic authentication code, made with a key only the machine the
 /// code runs on holds: the instruction on `AArch64`, and elsewhere a
@@ -156,48 +155,6 @@ pub(super) fn render(
                     word(1)
                 )
             }
-        }
-        MachineInstruction::RiscvRounded { operation, mode } => {
-            let mode = match mode {
-                0 => "rne",
-                1 => "rtz",
-                2 => "rdn",
-                3 => "rup",
-                _ => "rmm",
-            };
-            let letter = |precision| match precision {
-                Precision::Single => "w",
-                Precision::Double => "d",
-            };
-            let mut template = String::new();
-            let mut operands = Vec::new();
-            for index in 0..inputs.len() {
-                // A float passes through an integer register as its bits.
-                if let Some(precision) = operation.operands() {
-                    template.push_str(&format!(
-                        "fmv.{}.x ft{index}, %{}; ",
-                        letter(precision),
-                        index + 1
-                    ));
-                    operands.push(format!("ft{index}"));
-                } else {
-                    operands.push(format!("%{}", index + 1));
-                }
-            }
-            template.push_str(&format!(
-                "{} ft0, {}, {mode}; fmv.x.{} %0, ft0",
-                operation.mnemonic(),
-                operands.join(", "),
-                letter(operation.result())
-            ));
-            let bound: Vec<String> = (0..inputs.len())
-                .map(|index| format!("\"r\"({})", word(index)))
-                .collect();
-            format!(
-                "__asm__ volatile (\"{template}\" : \"=&r\"({}) : {} : \"ft0\", \"ft1\", \"ft2\");",
-                output(0),
-                bound.join(", ")
-            )
         }
         MachineInstruction::MipsFloatControl { register, write } => {
             if write {
@@ -491,7 +448,7 @@ fn atomic_type(width: u8) -> &'static str {
 fn atomic_address(address: &Expr, width: u8, ctx: &Ctx<'_>) -> String {
     let ty = atomic_type(width);
     // Types are compared as C spells them: an integer type may also be held by name.
-    let spelled = |target: &vlk_types::types::CType| target.to_string().trim_end() == ty;
+    let spelled = |target: &vlk_types::types::CType| target.unqualified().to_string() == ty;
     if super::expr::print(address, ctx, 64).is_pointer()
         && crate::render::naming::pointer_target(address, ctx)
             .is_some_and(|target| spelled(&target))

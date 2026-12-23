@@ -5,7 +5,7 @@
 use rustc_hash::FxHashMap;
 use std::collections::{BTreeMap, BTreeSet};
 
-use vlk_ir::ir::semantics::{case_taken, fold, holds, mask, scalar, sign_extend};
+use vlk_ir::ir::semantics::{case_taken, faults, fold, holds, mask, scalar, sign_extend};
 use vlk_ir::ir::visit::reads_memory;
 use vlk_ir::ir::{Block, Expr, Operation, RegRef, Stmt, StmtKind};
 
@@ -330,12 +330,15 @@ impl State {
                     .iter()
                     .map(|arg| self.evaluate(arg, undefined))
                     .collect::<Option<Vec<u64>>>()?;
-                if modeled(*op) {
-                    fold(*op, &values)?
-                } else {
-                    let mut parts: Vec<u64> = format!("{op:?}").bytes().map(u64::from).collect();
-                    parts.extend(values);
-                    chosen(&parts)
+                match fold(*op, &values) {
+                    Some(value) => value,
+                    None if modeled(*op) || faults(*op, &values) => return None,
+                    None => {
+                        let mut parts: Vec<u64> =
+                            format!("{op:?}").bytes().map(u64::from).collect();
+                        parts.extend(values);
+                        chosen(&parts)
+                    }
                 }
             }
         })
@@ -559,7 +562,7 @@ pub(super) fn modelled(
 }
 
 /// The value z3 prints as `value`, a bit-vector of at most 64 bits.
-fn number(value: &crate::integer::Sexp) -> Option<u64> {
+pub(super) fn number(value: &crate::integer::Sexp) -> Option<u64> {
     use crate::integer::Sexp;
     match value {
         Sexp::Atom(text) => {

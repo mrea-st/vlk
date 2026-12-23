@@ -1321,3 +1321,76 @@ fn words_read_on_both_sides_of_a_store_do_not_join() {
         );
     }
 }
+
+/// An address stays one through a register, a sum and a comparison, and the difference of
+/// two is a number.
+#[test]
+fn a_constant_keeps_where_it_comes_from() {
+    use vlk_ir::ir::{Cond, Origin};
+    fn constants(expr: &Expr, found: &mut Vec<(u64, Origin)>) {
+        if let Expr::Const(value, origin) = expr {
+            found.push((*value, *origin));
+        }
+        for child in vlk_ir::ir::visit::children(expr) {
+            constants(child, found);
+        }
+    }
+    let base = |op, constant| Expr::unfolded(op, Expr::reg(7, 64), constant);
+    let last = |stmts: Vec<Stmt>| {
+        let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
+        super::simplify(&mut ir);
+        let stmt = ir.blocks[0].stmts.last().unwrap();
+        let mut found = Vec::new();
+        for operand in stmt.operands() {
+            constants(operand, &mut found);
+        }
+        found
+    };
+    let address = || Expr::address(0x5000);
+    for (stmts, expected) in [
+        (
+            vec![
+                Stmt::assign(
+                    RegRef {
+                        index: 1,
+                        width: 64,
+                    },
+                    address(),
+                ),
+                Stmt::ret(Expr::unfolded(
+                    BinOp::Add,
+                    Expr::reg(1, 64),
+                    Expr::number(8),
+                )),
+            ],
+            (0x5008, Origin::Address),
+        ),
+        (
+            vec![Stmt::ret(Expr::unfolded(
+                BinOp::Add,
+                base(BinOp::Add, address()),
+                Expr::number(8),
+            ))],
+            (0x5008, Origin::Address),
+        ),
+        (
+            vec![Stmt::ret(Expr::unfolded(
+                BinOp::Sub,
+                base(BinOp::Add, address()),
+                Expr::address(0x4000),
+            ))],
+            (0x1000, Origin::Number),
+        ),
+        (
+            vec![Stmt::brif(
+                Cond::Eq,
+                base(BinOp::Add, Expr::number(8)),
+                address(),
+                0x20,
+            )],
+            (0x4ff8, Origin::Address),
+        ),
+    ] {
+        assert_eq!(last(stmts), [expected]);
+    }
+}

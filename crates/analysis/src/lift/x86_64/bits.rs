@@ -19,7 +19,7 @@ pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> Option<()>
             let (kept, source) = (operand(instruction, 1)?, operand(instruction, 2)?);
             let inverted = Expr::bin(BinOp::Xor, kept, Expr::number(mask(u32::from(width))));
             let value = Expr::bin(BinOp::And, inverted, source);
-            let flags = Flags::logic_at(value.clone(), u32::from(width));
+            let flags = Flags::logic(width, value.clone());
             lifter.set_flags(flags.without(PARITY | ADJUST));
             value
         }
@@ -56,7 +56,7 @@ pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> Option<()>
             );
             let shifted = below(&start, bits, binary(BinOp::Shr, &source, &start), zero());
             let field = low_bits(shifted, &length, bits);
-            let flags = Flags::logic_at(field.clone(), u32::from(width));
+            let flags = Flags::logic(width, field.clone());
             lifter.set_flags(flags.without(SIGN | PARITY | ADJUST));
             field
         }
@@ -83,11 +83,8 @@ pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> Option<()>
                 _ => BinOp::Sar,
             };
             let (source, count) = (operand(instruction, 1)?, operand(instruction, 2)?);
-            Expr::bin(
-                op,
-                source,
-                Expr::bin(BinOp::And, count, Expr::number(bits - 1)),
-            )
+            let count = Expr::bin(BinOp::And, count, Expr::number(bits - 1));
+            super::super::operation(op, width, source, count)
         }
         Mnemonic::Rorx => {
             let (source, count) = (operand(instruction, 1)?, operand(instruction, 2)?);
@@ -120,14 +117,10 @@ pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> Option<()>
 /// Writes `value` with the zero and sign flags of it, the carry given and the overflow
 /// clear.
 fn result(lifter: &mut Lifter, instruction: &Instruction, value: Expr, carry: Expr) {
-    let width = operand_width(instruction, 0).map_or(64, u32::from);
-    let value = if width < 64 {
-        Expr::bin(BinOp::And, value, Expr::number(mask(width)))
-    } else {
-        value
-    };
+    let width = operand_width(instruction, 0).unwrap_or(64);
+    let value = value.low(width);
     let clear = Flags::overflow(Expr::number(0));
-    let flags = Flags::shift(value.clone(), carry).without(PARITY | ADJUST);
+    let flags = Flags::shift(width, value.clone(), carry).without(PARITY | ADJUST);
     lifter.set_flags(flags.keeping(OVERFLOW, Some(&clear)));
     write_operand(lifter, instruction, 0, value);
 }

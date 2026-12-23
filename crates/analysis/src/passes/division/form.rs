@@ -141,6 +141,28 @@ impl Single {
         ))
     }
 
+    /// What it has beside the quotient.
+    fn rest(&self) -> Linear {
+        Linear {
+            constant: self.constant,
+            unit: self.unit,
+            floors: Vec::new(),
+        }
+    }
+
+    /// The two ways to take the dividend out of the quotient a whole number of times: how
+    /// often, and the slope that is left. The way that leaves less comes first.
+    fn splits(&self) -> Option<[(Wide, Wide); 2]> {
+        let (units, slope) = self.slope.divide(self.by)?;
+        let less = (units, slope);
+        let more = (units.add(Wide::ONE)?, slope.subtract(self.by)?);
+        Some(if more.1.magnitude()? < slope {
+            [more, less]
+        } else {
+            [less, more]
+        })
+    }
+
     /// The quotient alone at `u`.
     pub fn floor_at(self, u: Wide) -> Option<Wide> {
         self.slope.multiply(u)?.add(self.offset)?.floor(self.by)
@@ -325,6 +347,8 @@ impl Forms {
         }
         let rounded = match self.unrounded(of, by) {
             Some(value) => value,
+            // A quotient of another stays one, so that what both have in common cancels.
+            None if !of.floors.is_empty() => self.numbered(of, by),
             None => match self.divided(of, by).and_then(|value| self.whole(&value)) {
                 Some(value) => value,
                 None => self.numbered(of, by),
@@ -377,60 +401,60 @@ impl Forms {
         quotient.scaled(sign)
     }
 
-    /// `value` in terms of the quotient of the dividend by a whole number, so that however
-    /// a quotient is computed it is the same one.
+    /// `value` in terms of the quotient of the dividend by a whole number, so that a quotient
+    /// computed from the dividend in two ways is the same one.
     fn whole(&mut self, value: &Single) -> Option<Linear> {
-        let rest = Linear {
-            constant: value.constant,
-            unit: value.unit,
-            floors: Vec::new(),
-        };
         if value.times.is_zero() {
-            return Some(rest);
+            return Some(value.rest());
         }
-        // The dividend itself may be in the quotient too, a whole number of times.
-        let (units, slope) = value.slope.divide(value.by)?;
-        let mut splits = [
-            (units, slope),
-            (units.add(Wide::ONE)?, slope.subtract(value.by)?),
-        ];
-        if splits[1].1.magnitude()? < slope {
-            splits.swap(0, 1);
-        }
-        let minus_one = Wide::ONE.negate()?;
-        for (units, slope) in splits.into_iter().filter(|(_, slope)| !slope.is_zero()) {
-            let part = Single::quotient(slope, value.offset, value.by);
-            let nearest = value.by.floor(slope.magnitude()?)?;
+        for split in value.splits()? {
+            if split.1.is_zero() {
+                continue;
+            }
+            let nearest = value.by.floor(split.1.magnitude()?)?;
             for divisor in [nearest, nearest.add(Wide::ONE)?] {
                 let Some(divisor) = divisor.to_u64().filter(|divisor| *divisor > 1) else {
                     continue;
                 };
                 for signed in [false, true] {
-                    let quotient = Quotient {
-                        bits: self.bits,
-                        signed,
-                        divisor,
-                        negated: slope.is_negative(),
-                    };
-                    let Some(apart) = apart(&quotient, self, &part) else {
-                        continue;
-                    };
-                    let sign = if quotient.negated {
-                        minus_one
-                    } else {
-                        Wide::ONE
-                    };
-                    let whole = self.quotient(signed, divisor)?.scaled(sign)?;
-                    let whole = whole.plus(&Linear {
-                        constant: apart,
-                        unit: units,
-                        floors: Vec::new(),
-                    })?;
-                    return rest.plus(&whole.scaled(value.times)?);
+                    if let Some(whole) = self.in_terms_of(value, split, signed, divisor) {
+                        return Some(whole);
+                    }
                 }
             }
         }
         None
+    }
+
+    /// `value`, whose quotient has the dividend and the rest of the slope as `split` says, in
+    /// terms of the quotient of the dividend by `divisor`.
+    fn in_terms_of(
+        &mut self,
+        value: &Single,
+        (units, slope): (Wide, Wide),
+        signed: bool,
+        divisor: u64,
+    ) -> Option<Linear> {
+        let quotient = Quotient {
+            bits: self.bits,
+            signed,
+            divisor,
+            negated: slope.is_negative(),
+        };
+        let part = Single::quotient(slope, value.offset, value.by);
+        let apart = apart(&quotient, self, &part)?;
+        let whole = self.quotient(signed, divisor)?;
+        let whole = if quotient.negated {
+            whole.scaled(Wide::ONE.negate()?)?
+        } else {
+            whole
+        };
+        let whole = whole.plus(&Linear {
+            constant: apart,
+            unit: units,
+            floors: Vec::new(),
+        })?;
+        value.rest().plus(&whole.scaled(value.times)?)
     }
 
     /// How often a value congruent to `linear` modulo two to the power `width` has the
@@ -463,8 +487,22 @@ impl Forms {
     /// Whether the value is what `division` says over the whole range.
     pub fn agrees(&mut self, division: &Division, value: &Linear) -> Option<bool> {
         let expected = self.combined(division)?;
-        let apart = value.minus(&expected)?.reduced(division.width)?;
-        Some(apart == Linear::default())
+        let same = |value: &Linear| {
+            let apart = value.minus(&expected)?.reduced(division.width)?;
+            Some(apart == Linear::default())
+        };
+        if same(value)? {
+            return Some(true);
+        }
+        // Quotients by two numbers may be the same over the range.
+        let single = self.single(value)?;
+        for split in single.splits()? {
+            let value = self.in_terms_of(&single, split, division.signed, division.divisor);
+            if value.is_some_and(|value| same(&value) == Some(true)) {
+                return Some(true);
+            }
+        }
+        Some(false)
     }
 
     fn combined(&mut self, division: &Division) -> Option<Linear> {

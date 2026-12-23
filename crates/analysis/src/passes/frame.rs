@@ -1,5 +1,6 @@
-use vlk_ir::ir::Expr;
-use vlk_ir::ir::visit::children;
+use vlk_ir::ir::frame::{Address, VolatileSlots};
+use vlk_ir::ir::visit::{children, statement_writes_register};
+use vlk_ir::ir::{Expr, FunctionIr};
 
 mod saves;
 mod stores;
@@ -7,9 +8,40 @@ mod stores;
 pub use saves::elide_callee_saves;
 pub use stores::drop_dead_frame_stores;
 
-/// True when the expression loads through an address that does not use the
-/// stack pointer `sp`, which may be volatile; stack accesses are ordinary
-/// locals.
+/// Which reads of memory may be volatile: those outside the frame, and those of a slot the
+/// debug information declares so.
+pub(crate) struct MayBeVolatile {
+    /// The register the addresses in the frame are counted from.
+    pub sp: u16,
+    slots: VolatileSlots,
+    /// Whether `sp` is where it was on entry throughout.
+    settled: bool,
+}
+
+impl MayBeVolatile {
+    pub fn of(ir: &FunctionIr) -> Self {
+        let sp = vlk_arch::arch::stack_pointer(ir.isa);
+        let slots = VolatileSlots::of(ir);
+        let mut stmts = ir.blocks.iter().flat_map(|block| &block.stmts);
+        let settled = slots.is_empty() || !stmts.any(|stmt| statement_writes_register(stmt, sp));
+        Self { sp, slots, settled }
+    }
+
+    pub fn reads(&self, expr: &Expr) -> bool {
+        if self.slots.is_empty() {
+            return reads_outside_frame(expr, self.sp);
+        }
+        let read = |addr: &Expr, width: u8| {
+            !self.settled
+                || super::frame_slots::frame_slot(addr, 0, self.sp)
+                    .is_none_or(|offset| self.slots.hold(Address::stack(offset), width))
+        };
+        matches!(expr, Expr::Load { addr, width, .. } if read(addr, *width))
+            || children(expr).into_iter().any(|child| self.reads(child))
+    }
+}
+
+/// Whether `expr` loads through an address that does not use the stack pointer `sp`.
 pub(crate) fn reads_outside_frame(expr: &Expr, sp: u16) -> bool {
     matches!(expr, Expr::Load { addr, .. } if !uses_stack(addr, sp))
         || children(expr)

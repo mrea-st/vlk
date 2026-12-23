@@ -2,6 +2,8 @@
 //! frame hold an address in the frame, a register's value on entry, or a
 //! number, at each statement.
 
+use std::ops::Range;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_base::target::Isa;
 use vlk_types::types::{Convention, EntryAlignment};
@@ -52,6 +54,11 @@ impl Address {
     /// Whether `bytes` from here and `other_bytes` from `other`, both counted
     /// from the stack pointer, are known to share none.
     pub fn apart(self, bytes: u8, other: Self, other_bytes: u8) -> bool {
+        // Bytes that run past the greatest offset go on at the least.
+        let wraps = |at: Address, bytes: u8| at.offset.checked_add(i64::from(bytes)).is_none();
+        if wraps(self, bytes) || wraps(other, other_bytes) {
+            return false;
+        }
         // The bytes from `low` on lie past all of those from `high` on.
         fn past(low: Address, high: Address, bytes: u8) -> bool {
             let end = high.offset.checked_add(i64::from(bytes));
@@ -110,6 +117,42 @@ impl CallReach {
                 .checked_add(i64::from(bytes))
                 .is_some_and(|end| self.keeps(start, end) == Some(true))
         })
+    }
+}
+
+/// Where the debug information declares volatile objects in the frame. Each access to one
+/// of their bytes stays as the program makes it.
+#[derive(Clone, Debug, Default)]
+pub struct VolatileSlots(Vec<Range<i128>>);
+
+impl VolatileSlots {
+    pub fn of(ir: &FunctionIr) -> Self {
+        let volatile = ir
+            .debug_locals
+            .iter()
+            .filter(|local| local.ty.is_volatile());
+        Self(
+            volatile
+                .map(|local| {
+                    let start = i128::from(local.slot);
+                    start..start + i128::from(local.size)
+                })
+                .collect(),
+        )
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Whether one of the `bytes` at `at` is volatile.
+    pub fn hold(&self, at: Address, bytes: u8) -> bool {
+        let start = i128::from(at.offset);
+        at.base == Base::Stack
+            && self
+                .0
+                .iter()
+                .any(|slot| slot.start < start + i128::from(bytes) && start < slot.end)
     }
 }
 

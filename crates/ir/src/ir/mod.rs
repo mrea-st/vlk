@@ -400,6 +400,12 @@ pub enum Operation {
     },
     /// A float rounded to an integral float.
     FloatRound(Precision, Rounding),
+    /// An operation whose result is not rounded to nearest, ties to even, as those of the
+    /// others are: [`Operation::rounded`] makes it.
+    Rounded {
+        operation: RoundedOperation,
+        rounding: Rounding,
+    },
     FloatConvert {
         from: Precision,
         to: Precision,
@@ -563,9 +569,38 @@ pub enum Operation {
 }
 
 impl Operation {
+    /// The same with its result rounded so, where it rounds to nearest and is not exact.
+    #[must_use]
+    pub fn rounded(self, rounding: Rounding) -> Self {
+        if rounding == Rounding::NearestEven {
+            return self;
+        }
+        let operation = match self {
+            Operation::FloatAdd(p) => RoundedOperation::Add(p),
+            Operation::FloatSub(p) => RoundedOperation::Subtract(p),
+            Operation::FloatMul(p) => RoundedOperation::Multiply(p),
+            Operation::FloatDiv(p) => RoundedOperation::Divide(p),
+            Operation::FloatSqrt(p) => RoundedOperation::SquareRoot(p),
+            Operation::FloatMulAdd(p) => RoundedOperation::MultiplyAdd(p),
+            Operation::FloatConvert {
+                from: Precision::Double,
+                to: Precision::Single,
+            } => RoundedOperation::Narrow,
+            Operation::IntToFloat { signed, bits, to } if bits > 32 || to == Precision::Single => {
+                RoundedOperation::FromInteger { signed, bits, to }
+            }
+            _ => return self,
+        };
+        Operation::Rounded {
+            operation,
+            rounding,
+        }
+    }
+
     #[must_use]
     pub fn result_precision(self) -> Option<Precision> {
         match self {
+            Operation::Rounded { operation, .. } => Some(operation.result()),
             Operation::FloatAdd(p)
             | Operation::FloatSub(p)
             | Operation::FloatMul(p)
@@ -587,6 +622,7 @@ impl Operation {
     #[must_use]
     pub fn argument_precision(self) -> Option<Precision> {
         match self {
+            Operation::Rounded { operation, .. } => operation.nearest().argument_precision(),
             Operation::FloatAdd(p)
             | Operation::FloatSub(p)
             | Operation::FloatMul(p)
@@ -651,6 +687,7 @@ impl Operation {
     pub fn arity(self) -> Option<usize> {
         Some(match self {
             Operation::Results => return None,
+            Operation::Rounded { operation, .. } => return operation.nearest().arity(),
             Operation::FloatSqrt(_)
             | Operation::FloatNegate(_)
             | Operation::FloatAbs(_)
@@ -964,7 +1001,7 @@ pub fn fallback_call_outputs(
         .collect()
 }
 
-/// The operation of a RISC-V float instruction that rounds as it says.
+/// What [`Operation::Rounded`] rounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum RoundedOperation {
     Add(Precision),
@@ -974,79 +1011,46 @@ pub enum RoundedOperation {
     SquareRoot(Precision),
     /// `a * b + c`.
     MultiplyAdd(Precision),
-    /// `a * b - c`.
-    MultiplySubtract(Precision),
-    /// `c - a * b`.
-    NegatedMultiplySubtract(Precision),
-    /// `-(a * b) - c`.
-    NegatedMultiplyAdd(Precision),
     /// A double to a single.
     Narrow,
-    /// An integer of 32 bits (`word`) or 64 to a float.
     FromInteger {
-        to: Precision,
-        word: bool,
         signed: bool,
+        bits: u8,
+        to: Precision,
     },
 }
 
 impl RoundedOperation {
+    /// The same rounded to nearest, ties to even.
+    #[must_use]
+    pub fn nearest(self) -> Operation {
+        match self {
+            Self::Add(p) => Operation::FloatAdd(p),
+            Self::Subtract(p) => Operation::FloatSub(p),
+            Self::Multiply(p) => Operation::FloatMul(p),
+            Self::Divide(p) => Operation::FloatDiv(p),
+            Self::SquareRoot(p) => Operation::FloatSqrt(p),
+            Self::MultiplyAdd(p) => Operation::FloatMulAdd(p),
+            Self::Narrow => Operation::FloatConvert {
+                from: Precision::Double,
+                to: Precision::Single,
+            },
+            Self::FromInteger { signed, bits, to } => Operation::IntToFloat { signed, bits, to },
+        }
+    }
+
     #[must_use]
     pub fn result(self) -> Precision {
         match self {
-            Self::Add(precision)
-            | Self::Subtract(precision)
-            | Self::Multiply(precision)
-            | Self::Divide(precision)
-            | Self::SquareRoot(precision)
-            | Self::MultiplyAdd(precision)
-            | Self::MultiplySubtract(precision)
-            | Self::NegatedMultiplySubtract(precision)
-            | Self::NegatedMultiplyAdd(precision)
-            | Self::FromInteger { to: precision, .. } => precision,
+            Self::Add(p)
+            | Self::Subtract(p)
+            | Self::Multiply(p)
+            | Self::Divide(p)
+            | Self::SquareRoot(p)
+            | Self::MultiplyAdd(p)
+            | Self::FromInteger { to: p, .. } => p,
             Self::Narrow => Precision::Single,
         }
-    }
-
-    /// The precision of the operands, or `None` for an integer.
-    #[must_use]
-    pub fn operands(self) -> Option<Precision> {
-        match self {
-            Self::FromInteger { .. } => None,
-            Self::Narrow => Some(Precision::Double),
-            other => Some(other.result()),
-        }
-    }
-
-    #[must_use]
-    pub fn mnemonic(self) -> String {
-        let name = match self {
-            Self::Add(_) => "fadd",
-            Self::Subtract(_) => "fsub",
-            Self::Multiply(_) => "fmul",
-            Self::Divide(_) => "fdiv",
-            Self::SquareRoot(_) => "fsqrt",
-            Self::MultiplyAdd(_) => "fmadd",
-            Self::MultiplySubtract(_) => "fmsub",
-            Self::NegatedMultiplySubtract(_) => "fnmsub",
-            Self::NegatedMultiplyAdd(_) => "fnmadd",
-            Self::Narrow | Self::FromInteger { .. } => "fcvt",
-        };
-        let from = match self {
-            Self::Narrow => ".d",
-            Self::FromInteger { word, signed, .. } => match (word, signed) {
-                (true, true) => ".w",
-                (true, false) => ".wu",
-                (false, true) => ".l",
-                (false, false) => ".lu",
-            },
-            _ => "",
-        };
-        let precision = match self.result() {
-            Precision::Single => "s",
-            Precision::Double => "d",
-        };
-        format!("{name}.{precision}{from}")
     }
 }
 
@@ -1067,14 +1071,6 @@ pub enum MachineInstruction {
     /// The 32-bit ARM floating-point status and control register read into
     /// the output (`vmrs`), or written with the input (`vmsr`).
     ArmFloatStatus { write: bool },
-    /// A RISC-V float instruction that rounds as its mode field says (0 to
-    /// the nearest even, 1 toward zero, 2 down, 3 up, 4 to the nearest
-    /// away), not as the IR's arithmetic does. The inputs are the bits of
-    /// its operands, in order, and the output the bits of its result.
-    RiscvRounded {
-        operation: RoundedOperation,
-        mode: u8,
-    },
     /// The x87 status or control word read into the output. The status word's
     /// condition bits are not the IR's, which holds them apart.
     X87Word { status: bool },
@@ -1204,7 +1200,6 @@ impl MachineInstruction {
             | Self::RiscvCsr { .. }
             | Self::MipsFloatControl { .. }
             | Self::ArmFloatStatus { .. }
-            | Self::RiscvRounded { .. }
             | Self::X87Word { .. }
             | Self::ArmBarrier { .. }
             | Self::Fence(_)
@@ -1246,7 +1241,6 @@ impl MachineInstruction {
             | Self::RiscvCsr { .. }
             | Self::MipsFloatControl { .. }
             | Self::ArmFloatStatus { .. }
-            | Self::RiscvRounded { .. }
             | Self::X87Word { .. }
             | Self::ArmCacheZero
             | Self::LoadLanes { .. }
@@ -1733,10 +1727,6 @@ pub struct FunctionIr {
     /// The constants the function uses as addresses of data the image
     /// holds, such as its string literals, whatever their magnitude.
     pub addresses: std::collections::BTreeSet<u64>,
-    /// The constants of an object's code that are numbers though a function or a page
-    /// of data is at that address, as the sections of an object start low. None for a
-    /// linked file.
-    pub numbers: Option<std::collections::BTreeSet<u64>>,
     /// The frame slots, by offset from the stack pointer on entry, where the
     /// prologue saves registers that each return restores: no local of the
     /// function reaches into them.
@@ -1842,7 +1832,6 @@ impl FunctionIr {
             landing_pads: Vec::new(),
             pointer_values: Vec::new(),
             addresses: Default::default(),
-            numbers: Default::default(),
             saved_slots: Vec::new(),
             slot_types: Default::default(),
             frame_bottom: 0,

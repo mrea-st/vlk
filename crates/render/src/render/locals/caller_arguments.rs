@@ -51,7 +51,7 @@ impl Locals {
             }
             first = Some(first.map_or((*slot).max(0), |first: i64| first.min((*slot).max(0))));
         }
-        let Some(first) = first else { return None };
+        let first = first?;
         let name = super::super::names::vacant_name(&format!("arg_{first:x}"), names);
         let function = vlk_types::types::sanitize(ir.name.as_deref().unwrap_or("function"));
         let provider =

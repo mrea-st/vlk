@@ -96,6 +96,25 @@ pub fn low_word(expr: &Expr) -> &Expr {
     unmasked(expr, 32)
 }
 
+/// The value `expr` is, or is cut from by masks to the width of a register.
+pub fn untruncated(expr: &Expr) -> &Expr {
+    match expr {
+        Expr::Bin {
+            op: super::BinOp::And,
+            lhs,
+            rhs,
+            ..
+        } if matches!(
+            rhs.as_ref(),
+            Expr::Const(0xff | 0xffff | 0xffff_ffff | u64::MAX, _)
+        ) =>
+        {
+            untruncated(lhs)
+        }
+        _ => expr,
+    }
+}
+
 /// `expr` without the masks around it that keep its low `bits`.
 pub fn unmasked(expr: &Expr, bits: u32) -> &Expr {
     let kept = super::semantics::mask(bits);

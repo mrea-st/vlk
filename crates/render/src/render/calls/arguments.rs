@@ -407,7 +407,7 @@ pub(super) fn declared_argument(
         if let ValueKind::Pointer(Some(target)) = &printed.kind
             && target.unqualified() != CType::Void
         {
-            return if CType::pointer_to(target.clone()) == *ty {
+            return if target.structure() == ty.pointee_struct() {
                 printed
             } else {
                 printed.pointing(&CType::Void)
@@ -434,9 +434,11 @@ fn prototype_argument(value: &Expr, ty: &CType, retyped: bool, ctx: &Ctx<'_>) ->
     }
     // A newly typed pointer need not refer to a null-terminated byte string, and
     // memory a library function takes untyped may extend beyond the terminator.
-    let untyped = matches!(ty, CType::Pointer(target) if target.unqualified() == CType::Void);
+    let untyped = ty.is_void_pointer();
     let preserve_address = (untyped || ty.is_pointer() && retyped)
-        && matches!(value, Expr::Const(address, _) if ctx.strings.contains_key(address));
+        && value
+            .place()
+            .is_some_and(|address| ctx.strings.contains_key(&address));
     let printed = if preserve_address {
         print_address(value, ctx)
     } else {

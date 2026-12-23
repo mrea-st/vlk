@@ -549,14 +549,6 @@ fn declared_pointer_slots(ir: &FunctionIr) -> BTreeMap<i64, CType> {
 /// The loads of a whole stack parameter that the function never writes, each with the
 /// place of the parameter.
 fn parameter_loads(ir: &FunctionIr) -> FxHashMap<&Expr, usize> {
-    fn addresses<'ir>(expr: &'ir Expr, out: &mut Vec<(&'ir Expr, u8)>) {
-        if let Expr::Load { addr, width, .. } = expr {
-            out.push((addr, *width));
-        }
-        for child in vlk_ir::ir::visit::children(expr) {
-            addresses(child, out);
-        }
-    }
     if ir.stack_params.is_empty() {
         return FxHashMap::default();
     }
@@ -565,9 +557,7 @@ fn parameter_loads(ir: &FunctionIr) -> FxHashMap<&Expr, usize> {
     let mut loads = Vec::new();
     let mut writes = Vec::new();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        for operand in stmt.operands() {
-            addresses(operand, &mut loads);
-        }
+        loads.extend(vlk_ir::ir::visit::statement_loads(stmt));
         if let StmtKind::Store { addr, width, .. } = &stmt.kind
             && let Some(start) = offset(addr)
         {

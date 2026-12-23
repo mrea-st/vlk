@@ -42,7 +42,7 @@ fn a_remainder_of_another_value_stays_a_subtraction() {
         0xc3, // ret
     ];
     let ir = analyzed(Isa::X86_64, code);
-    assert!(!ir.contains("% #0x3"), "{ir}");
+    assert!(!ir.contains('%'), "{ir}");
 }
 
 /// `AArch64` `x % 3` for signed `x`, multiplying the quotient back by `1 + 2^shift`.
@@ -68,7 +68,7 @@ fn a_remainder_is_rewritten_only_when_its_multiplier_matches_the_magic() {
         ("the quotient times 5", 2, false),
     ] {
         let ir = signed_mod_three(shift);
-        assert_eq!(ir.contains("% #0x3"), rewritten, "{name}: {ir}");
+        assert_eq!(ir.contains("%s.32 #0x3"), rewritten, "{name}: {ir}");
         assert_eq!(ir.contains('%'), rewritten, "{name}: {ir}");
     }
 }
@@ -761,7 +761,7 @@ fn a_quotient_of_a_32_bit_dividend_summed_at_64_bits_is_a_division() {
         let mut code = constant;
         code.extend(tail);
         let ir = analyzed(Isa::AArch64, words(&code));
-        assert!(ir.contains(&format!("/ {divisor}")), "{name}: {ir}");
+        assert!(ir.contains(&format!("/s.32 {divisor}")), "{name}: {ir}");
         assert!(!ir.contains('*'), "{name}: {ir}");
     }
 }
@@ -781,7 +781,7 @@ fn a_quotient_computed_in_the_return_is_a_division() {
             0xe12f_ff1e,
         ]),
     );
-    assert!(ir.contains("/ #0xfffffff6"), "{ir}");
+    assert!(ir.contains("/s.32 #0xfffffff6"), "{ir}");
     // The same less the dividend: smmul r1, r0, r1; sub r0, r1, r0;
     // asr r1, r0, #1; add r0, r1, r0, lsr #31.
     let ir = analyzed(
@@ -796,7 +796,7 @@ fn a_quotient_computed_in_the_return_is_a_division() {
             0xe12f_ff1e,
         ]),
     );
-    assert!(ir.contains("/ #0xfffffffd"), "{ir}");
+    assert!(ir.contains("/s.32 #0xfffffffd"), "{ir}");
 }
 
 #[test]
@@ -811,7 +811,7 @@ fn a_quotient_of_a_dividend_read_from_the_stack_is_a_division() {
         0xc3, // ret
     ];
     let ir = analyzed(Isa::I386, negative);
-    assert!(ir.contains("/ #0xfffffff6"), "{ir}");
+    assert!(ir.contains("/s.32 #0xfffffff6"), "{ir}");
     let positive = vec![
         0x8b, 0x4c, 0x24, 0x04, // mov ecx, [esp + 4]
         0xba, 0x93, 0x24, 0x49, 0x92, // mov edx, 0x92492493
@@ -826,7 +826,7 @@ fn a_quotient_of_a_dividend_read_from_the_stack_is_a_division() {
         0xc3, // ret
     ];
     let ir = analyzed(Isa::I386, positive);
-    assert!(ir.contains("/ #0x7"), "{ir}");
+    assert!(ir.contains("/s.32 #0x7"), "{ir}");
 }
 
 #[test]

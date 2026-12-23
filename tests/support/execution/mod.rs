@@ -5,7 +5,7 @@ pub mod oracle;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::io::Write as _;
+use std::io::{BufRead as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -1799,7 +1799,7 @@ fn interpret_noting(
                     .zip(arguments)
                     .map(|(param, bits)| {
                         let value = if candidate.ir.widened(param) {
-                            f64::from(f32::from_bits(*bits as u32)).to_bits()
+                            as_double(*bits)
                         } else {
                             *bits
                         };
@@ -2862,28 +2862,88 @@ pub fn program_command(program: &Path) -> Command {
     }
 }
 
+/// The time a program is given for one answer, beyond the fifth of a second
+/// of processor time after which it ends a run itself.
+const ANSWER_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The program's output for `input`, a line for each of its lines. A program
+/// that dies or stops answering tells which function it was in: the requests
+/// for that function answer how it ended, and the program starts again after
+/// them.
 pub fn run_once(program: &Path, input: &str) -> String {
+    let function = |request: &str| request.split_whitespace().nth(1).map(str::to_owned);
+    let mut requests: Vec<&str> = input.lines().collect();
+    let mut output = String::new();
+    loop {
+        let (answers, end) = answers(program, &requests);
+        for answer in &answers {
+            output.push_str(answer);
+            output.push('\n');
+        }
+        let Some(end) = end else {
+            return output;
+        };
+        let rest = requests.split_off(answers.len().min(requests.len()));
+        let Some(stuck) = rest.first().map(|request| function(request)) else {
+            panic!("{}: {end} after its last answer", program.display());
+        };
+        let unanswered = rest
+            .iter()
+            .take_while(|request| function(request) == stuck)
+            .count();
+        output.push_str(&format!("{end}\n").repeat(unanswered));
+        requests = rest[unanswered..].to_vec();
+        if requests.is_empty() {
+            return output;
+        }
+    }
+}
+
+/// What the program answers to `requests`, and how it ended unless it ended
+/// by itself.
+fn answers(program: &Path, requests: &[&str]) -> (Vec<String>, Option<String>) {
     let mut child = program_command(program)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
         .spawn()
         .unwrap_or_else(|error| panic!("{}: {error}", program.display()));
     let mut stdin = child.stdin.take().expect("a pipe");
-    let input = input.to_owned();
+    let mut input = requests.join("\n");
+    input.push('\n');
     let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()).ok());
-    let output = child
-        .wait_with_output()
+    let stdout = std::io::BufReader::new(child.stdout.take().expect("a pipe"));
+    let (sender, lines) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in stdout.split(b'\n').map_while(Result::ok) {
+            if sender
+                .send(String::from_utf8_lossy(&line).into_owned())
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    let mut answers = Vec::new();
+    let silent = loop {
+        match lines.recv_timeout(ANSWER_LIMIT) {
+            Ok(line) => answers.push(line),
+            Err(error) => break error == std::sync::mpsc::RecvTimeoutError::Timeout,
+        }
+    };
+    if silent {
+        child.kill().ok();
+    }
+    let status = child
+        .wait()
         .unwrap_or_else(|error| panic!("{}: {error}", program.display()));
     writer.join().ok();
-    assert!(
-        output.status.success(),
-        "{} failed with {}:\n{}",
-        program.display(),
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).into_owned()
+    reader.join().ok();
+    let end = if silent {
+        Some(format!("no answer within {} s", ANSWER_LIMIT.as_secs()))
+    } else {
+        (!status.success()).then(|| format!("a program that ended with {status}"))
+    };
+    (answers, end)
 }
 
 pub fn scratch_dir(pass: &str) -> PathBuf {

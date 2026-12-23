@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_ir::ir::cfg::{Cfg, Forward, Place, common, forward, opaque, visit};
-use vlk_ir::ir::frame::{Address, Base, Frame, Rules, State};
+use vlk_ir::ir::frame::{Address, Base, Frame, Rules, State, VolatileSlots};
 use vlk_ir::ir::visit::{children_mut, statement_loads};
 use vlk_ir::ir::{Expr, FunctionIr, RegRef, Stmt, StmtKind};
 
@@ -49,6 +49,7 @@ fn holding<T>(slots: &BTreeMap<Slot, T>, at: Address, bytes: u8) -> Option<(Slot
 /// The slots that nothing but stores of them whole and loads inside them touches, in order.
 fn slots(ir: &FunctionIr, frame: &Frame) -> Vec<Slot> {
     let spills = super::spill_range(ir);
+    let volatile = VolatileSlots::of(ir);
     let mut stored: FxHashSet<Slot> = FxHashSet::default();
     let mut loaded: FxHashSet<Slot> = FxHashSet::default();
     let mut machine: Vec<Slot> = Vec::new();
@@ -108,6 +109,7 @@ fn slots(ir: &FunctionIr, frame: &Frame) -> Vec<Slot> {
             matches!(bytes, 1 | 2 | 4 | 8)
                 && super::private_slot(at.offset, bytes, spills)
                 && !pointed(at)
+                && !volatile.hold(at, bytes)
                 && machine
                     .iter()
                     .all(|&(other, width)| other.apart(width, at, bytes))

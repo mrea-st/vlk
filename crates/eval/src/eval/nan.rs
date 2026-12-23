@@ -39,6 +39,10 @@ fn rule(isa: Isa) -> Option<Rule> {
 /// `result`, or the NaN the instruction set gives in its place: the
 /// processor running the evaluator would give its own.
 pub(super) fn result(isa: Isa, op: Operation, args: &[u64], result: u64) -> u64 {
+    let op = match op {
+        Operation::Rounded { operation, .. } => operation.nearest(),
+        other => other,
+    };
     let (from, to) = match op {
         Operation::FloatAdd(p)
         | Operation::FloatSub(p)

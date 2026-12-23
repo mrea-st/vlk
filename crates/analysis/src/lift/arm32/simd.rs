@@ -795,21 +795,21 @@ fn float_lanes(op: Float, a: Expr, b: Expr, accumulator: Expr) -> Expr {
     })
 }
 
+/// The operation that wraps where `lane` saturates.
+fn wrapping(lane: LaneOp) -> Option<LaneOp> {
+    match lane {
+        LaneOp::AddSaturatingSigned | LaneOp::AddSaturatingUnsigned => Some(LaneOp::Add),
+        LaneOp::SubSaturatingSigned | LaneOp::SubSaturatingUnsigned => Some(LaneOp::Sub),
+        _ => None,
+    }
+}
+
 /// One half of `op` on halves `a` and `b` of the sources and `accumulator`
 /// of the destination.
 fn lanes(op: Op, bits: u8, a: Expr, b: Expr, accumulator: Expr) -> Outcome {
     match op {
-        Op::Lane(
-            lane @ (LaneOp::AddSaturatingSigned
-            | LaneOp::AddSaturatingUnsigned
-            | LaneOp::SubSaturatingSigned
-            | LaneOp::SubSaturatingUnsigned),
-        ) => {
-            // Where it saturates, the sum is never the one that wraps.
-            let wrapping = match lane {
-                LaneOp::AddSaturatingSigned | LaneOp::AddSaturatingUnsigned => LaneOp::Add,
-                _ => LaneOp::Sub,
-            };
+        // Where it saturates, the sum is never the one that wraps.
+        Op::Lane(lane) if let Some(wrapping) = wrapping(lane) => {
             let value = lanewise(lane, bits, a.clone(), b.clone());
             let wrapped = lanewise(wrapping, bits, a, b);
             return (value.clone(), Expr::bin(BinOp::Xor, value, wrapped)).into();

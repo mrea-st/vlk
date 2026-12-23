@@ -261,7 +261,7 @@ impl SignEvidence {
                 for (value, bound) in [(lhs, rhs), (rhs, lhs)] {
                     if matches!(bound, vlk_ir::ir::Expr::Const(..))
                         && let vlk_ir::ir::Expr::Reg { index, .. } =
-                            crate::passes::memory::strip_mask(value)
+                            vlk_ir::ir::visit::untruncated(value)
                     {
                         self.range_checked.insert(*index);
                     }
@@ -420,7 +420,7 @@ impl SignEvidence {
 /// operation reads.
 fn sums_signed(ir: &FunctionIr, value: &vlk_ir::ir::Expr, evidence: &SignEvidence) -> bool {
     use vlk_ir::ir::{BinOp, Expr};
-    let value = crate::passes::memory::strip_mask(value);
+    let value = vlk_ir::ir::visit::untruncated(value);
     if !matches!(
         value,
         Expr::Bin {
@@ -440,7 +440,7 @@ fn sums_signed(ir: &FunctionIr, value: &vlk_ir::ir::Expr, evidence: &SignEvidenc
 /// The registers `expr` is a copy, a sum, a difference or a product of.
 fn computed_from(expr: &vlk_ir::ir::Expr, registers: &mut Vec<u16>) {
     use vlk_ir::ir::{BinOp, Expr};
-    match crate::passes::memory::strip_mask(expr) {
+    match vlk_ir::ir::visit::untruncated(expr) {
         Expr::Reg { index, .. } => registers.push(*index),
         Expr::Bin {
             op: BinOp::Add | BinOp::Sub | BinOp::Mul,
@@ -668,7 +668,9 @@ fn collect_uses(stmt: &vlk_ir::ir::Stmt, register: u16, output_live: bool, uses:
             if dest.index == register {
                 uses.writes = true;
                 uses.seen = true;
-                if dest.width > 32 && !fits_32_bits(value) {
+                if dest.width > 32
+                    && super::value_width::value_width_in(value, &Default::default()) > 32
+                {
                     uses.wide_write = true;
                 }
             }
@@ -820,33 +822,6 @@ pub(crate) fn scan_reads(
                 scan_reads(arg, register, narrow, reads_narrow, seen);
             }
         }
-    }
-}
-
-fn fits_32_bits(value: &vlk_ir::ir::Expr) -> bool {
-    use vlk_ir::ir::Expr;
-    match value {
-        Expr::Const(number, _) => (*number >> 32) == 0,
-        Expr::Reg { width, .. } => u32::from(*width) <= 32,
-        Expr::Load { width, .. } => u32::from(*width) * 8 <= 32,
-        Expr::Bin { op, lhs, rhs, .. } => match op {
-            vlk_ir::ir::BinOp::And => fits_32_bits(lhs) || fits_32_bits(rhs),
-            vlk_ir::ir::BinOp::Or | vlk_ir::ir::BinOp::Xor => {
-                fits_32_bits(lhs) && fits_32_bits(rhs)
-            }
-            // A quotient and a remainder are bounded by their operands, and
-            // a right shift only ever loses bits.
-            vlk_ir::ir::BinOp::DivS
-            | vlk_ir::ir::BinOp::DivU
-            | vlk_ir::ir::BinOp::ModS
-            | vlk_ir::ir::BinOp::ModU
-            | vlk_ir::ir::BinOp::Shr
-            | vlk_ir::ir::BinOp::Sar => fits_32_bits(lhs) && fits_32_bits(rhs),
-            _ => false,
-        },
-        Expr::Select { then, els, .. } => fits_32_bits(then) && fits_32_bits(els),
-        Expr::SignExtend { .. } => false,
-        Expr::Apply { .. } => vlk_ir::ir::semantics::width(value) <= 32,
     }
 }
 
@@ -1707,7 +1682,7 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
         let param = &mut ir.stack_params[slot];
         let written = store_addresses
             .iter()
-            .any(|addr| loads_stack_slot(addr, sp, param.offset));
+            .any(|addr| stack_slot_loads(addr, sp, param.offset) != 0);
         settle_type(&mut param.ty, &mutable(&ty, written));
     }
     // A structure the body's accesses gave a variable says more than a
@@ -1750,27 +1725,12 @@ fn stack_parameter(ir: &FunctionIr, arg: &vlk_ir::ir::Expr) -> Option<usize> {
     (!written).then_some(slot)
 }
 
-/// Whether `expr` reads the stack slot at `offset` from the stack pointer.
 /// How many loads in `expr` read the stack slot at `offset`.
 fn stack_slot_loads(expr: &vlk_ir::ir::Expr, sp: u16, offset: i64) -> usize {
-    let own = matches!(expr, vlk_ir::ir::Expr::Load { addr, .. }
-        if vlk_ir::ir::memory::sp_offset(addr, sp) == Some(offset));
-    usize::from(own)
-        + vlk_ir::ir::visit::children(expr)
-            .into_iter()
-            .map(|child| stack_slot_loads(child, sp, offset))
-            .sum::<usize>()
-}
-
-fn loads_stack_slot(expr: &vlk_ir::ir::Expr, sp: u16, offset: i64) -> bool {
-    if let vlk_ir::ir::Expr::Load { addr, .. } = expr
-        && vlk_ir::ir::memory::sp_offset(addr, sp) == Some(offset)
-    {
-        return true;
-    }
-    vlk_ir::ir::visit::children(expr)
+    vlk_ir::ir::visit::loads(expr)
         .into_iter()
-        .any(|child| loads_stack_slot(child, sp, offset))
+        .filter(|(addr, _)| vlk_ir::ir::memory::sp_offset(addr, sp) == Some(offset))
+        .count()
 }
 
 /// Gives a parameter the type a prototype gives it, unless what the body
@@ -1792,7 +1752,7 @@ fn settle_type(current: &mut CType, ty: &CType) {
 /// The value `expr` offsets by a constant, under a mask to its width.
 fn constant_offset(expr: &vlk_ir::ir::Expr) -> Option<&vlk_ir::ir::Expr> {
     use vlk_ir::ir::{BinOp, Expr};
-    match crate::passes::memory::strip_mask(expr) {
+    match vlk_ir::ir::visit::untruncated(expr) {
         Expr::Bin {
             op: BinOp::Add | BinOp::Sub,
             lhs,

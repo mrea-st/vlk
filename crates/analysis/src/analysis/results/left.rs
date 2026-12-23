@@ -174,7 +174,9 @@ fn may_be_pointer(value: &Expr, frame: [u16; 2]) -> bool {
 /// such ones.
 fn small_number(image: &Image, value: &Expr) -> bool {
     match value {
-        Expr::Const(number @ 0..=0x7fff_ffff, _) => image.section_at(*number).is_none(),
+        Expr::Const(0..=0x7fff_ffff, _) => value
+            .place()
+            .is_none_or(|place| image.section_at(place).is_none()),
         Expr::Select { then, els, .. } => small_number(image, then) && small_number(image, els),
         _ => false,
     }

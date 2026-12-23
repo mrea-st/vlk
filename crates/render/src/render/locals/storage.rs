@@ -152,9 +152,7 @@ pub(super) fn region_field(
     slot_names: &FxHashMap<i64, Local>,
     accesses: &[FrameAccess],
 ) -> Option<Local> {
-    let Some(&(start, _)) = group.first() else {
-        return None;
-    };
+    let &(start, _) = group.first()?;
     let name = format!("f_{:x}", start.saturating_sub(outer));
     if let [(slot, width)] = group {
         let local = slot_names.get(slot)?;
@@ -181,9 +179,7 @@ pub(super) fn region_field(
         .map(|(slot, width)| (slot.saturating_sub(outer), *width))
         .collect();
     let Some(cell) = vlk_types::types::unions::cell(&relative) else {
-        let Ok(span) = u8::try_from(stop - start) else {
-            return None;
-        };
+        let span = u8::try_from(stop - start).ok()?;
         return layered_field(outer, group, span, slot_names, accesses);
     };
     // One member per width, signed when a load of that width extends a
@@ -250,9 +246,7 @@ pub(super) fn layered_field(
     slot_names: &FxHashMap<i64, Local>,
     accesses: &[FrameAccess],
 ) -> Option<Local> {
-    let Some(&(start, _)) = group.first() else {
-        return None;
-    };
+    let &(start, _) = group.first()?;
     if group
         .iter()
         .any(|(_, width)| !matches!(width, 1 | 2 | 4 | 8))

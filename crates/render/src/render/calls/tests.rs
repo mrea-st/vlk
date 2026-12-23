@@ -870,7 +870,7 @@ fn a_value_a_format_reads_is_passed_as_the_type_of_its_conversion() {
         let mut ir = FunctionIr::single_block(
             Isa::X86_64,
             vec![
-                call(0x1000, vec![Expr::number(FORMAT), arg]),
+                call(0x1000, vec![Expr::address(FORMAT), arg]),
                 Stmt::ret(Expr::number(0)),
             ],
         );

@@ -31,6 +31,7 @@ interface SymbolicOptions {
   argv?: number[];
   registers?: number[];
   registerValues?: Record<number, number | string>;
+  /** Symbolic bytes; they must lie in writable mapped memory. */
   memory?: {address: number | string; size: number}[];
   stepLimit?: number; // default 100000 per path
   pathLimit?: number; // default 256 total states

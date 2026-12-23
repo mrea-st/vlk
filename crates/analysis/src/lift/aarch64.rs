@@ -643,24 +643,7 @@ fn lift_instruction(lifter: &mut Lifter, instruction: &Instruction, pc: u64) -> 
         | O::HINT => {}
         // The next exclusive store follows an exclusive load of its own.
         O::CLREX => {}
-        O::CRC32B
-        | O::CRC32H
-        | O::CRC32W
-        | O::CRC32X
-        | O::CRC32CB
-        | O::CRC32CH
-        | O::CRC32CW
-        | O::CRC32CX => {
-            let (castagnoli, bits) = match instruction.opcode {
-                O::CRC32B => (false, 8),
-                O::CRC32H => (false, 16),
-                O::CRC32W => (false, 32),
-                O::CRC32X => (false, 64),
-                O::CRC32CB => (true, 8),
-                O::CRC32CH => (true, 16),
-                O::CRC32CW => (true, 32),
-                _ => (true, 64),
-            };
+        opcode if let Some((castagnoli, bits)) = checksum(opcode) => {
             let crc = lifter.operand(operands[1], 32)?;
             let data = lifter.operand(operands[2], bits.max(32))?;
             let op = Operation::Crc32 { castagnoli, bits };
@@ -682,6 +665,22 @@ fn lift_instruction(lifter: &mut Lifter, instruction: &Instruction, pc: u64) -> 
 }
 
 const OUTLINED_LIMIT: u64 = 32;
+
+/// Whether a checksum is of the Castagnoli polynomial, and how many bits it adds.
+fn checksum(opcode: a64::Opcode) -> Option<(bool, u8)> {
+    use a64::Opcode as O;
+    Some(match opcode {
+        O::CRC32B => (false, 8),
+        O::CRC32H => (false, 16),
+        O::CRC32W => (false, 32),
+        O::CRC32X => (false, 64),
+        O::CRC32CB => (true, 8),
+        O::CRC32CH => (true, 16),
+        O::CRC32CW => (true, 32),
+        O::CRC32CX => (true, 64),
+        _ => return None,
+    })
+}
 
 fn named_outlined(image: &vlk_loader::loader::Image, address: u64) -> bool {
     image.functions.get(&address).is_some_and(|function| {

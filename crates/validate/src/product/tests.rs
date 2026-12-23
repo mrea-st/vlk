@@ -1604,7 +1604,7 @@ fn a_copy_of_a_counter_keeps_its_bound() {
         check(&application, 50_000_000, 1_000_000_000)
     };
     assert_eq!(copied(0x1f), Verdict::Proved);
-    assert!(not_proved(&copied(0xf)));
+    assert!(!matches!(copied(0xf), Verdict::Proved));
 }
 
 #[test]
@@ -1829,10 +1829,10 @@ fn a_result_address_register_is_read_unless_the_callee_takes_none() {
     }
     // A value left in x8 before a call that reads it as a result address
     // unless the callee's summary says it takes none.
-    let scratch = |without: BTreeSet<u64>| {
+    let scratch = |called: Convention, without: BTreeSet<u64>| {
         let mut calling = call();
         if let StmtKind::Call(Call { convention, .. }) = &mut calling.kind {
-            *convention = Convention::Aapcs64;
+            *convention = called;
         }
         let mut application = Application {
             ..application(
@@ -1849,8 +1849,10 @@ fn a_result_address_register_is_read_unless_the_callee_takes_none() {
         application.without_result_address = without;
         check(&application, 50_000_000, 1_000_000_000)
     };
-    assert_eq!(scratch([0x2000].into()), Verdict::Proved);
-    assert!(not_proved(&scratch(BTreeSet::new())));
+    for convention in [Convention::Aapcs64, Convention::AppleArm64] {
+        assert_eq!(scratch(convention, [0x2000].into()), Verdict::Proved);
+        assert!(not_proved(&scratch(convention, BTreeSet::new())));
+    }
 }
 
 #[test]
@@ -8778,7 +8780,57 @@ fn an_operation_computed_again_in_a_later_block_is_the_value_kept() {
     };
     assert_eq!(checked(&sum, &sum), Verdict::Proved);
     assert_eq!(checked(&crc, &crc), Verdict::Proved);
-    assert!(!matches!(checked(&crc, &sum), Verdict::Proved));
+    assert!(not_proved(&checked(&crc, &sum)));
+}
+
+#[test]
+fn a_state_with_a_value_an_unmodeled_operation_does_not_give_refutes_nothing() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let returned = |crc: Expr| {
+        verdict(
+            vec![block(0, vec![ret(crc)])],
+            vec![block(0, vec![ret(Expr::number(0))])],
+        )
+    };
+    let crc = |value: Expr| Expr::Apply {
+        op: vlk_ir::ir::Operation::Crc32 {
+            castagnoli: true,
+            bits: 32,
+        },
+        args: vec![Expr::number(0), value],
+    };
+    // The checksum of zeros is zero, which the check does not know.
+    assert!(matches!(
+        returned(crc(Expr::number(0))),
+        Verdict::Unsure { .. }
+    ));
+    assert!(not_proved(&returned(crc(Expr::number(1)))));
+    assert!(not_proved(&returned(crc(crc(Expr::number(1))))));
+}
+
+#[test]
+fn an_unmodeled_operation_reads_its_arguments_as_far_as_it_is_wide() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let returned = |value: Expr| {
+        let crc = Expr::apply(
+            vlk_ir::ir::Operation::Crc32 {
+                castagnoli: true,
+                bits: 8,
+            },
+            vec![r(1), value],
+        );
+        vec![block(0, vec![ret(crc)])]
+    };
+    let masked = |mask: u64| raw_bin(BinOp::And, r(2), Expr::number(mask));
+    assert_eq!(
+        verdict(returned(masked(0xff)), returned(r(2))),
+        Verdict::Proved
+    );
+    assert!(not_proved(&verdict(returned(masked(0x7f)), returned(r(2)))));
 }
 
 /// On a target with 32-bit pointers, addresses that differ by a multiple of 2^32 are of one
@@ -9725,5 +9777,63 @@ fn a_register_with_the_number_of_a_mask_leaves_the_function_unchecked() {
         ),
     ] {
         assert_eq!(verdict(before, after), reason);
+    }
+}
+
+#[test]
+fn a_wide_division_of_an_extended_dividend_is_the_narrow_one() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let sides = |signed: bool, remainder: bool, bits: u8, [high, low, divisor]: [Expr; 3]| {
+        let op = match (signed, remainder) {
+            (true, false) => BinOp::DivS,
+            (true, true) => BinOp::ModS,
+            (false, false) => BinOp::DivU,
+            (false, true) => BinOp::ModU,
+        };
+        let wide = Expr::Apply {
+            op: vlk_ir::ir::Operation::WideDivide {
+                signed,
+                remainder,
+                bits,
+            },
+            args: vec![high, low.clone(), divisor.clone()],
+        };
+        let narrow = Expr::op(op, bits, low, divisor);
+        verdict(
+            vec![block(0, vec![ret(wide)])],
+            vec![block(0, vec![ret(narrow)])],
+        )
+    };
+    for bits in [32, 64] {
+        let signs = Expr::op(
+            BinOp::Sar,
+            bits,
+            Expr::reg(0, bits),
+            Expr::number(u64::from(bits) - 1),
+        );
+        // Numbers that show the difference, which a solver is slow to find itself.
+        let [zeros, ones, three, minus_five] = [
+            0,
+            1,
+            3,
+            5u64.wrapping_neg() & vlk_ir::ir::semantics::mask(u32::from(bits)),
+        ]
+        .map(Expr::number);
+        for remainder in [false, true] {
+            assert_eq!(
+                sides(true, remainder, bits, [signs.clone(), r(0), r(1)]),
+                Verdict::Proved
+            );
+            assert_eq!(
+                sides(false, remainder, bits, [zeros.clone(), r(0), r(1)]),
+                Verdict::Proved
+            );
+            for (signed, high) in [(true, &zeros), (false, &ones)] {
+                let operands = [high.clone(), minus_five.clone(), three.clone()];
+                assert!(not_proved(&sides(signed, remainder, bits, operands)));
+            }
+        }
     }
 }

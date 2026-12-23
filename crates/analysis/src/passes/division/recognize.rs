@@ -161,16 +161,23 @@ pub(super) fn find(graph: &Graph) -> Found {
     found
 }
 
-/// What it takes to compute `id` from `dividend` as the code does.
-fn cost(graph: &Graph, found: &Found, id: Id, dividend: Id) -> Cost {
+/// What it takes to compute `id` from `dividend` as the code does, with the quotients and
+/// remainders found in it.
+fn cost(graph: &Graph, found: &Found, mut id: Id, dividend: Id) -> Cost {
     let mut cost = (0, 0);
+    // A part of a value takes what the value takes.
+    while let Node::Low(inner, _) | Node::Signed(inner, _) = graph.node(id) {
+        id = inner;
+    }
+    let whole = id;
     let mut seen = rustc_hash::FxHashSet::default();
     let mut pending = vec![id];
     while let Some(id) = pending.pop() {
         if id <= dividend && graph.known(id).is_none() || !seen.insert(id) {
             continue;
         }
-        if let Some(division) = found.get(&id)
+        if id != whole
+            && let Some(division) = found.get(&id)
             && let Some(written) = division.written
         {
             let (operations, largest) = written.cost(division);

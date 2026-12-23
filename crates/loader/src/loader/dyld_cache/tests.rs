@@ -388,20 +388,6 @@ fn every_slide_version_decodes_the_image_pointers_and_nothing_outside() {
             .find(|segment| segment.name() == Ok(Some("__DATA_CONST")))
             .unwrap();
         assert_eq!(segment.size(), 0x18);
-        let signed = rebuilt.authenticated.get(&(SEGMENT + 8)).copied();
-        if matches!(slide, Slide::V1 | Slide::V2) {
-            assert!(rebuilt.authenticated.is_empty());
-        } else {
-            assert_eq!(
-                signed,
-                Some(Authentication {
-                    key: PointerKey::Da,
-                    diversity: 0x1234,
-                    address_diversity: true,
-                })
-            );
-            assert_eq!(rebuilt.authenticated.len(), 1);
-        }
     }
 }
 
@@ -537,7 +523,6 @@ fn loading_a_cache_file_analyzes_the_member() {
     assert_eq!(named("_helper"), Some(TEXT + 0x30));
     assert!(image.functions.contains_key(&TEXT));
     assert_eq!(image.container.as_ref().unwrap().member, PATH);
-    assert_eq!(image.authenticated_pointers.len(), 1);
 }
 
 #[test]

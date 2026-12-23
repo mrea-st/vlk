@@ -76,6 +76,33 @@ fn members_of_differing_sizes_become_variables() {
 }
 
 #[test]
+fn a_member_is_read_with_its_sign() {
+    let extended = |value, width| Expr::SignExtend {
+        value: Box::new(value),
+        width,
+    };
+    let word = || Expr::reg(7, 64);
+    let shifted = |value, bits| Expr::bin(BinOp::Sar, value, Expr::number(bits));
+    let upper = Expr::bin(BinOp::Shr, word(), Expr::number(32));
+    for (value, member) in [
+        (extended(word(), 4), Some((0, 4))),
+        (extended(upper.clone(), 2), Some((1, 2))),
+        (shifted(extended(word(), 8), 56), Some((3, 1))),
+        (shifted(extended(upper, 4), 24), Some((3, 1))),
+        (extended(word(), 2), None),
+        (shifted(extended(word(), 4), 16), None),
+    ] {
+        let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(value.clone())]);
+        let variables = split(&mut ir, 7, 8, &PLACES);
+        let expected = member.map_or(value, |(member, width)| {
+            let variables = variables.expect("a whole member is read");
+            extended(Expr::reg(variables[member], 64), width)
+        });
+        assert_eq!(ir.blocks[0].stmts.last(), Some(&Stmt::ret(expected)));
+    }
+}
+
+#[test]
 fn a_read_across_members_keeps_the_word() {
     let ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(part(16, 0xffff_ffff))]);
     let mut split_ir = ir.clone();

@@ -1230,14 +1230,15 @@ impl Abi {
 
     fn elfv2(self, shape: &Shape, role: Role, cursor: &mut Cursor) -> Result<Passing, AbiIssue> {
         let floats = self.convention.float_arguments();
-        let first = if shape.composite && shape.alignment >= 16 {
+        let members = self
+            .in_doublewords(shape)
+            .map(|(precision, count)| (u64::from(precision.bits() / 8), count));
+        // An aggregate of floats is aligned as one of them is, a `long double` as its doubles.
+        let first = if shape.composite && shape.alignment >= 16 && members.is_none() {
             cursor.integer.next_multiple_of(2)
         } else {
             cursor.integer
         };
-        let members = self
-            .in_doublewords(shape)
-            .map(|(precision, count)| (u64::from(precision.bits() / 8), count));
         let Some((bytes, count)) = members.filter(|_| cursor.float < floats.len()) else {
             return self.at_places(shape, cursor, first, |_, _| None);
         };

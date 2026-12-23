@@ -1,6 +1,6 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::passes::frame::reads_outside_frame;
+use crate::passes::frame::MayBeVolatile;
 use crate::passes::memory::{crosses_barrier, loads_avoid, memory_ordering_barrier};
 use vlk_ir::ir::cfg::Liveness;
 use vlk_ir::ir::memory::{MayWrite, may_write};
@@ -58,7 +58,7 @@ pub(crate) fn truncated(value: &Expr, width: u8) -> Expr {
 /// Folds computed integer temporaries without removing pointer or register bindings.
 pub fn integer_expression_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
     let types = crate::analysis::variables::types(ir);
-    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let volatile = MayBeVolatile::of(ir);
     // A parameter whose register is read above its type's bits is no value of its type.
     let narrow: Vec<(u16, u32)> = ir
         .params
@@ -78,13 +78,11 @@ pub fn integer_expression_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
         })
         .map(|(index, _)| index)
         .collect();
-    let volatile = ir.debug_locals.iter().any(|local| local.ty.is_volatile());
     let eligible = |index: u16, value: &Expr| {
         if index < VARIABLE_BASE
             || !matches!(types.get(&index), Some(CType::Int { .. }))
             || !matches!(value, Expr::Bin { .. } | Expr::SignExtend { .. })
-            || reads_outside_frame(value, sp)
-            || (volatile && reads_memory(value))
+            || volatile.reads(value)
             || faults(value)
             || super::read_once::floats(value)
         {
@@ -125,12 +123,12 @@ pub(crate) fn volatile_registers(ir: &FunctionIr) -> FxHashSet<u16> {
 
 fn fold(ir: &mut FunctionIr, moved: Moved, eligible: impl Fn(u16, &Expr) -> bool) {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let reads = MayBeVolatile::of(ir);
     let candidate = |stmt: &Stmt| match &stmt.kind {
         StmtKind::Assign { dest, value, .. } => {
             let small = match value {
                 Expr::Reg { .. } | Expr::SignExtend { .. } => true,
-                // A read outside the frame may be volatile.
-                _ => expr_size(value) <= SMALL && !reads_outside_frame(value, sp),
+                _ => expr_size(value) <= SMALL && !reads.reads(value),
             };
             (small || moved == Moved::Any)
                 && !deeper_than(value, DEEPEST)

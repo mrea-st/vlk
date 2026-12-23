@@ -3,7 +3,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_ir::ir::cfg::{Cfg, Place, backward};
-use vlk_ir::ir::frame::{Address, Base, Frame, Rules, State};
+use vlk_ir::ir::frame::{Address, Base, Frame, Rules, State, VolatileSlots};
 use vlk_ir::ir::va_list::is_list_access;
 use vlk_ir::ir::visit::statement_loads;
 use vlk_ir::ir::{Call, FunctionIr, Stmt, StmtKind};
@@ -38,8 +38,10 @@ fn unchecked(ir: &mut FunctionIr) {
     let cfg = Cfg::of(ir);
     let frame = Frame::new(&ir.blocks, &cfg, Rules::of(ir));
     let spills = spill_range(ir);
+    let volatile = VolatileSlots::of(ir);
     let private = |at: Address, bytes: u8| {
-        at.below_entry(bytes) || at.base == Base::Stack && private_slot(at.offset, bytes, spills)
+        (at.below_entry(bytes) || at.base == Base::Stack && private_slot(at.offset, bytes, spills))
+            && !volatile.hold(at, bytes)
     };
     let mut numbers: FxHashMap<Address, usize> = FxHashMap::default();
     frame.visit(&ir.blocks, |state, _, stmt| {

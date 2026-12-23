@@ -184,7 +184,7 @@ fn shift_update_uses_a_decimal_count() {
 #[test]
 fn an_address_choice_still_recovers_the_named_address() {
     let text = global_returned(
-        choice(Expr::number(0x1000), Expr::number(0)),
+        choice(Expr::address(0x1000), Expr::number(0)),
         CType::U64,
         &[CType::U64, CType::U64],
     );
@@ -204,10 +204,10 @@ fn signed_global_reads_cast_the_unsigned_storage_at_the_access_width() {
         (8, "int64_t"),
     ] {
         for addr in [
-            Expr::number(0x1000),
+            Expr::address(0x1000),
             Expr::bin(
                 BinOp::Add,
-                Expr::number(0x1000),
+                Expr::address(0x1000),
                 Expr::bin(BinOp::Mul, Expr::reg(7, 64), Expr::number(u64::from(width))),
             ),
         ] {
@@ -389,17 +389,17 @@ fn float_global_reads_use_float_views_for_scalar_and_indexed_addresses() {
         let scaled =
             |index, factor| Expr::bin(BinOp::Mul, Expr::reg(index, 64), Expr::number(factor));
         for addr in [
-            Expr::number(0x1000),
+            Expr::address(0x1000),
             Expr::bin(
                 BinOp::Add,
-                Expr::number(0x1000),
+                Expr::address(0x1000),
                 scaled(7, u64::from(width)),
             ),
             Expr::bin(
                 BinOp::Add,
                 Expr::bin(
                     BinOp::Add,
-                    Expr::number(0x1000),
+                    Expr::address(0x1000),
                     scaled(7, u64::from(width)),
                 ),
                 scaled(6, u64::from(width) * 2),
@@ -436,7 +436,7 @@ fn float_global_reads_use_float_views_for_scalar_and_indexed_addresses() {
 
 #[test]
 fn named_data_address_values_keep_the_address_and_arithmetic_immediates_stay_numeric() {
-    let address = global_returned(Expr::number(0x1000), CType::U64, &[]);
+    let address = global_returned(Expr::address(0x1000), CType::U64, &[]);
     assert!(address.contains("extern uint8_t counter;"), "{address}");
     assert!(
         address.contains("return (uintptr_t)(&counter);"),
@@ -445,7 +445,7 @@ fn named_data_address_values_keep_the_address_and_arithmetic_immediates_stay_num
     assert!(!address.contains("void counter(void);"), "{address}");
 
     let arithmetic = global_returned(
-        Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(0x1000)),
+        Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::address(0x1000)),
         CType::U64,
         &[CType::U64],
     );
@@ -458,19 +458,19 @@ fn global_indices_take_pointer_values_as_integer_addresses() {
     let scaled = |index, factor| Expr::bin(BinOp::Mul, Expr::reg(index, 64), Expr::number(factor));
     for (addr, width, expected) in [
         (
-            Expr::bin(BinOp::Add, Expr::number(0x1000), Expr::reg(7, 64)),
+            Expr::bin(BinOp::Add, Expr::address(0x1000), Expr::reg(7, 64)),
             1,
             "counter[(uintptr_t)a0]",
         ),
         (
-            Expr::bin(BinOp::Add, Expr::number(0x1000), scaled(7, 4)),
+            Expr::bin(BinOp::Add, Expr::address(0x1000), scaled(7, 4)),
             4,
             "counter[(uintptr_t)a0]",
         ),
         (
             Expr::bin(
                 BinOp::Add,
-                Expr::bin(BinOp::Add, Expr::number(0x1000), scaled(7, 4)),
+                Expr::bin(BinOp::Add, Expr::address(0x1000), scaled(7, 4)),
                 scaled(6, 8),
             ),
             4,
@@ -493,14 +493,14 @@ fn flat_global_indices_keep_wide_products_and_sums_of_narrow_parameters() {
     for addr in [
         Expr::bin(
             BinOp::Add,
-            Expr::bin(BinOp::Add, Expr::number(0x1000), scaled(7, 8)),
+            Expr::bin(BinOp::Add, Expr::address(0x1000), scaled(7, 8)),
             scaled(6, 4),
         ),
         Expr::bin(
             BinOp::Add,
             Expr::bin(
                 BinOp::Add,
-                Expr::bin(BinOp::Add, Expr::number(0x1000), scaled(7, 4)),
+                Expr::bin(BinOp::Add, Expr::address(0x1000), scaled(7, 4)),
                 scaled(6, 4),
             ),
             scaled(2, 4),
@@ -528,7 +528,7 @@ fn a_data_address_beside_a_scalar_pointer_stays_a_table() {
         signed: false,
     };
     let byte = load(
-        Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(0x1000)),
+        Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::address(0x1000)),
         1,
     );
     let text = global_returned(
@@ -546,7 +546,7 @@ fn a_data_address_beside_a_scalar_pointer_stays_a_table() {
         Expr::bin(
             BinOp::Add,
             Expr::bin(BinOp::Add, Expr::reg(6, 64), row),
-            Expr::number(0x1000),
+            Expr::address(0x1000),
         ),
         8,
     );
@@ -575,7 +575,7 @@ fn address_sums_and_differences_compute_on_unsigned_machine_addresses() {
         ),
         (
             BinOp::Sub,
-            Expr::number(0x1000),
+            Expr::address(0x1000),
             Expr::reg(7, 64),
             "return 0x1000 - (uintptr_t)a0;",
         ),
@@ -1070,7 +1070,11 @@ fn narrow_integers_and_pointers_convert_through_uintptr_t() {
         CType::U32,
     );
     assert!(text.contains("*(uint32_t *)(uintptr_t)(a0 + a1)"), "{text}");
-    let text = render(vec![Stmt::ret(load(Expr::number(0x1000)))], &[], CType::U32);
+    let text = render(
+        vec![Stmt::ret(load(Expr::address(0x1000)))],
+        &[],
+        CType::U32,
+    );
     assert!(!text.contains("(uintptr_t)"), "{text}");
     let text = render(
         vec![Stmt::ret(Expr::bin(

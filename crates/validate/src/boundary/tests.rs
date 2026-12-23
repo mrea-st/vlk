@@ -182,3 +182,52 @@ fn a_save_slot_other_code_may_reach_is_told() {
     assert!(told(store(r(7), r(6))));
     assert!(told(call(1)));
 }
+
+#[test]
+fn no_register_the_passes_take_as_clobbered_is_preserved() {
+    for convention in [
+        Convention::SysV,
+        Convention::Win64,
+        Convention::Cdecl,
+        Convention::GoAmd64,
+        Convention::GoAbi0,
+        Convention::GoWriteBarrier,
+        Convention::Aapcs64,
+        Convention::AppleArm64,
+        Convention::GoArm64,
+        Convention::GoAbi0Arm64,
+        Convention::GoWriteBarrierArm64,
+        Convention::Aapcs32,
+        Convention::Lp64,
+        Convention::Ilp32,
+        Convention::O32,
+        Convention::N64,
+        Convention::PowerPc,
+        Convention::Elfv2,
+        Convention::Wasm,
+    ] {
+        let both: Vec<u16> = preserved(convention)
+            .into_iter()
+            .filter(|register| convention.clobbered().contains(register))
+            .collect();
+        assert!(both.is_empty(), "{convention:?}: {both:?}");
+    }
+}
+
+#[test]
+fn a_caller_sees_no_local_of_webassembly_and_no_register_that_holds_a_constant() {
+    let left = |isa, convention, register| {
+        let mut ir =
+            FunctionIr::single_block(isa, vec![assign(register, 64, Expr::number(0)), ret()]);
+        ir.convention = convention;
+        changed(&ir).left
+    };
+    let none = BTreeMap::new();
+    let local = vlk_arch::arch::wasm::LOCAL0;
+    assert_eq!(left(Isa::Wasm32, Convention::Wasm, local), none);
+    assert_eq!(left(Isa::X86_64, Convention::GoAmd64, 48), none);
+    assert_eq!(
+        left(Isa::X86_64, Convention::GoAmd64, 14),
+        BTreeMap::from([(14, Return::Changed)])
+    );
+}

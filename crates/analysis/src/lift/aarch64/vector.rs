@@ -310,9 +310,12 @@ fn lane_by_lane(ins: &Instruction, dest: Vector) -> Option<Halves> {
                 difference
             }
         }
-        O::SHADD | O::UHADD | O::SRHADD | O::SHSUB | O::UHSUB if bits < 64 => {
+        opcode
+            if bits < 64
+                && let Some((of, signed)) = halving(opcode) =>
+        {
             by_halves(first()?, vector(ops[2])?.halves(), |x, y| {
-                halving(ins.opcode, bits, x, y)
+                halved(of, bits, signed, x, y)
             })
         }
         O::SDOT | O::UDOT if bits == 32 => {
@@ -344,15 +347,17 @@ fn lane_by_lane(ins: &Instruction, dest: Vector) -> Option<Halves> {
     })
 }
 
-fn halving(opcode: a64::Opcode, bits: u8, x: Expr, y: Expr) -> Expr {
+/// What an instruction halves, and whether its lanes are signed.
+fn halving(opcode: a64::Opcode) -> Option<(Halving, bool)> {
     use a64::Opcode as O;
-    let of = match opcode {
-        O::SHADD | O::UHADD => Halving::Sum,
-        O::SRHADD => Halving::RoundedSum,
-        _ => Halving::Difference,
-    };
-    let signed = matches!(opcode, O::SHADD | O::SRHADD | O::SHSUB);
-    halved(of, bits, signed, x, y)
+    Some(match opcode {
+        O::SHADD => (Halving::Sum, true),
+        O::UHADD => (Halving::Sum, false),
+        O::SRHADD => (Halving::RoundedSum, true),
+        O::SHSUB => (Halving::Difference, true),
+        O::UHSUB => (Halving::Difference, false),
+        _ => return None,
+    })
 }
 
 fn of_one_lane(opcode: a64::Opcode, bits: u8, x: Expr) -> Expr {
@@ -585,13 +590,18 @@ fn permuted(ins: &Instruction, dest: Vector) -> Option<Halves> {
     let ops = ins.operands;
     let Vector { full, bits, .. } = dest;
     let zero = || Expr::number(0);
+    let reversed = |within| {
+        Some(both(vector(ops[1])?.halves(), |half| {
+            reverse_lanes(half, bits, within)
+        }))
+    };
     match ins.opcode {
-        O::REV16 | O::REV32 | O::REV64 | O::RBIT => {
-            return Some(both(vector(ops[1])?.halves(), |half| match ins.opcode {
-                O::REV16 => reverse_lanes(half, bits, 16),
-                O::REV32 => reverse_lanes(half, bits, 32),
-                O::REV64 => reverse_lanes(half, bits, 64),
-                _ => Expr::apply(Operation::ReverseBits(64), vec![reverse_lanes(half, 8, 64)]),
+        O::REV16 => return reversed(16),
+        O::REV32 => return reversed(32),
+        O::REV64 => return reversed(64),
+        O::RBIT => {
+            return Some(both(vector(ops[1])?.halves(), |half| {
+                Expr::apply(Operation::ReverseBits(64), vec![reverse_lanes(half, 8, 64)])
             }));
         }
         O::TBL | O::TBX => {

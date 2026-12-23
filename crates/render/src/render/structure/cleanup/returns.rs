@@ -6,8 +6,7 @@ use vlk_ir::ir::{Stmt, StmtKind};
 /// the path set it last, and drops assignments nothing reads any more.
 pub(crate) fn return_known_constants(nodes: &mut Vec<Node>) {
     use vlk_ir::ir::Expr;
-    use vlk_ir::ir::semantics::mask;
-    type Known = rustc_hash::FxHashMap<u16, u64>;
+    type Known = rustc_hash::FxHashMap<u16, Expr>;
     fn walk(nodes: &mut [Node], known: &mut Known) {
         for node in nodes.iter_mut() {
             // A jump into a nested body can bypass the assignments before it.
@@ -22,16 +21,19 @@ pub(crate) fn return_known_constants(nodes: &mut Vec<Node>) {
                     let replaced = match value {
                         Expr::Reg { index, width } => known
                             .get(index)
-                            .map(|c| Expr::number(c & mask(u32::from(*width)))),
+                            .map(|constant| constant.clone().low(*width)),
                         Expr::Bin {
                             op: vlk_ir::ir::BinOp::And,
                             lhs,
                             rhs,
                             ..
                         } => match (lhs.as_ref(), rhs.as_ref()) {
-                            (Expr::Reg { index, width }, Expr::Const(bits, _)) => known
-                                .get(index)
-                                .map(|c| Expr::number(c & bits & mask(u32::from(*width)))),
+                            (Expr::Reg { index, width }, mask @ Expr::Const(..)) => {
+                                known.get(index).map(|constant| {
+                                    let read = constant.clone().low(*width);
+                                    Expr::bin(vlk_ir::ir::BinOp::And, read, mask.clone())
+                                })
+                            }
                             _ => None,
                         },
                         _ => None,
@@ -46,13 +48,13 @@ pub(crate) fn return_known_constants(nodes: &mut Vec<Node>) {
                     });
                     if let StmtKind::Assign {
                         dest,
-                        value: Expr::Const(c, _),
+                        value: constant @ Expr::Const(..),
                         ..
-                    } = &mut stmt.kind
+                    } = &stmt.kind
                         && dest.index >= vlk_ir::ir::VARIABLE_BASE
                         && dest.width == 64
                     {
-                        known.insert(dest.index, *c);
+                        known.insert(dest.index, constant.clone());
                     }
                 }
                 Node::If { then, els, .. } => {

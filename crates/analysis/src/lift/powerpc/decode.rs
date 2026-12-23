@@ -702,6 +702,10 @@ fn operation(word: u32, wide: bool) -> Option<Op> {
         update,
         indexed: false,
     };
+    let logical_immediate = |op| Op::LogicalImmediate {
+        op,
+        shifted: primary % 2 == 1,
+    };
     let op = match primary {
         0 if word == 0 => Op::Illegal,
         2 if wide => Op::Trap {
@@ -752,14 +756,9 @@ fn operation(word: u32, wide: bool) -> Option<Op> {
         20 => Op::Rotate(Rotate::WordImmediateInsert),
         21 => Op::Rotate(Rotate::WordImmediateMask),
         23 => Op::Rotate(Rotate::WordMask),
-        24..=29 => Op::LogicalImmediate {
-            op: match primary {
-                24 | 25 => Logic::Or,
-                26 | 27 => Logic::Xor,
-                _ => Logic::And,
-            },
-            shifted: primary % 2 == 1,
-        },
+        24 | 25 => logical_immediate(Logic::Or),
+        26 | 27 => logical_immediate(Logic::Xor),
+        28 | 29 => logical_immediate(Logic::And),
         30 if wide => Op::Rotate(match (word >> 1) & 15 {
             0 | 1 => Rotate::DoubleClearLeft,
             2 | 3 => Rotate::DoubleClearRight,
@@ -863,6 +862,10 @@ fn vector_scalar(word: u32) -> Option<Op> {
         FloatArith::Multiply,
         FloatArith::Divide,
     ];
+    let compared = |test| Op::VectorFloatCompare {
+        test,
+        record: xx3 & 0x80 != 0,
+    };
     let op = match xx3 {
         _ if xx3 & 0xc7 == 0 => Op::Float {
             op: arith[(xx3 >> 3) as usize & 3],
@@ -889,14 +892,9 @@ fn vector_scalar(word: u32) -> Option<Op> {
         186 => Op::VectorLogical(Logic::Equivalent),
         18 | 50 => Op::VectorMergeWords { low: xx3 == 50 },
         96 | 104 | 112 | 120 => Op::VectorFloat(arith[(xx3 >> 3) as usize & 3]),
-        _ if matches!(xx3 & 0x7f, 99 | 107 | 115) => Op::VectorFloatCompare {
-            test: match xx3 & 0x7f {
-                99 => FloatTest::Equal,
-                107 => FloatTest::Greater,
-                _ => FloatTest::GreaterEqual,
-            },
-            record: xx3 & 0x80 != 0,
-        },
+        99 | 227 => compared(FloatTest::Equal),
+        107 | 235 => compared(FloatTest::Greater),
+        115 | 243 => compared(FloatTest::GreaterEqual),
         _ if xx3 & 0x9f == 2 => Op::VectorShiftWords,
         _ if xx3 & 0x9f == 10 => Op::VectorPermuteDoublewords,
         _ => {

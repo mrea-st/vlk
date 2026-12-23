@@ -915,7 +915,9 @@ fn lifted(program: &Program, addr: u64) -> Option<Vec<Block>> {
     let mut blocks = if image.isa == vlk_base::target::Isa::Arm32 {
         crate::lift::lift_unpaired(program, addr, size, &targets, &noreturn).ok()?
     } else {
-        crate::lift::lift_with(program, addr, size, &targets, &noreturn).ok()?
+        crate::lift::lift_shared(program, addr, size, &noreturn)
+            .map(Arc::unwrap_or_clone)
+            .ok()?
     };
     super::lifted::tail_calls_through_pointers(&mut blocks, image, addr);
     Some(blocks)
@@ -1638,12 +1640,12 @@ fn entries(image: &Image, blocks: &[Block], registers: &[u16]) -> Vec<Option<Sou
 /// Whether `register`, which holds `value`, holds where `call` goes, so that it is no
 /// argument: lifting names the slot of an import in both.
 fn is_target(register: u16, value: &Expr, call: &Call) -> bool {
-    use crate::passes::memory::strip_mask;
+    use vlk_ir::ir::visit::untruncated;
     match (&call.through, call.target) {
         (Some(through), _) => {
-            let through = strip_mask(through);
+            let through = untruncated(through);
             matches!(through, Expr::Reg { index, .. } if *index == register)
-                || strip_mask(value) == through
+                || untruncated(value) == through
         }
         (None, Some(target)) => *value == Expr::number(target),
         (None, None) => false,

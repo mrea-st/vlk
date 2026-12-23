@@ -89,7 +89,9 @@ fn is_pure_address(value: &Expr, ctx: &Ctx<'_>) -> bool {
     }
     match value {
         Expr::Reg { index, width: 64 } => *index != vlk_arch::arch::stack_pointer(ctx.isa),
-        Expr::Const(value, _) => !ctx.symbols.data.contains_key(value) && !ctx.is_data(*value, 1),
+        Expr::Const(..) => value
+            .place()
+            .is_none_or(|place| !ctx.symbols.data.contains_key(&place) && !ctx.is_data(place, 1)),
         Expr::Bin {
             op: BinOp::Add | BinOp::Sub | BinOp::Mul,
             lhs,
@@ -101,6 +103,10 @@ fn is_pure_address(value: &Expr, ctx: &Ctx<'_>) -> bool {
 }
 
 fn is_transfer_address(value: &Expr, bytes: u64, ctx: &Ctx<'_>) -> bool {
+    // A copy of bytes reads and writes in steps of its own.
+    if ctx.is_volatile(value) {
+        return false;
+    }
     // Adjacency in the image does not prove that named globals form one C object.
     if matches!(value, Expr::Const(address, _)
         if ctx.globals.containing(*address).is_some() || ctx.globals.target(*address).is_some())
@@ -128,11 +134,11 @@ fn copy_address(value: &Expr, bytes: u64, view: View, ctx: &Ctx<'_>) -> Option<S
     if naming::member_pointer(value, ctx).is_some_and(|(_, width)| width < bytes) {
         return expr::member_bytes(value, ctx);
     }
-    if let Expr::Const(value, _) = value {
+    if let Expr::Const(address, _) = value {
         if bytes > view.width() {
-            return Some(ctx.globals.array_pointer(*value, view));
+            return Some(ctx.globals.array_pointer(*address, view));
         }
-        return naming::global_pointer(&Expr::number(*value), view, ctx);
+        return naming::global_pointer(value, view, ctx);
     }
     let address = expr::pointer_operand(value, ctx);
     Some(if address.is_pointer() {
@@ -149,13 +155,11 @@ fn address_terms(value: &Expr) -> Option<(Vec<&Expr>, i64)> {
     let mut offset = 0i64;
     for (term, negative) in terms {
         if let Expr::Const(value, _) = term {
-            let next = if negative {
-                offset.checked_sub(*value as i64)
+            offset = if negative {
+                offset.checked_sub(*value as i64)?
             } else {
-                offset.checked_add(*value as i64)
+                offset.checked_add(*value as i64)?
             };
-            let Some(next) = next else { return None };
-            offset = next;
         } else if negative {
             return None;
         } else {
@@ -216,13 +220,12 @@ fn copyable_record_type(
     bytes: u64,
     ctx: &Ctx<'_>,
 ) -> Option<String> {
-    let Some(CType::Named(ty)) = naming::pointer_target(source, ctx) else {
-        return None;
-    };
-    if naming::pointer_target(destination, ctx) != Some(CType::Named(ty.clone())) {
+    let source = naming::pointer_target(source, ctx)?;
+    let destination = naming::pointer_target(destination, ctx)?;
+    let name = source.structure()?;
+    if destination.structure() != Some(name) {
         return None;
     }
-    let name = ty.strip_prefix("struct ")?;
     if ctx
         .arrays
         .get(name)
@@ -251,10 +254,9 @@ fn copyable_record_type(
         {
             return None;
         }
-        let next = end.checked_add(field.width)?;
-        end = next;
+        end = end.checked_add(field.width)?;
     }
-    (end == bytes).then_some(ty)
+    (end == bytes).then(|| format!("struct {name}"))
 }
 
 /// Repeated byte stores and complete scalar copies. A byte temporary preserves
@@ -374,9 +376,7 @@ fn filled_range<'a>(
     if base != next_base {
         return None;
     }
-    let Ok(bytes) = i64::try_from(bytes) else {
-        return None;
-    };
+    let bytes = i64::try_from(bytes).ok()?;
     let (Some(end), Some(next_end)) = (
         start.checked_add(bytes),
         next_start.checked_add(i64::from(width)),

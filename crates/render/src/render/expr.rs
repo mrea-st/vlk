@@ -108,38 +108,40 @@ fn value_at(value: &Expr, ctx: &Ctx<'_>, bits: u32, integer: bool) -> Printed {
         return pointer(value, text, 12, ctx);
     }
     match value {
-        Expr::Const(address, _) if let Some(text) = ctx.strings.get(address) => Printed::pointer(
-            format!(
-                "\"{}\"",
-                text.chars()
-                    .flat_map(char::escape_default)
-                    .collect::<String>()
-            ),
-            13,
-            Some(CType::Named("char".to_owned())),
-        ),
-        Expr::Const(address, _)
-            if (ctx.symbols.data.contains_key(address)
-                || ctx.symbols.import_slots.contains_key(address)
-                || ctx.globals.target(*address).is_some())
+        Expr::Const(..)
+            if let Some(address) = value.place()
+                && let Some(text) = ctx.strings.get(&address) =>
+        {
+            Printed::pointer(
+                format!(
+                    "\"{}\"",
+                    text.chars()
+                        .flat_map(char::escape_default)
+                        .collect::<String>()
+                ),
+                13,
+                Some(CType::Named("char".to_owned())),
+            )
+        }
+        Expr::Const(..)
+            if let Some(address) = value.place()
+                && (ctx.symbols.data.contains_key(&address)
+                    || ctx.symbols.import_slots.contains_key(&address)
+                    || ctx.globals.target(address).is_some())
                 && let Some(name) = global_pointer(value, View::Unsigned(1), ctx) =>
         {
             pointer(value, name, 13, ctx)
         }
         // Only a top-level constant becomes a function name: an immediate inside
         // arithmetic can coincidentally equal a function address.
-        Expr::Const(address, _)
-            if *address != 0
-                && !ctx.number(*address)
-                // Small integers would match Thumb functions in the first page, but in
-                // an object the numbers are known.
+        Expr::Const(..)
+            if let Some(address) = value.place()
                 && let address = if address & 1 != 0
-                    && *address > if ctx.ir.numbers.is_some() { 1 } else { 0x1000 }
                     && ctx.symbols.thumb_functions.contains(&(address - 1))
                 {
                     address - 1
                 } else {
-                    *address
+                    address
                 }
                 && !ctx.symbols.unnamed_functions.contains(&address)
                 && let Some(name) = ctx.symbols.functions.get(&address) =>
@@ -331,7 +333,12 @@ pub(crate) fn pointer_operand(value: &Expr, ctx: &Ctx<'_>) -> Printed {
 /// the cast would bind tighter than it. An access that is not the member's
 /// own at a member's address stays bytes from the structure's pointer.
 pub(crate) fn pointer_cast(ty: impl std::fmt::Display, value: &Expr, ctx: &Ctx<'_>) -> String {
-    format!("({ty} *){}", cast_operand(value, ctx))
+    let qualifier = if ctx.is_volatile(value) {
+        "volatile "
+    } else {
+        ""
+    };
+    format!("({qualifier}{ty} *){}", cast_operand(value, ctx))
 }
 
 fn cast_operand(value: &Expr, ctx: &Ctx<'_>) -> String {
@@ -448,10 +455,9 @@ fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Print
         Expr::Reg { index, width } => register(*index, *width, ctx),
         // An address page may start in code even when it addresses data
         // later in the page. Express the base through that data object.
-        Expr::Const(page, _)
+        Expr::Const(..)
             if ctx.isa == Isa::AArch64
-                && !ctx.number(*page)
-                && *page >= 0x1000
+                && let Some(page) = value.place()
                 && page.is_multiple_of(0x1000)
                 && let Some(start) = ctx
                     .data_ranges
@@ -459,11 +465,11 @@ fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Print
                     .map(|(start, _)| *start)
                     .filter(|start| {
                         start
-                            .checked_sub(*page)
+                            .checked_sub(page)
                             .is_some_and(|offset| offset < 0x1000)
                     })
                     .min()
-                && start > *page =>
+                && start > page =>
         {
             let pointer = ctx.globals.pointer(start, View::Unsigned(1));
             Printed::new(
@@ -473,10 +479,9 @@ fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Print
                 10,
             )
         }
-        // An address in the image's data stays hexadecimal: it names a place. Below a
-        // page, as in an object whose sections start at zero, it is likely a number.
-        Expr::Const(value, _) if *value >= 0x1000 && ctx.is_data(*value, 1) => {
-            constant(*value, ConstantUse::Hex)
+        // An address in the image's data stays hexadecimal: it names a place.
+        Expr::Const(..) if let Some(place) = value.place().filter(|at| ctx.is_data(*at, 1)) => {
+            constant(place, ConstantUse::Hex)
         }
         Expr::Const(value, _) => constant(*value, usage),
         Expr::Bin {

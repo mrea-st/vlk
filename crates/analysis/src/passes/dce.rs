@@ -2,7 +2,7 @@ use vlk_ir::ir::cfg::{Cfg, Place, unneeded};
 use vlk_ir::ir::visit::{faults, reads_memory};
 use vlk_ir::ir::{Expr, FunctionIr, Stmt, StmtKind};
 
-use crate::passes::frame::reads_outside_frame;
+use crate::passes::frame::MayBeVolatile;
 
 /// Drops the assignments whose value no path uses. An assignment only others such read, as
 /// a counter of a loop that nothing else looks at, goes with them.
@@ -12,11 +12,10 @@ pub fn dce(ir: &mut FunctionIr) {
 
 fn dce_unchecked(ir: &mut FunctionIr) {
     drop_self_copies_unchecked(ir);
-    let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    // A read of memory outside the frame may be volatile, so it stays; dead arithmetic,
-    // even a division, is removed.
+    let volatile = MayBeVolatile::of(ir);
+    // A read that may be volatile stays; dead arithmetic, even a division, is removed.
     let dropped = unneeded(ir, &Cfg::of(ir), |stmt| match &stmt.kind {
-        StmtKind::Assign { value, .. } => !reads_outside_frame(value, sp),
+        StmtKind::Assign { value, .. } => !volatile.reads(value),
         _ => reads_state(stmt),
     });
     remove(ir, |place| dropped.contains(&place));

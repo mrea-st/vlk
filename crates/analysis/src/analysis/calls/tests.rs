@@ -161,12 +161,12 @@ fn a_function_address_used_as_a_value_takes_the_declared_prototype() {
             .into_keys()
             .collect::<Vec<_>>()
     };
-    assert_eq!(found(returning(Expr::number(0x1000))), [0x1000]);
+    assert_eq!(found(returning(Expr::address(0x1000))), [0x1000]);
     // A constant that is no function's address names no prototype.
-    assert!(found(returning(Expr::number(0x2000))).is_empty());
+    assert!(found(returning(Expr::address(0x2000))).is_empty());
     // A call that does not fit refuses the prototype for the address too.
     let mut stmts = vec![call(Vec::new())];
-    stmts.extend(returning(Expr::number(0x1000)));
+    stmts.extend(returning(Expr::address(0x1000)));
     assert!(found(stmts).is_empty());
 }
 

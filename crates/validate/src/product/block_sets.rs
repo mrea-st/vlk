@@ -3,9 +3,8 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
-use vlk_ir::ir::{Block, Cond, Expr, Stmt, StmtKind};
+use vlk_ir::ir::{Block, Cond, Expr, Stmt, StmtKind, cfg};
 
-use super::facts::ends;
 use super::run::{observable, same_kind};
 
 /// The most blocks looked at to pair the two functions, past which they are left as they are.
@@ -133,8 +132,8 @@ fn jump(target: u64) -> Stmt {
 /// The blocks a path reaches, each ending with where it goes unless a branch does; none
 /// where control goes somewhere the blocks do not say.
 fn bodies(blocks: &[Block]) -> Option<BTreeMap<u64, Body>> {
-    let cfg = vlk_ir::ir::cfg::Cfg::normal(blocks);
-    let reached = cfg.reached_within()?;
+    let graph = cfg::Cfg::normal(blocks);
+    let reached = graph.reached_within()?;
     let mut found = BTreeMap::new();
     for (index, block) in blocks.iter().enumerate() {
         if !reached[index] {
@@ -144,14 +143,17 @@ fn bodies(blocks: &[Block]) -> Option<BTreeMap<u64, Body>> {
             Some((last, inner)) => (Some(last), inner),
             None => (None, &block.stmts[..]),
         };
-        if inner.iter().any(|stmt| ends(stmt) || branches(stmt)) {
+        if inner
+            .iter()
+            .any(|stmt| !cfg::runs_on(Some(stmt)) || branches(stmt))
+        {
             return None;
         }
         let mut body = Body {
             stmts: block.stmts.clone(),
             next: None,
         };
-        if !last.is_some_and(ends) {
+        if cfg::runs_on(last) {
             let next = blocks.get(index + 1)?.start;
             if last.is_some_and(branches) {
                 body.next = Some(next);

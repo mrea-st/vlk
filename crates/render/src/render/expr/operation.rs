@@ -196,7 +196,7 @@ fn loaded(addr: &Expr, width: u8, precision: Precision, ctx: &Ctx<'_>) -> Printe
     let wanted = CType::Named(precision.name().into());
     match lvalue(addr, &wanted, ctx) {
         Some(place) if place.ty.precision() == Some(precision) => value(place.text, place.strength),
-        Some(place) => value(place.seen_as(&wanted, addr, ctx), 12),
+        Some(place) => value(place.seen_as(&wanted, addr, ctx).text, 12),
         None => {
             let bytes = copied_load(addr, width, ctx).expect("a load of bytes has an address");
             bits_to_float(Printed::opaque(bytes, 12), precision)
@@ -335,6 +335,16 @@ pub(super) fn operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> Printed 
         }
         Operation::FloatRound(p, rounding) => {
             function(rounding_function(rounding).unwrap_or("trunc"), p)
+        }
+        Operation::Rounded { operation, .. } => {
+            let text = match operation.nearest() {
+                Operation::IntToFloat { signed, bits, .. } => {
+                    let value = converted_integer(&args[0], bits, signed, ctx);
+                    format!("{}({})", helper_name(), value.text)
+                }
+                nearest => call(&helper_name(), nearest.argument_precision()),
+            };
+            Printed::float(text, operation.result(), 13)
         }
         // C does not say whether a copy of a signalling NaN is quiet.
         Operation::FloatQuiet(p) => float(&args[0], p, ctx),

@@ -116,7 +116,7 @@ impl FusedMultiply {
         };
         Some(Self {
             precision,
-            operation: form.rounded(Operation::FloatMulAdd(precision))?,
+            operation: Operation::FloatMulAdd(precision).rounded(form.rounding),
             scalar: kind >= 8 && kind & 1 == 1,
             negated_product: kind >= 12,
             subtracted: match kind {
@@ -184,7 +184,7 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
     let mnemonic = ins.mnemonic();
     if let Some(op) = arithmetic(mnemonic) {
         let bits = bits_of(op.result_precision()?);
-        let op = form.rounded(op)?;
+        let op = op.rounded(form.rounding);
         let (a, b) = form.lane_sources(lifter, bits)?;
         let values = each([a, b], bits, |_, args| Expr::apply(op, args.to_vec()));
         return form.write(lifter, values, bits);
@@ -203,7 +203,7 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
                 Double
             };
             let bits = bits_of(precision);
-            let op = form.rounded(Operation::FloatSqrt(precision))?;
+            let op = Operation::FloatSqrt(precision).rounded(form.rounding);
             let values = each([form.read_each(lifter, 1, bits)?], bits, |_, args| {
                 Expr::apply(op, args.to_vec())
             });
@@ -509,7 +509,7 @@ fn convert(form: &Form, lifter: &mut Lifter) -> Option<()> {
         }
         _ => return None,
     };
-    let op = form.rounded(op)?;
+    let op = op.rounded(form.rounding);
     if form.ins.op0_register().is_mm() {
         let source = form.read_lanes(lifter, 1, 2, from)?;
         return lifter.write_multimedia(form.ins, each_lane(source, op, from, to).pop()?);

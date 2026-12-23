@@ -352,9 +352,6 @@ pub fn with_words(program: &Program, ir: &FunctionIr, addr: u64, returned: Retur
 /// Whether some return gives an address the output names, such as that of a
 /// string.
 pub fn returns_address(ir: &FunctionIr) -> bool {
-    if ir.addresses.is_empty() {
-        return false;
-    }
     let Some(ssa) = crate::ssa::build(ir) else {
         return false;
     };

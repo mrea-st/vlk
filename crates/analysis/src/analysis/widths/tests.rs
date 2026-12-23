@@ -157,15 +157,15 @@ fn an_address_takes_a_whole_pointer_however_small() {
     // from where the image is loaded: no narrower type holds its address.
     let ir = |addresses: &[u64]| {
         let mut ir = function(vec![
-            assign(V1, Expr::number(0x8764)),
+            assign(V1, Expr::literal(0x8764, vlk_ir::ir::Origin::Unknown)),
             assign(
                 V2,
                 Expr::choice(
                     vlk_ir::ir::Cond::Eq,
                     Expr::reg(2, 64),
                     Expr::number(0),
-                    Expr::number(0x879e),
-                    Expr::number(0x8764),
+                    Expr::literal(0x879e, vlk_ir::ir::Origin::Unknown),
+                    Expr::literal(0x8764, vlk_ir::ir::Origin::Unknown),
                 ),
             ),
             Stmt::store(Expr::reg(0, 64), Expr::reg(V1, 64), 8),

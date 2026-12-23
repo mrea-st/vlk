@@ -443,7 +443,7 @@ impl Counter<'_> {
 
 /// The comparison a test makes, seen through a flag it makes of one: a
 /// test of whether `cond ? 1 : 0` is zero.
-fn compared<'e>(
+pub(super) fn compared<'e>(
     cond: Cond,
     width: u8,
     lhs: &'e Expr,

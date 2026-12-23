@@ -435,6 +435,34 @@ fn a_parameter_divided_as_a_word_stays_one() {
     assert_eq!(ir.params[0].ty, CType::I32);
 }
 
+#[test]
+fn a_register_that_holds_a_sign_extended_load_is_not_a_word() {
+    let load = |signed| Expr::Load {
+        addr: Box::new(Expr::reg(7, 64)),
+        width: 4,
+        signed,
+    };
+    for (signed, ty) in [(true, CType::I64), (false, CType::I32)] {
+        let register = vlk_ir::ir::RegRef::new(6, 64);
+        let mut ir = FunctionIr::single_block(
+            Isa::X86_64,
+            vec![
+                vlk_ir::ir::StmtKind::Store {
+                    addr: Expr::reg(7, 64),
+                    value: Expr::reg(6, 32),
+                    width: 4,
+                }
+                .into(),
+                Stmt::assign(register, load(signed)),
+                Stmt::ret(Expr::reg(6, 64)),
+            ],
+        );
+        ir.params = vec![vlk_types::types::Param::new(6, "a1", CType::U64)];
+        apply_width_types(&mut ir, &rustc_hash::FxHashSet::default(), &|_| false);
+        assert_eq!(ir.params[0].ty, ty, "signed: {signed}");
+    }
+}
+
 fn apply_width_types(
     ir: &mut FunctionIr,
     uniform_32: &rustc_hash::FxHashSet<u16>,
@@ -1962,15 +1990,29 @@ fn a_returned_address_has_the_width_of_a_pointer() {
         super::widen_returned_address(&mut ir);
         ir.ret_type
     };
-    let direct = || vec![Stmt::ret(Expr::number(0x15da0))];
+    let direct = || {
+        vec![Stmt::ret(Expr::literal(
+            0x15da0,
+            vlk_ir::ir::Origin::Unknown,
+        ))]
+    };
     let assigned = vec![
-        assign(register, Expr::number(0x15da0)),
+        assign(
+            register,
+            Expr::literal(0x15da0, vlk_ir::ir::Origin::Unknown),
+        ),
         Stmt::ret(Expr::reg(register, 64)),
     ];
     assert_eq!(returned(Isa::AArch64, direct(), &[0x15da0]), CType::U64);
     assert_eq!(returned(Isa::AArch64, assigned, &[0x15da0]), CType::U64);
     assert_eq!(returned(Isa::AArch64, direct(), &[]), CType::I32);
     assert_eq!(returned(Isa::Arm32, direct(), &[0x15da0]), CType::I32);
+    // The code says that it is one, or that it is none.
+    let told = |value| vec![Stmt::ret(value)];
+    let address = told(Expr::address(0x15da0));
+    assert_eq!(returned(Isa::AArch64, address, &[]), CType::U64);
+    let number = told(Expr::number(0x15da0));
+    assert_eq!(returned(Isa::AArch64, number, &[0x15da0]), CType::I32);
 }
 
 /// The types of register 7, a 64-bit parameter of which `ir` reads a word, and of the result.

@@ -67,13 +67,13 @@ pub(super) fn lift_exchange(lifter: &mut Lifter, instruction: &Instruction) -> O
             write_operand(lifter, instruction, 1, old)?;
         }
         Mnemonic::Xadd if same_register => {
-            lifter.set_flags(Flags::sum(current.clone(), source.clone()));
+            lifter.set_flags(Flags::sum(width, current.clone(), source.clone()));
             let sum = Expr::bin(BinOp::Add, current, source);
             write_destination(lifter, instruction, sum)?;
         }
         Mnemonic::Xadd => {
             let old = hold(lifter, current);
-            lifter.set_flags(Flags::sum(old.clone(), source.clone()));
+            lifter.set_flags(Flags::sum(width, old.clone(), source.clone()));
             let sum = Expr::bin(BinOp::Add, old.clone(), source);
             write_destination(lifter, instruction, sum)?;
             write_operand(lifter, instruction, 1, old)?;
@@ -88,7 +88,7 @@ pub(super) fn lift_exchange(lifter: &mut Lifter, instruction: &Instruction) -> O
             };
             write_destination(lifter, instruction, select(source, old.clone()))?;
             // The flags compare the accumulator with the old value.
-            lifter.set_flags(Flags::difference(expected.clone(), old.clone()));
+            lifter.set_flags(Flags::difference(width, expected.clone(), old.clone()));
             write_accumulator(lifter, old, expected, width);
         }
     }
@@ -304,7 +304,7 @@ pub(super) fn lift_bits(lifter: &mut Lifter, instruction: &Instruction) -> Optio
             } else {
                 minus(count.clone(), Expr::number(1))
             };
-            let flags = Flags::shift(truncated(joined.clone(), width), bit_at(&value, out));
+            let flags = Flags::shift(width, truncated(joined.clone(), width), bit_at(&value, out));
             let (result, flags) = match &count {
                 Expr::Const(1, _) => {
                     let changed =
@@ -428,8 +428,9 @@ pub(super) fn signed_product_lost(a: &Expr, b: &Expr, width: u8) -> Expr {
 fn lost_high(high: u16, low: u16, width: u8, signed: bool) -> Expr {
     let high = Lifter::read_reg(high, width);
     let expected = if signed {
-        Expr::bin(
+        Expr::op(
             BinOp::Sar,
+            width,
             Lifter::read_reg(low, width),
             Expr::number(u64::from(width) - 1),
         )
@@ -457,11 +458,11 @@ pub(super) fn binary(lifter: &mut Lifter, instruction: &Instruction, op: BinOp) 
     } else {
         Expr::bin(op, lhs.clone(), rhs.clone())
     };
-    let width = operand_width(instruction, 0).map_or(64, u32::from);
+    let width = operand_width(instruction, 0)?;
     lifter.set_flags(match op {
-        BinOp::Sub => Flags::difference(lhs, rhs),
-        BinOp::Add => Flags::sum(lhs, rhs),
-        _ => Flags::logic_at(value.clone(), width),
+        BinOp::Sub => Flags::difference(width, lhs, rhs),
+        BinOp::Add => Flags::sum(width, lhs, rhs),
+        _ => Flags::logic(width, value.clone()),
     });
     write_destination(lifter, instruction, value)
 }
@@ -473,7 +474,7 @@ pub(super) fn shift(lifter: &mut Lifter, instruction: &Instruction, op: BinOp) -
         operand_width(instruction, 0)?,
     );
     let amount = shift_count(amount, width);
-    let shifted = Expr::bin(op, value.clone(), amount.clone());
+    let shifted = super::super::operation(op, width, value.clone(), amount.clone());
     if amount == Expr::number(0) {
         return shifted_by_zero(lifter, instruction, shifted);
     }
@@ -508,8 +509,8 @@ pub(super) fn shift(lifter: &mut Lifter, instruction: &Instruction, op: BinOp) -
         })
     };
     let flags = match carry {
-        Some(carry) => Flags::shift(shifted.clone(), carry),
-        None => Flags::shift(shifted.clone(), Expr::number(0)).without(CARRY),
+        Some(carry) => Flags::shift(width, shifted.clone(), carry),
+        None => Flags::shift(width, shifted.clone(), Expr::number(0)).without(CARRY),
     };
     let flags = match &amount {
         Expr::Const(1, _) => {
@@ -581,7 +582,7 @@ pub(super) fn lift_count(lifter: &mut Lifter, instruction: &Instruction) -> Opti
             } else {
                 Operation::CountLeadingZeros(width)
             });
-            let flags = Flags::shift(value.clone(), empty).without(ALL & !(CARRY | ZERO));
+            let flags = Flags::shift(width, value.clone(), empty).without(ALL & !(CARRY | ZERO));
             (value, flags)
         }
         // Zero follows the source; carry, sign and overflow are clear, as
@@ -592,7 +593,7 @@ pub(super) fn lift_count(lifter: &mut Lifter, instruction: &Instruction) -> Opti
             let clear = Flags::stored(zero(), None);
             (
                 value.clone(),
-                Flags::difference(value, zero()).keeping(PARITY | ADJUST, Some(&clear)),
+                Flags::difference(width, value, zero()).keeping(PARITY | ADJUST, Some(&clear)),
             )
         }
         _ => {
@@ -613,7 +614,7 @@ pub(super) fn lift_count(lifter: &mut Lifter, instruction: &Instruction) -> Opti
                 )
             };
             let value = Expr::choice(Cond::Eq, source.clone(), zero(), old, found);
-            lifter.set_flags(Flags::result(source.clone()).without(ALL & !ZERO));
+            lifter.set_flags(Flags::result(width, source.clone()).without(ALL & !ZERO));
             match whole {
                 Some(index) => lifter.assign(index, 64, value),
                 None => write_destination(lifter, instruction, value)?,
@@ -682,7 +683,7 @@ pub(super) fn with_carry(
         ),
         Expr::number(0x10),
     );
-    let parity = Flags::logic(result.clone())
+    let parity = Flags::logic(width, result.clone())
         .parity(true)
         .select(Expr::number(4), Expr::number(0))
         .expect("logical results define parity");

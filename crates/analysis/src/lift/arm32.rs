@@ -182,13 +182,14 @@ fn shift_value(value: Expr, shift: Shift, amount: Expr) -> Expr {
     } else {
         value
     };
-    match shift {
-        Shift::Left | Shift::Right | Shift::ArithmeticRight => {
-            let op = match shift {
-                Shift::Left => BinOp::Shl,
-                Shift::Right => BinOp::Shr,
-                _ => BinOp::Sar,
-            };
+    let op = match shift {
+        Shift::Left => Some(BinOp::Shl),
+        Shift::Right => Some(BinOp::Shr),
+        Shift::ArithmeticRight => Some(BinOp::Sar),
+        Shift::Rotate | Shift::RotateExtend => None,
+    };
+    match op {
+        Some(op) => {
             let beyond = if shift == Shift::ArithmeticRight {
                 Expr::bin(BinOp::Sar, value.clone(), Expr::number(31))
             } else {
@@ -209,9 +210,7 @@ fn shift_value(value: Expr, shift: Shift, amount: Expr) -> Expr {
                 Expr::bin(op, value, amount),
             )
         }
-        Shift::Rotate | Shift::RotateExtend => {
-            super::rotate(value, amount, 32, /* right */ true)
-        }
+        None => super::rotate(value, amount, 32, /* right */ true),
     }
 }
 

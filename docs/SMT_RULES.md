@@ -108,10 +108,10 @@ out as it leaves out other faults. A generic authentication code (`pacga`) depen
 does not hold; it is a machine instruction whose output both sides take as the same unknown value.
 
 Single- and double-precision constant folding uses SMT floating-point operations with
-round-to-nearest-even arithmetic and explicit rounding modes for conversions. A conversion to an
-integer names its result for a NaN and for a rounded value below or above the integer type, each
-zero or one end of the type; the folds are checked for each combination an instruction set uses at
-and beside the ends of 8-, 16-, 32- and 64-bit types, and comparison flags are checked for
+round-to-nearest-even arithmetic, and the rounding an operation or a conversion names. A conversion
+to an integer names its result for a NaN and for a rounded value below or above the integer type,
+each zero or one end of the type; the folds are checked for each combination an instruction set
+uses at and beside the ends of 8-, 16-, 32- and 64-bit types, and comparison flags are checked for
 arbitrary bit patterns, including NaNs. Floating-point exception flags, dynamic rounding modes and
 processor-specific NaN payloads are not modeled, so folds that would produce a NaN are not
 performed.
@@ -443,6 +443,8 @@ a time, the application is checked as a whole:
   the function starts.
 - An operation without an SMT model is one unknown function of its arguments, the same on both
   sides, in an assignment and in what a store, branch, switch, return or call takes alike.
+  A division of a double-width dividend is the narrow division where the high half only extends
+  the low one, and such a function elsewhere.
 - An operand of another statement that applies the undefined value itself is assigned to a
   register before the statement on both sides, and the statement reads the register: the two
   assignments then follow the rules above. An application this does not prove is reported as not
@@ -610,11 +612,16 @@ applications that take each.
   it, or where a declaration gives the type. Where a function in the binary reads more of
   the result after a call, the application is refuted.
 - A function made `void` has no result to compare: a caller that reads one refutes it.
-- Each register the convention has the function keep, and the stack pointer, unless the function as
+- Each further result the original's return names, by its place there: a pass may name its register
+  anew.
+- Each register the function's ABI has it keep, and the stack pointer, unless the function as
   it was lifted gives it back as it entered: a walk follows each through moves, constant offsets,
   a rounding of the stack pointer and slots of the frame. One the walk loses is compared too, and
-  a difference in it is reported as unsure.
-- Each further result register of the convention that a caller in the binary reads after a call.
+  a difference in it is reported as unsure. The list is the checker's own, written from the ABI
+  documents, and not what the passes take a call to leave alone. The global and thread pointers and
+  Go's xmm15, which hold one value throughout an image, are not compared.
+- Each further result register of the convention that a caller in the binary reads after a call and
+  the original's return does not name.
 
 What the callers read is found in every function of the fixture as it was lifted, before any
 application is checked as a whole.

@@ -5,8 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::render::structure::node;
 use crate::render::{Ctx, InlineFunction, Node};
+use vlk_ir::ir::semantics::{self, Constant, difference};
 use vlk_ir::ir::{
-    BinOp, Cond, Expr, FunctionIr, Operation, RegRef, Stmt, StmtKind, StringFunction,
+    BinOp, Cond, Expr, FunctionIr, Operation, Origin, RegRef, Stmt, StmtKind, StringFunction,
 };
 
 /// How many statements a loop and the code it leaves to may take, on all paths together.
@@ -28,14 +29,11 @@ pub(super) fn is_current_function(function: &str, ctx: &Ctx<'_>) -> bool {
 
 // Addition is modulo 2^64, including pointer values in the machine IR.
 fn sum(value: Expr) -> Expr {
-    fn collect(value: Expr, negative: bool, terms: &mut Vec<(Expr, u64)>, constant: &mut u64) {
+    fn collect(value: Expr, negative: bool, terms: &mut Vec<(Expr, u64)>, constant: &mut Constant) {
         match value {
-            Expr::Const(value, _) => {
-                *constant = if negative {
-                    constant.wrapping_sub(value)
-                } else {
-                    constant.wrapping_add(value)
-                };
+            Expr::Const(value, origin) => {
+                let combined = if negative { difference } else { semantics::sum };
+                *constant = combined(*constant, (value, origin));
             }
             Expr::Bin {
                 op: BinOp::Add,
@@ -66,11 +64,11 @@ fn sum(value: Expr) -> Expr {
         }
     }
     let mut terms = Vec::new();
-    let mut constant = 0;
+    let mut constant = (0, Origin::Number);
     collect(value, false, &mut terms, &mut constant);
     terms.retain(|(_, coefficient)| *coefficient != 0);
     terms.sort_by_cached_key(|(term, _)| format!("{term:?}"));
-    let mut result = Expr::number(constant);
+    let mut result = Expr::literal(constant.0, constant.1);
     for (term, coefficient) in terms {
         result = if coefficient == u64::MAX {
             Expr::bin(BinOp::Sub, result, term)
@@ -525,7 +523,7 @@ fn induction(node: &Node, before: &Values, iteration: u16) -> Option<Vec<Path>> 
         symbolic.insert(index, (value, width));
         relations.push((index, start, relation));
     }
-    let paths = step(node, &symbolic)?;
+    let mut paths = step(node, &symbolic)?;
     let following = add(Expr::reg(iteration, 64), Expr::number(1));
     let holds =
         paths
@@ -539,6 +537,15 @@ fn induction(node: &Node, before: &Values, iteration: u16) -> Option<Vec<Path>> 
                         || matches!(relation, Relation::Stable))
                 })
             });
+    // Earlier iterations wrote these, whether this one does or not.
+    for path in &mut paths {
+        path.state.written.extend(
+            relations
+                .iter()
+                .filter(|(.., relation)| !matches!(relation, Relation::Stable))
+                .map(|(index, ..)| *index),
+        );
+    }
     holds.then_some(paths)
 }
 
@@ -797,12 +804,12 @@ impl Search<'_> {
                 None => flow.clone(),
             },
         };
-        let values = path
-            .state
-            .values
+        let values = self
+            .live
             .iter()
-            .filter(|(index, _)| self.live.contains(index) && path.state.written.contains(index))
-            .map(|(index, (value, width))| {
+            .map(|index| {
+                let (value, width) = path.state.values.get(index)?;
+                let value = path.state.written.contains(index).then_some(value)?;
                 Some((*index, (self.value(case, value, position)?, *width)))
             })
             .collect::<Option<_>>()?;
@@ -1184,10 +1191,6 @@ fn substituted(value: &Expr, register: u16, by: &Expr) -> Expr {
     }
 }
 
-fn reads(value: &Expr, register: u16) -> bool {
-    vlk_ir::ir::visit::count_register(value, register) != 0
-}
-
 /// The statements that do for every class what its exit does. `branches` are the bodies of
 /// the `if` the exits decide.
 fn replacement(
@@ -1202,7 +1205,7 @@ fn replacement(
     // A search for the end of a string gives the others from the first.
     let mut length: Option<(u16, Expr)> = None;
     let from_length = |value: Expr, length: &Option<(u16, Expr)>| match length {
-        Some((_, passed)) if reads(&value, iteration) => {
+        Some((_, passed)) if vlk_ir::ir::visit::reads_register(&value, iteration) => {
             add(subtract(value, Expr::reg(iteration, 64)), passed.clone())
         }
         _ => value,
@@ -1216,9 +1219,12 @@ fn replacement(
             })
             .collect::<Option<_>>()?;
         let value = chosen(model, &values, iteration)?;
-        if length.is_none() && model.name() == "strlen" && reads(&values[0].1, iteration) {
+        if length.is_none()
+            && model.name() == "strlen"
+            && vlk_ir::ir::visit::reads_register(&values[0].1, iteration)
+        {
             let base = subtract(values[0].1.clone(), Expr::reg(iteration, 64));
-            if *width == 64 && !reads(&base, *index) {
+            if *width == 64 && !vlk_ir::ir::visit::reads_register(&base, *index) {
                 length = Some((*index, subtract(Expr::reg(*index, 64), base)));
             }
         }
@@ -1255,7 +1261,9 @@ fn replacement(
                     at,
                     kind: StmtKind::Br { target: *target },
                 })],
-                (Flow::Return(value), _) if !reads(value, iteration) => {
+                (Flow::Return(value), _)
+                    if !vlk_ir::ir::visit::reads_register(value, iteration) =>
+                {
                     vec![Node::Stmt(Stmt {
                         at,
                         kind: StmtKind::Ret {
@@ -1323,8 +1331,9 @@ fn replacement(
     let ordered = ordered(assigned, length.map(|(index, _)| index))?;
     // What the last statement reads was meant before the assignments.
     if ordered.iter().any(|(dest, _)| {
-        tail.iter()
-            .any(|value| calls_string_function(value) && reads(value, dest.index))
+        tail.iter().any(|value| {
+            calls_string_function(value) && vlk_ir::ir::visit::reads_register(value, dest.index)
+        })
     }) {
         return None;
     }
@@ -1352,9 +1361,9 @@ fn ordered(mut assigned: Vec<(RegRef, Expr)>, first: Option<u16>) -> Option<Vec<
     }
     while !assigned.is_empty() {
         let next = assigned.iter().position(|(dest, _)| {
-            assigned
-                .iter()
-                .all(|(other, value)| other == dest || !reads(value, dest.index))
+            assigned.iter().all(|(other, value)| {
+                other == dest || !vlk_ir::ir::visit::reads_register(value, dest.index)
+            })
         })?;
         ordered.push(assigned.remove(next));
     }
@@ -1449,6 +1458,13 @@ impl Rewrite<'_, '_> {
             Node::While { .. } | Node::DoWhile { .. } | Node::Forever { .. }
         );
         if !looped && !matches!(nodes[0], Node::If { .. }) {
+            return None;
+        }
+        let volatile = |node: &Node| {
+            (node.operands().flat_map(vlk_ir::ir::visit::loads))
+                .any(|(address, _)| self.ctx.is_volatile(address))
+        };
+        if node::any(&nodes[..1], &volatile) {
             return None;
         }
         let start = state.restarted();
@@ -1551,8 +1567,13 @@ impl Rewrite<'_, '_> {
                 }
             }
         }
+        // Nothing is read after a return.
+        let returns = paths
+            .iter()
+            .all(|path| matches!(path.flow, Flow::Continue | Flow::Return(_)));
         let live: BTreeSet<u16> = paths
             .iter()
+            .filter(|_| !returns)
             .flat_map(|path| path.state.written.iter().copied())
             .filter(|register| {
                 self.counts.get(register).copied().unwrap_or(0)

@@ -114,7 +114,12 @@ fn assert_expected_outcomes(candidate: &Candidate, expected: &[(u64, u64)]) {
         assert_eq!(value, expected_return, "{} trial {trial}", candidate.label);
         assert!(calls.is_empty());
         let counter = (0..8).fold(0, |value, offset| {
-            value | u64::from(memory[&(SC_COUNTER + offset)]) << (8 * offset)
+            let address = SC_COUNTER + offset;
+            let byte = memory
+                .get(&address)
+                .copied()
+                .unwrap_or_else(|| eval::hash(trial as u64, address) as u8);
+            value | u64::from(byte) << (8 * offset)
         });
         assert_eq!(
             counter, expected_counter,

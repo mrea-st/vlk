@@ -311,6 +311,22 @@ fn scalar_value(lifter: &Lifter, ins: &Instruction, precision: Precision) -> Opt
     }))
 }
 
+/// What an instruction compares lanes by, whether it does so in the other order, and
+/// whether it takes their absolute values.
+fn comparison(opcode: a64::Opcode, p: Precision) -> Option<(Operation, bool, bool)> {
+    use a64::Opcode as O;
+    Some(match opcode {
+        O::FCMEQ => (Operation::FloatEqual(p), false, false),
+        O::FCMGE => (Operation::FloatLessEqual(p), true, false),
+        O::FCMGT => (Operation::FloatLess(p), true, false),
+        O::FCMLE => (Operation::FloatLessEqual(p), false, false),
+        O::FCMLT => (Operation::FloatLess(p), false, false),
+        O::FACGE => (Operation::FloatLessEqual(p), true, true),
+        O::FACGT => (Operation::FloatLess(p), true, true),
+        _ => return None,
+    })
+}
+
 /// The result of an instruction that treats each float lane alike.
 fn lanes(ins: &Instruction, shape: &Shape) -> Option<(Expr, Expr)> {
     use a64::Opcode as O;
@@ -361,23 +377,18 @@ fn lanes(ins: &Instruction, shape: &Shape) -> Option<(Expr, Expr)> {
                 Expr::apply(Operation::FloatMulAdd(p), lane)
             })
         }
-        // All ones where the comparison holds; against zero, or the
-        // absolute values for facge and facgt.
-        O::FCMEQ | O::FCMGE | O::FCMGT | O::FCMLE | O::FCMLT | O::FACGE | O::FACGT => {
+        // All ones where the comparison holds.
+        opcode if let Some((op, swapped, absolute)) = comparison(opcode, p) => {
             let args = [source(ops[1])?, source(ops[2])?];
             float_lanes(shape, &args, |mut lane| {
-                let (a, b) = (lane.remove(0), lane.remove(0));
-                let (op, args) = match ins.opcode {
-                    O::FCMEQ => (Operation::FloatEqual(p), vec![a, b]),
-                    O::FCMGE => (Operation::FloatLessEqual(p), vec![b, a]),
-                    O::FCMGT => (Operation::FloatLess(p), vec![b, a]),
-                    O::FCMLE => (Operation::FloatLessEqual(p), vec![a, b]),
-                    O::FCMLT => (Operation::FloatLess(p), vec![a, b]),
-                    O::FACGE => (Operation::FloatLessEqual(p), vec![abs(b), abs(a)]),
-                    _ => (Operation::FloatLess(p), vec![abs(b), abs(a)]),
-                };
+                if swapped {
+                    lane.swap(0, 1);
+                }
+                if absolute {
+                    lane = lane.into_iter().map(abs).collect();
+                }
                 let ones = Expr::number(mask(dest.bits.into()));
-                Expr::bin(BinOp::Mul, Expr::apply(op, args), ones)
+                Expr::bin(BinOp::Mul, Expr::apply(op, lane), ones)
             })
         }
         O::FRECPE | O::FRSQRTE if p == Precision::Single => {

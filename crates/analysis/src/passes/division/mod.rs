@@ -16,7 +16,7 @@ use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::visit::{children, children_mut};
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 
-use crate::passes::frame::reads_outside_frame;
+use crate::passes::frame::MayBeVolatile;
 use crate::ssa::Ssa;
 use form::Found;
 use recognize::{Division, Written};
@@ -138,7 +138,7 @@ impl Values {
             Some((bits, _)) if bits < 64 => Some(bits),
             _ => None,
         };
-        let sp = vlk_arch::arch::stack_pointer(ir.isa);
+        let volatile = MayBeVolatile::of(ir);
         let unreachable =
             (1..ir.blocks.len()).filter(|block| !ssa.cfg.dominators().reachable(*block));
         let mut pending: Vec<usize> = unreachable.chain([0]).collect();
@@ -156,7 +156,7 @@ impl Values {
                 let place = (block, position);
                 let mut parts = Vec::new();
                 for (expr, renamed) in stmt.operands().into_iter().zip(renamed.operands()) {
-                    values.read(expr, renamed, place, sp, &mut loaded, &mut parts);
+                    values.read(expr, renamed, place, &volatile, &mut loaded, &mut parts);
                 }
                 match &renamed.kind {
                     StmtKind::Assign { dest, .. } => {
@@ -220,7 +220,7 @@ impl Values {
         expr: &Expr,
         renamed: &Expr,
         place: Place,
-        sp: u16,
+        volatile: &MayBeVolatile,
         loaded: &mut Loaded,
         parts: &mut Vec<Id>,
     ) -> Id {
@@ -228,7 +228,7 @@ impl Values {
         parts.push(0);
         let mut inner = Vec::new();
         for (child, renamed) in children(expr).into_iter().zip(children(renamed)) {
-            inner.push(self.read(child, renamed, place, sp, loaded, parts));
+            inner.push(self.read(child, renamed, place, volatile, loaded, parts));
         }
         let graph = &mut self.graph;
         let node = match expr {
@@ -252,8 +252,8 @@ impl Values {
             }
             Expr::Load { width, signed, .. } => {
                 let bits = u32::from(*width) * 8;
-                // Memory outside the frame may be volatile: each read of it is its own.
-                let whole = if bits > 64 || reads_outside_frame(expr, sp) {
+                // Each read that may be volatile is its own.
+                let whole = if bits > 64 || volatile.reads(expr) {
                     graph.leaf(bits.min(64))
                 } else {
                     *loaded

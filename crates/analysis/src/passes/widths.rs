@@ -469,7 +469,7 @@ pub fn narrow_extended_words(ir: &mut FunctionIr) -> rustc_hash::FxHashSet<u16> 
             StmtKind::Assign { dest, value, .. } if words.contains(&dest.index) => {
                 dest.width = 32;
                 *value = match without_extensions(std::mem::replace(value, Expr::number(0))) {
-                    Expr::Const(value, _) => Expr::number(value & 0xffff_ffff),
+                    constant @ Expr::Const(..) => constant.low(32),
                     other => other,
                 };
             }

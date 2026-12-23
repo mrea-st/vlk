@@ -4,7 +4,7 @@ mod state;
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 pub use solver::{Solver, invalid};
 pub use state::{State, Step, Stop, Term};
@@ -47,7 +47,10 @@ pub struct Options {
     pub argv: Vec<usize>,
     /// Physical register indices to make symbolic.
     pub registers: Vec<u16>,
+    /// Initial values by physical register index.
+    #[serde(deserialize_with = "by_register")]
     pub register_values: BTreeMap<u16, vlk_base::addr::Word>,
+    /// Symbolic bytes in writable sections, the stack or the heap.
     pub memory: Vec<MemoryInput>,
     /// Maximum IR statements per path, including instruction markers.
     pub step_limit: usize,
@@ -55,6 +58,20 @@ pub struct Options {
     pub path_limit: usize,
     /// Maximum possible values of a symbolic address before reporting a limit.
     pub address_limit: usize,
+}
+
+/// A field of an enum told apart by a tag gets the keys of a map as the strings they are in
+/// JSON.
+fn by_register<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<u16, vlk_base::addr::Word>, D::Error> {
+    BTreeMap::<String, vlk_base::addr::Word>::deserialize(deserializer)?
+        .into_iter()
+        .map(|(index, value)| {
+            let index = index.parse().map_err(serde::de::Error::custom)?;
+            Ok((index, value))
+        })
+        .collect()
 }
 
 impl Default for Options {

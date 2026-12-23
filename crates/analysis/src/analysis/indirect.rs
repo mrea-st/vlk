@@ -980,7 +980,7 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
             }
             Decision::Import(slot) => {
                 let imported = Expr::Load {
-                    addr: Box::new(Expr::number(slot)),
+                    addr: Box::new(Expr::address(slot)),
                     width: vlk_arch::arch::pointer_bytes(image.isa),
                     signed: false,
                 };
@@ -1065,7 +1065,7 @@ pub(super) fn register_calls(
                 target: None,
                 through: Some(through),
                 ..
-            }) => matches!(crate::passes::memory::strip_mask(through), Expr::Reg { .. })
+            }) => matches!(vlk_ir::ir::visit::untruncated(through), Expr::Reg { .. })
                 .then_some(through),
             _ => None,
         }
@@ -1159,7 +1159,7 @@ fn remove_call_target_assignments(stmts: &mut Vec<Stmt>, mut position: usize, th
         &stmts[position].kind,
         StmtKind::Call(Call { args: None, .. })
     );
-    let target = match crate::passes::memory::strip_mask(through) {
+    let target = match vlk_ir::ir::visit::untruncated(through) {
         Expr::Reg { index, .. } if unnamed => Some(*index),
         _ => None,
     };

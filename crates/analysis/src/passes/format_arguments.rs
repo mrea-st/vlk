@@ -143,7 +143,7 @@ fn recover_i386_arguments(ir: &mut FunctionIr, image: &Image) {
         let Some(text) = args
             .get(format)
             .and_then(|address| ranges.folded(address, block))
-            .and_then(|address| crate::lift::format_string(image, address))
+            .and_then(|(address, _)| crate::lift::format_string(image, address))
         else {
             continue;
         };

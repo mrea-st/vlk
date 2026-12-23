@@ -636,6 +636,13 @@ fn known_address(expr: &Expr, addresses: &FxHashMap<u16, u64>) -> Option<u64> {
 #[cfg(test)]
 mod smt_tests;
 
+/// `op` as an instruction of `width` bits computes it. Bits above the width are left for
+/// the write to clear.
+fn operation(op: vlk_ir::ir::BinOp, width: u8, lhs: Expr, rhs: Expr) -> Expr {
+    let width = if op.reads_sign() { width } else { 64 };
+    Expr::op(op, width, lhs, rhs)
+}
+
 /// `value`, `width` bits wide, rotated by `amount`, which wraps at the width,
 /// towards the low bits or the high ones. Bits above the width are left for
 /// the write to clear.

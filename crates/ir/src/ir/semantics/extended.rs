@@ -1,7 +1,9 @@
 //! The x87 80-bit format in integer arithmetic: the 64-bit significand, whose top bit is
 //! the integer bit, and a word of the sign above a 15-bit exponent.
 
+use super::exact::{Exact, Layout};
 use super::mask;
+use crate::ir::Rounding;
 use vlk_types::types::Precision;
 
 pub(super) mod arithmetic;
@@ -69,7 +71,7 @@ pub(super) fn widen(bits: u64, precision: Precision, quiet: bool) -> (u64, u64) 
 }
 
 /// The value rounded to nearest, ties to even.
-pub(super) fn round(significand: u64, top: u64, precision: Precision) -> u64 {
+pub(super) fn narrow(significand: u64, top: u64, precision: Precision) -> u64 {
     let format = Format::of(precision);
     let sign = (top >> 15 & 1) << format.sign_shift;
     let exponent = top & SPECIAL;
@@ -77,34 +79,32 @@ pub(super) fn round(significand: u64, top: u64, precision: Precision) -> u64 {
         // No value has this encoding: the processor gives its default NaN.
         return 1 << format.sign_shift | format.infinity() | format.quiet_bit();
     }
-    if exponent == SPECIAL {
-        let fraction = (significand & mask(63)) >> (63 - format.fraction_bits);
-        return if significand << 1 == 0 {
-            sign | format.infinity()
-        } else {
-            sign | format.infinity() | format.quiet_bit() | fraction
-        };
-    }
-    if significand == 0 {
-        return sign;
-    }
-    let zeros = significand.leading_zeros();
-    let significand = u128::from(significand << zeros);
-    let exponent = exponent.max(1) as i32 - zeros as i32 - format.rebias;
-    if exponent >= format.special as i32 {
-        return sign | format.infinity();
-    }
-    let dropped = 63 - format.fraction_bits + (1 - exponent).max(0) as u32;
-    if dropped > 64 {
-        return sign;
-    }
-    let kept = (significand >> dropped) as u64;
-    let rest = significand & ((1 << dropped) - 1);
-    let half = 1 << (dropped - 1);
-    let rounded = kept + u64::from(rest > half || (rest == half && kept & 1 == 1));
-    // The integer bit adds one to the exponent field, as does a carry out of the fraction.
-    let field = (exponent.max(1) - 1) as u64;
-    sign | ((field << format.fraction_bits) + rounded)
+    let fraction = (significand & mask(63)) >> (63 - format.fraction_bits);
+    round(
+        arithmetic::exact((significand, top)),
+        precision,
+        Rounding::NearestEven,
+    )
+    .unwrap_or(sign | format.infinity() | format.quiet_bit() | fraction)
+}
+
+pub(super) fn exact(bits: u64, precision: Precision) -> Exact {
+    arithmetic::exact(widen(bits, precision, false))
+}
+
+/// The bits of the float `exact` rounds to; none where it is no number.
+pub(super) fn round(exact: Exact, precision: Precision, rounding: Rounding) -> Option<u64> {
+    let format = Format::of(precision);
+    let bias = 16383 - format.rebias;
+    let layout = Layout {
+        digits: format.fraction_bits + 1,
+        lowest: 1 - bias - format.fraction_bits as i32,
+        special: format.special,
+    };
+    let number = exact.rounded(&layout, rounding)?;
+    // The integer bit adds one to the exponent field.
+    let field = number.exponent.saturating_sub(1) << format.fraction_bits;
+    Some(u64::from(number.negative) << format.sign_shift | (field + number.significand))
 }
 
 /// The same bits, a NaN made quiet.

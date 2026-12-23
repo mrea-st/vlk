@@ -292,3 +292,37 @@ fn a_landing_pad_joins_the_value_its_protected_call_leaves_behind_a_decided_bran
         ir.render()
     );
 }
+
+/// A constant the ranges prove is what its definition is, or the constant a branch found
+/// it equal to.
+#[test]
+fn a_proven_constant_keeps_where_it_comes_from() {
+    use vlk_ir::ir::Origin;
+    let returned = |blocks, at: usize| {
+        let mut ir = function(blocks);
+        simplify(&mut ir);
+        match &ir.blocks[at].stmts.last().unwrap().kind {
+            StmtKind::Ret {
+                value: Expr::Const(value, origin),
+                ..
+            } => (*value, *origin),
+            _ => panic!("{}", ir.render()),
+        }
+    };
+    for (constant, origin) in [
+        (Expr::address(0x1000), Origin::Address),
+        (Expr::number(0x1000), Origin::Number),
+    ] {
+        let defined = vec![vec![
+            assign(1, constant.clone()),
+            Stmt::ret(Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::number(8))),
+        ]];
+        assert_eq!(returned(defined, 0), (0x1008, origin));
+        let compared = vec![
+            vec![Stmt::brif(Cond::Ne, Expr::reg(7, 64), constant, 0x20)],
+            vec![Stmt::ret(Expr::reg(7, 64))],
+            vec![Stmt::ret(Expr::number(0))],
+        ];
+        assert_eq!(returned(compared, 1), (0x1000, origin));
+    }
+}

@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use vlk_ir::ir::{Block, Call, Expr, Operation, Stmt, StmtKind};
+use vlk_ir::ir::{Block, Call, Expr, Operation, Stmt, StmtKind, cfg};
 
 #[cfg(test)]
 mod tests;
@@ -20,36 +20,17 @@ fn computes_with(expr: &Expr, held: &BTreeSet<u16>) -> bool {
     }
 }
 
-/// The landing pads a call at `at` in the block from `start` to `end` may unwind to: those
-/// whose code ranges hold the call's address, or, where that is not known, meet the block.
+/// The landing pads a call at `at` in `block` may unwind to.
 pub(super) fn unwinds(
+    blocks: &[Block],
     landing_pads: &[(u64, Vec<(u64, u64)>)],
-    (start, end): (u64, u64),
+    block: usize,
     at: Option<u64>,
-) -> Vec<u64> {
+) -> impl Iterator<Item = u64> {
     landing_pads
         .iter()
-        .filter(|(_, sites)| {
-            sites.iter().any(|&(from, to)| match at {
-                Some(at) => from <= at && at < to,
-                None => from < to && start < to && from < end,
-            })
-        })
+        .filter(move |(_, sites)| cfg::unwinds_into(blocks, block, at, sites))
         .map(|(pad, _)| *pad)
-        .collect()
-}
-
-/// Whether control never goes on past the statement.
-pub(super) fn ends(stmt: &Stmt) -> bool {
-    matches!(
-        &stmt.kind,
-        StmtKind::Br { .. }
-            | StmtKind::BrIndirect { .. }
-            | StmtKind::Switch { .. }
-            | StmtKind::Ret { .. }
-            | StmtKind::Trap(_)
-            | StmtKind::ExceptionReturn
-    )
 }
 
 /// The registers a call reads besides its operands, as its convention names them.
@@ -79,7 +60,7 @@ pub fn frame_private(blocks: &[Block], landing_pads: &[(u64, Vec<(u64, u64)>)], 
     let Some(first) = blocks.first() else {
         return true;
     };
-    let index = vlk_ir::ir::cfg::index(blocks);
+    let index = cfg::index(blocks);
     let mut entries: BTreeMap<usize, BTreeSet<u16>> = BTreeMap::new();
     entries.insert(index[&first.start], BTreeSet::from([sp]));
     let mut pending = vec![0];
@@ -134,8 +115,7 @@ pub fn frame_private(blocks: &[Block], landing_pads: &[(u64, Vec<(u64, u64)>)], 
                         kind: StmtKind::Call(_),
                     } = stmt
                     {
-                        let end = blocks.get(current + 1).map_or(u64::MAX, |next| next.start);
-                        for pad in unwinds(landing_pads, (blocks[current].start, end), *at) {
+                        for pad in unwinds(blocks, landing_pads, current, *at) {
                             let Some(&pad) = index.get(&pad) else {
                                 return false;
                             };
@@ -159,7 +139,7 @@ pub fn frame_private(blocks: &[Block], landing_pads: &[(u64, Vec<(u64, u64)>)], 
                 };
                 join(&mut entries, &mut pending, target, &held);
             }
-            if ends(stmt) {
+            if !cfg::runs_on(Some(stmt)) {
                 falls = false;
                 break;
             }
@@ -207,6 +187,7 @@ fn vector_data(expr: &Expr) -> bool {
                 | Operation::IntToFloat { .. }
                 | Operation::FloatToInt { .. }
                 | Operation::FloatRound(..)
+                | Operation::Rounded { .. }
                 | Operation::FloatConvert { .. }
                 | Operation::ExtendSignificand { .. }
                 | Operation::ExtendTop(_)
@@ -228,7 +209,7 @@ fn vector_data(expr: &Expr) -> bool {
 /// The blocks each block is entered from, by the branches its statements take and by
 /// falling through; none when control may go where the blocks do not say.
 fn entered_from(blocks: &[Block]) -> Option<Vec<Vec<usize>>> {
-    let index = vlk_ir::ir::cfg::index(blocks);
+    let index = cfg::index(blocks);
     let mut from = vec![Vec::new(); blocks.len()];
     for (current, block) in blocks.iter().enumerate() {
         let mut falls = true;
@@ -246,7 +227,7 @@ fn entered_from(blocks: &[Block]) -> Option<Vec<Vec<usize>>> {
                     from[target].push(current);
                 }
             }
-            if ends(stmt) {
+            if !cfg::runs_on(Some(stmt)) {
                 falls = false;
                 break;
             }
@@ -315,16 +296,10 @@ fn reaching(
 fn split_address(addr: &Expr) -> (Option<&Expr>, i64) {
     match addr {
         Expr::Const(offset, _) => (None, *offset as i64),
-        Expr::Bin {
-            op: vlk_ir::ir::BinOp::Add,
-            lhs,
-            rhs,
-            ..
-        } => match rhs.as_ref() {
-            Expr::Const(offset, _) => (Some(lhs), *offset as i64),
-            _ => (Some(addr), 0),
-        },
-        _ => (Some(addr), 0),
+        _ => {
+            let (base, offset) = vlk_ir::ir::memory::split_offset(addr);
+            (Some(base), offset)
+        }
     }
 }
 

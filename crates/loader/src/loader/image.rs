@@ -139,38 +139,6 @@ pub struct Module {
     pub ranges: Vec<std::ops::Range<u64>>,
 }
 
-/// The arm64e key a pointer is signed with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum PointerKey {
-    Ia,
-    Ib,
-    Da,
-    Db,
-}
-
-impl PointerKey {
-    /// The key the two-bit field of a signed pointer selects.
-    pub(super) fn from_bits(bits: u8) -> Self {
-        match bits & 3 {
-            0 => PointerKey::Ia,
-            1 => PointerKey::Ib,
-            2 => PointerKey::Da,
-            _ => PointerKey::Db,
-        }
-    }
-}
-
-/// How the loader signs an arm64e pointer it writes: the key, the constant
-/// discriminator, and whether the pointer's own address is blended into it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Authentication {
-    pub key: PointerKey,
-    pub diversity: u16,
-    pub address_diversity: bool,
-}
-
 /// The names a PE image imports.
 #[derive(Debug, Default)]
 pub(super) struct ImportNames {
@@ -265,10 +233,6 @@ pub struct Image {
     /// The size of each named datum whose size is known.
     pub data_sizes: BTreeMap<u64, u64>,
     pub objc_selectors: BTreeMap<u64, String>,
-    /// The signing data of the arm64e pointers the loader writes, by the
-    /// address of each. Decoded values hold the plain target: a signed
-    /// pointer authenticates to it.
-    pub authenticated_pointers: BTreeMap<u64, Authentication>,
     /// The address the Objective-C method lists of a dyld shared cache
     /// image give their selectors as offsets from.
     pub(crate) objc_selector_base: Option<u64>,
@@ -588,7 +552,6 @@ impl Image {
             data_symbols: BTreeMap::new(),
             data_sizes: BTreeMap::new(),
             objc_selectors: BTreeMap::new(),
-            authenticated_pointers: BTreeMap::new(),
             objc_selector_base: None,
             modules: Vec::new(),
             scope: None,

@@ -629,6 +629,27 @@ fn constant_operations_agree_with_the_interpreter() {
                 numbers,
             });
         }
+        for mode in [
+            Rounding::TowardZero,
+            Rounding::NearestAway,
+            Rounding::Down,
+            Rounding::Up,
+        ] {
+            let rounded: Vec<_> = operations
+                .iter()
+                .map(|op| op.rounded(mode))
+                .filter(|op| matches!(op, Operation::Rounded { .. }))
+                .collect();
+            for op in rounded {
+                for number in [0.0, 0.1, -0.1, 1.0, f64::MIN_POSITIVE, f64::MIN, f64::MAX] {
+                    for other in [3.0, -0.7, 1.0, f64::EPSILON / 2.0] {
+                        let mut args = vec![encode(number), encode(other), encode(-1.0)];
+                        args.truncate(op.arity().expect("a fixed count"));
+                        applications.push((op, args));
+                    }
+                }
+            }
+        }
         for op in operations {
             for number in [
                 0.0,
@@ -669,6 +690,9 @@ fn constant_operations_agree_with_the_interpreter() {
                     0x0020_0000_0000_0001,
                 ] {
                     applications.push((op, vec![number]));
+                    for mode in [Rounding::TowardZero, Rounding::Down, Rounding::Up] {
+                        applications.push((op.rounded(mode), vec![number]));
+                    }
                 }
             }
         }

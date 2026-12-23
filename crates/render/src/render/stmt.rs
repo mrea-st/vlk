@@ -137,6 +137,18 @@ fn joined_members<'e>(
     word: u64,
     big_endian: bool,
 ) -> Option<Vec<&'e Expr>> {
+    use vlk_ir::ir::semantics::mask;
+    fn masked(value: &Expr) -> (&Expr, u64) {
+        match value {
+            Expr::Bin {
+                op: BinOp::And,
+                lhs,
+                rhs,
+                ..
+            } if let Expr::Const(kept, _) = rhs.as_ref() => (lhs.as_ref(), *kept),
+            value => (value, u64::MAX),
+        }
+    }
     fn terms<'e>(value: &'e Expr, out: &mut Vec<&'e Expr>) {
         match value {
             Expr::Bin {
@@ -151,10 +163,28 @@ fn joined_members<'e>(
             value => out.push(value),
         }
     }
+    let shift_of = |member: &vlk_types::types::Member| {
+        let offset = piece.start(word, big_endian) + member.offset as u64 - piece.object_offset;
+        8 * if big_endian {
+            word - offset - member.width
+        } else {
+            offset
+        }
+    };
+    let bits_of =
+        |member: &vlk_types::types::Member| mask(member.width as u32 * 8) << shift_of(member);
+    // Nothing reads what a term leaves in the other bits of the word.
+    let returned = members
+        .iter()
+        .fold(0, |bits, member| bits | bits_of(member));
     let mut joined = Vec::new();
     terms(value, &mut joined);
     let mut values = vec![None; members.len()];
     for term in joined {
+        let (term, kept) = match masked(term) {
+            (shifted @ Expr::Bin { op: BinOp::Shl, .. }, kept) => (shifted, kept),
+            _ => (term, u64::MAX),
+        };
         let (part, shift) = match term {
             Expr::Bin {
                 op: BinOp::Shl,
@@ -162,35 +192,24 @@ fn joined_members<'e>(
                 rhs,
                 ..
             } => match rhs.as_ref() {
-                Expr::Const(shift, _) => (lhs.as_ref(), *shift),
+                Expr::Const(shift @ 0..64, _) => (lhs.as_ref(), *shift),
                 _ => return None,
             },
             term => (term, 0),
         };
-        let place = members.iter().position(|member| {
-            let offset = piece.start(word, big_endian) + member.offset as u64 - piece.object_offset;
-            let at = if big_endian {
-                word - offset - member.width
-            } else {
-                offset
-            };
-            at * 8 == shift
-        })?;
-        let bits = members[place].width as u32 * 8;
-        let part = match part {
-            Expr::Bin {
-                op: BinOp::And,
-                lhs,
-                rhs,
-                ..
-            } if **rhs == Expr::number(vlk_ir::ir::semantics::mask(bits)) => lhs.as_ref(),
-            // The bits above the word are not returned.
-            part if vlk_ir::ir::semantics::width(part) <= bits
-                || shift + u64::from(bits) == word * 8 =>
-            {
-                part
-            }
-            _ => return None,
+        let place = members
+            .iter()
+            .position(|member| shift_of(member) == shift)?;
+        let bits = bits_of(&members[place]);
+        let (inner, inner_kept) = masked(part);
+        let held = mask(vlk_ir::ir::semantics::width(part)) & inner_kept;
+        if kept & bits != bits || kept & held << shift & returned & !bits != 0 {
+            return None;
+        }
+        let part = if inner_kept & bits >> shift == bits >> shift {
+            inner
+        } else {
+            part
         };
         if values[place].replace(part).is_some() {
             return None;
@@ -219,16 +238,11 @@ fn aggregate_return(value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
         .pieces
         .iter()
         .map(|(piece, _)| {
-            let CType::Named(ty) = &result.ty else {
-                return None;
-            };
-            let structure = ty.strip_prefix("struct ")?;
+            let structure = result.ty.structure()?;
             if !ctx.arrays.contains_key(structure) {
                 return None;
             }
-            let Ok(offset) = i64::try_from(piece.object_offset) else {
-                return None;
-            };
+            let offset = i64::try_from(piece.object_offset).ok()?;
             let member = ctx.members.get(&(structure.to_owned(), offset))?;
             let place = naming::Place::named(
                 format!("{}.{}", result.name, member.name),

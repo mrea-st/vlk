@@ -1,7 +1,7 @@
 use vlk_arch::arch::stack_pointer;
 
 use vlk_ir::ir::cfg::Liveness;
-use vlk_ir::ir::visit::statement_registers;
+use vlk_ir::ir::visit::{statement_registers, untruncated};
 use vlk_ir::ir::{Expr, FunctionIr, Stmt, StmtKind};
 
 pub use vlk_ir::ir::memory::{
@@ -237,7 +237,7 @@ fn temporary_load(stmt: &Stmt) -> Option<(u16, Expr, Expr)> {
     let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
         return None;
     };
-    let inner = strip_mask(value);
+    let inner = untruncated(value);
     let Expr::Load { addr, .. } = inner else {
         return None;
     };
@@ -251,7 +251,7 @@ fn temporary_load(stmt: &Stmt) -> Option<(u16, Expr, Expr)> {
 /// Whether `value` is an operation on `dest` and something that does not
 /// read it.
 fn updates(value: &Expr, dest: u16) -> bool {
-    let Expr::Bin { lhs, rhs, .. } = strip_mask(value) else {
+    let Expr::Bin { lhs, rhs, .. } = untruncated(value) else {
         return false;
     };
     reads_temporary(lhs, dest) && vlk_ir::ir::visit::count_register(rhs, dest) == 0
@@ -261,10 +261,10 @@ fn inline_update(stmt: &Stmt) -> Option<(u16, Expr, Expr)> {
     let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
         return None;
     };
-    let Expr::Bin { lhs, .. } = strip_mask(value) else {
+    let Expr::Bin { lhs, .. } = untruncated(value) else {
         return None;
     };
-    let read = strip_mask(lhs);
+    let read = untruncated(lhs);
     let Expr::Load { addr, .. } = read else {
         return None;
     };
@@ -348,29 +348,10 @@ fn store_update(stmt: &mut Stmt, update: &Expr) {
 }
 
 fn reads_temporary(value: &Expr, dest: u16) -> bool {
-    let Expr::Reg { index, .. } = strip_mask(value) else {
+    let Expr::Reg { index, .. } = untruncated(value) else {
         return false;
     };
     *index == dest
-}
-
-/// Peels a `& mask` off the expression when the mask only truncates.
-pub(crate) fn strip_mask(expr: &Expr) -> &Expr {
-    match expr {
-        Expr::Bin {
-            op: vlk_ir::ir::BinOp::And,
-            lhs,
-            rhs,
-            ..
-        } => match rhs.as_ref() {
-            Expr::Const(0xff, _)
-            | Expr::Const(0xffff, _)
-            | Expr::Const(0xffff_ffff, _)
-            | Expr::Const(u64::MAX, _) => strip_mask(lhs),
-            _ => expr,
-        },
-        _ => expr,
-    }
 }
 
 #[cfg(test)]

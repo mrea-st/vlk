@@ -1188,17 +1188,7 @@ fn same_comparison(fact: Fact<'_>, test: Test<'_>) -> Option<bool> {
     let cond = if (lhs, rhs) == (left, right) {
         cond
     } else if (lhs, rhs) == (right, left) {
-        match cond {
-            Cond::Lt => Cond::Gt,
-            Cond::Gt => Cond::Lt,
-            Cond::Le => Cond::Ge,
-            Cond::Ge => Cond::Le,
-            Cond::Cc => Cond::Hi,
-            Cond::Hi => Cond::Cc,
-            Cond::Cs => Cond::Ls,
-            Cond::Ls => Cond::Cs,
-            other => other,
-        }
+        cond.swap()?
     } else {
         return None;
     };

@@ -119,7 +119,8 @@ pub(super) fn lift(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
                 Korb | Korw | Kord | Korq => Expr::bin(BinOp::Or, a, b),
                 Kxorb | Kxorw | Kxord | Kxorq => Expr::bin(BinOp::Xor, a, b),
                 Kxnorb | Kxnorw | Kxnord | Kxnorq => not(Expr::bin(BinOp::Xor, a, b)),
-                _ => Expr::bin(BinOp::Add, a, b),
+                Kaddb | Kaddw | Kaddd | Kaddq => Expr::bin(BinOp::Add, a, b),
+                _ => return None,
             };
             write_mask(lifter, value)
         }

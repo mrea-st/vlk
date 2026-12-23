@@ -1,3 +1,18 @@
+/// What makes one way to print a function harder to read than another.
+#[derive(Clone, Copy)]
+pub(crate) struct Cost {
+    pub(crate) casts: usize,
+    pub(crate) lines: usize,
+    pub(crate) jumps: usize,
+}
+
+impl Cost {
+    /// Whether it is no higher than `other` in any part.
+    pub(crate) fn within(self, other: Self) -> bool {
+        self.casts <= other.casts && self.lines <= other.lines && self.jumps <= other.jumps
+    }
+}
+
 /// Casts to a scalar, pointer or structure type, such as `(int8_t)` or `(struct s1 *)`,
 /// or to a pointer to a function returning one, such as `(int (*)(int))`.
 /// A type before a brace, as in `(struct s1){ 1, 2 }`, writes a value of

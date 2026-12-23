@@ -66,6 +66,13 @@ pub(crate) struct Ctx<'a> {
     pub(in crate::render) registers: super::super::registers::Registers,
     pub(in crate::render) value_bits: FxHashMap<u16, u32>,
     pub(in crate::render) read_once: rustc_hash::FxHashSet<u16>,
+    /// The tests at the ends of loops that hold as the loop is entered, once asked for.
+    pub(in crate::render) held_tests: std::cell::OnceCell<
+        FxHashMap<
+            vlk_analysis::analysis::loop_tests::Test,
+            Vec<vlk_analysis::analysis::loop_tests::Test>,
+        >,
+    >,
     /// Counter steps, by origin and register, that never pass the largest
     /// value of the counter's signed width.
     pub(in crate::render) exact_steps: rustc_hash::FxHashSet<(u64, u16)>,
@@ -85,14 +92,6 @@ pub(crate) struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
-    /// Whether `value` is known to be a number though a function is at that address.
-    pub(in crate::render) fn number(&self, value: u64) -> bool {
-        self.ir
-            .numbers
-            .as_ref()
-            .is_some_and(|numbers| numbers.contains(&value))
-    }
-
     /// Whether a register read at `width` bits reads a whole address: all
     /// 64 bits, or as many as the target's pointers have.
     pub(in crate::render) fn whole_address(&self, width: u8) -> bool {
@@ -105,6 +104,17 @@ impl Ctx<'_> {
                 .known(index)
                 .declared
                 .is_some_and(|declared| declared.integer)
+    }
+
+    /// Whether `address` is that of an object declared `volatile`, whose reads and writes
+    /// are printed as the machine code has them.
+    pub(in crate::render) fn is_volatile(&self, address: &Expr) -> bool {
+        let mut terms = Vec::new();
+        vlk_ir::ir::visit::sum_terms(address, false, &mut terms);
+        terms.iter().any(|(term, _)| {
+            crate::render::naming::pointer_target(term, self)
+                .is_some_and(|target| target.is_volatile())
+        })
     }
 
     /// Whether the `bytes` at `address` are data of the image.

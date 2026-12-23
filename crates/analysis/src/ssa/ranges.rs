@@ -5,8 +5,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{ENTRY, Ssa};
 use vlk_ir::ir::cfg::Cfg;
-use vlk_ir::ir::semantics::{mask, sign_extend, width};
-use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Operation, Stmt, StmtKind, VALUE_BASE};
+use vlk_ir::ir::semantics::{self, Constant, mask, sign_extend, width};
+use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Operation, Origin, Stmt, StmtKind, VALUE_BASE};
 use vlk_types::types::Precision;
 
 /// What is known of a 64-bit value: the bits known clear, the bits known
@@ -1292,7 +1292,7 @@ impl<'a> Ranges<'a> {
                     let incoming = if *predecessor == ENTRY {
                         self.fact(*arg)
                     } else {
-                        self.incoming(*predecessor, block, *arg)
+                        self.incoming(*predecessor, block, *arg, 64)
                     };
                     if let Some(incoming) = incoming {
                         joined = Some(joined.map_or(incoming, |fact| fact.join(incoming)));
@@ -1317,15 +1317,20 @@ impl<'a> Ranges<'a> {
         changed
     }
 
-    fn incoming(&self, from: usize, to: usize, arg: u16) -> Option<Fact> {
-        let Some(mut fact) = self.read(arg, 64, from, MAX_GUARD_DEPTH) else {
+    /// What `expr` may be on the edge from `from` to `to`.
+    pub(crate) fn eval_on(&self, expr: &Expr, from: usize, to: usize) -> Option<Fact> {
+        expression(expr, &|value, bits| self.incoming(from, to, value, bits))
+    }
+
+    fn incoming(&self, from: usize, to: usize, arg: u16, bits: u32) -> Option<Fact> {
+        let Some(mut fact) = self.read(arg, bits, from, MAX_GUARD_DEPTH) else {
             return None;
         };
         let Some(constraints) = self.edge(from, to, arg, MAX_GUARD_DEPTH - 1) else {
             return None;
         };
         for (low, constraint) in constraints {
-            let Some(narrowed) = constrained(fact, 64, low, constraint) else {
+            let Some(narrowed) = constrained(fact, bits, low, constraint) else {
                 return None;
             };
             fact = narrowed;
@@ -1431,10 +1436,57 @@ impl<'a> Ranges<'a> {
 
     /// The value of `expr` in `block` when all it reads are constants there. An access of
     /// memory and a division by zero have none.
-    pub(crate) fn folded(&self, expr: &Expr, block: usize) -> Option<u64> {
-        vlk_ir::ir::semantics::evaluate(expr, &|value| {
-            self.read(value, 64, block, MAX_GUARD_DEPTH)?.singleton()
-        })
+    pub(crate) fn folded(&self, expr: &Expr, block: usize) -> Option<Constant> {
+        let known = |value| {
+            let known = self.read(value, 64, block, MAX_GUARD_DEPTH)?.singleton()?;
+            Some((
+                known,
+                self.origin(value, known, block, MAX_DEFINITION_DEPTH),
+            ))
+        };
+        semantics::constant(expr, &known, &|_| None)
+    }
+
+    /// Where `value`, which is `known` in `block`, has that from: its definition, or the
+    /// constant a branch on the way found it equal to.
+    fn origin(&self, value: u16, known: u64, block: usize, depth: usize) -> Origin {
+        let Some(depth) = depth.checked_sub(1) else {
+            return Origin::Number;
+        };
+        if let Some((defined, _)) = self.definitions.get(&value) {
+            let read = |value| {
+                let known = self.constant(value)?;
+                Some((known, self.origin(value, known, block, depth)))
+            };
+            if let Some((defined, origin)) = semantics::constant(defined, &read, &|_| None)
+                && defined == known
+            {
+                return origin;
+            }
+        }
+        let guards = self.guards.get(&value).into_iter().flatten();
+        for guard in guards.filter(|guard| self.dominates(**guard, block)) {
+            let from = self.ssa.predecessors[*guard][0];
+            if let Some(StmtKind::Brif { lhs, rhs, .. }) =
+                self.ssa.ir.blocks[from].stmts.last().map(|stmt| &stmt.kind)
+                && let Some(Expr::Const(_, origin)) = [lhs, rhs]
+                    .into_iter()
+                    .find(|side| matches!(side, Expr::Const(compared, _) if *compared == known))
+            {
+                return *origin;
+            }
+        }
+        let phi = self
+            .ssa
+            .phis
+            .iter()
+            .flatten()
+            .find(|phi| phi.value == value);
+        phi.into_iter()
+            .flat_map(|phi| &phi.args)
+            .map(|arg| self.origin(*arg, known, block, depth.min(1)))
+            .reduce(Origin::either)
+            .unwrap_or(Origin::Number)
     }
 
     /// The edge nearest above `block` whose branch gives `value` the upper bound it has
@@ -1755,8 +1807,8 @@ fn fold(expr: &mut Expr, ranges: &Ranges, block: usize, changes: &mut Changes) -
         return false;
     }
     let folded = ranges.folded(expr, block);
-    if let Some(value) = folded {
-        *expr = Expr::number(value);
+    if let Some((value, origin)) = folded {
+        *expr = Expr::literal(value, origin);
         changes.constants += 1;
     }
     folded.is_some()
@@ -1774,7 +1826,8 @@ fn rewrite(expr: &mut Expr, ranges: &Ranges, block: usize, context: Width, chang
                 .read(*index, u32::from(*width), block, MAX_GUARD_DEPTH)
                 .and_then(Fact::singleton)
             {
-                *expr = Expr::number(value);
+                let origin = ranges.origin(*index, value, block, MAX_DEFINITION_DEPTH);
+                *expr = Expr::literal(value, origin);
                 changes.constants += 1;
             }
         }

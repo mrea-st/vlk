@@ -18,7 +18,6 @@ use sha2::Digest as _;
 
 use super::Section;
 use super::container::Container;
-use super::image::{Authentication, PointerKey};
 use vlk_base::error::{Error, Result};
 
 const MAGIC: &[u8] = b"dyld_v1 ";
@@ -32,8 +31,6 @@ pub(super) struct Rebuilt {
     pub(super) container: Container,
     /// SHA-256 over the cache's UUID, the image's path and `bytes`.
     pub(super) digest: [u8; 32],
-    /// The signing data of the authenticated pointers, by address.
-    pub(super) authenticated: BTreeMap<u64, Authentication>,
     /// What the image reaches in other images of the cache.
     pub(super) outside: outside::Outside,
 }
@@ -153,7 +150,6 @@ pub(super) fn rebuild<'data, R: ReadRef<'data>>(
             },
         },
         digest: digest.finalize().into(),
-        authenticated: image.authenticated,
         outside,
     })
 }
@@ -643,7 +639,6 @@ fn parse_image<'data, R: ReadRef<'data>>(
 /// An image rebuilt as a standalone file.
 struct Image<'data> {
     bytes: Vec<u8>,
-    authenticated: BTreeMap<u64, Authentication>,
     /// The decoded pointers in the image, by address.
     pointers: BTreeMap<u64, u64>,
     /// The address ranges of its segments.
@@ -715,7 +710,6 @@ fn rebuild_image<'data, R: ReadRef<'data>>(
             sections.push((object::read::macho::Section::name(section), start, place));
         }
     }
-    let mut authenticated = BTreeMap::new();
     let mut pointers = BTreeMap::new();
     for segment in parsed.segments.iter().filter(|segment| copied(segment)) {
         let command = segment.command;
@@ -726,7 +720,6 @@ fn rebuild_image<'data, R: ReadRef<'data>>(
             space,
             start..start + size,
             &mut bytes[place..place + size as usize],
-            &mut authenticated,
             &mut pointers,
         )?;
     }
@@ -753,7 +746,6 @@ fn rebuild_image<'data, R: ReadRef<'data>>(
     bytes[32 + commands.len()..commands_end as usize].fill(0);
     Ok(Image {
         bytes,
-        authenticated,
         pointers,
         ranges,
         code,
@@ -769,7 +761,6 @@ fn slide_pointers<'data, R: ReadRef<'data>>(
     space: &Space<'data, R>,
     range: std::ops::Range<u64>,
     out: &mut [u8],
-    authenticated: &mut BTreeMap<u64, Authentication>,
     pointers: &mut BTreeMap<u64, u64>,
 ) -> Result<()> {
     let endian = space.endian;
@@ -788,7 +779,6 @@ fn slide_pointers<'data, R: ReadRef<'data>>(
                 let place = (address - range.start) as usize;
                 let value = endian.read_u64(out[place..place + 8].try_into().expect("8"));
                 pointers.insert(address, value);
-                authenticated.remove(&address);
             }
             continue;
         }
@@ -819,10 +809,6 @@ fn slide_pointers<'data, R: ReadRef<'data>>(
                 let place = (address - range.start) as usize;
                 out[place..place + 8].copy_from_slice(&decoded.value.to_le_bytes());
                 pointers.insert(address, decoded.value);
-                match decoded.auth {
-                    Some(auth) => authenticated.insert(address, auth),
-                    None => authenticated.remove(&address),
-                };
             };
             page_pointers(&mapping.slide, endian, page, page_bytes, &mut write)?;
         }
@@ -830,11 +816,10 @@ fn slide_pointers<'data, R: ReadRef<'data>>(
     Ok(())
 }
 
-/// A slid pointer decoded: its unslid value, its signing data, and how
+/// A slid pointer decoded: its unslid value and how
 /// many bytes on the next pointer of its chain lies, or zero at the end.
 struct Decoded {
     value: u64,
-    auth: Option<Authentication>,
     next: u64,
 }
 
@@ -855,7 +840,6 @@ fn decode(
                 } else {
                     value.wrapping_add(slide.value_add.get(endian))
                 },
-                auth: None,
                 next: (raw & delta_mask)
                     .checked_shr(delta_mask.trailing_zeros())
                     .unwrap_or(0)
@@ -864,23 +848,15 @@ fn decode(
         }
         DyldCacheSlideInfo::V3 { slide, .. } => {
             let pointer = macho::DyldCacheSlidePointer3(raw);
-            let (value, auth) = if pointer.is_auth() {
-                (
-                    pointer
-                        .runtime_offset()
-                        .wrapping_add(slide.auth_value_add.get(endian)),
-                    Some(Authentication {
-                        key: PointerKey::from_bits(pointer.key()),
-                        diversity: pointer.diversity(),
-                        address_diversity: pointer.addr_div(),
-                    }),
-                )
+            let value = if pointer.is_auth() {
+                pointer
+                    .runtime_offset()
+                    .wrapping_add(slide.auth_value_add.get(endian))
             } else {
-                (pointer.target() | pointer.high8() << 56, None)
+                pointer.target() | pointer.high8() << 56
             };
             Decoded {
                 value,
-                auth,
                 next: pointer.next() * 8,
             }
         }
@@ -889,26 +865,13 @@ fn decode(
             let value = pointer
                 .runtime_offset()
                 .wrapping_add(slide.value_add.get(endian));
-            let (value, auth) = if pointer.is_auth() {
-                let key = if pointer.key_is_data() {
-                    PointerKey::Da
-                } else {
-                    PointerKey::Ia
-                };
-                (
-                    value,
-                    Some(Authentication {
-                        key,
-                        diversity: pointer.diversity(),
-                        address_diversity: pointer.addr_div(),
-                    }),
-                )
+            let value = if pointer.is_auth() {
+                value
             } else {
-                (value | pointer.high8() << 56, None)
+                value | pointer.high8() << 56
             };
             Decoded {
                 value,
-                auth,
                 next: pointer.next() * 8,
             }
         }

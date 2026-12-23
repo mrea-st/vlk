@@ -609,7 +609,6 @@ fn follow(
     index: &rustc_hash::FxHashMap<u64, usize>,
     pending: &mut Vec<(usize, usize)>,
 ) -> Result<bool, &'static str> {
-    let out = "a removed statement is followed out of the blocks";
     // A call may unwind into a landing pad, which reads what the frame and the
     // registers the unwinding keeps hold there.
     if let Stmt {
@@ -629,42 +628,21 @@ fn follow(
             }
         }
     }
-    match &stmt.kind {
-        StmtKind::Ret { .. } | StmtKind::Trap(_) | StmtKind::ExceptionReturn => Ok(true),
-        StmtKind::Br { target, .. } => {
-            let Some(next) = index.get(target) else {
-                return Err(out);
-            };
-            pending.push((*next, 0));
-            Ok(true)
-        }
-        StmtKind::Brif { target, .. } => {
-            let Some(next) = index.get(target) else {
-                return Err(out);
-            };
-            pending.push((*next, 0));
-            Ok(false)
-        }
-        StmtKind::Switch { cases, default, .. } => {
-            for target in cases.iter().map(|(_, target)| target).chain(default) {
-                let Some(next) = index.get(target) else {
-                    return Err(out);
-                };
-                pending.push((*next, 0));
-            }
-            Ok(true)
-        }
-        StmtKind::Machine { .. } if stmt.machine_access() != vlk_ir::ir::MachineAccess::Unknown => {
-            Ok(false)
-        }
-        StmtKind::BrifFlags { .. }
-        | StmtKind::BrIndirect { .. }
-        | StmtKind::Machine { .. }
-        | StmtKind::Unsupported { .. } => {
-            Err("a removed statement is followed by one that may read anything")
-        }
-        StmtKind::Assign { .. } | StmtKind::Store { .. } | StmtKind::Call(_) => Ok(false),
+    if matches!(
+        &stmt.kind,
+        StmtKind::BrifFlags { .. } | StmtKind::BrIndirect { .. } | StmtKind::Unsupported { .. }
+    ) || matches!(&stmt.kind, StmtKind::Machine { .. })
+        && stmt.machine_access() == vlk_ir::ir::MachineAccess::Unknown
+    {
+        return Err("a removed statement is followed by one that may read anything");
     }
+    for target in stmt.targets() {
+        let Some(next) = index.get(target) else {
+            return Err("a removed statement is followed out of the blocks");
+        };
+        pending.push((*next, 0));
+    }
+    Ok(!vlk_ir::ir::cfg::runs_on(Some(stmt)))
 }
 
 fn dead(

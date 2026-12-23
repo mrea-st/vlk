@@ -40,10 +40,7 @@ mod x87;
 pub use bytes::hex;
 pub use container::Container;
 pub use discover::Scan;
-pub use image::{
-    ArmMode, Authentication, Function, Image, Module, NameSource, Pointer, PointerKey, Section,
-    upsert,
-};
+pub use image::{ArmMode, Function, Image, Module, NameSource, Pointer, Section, upsert};
 pub use input::{ByteOrder, RawArchitecture, RawOptions};
 #[cfg(kani)]
 pub(crate) use load::MAX_EXPORTS;

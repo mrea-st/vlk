@@ -91,7 +91,6 @@ pub(super) fn optimize(
         super::import_arguments::mark_undecided(program, ir);
     });
     ir.constant_tables = super::constant_tables::constant_tables(&ir, image);
-    ir.numbers = refs::numbers(&ir, program);
     let functions = refs::functions(&ir, image);
     ir.addresses.extend(functions);
     if !declared_return {

@@ -33,6 +33,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     facts: Vec::new(),
     returns: BTreeMap::new(),
     results_read: BTreeMap::new(),
+    result_places: BTreeMap::new(),
     revisit: None,
 });
 
@@ -51,6 +52,8 @@ struct State {
     /// of the results of each they call, as their pipelines were given them since [`begin`].
     returns: BTreeMap<u64, boundary::Returned>,
     results_read: BTreeMap<u64, BTreeMap<u16, u32>>,
+    /// The register each place of the value a function returns stands for.
+    result_places: BTreeMap<u64, Vec<Option<u16>>>,
     /// Applications to hand over whole instead of checking statements: keeping each
     /// application's function before and after until a large function is done would take
     /// gigabytes.
@@ -285,6 +288,7 @@ pub fn begin(tag: &str) {
     state.revisit = None;
     state.returns.clear();
     state.results_read.clear();
+    state.result_places.clear();
     ENABLED.store(true, Ordering::SeqCst);
 }
 
@@ -496,9 +500,6 @@ fn unrelated(site: &str) -> Option<&'static str> {
         "passes::signature::physical_float_parameters" => {
             Some("the parameters' relation to the entry state is not stated")
         }
-        "passes::signature::call_pointer_types" => {
-            Some("the declarations of the called functions changed")
-        }
         vlk_analysis::passes::UNREPORTED => Some("rewritten to print outside a reported pass"),
         _ => None,
     }
@@ -605,23 +606,27 @@ struct Boundary {
     /// The low bits its callers read of its result registers; none without a caller that
     /// reads one.
     read: Option<BTreeMap<u16, u32>>,
+    /// The register each place of the value it returns stands for.
+    places: Vec<Option<u16>>,
 }
 
-/// The registers of the result `ir` returns: those its returns read alone.
-fn result_registers(ir: &FunctionIr) -> BTreeSet<u16> {
-    ir.blocks
+/// The registers of the result every return of `ir` hands back, which are compared by their
+/// place in it: a pass may name them anew.
+fn result_registers(ir: &FunctionIr, places: &[Option<u16>]) -> BTreeSet<u16> {
+    let returned = ir
+        .blocks
         .iter()
-        .filter_map(|block| match block.stmts.last() {
-            Some(Stmt {
-                kind:
-                    StmtKind::Ret {
-                        value: Expr::Reg { index, .. },
-                        ..
-                    },
-                ..
-            }) => Some(*index),
+        .filter_map(|block| match &block.stmts.last()?.kind {
+            StmtKind::Ret { value, .. } => Some(boundary::returned_values(value).len()),
             _ => None,
         })
+        .min()
+        .unwrap_or(0);
+    places
+        .iter()
+        .take(returned)
+        .flatten()
+        .copied()
         .chain(ir.convention.results().first().copied())
         .collect()
 }
@@ -635,7 +640,7 @@ fn compared(original: &FunctionIr, boundary: &Boundary) -> BTreeMap<u16, (u32, p
         };
         (register, (64, compared))
     });
-    let results = result_registers(original);
+    let results = result_registers(original, &boundary.places);
     boundary
         .read
         .iter()
@@ -685,6 +690,8 @@ fn narrowed(
 fn may_divide_by_zero(expr: &Expr) -> bool {
     matches!(expr, Expr::Bin { op: BinOp::DivS | BinOp::DivU | BinOp::ModS | BinOp::ModU, rhs, .. }
         if !matches!(rhs.as_ref(), Expr::Const(divisor, _) if *divisor != 0))
+        || matches!(expr, Expr::Apply { op: Operation::WideDivide { .. }, args }
+            if !matches!(args.last(), Some(Expr::Const(divisor, _)) if *divisor != 0))
         || vlk_ir::ir::visit::children(expr)
             .into_iter()
             .any(may_divide_by_zero)
@@ -909,6 +916,7 @@ fn record(
         }
         let revisiting = state.revisit.is_some();
         let function = application.function;
+        boundary::result_places(&original, state.result_places.entry(function).or_default());
         if application.index == 0 && !revisiting {
             state.returns.insert(function, boundary::changed(&original));
             for (callee, read) in boundary::results_read(&original) {
@@ -929,6 +937,11 @@ fn record(
             let boundary = Boundary {
                 returns: state.returns.get(&function).cloned().unwrap_or_default(),
                 read: state.results_read.get(&function).cloned(),
+                places: state
+                    .result_places
+                    .get(&function)
+                    .cloned()
+                    .unwrap_or_default(),
             };
             let paired = product::paired(before, &ir.blocks, &original.landing_pads);
             let sides = paired.map(|paired| {
@@ -1224,6 +1237,20 @@ fn unmodeled(expr: &Expr) -> Option<Operation> {
         .find_map(unmodeled)
 }
 
+/// Whether equal registers and memory give `expr` one value: it applies no undefined value,
+/// and no operation that reads memory its operands do not say.
+fn determined(expr: &Expr) -> bool {
+    !matches!(
+        expr,
+        Expr::Apply {
+            op: Operation::Undefined | Operation::String(_),
+            ..
+        }
+    ) && vlk_ir::ir::visit::children(expr)
+        .into_iter()
+        .all(determined)
+}
+
 pub(crate) fn modeled(op: Operation) -> bool {
     match op {
         Operation::Lanes(..)
@@ -1243,6 +1270,7 @@ pub(crate) fn modeled(op: Operation) -> bool {
         | Operation::IntToFloat { .. }
         | Operation::FloatToInt { .. }
         | Operation::FloatRound(..)
+        | Operation::Rounded { .. }
         | Operation::FloatConvert { .. }
         | Operation::InterleaveLow(_)
         | Operation::InterleaveHigh(_)
@@ -1294,6 +1322,14 @@ pub(crate) fn registers_read(expr: &Expr, out: &mut BTreeSet<u16>) {
 const BITS: &str = "(_ BitVec 64)";
 const MEMORY: &str = "(Array (_ BitVec 64) (_ BitVec 8))";
 
+/// An operation the solver does not model, applied: the function that stands for it, and
+/// its arguments.
+struct Applied {
+    op: Operation,
+    function: String,
+    args: Vec<String>,
+}
+
 #[derive(Default)]
 struct Script {
     definitions: Vec<(String, &'static str, String)>,
@@ -1303,9 +1339,8 @@ struct Script {
     /// Functions of bit-vectors standing for operations the solver does not
     /// model, with the number of arguments each takes.
     functions: BTreeMap<String, usize>,
-    /// The definitions that apply one of them, with the function and the
-    /// arguments.
-    applied: BTreeMap<usize, (String, Vec<String>)>,
+    /// The definitions that apply one of them.
+    applied: BTreeMap<usize, Applied>,
     /// The definitions by a digest of their sort and body, so that a term
     /// defined again is the definition it repeats.
     bodies: rustc_hash::FxHashMap<u64, Vec<usize>>,
@@ -1386,7 +1421,11 @@ impl Script {
         };
         let defined = self.define(BITS, body);
         let index = self.named[&defined];
-        self.applied.entry(index).or_insert((name, args.to_vec()));
+        self.applied.entry(index).or_insert(Applied {
+            op,
+            function: name,
+            args: args.to_vec(),
+        });
         defined
     }
 
@@ -1534,7 +1573,7 @@ impl Script {
             let (name, sort, _) = &self.definitions[index];
             let body = self.body(index, true);
             write!(variables, "({name} {sort})").expect("writing to a String");
-            if let Some((function, args)) = self.applied.get(&index) {
+            if let Some(Applied { function, args, .. }) = self.applied.get(&index) {
                 for &(other, other_function, other_args) in &applications {
                     if other_function == function {
                         let same: Vec<String> = args

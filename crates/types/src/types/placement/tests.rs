@@ -822,6 +822,29 @@ fn elfv2_copies_every_float_of_an_unnamed_structure() {
     );
 }
 
+/// Section 2.2.3.3 aligns an aggregate of floats as one of them, and any other as itself.
+#[test]
+fn elfv2_skips_no_register_before_a_structure_of_floats() {
+    let after = |structure: TypeLayout| {
+        let arguments = [integer(), aligned(16, structure), integer()];
+        let abi = allocate(Convention::Elfv2, &arguments, None).unwrap();
+        locations(&abi.arguments[2].passing)
+    };
+    let registers = Convention::Elfv2.arguments();
+    for (structure, next) in [
+        (object(vec![long_double(16)]), 3),
+        (object(vec![float(), float()]), 3),
+        (object(vec![integer(), integer()]), 4),
+    ] {
+        let kind = structure.kind.clone();
+        assert_eq!(
+            after(structure),
+            [AbiLocation::Register(registers[next])],
+            "{kind:?}"
+        );
+    }
+}
+
 #[test]
 fn n64_left_justifies_a_float_on_the_stack() {
     let arguments = [vec![integer(); 8], vec![single(), word()]].concat();

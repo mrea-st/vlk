@@ -615,6 +615,57 @@ fn a_parameter_of_two_words_enters_in_the_pair_its_convention_names() {
 }
 
 #[test]
+fn a_second_result_is_compared_by_its_place_in_the_return() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let results = |second: u16| {
+        Stmt::ret(Expr::Apply {
+            op: Operation::Results,
+            args: vec![Expr::reg(0, 64), Expr::reg(second, 64)],
+        })
+    };
+    let returning = |moved: u16, returned: Stmt| {
+        FunctionIr::single_block(
+            vlk_base::target::Isa::X86_64,
+            vec![assign(moved, 64, Expr::reg(6, 64)), returned],
+        )
+    };
+    let before = returning(2, results(2));
+    let boundary = Boundary {
+        read: Some(BTreeMap::from([(2, 64)])),
+        places: {
+            let mut places = Vec::new();
+            boundary::result_places(&before, &mut places);
+            places
+        },
+        ..Boundary::default()
+    };
+    let verdict = |before: &FunctionIr, after: &FunctionIr| {
+        let application = product::Application {
+            compared: compared(before, &boundary),
+            ..whole_application(before.clone(), after)
+        };
+        product::check(&application, 50_000_000, 1_000_000_000)
+    };
+    let refuted = |verdict| matches!(verdict, product::Verdict::NotProved { .. });
+    let renamed = returning(9, results(9));
+    assert_eq!(verdict(&before, &renamed), product::Verdict::Proved);
+    // Renamed by a pass before.
+    assert_eq!(
+        verdict(&renamed, &returning(10, results(10))),
+        product::Verdict::Proved
+    );
+    assert!(refuted(verdict(&before, &returning(9, results(7)))));
+    // A result a caller reads that the return does not name.
+    let alone = Stmt::ret(Expr::reg(0, 64));
+    assert!(refuted(verdict(
+        &returning(2, alone.clone()),
+        &returning(9, alone)
+    )));
+}
+
+#[test]
 fn a_changed_result_alone_goes_to_the_whole_check() {
     let _serial = SERIAL.lock().expect("serial validation tests");
     let before = returning(Expr::reg(0, 64));
@@ -973,7 +1024,7 @@ fn printed_rewrites_follow_the_pipeline_and_what_is_not_checked_shows() {
         0x40,
         &[
             step("passes::dce::drop_self_copies", 0, 1),
-            step("passes::signature::call_pointer_types", 1, 2),
+            step("passes::signature::physical_float_parameters", 1, 2),
             step("passes::read_once::fold_values_read_once", 3, 4),
         ],
     );
@@ -995,8 +1046,8 @@ fn printed_rewrites_follow_the_pipeline_and_what_is_not_checked_shows() {
         recorded.skipped
     );
     assert!(recorded.skipped.contains_key(&(
-        "passes::signature::call_pointer_types",
-        "the declarations of the called functions changed".to_owned()
+        "passes::signature::physical_float_parameters",
+        "the parameters' relation to the entry state is not stated".to_owned()
     )));
     assert!(recorded.skipped.contains_key(&(
         vlk_analysis::passes::UNREPORTED,

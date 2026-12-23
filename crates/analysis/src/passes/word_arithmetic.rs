@@ -596,7 +596,7 @@ impl Words {
                     None,
                 ),
             },
-            Expr::Const(value, _) => LowWord::Value(Expr::number(value & WORD), None),
+            Expr::Const(..) => LowWord::Value(expr.clone().low(32), None),
             Expr::Bin { op, lhs, rhs, .. } if word_operation(*op) => {
                 let (first, second) = (self.number(lhs), self.number(rhs));
                 if commutative(*op) && second < first {
@@ -1203,7 +1203,7 @@ impl Search<'_> {
             Tree::Word(slot) => highs[*slot].clone().unwrap_or_else(|| {
                 let low = &words[*slot];
                 match self.words.view(low) {
-                    Expr::Const(value, _) => Expr::number(value & WORD),
+                    constant @ Expr::Const(..) => constant.clone().low(32),
                     _ if crate::analysis::value_width::value_width_in(low, &self.words.widths)
                         <= 32 =>
                     {

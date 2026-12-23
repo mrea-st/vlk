@@ -181,8 +181,8 @@ fn in_object(slot: i64, layout: &Layout, objects: &FxHashMap<i64, Local>) -> Pla
     }
     if outer == slot
         && local.size > 0
-        && let Some(ty @ CType::Named(name)) = &local.ty
-        && name.starts_with("struct ")
+        && let Some(ty) = &local.ty
+        && ty.structure().is_some()
     {
         place.structure = Some((local.name.clone(), ty.clone()));
     }
@@ -256,9 +256,7 @@ fn parameter_variable(
         });
     // A pointer to a structure is a scalar; a `long double` is read by its words, as a
     // structure is.
-    let aggregate = matches!(&param.ty, CType::Named(name)
-        if name.starts_with("struct ") || name.starts_with("union "))
-        || param.ty.is_long_double();
+    let aggregate = param.ty.record().is_some() || param.ty.is_long_double();
     let (name, ty) = if let Some((offset, ty)) = field {
         (format!("{}.f_{offset:x}", param.name), ty.clone())
     } else if aggregate && width == 1 {

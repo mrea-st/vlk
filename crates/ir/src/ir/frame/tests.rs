@@ -198,6 +198,8 @@ fn a_slot_kept_across_a_rounding_is_apart_from_what_lies_below_it() {
     assert!(Address::stack(-0x10).apart(8, below, 8));
     assert!(!Address::stack(-0x20).apart(8, below, 8));
     assert!(below.apart(8, Address::stack(-0x10), 8));
+    // The last bytes of the first are at the least offsets.
+    assert!(!Address::stack(i64::MAX - 3).apart(8, Address::stack(i64::MIN), 8));
 }
 
 #[test]

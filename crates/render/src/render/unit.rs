@@ -11,7 +11,7 @@ use super::{EntryRead, InlineFunction, Rendered, SegmentBaseRead};
 mod definition;
 mod printed;
 
-pub(super) use definition::{Definition, Definitions};
+pub(super) use definition::{Definition, Definitions, held};
 pub use printed::Printed;
 
 const START: &str = "/* vlk prelude */\n";
@@ -30,6 +30,8 @@ pub struct Unit {
     pub(super) before: String,
     pub(super) code: String,
     pub(super) after: String,
+    /// How many jumps to a label the body has.
+    pub(super) jumps: usize,
     /// The instruction each line of the body is read from, where they are printed.
     pub(super) origins: Option<Vec<Option<u64>>>,
     pub entry_reads: Vec<EntryRead>,
@@ -95,6 +97,7 @@ impl Unit {
             before: String::new(),
             code,
             after: String::new(),
+            jumps: 0,
             origins: None,
             entry_reads: Vec::new(),
             segment_bases: Vec::new(),
@@ -129,6 +132,15 @@ impl Unit {
     #[must_use]
     pub fn defines(&self, tag: &str) -> bool {
         self.definitions.defines(tag)
+    }
+
+    pub(super) fn cost(&self) -> super::cost::Cost {
+        let code = self.code();
+        super::cost::Cost {
+            casts: super::cost::casts(&code),
+            lines: code.lines().count(),
+            jumps: self.jumps,
+        }
     }
 
     /// The function as it compiles on its own.

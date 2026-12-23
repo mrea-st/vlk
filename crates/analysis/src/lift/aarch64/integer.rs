@@ -40,7 +40,7 @@ pub(super) fn extend_shift(
         S::SXTW => (BinOp::Shl, sign_extended(value, 4)),
         S::SXTX => (BinOp::Shl, sign_extended(value, 8)),
     };
-    Expr::bin(op, value, amount)
+    super::super::operation(op, width, value, amount)
 }
 
 fn register_bits(size: SizeCode) -> u8 {
@@ -83,12 +83,12 @@ pub(super) fn lift_alu(
     if inverted {
         rhs = Expr::bin(BinOp::Xor, rhs, Expr::number(u64::MAX));
     }
-    let value = Expr::bin(op, lhs.clone(), rhs.clone());
+    let value = super::super::operation(op, width, lhs.clone(), rhs.clone());
     if matches!(flags, FlagUpdate::Set) {
         lifter.out.set_flags(Some(match op {
-            BinOp::Add => Flags::sum(lhs, rhs),
-            BinOp::And => Flags::logic_at(value.clone(), u32::from(width)),
-            _ => Flags::difference(lhs, rhs),
+            BinOp::Add => Flags::sum(width, lhs, rhs),
+            BinOp::And => Flags::logic(width, value.clone()),
+            _ => Flags::difference(width, lhs, rhs),
         }));
     }
     lifter.put(ops[0], value)
@@ -188,7 +188,7 @@ pub(super) fn lift_count(
             let neighbours = Expr::bin(
                 BinOp::Xor,
                 value.clone(),
-                Expr::bin(BinOp::Sar, value, Expr::number(1)),
+                Expr::op(BinOp::Sar, bits, value, Expr::number(1)),
             );
             Expr::bin(
                 BinOp::Sub,
@@ -216,9 +216,9 @@ pub(super) fn lift_conditional_compare(
     );
     let nzcv = immediate(ops[2])?;
     let compare = if sum {
-        Flags::sum(a, b)
+        Flags::sum(width, a, b)
     } else {
-        Flags::difference(a, b)
+        Flags::difference(width, a, b)
     };
     lifter.out.set_flags(compare.chosen_by(earlier, nzcv as u8));
     Some(())
@@ -269,7 +269,7 @@ pub(super) fn lift_with_carry(
     };
     if matches!(flags, FlagUpdate::Set) {
         lifter.out.set_flags(Some(if subtract {
-            Flags::subtract_with_carry(a, b, carry)
+            Flags::subtract_with_carry(width, a, b, carry)
         } else {
             super::flags::add_with_carry(&a, &b, carry, &value.clone().low(width), width)
         }));
@@ -365,7 +365,7 @@ pub(super) fn lift_bitfield(lifter: &mut Lifter, ops: [Operand; 4], signed: bool
     );
     let value = if imms == width - 1 {
         let op = if signed { BinOp::Sar } else { BinOp::Shr };
-        Expr::bin(op, source, Expr::number(immr))
+        super::super::operation(op, bits, source, Expr::number(immr))
     } else if imms + 1 == immr {
         Expr::bin(BinOp::Shl, source, Expr::number(width - immr))
     } else if imms >= immr {
@@ -393,7 +393,8 @@ fn field(value: Expr, bits: u64, width: u64, signed: bool) -> Expr {
         };
     }
     let up = Expr::number(width - bits);
-    Expr::bin(BinOp::Sar, Expr::bin(BinOp::Shl, value, up.clone()), up)
+    let raised = Expr::bin(BinOp::Shl, value, up.clone());
+    Expr::op(BinOp::Sar, width as u8, raised, up)
 }
 
 /// A shift by a register, which counts modulo the width; `None` rotates right.
@@ -410,7 +411,7 @@ pub(super) fn lift_variable_shift(
         Expr::number(u64::from(width) - 1),
     );
     let value = match op {
-        Some(op) => Expr::bin(op, value, amount),
+        Some(op) => super::super::operation(op, width, value, amount),
         None => super::rotate(value, amount, width, true),
     };
     lifter.put(ops[0], value)

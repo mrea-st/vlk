@@ -1,8 +1,8 @@
 use iced_x86::{EncodingKind, OpCodeOperandKind, RoundingControl};
 
 use super::super::{
-    BinOp, Cond, Expr, Instruction, Lifter, OpKind, Operation, Precision, Register, Stmt, Write,
-    gpr, load_at, memory_address,
+    BinOp, Cond, Expr, Instruction, Lifter, OpKind, Operation, Register, Stmt, Write, gpr, load_at,
+    memory_address,
 };
 use crate::lift::lanes::{complement, replicate};
 use vlk_arch::arch::x86::{K0, vector_slot};
@@ -97,21 +97,6 @@ impl<'a> Form<'a> {
 
     pub(in super::super) fn instruction(&self) -> &'a Instruction {
         self.ins
-    }
-
-    /// `op`, which rounds to the nearest float, where the instruction does too, and one that
-    /// is exact or names its rounding.
-    pub(in super::super) fn rounded(&self, op: Operation) -> Option<Operation> {
-        let any = matches!(
-            op,
-            Operation::FloatToInt { .. }
-                | Operation::IntToFloat {
-                    bits: 32,
-                    to: Precision::Double,
-                    ..
-                }
-        );
-        (any || self.rounding == Rounding::NearestEven).then_some(op)
     }
 
     pub(super) fn legacy(&self) -> bool {

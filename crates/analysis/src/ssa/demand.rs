@@ -1,4 +1,5 @@
 use super::{Ssa, build, lower};
+use crate::passes::frame::MayBeVolatile;
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
@@ -468,12 +469,15 @@ fn narrow_partial_writes_unchecked(ir: &mut FunctionIr) {
         return;
     };
     let demand = demanded_bits(&ssa, &[], &FxHashMap::default());
-    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let mut volatile = MayBeVolatile::of(ir);
+    if let Some(entry) = ssa.entry.get(&volatile.sp) {
+        volatile.sp = *entry;
+    }
     let mut changed = false;
     for stmt in ssa.ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         let needed = statement_demand(stmt, |value| demand.get(&value).copied().unwrap_or(0));
         for (operand, needed) in stmt.operands_mut().into_iter().zip(needed) {
-            changed |= drop_unread(operand, needed, sp);
+            changed |= drop_unread(operand, needed, &volatile);
         }
     }
     if changed {
@@ -482,7 +486,7 @@ fn narrow_partial_writes_unchecked(ir: &mut FunctionIr) {
 }
 
 /// Takes out of `expr`, of which `needed` bits are read, the operands that set none of them.
-fn drop_unread(expr: &mut Expr, needed: u64, sp: u16) -> bool {
+fn drop_unread(expr: &mut Expr, needed: u64, volatile: &MayBeVolatile) -> bool {
     /// The bits that may be set.
     fn set(expr: &Expr) -> u64 {
         match expr {
@@ -498,11 +502,8 @@ fn drop_unread(expr: &mut Expr, needed: u64, sp: u16) -> bool {
             _ => u64::MAX,
         }
     }
-    // A read of memory outside the frame may be volatile.
     let unread = |expr: &Expr| {
-        needed & set(expr) == 0
-            && !crate::passes::frame::reads_outside_frame(expr, sp)
-            && !vlk_ir::ir::visit::faults(expr)
+        needed & set(expr) == 0 && !volatile.reads(expr) && !vlk_ir::ir::visit::faults(expr)
     };
     let mut changed = false;
     while let Expr::Bin {
@@ -528,7 +529,7 @@ fn drop_unread(expr: &mut Expr, needed: u64, sp: u16) -> bool {
     }
     let below = operand_demand(expr, needed);
     for (child, needed) in vlk_ir::ir::visit::children_mut(expr).into_iter().zip(below) {
-        changed |= drop_unread(child, needed, sp);
+        changed |= drop_unread(child, needed, volatile);
     }
     changed
 }

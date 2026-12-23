@@ -66,7 +66,6 @@ fn load_input(
         packing,
         recovered,
         container,
-        authenticated: cache_authenticated,
         outside,
         fileset,
     } = file;
@@ -148,12 +147,7 @@ fn load_input(
     // Packing hides the relocations of the code it packs.
     let complete = packing.is_none() && moves(&file);
     let mut unread = Unread::default();
-    let macho::fixups::Applied {
-        bindings,
-        authenticated: mut authenticated_pointers,
-    } = macho::fixups::apply(&file, &mut relocated, &mut unread);
-
-    authenticated_pointers.extend(cache_authenticated);
+    let bindings = macho::fixups::apply(&file, &mut relocated, &mut unread);
 
     let mut sections = Vec::new();
     let load_segments = elf_load_segments(&file, bytes, slice_offset);
@@ -332,7 +326,6 @@ fn load_input(
         functions,
         data_symbols,
         data_sizes,
-        authenticated_pointers,
         objc_selector_base: outside.selector_base,
         modules,
         scope,
@@ -424,8 +417,6 @@ struct InputFile {
     packing: Option<packed::Report>,
     recovered: Option<Vec<u8>>,
     container: Option<container::Container>,
-    /// The signing data of the pointers a dyld shared cache image holds.
-    authenticated: BTreeMap<u64, super::Authentication>,
     /// What a dyld shared cache image reaches in the cache's other images.
     outside: dyld_cache::Outside,
     /// What a kernel collection's entries hold beside the rebuilt file.
@@ -450,7 +441,6 @@ fn read_input(path: &Path, member: Option<&str>) -> Result<InputFile> {
             packing: None,
             recovered: None,
             container: Some(rebuilt.container),
-            authenticated: rebuilt.authenticated,
             outside: rebuilt.outside,
             fileset: None,
         });
@@ -490,7 +480,6 @@ fn select_input(input: bytes::Bytes, member: Option<&str>) -> Result<InputFile> 
         packing,
         recovered,
         container,
-        authenticated: BTreeMap::new(),
         outside: dyld_cache::Outside::default(),
         fileset: None,
     })
@@ -535,7 +524,6 @@ fn read_fileset(input: &[u8], digest: [u8; 32], member: Option<&str>) -> Result<
         packing: None,
         recovered: None,
         container,
-        authenticated: BTreeMap::new(),
         outside: dyld_cache::Outside::default(),
         fileset: Some(Fileset {
             symbols: rebuilt.symbols,

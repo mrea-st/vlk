@@ -58,24 +58,20 @@ fn fixture(format: u16, pointers: &[u64], import_format: u32, addend: i64) -> Ve
     bytes
 }
 
-fn decode(bytes: &[u8]) -> Result<(Vec<u8>, BTreeMap<u64, Binding>), String> {
-    decode_all(bytes).map(|(bytes, applied)| (bytes, applied.bindings))
-}
-
-fn decode_all(bytes: &[u8]) -> Result<(Vec<u8>, Applied), String> {
-    let (bytes, applied, unread) = decode_partly(bytes);
+fn decode(bytes: &[u8]) -> Result<(Vec<u8>, Bindings), String> {
+    let (bytes, bindings, unread) = decode_partly(bytes);
     match unread.parts().next() {
         Some((_, _, cause)) => Err(cause.to_owned()),
-        None => Ok((bytes, applied)),
+        None => Ok((bytes, bindings)),
     }
 }
 
-fn decode_partly(bytes: &[u8]) -> (Vec<u8>, Applied, Unread) {
+fn decode_partly(bytes: &[u8]) -> (Vec<u8>, Bindings, Unread) {
     let file = object::File::parse(bytes).unwrap();
     let mut patched = std::borrow::Cow::Borrowed(bytes);
     let mut unread = Unread::default();
-    let applied = apply(&file, &mut patched, &mut unread);
-    (patched.into_owned(), applied, unread)
+    let bindings = apply(&file, &mut patched, &mut unread);
+    (patched.into_owned(), bindings, unread)
 }
 
 fn pointer(bytes: &[u8], offset: usize) -> u64 {
@@ -132,19 +128,8 @@ fn chain_links_and_import_addends_are_removed_from_image_words() {
 fn authenticated_targets_and_signed_arm64e_addends_survive() {
     for format in [1, 7, 9, 10, 12] {
         let auth = (1 << 63) | (0x5a5a << 32) | (7 << 48);
-        let (bytes, applied) = decode_all(&fixture(format, &[auth | 0x888], 1, 0)).unwrap();
-        assert_eq!(pointer(&bytes, 0x1000), BASE + 0x888);
-        assert_eq!(
-            applied.authenticated[&(BASE + 0x1000)],
-            crate::loader::Authentication {
-                key: crate::loader::PointerKey::Db,
-                diversity: 0x5a5a,
-                address_diversity: true,
-            },
-            "format {format}"
-        );
-        let (_, applied) = decode_all(&fixture(format, &[0x888], 1, 0)).unwrap();
-        assert!(applied.authenticated.is_empty());
+        let (bytes, _) = decode(&fixture(format, &[auth | 0x888], 1, 0)).unwrap();
+        assert_eq!(pointer(&bytes, 0x1000), BASE + 0x888, "format {format}");
         let (_, bindings) = decode(&fixture(format, &[auth | (1 << 62)], 3, -23)).unwrap();
         assert_eq!(bindings[&(BASE + 0x1000)].addend, -23);
         let raw = (1 << 62) | (0x7ffff << 32);
@@ -273,23 +258,15 @@ fn self_binds_resolve_defined_symbols_with_their_addends() {
 }
 
 #[test]
-fn kernel_collection_formats_add_the_text_base_and_keep_signing_data() {
+fn kernel_collection_formats_add_the_text_base() {
     for (format, stride) in [(8u16, 4u64), (11, 1)] {
         let next = 8 / stride;
         let plain = 0x888 | (next << 51);
         let signed = 1 << 63 | 0x10 | 0x5a5a << 32 | 1 << 48 | 1 << 49;
-        let (bytes, applied) = decode_all(&fixture(format, &[plain, signed], 1, 0)).unwrap();
+        let (bytes, bindings) = decode(&fixture(format, &[plain, signed], 1, 0)).unwrap();
         assert_eq!(pointer(&bytes, 0x1000), BASE + 0x888, "format {format}");
         assert_eq!(pointer(&bytes, 0x1008), BASE + 0x10, "format {format}");
-        assert!(applied.bindings.is_empty());
-        assert_eq!(
-            applied.authenticated.keys().copied().collect::<Vec<_>>(),
-            [BASE + 0x1008]
-        );
-        assert_eq!(
-            applied.authenticated[&(BASE + 0x1008)].key,
-            crate::loader::PointerKey::Ib
-        );
+        assert!(bindings.is_empty());
         // A target in another collection has a place there, but no address.
         let other = 0x888 | 1 << 30;
         let (bytes, bindings) = decode(&fixture(format, &[other], 1, 0)).unwrap();
@@ -309,7 +286,7 @@ fn a_kernel_collection_chain_may_end_with_a_pointer_across_its_page() {
     };
     let mut bytes = two_pages(&[0x888 | (0x3ff << 51)]);
     u64_at(&mut bytes, 0x1000 + 0xffc, 0x10);
-    let (bytes, _) = decode_all(&bytes).unwrap();
+    let (bytes, _) = decode(&bytes).unwrap();
     assert_eq!(pointer(&bytes, 0x1000), BASE + 0x888);
     assert_eq!(pointer(&bytes, 0x1ffc), BASE + 0x10);
 }

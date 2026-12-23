@@ -428,31 +428,6 @@ pub(super) fn via_comment(stmt: &Stmt, ctx: &Ctx<'_>) -> String {
 }
 
 pub(super) fn render_node(node: &Node, depth: usize, out: &mut Body, ctx: &Ctx<'_>) {
-    if let Node::If {
-        cond,
-        width,
-        lhs,
-        rhs,
-        then,
-        els,
-        at,
-        ..
-    } = node
-        && els.is_empty()
-        && let [Node::Stmt(init), looped @ Node::DoWhile { .. }] = then.as_slice()
-    {
-        let guard = Some((*cond, *width, lhs, rhs));
-        if let Some(text) = loops::guarded_for_loop(init, looped, guard, &[], depth + 1, ctx) {
-            out.line(
-                depth,
-                format!("if ({}) {{", condition(*cond, *width, lhs, rhs, ctx)),
-                *at,
-            );
-            out.append(text);
-            out.line(depth, "}", None);
-            return;
-        }
-    }
     match node {
         Node::Stmt(stmt) => {
             // A call's own line is the first: what else it returns follows.
@@ -670,13 +645,16 @@ pub(super) fn render_node(node: &Node, depth: usize, out: &mut Body, ctx: &Ctx<'
             at,
             ..
         } => {
-            out.line(depth, "do {", None);
-            render_nodes(body, depth + 1, out, ctx);
-            out.line(
-                depth,
-                format!("}} while ({});", condition(*cond, *width, lhs, rhs, ctx)),
-                *at,
-            );
+            let condition = condition(*cond, *width, lhs, rhs, ctx);
+            if loops::guards(node, ctx).is_some() {
+                out.line(depth, format!("while ({condition}) {{"), *at);
+                render_nodes(body, depth + 1, out, ctx);
+                out.line(depth, "}", None);
+            } else {
+                out.line(depth, "do {", None);
+                render_nodes(body, depth + 1, out, ctx);
+                out.line(depth, format!("}} while ({condition});"), *at);
+            }
         }
     }
 }

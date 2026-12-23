@@ -256,12 +256,8 @@ fn method_names(image: &Image) -> FxHashMap<u64, String> {
             {
                 return Some((*addr, format!("{method}()")));
             }
-            let Some((head, tail)) = source.split_once('(') else {
-                return None;
-            };
-            let Some((_, method)) = head.rsplit_once("::") else {
-                return None;
-            };
+            let (head, tail) = source.split_once('(')?;
+            let (_, method) = head.rsplit_once("::")?;
             Some((*addr, format!("{method}({tail}")))
         })
         .collect()

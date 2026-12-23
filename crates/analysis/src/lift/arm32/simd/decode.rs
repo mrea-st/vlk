@@ -449,6 +449,7 @@ fn different_lengths(word: u32, unsigned: bool) -> Option<Instruction> {
             wide,
         })
     };
+    let doubling = !unsigned && bits != 8;
     match (word >> 8) & 15 {
         a @ 0..=3 => long(
             if a & 2 == 0 {
@@ -472,14 +473,9 @@ fn different_lengths(word: u32, unsigned: bool) -> Option<Instruction> {
         8 => long(Long::MultiplyAdd, false),
         10 => long(Long::MultiplySubtract, false),
         12 => long(Long::Multiply, false),
-        9 | 11 | 13 if !unsigned && bits != 8 => long(
-            match (word >> 8) & 15 {
-                9 => Long::DoublingMultiplyAdd,
-                11 => Long::DoublingMultiplySubtract,
-                _ => Long::DoublingMultiply,
-            },
-            false,
-        ),
+        9 if doubling => long(Long::DoublingMultiplyAdd, false),
+        11 if doubling => long(Long::DoublingMultiplySubtract, false),
+        13 if doubling => long(Long::DoublingMultiply, false),
         14 if !unsigned && bits == 8 => (d % 2 == 0).then_some(Instruction::Long {
             op: Long::PolynomialMultiply,
             bits,

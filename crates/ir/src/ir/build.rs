@@ -31,6 +31,17 @@ impl Expr {
         Expr::literal(value, Origin::Address)
     }
 
+    /// The constant, unless it is known to be a number. Where its origin is unknown, what
+    /// lies at the address decides, and a zero is a null pointer.
+    #[must_use]
+    pub fn place(&self) -> Option<u64> {
+        match self {
+            Expr::Const(_, Origin::Number) | Expr::Const(0, Origin::Unknown) => None,
+            Expr::Const(value, _) => Some(*value),
+            _ => None,
+        }
+    }
+
     /// Whether it is a constant that names a place in the image, so that what is added
     /// to it is a distance.
     #[must_use]

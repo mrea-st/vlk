@@ -41,8 +41,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::Strategy;
-use vlk_ir::ir::{Block, Expr};
+use super::{Applied, Script, Strategy};
+use vlk_ir::ir::semantics::fold;
+use vlk_ir::ir::{Block, Expr, Operation};
+use vlk_smt::smt::constant;
 
 /// How far each statement of each side finds the stack pointer from its
 /// value on entry; none in a block no edge from the entry reaches.
@@ -547,6 +549,9 @@ fn check_reading(
         verdict =
             verdict.unsure("the walk does not follow whether the function gives a register back");
     }
+    if matches!(&verdict, Verdict::NotProved { what, .. } if what.ends_with(run::FREE_VALUE)) {
+        verdict = verdict.unsure("the state gives an unmodeled operation a value it may not have");
+    }
     // Bytes of the frame that differ may be ones no path reads again.
     if matches!(&verdict, Verdict::NotProved { what, .. } if what.ends_with(run::FRAME_LEFT)) {
         let reason = "bytes of the frame that differ may not be read again";
@@ -857,15 +862,10 @@ fn check_model(
 
 /// How many loads each block makes.
 fn loads(blocks: &[Block]) -> Vec<usize> {
-    fn within(expr: &Expr) -> usize {
-        let children = vlk_ir::ir::visit::children(expr);
-        usize::from(matches!(expr, Expr::Load { .. }))
-            + children.into_iter().map(within).sum::<usize>()
-    }
-    let operands = |stmt: &vlk_ir::ir::Stmt| stmt.operands().into_iter().map(within).sum::<usize>();
+    let of = |stmt| vlk_ir::ir::visit::statement_loads(stmt).len();
     blocks
         .iter()
-        .map(|block| block.stmts.iter().map(operands).sum())
+        .map(|block| block.stmts.iter().map(of).sum())
         .collect()
 }
 
@@ -1456,10 +1456,19 @@ impl Product {
                     Reply::Unsat => continue,
                     Reply::Sat(_) => Some(match undecided.take() {
                         Some(reason) => Verdict::Unknown { what, reason },
-                        None => Verdict::NotProved {
-                            state: solver.model(&query, &symbols),
-                            what,
-                        },
+                        None => {
+                            let state = solver.model(&query, &symbols);
+                            let real = !solver.wholly
+                                || happens(&run.script, assertion, solver, strategies);
+                            Verdict::NotProved {
+                                state,
+                                what: if real {
+                                    what
+                                } else {
+                                    format!("{what}, {}", run::FREE_VALUE)
+                                },
+                            }
+                        }
                     }),
                     Reply::Unknown(reason) => Some(Verdict::Unknown { what, reason }),
                 };
@@ -1515,6 +1524,73 @@ impl Product {
             invariants,
         );
     }
+}
+
+/// Whether a state satisfies `assertion` in which each operation the solver does not model
+/// gives the value it has. Each is given that value for the arguments a model has, one after
+/// another, as an argument may hold the result of one before.
+fn happens(
+    script: &Script,
+    mut assertion: String,
+    solver: &mut Solver,
+    strategies: &[(Strategy, u64)],
+) -> bool {
+    use crate::integer::{Sexp, parse};
+    let (needed, _) = script.needed(&[assertion.as_str()]);
+    let applied: Vec<(&str, &Applied)> = needed
+        .into_iter()
+        .filter_map(|index| {
+            let applied = script.applied.get(&index)?;
+            Some((script.definitions[index].0.as_str(), applied))
+        })
+        // These only hold their arguments together, so other arguments are another value.
+        .filter(|(_, applied)| {
+            !matches!(
+                applied.op,
+                Operation::Results | Operation::LongDouble | Operation::VaList
+            )
+        })
+        .collect();
+    if applied.is_empty() {
+        return true;
+    }
+    let satisfied = |query: &str, solver: &mut Solver| {
+        strategies
+            .iter()
+            .map(|&(strategy, rlimit)| solver.values(query, rlimit, strategy, &[]))
+            .find(|reply| !matches!(reply, Reply::Unknown(_)))
+            .is_some_and(|reply| matches!(reply, Reply::Sat(_)))
+    };
+    for (name, Applied { op, args, .. }) in applied {
+        let (query, _) = script.query(&assertion);
+        if !satisfied(&query, solver) {
+            return false;
+        }
+        let model = parse(&solver.model(&query, args));
+        let Some([Sexp::List(pairs)]) = model.as_deref() else {
+            return false;
+        };
+        let values: Option<Vec<u64>> = pairs
+            .iter()
+            .map(|pair| match pair {
+                Sexp::List(pair) => samples::number(pair.last()?),
+                Sexp::Atom(_) => None,
+            })
+            .collect();
+        let Some((values, result)) =
+            values.and_then(|values| fold(*op, &values).map(|result| (values, result)))
+        else {
+            return false;
+        };
+        let held: String = args
+            .iter()
+            .zip(values)
+            .map(|(arg, value)| format!(" (= {arg} {})", constant(value)))
+            .collect();
+        assertion = format!("(and {assertion} (= {name} {}){held})", constant(result));
+    }
+    let (query, _) = script.query(&assertion);
+    satisfied(&query, solver)
 }
 
 /// The constants `query` declares.

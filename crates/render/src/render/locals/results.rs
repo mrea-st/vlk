@@ -133,10 +133,7 @@ fn returned<'a>(ir: &'a FunctionIr, stmt: &Stmt) -> Option<&'a Structure> {
     if convention.indirect_result() != Some(register) {
         return None;
     }
-    let CType::Named(name) = &signature.ret else {
-        return None;
-    };
-    let name = name.strip_prefix("struct ")?;
+    let name = signature.ret.structure()?;
     ir.structures
         .iter()
         .find(|structure| structure.name == name)

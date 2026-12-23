@@ -74,12 +74,12 @@ fn written_member(text: &str, field: &str, pointer: u8) -> String {
 
 /// The alignment a member of type `ty` gets where no scalar is aligned to more than `most`.
 fn alignment(ty: &CType, layouts: &Layouts<'_>, most: u64, depth: usize) -> u64 {
-    match ty {
-        CType::Array(element) => alignment(element, layouts, most, depth),
-        CType::Named(name) if name.starts_with("struct ") || name.starts_with("union ") => layouts
+    match (ty, ty.record()) {
+        (CType::Array(element), _) => alignment(element, layouts, most, depth),
+        (_, Some(name)) => layouts
             .definitions
             .iter()
-            .find(|definition| definition.name == *name)
+            .find(|definition| definition.name == name)
             .filter(|_| depth > 0)
             .map_or(1, |definition| {
                 layouts.alignment(definition, most, depth - 1)

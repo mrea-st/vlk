@@ -3,7 +3,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_ir::ir::cfg::{Cfg, Forward, Place, forward};
-use vlk_ir::ir::frame::{Address, Base, Frame, Rules, State, Value};
+use vlk_ir::ir::frame::{Address, Base, Frame, Rules, State, Value, VolatileSlots};
 use vlk_ir::ir::semantics::{mask, width};
 use vlk_ir::ir::visit::{collect_reads, for_each_write, loads, statement_loads};
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
@@ -49,6 +49,7 @@ impl Stored {
 
 struct Stores<'a> {
     frame: &'a Frame,
+    volatile: &'a VolatileSlots,
     convention: Convention,
     sp: u16,
     /// What is known of the frame where the walk is.
@@ -100,10 +101,14 @@ impl Stores<'_> {
             return;
         };
         let convention = self.convention;
+        let volatile = self.volatile;
         let state = self.state(at);
         let Some(place) = state.value(addr).in_frame() else {
             return;
         };
+        if volatile.hold(place, *width) {
+            return;
+        }
         let stored = Stored::new(place, *width, value, state);
         let writes = Writes::of(stmt, at, state, convention);
         if stored
@@ -151,8 +156,10 @@ fn unchecked(ir: &mut FunctionIr) {
     }
     let cfg = Cfg::with_unknown_cases(ir);
     let frame = Frame::new(&ir.blocks, &cfg, Rules::of(ir));
+    let volatile = VolatileSlots::of(ir);
     let mut stores = Stores {
         frame: &frame,
+        volatile: &volatile,
         convention: ir.convention,
         sp: vlk_arch::arch::stack_pointer(ir.isa),
         state: None,
@@ -195,20 +202,20 @@ fn unchecked(ir: &mut FunctionIr) {
                 from.forward(operand);
             }
             stores.forget(&mut known, at, &original);
-            // A value read from memory outside the frame moves only into the slot's one
+            // A value read from memory that may be volatile moves only into the slot's one
             // reader, which then needs no store, rather than being read again beside it.
             let again = match &mut stmt.kind {
                 StmtKind::Store {
                     addr, value, width, ..
                 } => {
                     let state = stores.state(at);
-                    loads(value)
-                        .into_iter()
-                        .any(|(addr, _)| state.value(addr).in_frame().is_none())
-                        && state
-                            .value(addr)
-                            .in_frame()
-                            .is_some_and(|at| readers(at, *width) > 1)
+                    loads(value).into_iter().any(|(addr, bytes)| {
+                        let at = state.value(addr).in_frame();
+                        at.is_none_or(|at| volatile.hold(at, bytes))
+                    }) && state
+                        .value(addr)
+                        .in_frame()
+                        .is_some_and(|at| readers(at, *width) > 1)
                 }
                 _ => false,
             };

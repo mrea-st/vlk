@@ -401,7 +401,7 @@ fn unchecked_steps_are_found() {
             let count = |ir: &FunctionIr| ir.blocks.len();
             count(ir);
             checked_pass(ir);
-            ir.numbers = numbers(&ir.blocks);
+            ir.addresses = addresses(&ir.blocks);
         }",
     );
     add(

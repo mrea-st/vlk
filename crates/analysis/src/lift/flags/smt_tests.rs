@@ -24,8 +24,8 @@ fn condition_values_preserve_tests() {
     for bits in [8, 16, 32, 64] {
         for isa in [Isa::Arm32, Isa::AArch64, Isa::I386, Isa::X86_64] {
             for flags in [
-                Flags::difference(Expr::reg(0, bits), Expr::reg(1, bits)),
-                Flags::sum(Expr::reg(0, bits), Expr::reg(1, bits)),
+                Flags::difference(bits, Expr::reg(0, bits), Expr::reg(1, bits)),
+                Flags::sum(bits, Expr::reg(0, bits), Expr::reg(1, bits)),
             ] {
                 let (byte, overflow) = super::super::condition_values(&flags, isa)
                     .expect("arithmetic sets all condition flags");
@@ -107,7 +107,7 @@ fn integer_flag_recovery_is_equivalent() {
             ] {
                 let a = Expr::reg(0, bits);
                 let b = Expr::reg(1, bits);
-                let flags = Flags::new(source, a.clone(), b.clone());
+                let flags = Flags::new(source, bits, a.clone(), b.clone());
                 let (a, b) = (smt::term(&a), smt::term(&b));
                 let zero = smt::constant(0);
                 let width = u32::from(bits);
@@ -210,7 +210,7 @@ fn integer_flag_recovery_is_equivalent() {
         for kept in [None, Some(Expr::reg(2, 1))] {
             let a = Expr::reg(0, bits);
             let b = Expr::reg(1, 1);
-            let flags = Flags::shift(a.clone(), b.clone()).keeping_overflow(kept.clone());
+            let flags = Flags::shift(bits, a.clone(), b.clone()).keeping_overflow(kept.clone());
             let (a, b) = (smt::term(&a), smt::term(&b));
             let zero = smt::constant(0);
             let negative = format!("(bvslt {} {zero})", smt::signed(&a, u32::from(bits)));
@@ -301,7 +301,7 @@ fn carry_borrow_and_conditional_flags_are_equivalent() {
                 &smt::term(&Expr::reg(3, 32)),
                 32,
             );
-            let own = Flags::difference(Expr::reg(0, 32), Expr::reg(1, 32));
+            let own = Flags::difference(32, Expr::reg(0, 32), Expr::reg(1, 32));
             let mut flags = own.clone();
             flags.chosen = Some(Choice {
                 cond: chosen,
@@ -388,7 +388,7 @@ fn saved_adjust_and_widened_logic_flags_are_equivalent() {
         let low_a = format!("((_ extract 3 0) {})", smt::term(&a));
         let low_b = format!("((_ extract 3 0) {})", smt::term(&b));
         for source in [Source::Difference, Source::Sum] {
-            let flags = Flags::new(source, a.clone(), b.clone());
+            let flags = Flags::new(source, bits, a.clone(), b.clone());
             let expected = if source == Source::Difference {
                 format!("(bvult {low_a} {low_b})")
             } else {
@@ -403,10 +403,10 @@ fn saved_adjust_and_widened_logic_flags_are_equivalent() {
             );
         }
         for width in [32, 64] {
-            if width <= u32::from(bits) {
+            if width <= bits {
                 continue;
             }
-            let flags = Flags::logic_at(a.clone(), width);
+            let flags = Flags::logic(width, a.clone());
             for isa in [Isa::X86_64, Isa::AArch64] {
                 for cond in CONDITIONS {
                     let expected = reference(
@@ -497,8 +497,12 @@ fn subtract_with_carry_flags_are_those_of_add_with_carry() {
     let mut proofs = Proofs::default();
     for bits in [8, 16, 32, 64] {
         let width = u32::from(bits);
-        let flags =
-            Flags::subtract_with_carry(Expr::reg(0, bits), Expr::reg(1, bits), Expr::reg(2, 1));
+        let flags = Flags::subtract_with_carry(
+            bits,
+            Expr::reg(0, bits),
+            Expr::reg(1, bits),
+            Expr::reg(2, 1),
+        );
         let (a, b, carry) = (
             smt::term(&Expr::reg(0, bits)),
             smt::term(&Expr::reg(1, bits)),
@@ -561,7 +565,7 @@ fn flags_of_several_instructions_are_equivalent() {
     let zero = smt::constant(0);
     for bits in [8, 16, 32, 64] {
         let width = u32::from(bits);
-        let earlier = Flags::difference(Expr::reg(0, bits), Expr::reg(1, bits));
+        let earlier = Flags::difference(bits, Expr::reg(0, bits), Expr::reg(1, bits));
         let flag = |flags: &Flags, cond| decided(flags.test(cond, isa)).expect("known flag");
         let [n, z, c, v] =
             [Cond::Mi, Cond::Eq, Cond::Cs, Cond::Vs].map(|cond| flag(&earlier, cond));
@@ -576,7 +580,7 @@ fn flags_of_several_instructions_are_equivalent() {
             format!("(ite (= {} {zero}) {other} {own})", smt::term(&count))
         };
         let carry = Flags::carry(bit.clone()).keeping(ALL & !CARRY, Some(&earlier));
-        let both = Flags::shift(result.clone(), bit.clone())
+        let both = Flags::shift(bits, result.clone(), bit.clone())
             .keeping(OVERFLOW, Some(&Flags::overflow(Expr::reg(5, 1))));
         let overflow = format!("(not (= {} {zero}))", smt::term(&Expr::reg(5, 1)));
         let shifted = both
@@ -639,7 +643,7 @@ fn flags_of_several_instructions_are_equivalent() {
 #[test]
 fn flags_an_instruction_leaves_undefined_are_unknown() {
     let isa = Isa::X86_64;
-    let earlier = Flags::difference(Expr::reg(0, 32), Expr::reg(1, 32));
+    let earlier = Flags::difference(32, Expr::reg(0, 32), Expr::reg(1, 32));
     let tested = Flags::bit_tested(Expr::reg(2, 1), Some(&earlier));
     assert_eq!(
         tested.test(Cond::Eq, isa),
@@ -662,7 +666,7 @@ fn flags_an_instruction_leaves_undefined_are_unknown() {
     }
     // A count of zero leaves what was undefined, so the shift's own flags answer for it;
     // what is only not known stays unknown.
-    let shift = Flags::shift(Expr::reg(3, 32), Expr::reg(5, 1));
+    let shift = Flags::shift(32, Expr::reg(3, 32), Expr::reg(5, 1));
     let count = Expr::reg(4, 8);
     let shifted = |earlier: &Flags| {
         shift

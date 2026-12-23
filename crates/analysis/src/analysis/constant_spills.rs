@@ -8,7 +8,7 @@ use vlk_program::program::Program;
 struct StoredConstant {
     offset: i64,
     width: u8,
-    value: u64,
+    value: Expr,
     first_call: usize,
 }
 
@@ -103,13 +103,11 @@ pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
                                 .checked_add(i64::from(stored.width))
                                 .is_some_and(|end| end <= offset)
                     });
-                    if matches!(width, 1 | 2 | 4 | 8)
-                        && let Expr::Const(value, _) = value
-                    {
+                    if matches!(width, 1 | 2 | 4 | 8) && matches!(value, Expr::Const(..)) {
                         pending.push(StoredConstant {
                             offset,
                             width: *width,
-                            value: *value,
+                            value: value.clone(),
                             first_call: calls.len(),
                         });
                     }
@@ -151,7 +149,7 @@ fn forward_unshared(ir: &mut FunctionIr) -> bool {
     let bytes = vlk_arch::arch::pointer_bytes(ir.isa);
     let mut uses = FrameUses::default();
     let mut stores: Vec<(i64, u8)> = Vec::new();
-    let mut constants: Vec<(i64, u64)> = Vec::new();
+    let mut constants: Vec<(i64, Expr)> = Vec::new();
     let mut calls = Vec::new();
     for (index, block) in ir.blocks.iter().enumerate() {
         for stmt in &block.stmts {
@@ -175,12 +173,12 @@ fn forward_unshared(ir: &mut FunctionIr) -> bool {
                 stores.push((offset, *width));
                 // A load of the first block before the store would read
                 // what the slot held on entry.
-                if let Expr::Const(value, _) = value
+                if matches!(value, Expr::Const(..))
                     && index == 0
                     && *width == bytes
                     && !uses.loads.iter().any(|load| !apart(*load, (offset, bytes)))
                 {
-                    constants.push((offset, *value));
+                    constants.push((offset, value.clone()));
                 }
                 continue;
             }
@@ -274,13 +272,13 @@ impl FrameUses {
     }
 }
 
-fn read_constants(expr: &mut Expr, bytes: u8, constants: &[(i64, u64)], sp: u16) -> bool {
+fn read_constants(expr: &mut Expr, bytes: u8, constants: &[(i64, Expr)], sp: u16) -> bool {
     if let Expr::Load { addr, width, .. } = expr
         && *width == bytes
         && let Some(offset) = frame_slot(addr, 0, sp)
         && let Some((_, value)) = constants.iter().find(|(slot, _)| *slot == offset)
     {
-        *expr = Expr::number(value & vlk_ir::ir::semantics::mask(u32::from(bytes) * 8));
+        *expr = value.clone().low(bytes * 8);
         return true;
     }
     let mut changed = false;
@@ -319,13 +317,15 @@ fn replace(
         };
         let stored = &mut pending[position];
         stored.first_call = first_call;
-        let bits = u32::from(*width).saturating_mul(8);
-        let value = stored.value & vlk_ir::ir::semantics::mask(bits);
-        *expr = Expr::number(if *signed {
-            vlk_ir::ir::semantics::sign_extend(value, bits) as u64
-        } else {
-            value
-        });
+        let value = stored.value.clone().low(*width * 8);
+        let extended = Expr::SignExtend {
+            value: Box::new(value.clone()),
+            width: *width,
+        };
+        *expr = match vlk_ir::ir::semantics::constant(&extended, &|_| None, &|_| None) {
+            Some((value, origin)) if *signed => Expr::literal(value, origin),
+            _ => value,
+        };
         return true;
     }
     changed
@@ -518,7 +518,7 @@ mod tests {
             let mut pending = vec![StoredConstant {
                 offset: -8,
                 width,
-                value: vlk_ir::ir::semantics::mask(u32::from(width) * 8),
+                value: Expr::number(vlk_ir::ir::semantics::mask(u32::from(width) * 8)),
                 first_call: 0,
             }];
             let value = |expr: &Expr| vlk_ir::ir::semantics::evaluate(expr, &|_| None);

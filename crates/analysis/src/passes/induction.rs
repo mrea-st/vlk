@@ -17,10 +17,10 @@ use crate::ssa::ranges::{self, Fact, MAX_GUARD_DEPTH, Ranges};
 use rustc_hash::FxHashSet;
 use vlk_ir::ir::cfg::{Cfg, Dominators, live_in, opaque};
 use vlk_ir::ir::def_use::{Definitions, Reads};
-use vlk_ir::ir::semantics::{self, mask};
+use vlk_ir::ir::semantics::{self, Constant, difference, mask, sum};
 use vlk_ir::ir::visit::{children_mut, reads_memory, statement_reads_register};
 use vlk_ir::ir::{
-    BinOp, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind, VALUE_BASE, VARIABLE_BASE,
+    BinOp, Cond, Expr, FunctionIr, Origin, RegRef, Stmt, StmtKind, VALUE_BASE, VARIABLE_BASE,
 };
 
 pub fn count_stepped_loops(ir: &mut FunctionIr) {
@@ -50,11 +50,11 @@ fn rewrite_apart(ir: &mut FunctionIr) -> bool {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Affine {
     pub terms: Vec<(Expr, u64)>,
-    pub constant: u64,
+    pub constant: Constant,
 }
 
 impl Affine {
-    fn constant(value: u64) -> Self {
+    fn constant(value: Constant) -> Self {
         Self {
             terms: Vec::new(),
             constant: value,
@@ -64,12 +64,17 @@ impl Affine {
     fn atom(expr: Expr) -> Self {
         Self {
             terms: vec![(expr, 1)],
-            constant: 0,
+            constant: (0, Origin::Number),
         }
     }
 
     fn plus(mut self, other: Self) -> Self {
-        for (atom, coefficient) in other.terms {
+        self.constant = sum(self.constant, other.constant);
+        self.with(other.terms)
+    }
+
+    fn with(mut self, terms: Vec<(Expr, u64)>) -> Self {
+        for (atom, coefficient) in terms {
             match self
                 .terms
                 .iter_mut()
@@ -79,15 +84,17 @@ impl Affine {
                 None => self.terms.push((atom, coefficient)),
             }
         }
-        self.constant = self.constant.wrapping_add(other.constant);
         self
     }
 
     fn times(mut self, factor: u64) -> Self {
+        if factor == 1 {
+            return self;
+        }
         for (_, coefficient) in &mut self.terms {
             *coefficient = coefficient.wrapping_mul(factor);
         }
-        self.constant = self.constant.wrapping_mul(factor);
+        self.constant = (self.constant.0.wrapping_mul(factor), Origin::Number);
         self
     }
 
@@ -97,12 +104,15 @@ impl Affine {
             *coefficient &= mask;
         }
         self.terms.retain(|(_, coefficient)| *coefficient != 0);
-        self.constant &= mask;
+        self.constant.0 &= mask;
         self
     }
 
     fn minus(self, other: Self, bits: u32) -> Self {
-        self.plus(other.times(u64::MAX)).reduced(bits)
+        let constant = difference(self.constant, other.constant);
+        let mut form = self.with(other.times(u64::MAX).terms);
+        form.constant = constant;
+        form.reduced(bits)
     }
 }
 
@@ -111,7 +121,7 @@ impl Affine {
 /// for it.
 pub fn affine(expr: &Expr, bits: u32) -> Affine {
     let form = match expr {
-        Expr::Const(value, _) => Affine::constant(*value),
+        Expr::Const(value, origin) => Affine::constant((*value, *origin)),
         Expr::Reg { index, width } if u32::from(*width) >= bits => {
             let narrowest = [8, 16, 32, 64]
                 .into_iter()
@@ -200,13 +210,13 @@ fn expression(form: &Affine, bits: u32) -> Expr {
         sum = Expr::bin(BinOp::Sub, sum, scaled(atom, magnitude));
     }
     match form.constant {
-        0 => sum,
-        constant if negative(constant) => Expr::bin(
+        (0, _) => sum,
+        (constant, _) if negative(constant) => Expr::bin(
             BinOp::Sub,
             sum,
             Expr::number(constant.wrapping_neg() & mask(bits)),
         ),
-        constant => Expr::bin(BinOp::Add, sum, Expr::number(constant)),
+        (constant, origin) => Expr::bin(BinOp::Add, sum, Expr::literal(constant, origin)),
     }
 }
 
@@ -428,7 +438,7 @@ impl Facts<'_> {
         if !(VARIABLE_BASE..VALUE_BASE).contains(&stepped) {
             return None;
         }
-        let offset = form.constant;
+        let offset = form.constant.0;
         // Written once in the loop, by a constant step, and once before it.
         let defined = definitions.of(stepped);
         let inside: Vec<Point> = defined
@@ -453,12 +463,12 @@ impl Facts<'_> {
             .find(|modulus| {
                 let form = affine(advanced, *modulus);
                 matches!(form.terms.as_slice(), [(Expr::Reg { index, .. }, 1)] if *index == stepped)
-                    && form.constant != 0
+                    && form.constant.0 != 0
             })?;
         if bits > modulus {
             return None;
         }
-        let step = affine(advanced, modulus).constant;
+        let step = affine(advanced, modulus).constant.0;
         // Each pass runs the step and the exit test once.
         if !graph.dominates(increment.0, *latch(graph, found)?)
             || !graph.dominates(exit.0, *latch(graph, found)?)
@@ -545,7 +555,7 @@ impl Facts<'_> {
         }
         let distance = end_form
             .minus(start_form, bits)
-            .minus(Affine::constant(offset), bits);
+            .minus(Affine::constant((offset, Origin::Number)), bits);
         let step_bits = step & mask(bits);
         if step_bits == 0 {
             return None;
@@ -553,7 +563,7 @@ impl Facts<'_> {
         let shift = step_bits.trailing_zeros();
         let odd = step_bits >> shift;
         let low = mask(shift);
-        if distance.constant & low != 0 || distance.terms.iter().any(|(_, c)| c & low != 0) {
+        if distance.constant.0 & low != 0 || distance.terms.iter().any(|(_, c)| c & low != 0) {
             return None;
         }
         let count_bits = bits - shift;
@@ -566,7 +576,10 @@ impl Facts<'_> {
                     (atom.clone(), (coefficient >> shift).wrapping_mul(factor))
                 })
                 .collect(),
-            constant: (distance.constant >> shift).wrapping_mul(factor),
+            constant: (
+                (distance.constant.0 >> shift).wrapping_mul(factor),
+                Origin::Number,
+            ),
         }
         .reduced(count_bits);
         if count.terms.is_empty() {
@@ -574,7 +587,7 @@ impl Facts<'_> {
         }
         // The first count the test sees is `first`; the test holds first at the
         // count of steps to the end, taken in [first, first + 2^count_bits).
-        let less_first = count.minus(Affine::constant(first), count_bits);
+        let less_first = count.minus(Affine::constant((first, Origin::Number)), count_bits);
         let exact = expression(&less_first, count_bits);
         let fact = self.known(&exact, found.header);
         let bounded = count_bits == 64 || fact.hi < 1u64 << count_bits;

@@ -363,18 +363,10 @@ impl Lifter<'_> {
                 logical(op, first(xa), first(xb)),
                 logical(op, second(xa), second(xb)),
             ),
-            Op::VectorFloat(op) => {
-                let operation = match op {
-                    FloatArith::Add => Operation::FloatAdd(Precision::Double),
-                    FloatArith::Subtract => Operation::FloatSub(Precision::Double),
-                    FloatArith::Multiply => Operation::FloatMul(Precision::Double),
-                    _ => Operation::FloatDiv(Precision::Double),
-                };
-                (
-                    apply(operation, vec![first(xa), first(xb)]),
-                    apply(operation, vec![second(xa), second(xb)]),
-                )
-            }
+            Op::VectorFloat(op) if let Some(operation) = of_doubles(op) => (
+                apply(operation, vec![first(xa), first(xb)]),
+                apply(operation, vec![second(xa), second(xb)]),
+            ),
             Op::VectorFloatCompare { test, record } => {
                 let p = Precision::Double;
                 let mask = |a: Expr, b: Expr| {
@@ -553,4 +545,16 @@ impl Lifter<'_> {
             _ => self.vector_whole(instruction),
         }
     }
+}
+
+/// The operation on two doubles in each half of a register.
+fn of_doubles(op: FloatArith) -> Option<Operation> {
+    let p = Precision::Double;
+    Some(match op {
+        FloatArith::Add => Operation::FloatAdd(p),
+        FloatArith::Subtract => Operation::FloatSub(p),
+        FloatArith::Multiply => Operation::FloatMul(p),
+        FloatArith::Divide => Operation::FloatDiv(p),
+        _ => return None,
+    })
 }

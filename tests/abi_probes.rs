@@ -171,12 +171,6 @@ const KNOWN: &[(&str, &[&str], &[&str], &str)] = &[
         "the arguments on the stack are taken for a structure passed by value, whose code is the same",
     ),
     (
-        "cases",
-        &["riscv32"],
-        &["below -O1", "computed -O1"],
-        "the read of the table stays beside the switch",
-    ),
-    (
         "further",
         &["arm32", "thumb", "riscv32"],
         &["mmany"],

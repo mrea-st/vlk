@@ -60,7 +60,7 @@ pub(super) fn render(
     else {
         return None;
     };
-    if ![1, 2, 4, 8].contains(width) {
+    if ![1, 2, 4, 8].contains(width) || ctx.is_volatile(addr) {
         return None;
     }
     let n = match initial {
@@ -117,7 +117,10 @@ pub(super) fn render(
             let Expr::Reg { index, width: 64 } = source.as_ref() else {
                 return None;
             };
-            if *index == *destination || !pointers.iter().any(|p| p.index == *index) {
+            if ctx.is_volatile(source)
+                || *index == *destination
+                || !pointers.iter().any(|p| p.index == *index)
+            {
                 return None;
             }
             let facts = super::provenance::Facts::preceding(preceding, ctx);

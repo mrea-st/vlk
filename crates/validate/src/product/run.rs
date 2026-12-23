@@ -35,6 +35,10 @@ pub(super) struct Run {
 /// Ends what an obligation compares of bytes of the frame, which nothing may read again.
 pub(super) const FRAME_LEFT: &str = "leaves the frame otherwise, which may not be read again";
 
+/// Ends what an obligation compares where the state found gives an operation the solver does
+/// not model a value it does not have.
+pub(super) const FREE_VALUE: &str = "with a value an unmodeled operation may not give";
+
 /// Ends what an obligation compares of a register that the function may well give back.
 pub(super) const UNFOLLOWED_RETURN: &str = "which the function may give back";
 
@@ -1040,11 +1044,12 @@ pub(super) fn run(
                 if let StmtKind::Call(Call {
                     target: Some(target),
                     args: Some(_),
-                    convention: vlk_types::types::Convention::Aapcs64,
+                    convention,
                     ..
                 }) = &old_stmt.kind
                     && application.without_result_address.contains(target)
-                    && read.remove(&8)
+                    && let Some(address) = convention.indirect_result()
+                    && read.remove(&address)
                 {
                     script.trust(Assumption::NoResultAddress);
                 }
@@ -1149,19 +1154,17 @@ pub(super) fn run(
                 else {
                     unreachable!("a call");
                 };
-                let end = application
-                    .before
-                    .get(index + 1)
-                    .map_or(u64::MAX, |next| next.start);
                 // A tail call's callee returns to the caller, and so unwinds there.
                 let pads = if *kind == vlk_types::types::CallKind::Tail {
                     Vec::new()
                 } else {
                     super::facts::unwinds(
+                        &application.before,
                         &application.landing_pads,
-                        (application.before[index].start, end),
+                        index,
                         *call_at,
                     )
+                    .collect()
                 };
                 let unwound =
                     (!pads.is_empty()).then(|| [before.registers.clone(), after.registers.clone()]);
@@ -2211,10 +2214,6 @@ pub(super) fn left_on_entry(
         let mut left = entries[position].clone().expect("a block reached");
         let mut ways: Vec<(u64, BTreeSet<u16>)> = Vec::new();
         let mut ended = false;
-        let extent = (
-            blocks[position].start,
-            blocks.get(position + 1).map_or(u64::MAX, |next| next.start),
-        );
         for stmt in &blocks[position].stmts {
             if let Stmt {
                 at,
@@ -2226,27 +2225,12 @@ pub(super) fn left_on_entry(
                 thrown.extend(call.convention.clobbered());
                 thrown.remove(&vlk_ir::ir::EXCEPTION);
                 thrown.remove(&vlk_ir::ir::SELECTOR);
-                let pads = super::facts::unwinds(landing_pads, extent, *at);
-                ways.extend(pads.into_iter().map(|pad| (pad, thrown.clone())));
+                let pads = super::facts::unwinds(blocks, landing_pads, position, *at);
+                ways.extend(pads.map(|pad| (pad, thrown.clone())));
             }
             leave(stmt, &mut left);
-            match &stmt.kind {
-                StmtKind::Brif { target, .. } => ways.push((*target, left.clone())),
-                StmtKind::Br { target, .. } => {
-                    ways.push((*target, left.clone()));
-                    ended = true;
-                }
-                StmtKind::Switch { cases, default, .. } => {
-                    let targets = cases.iter().map(|(_, target)| *target).chain(*default);
-                    ways.extend(targets.map(|target| (target, left.clone())));
-                    ended = true;
-                }
-                StmtKind::Ret { .. }
-                | StmtKind::Trap(_)
-                | StmtKind::ExceptionReturn
-                | StmtKind::BrIndirect { .. } => ended = true,
-                _ => {}
-            }
+            ways.extend(stmt.targets().map(|&target| (target, left.clone())));
+            ended = !vlk_ir::ir::cfg::runs_on(Some(stmt));
             if ended {
                 break;
             }

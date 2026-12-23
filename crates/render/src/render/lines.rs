@@ -140,11 +140,16 @@ impl Body {
         self.lines.iter().map(|line| line.origin).collect()
     }
 
-    pub(super) fn casts(&self) -> usize {
-        self.lines
-            .iter()
-            .map(|line| super::cost::casts(&line.code.text()))
-            .sum()
+    pub(super) fn cost(&self) -> super::cost::Cost {
+        super::cost::Cost {
+            casts: self
+                .lines
+                .iter()
+                .map(|line| super::cost::casts(&line.code.text()))
+                .sum(),
+            lines: self.lines.len(),
+            jumps: self.jumps(),
+        }
     }
 
     pub(super) fn jumps(&self) -> usize {

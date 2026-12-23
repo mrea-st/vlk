@@ -95,7 +95,6 @@ fn source(instruction: MachineInstruction, inputs: &[u64]) -> Result<Vec<u64>, &
         | MachineInstruction::RiscvCsr { .. }
         | MachineInstruction::MipsFloatControl { .. }
         | MachineInstruction::ArmFloatStatus { .. }
-        | MachineInstruction::RiscvRounded { .. }
         | MachineInstruction::ArmBarrier { .. }
         | MachineInstruction::ArmExclusive { .. }
         | MachineInstruction::ArmCacheZero

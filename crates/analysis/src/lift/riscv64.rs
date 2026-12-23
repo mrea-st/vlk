@@ -16,8 +16,8 @@ use super::{Decoded, Machine};
 use vlk_arch::arch::riscv64::{F0, GP, RA, S0, SP, slot};
 use vlk_base::target::Isa;
 use vlk_ir::ir::{
-    AtomicOp, BinOp, Cond, Expr, MachineInstruction, Operation, Ordering, RegRef, RoundedOperation,
-    Rounding, Stmt, StmtKind,
+    AtomicOp, BinOp, Cond, Expr, MachineInstruction, Operation, Ordering, RegRef, Rounding, Stmt,
+    StmtKind,
 };
 use vlk_types::types::{CallKind, Convention, Precision};
 
@@ -191,10 +191,6 @@ fn rounding(mode: u8) -> Rounding {
         4 => Rounding::NearestAway,
         _ => Rounding::NearestEven,
     }
-}
-
-fn rounds_to_nearest(mode: u8) -> bool {
-    matches!(mode, 0 | 7)
 }
 
 impl<'a> Lifter<'a> {
@@ -381,7 +377,7 @@ impl<'a> Lifter<'a> {
             rounding: mode,
             ..
         } = *instruction;
-        let apply = Expr::apply;
+        let apply = |op: Operation, args| Expr::apply(op.rounded(rounding(mode)), args);
         match op {
             Op::FloatLoad(p) => {
                 let p = precision(p);
@@ -400,7 +396,7 @@ impl<'a> Lifter<'a> {
                     p.bits() / 8,
                 ));
             }
-            Op::Fused { op, precision: p } if rounds_to_nearest(mode) => {
+            Op::Fused { op, precision: p } => {
                 let p = precision(p);
                 let negate = |value: Expr| apply(Operation::FloatNegate(p), vec![value]);
                 let (a, b, c) = (
@@ -429,18 +425,10 @@ impl<'a> Lifter<'a> {
                 });
                 let arithmetic = |operation| apply(operation, vec![a.clone(), b.clone()]);
                 let value = match op {
-                    FloatBinary::Add if rounds_to_nearest(mode) => {
-                        arithmetic(Operation::FloatAdd(p))
-                    }
-                    FloatBinary::Sub if rounds_to_nearest(mode) => {
-                        arithmetic(Operation::FloatSub(p))
-                    }
-                    FloatBinary::Multiply if rounds_to_nearest(mode) => {
-                        arithmetic(Operation::FloatMul(p))
-                    }
-                    FloatBinary::Divide if rounds_to_nearest(mode) => {
-                        arithmetic(Operation::FloatDiv(p))
-                    }
+                    FloatBinary::Add => arithmetic(Operation::FloatAdd(p)),
+                    FloatBinary::Sub => arithmetic(Operation::FloatSub(p)),
+                    FloatBinary::Multiply => arithmetic(Operation::FloatMul(p)),
+                    FloatBinary::Divide => arithmetic(Operation::FloatDiv(p)),
                     FloatBinary::Min => float_extreme(p, false, a, b),
                     FloatBinary::Max => float_extreme(p, true, a, b),
                     FloatBinary::Sign if rs1 == rs2 => a,
@@ -461,14 +449,10 @@ impl<'a> Lifter<'a> {
                     FloatBinary::SignXor => {
                         Expr::bin(BinOp::Xor, a, Expr::bin(BinOp::And, b, sign))
                     }
-                    _ => {
-                        self.rounded(instruction, pc);
-                        return;
-                    }
                 };
                 self.write_float(rd, p, value);
             }
-            Op::FloatSqrt(p) if rounds_to_nearest(mode) => {
+            Op::FloatSqrt(p) => {
                 let p = precision(p);
                 let value = apply(Operation::FloatSqrt(p), vec![Self::read_float(rs1, p)]);
                 self.write_float(rd, p, value);
@@ -486,9 +470,7 @@ impl<'a> Lifter<'a> {
                 );
                 self.write(rd, value);
             }
-            Op::FloatConvert { to }
-                if to == decode::Precision::Double || rounds_to_nearest(mode) =>
-            {
+            Op::FloatConvert { to } => {
                 let to = precision(to);
                 let from = match to {
                     Precision::Single => Precision::Double,
@@ -521,9 +503,7 @@ impl<'a> Lifter<'a> {
                 };
                 self.write(rd, value);
             }
-            Op::IntToFloat { to, word, signed }
-                if rounds_to_nearest(mode) || (word && to == decode::Precision::Double) =>
-            {
+            Op::IntToFloat { to, word, signed } => {
                 let to = precision(to);
                 let source = if word && !self.narrow() {
                     low(self.read(rs1))
@@ -564,87 +544,8 @@ impl<'a> Lifter<'a> {
                 let value = float_class(p, Self::read_float(rs1, p));
                 self.write(rd, value);
             }
-            _ => self.rounded(instruction, pc),
+            _ => self.unsupported(instruction, pc, vec![F0 + u16::from(rd)]),
         }
-    }
-
-    /// A float instruction whose mode field asks for a rounding the IR's
-    /// arithmetic does not do: a machine statement on the operands' bits.
-    fn rounded(&mut self, instruction: &Instruction, pc: u64) {
-        let Instruction {
-            op,
-            rd,
-            rs1,
-            rs2,
-            rs3,
-            rounding: mode,
-            ..
-        } = *instruction;
-        let float = |register: u8, p: decode::Precision| Self::read_float(register, precision(p));
-        let (operation, inputs) = match op {
-            Op::FloatBinary { op, precision: p } => {
-                let operation = match op {
-                    FloatBinary::Add => RoundedOperation::Add,
-                    FloatBinary::Sub => RoundedOperation::Subtract,
-                    FloatBinary::Multiply => RoundedOperation::Multiply,
-                    FloatBinary::Divide => RoundedOperation::Divide,
-                    _ => {
-                        self.unsupported(instruction, pc, vec![F0 + u16::from(rd)]);
-                        return;
-                    }
-                };
-                (operation(precision(p)), vec![float(rs1, p), float(rs2, p)])
-            }
-            Op::FloatSqrt(p) => (
-                RoundedOperation::SquareRoot(precision(p)),
-                vec![float(rs1, p)],
-            ),
-            Op::Fused { op, precision: p } => {
-                let operation = match op {
-                    Fused::MultiplyAdd => RoundedOperation::MultiplyAdd,
-                    Fused::MultiplySub => RoundedOperation::MultiplySubtract,
-                    Fused::NegatedMultiplySub => RoundedOperation::NegatedMultiplySubtract,
-                    Fused::NegatedMultiplyAdd => RoundedOperation::NegatedMultiplyAdd,
-                };
-                (
-                    operation(precision(p)),
-                    vec![float(rs1, p), float(rs2, p), float(rs3, p)],
-                )
-            }
-            Op::FloatConvert {
-                to: decode::Precision::Single,
-            } => (
-                RoundedOperation::Narrow,
-                vec![float(rs1, decode::Precision::Double)],
-            ),
-            Op::IntToFloat { to, word, signed } => (
-                RoundedOperation::FromInteger {
-                    to: precision(to),
-                    word,
-                    signed,
-                },
-                vec![self.operand(rs1)],
-            ),
-            _ => {
-                self.unsupported(instruction, pc, vec![F0 + u16::from(rd)]);
-                return;
-            }
-        };
-        let output = RegRef {
-            index: vlk_ir::ir::temporaries::RISCV_OUTPUT,
-            width: 64,
-        };
-        self.out.stmts.push(Stmt::machine(
-            MachineInstruction::RiscvRounded { operation, mode },
-            inputs,
-            vec![output],
-        ));
-        let result = operation.result();
-        let bits = match result {
-            Precision::Double => Expr::reg(output.index, 64),
-            Precision::Single => low(Expr::reg(output.index, 64)),
-        };
-        self.write_float(rd, result, bits);
     }
 
     fn atomic(&mut self, instruction: &Instruction) {

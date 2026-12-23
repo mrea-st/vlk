@@ -94,7 +94,7 @@ pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> Option<()>
         let carry = Expr::bin(BinOp::And, Expr::bin(BinOp::Shr, old, bit), Expr::number(1));
         lifter.set_flags(Flags::bit_tested(carry, lifter.earlier()));
     } else if op == AtomicOp::CompareExchange {
-        lifter.set_flags(Flags::difference(expected.clone(), old.clone()));
+        lifter.set_flags(Flags::difference(bits, expected.clone(), old.clone()));
         super::integer::write_accumulator(lifter, old, expected, bits);
     } else if op == AtomicOp::Exchange {
         write_operand(lifter, instruction, source_index, old)?;
@@ -104,12 +104,13 @@ pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> Option<()>
             AtomicOp::Sub => BinOp::Sub,
             AtomicOp::And => BinOp::And,
             AtomicOp::Or => BinOp::Or,
-            _ => BinOp::Xor,
+            AtomicOp::Xor => BinOp::Xor,
+            _ => return None,
         };
         let flags = match op {
-            AtomicOp::Add => Flags::sum(old.clone(), source),
-            AtomicOp::Sub => Flags::difference(old.clone(), source),
-            _ => Flags::logic_at(Expr::bin(binary, old.clone(), source), u32::from(bits)),
+            AtomicOp::Add => Flags::sum(bits, old.clone(), source),
+            AtomicOp::Sub => Flags::difference(bits, old.clone(), source),
+            _ => Flags::logic(bits, Expr::bin(binary, old.clone(), source)),
         };
         lifter.set_flags(
             if matches!(instruction.mnemonic(), Mnemonic::Inc | Mnemonic::Dec) {
@@ -164,7 +165,7 @@ fn wide_compare_exchange(lifter: &mut Lifter, addr: Expr, width: u8) {
         Expr::bin(BinOp::Xor, low.clone(), low_expected),
         Expr::bin(BinOp::Xor, high.clone(), high_expected),
     );
-    let equal = Flags::difference(difference.clone(), Expr::number(0));
+    let equal = Flags::difference(half, difference.clone(), Expr::number(0));
     lifter.set_flags(equal.keeping(flags::ALL & !flags::ZERO, lifter.earlier()));
     // Both decisions are made before either expected register changes.
     let kept = |register: u16, found: Expr| {

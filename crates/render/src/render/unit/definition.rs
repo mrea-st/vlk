@@ -137,6 +137,27 @@ impl Definition {
         &self.text
     }
 
+    /// The header that declares this function, with every record its type names, on both
+    /// systems. Any other would keep the code from compiling on one of them.
+    pub(in crate::render) fn portable_header(&self, platform: Platform) -> Option<&'static str> {
+        let shared = |kind, name: &str| {
+            headers::header(platform, kind, name).filter(|header| {
+                headers::declared_on_both(platform, kind, name, [*header].into_iter())
+            })
+        };
+        let header = shared(Declared::Function, self.declares(Declared::Function)?)?;
+        let mut portable = self
+            .names
+            .iter()
+            .all(|record| shared(Declared::Record, record).is_some());
+        if let Some(ret) = &self.ret {
+            records(ret, Named::Held, &mut |record, _| {
+                portable &= shared(Declared::Record, record).is_some();
+            });
+        }
+        portable.then_some(header)
+    }
+
     /// The same, which holds values of `types`.
     pub(in crate::render) fn holding<'a>(
         mut self,
@@ -213,8 +234,8 @@ fn records(ty: &CType, named: Named, visit: &mut dyn FnMut(&str, Named)) {
                 records(ty, Named::Passed, visit);
             }
         }
-        CType::Named(name) => {
-            if let Some(record) = record(name) {
+        CType::Named(_) => {
+            if let Some(record) = ty.record() {
                 visit(record, named);
             }
         }
@@ -222,12 +243,15 @@ fn records(ty: &CType, named: Named, visit: &mut dyn FnMut(&str, Named)) {
     }
 }
 
-/// `struct s` of `const struct s`.
-fn record(name: &str) -> Option<&str> {
-    let name = name
-        .trim_start_matches("const ")
-        .trim_start_matches("volatile ");
-    (name.starts_with("struct ") || name.starts_with("union ")).then_some(name)
+/// The records a value of type `ty` holds.
+pub(in crate::render) fn held(ty: &CType) -> BTreeSet<String> {
+    let mut held = BTreeSet::new();
+    records(ty, Named::Held, &mut |record, named| {
+        if named == Named::Held {
+            held.insert(record.to_owned());
+        }
+    });
+    held
 }
 
 /// The definitions of a program, each once, in an order C takes.

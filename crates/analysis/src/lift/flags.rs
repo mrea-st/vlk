@@ -126,46 +126,35 @@ impl Flags {
         ]
     }
 
-    pub fn difference(lhs: Expr, rhs: Expr) -> Self {
-        Self::new(Source::Difference, lhs, rhs)
+    pub fn difference(width: u8, lhs: Expr, rhs: Expr) -> Self {
+        Self::new(Source::Difference, width, lhs, rhs)
     }
 
-    pub fn sum(lhs: Expr, rhs: Expr) -> Self {
-        Self::new(Source::Sum, lhs, rhs)
+    pub fn sum(width: u8, lhs: Expr, rhs: Expr) -> Self {
+        Self::new(Source::Sum, width, lhs, rhs)
     }
 
-    pub fn subtract_with_carry(lhs: Expr, rhs: Expr, carry: Expr) -> Self {
+    pub fn subtract_with_carry(width: u8, lhs: Expr, rhs: Expr, carry: Expr) -> Self {
         Self {
             carry_in: Some(carry),
-            ..Self::new(Source::SubtractWithCarry, lhs, rhs)
+            ..Self::new(Source::SubtractWithCarry, width, lhs, rhs)
         }
     }
 
-    pub fn logic(result: Expr) -> Self {
-        Self::new(Source::Logic, result, Expr::number(0))
+    pub fn logic(width: u8, result: Expr) -> Self {
+        Self::new(Source::Logic, width, result, Expr::number(0))
     }
 
-    pub fn logic_at(result: Expr, width: u32) -> Self {
-        Self::logic(result).at(width as u8)
-    }
-
-    /// These flags as an operation of `width` bits sets them.
-    pub fn at(self, width: u8) -> Self {
-        Self { width, ..self }
-    }
-
-    pub fn result(result: Expr) -> Self {
-        Self::new(Source::Result, result, Expr::number(0))
+    pub fn result(width: u8, result: Expr) -> Self {
+        Self::new(Source::Result, width, result, Expr::number(0))
     }
 
     pub fn zero(bit: Expr) -> Self {
-        Self::new(Source::Zero, bit, Expr::number(0))
+        Self::of_bits(Source::Zero, bit, Expr::number(0))
     }
 
-    pub fn shift(result: Expr, carry: Expr) -> Self {
-        // The carry is one bit of a value that may be wider than the result.
-        let width = comparison_width(&result, &Expr::number(0));
-        Self::new(Source::Shift, result, carry).at(width)
+    pub fn shift(width: u8, result: Expr, carry: Expr) -> Self {
+        Self::new(Source::Shift, width, result, carry)
     }
 
     pub fn keeping_overflow(self, overflow: Option<Expr>) -> Self {
@@ -176,7 +165,7 @@ impl Flags {
     }
 
     pub fn float_compare(lhs: Expr, rhs: Expr, precision: Precision) -> Self {
-        Self::new(Source::FloatCompare(precision), lhs, rhs)
+        Self::new(Source::FloatCompare(precision), precision.bits(), lhs, rhs)
     }
 
     /// Whether the x86 parity flag is set (`even`) or clear: set by an even
@@ -280,7 +269,7 @@ impl Flags {
 
     pub fn stored(byte: Expr, overflow: Option<Expr>) -> Self {
         let known = overflow.is_some();
-        Self::new(
+        Self::of_bits(
             Source::Stored { overflow: known },
             byte,
             overflow.unwrap_or(Expr::number(0)),
@@ -434,21 +423,27 @@ impl Flags {
     }
 
     pub fn carry(bit: Expr) -> Self {
-        Self::new(Source::Carry, bit, Expr::number(0))
+        Self::of_bits(Source::Carry, bit, Expr::number(0))
     }
 
     pub fn carry_overflow(lost: Expr) -> Self {
-        Self::new(Source::CarryOverflow, lost, Expr::number(0))
+        Self::of_bits(Source::CarryOverflow, lost, Expr::number(0))
     }
 
     pub fn fixed(nzcv: u8) -> Self {
-        Self::new(Source::Fixed(nzcv), Expr::number(0), Expr::number(0))
+        Self::of_bits(Source::Fixed(nzcv), Expr::number(0), Expr::number(0))
     }
 
-    fn new(source: Source, lhs: Expr, rhs: Expr) -> Self {
+    /// Flags kept as bits, whose width decides nothing.
+    fn of_bits(source: Source, lhs: Expr, rhs: Expr) -> Self {
+        Self::new(source, comparison_width(&lhs, &rhs), lhs, rhs)
+    }
+
+    /// The flags an operation of `width` bits sets.
+    fn new(source: Source, width: u8, lhs: Expr, rhs: Expr) -> Self {
         Self {
             source,
-            width: comparison_width(&lhs, &rhs),
+            width,
             lhs,
             rhs,
             chosen: None,
@@ -939,11 +934,11 @@ fn sum(a: &Expr, b: &Expr, width: u8, cond: Cond, isa: Isa) -> Test {
         // a logical result where it is not.
         if c == 0 {
             let flags = if carry_is_borrow(isa) {
-                Flags::difference(a.clone(), Expr::number(0))
+                Flags::difference(width, a.clone(), Expr::number(0))
             } else {
-                Flags::logic(a.clone())
+                Flags::logic(width, a.clone())
             };
-            return flags.at(width).test(cond, isa);
+            return flags.test(cond, isa);
         }
         // `a + c` against zero is `a` against `-c`, which fits unless `c`
         // is the lowest signed value.
@@ -1260,9 +1255,9 @@ mod tests {
                     for rhs in [Expr::reg(1, bits as u8), Expr::number(b)] {
                         for kind in 0..3u8 {
                             let flags = match kind {
-                                0 => Flags::difference(lhs.clone(), rhs.clone()),
-                                1 => Flags::sum(lhs.clone(), rhs.clone()),
-                                _ => Flags::logic(lhs.clone()),
+                                0 => Flags::difference(bits as u8, lhs.clone(), rhs.clone()),
+                                1 => Flags::sum(bits as u8, lhs.clone(), rhs.clone()),
+                                _ => Flags::logic(bits as u8, lhs.clone()),
                             };
                             let nzcv = reference(kind, a, b, bits, isa);
                             for cond in CONDITIONS {
@@ -1283,8 +1278,8 @@ mod tests {
     #[test]
     fn a_conditional_compare_tests_both_conditions() {
         // cmp x0, x1; ccmp x2, x3, #0, eq: `eq` holds when both pairs match.
-        let earlier = Flags::difference(Expr::reg(0, 64), Expr::reg(1, 64));
-        let flags = Flags::difference(Expr::reg(2, 64), Expr::reg(3, 64))
+        let earlier = Flags::difference(64, Expr::reg(0, 64), Expr::reg(1, 64));
+        let flags = Flags::difference(64, Expr::reg(2, 64), Expr::reg(3, 64))
             .chosen_by(earlier.test(Cond::Eq, Isa::AArch64), 0)
             .expect("known");
         let test = flags.test(Cond::Eq, Isa::AArch64);

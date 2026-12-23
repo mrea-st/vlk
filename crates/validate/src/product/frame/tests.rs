@@ -395,13 +395,18 @@ impl Random {
 /// registers and memory hold there with what the analysis states.
 #[test]
 fn a_run_finds_the_frame_where_the_analysis_places_it() {
-    const ENTRY: u64 = 0x7000_0000;
     const REACHED: u16 = 500;
     let mut random = Random(0x0f4a_3e5e_ed12_3456);
-    let in_frame = |value: u64| value.abs_diff(ENTRY) < 0x10000;
     let (mut offsets, mut bases, mut escapes) = (0, 0, 0);
     for round in 0..3_000u64 {
         let narrow = round % 2 == 1;
+        let isa = if narrow {
+            vlk_base::target::Isa::I386
+        } else {
+            vlk_base::target::Isa::X86_64
+        };
+        let entry = vlk_eval::eval::entry_stack(isa);
+        let in_frame = |value: u64| value.abs_diff(entry) < 0x1000;
         let last = 4;
         let blocks: Vec<Block> = (0..=last)
             .map(|index| {
@@ -423,9 +428,9 @@ fn a_run_finds_the_frame_where_the_analysis_places_it() {
         if placed.is_none() && addresses.is_none() {
             continue;
         }
-        let mut registers = vec![(SP, ENTRY)];
+        let mut registers = Vec::new();
         for register in [RBX, RAX, RDI, 1, 2] {
-            registers.push((register, 0x10_0000 * (1 + random.below(0x100))));
+            registers.push((register, 0x10_0000 * (1 + random.below(0x100)) + 0x8000));
         }
         registers.extend((0..last as u16).map(|index| (100 + index, random.below(2))));
         let setup = vlk_eval::eval::Setup {
@@ -445,22 +450,21 @@ fn a_run_finds_the_frame_where_the_analysis_places_it() {
                 cut[at]
                     .stmts
                     .extend([assign(REACHED, Expr::number(1)), ret()]);
-                let mut ir =
-                    vlk_ir::ir::FunctionIr::single_block(vlk_base::target::Isa::X86_64, Vec::new());
+                let mut ir = vlk_ir::ir::FunctionIr::single_block(isa, Vec::new());
                 ir.blocks = cut;
                 let (held, memory) =
                     vlk_eval::eval::state_after(&ir, &setup).expect("the statements run");
                 if held.get(&REACHED) == Some(&1) {
                     if let Some(placed) = &placed {
                         let offset = placed[at][position].expect("a block a run enters");
-                        assert_eq!(held[&SP], ENTRY.wrapping_add_signed(offset), "{blocks:#?}");
+                        assert_eq!(held[&SP], entry.wrapping_add_signed(offset), "{blocks:#?}");
                         offsets += 1;
                     }
                     if let Some(state) = &state {
                         for register in [SP, RBX, RAX, RDI, 1, 2] {
                             let value = held[&register];
                             if let Some(offset) = state.bases.get(&register) {
-                                assert_eq!(value, ENTRY.wrapping_add_signed(*offset));
+                                assert_eq!(value, entry.wrapping_add_signed(*offset));
                                 bases += 1;
                             } else {
                                 assert!(
@@ -470,13 +474,12 @@ fn a_run_finds_the_frame_where_the_analysis_places_it() {
                             }
                         }
                         let stored = memory.keys().any(|&start| {
-                            let bytes: Option<Vec<u8>> = (start..start + 8)
-                                .map(|address| memory.get(&address).copied())
+                            let bytes: Option<Vec<u8>> = (0..8)
+                                .map(|at| memory.get(&start.wrapping_add(at)).copied())
                                 .collect();
-                            start % 8 == 0
-                                && bytes.is_some_and(|bytes| {
-                                    in_frame(u64::from_le_bytes(bytes.try_into().expect("8 bytes")))
-                                })
+                            bytes.is_some_and(|bytes| {
+                                in_frame(u64::from_le_bytes(bytes.try_into().expect("8 bytes")))
+                            })
                         });
                         assert!(!stored || state.escaped, "{at}, {position} of {blocks:#?}");
                         escapes += usize::from(stored);

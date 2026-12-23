@@ -1,4 +1,4 @@
-use super::{quiet, round, widen};
+use super::{narrow, quiet, widen};
 use vlk_types::types::Precision::{self, Double, Single};
 
 /// The sign bit's place, the exponent field's width, the fraction's width
@@ -93,7 +93,7 @@ fn check_widening(bits: u64, precision: Precision) {
         assert_eq!(significand, expected, "{bits:#x}");
         let kept = widen(bits, precision, false);
         assert_eq!(kept, (1 << 63 | payload, top), "{bits:#x}");
-        assert_eq!(round(kept.0, kept.1, precision), quiet(bits, precision));
+        assert_eq!(narrow(kept.0, kept.1, precision), quiet(bits, precision));
     } else {
         assert_eq!(widen(bits, precision, false), (significand, top));
         // The integer bit is clear in a zero alone: every other value is normal.
@@ -110,7 +110,7 @@ fn check_widening(bits: u64, precision: Precision) {
         back |= 1 << (fraction_bits - 1);
     }
     assert_eq!(quiet(bits, precision), back, "{bits:#x}");
-    assert_eq!(round(significand, top, precision), back, "{bits:#x}");
+    assert_eq!(narrow(significand, top, precision), back, "{bits:#x}");
 }
 
 #[test]
@@ -157,7 +157,7 @@ fn widened_values_have_their_published_encodings() {
 /// with the two floats beside it.
 fn check_rounding(significand: u64, top: u64, precision: Precision) {
     let (sign, exponent_bits, fraction_bits, bias) = layout(precision);
-    let result = round(significand, top, precision);
+    let result = narrow(significand, top, precision);
     let context = format!("{significand:#x} {top:#x}: {result:#x}");
     assert_eq!(result >> sign, top >> 15 & 1, "{context}");
     let result = result & ((1 << sign) - 1);
@@ -306,16 +306,16 @@ fn rounding_handles_the_ends_of_the_range_and_every_unusual_encoding() {
         (1 << 62, 0x7fff, 0xffc0_0000, 0xfff8_0000_0000_0000),
     ] {
         assert_eq!(
-            round(significand, exponent, Single),
+            narrow(significand, exponent, Single),
             single,
             "{significand:#x} {exponent:#x}"
         );
         assert_eq!(
-            round(significand, exponent, Double),
+            narrow(significand, exponent, Double),
             double,
             "{significand:#x} {exponent:#x}"
         );
         // The bits above the sign are no part of the value.
-        assert_eq!(round(significand, exponent | 0xabcd << 16, Double), double);
+        assert_eq!(narrow(significand, exponent | 0xabcd << 16, Double), double);
     }
 }

@@ -59,9 +59,7 @@ pub(super) fn expression(call: &Stmt, ctx: &Ctx<'_>) -> Option<String> {
     {
         return None;
     }
-    let Some((bits, _)) = ret.integer().filter(|(bits, _)| *bits <= 32) else {
-        return None;
-    };
+    let (bits, _) = ret.integer().filter(|(bits, _)| *bits <= 32)?;
     for output in call.call_outputs() {
         if !ctx.call_outputs.used(call, output) {
             continue;

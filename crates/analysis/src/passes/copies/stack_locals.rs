@@ -2,6 +2,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_ir::ir::cfg::{Cfg, Forward, Place, common, forward, opaque, visit};
 use vlk_ir::ir::def_use::Definitions;
+use vlk_ir::ir::frame::{Address, VolatileSlots};
 use vlk_ir::ir::memory::{MayWrite, may_write};
 use vlk_ir::ir::visit::{collect_reads, statement_reads_register, statement_writes_register};
 use vlk_ir::ir::{Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
@@ -226,6 +227,7 @@ fn locals(ir: &FunctionIr, sp: u16, declared: &FxHashSet<u16>) -> Vec<Local> {
 /// Whether the program declares an integer of `width` bytes, and nothing else, at `addr`.
 fn declared_integer(ir: &FunctionIr, addr: &Expr, width: u8, sp: u16) -> bool {
     let slot = crate::passes::frame_slots::frame_slot(addr, 0, sp);
+    let volatile = VolatileSlots::of(ir);
     let end = |slot: i64, size: u64| i128::from(slot) + i128::from(size);
     ir.debug_locals.iter().any(|local| {
         Some(local.slot) == slot
@@ -234,7 +236,7 @@ fn declared_integer(ir: &FunctionIr, addr: &Expr, width: u8, sp: u16) -> bool {
                 .ty
                 .integer()
                 .is_some_and(|(bits, _)| bits == u32::from(width) * 8)
-            && !local.ty.is_volatile()
+            && !volatile.hold(Address::stack(local.slot), width)
             && !local.ty.is_bool()
             && !ir.debug_locals.iter().any(|other| {
                 !std::ptr::eq(local, other)

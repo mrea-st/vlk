@@ -367,11 +367,11 @@ fn lift_instruction(
         }
         Cmp => {
             let (a, b) = (operand(ins, 0)?, operand(ins, 1)?);
-            lifter.set_flags(Flags::difference(a, b));
+            lifter.set_flags(Flags::difference(operand_width(ins, 0)?, a, b));
         }
         Test => {
             let masked = Expr::bin(BinOp::And, operand(ins, 0)?, operand(ins, 1)?);
-            lifter.set_flags(Flags::logic_at(masked, operand_width(ins, 0)?.into()));
+            lifter.set_flags(Flags::logic(operand_width(ins, 0)?, masked));
         }
         Shl | Sal => shift(lifter, ins, BinOp::Shl)?,
         Shr => shift(lifter, ins, BinOp::Shr)?,
@@ -398,8 +398,9 @@ fn lift_instruction(
                 Cdq => 32,
                 _ => 64,
             };
-            let sign = Expr::bin(
+            let sign = Expr::op(
                 BinOp::Sar,
+                width,
                 Lifter::read_reg(RAX, width),
                 Expr::number(u64::from(width) - 1),
             );
@@ -407,7 +408,8 @@ fn lift_instruction(
         }
         Neg => {
             let value = operand(ins, 0)?;
-            lifter.set_flags(Flags::difference(Expr::number(0), value.clone()));
+            let width = operand_width(ins, 0)?;
+            lifter.set_flags(Flags::difference(width, Expr::number(0), value.clone()));
             let negated = Expr::bin(BinOp::Sub, Expr::number(0), value);
             write_destination(lifter, ins, negated)?;
         }
@@ -419,10 +421,14 @@ fn lift_instruction(
         // Both leave the carry as it was.
         Inc | Dec => {
             let (value, one) = (operand(ins, 0)?, Expr::number(1));
+            let width = operand_width(ins, 0)?;
             let (op, flags) = if mnemonic == Inc {
-                (BinOp::Add, Flags::sum(value.clone(), one.clone()))
+                (BinOp::Add, Flags::sum(width, value.clone(), one.clone()))
             } else {
-                (BinOp::Sub, Flags::difference(value.clone(), one.clone()))
+                (
+                    BinOp::Sub,
+                    Flags::difference(width, value.clone(), one.clone()),
+                )
             };
             lifter.set_flags(flags.keeping(flags::CARRY, lifter.earlier()));
             write_destination(lifter, ins, Expr::bin(op, value, one))?;

@@ -8,7 +8,9 @@ use super::remembered::Remembered;
 use crate::analysis::variadic::RegisterSaves;
 use vlk_base::target::{Format, Isa};
 use vlk_ir::ir::va_list::{Arg, Start};
-use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, MachineInstruction, RegRef, Stmt, StmtKind};
+use vlk_ir::ir::{
+    BinOp, Call, Expr, FunctionIr, MachineInstruction, Origin, RegRef, Stmt, StmtKind,
+};
 use vlk_types::types::variadic::{ListLayout, Variadic};
 use vlk_types::types::{CType, Convention};
 
@@ -258,9 +260,13 @@ fn add(lhs: Expr, rhs: Expr) -> Expr {
         rhs: offset,
         ..
     } = &lhs
-        && let (Expr::Const(a, _), Expr::Const(b, _)) = (offset.as_ref(), &rhs)
+        && let (Expr::Const(..), Expr::Const(..)) = (offset.as_ref(), &rhs)
     {
-        return Expr::bin(BinOp::Add, *base.clone(), Expr::number(a.wrapping_add(*b)));
+        return Expr::bin(
+            BinOp::Add,
+            *base.clone(),
+            Expr::bin(BinOp::Add, *offset.clone(), rhs),
+        );
     }
     Expr::bin(BinOp::Add, lhs, rhs)
 }
@@ -347,10 +353,8 @@ impl State {
                     .get(index)
                     .cloned()
                     .unwrap_or_else(|| expr.clone());
-                if *width == 32
-                    && let Expr::Const(value, _) = value
-                {
-                    return Some(Expr::number(value & 0xffff_ffff));
+                if *width == 32 && matches!(value, Expr::Const(..)) {
+                    return Some(value.low(32));
                 }
                 Some(if *width == 32 {
                     list.cut_to_word(value)
@@ -379,7 +383,11 @@ impl State {
                     Expr::op(*op, *width, lhs, rhs)
                 };
                 Some(
-                    if self.bits != 0 && reads_any(&value, &self.symbols, STACK) {
+                    if self.bits != 0
+                        && vlk_ir::ir::visit::reads_any(&value, |register| {
+                            register == STACK || self.symbols.contains(&register)
+                        })
+                    {
                         canonical(&value, self.bits)
                     } else {
                         value
@@ -1892,15 +1900,6 @@ struct Seed {
     bits: u32,
 }
 
-fn reads_any(expr: &Expr, registers: &FxHashSet<u16>, also: u16) -> bool {
-    match expr {
-        Expr::Reg { index, .. } => *index == also || registers.contains(index),
-        _ => vlk_ir::ir::visit::children(expr)
-            .into_iter()
-            .any(|child| reads_any(child, registers, also)),
-    }
-}
-
 /// `expr` modulo 2^bits as a sum of its terms, the list pointer first and
 /// the constant last.
 fn canonical(expr: &Expr, bits: u32) -> Expr {
@@ -1924,9 +1923,11 @@ fn canonical(expr: &Expr, bits: u32) -> Expr {
         });
     }
     match (sum, form.constant) {
-        (None, constant) => Expr::number(constant),
-        (Some(sum), 0) => sum,
-        (Some(sum), constant) => Expr::bin(BinOp::Add, sum, Expr::number(constant)),
+        (None, (constant, origin)) => Expr::literal(constant, origin),
+        (Some(sum), (0, _)) => sum,
+        (Some(sum), (constant, origin)) => {
+            Expr::bin(BinOp::Add, sum, Expr::literal(constant, origin))
+        }
     }
 }
 
@@ -2003,7 +2004,7 @@ fn loop_seed(ir: &FunctionIr, list: &List, header: usize) -> Option<Seed> {
     };
     let stored = affine(value, bits);
     // The sum less one pass's steps.
-    let mut previous = stored.constant;
+    let mut previous = stored.constant.0;
     for (atom, coefficient) in &stored.terms {
         let Expr::Reg { index, .. } = atom else {
             return None;
@@ -2023,7 +2024,7 @@ fn loop_seed(ir: &FunctionIr, list: &List, header: usize) -> Option<Seed> {
                 {
                     return None;
                 }
-                previous = previous.wrapping_sub(coefficient.wrapping_mul(step.constant));
+                previous = previous.wrapping_sub(coefficient.wrapping_mul(step.constant.0));
             }
             _ => return None,
         }
@@ -2037,7 +2038,7 @@ fn loop_seed(ir: &FunctionIr, list: &List, header: usize) -> Option<Seed> {
     };
     let mut entered = Affine {
         terms: Vec::new(),
-        constant: previous,
+        constant: (previous, Origin::Number),
     };
     let mut solved = None;
     let mut symbols = FxHashSet::default();
@@ -2082,9 +2083,10 @@ fn loop_seed(ir: &FunctionIr, list: &List, header: usize) -> Option<Seed> {
         for (atom, part) in set.terms {
             entered.terms.push((atom, part.wrapping_mul(*coefficient)));
         }
-        entered.constant = entered
+        entered.constant.0 = entered
             .constant
-            .wrapping_add(set.constant.wrapping_mul(*coefficient));
+            .0
+            .wrapping_add(set.constant.0.wrapping_mul(*coefficient));
     }
     let read_once: u64 = entered
         .terms
@@ -2092,7 +2094,7 @@ fn loop_seed(ir: &FunctionIr, list: &List, header: usize) -> Option<Seed> {
         .map(|(_, part)| *part)
         .fold(0, u64::wrapping_add);
     let mask = vlk_ir::ir::semantics::mask(bits);
-    if read_once & mask != 1 || entered.constant & mask != 0 {
+    if read_once & mask != 1 || entered.constant.0 & mask != 0 {
         return None;
     }
     let register = solved?;

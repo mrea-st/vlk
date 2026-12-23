@@ -9,8 +9,7 @@ pub(super) fn render(addr: &Expr, value: &Expr, width: u8, ctx: &Ctx<'_>) -> Cod
     if let Some(assignment) = assignment(addr, value, width, ctx) {
         return assignment.into();
     }
-    let addr = expr::unmasked_object_address(addr, ctx);
-    let address = expr::copy_address(&addr, width, ctx).expect("a store of bytes has an address");
+    let address = expr::copy_address(addr, width, ctx).expect("a store of bytes has an address");
     let ty = type_of(width, false);
     let value = conformed(
         value,
@@ -45,8 +44,7 @@ pub(super) fn assignment(
             let value = expr::float_assignment(value, held, ctx);
             return Some(Assignment::plain(place.text, value));
         }
-        place.text = place.seen_as(&integer, &addr, ctx);
-        place.ty = integer;
+        place = place.seen_as(&integer, &addr, ctx);
     }
     let pointer = place.ty.is_pointer();
     let printed = if pointer {

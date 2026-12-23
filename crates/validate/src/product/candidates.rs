@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::run::observable;
 use super::{Application, Candidate};
-use crate::{registers_read, shape, unmodeled};
+use crate::{determined, registers_read, shape};
 use rustc_hash::FxHashSet;
 use vlk_ir::ir::visit::reads_memory;
 use vlk_ir::ir::{Block, Expr, Stmt, StmtKind};
@@ -333,8 +333,8 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
                 && a != b
                 && written.0.keeps(a)
                 && written.1.keeps(b)
-                && unmodeled(a).is_none()
-                && unmodeled(b).is_none()
+                && determined(a)
+                && determined(b)
             {
                 let pair = (kept(a.clone(), width * 8), kept(b.clone(), width * 8));
                 if seen.insert(pair.clone()) {
@@ -358,8 +358,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
         })
         .collect();
     let mut push = |pair: Candidate| {
-        if unmodeled(&pair.0).is_none() && unmodeled(&pair.1).is_none() && seen.insert(pair.clone())
-        {
+        if determined(&pair.0) && determined(&pair.1) && seen.insert(pair.clone()) {
             found.push(pair);
         }
     };
@@ -737,8 +736,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
         }
     }
     for pair in super::loops::candidates(&application.before, &application.after) {
-        if unmodeled(&pair.0).is_none() && unmodeled(&pair.1).is_none() && seen.insert(pair.clone())
-        {
+        if determined(&pair.0) && determined(&pair.1) && seen.insert(pair.clone()) {
             found.push(pair);
         }
     }
@@ -1104,8 +1102,7 @@ impl Written {
     fn record(&mut self, stmt: &Stmt) {
         match &stmt.kind {
             StmtKind::Assign { dest, value, .. } => {
-                // An equation states only what the solver has a meaning for.
-                let held = if dest.width == 64 && unmodeled(value).is_none() {
+                let held = if dest.width == 64 && determined(value) {
                     self.at_entry(value)
                 } else {
                     None
@@ -1187,8 +1184,8 @@ pub(super) fn differences(
     if old == new {
         return;
     }
-    if unmodeled(old).is_none()
-        && unmodeled(new).is_none()
+    if determined(old)
+        && determined(new)
         && let Some(old) = written.0.at_entry(old)
         && let Some(new) = written.1.at_entry(new)
         && old != new

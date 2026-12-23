@@ -171,18 +171,22 @@ pub fn import_argument_type(
     call: Option<&Stmt>,
 ) -> Option<CType> {
     match arg {
-        Expr::Const(value, _)
+        Expr::Const(..)
             if analysis.references.iter().any(|reference| {
-                reference.addr == *value && reference.pointer.is_none() && reference.text.is_some()
+                arg.place() == Some(reference.addr)
+                    && reference.pointer.is_none()
+                    && reference.text.is_some()
             }) =>
         {
             Some(CType::pointer_to(CType::Named("char".into())))
         }
         Expr::Const(value, _)
-            if image.section_at(*value).is_none()
-                && !image.functions.contains_key(value)
-                && !image.data_symbols.contains_key(value)
-                && !image.imports.contains_key(value) =>
+            if arg.place().is_none_or(|place| {
+                image.section_at(place).is_none()
+                    && !image.functions.contains_key(&place)
+                    && !image.data_symbols.contains_key(&place)
+                    && !image.imports.contains_key(&place)
+            }) =>
         {
             if *value <= i32::MAX as u64 || (*value >= 1 << 63 && value.wrapping_neg() < 1 << 31) {
                 Some(CType::I32)
@@ -235,25 +239,25 @@ pub fn import_argument_type(
 
 fn unused_argument_type(image: &Image, analysis: &Analysis, value: &Expr) -> CType {
     let ir = &analysis.ir;
-    if let Expr::Const(address, _) = value
+    if let Some(address) = value.place()
         && analysis.references.iter().any(|reference| {
-            reference.addr == *address && reference.pointer.is_none() && reference.text.is_some()
+            reference.addr == address && reference.pointer.is_none() && reference.text.is_some()
         })
     {
         return CType::pointer_to(CType::Named("const void".into()));
     }
-    if let Expr::Const(address, _) = value {
-        if *address != 0
+    if let Some(address) = value.place() {
+        if address != 0
             && image
                 .functions
-                .get(address)
+                .get(&address)
                 .is_some_and(|function| function.name.is_some())
-            || image.data_symbols.contains_key(address)
-            || image.imports.contains_key(address)
+            || image.data_symbols.contains_key(&address)
+            || image.imports.contains_key(&address)
         {
             return CType::pointer_to(CType::Named("const void".into()));
         }
-        if image.section_at(*address).is_some() {
+        if image.section_at(address).is_some() {
             return CType::Named("_Bool".into());
         }
     }

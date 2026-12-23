@@ -146,7 +146,7 @@ pub(super) fn lift_string(lifter: &mut Lifter, ins: &Instruction) -> bool {
             } else {
                 Lifter::read_reg(RAX, size * 8)
             };
-            let flags = Flags::difference(lhs, load_at(read(rdi), size));
+            let flags = Flags::difference(size * 8, lhs, load_at(read(rdi), size));
             step.extend(save_flags(Some(&flags), lifter.image.isa));
             if matches!(ins.mnemonic(), Cmpsb | Cmpsw | Cmpsd | Cmpsq) {
                 step.push(advance(rsi));
@@ -236,7 +236,7 @@ mod tests {
         let mut proofs = Proofs::default();
         for bits in [8, 16, 32, 64] {
             for isa in [Isa::I386, Isa::X86_64] {
-                let flags = Flags::difference(Expr::reg(0, bits), Expr::reg(1, bits));
+                let flags = Flags::difference(bits, Expr::reg(0, bits), Expr::reg(1, bits));
                 let assignments = save_flags(Some(&flags), isa);
                 let [
                     Stmt {

@@ -1,6 +1,6 @@
 use super::function::code_names;
 use super::unit::{Definition, Definitions};
-use vlk_prototypes::prototypes::headers::{Declared, Platform, declared_on_both, header, needed};
+use vlk_prototypes::prototypes::headers::{Declared, Platform, header, needed};
 
 /// The definition `body` of the helper `name`, for code that may already hold it.
 pub(super) fn guarded(name: &str, body: &str) -> String {
@@ -19,6 +19,7 @@ pub(super) fn definitions(
     for (names, header) in [
         (&["bool", "true", "false"][..], "stdbool.h"),
         (&["NULL"][..], "stddef.h"),
+        (&["fesetround"][..], "fenv.h"),
     ] {
         if names.iter().any(|name| names_in_code.contains(name)) {
             included.push(header);
@@ -99,17 +100,6 @@ pub(super) fn prototype(
     prototype: &vlk_prototypes::prototypes::Prototype,
     format: Option<vlk_base::target::Format>,
 ) -> Definition {
-    // A header of one system alone would keep the code from compiling on the other.
-    if let Some(header) = declaration_header(name, format)
-        && declared_on_both(
-            Platform::of(format),
-            Declared::Function,
-            name,
-            [header].into_iter(),
-        )
-    {
-        return Definition::include(header);
-    }
     let mut params = prototype
         .params
         .iter()
@@ -123,13 +113,16 @@ pub(super) fn prototype(
     }
     // Parentheses keep function-like macros in host headers from expanding declarations.
     let text = super::declaration(&prototype.ret, &format!("({name})({params})"));
-    Definition::function(
+    let declaration = Definition::function(
         name,
         format!("{text};"),
         Some(&prototype.ret),
         &prototype.params,
     )
-    .typed()
+    .typed();
+    declaration_header(name, format)
+        .and_then(|_| declaration.portable_header(Platform::of(format)))
+        .map_or(declaration, Definition::include)
 }
 
 /// The system header that declares the library function `name`.

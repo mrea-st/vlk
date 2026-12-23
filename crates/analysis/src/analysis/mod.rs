@@ -24,6 +24,7 @@ pub(crate) use indirect::constant_branch_targets;
 mod jump_table;
 pub mod layouts;
 mod lifted;
+pub mod loop_tests;
 mod mips_calls;
 pub mod navigation;
 mod optimization;

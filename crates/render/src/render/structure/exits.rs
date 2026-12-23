@@ -246,12 +246,9 @@ fn leave_by_break(
     }
     // A jump to code inside the construct stays where it is.
     counts.retain(|target, _| !inside.contains(target));
-    let Some((target, _)) = counts
+    let (target, _) = counts
         .into_iter()
-        .max_by_key(|(target, count)| (*count, std::cmp::Reverse(*target)))
-    else {
-        return None;
-    };
+        .max_by_key(|(target, count)| (*count, std::cmp::Reverse(*target)))?;
     for body in bodies.iter_mut() {
         replace(body, target);
     }

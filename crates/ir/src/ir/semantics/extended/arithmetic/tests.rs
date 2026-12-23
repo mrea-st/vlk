@@ -92,7 +92,7 @@ fn single_operations_agree_with_the_machine() {
             (Sqrt, a.sqrt()),
         ] {
             let (significand, top) = apply(op, wide(a), wide(b));
-            let result = f32::from_bits(super::super::round(significand, top, Single) as u32);
+            let result = f32::from_bits(super::super::narrow(significand, top, Single) as u32);
             assert!(
                 result.to_bits() == expected.to_bits() || result.is_nan() && expected.is_nan(),
                 "{op:?} {a:e} {b:e}: {result:e}, not {expected:e}"

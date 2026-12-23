@@ -192,11 +192,7 @@ impl PreparedFunction<'_> {
             None => (&self.baseline, baseline),
             Some(candidate) => {
                 let rendered = candidate.render(references, symbols, data_ranges);
-                let (code, plain) = (rendered.code(), baseline.code());
-                if super::cost::casts(&code) <= super::cost::casts(&plain)
-                    && code.lines().count() <= plain.lines().count()
-                    && code.matches("goto ").count() <= plain.matches("goto ").count()
-                {
+                if rendered.cost().within(baseline.cost()) {
                     (candidate, rendered)
                 } else {
                     (&self.baseline, baseline)
@@ -349,8 +345,16 @@ impl Prepared<'_> {
             .map_or(&split.ret_type, abi::Plan::ret_type)
             .held(split.isa, split.float_abi)
             .precision();
-        let variable_types =
+        let mut variable_types =
             vlk_analysis::passes::printed_variables::types(&mut split, &prototypes, returned);
+        // A variable the declarations set is no copy of one the body sets.
+        let declared = logical
+            .iter()
+            .flat_map(|plan| plan.declared.iter().copied())
+            .chain(self.incoming.iter().map(stack_bytes::Plan::register));
+        for register in declared {
+            variable_types.remove(&register);
+        }
         let split_from_nodes = split_locations.is_some();
         if let Some(locations) = split_locations {
             super::structure::lower::coalesce_render_variables(
@@ -686,6 +690,7 @@ fn render_with(
         return_type: interface.ret_type.to_string().trim_end().to_owned(),
         value_bits,
         read_once: Default::default(),
+        held_tests: Default::default(),
         exact_steps: vlk_analysis::analysis::counters::exact_steps(ir),
         transfer_values: super::transfers::single_use_loads(ir),
         extended_values: Default::default(),
@@ -869,9 +874,10 @@ fn render_with(
     }
     output.body = lines.text();
     output.define_structures();
+    let uses = ctx.globals.uses(&output.text());
     output
         .definitions
-        .extend(debug_definitions(ir, &output.code(), &ctx));
+        .extend(debug_definitions(ir, &output.code(), &uses.held(), &ctx));
     let text = output.text();
     let kept = self::code_names(&text).collect();
     output.definitions.extend(ctx.helpers.definitions(&kept));
@@ -935,7 +941,7 @@ fn render_with(
         code,
         Platform::of(symbols.target_format),
     );
-    unit.globals = ctx.globals.uses(&unit.code);
+    unit.globals = uses;
     unit.open = ctx.opened.borrow_mut().take();
     let returned = match results {
         0 => interface.ret_type.clone(),
@@ -943,6 +949,7 @@ fn render_with(
     };
     unit.declared_by(own, &output.heading, &returned, parameters);
     unit.before = output.comments;
+    unit.jumps = lines.jumps();
     unit.origins = symbols.addresses.then(|| lines.origins());
     unit.commented = lines.commented;
     unit.inline_functions = ctx.inline_functions.take();
@@ -1015,9 +1022,8 @@ fn leading_comments(
         .zip(ir.access_lines_named(&ctx.interface.params))
     {
         if naming::element_pointer(&Expr::reg(access.register, 64), ctx).is_none()
-            && !ctx.known(access.register).element.as_ref().is_some_and(
-                |target| matches!(target, CType::Named(name) if name.starts_with("struct ")),
-            )
+            && !(ctx.known(access.register).element.as_ref())
+                .is_some_and(|target| target.structure().is_some())
             && !(ctx
                 .abi
                 .is_some_and(|abi| abi.result.as_ref().is_some_and(|result| result.indirect))
@@ -1134,10 +1140,7 @@ fn render_body(
             let _kept = ctx.memo.keep();
             render_nodes(&folded, 1, &mut candidate, ctx);
         }
-        if candidate.casts() <= body.casts()
-            && candidate.lines.len() <= body.lines.len()
-            && candidate.jumps() <= body.jumps()
-        {
+        if candidate.cost().within(body.cost()) {
             body = candidate;
         } else {
             ctx.inline_functions.replace(original_functions);

@@ -13,7 +13,11 @@ struct Fixed {
 impl Fixed {
     fn pending() -> Self {
         Self {
-            out: Emitter::pending(Some(Flags::difference(Expr::reg(1, 64), Expr::number(2)))),
+            out: Emitter::pending(Some(Flags::difference(
+                64,
+                Expr::reg(1, 64),
+                Expr::number(2),
+            ))),
             sets_flags: false,
             reads_flags: false,
             written: None,
@@ -83,9 +87,11 @@ fn an_unsupported_statement_keeps_the_registers_it_names() {
 fn flags_set_in_a_way_not_modelled_are_unknown() {
     let mut machine = Fixed::pending();
     machine.sets_flags = true;
-    machine
-        .out
-        .set_flags(Some(Flags::difference(Expr::reg(5, 64), Expr::number(1))));
+    machine.out.set_flags(Some(Flags::difference(
+        64,
+        Expr::reg(5, 64),
+        Expr::number(1),
+    )));
     finish_instruction(&mut machine, &(), 0);
     assert!(machine.out.flags.pending.is_some());
     assert!(machine.out.flags.touched);

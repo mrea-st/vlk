@@ -86,13 +86,9 @@ pub(super) fn apply(
                     }
                 }
                 CType::Named(name) => {
-                    for member in ir.members.iter().filter(|member| {
-                        member.structure == *name
-                            || name
-                                .strip_prefix("struct ")
-                                .or_else(|| name.strip_prefix("union "))
-                                == Some(member.structure.as_str())
-                    }) {
+                    let tag = var.ty.record().and_then(|record| record.split_once(' '));
+                    let name = tag.map_or(name.as_str(), |(_, tag)| tag);
+                    for member in ir.members.iter().filter(|member| member.structure == name) {
                         if let Some(size) = scalar_storage_size(&member.ty, ir.isa)
                             && u64::from(size) == member.width
                         {

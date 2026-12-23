@@ -891,3 +891,187 @@ fn numbers_in_an_object_are_not_named_after_the_functions_at_them() {
         }
     }
 }
+
+/// The address of a datum, of a part of one and of a label takes a whole pointer in a
+/// shared library and in an object, with symbols or without, while a number that equals an
+/// address stays a number. Skipped for a target the compiler does not have.
+#[test]
+fn a_low_address_is_held_whole_and_a_number_at_it_is_not() {
+    let scratch = common::root().join("target/low-addresses");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let source = scratch.join("low.c");
+    std::fs::write(
+        &source,
+        "int use(const void *); int take(int); int put(long); extern int outside;\n\
+         #define HIDDEN __attribute__((visibility(\"hidden\")))\n\
+         HIDDEN int first = 11, second = 22, table[16] = {5, 6, 7};\n\
+         int pick(int c) { const int *p = c ? &first : &second; use(p); return use(p); }\n\
+         int part(int c) { const int *p = c ? &table[3] : &table[6]; use(p); return use(p); }\n\
+         int turn(int c) { const int *p = &first; while (take(c)) { use(p); p = &second; } return use(p); }\n\
+         const void *back(int c) { take(4); return c ? &first : &second; }\n\
+         const void *only(void) { return &first; }\n\
+         const void *inner(void) { return &table[3]; }\n\
+         const void *linked(void) { take(5); return &outside; }\n\
+         const void *label(int c) { void *p = c ? &&x : &&y; use(p); goto *p; x: take(1); y: return p; }\n\
+         int number(int c) { long v = c ? NUMBER : NUMBER + 4; put(v); return put(v); }\n\
+         int plain(void) { return NUMBER; }\n",
+    )
+    .unwrap();
+    for target in [
+        "x86_64-linux-gnu",
+        "aarch64-linux-gnu",
+        "riscv64-linux-gnu",
+        "powerpc64le-linux-gnu",
+        "mips64-linux-gnuabi64",
+    ] {
+        for (level, kind) in [("-O0", "so"), ("-O2", "so"), ("-O2", "o")] {
+            let file = scratch.join(format!("{target}{level}.{kind}"));
+            let compile = |number: u64, more: &[&str]| {
+                let mut command = std::process::Command::new("clang");
+                command
+                    .arg(format!("--target={target}"))
+                    .args([level, "-fPIC", &format!("-DNUMBER={number:#x}")])
+                    .args(if kind == "so" {
+                        &[
+                            "-shared",
+                            "-nostdlib",
+                            "-fuse-ld=lld",
+                            "-Wl,--image-base=0",
+                            "-Wl,-z,max-page-size=4096",
+                        ][..]
+                    } else {
+                        &["-c"]
+                    })
+                    .args(more)
+                    .arg(&source)
+                    .arg("-o")
+                    .arg(&file);
+                command.output().is_ok_and(|output| output.status.success())
+            };
+            let datum = || {
+                let binary = Binary::open(&file).unwrap();
+                let symbols = &binary.program().image().data_symbols;
+                // The two may be merged into one datum, whose name stands at the first.
+                let second = symbols.iter().find(|(_, name)| *name == "second").unwrap();
+                *second.0 - 4
+            };
+            // The number is the address of the datum, which its own code may move.
+            let mut number = 0x3000;
+            let mut compiled = compile(number, &[]);
+            for _ in 0..4 {
+                if !compiled || datum() == number {
+                    break;
+                }
+                number = datum();
+                compiled = compile(number, &[]);
+            }
+            if !compiled {
+                vlk_base::skip_test(format!("low addresses: no compiler for {target}"));
+                continue;
+            }
+            assert_eq!(datum(), number, "{target}{level}.{kind}");
+            for stripped in [false, true] {
+                if stripped && (kind != "so" || !compile(number, &["-s"])) {
+                    continue;
+                }
+                let mut binary = Binary::open(&file).unwrap();
+                let mut decompile = |name: &str| {
+                    let address = binary.find(name).unwrap().addr;
+                    binary.decompile(address, None).unwrap()
+                };
+                for name in ["pick", "part", "turn"] {
+                    let code = decompile(name);
+                    for argument in code.split("use(").skip(1) {
+                        let variable = argument.split(')').next().unwrap();
+                        for narrow in ["int8_t", "int16_t", "int32_t"] {
+                            let declared = format!("{narrow} {variable}");
+                            assert!(
+                                !variable.starts_with('v')
+                                    || !code.contains(&format!("{declared} ="))
+                                        && !code.contains(&format!("{declared};")),
+                                "{target}{level}.{kind}: {code}"
+                            );
+                        }
+                    }
+                }
+                for name in ["back", "only", "inner", "linked", "label"] {
+                    let code = decompile(name);
+                    assert!(
+                        !code.contains(&format!("int32_t {name}(")),
+                        "{target}{level}.{kind}: {code}"
+                    );
+                }
+                for name in ["number", "plain"] {
+                    let code = decompile(name);
+                    assert!(!code.contains("&first"), "{target}{level}.{kind}: {code}");
+                    // Without optimization the code keeps the number as the long it is.
+                    assert!(
+                        level == "-O0"
+                            || !code.contains("int64_t v")
+                                && (name == "number" || code.contains("int32_t plain(")),
+                        "{target}{level}.{kind}: {code}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The first function of an object is at zero, where a relocation tells its address from
+/// a number.
+#[test]
+fn the_function_at_the_start_of_an_object_is_named_where_its_address_is_taken() {
+    let scratch = common::root().join("target/object-start");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let source = scratch.join("start.c");
+    std::fs::write(
+        &source,
+        "int hand(int (*)(int), int);\n\
+         __attribute__((noinline)) int first(int x) { return x * 3; }\n\
+         int passed(int x) { return hand(first, x) + 1; }\n\
+         int none(int x) { return hand(0, x) + 1; }\n\
+         int tested(int x) { return x == 0 ? hand(first, x) : 7; }\n\
+         int (*given(void))(int) { return first; }\n",
+    )
+    .unwrap();
+    for target in [
+        "x86_64-linux-gnu",
+        "i386-linux-gnu",
+        "aarch64-linux-gnu",
+        "arm64-apple-macos",
+        "riscv64-linux-gnu",
+        "powerpc64le-linux-gnu",
+        "mips64-linux-gnuabi64",
+        "x86_64-pc-windows-msvc",
+    ] {
+        for level in ["-O0", "-O2"] {
+            let object = scratch.join(format!("{target}{level}.o"));
+            let compiled = std::process::Command::new("clang")
+                .arg(format!("--target={target}"))
+                .args([level, "-c"])
+                .arg(&source)
+                .arg("-o")
+                .arg(&object)
+                .output()
+                .is_ok_and(|output| output.status.success());
+            if !compiled {
+                vlk_base::skip_test(format!("object start: no compiler for {target}"));
+                continue;
+            }
+            let mut binary = Binary::open(&object).unwrap();
+            let prefix = if target.contains("apple") { "_" } else { "" };
+            for (name, text) in [
+                ("passed", "hand(first, a0"),
+                ("none", "hand(0, a0"),
+                ("given", "return (uintptr_t)first;"),
+            ] {
+                let address = binary.find(&format!("{prefix}{name}")).unwrap().addr;
+                let code = binary.decompile(address, None).unwrap();
+                assert!(code.contains(text), "{target} {level}: {code}");
+            }
+            let address = binary.find(&format!("{prefix}tested")).unwrap().addr;
+            let code = binary.decompile(address, None).unwrap();
+            assert!(!code.contains(", first)"), "{target} {level}: {code}");
+        }
+    }
+}

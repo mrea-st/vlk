@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use vlk_ir::ir::{
     BinOp, Block, Call, EXCEPTION, Expr, FunctionIr, Operation, SELECTOR, Stmt, StmtKind, TEMP_BASE,
 };
+use vlk_types::types::Convention;
 
 /// Whether a register the convention has the function keep, or the stack pointer, comes back
 /// with the value it entered with.
@@ -343,51 +344,16 @@ fn leave(
                 }
             }
         }
-        match stmt {
-            Stmt {
-                kind: StmtKind::Ret { .. },
-                ..
-            } => return (ways, Some(state)),
-            Stmt {
-                kind: StmtKind::Trap(_),
-                ..
-            }
-            | Stmt {
-                kind: StmtKind::ExceptionReturn,
-                ..
-            }
-            | Stmt {
-                kind: StmtKind::BrIndirect { .. },
-                ..
-            } => {
-                return (ways, None);
-            }
-            Stmt {
-                kind: StmtKind::Br { target, .. },
-                ..
-            } => {
-                go(target, &state);
-                return (ways, None);
-            }
-            Stmt {
-                kind: StmtKind::Switch { cases, default, .. },
-                ..
-            } => {
-                for target in cases.iter().map(|(_, target)| target).chain(default) {
-                    go(target, &state);
-                }
-                return (ways, None);
-            }
-            Stmt {
-                kind: StmtKind::Brif { target, .. },
-                ..
-            }
-            | Stmt {
-                kind: StmtKind::BrifFlags { target, .. },
-                ..
-            } => go(target, &state),
-            other => walk.step(other, &mut state),
+        if matches!(&stmt.kind, StmtKind::Ret { .. }) {
+            return (ways, Some(state));
         }
+        for target in stmt.targets() {
+            go(target, &state);
+        }
+        if !vlk_ir::ir::cfg::runs_on(Some(stmt)) {
+            return (ways, None);
+        }
+        walk.step(stmt, &mut state);
     }
     if let Some(next) = blocks.get(block + 1) {
         go(&next.start, &state);
@@ -395,14 +361,85 @@ fn leave(
     (ways, None)
 }
 
-/// The registers the convention has a function keep for its caller, and the stack pointer,
-/// that some return of `ir` leaves with another value than they entered with, or with one
-/// not followed. No store through an address the frame does not give is taken to reach the
-/// slots it keeps them in, and no callee to write its caller's frame.
+/// The registers besides the stack pointer that `convention` has a function keep for its
+/// caller, as the documents of each ABI list them: this is no complement of
+/// [`Convention::clobbered`], which the passes use, so that a mistake there shows. The
+/// global and thread pointers and Go's xmm15, which hold one value throughout an image,
+/// are left out.
+#[expect(
+    clippy::single_range_in_vec_init,
+    reason = "Some conventions keep one run of registers."
+)]
+pub fn preserved(convention: Convention) -> Vec<u16> {
+    let parts: &[std::ops::RangeInclusive<u16>] = match convention {
+        // rbx, rbp and r12 to r15.
+        Convention::SysV => &[3..=3, 5..=5, 12..=15],
+        // And rsi, rdi and xmm6 to xmm15.
+        Convention::Win64 => &[3..=3, 5..=7, 12..=15, 30..=49],
+        // ebx, ebp, esi and edi.
+        Convention::Cdecl
+        | Convention::Stdcall
+        | Convention::Fastcall
+        | Convention::Thiscall
+        | Convention::Regparm => &[3..=3, 5..=7],
+        // rbp, and r14, which holds the goroutine.
+        Convention::GoAmd64 => &[5..=5, 14..=14],
+        Convention::GoAbi0 => &[5..=5],
+        // Every general register but r11.
+        Convention::GoWriteBarrier => &[0..=3, 5..=10, 12..=15],
+        // x19 to x29, and the low halves of v8 to v15.
+        Convention::Aapcs64 | Convention::AppleArm64 => &[
+            19..=29,
+            48..=48,
+            50..=50,
+            52..=52,
+            54..=54,
+            56..=56,
+            58..=58,
+            60..=60,
+            62..=62,
+        ],
+        // The goroutine in x28 and the frame pointer.
+        Convention::GoArm64 | Convention::GoAbi0Arm64 => &[28..=29],
+        // Every general register but x25, x27 and x30, and x16 and x17, which the
+        // linker's veneers may change at any call.
+        Convention::GoWriteBarrierArm64 => &[0..=15, 18..=24, 26..=26, 28..=29],
+        // r4 to r11, and d8 to d15.
+        Convention::Aapcs32 => &[4..=11, 72..=79],
+        // s0 to s11, and fs0 to fs11.
+        Convention::Lp64 | Convention::Ilp32 => &[15..=26, 40..=41, 50..=59],
+        // s0 to s7 and fp, and f20 to f30.
+        Convention::O32 => &[16..=23, 29..=29, 44..=49],
+        // s0 to s7 and fp, and f24 to f31.
+        Convention::N64 => &[16..=23, 29..=29, 58..=65],
+        // r14 to r31, f14 to f31, cr2 to cr4, and v20 to v31.
+        Convention::PowerPc | Convention::Elfv2 => &[11..=28, 50..=67, 76..=87, 172..=195],
+        // A global alone is the module's: the stack pointer.
+        Convention::Wasm => &[],
+        // No function is entered by these.
+        Convention::SyscallI386
+        | Convention::SyscallX86
+        | Convention::SyscallArm
+        | Convention::SyscallMips
+        | Convention::SyscallMips64
+        | Convention::SyscallRiscv
+        | Convention::SyscallPowerPc
+        | Convention::SyscallPowerPc64 => &[],
+    };
+    parts.iter().cloned().flatten().collect()
+}
+
+/// The registers of [`preserved`], and the stack pointer, that some return of `ir` leaves
+/// with another value than they entered with, or with one not followed. No store through an
+/// address the frame does not give is taken to reach the slots it keeps them in, and no
+/// callee to write its caller's frame.
 pub fn changed(ir: &FunctionIr) -> Returned {
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let mut kept = preserved(ir.convention);
+    kept.push(sp);
     let walk = Walk {
         ir,
-        sp: vlk_arch::arch::stack_pointer(ir.isa),
+        sp,
         pointer: u32::from(vlk_arch::arch::pointer_bytes(ir.isa)) * 8,
         clobbered: ir.convention.clobbered().iter().copied().collect(),
         addressed_saves: std::cell::Cell::new(false),
@@ -433,7 +470,7 @@ pub fn changed(ir: &FunctionIr) -> Returned {
     }
     for state in returns.values() {
         for (&register, held) in &state.registers {
-            if register >= TEMP_BASE || walk.clobbered.contains(&register) {
+            if !kept.contains(&register) {
                 continue;
             }
             // A 32-bit architecture's general registers are the first 32.
@@ -461,6 +498,39 @@ pub fn changed(ir: &FunctionIr) -> Returned {
     Returned {
         left: found,
         addressed_saves: walk.addressed_saves.get(),
+    }
+}
+
+/// Adds to `places` the register each place of the returns' values stands for, from returns
+/// that still name the convention's result registers.
+pub fn result_places(ir: &FunctionIr, places: &mut Vec<Option<u16>>) {
+    let results = ir.convention.results();
+    for stmt in ir.blocks.iter().filter_map(|block| block.stmts.last()) {
+        let StmtKind::Ret { value, .. } = &stmt.kind else {
+            continue;
+        };
+        let values = returned_values(value);
+        if places.len() < values.len() {
+            places.resize(values.len(), None);
+        }
+        for (place, value) in places.iter_mut().zip(values) {
+            if let Expr::Reg { index, .. } = value
+                && results.contains(index)
+            {
+                place.get_or_insert(*index);
+            }
+        }
+    }
+}
+
+/// The values a return hands back, by place.
+pub fn returned_values(value: &Expr) -> &[Expr] {
+    match value {
+        Expr::Apply {
+            op: Operation::Results,
+            args,
+        } => args,
+        value => std::slice::from_ref(value),
     }
 }
 

@@ -150,9 +150,9 @@ impl Lifter<'_> {
         let flags = match carry {
             Some(carry) => {
                 let overflow = self.flag(Cond::Vs);
-                Flags::shift(low(value), carry).keeping_overflow(overflow)
+                Flags::shift(32, low(value), carry).keeping_overflow(overflow)
             }
-            None => Flags::result(low(value)),
+            None => Flags::result(32, low(value)),
         };
         self.set_flags(flags);
     }
@@ -731,7 +731,7 @@ impl Lifter<'_> {
             match op {
                 Alu::Add => {
                     if flags {
-                        self.set_flags(Flags::sum(left.clone(), right.clone()));
+                        self.set_flags(Flags::sum(32, left.clone(), right.clone()));
                     }
                     sum(left, right)
                 }
@@ -759,13 +759,13 @@ impl Lifter<'_> {
                         Expr::bin(BinOp::Xor, carry.clone(), Expr::number(1)),
                     );
                     if flags {
-                        self.set_flags(Flags::subtract_with_carry(left, right, carry));
+                        self.set_flags(Flags::subtract_with_carry(32, left, right, carry));
                     }
                     value
                 }
                 _ => {
                     if flags {
-                        self.set_flags(Flags::difference(left.clone(), right.clone()));
+                        self.set_flags(Flags::difference(32, left.clone(), right.clone()));
                     }
                     Expr::bin(BinOp::Sub, left, right)
                 }

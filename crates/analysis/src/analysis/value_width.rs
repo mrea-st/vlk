@@ -1,6 +1,6 @@
 use rustc_hash::FxHashMap;
 
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Operation, StmtKind};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, Operation, Origin, StmtKind};
 
 /// How many low bits can be set in what each variable holds. An address
 /// takes a whole pointer however small its value: in a position-independent
@@ -61,11 +61,12 @@ pub fn value_bits(ir: &FunctionIr) -> FxHashMap<u16, u32> {
     known
 }
 
-/// Whether `expr` is one of the `addresses`, one chosen among them, or one
-/// moved by an offset.
+/// Whether `expr` is an address, one chosen among some, or one moved by an offset: where
+/// the code does not say, it is one of the `addresses` the output names.
 pub(super) fn address(expr: &Expr, addresses: &std::collections::BTreeSet<u64>) -> bool {
     match expr {
-        Expr::Const(value, _) => addresses.contains(value),
+        Expr::Const(_, Origin::Address) => true,
+        Expr::Const(..) => expr.place().is_some_and(|value| addresses.contains(&value)),
         Expr::Select { then, els, .. } => address(then, addresses) || address(els, addresses),
         Expr::Bin {
             op: BinOp::Add | BinOp::Sub,
@@ -128,21 +129,24 @@ pub fn value_width_in(expr: &Expr, known: &FxHashMap<u16, u32>) -> u32 {
             },
             BinOp::DivU => bits(lhs),
             BinOp::ModU => bits(lhs).min(bits(rhs)),
+            // Without a sign to read, a signed operation is the unsigned one.
+            BinOp::Sar | BinOp::DivS | BinOp::ModS
+                if bits(lhs) < u32::from(*width)
+                    && (*op == BinOp::Sar || bits(rhs) < u32::from(*width)) =>
+            {
+                bits(lhs)
+            }
             BinOp::Sar | BinOp::DivS | BinOp::ModS => 64,
             BinOp::Sub | BinOp::MulHigh | BinOp::MulHighS => 64,
         }
         .min(u32::from(*width)),
         Expr::Select { then, els, .. } => bits(then).max(bits(els)),
-        Expr::Apply { op, .. } => match op {
-            Operation::CountLeadingZeros(_)
-            | Operation::CountTrailingZeros(_)
-            | Operation::PopCount(_)
-            | Operation::ReverseBits(_)
-            | Operation::Crc32 { .. }
-            | Operation::FloatToInt { .. }
-            | Operation::WideDivide { .. } => vlk_ir::ir::semantics::width(expr),
-            _ => 64,
-        },
+        // A comparison of strings is a signed `int`.
+        Expr::Apply {
+            op: Operation::String(_),
+            ..
+        } => 64,
+        Expr::Apply { .. } => vlk_ir::ir::semantics::width(expr),
     }
 }
 

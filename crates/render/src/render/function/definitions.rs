@@ -76,11 +76,8 @@ fn cell_alignment(fields: &[(u64, CType)], pointer: u8) -> u64 {
 }
 
 fn element_alignment(element: &CType, known: &[vlk_types::types::Structure], pointer: u8) -> u64 {
-    let CType::Named(name) = element else {
-        return layouts::scalar_alignment(element, pointer);
-    };
-    let Some(structure) = name
-        .strip_prefix("struct ")
+    let Some(structure) = element
+        .structure()
         .and_then(|name| known.iter().find(|structure| structure.name == name))
     else {
         return layouts::scalar_alignment(element, pointer);
@@ -102,16 +99,16 @@ pub fn element_size(
     known: &[vlk_types::types::Structure],
     pointer: u8,
 ) -> Option<u64> {
-    match element {
-        CType::Named(name) => {
-            let name = name.strip_prefix("struct ")?;
-            known
-                .iter()
-                .find(|structure| structure.name == name)
-                .and_then(|structure| structure.size)
+    if element.is_pointer() {
+        return Some(u64::from(pointer));
+    }
+    match element.structure() {
+        Some(name) => {
+            (known.iter())
+                .find(|structure| structure.name == name)?
+                .size
         }
-        CType::Pointer(_) => Some(u64::from(pointer)),
-        other => other.integer().map(|(bits, _)| u64::from(bits / 8)),
+        None => element.integer().map(|(bits, _)| u64::from(bits / 8)),
     }
 }
 
@@ -147,9 +144,14 @@ pub(super) fn defined(name: &str, members: &[String], packed: bool) -> String {
 }
 
 /// The definitions from the debug info that the printed code needs to
-/// compile: those reached by member access, held by value, or sized for
-/// pointer arithmetic, after those they hold by value in turn.
-pub(super) fn debug_definitions(ir: &FunctionIr, code: &str, ctx: &Ctx<'_>) -> Vec<Definition> {
+/// compile: those reached by member access, held by value, as by the data of `held`, or
+/// sized for pointer arithmetic, after those they hold by value in turn.
+pub(super) fn debug_definitions(
+    ir: &FunctionIr,
+    code: &str,
+    held: &std::collections::BTreeSet<String>,
+    ctx: &Ctx<'_>,
+) -> Vec<Definition> {
     let named = |name: &str| {
         code.match_indices(name).any(|(at, _)| {
             !code[at + name.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
@@ -171,16 +173,16 @@ pub(super) fn debug_definitions(ir: &FunctionIr, code: &str, ctx: &Ctx<'_>) -> V
         })
         .map(|(structure, _)| structure.as_str())
         .collect();
-    let needed = |definition: &vlk_types::types::Definition| {
-        named(&definition.name)
-            && (definition
-                .name
-                .strip_prefix("struct ")
-                .is_some_and(|name| ctx.arrays.contains_key(name) || reached.contains(name))
-                || code
-                    .match_indices(&format!("{} ", definition.name))
-                    .any(|(at, _)| !code[at + definition.name.len() + 1..].starts_with('*')))
-    };
+    let needed =
+        |definition: &vlk_types::types::Definition| {
+            held.contains(&definition.name)
+                || named(&definition.name)
+                    && (definition.name.strip_prefix("struct ").is_some_and(|name| {
+                        ctx.arrays.contains_key(name) || reached.contains(name)
+                    }) || code
+                        .match_indices(&format!("{} ", definition.name))
+                        .any(|(at, _)| !code[at + definition.name.len() + 1..].starts_with('*')))
+        };
     let mut ordered: Vec<&vlk_types::types::Definition> = Vec::new();
     fn place<'a>(
         definition: &'a vlk_types::types::Definition,

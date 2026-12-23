@@ -375,6 +375,46 @@ fn a_comparison_decides_the_branch_after_it() {
 }
 
 #[test]
+fn a_comparison_whose_first_bytes_are_tested_before_the_loop_is_one_call() {
+    let at = |register| load(add(Expr::reg(register, 64), Expr::reg(6, 64)));
+    let jump = |cond, rhs, target| Stmt::brif(cond, Expr::reg(4, 64), rhs, target);
+    let block = |start, stmts| Block { start, stmts };
+    let mut ir = scan(Isa::X86_64, false);
+    let mut other = ir.params[0].clone();
+    other.index = 3;
+    other.name = "other".to_owned();
+    ir.params.push(other);
+    ir.blocks = vec![
+        block(
+            0,
+            vec![
+                assign(4, load(Expr::reg(2, 64))),
+                assign(5, load(Expr::reg(3, 64))),
+                assign(6, Expr::number(1)),
+                jump(Cond::Cc, Expr::reg(5, 64), 40),
+            ],
+        ),
+        block(10, vec![jump(Cond::Hi, Expr::reg(5, 64), 50)]),
+        block(20, vec![jump(Cond::Eq, Expr::number(0), 60)]),
+        block(
+            30,
+            vec![
+                assign(4, at(2)),
+                assign(5, at(3)),
+                assign(6, add(Expr::reg(6, 64), Expr::number(1))),
+                jump(Cond::Cs, Expr::reg(5, 64), 10),
+            ],
+        ),
+        block(40, vec![Stmt::ret(Expr::number(u64::MAX))]),
+        block(50, vec![Stmt::ret(Expr::number(1))]),
+        block(60, vec![Stmt::ret(Expr::number(0))]),
+    ];
+    let rendered = rendered(&ir);
+    assert_eq!(rendered.inline_functions.len(), 1, "{}", rendered.code);
+    assert!(!rendered.code.contains("while"), "{}", rendered.code);
+}
+
+#[test]
 fn a_sign_extension_counts_the_bytes_it_keeps() {
     let extended = |value: Expr, width| Expr::SignExtend {
         value: Box::new(value),

@@ -104,7 +104,7 @@ fn shift(word: u8, offset: u64, width: u8, big_endian: bool) -> u64 {
 /// the members, which cover it. Whether any return changed.
 pub fn split_returned(ir: &mut FunctionIr, number: usize, word: u8, places: &[(u64, u8)]) -> bool {
     super::checked("passes::word_members::split_returned", ir, |ir| {
-        let sp = vlk_arch::arch::stack_pointer(ir.isa);
+        let volatile = super::frame::MayBeVolatile::of(ir);
         let big_endian = ir.big_endian;
         let mut changed = false;
         for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
@@ -127,7 +127,7 @@ pub fn split_returned(ir: &mut FunctionIr, number: usize, word: u8, places: &[(u
             else {
                 continue;
             };
-            if *width != word || super::frame::reads_outside_frame(returned, sp) {
+            if *width != word || volatile.reads(returned) {
                 continue;
             }
             let parts = places.iter().map(|&(offset, width)| {
@@ -207,8 +207,56 @@ fn rewritten(stmt: &Stmt, register: u16, word: u8, members: &[Member]) -> Option
     (!statement_reads_register(&stmt, register)).then(|| vec![stmt])
 }
 
+/// The lowest bit of `register` that `expr`, the signed value of some bits of it, reads and
+/// how many those are.
+fn signed_bits(expr: &Expr, register: u16) -> Option<(u64, u8)> {
+    match expr {
+        Expr::SignExtend { value, width } => match value.as_ref() {
+            Expr::Reg { index, .. } if *index == register => Some((0, *width * 8)),
+            Expr::Bin {
+                op: BinOp::Shr,
+                lhs,
+                rhs,
+                ..
+            } => match (lhs.as_ref(), rhs.as_ref()) {
+                (Expr::Reg { index, .. }, Expr::Const(shift, _)) if *index == register => {
+                    Some((*shift, *width * 8))
+                }
+                _ => None,
+            },
+            _ => None,
+        },
+        Expr::Bin {
+            op: BinOp::Sar,
+            lhs,
+            rhs,
+            ..
+        } => match (signed_bits(lhs, register), rhs.as_ref()) {
+            (Some((from, bits)), Expr::Const(shift, _)) if *shift < u64::from(bits) => {
+                Some((from + shift, bits - *shift as u8))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Replaces what reads the bits of one member and no others.
 fn replace(expr: &mut Expr, register: u16, members: &[Member]) {
+    let holding = |shift: u64, bits: u8| {
+        members
+            .iter()
+            .find(|member| member.shift == shift && member.bits() == bits)
+    };
+    if let Some((shift, bits)) = signed_bits(expr, register)
+        && let Some(member) = holding(shift, bits)
+    {
+        *expr = Expr::SignExtend {
+            value: Box::new(Expr::reg(member.variable, 64)),
+            width: bits / 8,
+        };
+        return;
+    }
     let shifted = |expr: &Expr| match expr {
         Expr::Reg { index, width } if *index == register => Some((0, *width)),
         Expr::Bin {
@@ -241,9 +289,7 @@ fn replace(expr: &mut Expr, register: u16, members: &[Member]) {
         _ => shifted(expr),
     };
     if let Some((shift, bits)) = read
-        && let Some(member) = members
-            .iter()
-            .find(|member| member.shift == shift && member.bits() == bits)
+        && let Some(member) = holding(shift, bits)
     {
         *expr = Expr::reg(member.variable, bits);
         return;

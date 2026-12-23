@@ -8,12 +8,7 @@ use crate::render::registers::Registers;
 /// Whether C scales arithmetic on a pointer of this type: it points at
 /// something wider than a byte.
 pub(in crate::render) fn scales(ty: &CType) -> bool {
-    match ty {
-        CType::Pointer(target) => {
-            !matches!(target.as_ref(), CType::Void) && ty.pointee_size() != Some(1)
-        }
-        _ => false,
-    }
+    ty.is_pointer() && !ty.is_void_pointer() && ty.pointee_size() != Some(1)
 }
 
 /// How a register that captures an entry value is declared: as its
@@ -80,6 +75,10 @@ pub(super) fn body_variable_types(
             variable_types.remove(&pointer.register);
         }
     }
+    // A variable that holds what a qualified object did is itself set as any other.
+    for ty in variable_types.values_mut() {
+        *ty = ty.unqualified();
+    }
     variable_types
 }
 
@@ -91,10 +90,17 @@ pub(super) fn readonly_floats(
     float_entries: &rustc_hash::FxHashSet<u16>,
 ) -> FxHashMap<u16, (String, vlk_types::types::Precision)> {
     let replaced = vlk_analysis::passes::parameters::replaced(ir, float_entries);
-    interface.params.iter()
+    interface
+        .params
+        .iter()
         .filter(|param| float_entries.contains(&param.index) && !replaced.contains(&param.index))
-        .filter(|param| matches!(&param.ty, CType::Named(name) if name.split_whitespace().all(|word| matches!(word, "const" | "float" | "double"))))
-        .filter_map(|param| param.ty.precision().map(|precision| (param.index, (param.name.clone(), precision))))
+        .filter(|param| param.ty.is_sse_float() && !param.ty.is_volatile())
+        .filter_map(|param| {
+            param
+                .ty
+                .precision()
+                .map(|precision| (param.index, (param.name.clone(), precision)))
+        })
         .collect()
 }
 

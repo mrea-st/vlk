@@ -7,14 +7,8 @@ use object::{Object, ObjectSegment};
 
 use crate::loader::Unread;
 
-/// What applying a file's chained fixups found.
-#[derive(Default)]
-pub(crate) struct Applied {
-    /// The pointers bound to other modules, by address.
-    pub(crate) bindings: BTreeMap<u64, Binding>,
-    /// The signing data of the authenticated pointers, by address.
-    pub(crate) authenticated: BTreeMap<u64, crate::loader::Authentication>,
-}
+/// The pointers bound to other modules, by address.
+type Bindings = BTreeMap<u64, Binding>;
 
 pub(crate) struct Binding {
     pub(crate) name: String,
@@ -91,30 +85,31 @@ fn pointer_format(value: u16) -> Option<&'static PointerFormat> {
     POINTER_FORMATS.iter().find(|format| format.value == value)
 }
 
-/// Writes what each chained pointer holds once it is resolved. One that
+/// Writes what each chained pointer holds once it is resolved, and gives the
+/// pointers bound to other modules. One that
 /// cannot be resolved is hidden, as is all that a broken chain leads to.
 pub(in crate::loader) fn apply(
     file: &object::File<'_>,
     bytes: &mut std::borrow::Cow<'_, [u8]>,
     unread: &mut Unread,
-) -> Applied {
-    let mut applied = Applied::default();
+) -> Bindings {
+    let mut bindings = Bindings::new();
     let object::File::MachO64(macho) = file else {
-        return applied;
+        return bindings;
     };
     if !file.is_little_endian() {
-        return applied;
+        return bindings;
     }
-    if let Err(cause) = apply_chains(file, macho, bytes, &mut applied, unread) {
+    if let Err(cause) = apply_chains(file, macho, bytes, &mut bindings, unread) {
         unread.note(PART, cause);
         for segment in macho.segments() {
             let name = segment.name().ok().flatten().unwrap_or_default();
             if name != "__TEXT" && name != "__LINKEDIT" {
-                hide(&segment, 0, &mut applied, unread);
+                hide(&segment, 0, &mut bindings, unread);
             }
         }
     }
-    applied
+    bindings
 }
 
 const PART: &str = "chained pointers";
@@ -123,17 +118,12 @@ const PART: &str = "chained pointers";
 fn hide<'data>(
     segment: &impl ObjectSegment<'data>,
     offset: u64,
-    applied: &mut Applied,
+    bindings: &mut Bindings,
     unread: &mut Unread,
 ) {
     let start = segment.address().saturating_add(offset);
     let end = segment.address().saturating_add(segment.file_range().1);
-    applied
-        .bindings
-        .retain(|address, _| !(start..end).contains(address));
-    applied
-        .authenticated
-        .retain(|address, _| !(start..end).contains(address));
+    bindings.retain(|address, _| !(start..end).contains(address));
     unread.hide(start..end);
 }
 
@@ -141,7 +131,7 @@ fn apply_chains<'data>(
     file: &object::File<'data>,
     macho: &object::read::macho::MachOFile64<'data, object::Endianness>,
     bytes: &mut std::borrow::Cow<'_, [u8]>,
-    applied: &mut Applied,
+    bindings: &mut Bindings,
     unread: &mut Unread,
 ) -> Result<(), String> {
     let endian = macho.endian();
@@ -202,10 +192,10 @@ fn apply_chains<'data>(
                 .ok_or_else(|| format!("invalid segment index {index}"))?;
             let mut reached = 0;
             if let Err(cause) =
-                pointers.apply_segment(&starts, segment, bytes, applied, unread, &mut reached)
+                pointers.apply_segment(&starts, segment, bytes, bindings, unread, &mut reached)
             {
                 unread.note(PART, format!("segment {index}: {cause}"));
-                hide(segment, reached, applied, unread);
+                hide(segment, reached, bindings, unread);
             }
         }
     }
@@ -226,7 +216,7 @@ impl Pointers<'_> {
         starts: &object::read::macho::DyldChainedSegment<'data, object::Endianness>,
         segment: &impl ObjectSegment<'data>,
         bytes: &mut std::borrow::Cow<'_, [u8]>,
-        applied: &mut Applied,
+        bindings: &mut Bindings,
         unread: &mut Unread,
         reached: &mut u64,
     ) -> Result<(), String> {
@@ -284,23 +274,7 @@ impl Pointers<'_> {
                 return Err(format!("pointer at {address:#x}: chain leaves its page"));
             }
             *reached = (*reached).max(end);
-            let auth = match pointer {
-                Fixup::Rebase(rebase) => rebase.auth,
-                Fixup::Bind(bind) => bind.auth,
-                Fixup::KernelCacheRebase(rebase) => rebase.auth,
-                _ => None,
-            };
-            if let Some(auth) = auth {
-                applied.authenticated.insert(
-                    address,
-                    crate::loader::Authentication {
-                        key: crate::loader::PointerKey::from_bits(auth.key as u8),
-                        diversity: auth.diversity,
-                        address_diversity: auth.addr_div,
-                    },
-                );
-            }
-            let value = self.value(address, format.0, raw, pointer, &mut applied.bindings);
+            let value = self.value(address, format.0, raw, pointer, bindings);
             let field = file_offset
                 .checked_add(offset)
                 .and_then(|offset| usize::try_from(offset).ok())

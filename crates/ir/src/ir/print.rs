@@ -133,6 +133,16 @@ pub fn operation_name(op: Operation) -> String {
         Operation::FloatRound(x, rounding) => {
             format!("fround{}.{}", rounding_name(rounding), precision_suffix(x))
         }
+        Operation::Rounded {
+            operation,
+            rounding,
+        } => {
+            let toward = match rounding {
+                Rounding::TowardZero => ".zero",
+                other => rounding_name(other),
+            };
+            format!("{}{toward}", operation_name(operation.nearest())).replace('.', "_")
+        }
         Operation::FloatConvert { from, to } => {
             format!("f.{}tof.{}", precision_suffix(from), precision_suffix(to))
         }
@@ -267,10 +277,18 @@ fn operator(op: BinOp) -> &'static str {
         BinOp::Shl => "<<",
         BinOp::Shr => ">>",
         BinOp::Sar => ">>>",
-        BinOp::DivS => "/",
-        BinOp::ModS => "%",
+        BinOp::DivS => "/s",
+        BinOp::ModS => "%s",
         BinOp::DivU => "/",
         BinOp::ModU => "%",
+    }
+}
+
+/// The width of an operation or a comparison that is not of 64 bits.
+fn narrow(width: u8) -> String {
+    match width {
+        64 => String::new(),
+        width => format!(".{width}"),
     }
 }
 
@@ -293,12 +311,13 @@ fn render_stmt(stmt: &Stmt, isa: Isa) -> String {
         ),
         StmtKind::Brif {
             cond,
+            width,
             lhs,
             rhs,
             target,
-            ..
         } => format!(
-            "brif {} {}, {} -> 0x{target:x}",
+            "brif{} {} {}, {} -> 0x{target:x}",
+            narrow(*width),
             cond.text(),
             lhs.render(isa),
             rhs.render(isa)
@@ -398,11 +417,17 @@ impl Expr {
         match self {
             Expr::Reg { index, width } => reg_name(isa, *index, *width),
             Expr::Const(value, _) => format!("#0x{value:x}"),
-            Expr::Bin { op, lhs, rhs, .. } => {
+            Expr::Bin {
+                op,
+                width,
+                lhs,
+                rhs,
+            } => {
                 format!(
-                    "({} {} {})",
+                    "({} {}{} {})",
                     lhs.render(isa),
                     operator(*op),
+                    narrow(*width),
                     rhs.render(isa)
                 )
             }
@@ -421,13 +446,14 @@ impl Expr {
             }
             Expr::Select {
                 cond,
+                width,
                 lhs,
                 rhs,
                 then,
                 els,
-                ..
             } => format!(
-                "select {} {}, {} ? {}, {}",
+                "select{} {} {}, {} ? {}, {}",
+                narrow(*width),
                 cond.text(),
                 lhs.render(isa),
                 rhs.render(isa),
@@ -496,5 +522,23 @@ impl FunctionIr {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::Cond;
+
+    #[test]
+    fn the_text_shows_the_sign_and_the_width_of_an_operation() {
+        let text = |value: Expr| value.render(Isa::X86_64);
+        let operand = |register| Expr::reg(register, 64);
+        let divided = |op, width| text(Expr::op(op, width, operand(1), operand(2)));
+        assert_ne!(divided(BinOp::DivS, 64), divided(BinOp::DivU, 64));
+        assert_ne!(divided(BinOp::ModS, 64), divided(BinOp::ModU, 64));
+        assert_ne!(divided(BinOp::Sar, 64), divided(BinOp::Sar, 32));
+        let chosen = |width| text(Expr::holds(Cond::Lt, width, operand(1), operand(2)));
+        assert_ne!(chosen(64), chosen(32));
     }
 }

@@ -77,6 +77,19 @@ pub enum Trap {
     NotEqual,
 }
 
+/// The test the low three bits of a trap's opcode name.
+fn trap(opcode: u32) -> Option<Trap> {
+    Some(match opcode & 7 {
+        0 => Trap::GreaterEqual,
+        1 => Trap::GreaterEqualUnsigned,
+        2 => Trap::Less,
+        3 => Trap::LessUnsigned,
+        4 => Trap::Equal,
+        6 => Trap::NotEqual,
+        _ => return None,
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FloatOp {
     Add,
@@ -656,23 +669,13 @@ pub(crate) fn decode_word(word: u32, wide: bool) -> Option<Instruction> {
                 Op::DoubleShift(Alu::ShiftRightArithmetic),
                 i64::from(amount + (function & 4) * 8),
             ),
-            48..=52 | 54 => {
-                let test = match function {
-                    48 => Trap::GreaterEqual,
-                    49 => Trap::GreaterEqualUnsigned,
-                    50 => Trap::Less,
-                    51 => Trap::LessUnsigned,
-                    52 => Trap::Equal,
-                    _ => Trap::NotEqual,
-                };
-                make(
-                    Op::Trap {
-                        test,
-                        immediate: false,
-                    },
-                    i64::from(word >> 6 & 0x3ff),
-                )
-            }
+            48..=55 => make(
+                Op::Trap {
+                    test: trap(function)?,
+                    immediate: false,
+                },
+                i64::from(word >> 6 & 0x3ff),
+            ),
             _ => return None,
         },
         1 => match rt {
@@ -685,15 +688,8 @@ pub(crate) fn decode_word(word: u32, wide: bool) -> Option<Instruction> {
             18 => branch(Branch::LessZero, true, true),
             19 => branch(Branch::GreaterEqualZero, true, true),
             31 => make(Op::Hint(Hint::SynchronizeInstructions), signed),
-            8..=12 | 14 => {
-                let test = match rt {
-                    8 => Trap::GreaterEqual,
-                    9 => Trap::GreaterEqualUnsigned,
-                    10 => Trap::Less,
-                    11 => Trap::LessUnsigned,
-                    12 => Trap::Equal,
-                    _ => Trap::NotEqual,
-                };
+            8..=15 => {
+                let test = trap(rt.into())?;
                 make(
                     Op::Trap {
                         test,

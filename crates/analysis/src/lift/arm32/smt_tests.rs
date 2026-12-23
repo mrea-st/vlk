@@ -80,12 +80,12 @@ fn carry_arithmetic_is_symbolic() {
     for opcode in [Alu::AddCarry, Alu::SubtractCarry, Alu::ReverseSubtractCarry] {
         let mut lifter = Lifter {
             out: crate::lift::Emitter::pending(Some(Flags::difference(
+                32,
                 Expr::reg(3, 32),
                 Expr::number(1),
             ))),
             ..Lifter::new(&program)
         };
-        lifter.out.flags.pending.as_mut().unwrap().width = 32;
         let instruction = always(Op::Alu {
             op: opcode,
             d: Some(2),

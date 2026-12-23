@@ -377,7 +377,8 @@ impl<'shared> Globals<'shared> {
                     .debug_globals
                     .iter()
                     .any(|(other, other_ty, other_size)| {
-                        other == address && (other_ty != ty || other_size != size)
+                        other == address
+                            && (other_ty.unqualified() != ty.unqualified() || other_size != size)
                     })
             {
                 continue;
@@ -390,8 +391,8 @@ impl<'shared> Globals<'shared> {
                 continue;
             }
             let width = match element {
-                CType::Named(name) if name.starts_with("struct ") => {
-                    layouts.get(&name[7..]).map(|layout| layout.size)
+                ty if let Some(name) = ty.structure() => {
+                    layouts.get(name).map(|layout| layout.size)
                 }
                 ty if ty.integer().is_some() || ty.is_sse_float() => {
                     CType::pointer_to(ty.clone()).pointee_size().map(u64::from)
@@ -469,9 +470,7 @@ impl<'shared> Globals<'shared> {
         {
             return None;
         }
-        let Some(pointer) = self.object_pointer(address) else {
-            return None;
-        };
+        let pointer = self.object_pointer(address)?;
         Some((pointer, self.ty(&address)?.clone()))
     }
 
@@ -488,9 +487,7 @@ impl<'shared> Globals<'shared> {
             .filter(|(start, _)| **start <= address)
             .chain(inherited)
             .filter(holds);
-        let Some((start, _)) = found.next() else {
-            return None;
-        };
+        let (start, _) = found.next()?;
         if found.next().is_some() {
             return None;
         }
@@ -498,12 +495,8 @@ impl<'shared> Globals<'shared> {
     }
 
     pub(super) fn object_pointer(&self, address: u64) -> Option<String> {
-        let Some(ty) = self.ty(&address) else {
-            return None;
-        };
-        let Some(name) = self.name(&address) else {
-            return None;
-        };
+        let ty = self.ty(&address)?;
+        let name = self.name(&address)?;
         self.used.borrow_mut().objects.insert(address, name.clone());
         Some(if matches!(ty, CType::Array(_)) {
             name.clone()

@@ -302,7 +302,7 @@ impl CType {
 
     #[must_use]
     pub fn is_long_double(&self) -> bool {
-        matches!(self, CType::Named(name) if name.split_whitespace().eq(["long", "double"]))
+        self.unqualified() == CType::Named("long double".to_owned())
     }
 
     #[must_use]
@@ -374,6 +374,7 @@ impl CType {
                     words => CType::Named(words.join(" ")),
                 }
             }
+            CType::Array(element) => CType::Array(Box::new(element.unqualified())),
             ty => ty.clone(),
         }
     }
@@ -443,7 +444,10 @@ impl CType {
         match self {
             CType::Int { bytes, signed } => Some((u32::from(*bytes) * 8, *signed)),
             CType::Named(name) => {
-                let words: Vec<&str> = name.split_whitespace().collect();
+                let words: Vec<&str> = name
+                    .split_whitespace()
+                    .filter(|word| !matches!(*word, "const" | "volatile"))
+                    .collect();
                 if words.iter().any(|word| matches!(*word, "float" | "double")) {
                     return None;
                 }
@@ -505,13 +509,32 @@ impl CType {
         }
     }
 
-    /// The name of the structure it is.
+    /// The record it is, `struct s` or `union s`, whatever its qualifiers.
+    #[must_use]
+    pub fn record(&self) -> Option<&str> {
+        let CType::Named(name) = self else {
+            return None;
+        };
+        let mut name = name.trim();
+        while let Some(rest) = name
+            .strip_prefix("const ")
+            .or_else(|| name.strip_prefix("volatile "))
+        {
+            name = rest.trim_start();
+        }
+        (name.starts_with("struct ") || name.starts_with("union ")).then_some(name)
+    }
+
+    /// The name of the structure it is, whatever its qualifiers.
     #[must_use]
     pub fn structure(&self) -> Option<&str> {
-        match self {
-            CType::Named(name) => name.strip_prefix("struct ").map(str::trim),
-            _ => None,
-        }
+        self.record()?.strip_prefix("struct ").map(str::trim)
+    }
+
+    /// Whether it is a pointer to `void`, whatever the qualifiers of that.
+    #[must_use]
+    pub fn is_void_pointer(&self) -> bool {
+        matches!(self, CType::Pointer(target) if target.unqualified() == CType::Void)
     }
 
     #[must_use]

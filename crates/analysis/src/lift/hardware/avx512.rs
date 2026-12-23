@@ -926,3 +926,51 @@ fn unsigned_conversions_give_the_documented_results() {
         u64::from(18_446_744_073_709_551_616f32.to_bits()) | u64::from(3f32.to_bits()) << 32;
     assert_eq!(slots(&after, 2), [expected, 0, 0, 0, 0, 0, 0, 0]);
 }
+
+/// The rounding an instruction names holds for each of its lanes and for a scalar.
+#[test]
+fn arithmetic_rounds_as_the_instruction_names() {
+    use Register::{XMM0, XMM1, XMM2, ZMM0, ZMM1, ZMM2};
+    let (one, half) = (1f64.to_bits(), (f64::EPSILON / 2.0).to_bits());
+    let negative = 1 << 63;
+    let mut registers = zmm(1, [one, one | negative, one, one, one, one, one, one]);
+    let small = [half, half | negative, 0, half, half, half, half, half];
+    registers.extend(zmm(2, small));
+    // The next float after one, away from zero, in the lanes that round there.
+    for (rounding, after) in
+        ROUNDINGS
+            .into_iter()
+            .zip([[0, 0, 0, 0], [0, 1, 0, 0], [1, 0, 0, 1], [0, 0, 0, 0]])
+    {
+        let mut packed = Instruction::with3(
+            Code::EVEX_Vaddpd_zmm_k1z_zmm_zmmm512b64_er,
+            ZMM0,
+            ZMM1,
+            ZMM2,
+        )
+        .expect("an instruction");
+        packed.set_rounding_control(rounding);
+        let after = [
+            after[0], after[1], after[2], after[3], after[3], after[3], after[3], after[3],
+        ];
+        let sums = std::array::from_fn(|part| {
+            let one = if part == 1 { one | negative } else { one };
+            one + after[part]
+        });
+        assert_eq!(
+            slots(&run_lifted(&[packed], &registers), 0),
+            sums,
+            "{packed}"
+        );
+        let mut scalar =
+            Instruction::with3(Code::EVEX_Vaddsd_xmm_k1z_xmm_xmmm64_er, XMM0, XMM1, XMM2)
+                .expect("an instruction");
+        scalar.set_rounding_control(rounding);
+        let sums = [sums[0], one | negative, 0, 0, 0, 0, 0, 0];
+        assert_eq!(
+            slots(&run_lifted(&[scalar], &registers), 0),
+            sums,
+            "{scalar}"
+        );
+    }
+}

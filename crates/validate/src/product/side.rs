@@ -622,12 +622,7 @@ impl Side {
                 defined: "(and true )".to_owned(),
             };
         }
-        let mut read = BTreeSet::new();
-        registers_read(expr, &mut read);
-        for index in read {
-            self.term(script, index);
-        }
-        self.value(script, expr, &[])
+        self.evaluate(script, expr, &[])
     }
 
     pub(super) fn assume(&mut self, script: &mut Script, defined: &str) {
@@ -725,17 +720,25 @@ impl Side {
             } else {
                 let terms: Vec<String> = args
                     .iter()
-                    .map(|arg| {
+                    .enumerate()
+                    .map(|(position, arg)| {
                         let resolved: Vec<(&Expr, &str)> = operands
                             .iter()
                             .map(|(node, term)| (*node, term.as_str()))
                             .collect();
                         let arg = self.value(script, arg, &resolved);
                         defined.push(arg.defined);
-                        arg.term
+                        low(&arg.term, bits_read(*op, position))
                     })
                     .collect();
-                script.function(*op, &terms)
+                let applied = script.function(*op, &terms);
+                match narrow_division(*op, &terms) {
+                    Some((narrow, quotient, divides)) => {
+                        defined.push(divides);
+                        script.define(BITS, format!("(ite {narrow} {quotient} {applied})"))
+                    }
+                    None => applied,
+                }
             };
             operands.push((node, term));
         }
@@ -856,6 +859,59 @@ impl Place {
     pub(super) fn apart(&self, other: &Self) -> bool {
         self.base == other.base && self.offset != other.offset
     }
+}
+
+/// How many low bits of its argument at `position` an operation the solver does not model
+/// reads.
+fn bits_read(op: vlk_ir::ir::Operation, position: usize) -> u32 {
+    match op {
+        vlk_ir::ir::Operation::Crc32 { .. } if position == 0 => 32,
+        vlk_ir::ir::Operation::Crc32 { bits, .. }
+        | vlk_ir::ir::Operation::WideDivide { bits, .. } => u32::from(bits),
+        _ => 64,
+    }
+}
+
+/// Of a wide division, when the high half of its dividend only extends the low one, what it
+/// then gives, and that it does not divide by zero.
+fn narrow_division(op: vlk_ir::ir::Operation, args: &[String]) -> Option<(String, String, String)> {
+    let vlk_ir::ir::Operation::WideDivide {
+        signed: signs,
+        remainder,
+        bits,
+    } = op
+    else {
+        return None;
+    };
+    let bits = u32::from(bits);
+    let [high, dividend, divisor] = args else {
+        return None;
+    };
+    let (extension, dividend, divisor) = if signs {
+        let dividend = signed(dividend, bits);
+        (
+            low(&format!("(bvashr {dividend} {})", constant(63)), bits),
+            dividend,
+            signed(divisor, bits),
+        )
+    } else {
+        (constant(0), low(dividend, bits), low(divisor, bits))
+    };
+    let divided = match (signs, remainder) {
+        (true, false) => "bvsdiv",
+        (true, true) => "bvsrem",
+        (false, false) => "bvudiv",
+        (false, true) => "bvurem",
+    };
+    // A narrow quotient without a sign fits as it is, and the query of the narrow division
+    // names it without a mask.
+    let whole = format!("({divided} {dividend} {divisor})");
+    let quotient = if signs { low(&whole, bits) } else { whole };
+    Some((
+        format!("(= {} {extension})", low(high, bits)),
+        quotient,
+        format!("(not (= {divisor} {}))", constant(0)),
+    ))
 }
 
 /// Takes one of the comparisons left in `budget`, or, when none is left, marks it passed.

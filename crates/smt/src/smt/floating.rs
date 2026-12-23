@@ -275,7 +275,8 @@ fn extended_operation(op: ExtendedOp, args: &[Value]) -> Option<String> {
                 ExtendedOp::LessEqual => "(and (not unordered) (bvsle a_key b_key))",
                 ExtendedOp::Equal => "(and (not unordered) (= a_key b_key))",
                 ExtendedOp::Less => "(and (not unordered) (bvslt a_key b_key))",
-                _ => "unordered",
+                ExtendedOp::Unordered => "unordered",
+                _ => return None,
             };
             Some(terms.word(&format!("(ite {test} #b1 #b0)"), 1))
         }
@@ -489,6 +490,13 @@ pub(super) fn operation(op: Operation, args: &[Value]) -> Option<String> {
     if let Some(converted) = half(op, &args[0].term).or_else(|| extended(op, args)) {
         return Some(converted);
     }
+    let (op, toward) = match op {
+        Operation::Rounded {
+            operation,
+            rounding: toward,
+        } => (operation.nearest(), rounding(toward)),
+        other => (other, "RNE"),
+    };
     let precision = match op {
         Operation::FloatAdd(p)
         | Operation::FloatSub(p)
@@ -512,6 +520,10 @@ pub(super) fn operation(op: Operation, args: &[Value]) -> Option<String> {
     let a = float(raw, precision);
     let b = args.get(1).map(|value| float(&value.term, precision));
     let truth = |test: String| format!("(ite {test} {} {})", constant(1), constant(0));
+    let two = |operator: &str| {
+        let b = b.as_ref().expect("binary float operation");
+        format!("({operator} {a} {b})")
+    };
     let result = match op {
         Operation::FloatNegate(_) => {
             return Some(format!(
@@ -526,17 +538,9 @@ pub(super) fn operation(op: Operation, args: &[Value]) -> Option<String> {
                 constant(vlk_ir::ir::semantics::mask(u32::from(precision.bits()) - 1))
             ));
         }
-        Operation::FloatEqual(_) | Operation::FloatLess(_) | Operation::FloatLessEqual(_) => {
-            let operator = match op {
-                Operation::FloatEqual(_) => "fp.eq",
-                Operation::FloatLess(_) => "fp.lt",
-                _ => "fp.leq",
-            };
-            return Some(truth(format!(
-                "({operator} {a} {})",
-                b.expect("binary float operation")
-            )));
-        }
+        Operation::FloatEqual(_) => return Some(truth(two("fp.eq"))),
+        Operation::FloatLess(_) => return Some(truth(two("fp.lt"))),
+        Operation::FloatLessEqual(_) => return Some(truth(two("fp.leq"))),
         Operation::FloatExtreme {
             larger, numbers, ..
         } => {
@@ -572,24 +576,13 @@ pub(super) fn operation(op: Operation, args: &[Value]) -> Option<String> {
                 b.expect("binary float operation")
             )));
         }
-        Operation::FloatAdd(_)
-        | Operation::FloatSub(_)
-        | Operation::FloatMul(_)
-        | Operation::FloatDiv(_) => {
-            let operator = match op {
-                Operation::FloatAdd(_) => "fp.add",
-                Operation::FloatSub(_) => "fp.sub",
-                Operation::FloatMul(_) => "fp.mul",
-                _ => "fp.div",
-            };
-            format!(
-                "({operator} RNE {a} {})",
-                b.expect("binary float operation")
-            )
-        }
-        Operation::FloatSqrt(_) => format!("(fp.sqrt RNE {a})"),
+        Operation::FloatAdd(_) => two(&format!("fp.add {toward}")),
+        Operation::FloatSub(_) => two(&format!("fp.sub {toward}")),
+        Operation::FloatMul(_) => two(&format!("fp.mul {toward}")),
+        Operation::FloatDiv(_) => two(&format!("fp.div {toward}")),
+        Operation::FloatSqrt(_) => format!("(fp.sqrt {toward} {a})"),
         Operation::FloatMulAdd(_) => format!(
-            "(fp.fma RNE {a} {} {})",
+            "(fp.fma {toward} {a} {} {})",
             b.expect("ternary float operation"),
             float(&args[2].term, precision)
         ),
@@ -597,7 +590,7 @@ pub(super) fn operation(op: Operation, args: &[Value]) -> Option<String> {
         Operation::FloatConvert { to, .. } => {
             let (exponent, significand) = format_widths(to);
             return Some(bits(
-                &format!("((_ to_fp {exponent} {significand}) RNE {a})"),
+                &format!("((_ to_fp {exponent} {significand}) {toward} {a})"),
                 to,
             ));
         }
@@ -609,7 +602,7 @@ pub(super) fn operation(op: Operation, args: &[Value]) -> Option<String> {
             let (exponent, significand) = format_widths(to);
             let operator = if signed { "to_fp" } else { "to_fp_unsigned" };
             format!(
-                "((_ {operator} {exponent} {significand}) RNE ((_ extract {} 0) {raw}))",
+                "((_ {operator} {exponent} {significand}) {toward} ((_ extract {} 0) {raw}))",
                 width - 1
             )
         }

@@ -71,11 +71,12 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
         }
         Cvtsi2sd | Vcvtsi2sd | Vcvtusi2sd | Cvtsi2ss | Vcvtsi2ss | Vcvtusi2ss => {
             let index = form.first + 1;
-            let op = form.rounded(Operation::IntToFloat {
+            let op = Operation::IntToFloat {
                 signed: !matches!(mnemonic, Vcvtusi2sd | Vcvtusi2ss),
                 bits: operand_width(ins, index)?,
                 to: precision,
-            })?;
+            }
+            .rounded(form.rounding);
             let value = operand(ins, index)?;
             (Expr::apply(op, vec![value]), precision)
         }
@@ -84,14 +85,15 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
                 Double => Single,
                 Single => Double,
             };
-            let op = form.rounded(Operation::FloatConvert {
+            let op = Operation::FloatConvert {
                 from: precision,
                 to,
-            })?;
+            }
+            .rounded(form.rounding);
             (Expr::apply(op, vec![second(lifter)?]), to)
         }
         Sqrtsd | Vsqrtsd | Sqrtss | Vsqrtss => {
-            let op = form.rounded(Operation::FloatSqrt(precision))?;
+            let op = Operation::FloatSqrt(precision).rounded(form.rounding);
             (Expr::apply(op, vec![second(lifter)?]), precision)
         }
         Roundsd | Vroundsd | Roundss | Vroundss => {
@@ -124,7 +126,7 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
                 _ => return None,
             };
             let args = vec![first(lifter)?, second(lifter)?];
-            (Expr::apply(form.rounded(op)?, args), precision)
+            (Expr::apply(op.rounded(form.rounding), args), precision)
         }
     };
     form.write_low(lifter, value, written.bits().into())

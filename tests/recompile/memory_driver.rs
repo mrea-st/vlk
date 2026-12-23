@@ -95,3 +95,47 @@ static uint64_t vlk_call(int k, const uint64_t *a) {
     }
     std::fs::remove_dir_all(scratch).unwrap();
 }
+
+#[test]
+fn a_function_that_ends_or_blocks_its_program_leaves_the_others_their_answers() {
+    let scratch = scratch_dir("ended-programs");
+    let support = r#"
+#include <stdlib.h>
+#include <unistd.h>
+static void vlk_canonical(int k, const uint64_t *a, uint64_t *c) {
+    (void)k; c[0] = a[0];
+}
+static uint64_t vlk_call(int k, const uint64_t *a) {
+    if (k == 1) abort();
+    if (k == 2) {
+        sigset_t all;
+        sigfillset(&all);
+        sigprocmask(SIG_BLOCK, &all, 0);
+        for (;;) pause();
+    }
+    return a[0];
+}
+"#;
+    let source = Program {
+        text: format!("{HEADER}{support}{DRIVER}"),
+        ranges: Vec::new(),
+    };
+    let program = build(&source, &scratch, LEVELS[0], &[]);
+    let requests: String = [0, 1, 1, 0, 2, 2, 3]
+        .into_iter()
+        .map(|function| request_run(function, 1, &[7]))
+        .collect();
+    let output = run_once(&program, &requests);
+    let rows: Vec<_> = output.lines().collect();
+    assert_eq!(rows.len(), 7, "{output}");
+    for index in [0, 3, 6] {
+        assert_eq!(rows[index], "v 7", "{output}");
+    }
+    for index in [1, 2] {
+        assert!(rows[index].contains("signal: 6"), "{output}");
+    }
+    for index in [4, 5] {
+        assert_eq!(rows[index], "no answer within 10 s", "{output}");
+    }
+    std::fs::remove_dir_all(scratch).unwrap();
+}

@@ -121,14 +121,12 @@ pub(super) fn share_assignments(ir: &FunctionIr) -> Option<FunctionIr> {
                 for from in &predecessors[1..] {
                     let body = &out.blocks[*from].stmts;
                     let end = body_end(body);
-                    let Some(position) = (0..end).rev().find(|position| {
+                    let position = (0..end).rev().find(|position| {
                         same_assignment(&body[*position], stmt)
                             && body[*position + 1..end]
                                 .iter()
                                 .all(|other| independent(stmt, other))
-                    }) else {
-                        return None;
-                    };
+                    })?;
                     positions.push(position);
                 }
                 Some((stmt.clone(), positions))

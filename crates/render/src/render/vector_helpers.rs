@@ -3,6 +3,7 @@ use super::support::guarded;
 use vlk_ir::ir::{LaneOp, Operation};
 mod aes;
 mod float_bits;
+mod rounded;
 
 pub(super) const VALUE_DEFINITION: &str = "struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32; uint16_t u16; int16_t s16; uint8_t u8; int8_t s8; float f32; double f64; } low, high; };\n\n";
 
@@ -32,6 +33,10 @@ fn definition(op: Operation) -> Option<String> {
         }
         Operation::Extended(op) => return float_bits::extended_operation(op),
         Operation::FloatExtreme { .. } => return float_bits::extreme(op),
+        Operation::Rounded {
+            operation,
+            rounding,
+        } => return Some(rounded::definition(&name(op), operation, rounding)),
         Operation::ReciprocalEstimate { .. } => return float_bits::estimate(op),
         _ => {}
     }

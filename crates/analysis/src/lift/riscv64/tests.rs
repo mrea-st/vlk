@@ -351,58 +351,68 @@ fn only_a_write_to_a_read_only_status_register_traps() {
 }
 
 #[test]
-fn a_static_rounding_mode_makes_a_machine_statement() {
-    use vlk_ir::ir::{MachineInstruction, RoundedOperation};
+fn a_static_rounding_mode_rounds_the_operation() {
+    use vlk_ir::ir::{Expr, Operation, RoundedOperation, Rounding};
     use vlk_types::types::Precision;
-    // fadd.d fa0, fa0, fa1, rtz; fcvt.s.w fa0, a0, rup; fadd.d fa0, fa0, fa1; ret
-    let ir = lifted(code(&[0x02b5_1553, 0xd005_3553, 0x02b5_7553, RET]));
-    let machine: Vec<_> = ir.blocks[0]
-        .stmts
-        .iter()
-        .filter_map(|stmt| match &stmt.kind {
-            StmtKind::Machine {
-                instruction,
-                inputs,
-                ..
-            } => Some((*instruction, inputs.len())),
-            _ => None,
-        })
-        .collect();
+    fn applied(expr: &Expr, operations: &mut Vec<Operation>) {
+        if let Expr::Apply { op, .. } = expr {
+            operations.push(*op);
+        }
+        for child in vlk_ir::ir::visit::children(expr) {
+            applied(child, operations);
+        }
+    }
+    // fadd.d fa0, fa0, fa1, rtz; fcvt.s.w fa0, a0, rup; fadd.d fa0, fa0, fa1, rmm;
+    // fadd.d fa0, fa0, fa1; fcvt.d.w fa0, a0, rtz; ret
+    let ir = lifted(code(&[
+        0x02b5_1553,
+        0xd005_3553,
+        0x02b5_4553,
+        0x02b5_7553,
+        0xd205_1553,
+        RET,
+    ]));
+    let mut operations = Vec::new();
+    for stmt in &ir.blocks[0].stmts {
+        assert!(!matches!(stmt.kind, StmtKind::Unsupported { .. }));
+        for operand in stmt.operands() {
+            applied(operand, &mut operations);
+        }
+    }
+    let add = RoundedOperation::Add(Precision::Double);
+    let rounded = |operation, rounding| Operation::Rounded {
+        operation,
+        rounding,
+    };
     assert_eq!(
-        machine,
+        operations,
         [
-            (
-                MachineInstruction::RiscvRounded {
-                    operation: RoundedOperation::Add(Precision::Double),
-                    mode: 1
+            rounded(add, Rounding::TowardZero),
+            rounded(
+                RoundedOperation::FromInteger {
+                    signed: true,
+                    bits: 32,
+                    to: Precision::Single
                 },
-                2
+                Rounding::Up
             ),
-            (
-                MachineInstruction::RiscvRounded {
-                    operation: RoundedOperation::FromInteger {
-                        to: Precision::Single,
-                        word: true,
-                        signed: true
-                    },
-                    mode: 3
-                },
-                1
-            ),
+            rounded(add, Rounding::NearestAway),
+            Operation::FloatAdd(Precision::Double),
+            Operation::IntToFloat {
+                signed: true,
+                bits: 32,
+                to: Precision::Double
+            },
         ],
         "{}",
         ir.render()
     );
-    assert!(
-        !ir.blocks[0]
-            .stmts
-            .iter()
-            .any(|stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. }))
-    );
     let printed = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
     for expected in [
-        "fmv.d.x ft0, %1; fmv.d.x ft1, %2; fadd.d ft0, ft0, ft1, rtz; fmv.x.d %0, ft0",
-        "fcvt.s.w ft0, %1, rup; fmv.x.w %0, ft0",
+        "#include <fenv.h>",
+        "fesetround(FE_TOWARDZERO);",
+        "volatile int32_t x = a;",
+        "__asm__ (\"fadd.d %0, %1, %2, rmm\" : \"=f\"(result) : \"f\"(a), \"f\"(b));",
     ] {
         assert!(printed.contains(expected), "{printed}");
     }

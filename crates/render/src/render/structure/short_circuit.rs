@@ -275,14 +275,10 @@ fn join(
     following: &[usize],
     block: usize,
 ) -> Option<(Stmt, usize)> {
-    let Some((first, width, lhs, rhs, taken)) = test(ir.blocks[block].stmts.last()) else {
-        return None;
-    };
+    let (first, width, lhs, rhs, taken) = test(ir.blocks[block].stmts.last())?;
     let starts = |position: usize| ir.blocks.get(position).map(|block| block.start);
     let next = following[block];
-    let Some(fallthrough) = starts(next) else {
-        return None;
-    };
+    let fallthrough = starts(next)?;
     let position = |start: u64| index.get(&start).copied();
     let same = |one: u64, other: u64| same_place(ir, index, one, other);
     let first_test = || (first, lhs.clone(), rhs.clone());

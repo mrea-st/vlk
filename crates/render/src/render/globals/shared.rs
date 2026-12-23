@@ -23,6 +23,18 @@ pub(in crate::render) struct Uses {
     pub(super) tables: Vec<ConstantTable>,
 }
 
+impl Uses {
+    /// The records its declarations hold by value.
+    pub(in crate::render) fn held(&self) -> BTreeSet<String> {
+        self.objects
+            .values()
+            .filter(|object| object.header.is_none())
+            .filter_map(|object| object.ty.as_ref())
+            .flat_map(super::super::unit::held)
+            .collect()
+    }
+}
+
 /// Data of a known type.
 #[derive(Clone, Debug)]
 pub(super) struct Object {

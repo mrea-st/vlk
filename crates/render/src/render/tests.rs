@@ -447,9 +447,7 @@ fn compared(
     let line = text
         .lines()
         .find_map(|line| {
-            let Some(value) = line.trim().strip_prefix("return ") else {
-                return None;
-            };
+            let value = line.trim().strip_prefix("return ")?;
             value.strip_suffix(';')
         })
         .unwrap_or_else(|| panic!("{text}"));
@@ -1078,6 +1076,51 @@ fn a_spilled_address_integer_used_for_an_offset_is_read_as_the_parameter() {
         text.contains("return *(uint64_t *)(address + 0x8);"),
         "{text}"
     );
+}
+
+fn through_pointer(target: &str, stmts: Vec<Stmt>) -> String {
+    let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
+    ir.params = [(7, "to"), (6, "from")]
+        .into_iter()
+        .map(|(index, name)| Param {
+            index,
+            name: name.to_owned(),
+            ty: vlk_prototypes::prototypes::parse_type(target),
+        })
+        .collect();
+    ir.ret_type = CType::U64;
+    rendered(&ir)
+}
+
+#[test]
+fn every_access_through_a_volatile_pointer_is_volatile() {
+    let byte = through_pointer("volatile int *", vec![Stmt::ret(load(Expr::reg(6, 64), 1))]);
+    assert!(byte.contains("*(volatile uint8_t *)from"), "{byte}");
+    let at = |index, offset| Expr::bin(BinOp::Add, Expr::reg(index, 64), Expr::number(offset));
+    let copied = |target| {
+        let [first, second] = [0, 1].map(|part| VARIABLE_BASE + part);
+        let stmts = vec![
+            assign(first, load(at(6, 0), 8)),
+            assign(second, load(at(6, 8), 8)),
+            Stmt::store(at(7, 0), Expr::reg(first, 64), 8),
+            Stmt::store(at(7, 8), Expr::reg(second, 64), 8),
+            Stmt::ret(Expr::number(0)),
+        ];
+        through_pointer(target, stmts)
+    };
+    let plain = copied("long *");
+    assert!(plain.contains("__builtin_memmove"), "{plain}");
+    let volatile = copied("volatile long *");
+    assert!(!volatile.contains("__builtin_mem"), "{volatile}");
+}
+
+#[test]
+fn a_pointer_to_constant_bytes_is_read_as_one_to_bytes() {
+    let read = |target| {
+        let address = Expr::bin(BinOp::Add, Expr::reg(6, 64), Expr::number(8));
+        through_pointer(target, vec![Stmt::ret(load(address, 8))])
+    };
+    assert_eq!(read("const void *").replace("const ", ""), read("void *"));
 }
 
 #[test]
@@ -2554,7 +2597,7 @@ fn physical_vector_constants_remain_numeric_when_symbols_share_the_bits() {
     let ir = FunctionIr::single_block(
         Isa::AArch64,
         vec![
-            assign(low, Expr::number(0x1000)),
+            assign(low, Expr::address(0x1000)),
             Stmt::ret(Expr::reg(low, 64)),
         ],
     );
@@ -2954,7 +2997,7 @@ fn constant_table_names_only_rename_global_memory_accesses() {
         constant_names: FxHashMap::from_iter([(0x1000, "aes_sbox".to_owned())]),
         ..Symbols::default()
     };
-    let number = FunctionIr::single_block(Isa::AArch64, vec![Stmt::ret(Expr::number(0x1000))]);
+    let number = FunctionIr::single_block(Isa::AArch64, vec![Stmt::ret(Expr::address(0x1000))]);
     assert_eq!(
         render(&number, &[], &symbols, &[(0x1000, 256)]),
         render(&number, &[], &Symbols::default(), &[(0x1000, 256)])
@@ -2965,6 +3008,17 @@ fn constant_table_names_only_rename_global_memory_accesses() {
     let named = render(&access, &[], &symbols, &[(0x1000, 256)]);
     assert!(named.contains("aes_sbox"), "{named}");
     assert_eq!(named.replace("aes_sbox", "g_1000"), original);
+}
+
+#[test]
+fn a_table_is_indexed_through_the_masks_of_a_32_bit_address() {
+    let word = |value| Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff));
+    let index = word(Expr::bin(BinOp::Shl, Expr::reg(0, 32), Expr::number(2)));
+    let address = word(Expr::bin(BinOp::Add, index, Expr::number(0x1000)));
+    let mut ir = FunctionIr::single_block(Isa::Arm32, vec![Stmt::ret(load(address, 4))]);
+    ir.params = vec![vlk_types::types::Param::new(0, "a0", CType::U32)];
+    let code = render(&ir, &[], &Symbols::default(), &[(0x1000, 256)]);
+    assert!(code.contains("g_1000[a0]"), "{code}");
 }
 
 #[test]
@@ -3984,5 +4038,52 @@ fn a_value_of_a_case_not_known_is_not_said_never_to_come() {
         let text = rendered(&ir);
         assert_eq!(text.contains("__builtin_trap();"), open, "{text}");
         assert_eq!(text.contains("__builtin_unreachable();"), !open, "{text}");
+    }
+}
+
+/// A number stays one though a function, a datum or a string is at that address.
+#[test]
+fn only_a_constant_that_may_be_an_address_is_named() {
+    use vlk_ir::ir::Origin;
+    let references = [vlk_analysis::analysis::refs::Reference {
+        addr: 0x3000,
+        section: ".rodata".to_owned(),
+        text: Some("text".to_owned()),
+        pointer: None,
+        guid: None,
+    }];
+    let symbols = Symbols {
+        functions: FxHashMap::from_iter([(0x10, "function".to_owned())]),
+        data: FxHashMap::from_iter([(0x2000, "datum".to_owned())]),
+        ..Symbols::default()
+    };
+    for (value, name) in [(0x10, "function"), (0x2000, "datum"), (0x3000, "text")] {
+        for origin in [Origin::Number, Origin::Address, Origin::Unknown] {
+            let returned = Stmt::ret(Expr::literal(value, origin));
+            let mut ir = FunctionIr::single_block(Isa::X86_64, vec![returned]);
+            ir.addr = 0x100;
+            let code = render(&ir, &references, &symbols, &[(0x2000, 8), (0x3000, 5)]);
+            assert_eq!(
+                code.contains(name),
+                origin != Origin::Number,
+                "{value:#x} {origin:?}: {code}"
+            );
+        }
+    }
+    // Only what is known to be an address is the function at zero and no null pointer.
+    let symbols = Symbols {
+        functions: FxHashMap::from_iter([(0, "first".to_owned())]),
+        ..Symbols::default()
+    };
+    for origin in [Origin::Number, Origin::Address, Origin::Unknown] {
+        let returned = Stmt::ret(Expr::literal(0, origin));
+        let mut ir = FunctionIr::single_block(Isa::X86_64, vec![returned]);
+        ir.addr = 0x100;
+        let code = render(&ir, &[], &symbols, &[]);
+        assert_eq!(
+            code.contains("first"),
+            origin == Origin::Address,
+            "{origin:?}: {code}"
+        );
     }
 }

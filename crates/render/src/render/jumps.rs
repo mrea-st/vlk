@@ -6,7 +6,7 @@ pub(super) fn branch(target: u64, ctx: &Ctx<'_>) -> String {
     if ctx.block_addresses.contains(&target) {
         format!("goto L_{target:x};")
     } else {
-        indirect(&Expr::number(target), ctx)
+        indirect(&Expr::address(target), ctx)
     }
 }
 

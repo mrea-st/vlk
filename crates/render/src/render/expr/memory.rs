@@ -1,4 +1,4 @@
-use super::{ConstantUse, Ctx, print, print_in, render_expr, type_of};
+use super::{ConstantUse, Ctx, pointer_cast, print, print_address, print_in, type_of};
 use crate::render::globals::View;
 use crate::render::int::{ALL, Form, Int, Printed, Range};
 use crate::render::naming::{array_access, global_access, member_access, object_access};
@@ -51,12 +51,9 @@ pub(super) fn byte_sum(value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
     };
     let mut terms = Vec::new();
     vlk_ir::ir::visit::sum_terms(value, false, &mut terms);
-    let Some(at) = terms
+    let at = terms
         .iter()
-        .position(|(term, negative)| !negative && byte_pointer(term, ctx).is_some())
-    else {
-        return None;
-    };
+        .position(|(term, negative)| !negative && byte_pointer(term, ctx).is_some())?;
     if terms
         .iter()
         .enumerate()
@@ -169,9 +166,18 @@ pub(in crate::render) fn unmasked_object_address<'a>(
 }
 
 pub(in crate::render) fn copy_address(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<String> {
-    ctx.parameter_part(addr, width)
-        .map(|part| part.address.clone())
-        .or_else(|| object_address(addr, ctx).then(|| render_expr(addr, ctx)))
+    if let Some(part) = ctx.parameter_part(addr, width) {
+        return Some(part.address.clone());
+    }
+    let addr = unmasked_object_address(addr, ctx);
+    object_address(&addr, ctx).then(|| {
+        let printed = print_address(&addr, ctx);
+        if printed.is_pointer() {
+            printed.text
+        } else {
+            pointer_cast("void", &addr, ctx)
+        }
+    })
 }
 
 pub(super) fn copied_load(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<String> {
@@ -248,7 +254,9 @@ pub(super) fn load(addr: &Expr, width: u8, signed: bool, ctx: &Ctx<'_>) -> Print
             Printed::new(place.text, Int::INT, bits, strength).ranging(Range::Signed(bits + 1))
         }
         ty if ty.precision().is_some() => {
-            printed(place.seen_as(&wanted, addr, ctx), 12, signed, Form::Plain)
+            let seen = place.seen_as(&wanted, addr, ctx);
+            let seen_signed = seen.ty.integer().is_some_and(|(_, signed)| signed);
+            printed(seen.text, 12, seen_signed, Form::Plain)
         }
         ty => {
             let declared_signed = ty.integer().is_some_and(|(_, signed)| signed);
@@ -285,11 +293,20 @@ impl Lvalue {
     }
 
     /// The memory, which is at `addr`, as an object of type `ty`.
-    pub(in crate::render) fn seen_as(&self, ty: &CType, addr: &Expr, ctx: &Ctx<'_>) -> String {
+    pub(in crate::render) fn seen_as(&self, ty: &CType, addr: &Expr, ctx: &Ctx<'_>) -> Self {
         if self.variable {
-            format!("*({ty} *)&{}", self.text)
+            let qualifier = if self.ty.is_volatile() {
+                "volatile "
+            } else {
+                ""
+            };
+            Self::new(
+                format!("*({qualifier}{ty} *)&{}", self.text),
+                ty.clone(),
+                12,
+            )
         } else {
-            through(addr, ty, ctx).text
+            global(addr, ty, ctx).unwrap_or_else(|| through(addr, ty, ctx))
         }
     }
 }
@@ -299,10 +316,7 @@ impl Lvalue {
 /// the address of the bytes, to copy them.
 pub(in crate::render) fn lvalue(addr: &Expr, wanted: &CType, ctx: &Ctx<'_>) -> Option<Lvalue> {
     let precision = wanted.precision();
-    let width = match precision {
-        Some(precision) => precision.bits() / 8,
-        None => wanted.integer().map_or(8, |(bits, _)| (bits / 8) as u8),
-    };
+    let width = view(wanted).0.width() as u8;
     let object = object_access(addr, width, ctx).filter(|object| {
         object
             .precision()
@@ -314,10 +328,7 @@ pub(in crate::render) fn lvalue(addr: &Expr, wanted: &CType, ctx: &Ctx<'_>) -> O
     if copy_address(addr, width, ctx).is_some() {
         return None;
     }
-    let (view, seen) = match precision {
-        Some(precision) => (View::Float(precision), wanted.clone()),
-        None => (View::Unsigned(width), CType::int(width, false)),
-    };
+    let (view, seen) = view(wanted);
     if let Some(element) = array_access(addr, view, ctx) {
         return Some(Lvalue::new(element.text, seen, element.precedence));
     }
@@ -347,18 +358,35 @@ pub(in crate::render) fn lvalue(addr: &Expr, wanted: &CType, ctx: &Ctx<'_>) -> O
             ),
         });
     }
-    if let Some(text) = global_access(addr, view, ctx) {
-        return Some(Lvalue::new(text, seen, 12));
+    Some(global(addr, wanted, ctx).unwrap_or_else(|| through(addr, wanted, ctx)))
+}
+
+/// How a global or an array is seen for an access of type `wanted`.
+fn view(wanted: &CType) -> (View, CType) {
+    match (wanted.precision(), wanted.integer()) {
+        (Some(precision), _) => (View::Float(precision), wanted.clone()),
+        (None, integer) => {
+            let width = integer.map_or(8, |(bits, _)| (bits / 8) as u8);
+            (View::Unsigned(width), CType::int(width, false))
+        }
     }
-    Some(through(addr, wanted, ctx))
+}
+
+/// The memory at `addr` as a view of the global it is in.
+fn global(addr: &Expr, wanted: &CType, ctx: &Ctx<'_>) -> Option<Lvalue> {
+    let (view, ty) = view(wanted);
+    let text = global_access(addr, view, ctx)?;
+    Some(Lvalue::new(text, ty, 12))
 }
 
 /// The memory of type `ty` at `addr`, which nothing names.
 fn through(addr: &Expr, ty: &CType, ctx: &Ctx<'_>) -> Lvalue {
     let offset = local_offset_integer(addr, ctx);
     let bytes = local_plus_offset(addr, ctx);
+    let volatile = ctx.is_volatile(addr);
     // Already a byte pointer.
     if *ty == CType::int(1, false)
+        && !volatile
         && offset.is_none()
         && let Some(bytes) = &bytes
     {
@@ -368,6 +396,9 @@ fn through(addr: &Expr, ty: &CType, ctx: &Ctx<'_>) -> Lvalue {
         Some(address) => format!("({address})"),
         None => super::cast_operand(addr, ctx),
     };
+    if volatile {
+        return Lvalue::new(format!("*(volatile {ty} *){operand}"), ty.clone(), 12);
+    }
     Lvalue {
         pointer: Some(operand.clone()),
         ..Lvalue::new(format!("*({ty} *){operand}"), ty.clone(), 12)
