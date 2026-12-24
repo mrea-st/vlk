@@ -66,24 +66,34 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
     }
 }
 
+/// The bits `table` gives for those of the sources, of which it reads only the ones it tells
+/// apart: a register set to all ones is named as its own sources.
 fn ternary(table: u8, sources: [&Expr; 3]) -> Expr {
+    let set = |index: u8| table >> index & 1 == 1;
+    let read: Vec<(&Expr, u8)> = sources
+        .into_iter()
+        .zip([4, 2, 1])
+        .filter(|(_, bit)| (0..8).any(|index| set(index) != set(index ^ bit)))
+        .collect();
+    let unread = 7 - read.iter().map(|(_, bit)| bit).sum::<u8>();
+    if read.is_empty() {
+        return Expr::number(if set(0) { u64::MAX } else { 0 });
+    }
     (0..8)
-        .filter(|index| table >> index & 1 == 1)
+        .filter(|index| set(*index) && index & unread == 0)
         .filter_map(|index| {
-            sources
-                .into_iter()
-                .zip([4, 2, 1])
+            read.iter()
                 .map(|(value, bit)| {
                     if index & bit != 0 {
-                        value.clone()
+                        (*value).clone()
                     } else {
-                        complement(value.clone())
+                        complement((*value).clone())
                     }
                 })
                 .reduce(|x, y| Expr::bin(BinOp::And, x, y))
         })
         .reduce(|x, y| Expr::bin(BinOp::Or, x, y))
-        .unwrap_or(Expr::number(0))
+        .expect("a table that reads a source sets a bit")
 }
 
 /// `vpermb` takes the indices from the first source and the table from the second;
@@ -315,4 +325,32 @@ fn compare(form: &Form, lifter: &mut Lifter, relation: Relation, bits: u32) -> O
         result = Expr::bin(BinOp::Or, result, Expr::bin(BinOp::Shl, holds, shift));
     }
     form.write_bits(lifter, result, form.parts as u32 * lanes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each source counts through its bit of the index, so that the result is the table.
+    #[test]
+    fn a_table_of_three_sources_gives_its_own_bits() {
+        let sources = [0xf0, 0xcc, 0xaa].map(Expr::number);
+        for table in 0..=u8::MAX {
+            let value = ternary(table, sources.each_ref());
+            let Expr::Const(value, _) = value else {
+                panic!("{table:#x}: {value:?}");
+            };
+            assert_eq!(value as u8, table);
+        }
+    }
+
+    #[test]
+    fn a_source_the_table_does_not_tell_apart_is_not_read() {
+        let sources = [1, 2, 3].map(|register| Expr::reg(register, 64));
+        for (table, read) in [(0x00, 0), (0xff, 0), (0x0f, 1), (0x3c, 2), (0x96, 3)] {
+            let mut found = rustc_hash::FxHashSet::default();
+            vlk_ir::ir::visit::collect_reads(&ternary(table, sources.each_ref()), &mut found);
+            assert_eq!(found.len(), read, "{table:#x}");
+        }
+    }
 }

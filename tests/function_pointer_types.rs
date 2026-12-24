@@ -135,3 +135,30 @@ fn functions_of_the_declared_type_return_without_a_cast() {
         "{code}"
     );
 }
+
+/// Where a function returns one value alone, a float that is read after a call through a
+/// pointer is it, whatever the reads take the bits for.
+#[test]
+fn a_float_a_call_through_a_pointer_returns_alone_is_its_result() {
+    let source = "\
+        union both { double d; long long i; };\n\
+        void bits(double (*g)(void), long long *p) {\n\
+            union both u = { g() }; p[0] = u.i ^ 5; p[1] = u.i + 7;\n\
+        }\n\
+        double plain(double (*g)(void)) { return g() + 1; }\n\
+        void kept(double (*g)(void), double *p) { double d = g(); p[0] = d; p[1] = d; }\n";
+    for target in [
+        "--target=x86_64-pc-windows-msvc",
+        "--target=powerpc-linux-gnu",
+        "--target=mips-linux-gnu",
+    ] {
+        let options = [target, "-O2", "-ffreestanding"];
+        let Some(mut binary) = common::compiler::object("pointed-float", &options, source) else {
+            continue;
+        };
+        for name in ["bits", "plain", "kept"] {
+            let code = common::printed(&mut binary, name);
+            assert!(code.contains("((double (*)())a0)("), "{target}\n{code}");
+        }
+    }
+}

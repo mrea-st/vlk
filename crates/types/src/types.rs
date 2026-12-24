@@ -336,16 +336,29 @@ impl CType {
         }
     }
 
-    /// A vector of 16 bytes, whatever its lanes: the compiler's own type, which it passes
+    /// The sizes in bytes of the vectors with a type of their own.
+    pub const VECTOR_SIZES: [u64; 3] = [16, 32, 64];
+
+    /// A vector of `bytes`, whatever its lanes: the compiler's own type, which it passes
     /// in a vector register as it does no structure.
     #[must_use]
-    pub fn vector() -> Self {
-        CType::Named("vlk_vector128".to_owned())
+    pub fn vector(bytes: u64) -> Self {
+        CType::Named(format!("vlk_vector{}", bytes * 8))
     }
 
+    /// The size in bytes of such a vector.
     #[must_use]
-    pub fn is_vector(&self) -> bool {
-        self.unqualified() == Self::vector()
+    pub fn vector_bytes(&self) -> Option<u64> {
+        let CType::Named(name) = self else {
+            return None;
+        };
+        if !name.contains("vlk_vector") {
+            return None;
+        }
+        let ty = self.unqualified();
+        Self::VECTOR_SIZES
+            .into_iter()
+            .find(|bytes| ty == Self::vector(*bytes))
     }
 
     #[must_use]

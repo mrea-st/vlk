@@ -1106,6 +1106,20 @@ pub struct CallOutput {
     pub dest: RegRef,
 }
 
+impl CallOutput {
+    /// All 64 bits of `register`, left there.
+    #[must_use]
+    pub fn whole(register: u16) -> Self {
+        Self {
+            register,
+            dest: RegRef {
+                index: register,
+                width: 64,
+            },
+        }
+    }
+}
+
 #[must_use]
 pub fn fallback_call_outputs(
     convention: Convention,
@@ -1676,6 +1690,22 @@ impl Call {
         self.outputs
             .iter()
             .find(|output| output.register == *primary)
+    }
+
+    /// Has the call return `outputs`, which changes their registers.
+    pub fn set_outputs(&mut self, outputs: Vec<CallOutput>) {
+        for output in &outputs {
+            if !self
+                .convention
+                .clobbers_register(self.clobbers, output.register)
+            {
+                let convention = self.convention;
+                self.clobbers
+                    .get_or_insert_with(|| convention.clobbered().iter().copied().collect())
+                    .insert(output.register);
+            }
+        }
+        self.outputs = outputs;
     }
 
     #[must_use]

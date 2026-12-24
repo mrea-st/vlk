@@ -37,7 +37,7 @@ pub(super) fn own(ir: &FunctionIr, interface: &Interface) -> Vec<ResultRegister>
     let count = count.unwrap_or(0);
     let known = ir.callee(ir.addr).and_then(|own| own.results.as_ref());
     known
-        .filter(|results| results.len() == count)
+        .filter(|results| slots(results, ir.isa) == count)
         .cloned()
         .or_else(|| {
             let registers = ir.convention.integer_results().get(..count)?;
@@ -46,11 +46,18 @@ pub(super) fn own(ir: &FunctionIr, interface: &Interface) -> Vec<ResultRegister>
         .unwrap_or_default()
 }
 
-fn member_type(result: &ResultRegister) -> &'static str {
+/// How many registers and parts of vector registers hold `results`.
+pub(super) fn slots(results: &[ResultRegister], isa: vlk_base::target::Isa) -> usize {
+    results.iter().map(|result| result.slots(isa).len()).sum()
+}
+
+fn member_type(result: &ResultRegister) -> String {
     match result.ty.precision() {
-        Some(precision) => precision.name(),
-        None if result.ty == CType::I32 => "int32_t",
-        None => "int64_t",
+        Some(precision) => precision.name().to_owned(),
+        None if result.ty == CType::I32 || result.ty.vector_bytes().is_some() => {
+            result.ty.to_string()
+        }
+        None => "int64_t".to_owned(),
     }
 }
 
@@ -58,14 +65,19 @@ fn member_type(result: &ResultRegister) -> &'static str {
 /// integers, else by their types.
 pub(super) fn type_name(results: &[ResultRegister]) -> String {
     if let [result] = results {
-        return member_type(result).to_owned();
+        return member_type(result);
     }
     if results.iter().all(|result| result.ty == CType::I64) {
         return format!("struct vlk_results{}", results.len());
     }
-    let types: Vec<&str> = results
+    let types: Vec<String> = results
         .iter()
-        .map(|result| member_type(result).trim_end_matches("_t"))
+        .map(|result| {
+            let ty = member_type(result);
+            ty.trim_start_matches("vlk_")
+                .trim_end_matches("_t")
+                .to_owned()
+        })
         .collect();
     format!("struct vlk_results_{}", types.join("_"))
 }

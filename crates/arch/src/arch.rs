@@ -425,6 +425,20 @@ pub fn high_half(isa: Isa, low: u16) -> Option<u16> {
     (vector_half(isa, low) == Some(false) && vector_half(isa, high) == Some(true)).then_some(high)
 }
 
+/// The slots of the lowest `bytes` of the vector register whose low half is `low`, lowest first.
+#[must_use]
+pub fn vector_slots(isa: Isa, low: u16, bytes: u64) -> Vec<u16> {
+    let wide = matches!(isa, Isa::I386 | Isa::X86_64)
+        .then(|| x86::vector_part(low))
+        .flatten();
+    (0..(bytes / 8) as u16)
+        .map(|part| match wide {
+            Some((number, _)) => x86::vector_slot(number, part).expect("eight parts at most"),
+            None => low + part,
+        })
+        .collect()
+}
+
 /// Whether `index` is half of a vector register: Some(true) for a high
 /// half, Some(false) for a low one, which also holds a scalar float.
 #[must_use]
@@ -715,12 +729,13 @@ pub fn long_double(
 }
 
 /// The sizes in bytes of the vectors the platforms of the instruction set pass in one
-/// vector register.
+/// vector register, where the code is built for registers that wide.
 #[must_use]
 pub fn vector_sizes(isa: Isa) -> &'static [u64] {
     match isa {
         Isa::AArch64 => &[8, 16],
-        Isa::X86_64 | Isa::PowerPc64 => &[16],
+        Isa::X86_64 => &[16, 32, 64],
+        Isa::PowerPc64 => &[16],
         _ => &[],
     }
 }

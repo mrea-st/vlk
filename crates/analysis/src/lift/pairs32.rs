@@ -110,13 +110,13 @@ pub(crate) fn wide_float_function(image: &Image, address: u64) -> Option<Functio
 }
 
 /// The layout of a scalar in memory, one of 16 bytes included.
-pub(crate) fn value_layout(ty: &CType, isa: Isa) -> Option<TypeLayout> {
+pub fn value_layout(ty: &CType, isa: Isa) -> Option<TypeLayout> {
     let (size, kind) = if ty.is_quad() {
         (16, LayoutKind::quad(isa)?)
     } else if ty.is_pair_of_doubles() {
         (16, LayoutKind::LongDouble)
-    } else if ty.is_vector() {
-        (16, LayoutKind::Vector)
+    } else if let Some(bytes) = ty.vector_bytes() {
+        (bytes, LayoutKind::Vector)
     } else if ty.to_string().ends_with("__int128") {
         (16, LayoutKind::Integer)
     } else if let Some((bits, _)) = ty.integer() {

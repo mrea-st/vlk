@@ -49,6 +49,12 @@ pub(super) struct Outputs {
     pub(super) dynamic_target: String,
 }
 
+/// Whether a variable holds `results` where more than one word of them is read: a structure
+/// or a vector.
+fn in_variable(results: &[ResultRegister]) -> bool {
+    results.len() > 1 || (results.iter()).any(|result| result.ty.vector_bytes().is_some())
+}
+
 impl Outputs {
     /// The declaration of the array the calls share, where one uses it.
     pub(super) fn held_values(&self) -> Option<String> {
@@ -193,7 +199,7 @@ impl Outputs {
     }
 
     fn hold(&mut self, results: &[ResultRegister], reserved: &mut super::names::Names<'_>) {
-        if results.len() < 2 {
+        if !in_variable(results) {
             return;
         }
         self.results
@@ -515,10 +521,9 @@ fn identity_output(call: &Stmt, output: &CallOutput, ctx: &Ctx<'_>) -> bool {
     let returned = || {
         scalar_output(call, ctx) == Some(output)
             || members(call, ctx).is_some_and(|results| {
-                results
-                    .iter()
-                    .any(|result| result.register == output.register)
+                (results.iter()).any(|result| result.slots(ctx.isa).contains(&output.register))
             })
+            || composites::returns_in(call, output.register, ctx)
     };
     if source.is_none() && returned() {
         return false;

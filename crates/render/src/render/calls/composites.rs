@@ -10,8 +10,8 @@ use crate::render::stmt::Assignment;
 use vlk_analysis::analysis::layouts::Leaf;
 use vlk_ir::ir::{Call, CallOutput, Expr, Operation, Stmt, StmtKind};
 use vlk_types::types::{
-    AbiLocation, AbiPiece, CType, Convention, DeclaredSignature, Passing, Precision, RegisterClass,
-    ValueAbi, type_of,
+    Abi, AbiLocation, AbiPiece, CType, Convention, DeclaredSignature, Passing, Precision,
+    RegisterClass, ValueAbi, type_of,
 };
 
 pub(super) fn signature<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<&'a DeclaredSignature> {
@@ -24,6 +24,40 @@ pub(super) fn signature<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<&'a Declare
         return None;
     };
     ctx.ir.callee_composite(*target)
+}
+
+/// The declaration of the function a call reaches through a pointer whose type says that it
+/// returns a vector, as far as its result.
+pub(super) fn pointed_vector(call: &Stmt, ctx: &Ctx<'_>) -> Option<DeclaredSignature> {
+    let StmtKind::Call(Call { convention, .. }) = &call.kind else {
+        return None;
+    };
+    let (_, ret) = super::pointer_function(call, ctx)?;
+    ret.vector_bytes()?;
+    let layout = vlk_analysis::lift::pairs32::value_layout(ret, ctx.isa)?;
+    // Every format has the vectors of a convention in the same registers.
+    let abi = Abi {
+        floats: ctx.ir.float_abi,
+        big_endian: ctx.ir.big_endian,
+        ..Abi::new(*convention, vlk_base::target::Format::Elf)
+    };
+    Some(DeclaredSignature {
+        params: Vec::new(),
+        ret: ret.unqualified(),
+        variadic: false,
+        abi: abi.place(&[], None, Some(&layout)),
+    })
+}
+
+/// Whether the declaration of the function `call` reaches has a part of the result in
+/// `register`.
+pub(super) fn returns_in(call: &Stmt, register: u16, ctx: &Ctx<'_>) -> bool {
+    let pointed = pointed_vector(call, ctx);
+    let abi = signature(call, ctx).or(pointed.as_ref());
+    let abi = abi.and_then(|signature| signature.abi.as_ref().ok());
+    let result = abi.and_then(|abi| abi.result.as_ref());
+    matches!(result.map(|result| &result.passing), Some(Passing::Direct(pieces))
+        if pieces.iter().any(|piece| piece.location == AbiLocation::Register(register)))
 }
 
 /// Whether the declaration is one the program's code shows rather than its

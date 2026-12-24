@@ -41,6 +41,13 @@ struct Leaf {
     pointer: bool,
 }
 
+impl Leaf {
+    /// Whether it is a vector that only a register wider than 16 bytes holds.
+    fn wide(&self) -> bool {
+        self.kind == LeafKind::Vector && self.bits > 128
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LeafKind {
     Integer,
@@ -202,7 +209,7 @@ impl Shape {
                 LeafKind::Float(*precision)
             }
             LayoutKind::LongDouble if matches!(layout.size, 12 | 16) => LeafKind::LongDouble,
-            LayoutKind::Vector if layout.size == 16 => LeafKind::Vector,
+            LayoutKind::Vector if matches!(layout.size, 16 | 32 | 64) => LeafKind::Vector,
             LayoutKind::Pointer if matches!(layout.size, 4 | 8) => LeafKind::Integer,
             LayoutKind::Boolean if layout.size == 1 => LeafKind::Integer,
             LayoutKind::Integer if matches!(layout.size, 1 | 2 | 4 | 8 | 16) => LeafKind::Integer,
@@ -289,6 +296,13 @@ impl Shape {
             ] if self.composite && *bits == self.size * 8 => Some(*precision),
             _ => None,
         }
+    }
+
+    /// Whether it is a vector of more than 16 bytes, or a structure or union of nothing else.
+    fn is_wide_vector(&self) -> bool {
+        let vector = |leaf: &Leaf| leaf.kind == LeafKind::Vector && leaf.offset == 0;
+        self.leaves.iter().all(vector)
+            && (self.leaves.iter()).any(|leaf| leaf.wide() && leaf.bits == self.size * 8)
     }
 
     fn holds_vector(&self) -> bool {
@@ -629,8 +643,13 @@ impl Abi {
 
     /// Whether `shape` holds a vector that nothing here places. 32-bit `PowerPC` has registers
     /// for one only in code built for them, and otherwise compilers disagree. WebAssembly
-    /// has a type of its own for one, and Go has none.
+    /// has a type of its own for one, and Go has none. Only x86-64 has registers wider than
+    /// 16 bytes.
     fn unplaced_vector(self, shape: &Shape) -> bool {
+        let x86_64 = matches!(self.convention, Convention::SysV | Convention::Win64);
+        if !x86_64 && shape.leaves.iter().any(Leaf::wide) {
+            return true;
+        }
         match self.convention {
             Convention::PowerPc => shape.scalar() == Some(LeafKind::Vector),
             Convention::Wasm
@@ -704,9 +723,10 @@ impl Abi {
             Convention::SysV => self.system_v_result(shape)?,
             Convention::Win64 => match scalar {
                 Some(LeafKind::Float(_)) => Some(direct(self.float_piece(18, 0, 0, shape.size))),
-                Some(LeafKind::Integer | LeafKind::Vector) if shape.size == 16 => {
+                Some(LeafKind::Integer) if shape.size == 16 => {
                     Some(Passing::Direct(self.vector(18, 0)))
                 }
+                Some(LeafKind::Vector) => Some(Passing::Direct(self.wide_vector(18, shape))),
                 _ if matches!(shape.size, 1 | 2 | 4 | 8) => general(1),
                 _ => None,
             },
@@ -844,6 +864,15 @@ impl Abi {
         ]
     }
 
+    /// The whole of `shape`, a vector, in the lowest bytes of an x86-64 vector register.
+    fn wide_vector(self, slot: u16, shape: &Shape) -> Vec<AbiPiece> {
+        vlk_arch::arch::vector_slots(vlk_base::target::Isa::X86_64, slot, shape.size)
+            .into_iter()
+            .zip((0..).step_by(8))
+            .map(|(slot, offset)| self.float_piece(slot, 0, offset, 8))
+            .collect()
+    }
+
     /// `PowerPC`'s `long double`, the sum of two doubles, the larger first.
     fn pair_of_doubles(self, first: u16) -> Vec<AbiPiece> {
         vec![
@@ -881,6 +910,12 @@ impl Abi {
     fn system_v(self, shape: &Shape, cursor: &mut Cursor) -> Result<Passing, AbiIssue> {
         let integers = self.convention.arguments();
         let floats = self.convention.float_arguments();
+        if shape.is_wide_vector()
+            && let Some(slot) = floats.get(cursor.float)
+        {
+            cursor.float += 1;
+            return Ok(Passing::Direct(self.wide_vector(*slot, shape)));
+        }
         if let Some(classes) = eightbytes(shape) {
             let count = |class| classes.iter().filter(|each| **each == Some(class)).count();
             let (general, vector) = (count(Eightbyte::Integer), count(Eightbyte::Sse));
@@ -905,6 +940,9 @@ impl Abi {
     }
 
     fn system_v_result(self, shape: &Shape) -> Result<Option<Passing>, AbiIssue> {
+        if shape.is_wide_vector() {
+            return Ok(Some(Passing::Direct(self.wide_vector(18, shape))));
+        }
         let Some(classes) = eightbytes(shape) else {
             return Ok(None);
         };

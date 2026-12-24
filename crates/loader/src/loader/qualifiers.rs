@@ -29,7 +29,7 @@ fn scalar(ty: &CType) -> bool {
         || plain.is_long_double()
         || plain.is_quad()
         || plain.is_pair_of_doubles()
-        || plain.is_vector()
+        || plain.vector_bytes().is_some()
 }
 
 /// The type of an object the code gives its value after its declaration, which

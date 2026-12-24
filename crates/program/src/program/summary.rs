@@ -67,12 +67,13 @@ impl Returned {
     }
 }
 
-/// The values of 16 bytes a function takes and returns in vector registers, each by the
-/// register of its low half and its type.
+/// The vectors and the other values of 16 bytes a function takes and returns in vector
+/// registers, each by the register of its low half and its type.
 #[derive(Debug, Clone, Default)]
 pub struct WideValues {
     pub params: Vec<(u16, vlk_types::types::CType)>,
-    pub result: Option<(u16, vlk_types::types::CType)>,
+    /// More than one only of assembly that keeps to no convention.
+    pub results: Vec<(u16, vlk_types::types::CType)>,
     /// The first integer argument register where the function returns such a value and
     /// otherwise leaves the register alone, which is then no argument.
     pub unread: Option<u16>,

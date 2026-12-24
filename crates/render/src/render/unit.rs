@@ -234,8 +234,10 @@ pub fn joined<'u>(units: impl IntoIterator<Item = &'u Unit>) -> Joined {
     for (ty, definition) in [
         (CType::quad(), Definition::quad()),
         (CType::pair_of_doubles(), Definition::pair_of_doubles()),
-        (CType::vector(), Definition::vector()),
-    ] {
+    ]
+    .into_iter()
+    .chain(CType::VECTOR_SIZES.map(|bytes| (CType::vector(bytes), Definition::vector(bytes))))
+    {
         let named = |text: &str| super::function::code_mentions(text, &ty.to_string());
         if named(&definitions.texts()) || units.iter().any(|unit| named(&unit.code)) {
             definitions.add(definition);

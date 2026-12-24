@@ -3,7 +3,7 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_ir::ir::{Call, Expr, FunctionIr, ResultRegister, Stmt, StmtKind};
-use vlk_types::types::{Convention, Precision};
+use vlk_types::types::{CType, Precision};
 
 use super::import_arguments::float_read;
 use super::results::float_members;
@@ -20,8 +20,8 @@ pub fn of<'a>(results: &'a Results, call: &Stmt) -> Option<&'a [ResultRegister]>
     results.get(&key(call)?).map(Vec::as_slice)
 }
 
-/// The values for each call where they are more than one or a float. A call keeps no
-/// value in a result register, so the furthest one used after it tells.
+/// The values for each call where they are more than one, a float or a vector. A call keeps
+/// no value in a result register, so the furthest one used after it tells.
 pub fn read(ir: &FunctionIr) -> Results {
     let mut found = Results::default();
     for (stmt, read) in read_after(ir) {
@@ -42,6 +42,46 @@ pub fn read(ir: &FunctionIr) -> Results {
             .skip(1)
             .take_while(|register| call.convention.several_results() && taken(register).is_some())
             .count();
+        let vectors = if ir.isa == vlk_base::target::Isa::X86_64 {
+            vectors(call, &read)
+        } else {
+            Vec::new()
+        };
+        if !vectors.is_empty()
+            && let Some(key) = key(stmt)
+        {
+            let first = usize::from(taken(&registers[0]).is_some());
+            let integers = if further > 0 { further + 1 } else { first };
+            let mut results = ResultRegister::integers(&registers[..integers]);
+            results.extend(vectors);
+            let slots = |results: &[ResultRegister]| -> usize {
+                results
+                    .iter()
+                    .map(|result| result.slots(ir.isa).len())
+                    .sum()
+            };
+            let known = found.entry(key).or_default();
+            if slots(&results) > slots(known) {
+                *known = results;
+            }
+            continue;
+        }
+        if !call.convention.several_values() {
+            // Of the two registers one holds the result, and only a float is in the second.
+            if let Some(&register) = call.convention.float_results().first()
+                && let Some(dest) = taken(&register)
+                && let Some(key) = key(stmt)
+            {
+                let precision = if ir.float_abi.in_registers(8) {
+                    read_as(ir, dest).unwrap_or(Precision::Double)
+                } else {
+                    Precision::Single
+                };
+                let ty = CType::Named(precision.held(ir.isa, ir.float_abi).name().to_owned());
+                found.insert(key, vec![ResultRegister { register, ty }]);
+            }
+            continue;
+        }
         // A member of a structure of floats may be read alone.
         let floats: Vec<Option<u16>> = call.convention.float_results().iter().map(taken).collect();
         let last = floats.iter().rposition(Option::is_some);
@@ -71,6 +111,33 @@ pub fn read(ir: &FunctionIr) -> Results {
     found
 }
 
+/// The results `call` returns in x86-64 vector registers, each as wide as `read` tells, where
+/// one of them is more than 16 bytes.
+fn vectors(call: &Call, read: &FxHashSet<u16>) -> Vec<ResultRegister> {
+    use vlk_arch::arch::x86::{vector_part, vector_slot};
+    let mut parts = std::collections::BTreeMap::<u16, u16>::new();
+    for output in &call.outputs {
+        if let Some((number, part)) = vector_part(output.register)
+            && read.contains(&output.dest.index)
+        {
+            let last = parts.entry(number).or_default();
+            *last = part.max(*last);
+        }
+    }
+    if parts.values().all(|last| *last < 2) {
+        return Vec::new();
+    }
+    let result = |(number, last): (u16, u16)| {
+        let ty = match last {
+            0 => CType::Named("double".to_owned()),
+            last => CType::vector(u64::from(last + 1).next_power_of_two() * 8),
+        };
+        let register = vector_slot(number, 0)?;
+        Some(ResultRegister { register, ty })
+    };
+    parts.into_iter().filter_map(result).collect()
+}
+
 /// The precision of the float that `ir` reads in the register `index`, where all its uses
 /// agree on one.
 fn read_as(ir: &FunctionIr, index: u16) -> Option<Precision> {
@@ -85,7 +152,7 @@ fn read_as(ir: &FunctionIr, index: u16) -> Option<Precision> {
 fn read_after(ir: &FunctionIr) -> Vec<(&Stmt, FxHashSet<u16>)> {
     let through_pointer = |stmt: &Stmt| {
         matches!(&stmt.kind, StmtKind::Call(Call { target, through, convention, .. })
-            if (convention.several_values() || *convention == Convention::Win64)
+            if (convention.several_values() || !convention.float_results().is_empty())
                 && (through.is_some() || target.is_none()))
     };
     let mut found = Vec::new();
@@ -152,7 +219,7 @@ fn read_after(ir: &FunctionIr) -> Vec<(&Stmt, FxHashSet<u16>)> {
 mod tests {
     use super::*;
     use vlk_base::target::Isa;
-    use vlk_types::types::CallKind;
+    use vlk_types::types::{CallKind, Convention};
 
     #[test]
     fn calls_without_an_address_are_told_apart_by_their_pointer() {

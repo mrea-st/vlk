@@ -5,6 +5,7 @@ use crate::render::expr::{self, Ctx};
 use crate::render::int::{ALL, Int, Printed, Range, ValueKind};
 use crate::render::lines::{Body, Code};
 use crate::render::stmt::Assignment;
+use vlk_base::target::Isa;
 use vlk_ir::ir::{Call, CallOutput, Expr, ResultRegister, Stmt, StmtKind, VARIABLE_BASE};
 use vlk_types::types::CType;
 
@@ -43,14 +44,31 @@ pub(super) fn declared(text: String, ty: &CType) -> Printed {
     }
 }
 
-/// A member of the `structure` that holds several results, or the only result.
-fn member(structure: &str, results: &[ResultRegister], position: usize) -> Printed {
+/// A member of the `structure` that holds several results, or the only result: of a vector
+/// its word `part`.
+fn member(
+    structure: &str,
+    results: &[ResultRegister],
+    (position, part): (usize, usize),
+) -> Printed {
     let text = if results.len() > 1 {
         format!("{structure}.r{position}")
     } else {
         structure.to_owned()
     };
-    declared(text, &results[position].ty)
+    let ty = &results[position].ty;
+    if ty.vector_bytes().is_some() {
+        return declared(format!("{text}[{part}]"), &CType::U64);
+    }
+    declared(text, ty)
+}
+
+/// Which of `results` is in `register`, and which part of it.
+fn place(results: &[ResultRegister], register: u16, isa: Isa) -> Option<(usize, usize)> {
+    results.iter().enumerate().find_map(|(position, result)| {
+        let mut slots = result.slots(isa).into_iter();
+        Some((position, slots.position(|slot| slot == register)?))
+    })
 }
 
 /// The low `width` bits of `value`, which a register that wide takes.
@@ -145,7 +163,7 @@ fn read(call: &Stmt, text: &str) -> String {
 fn value(call: &Stmt, text: &str, ctx: &Ctx<'_>) -> Printed {
     let text = read(call, text);
     if let Some(results) = super::members(call, ctx) {
-        return member(&text, &results, 0);
+        return member(&text, &results, (0, 0));
     }
     if let Some(precision) = super::returned_bits(call, ctx) {
         return crate::render::expr::float_bits(Printed::float(text, precision, 13), precision);
@@ -234,10 +252,7 @@ fn members(
         if preserved.iter().any(|(at, _)| at == index) {
             return None;
         }
-        match results
-            .iter()
-            .position(|result| result.register == output.register)
-        {
+        match place(&results, output.register, ctx.isa) {
             Some(position) => positions.push((*output, position)),
             None => past.push(*output),
         }
@@ -351,17 +366,21 @@ fn passed_on(call: &Stmt, value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
         return None;
     };
     if ctx.results.is_empty()
-        || ctx.results.len() != args.len()
+        || crate::render::results::slots(&ctx.results, ctx.isa) != args.len()
         || super::results(call, ctx) != Some(ctx.results.as_slice())
         || !call.preserved_output_sources().is_empty()
     {
         return None;
     }
-    for (result, arg) in ctx.results.iter().zip(args) {
+    let slots = ctx.results.iter().flat_map(|result| {
+        let slots = result.slots(ctx.isa).into_iter();
+        slots.map(move |slot| (result, slot))
+    });
+    for ((result, slot), arg) in slots.zip(args) {
         let output = call
             .call_outputs()
             .iter()
-            .find(|output| output.register == result.register);
+            .find(|output| output.register == slot);
         let bits = result
             .ty
             .precision()
@@ -482,7 +501,8 @@ fn results(call: &Stmt, used: &[(usize, &CallOutput)], ctx: &Ctx<'_>) -> Body {
     let undefined =
         crate::render::render_value(&Expr::apply(vlk_ir::ir::Operation::Undefined, vec![]), ctx);
     let text = expression(call, ctx);
-    if let Some(signature) = super::composites::signature(call, ctx) {
+    let pointed = super::composites::pointed_vector(call, ctx);
+    if let Some(signature) = super::composites::signature(call, ctx).or(pointed.as_ref()) {
         let outputs: Vec<_> = used.iter().map(|(_, output)| *output).collect();
         let assign = |output: &CallOutput, value: Printed| assignment(output, value, ctx);
         if let Some(lines) =

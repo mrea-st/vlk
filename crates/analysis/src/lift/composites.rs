@@ -2,43 +2,39 @@
 //! structure, a union or a scalar of 16 bytes: the call
 //! passes the words of each argument in the order of the declaration, after
 //! the address of a result returned in memory, and leaves the registers of
-//! the result. A callee nothing declares is passed and returns what its code
-//! shows of 16 bytes in vector registers in both halves.
+//! the result. A callee nothing declares is passed and returns the vectors its
+//! code shows whole.
 
 use vlk_ir::ir::{BinOp, Call, CallOutput, Expr, RegRef, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::{Program, Summary};
 use vlk_types::types::{
-    AbiLocation, AbiPiece, CallKind, Convention, Passing, RegisterClass, ValueAbi,
+    AbiLocation, AbiPiece, CType, CallKind, Convention, Passing, RegisterClass, ValueAbi,
 };
 
 use crate::analysis::wide_values;
 
 pub(super) fn call(program: &Program, stmt: &mut Stmt, summaries: super::Summaries<'_>) {
-    let StmtKind::Call(Call {
+    let StmtKind::Call(call) = &mut stmt.kind else {
+        return;
+    };
+    let Call {
         kind,
         target: Some(target),
         through: None,
         convention,
         args,
         floats_named,
-        outputs,
-        clobbers,
         ..
-    }) = &mut stmt.kind
+    } = call
     else {
         return;
     };
     let Some(signature) = crate::analysis::abi::composite_call(program, *target) else {
         if let Some(args) = args
-            && let Some(register) = widen(program, &summaries(*target), *target, args)
+            && let Some((register, ty)) = widen(program, &summaries(*target), *target, args)
         {
-            *outputs = wide_values::halves(program.image().isa, register);
-            if let Some(clobbers) = clobbers {
-                for output in outputs.iter() {
-                    clobbers.insert(output.register);
-                }
-            }
+            call.set_outputs(wide_values::outputs(program.image().isa, register, &ty));
         }
         return;
     };
@@ -84,12 +80,7 @@ pub(super) fn call(program: &Program, stmt: &mut Stmt, summaries: super::Summari
     };
     *args = Some(values);
     *floats_named = true;
-    if let Some(clobbers) = clobbers {
-        for register in &returned {
-            clobbers.insert(*register);
-        }
-    }
-    *outputs = returned
+    let outputs = returned
         .into_iter()
         .map(|register| CallOutput {
             register,
@@ -99,11 +90,17 @@ pub(super) fn call(program: &Program, stmt: &mut Stmt, summaries: super::Summari
             },
         })
         .collect();
+    call.set_outputs(outputs);
 }
 
-/// Gives each argument of 16 bytes in a vector register its upper half. The register the
-/// call returns such a value in.
-fn widen(program: &Program, summary: &Summary, target: u64, args: &mut Vec<Expr>) -> Option<u16> {
+/// Gives each argument that fills a vector register all its slots. The register the call
+/// returns such a value in, and its type.
+fn widen(
+    program: &Program,
+    summary: &Summary,
+    target: u64,
+    args: &mut Vec<Expr>,
+) -> Option<(u16, CType)> {
     let given = &summary.arguments.as_ref()?.values;
     let values = wide_values::of(program, target)?;
     let params = wide_values::parameters(program.image(), summary, &values)?;
@@ -112,9 +109,9 @@ fn widen(program: &Program, summary: &Summary, target: u64, args: &mut Vec<Expr>
     }
     let mut passed = Vec::new();
     for (register, ty, _) in &params {
-        if ty.is_quad() || ty.is_vector() {
-            let upper = wide_values::upper_half(program.image().isa, *register);
-            passed.extend([*register, upper].map(|half| Expr::reg(half, 64)));
+        if ty.is_quad() || ty.vector_bytes().is_some() {
+            let slots = wide_values::slots(program.image().isa, *register, ty);
+            passed.extend(slots.into_iter().map(|slot| Expr::reg(slot, 64)));
         } else {
             let at = given.iter().position(|value| {
                 matches!(&value.passing, Passing::Direct(pieces)
@@ -124,7 +121,7 @@ fn widen(program: &Program, summary: &Summary, target: u64, args: &mut Vec<Expr>
         }
     }
     *args = passed;
-    values.result.as_ref().map(|(register, _)| *register)
+    values.results.first().cloned()
 }
 
 fn word(

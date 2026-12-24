@@ -338,13 +338,18 @@ fn register_return(
         let mut types = results.iter().map(|result| &result.ty);
         types.any(|ty| ty.precision().is_some())
     };
+    let holds_vector = |results: &[ResultRegister]| {
+        let mut types = results.iter().map(|result| &result.ty);
+        types.any(|ty| ty.vector_bytes().is_some())
+    };
     let left = match &several[..] {
         [left] if left.register != vlk_arch::arch::RETURN && left.ty.integer().is_some() => {
-            Some(left.value())
+            left.values(image.isa).pop()
         }
         _ => None,
     };
-    if several.len() < 2 || !go && found.is_some() && !holds_float(&several) {
+    let one = matches!(&several[..], [] | [_]) && !holds_vector(&several);
+    if one || !go && found.is_some() && !holds_float(&several) {
         several.clear();
     }
     let found = found.filter(|_| several.is_empty());
@@ -414,8 +419,11 @@ fn register_return(
 }
 
 /// Makes each return of one register return all of `results`.
-fn return_several(blocks: &mut [Block], results: &[ResultRegister]) {
-    let returned: Vec<Expr> = results.iter().map(ResultRegister::value).collect();
+fn return_several(blocks: &mut [Block], isa: Isa, results: &[ResultRegister]) {
+    let returned: Vec<Expr> = results
+        .iter()
+        .flat_map(|result| result.values(isa))
+        .collect();
     for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         if let StmtKind::Ret { value, .. } = &mut stmt.kind
             && matches!(value, Expr::Reg { .. })
@@ -791,7 +799,13 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         function.addr,
         types.is_some_and(|types| types.variadic),
     );
-    let declared_signature = types.and_then(|types| abi::declaration(types, float_abi));
+    let declared_signature = types.and_then(|types| {
+        let mut signature = abi::declaration(types, float_abi)?;
+        if abi::in_narrow_registers(program, function.addr, types) {
+            signature.abi = Err(vlk_types::types::AbiIssue::UnsupportedProfile);
+        }
+        Some(signature)
+    });
     let inferred = if types.is_none() {
         lift::pairs32::definition_types(program, function.addr)
     } else {
@@ -825,8 +839,9 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     if let Some(value) = bound.or(returned.value) {
         set_returns(&mut blocks, &value);
     } else if !returned.several.is_empty() {
-        return_several(&mut blocks, &returned.several);
+        return_several(&mut blocks, image.isa, &returned.several);
     }
+    super::wide_calls::hand_on(program, &mut blocks);
     jump_table::drop_data(&mut blocks, &tables, &landing_pads);
     if matches!(image.isa, Isa::I386 | Isa::X86_64) {
         crate::passes::x87::drop_unread(&mut blocks);

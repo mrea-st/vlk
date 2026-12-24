@@ -52,13 +52,12 @@ pub(crate) fn has_aggregate(types: &FunctionTypes) -> bool {
             .is_ok_and(|layout| layout.as_ref().is_some_and(TypeLayout::is_composite))
 }
 
-/// Whether a scalar of 16 bytes is among the parameters or the result.
+/// Whether a scalar of 16 bytes or a wider vector is among the parameters or the result.
 fn has_wide_scalar(types: &FunctionTypes) -> bool {
-    let wide = |layout: &TypeLayout| {
-        matches!(
-            layout.kind,
-            LayoutKind::Integer | LayoutKind::LongDouble | LayoutKind::Vector
-        ) && layout.size == 16
+    let wide = |layout: &TypeLayout| match layout.kind {
+        LayoutKind::Integer | LayoutKind::LongDouble => layout.size == 16,
+        LayoutKind::Vector => layout.size >= 16,
+        _ => false,
     };
     types.param_layouts.iter().flatten().any(wide)
         || matches!(&types.ret_layout, Ok(Some(layout)) if wide(layout))
@@ -72,6 +71,37 @@ pub(crate) fn declaration(
         return None;
     }
     Some(declared_with(types, float_abi))
+}
+
+/// Whether the function at `address`, declared to pass a vector of more than 16 bytes, is
+/// built for registers of 16: x86-64 compilers then pass it in several or in memory. An
+/// instruction of code built for wider ones clears the rest of each it writes.
+pub(super) fn in_narrow_registers(
+    program: &vlk_program::program::Program,
+    address: u64,
+    types: &FunctionTypes,
+) -> bool {
+    use vlk_arch::arch::x86::vector_part;
+    let wide = |layout: &TypeLayout| layout.kind == LayoutKind::Vector && layout.size > 16;
+    if program.image().isa != vlk_base::target::Isa::X86_64
+        || !types.param_layouts.iter().flatten().any(wide)
+            && !matches!(&types.ret_layout, Ok(Some(layout)) if wide(layout))
+    {
+        return false;
+    }
+    let Some(blocks) = super::results::body(program, address) else {
+        return false;
+    };
+    let (mut narrow, mut wide) = (false, false);
+    for stmt in blocks.iter().flat_map(|block| &block.stmts) {
+        for register in vlk_ir::ir::visit::statement_writes(stmt) {
+            if let Some((_, part)) = vector_part(register) {
+                narrow |= part < 2;
+                wide |= part >= 2;
+            }
+        }
+    }
+    narrow && !wide
 }
 
 /// The declaration with where the function's convention, in the variant
@@ -229,6 +259,7 @@ pub(crate) fn composite_call(
     program.facts().composite_calls.get_or(target, || {
         crate::lift::pairs32::function_types(program, target)
             .filter(|types| has_aggregate(types) || has_wide_scalar(types))
+            .filter(|types| !in_narrow_registers(program, target, types))
             .and_then(|types| called_by_types(image, &types))
             .map(std::sync::Arc::new)
     })

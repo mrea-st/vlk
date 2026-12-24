@@ -145,7 +145,7 @@ pub(crate) fn further_results(program: &Program, addr: u64) -> usize {
 }
 
 /// The values `ir` and each function it calls directly return, where callers read more
-/// than one.
+/// than one or a vector.
 pub fn multiple_results(
     program: &Program,
     ir: &vlk_ir::ir::FunctionIr,
@@ -157,7 +157,9 @@ pub fn multiple_results(
         .into_iter()
         .filter(|&addr| crate::lift::language_convention(program.image(), addr).several_values())
         .map(|addr| (addr, result_registers(program, addr)))
-        .filter(|(_, results)| results.len() > 1)
+        .filter(|(_, results)| {
+            results.len() > 1 || (results.iter()).any(|result| result.ty.vector_bytes().is_some())
+        })
         .collect()
 }
 

@@ -43,6 +43,12 @@ pub(crate) fn result_registers(program: &Program, addr: u64) -> Vec<ResultRegist
             })
             .collect();
     }
+    if let Some(values) = super::super::wide_values::of_go(program, addr) {
+        let results = values.results.iter().cloned();
+        return results
+            .map(|(register, ty)| ResultRegister { register, ty })
+            .collect();
+    }
     let convention = crate::lift::language_convention(image, addr);
     let floats = float_results(program, addr);
     let further = super::further_results(program, addr);

@@ -117,10 +117,9 @@ pub fn read(
             return Ok(layout);
         }
         gimli::DW_TAG_array_type if let Some(ty) = vector(unit, &entry) => {
-            let (size, kind) = if ty.is_vector() {
-                (16, LayoutKind::Vector)
-            } else {
-                (8, LayoutKind::Float(Precision::Double))
+            let (size, kind) = match ty.vector_bytes() {
+                Some(size) => (size, LayoutKind::Vector),
+                None => (8, LayoutKind::Float(Precision::Double)),
             };
             (size, Some(size), kind, true)
         }
@@ -150,10 +149,10 @@ pub(super) fn vector(
     attribute(entry, gimli::DW_AT_GNU_vector)?;
     let size = type_size(unit, entry.offset(), 16)?;
     unit.vectors.contains(&size).then(|| {
-        if size == 16 {
-            CType::vector()
-        } else {
+        if size == 8 {
             CType::Named("double".to_owned())
+        } else {
+            CType::vector(size)
         }
     })
 }

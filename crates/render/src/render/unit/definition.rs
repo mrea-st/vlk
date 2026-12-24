@@ -168,10 +168,11 @@ impl Definition {
     }
 
     /// The type of [`CType::vector`].
-    pub(in crate::render) fn vector() -> Self {
+    pub(in crate::render) fn vector(bytes: u64) -> Self {
+        let name = CType::vector(bytes);
         Self::of(
             Group::Builtin,
-            "typedef uint64_t vlk_vector128 __attribute__((vector_size(16)));",
+            format!("typedef uint64_t {name} __attribute__((vector_size({bytes})));"),
         )
     }
 

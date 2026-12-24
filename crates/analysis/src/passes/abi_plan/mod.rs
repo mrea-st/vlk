@@ -127,13 +127,16 @@ fn mask(value: &ValueAbi, piece: &AbiPiece, from_top: bool) -> u64 {
     mask
 }
 
-/// Whether `value` is a scalar of 16 bytes passed in memory, or as its two halves in
-/// registers of one kind, of which a parameter may have those no register is left for on
-/// the stack.
+/// Whether `value` is a scalar of 16 bytes or a wider vector passed in memory, or by
+/// eightbytes in registers of one kind, of which a parameter may have those no register is
+/// left for on the stack.
 fn wide_scalar(value: &ValueAbi, returned: bool) -> bool {
-    if value.size != 16
-        || value.alignment != 16
-        || !matches!(value.defined_bits.as_slice(), [(0, 128)])
+    // A vector may be declared with less alignment, which is nothing to its register.
+    let in_vector_register = matches!(&value.passing, Passing::Direct(pieces)
+        if (pieces.iter()).all(|piece| piece.class == Some(RegisterClass::Simd)));
+    if !CType::VECTOR_SIZES.contains(&value.size)
+        || value.alignment != value.size && !in_vector_register
+        || value.defined_bits != [(0, value.size * 8)]
     {
         return false;
     }
@@ -158,7 +161,7 @@ fn wide_scalar(value: &ValueAbi, returned: bool) -> bool {
         }
         end += piece.bytes;
     }
-    end == 16 && (pieces.len() == 1 || pieces[0].location != pieces[1].location)
+    end == value.size && (pieces.len() == 1 || pieces[0].location != pieces[1].location)
 }
 
 fn logical_type(ty: &CType, value: &ValueAbi, returned: bool) -> Option<CType> {
@@ -178,7 +181,7 @@ fn logical_type(ty: &CType, value: &ValueAbi, returned: bool) -> Option<CType> {
         CType::Named(name) => match name.split_whitespace().collect::<Vec<_>>().as_slice() {
             ["__int128"] | ["signed", "__int128"] | ["__int128", "signed"] => Some(integer(true)),
             ["unsigned", "__int128"] | ["__int128", "unsigned"] => Some(integer(false)),
-            _ if ty.is_quad() || ty.is_pair_of_doubles() || ty.is_vector() => {
+            _ if ty.is_quad() || ty.is_pair_of_doubles() || ty.vector_bytes().is_some() => {
                 Some(ty.unqualified())
             }
             _ => None,
@@ -670,7 +673,7 @@ fn parameter_storage(arguments: &[ValueAbi]) -> Option<Storage> {
     Some(storage)
 }
 
-/// The object an aggregate or 16-byte result is built in, adding to
+/// The object an aggregate or a result of 16 bytes or more is built in, adding to
 /// `storage` the memory a caller passes for it. The outer `None` is a
 /// result passed in a way the plan does not cover.
 fn result_object(
@@ -679,7 +682,7 @@ fn result_object(
     storage: &mut Storage,
 ) -> Option<Option<ResultObject>> {
     let result = match value {
-        Some(value) if value.aggregate || value.size == 16 => {
+        Some(value) if value.aggregate || value.size >= 16 => {
             let (pieces, indirect) = match &value.passing {
                 Passing::Direct(pieces) => (pieces.clone(), false),
                 Passing::Indirect {

@@ -70,15 +70,25 @@ impl ResultRegister {
         registers.iter().map(integer).collect()
     }
 
-    /// The register as the function returns it.
+    /// The slots that hold the value: one, but for a vector, whose first is `register`.
     #[must_use]
-    pub fn value(&self) -> super::Expr {
+    pub fn slots(&self, isa: vlk_base::target::Isa) -> Vec<u16> {
+        match self.ty.vector_bytes() {
+            Some(bytes) => vlk_arch::arch::vector_slots(isa, self.register, bytes),
+            None => vec![self.register],
+        }
+    }
+
+    /// The slots as the function returns them.
+    #[must_use]
+    pub fn values(&self, isa: vlk_base::target::Isa) -> Vec<super::Expr> {
         let bits = match (self.ty.precision(), self.ty.integer()) {
             (Some(precision), _) => precision.bits(),
             (None, Some((bits, _))) => bits as u8,
             (None, None) => 64,
         };
-        super::Expr::reg(self.register, bits)
+        let slots = self.slots(isa).into_iter();
+        slots.map(|slot| super::Expr::reg(slot, bits)).collect()
     }
 }
 

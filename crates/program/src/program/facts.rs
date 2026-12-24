@@ -65,7 +65,7 @@ pub struct Facts {
     /// value of several words, with where its convention places each word.
     #[serde(skip)]
     pub composite_calls: Memo<u64, Option<Arc<vlk_types::types::DeclaredSignature>>>,
-    /// The values of 16 bytes each function shows it passes in vector registers, for each
+    /// The vectors each function shows it passes in registers, for each
     /// number of calls in a row that may pass one on.
     #[serde(skip)]
     pub wide_values: Memo<(u64, u8), Option<Arc<super::WideValues>>>,

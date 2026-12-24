@@ -566,13 +566,25 @@ pub(super) fn render_stmt(stmt: &Stmt, ctx: &Ctx<'_>) -> Body {
                     args,
                 },
             ..
-        } if !ctx.results.is_empty() && ctx.results.len() == args.len() => {
-            let values: Vec<String> = args
-                .iter()
-                .zip(&ctx.results)
-                .map(|(arg, result)| match result.ty.precision() {
-                    Some(precision) => expr::float_assignment(arg, precision, ctx).text,
-                    None => conformed(arg, stored_value(arg, 64, ctx), None, ctx).text,
+        } if !ctx.results.is_empty()
+            && super::results::slots(&ctx.results, ctx.isa) == args.len() =>
+        {
+            let mut args = args.iter();
+            let values: Vec<String> = (ctx.results.iter())
+                .map(|result| {
+                    let words = args.by_ref().take(result.slots(ctx.isa).len());
+                    let words: Vec<String> = words
+                        .map(|arg| match result.ty.precision() {
+                            Some(precision) => expr::float_assignment(arg, precision, ctx).text,
+                            None => conformed(arg, stored_value(arg, 64, ctx), None, ctx).text,
+                        })
+                        .collect();
+                    let words = words.join(", ");
+                    if result.ty.vector_bytes().is_some() && ctx.results.len() > 1 {
+                        format!("{{ {words} }}")
+                    } else {
+                        words
+                    }
                 })
                 .collect();
             format!(
