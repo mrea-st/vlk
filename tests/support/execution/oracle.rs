@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use vlk::eval::{self, Data, DataRange, Outcome, trials};
-use vlk::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
+use vlk::ir::{Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
 use vlk::service::Binary;
 use vlk::target::{Format, Isa};
 use vlk::types::abi::{LayoutKind, TypeLayout};
@@ -36,6 +36,9 @@ pub const BOUNDARIES: u64 = 5;
 /// How many further trials a variadic function gets, whose integers count up
 /// from 2: they may say how many arguments follow.
 const COUNTS: u64 = 6;
+/// How many of the first trials run again with memory full of addresses, where the binary's
+/// are of 64 bits: any other bytes are none that can be followed.
+const LINKED_TRIALS: u64 = 3;
 /// How many arguments a variadic function gets past those it names.
 const FURTHER: usize = 12;
 /// Where the imports are bound: each slot holds an address here, where
@@ -1397,23 +1400,22 @@ fn case(
                     Some(precision) => Some(u32::from(precision.bits())),
                     None => ty.integer().map(|(bits, _)| bits),
                 });
-                let word = u32::try_from(*value).is_ok() || i32::try_from(*value as i64).is_ok();
+                let word = u32::try_from(*value).is_ok()
+                    || lifted.isa == Isa::I386 && i32::try_from(*value as i64).is_ok();
                 given.unwrap_or(if word { 32 } else { 64 }).min(64)
             };
-            let undefined = |arg: &Expr| {
-                matches!(
-                    arg,
-                    Expr::Apply {
-                        op: vlk::ir::Operation::Undefined,
-                        ..
-                    }
-                )
-            };
+            let applies = |arg: &Expr, operation: Operation| matches!(arg, Expr::Apply { op, .. } if *op == operation);
+            let undefined = |arg: &Expr| applies(arg, Operation::Undefined);
+            let long_double = |arg: &Expr| applies(arg, Operation::LongDouble);
             if lifted.isa == Isa::I386 {
                 // By the words of the stack, whatever the arguments are.
                 let words = args.iter().enumerate().flat_map(|(position, arg)| {
-                    let bits = width((position, arg));
-                    std::iter::repeat_n((bits.min(32), undefined(arg)), bits.div_ceil(32) as usize)
+                    let words = match width((position, arg)) {
+                        _ if long_double(arg) => vec![32, 32, 16],
+                        bits @ 33.. => vec![32, bits - 32],
+                        bits => vec![bits],
+                    };
+                    words.into_iter().map(move |bits| (bits, undefined(arg)))
                 });
                 let (integers, undefined): (_, Vec<bool>) = words.unzip();
                 sites.insert(
@@ -1439,18 +1441,23 @@ fn case(
             } else {
                 args.len()
             };
-            let undefined = args[..integers].iter().map(undefined).collect();
             let zero = |arg: &Expr| matches!(arg, Expr::Const(0, _));
-            let zero = args[..integers].iter().map(zero).collect();
-            let mut widths: Vec<u32> = args.iter().enumerate().map(width).collect();
-            let float_args = widths.split_off(integers);
+            let positions: Vec<(usize, &Expr)> = args.iter().enumerate().collect();
+            let (integers, float_args) = positions.split_at(integers);
+            let (mut integers, mut float_args) = (integers.to_vec(), float_args.to_vec());
+            // No integer register takes one, and what follows it on the stack is not placed.
+            if args.iter().any(long_double) {
+                integers.retain(|(_, arg)| !long_double(arg));
+                integers.truncate(convention.arguments().len());
+                float_args.retain(|(_, arg)| !long_double(arg));
+            }
             sites.insert(
                 *at,
                 Site {
-                    undefined,
-                    zero,
-                    integers: widths,
-                    floats: floats_named.then_some(float_args),
+                    undefined: integers.iter().map(|(_, arg)| undefined(arg)).collect(),
+                    zero: integers.iter().map(|(_, arg)| zero(arg)).collect(),
+                    integers: integers.into_iter().map(width).collect(),
+                    floats: floats_named.then(|| float_args.into_iter().map(width).collect()),
                 },
             );
         }
@@ -1581,7 +1588,7 @@ fn case(
             .iter()
             .filter_map(|(name, address)| {
                 let proved = callees.get(name).and_then(|callee| callee.ret);
-                let bits = match declaration(&code, name) {
+                let bits = match declaration(&code, name, optimized.isa) {
                     Some(declared) => declared.ret?,
                     None => vlk::prototypes::for_image(name, binary.image())
                         .and_then(|prototype| returned_bits(&prototype.ret, model))?,
@@ -1591,7 +1598,9 @@ fn case(
             .collect(),
         declared: used
             .iter()
-            .filter_map(|(name, address)| Some((*address, declaration(&code, name)?)))
+            .filter_map(|(name, address)| {
+                Some((*address, declaration(&code, name, optimized.isa)?))
+            })
             .collect(),
         result_addresses: result_addresses(&optimized),
         x87_results,
@@ -1982,16 +1991,22 @@ impl Declared {
     }
 }
 
-/// The parameters the printed code's declaration of `name` gives.
-pub fn declaration(code: &str, name: &str) -> Option<Declared> {
+/// The parameters the printed code's declaration of `name` gives where the host compiles it
+/// for a program that runs code of `isa`.
+pub fn declaration(code: &str, name: &str, isa: Isa) -> Option<Declared> {
+    let sysv = host_convention(isa) == Convention::SysV;
+    let before = std::iter::once("").chain(code.lines());
+    let compiled = before
+        .zip(code.lines())
+        .filter(|(before, _)| sysv || *before != "#if defined(__x86_64__) && !defined(_WIN32)")
+        .map(|(_, line)| line);
     let opened = |line: &str| {
         [' ', '*'].iter().find_map(|before| {
             line.find(&format!("{before}{name}("))
                 .map(|at| at + name.len() + 2)
         })
     };
-    let (line, opened) = code
-        .lines()
+    let (line, opened) = compiled
         .filter(|line| !line.starts_with(char::is_whitespace) && line.ends_with(");"))
         .find_map(|line| Some((line, opened(line)?)))?;
     let inner = line[opened..].strip_suffix(");")?;
@@ -2584,13 +2599,29 @@ impl Trial {
             }
         }
     }
+
+    fn name(&self) -> String {
+        let linked = if self.seed & eval::LINKED == 0 {
+            ""
+        } else {
+            " with linked memory"
+        };
+        format!("trial {}{linked}", self.seed & !eval::LINKED)
+    }
 }
 
 pub fn trials(case: &Case, rows: &[Vec<(u16, u64)>], entry: &[(u16, u64)]) -> Vec<Trial> {
     let isa = case.lifted.isa;
     let counts = if case.further.is_empty() { 0 } else { COUNTS };
+    let linked = if vlk::arch::pointer_bits(isa) == 64 {
+        LINKED_TRIALS
+    } else {
+        0
+    };
     (0..trials::TRIALS + BOUNDARIES + counts)
-        .map(|seed| {
+        .map(|seed| (seed, 0))
+        .chain((0..linked).map(|seed| (seed, eval::LINKED)))
+        .map(|(seed, memory)| {
             let mut trial = Trial {
                 seed,
                 arguments: Vec::new(),
@@ -2653,6 +2684,7 @@ pub fn trials(case: &Case, rows: &[Vec<(u16, u64)>], entry: &[(u16, u64)]) -> Ve
             trial.registers.extend_from_slice(entry);
             // The words on the stack may overlap where they are packed.
             trial.memory.sort_by_key(|(address, _)| *address);
+            trial.seed |= memory;
             trial
         })
         .collect()
@@ -3215,7 +3247,7 @@ impl Context<'_> {
         self.unit
             .data
             .byte(address)
-            .unwrap_or(eval::hash(self.trial.seed, address) as u8)
+            .unwrap_or_else(|| eval::initial(self.trial.seed, address))
     }
 }
 
@@ -3478,6 +3510,13 @@ fn compare_calls(context: &mut Context, ir: &IrRun, c: &CRun) -> Option<Compared
         let declared_widths = declared.map(|declared| declared.widths(isa));
         // Where the host's arguments start, past the address of the result.
         let first = usize::from(context.case.result_addresses.contains(&b.target));
+        // On i386 a position is that of a word, not of a parameter.
+        let kinds: Vec<Kind> = declared
+            .filter(|_| isa != Isa::I386)
+            .into_iter()
+            .flat_map(|declared| std::iter::repeat_n(&Kind::Pointer, first).chain(&declared.kinds))
+            .copied()
+            .collect();
         for (position, bits) in site.integers.iter().enumerate() {
             let declared = match declared.zip(declared_widths.as_ref()) {
                 Some((declared, widths)) => match widths.get(position) {
@@ -3503,7 +3542,19 @@ fn compare_calls(context: &mut Context, ir: &IrRun, c: &CRun) -> Option<Compared
                 _ if in_registers == 0 => Some(position),
                 _ => (first + position).checked_sub(in_registers),
             };
-            let host = if let Some(word) = word {
+            let place = host_place(host_convention, &kinds, false, first + position);
+            let host = if let Some(place @ AbiLocation::Stack(_)) = place {
+                let CCall {
+                    integers,
+                    floats,
+                    stack,
+                    ..
+                } = b;
+                match read_place(host_convention, place, integers, floats, stack, *bits) {
+                    Some(value) => value,
+                    None => continue,
+                }
+            } else if let Some(word) = word {
                 match b.stack.get(word) {
                     Some(value) => *value,
                     None => continue,
@@ -3664,6 +3715,23 @@ fn read_place(
     }
 }
 
+/// Where the program passes the integer or the float at `position` among those of a printed
+/// declaration.
+fn host_place(
+    host: Convention,
+    kinds: &[Kind],
+    float: bool,
+    position: usize,
+) -> Option<AbiLocation> {
+    let (at, _) = kinds
+        .iter()
+        .enumerate()
+        .filter(|(_, kind)| matches!(kind, Kind::Float { .. }) == float)
+        .nth(position)?;
+    let packed = host == Convention::AppleArm64;
+    places(host, packed, &kinds[..=at]).pop()
+}
+
 impl Want {
     fn of(&self, call: &IrCall) -> Option<u64> {
         read_place(
@@ -3695,15 +3763,7 @@ impl Want {
             Some(printed) if !printed.kinds.is_empty() || !printed.further => &printed.kinds,
             _ => &self.before,
         };
-        let float = |kind: &Kind| matches!(kind, Kind::Float { .. });
-        let at = kinds
-            .iter()
-            .enumerate()
-            .filter(|(_, kind)| float(kind) == self.float)
-            .nth(self.position)?
-            .0;
-        let packed = host == Convention::AppleArm64;
-        let place = places(host, packed, &kinds[..=at])[at];
+        let place = host_place(host, kinds, self.float, self.position)?;
         read_place(
             host,
             place,
@@ -4113,10 +4173,12 @@ fn build(
                         .lines()
                         .find_map(|line| line.split_once("error: "))
                         .map_or(&*stderr, |(_, message)| message);
-                    // An integer in the binary's system, a pointer in this one.
-                    let other_type = cfg!(target_os = "macos") && message.contains("'pthread_t ");
+                    // An integer in the binary's system, a pointer or a wider one in this one.
+                    let other_type = ["'pthread_t ", "'pthread_key_t *"]
+                        .iter()
+                        .any(|ty| cfg!(target_os = "macos") && message.contains(ty));
                     let reason = if other_type {
-                        "the host declares pthread_t as a pointer".to_owned()
+                        "the host declares a type of pthread.h otherwise".to_owned()
                     } else {
                         format!("{UNCOMPILED}: {message}")
                     };
@@ -4330,8 +4392,8 @@ fn check_batch(
                 });
             if let Some(register) = hidden {
                 difference.get_or_insert(format!(
-                    "trial {}: reads {}, which is no parameter",
-                    trial.seed,
+                    "{}: reads {}, which is no parameter",
+                    trial.name(),
                     vlk::ir::reg_name(case.lifted.isa, register, 64)
                 ));
                 runs.push((run, true, false, false));
@@ -4469,8 +4531,8 @@ fn check_batch(
                         _ => &mut difference,
                     };
                     first.get_or_insert(format!(
-                        "trial {} ({}): {detail}",
-                        trial.seed,
+                        "{} ({}): {detail}",
+                        trial.name(),
                         arguments.join(", ")
                     ));
                 }

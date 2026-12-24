@@ -459,6 +459,16 @@ fn compiles(code: &str) -> bool {
 /// Mach-O names its stubs and slots by the indirect symbol table, so a call
 /// to an import that returns nothing is a statement.
 #[test]
+fn macho_thread_variables_are_loaded() {
+    let mut binary = common::fixture("rust_demo_arm64");
+    let code = binary.decompile(0x100021ed4, None).unwrap();
+    assert!(
+        code.contains("return _tlv_bootstrap(&_tlv_bootstrap_100048c80);"),
+        "{code}"
+    );
+}
+
+#[test]
 fn macho_stubs_name_their_imports() {
     let mut binary = open_macho("stubs");
     let image = binary.image();

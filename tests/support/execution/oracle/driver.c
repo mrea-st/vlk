@@ -163,6 +163,10 @@ static uint8_t vlk_initial(uint64_t address) {
     if (range) {
         return range->bytes[address - range->start];
     }
+    if (vlk_seed >> 63) {
+        uint64_t word = 0x300000000000ULL + (vlk_hash(vlk_seed, address & ~7ULL) & 0xfff8);
+        return (uint8_t)(word >> (address % 8 * 8));
+    }
     return (uint8_t)vlk_hash(vlk_seed, address);
 }
 

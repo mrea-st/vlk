@@ -549,6 +549,7 @@ pub(super) fn allocated<'data>(section: &impl ObjectSection<'data>) -> bool {
             | SectionKind::UninitializedData
             | SectionKind::Tls
             | SectionKind::UninitializedTls
+            | SectionKind::TlsVariables
     )
 }
 

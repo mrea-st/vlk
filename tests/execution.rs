@@ -847,7 +847,7 @@ fn a_declaration_gives_each_parameters_width() {
                 int printf(const char *__format, ...);\n\
                 int64_t k(int64_t (*a0)(int, int), unsigned int a1);\n\
                 uint8_t *p(void);\n";
-    let declared = |name| oracle::declaration(code, name).expect("a declaration");
+    let declared = |name| oracle::declaration(code, name, Isa::AArch64).expect("a declaration");
     let f = declared("f");
     assert_eq!(
         (f.integers, f.floats, f.further),
@@ -870,7 +870,22 @@ fn a_declaration_gives_each_parameters_width() {
         ],
         [Some(8), Some(32), None, None]
     );
-    assert!(oracle::declaration(code, "m").is_none());
+    assert!(oracle::declaration(code, "m", Isa::AArch64).is_none());
+}
+
+/// Of a declaration printed for System V and for other hosts, the one the host compiles counts.
+#[test]
+fn the_declaration_the_host_compiles_counts() {
+    let code = "#if defined(__x86_64__) && !defined(_WIN32)\n\
+                uint64_t f();\n\
+                #else\n\
+                uint64_t f(int32_t, uint8_t);\n\
+                #endif\n";
+    let declared = |isa| oracle::declaration(code, "f", isa).expect("a declaration");
+    assert_eq!(declared(Isa::I386).integers, [32, 8]);
+    let native = declared(Isa::X86_64);
+    assert_eq!(native.further, cfg!(target_arch = "x86_64"));
+    assert_eq!(native.integers.is_empty(), native.further);
 }
 
 /// A callee that shares its name with a structure is bound at its calls
@@ -1207,4 +1222,186 @@ fn a_structure_tag_is_no_callee() {
         assert!(!names.contains(other), "{names:?}");
     }
     assert!(oracle::identifiers("struct stat s; stat(p, &s);").contains("stat"));
+}
+
+/// A constant passed to a function nothing declares counts wherever it is passed: in a
+/// register, in a pair of them, or on the stack, with all its bits.
+#[test]
+fn a_changed_constant_argument_disagrees() {
+    let Some(host) = ready() else {
+        return;
+    };
+    let i386 = oracle::host(Isa::I386);
+    let sources = [
+        ("register", "long f(long x) { return outside(x, 77) + 1; }"),
+        (
+            "negative",
+            "long f(long x) { return outside(x, -77L) + 1; }",
+        ),
+        (
+            "stack",
+            "long f(long x) { return outside(x, 1, 2, 3, 4, 5, 6, 7, 8, 77) + 1; }",
+        ),
+        (
+            "low-word",
+            "long f(long x) { return outside(x, 5, (wide)3 << HALF | 77) + 1; }",
+        ),
+        (
+            "high-word",
+            "long f(long x) { return outside(x, 5, (wide)77 << HALF | 3) + 1; }",
+        ),
+    ];
+    for (target, wide) in [
+        ("x86_64-linux-gnu", "unsigned __int128"),
+        ("aarch64-linux-gnu", "unsigned __int128"),
+        ("i386-linux-gnu", "unsigned long long"),
+    ] {
+        let host = if target.starts_with("i386") {
+            let Some(host) = &i386 else {
+                vlk_base::skip_test("execution: the host builds no i386 programs");
+                continue;
+            };
+            host
+        } else {
+            &host
+        };
+        for (place, source) in sources {
+            let source = format!(
+                "typedef {wide} wide;\n#define HALF (sizeof(wide) * 4)\nlong outside();\n{source}"
+            );
+            let name = format!("constant-{place}");
+            let built_for = format!("--target={target}");
+            let flags = [built_for.as_str(), "-O2", "-std=gnu99"];
+            let Some(object) = common::compiler::object_file(&name, &flags, &source) else {
+                continue;
+            };
+            let unit = oracle::prepare(&object, std::path::Path::new(target), None);
+            let [case] = unit.cases.as_slice() else {
+                panic!("{target}, {place}: {:?}", unit.settled);
+            };
+            // A pair printed as one number has the other word beside it.
+            let changes = [
+                ("(int64_t)-77", "0xffffffb3"),
+                ("0xffffffb3", "0xffffffb4"),
+                ("77", "78"),
+                ("0x30000004d", "0x30000004e"),
+                ("0x4d00000003", "0x4e00000003"),
+            ];
+            let changed = changes
+                .iter()
+                .find(|(from, _)| case.code.contains(from))
+                .map(|(from, to)| case.code.replace(from, to))
+                .unwrap_or_else(|| panic!("{target}, {place}: {}", case.code));
+            let changed = oracle::Case {
+                code: changed,
+                ..case.clone()
+            };
+            let scratch = execution::scratch_dir("execution-constant");
+            let cases = [case.clone(), changed];
+            let checked = oracle::check_cases(&unit, &cases, host, &scratch, 1);
+            std::fs::remove_dir_all(&scratch).ok();
+            assert!(
+                matches!(checked[0].verdict, oracle::Verdict::Agree { .. })
+                    && matches!(checked[1].verdict, oracle::Verdict::Disagree { .. }),
+                "{target}, {place}: {:?} and {:?}\n{}",
+                checked[0].verdict,
+                checked[1].verdict,
+                case.code
+            );
+        }
+    }
+}
+
+/// The same on the stack of i386, with the run of the compiled code made up, which needs
+/// no host that builds programs for it.
+#[test]
+fn a_changed_constant_on_the_stack_of_i386_disagrees() {
+    let fixture = "i386/divmod_x64.O0.elf";
+    let only = BTreeSet::from(["l3".to_owned()]);
+    let path = common::fixtures_dir().join(fixture);
+    let unit = oracle::prepare(&path, std::path::Path::new(fixture), Some(&only));
+    let [case] = unit.cases.as_slice() else {
+        panic!("{:?}", unit.settled);
+    };
+    let trials = oracle::trials(case, &unit.rows, &unit.entry);
+    let trial = &trials[0];
+    let run = oracle::interpret(
+        &unit,
+        &unit.data,
+        case,
+        trial,
+        &trial.registers,
+        oracle::Flip::None,
+    );
+    let vlk::eval::Outcome::Return { value, memory, .. } = &run.outcome else {
+        panic!("{:?}", run.outcome);
+    };
+    let [call] = run.calls.as_slice() else {
+        panic!("{:?}", run.calls);
+    };
+    assert_eq!(call.stack[2..4], [3, 0]);
+    let compiled = |stack: Vec<u64>| oracle::CRun {
+        calls: vec![oracle::CCall {
+            target: call.target.expect("a known callee"),
+            integers: call.integers.clone(),
+            floats: call.floats.clone(),
+            stack,
+            strings: BTreeMap::new(),
+            pointees: BTreeMap::new(),
+        }],
+        end: ("v".to_owned(), *value),
+        written: memory.clone(),
+        ..oracle::CRun::default()
+    };
+    let compared = |stack| oracle::compare(&unit, case, trial, &run, &compiled(stack));
+    let right = compared(call.stack.clone());
+    assert!(matches!(right, oracle::Compared::Agree(_)), "{right:?}");
+    for word in 0..4 {
+        let mut stack = call.stack.clone();
+        stack[word] ^= 1;
+        let wrong = compared(stack);
+        assert!(
+            matches!(wrong, oracle::Compared::Differ(_)),
+            "word {word}: {wrong:?}"
+        );
+    }
+}
+
+/// A pointer loaded from memory leads to memory in some trials, so what the code does there
+/// is compared.
+#[test]
+fn code_that_follows_a_loaded_pointer_is_compared() {
+    let Some(host) = ready() else {
+        return;
+    };
+    let source = "struct node { struct node *next; long value; };\n\
+                  long f(struct node *p) { return p->next->next->value + 41; }\n";
+    for target in ["x86_64-linux-gnu", "aarch64-linux-gnu"] {
+        let built_for = format!("--target={target}");
+        let flags = [built_for.as_str(), "-O2"];
+        let Some(object) = common::compiler::object_file("linked-memory", &flags, source) else {
+            continue;
+        };
+        let unit = oracle::prepare(&object, std::path::Path::new(target), None);
+        let [case] = unit.cases.as_slice() else {
+            panic!("{target}: {:?}", unit.settled);
+        };
+        let changed = oracle::Case {
+            code: case.code.replace("41", "42"),
+            ..case.clone()
+        };
+        assert_ne!(changed.code, case.code);
+        let scratch = execution::scratch_dir("execution-linked-memory");
+        let cases = [case.clone(), changed];
+        let checked = oracle::check_cases(&unit, &cases, &host, &scratch, 1);
+        std::fs::remove_dir_all(&scratch).ok();
+        assert!(
+            matches!(checked[0].verdict, oracle::Verdict::Agree { .. })
+                && matches!(checked[1].verdict, oracle::Verdict::Disagree { .. }),
+            "{target}: {:?} and {:?}\n{}",
+            checked[0].verdict,
+            checked[1].verdict,
+            case.code
+        );
+    }
 }

@@ -60,7 +60,7 @@ impl Space for Seeded<'_> {
     fn byte(&self, address: u64) -> u8 {
         self.data
             .and_then(|data| data.byte(address))
-            .unwrap_or_else(|| hash(self.seed, address) as u8)
+            .unwrap_or_else(|| super::initial(self.seed, address))
     }
 
     fn allows(&self, ranges: impl Iterator<Item = (u64, u64)> + Clone, write: bool) -> bool {

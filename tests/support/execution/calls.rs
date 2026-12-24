@@ -378,7 +378,11 @@ impl<'a> Noted<'a> {
                     op: Operation::Undefined,
                     ..
                 } => 0,
-                _ => vlk::ir::semantics::width(arg).min(64),
+                // A constant has no width of its own: all of it is passed.
+                _ => match vlk::ir::semantics::width(arg) {
+                    0 => 64,
+                    bits => bits.min(64),
+                },
             });
             widths
                 .entry(*at)

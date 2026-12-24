@@ -391,6 +391,23 @@ pub fn hash(seed: u64, key: u64) -> u64 {
     mix(seed ^ key.wrapping_mul(GAMMA))
 }
 
+/// Set in a seed that fills memory with the addresses of other words, which code can follow,
+/// instead of any bytes.
+pub const LINKED: u64 = 1 << 63;
+
+/// Where those words are.
+const LINKS: u64 = 0x3000_0000_0000;
+
+/// The byte at `address` of memory nothing wrote.
+#[must_use]
+pub fn initial(seed: u64, address: u64) -> u8 {
+    if seed & LINKED == 0 {
+        return hash(seed, address) as u8;
+    }
+    let word = LINKS + (hash(seed, address & !7) & 0xfff8);
+    word.to_le_bytes()[(address & 7) as usize]
+}
+
 impl Interpreter<'_> {
     /// A branch to a block, or out of the function: a tail call that returns its callee's result.
     fn jump(&mut self, target: u64, at: Option<u64>, observe: &mut dyn Observer) -> Flow {
