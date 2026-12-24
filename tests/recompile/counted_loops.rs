@@ -457,3 +457,149 @@ fn printed_stack_shifts_keep_the_stored_width() {
     }
     check_candidates("stack-compound-shifts", candidates, Mode::Registers, &[]);
 }
+
+/// Loops that run past the largest or least value of their counter, and some that cannot:
+/// the printed code traps where a signed sum overflows.
+#[test]
+fn printed_steps_that_may_wrap_stay_unsigned() {
+    const PAST: u64 = 1 << 31;
+    let i = VARIABLE_BASE;
+    let sum = VARIABLE_BASE + 1;
+    let counter = || Expr::reg(i, 32);
+    let bound = || Expr::reg(7, 32);
+    let word = |value| Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff));
+    let looped = |name: &str, start: Expr, by: u64, cond, limit: Expr, stepped_first: bool| {
+        let mut ir = synthetic_ir(
+            name,
+            vec![
+                Param::new(7, "bound", CType::I32),
+                Param::new(6, "start", CType::I32),
+            ],
+            CType::U32,
+            Vec::new(),
+        );
+        let step = step(
+            31,
+            i,
+            word(Expr::bin(BinOp::Add, Expr::reg(i, 64), Expr::number(by))),
+        );
+        let test = branch(cond, counter(), limit, 20);
+        let mix = assign(
+            sum,
+            64,
+            word(Expr::bin(
+                BinOp::Add,
+                Expr::bin(BinOp::Mul, Expr::reg(sum, 64), Expr::number(3)),
+                Expr::op(BinOp::Sar, 32, counter(), Expr::number(1)),
+            )),
+        );
+        let blocks = if stepped_first {
+            vec![
+                (20, vec![mix, step, test]),
+                (40, vec![Stmt::ret(Expr::reg(sum, 64))]),
+            ]
+        } else {
+            let mut test = test;
+            if let vlk::ir::StmtKind::Brif { cond, target, .. } = &mut test.kind {
+                *cond = cond.invert();
+                *target = 40;
+            }
+            vec![
+                (20, vec![test]),
+                (30, vec![mix, step, Stmt::branch(20)]),
+                (40, vec![Stmt::ret(Expr::reg(sum, 64))]),
+            ]
+        };
+        ir.blocks = vec![Block {
+            start: 0,
+            stmts: vec![assign(sum, 64, Expr::number(1)), assign(i, 64, word(start))],
+        }];
+        ir.blocks.extend(
+            blocks
+                .into_iter()
+                .map(|(start, stmts)| Block { start, stmts }),
+        );
+        ir
+    };
+    let start = || Expr::reg(6, 64);
+    let mut candidates = Vec::new();
+    let near = |bounds: &[u64], starts: &[u64]| -> Vec<Vec<u64>> {
+        bounds
+            .iter()
+            .flat_map(|bound| starts.iter().map(|start| vec![*bound, *start]))
+            .collect()
+    };
+    let top = [PAST - 1, PAST + 2];
+    let low = [PAST - 6, PAST - 3, PAST - 2];
+    let mut add = |ir: FunctionIr, inputs, exact: &str| {
+        let candidate = printed_candidate(ir, inputs);
+        let found = ["++", "+= 4)", "+= 4;", "--"]
+            .into_iter()
+            .any(|signed| candidate.code.contains(signed));
+        assert_eq!(found, !exact.is_empty(), "{}", candidate.code);
+        assert!(candidate.code.contains(exact), "{}", candidate.code);
+        candidates.push(candidate);
+    };
+    let (up, down) = (1, u64::MAX);
+    for first in [true, false] {
+        let name = |name: &str| format!("{name}_{}", if first { "after" } else { "before" });
+        add(
+            looped(&name("ne"), start(), up, Cond::Ne, bound(), first),
+            near(&top, &low),
+            "",
+        );
+        add(
+            looped(&name("by_four"), start(), 4, Cond::Ne, bound(), first),
+            near(&[PAST + 8], &[PAST - 40, PAST - 4]),
+            "",
+        );
+        add(
+            looped(
+                &name("down"),
+                start(),
+                down,
+                Cond::Ne,
+                Expr::number(PAST - 9),
+                first,
+            ),
+            near(&[0], &[PAST - 1, PAST + 5]),
+            "",
+        );
+        add(
+            looped(&name("up_to"), start(), up, Cond::Ls, bound(), first),
+            near(&[PAST + 1], &low),
+            "",
+        );
+        add(
+            looped(
+                &name("constant"),
+                Expr::number(0),
+                4,
+                Cond::Lt,
+                Expr::number(50),
+                first,
+            ),
+            near(&[0], &[0]),
+            "+= 4",
+        );
+    }
+    add(
+        looped("tested", start(), up, Cond::Lt, bound(), false),
+        near(&[PAST - 1, PAST + 1], &low),
+        "++",
+    );
+    add(
+        looped("lowered", start(), down, Cond::Gt, bound(), false),
+        near(&[PAST, PAST + 3], &[PAST + 1, PAST + 9, PAST]),
+        "--",
+    );
+    check_candidates(
+        "wrapping-steps",
+        candidates,
+        Mode::Registers,
+        &[
+            "-fsanitize=signed-integer-overflow",
+            "-fsanitize-trap=signed-integer-overflow",
+        ],
+    );
+}

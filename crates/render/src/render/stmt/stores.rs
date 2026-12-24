@@ -57,7 +57,7 @@ pub(super) fn assignment(
     if (matches!(value, Expr::Const(..)) || local) && !printed.is_literal() {
         printed.form = Form::Address;
     }
-    Some(Assignment::of(place.text, printed, bits))
+    Some(Assignment::of(place.text, printed, bits, || false))
 }
 
 /// The value stored into an integer object of `bits` bits, which converts

@@ -56,7 +56,7 @@ fn below() -> Stmt {
 }
 
 fn single(ir: &FunctionIr) -> Option<usize> {
-    let found = held_on_entry(ir);
+    let found = Loops::of(ir).held_on_entry;
     assert!(found.len() <= 1);
     found.values().next().map(Vec::len)
 }
@@ -139,7 +139,8 @@ fn a_pass_of_an_outer_loop_enters_the_inner_one() {
         vec![Stmt::ret(counter())],
     ]);
     assert!(
-        held_on_entry(&ir)
+        Loops::of(&ir)
+            .held_on_entry
             .keys()
             .all(|test| test.rhs != Expr::number(10))
     );

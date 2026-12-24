@@ -3,7 +3,7 @@ use crate::render::lines::{Body, Code};
 use crate::render::stmt::assignment;
 use crate::render::structure::continues_out;
 use crate::render::{Ctx, Node, condition, render_stmt};
-use vlk_analysis::analysis::loop_tests::{Test, held_on_entry};
+use vlk_analysis::analysis::loop_tests::Test;
 use vlk_ir::ir::{Cond, Expr, Stmt, StmtKind};
 
 /// `init; while (cond) { body; step; }` as `for (init; cond; step) { body }` when `init`
@@ -125,8 +125,8 @@ pub(super) fn guards<'a>(looped: &Node, ctx: &'a Ctx<'_>) -> Option<&'a [Test]> 
     else {
         return None;
     };
-    ctx.held_tests
-        .get_or_init(|| held_on_entry(ctx.ir))
+    ctx.loops()
+        .held_on_entry
         .get(&test(*at, *cond, *width, lhs, rhs))
         .map(Vec::as_slice)
 }

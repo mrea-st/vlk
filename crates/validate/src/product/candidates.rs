@@ -206,6 +206,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
             low_masks(expr, &mut ranges);
         }
     }
+    ranges.extend(bits_entered_with(application));
     for (index, bits) in ranges {
         let high = Expr::bin(
             vlk_ir::ir::BinOp::Shr,
@@ -373,6 +374,15 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
             _ => None,
         })
         .collect();
+    let narrow_constants: Vec<(u16, u8, u64)> = found
+        .iter()
+        .filter_map(|pair| match pair {
+            (Expr::Reg { index, width }, Expr::Const(constant, _)) if *width < 64 => {
+                Some((*index, *width, *constant))
+            }
+            _ => None,
+        })
+        .collect();
     let mut push = |pair: Candidate| {
         if determined(&pair.0) && determined(&pair.1) && seen.insert(pair.clone()) {
             found.push(pair);
@@ -406,6 +416,15 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
             }
         }
     }
+    // Where its low bits alone do, a branch that leaves one value may say so of bits that
+    // stay within the constant, as those of a flag do.
+    for (register, width, constant) in narrow_constants {
+        for cond in [Cond::Ls, Cond::Cs] {
+            let low = Expr::reg(register, width);
+            let holds = Expr::holds(cond, 64, low, Expr::number(constant));
+            push((holds, Expr::number(1)));
+        }
+    }
     decided_branches(application, &mut push);
     // An assignment one side has and the other lacks: its register on that
     // side may hold what its expression computes on the other.
@@ -413,10 +432,15 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
     for (old, new) in application.before.iter().zip(&application.after) {
         for (block, others, original) in [(old, new, true), (new, old, false)] {
             let others: FxHashSet<&Stmt> = others.stmts.iter().collect();
+            let mut written = Written::new(*sp);
             for stmt in &block.stmts {
                 let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
+                    written.record(stmt);
                     continue;
                 };
+                // The other side may not have made the assignments before it either.
+                let entered = written.at_entry(value).filter(|entered| entered != value);
+                written.record(stmt);
                 match value {
                     Expr::Reg { index, .. } => copies.push((dest.index, *index)),
                     // A mask of the low bits copies a value that fits in them.
@@ -436,13 +460,15 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
                 if others.contains(stmt) {
                     continue;
                 }
-                let register = Expr::reg(dest.index, 64);
-                let value = kept(value.clone(), dest.width);
-                push(if original {
-                    (register, value)
-                } else {
-                    (value, register)
-                });
+                for value in std::iter::once(value.clone()).chain(entered) {
+                    let register = Expr::reg(dest.index, 64);
+                    let value = kept(value, dest.width);
+                    push(if original {
+                        (register, value)
+                    } else {
+                        (value, register)
+                    });
+                }
             }
         }
     }
@@ -1090,6 +1116,75 @@ fn low_bits(application: &Application, mut registers: BTreeSet<u16>) -> BTreeSet
         .collect()
 }
 
+/// The registers read by statements only the original has, each with how many low bits hold
+/// all it is entered with in some block, as a sum of values that fit needs no mask.
+fn bits_entered_with(application: &Application) -> BTreeSet<(u16, u32)> {
+    let after = application.after.iter().flat_map(|block| &block.stmts);
+    let after: FxHashSet<&Stmt> = after.collect();
+    let mut masked = BTreeSet::new();
+    for stmt in application.before.iter().flat_map(|block| &block.stmts) {
+        if !after.contains(stmt) {
+            for expr in stmt.operands() {
+                masked_registers(expr, &mut masked);
+            }
+        }
+    }
+    if masked.is_empty() {
+        return BTreeSet::new();
+    }
+    let graph = Graph {
+        blocks: &application.before,
+        landing_pads: &application.landing_pads,
+        index: &vlk_ir::ir::cfg::index(&application.before),
+    };
+    let Ok(entries) = walk(&mut SettableBits, graph, (0, 0), BTreeMap::new());
+    entries
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|&(register, bits)| {
+            let mut masks = masked.range((register, 0)..=(register, u64::MAX));
+            masks.any(|&(_, mask)| bits & !mask == 0 && bits != mask)
+        })
+        .map(|(register, bits)| (register, 64 - bits.leading_zeros()))
+        .collect()
+}
+
+/// Follows the low bits each register can hold, of those that hold only some.
+struct SettableBits;
+
+impl Walk for SettableBits {
+    type State = BTreeMap<u16, u64>;
+    type Stop = std::convert::Infallible;
+
+    fn step(
+        &mut self,
+        registers: &mut Self::State,
+        _: (usize, usize),
+        stmt: &Stmt,
+    ) -> Result<Way, Self::Stop> {
+        let assigned = match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } if dest.width >= 32 => {
+                let bits = settable(value, registers) & mask(u32::from(dest.width));
+                Some((dest.index, bits))
+            }
+            _ => None,
+        };
+        for_each_write(stmt, |register| {
+            registers.remove(&register);
+        });
+        registers.extend(assigned.filter(|(_, bits)| *bits != u64::MAX));
+        Ok(Way::On)
+    }
+
+    fn join(&self, known: &Self::State, other: &Self::State) -> Result<Self::State, Self::Stop> {
+        let either = known
+            .iter()
+            .filter_map(|(register, bits)| Some((*register, bits | other.get(register)?)));
+        Ok(either.collect())
+    }
+}
+
 /// Follows how many low bits of each register are known, and their value.
 struct LowBits;
 
@@ -1208,6 +1303,19 @@ fn settable(expr: &Expr, bounds: &BTreeMap<u16, u64>) -> u64 {
             rhs,
             ..
         } => settable(lhs, bounds) & settable(rhs, bounds),
+        Expr::Bin {
+            op: BinOp::Mul,
+            lhs,
+            rhs,
+            ..
+        } => settable(lhs, bounds)
+            .checked_mul(settable(rhs, bounds))
+            .map_or(u64::MAX, |most| mask(64 - most.leading_zeros())),
+        Expr::Bin {
+            op: BinOp::ModU,
+            rhs,
+            ..
+        } if let Expr::Const(divisor @ 1.., _) = **rhs => mask(64 - (divisor - 1).leading_zeros()),
         _ => u64::MAX,
     }
 }

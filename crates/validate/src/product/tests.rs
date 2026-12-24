@@ -3219,6 +3219,143 @@ fn a_store_from_outside_misses_the_functions_own_stack_arguments() {
 }
 
 #[test]
+fn a_flag_that_is_not_zero_is_one() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    // Two ways set a flag in the low byte of r1, which a loop goes on with while it is set.
+    let blocks = |most: u64, flag: Expr| {
+        let part = |low: Expr| {
+            let kept = Expr::unfolded(BinOp::And, r(5), Expr::number(!0xff));
+            Expr::unfolded(BinOp::Or, kept, low)
+        };
+        let low = Expr::select(
+            Cond::Eq,
+            64,
+            r(3),
+            Expr::number(0),
+            Expr::number(most),
+            Expr::number(0),
+        );
+        let set = Expr::unfolded(BinOp::And, r(1), Expr::number(0xff));
+        let less = Expr::unfolded(BinOp::Sub, r(2), Expr::number(1));
+        vec![
+            block(
+                0,
+                vec![Stmt::brif(Cond::Eq, r(2), Expr::number(0), 2), br(1)],
+            ),
+            block(1, vec![assign(1, part(low)), br(3)]),
+            block(2, vec![assign(1, Expr::number(1)), br(3)]),
+            block(
+                3,
+                vec![Stmt::brif(Cond::Eq, set, Expr::number(0), 6), br(4)],
+            ),
+            block(
+                4,
+                vec![Stmt::brif(Cond::Eq, r(2), Expr::number(7), 6), br(5)],
+            ),
+            block(5, vec![assign(1, flag), assign(2, less), br(3)]),
+            block(6, vec![ret(r(1))]),
+        ]
+    };
+    let checked = |most| verdict(blocks(most, Expr::reg(1, 8)), blocks(most, Expr::number(1)));
+    assert_eq!(checked(1), Verdict::Proved);
+    assert!(not_proved(&checked(2)));
+    // Elsewhere it is found by following the ways, which larger functions have too many of.
+    let application = application(blocks(1, Expr::reg(1, 8)), blocks(1, Expr::number(1)));
+    let (candidates, _) = super::candidates::candidates(&application, true);
+    let most = Expr::holds(Cond::Ls, 64, Expr::reg(1, 8), Expr::number(1));
+    assert!(candidates.contains(&(most, Expr::number(1))));
+}
+
+#[test]
+fn assignments_both_ways_make_may_move_before_the_branch() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    // The second assignment reads what the first gives.
+    let blocks = |before: bool, by: i64| {
+        let made = |by: i64| vec![assign(1, r(7)), assign(2, plus(1, by))];
+        let block_of = |start, moved: bool, last: Vec<Stmt>| {
+            let mut stmts = if moved { made(by) } else { Vec::new() };
+            stmts.extend(last);
+            block(start, stmts)
+        };
+        let looped = |slot: u64| {
+            vec![
+                store(Expr::number(slot), r(2)),
+                assign(7, plus(2, 3)),
+                Stmt::brif(Cond::Ne, r(7), r(5), 0),
+                br(3),
+            ]
+        };
+        vec![
+            block_of(
+                0,
+                before,
+                vec![Stmt::brif(Cond::Eq, r(3), Expr::number(1), 2), br(1)],
+            ),
+            block_of(1, !before, looped(0x4000)),
+            block_of(2, !before, looped(0x4010)),
+            block(3, vec![ret(r(1))]),
+        ]
+    };
+    let checked = |by| verdict(blocks(false, -1), blocks(true, by));
+    assert_eq!(checked(-1), Verdict::Proved);
+    assert!(not_proved(&checked(1)));
+    let application = application(blocks(false, -1), blocks(true, -1));
+    let (candidates, _) = super::candidates::candidates(&application, true);
+    assert!(candidates.contains(&(plus(7, -1), r(2))));
+}
+
+#[test]
+fn a_sum_that_fits_where_a_loop_makes_it_needs_no_mask() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let and = |value: Expr, kept: u64| Expr::unfolded(BinOp::And, value, Expr::number(kept));
+    // r1 is a product of what was loaded, and holds any 32 bits after the loop.
+    let blocks = |factor: u64, sum: fn(Expr) -> Expr| {
+        let product = Expr::unfolded(BinOp::Mul, r(3), Expr::number(factor));
+        let added = Expr::unfolded(BinOp::Add, and(r(2), 0xffff_ffff), and(r(1), 0xffff_ffff));
+        let upper = Expr::unfolded(BinOp::Shr, sum(added), Expr::number(16));
+        let rest = and(upper, 0x1_ffff);
+        vec![
+            block(
+                0,
+                vec![
+                    assign(3, load_of(r(7), 2)),
+                    assign(2, load_of(plus(7, 2), 2)),
+                    assign(1, product),
+                    br(1),
+                ],
+            ),
+            block(
+                1,
+                vec![
+                    assign(2, rest),
+                    assign(6, plus(6, -1)),
+                    Stmt::brif(Cond::Ne, r(6), Expr::number(0), 1),
+                    br(2),
+                ],
+            ),
+            block(
+                2,
+                vec![
+                    assign(1, and(plus(5, 1), 0xffff_ffff)),
+                    store(r(8), r(1)),
+                    ret(r(2)),
+                ],
+            ),
+        ]
+    };
+    let masked = |sum: Expr| Expr::unfolded(BinOp::And, sum, Expr::number(0xffff_ffff));
+    let checked = |factor| verdict(blocks(factor, masked), blocks(factor, |sum| sum));
+    assert_eq!(checked(0x56c0), Verdict::Proved);
+    assert!(not_proved(&checked(0x1_0001)));
+}
+
+#[test]
 fn a_load_from_outside_misses_the_room_a_caller_leaves() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;

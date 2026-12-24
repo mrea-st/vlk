@@ -1,4 +1,4 @@
-use crate::render::int::{Form, Int, Printed, overflows};
+use crate::render::int::{Form, Printed, overflows};
 
 /// `target = value;`, or `target operator= value;`.
 #[derive(Clone, Debug)]
@@ -21,8 +21,14 @@ impl Assignment {
     /// One that reads the target is written as its update where C computes
     /// the same: only the bits the target keeps are the same where the
     /// conversion around it is left out, and a sum, difference or product
-    /// that may overflow stays unsigned by a conversion of the other side.
-    pub(super) fn of(target: String, value: Printed, bits: u32) -> Self {
+    /// that may overflow stays unsigned by a conversion of the other side, unless `exact`
+    /// tells that it never leaves the target's type.
+    pub(super) fn of(
+        target: String,
+        value: Printed,
+        bits: u32,
+        exact: impl FnOnce() -> bool,
+    ) -> Self {
         let Form::Binary { operator, sides } = &value.form else {
             return Self::plain(target, value);
         };
@@ -50,24 +56,12 @@ impl Assignment {
         };
         let ty = place.ty.common(other.ty);
         update(
-            if overflows(operator, place.with_sign_bits(), other.with_sign_bits(), ty) {
+            if overflows(operator, place.with_sign_bits(), other.with_sign_bits(), ty) && !exact() {
                 other.clone().unsigned(ty.bits)
             } else {
                 other.clone()
             },
         )
-    }
-
-    /// `++target;`
-    pub(super) fn increment(target: String) -> Self {
-        Self {
-            target,
-            operator: Some("+"),
-            value: Printed {
-                form: Form::Number,
-                ..Printed::new("1".to_owned(), Int::INT, crate::render::int::ALL, 13)
-            },
-        }
     }
 
     /// `++` or `--` for an update by one.
@@ -109,7 +103,7 @@ impl Assignment {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::int::{ALL, Range};
+    use crate::render::int::{ALL, Int, Range};
 
     fn signed(name: &str, bits: u32) -> Printed {
         Printed::new(name.to_owned(), Int::promoted(bits, true), bits, 13)
@@ -119,7 +113,7 @@ mod tests {
     fn updated(operator: &'static str, lhs: Printed, rhs: Printed, bits: u32) -> String {
         let ty = lhs.ty.common(rhs.ty);
         let value = Printed::binary(operator, (lhs, rhs), ty, bits, 10);
-        Assignment::of("x".to_owned(), value, bits).statement()
+        Assignment::of("x".to_owned(), value, bits, || false).statement()
     }
 
     #[test]
@@ -139,6 +133,20 @@ mod tests {
             ..Printed::new("5".to_owned(), Int::INT, ALL, 13)
         };
         assert_eq!(updated("-", place(), five, 32), "x -= 5U;");
+    }
+
+    #[test]
+    fn an_exact_update_needs_no_conversion() {
+        let place = signed("x", 32).cast(32, false, 32);
+        let one = Printed {
+            form: Form::Number,
+            ..Printed::new("1".to_owned(), Int::INT, ALL, 13)
+        };
+        let ty = place.ty.common(one.ty);
+        let value = Printed::binary("+", (place, one), ty, 32, 10);
+        let updated = |exact| Assignment::of("x".to_owned(), value.clone(), 32, || exact);
+        assert_eq!(updated(true).statement(), "++x;");
+        assert_eq!(updated(false).statement(), "x += 1U;");
     }
 
     #[test]

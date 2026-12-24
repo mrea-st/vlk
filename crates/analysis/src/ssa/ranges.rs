@@ -829,6 +829,27 @@ impl<'a> Ranges<'a> {
         expression(expr, &|value, bits| self.read(value, bits, block, depth))
     }
 
+    /// The least and the most that the low `bits` of `expr`, of which `fact` is known, may
+    /// be as a signed number.
+    pub(crate) fn signed_bounds(&self, expr: &Expr, fact: Fact, bits: u32) -> (i64, i64) {
+        let (least, most) = fact.truncate(bits).signed_bounds(bits);
+        // A fact holds no range of both signs.
+        let extended = match expr {
+            Expr::SignExtend { width, .. }
+            | Expr::Load {
+                width,
+                signed: true,
+                ..
+            } => u32::from(*width) * 8,
+            Expr::Reg { index, width: 64 } => (self.extensions.get(index))
+                .filter(|extension| extension.signed && extension.width == 64)
+                .map_or(64, |extension| u32::from(extension.bits)),
+            _ => 64,
+        };
+        let end = (mask(extended.min(bits)) >> 1) as i64;
+        (least.max(-end - 1), most.min(end))
+    }
+
     /// What the edge from `from` to `to` tells of `value`: constraints, each
     /// on its low bits; None when the edge cannot be taken.
     fn edge(&self, from: usize, to: usize, value: u16, depth: usize) -> Option<Constraints> {

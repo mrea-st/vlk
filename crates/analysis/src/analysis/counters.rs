@@ -1,82 +1,81 @@
-//! Loop counters whose steps stay within the values of their signed type.
+//! Updates of a variable by a constant that stay within the values of its signed type.
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::loop_tests::{Test, Values};
+use crate::ssa::ENTRY;
+use crate::ssa::ranges::{Fact, MAX_GUARD_DEPTH};
 use vlk_ir::ir::cfg::Cfg;
 use vlk_ir::ir::semantics::{mask, sign_extend};
-use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::visit::{collect_reads, reads_memory, unmasked};
+use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Operation, Stmt, StmtKind};
 
-/// The register `stmt` adds one to, and the width it keeps of the sum,
-/// when it does nothing else.
+/// The steps of a function that never leave the values of a signed type: by the instruction
+/// each comes from, the register and the width of the type, what it adds.
+pub type ExactSteps = FxHashMap<(u64, u16, u32), i64>;
+
+/// The register `stmt` adds a constant to, and the constant as a signed number, when the low
+/// `bits` of what it writes back are those of the sum.
 #[must_use]
-pub fn step(stmt: &Stmt) -> Option<(u16, u32)> {
+pub fn step(stmt: &Stmt, bits: u32) -> Option<(u16, i64)> {
     let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
         return None;
     };
-    let (sum, bits) = match value {
-        Expr::Bin {
-            op: BinOp::And,
-            lhs,
-            rhs,
-            ..
-        } if matches!(rhs.as_ref(), Expr::Const(kept, _) if *kept == mask(32)) => {
-            (lhs.as_ref(), 32)
-        }
-        value => (value, 64),
+    let Expr::Bin {
+        op: op @ (BinOp::Add | BinOp::Sub),
+        lhs,
+        rhs,
+        ..
+    } = low(value, bits)
+    else {
+        return None;
     };
-    let bits = bits.min(u32::from(dest.width));
-    match sum {
-        Expr::Bin {
-            op: BinOp::Add,
-            lhs,
-            rhs,
-            ..
-        } if matches!(rhs.as_ref(), Expr::Const(1, _))
-            && matches!(lhs.as_ref(), Expr::Reg { index, width }
-                if *index == dest.index && u32::from(*width) >= bits)
-            && matches!(bits, 32 | 64) =>
-        {
-            Some((dest.index, bits))
-        }
-        _ => None,
+    let (Expr::Reg { index, width }, Expr::Const(by, _)) = (low(lhs, bits), rhs.as_ref()) else {
+        return None;
+    };
+    let by = sign_extend(by & mask(bits), bits);
+    let by = if *op == BinOp::Add {
+        by
+    } else {
+        by.checked_neg()?
+    };
+    (*index == dest.index && u32::from((*width).min(dest.width)) >= bits && by != 0)
+        .then_some((dest.index, by))
+}
+
+/// `expr` without the masks and extensions around it that keep its low `bits`.
+fn low(expr: &Expr, bits: u32) -> &Expr {
+    match unmasked(expr, bits) {
+        Expr::SignExtend { value, width } if u32::from(*width) * 8 >= bits => low(value, bits),
+        expr => expr,
     }
 }
 
-/// The steps of loop counters, by the instruction each comes from and the
-/// register it steps, that never take the counter past the largest value
-/// of its signed width: in each pass, a test before the step keeps the
-/// counter below some value, or one after it lets the loop go on only
-/// while the counter has not reached a bound the loop does not change and
-/// the counter starts below.
-#[must_use]
-pub fn exact_steps(ir: &FunctionIr) -> FxHashSet<(u64, u16)> {
-    let cfg = Cfg::of(ir);
-    let loops = natural_loops(&cfg);
-    let mut verdicts: FxHashMap<(u64, u16), bool> = FxHashMap::default();
+pub(super) fn exact_steps(ir: &FunctionIr, values: &Values<'_>) -> ExactSteps {
+    let mut verdicts: FxHashMap<(u64, u16, u32), Option<i64>> = FxHashMap::default();
     for (block, contents) in ir.blocks.iter().enumerate() {
         for (position, stmt) in contents.stmts.iter().enumerate() {
-            let (Some(at), Some((register, bits))) = (stmt.at, step(stmt)) else {
+            let Some(at) = stmt.at else {
                 continue;
             };
-            let counter = Counter {
-                ir,
-                cfg: &cfg,
-                block,
-                position,
-                register,
-                bits,
-            };
-            let exact = loops
-                .iter()
-                .filter(|(_, body)| body.contains(&block))
-                .min_by_key(|(_, body)| body.len())
-                .is_some_and(|(header, body)| counter.exact(*header, body));
-            *verdicts.entry((at, register)).or_insert(true) &= exact;
+            for bits in [32, 64] {
+                let Some((register, by)) = step(stmt, bits) else {
+                    continue;
+                };
+                let exact = Step::of(values, (block, position), by, bits)
+                    .is_some_and(|step| step.exact())
+                    .then_some(by);
+                // One instruction can be in several blocks once they are copied.
+                verdicts
+                    .entry((at, register, bits))
+                    .and_modify(|known| *known = known.filter(|known| exact == Some(*known)))
+                    .or_insert(exact);
+            }
         }
     }
     verdicts
         .into_iter()
-        .filter_map(|(key, exact)| exact.then_some(key))
+        .filter_map(|(key, by)| Some((key, by?)))
         .collect()
 }
 
@@ -110,340 +109,256 @@ pub(crate) fn loop_body(cfg: &Cfg, header: usize, latches: Vec<usize>) -> FxHash
     body
 }
 
-/// The test that ends a block, and the blocks it goes to: `taken` where the condition
-/// holds of the low `width` bits of the operands.
-struct Exit<'a> {
-    cond: Cond,
-    width: u32,
-    lhs: &'a Expr,
-    rhs: &'a Expr,
-    taken: usize,
-    next: usize,
-}
-
-/// What a compared operand holds: the counter, or another value.
-#[derive(Clone, Copy, PartialEq)]
-enum Side {
-    Counter,
-    Other,
-}
-
-struct Counter<'a> {
-    ir: &'a FunctionIr,
-    cfg: &'a Cfg,
+/// A statement that adds `by` to the value `before`, which gives `after`, as signed numbers
+/// of `bits` bits.
+struct Step<'a> {
+    values: &'a Values<'a>,
     block: usize,
-    position: usize,
-    register: u16,
+    before: Expr,
+    after: Expr,
+    by: i64,
     bits: u32,
 }
 
-impl Counter<'_> {
-    fn exact(&self, header: usize, body: &FxHashSet<usize>) -> bool {
-        let writes: Vec<(usize, usize)> = body
-            .iter()
-            .flat_map(|block| {
-                self.ir.blocks[*block]
-                    .stmts
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, stmt)| {
-                        vlk_ir::ir::visit::statement_writes_register(stmt, self.register)
-                    })
-                    .map(move |(position, _)| (*block, position))
-            })
-            .collect();
-        writes == [(self.block, self.position)]
-            && self.once_a_pass(header, body)
-            && self.only_narrow_writes()
-            && (self.tested_before(body) || self.tested_after(header, body))
-    }
-
-    /// Whether the step runs at most once between two entries to the header.
-    fn once_a_pass(&self, header: usize, body: &FxHashSet<usize>) -> bool {
-        if self.block == header {
-            return true;
-        }
-        let mut seen = FxHashSet::default();
-        let mut pending = self.cfg.successors[self.block].clone();
-        while let Some(block) = pending.pop() {
-            if block == self.block {
-                return false;
-            }
-            if block != header && body.contains(&block) && seen.insert(block) {
-                pending.extend(self.cfg.successors[block].iter().copied());
-            }
-        }
-        true
-    }
-
-    /// Whether every write of the counter leaves no bits above its width.
-    fn only_narrow_writes(&self) -> bool {
-        let limit = mask(self.bits);
-        self.ir
-            .blocks
-            .iter()
-            .flat_map(|block| &block.stmts)
-            .filter(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, self.register))
-            .all(|stmt| match &stmt.kind {
-                StmtKind::Assign { dest, value, .. } => {
-                    u32::from(dest.width) <= self.bits
-                        || match value {
-                            Expr::Const(value, _) => *value <= limit,
-                            Expr::Bin {
-                                op: BinOp::And,
-                                rhs,
-                                ..
-                            } => matches!(rhs.as_ref(), Expr::Const(kept, _) if *kept <= limit),
-                            _ => false,
-                        }
-                }
-                _ => false,
-            })
-    }
-
-    /// The test that ends `block`.
-    fn test(&self, block: usize) -> Option<Exit<'_>> {
-        let Some(Stmt {
-            kind:
-                StmtKind::Brif {
-                    cond,
-                    width,
-                    lhs,
-                    rhs,
-                    target,
-                    ..
-                },
-            ..
-        }) = self.ir.blocks[block].stmts.last()
+impl<'a> Step<'a> {
+    fn of(values: &'a Values<'a>, at: (usize, usize), by: i64, bits: u32) -> Option<Self> {
+        let StmtKind::Assign { dest, value, .. } = &values.ssa.ir.blocks[at.0].stmts[at.1].kind
         else {
             return None;
         };
-        let taken = self.cfg.index.get(target).copied()?;
-        let next = block + 1;
-        let (cond, width, lhs, rhs) = compared(*cond, *width, lhs, rhs)?;
-        (next < self.ir.blocks.len()).then_some(Exit {
-            cond,
-            width: u32::from(width),
-            lhs,
-            rhs,
-            taken,
-            next,
-        })
-    }
-
-    fn side(&self, expr: &Expr) -> Side {
-        if matches!(expr, Expr::Reg { index, .. } if *index == self.register) {
-            Side::Counter
-        } else {
-            Side::Other
-        }
-    }
-
-    /// The condition that holds of the counter and `bound`, in that order,
-    /// where the test of `block` goes to `to`.
-    fn relation(&self, block: usize, to: usize) -> Option<(Cond, Expr)> {
-        let Exit {
-            cond,
-            width,
-            lhs,
-            rhs,
-            taken,
-            next,
-        } = self.test(block)?;
-        if taken == next {
-            return None;
-        }
-        let cond = if to == taken {
-            cond
-        } else if to == next {
-            cond.invert()
-        } else {
+        let Expr::Bin { lhs, .. } = low(value, bits) else {
             return None;
         };
-        match (self.side(lhs), self.side(rhs)) {
-            (Side::Counter, Side::Other) => Some((cond, rhs.clone())),
-            (Side::Other, Side::Counter) => Some((cond.swap()?, lhs.clone())),
-            _ => None,
-        }
-        .filter(|(cond, bound)| {
-            match cond {
-                Cond::Lt => width == self.bits,
-                // Values that agree in the counter's bits agree in all.
-                Cond::Ne => width >= self.bits && narrow(bound, self.bits),
-                _ => false,
-            }
+        Some(Self {
+            values,
+            block: at.0,
+            before: values.source(low(lhs, bits), bits as u8),
+            after: values.source(&Expr::reg(dest.index, 64), bits as u8),
+            by,
+            bits,
         })
     }
 
-    /// Whether a test before the step in the same pass lets it run only
-    /// with the counter below some value.
-    fn tested_before(&self, body: &FxHashSet<usize>) -> bool {
-        let dominators = self.cfg.dominators();
-        body.iter().any(|&test| {
-            test != self.block
-                && dominators.dominates(test, self.block)
-                && self.cfg.successors[test].iter().any(|&to| {
-                    self.cfg.predecessors[to] == [test]
-                        && dominators.dominates(to, self.block)
-                        && self
-                            .relation(test, to)
-                            .is_some_and(|(cond, _)| cond == Cond::Lt)
-                })
+    fn exact(&self) -> bool {
+        let ranges = &self.values.ranges;
+        let before = self.kept(&self.before);
+        self.fits(&before, ranges.eval(&before, self.block, MAX_GUARD_DEPTH))
+            || self.tested(&self.before, self.values.edges_above(None, self.block))
+            || self.header().is_some_and(|(header, args)| {
+                self.fits_from_everywhere(header, args) || self.stops_at_a_bound(header, args)
+            })
+    }
+
+    /// The part of `value` that is stepped.
+    fn kept(&self, value: &Expr) -> Expr {
+        value.clone().low(self.bits as u8)
+    }
+
+    /// Whether `value`, of which `fact` is known, can be stepped.
+    fn fits(&self, value: &Expr, fact: Option<Fact>) -> bool {
+        fact.is_some_and(|fact| {
+            let (least, most) = self.values.ranges.signed_bounds(value, fact, self.bits);
+            self.stays(if self.by > 0 { most } else { least })
         })
     }
 
-    /// Whether every way back to the header passes, after the step, a test
-    /// that goes on only while the counter is below a bound or has not
-    /// reached it, and the counter enters the loop below that bound.
-    fn tested_after(&self, header: usize, body: &FxHashSet<usize>) -> bool {
-        let dominators = self.cfg.dominators();
-        let latches: Vec<usize> = self.cfg.predecessors[header]
-            .iter()
-            .copied()
-            .filter(|latch| body.contains(latch))
-            .collect();
-        let mut bounds = Vec::new();
-        for &latch in &latches {
-            if !dominators.dominates(self.block, latch) {
-                return false;
-            }
-            let Some(relation) = self.relation(latch, header) else {
-                return false;
-            };
-            bounds.push(relation);
+    fn stays(&self, value: i64) -> bool {
+        value
+            .checked_add(self.by)
+            .is_some_and(|sum| sign_extend(sum as u64 & mask(self.bits), self.bits) == sum)
+    }
+
+    /// Whether a branch on one of `edges` is taken only where `value`, on the side it is
+    /// stepped to, is within a number that can be stepped.
+    fn tested(&self, value: &Expr, mut edges: impl Iterator<Item = (usize, usize)>) -> bool {
+        edges.any(|(from, to)| {
+            self.values.compared_on(from, to).into_iter().any(|test| {
+                let width = u32::from(test.width);
+                let whole = width == self.bits
+                    || matches!(&test.lhs, Expr::SignExtend { width: extended, .. }
+                            if width > self.bits && u32::from(*extended) * 8 == self.bits);
+                if !whole
+                    || self
+                        .values
+                        .source(low(&test.lhs, self.bits), self.bits as u8)
+                        != *value
+                {
+                    return false;
+                }
+                let Some(limit) = self.values.ranges.eval(&test.rhs, from, MAX_GUARD_DEPTH) else {
+                    return false;
+                };
+                let (least, most) = self.values.ranges.signed_bounds(&test.rhs, limit, width);
+                let last = match (test.cond, self.by > 0) {
+                    (Cond::Lt, true) => most.checked_sub(1),
+                    (Cond::Le, true) => Some(most),
+                    (Cond::Gt, false) => least.checked_add(1),
+                    (Cond::Ge, false) => Some(least),
+                    _ => None,
+                };
+                last.is_some_and(|last| self.stays(last))
+            })
+        })
+    }
+
+    /// The block that chooses the stepped value by the way it was entered, and what it is on
+    /// each way.
+    fn header(&self) -> Option<(usize, &'a [u16])> {
+        let Expr::Reg { index, .. } = self.before else {
+            return None;
+        };
+        let block = *self.values.blocks.get(&index)?;
+        let phi = (self.values.ssa.phis[block].iter()).find(|phi| phi.value == index)?;
+        Some((block, &phi.args))
+    }
+
+    /// The ways into `header` that can be taken, with what the stepped value is on each; an
+    /// entry of the function is one too.
+    fn ways(&self, header: usize, args: &'a [u16]) -> impl Iterator<Item = (usize, Expr)> {
+        (self.values.ssa.predecessors[header].iter().zip(args))
+            .filter(|(from, _)| **from == ENTRY || self.values.ranges.executable(**from))
+            .map(|(from, arg)| {
+                let arg = Expr::reg(*arg, 64);
+                (*from, self.values.source(&arg, self.bits as u8))
+            })
+    }
+
+    /// Whether the value can be stepped on every way into `header`, as it then can be until
+    /// it changes.
+    fn fits_from_everywhere(&self, header: usize, args: &'a [u16]) -> bool {
+        self.ways(header, args).all(|(from, value)| {
+            let kept = self.kept(&value);
+            value == self.before
+                || from != ENTRY
+                    && (self.fits(&kept, self.values.ranges.eval_on(&kept, from, header))
+                        || self.tested(&value, self.values.edges_above(Some((from, header)), from)))
+        })
+    }
+
+    /// Whether the loop of `header` steps the value from one side of a bound that it does
+    /// not change, by a part of the distance, and never steps on from the bound.
+    fn stops_at_a_bound(&self, header: usize, args: &'a [u16]) -> bool {
+        let values = self.values;
+        let (latches, entries): (Vec<_>, Vec<_>) = self
+            .ways(header, args)
+            .partition(|(from, _)| *from != ENTRY && values.dominates(header, *from));
+        let body = loop_body(
+            &values.ssa.cfg,
+            header,
+            latches.iter().map(|(from, _)| *from).collect(),
+        );
+        if !body.contains(&self.block)
+            || !(latches.iter()).all(|(_, value)| *value == self.before || *value == self.after)
+        {
+            return false;
         }
-        let Some((cond, bound)) = bounds.first().cloned() else {
+        let bounds = |value: &Expr, edge, block| -> Vec<Expr> {
+            (values.edges_above(edge, block))
+                .filter(|(from, _)| body.contains(from))
+                .flat_map(|edge| self.unequal(value, edge, &body))
+                .collect()
+        };
+        let (up_to, below) = if self.by > 0 {
+            (Cond::Le, Cond::Lt)
+        } else {
+            (Cond::Ge, Cond::Gt)
+        };
+        let starts = |cond, bound: &Expr| {
+            (entries.iter()).all(|(from, value)| {
+                *from != ENTRY && self.starts(value, cond, bound, (*from, header))
+            })
+        };
+        if (bounds(&self.before, None, self.block).iter()).any(|bound| starts(up_to, bound)) {
+            return true;
+        }
+        let mut after = (latches.iter())
+            .filter(|(_, value)| *value == self.after)
+            .map(|(from, _)| bounds(&self.after, Some((*from, header)), *from));
+        let Some(mut common) = after.next() else {
             return false;
         };
-        if bounds.iter().any(|other| *other != (cond, bound.clone())) {
-            return false;
+        for other in after {
+            common.retain(|bound| other.contains(bound));
         }
-        let Some(start) = self.entry_constant(header, body) else {
-            return false;
+        common.iter().any(|bound| starts(below, bound))
+    }
+
+    /// What `value` is not equal to where `edge` is taken, if it is the same in every pass of
+    /// the loop `body`.
+    fn unequal(&self, value: &Expr, edge: (usize, usize), body: &FxHashSet<usize>) -> Option<Expr> {
+        let values = self.values;
+        // Two such numbers are the same when their low bits are.
+        let unsigned = |expr: &Expr| {
+            (values.ranges.eval(expr, edge.0, MAX_GUARD_DEPTH))
+                .is_some_and(|fact| fact.hi <= mask(self.bits))
         };
-        let largest = (mask(self.bits) >> 1) as i64;
-        match cond {
-            Cond::Lt => start < largest,
-            Cond::Ne => {
-                self.invariant(&bound)
-                    && self
-                        .lowest(&bound, header, body)
-                        .is_some_and(|lowest| start < lowest)
-            }
-            _ => false,
-        }
+        let signed = |expr: &Expr| {
+            (values.ranges.eval(expr, edge.0, MAX_GUARD_DEPTH)).is_some_and(|fact| {
+                let (least, most) = values.ranges.signed_bounds(expr, fact, 64);
+                let end = (mask(self.bits) >> 1) as i64;
+                -end - 1 <= least && most <= end
+            })
+        };
+        let source = |expr: &Expr| values.source(low(expr, self.bits), self.bits as u8);
+        (values.compared_on(edge.0, edge.1).into_iter())
+            .filter(|test| {
+                let width = u32::from(test.width);
+                test.cond == Cond::Ne
+                    && source(&test.lhs) == *value
+                    && (width == self.bits
+                        || width == 64
+                            && (unsigned(&test.lhs) && unsigned(&test.rhs)
+                                || signed(&test.lhs) && signed(&test.rhs)))
+            })
+            .map(|test| source(&test.rhs))
+            .find(|bound| {
+                let mut read = FxHashSet::default();
+                collect_reads(bound, &mut read);
+                !changes_by_itself(bound)
+                    && !(read.iter())
+                        .any(|value| values.blocks.get(value).is_some_and(|at| body.contains(at)))
+            })
     }
 
-    /// The constant the counter holds on every entry to the loop, as a
-    /// signed value of its width.
-    fn entry_constant(&self, header: usize, body: &FxHashSet<usize>) -> Option<i64> {
-        let mut found = None;
-        for &entry in &self.cfg.predecessors[header] {
-            if body.contains(&entry) {
-                continue;
-            }
-            let value = self.reaching_constant(entry)?;
-            if found.is_some_and(|found| found != value) {
-                return None;
-            }
-            found = Some(value);
-        }
-        found
-    }
-
-    /// The constant last written to the counter on the way to the end of
-    /// `block`, followed back through blocks with one predecessor.
-    fn reaching_constant(&self, mut block: usize) -> Option<i64> {
-        let mut seen = FxHashSet::default();
-        while seen.insert(block) {
-            for stmt in self.ir.blocks[block].stmts.iter().rev() {
-                if !vlk_ir::ir::visit::statement_writes_register(stmt, self.register) {
-                    continue;
-                }
-                let StmtKind::Assign {
-                    value: Expr::Const(value, _),
-                    ..
-                } = &stmt.kind
-                else {
-                    return None;
-                };
-                return Some(sign_extend(*value & mask(self.bits), self.bits));
-            }
-            let [previous] = self.cfg.predecessors[block].as_slice() else {
-                return None;
+    /// Whether `cond` holds of `value` and `bound` where `edge` enters the loop, and steps
+    /// from the one can end at the other.
+    fn starts(&self, value: &Expr, cond: Cond, bound: &Expr, edge: (usize, usize)) -> bool {
+        let test = Test {
+            at: None,
+            cond,
+            width: self.bits as u8,
+            lhs: self.kept(value),
+            rhs: self.kept(bound),
+        };
+        let by = self.by.unsigned_abs();
+        let whole_steps = || {
+            let fact = |expr| self.values.ranges.eval_on(expr, edge.0, edge.1);
+            let (Some(value), Some(bound)) = (fact(&test.lhs), fact(&test.rhs)) else {
+                return false;
             };
-            block = *previous;
-        }
-        None
+            let known = |fact: Fact| (fact.zeros | fact.ones) & (by - 1) == by - 1;
+            by.is_power_of_two()
+                && known(value)
+                && known(bound)
+                && (value.ones ^ bound.ones) & (by - 1) == 0
+        };
+        (by == 1 || whole_steps()) && self.values.holds(&test, edge.0, edge.1).is_some()
     }
+}
 
-    /// Whether `bound` holds the same value everywhere: a constant, or a
-    /// register nothing writes.
-    fn invariant(&self, bound: &Expr) -> bool {
-        match bound {
-            Expr::Const(..) => true,
-            Expr::Reg { index, .. } => !self
-                .ir
-                .blocks
-                .iter()
-                .flat_map(|block| &block.stmts)
-                .any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, *index)),
-            _ => false,
-        }
-    }
-
-    /// The least signed value `bound` can hold where the loop is entered,
-    /// as the tests on the way there show.
-    fn lowest(&self, bound: &Expr, header: usize, body: &FxHashSet<usize>) -> Option<i64> {
-        if let Expr::Const(value, _) = bound {
-            return Some(sign_extend(*value & mask(self.bits), self.bits));
-        }
-        let dominators = self.cfg.dominators();
-        let mut lowest: Option<i64> = None;
-        let mut block = header;
-        while let Some(parent) = dominators.idom[block] {
-            if !body.contains(&parent)
-                && let Some(Exit {
-                    cond,
-                    width,
-                    lhs,
-                    rhs,
-                    taken,
-                    next,
-                }) = self.test(parent)
-                && width == self.bits
-            {
-                let toward = [taken, next].into_iter().find(|&to| {
-                    to != parent
-                        && self.cfg.predecessors[to] == [parent]
-                        && (to == header || dominators.dominates(to, header))
-                });
-                let cond = match toward {
-                    Some(to) if to == taken && taken != next => Some(cond),
-                    Some(to) if to == next && taken != next => Some(cond.invert()),
-                    _ => None,
-                };
-                let limit = match (cond, lhs == bound, rhs == bound, lhs, rhs) {
-                    (Some(cond), true, false, _, Expr::Const(value, _)) => Some((cond, *value)),
-                    (Some(cond), false, true, Expr::Const(value, _), _) => {
-                        cond.swap().map(|cond| (cond, *value))
-                    }
-                    _ => None,
-                };
-                let value = |value: u64| sign_extend(value & mask(self.bits), self.bits);
-                let least = match limit {
-                    Some((Cond::Gt, limit)) => value(limit).checked_add(1),
-                    Some((Cond::Ge, limit)) => Some(value(limit)),
-                    _ => None,
-                };
-                if let Some(least) = least {
-                    lowest = Some(lowest.map_or(least, |lowest| lowest.max(least)));
-                }
+/// Whether `expr` can be another value each time it is computed from the same registers.
+pub(super) fn changes_by_itself(expr: &Expr) -> bool {
+    reads_memory(expr)
+        || matches!(
+            expr,
+            Expr::Apply {
+                op: Operation::Undefined,
+                ..
             }
-            block = parent;
-        }
-        lowest
-    }
+        )
+        || vlk_ir::ir::visit::children(expr)
+            .into_iter()
+            .any(changes_by_itself)
 }
 
 /// The comparison a test makes, seen through a flag it makes of one: a
@@ -475,15 +390,6 @@ pub(super) fn compared<'e>(
     };
     let inner = if holds { *inner } else { inner.invert() };
     Some((inner, *inner_width, left, right))
-}
-
-/// Whether `expr` holds no bits above the low `bits`.
-fn narrow(expr: &Expr, bits: u32) -> bool {
-    match expr {
-        Expr::Const(value, _) => *value <= mask(bits),
-        Expr::Reg { width, .. } => u32::from(*width) <= bits,
-        _ => false,
-    }
 }
 
 #[cfg(test)]

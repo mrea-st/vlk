@@ -400,14 +400,6 @@ pub(super) fn assignment(stmt: &Stmt, ctx: &Ctx<'_>) -> Option<Assignment> {
     }
     // C keeps of the value what the destination is declared to hold.
     let declared = ctx.known(dest.index).declared;
-    if let Some((_, bits)) = vlk_analysis::analysis::counters::step(stmt)
-        && declared.is_some_and(|declared| declared.signed && declared.bits == bits)
-        && stmt
-            .at
-            .is_some_and(|at| ctx.exact_steps.contains(&(at, dest.index)))
-    {
-        return Some(Assignment::increment(target));
-    }
     let pointer = ctx.known(dest.index).pointer.as_ref();
     let updates = vlk_ir::ir::visit::reads_register(value, dest.index);
     let declared = declared.map(|declared| expr::Declared {
@@ -430,7 +422,19 @@ pub(super) fn assignment(stmt: &Stmt, ctx: &Ctx<'_>) -> Option<Assignment> {
         target,
         conformed(value, printed, pointer, ctx),
         bits,
+        || never_overflows(stmt, bits, ctx),
     ))
+}
+
+/// Whether `stmt` adds a constant to a variable of `bits` bits and stays within its signed
+/// type.
+fn never_overflows(stmt: &Stmt, bits: u32, ctx: &Ctx<'_>) -> bool {
+    let (Some(at), Some((register, by))) =
+        (stmt.at, vlk_analysis::analysis::counters::step(stmt, bits))
+    else {
+        return false;
+    };
+    ctx.loops().exact_steps.get(&(at, register, bits)) == Some(&by)
 }
 
 pub(super) fn render_stmt(stmt: &Stmt, ctx: &Ctx<'_>) -> Body {

@@ -68,16 +68,8 @@ pub(crate) struct Ctx<'a> {
     pub(in crate::render) sign_extended:
         FxHashMap<u16, vlk_analysis::analysis::value_width::SignExtended>,
     pub(in crate::render) read_once: rustc_hash::FxHashSet<u16>,
-    /// The tests at the ends of loops that hold as the loop is entered, once asked for.
-    pub(in crate::render) held_tests: std::cell::OnceCell<
-        FxHashMap<
-            vlk_analysis::analysis::loop_tests::Test,
-            Vec<vlk_analysis::analysis::loop_tests::Test>,
-        >,
-    >,
-    /// Counter steps, by origin and register, that never pass the largest
-    /// value of the counter's signed width.
-    pub(in crate::render) exact_steps: rustc_hash::FxHashSet<(u64, u16)>,
+    /// What is known of the loops, once asked for.
+    pub(in crate::render) loops: std::cell::OnceCell<vlk_analysis::analysis::loop_tests::Loops>,
     pub(in crate::render) transfer_values: rustc_hash::FxHashSet<(u16, Expr)>,
     /// For each variable of the IR that holds the significand of a `long double`,
     /// the one that holds its sign and exponent, which names it.
@@ -94,6 +86,11 @@ pub(crate) struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
+    pub(in crate::render) fn loops(&self) -> &vlk_analysis::analysis::loop_tests::Loops {
+        self.loops
+            .get_or_init(|| vlk_analysis::analysis::loop_tests::Loops::of(self.ir))
+    }
+
     /// Whether a register read at `width` bits reads a whole address: all
     /// 64 bits, or as many as the target's pointers have.
     pub(in crate::render) fn whole_address(&self, width: u8) -> bool {
