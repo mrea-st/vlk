@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
 use super::ArgumentReach;
@@ -78,6 +78,23 @@ impl Slots {
         self.0
             .range((Bound::Excluded(slot), Bound::Excluded(0)))
             .find(|(at, other)| other.bounds(crossing) || other.foreign(slot, **at, element))
+            .map_or(0, |(at, _)| *at)
+    }
+
+    /// Where the object at `slot` ends for whoever is handed its address. A saved register
+    /// ends it, and so does another address `handed` out by itself, except where all up to
+    /// there may be the elements of one array.
+    pub fn handed_end(&self, slot: i64, handed: &BTreeSet<i64>) -> i64 {
+        let element = self.0.get(&slot).map_or(0, |at| at.widest);
+        let mut next = slot.checked_add(element.into()).filter(|_| element > 0);
+        self.0
+            .range((Bound::Excluded(slot), Bound::Excluded(0)))
+            .find(|(at, other)| {
+                next = next
+                    .filter(|next| next == *at && other.widest == element)
+                    .and_then(|next| next.checked_add(element.into()));
+                other.saved || next.is_none() && handed.contains(at)
+            })
             .map_or(0, |(at, _)| *at)
     }
 
@@ -203,6 +220,9 @@ fn returned_bytes(ir: &FunctionIr, stmt: &Stmt) -> Option<i64> {
     i64::try_from(result.defined_bytes()).ok()
 }
 
+/// The arguments of calls through which a known number of bytes is reached.
+pub(super) type Bounded = rustc_hash::FxHashSet<(Place, usize)>;
+
 /// Where each frame buffer passed to a call ends, by its start, and the bytes
 /// calls reach through arguments as their callees' declarations say. One whose reach is
 /// not known ends at `end_of` its start.
@@ -211,9 +231,10 @@ pub(super) fn buffer_extents(
     frame: &Frame,
     call_names: &dyn Fn(&Stmt) -> Option<String>,
     end_of: &dyn Fn(i64) -> i64,
-) -> (FxHashMap<i64, i64>, Vec<ArgumentReach>) {
+) -> (FxHashMap<i64, i64>, Vec<ArgumentReach>, Bounded) {
     let mut extents = FxHashMap::default();
     let mut reaches = Vec::new();
+    let mut bounded = Bounded::default();
     // A frame address kept in a frame slot reaches a call that takes the
     // slot's value, loaded directly or through a register, as far as one
     // passed directly does.
@@ -226,12 +247,12 @@ pub(super) fn buffer_extents(
             kept.entry(slot).or_default().push(address);
         }
     });
-    for (index, block) in ir.blocks.iter().enumerate() {
-        let Some(mut state) = frame.entry(index).cloned() else {
+    for (block, code) in ir.blocks.iter().enumerate() {
+        let Some(mut state) = frame.entry(block).cloned() else {
             continue;
         };
         let mut loaded: FxHashMap<u16, i64> = FxHashMap::default();
-        for (position, stmt) in block.stmts.iter().enumerate() {
+        for (position, stmt) in code.stmts.iter().enumerate() {
             if let Stmt {
                 at,
                 kind:
@@ -260,6 +281,9 @@ pub(super) fn buffer_extents(
                         }
                         _ => None,
                     };
+                    if reach.is_some() {
+                        bounded.insert((Place { block, position }, index));
+                    }
                     if let (Some(at), Some(bytes)) = (at, reach)
                         && let Ok(bytes) = u64::try_from(bytes)
                     {
@@ -317,9 +341,8 @@ pub(super) fn buffer_extents(
             {
                 loaded.insert(dest.index, holder);
             }
-            let block = index;
             state.step(Place { block, position }, stmt);
         }
     }
-    (extents, reaches)
+    (extents, reaches, bounded)
 }

@@ -488,8 +488,8 @@ unsigned long long (*const vlk_entries[])(const unsigned long long *) = {vlk_ent
 }
 
 /// What the machine code leaves to chance is no difference: the second word
-/// of a result where the first says there is none, and the low byte of an
-/// address in the frame.
+/// of a result where the first says there is none, what a call left above a
+/// byte set in it, and the low byte of an address in the frame.
 #[test]
 fn undefined_words_and_parts_of_frame_addresses_agree() {
     let Some(host) = ready() else {
@@ -501,6 +501,7 @@ fn undefined_words_and_parts_of_frame_addresses_agree() {
         "
         .globl above_five, passes_place, reads_low_byte, reads_both_words
         .globl keeps_above_five, reads_both_kept
+        .globl marks_a_byte, reads_the_mark
         .type above_five,@function
         above_five:
             xorl %eax, %eax
@@ -553,12 +554,34 @@ fn undefined_words_and_parts_of_frame_addresses_agree() {
             addq $8, %rsp
             retq
         .size reads_both_kept, .-reads_both_kept
+        .type marks_a_byte,@function
+        marks_a_byte:
+            subq $8, %rsp
+            movq %rdi, %r8
+            testb $1, %dil
+            je 1f
+            callq outside
+        1:  movb $28, %r8b
+            movl %r8d, %edx
+            movl $1, %eax
+            addq $8, %rsp
+            retq
+        .size marks_a_byte, .-marks_a_byte
+        .type reads_the_mark,@function
+        reads_the_mark:
+            subq $8, %rsp
+            callq marks_a_byte
+            movzbl %dl, %edx
+            addq %rdx, %rax
+            addq $8, %rsp
+            retq
+        .size reads_the_mark, .-reads_the_mark
         ",
     );
     let unit = oracle::prepare(&object, std::path::Path::new("undefined-words"), None);
     let scratch = execution::scratch_dir("execution-undefined-words");
     let checked = oracle::check(&unit, &host, &scratch);
-    assert_eq!(checked.len(), 6, "{:?}", unit.settled);
+    assert_eq!(checked.len(), 8, "{:?}", unit.settled);
     for (checked, case) in checked.iter().zip(&unit.cases) {
         assert!(
             matches!(checked.verdict, oracle::Verdict::Agree { .. }) && checked.skipped.is_empty(),
@@ -569,20 +592,27 @@ fn undefined_words_and_parts_of_frame_addresses_agree() {
             case.code
         );
     }
-    // The first word of a run that leaves the second undefined still counts.
-    let case = &unit.cases[0];
-    let wrong = oracle::Case {
-        code: case.code.replace("v1 = 0;", "v1 = 2;"),
-        ..case.clone()
-    };
-    assert_ne!(wrong.code, case.code);
-    let checked = oracle::check_cases(&unit, &[wrong], &host, &scratch, 1);
+    // The first word of a run that leaves the second undefined still counts, and so does a
+    // byte set in the second.
+    for (label, right, wrong) in [
+        ("above_five", "v1 = 0;", "v1 = 2;"),
+        ("marks_a_byte", "| 0x1c", "| 0x1d"),
+    ] {
+        let case = unit.cases.iter().find(|case| case.label.ends_with(label));
+        let case = case.expect(label);
+        let wrong = oracle::Case {
+            code: case.code.replace(right, wrong),
+            ..case.clone()
+        };
+        assert_ne!(wrong.code, case.code);
+        let checked = oracle::check_cases(&unit, &[wrong], &host, &scratch, 1);
+        assert!(
+            matches!(checked[0].verdict, oracle::Verdict::Disagree { .. }),
+            "{label}: {:?}",
+            checked[0].verdict
+        );
+    }
     std::fs::remove_dir_all(&scratch).ok();
-    assert!(
-        matches!(checked[0].verdict, oracle::Verdict::Disagree { .. }),
-        "{:?}",
-        checked[0].verdict
-    );
 }
 
 /// On i386 a call passes every argument on the stack and returns a float on

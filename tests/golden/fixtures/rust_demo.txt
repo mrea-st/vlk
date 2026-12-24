@@ -547,6 +547,8 @@
 /* vlk prelude */
 #include <stdint.h>
 
+struct vlk_results2 { int64_t r0; int64_t r1; };
+
 extern uint64_t _RNvNvNtNtNtCs5dkJyh0aVUk_6memchr4arch6x86_646memchr10memchr_raw2FN; /* address: 0x57ce8 */
 extern uint8_t g_5091; /* address: 0x5091 */
 
@@ -609,63 +611,81 @@ int64_t rust_demo__main(void) {
 -- decompile
 /* vlk pseudo-C: memchr::arch::x86_64::memchr::memchr_raw::detect @ 0x43250 */
 /* ref: 0x57ce8 .data */
-int32_t memchr_raw__detect(int32_t a0, uint8_t *a1, uint8_t *a2) {
+struct vlk_results2 memchr_raw__detect(int32_t a0, uint8_t *a1, uint8_t *a2) {
     uint64_t v2 = (uintptr_t)a1;
     _RNvNvNtNtNtCs5dkJyh0aVUk_6memchr4arch6x86_646memchr10memchr_raw2FN = (uintptr_t)memchr_raw__find_sse2;
     if (v2 >= (uintptr_t)a2) {
-        return 0;
+        return (struct vlk_results2){ 0, v2 };
     }
     uint64_t v3 = (uintptr_t)(a2 - v2);
     if (v3 <= 15) {
-        while (*(uint8_t *)v2 != (a0 & 0xff)) {
+        uint64_t v28 = v3 + v2;
+        while (v2 != (uintptr_t)a2) {
+            if (*(uint8_t *)v2 == (a0 & 0xff)) {
+                return (struct vlk_results2){ 1, v2 };
+            }
             ++v2;
-            if (v2 == (uintptr_t)a2) {
-                return 0;
-            }
         }
-        return 1;
+        return (struct vlk_results2){ 0, v28 };
     }
-    uint64_t v5 = vlk_interleave_low8((uint32_t)a0, (uint32_t)a0);
-    v5 = v5 & 0xffff | (v5 & 0xffff) << 16 | (v5 & 0xffff) << 32 | v5 << 48;
-    if ((vlk_sign_bits8(vlk_equal_lanes8(*(uint64_t *)v2, v5)) | vlk_sign_bits8(vlk_equal_lanes8(*(uint64_t *)(v2 + 0x8), v5)) << 8) != 0) {
-        return 1;
+    uint64_t v6 = vlk_interleave_low8((uint32_t)a0, (uint32_t)a0);
+    v6 = v6 & 0xffff | (v6 & 0xffff) << 16 | (v6 & 0xffff) << 32 | v6 << 48;
+    uint32_t v9 = vlk_sign_bits8(vlk_equal_lanes8(*(uint64_t *)v2, v6)) | vlk_sign_bits8(vlk_equal_lanes8(*(uint64_t *)(v2 + 0x8), v6)) << 8;
+    if (v9 != 0) {
+        uint64_t v29 = v2 + __builtin_ctzg(v9, 32);
+        return (struct vlk_results2){ 1, v29 };
     }
-    uint64_t *v8 = (uint64_t *)((v2 & 0xfffffffffffffff0) + 16);
-    uint64_t v10 = (uintptr_t)(a2 - 0x40);
-    if ((((uintptr_t)v8 <= v10) & (v3 >= 64)) == 1) {
-        uint64_t *v12 = (uint64_t *)(v2 - (v2 & 0xf) + 32);
+    uint64_t *v10 = (uint64_t *)((v2 & 0xfffffffffffffff0) + 16);
+    uint64_t v12 = (uintptr_t)(a2 - 0x40);
+    if ((((uintptr_t)v10 <= v12) & (v3 >= 64)) == 1) {
+        v2 = v2 - (v2 & 0xf) + 32;
         for (;;) {
-            uint64_t v13 = vlk_equal_lanes8(v12[-2], v5);
-            uint64_t v14 = vlk_equal_lanes8(v12[-1], v5);
-            uint64_t v15 = vlk_equal_lanes8(*v12, v5);
-            uint64_t v16 = vlk_equal_lanes8(v12[1], v5);
-            uint64_t v17 = vlk_equal_lanes8(v12[2], v5);
-            uint64_t v18 = vlk_equal_lanes8(v12[3], v5);
-            if ((vlk_sign_bits8(v17 | vlk_equal_lanes8(v12[4], v5) | (v13 | v15)) | vlk_sign_bits8(v18 | vlk_equal_lanes8(v12[5], v5) | (v14 | v16)) << 8) != 0) {
-                if ((vlk_sign_bits8(v13) | vlk_sign_bits8(v14) << 8) == 0 && (vlk_sign_bits8(v15) | vlk_sign_bits8(v16) << 8) == 0 && (vlk_sign_bits8(v17) | vlk_sign_bits8(v18) << 8) != 0) {
-                    return 1;
+            uint64_t v14 = vlk_equal_lanes8(*(uint64_t *)(v2 - 0x10), v6);
+            uint64_t v15 = vlk_equal_lanes8(*(uint64_t *)(v2 - 0x8), v6);
+            uint64_t v16 = vlk_equal_lanes8(*(uint64_t *)v2, v6);
+            uint64_t v17 = vlk_equal_lanes8(*(uint64_t *)(v2 + 0x8), v6);
+            uint64_t v18 = vlk_equal_lanes8(*(uint64_t *)(v2 + 0x10), v6);
+            uint64_t v19 = vlk_equal_lanes8(*(uint64_t *)(v2 + 0x18), v6);
+            uint64_t v20 = vlk_equal_lanes8(*(uint64_t *)(v2 + 0x20), v6);
+            uint64_t v21 = vlk_equal_lanes8(*(uint64_t *)(v2 + 0x28), v6);
+            if ((vlk_sign_bits8(v18 | v20 | (v14 | v16)) | vlk_sign_bits8(v19 | v21 | (v15 | v17)) << 8) != 0) {
+                uint32_t v30 = vlk_sign_bits8(v14) | vlk_sign_bits8(v15) << 8;
+                if (v30 != 0) {
+                    return (struct vlk_results2){ 1, v2 + __builtin_ctzg(v30, 32) - 16 };
                 }
-                return 1;
+                uint32_t v31 = vlk_sign_bits8(v16) | vlk_sign_bits8(v17) << 8;
+                if (v31 != 0) {
+                    uint64_t v32 = v2 + __builtin_ctzg(v31, 32);
+                    return (struct vlk_results2){ 1, v32 };
+                }
+                uint32_t v33 = vlk_sign_bits8(v18) | vlk_sign_bits8(v19) << 8;
+                if (v33 == 0) {
+                    return (struct vlk_results2){ 1, v2 + __builtin_ctzg((uint32_t)(vlk_sign_bits8(v20) | vlk_sign_bits8(v21) << 8), 32) + 32 };
+                }
+                return (struct vlk_results2){ 1, v2 + __builtin_ctzg(v33, 32) + 16 };
             }
-            uint64_t v19 = (uintptr_t)(v12 - 0x2);
-            v12 += 0x8;
-            if (v19 + 64 > v10) {
-                v8 = v12 - 0x2;
+            uint64_t v22 = v2 - 16;
+            v2 += 64;
+            if (v22 + 64 > v12) {
+                v2 -= 16;
+                v10 = (uint64_t *)v2;
                 break;
             }
         }
     }
-    uint64_t v21 = (uintptr_t)(a2 - 0x10);
-    while ((uintptr_t)v8 <= v21) {
-        if ((vlk_sign_bits8(vlk_equal_lanes8(*v8, v5)) | vlk_sign_bits8(vlk_equal_lanes8(v8[1], v5)) << 8) != 0) {
-            return 1;
+    uint64_t v34 = (uintptr_t)(a2 - 0x10);
+    while ((uintptr_t)v10 <= v34) {
+        v2 = vlk_sign_bits8(vlk_equal_lanes8(*v10, v6)) | vlk_sign_bits8(vlk_equal_lanes8(v10[1], v6)) << 8;
+        if ((uint32_t)v2 != 0) {
+            return (struct vlk_results2){ 1, (uintptr_t)((uint8_t *)v10 + __builtin_ctzg((uint32_t)v2, 32)) };
         }
-        v8 += 0x2;
+        v10 += 0x2;
     }
-    if ((uintptr_t)v8 >= (uintptr_t)a2) {
-        return 0;
+    if ((uintptr_t)v10 >= (uintptr_t)a2) {
+        return (struct vlk_results2){ 0, v2 };
     }
-    return (vlk_sign_bits8(vlk_equal_lanes8(v5, *(uint64_t *)(a2 - 0x10))) | vlk_sign_bits8(vlk_equal_lanes8(v5, *(uint64_t *)(a2 - 0x8))) << 8) != 0;
+    uint32_t v24 = vlk_sign_bits8(vlk_equal_lanes8(v6, *(uint64_t *)(a2 - 0x10))) | vlk_sign_bits8(vlk_equal_lanes8(v6, *(uint64_t *)(a2 - 0x8))) << 8;
+    return (struct vlk_results2){ v24 != 0, (uintptr_t)(a2 + (__builtin_ctzg(v24, 32) - 0x10)) };
 }
 -- references
 0x57ce8 .data

@@ -2167,6 +2167,8 @@ pub fn identifiers(code: &str) -> BTreeSet<String> {
 pub fn translation_unit(case: &Case, index: usize) -> String {
     let function = format!("vlk_function_{index}");
     let code = replace_c_identifier(&case.code, "vlk_function", &function);
+    // The recorder reads the arguments of every call where the host's convention has them.
+    let code = code.replace("__attribute__((ms_abi))", "");
     const PRELUDE_END: &str = "/* end vlk prelude */\n";
     let (prelude, body) = code.split_once(PRELUDE_END).unwrap_or(("", &code));
     let mut text = String::from(prelude);
@@ -2743,6 +2745,8 @@ pub enum Flip {
     Proved,
     /// Those only the printed code makes narrow as well.
     All,
+    /// None of them, but every bit of a register a call changes and returns nothing in.
+    Unreliable,
 }
 
 pub fn interpret(
@@ -2754,7 +2758,7 @@ pub fn interpret(
     flip: Flip,
 ) -> IrRun {
     let mut registers = registers.to_vec();
-    if flip != Flip::None {
+    if matches!(flip, Flip::Proved | Flip::All) {
         for ((register, kind), proved) in case.params.iter().zip(&case.proved) {
             if let Kind::Integer { bits, .. } = kind
                 && (*proved || flip == Flip::All)
@@ -2918,6 +2922,14 @@ impl<F: FnMut(&eval::Call, Option<u64>, &dyn eval::CallState)> eval::Observer fo
                 value ^ !mask(*bits)
             }
             _ => value,
+        }
+    }
+
+    fn unreliable(&self) -> u64 {
+        if self.flip == Flip::Unreliable {
+            u64::MAX
+        } else {
+            0
         }
     }
 
@@ -3946,10 +3958,15 @@ fn unset_word(
         .then_some(place)
 }
 
-/// The further words of the result that differ where the frame held other
-/// bytes, and are all that tells the two runs apart: the machine code makes
-/// them of memory nothing wrote, and they are undefined.
-fn unwritten_words(unit: &Unit, case: &Case, runs: [&IrRun; 2]) -> Vec<Range<u64>> {
+/// The further words of the result, in parts of `size` bytes, that differ where the
+/// frame or a register a call changed held something else, and are all that tells the two
+/// runs apart: the machine code makes them of what nothing defines.
+fn undefined_parts(
+    unit: &Unit,
+    case: &Case,
+    runs: [&IrRun; 2],
+    size: Option<u64>,
+) -> Vec<Range<u64>> {
     let (
         Some(Object {
             abi:
@@ -3970,9 +3987,12 @@ fn unwritten_words(unit: &Unit, case: &Case, runs: [&IrRun; 2]) -> Vec<Range<u64
     let words: Vec<Range<u64>> = pieces
         .iter()
         .skip(1)
-        .map(|piece| {
+        .flat_map(|piece| {
             let at = result_place(unit.isa) + piece.object_offset;
-            at..at + piece.bytes
+            let part = size.unwrap_or(piece.bytes);
+            (at..at + piece.bytes)
+                .step_by(part as usize)
+                .map(move |start| start..start + part)
         })
         .filter(|word| {
             word.clone()
@@ -4424,9 +4444,21 @@ fn check_batch(
             );
             let mut unwritten = !same_run(unit, case, &run, &framed);
             if unwritten {
-                let words = unwritten_words(unit, case, [&run, &framed]);
+                let words = undefined_parts(unit, case, [&run, &framed], None);
                 unwritten = words.is_empty();
                 run.unset.extend(words);
+            }
+            if case.result.is_some() {
+                let other = interpret(
+                    unit,
+                    &unit.data,
+                    case,
+                    trial,
+                    &trial.registers,
+                    Flip::Unreliable,
+                );
+                let bytes = undefined_parts(unit, case, [&run, &other], Some(1));
+                run.unset.extend(bytes);
             }
             if foreign || unwritten {
                 runs.push((run, foreign, unwritten, false));

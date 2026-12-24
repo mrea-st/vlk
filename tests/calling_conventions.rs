@@ -1197,13 +1197,7 @@ fn an_address_a_constant_is_loaded_from_is_no_argument() {
     ] {
         let (arguments, _, code) = arguments_of(target, options, PASSED_ON, "constant", "three");
         assert_eq!(arguments[1], "3.14159e0", "{target}: {code}");
-        // Under ELFv2 nothing tells that an integer lies between the two.
-        let count = if target.starts_with("powerpc64") {
-            2
-        } else {
-            3
-        };
-        assert_eq!(arguments.len(), count, "{target}: {code}");
+        assert_eq!(arguments.len(), 3, "{target}: {code}");
     }
 }
 
@@ -1229,9 +1223,17 @@ fn an_argument_on_the_stack_follows_every_register() {
     let target = "armv7-linux-gnueabi";
     let (arguments, noted, code) = arguments_of(target, &[], PASSED_ON, "handed", "three");
     assert!(!noted, "{code}");
-    assert_eq!(
-        arguments,
-        ["a0", "a1", "a2", "a3", "0x4000000000000000"],
+    // Some compilers store the constant as two words and leave one of them in the register.
+    let words = [
+        "a0 & 0xffffffff",
+        "a0 >> 32",
+        "a1",
+        "0x40000000",
+        "0",
+        "0x40000000",
+    ];
+    assert!(
+        arguments == words || arguments == ["a0", "a1", "a2", "a3", "0x4000000000000000"],
         "{code}"
     );
     let (arguments, noted, code) = arguments_of(target, &[], PASSED_ON, "padded", "trio");
@@ -1286,5 +1288,44 @@ int caller(int x, int y) { return ignores(x, y * 3, 7) + 1; }
         let (arguments, _, code) = arguments_of(target, &[], source, "caller", "ignores");
         assert_eq!(arguments[0], "a0", "{target}: {code}");
         assert_eq!(arguments[2], "7", "{target}: {code}");
+    }
+}
+
+/// Under `ELFv2` a float uses up the integer register of its position, but the float registers
+/// are taken in order: what lies between two floats shows in the integer register read.
+#[test]
+fn an_integer_between_two_floats_keeps_its_position() {
+    let source = "#define FUNCTION __attribute__((noinline))
+double outside(double, int, double);
+FUNCTION double three(double x, int k, double y) { return x * k + y; }
+FUNCTION int mixed(int a, double x, int b) { return a - b * (int)x; }
+__attribute__((weak)) double last(double x, int unread, int k) { return x + k; }
+FUNCTION double handed(double x, int k) { return outside(x, k, 2.0); }
+double call_three(double x) { return three(x, 7, 2.0) + 1; }
+int call_mixed(int a, double x) { return mixed(a, x, 5) + 1; }
+double call_last(double x) { return last(x, 8, 9) + 1; }
+double call_handed(double x) { return handed(x, 9) + 1; }
+";
+    for target in ["powerpc64le-linux-gnu", "powerpc64-linux-musl"] {
+        for (callee, expected) in [
+            ("three", &["a0", "7", "2.0"][..]),
+            ("mixed", &["a0", "a1", "5"]),
+            ("last", &["a0", "8", "9"]),
+        ] {
+            let caller = format!("call_{callee}");
+            let (arguments, noted, code) = arguments_of(target, &[], source, &caller, callee);
+            assert!(!noted, "{target}: {code}");
+            assert_eq!(arguments, expected, "{target}: {code}");
+        }
+        // Whether the import takes it is open, not that its caller has it.
+        let (arguments, noted, code) = arguments_of(target, &[], source, "handed", "outside");
+        assert!(noted, "{target}: {code}");
+        assert!(arguments.contains(&"a1".to_owned()), "{target}: {code}");
+        let (arguments, _, code) = arguments_of(target, &[], source, "call_handed", "handed");
+        assert_eq!(arguments, ["a0", "9"], "{target}: {code}");
+        let mut binary = functions(target, "between", &[], source);
+        let code = printed(&mut binary, "three");
+        assert!(code.contains("(double a0, "), "{target}: {code}");
+        assert!(code.contains(", double a2)"), "{target}: {code}");
     }
 }

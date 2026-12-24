@@ -215,6 +215,9 @@ impl Arguments {
             return;
         }
         let place = |registers: &[u16], register| registers.iter().position(|r| *r == register);
+        let in_order: Vec<usize> = convention
+            .float_positions(self.count_in(floats), |register| passed.contains(register))
+            .collect();
         // The float register of a place that only it is read in.
         let in_float = |position: usize| {
             floats
@@ -232,7 +235,8 @@ impl Arguments {
                 (Some(position), _) => match convention {
                     Convention::N64 | Convention::Win64 => !in_float(position),
                     // A float takes the place of general registers, which then hold none.
-                    Convention::O32 | Convention::Elfv2 => passed.contains(register),
+                    Convention::O32 => passed.contains(register),
+                    Convention::Elfv2 => !in_order.contains(&position),
                     _ => true,
                 },
                 (_, Some(position)) => {

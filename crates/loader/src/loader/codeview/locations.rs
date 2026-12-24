@@ -165,7 +165,7 @@ fn arm64_operations(mut codes: &[u8]) -> Option<Vec<Operation>> {
 /// whose record cannot be read.
 pub(super) fn frames(
     file: &object::File<'_>,
-    bases: &FxHashMap<SectionIndex, u64>,
+    bases: &crate::loader::relocate::Bases,
 ) -> FxHashMap<u64, Option<Frame>> {
     let mut frames = FxHashMap::default();
     let arm64 = match file.architecture() {
@@ -216,7 +216,11 @@ pub(super) fn frames(
             let Some((code, start)) = targets.get(&entry) else {
                 continue;
             };
-            let Some(start) = bases.get(code).and_then(|base| base.checked_add(*start)) else {
+            let Some(start) = bases
+                .sections
+                .get(code)
+                .and_then(|base| base.checked_add(*start))
+            else {
                 continue;
             };
             let record = targets.get(&(entry + place)).and_then(|(section, record)| {

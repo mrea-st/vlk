@@ -147,8 +147,10 @@ int32_t lmod10(int32_t a0, int32_t a1) {
 == 0x10010508 umod10b
 -- decompile
 /* vlk pseudo-C: umod10b @ 0x10010508 */
-int32_t umod10b(int32_t a0, int32_t a1) {
-    return 0;
+uint64_t umod10b(uint32_t a0, uint32_t a1) {
+    uint32_t v1 = a0 << 31 | a1 >> 1;
+    uint32_t v2 = a0 >> 1;
+    return (v1 + v2 + (v1 > (v2 ^ 0xffffffff))) % 5 << 1 | a1 & 0x1;
 }
 
 == 0x10010540 lmod16

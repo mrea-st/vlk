@@ -6,10 +6,9 @@ use std::borrow::Cow;
 use object::macho::{self, RelocationType};
 use object::read::{File as ObjFile, Object, ObjectSection, ObjectSymbol};
 use object::{Architecture, SectionIndex, SymbolIndex};
-use rustc_hash::FxHashMap;
 
 use super::{
-    Applied, Externals, half_of, placed_at_load, read_u32, symbol_address, thumb, with_half,
+    Applied, Bases, Externals, half_of, placed_at_load, read_u32, symbol_address, thumb, with_half,
     write_u32, x86_branch_address,
 };
 
@@ -80,7 +79,7 @@ pub(super) fn apply(
     file: &ObjFile,
     section: &object::Section<'_, '_>,
     (base, file_offset): (u64, u64),
-    bases: &FxHashMap<SectionIndex, u64>,
+    bases: &Bases,
     externals: &Externals,
     bytes: &mut Cow<'_, [u8]>,
     applied: &mut Applied,

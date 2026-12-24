@@ -1,6 +1,7 @@
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use super::ArmMode;
 use super::image_reads::{field, unsigned};
@@ -478,11 +479,91 @@ pub(super) fn x86_branch_address(
     Some(base.wrapping_add(offset.checked_sub(before)?))
 }
 
+/// Where a relocatable object is laid out in memory.
+#[derive(Default)]
+pub struct Bases {
+    pub sections: FxHashMap<SectionIndex, u64>,
+    /// The common symbols, by where each starts, and the bytes they take together.
+    commons: FxHashMap<SymbolIndex, u64>,
+    common: Range<u64>,
+}
+
+impl Bases {
+    /// The memory of the common symbols, which no section of the file holds.
+    pub fn common(&self) -> Option<Range<u64>> {
+        (!self.common.is_empty()).then(|| self.common.clone())
+    }
+}
+
 /// Base addresses for the sections of an ELF or COFF relocatable object,
 /// whose sections all start at zero: the allocated sections follow one another
 /// in file order, each at its alignment. A Mach-O object's sections keep the
-/// addresses it gives them, as other files' do.
-pub(super) fn layout(file: &ObjFile) -> FxHashMap<SectionIndex, u64> {
+/// addresses it gives them, as other files' do. The common symbols come after.
+pub(super) fn layout(file: &ObjFile) -> Bases {
+    let mut bases = Bases {
+        sections: section_bases(file),
+        ..Bases::default()
+    };
+    place_commons(file, &mut bases);
+    bases
+}
+
+/// Places the common symbols of a relocatable object, for which it reserves no room, past
+/// its sections as a linker does.
+fn place_commons(file: &ObjFile, bases: &mut Bases) {
+    if file.kind() != object::ObjectKind::Relocatable {
+        return;
+    }
+    let commons: Vec<_> = file
+        .symbols()
+        .filter(|symbol| symbol.is_common() && symbol.kind() != object::SymbolKind::Tls)
+        .map(|symbol| {
+            (
+                symbol.index(),
+                symbol.size(),
+                common_alignment(file, &symbol),
+            )
+        })
+        .collect();
+    let Some(align) = commons.iter().map(|(.., align)| *align).max() else {
+        return;
+    };
+    let Some(start) = end_of_sections(file, bases, 1)
+        .unwrap_or(0)
+        .checked_next_multiple_of(align)
+    else {
+        return;
+    };
+    let mut end = start;
+    for (index, size, align) in commons {
+        let place = end.checked_next_multiple_of(align);
+        let Some((place, after)) = place.and_then(|at| Some((at, at.checked_add(size)?))) else {
+            break;
+        };
+        bases.commons.insert(index, place);
+        end = after;
+    }
+    bases.common = start..end;
+}
+
+/// The alignment of a common symbol. ELF gives it as the symbol's value and Mach-O as a
+/// power of two in its description. COFF has none: a linker takes the size, up to 32 bytes.
+fn common_alignment<'data>(file: &ObjFile<'data>, symbol: &impl ObjectSymbol<'data>) -> u64 {
+    use object::read::elf::{ElfFile, FileHeader, Sym};
+    fn value<Elf: FileHeader>(elf: &ElfFile<'_, Elf>, index: SymbolIndex) -> Option<u64> {
+        let symbol = elf.elf_symbol_table().symbol(index).ok()?;
+        Some(symbol.st_value(elf.endian()).into())
+    }
+    let align = match (file, symbol.flags()) {
+        (ObjFile::Elf32(elf), _) => value(elf, symbol.index()),
+        (ObjFile::Elf64(elf), _) => value(elf, symbol.index()),
+        (_, object::SymbolFlags::MachO { n_desc, .. }) => Some(1 << (n_desc.0 >> 8 & 0xf)),
+        _ => Some(symbol.size().min(32).next_power_of_two()),
+    };
+    align.unwrap_or(1).max(1)
+}
+
+fn section_bases(file: &ObjFile) -> FxHashMap<SectionIndex, u64> {
     let mut bases = FxHashMap::default();
     if file.kind() != object::ObjectKind::Relocatable {
         return bases;
@@ -558,16 +639,19 @@ pub(super) fn allocated<'data>(section: &impl ObjectSection<'data>) -> bool {
 pub(super) fn symbol_address<'data>(
     file: &ObjFile<'data>,
     symbol: &impl ObjectSymbol<'data>,
-    bases: &FxHashMap<SectionIndex, u64>,
+    bases: &Bases,
 ) -> u64 {
-    let (section, address) = match weak_default(file, symbol) {
-        Some(default) => (default.section_index(), default.address()),
-        None => (symbol.section_index(), symbol.address()),
+    let (index, section, address) = match weak_default(file, symbol) {
+        Some(default) => (default.index(), default.section_index(), default.address()),
+        None => (symbol.index(), symbol.section_index(), symbol.address()),
     };
+    if let Some(place) = bases.commons.get(&index) {
+        return *place;
+    }
     let Some(index) = section else {
         return address;
     };
-    let Some(base) = bases.get(&index) else {
+    let Some(base) = bases.sections.get(&index) else {
         return address;
     };
     let start = file
@@ -616,14 +700,14 @@ fn linker_defined(name: &str) -> bool {
 
 pub(super) fn externals(
     file: &ObjFile,
-    bases: &FxHashMap<SectionIndex, u64>,
+    bases: &Bases,
     start: u64,
     room: Option<u64>,
     branch: impl Fn(&object::Section<'_, '_>, u64, &object::Relocation) -> bool,
 ) -> Externals {
     let mut referred: Vec<SymbolIndex> = Vec::new();
     for section in file.sections() {
-        if !bases.contains_key(&section.index()) {
+        if !bases.sections.contains_key(&section.index()) {
             continue;
         }
         for (offset, relocation) in section.relocations() {
@@ -679,13 +763,13 @@ pub(super) fn externals(
 /// part names that instruction, not the target.
 fn riscv_high_parts(
     file: &ObjFile,
-    bases: &FxHashMap<SectionIndex, u64>,
+    bases: &Bases,
     externals: &Externals,
     got: &got::Got,
 ) -> FxHashMap<u64, u64> {
     let mut high_parts = FxHashMap::default();
     for section in file.sections() {
-        let Some(base) = bases.get(&section.index()) else {
+        let Some(base) = bases.sections.get(&section.index()) else {
             continue;
         };
         for (offset, relocation) in section.relocations() {
@@ -735,7 +819,7 @@ pub(super) struct Applied {
 
 pub(super) fn apply(
     file: &ObjFile,
-    bases: &FxHashMap<SectionIndex, u64>,
+    bases: &Bases,
     externals: &Externals,
     got: &got::Got,
     branch: impl Fn(&object::Section<'_, '_>, u64, &object::Relocation) -> bool,
@@ -745,7 +829,7 @@ pub(super) fn apply(
     // Debug information is not loaded: it and the offsets into it start at
     // zero.
     let debug = |index: SectionIndex| {
-        !bases.is_empty()
+        !bases.sections.is_empty()
             && file
                 .section_by_index(index)
                 .and_then(|section| section.name())
@@ -763,7 +847,7 @@ pub(super) fn apply(
     let toc = toc_base(file, bases);
     let arm_words = file.is_little_endian() || arm_be32(file);
     for section in file.sections() {
-        let base = match bases.get(&section.index()) {
+        let base = match bases.sections.get(&section.index()) {
             Some(base) => *base,
             None if debug(section.index()) => 0,
             None => continue,
@@ -781,7 +865,7 @@ pub(super) fn apply(
             }
             let pc = base.wrapping_add(offset);
             let mut put = |address: u64| {
-                if !bases.is_empty()
+                if !bases.sections.is_empty()
                     && section.kind() == SectionKind::Text
                     && !branch(&section, offset, &relocation)
                 {
@@ -843,7 +927,7 @@ pub(super) fn apply(
                         }
                         break 'applied true;
                     }
-                    RelocationTarget::Section(index) => match bases.get(&index) {
+                    RelocationTarget::Section(index) => match bases.sections.get(&index) {
                         Some(base) => *base,
                         None if debug(index) => 0,
                         None => break 'applied false,
@@ -994,7 +1078,7 @@ pub(super) fn apply(
                 true
             };
             if !applied
-                && bases.contains_key(&section.index())
+                && bases.sections.contains_key(&section.index())
                 && !branch(&section, offset, &relocation)
             {
                 out.unresolved.insert(pc, described(file, &relocation));
@@ -1004,17 +1088,15 @@ pub(super) fn apply(
     out
 }
 
-pub(super) fn end_of_sections(
-    file: &ObjFile,
-    bases: &FxHashMap<SectionIndex, u64>,
-    alignment: u64,
-) -> Option<u64> {
+pub(super) fn end_of_sections(file: &ObjFile, bases: &Bases, alignment: u64) -> Option<u64> {
     file.sections()
         .filter_map(|section| {
             bases
+                .sections
                 .get(&section.index())
                 .and_then(|base| base.checked_add(section.size()))
         })
+        .chain(bases.common().map(|common| common.end))
         .max()
         .and_then(|end| end.checked_next_multiple_of(alignment))
 }
@@ -1151,7 +1233,7 @@ impl Entries {
 /// half's addend with it, from the relocation that follows.
 pub(super) fn apply_mips(
     file: &ObjFile,
-    bases: &FxHashMap<SectionIndex, u64>,
+    bases: &Bases,
     externals: &Externals,
     addresses: &mut BTreeMap<u64, u64>,
     unresolved: &mut BTreeMap<u64, String>,
@@ -1161,10 +1243,10 @@ pub(super) fn apply_mips(
         R_MIPS_26, R_MIPS_CALL16, R_MIPS_GOT16, R_MIPS_GPREL16, R_MIPS_GPREL32, R_MIPS_HI16,
         R_MIPS_LO16,
     };
-    if file.architecture() == object::Architecture::Mips64 && !bases.is_empty() {
+    if file.architecture() == object::Architecture::Mips64 && !bases.sections.is_empty() {
         return mips64::apply(file, bases, externals, addresses, unresolved, bytes);
     }
-    if file.architecture() != object::Architecture::Mips || bases.is_empty() {
+    if file.architecture() != object::Architecture::Mips || bases.sections.is_empty() {
         return None;
     }
     let address = end_of_sections(file, bases, 16)?;
@@ -1181,7 +1263,7 @@ pub(super) fn apply_mips(
         write_u32(bytes, place, if big { word.swap_bytes() } else { word });
     };
     for section in file.sections() {
-        let Some(base) = bases.get(&section.index()).copied() else {
+        let Some(base) = bases.sections.get(&section.index()).copied() else {
             continue;
         };
         let Some((file_offset, _)) = section.file_range() else {
@@ -1499,11 +1581,9 @@ pub(super) fn apply_dynamic(file: &ObjFile, bytes: &mut Cow<'_, [u8]>) -> BTreeS
 }
 
 /// Where `section` is, which an object leaves to the layout.
-pub(super) fn section_base(
-    bases: &FxHashMap<SectionIndex, u64>,
-    section: &object::Section<'_, '_>,
-) -> u64 {
+pub(super) fn section_base(bases: &Bases, section: &object::Section<'_, '_>) -> u64 {
     bases
+        .sections
         .get(&section.index())
         .copied()
         .unwrap_or(section.address())
@@ -2001,17 +2081,17 @@ fn patch_powerpc(
 /// The TOC pointer a linker gives a 64-bit PowerPC object it links: 0x8000
 /// past the start of its `.got`, or else of its `.toc`, or else of where
 /// its sections are laid out.
-pub(super) fn toc_base(file: &ObjFile, bases: &FxHashMap<SectionIndex, u64>) -> Option<u64> {
-    if file.architecture() != object::Architecture::PowerPc64 || bases.is_empty() {
+pub(super) fn toc_base(file: &ObjFile, bases: &Bases) -> Option<u64> {
+    if file.architecture() != object::Architecture::PowerPc64 || bases.sections.is_empty() {
         return None;
     }
     let placed = |name: &str| {
         file.section_by_name(name)
-            .and_then(|section| bases.get(&section.index()).copied())
+            .and_then(|section| bases.sections.get(&section.index()).copied())
     };
     let start = placed(".got")
         .or_else(|| placed(".toc"))
-        .or_else(|| bases.values().min().copied())?;
+        .or_else(|| bases.sections.values().min().copied())?;
     start.checked_add(0x8000)
 }
 

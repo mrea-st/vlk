@@ -404,6 +404,11 @@ fn undecided(
         let known = further.max(last_set(&here.registers).unwrap_or(0));
         let more = open(known, &|site| placed(site, convention).registers);
         let between = here.open && !sites.iter().any(sets);
+        // A parameter in place before one of the floats may be an argument between them.
+        let before = (0..known).filter_map(|position| {
+            let handed = between && site.integers.get(position) == Some(&Register::Handed);
+            handed.then(|| convention.arguments().get(position))?
+        });
         let handed = (known..known + more)
             .filter_map(|position| {
                 if here.floats >> position & 1 == 0 {
@@ -416,6 +421,7 @@ fn undecided(
                 };
                 float_registers.get(place)
             })
+            .chain(before)
             .copied()
             .collect();
         return (between || more != 0).then_some(Undecided { known, handed });

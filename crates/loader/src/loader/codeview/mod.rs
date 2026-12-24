@@ -15,7 +15,7 @@ use crate::loader::aggregates::is_aggregate;
 use crate::loader::dwarf::{FunctionTypes, UnitTypes};
 use crate::loader::unread::Unread;
 use crate::loader::{Image, Scan};
-use object::{Object, ObjectSection, SectionIndex};
+use object::{Object, ObjectSection};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -177,7 +177,7 @@ impl CodeViewData {
 pub fn read(
     path: &Path,
     file: &object::File<'_>,
-    bases: &FxHashMap<SectionIndex, u64>,
+    bases: &crate::loader::relocate::Bases,
     unread: &mut Unread,
 ) -> CodeViewData {
     if file.format() != object::BinaryFormat::Coff && file.format() != object::BinaryFormat::Pe {

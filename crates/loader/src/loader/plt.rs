@@ -376,11 +376,11 @@ fn x86_stub_runs(
 }
 
 /// `(stub address, imported name)` for each call stub the linker puts among
-/// the code: it loads a slot's address into r11, absolute or from r30,
-/// which holds the address of the global offset table, or of the middle
-/// of `.got2`.
+/// the code: it loads what a slot holds into r11 and jumps there. The slot's
+/// address is absolute or counted from r30, which holds the address of the
+/// global offset table, or of the middle of `.got2`; a slot within reach of
+/// one displacement needs no upper half.
 fn powerpc_stubs(file: &ObjFile, slots: &FxHashMap<u64, String>) -> Vec<(u64, String)> {
-    const LOAD: u32 = 0x816b_0000;
     const TAIL: [u32; 2] = [0x7d69_03a6, 0x4e80_0420];
     let section = |name| file.section_by_name(name).map(|section| section.address());
     let bases: Vec<u64> = [
@@ -390,6 +390,7 @@ fn powerpc_stubs(file: &ObjFile, slots: &FxHashMap<u64, String>) -> Vec<(u64, St
     .into_iter()
     .flatten()
     .collect();
+    let low = |word: u32| word as u16 as i16 as u32;
     let mut stubs = Vec::new();
     for section in file.sections() {
         if section.kind() != object::SectionKind::Text {
@@ -404,29 +405,31 @@ fn powerpc_stubs(file: &ObjFile, slots: &FxHashMap<u64, String>) -> Vec<(u64, St
             .iter()
             .map(|word| u32::from_be_bytes(*word))
             .collect();
-        for (index, window) in words.windows(4).enumerate() {
-            let [upper, load, move_to, jump] = *window else {
-                continue;
-            };
-            if load & 0xffff_0000 != LOAD || [move_to, jump] != TAIL {
-                continue;
-            }
-            let offset = ((upper & 0xffff) << 16).wrapping_add(load as u16 as i16 as u32);
-            let candidates: Vec<u64> = match upper & 0xffff_0000 {
-                // addis r11, r30
-                0x3d7e_0000 => bases
-                    .iter()
-                    .map(|base| base.wrapping_add(u64::from(offset)))
-                    .collect(),
-                // lis r11
-                0x3d60_0000 => vec![u64::from(offset)],
+        for index in 0..words.len() {
+            let (offset, absolute) = match words[index..] {
+                // lis r11, high or addis r11, r30, high; lwz r11, low(r11)
+                [upper, load, move_to, jump, ..]
+                    if matches!(upper & 0xffff_0000, 0x3d60_0000 | 0x3d7e_0000)
+                        && load & 0xffff_0000 == 0x816b_0000
+                        && [move_to, jump] == TAIL =>
+                {
+                    let offset = (upper << 16).wrapping_add(low(load));
+                    (offset, upper & 0xffff_0000 == 0x3d60_0000)
+                }
+                // lwz r11, low(r30)
+                [load, move_to, jump, ..]
+                    if load & 0xffff_0000 == 0x817e_0000 && [move_to, jump] == TAIL =>
+                {
+                    (low(load), false)
+                }
                 _ => continue,
             };
-            let address = section.address().wrapping_add(index as u64 * 4);
-            if let Some(name) = candidates
-                .into_iter()
-                .find_map(|slot| slots.get(&(slot & 0xffff_ffff)))
-            {
+            let bases = if absolute { &[0][..] } else { &bases };
+            if let Some(name) = bases.iter().find_map(|base| {
+                let slot = base.wrapping_add(u64::from(offset)) & 0xffff_ffff;
+                slots.get(&slot)
+            }) {
+                let address = section.address().wrapping_add(index as u64 * 4);
                 stubs.push((address, name.clone()));
             }
         }

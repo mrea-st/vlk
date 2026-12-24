@@ -154,3 +154,31 @@ fn whole_decompiles_leave_out_call_stubs_without_code() {
     let report = vlk::compare::compare(&mut first, &mut second, false, None).unwrap();
     assert!(report.failures.is_empty(), "{:?}", report.failures);
 }
+
+/// Where the global offset table is within reach of one displacement, a stub of
+/// position-independent code loads its slot with a single instruction.
+#[test]
+fn a_stub_that_reaches_its_slot_at_once_is_an_import() {
+    let object = common::compiler::assembled_file(
+        "short-stub-object",
+        "powerpc-linux-gnu",
+        ".globl run\n.type run,@function\nrun:\nstwu 1, -16(1)\nmflr 0\nstw 0, 20(1)\nstw 30, 8(1)\n\
+         bcl 20, 31, .Lhere\n.Lhere: mflr 30\naddis 30, 30, _GLOBAL_OFFSET_TABLE_-.Lhere@ha\n\
+         addi 30, 30, _GLOBAL_OFFSET_TABLE_-.Lhere@l\nli 3, 7\nli 4, 9\nbl outside@plt\naddi 3, 3, 1\n\
+         lwz 30, 8(1)\nlwz 0, 20(1)\nmtlr 0\naddi 1, 1, 16\nblr\n.size run, .-run\n",
+    );
+    let path = common::compiler::link(
+        "short-stub",
+        &["-shared", "-z", "max-page-size=4096"],
+        &[&object],
+    );
+    let mut binary = Binary::open(&path).expect("a library");
+    let functions = &binary.image().functions;
+    let stubs = functions
+        .values()
+        .filter(|function| function.is_import_stub());
+    let names: Vec<_> = stubs.filter_map(|stub| stub.name.clone()).collect();
+    assert_eq!(names, ["outside"]);
+    let code = common::printed(&mut binary, "run");
+    assert!(code.contains("outside(7, 9)"), "{code}");
+}

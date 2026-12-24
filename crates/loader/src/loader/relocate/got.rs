@@ -3,13 +3,13 @@
 
 use std::collections::BTreeMap;
 
+use object::SymbolIndex;
 use object::elf;
 use object::read::File as ObjFile;
 use object::{Object, ObjectSection, ObjectSymbol, RelocationFlags, RelocationTarget};
-use object::{SectionIndex, SymbolIndex};
 use rustc_hash::FxHashMap;
 
-use super::{Externals, placed_at_load, read_u32, symbol_address, write_u32};
+use super::{Bases, Externals, placed_at_load, read_u32, symbol_address, write_u32};
 
 pub(in crate::loader) struct Got {
     pub address: u64,
@@ -133,14 +133,14 @@ fn entry_use(use_: Use) -> bool {
 /// with a place that a relocation reaches through one, in symbol order.
 pub(in crate::loader) fn build(
     file: &ObjFile,
-    bases: &FxHashMap<SectionIndex, u64>,
+    bases: &Bases,
     externals: &Externals,
     address: u64,
 ) -> Got {
     let mut used: Vec<SymbolIndex> = Vec::new();
     let mut any = false;
     for section in file.sections() {
-        if !bases.contains_key(&section.index()) {
+        if !bases.sections.contains_key(&section.index()) {
             continue;
         }
         for (_, relocation) in section.relocations() {
@@ -222,12 +222,7 @@ pub(in crate::loader) fn build(
     got
 }
 
-fn place(
-    file: &ObjFile,
-    bases: &FxHashMap<SectionIndex, u64>,
-    externals: &Externals,
-    index: SymbolIndex,
-) -> Option<u64> {
+fn place(file: &ObjFile, bases: &Bases, externals: &Externals, index: SymbolIndex) -> Option<u64> {
     let symbol = file.symbol_by_index(index).ok()?;
     if placed_at_load(file, &symbol) {
         externals.places.get(&index).copied()
@@ -245,7 +240,7 @@ pub(in crate::loader) struct Place {
 /// one of another kind, or whose symbol has no entry, leaves its place as it is.
 pub(in crate::loader) fn patch(
     file: &ObjFile,
-    bases: &FxHashMap<SectionIndex, u64>,
+    bases: &Bases,
     externals: &Externals,
     got: &Got,
     bytes: &mut [u8],

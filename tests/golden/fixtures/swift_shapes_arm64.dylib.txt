@@ -132,8 +132,10 @@ int64_t shapes_Point_x_setter___Swift_Int(int64_t a0) {
 == 0x99c shapes.Point.x.modify : Swift.Int
 -- decompile
 /* vlk pseudo-C: shapes.Point.x.modify : Swift.Int @ 0x99c */
-uint64_t shapes_Point_x_modify___Swift_Int(void) {
-    return (uintptr_t)shapes_Point_x_getter___Swift_Int;
+struct vlk_results2 shapes_Point_x_modify___Swift_Int(void) {
+    uint64_t v1; /* x20 on entry */
+
+    return (struct vlk_results2){ (uintptr_t)shapes_Point_x_getter___Swift_Int, v1 };
 }
 
 == 0x9ac shapes.Point.y.getter : Swift.Int
@@ -156,8 +158,10 @@ int64_t shapes_Point_y_setter___Swift_Int(int64_t a0) {
 == 0x9bc shapes.Point.y.modify : Swift.Int
 -- decompile
 /* vlk pseudo-C: shapes.Point.y.modify : Swift.Int @ 0x9bc */
-uint64_t shapes_Point_y_modify___Swift_Int(void) {
-    return (uintptr_t)shapes_Point_x_getter___Swift_Int;
+struct vlk_results2 shapes_Point_y_modify___Swift_Int(void) {
+    uint64_t v1; /* x20 on entry */
+
+    return (struct vlk_results2){ (uintptr_t)shapes_Point_x_getter___Swift_Int, v1 + 8 };
 }
 
 == 0x9cc variable initialization expression of shapes.Counter.count : Swift.Int
@@ -193,31 +197,32 @@ int64_t shapes_Counter_count_setter___Swift_Int(int64_t a0) {
 == 0xa40 shapes.Counter.count.modify : Swift.Int
 -- decompile
 /* vlk pseudo-C: shapes.Counter.count.modify : Swift.Int @ 0xa40 */
-uint64_t shapes_Counter_count_modify___Swift_Int(int64_t a0) {
+struct vlk_results2 shapes_Counter_count_modify___Swift_Int(int64_t a0) {
     uint64_t v2; /* x20 on entry */
 
     swift_beginAccess(v2 + 16, a0, 33, 0);
-    return (uintptr_t)&__s6shapes5PointV1xSivpMV - 0x90;
+    return (struct vlk_results2){ (uintptr_t)&__s6shapes5PointV1xSivpMV - 0x90, v2 + 16 };
 }
 
 == 0xa70 variable initialization expression of shapes.Counter.label : Swift.String
 -- decompile
 /* vlk pseudo-C: variable initialization expression of shapes.Counter.label : Swift.String @ 0xa70 */
-int32_t variable_initialization_expression_of_shapes_Counter_label___Swift_String(void) {
-    return 0;
+struct vlk_results2 variable_initialization_expression_of_shapes_Counter_label___Swift_String(void) {
+    return (struct vlk_results2){ 0, 0xe000000000000000 };
 }
 
 == 0xa7c shapes.Counter.label.getter : Swift.String
 -- decompile
 /* vlk pseudo-C: shapes.Counter.label.getter : Swift.String @ 0xa7c */
-int64_t shapes_Counter_label_getter___Swift_String(void) {
-    uint64_t v4; /* x20 on entry */
+struct vlk_results2 shapes_Counter_label_getter___Swift_String(void) {
+    uint64_t v5; /* x20 on entry */
     _Alignas(16) uint8_t local_0[0x18]; /* [sp-38] */
 
-    swift_beginAccess(v4 + 24, local_0, 0, 0);
-    int64_t v1 = *(uint64_t *)(v4 + 0x18);
-    swift_bridgeObjectRetain(*(uint64_t *)(v4 + 0x20));
-    return v1;
+    swift_beginAccess(v5 + 24, local_0, 0, 0);
+    uint64_t v1 = *(uint64_t *)(v5 + 0x18);
+    uint64_t v2 = *(uint64_t *)(v5 + 0x20);
+    swift_bridgeObjectRetain(v2);
+    return (struct vlk_results2){ v1, v2 };
 }
 
 == 0xac4 shapes.Counter.label.setter : Swift.String
@@ -237,11 +242,11 @@ int64_t shapes_Counter_label_setter___Swift_String(int64_t a0, int64_t a1) {
 == 0xb14 shapes.Counter.label.modify : Swift.String
 -- decompile
 /* vlk pseudo-C: shapes.Counter.label.modify : Swift.String @ 0xb14 */
-uint64_t shapes_Counter_label_modify___Swift_String(int64_t a0) {
+struct vlk_results2 shapes_Counter_label_modify___Swift_String(int64_t a0) {
     uint64_t v2; /* x20 on entry */
 
     swift_beginAccess(v2 + 24, a0, 33, 0);
-    return (uintptr_t)&__s6shapes5PointV1xSivpMV - 0x90;
+    return (struct vlk_results2){ (uintptr_t)&__s6shapes5PointV1xSivpMV - 0x90, v2 + 24 };
 }
 
 == 0xb44 shapes.Counter.__allocating_init() -> shapes.Counter
@@ -359,11 +364,11 @@ int64_t sub_c78(int64_t a0) {
 == 0xcbc -
 -- decompile
 /* vlk pseudo-C: sub_cbc @ 0xcbc */
-uint64_t sub_cbc(int64_t a0) {
+struct vlk_results2 sub_cbc(int64_t a0) {
     uint64_t v2; /* x20 on entry */
 
     swift_beginAccess(v2 + 16, a0, 33, 0);
-    return (uintptr_t)&__s6shapes5PointV1xSivpMV - 0x4bc;
+    return (struct vlk_results2){ (uintptr_t)&__s6shapes5PointV1xSivpMV - 0x4bc, v2 + 16 };
 }
 
 == 0xcec -
@@ -575,8 +580,8 @@ struct S6 *sub_f7c(struct S6 *a0, uint32_t a1, int32_t a2) {
 -- decompile
 /* vlk pseudo-C: type metadata accessor for shapes.Point @ 0xfa4 */
 /* ref: 0x4068 __const */
-uint64_t type_metadata_accessor_for_shapes_Point(void) {
-    return (uintptr_t)&__s6shapes5PointVN;
+struct vlk_results2 type_metadata_accessor_for_shapes_Point(void) {
+    return (struct vlk_results2){ (uintptr_t)&__s6shapes5PointVN, 0 };
 }
 -- references
 0x4068 __const
@@ -646,8 +651,8 @@ uint8_t *sub_105c(uint8_t *a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: type metadata accessor for shapes.Shape @ 0x1064 */
 /* ref: 0x4100 __const */
-uint64_t type_metadata_accessor_for_shapes_Shape(void) {
-    return (uintptr_t)&__s6shapes5ShapeON;
+struct vlk_results2 type_metadata_accessor_for_shapes_Shape(void) {
+    return (struct vlk_results2){ (uintptr_t)&__s6shapes5ShapeON, 0 };
 }
 -- references
 0x4100 __const
@@ -656,8 +661,9 @@ uint64_t type_metadata_accessor_for_shapes_Shape(void) {
 -- decompile
 /* vlk pseudo-C: type metadata accessor for shapes.Counter @ 0x1074 */
 /* ref: 0x81d0 __data */
-int64_t type_metadata_accessor_for_shapes_Counter(void) {
-    return objc_opt_self(&__s6shapes7CounterCN);
+struct vlk_results2 type_metadata_accessor_for_shapes_Counter(void) {
+    uint64_t v1 = objc_opt_self(&__s6shapes7CounterCN);
+    return (struct vlk_results2){ v1, 0 };
 }
 -- references
 0x81d0 __data
@@ -666,8 +672,8 @@ int64_t type_metadata_accessor_for_shapes_Counter(void) {
 -- decompile
 /* vlk pseudo-C: type metadata accessor for shapes.Tally @ 0x1094 */
 /* ref: 0x4178 __const */
-uint64_t type_metadata_accessor_for_shapes_Tally(void) {
-    return (uintptr_t)&g_4178;
+struct vlk_results2 type_metadata_accessor_for_shapes_Tally(void) {
+    return (struct vlk_results2){ (uintptr_t)&g_4178, 0 };
 }
 -- references
 0x4178 __const
@@ -676,8 +682,9 @@ uint64_t type_metadata_accessor_for_shapes_Tally(void) {
 -- decompile
 /* vlk pseudo-C: type metadata accessor for shapes.Ledger @ 0x10a4 */
 /* ref: 0x8278 __data */
-int64_t type_metadata_accessor_for_shapes_Ledger(void) {
-    return objc_opt_self(&g_8278);
+struct vlk_results2 type_metadata_accessor_for_shapes_Ledger(void) {
+    uint64_t v1 = objc_opt_self(&g_8278);
+    return (struct vlk_results2){ v1, 0 };
 }
 -- references
 0x8278 __data

@@ -148,8 +148,10 @@ int32_t lmod10x(int32_t a0, int32_t a1) {
 == 0x10010494 umod10x
 -- decompile
 /* vlk pseudo-C: umod10x @ 0x10010494 */
-int32_t umod10x(int32_t a0, int32_t a1) {
-    return 0;
+uint64_t umod10x(uint32_t a0, uint32_t a1) {
+    uint32_t v1 = a0 << 31 | a1 >> 1;
+    uint32_t v2 = a0 >> 1;
+    return (v1 + v2 + (v1 > (v2 ^ 0xffffffff))) % 5 << 1 | a1 & 0x1;
 }
 
 == 0x100104cc pdiv64

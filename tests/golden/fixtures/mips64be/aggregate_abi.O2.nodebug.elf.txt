@@ -15,21 +15,22 @@
 
 struct S1 { uint64_t f_0; uint64_t f_8; uint64_t f_10; };
 struct S2 { uint64_t f_0; uint64_t f_8; uint64_t f_10; uint64_t f_18; };
+struct vlk_results2 { int64_t r0; int64_t r1; };
 struct vlk_results_double_double { double r0; double r1; };
 /* end vlk prelude */
 
 == 0x20210 abi_pair_adjust
 -- decompile
 /* vlk pseudo-C: abi_pair_adjust @ 0x20210 */
-int64_t abi_pair_adjust(uint64_t a0, int64_t a1, uint64_t a2) {
-    return a2 + a0;
+struct vlk_results2 abi_pair_adjust(uint64_t a0, int64_t a1, uint64_t a2) {
+    return (struct vlk_results2){ a2 + a0, a2 ^ a1 };
 }
 
 == 0x20220 abi_mixed_adjust
 -- decompile
 /* vlk pseudo-C: abi_mixed_adjust @ 0x20220 */
-int64_t abi_mixed_adjust(double a0, int64_t a1, int64_t a2, double a3) {
-    return ((union { double value; uint64_t bits; }){ .value = a0 + a3 }).bits;
+struct vlk_results2 abi_mixed_adjust(double a0, int64_t a1, int64_t a2, double a3) {
+    return (struct vlk_results2){ ((union { double value; uint64_t bits; }){ .value = a0 + a3 }).bits, a2 ^ a1 };
 }
 
 == 0x20230 abi_hfa1_adjust

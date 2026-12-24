@@ -401,6 +401,20 @@ impl Convention {
         matches!(self, Self::Win64 | Self::N64 | Self::Elfv2)
     }
 
+    /// The positions of the first `floats` floating-point arguments among all, where each has
+    /// one position whatever its kind but the floating-point registers are taken in order: a
+    /// position whose integer register is not `read` holds the next float.
+    pub fn float_positions(
+        self,
+        floats: usize,
+        read: impl Fn(u16) -> bool,
+    ) -> impl Iterator<Item = usize> {
+        let integers = self.arguments();
+        let free =
+            (0..).filter(move |at| integers.get(*at).is_none_or(|register| !read(*register)));
+        free.take(if self == Self::Elfv2 { floats } else { 0 })
+    }
+
     /// Whether a floating-point argument past the named ones of a variadic call takes the
     /// next integer register or stack slot, as the bits of its value or, on Windows x64 and
     /// `PowerPC` ELF v2, beside a copy in a float register. System V x86-64, `AArch64` other than

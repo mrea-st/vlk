@@ -672,11 +672,7 @@ fn elf_load_segments(file: &ObjFile, bytes: &[u8], slice_offset: u64) -> Vec<Sec
 
 /// Makes a section for each section of the file, placed where `bases` puts
 /// it, leaving out those that would run past the end of the address space.
-fn file_sections(
-    file: &ObjFile,
-    bases: &FxHashMap<object::SectionIndex, u64>,
-    slice_offset: u64,
-) -> Vec<Section> {
+fn file_sections(file: &ObjFile, bases: &relocate::Bases, slice_offset: u64) -> Vec<Section> {
     let relocated = read_only_once_relocated(file);
     let mut sections = Vec::new();
     for section in file.sections() {
@@ -708,6 +704,18 @@ fn file_sections(
                     .any(|range| range.start <= vaddr && vaddr + section.size() <= range.end),
         });
     }
+    if let Some(common) = bases.common() {
+        sections.push(Section {
+            name: "COMMON".to_owned(),
+            vaddr: common.start,
+            size: common.end - common.start,
+            file_offset: None,
+            file_size: 0,
+            executable: false,
+            loaded: true,
+            read_only: false,
+        });
+    }
 
     sections
 }
@@ -726,7 +734,7 @@ struct BranchRelocations {
 /// branches no target is known for join `unresolved`, and go to a place that is named so.
 fn branch_relocations(
     file: &ObjFile,
-    bases: &FxHashMap<object::SectionIndex, u64>,
+    bases: &relocate::Bases,
     bytes: &[u8],
     unresolved: &mut BTreeMap<u64, String>,
     sections: &mut Vec<Section>,
@@ -855,11 +863,7 @@ fn branch_relocations(
 
 /// Places for what a relocatable object refers to and another module defines: past
 /// the stand-ins for the symbols it calls, or for MIPS where gp reaches.
-fn externals(
-    file: &ObjFile,
-    bases: &FxHashMap<object::SectionIndex, u64>,
-    bytes: &[u8],
-) -> relocate::Externals {
+fn externals(file: &ObjFile, bases: &relocate::Bases, bytes: &[u8]) -> relocate::Externals {
     let branch =
         |section: &object::Section<'_, '_>, offset: u64, relocation: &object::Relocation| {
             branch_or_table(file, bytes, section, offset, relocation)
@@ -1019,7 +1023,7 @@ fn has_branch_type(isa: Isa, file: &ObjFile, relocation: &object::Relocation) ->
 /// The named data, and the size of each the symbol table gives one.
 fn data_symbols(
     file: &ObjFile,
-    bases: &FxHashMap<object::SectionIndex, u64>,
+    bases: &relocate::Bases,
 ) -> (BTreeMap<u64, String>, BTreeMap<u64, u64>) {
     let mut data_symbols = BTreeMap::new();
     let mut sizes = BTreeMap::new();
@@ -1042,10 +1046,7 @@ fn data_symbols(
 /// Finds the instruction set mode of the code at each address of a 32-bit ARM
 /// file, from the low bit or the Mach-O Thumb flag of its function symbols and
 /// from its mapping symbols.
-fn arm_modes(
-    file: &ObjFile,
-    bases: &FxHashMap<object::SectionIndex, u64>,
-) -> BTreeMap<u64, ArmMode> {
+fn arm_modes(file: &ObjFile, bases: &relocate::Bases) -> BTreeMap<u64, ArmMode> {
     let mut arm_modes = BTreeMap::new();
     // Windows runs Thumb code only.
     let only_thumb = matches!(
@@ -1082,11 +1083,7 @@ pub(super) fn physical(address: u64, arm: bool) -> u64 {
 
 /// The addresses of the functions of a relocatable object that its symbols
 /// let other modules call.
-fn global_functions(
-    file: &ObjFile,
-    bases: &FxHashMap<object::SectionIndex, u64>,
-    arm: bool,
-) -> FxHashSet<u64> {
+fn global_functions(file: &ObjFile, bases: &relocate::Bases, arm: bool) -> FxHashSet<u64> {
     if file.kind() != object::ObjectKind::Relocatable {
         return FxHashSet::default();
     }
@@ -1109,7 +1106,7 @@ fn function_name<'data>(symbol: &impl ObjectSymbol<'data>) -> Option<String> {
 
 fn symbol_functions(
     file: &ObjFile,
-    bases: &FxHashMap<object::SectionIndex, u64>,
+    bases: &relocate::Bases,
     arm: bool,
     stubs: Vec<(u64, String)>,
     outside: Vec<(String, u64)>,
@@ -1219,7 +1216,7 @@ fn entry_point(
 /// literals and the addresses its loader's relocations apply to.
 fn literal_regions(
     file: &ObjFile,
-    bases: &FxHashMap<object::SectionIndex, u64>,
+    bases: &relocate::Bases,
     unresolved: &BTreeMap<u64, String>,
 ) -> (Vec<std::ops::Range<u64>>, std::collections::BTreeSet<u64>) {
     let mut literal_sections = Vec::new();
@@ -1230,7 +1227,7 @@ fn literal_regions(
         && file.kind() == object::ObjectKind::Relocatable
     {
         for section in file.sections() {
-            let Some(base) = bases.get(&section.index()).copied() else {
+            let Some(base) = bases.sections.get(&section.index()).copied() else {
                 continue;
             };
             let object::SectionFlags::Elf { sh_flags, .. } = section.flags() else {
@@ -1351,10 +1348,7 @@ fn base_relocations<Pe: object::read::pe::ImageNtHeaders>(
 
 /// Finds the file-backed read-only data sections of a linked image that no
 /// relocation, fixup or binding writes.
-fn constant_regions(
-    file: &ObjFile,
-    bases: &FxHashMap<object::SectionIndex, u64>,
-) -> Vec<std::ops::Range<u64>> {
+fn constant_regions(file: &ObjFile, bases: &relocate::Bases) -> Vec<std::ops::Range<u64>> {
     use object::SectionKind;
     let mut relocated: std::collections::BTreeSet<u64> = file
         .dynamic_relocations()
@@ -1365,7 +1359,7 @@ fn constant_regions(
         for section in file.sections() {
             // Those of a section that is not loaded, such as debug
             // information, apply to no address.
-            let Some(base) = bases.get(&section.index()) else {
+            let Some(base) = bases.sections.get(&section.index()) else {
                 continue;
             };
             relocated.extend(

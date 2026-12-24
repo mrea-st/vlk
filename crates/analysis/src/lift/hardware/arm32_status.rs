@@ -167,8 +167,9 @@ fn status_register_printed_c_matches_arm_linux() {
     super::arm32_printed::freestanding(&scratch);
     for mode in ["arm", "thumb"] {
         let entry = if mode == "thumb" { ".thumb_func\n" } else { "" };
-        let mut assembly =
-            format!(".syntax unified\n.cpu cortex-a15\n.fpu neon-vfpv4\n.{mode}\n.text\n");
+        let mut assembly = format!(
+            ".syntax unified\n.cpu cortex-a15\n.fpu neon-vfpv4\n.eabi_attribute Tag_ABI_VFP_args, 1\n.{mode}\n.text\n"
+        );
         for (index, body) in FUNCTIONS.iter().enumerate() {
             writeln!(
                 assembly,

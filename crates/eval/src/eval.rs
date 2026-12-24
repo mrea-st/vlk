@@ -165,6 +165,12 @@ pub trait Observer {
         value
     }
 
+    /// What each register holds that a call changes and gives no result in: a value the
+    /// caller cannot rely on, zero as the undefined value is.
+    fn unreliable(&self) -> u64 {
+        0
+    }
+
     /// The start of each block as the run enters it.
     fn block(&mut self, start: u64) {
         let _ = start;
@@ -579,9 +585,6 @@ impl Interpreter<'_> {
                         let call = Call { target, arguments };
                         observe.call(&call, stmt.at, &self.machine);
                         self.calls.push(call);
-                        // A register it changes holds a result, or else a
-                        // value the caller cannot rely on, read as zero as
-                        // the undefined value is.
                         let ordinal = self.calls.len() as u64;
                         let changed = convention.clobbered_by(*clobbers);
                         let effects: Vec<(u16, u64)> = changed
@@ -595,7 +598,7 @@ impl Interpreter<'_> {
                                         );
                                         observe.result(target, *index, value)
                                     } else {
-                                        0
+                                        observe.unreliable()
                                     };
                                 (*index, value)
                             })

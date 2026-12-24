@@ -6,10 +6,9 @@ use object::elf::{
     R_MIPS_NONE, R_MIPS_SUB, RelocationType,
 };
 use object::read::File as ObjFile;
-use object::{Object, ObjectSection, RelocationFlags, RelocationTarget, SectionIndex};
-use rustc_hash::FxHashMap;
+use object::{Object, ObjectSection, RelocationFlags, RelocationTarget};
 
-use super::{MipsTable, end_of_sections, read_u32, symbol_address, write_u32, write_u64};
+use super::{Bases, MipsTable, end_of_sections, read_u32, symbol_address, write_u32, write_u64};
 
 /// A 32-bit distance from the place, a GNU extension.
 const R_MIPS_PC32: RelocationType = RelocationType(248);
@@ -19,7 +18,7 @@ const R_MIPS_PC32: RelocationType = RelocationType(248);
 /// relocation.
 pub(super) fn apply(
     file: &ObjFile,
-    bases: &FxHashMap<SectionIndex, u64>,
+    bases: &Bases,
     externals: &super::Externals,
     addresses: &mut std::collections::BTreeMap<u64, u64>,
     unresolved: &mut std::collections::BTreeMap<u64, String>,
@@ -48,7 +47,7 @@ pub(super) fn apply(
         }
     };
     for section in file.sections() {
-        let Some(base) = bases.get(&section.index()).copied() else {
+        let Some(base) = bases.sections.get(&section.index()).copied() else {
             continue;
         };
         let Some((file_offset, _)) = section.file_range() else {

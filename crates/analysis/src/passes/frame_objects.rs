@@ -162,12 +162,32 @@ pub fn layout(
     };
     let end_of = |slot| declared_end(slot).unwrap_or_else(|| slots.end(slot, None, false));
     let frame = Frame::of(ir);
-    let (extents, reaches) = buffer_extents(ir, &frame, call_names, &end_of);
     let buffers: rustc_hash::FxHashSet<i64> = accesses
         .iter()
         .filter(|(_, _, width, _)| *width == 0)
         .filter_map(|(slot, ..)| *slot)
         .collect();
+    let kept = (!buffers.is_empty()).then(|| kept::Solved::of(ir, &frame));
+    let handed = kept.as_ref().map(kept::Solved::handed).unwrap_or_default();
+    // An address handed out reaches no other object the debug information declares, nor into
+    // or out of the registers a variadic function saves.
+    let saves = if ir.variadic {
+        crate::analysis::variadic::save_areas(ir)
+    } else {
+        Vec::new()
+    };
+    let bounds: Vec<i64> = declared
+        .iter()
+        .map(|(start, _)| *start)
+        .chain(saves.iter().flat_map(|(start, end)| [*start, *end]))
+        .collect();
+    let handed_end = |slot: i64| {
+        declared_end(slot).unwrap_or_else(|| {
+            let next = bounds.iter().copied().filter(|bound| *bound > slot).min();
+            slots.handed_end(slot, &handed).min(next.unwrap_or(0))
+        })
+    };
+    let (extents, reaches, bounded) = buffer_extents(ir, &frame, call_names, &handed_end);
     // Buffers read at an index may reach one another, as the fields of an
     // array of records each indexed from their own address do.
     let indexed: rustc_hash::FxHashSet<i64> = accesses
@@ -194,8 +214,8 @@ pub fn layout(
         .copied()
         .filter(|(start, end)| slot_names.keys().any(|slot| (*start..*end).contains(slot)))
         .collect();
-    if !buffers.is_empty() {
-        for (start, end) in kept::ranges(ir, &frame, &end_of) {
+    if let Some(kept) = &kept {
+        for (start, end) in kept.ranges(&end_of, &handed_end, &bounded, &saves) {
             match slot_names.get_mut(&start) {
                 // A slot reached only as it is accessed by name is no wider for it.
                 Some(local) if end - start <= i64::from(local.width) => {}

@@ -2,8 +2,9 @@
 //! slots: a pointer into an object may reach all of it, so the slots reached from one
 //! address are one object.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use super::buffers::Bounded;
 use vlk_ir::ir::cfg::Place;
 use vlk_ir::ir::frame::{Frame, State};
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
@@ -212,81 +213,139 @@ impl<'a> Kept<'a> {
     }
 }
 
-/// The ranges of the frame that accesses through kept addresses make one object, each
-/// from the lowest byte reached or the address kept to the highest. `end_of` gives
-/// where an object starting at a slot ends when nothing says how far it is reached.
-pub(super) fn ranges(
-    ir: &FunctionIr,
-    frame: &Frame,
-    end_of: &dyn Fn(i64) -> i64,
-) -> Vec<(i64, i64)> {
-    let mut kept = Kept::of(ir, frame);
-    let registers = kept.solve();
-    // What is added to the end of the saved registers may be negative.
-    let saves = if ir.variadic {
-        crate::analysis::variadic::save_areas(ir)
-    } else {
-        Vec::new()
-    };
-    let lowest = |start: i64| {
-        let area = saves.iter().find(|(_, end)| *end == start);
-        area.map_or(start, |(saved, _)| *saved)
-    };
-    let mut ranges = Vec::new();
-    let mut reach = |held: Held, width: Option<u8>| {
-        for (start, offset) in held {
-            let (low, high) = match offset.map(|offset| start.saturating_add(offset)) {
-                Some(at) => (
-                    at,
-                    width.map_or_else(|| end_of(at), |width| at.saturating_add(i64::from(width))),
-                ),
-                None => (lowest(start), end_of(start)),
-            };
-            if high <= 0 && (width.is_some() || low != start) {
-                ranges.push((low.min(start), high.max(start.saturating_add(1))));
-            }
-        }
-    };
-    let mut escaped = Held::new();
-    kept.walk(
-        &registers,
-        |_, stmt, state, registers| {
-            match &stmt.kind {
-                StmtKind::Store {
-                    addr, value, width, ..
-                } => {
-                    reach(kept.held(addr, state, registers), Some(*width));
-                    if state.stack(addr).is_none() {
-                        merge(&mut escaped, &kept.addresses(value, state, registers));
+/// [`Kept`] with what the registers hold on entry to each block.
+pub(super) struct Solved<'a> {
+    kept: Kept<'a>,
+    registers: Vec<BTreeMap<u16, Held>>,
+}
+
+impl<'a> Solved<'a> {
+    pub fn of(ir: &'a FunctionIr, frame: &'a Frame) -> Self {
+        let mut kept = Kept::of(ir, frame);
+        let registers = kept.solve();
+        Self { kept, registers }
+    }
+
+    /// The addresses passed to a call or stored outside the frame that are one place alone.
+    pub fn handed(&self) -> BTreeSet<i64> {
+        let mut handed = BTreeSet::new();
+        self.kept.walk(
+            &self.registers,
+            |_, stmt, state, registers| {
+                let values = match &stmt.kind {
+                    StmtKind::Call(Call {
+                        args: Some(args), ..
+                    }) => args.as_slice(),
+                    StmtKind::Store { addr, value, .. } if state.stack(addr).is_none() => {
+                        std::slice::from_ref(value)
                     }
-                    kept.lost(value, state, registers, &mut escaped);
+                    _ => &[],
+                };
+                for value in values {
+                    let mut held = self.kept.addresses(value, state, registers).into_iter();
+                    if let (Some((start, Some(offset))), None) = (held.next(), held.next()) {
+                        handed.extend(start.checked_add(offset));
+                    }
                 }
-                StmtKind::Assign { value, .. } => {
-                    kept.lost(value, state, registers, &mut escaped);
+            },
+            |_, _| {},
+        );
+        handed
+    }
+
+    /// The ranges of the frame that accesses through kept addresses make one object, each
+    /// from the lowest byte reached or the address kept to the highest. `end_of` gives
+    /// where an object starting at a slot ends when nothing says how far it is reached, and
+    /// `handed_end` where one does whose address leaves the function. `saves` is where a
+    /// variadic function saves registers.
+    pub fn ranges(
+        &self,
+        end_of: &dyn Fn(i64) -> i64,
+        handed_end: &dyn Fn(i64) -> i64,
+        bounded: &Bounded,
+        saves: &[(i64, i64)],
+    ) -> Vec<(i64, i64)> {
+        let Self { kept, registers } = self;
+        // What is added to the end of the saved registers may be negative.
+        let lowest = |start: i64| {
+            let area = saves.iter().find(|(_, end)| *end == start);
+            area.map_or(start, |(saved, _)| *saved)
+        };
+        let mut ranges = Vec::new();
+        let mut reach = |held: Held, width: Option<u8>| {
+            for (start, offset) in held {
+                let (low, high) = match offset.map(|offset| start.saturating_add(offset)) {
+                    Some(at) => (
+                        at,
+                        width.map_or_else(
+                            || end_of(at),
+                            |width| at.saturating_add(i64::from(width)),
+                        ),
+                    ),
+                    None => (lowest(start), end_of(start)),
+                };
+                if high <= 0 && (width.is_some() || low != start) {
+                    ranges.push((low.min(start), high.max(start.saturating_add(1))));
                 }
-                _ => {}
             }
-            if let StmtKind::Call(Call {
-                args: Some(args), ..
-            }) = &stmt.kind
-            {
-                for arg in args {
-                    reach(kept.held(arg, state, registers), None);
+        };
+        let mut escaped = Held::new();
+        kept.walk(
+            registers,
+            |at, stmt, state, registers| {
+                match &stmt.kind {
+                    StmtKind::Store {
+                        addr, value, width, ..
+                    } => {
+                        reach(kept.held(addr, state, registers), Some(*width));
+                        if state.stack(addr).is_none() {
+                            merge(&mut escaped, &kept.addresses(value, state, registers));
+                        }
+                        kept.lost(value, state, registers, &mut escaped);
+                    }
+                    StmtKind::Assign { value, .. } => {
+                        kept.lost(value, state, registers, &mut escaped);
+                    }
+                    _ => {}
                 }
-            }
-            let mut pending = super::frame_operands(stmt);
-            while let Some(value) = pending.pop() {
-                if let Expr::Load { addr, width, .. } = value {
-                    reach(kept.held(addr, state, registers), Some(*width));
+                if let StmtKind::Call(Call {
+                    args: Some(args), ..
+                }) = &stmt.kind
+                {
+                    for (argument, arg) in args.iter().enumerate() {
+                        let held = kept.held(arg, state, registers);
+                        if !bounded.contains(&(at, argument)) {
+                            merge(&mut escaped, &kept.addresses(arg, state, registers));
+                        }
+                        reach(held, None);
+                    }
                 }
-                pending.extend(vlk_ir::ir::visit::children(value));
+                let mut pending = super::frame_operands(stmt);
+                while let Some(value) = pending.pop() {
+                    if let Expr::Load { addr, width, .. } = value {
+                        reach(kept.held(addr, state, registers), Some(*width));
+                    }
+                    pending.extend(vlk_ir::ir::visit::children(value));
+                }
+            },
+            |_, _| {},
+        );
+        // Whoever has such an address may reach all of the object it points into, and through
+        // the addresses kept there.
+        let mut pending: Vec<_> = escaped.into_iter().collect();
+        let mut handed = BTreeSet::new();
+        while let Some((start, offset)) = pending.pop() {
+            let start = start.min(start.saturating_add(offset.unwrap_or(0)));
+            if start >= 0 || !handed.insert(start) {
+                continue;
             }
-        },
-        |_, _| {},
-    );
-    // Whoever has such an address may reach all of the object it points into.
-    ranges.extend(escaped.into_keys().map(|start| (start, end_of(start))));
-    ranges.sort_unstable();
-    ranges.dedup();
-    ranges
+            let end = handed_end(start);
+            ranges.push((start, end));
+            let inside = kept.slots.range(start..end.max(start));
+            pending.extend(inside.flat_map(|(_, held)| held.clone()));
+        }
+        ranges.sort_unstable();
+        ranges.dedup();
+        ranges
+    }
 }

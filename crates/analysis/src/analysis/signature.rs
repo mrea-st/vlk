@@ -857,12 +857,15 @@ fn recover_in(
             });
         }
     }
+    let mut places = convention.float_positions(float_count, |register| inputs.contains(&register));
     for (position, register) in float_arguments[..float_count].iter().enumerate() {
         if positional && !inputs.contains(register) {
             continue;
         }
         let narrow = !wide_inputs.contains(register);
-        let shared = positional && !inputs.contains(&arguments[position]);
+        let in_order = places.next().filter(|place| *place < params.len());
+        let position = in_order.unwrap_or(position);
+        let shared = in_order.is_some() || positional && !inputs.contains(&arguments[position]);
         let param = Param {
             index: *register,
             name: format!("a{}", if shared { position } else { params.len() }),

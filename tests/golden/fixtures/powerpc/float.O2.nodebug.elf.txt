@@ -28,14 +28,14 @@ double average(double *a0, int32_t a1) {
     }
     uintptr_t v1 = (uintptr_t)(a0 - 0x1);
     uint32_t v2 = a1;
-    double v3 = 0.0;
+    double v4 = 0.0;
     while (v2 != 0) {
-        double v4 = *(double *)(v1 + 0x8);
+        double v5 = *(double *)(v1 + 0x8);
         v1 += 8;
-        v3 = v3 + v4;
+        v4 = v4 + v5;
         --v2;
     }
-    return v3 / (uint32_t)a1;
+    return v4 / (uint32_t)a1;
 }
 
 == 0x100101e8 lerp

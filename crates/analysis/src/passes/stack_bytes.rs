@@ -56,12 +56,61 @@ impl Incoming {
 }
 
 /// Normalize proven frame addresses, adding the arguments' area only for
-/// crossing accesses.
+/// crossing accesses. Where there can be none, a read of two parameters is one of each.
 pub fn prepare(ir: &mut FunctionIr) -> Option<Incoming> {
     super::checked("passes::stack_bytes::prepare", ir, |ir| {
-        let entry = Entry::of(ir)?;
-        prepare_inner(ir, entry)?
+        let prepared = Entry::of(ir).and_then(|entry| prepare_inner(ir, entry));
+        if prepared.is_none() {
+            read_by_words(ir);
+        }
+        prepared?
     })
+}
+
+/// Joins a value read across two parameters of four bytes from both.
+fn read_by_words(ir: &mut FunctionIr) {
+    fn split(expr: &mut Expr, state: &State, words: &FxHashSet<i64>, big_endian: bool) {
+        if let Expr::Load { addr, width: 8, .. } = expr
+            && let Some(offset) = state.stack(addr)
+            && words.contains(&offset)
+            && words.contains(&(offset + 4))
+        {
+            let (base, past) = vlk_ir::ir::memory::split_offset(addr);
+            let [first, second] = [past, past + 4].map(|past| Expr::Load {
+                addr: Box::new(if past == 0 {
+                    base.clone()
+                } else {
+                    Expr::bin(BinOp::Add, base.clone(), Expr::number(past as u64))
+                }),
+                width: 4,
+                signed: false,
+            });
+            *expr = if big_endian {
+                crate::lift::pairs32::join(second, first)
+            } else {
+                crate::lift::pairs32::join(first, second)
+            };
+            return;
+        }
+        for child in vlk_ir::ir::visit::children_mut(expr) {
+            split(child, state, words, big_endian);
+        }
+    }
+    let words: FxHashSet<i64> = ir
+        .stack_params
+        .iter()
+        .filter(|param| param.size == 4)
+        .map(|param| param.offset)
+        .collect();
+    if words.len() < 2 {
+        return;
+    }
+    let big_endian = ir.big_endian;
+    Frame::of(ir).edit(&mut ir.blocks, |state, stmt| {
+        for operand in stmt.operands_mut() {
+            split(operand, state, &words, big_endian);
+        }
+    });
 }
 
 struct IncomingParameters {

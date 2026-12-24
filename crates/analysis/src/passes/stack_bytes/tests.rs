@@ -721,3 +721,53 @@ fn a_read_across_two_of_many_parameters_makes_an_array_of_all() {
     assert_eq!(plan.size, 800);
     assert_eq!(plan.accesses, BTreeSet::from([(762, 4)]));
 }
+
+/// A pointer that may point to either of two objects of the frame hides what is written
+/// through it, so there is no array; a read across two parameters is one of each.
+#[test]
+fn a_read_across_two_parameters_reads_both_where_there_is_no_array() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::I386);
+    let word = |offset| Expr::Load {
+        addr: Box::new(at(sp, offset)),
+        width: 4,
+        signed: false,
+    };
+    let pointer = Expr::choice(
+        vlk_ir::ir::Cond::Eq,
+        Expr::reg(0, 32),
+        Expr::number(0),
+        at(sp, -16),
+        at(sp, -8),
+    );
+    let held = vlk_ir::ir::VARIABLE_BASE;
+    let double = Expr::Load {
+        addr: Box::new(at(sp, 4)),
+        width: 8,
+        signed: false,
+    };
+    for (big_endian, [low, high]) in [(false, [4, 8]), (true, [8, 4])] {
+        let mut ir = FunctionIr::single_block(
+            Isa::I386,
+            vec![
+                Stmt::store(at(sp, -16), double.clone(), 8),
+                assign(held, pointer.clone()),
+                Stmt::ret(Expr::number(0)),
+            ],
+        );
+        ir.convention = Convention::Cdecl;
+        ir.big_endian = big_endian;
+        ir.stack_params = (0..2)
+            .map(|position| StackParam {
+                offset: 4 + 4 * position,
+                size: 4,
+                name: format!("a{position}"),
+                ty: CType::U32,
+                position: position as usize,
+            })
+            .collect();
+        assert!(prepare(&mut ir).is_none());
+        let joined = crate::lift::pairs32::join(word(low), word(high));
+        let stored = Stmt::store(at(sp, -16), joined, 8);
+        assert_eq!(ir.blocks[0].stmts[0].kind, stored.kind, "{big_endian}");
+    }
+}

@@ -15,14 +15,15 @@
 
 struct S1 { uint64_t f_0; uint64_t f_8; uint64_t f_10; };
 struct S2 { uint64_t f_0; uint64_t f_8; uint64_t f_10; uint64_t f_18; };
+struct vlk_results2 { int64_t r0; int64_t r1; };
 struct vlk_results_int64_double { int64_t r0; double r1; };
 /* end vlk prelude */
 
 == 0x1124c abi_pair_adjust
 -- decompile
 /* vlk pseudo-C: abi_pair_adjust @ 0x1124c */
-int64_t abi_pair_adjust(uint64_t a0, int64_t a1, uint64_t a2) {
-    return a0 + a2;
+struct vlk_results2 abi_pair_adjust(uint64_t a0, int64_t a1, uint64_t a2) {
+    return (struct vlk_results2){ a0 + a2, a1 ^ a2 };
 }
 
 == 0x11252 abi_mixed_adjust

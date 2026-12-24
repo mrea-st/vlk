@@ -219,3 +219,69 @@ fn an_instruction_without_its_address_is_named() {
         );
     }
 }
+
+/// An object reserves no room for a common symbol: it says how many bytes the linker is to
+/// give it, and ELF and Mach-O how they are aligned.
+#[test]
+fn common_symbols_have_memory_of_their_own() {
+    const SOURCE: &str = "int (*table[4])(int); char odd[3]; double wide[5]; int defined = 7;
+        int through(int x) { return table[1](x); }
+        double reads(int i) { return wide[i] + odd[2] + defined; }";
+    for target in [
+        "x86_64-linux-gnu",
+        "i386-linux-gnu",
+        "aarch64-linux-gnu",
+        "armv7-linux-gnueabihf",
+        "riscv64-linux-gnu",
+        "mips-linux-gnu",
+        "powerpc-linux-gnu",
+        "powerpc64le-linux-gnu",
+        "x86_64-apple-macosx11",
+        "arm64-apple-macosx11",
+        "i386-apple-macosx10.7",
+        "x86_64-w64-windows-gnu",
+        "i686-pc-windows-gnu",
+    ] {
+        let target_flag = format!("--target={target}");
+        let mut flags = vec![&*target_flag, "-O2", "-fcommon", "-ffreestanding"];
+        if target == "i386-apple-macosx10.7" {
+            // Not through pointers that only the linker fills.
+            flags.push("-static");
+        }
+        let mut binary = common::compiler::object("commons", &flags, SOURCE).expect("an object");
+        let prefix = if underscored(target) { "_" } else { "" };
+        let image = binary.image();
+        let word = u64::from(vlk_arch::arch::pointer_bytes(image.isa));
+        let mut places = Vec::new();
+        for (name, size, align) in [("table", 4 * word, word), ("odd", 3, 1), ("wide", 40, 8)] {
+            let name = format!("{prefix}{name}");
+            let place = image.data_symbols.iter().find(|(_, known)| **known == name);
+            let (&place, _) = place.unwrap_or_else(|| panic!("{target}: no {name}"));
+            // The 32-bit x86 ABI aligns a double to a word.
+            let align = if target.starts_with("i386") {
+                align.min(4)
+            } else {
+                align
+            };
+            assert_eq!(place % align, 0, "{target}: {name}");
+            let section = image.section_at(place).expect("a section");
+            assert!(
+                place + size <= section.vaddr + section.size,
+                "{target}: {name}"
+            );
+            assert_eq!(section.file_size, 0, "{target}: {name}");
+            places.push((place, place + size));
+        }
+        places.sort_unstable();
+        assert!(
+            places.windows(2).all(|pair| pair[0].1 <= pair[1].0),
+            "{target}: {places:x?}"
+        );
+        let code = body(&mut binary, &format!("{prefix}through"));
+        assert!(code.contains("table"), "{target}\n{code}");
+        let code = body(&mut binary, &format!("{prefix}reads"));
+        for name in ["odd", "wide", "defined"] {
+            assert!(code.contains(name), "{target}: no {name} in\n{code}");
+        }
+    }
+}

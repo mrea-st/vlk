@@ -485,3 +485,70 @@ fn an_index_that_may_be_of_the_next_array_joins_both() {
         assert_eq!(objects.iter().any(spans), together, "{name}: {objects:?}");
     }
 }
+
+/// `t[0] = 0; t[1] = 0; h(t); use(p ? t : t + 1)`: whoever has the address of a slot may
+/// reach what lies above it, whether it is passed, stored outside the frame or kept in
+/// memory that is passed. How far a call is known to reach bounds it, and so does an address
+/// handed out by itself, unless all before it may be the elements of one array.
+#[test]
+fn slots_above_an_address_handed_out_are_in_its_object() {
+    let call = |target, argument: Expr| Stmt {
+        at: Some(0x200),
+        kind: StmtKind::Call(Call {
+            target: Some(target),
+            args: Some(vec![argument, Expr::number(0), Expr::number(4)]),
+            ..Call::new(
+                vlk_types::types::CallKind::Invoke,
+                vlk_types::types::Convention::Aapcs64,
+            )
+        }),
+    };
+    let placed = |stmts: Vec<Stmt>, above: i64| {
+        let element = Expr::choice(
+            vlk_ir::ir::Cond::Eq,
+            Expr::reg(0, 32),
+            Expr::number(0),
+            slot(-12),
+            slot(-16),
+        );
+        let chosen = Expr::Load {
+            addr: Box::new(element),
+            width: 4,
+            signed: false,
+        };
+        let mut body = vec![store(-16, 4), store(-12, 4)];
+        body.extend(stmts);
+        body.push(Stmt::ret(chosen));
+        let ir = FunctionIr::single_block(Isa::AArch64, body);
+        let named = |stmt: &Stmt| {
+            let target = match &stmt.kind {
+                StmtKind::Call(call) => call.target,
+                _ => None,
+            };
+            (target == Some(0x100)).then(|| "memset".to_owned())
+        };
+        layout(&ir, displacements(&ir), &named)
+            .enclosing
+            .get(&above)
+            .copied()
+    };
+    let second = |stmts| placed(stmts, -12);
+    let global = || Expr::number(0x1000);
+    assert_eq!(second(vec![call(0x300, slot(-16))]), Some(-16));
+    assert_eq!(second(vec![Stmt::store(global(), slot(-16), 8)]), Some(-16));
+    let kept = Stmt::store(slot(-48), slot(-16), 8);
+    let saved = store(-40, 8);
+    assert!(second(vec![kept, saved, call(0x300, slot(-48))]).is_some());
+    assert_eq!(second(vec![call(0x100, slot(-16))]), None);
+    let both = |above, width| {
+        let handed = vec![
+            store(above, width),
+            call(0x300, slot(-16)),
+            call(0x300, slot(above)),
+        ];
+        placed(handed, above)
+    };
+    assert_eq!(both(-12, 4), Some(-16));
+    assert_eq!(both(-8, 4), Some(-16));
+    assert_eq!(both(-8, 8), None);
+}
