@@ -93,7 +93,7 @@ int short_circuit(const int *p, int n) {
     }
     int32_t v5 = 1;
     if (*p != 1) {
-        v5 = __builtin_clzg((uint32_t)(p[(int64_t)n - 1] ^ 0x1), 32) >> 5;
+        v5 = p[(int64_t)n - 1] == 1;
     }
     return v5;
 }

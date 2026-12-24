@@ -80,7 +80,7 @@ int square(int x) {
 -- decompile
 /* vlk pseudo-C: pick_op @ 0x4012f0 */
 int (*pick_op(int which))(int) {
-    return (int (*)(int))(uintptr_t)(which == 0 ? 0x4012e0 : 0x4012e8);
+    return (int (*)(int))(which == 0 ? (uintptr_t)twice : (uintptr_t)square);
 }
 
 == 0x401320 apply_table

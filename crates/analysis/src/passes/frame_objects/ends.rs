@@ -1,12 +1,14 @@
 //! Addresses one past an object of the frame. The next object may start there, so what such
 //! an address belongs to is told by what it is used with: a pointer into the object it is
-//! compared with, or the list that reads the registers saved below it.
+//! compared with, the list that reads the registers saved below it, or the accesses below
+//! it from a pointer that starts there and only moves down.
 
 use rustc_hash::FxHashMap;
 use vlk_ir::ir::frame::Frame;
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind, visit};
 
 use super::Layout;
+use super::indexed::descending;
 use super::kept::Kept;
 use crate::passes::frame_slots::frame_slot;
 
@@ -245,6 +247,19 @@ fn written(ir: &mut FunctionIr, layout: &Layout, saves: &[(i64, i64)]) -> Vec<En
             let mut stmt = ir.blocks[at.block].stmts[at.position].clone();
             if let StmtKind::Assign { value, .. } = &mut stmt.kind
                 && write(value, held.object, *height, &mut ends)
+            {
+                edits.push((*at, stmt));
+            }
+        }
+    }
+    for (register, end) in descending(ir, sp, &layout.frames) {
+        let Some(object) = objects.iter().find(|(_, other)| *other == end) else {
+            continue;
+        };
+        for (at, _, height) in assigned.get(&register).into_iter().flatten() {
+            let mut stmt = ir.blocks[at.block].stmts[at.position].clone();
+            if let StmtKind::Assign { value, .. } = &mut stmt.kind
+                && write(value, *object, *height, &mut ends)
             {
                 edits.push((*at, stmt));
             }

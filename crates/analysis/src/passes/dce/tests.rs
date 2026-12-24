@@ -1,4 +1,4 @@
-use super::dce;
+use super::{dce, drop_unset};
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Block, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 use vlk_types::types::{CallKind, Convention};
@@ -85,4 +85,41 @@ fn a_goroutine_set_for_a_callee_stays() {
     // The function itself hands it on when it returns.
     assert_eq!(left(Convention::Aapcs64, 28), 3);
     assert_eq!(left(Convention::Aapcs64, 27), 2);
+}
+
+/// `v = undefined; switch (x0) { case 0: v = 1; case 1: return v; }` with cases the table
+/// does not show: the code finds nothing in `v` where the shown case 1 reads it.
+#[test]
+fn a_register_without_a_value_is_named_only_where_a_read_is_seen() {
+    use vlk_ir::ir::{Operation, VARIABLE_BASE};
+    for (second, kept) in [(0x18, false), (0x20, true)] {
+        let unset = Stmt::assign(
+            RegRef::new(VARIABLE_BASE, 64),
+            Expr::apply(Operation::Undefined, Vec::new()),
+        );
+        let mut ir = FunctionIr::single_block(
+            Isa::AArch64,
+            vec![
+                unset.clone(),
+                Stmt {
+                    at: None,
+                    kind: StmtKind::Switch {
+                        width: 64,
+                        index: Expr::reg(0, 64),
+                        cases: vec![(0, 0x10), (1, second)],
+                        default: None,
+                        open: true,
+                    },
+                },
+            ],
+        );
+        let block = |start, stmts| Block { start, stmts };
+        ir.blocks.extend([
+            block(0x10, vec![assign(VARIABLE_BASE, 1), Stmt::branch(0x20)]),
+            block(0x18, vec![assign(VARIABLE_BASE, 2)]),
+            block(0x20, vec![ret(Expr::reg(VARIABLE_BASE, 64))]),
+        ]);
+        drop_unset(&mut ir);
+        assert_eq!(ir.blocks[0].stmts.contains(&unset), kept, "{}", ir.render());
+    }
 }

@@ -4,15 +4,12 @@
 #include <stdint.h>
 
 struct S1 { uint32_t f_0; uint32_t f_4; };
-
-uint64_t vlk_entry_stack_pointer(void); /* target entry stack pointer */
 /* end vlk prelude */
 
 == 0x20150 frame_bounds
 -- decompile
 /* vlk pseudo-C: frame_bounds @ 0x20150 */
 unsigned long long frame_bounds(unsigned long long seed) {
-    uint64_t sp = vlk_entry_stack_pointer();
     uintptr_t v16;
     uintptr_t v18;
     uint32_t local_0; /* [sp-10] */
@@ -40,7 +37,7 @@ unsigned long long frame_bounds(unsigned long long seed) {
         v16 = (uintptr_t)local_2;
         local_4 = (uint8_t *)v16;
         local_2 = (uint8_t *)(v16 + 8);
-    } while ((uint32_t)(v16 + 8 ^ sp - 0x210 + 0x200) != 0);
+    } while ((uint32_t)(v16 + 8) != (uint32_t)(uintptr_t)(values + 0x40));
     local_5 = 0;
     local_6 = 0;
     local_2 = (uint8_t *)&values;
@@ -53,6 +50,6 @@ unsigned long long frame_bounds(unsigned long long seed) {
         v18 = (uintptr_t)local_2;
         local_7 = (uint8_t *)v18;
         local_2 = (uint8_t *)(v18 + 8);
-    } while ((uint32_t)(v18 + 8 ^ sp - 0x210 + 0x200) != 0);
+    } while ((uint32_t)(v18 + 8) != (uint32_t)(uintptr_t)(values + 0x40));
     return local_6 | (uint64_t)local_5 << 32;
 }

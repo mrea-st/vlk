@@ -41,7 +41,7 @@ int matrix_trace(const int *m, int n) {
 -- decompile
 /* vlk pseudo-C: cleanup_on_error @ 0x111c0 */
 int cleanup_on_error(int a, int b, int *out) {
-    if (((uint32_t)a >> 31 | ((uint32_t)b < 1)) != 0) {
+    if (((uint32_t)a >> 31 | (b == 0)) != 0) {
         return -1;
     }
     *out = (int64_t)a / b;
@@ -91,12 +91,12 @@ int sparse(int x) {
 -- decompile
 /* vlk pseudo-C: short_circuit @ 0x11230 */
 int short_circuit(const int *p, int n) {
-    if ((((uint32_t)(uintptr_t)p < 1) | (n < 1)) != 0) {
+    if (((p == 0) | (n < 1)) != 0) {
         return 0;
     }
     int32_t v1 = 1;
     if (*p != 1) {
-        v1 = (uint32_t)p[(int64_t)n - 1] - 1 < 1;
+        v1 = p[(int64_t)n - 1] == 1;
     }
     return v1;
 }
@@ -113,7 +113,7 @@ int skip_negatives(const int *p, int n) {
     do {
         int32_t v3 = *p;
         ++p;
-        result += (uint32_t)(v3 & -(0 < v3));
+        result += (uint32_t)(0 < v3 ? v3 : 0);
     } while (p != v2);
     return result;
 }

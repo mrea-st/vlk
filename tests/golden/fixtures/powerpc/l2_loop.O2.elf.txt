@@ -61,13 +61,13 @@ int sum_skip_odd(int n) {
     }
     uint32_t v1 = n;
     int32_t v2 = 0;
-    int32_t v3 = 0;
+    uint32_t v3 = 0;
     while (v1 != 0) {
-        if ((v3 & 0x1) > 0) {
-            v2 += (uint32_t)v3;
+        if ((v3 & 0x1) != 0) {
+            v2 += v3;
             sink = v2;
         }
-        v3 += 1U;
+        ++v3;
         --v1;
     }
     return v2;

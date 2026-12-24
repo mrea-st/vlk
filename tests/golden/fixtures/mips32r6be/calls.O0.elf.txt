@@ -14,6 +14,7 @@
 #include <stdarg.h>
 #include <stdint.h>
 
+extern int (*table[])(int); /* address: 0x305f8 */
 extern uint8_t g_40620; /* address: 0x40620 */
 extern uint8_t g_40624; /* address: 0x40624 */
 
@@ -51,9 +52,12 @@ int (*pick_op(int which))(int) {
 == 0x20240 apply_table
 -- decompile
 /* vlk pseudo-C: apply_table @ 0x20240 */
+/* ref: 0x305f8 .data.rel.ro */
 int apply_table(unsigned int index, int x) {
-    return ((uint32_t (*)())((uintptr_t)*(uint32_t *)(uintptr_t)(0x305f8 + index % 3 * 0x4)))(x);
+    return ((uint32_t (*)())((uintptr_t)*(uint32_t *)((uintptr_t)table + index % 3 * 0x4)))(x);
 }
+-- references
+0x305f8 .data.rel.ro
 
 == 0x202bc apply_pointer
 -- decompile

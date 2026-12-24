@@ -38,7 +38,6 @@ compilers/go_probe.go1.27 0x4796e0 runtime.spillArgs: reads r12 without assignin
 compilers/go_probe.go1.27 0x4797a0 runtime.unspillArgs: reads r12 without assigning it
 compilers/rust_probe.rust1.100 0x186d2 <std::backtrace_rs::symbolize::gimli::Cache>::with_global::<std::backtrace_rs::symbolize::gimli::resolve::{closure#1}>: prints an undefined value
 compilers/rust_probe.rust1.100 0x25d20 core::str::pattern::simd_contains::{closure#2}: reads r9 without assigning it
-compilers/rust_probe.rust1.100 0x2e7c1 <std::backtrace_rs::symbolize::gimli::Context>::new: prints an undefined value
 compilers/rust_probe.rust1.100 0x32590 <std::backtrace_rs::symbolize::gimli::elf::Object>::build_id: prints an undefined value
 compilers/rust_probe.rust1.100 0x33a20 <gimli::read::unit::AttributeValue<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>, usize>>::u8_value: reads rdx without assigning it
 compilers/rust_probe.rust1.100 0x33a70 <gimli::read::unit::AttributeValue<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>, usize>>::u16_value: reads rdx without assigning it
@@ -46,21 +45,15 @@ compilers/rust_probe.rust1.100 0x37350 std::fs::buffer_capacity_required: prints
 compilers/rust_probe.rust1.100 0x3b0c0 std::sys::pal::unix::stack_overflow::imp::make_handler: prints an undefined value
 compilers/rust_probe.rust1.100 0x3c6e0 <gimli::read::unit::AttributeValue<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>, usize> as core::clone::Clone>::clone: prints an undefined value
 compilers/rust_probe.rust1.100 0x3e510 <gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian> as gimli::read::reader::Reader>::read_uleb128: reads r9 without assigning it
-compilers/rust_probe.rust1.100 0x3f350 rust_eh_personality: prints an undefined value
 compilers/rust_probe.rust1.100 0x458ee rustc_demangle::v0::basic_type: prints an undefined value
 compilers/rust_probe.rust1.66 0x6060 core::slice::sort::break_patterns: reads rcx without assigning it
 compilers/rust_probe.rust1.66 0xc880 gimli::read::line::FileEntryFormat::parse: prints an undefined value
 compilers/rust_probe.rust1.66 0xf390 gimli::read::unit::AttributeValue<R,Offset>::udata_value: prints an undefined value
 compilers/rust_probe.rust1.66 0x13860 addr2line::ResDwarf<R>::parse: prints an undefined value
 compilers/rust_probe.rust1.66 0x19630 addr2line::function::Function<R>::parse_children: prints an undefined value
-compilers/rust_probe.rust1.66 0x1b990 _$LT$std..io..error..Error$u20$as$u20$core..fmt..Display$GT$::fmt::hd5b411d99678c1fb: prints an undefined value
-compilers/rust_probe.rust1.66 0x1db60 std::path::Components::parse_next_component_back: prints an undefined value
-compilers/rust_probe.rust1.66 0x1dd20 _$LT$std..path..Components$u20$as$u20$core..iter..traits..iterator..Iterator$GT$::next::h0765c3b7f95c6cc6: prints an undefined value
-compilers/rust_probe.rust1.66 0x1e120 _$LT$std..path..Components$u20$as$u20$core..iter..traits..double_ended..DoubleEndedIterator$GT$::next_back::hd30208bbe74b0f4d: prints an undefined value
 compilers/rust_probe.rust1.66 0x23120 std::backtrace_rs::symbolize::gimli::Context::new: prints an undefined value
 compilers/rust_probe.rust1.66 0x243c0 std::backtrace_rs::symbolize::gimli::resolve::{{closure}}: prints an undefined value
 compilers/rust_probe.rust1.66 0x2f1f0 rustc_demangle::v0::HexNibbles::try_parse_uint: prints an undefined value
-compilers/rust_probe.rust1.66 0x39700 _$LT$str$u20$as$u20$core..fmt..Debug$GT$::fmt::h56637bd3577495d6: prints an undefined value
 compilers/rust_probe.rust1.75 0x6190 core::slice::sort::break_patterns: reads rcx without assigning it
 compilers/rust_probe.rust1.75 0xa380 core::str::validations::next_code_point: prints an undefined value
 compilers/rust_probe.rust1.75 0xd9a0 gimli::read::line::FileEntryFormat::parse: prints an undefined value
@@ -69,47 +62,31 @@ compilers/rust_probe.rust1.75 0x16350 gimli::read::rnglists::RngListIter<R>::nex
 compilers/rust_probe.rust1.75 0x17e00 addr2line::ResUnit<R>::dwarf_and_unit_dwo: prints an undefined value
 compilers/rust_probe.rust1.75 0x18190 addr2line::ResUnit<R>::find_function_or_location::{{closure}}: prints an undefined value
 compilers/rust_probe.rust1.75 0x1ffb0 std::fs::buffer_capacity_required: prints an undefined value
-compilers/rust_probe.rust1.75 0x20400 _$LT$std..io..error..Error$u20$as$u20$core..fmt..Display$GT$::fmt::h903d2f90598a70cb: prints an undefined value
-compilers/rust_probe.rust1.75 0x22490 _$LT$std..path..Components$u20$as$u20$core..iter..traits..iterator..Iterator$GT$::next::h897b44223c9dfb99: prints an undefined value
 compilers/rust_probe.rust1.75 0x2c730 std::backtrace_rs::symbolize::gimli::resolve::{{closure}}: prints an undefined value
 compilers/rust_probe.rust1.75 0x31d80 std::backtrace_rs::symbolize::gimli::elf::_$LT$impl$u20$std..backtrace_rs..symbolize..gimli..Mapping$GT$::new_debug::h27329af992ad8c23: prints an undefined value
 compilers/rust_probe.rust1.75 0x32d90 std::backtrace_rs::symbolize::gimli::elf::Object::parse: prints an undefined value
 compilers/rust_probe.rust1.75 0x33860 std::backtrace_rs::symbolize::gimli::elf::Object::search_symtab: prints an undefined value
 compilers/rust_probe.rust1.75 0x39990 rustc_demangle::v0::HexNibbles::try_parse_uint: prints an undefined value
-compilers/rust_probe.rust1.75 0x43540 core::fmt::Formatter::pad: prints an undefined value
 compilers/rust_probe.rust1.83 0x8b10 core::str::validations::next_code_point: prints an undefined value
 compilers/rust_probe.rust1.83 0x12230 gimli::read::line::FileEntryFormat::parse: prints an undefined value
 compilers/rust_probe.rust1.83 0x15c60 gimli::read::dwarf::Unit<R>::new: prints an undefined value
-compilers/rust_probe.rust1.83 0x1a520 _$LT$gimli..read..line..LineProgramHeader$LT$R$C$Offset$GT$$u20$as$u20$core..clone..Clone$GT$::clone::he1548a4c62776d95: prints an undefined value
-compilers/rust_probe.rust1.83 0x1aaa0 addr2line::render_file: prints an undefined value
 compilers/rust_probe.rust1.83 0x1b5c0 addr2line::ResUnit<R>::find_function_or_location::{{closure}}: prints an undefined value
 compilers/rust_probe.rust1.83 0x1f560 addr2line::function::Function<R>::parse_children: prints an undefined value
 compilers/rust_probe.rust1.83 0x21460 std::thread::Thread::name: prints an undefined value
 compilers/rust_probe.rust1.83 0x219f0 std::fs::buffer_capacity_required: prints an undefined value
 compilers/rust_probe.rust1.83 0x23470 std::panic::get_backtrace_style: prints an undefined value
-compilers/rust_probe.rust1.83 0x23690 std::path::Components::as_path: prints an undefined value
-compilers/rust_probe.rust1.83 0x23ce0 _$LT$std..path..Components$u20$as$u20$core..iter..traits..iterator..Iterator$GT$::next::h25e49ecf065fd650: prints an undefined value
 compilers/rust_probe.rust1.83 0x26380 std::panicking::panic_count::increase: reads rcx without assigning it
 compilers/rust_probe.rust1.83 0x294b0 std::backtrace_rs::symbolize::gimli::Context::new: prints an undefined value
 compilers/rust_probe.rust1.83 0x2cb00 std::backtrace_rs::symbolize::gimli::resolve: prints an undefined value
 compilers/rust_probe.rust1.83 0x32210 std::backtrace_rs::symbolize::gimli::elf::Object::build_id: prints an undefined value
 compilers/rust_probe.rust1.83 0x37750 rustc_demangle::v0::HexNibbles::try_parse_uint: prints an undefined value
 compilers/rust_probe.rust1.83 0x3f7c0 alloc::string::String::try_reserve: prints an undefined value
-compilers/rust_probe.rust1.83 0x40d00 core::fmt::Formatter::pad: prints an undefined value
 compilers/rust_probe.rust1.92 0x18310 std::backtrace_rs::symbolize::gimli::elf::Object::build_id: prints an undefined value
 compilers/rust_probe.rust1.92 0x187a6 std::backtrace_rs::symbolize::gimli::Cache::with_global: prints an undefined value
 compilers/rust_probe.rust1.92 0x1f9e0 std::fs::buffer_capacity_required: prints an undefined value
-compilers/rust_probe.rust1.92 0x21bd0 std::env::current_exe: prints an undefined value
-compilers/rust_probe.rust1.92 0x25af0 std::path::Components::as_path: prints an undefined value
 compilers/rust_probe.rust1.92 0x29b80 core::str::validations::next_code_point: prints an undefined value
-compilers/rust_probe.rust1.92 0x2b640 core::cell::once::OnceCell<T>::try_init: prints an undefined value
 compilers/rust_probe.rust1.92 0x38310 gimli::read::line::FileEntryFormat::parse: prints an undefined value
-compilers/rust_probe.rust1.92 0x3b730 gimli::read::unit::AttributeValue<R,Offset>::u8_value: prints an undefined value
-compilers/rust_probe.rust1.92 0x41160 _$LT$std..path..Components$u20$as$u20$core..iter..traits..iterator..Iterator$GT$::next::ha54128b69019ea90: prints an undefined value
-compilers/rust_probe.rust1.92 0x41b30 _$LT$std..path..Components$u20$as$u20$core..iter..traits..double_ended..DoubleEndedIterator$GT$::next_back::hd62205b7ee03a4d5: prints an undefined value
-compilers/rust_probe.rust1.92 0x42470 addr2line::line::render_file: prints an undefined value
 compilers/rust_probe.rust1.92 0x428e0 addr2line::unit::ResUnit<R>::find_function_or_location: prints an undefined value
-compilers/rust_probe.rust1.92 0x44d20 rust_eh_personality: prints an undefined value
 compilers/rust_probe.rust1.92 0x475e5 rustc_demangle::v0::basic_type: prints an undefined value
 go_probe 0x413060 runtime.gcMarkTermination: prints an undefined value
 go_probe 0x43d6c0 runtime.sysmon: prints an undefined value
@@ -168,45 +145,31 @@ go_stripped_arm64 0x74cb0 runtime.debugCallV2: reads x30 without assigning it
 go_stripped_arm64 0x74fc0 runtime.duffzero: reads x20 without assigning it
 go_stripped_arm64 0x750d0 runtime.duffcopy: reads x20 without assigning it
 go_stripped_arm64 0x750d0 runtime.duffcopy: reads x21 without assigning it
-rust_demo 0x16a30 <core::cell::once::OnceCell<core::result::Result<addr2line::line::Lines, gimli::read::Error>>>::try_init::<<core::cell::once::OnceCell<core::result::Result<addr2line::line::Lines, gimli::read::Error>>>::get_or_init<<addr2line::line::LazyLines>::borrow<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>>::{closure#0}>::{closure#0}, !>: prints an undefined value
 rust_demo 0x18a64 <std::backtrace_rs::symbolize::gimli::Cache>::with_global::<std::backtrace_rs::symbolize::gimli::resolve::{closure#1}>: prints an undefined value
-rust_demo 0x1f190 addr2line::line::render_file::<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>>: prints an undefined value
 rust_demo 0x2ae50 <addr2line::unit::ResUnit<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>>>::find_function_or_location: prints an undefined value
 rust_demo 0x2f4f0 <gimli::read::dwarf::Unit<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>, usize>>::new: prints an undefined value
-rust_demo 0x33641 <std::backtrace_rs::symbolize::gimli::Context>::new: prints an undefined value
 rust_demo 0x37460 <std::backtrace_rs::symbolize::gimli::elf::Object>::build_id: prints an undefined value
-rust_demo 0x37bf0 <gimli::read::unit::AttributeValue<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>, usize>>::u8_value: prints an undefined value
 rust_demo 0x3a0c0 std::fs::buffer_capacity_required: prints an undefined value
 rust_demo 0x3e1f0 std::sys::pal::unix::stack_overflow::imp::make_handler: prints an undefined value
-rust_demo 0x3ee80 <gimli::read::line::FileEntry<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>, usize> as core::clone::Clone>::clone: prints an undefined value
-rust_demo 0x42a20 rust_eh_personality: prints an undefined value
 rust_demo 0x48e0d rustc_demangle::v0::basic_type: prints an undefined value
 rust_demo 0x4c141 miniz_oxide::inflate::core::decompress_fast: prints an undefined value
 rust_demo_arm64 0x1000037cc core::ptr::drop_glue::<std::sys::pal::unix::sync::mutex::AttrGuard>: prints an undefined value
 rust_demo_arm64 0x10000bf00 <std::sys::pal::unix::sync::mutex::Mutex>::init: prints an undefined value
-rust_demo_arm64 0x100011598 <std::backtrace_rs::symbolize::gimli::Context>::new: prints an undefined value
 rust_demo_arm64 0x100022058 _OUTLINED_FUNCTION_35: reads v0_hi without assigning it
 rust_demo_arm64 0x1000249f4 <alloc::raw_vec::RawVecInner>::grow_amortized: prints an undefined value
 rust_demo_arm64 0x1000293d8 rustc_demangle::v0::basic_type: prints an undefined value
 rust_demo_arm64 0x100034124 <std::sys::sync::once::queue::Once>::call: prints an undefined value
 rust_demo_arm64 0x1000349d0 <alloc::raw_vec::RawVecInner<std::alloc::System>>::grow_amortized: prints an undefined value
-rust_probe 0x16a30 <core::cell::once::OnceCell<core::result::Result<addr2line::line::Lines, gimli::read::Error>>>::try_init::<<core::cell::once::OnceCell<core::result::Result<addr2line::line::Lines, gimli::read::Error>>>::get_or_init<<addr2line::line::LazyLines>::borrow<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>>::{closure#0}>::{closure#0}, !>: prints an undefined value
 rust_probe 0x18a64 <std::backtrace_rs::symbolize::gimli::Cache>::with_global::<std::backtrace_rs::symbolize::gimli::resolve::{closure#1}>: prints an undefined value
-rust_probe 0x1f190 addr2line::line::render_file::<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>>: prints an undefined value
 rust_probe 0x2ae50 <addr2line::unit::ResUnit<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>>>::find_function_or_location: prints an undefined value
 rust_probe 0x2f4f0 <gimli::read::dwarf::Unit<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>, usize>>::new: prints an undefined value
-rust_probe 0x33641 <std::backtrace_rs::symbolize::gimli::Context>::new: prints an undefined value
 rust_probe 0x37460 <std::backtrace_rs::symbolize::gimli::elf::Object>::build_id: prints an undefined value
-rust_probe 0x37bf0 <gimli::read::unit::AttributeValue<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>, usize>>::u8_value: prints an undefined value
 rust_probe 0x3a0c0 std::fs::buffer_capacity_required: prints an undefined value
 rust_probe 0x3e1f0 std::sys::pal::unix::stack_overflow::imp::make_handler: prints an undefined value
-rust_probe 0x3ee80 <gimli::read::line::FileEntry<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>, usize> as core::clone::Clone>::clone: prints an undefined value
-rust_probe 0x42a20 rust_eh_personality: prints an undefined value
 rust_probe 0x48e0d rustc_demangle::v0::basic_type: prints an undefined value
 rust_probe 0x4c141 miniz_oxide::inflate::core::decompress_fast: prints an undefined value
 rust_probe_arm64 0x1000037cc core::ptr::drop_glue::<std::sys::pal::unix::sync::mutex::AttrGuard>: prints an undefined value
 rust_probe_arm64 0x10000bf00 <std::sys::pal::unix::sync::mutex::Mutex>::init: prints an undefined value
-rust_probe_arm64 0x100011598 <std::backtrace_rs::symbolize::gimli::Context>::new: prints an undefined value
 rust_probe_arm64 0x100022058 _OUTLINED_FUNCTION_35: reads v0_hi without assigning it
 rust_probe_arm64 0x1000249f4 <alloc::raw_vec::RawVecInner>::grow_amortized: prints an undefined value
 rust_probe_arm64 0x1000293d8 rustc_demangle::v0::basic_type: prints an undefined value
@@ -220,17 +183,11 @@ rust_probe_arm64_stripped 0x1000249f4 <alloc::raw_vec::RawVecInner>::grow_amorti
 rust_probe_arm64_stripped 0x1000293d8 -: prints an undefined value
 rust_probe_arm64_stripped 0x100034124 <std::sys::sync::once::queue::Once>::call: prints an undefined value
 rust_probe_arm64_stripped 0x1000349d0 -: prints an undefined value
-rust_probe_stripped 0x16a30 -: prints an undefined value
 rust_probe_stripped 0x18a64 -: prints an undefined value
-rust_probe_stripped 0x1f190 -: prints an undefined value
 rust_probe_stripped 0x2ae50 -: prints an undefined value
 rust_probe_stripped 0x2f4f0 -: prints an undefined value
-rust_probe_stripped 0x33641 -: prints an undefined value
 rust_probe_stripped 0x37460 -: prints an undefined value
-rust_probe_stripped 0x37bf0 -: prints an undefined value
 rust_probe_stripped 0x3a0c0 -: prints an undefined value
 rust_probe_stripped 0x3e1f0 -: prints an undefined value
-rust_probe_stripped 0x3ee80 -: prints an undefined value
-rust_probe_stripped 0x42a20 -: prints an undefined value
 rust_probe_stripped 0x48e0d -: prints an undefined value
 rust_probe_stripped 0x4c141 -: prints an undefined value

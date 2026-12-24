@@ -94,6 +94,7 @@ pub(super) fn optimize(
     passes::checked("dce::drop_unread_state", &mut ir, |ir| {
         passes::dce::drop_unread_state(ir);
     });
+    passes::dce::drop_unset(&mut ir);
     super::callees::record(&mut ir, program);
     passes::checked("import_arguments::mark_undecided", &mut ir, |ir| {
         super::import_arguments::mark_undecided(program, ir);
@@ -177,7 +178,7 @@ fn simplify_registers(
         uniform_32.extend(whole.into_iter().flat_map(|whole| whole.entered));
     }
     passed(deadline)?;
-    passes::call_results::undefine_clobbered_reads(ir);
+    passes::call_results::undefine_unset_reads(ir);
     let simplification = cleanup_before_split(ir, program, reached, deadline)?;
     Ok((uniform_32, returned, simplification))
 }

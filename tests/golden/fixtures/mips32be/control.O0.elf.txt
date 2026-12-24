@@ -17,7 +17,7 @@ int matrix_trace(const int *m, int n) {
     int32_t result = 0;
     for (int32_t i = 0; i < n; i++) {
         for (int32_t j = 0; j < n; j++) {
-            if ((i ^ j) == 0) {
+            if (i == j) {
                 result += (uint32_t)m[(int32_t)((uint32_t)i * n + j)];
             }
         }
@@ -43,6 +43,7 @@ int cleanup_on_error(int a, int b, int *out) {
 == 0x20328 fallthrough
 -- decompile
 /* vlk pseudo-C: fallthrough @ 0x20328 */
+/* ref: 0x10148 .rodata */
 int fallthrough(int x) {
     int32_t v3 = 0;
     switch ((uint32_t)x) {
@@ -62,6 +63,8 @@ int fallthrough(int x) {
     }
     return (uint32_t)v3 + 4;
 }
+-- references
+0x10148 .rodata
 
 == 0x203f8 sparse
 -- decompile
@@ -95,8 +98,8 @@ int short_circuit(const int *p, int n) {
         return v4;
     }
     int32_t v5 = 1;
-    if ((*p ^ 0x1) != 0) {
-        v5 = (p[(int32_t)((uint32_t)n - 1)] ^ 0x1) == 0;
+    if (*p != 1) {
+        v5 = p[(int32_t)((uint32_t)n - 1)] == 1;
     }
     return v5;
 }
@@ -126,7 +129,7 @@ int find_pair(const int *p, int n, int target) {
                 ++v1;
                 break;
             }
-            if (((uint32_t)p[v1] + p[v2] ^ target) == 0) {
+            if ((uint32_t)p[v1] + p[v2] == target) {
                 return (uint32_t)v1 * n + v2;
             }
             ++v2;

@@ -1839,23 +1839,23 @@ void test_bits(unsigned int *out, const unsigned int *a, const unsigned int *b, 
             v2 = (uintptr_t)b - (uintptr_t)out;
         }
         if (v2 <= 0xffffffef || v2 == 0xfffffff0) {
-            uintptr_t v11 = (uintptr_t)a;
-            uintptr_t v12 = (uintptr_t)b;
-            uintptr_t v13 = (uintptr_t)out;
+            uintptr_t v10 = (uintptr_t)a;
+            uintptr_t v11 = (uintptr_t)b;
+            uintptr_t v12 = (uintptr_t)out;
             v1 = n & 0x7ffffffc;
-            uint32_t v21 = v1;
+            uint32_t v20 = v1;
             do {
-                struct vlk_vector vector = { .low.u64 = *(uint64_t *)v11 << 32 | *(uint64_t *)v11 >> 32, .high.u64 = *(uint64_t *)(v11 + 0x8) << 32 | *(uint64_t *)(v11 + 0x8) >> 32 };
+                struct vlk_vector vector = { .low.u64 = *(uint64_t *)v10 << 32 | *(uint64_t *)v10 >> 32, .high.u64 = *(uint64_t *)(v10 + 0x8) << 32 | *(uint64_t *)(v10 + 0x8) >> 32 };
+                v10 += 16;
+                v20 -= 4;
+                struct vlk_vector vector_2 = { .low.s64 = *(uint64_t *)v11 << 32 | *(uint64_t *)v11 >> 32, .high.s64 = *(uint64_t *)(v11 + 0x8) << 32 | *(uint64_t *)(v11 + 0x8) >> 32 };
                 v11 += 16;
-                v21 -= 4;
-                struct vlk_vector vector_2 = { .low.s64 = *(uint64_t *)v12 << 32 | *(uint64_t *)v12 >> 32, .high.s64 = *(uint64_t *)(v12 + 0x8) << 32 | *(uint64_t *)(v12 + 0x8) >> 32 };
-                v12 += 16;
                 vector.low.u64 = ~vlk_equal_lanes32(vector_2.low.s64 & vector.low.u64, 0);
                 vector.high.u64 = ~vlk_equal_lanes32(vector_2.high.s64 & vector.high.u64, 0);
-                *(uint64_t *)v13 = vector.low.u64 << 32 | vector.low.u64 >> 32;
-                *(uint64_t *)(v13 + 0x8) = vector.high.u64 << 32 | vector.high.u64 >> 32;
-                v13 += 16;
-            } while (v21 != 0);
+                *(uint64_t *)v12 = vector.low.u64 << 32 | vector.low.u64 >> 32;
+                *(uint64_t *)(v12 + 0x8) = vector.high.u64 << 32 | vector.high.u64 >> 32;
+                v12 += 16;
+            } while (v20 != 0);
             if (n == v1) {
                 return;
             }
@@ -1866,12 +1866,11 @@ void test_bits(unsigned int *out, const unsigned int *a, const unsigned int *b, 
     uintptr_t v6 = (uintptr_t)(out + (int32_t)v1);
     uint32_t i = n - v1;
     do {
-        int32_t v22 = *(uint32_t *)v4;
+        int32_t v21 = *(uint32_t *)v4;
         v4 += 4;
         int32_t v9 = *(uint32_t *)v5;
         v5 += 4;
-        v22 &= v9;
-        *(uint32_t *)v6 = (v22 != 0 ? 0xffffffff : v22);
+        *(uint32_t *)v6 = ((v21 & v9) != 0 ? 0xffffffff : 0);
         v6 += 4;
         --i;
     } while (i != 0);

@@ -40,6 +40,7 @@ int cleanup_on_error(int a, int b, int *out) {
 == 0x202c0 fallthrough
 -- decompile
 /* vlk pseudo-C: fallthrough @ 0x202c0 */
+/* ref: 0x10148 .rodata */
 int fallthrough(int x) {
     int32_t v3 = 0;
     switch ((uint32_t)x) {
@@ -59,6 +60,8 @@ int fallthrough(int x) {
     }
     return (uint32_t)v3 + 4;
 }
+-- references
+0x10148 .rodata
 
 == 0x20378 sparse
 -- decompile
@@ -93,7 +96,7 @@ int short_circuit(const int *p, int n) {
     }
     int32_t v5 = 1;
     if (*p != 1) {
-        v5 = (p[(int64_t)n - 1] ^ 0x1) == 0;
+        v5 = p[(int64_t)n - 1] == 1;
     }
     return v5;
 }

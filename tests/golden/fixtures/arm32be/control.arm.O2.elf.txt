@@ -132,7 +132,7 @@ int short_circuit(const int *p, int n) {
     if (*(uint32_t *)v1 == 1) {
         return 1;
     }
-    return __builtin_clzg(*(uint32_t *)(v1 + ((uint64_t)n << 2) - 0x4) - 1, 32) >> 5;
+    return *(uint32_t *)(v1 + ((uint64_t)n << 2) - 0x4) == 1;
 }
 
 == 0x20240 skip_negatives

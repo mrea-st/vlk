@@ -52,9 +52,12 @@ int (*pick_op(int which))(int) {
 == 0x20348 apply_table
 -- decompile
 /* vlk pseudo-C: apply_table @ 0x20348 */
+/* ref: 0x30768 .data.rel.ro */
 int apply_table(unsigned int index, int x) {
     return ((uint64_t (*)())(table[((int32_t)index & 0xffffffff) % 3]))(x);
 }
+-- references
+0x30768 .data.rel.ro
 
 == 0x203d0 apply_pointer
 -- decompile

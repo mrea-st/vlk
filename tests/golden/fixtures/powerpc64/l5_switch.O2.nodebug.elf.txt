@@ -59,17 +59,11 @@ int32_t dense(int32_t a0) {
             break;
         case 14:
         case 15:
-            switch (a0) {
-            case 14:
+            if (a0 == 14) {
                 c4();
                 break;
-            case 15:
-                c5();
-                break;
-            default:
-                g_sink = 0;
-                break;
             }
+            c5();
             break;
         case 16:
             c6();
@@ -110,32 +104,20 @@ int32_t dense(int32_t a0) {
             c11();
             break;
         default:
-            switch (a0) {
-            case 18:
+            if (a0 == 18) {
                 c8();
                 break;
-            case 19:
-                c9();
-                break;
-            default:
-                g_sink = 0;
-                break;
             }
+            c9();
             break;
         }
         return g_sink;
     }
     if (a0 < 24) {
-        switch (a0) {
-        case 22:
+        if (a0 == 22) {
             c12();
-            break;
-        case 23:
+        } else {
             c13();
-            break;
-        default:
-            g_sink = 0;
-            break;
         }
         return g_sink;
     }

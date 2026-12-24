@@ -726,6 +726,7 @@ fn render_with(
         condition_provider: vacant_name("vlk_unknown_condition", &mut taken),
         goroutine,
         isa: ir.isa,
+        stack_pointer_moves: written_registers.contains(&stack_pointer),
         results: results.clone(),
         void_return: interface.ret_type == CType::Void,
         float_return,

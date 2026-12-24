@@ -844,6 +844,12 @@ fn arithmetic(
     bits: u32,
     usage: ConstantUse,
 ) -> Printed {
+    if !ctx.stack_pointer_moves
+        && frame_slot(value, 0, vlk_arch::arch::stack_pointer(ctx.isa)).is_some()
+        && let Some(address) = local_address(value, ctx, bits, true)
+    {
+        return address.address_integer();
+    }
     let side = |expr: &Expr| {
         let printed = print_in(expr, ctx, bits, usage);
         if printed.is_pointer() {

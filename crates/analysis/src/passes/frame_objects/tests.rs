@@ -374,6 +374,54 @@ fn an_address_a_pointer_is_compared_with_ends_the_object_the_pointer_is_in() {
     }
 }
 
+/// `p = sp; do { p[-1] = 1; p = p - 1; } while (x0 != 0); f(p)` in a frame of 128 bytes: `p`
+/// starts at the end of the frame's one object, a buffer filled from its end. One that
+/// moves up is into what the caller put there.
+#[test]
+fn a_pointer_that_moves_down_from_the_top_of_the_frame_starts_at_the_end_of_an_object() {
+    for (step, expected) in [(-1, Some((-128, 128))), (1, None)] {
+        let pointer = vlk_ir::ir::RegRef::new(vlk_ir::ir::VARIABLE_BASE, 64);
+        let past = |by: i64| {
+            Expr::bin(
+                BinOp::Add,
+                Expr::reg(pointer.index, 64),
+                Expr::number(by as u64),
+            )
+        };
+        let block = |start, stmts| vlk_ir::ir::Block { start, stmts };
+        let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
+        ir.frame_bottom = -128;
+        ir.blocks = vec![
+            block(0, vec![Stmt::assign(pointer, Expr::reg(SP, 64))]),
+            block(
+                0x10,
+                vec![
+                    Stmt::store(past(step.min(0)), Expr::number(1), 1),
+                    Stmt::assign(pointer, past(step)),
+                    Stmt {
+                        at: None,
+                        kind: StmtKind::Brif {
+                            cond: vlk_ir::ir::Cond::Ne,
+                            width: 64,
+                            lhs: Expr::reg(0, 64),
+                            rhs: Expr::number(0),
+                            target: 0x10,
+                        },
+                    },
+                ],
+            ),
+            block(0x20, vec![Stmt::ret(Expr::reg(pointer.index, 64))]),
+        ];
+        let layout = layout(&ir, displacements(&ir), &|_| None);
+        super::write_ends(&mut ir, &layout, &[]);
+        let StmtKind::Assign { value, .. } = &ir.blocks[0].stmts[0].kind else {
+            unreachable!("the pointer is assigned");
+        };
+        assert_eq!(super::end_parts(value, SP), expected, "{}", ir.render());
+        assert_eq!(layout.placement().objects.len(), usize::from(step < 0));
+    }
+}
+
 /// `p = a + 4 * i` with `a` declared at `sp - 40` and `p` kept at `sp - 48`: an index from
 /// where an array is declared leaves what lies beside the array alone.
 #[test]
@@ -586,4 +634,59 @@ fn an_index_added_where_no_object_starts_may_be_of_any_above() {
     };
     assert_eq!(joined(vec![store(-48, 4)]), Some(-48));
     assert_eq!(joined(vec![use_of(slot(-48))]), None);
+}
+
+/// `*x0 = &a - a + 0x400` with `a` at `sp - 32`: the constant is no part of an address in
+/// the frame, whose objects end where it does.
+#[test]
+fn a_constant_added_past_the_frame_is_no_part_of_an_address_in_it() {
+    let read = Expr::load(slot(-32), 8);
+    let below = Expr::bin(BinOp::Sub, slot(-32), read);
+    let stmts = vec![
+        store(-48, 8),
+        store(-32, 8),
+        Stmt::store(Expr::reg(1, 64), slot(-32), 8),
+        Stmt::store(
+            Expr::reg(0, 64),
+            Expr::bin(BinOp::Add, below, Expr::number(0x400)),
+            8,
+        ),
+        Stmt::ret(Expr::number(0)),
+    ];
+    let ir = FunctionIr::single_block(Isa::AArch64, stmts);
+    let placement = layout(&ir, displacements(&ir), &|_| None).placement();
+    let ends = placement.objects.iter();
+    let mut ends = ends.map(|(slot, size)| slot.saturating_add_unsigned(*size));
+    assert!(ends.all(|end| end <= 0), "{:?}", placement.objects);
+}
+
+/// `x0 - (sp - 64) < 64` asks whether `x0` points into the frame, as Go does before it
+/// returns a slice that may still use a local array: all it may point into is one object.
+#[test]
+fn the_bytes_a_pointer_is_tested_to_be_in_are_one_object() {
+    for (cond, last) in [(vlk_ir::ir::Cond::Cs, 64), (vlk_ir::ir::Cond::Hi, 63)] {
+        let mut ir = FunctionIr::single_block(
+            Isa::AArch64,
+            vec![
+                store(-48, 8),
+                Stmt::store(Expr::reg(1, 64), slot(-32), 8),
+                Stmt {
+                    at: None,
+                    kind: StmtKind::Brif {
+                        cond,
+                        width: 64,
+                        lhs: Expr::bin(BinOp::Sub, Expr::reg(0, 64), slot(-64)),
+                        rhs: Expr::number(last),
+                        target: 0x10,
+                    },
+                },
+            ],
+        );
+        ir.blocks.push(vlk_ir::ir::Block {
+            start: 0x10,
+            stmts: vec![Stmt::ret(Expr::number(0))],
+        });
+        let placement = layout(&ir, displacements(&ir), &|_| None).placement();
+        assert_eq!(placement.objects, vec![(-64, 64)], "{cond:?}");
+    }
 }

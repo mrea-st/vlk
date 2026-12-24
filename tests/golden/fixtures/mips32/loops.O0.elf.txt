@@ -24,7 +24,7 @@ int count_bits(unsigned int x) {
 /* vlk pseudo-C: sum_until @ 0x201d4 */
 int sum_until(int limit) {
     int32_t result = 0;
-    for (int32_t i = 1; ((limit < i) ^ 0x1) != 0; i += 1U) {
+    for (int32_t i = 1; limit >= i; i += 1U) {
         result += (uint32_t)i;
     }
     return result;

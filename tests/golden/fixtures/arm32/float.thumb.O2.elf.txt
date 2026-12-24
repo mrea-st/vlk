@@ -86,6 +86,5 @@ double widen(float x) {
 -- decompile
 /* vlk pseudo-C: compare_doubles @ 0x20208 */
 int compare_doubles(double a, double b) {
-    int32_t v1 = ((union { double value; uint64_t bits; }){ .value = a }).bits;
-    return (v1 != 0 ? 0xffffffff : v1);
+    return ((uint32_t)((union { double value; uint64_t bits; }){ .value = a }).bits != 0 ? 0xffffffff : 0);
 }

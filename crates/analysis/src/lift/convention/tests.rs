@@ -132,6 +132,40 @@ fn arm64_assembly_functions_that_reach_the_callers_frame_take_the_assembly_abi()
 }
 
 #[test]
+fn an_arm64_wrapper_of_a_compiled_function_takes_the_assembly_abi() {
+    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .join("tests/fixtures/go_probe_arm64");
+    let program = vlk_program::program::Program::new(crate::lift::load(&path).unwrap());
+    let conventions = |name: &str| -> Vec<Convention> {
+        program
+            .image()
+            .functions
+            .values()
+            .filter(|function| function.name.as_deref() == Some(name))
+            .map(|function| convention_of(&program, function.addr))
+            .collect()
+    };
+    // The assembly calls the wrappers of newproc and badmcall with an argument on the stack.
+    // The other wrapper lets Go code call a function written in assembly.
+    for (name, expected) in [
+        (
+            "runtime.newproc",
+            [Convention::GoArm64, Convention::GoAbi0Arm64],
+        ),
+        (
+            "runtime.badmcall",
+            [Convention::GoArm64, Convention::GoAbi0Arm64],
+        ),
+        (
+            "runtime.asmcgocall",
+            [Convention::GoAbi0Arm64, Convention::GoArm64],
+        ),
+    ] {
+        assert_eq!(conventions(name), expected, "{name}");
+    }
+}
+
+#[test]
 fn abi0_wrappers_initialize_fixed_registers_before_the_call() {
     let code = vec![
         0x45, 0x0f, 0x57, 0xff, 0x64, 0x4c, 0x8b, 0x34, 0x25, 0xf8, 0xff, 0xff, 0xff, 0xe8, 0, 0,

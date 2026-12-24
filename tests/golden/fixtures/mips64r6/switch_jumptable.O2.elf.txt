@@ -9,6 +9,7 @@ extern volatile int g; /* address: 0x30570 */
 == 0x20260 d7
 -- decompile
 /* vlk pseudo-C: d7 @ 0x20260 */
+/* ref: 0x10208 .rodata */
 /* ref: 0x30570 .bss */
 int d7(int x) {
     uint32_t v2;
@@ -100,4 +101,5 @@ int d7(int x) {
     return g;
 }
 -- references
+0x10208 .rodata
 0x30570 .bss

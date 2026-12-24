@@ -70,7 +70,7 @@ fn all_call_outputs_keep_provenance_through_ssa_and_splitting() {
         let before = eval::run(&ir, &setup);
         assert!(matches!(before, Outcome::Return { .. }), "{before:?}");
         let mut defined = ir.clone();
-        crate::passes::call_results::undefine_clobbered_reads(&mut defined);
+        crate::passes::call_results::undefine_unset_reads(&mut defined);
         assert_eq!(eval::run(&defined, &setup), before);
         let ssa = build(&ir).unwrap();
         verify(&ssa).unwrap();
@@ -1057,6 +1057,15 @@ fn byte_after_call(clobbers: Option<vlk_types::types::Registers>) -> FunctionIr 
     )
 }
 
+/// `rcx = undefined; mov cl, 1; mov eax, ecx; ret`, as where a jump through a table leaves
+/// the address it went to in `rcx`.
+fn byte_after_a_jump() -> FunctionIr {
+    let mut ir = byte_after_call(None);
+    let unset = Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new());
+    ir.blocks[0].stmts[0] = assign(1, unset);
+    ir
+}
+
 /// A function that returns `rax` and `rdx`, having written the low byte of
 /// `rdx` alone; `rdx` is a parameter when `taken`.
 fn byte_in_a_second_result(taken: bool, convention: vlk_types::types::Convention) -> FunctionIr {
@@ -1122,6 +1131,13 @@ fn a_read_keeps_the_value_a_register_holds_only_where_the_abi_keeps_it() {
             false,
         ),
         (
+            "a register left without a value",
+            byte_after_a_jump(),
+            1,
+            1,
+            false,
+        ),
+        (
             "a register the callee keeps",
             byte_after_call(Some(vlk_types::types::Registers::default())),
             1,
@@ -1158,7 +1174,7 @@ fn a_read_keeps_the_value_a_register_holds_only_where_the_abi_keeps_it() {
         ),
     ];
     for (name, mut ir, position, register, kept) in rows {
-        crate::passes::call_results::undefine_clobbered_reads(&mut ir);
+        crate::passes::call_results::undefine_unset_reads(&mut ir);
         crate::passes::simplify::simplify(&mut ir);
         assert_eq!(
             reads(&ir.blocks[0].stmts[position]).contains(&register),

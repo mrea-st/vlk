@@ -13,7 +13,7 @@ pub use flow::{
     Forward, Place, agree, analysis, backward, common, forward, forward_on_known_ways, leaving,
     replace, visit,
 };
-pub use liveness::{Live, Liveness, live_in, unneeded};
+pub use liveness::{Live, Liveness, holds_nothing, live_in, unneeded, unneeded_on};
 
 /// The landing pads of a function, each with the ranges of code whose calls
 /// unwind into it.

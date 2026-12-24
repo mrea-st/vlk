@@ -14,8 +14,12 @@
 #include <stdarg.h>
 #include <stdint.h>
 
+extern int (*table[])(int); /* address: 0x30680 */
+
 int is_even(int n);
 int is_odd(int n);
+int square(int x);
+int twice(int x);
 int32_t sum9(int32_t a, int32_t b, int32_t c, int32_t d, int32_t e, int32_t f, int32_t g, int32_t h, int32_t i);
 /* end vlk prelude */
 
@@ -37,15 +41,18 @@ int square(int x) {
 -- decompile
 /* vlk pseudo-C: pick_op @ 0x201fc */
 int (*pick_op(int which))(int) {
-    return (int (*)(int))(uintptr_t)(which != 0 ? 0x201c4 : 0x20190);
+    return (int (*)(int))(which != 0 ? (uintptr_t)square : (uintptr_t)twice);
 }
 
 == 0x20254 apply_table
 -- decompile
 /* vlk pseudo-C: apply_table @ 0x20254 */
+/* ref: 0x30680 .data.rel.ro */
 int apply_table(unsigned int index, int x) {
-    return ((uint32_t (*)())((uintptr_t)*(uint32_t *)(uintptr_t)(0x30680 + (index % 3 << 2))))(x);
+    return ((uint32_t (*)())((uintptr_t)*(uint32_t *)((uintptr_t)table + (index % 3 << 2))))(x);
 }
+-- references
+0x30680 .data.rel.ro
 
 == 0x202c0 apply_pointer
 -- decompile
@@ -58,7 +65,7 @@ int apply_pointer(int (*f)(int), int x) {
 -- decompile
 /* vlk pseudo-C: factorial @ 0x20308 */
 int factorial(int n) {
-    if (((1 < n) ^ 0x1) != 0) {
+    if (1 >= n) {
         return 1;
     }
     return n * (uint32_t)factorial((uint32_t)n - 1);

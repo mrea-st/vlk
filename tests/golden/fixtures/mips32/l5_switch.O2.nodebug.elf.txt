@@ -43,6 +43,7 @@ void c9(void);
 == 0x20190 dense
 -- decompile
 /* vlk pseudo-C: dense @ 0x20190 */
+/* ref: 0x10148 .rodata */
 /* ref: 0x305e0 .bss */
 int32_t dense(int32_t a0) {
     switch (a0) {
@@ -101,6 +102,7 @@ int32_t dense(int32_t a0) {
     return g_sink;
 }
 -- references
+0x10148 .rodata
 0x305e0 .bss
 
 == 0x20374 c0

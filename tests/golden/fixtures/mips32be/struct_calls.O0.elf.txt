@@ -85,7 +85,7 @@ int state_step(struct state *s, int flush) {
 int stream_run(struct stream *strm, int flush) {
     struct stream *v4 = strm;
     struct state *v1 = (struct state *)(uintptr_t)strm->state;
-    if (v1 == 0 || (uint32_t)(v1->owner ^ (uintptr_t)strm) != 0) {
+    if (v1 == 0 || v1->owner != (uint32_t)(uintptr_t)strm) {
         return -2;
     }
     int32_t v2 = state_step(v1, flush);

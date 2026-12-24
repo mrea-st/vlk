@@ -21,9 +21,8 @@ void __wasm_call_ctors(void) {
 -- decompile
 /* vlk pseudo-C: matrix_trace @ 0x1000001f7 */
 int32_t matrix_trace(uint32_t *a0, int32_t a1) {
-    uint32_t v9;
     uint32_t v11;
-    uint32_t j_2;
+    uint32_t j;
 
     uintptr_t v1 = (uintptr_t)a0;
     if (a1 < 1) {
@@ -35,42 +34,40 @@ int32_t matrix_trace(uint32_t *a0, int32_t a1) {
     int32_t v6 = (uint32_t)a1 < 4;
     for (uint32_t i = 0; (int32_t)i < a1; i++) {
         uintptr_t v8 = v1 + ((uint64_t)(int32_t)(i * a1) << 2) + ((uint64_t)(int32_t)i << 2);
+        uint32_t v9 = 0;
         if (v6 == 0) {
-            uint32_t j = 0;
             do {
-                v11 = j;
+                v11 = v9;
                 if (i == v11) {
                     v5 += *(uint32_t *)v8;
                 }
-                j = v11 + 1;
-                if (i == j) {
+                v9 = v11 + 1;
+                if (i == v9) {
                     v5 += *(uint32_t *)v8;
                 }
-                ++j;
-                if (i == j) {
+                ++v9;
+                if (i == v9) {
                     v5 += *(uint32_t *)v8;
                 }
-                ++j;
-                if (i == j) {
+                ++v9;
+                if (i == v9) {
                     v5 += *(uint32_t *)v8;
                 }
-                ++j;
-            } while (j != v3);
+                ++v9;
+            } while (v9 != v3);
             if (v4 == 0) {
                 goto L_1000002fd;
             }
             v9 = v11 + 4;
-        } else {
-            v9 = 0;
         }
-        j_2 = v4;
+        j = v4;
         do {
             if (i == v9) {
                 v5 += *(uint32_t *)v8;
             }
             ++v9;
-            --j_2;
-        } while (j_2 != 0);
+            --j;
+        } while (j != 0);
     L_1000002fd:
     }
     return v5;

@@ -102,18 +102,18 @@ int32_t sum_skip_odd(int32_t a0) {
         return 0;
     }
     uint32_t v1 = a0 & 0x7;
-    int32_t v2 = 0;
+    uint32_t v2 = 0;
     int32_t v3 = 0;
     if ((uint32_t)a0 >= 8) {
         for (uint64_t i = (((uint32_t)(a0 & 0x7ffffff8) - 8) >> 3) + 1; i != 0; i--) {
-            v3 = (uint32_t)v2 + v3 + 1;
+            v3 = v2 + v3 + 1;
             sink = v3;
-            v3 = (uint32_t)v2 + v3 + 3;
+            v3 = v2 + v3 + 3;
             sink = v3;
-            v3 = (uint32_t)v2 + v3 + 5;
+            v3 = v2 + v3 + 5;
             sink = v3;
-            v3 += (uint32_t)v2;
-            v2 += 8U;
+            v3 += v2;
+            v2 += 8;
             v3 += 7U;
             sink = v3;
         }
@@ -122,11 +122,11 @@ int32_t sum_skip_odd(int32_t a0) {
         }
     }
     for (uint64_t i_2 = (uint64_t)(v1 - 1) + 1; i_2 != 0; i_2--) {
-        if ((v2 & 0x1) > 0) {
-            v3 += (uint32_t)v2;
+        if ((v2 & 0x1) != 0) {
+            v3 += v2;
             sink = v3;
         }
-        v2 += 1U;
+        ++v2;
     }
     return v3;
 }

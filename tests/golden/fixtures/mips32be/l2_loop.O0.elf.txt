@@ -62,7 +62,7 @@ int sum_skip_odd(int n) {
 /* vlk pseudo-C: find_first @ 0x20358 */
 int find_first(const int *p, int n, int v) {
     for (int32_t i = 0; i < n; i++) {
-        if ((p[i] ^ v) == 0) {
+        if (p[i] == v) {
             return i;
         }
     }

@@ -77,7 +77,7 @@ int32_t Virtual__value(struct S4 *a0);
 int64_t Multiple___Multiple_7d8(int64_t a0);
 int64_t Virtual___Virtual_884(int64_t a0);
 int64_t dispatch(uint64_t *a0);
-int64_t operator_delete_6d0(int64_t a0);
+int64_t operator_delete_6d0(int64_t a0, int64_t a1);
 struct S1 *Multiple__Multiple_758(struct S1 *a0, int64_t a1);
 struct S1 *Root__Root_6a0(struct S1 *a0, int32_t a1);
 struct S1 *Virtual__Virtual_808(struct S1 *a0, int64_t a1);
@@ -140,14 +140,14 @@ void Root___Root_6c4(void) {
 -- decompile
 /* vlk pseudo-C: Root::~Root() @ 0x6c8 */
 int64_t Root___Root_6c8(int64_t a0) {
-    operator_delete_6d0(a0);
+    operator_delete_6d0(a0, 16);
     return a0;
 }
 
 == 0x6d0 operator delete(void*, unsigned long)
 -- decompile
 /* vlk pseudo-C: operator delete(void*, unsigned long) @ 0x6d0 */
-int64_t operator_delete_6d0(int64_t a0) {
+int64_t operator_delete_6d0(int64_t a0, int64_t a1) {
     return a0;
 }
 
@@ -205,7 +205,7 @@ void *Single___Single_724(void *a0) {
 /* vlk pseudo-C: Single::~Single() @ 0x728 */
 int64_t Single___Single_728(int64_t a0) {
     Single___Single_724((void *)a0);
-    operator_delete_6d0(a0);
+    operator_delete_6d0(a0, 16);
     return a0;
 }
 
@@ -234,7 +234,7 @@ int64_t Other___Other_74c(int64_t a0) {
 -- decompile
 /* vlk pseudo-C: Other::~Other() @ 0x750 */
 int64_t Other___Other_750(int64_t a0) {
-    operator_delete_6d0(a0);
+    operator_delete_6d0(a0, 8);
     return a0;
 }
 
@@ -320,7 +320,7 @@ int64_t virtual_override_thunk__offset__16____Multiple___Multiple_____7d4(int64_
 -- decompile
 /* vlk pseudo-C: Multiple::~Multiple() @ 0x7d8 */
 int64_t Multiple___Multiple_7d8(int64_t a0) {
-    operator_delete_6d0(a0);
+    operator_delete_6d0(a0, 24);
     return a0;
 }
 
@@ -401,7 +401,7 @@ int64_t virtual_override_thunk__virtual_offset_0___32____Virtual___Virtual_____8
 -- decompile
 /* vlk pseudo-C: Virtual::~Virtual() @ 0x884 */
 int64_t Virtual___Virtual_884(int64_t a0) {
-    operator_delete_6d0(a0);
+    operator_delete_6d0(a0, 32);
     return a0;
 }
 

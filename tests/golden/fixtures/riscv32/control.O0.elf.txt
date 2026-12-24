@@ -93,7 +93,7 @@ int short_circuit(const int *p, int n) {
     }
     int32_t v5 = 1;
     if (*p != 1) {
-        v5 = (uint32_t)p[(int64_t)n - 1] - 1 < 1;
+        v5 = p[(int64_t)n - 1] == 1;
     }
     return v5;
 }

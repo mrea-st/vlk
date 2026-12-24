@@ -8,6 +8,8 @@
 0x20300 144 find_pair symtab
 /* vlk prelude */
 #include <stdint.h>
+
+static const uint8_t _switch_table_fallthrough[4] = {7, 6, 4, 8}; /* address: 0x10148 */
 /* end vlk prelude */
 
 == 0x20150 matrix_trace
@@ -48,13 +50,16 @@ int32_t cleanup_on_error(int32_t a0, int32_t a1, uint32_t *a2) {
 == 0x201f0 fallthrough
 -- decompile
 /* vlk pseudo-C: fallthrough @ 0x201f0 */
+/* ref: 0x10148 .rodata */
 int32_t fallthrough(uint32_t a0) {
     int32_t result = -1;
     if (a0 < 4) {
-        result = *(uint8_t *)(0x10148 + (uint64_t)a0);
+        result = _switch_table_fallthrough[(int32_t)a0];
     }
     return result;
 }
+-- references
+0x10148 .rodata
 
 == 0x20220 sparse
 -- decompile
@@ -84,7 +89,7 @@ int32_t short_circuit(uint32_t *a0, int32_t a1) {
     }
     int32_t v2 = 1;
     if (*a0 != 1) {
-        v2 = (a0[(int64_t)a1 - 1] ^ 0x1) == 0;
+        v2 = a0[(int64_t)a1 - 1] == 1;
     }
     return v2;
 }

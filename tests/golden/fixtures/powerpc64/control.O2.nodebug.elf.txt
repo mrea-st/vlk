@@ -236,7 +236,7 @@ int32_t short_circuit(uint32_t *a0, int32_t a1) {
     if (*a0 == 1) {
         return 1;
     }
-    return __builtin_clzg(*(uint32_t *)((uint8_t *)a0 + ((uint64_t)a1 << 2 & 0x3fffffffc) - 0x4) ^ 0x1, 32) >> 5;
+    return *(uint32_t *)((uint8_t *)a0 + ((uint64_t)a1 << 2 & 0x3fffffffc) - 0x4) == 1;
 }
 
 == 0x10010760 skip_negatives

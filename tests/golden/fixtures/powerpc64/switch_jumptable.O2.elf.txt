@@ -54,16 +54,14 @@ int d7(int x) {
             break;
         }
     } else if (x < 7) {
-        switch (x) {
-        case 5:
+        if (x == 5) {
             g = g;
             g += 1U;
             g += 2U;
             g += 3U;
             g += 4U;
             v1 = (uint32_t)g + 5;
-            break;
-        case 6:
+        } else {
             g = g;
             g += 1U;
             g += 2U;
@@ -71,9 +69,6 @@ int d7(int x) {
             g += 4U;
             g += 5U;
             v1 = (uint32_t)g + 6;
-            break;
-        default:
-            break;
         }
     } else if (x == 7) {
         g = g;

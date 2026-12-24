@@ -159,7 +159,7 @@ fn step(registers: &Registers, implicit: Implicit, stmt: &Stmt, held: &mut [u64]
 }
 
 /// Whether `stmt` leaves no value in the register it sets.
-fn holds_nothing(stmt: &Stmt) -> bool {
+pub fn holds_nothing(stmt: &Stmt) -> bool {
     matches!(
         &stmt.kind,
         StmtKind::Assign {
@@ -388,7 +388,15 @@ impl Live<'_> {
 /// The statements `droppable` takes that set only registers no path reads but to compute
 /// others such.
 pub fn unneeded(ir: &FunctionIr, droppable: impl Fn(&Stmt) -> bool) -> FxHashSet<Place> {
-    let cfg = &Cfg::with_unknown_cases(ir);
+    unneeded_on(ir, &Cfg::with_unknown_cases(ir), droppable)
+}
+
+/// The statements [`unneeded`] gives where only the edges of `cfg` are taken.
+pub fn unneeded_on(
+    ir: &FunctionIr,
+    cfg: &Cfg,
+    droppable: impl Fn(&Stmt) -> bool,
+) -> FxHashSet<Place> {
     let registers = Registers::of(ir);
     let ends = Ends::of(ir, &registers);
     let words = registers.ascending.len().div_ceil(64);

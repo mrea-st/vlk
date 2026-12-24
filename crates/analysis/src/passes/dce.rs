@@ -1,5 +1,5 @@
 use rustc_hash::FxHashSet;
-use vlk_ir::ir::cfg::{Place, unneeded};
+use vlk_ir::ir::cfg::{Cfg, Place, holds_nothing, unneeded, unneeded_on};
 use vlk_ir::ir::visit::{faults, reads_memory};
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
 
@@ -135,6 +135,15 @@ pub fn drop_unread_state(ir: &mut FunctionIr) {
     {
         dce(ir);
     }
+}
+
+/// Drops the assignments that leave a register without a value where no read is seen to
+/// follow. A case a switch does not show may lead to one, which finds nothing either way.
+pub fn drop_unset(ir: &mut FunctionIr) {
+    crate::passes::checked("passes::dce::drop_unset", ir, |ir| {
+        let dropped = unneeded_on(ir, &Cfg::of(ir), holds_nothing);
+        remove(ir, |place| dropped.contains(&place));
+    });
 }
 
 /// Whether `stmt` only reads a floating-point status or control register, which changes

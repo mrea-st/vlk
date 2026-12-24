@@ -8,6 +8,8 @@
 0x20400 148 find_pair symtab
 /* vlk prelude */
 #include <stdint.h>
+
+static const uint8_t g_10208[4] = {7, 6, 4, 8}; /* address: 0x10208 */
 /* end vlk prelude */
 
 == 0x20210 matrix_trace
@@ -52,13 +54,16 @@ int32_t cleanup_on_error(int64_t a0, int64_t a1, uint32_t *a2) {
 == 0x202c0 fallthrough
 -- decompile
 /* vlk pseudo-C: fallthrough @ 0x202c0 */
+/* ref: 0x10208 .rodata */
 int32_t fallthrough(uint64_t a0) {
     int32_t result = -1;
     if (a0 < 4) {
-        result = *(uint8_t *)(0x10208 + a0);
+        result = g_10208[a0];
     }
     return result;
 }
+-- references
+0x10208 .rodata
 
 == 0x202f8 sparse
 -- decompile
@@ -88,7 +93,7 @@ int32_t short_circuit(uint32_t *a0, int64_t a1) {
     }
     int32_t v2 = 1;
     if ((int32_t)*a0 != 1) {
-        v2 = ((int32_t)a0[(int64_t)(int32_t)a1 - 1] ^ 0x1) == 0;
+        v2 = (int32_t)a0[(int64_t)(int32_t)a1 - 1] == 1;
     }
     return v2;
 }

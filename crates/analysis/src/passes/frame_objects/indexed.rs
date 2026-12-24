@@ -5,7 +5,7 @@ use super::FrameAccess;
 use crate::passes::frame_slots::{Displacements, displacements, frame_slot};
 use vlk_base::target::Isa;
 use vlk_ir::ir::cfg::{self, Cfg, Place};
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Stmt, StmtKind};
 
 /// The registers that hold an address in the frame, each with the declared object it is
 /// the start of or was computed from.
@@ -331,9 +331,54 @@ pub(super) fn outgrown(
     found
 }
 
+/// The bytes below the top of the frame that unsigned tests like `p - &local < size` ask
+/// whether a pointer is into.
+pub(super) fn tested(ir: &FunctionIr, sp: u16, frames: &Displacements) -> BTreeSet<(i64, i64)> {
+    let mut found = BTreeSet::new();
+    let mut test = |cond: Cond, lhs: &Expr, rhs: &Expr, frame: i64| {
+        let size = match (cond, rhs) {
+            (Cond::Cc | Cond::Cs, Expr::Const(size, _)) => Some(*size),
+            (Cond::Hi | Cond::Ls, Expr::Const(last, _)) => last.checked_add(1),
+            _ => None,
+        };
+        if let Expr::Bin {
+            op: BinOp::Sub,
+            rhs: start,
+            ..
+        } = lhs
+            && let Some(start) = frame_slot(start, frame, sp)
+            && let Some(size) = size.and_then(|size| i64::try_from(size).ok())
+            && let Some(end) = start.checked_add(size)
+            && start < 0
+            && size > 0
+        {
+            found.insert((start, end.min(0)));
+        }
+    };
+    for (block, frames) in ir.blocks.iter().zip(frames) {
+        for (stmt, frame) in block.stmts.iter().zip(frames) {
+            let Some(frame) = *frame else {
+                continue;
+            };
+            if let StmtKind::Brif { cond, lhs, rhs, .. } = &stmt.kind {
+                test(*cond, lhs, rhs, frame);
+            }
+            let mut pending = super::frame_operands(stmt);
+            while let Some(value) = pending.pop() {
+                if let Expr::Select { cond, lhs, rhs, .. } = value {
+                    test(*cond, lhs, rhs, frame);
+                }
+                pending.extend(vlk_ir::ir::visit::children(value));
+            }
+        }
+    }
+    found
+}
+
 /// The slots where the constants of an indexed address add up, each with the address in the
 /// frame the code adds the index to before the last of them. A compiler counts so from the
-/// start of the object the index is in, but also from an end of the frame.
+/// start of the object the index is in, but also from an end of the frame. An address past
+/// the top of the frame is no place in it.
 pub(super) fn anchors(ir: &FunctionIr, sp: u16, frames: &Displacements) -> BTreeSet<(i64, i64)> {
     fn anchor(expr: &Expr, frame: i64, sp: u16) -> Option<i64> {
         frame_slot(expr, frame, sp).or_else(|| match vlk_ir::ir::visit::low_word(expr) {
@@ -360,6 +405,7 @@ pub(super) fn anchors(ir: &FunctionIr, sp: u16, frames: &Displacements) -> BTree
         };
         if let Some(slot) = frame_slot(&base, frame, sp)
             && let Some(anchor) = anchor(expr, frame, sp)
+            && slot <= 0
             && anchor != slot
         {
             found.insert((slot, anchor));
@@ -385,16 +431,20 @@ pub(super) fn anchors(ir: &FunctionIr, sp: u16, frames: &Displacements) -> BTree
     found
 }
 
-/// A pointer advanced in a loop can also address slots below its initial
-/// value. Those slots must share its C object even at different access widths.
-pub(super) fn extend(
-    ir: &FunctionIr,
-    sp: u16,
-    frames: &Displacements,
-    accesses: &mut Vec<FrameAccess>,
-) {
-    let mut starts = BTreeMap::new();
-    let mut advanced = FxHashSet::default();
+/// A pointer that starts at one address in the frame and is moved by constants.
+struct Walk {
+    /// Where it starts.
+    start: i64,
+    /// The lowest address from it the function accesses, or its start where that is lower.
+    lowest: i64,
+    advances: bool,
+    /// Whether it only moves down and every access from it lies below its start.
+    descends: bool,
+}
+
+fn walks(ir: &FunctionIr, sp: u16, frames: &Displacements) -> BTreeMap<u16, Walk> {
+    let mut walks = BTreeMap::new();
+    let mut moved = FxHashSet::default();
     let mut invalid = FxHashSet::default();
     for (block, frame) in ir.blocks.iter().zip(frames) {
         for (stmt, frame) in block.stmts.iter().zip(frame) {
@@ -406,68 +456,96 @@ pub(super) fn extend(
                 invalid.insert(dest.index);
                 continue;
             }
+            let from = |start| Walk {
+                start,
+                lowest: start,
+                advances: false,
+                descends: true,
+            };
             if let Some(slot) = frame.and_then(|frame| frame_slot(value, frame, sp))
-                && slot < 0
+                && slot <= 0
             {
-                if starts
-                    .insert(dest.index, slot)
-                    .is_some_and(|old| old != slot)
-                {
+                let walk = walks.entry(dest.index).or_insert_with(|| from(slot));
+                if walk.start != slot {
                     invalid.insert(dest.index);
                 }
-            } else if let Expr::Bin {
-                op: BinOp::Add,
-                lhs,
-                rhs,
-                ..
-            } = value
-                && matches!(lhs.as_ref(), Expr::Reg { index, width: 64 } if *index == dest.index)
-                && matches!(rhs.as_ref(), Expr::Const(..))
-            {
-                advanced.insert(dest.index);
+            } else if let Some(step) = frame_slot(value, 0, dest.index) {
+                moved.insert((dest.index, step < 0));
             } else {
                 invalid.insert(dest.index);
             }
         }
     }
-    starts.retain(|index, _| advanced.contains(index) && !invalid.contains(index));
-    if starts.is_empty() {
-        return;
+    walks.retain(|index, walk| {
+        walk.advances = moved.contains(&(*index, false));
+        walk.descends = !walk.advances;
+        (walk.advances || moved.contains(&(*index, true))) && !invalid.contains(index)
+    });
+    if walks.is_empty() {
+        return walks;
     }
-    let mut lowest = starts.clone();
-    let mut inspect = |addr: &Expr| {
+    let mut inspect = |addr: &Expr, width: u8| {
         vlk_ir::ir::visit::for_each_expr_read(addr, &mut |index| {
-            if let Some(lowest) = lowest.get_mut(&index)
+            if let Some(walk) = walks.get_mut(&index)
                 && let Some(delta) = frame_slot(addr, 0, index)
-                && let Some(slot) = starts[&index].checked_add(delta)
+                && let Some(slot) = walk.start.checked_add(delta)
             {
-                *lowest = slot.min(*lowest);
+                walk.lowest = walk.lowest.min(slot);
+                walk.descends &= delta <= -i64::from(width);
             }
         });
     };
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let StmtKind::Store { addr, .. } = &stmt.kind {
-            inspect(addr);
+        if let StmtKind::Store { addr, width, .. } = &stmt.kind {
+            inspect(addr, *width);
         }
         let mut pending = super::frame_operands(stmt);
         while let Some(expr) = pending.pop() {
-            if let Expr::Load { addr, .. } = expr {
-                inspect(addr);
+            if let Expr::Load { addr, width, .. } = expr {
+                inspect(addr, *width);
             }
             pending.extend(vlk_ir::ir::visit::children(expr));
         }
     }
-    for (index, start) in starts {
-        let lowest = lowest[&index];
-        if lowest < start {
-            for slot in [lowest, start] {
-                accesses.push((
-                    Some(slot),
-                    Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(slot as u64)),
-                    0,
-                    Some(false),
-                ));
-            }
+    for walk in walks.values_mut() {
+        walk.descends &= walk.lowest < walk.start;
+    }
+    walks
+}
+
+/// The registers that start past the end of an object in the frame and only move down
+/// into it, with where they start.
+pub(super) fn descending(ir: &FunctionIr, sp: u16, frames: &Displacements) -> BTreeMap<u16, i64> {
+    let walks = walks(ir, sp, frames).into_iter();
+    walks
+        .filter(|(_, walk)| walk.descends)
+        .map(|(register, walk)| (register, walk.start))
+        .collect()
+}
+
+/// A pointer advanced in a loop can also address slots below its initial
+/// value. Those slots must share its C object even at different access widths. At the top
+/// of the frame no object starts: a pointer from there is into the one below, where it
+/// only moves down.
+pub(super) fn extend(
+    ir: &FunctionIr,
+    sp: u16,
+    frames: &Displacements,
+    accesses: &mut Vec<FrameAccess>,
+) {
+    for walk in walks(ir, sp, frames).into_values() {
+        let slots = match walk.start {
+            0 if walk.descends => vec![walk.lowest],
+            start if start < 0 && walk.advances && walk.lowest < start => vec![walk.lowest, start],
+            _ => continue,
+        };
+        for slot in slots {
+            accesses.push((
+                Some(slot),
+                Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(slot as u64)),
+                0,
+                Some(false),
+            ));
         }
     }
 }

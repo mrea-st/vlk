@@ -7,6 +7,7 @@
 == 0x20160 dispatch
 -- decompile
 /* vlk pseudo-C: dispatch @ 0x20160 */
+/* ref: 0x10148 .rodata */
 int dispatch(int x) {
     switch (x) {
     case 10:
@@ -23,3 +24,5 @@ int dispatch(int x) {
         return 0;
     }
 }
+-- references
+0x10148 .rodata

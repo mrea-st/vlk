@@ -2,20 +2,22 @@
 //! changes without returning anything in them.
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_ir::ir::cfg::holds_nothing;
 use vlk_ir::ir::visit::{self, statement_registers};
 use vlk_ir::ir::{Expr, FunctionIr, Stmt, StmtKind};
 
-/// A read of what a call leaves in a register it clobbers but returns nothing in reads
-/// the undefined value. A value a φ joins with others is left as it is.
-pub fn undefine_clobbered_reads(ir: &mut FunctionIr) {
+/// A read of what a call leaves in a register it clobbers but returns nothing in, or of a
+/// register that is left without a value, reads the undefined value. A value a φ joins
+/// with others is left as it is.
+pub fn undefine_unset_reads(ir: &mut FunctionIr) {
     crate::passes::checked(
-        "passes::call_results::undefine_clobbered_reads",
+        "passes::call_results::undefine_unset_reads",
         ir,
-        undefine_clobbered_reads_unchecked,
+        undefine_unset_reads_unchecked,
     )
 }
 
-fn undefine_clobbered_reads_unchecked(ir: &mut FunctionIr) {
+fn undefine_unset_reads_unchecked(ir: &mut FunctionIr) {
     // The registers of further results that arrive holding nothing. Go
     // returns in the registers of its arguments and is left alone, as is
     // the ARM standard's VFP variant, which passes floats in d0 to d7 and
@@ -49,7 +51,7 @@ fn undefine_clobbered_reads_unchecked(ir: &mut FunctionIr) {
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .any(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
+            .any(|stmt| matches!(&stmt.kind, StmtKind::Call(_)) || holds_nothing(stmt))
     {
         return;
     }
@@ -79,6 +81,14 @@ fn undefine_clobbered_reads_unchecked(ir: &mut FunctionIr) {
                 })
                 .map(|(_, value)| *value),
         );
+    }
+    for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
+        if let StmtKind::Assign { dest, .. } = &stmt.kind
+            && dest.width >= vlk_arch::arch::pointer_bits(ir.isa)
+            && holds_nothing(stmt)
+        {
+            undefined.insert(dest.index);
+        }
     }
     if undefined.is_empty() {
         return;

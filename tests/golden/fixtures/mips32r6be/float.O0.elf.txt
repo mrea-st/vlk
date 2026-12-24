@@ -59,8 +59,8 @@ double widen(float x) {
 -- decompile
 /* vlk pseudo-C: compare_doubles @ 0x202d4 */
 int compare_doubles(double a, double b) {
-    if (((((b <= a) | isunordered(b, a)) != 0 ? -1 : 0) & 0x1) != 0) {
-        return (b < a ? -1 : 0) & 0x1;
+    if (((b <= a) | isunordered(b, a)) != 0) {
+        return b < a;
     }
     return -1;
 }

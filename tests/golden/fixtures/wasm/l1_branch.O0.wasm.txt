@@ -44,7 +44,7 @@ int32_t clamp(int32_t a0, int32_t a1, int32_t a2) {
 /* vlk pseudo-C: sign_of @ 0x10000026c */
 int32_t sign_of(int32_t a0) {
     if (a0 <= 0) {
-        return (a0 < 0 ? 0xffffffff : 0);
+        return (a0 < 0 ? -1 : 0);
     }
     return 1;
 }

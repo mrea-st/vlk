@@ -4390,6 +4390,26 @@ fn the_stack_pointer_gives_way_to_a_parameter_with_its_name() {
     assert!(code.contains("return rsp ^ rsp_2;"), "{code}");
 }
 
+/// `*rdi = &a - a + 0x400; return rsi - &a` with `a` at `rsp - 32`.
+#[test]
+fn the_address_of_a_local_in_arithmetic_names_the_local() {
+    let sum = |left, by: i64| Expr::bin(BinOp::Add, left, Expr::number(by as u64));
+    let local = || sum(Expr::reg(4, 64), -32);
+    let less = Expr::bin(BinOp::Sub, local(), Expr::load(local(), 8));
+    let mut ir = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![
+            Stmt::store(local(), Expr::reg(6, 64), 8),
+            Stmt::store(Expr::reg(7, 64), sum(less, 0x400), 8),
+            Stmt::ret(Expr::bin(BinOp::Sub, Expr::reg(6, 64), local())),
+        ],
+    );
+    ir.ret_type = CType::U64;
+    let code = rendered(&ir);
+    assert!(!code.contains("vlk_entry_stack_pointer"), "{code}");
+    assert!(code.contains(" - local_0"), "{code}");
+}
+
 #[test]
 fn a_value_of_thousands_of_dependent_operations_is_printed() {
     const STEPS: usize = 25_000;

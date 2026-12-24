@@ -18,6 +18,8 @@ extern int (*table[])(int); /* address: 0x40255c */
 
 int is_even(int n);
 int is_odd(int n);
+int square(int x);
+int twice(int x);
 int32_t sum9(int32_t a, int32_t b, int32_t c, int32_t d, int32_t e, int32_t f, int32_t g, int32_t h, int32_t i);
 /* end vlk prelude */
 
@@ -39,7 +41,7 @@ int square(int x) {
 -- decompile
 /* vlk pseudo-C: pick_op @ 0x4012c0 */
 int (*pick_op(int which))(int) {
-    return (int (*)(int))(uintptr_t)(which != 0 ? 0x4012b0 : 0x4012a0);
+    return (int (*)(int))(which != 0 ? (uintptr_t)square : (uintptr_t)twice);
 }
 
 == 0x4012f0 apply_table

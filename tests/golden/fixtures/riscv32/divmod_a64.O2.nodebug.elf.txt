@@ -191,8 +191,8 @@ int32_t is_neg(int32_t a0) {
 == 0x114f0 is_zero
 -- decompile
 /* vlk pseudo-C: is_zero @ 0x114f0 */
-uint32_t is_zero(uint32_t a0) {
-    return a0 < 1;
+int32_t is_zero(int32_t a0) {
+    return a0 == 0;
 }
 
 == 0x114f6 is_pos

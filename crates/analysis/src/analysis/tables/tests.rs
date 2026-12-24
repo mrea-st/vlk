@@ -62,3 +62,15 @@ fn a_constant_only_multiples_are_added_to_is_the_address_of_a_table() {
         assert_eq!(is_marked(stmts, last.clone()), expected, "{last:?}");
     }
 }
+
+#[test]
+fn registers_that_copy_each_other_hold_no_multiple() {
+    let copy = |to, from| Stmt::assign(RegRef::new(to, 32), Expr::reg(from, 32));
+    let addr = Expr::bin(
+        BinOp::Add,
+        Expr::literal(TABLE, Origin::Unknown),
+        Expr::reg(11, 32),
+    );
+    let stmts = vec![copy(11, 12), copy(12, 11)];
+    assert!(!is_marked(stmts, Stmt::ret(Expr::load(addr, 4))));
+}

@@ -234,20 +234,29 @@ pub fn difference(a: Constant, b: Constant) -> Constant {
 /// when it reads memory, an unknown register, or divides by zero.
 pub fn evaluate(expr: &Expr, register: &dyn Fn(u16) -> Option<u64>) -> Option<u64> {
     let number = |index| Some((register(index)?, Origin::Number));
-    Some(constant(expr, &number, &|_| None)?.0)
+    Some(computed(expr, &number, &|_| None, &|_| Origin::Number)?.0)
 }
 
 /// As [`evaluate`], with the origin of what is read and computed, where `load` gives the
-/// value of each load it knows.
+/// value of each load it knows. None also for part of an address.
 pub fn constant(
     expr: &Expr,
     register: &dyn Fn(u16) -> Option<Constant>,
     load: &dyn Fn(&Expr) -> Option<Constant>,
 ) -> Option<Constant> {
-    let value = |expr: &Expr| constant(expr, register, load);
+    computed(expr, register, load, &|origin| origin)
+}
+
+fn computed(
+    expr: &Expr,
+    register: &dyn Fn(u16) -> Option<Constant>,
+    load: &dyn Fn(&Expr) -> Option<Constant>,
+    taken_as: &dyn Fn(Origin) -> Origin,
+) -> Option<Constant> {
+    let value = |expr: &Expr| computed(expr, register, load, taken_as);
     match expr {
         Expr::Reg { index, width } => low(register(*index)?, u32::from(*width)),
-        Expr::Const(value, origin) => Some((*value, *origin)),
+        Expr::Const(value, origin) => Some((*value, taken_as(*origin))),
         Expr::Load { .. } => load(expr),
         Expr::SignExtend {
             value: narrow,

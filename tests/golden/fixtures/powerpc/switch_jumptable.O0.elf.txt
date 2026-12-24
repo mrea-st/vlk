@@ -13,7 +13,7 @@ extern volatile int g; /* address: 0x100204e4 */
 int d7(int x) {
     if (x == 0) {
         int32_t v2 = 0;
-        while (v2 <= 0) {
+        while (v2 == 0) {
             g = g;
             v2 = 1;
         }

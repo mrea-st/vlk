@@ -75,7 +75,7 @@ int32_t sub_6f8(uint32_t *a0);
 int32_t sub_7b8(uint32_t *a0);
 int32_t sub_84c(struct S4 *a0);
 int64_t dispatch(uint64_t *a0);
-int64_t operator_delete_6d0(int64_t a0);
+int64_t operator_delete_6d0(int64_t a0, int64_t a1);
 int64_t sub_7d8(int64_t a0);
 int64_t sub_884(int64_t a0);
 struct S1 *sub_6a0(struct S1 *a0, int32_t a1);
@@ -140,14 +140,14 @@ void sub_6c4(void) {
 -- decompile
 /* vlk pseudo-C: sub_6c8 @ 0x6c8 */
 int64_t sub_6c8(int64_t a0) {
-    operator_delete_6d0(a0);
+    operator_delete_6d0(a0, 16);
     return a0;
 }
 
 == 0x6d0 operator delete(void*, unsigned long)
 -- decompile
 /* vlk pseudo-C: operator delete(void*, unsigned long) @ 0x6d0 */
-int64_t operator_delete_6d0(int64_t a0) {
+int64_t operator_delete_6d0(int64_t a0, int64_t a1) {
     return a0;
 }
 
@@ -205,7 +205,7 @@ void *sub_724(void *a0) {
 /* vlk pseudo-C: sub_728 @ 0x728 */
 int64_t sub_728(int64_t a0) {
     sub_724((void *)a0);
-    operator_delete_6d0(a0);
+    operator_delete_6d0(a0, 16);
     return a0;
 }
 
@@ -234,7 +234,7 @@ int64_t sub_74c(int64_t a0) {
 -- decompile
 /* vlk pseudo-C: sub_750 @ 0x750 */
 int64_t sub_750(int64_t a0) {
-    operator_delete_6d0(a0);
+    operator_delete_6d0(a0, 8);
     return a0;
 }
 
@@ -320,7 +320,7 @@ int64_t sub_7d4(int64_t a0) {
 -- decompile
 /* vlk pseudo-C: sub_7d8 @ 0x7d8 */
 int64_t sub_7d8(int64_t a0) {
-    operator_delete_6d0(a0);
+    operator_delete_6d0(a0, 24);
     return a0;
 }
 
@@ -401,7 +401,7 @@ int64_t sub_880(int64_t a0) {
 -- decompile
 /* vlk pseudo-C: sub_884 @ 0x884 */
 int64_t sub_884(int64_t a0) {
-    operator_delete_6d0(a0);
+    operator_delete_6d0(a0, 32);
     return a0;
 }
 

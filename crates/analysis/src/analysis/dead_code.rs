@@ -164,22 +164,34 @@ fn based_at<'a>(addr: &'a Expr, assigned: &dyn Fn(u16) -> Option<&'a Expr>) -> O
 }
 
 /// Whether `value`, of whatever width, is a multiple of something, itself or by what the
-/// register it is was assigned.
-pub(super) fn is_scaled<'a>(value: &'a Expr, assigned: &dyn Fn(u16) -> Option<&'a Expr>) -> bool {
-    match vlk_ir::ir::visit::low_word(value) {
-        Expr::Bin {
-            op: BinOp::Mul | BinOp::Shl,
-            ..
-        } => true,
-        Expr::Bin {
-            op: BinOp::And,
-            lhs: value,
-            rhs: mask,
-            ..
-        } if matches!(mask.as_ref(), Expr::Const(..)) => is_scaled(value, assigned),
-        Expr::SignExtend { value, .. } => is_scaled(value, assigned),
-        Expr::Reg { index, .. } => assigned(*index).is_some_and(|value| is_scaled(value, assigned)),
-        _ => false,
+/// register it is was assigned. Registers may be copies of each other around a loop.
+pub(super) fn is_scaled<'a>(
+    mut value: &'a Expr,
+    assigned: &dyn Fn(u16) -> Option<&'a Expr>,
+) -> bool {
+    let mut followed = Vec::new();
+    loop {
+        value = match vlk_ir::ir::visit::low_word(value) {
+            Expr::Bin {
+                op: BinOp::Mul | BinOp::Shl,
+                ..
+            } => return true,
+            Expr::Bin {
+                op: BinOp::And,
+                lhs,
+                rhs: mask,
+                ..
+            } if matches!(mask.as_ref(), Expr::Const(..)) => lhs,
+            Expr::SignExtend { value, .. } => value,
+            Expr::Reg { index, .. } if !followed.contains(index) => {
+                followed.push(*index);
+                let Some(value) = assigned(*index) else {
+                    return false;
+                };
+                value
+            }
+            _ => return false,
+        }
     }
 }
 

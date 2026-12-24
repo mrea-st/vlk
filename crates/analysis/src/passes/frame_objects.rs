@@ -238,6 +238,8 @@ pub fn layout(
             }
         }
     }
+    // A pointer into any object there passes the test, so C has them in one.
+    merged_ranges.extend(indexed::tested(ir, sp, frames_ref));
     let argument_accesses = stack_arguments(ir, sp, frames_ref);
     let in_parameter = |slot: i64| {
         ir.stack_params.iter().any(|param| {

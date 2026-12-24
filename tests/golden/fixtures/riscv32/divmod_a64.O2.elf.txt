@@ -192,7 +192,7 @@ int is_neg(int x) {
 -- decompile
 /* vlk pseudo-C: is_zero @ 0x114f0 */
 int is_zero(int x) {
-    return (uint32_t)x < 1;
+    return x == 0;
 }
 
 == 0x114f6 is_pos

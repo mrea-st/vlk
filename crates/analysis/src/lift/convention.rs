@@ -135,8 +135,7 @@ pub fn callee_cleanup(program: &Program, addr: u64) -> Option<u16> {
 
 /// The targets of the direct calls `xorps xmm15, xmm15` follows: Go
 /// zeroes xmm15 again after calling into the assembly ABI, which uses it.
-/// On `AArch64`, the functions written in assembly that reach their
-/// caller's frame.
+/// On `AArch64`, the functions under it that reach their caller's frame.
 fn assembly_callees(image: &Image) -> rustc_hash::FxHashSet<u64> {
     if image.isa == Isa::AArch64 {
         return arm64_assembly_callees(image);
@@ -198,66 +197,93 @@ fn assembly_callees(image: &Image) -> rustc_hash::FxHashSet<u64> {
     callees
 }
 
-/// Go assembly functions, per the pclntab, that access past the entry stack pointer:
-/// they take arguments and results on the stack. Others, such as `memmove`, take Go's
-/// register ABI or nothing.
+/// The functions of Go's assembly ABI that access past the entry stack pointer, where they
+/// take arguments and results. Other functions written in assembly, such as `memmove`,
+/// take Go's register ABI or nothing.
 fn arm64_assembly_callees(image: &Image) -> rustc_hash::FxHashSet<u64> {
-    use yaxpeax_arch::Decoder;
-    use yaxpeax_arm::armv8::a64::{InstDecoder, Opcode, Operand};
     let Some(assembly) = vlk_loader::loader::go::assembly_functions(image) else {
         return rustc_hash::FxHashSet::default();
     };
-    let decoder = InstDecoder::default();
-    assembly
-        .iter()
-        .copied()
-        .filter(|addr| {
-            let Some(size) = image.functions.get(addr).and_then(|function| function.size) else {
-                return false;
-            };
-            let Some(bytes) = image.read_vaddr(*addr, size) else {
-                return false;
-            };
-            // How far the code moved the stack pointer down, counting
-            // each move down and none back up: code after a return may
-            // still run in the frame the return left.
-            let mut frame: i64 = 0;
-            for word in bytes.as_chunks::<4>().0 {
-                let mut reader = yaxpeax_arch::U8Reader::new(word);
-                let Ok(instruction) = decoder.decode(&mut reader) else {
-                    continue;
-                };
-                let operands = &instruction.operands;
-                if instruction.opcode == Opcode::SUB
-                    && matches!(operands[0], Operand::RegisterOrSP(_, 31))
-                    && matches!(operands[1], Operand::RegisterOrSP(_, 31))
-                {
-                    match operands[2] {
-                        Operand::Immediate(value) => frame += i64::from(value),
-                        Operand::ImmShift(value, shift) => {
-                            frame += i64::from(value) << shift;
-                        }
-                        _ => {}
-                    }
-                    continue;
-                }
-                for operand in operands {
-                    match *operand {
-                        Operand::RegPreIndex(31, offset, true) if offset < 0 => {
-                            frame -= i64::from(offset);
-                        }
-                        Operand::RegPreIndex(31, offset, false)
-                            if i64::from(offset) >= frame + 8 =>
-                        {
-                            return true;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            false
+    let named = |addr: u64| image.functions.get(&addr)?.name.as_deref();
+    // Two functions of one name are one function under both ABIs: a compiled one that
+    // calls another compiled one takes the assembly ABI for it.
+    let wraps = |addr: u64, code: &[u8]| {
+        named(addr).is_some_and(|name| {
+            branches_arm64(code, addr).any(|target| {
+                target != addr && named(target) == Some(name) && !assembly.contains(&target)
+            })
         })
+    };
+    image
+        .functions
+        .values()
+        .filter(|function| image.go_code(function.addr))
+        .filter(|function| {
+            function
+                .size
+                .and_then(|size| image.read_vaddr(function.addr, size))
+                .is_some_and(|code| {
+                    (assembly.contains(&function.addr) || wraps(function.addr, code))
+                        && reaches_callers_frame(code)
+                })
+        })
+        .map(|function| function.addr)
         .collect()
+}
+
+/// The targets of the direct calls and jumps in `code`, which starts at `addr`.
+fn branches_arm64(code: &[u8], addr: u64) -> impl Iterator<Item = u64> {
+    let words = code.as_chunks::<4>().0.iter();
+    words.enumerate().filter_map(move |(at, word)| {
+        let word = u32::from_le_bytes(*word);
+        let displacement = i64::from((word << 6).cast_signed() >> 4);
+        (word & 0x7c00_0000 == 0x1400_0000)
+            .then(|| (addr + 4 * at as u64).wrapping_add_signed(displacement))
+    })
+}
+
+/// Whether `code` accesses memory past the stack pointer it is entered with and the slot of
+/// the return address there.
+fn reaches_callers_frame(code: &[u8]) -> bool {
+    use yaxpeax_arch::Decoder;
+    use yaxpeax_arm::armv8::a64::{InstDecoder, Opcode, Operand};
+    let decoder = InstDecoder::default();
+    // How far the code moved the stack pointer down, counting
+    // each move down and none back up: code after a return may
+    // still run in the frame the return left.
+    let mut frame: i64 = 0;
+    for word in code.as_chunks::<4>().0 {
+        let mut reader = yaxpeax_arch::U8Reader::new(word);
+        let Ok(instruction) = decoder.decode(&mut reader) else {
+            continue;
+        };
+        let operands = &instruction.operands;
+        if instruction.opcode == Opcode::SUB
+            && matches!(operands[0], Operand::RegisterOrSP(_, 31))
+            && matches!(operands[1], Operand::RegisterOrSP(_, 31))
+        {
+            match operands[2] {
+                Operand::Immediate(value) => frame += i64::from(value),
+                Operand::ImmShift(value, shift) => {
+                    frame += i64::from(value) << shift;
+                }
+                _ => {}
+            }
+            continue;
+        }
+        for operand in operands {
+            match *operand {
+                Operand::RegPreIndex(31, offset, true) if offset < 0 => {
+                    frame -= i64::from(offset);
+                }
+                Operand::RegPreIndex(31, offset, false) if i64::from(offset) >= frame + 8 => {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+    }
+    false
 }
 
 #[cfg(test)]
