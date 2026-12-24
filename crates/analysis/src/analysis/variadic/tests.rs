@@ -1101,16 +1101,18 @@ fn a_local_a_landing_pad_passes_on_is_no_apple_list() {
             ],
         },
     ];
-    let pads = [(0x20, vec![(8, 12)])];
-    let found = super::further_arguments(
-        Isa::AArch64,
-        false,
-        Some((1, false)),
-        Convention::Aapcs64,
-        &blocks,
-        &pads,
-    );
-    assert_eq!(found.from, 0);
+    // Without the table that names the landing pad, no path leads to it.
+    for pads in [&[(0x20, vec![(8, 12)])][..], &[]] {
+        let found = super::further_arguments(
+            Isa::AArch64,
+            false,
+            Some((1, false)),
+            Convention::Aapcs64,
+            &blocks,
+            pads,
+        );
+        assert_eq!(found.from, 0, "{pads:?}");
+    }
 }
 
 #[test]

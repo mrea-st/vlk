@@ -730,15 +730,11 @@ fn uncertain_powerpc_layouts_keep_the_original_accesses() {
                 (
                     3,
                     Stmt {
-                        kind:
-                            StmtKind::Brif {
-                                lhs: Expr::Select { rhs, .. },
-                                ..
-                            },
+                        kind: StmtKind::Brif { rhs, .. },
                         ..
                     },
-                ) if **rhs == Expr::number(7) => {
-                    **rhs = Expr::number(6);
+                ) if *rhs == Expr::number(7) => {
+                    *rhs = Expr::number(6);
                     changed = true;
                 }
                 (4, stmt) => {

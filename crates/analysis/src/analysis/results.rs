@@ -889,6 +889,14 @@ pub(super) fn read_by_callers(program: &Program, addr: u64, register: u16) -> bo
     })
 }
 
+/// What the name of the function at `target` tells of it.
+fn named_callee(image: &Image, target: u64) -> vlk_program::program::Summary {
+    match image.imports.get(&target) {
+        Some(name) if !image.functions.contains_key(&target) => super::summary::import(image, name),
+        _ => super::summary::by_name(image, target),
+    }
+}
+
 /// What the function `call` reaches does with the value the register of `result` has when it
 /// is called. `known` holds the answers so far, None for a function under way.
 fn handed(
@@ -899,6 +907,9 @@ fn handed(
 ) -> Fate {
     const UNDER_WAY: usize = 64;
     let image = program.image();
+    if !passed_in(call, result.register).1 {
+        return Fate::Read;
+    }
     let Some(target) = crate::lift::called(image, call) else {
         return Fate::Read;
     };
@@ -908,10 +919,7 @@ fn handed(
     if known.values().filter(|fate| fate.is_none()).count() == UNDER_WAY {
         return Fate::Read;
     }
-    let named = match image.imports.get(&target) {
-        Some(name) if !image.functions.contains_key(&target) => super::summary::import(image, name),
-        _ => super::summary::by_name(image, target),
-    };
+    let named = named_callee(image, target);
     if named.arguments.is_some_and(|named| {
         named.further.is_none() && named.registers().all(|taken| taken != result.register)
     }) {
@@ -971,8 +979,9 @@ fn fate(
 
 /// Leaves no value in a register that held where a jump through a table goes, for each of
 /// `held`, a block and its register, where nothing reads it after the jump but the returns
-/// it may still be in: no program returns the address of one of its cases.
-pub(super) fn forget_jump_targets(isa: Isa, blocks: &mut [Block], held: &[(usize, u16)]) {
+/// it may still be in and calls not known to take it: no program returns the address of
+/// one of its cases or passes it on.
+pub(super) fn forget_jump_targets(image: &Image, blocks: &mut [Block], held: &[(usize, u16)]) {
     if held.is_empty() {
         return;
     }
@@ -990,7 +999,13 @@ pub(super) fn forget_jump_targets(isa: Isa, blocks: &mut [Block], held: &[(usize
             {
                 Fate::Unused
             }
-            _ => Fate::Read,
+            _ if crate::lift::called(image, call)
+                .and_then(|target| named_callee(image, target).arguments)
+                .is_some_and(|named| named.registers().any(|taken| taken == register)) =>
+            {
+                Fate::Read
+            }
+            _ => Fate::Unused,
         };
         if fate(blocks, &successors, (block, jump), result, &mut handed) == Fate::Read {
             continue;
@@ -998,7 +1013,7 @@ pub(super) fn forget_jump_targets(isa: Isa, blocks: &mut [Block], held: &[(usize
         let forgotten = Stmt::assign(
             vlk_ir::ir::RegRef {
                 index: register,
-                width: vlk_arch::arch::pointer_bits(isa),
+                width: vlk_arch::arch::pointer_bits(image.isa),
             },
             Expr::apply(Operation::Undefined, Vec::new()),
         );
@@ -1006,14 +1021,19 @@ pub(super) fn forget_jump_targets(isa: Isa, blocks: &mut [Block], held: &[(usize
     }
 }
 
-/// Whether `register` is the first argument of a call, or where it counts the floats it
-/// passes.
-fn may_be_passed(stmt: &Stmt, register: u16) -> bool {
-    matches!(&stmt.kind, StmtKind::Call(Call { convention, .. })
-        if crate::lift::counts_floats_in(*convention) == Some(register)
-            || [convention.arguments(), convention.float_arguments()]
-                .iter()
-                .any(|registers| registers.first() == Some(&register)))
+/// Whether `register` is an argument register of a call, or where it counts the floats it
+/// passes; and whether it is the first of its kind or that count.
+fn passed_in(stmt: &Stmt, register: u16) -> (bool, bool) {
+    let StmtKind::Call(Call { convention, .. }) = &stmt.kind else {
+        return (false, false);
+    };
+    let counts = crate::lift::counts_floats_in(*convention) == Some(register);
+    let places = [convention.arguments(), convention.float_arguments()]
+        .map(|registers| registers.iter().position(|each| *each == register));
+    (
+        counts || places.iter().any(Option::is_some),
+        counts || places.contains(&Some(0)),
+    )
 }
 
 fn event(stmt: &Stmt, register: u16, handed: &mut dyn FnMut(&Stmt) -> Fate) -> Option<Fate> {
@@ -1058,7 +1078,7 @@ fn event(stmt: &Stmt, register: u16, handed: &mut dyn FnMut(&Stmt) -> Fate) -> O
         Stmt {
             kind: StmtKind::Call(Call { args: None, .. }),
             ..
-        } if may_be_passed(stmt, register) => match handed(stmt) {
+        } if passed_in(stmt, register).0 => match handed(stmt) {
             // It leaves the value where it was.
             Fate::Returned => None,
             fate => Some(fate),

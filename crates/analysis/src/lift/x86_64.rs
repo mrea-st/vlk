@@ -855,27 +855,7 @@ impl Machine for Lifter<'_> {
     }
 
     fn place_arguments(&self, summaries: super::Summaries<'_>, start: u64, blocks: &mut [Block]) {
-        if self.image.isa != Isa::I386 {
-            return;
-        }
-        let own = super::convention_of(self.program, start);
-        let types = vlk_loader::loader::dwarf::function_types(self.image, start);
-        let words = types
-            .as_deref()
-            .and_then(|types| crate::analysis::call_arguments::own_words(self.image, own, types));
-        // What a pointer's type says of a call is not known here.
-        let named = |target: Option<u64>| {
-            let target = target?;
-            let convention = super::convention_of(self.program, target);
-            let taken = summaries(target).arguments;
-            Some(taken.map_or(0, |arguments| arguments.counted(convention)))
-        };
-        let function = self.image.functions.get(&start);
-        let size = function.and_then(|function| function.size).unwrap_or(0);
-        let pads = self
-            .image
-            .landing_pads_of(start..start.saturating_add(size));
-        crate::analysis::call_arguments::place_stacked(Isa::I386, own, &pads, named, words, blocks);
+        place_stack_arguments(self.program, summaries, start, blocks);
     }
 
     fn finish(&self, blocks: &mut Vec<Block>) {
@@ -885,4 +865,34 @@ impl Machine for Lifter<'_> {
     fn take_extra_blocks(&mut self) -> Vec<(Block, super::carry::Exit)> {
         std::mem::take(&mut self.extra)
     }
+}
+
+/// Gives the calls of i386 code that have none yet the arguments stored for them on the
+/// stack.
+pub(crate) fn place_stack_arguments(
+    program: &vlk_program::program::Program,
+    summaries: super::Summaries<'_>,
+    start: u64,
+    blocks: &mut [Block],
+) {
+    let image = program.image();
+    if image.isa != Isa::I386 {
+        return;
+    }
+    let own = super::convention_of(program, start);
+    let types = vlk_loader::loader::dwarf::function_types(image, start);
+    let words = types
+        .as_deref()
+        .and_then(|types| crate::analysis::call_arguments::own_words(image, own, types));
+    // What a pointer's type says of a call is not known here.
+    let named = |target: Option<u64>| {
+        let target = target?;
+        let convention = super::convention_of(program, target);
+        let taken = summaries(target).arguments;
+        Some(taken.map_or(0, |arguments| arguments.counted(convention)))
+    };
+    let function = image.functions.get(&start);
+    let size = function.and_then(|function| function.size).unwrap_or(0);
+    let pads = image.landing_pads_of(start..start.saturating_add(size));
+    crate::analysis::call_arguments::place_stacked(Isa::I386, own, &pads, named, words, blocks);
 }

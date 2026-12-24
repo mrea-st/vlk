@@ -214,3 +214,324 @@ fn a_call_through_a_variable_hands_on_what_its_first_function_takes() {
     assert!(code.contains(")(a0)"), "{code}");
     assert!(!code.contains("unknown call arguments"), "{code}");
 }
+
+const SWITCH_OVER_CALLS: &str = "int away(int);\n\
+     int pick(unsigned n) { switch (n) {\n\
+     case 0: return 11; case 1: return away(5); case 2: return 77; case 3: return away(9) + 1;\n\
+     case 4: return 2; case 5: return away(15); case 6: return 19; } return -1; }\n";
+
+/// The register a jump through a table went through still holds the address of the case,
+/// which no program passes on.
+#[test]
+fn the_address_of_a_case_is_no_argument() {
+    for target in [
+        "x86_64-linux-gnu",
+        "aarch64-linux-gnu",
+        "armv7-linux-gnueabihf",
+        "riscv32-linux-gnu",
+        "riscv64-linux-gnu",
+    ] {
+        let flag = format!("--target={target}");
+        let flags = [flag.as_str(), "-O1", "-fno-pic"];
+        let Some(mut binary) = common::compiler::object("case-calls", &flags, SWITCH_OVER_CALLS)
+        else {
+            continue;
+        };
+        let address = binary.find("pick").unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        for call in ["away(5)", "away(9)"] {
+            assert!(code.contains(call), "{target}: {call}\n{code}");
+        }
+    }
+}
+
+/// Where the stack is in a case is known once the jump through the table is.
+#[test]
+fn calls_in_a_case_pass_their_words_on_the_stack() {
+    for flags in [
+        &["--target=i386-linux-gnu", "-O1", "-fno-pic"][..],
+        &["--target=i386-linux-gnu", "-O1", "-fpic"],
+        &["--target=i386-linux-gnu", "-O0", "-fno-pic"],
+    ] {
+        let Some(mut binary) = common::compiler::object("case-stack", flags, SWITCH_OVER_CALLS)
+        else {
+            continue;
+        };
+        let address = binary.find("pick").unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        assert!(code.contains("away(9)"), "{flags:?}:\n{code}");
+        assert!(
+            !code.contains("unknown call arguments"),
+            "{flags:?}:\n{code}"
+        );
+    }
+}
+
+/// The address a pointer is compared with is that of an object also where the machine has
+/// no instruction for the comparison and computes its result.
+#[test]
+fn an_address_in_a_computed_comparison_is_named() {
+    let source = "int tab[8];\nint f(void) { return 1; }\n\
+         int is(int *p) { return p == &tab[3]; }\n\
+         int *unless(int x) { return x ? 0 : &tab[4]; }\n\
+         int same(int (*p)(void)) { return p == f; }\n";
+    const MIPS: &[&str] = &["-mno-abicalls"];
+    for (target, flags) in [
+        ("riscv64-linux-gnu", &[][..]),
+        ("riscv32-linux-gnu", &[]),
+        ("mips64el-linux-gnuabi64", MIPS),
+        ("mipsel-linux-gnu", MIPS),
+        ("powerpc64le-linux-gnu", &[]),
+        ("armv7-linux-gnueabihf", &[]),
+    ] {
+        let target_flag = format!("--target={target}");
+        let mut all = vec![target_flag.as_str(), "-O2", "-fno-pic"];
+        all.extend(flags);
+        let Some(mut binary) = common::compiler::object("computed-comparison", &all, source) else {
+            continue;
+        };
+        for (function, expected) in [
+            ("is", &["== (uintptr_t)(tab + 12)"][..]),
+            ("unless", &["(uintptr_t)(tab + 16)"]),
+            ("same", &["== (uintptr_t)f"]),
+        ] {
+            let address = binary.find(function).unwrap().addr;
+            let code = binary.decompile(address, None).unwrap();
+            for named in expected {
+                assert!(code.contains(named), "{target}: {named}\n{code}");
+            }
+        }
+    }
+}
+
+/// Nothing lies at the end of the last object of a section, or something of another section.
+#[test]
+fn the_end_of_an_array_is_written_by_the_array() {
+    let source = "int tab[8];\nint *last(void) { return tab + 8; }\n";
+    for target in [
+        "x86_64-linux-gnu",
+        "riscv64-linux-gnu",
+        "armv7-linux-gnueabihf",
+        "arm64-apple-macos",
+    ] {
+        let flag = format!("--target={target}");
+        let flags = [flag.as_str(), "-O1", "-fno-pic"];
+        let Some(mut binary) = common::compiler::object("array-end", &flags, source) else {
+            continue;
+        };
+        let address = binary.find("last").unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        assert!(
+            code.contains("tab + 32") && !code.contains("g_"),
+            "{target}:\n{code}"
+        );
+    }
+}
+
+/// What one call leaves open of the places of integers and floats, another call or the
+/// registers written for it tell.
+#[test]
+fn floats_and_integers_of_undeclared_functions_keep_their_places() {
+    let source = "int mix(int, double);\ndouble plot(double, double, double);\n\
+         int one(void) { return mix(3, 4.0); }\n\
+         int two(int k, double x) { return mix(k, x + 1); }\n\
+         double three(double x) { return plot(1.0, x, x) + 2; }\n";
+    for target in [
+        "powerpc64le-linux-gnu",
+        "mips64el-linux-gnuabi64",
+        "x86_64-w64-mingw32",
+    ] {
+        let flag = format!("--target={target}");
+        let flags = [flag.as_str(), "-O2"];
+        let Some(mut binary) = common::compiler::object("places", &flags, source) else {
+            continue;
+        };
+        for (function, call) in [
+            ("one", "mix(3, 4.0)"),
+            ("two", "mix(a0, a1 + 1.0)"),
+            ("three", "plot(1.0, a0, a0)"),
+        ] {
+            let address = binary.find(function).unwrap().addr;
+            let code = binary.decompile(address, None).unwrap();
+            assert!(code.contains(call), "{target}: {call}\n{code}");
+        }
+    }
+}
+
+/// An argument of 64 bits goes on the stack and may leave edx unused: the name tells the
+/// bytes of all arguments, the call how many of them the function removes.
+#[test]
+fn a_fastcall_function_takes_wide_arguments_from_the_stack() {
+    let source = r#"
+        extern __attribute__((fastcall)) int wide(long long);
+        extern __attribute__((fastcall)) int four(int, int, int, int);
+        int only(int x) { return wide(0x500000006LL) + x; }
+        int narrow(int x) { return four(x, 9, 8, 7) + 1; }
+        __asm__(".globl _mixed\n.def _mixed; .scl 2; .type 32; .endef\n_mixed:\n"
+                "subl $12, %esp\nmovl $1, %ecx\nmovl 16(%esp), %eax\n"
+                "movl $6, (%esp)\nmovl $5, 4(%esp)\nmovl %eax, 8(%esp)\n"
+                "calll @away@16\nsubl $12, %esp\naddl $1, %eax\naddl $12, %esp\nretl\n"
+                ".globl _framed\n.def _framed; .scl 2; .type 32; .endef\n_framed:\n"
+                "pushl %ebp\nmovl %esp, %ebp\nsubl $12, %esp\nmovl 8(%ebp), %eax\n"
+                "movl %eax, 8(%esp)\nmovl $6, (%esp)\nmovl $5, 4(%esp)\nmovl $1, %ecx\n"
+                "calll @away@16\nsubl $12, %esp\naddl $1, %eax\nleave\nretl\n");
+    "#;
+    let flags = ["--target=i386-w64-mingw32", "-O2"];
+    let Some(mut binary) = common::compiler::object("fastcall-wide", &flags, source) else {
+        return;
+    };
+    for (function, expected) in [
+        ("only", &["wide(6, 5)", "+ a0"][..]),
+        ("narrow", &["four(a0, 9, 8, 7)"]),
+        ("mixed", &["away(1, 6, 5, a0)"]),
+        ("framed", &["away(1, 6, 5, a0)"]),
+    ] {
+        let address = binary.find(function).unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        for part in expected {
+            assert!(code.contains(part), "{function}: {part}\n{code}");
+        }
+    }
+}
+
+const STRUCTURE: &str = "struct six { int a[6]; };\n\
+    __attribute__((noinline)) int ends(struct six b) { return b.a[0] + b.a[5]; }\n\
+    int make(int x) { struct six b = {{x, 2, 3, 4, 5, 6}}; return ends(b); }\n";
+
+/// Nothing but a structure is on the stack where registers are left, up to the last
+/// member read, whatever its place in a word.
+#[test]
+fn a_structure_on_the_stack_reaches_to_the_last_member_read() {
+    let flags = ["--target=x86_64-linux-gnu", "-O2"];
+    let Some(mut binary) = common::compiler::object("stack-structure", &flags, STRUCTURE) else {
+        return;
+    };
+    let ends = binary.find("ends").unwrap().addr;
+    let code = binary.decompile(ends, None).unwrap();
+    assert!(code.contains("(uint8_t *)&a0 + 0x14"), "{code}");
+    assert!(!code.contains("vlk_entry_stack_pointer"), "{code}");
+    let make = binary.find("make").unwrap().addr;
+    let code = binary.decompile(make, None).unwrap();
+    assert!(code.contains("= 6;"), "{code}");
+}
+
+/// A list copied before it is read leaves reads of the registers the function saved.
+#[test]
+fn a_copied_list_keeps_the_saved_registers_it_reads() {
+    let source = "int both(int n, ...) { __builtin_va_list a, b; __builtin_va_start(a, n);\n\
+        __builtin_va_copy(b, a); int s = __builtin_va_arg(a, int);\n\
+        return s + __builtin_va_arg(b, int); }\n";
+    let flags = ["--target=x86_64-linux-gnu", "-O2"];
+    let Some(mut binary) = common::compiler::object("copied-list", &flags, source) else {
+        return;
+    };
+    let both = binary.find("both").unwrap().addr;
+    let code = binary.decompile(both, None).unwrap();
+    let reads = code.matches("va_arg(").count();
+    assert!(!code.contains("va_start(") || reads == 2, "{code}");
+}
+
+#[test]
+fn a_structure_a_function_is_declared_to_take_is_passed_as_one() {
+    for (target, passed) in [
+        ("x86_64-linux-gnu", "ends((struct six){"),
+        ("aarch64-linux-gnu", "ends(*(struct six *)"),
+        ("riscv64-linux-gnu", "ends(*(struct six *)"),
+        ("powerpc64le-linux-gnu", "ends((struct six){"),
+        ("x86_64-w64-mingw32", "ends(*(struct six *)"),
+    ] {
+        let flag = format!("--target={target}");
+        let flags = [flag.as_str(), "-O2", "-g"];
+        let Some(mut binary) = common::compiler::object("declared-structure", &flags, STRUCTURE)
+        else {
+            continue;
+        };
+        let make = binary.find("make").unwrap().addr;
+        let code = binary.decompile(make, None).unwrap();
+        assert!(code.contains(passed), "{target}:\n{code}");
+    }
+}
+
+#[test]
+fn a_part_of_an_address_is_computed_from_the_address() {
+    let source = "extern int data[];\n\
+        unsigned page(void) { return (unsigned)((unsigned long long)(__UINTPTR_TYPE__)&data[1] >> 12); }\n\
+        int low(void) { return (unsigned char)(__UINTPTR_TYPE__)&data; }\n";
+    for target in [
+        "x86_64-linux-gnu",
+        "i386-linux-gnu",
+        "aarch64-linux-gnu",
+        "armv7-linux-gnueabihf",
+        "riscv64-linux-gnu",
+        "powerpc64le-linux-gnu",
+        "powerpc-linux-gnu",
+        "arm64-apple-macos",
+    ] {
+        let flag = format!("--target={target}");
+        let flags = [flag.as_str(), "-O2", "-fPIC"];
+        let Some(mut binary) = common::compiler::object("address-part", &flags, source) else {
+            continue;
+        };
+        for (name, part) in [("page", ">> 12"), ("low", "& 0xff")] {
+            let addr = binary.find(name).unwrap().addr;
+            let code = binary.decompile(addr, None).unwrap();
+            let body = code.split_once('{').unwrap().1;
+            assert!(
+                body.contains("data") && body.contains(part),
+                "{target}:\n{code}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_mangled_name_declares_the_parameters_the_code_does_not_read() {
+    let source = "int first(int a, char *p, long c) { return a; }\n\
+        __attribute__((noinline)) static int hidden(int a, int b) { return a * 7; }\n\
+        int use(int x) { return hidden(x, 4); }\n";
+    for target in ["x86_64-linux-gnu", "aarch64-linux-gnu", "arm64-apple-macos"] {
+        let flag = format!("--target={target}");
+        let flags = [flag.as_str(), "-O2", "-xc++"];
+        let Some(mut binary) = common::compiler::object("unread-parameters", &flags, source) else {
+            continue;
+        };
+        let mut parameters = |name: &str| {
+            let addr = binary.find(name).unwrap().addr;
+            let code = binary.decompile(addr, None).unwrap();
+            let signature = code.lines().find(|line| line.ends_with('{')).unwrap();
+            (signature.split(',').count(), code)
+        };
+        let (count, code) = parameters("first");
+        assert_eq!(count, 3, "{target}:\n{code}");
+        let (count, code) = parameters("hidden");
+        assert_eq!(count, 1, "{target}:\n{code}");
+    }
+}
+
+#[test]
+fn a_frame_rounded_to_more_than_the_callers_keep_has_its_locals() {
+    let source = "extern void take(int *);\n\
+        int al(int x) { int t[4] __attribute__((aligned(32)));\n\
+        t[0] = x; t[1] = x * 2; take(t); return t[0] + t[1]; }\n";
+    for target in [
+        "x86_64-linux-gnu",
+        "i386-linux-gnu",
+        "aarch64-linux-gnu",
+        "armv7-linux-gnueabihf",
+        "riscv64-linux-gnu",
+        "x86_64-w64-mingw32",
+    ] {
+        let flag = format!("--target={target}");
+        let flags = [flag.as_str(), "-O2"];
+        let Some(mut binary) = common::compiler::object("rounded-frame", &flags, source) else {
+            continue;
+        };
+        let addr = binary.find("al").unwrap().addr;
+        let code = binary.decompile(addr, None).unwrap();
+        assert!(code.contains("_Alignas(32)"), "{target}:\n{code}");
+        assert!(
+            !code.contains("vlk_entry_stack_pointer"),
+            "{target}:\n{code}"
+        );
+    }
+}

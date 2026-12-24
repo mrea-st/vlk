@@ -112,7 +112,12 @@ impl Expr {
                 _,
                 Expr::Const(0, _),
             )
-            | (BinOp::Mul, _, Expr::Const(1, _)) => lhs.low(width),
+            | (BinOp::Mul, _, Expr::Const(1, _))
+                // What is told apart from a place at zero stays a use of that place.
+                if !(rhs.is_address() && matches!(op, BinOp::Sub | BinOp::Xor)) =>
+            {
+                lhs.low(width)
+            }
             (BinOp::Add | BinOp::Or | BinOp::Xor, Expr::Const(0, _), _) => rhs.low(width),
             // As `sbb rdx, rdx` starts, whatever rdx holds.
             (BinOp::Sub | BinOp::Xor, a, b) if a == b && gone(a) => Expr::number(0),
@@ -163,13 +168,12 @@ impl Expr {
     #[must_use]
     pub fn low(self, width: u8) -> Self {
         let bits = u32::from(width);
+        if let Expr::Const(value, origin) = self
+            && let Some((value, origin)) = semantics::low((value, origin), bits)
+        {
+            return Expr::Const(value, origin);
+        }
         match self {
-            Expr::Const(value, origin) => {
-                let mask = semantics::mask(bits);
-                let (kept, origin) =
-                    origin.computing(BinOp::And, value, (mask, Origin::Number), value & mask);
-                Expr::Const(kept, origin)
-            }
             Expr::Reg { width: read, .. } | Expr::Bin { width: read, .. } if read <= width => self,
             Expr::Load {
                 width: read,
@@ -232,11 +236,14 @@ impl Origin {
         (by, other): (u64, Origin),
         result: u64,
     ) -> (u64, Origin) {
-        // A mask that rounds down to a boundary, or keeps the word an address fits in.
-        let keeps = by == 0xffff_ffff || (!by).wrapping_add(1).is_power_of_two() || by == u64::MAX;
         let origin = match (op, self, other) {
             // What leaves a constant as it is leaves its origin.
             (_, one, Origin::Number) if result == value => one,
+            (BinOp::Add | BinOp::And | BinOp::Or | BinOp::Xor, Origin::Number, one)
+                if result == by =>
+            {
+                one
+            }
             (BinOp::Add | BinOp::Or, one, Origin::Number)
             | (BinOp::Add | BinOp::Or, Origin::Number, one)
             // Shifted up, the first part of an address makes room for the next.
@@ -247,7 +254,9 @@ impl Origin {
             (BinOp::Add | BinOp::Or | BinOp::Sub, Origin::Unknown, Origin::Unknown) => {
                 Origin::Unknown
             }
-            (BinOp::And, one, Origin::Number | Origin::Unknown) if keeps => one,
+            (BinOp::And, one, Origin::Number | Origin::Unknown)
+                if semantics::keeps_place(value, by) =>
+             one,
             _ => Origin::Number,
         };
         (result, origin)

@@ -1,5 +1,5 @@
-//! Calls under the 64-bit conventions of functions declared to return a
-//! structure or a union, or to take or return a scalar of 16 bytes: the call
+//! Calls under the 64-bit conventions of functions declared to take or return a
+//! structure, a union or a scalar of 16 bytes: the call
 //! passes the words of each argument in the order of the declaration, after
 //! the address of a result returned in memory, and leaves the registers of
 //! the result. A callee nothing declares is passed and returns what its code
@@ -29,7 +29,7 @@ pub(super) fn call(program: &Program, stmt: &mut Stmt, summaries: super::Summari
     else {
         return;
     };
-    let Some(signature) = crate::analysis::abi::composite_result(program, *target) else {
+    let Some(signature) = crate::analysis::abi::composite_call(program, *target) else {
         if let Some(args) = args
             && let Some(register) = widen(program, &summaries(*target), *target, args)
         {

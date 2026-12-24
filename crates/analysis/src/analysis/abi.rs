@@ -210,11 +210,11 @@ fn word_pieces(signature: &mut SignatureAbi) {
 /// The most words of one structure a call is shown to pass on the stack.
 const STACK_WORDS: u64 = 8;
 
-/// The declaration of the function at `target` where it returns a
-/// structure or a union, or takes or returns a scalar of 16 bytes, under a
-/// 64-bit convention, with an entry for each word a call passes on the stack.
+/// The declaration of the function at `target` where it takes or returns a
+/// structure, a union or a scalar of 16 bytes under a 64-bit convention, with an entry for
+/// each word a call passes on the stack.
 /// None where a call cannot be printed with the declared types.
-pub(crate) fn composite_result(
+pub(crate) fn composite_call(
     program: &vlk_program::program::Program,
     target: u64,
 ) -> Option<std::sync::Arc<DeclaredSignature>> {
@@ -226,23 +226,23 @@ pub(crate) fn composite_result(
     {
         return None;
     }
-    program.facts().composite_results.get_or(target, || {
+    program.facts().composite_calls.get_or(target, || {
         crate::lift::pairs32::function_types(program, target)
-            .and_then(|types| read_composite_result(image, &types))
+            .filter(|types| has_aggregate(types) || has_wide_scalar(types))
+            .and_then(|types| called_by_types(image, &types))
             .map(std::sync::Arc::new)
     })
 }
 
-fn read_composite_result(
+/// The declaration a call is printed with, with an entry for each word the call passes on
+/// the stack.
+fn called_by_types(
     image: &vlk_loader::loader::Image,
     types: &FunctionTypes,
 ) -> Option<DeclaredSignature> {
     let mut signature = callee_declaration(types);
     let abi = signature.abi.as_mut().ok()?;
     let result = abi.result.as_ref();
-    if !result.is_some_and(|result| result.aggregate) && !has_wide_scalar(types) {
-        return None;
-    }
     let unit = std::cell::LazyCell::new(|| vlk_loader::loader::dwarf::unit_types(image, types));
     let printable = |ty: &CType, value: &ValueAbi| {
         !value.aggregate
@@ -301,9 +301,8 @@ fn passed_words(abi: &SignatureAbi) -> usize {
     abi.arguments.iter().map(value).sum::<usize>() + usize::from(address)
 }
 
-/// The declaration of the function at `target` where it returns a structure or union or
-/// passes a scalar of 16 bytes, and where words have 32 bits also where it takes a
-/// structure or union, whose words a call passing `args` passes.
+/// The declaration of the function at `target` where it takes or returns a structure, a
+/// union or a scalar of 16 bytes, whose words a call passing `args` passes.
 pub(crate) fn callee_composite(
     program: &vlk_program::program::Program,
     target: u64,
@@ -319,9 +318,9 @@ pub(crate) fn callee_composite(
         let abi = crate::lift::soft_float::declared_float_abi(image, target, types.variadic);
         return Some(declared_with(&types, abi)).filter(|signature| signature.abi.is_ok());
     }
-    let signature = composite_result(program, target).or_else(|| {
+    let signature = composite_call(program, target).or_else(|| {
         let types = super::wide_values::function_types(program, target)?;
-        read_composite_result(image, &types).map(std::sync::Arc::new)
+        called_by_types(image, &types).map(std::sync::Arc::new)
     })?;
     let passed = passed_words(signature.abi.as_ref().ok()?);
     (args?.len() == passed).then(|| (*signature).clone())

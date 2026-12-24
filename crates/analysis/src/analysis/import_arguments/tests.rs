@@ -531,6 +531,23 @@ fn site(integers: [Register; 4], floats: [Register; 3]) -> Site {
 }
 
 #[test]
+fn a_register_as_the_function_was_entered_yields_to_a_float_and_to_other_calls() {
+    use Register::{Entered, Held, Lost, Set};
+    // f(1.0, x, x), whose second argument the third is copied from.
+    for integer in [Entered, Lost] {
+        let call = site([integer; 4], [Set, Held, Set]);
+        assert_eq!(positions(&[call], Convention::Win64), Some((0b111, 3)));
+    }
+    // g(k, x + 1.0) in a function that only hands k on, alone and beside g(3, 4.0).
+    let call = site([Entered; 4], [Set, Entered, Entered]);
+    let alone = positions(std::slice::from_ref(&call), Convention::Elfv2);
+    assert_eq!(alone, Some((0b1, 1)));
+    let sets = site([Set, Entered, Entered, Entered], [Set, Entered, Entered]);
+    let both = positions(&[call, sets], Convention::Elfv2);
+    assert_eq!(both, Some((0b10, 2)));
+}
+
+#[test]
 fn a_parameter_handed_on_is_passed_before_a_later_argument_and_open_after_the_last() {
     use Register::{Handed, Held, Lost, Set};
     let open = |sites: &[Site], convention: Convention| {

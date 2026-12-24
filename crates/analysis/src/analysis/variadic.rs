@@ -581,6 +581,13 @@ pub(crate) fn further_arguments(
     let mut ir = FunctionIr::new(isa, convention, blocks.to_vec());
     ir.big_endian = big_endian;
     ir.landing_pads = landing_pads.to_vec();
+    // Where the stack is in code that no path reaches is not known.
+    let cfg = vlk_ir::ir::cfg::Cfg::new(&ir.blocks, &ir.landing_pads);
+    for (block, reached) in ir.blocks.iter_mut().zip(cfg.reached()) {
+        if !reached {
+            block.stmts.clear();
+        }
+    }
     crate::passes::va_list::keep(&mut ir);
     crate::passes::frame_slots::settle(&mut ir);
     if on_stack {

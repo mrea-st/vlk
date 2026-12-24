@@ -137,6 +137,9 @@ struct Placed {
     /// Whether a parameter in place may be an argument before one of the
     /// floating-point ones, which would then take a later position.
     open: bool,
+    /// The positions taken for a floating-point argument whose integer register is as the
+    /// function was entered: a parameter it only hands on may be there.
+    unread: u16,
 }
 
 fn placed(site: &Site, convention: Convention) -> Placed {
@@ -145,6 +148,7 @@ fn placed(site: &Site, convention: Convention) -> Placed {
         integers: 0,
         floats: 0,
         open: false,
+        unread: 0,
     };
     // The PowerPC ELF v2 ABI takes the floating-point registers in order, whatever the
     // positions of their arguments.
@@ -155,12 +159,19 @@ fn placed(site: &Site, convention: Convention) -> Placed {
         let place = if in_order { taken } else { position };
         let float = site.floats.get(place).copied().unwrap_or(Register::Held);
         let known = matches!(integer, Register::Set | Register::Handed);
+        // Written, if not for this call alone, while nothing writes or reads the other.
+        let written = !in_order
+            && matches!(integer, Register::Entered | Register::Lost)
+            && site.floats.get(position) == Some(&Register::Held);
         let float_here = if in_order {
             *integer != Register::Set && (place < passed || !known && float == Register::Handed)
         } else {
-            float == Register::Set || !known && float == Register::Handed
+            float == Register::Set || written || !known && float == Register::Handed
         };
         placed.open |= in_order && float_here && *integer == Register::Handed;
+        if (in_order && float_here || written) && *integer == Register::Entered {
+            placed.unread |= 1 << position;
+        }
         if float_here {
             taken += 1;
             placed.floats |= 1 << position;
@@ -172,9 +183,7 @@ fn placed(site: &Site, convention: Convention) -> Placed {
             (_, Register::Set, _) => Register::Set,
             (true, _, _) if in_order && place < passed => Register::Set,
             (true, _, float) => float,
-            (false, Register::Lost, Register::Held | Register::Entered) if !in_order => {
-                Register::Held
-            }
+            (false, Register::Lost, Register::Entered) if !in_order => Register::Held,
             (false, integer, _) => integer,
         });
     }
@@ -186,7 +195,9 @@ fn placed(site: &Site, convention: Convention) -> Placed {
 /// one the floating-point register of a position. A call that only hands parameters on
 /// tells which of the two registers a position takes where no other call does.
 fn positions(sites: &[Site], convention: Convention) -> Option<(u16, usize)> {
-    let sites: Vec<Placed> = sites.iter().map(|site| placed(site, convention)).collect();
+    let mut sites: Vec<Placed> = sites.iter().map(|site| placed(site, convention)).collect();
+    let set = sites.iter().fold(0, |set, site| set | site.integers);
+    sites.retain(|site| site.unread & set == 0);
     let certain = sites
         .iter()
         .any(|site| !site.open && last_set(&site.registers).is_some());
@@ -1068,6 +1079,24 @@ fn all(program: &Program) -> ImportArguments {
     found
 }
 
+/// How many integer registers the mangled name of a function shows its callers to pass at
+/// least. A compiler may leave out what a function known only to its own module does not
+/// read, and so may a clone.
+pub(super) fn named_registers(
+    image: &Image,
+    function: &vlk_loader::loader::Function,
+    convention: Convention,
+) -> Option<usize> {
+    let outside = image.global_functions.contains(&function.addr)
+        || function
+            .sources
+            .contains(&vlk_loader::loader::NameSource::Dynamic);
+    if !outside || function.name.as_ref()?.contains('.') {
+        return None;
+    }
+    Named::of(image, function.addr, convention)?.integer_registers(image, convention)
+}
+
 /// Whether the calls of the function at `addr` show that nothing passes an argument in
 /// `register`: one of them leaves it, or one an argument before it goes in, changed by
 /// another call, and none writes it for this one or may hand a parameter on in it. One
@@ -1125,15 +1154,12 @@ fn lifted(program: &Program, addr: u64) -> Option<Vec<Block>> {
         noreturn: super::summary::by_name(image, target).noreturn,
         ..Summary::default()
     };
-    let size = super::size_of(image, image.functions.get(&addr)?);
-    let targets = FxHashSet::default();
     // Which registers make a pair, and on ARM hold a float, is inferred from what this finds.
     let mut blocks = if vlk_arch::arch::register_pairs(image.isa) {
-        crate::lift::lift_unpaired(program, addr, size, &targets, &noreturn).ok()?
+        let (size, starts) = super::summary::lifted_as(image, addr)?;
+        super::lifted::lift_unpaired(program, addr, size, starts, &noreturn).ok()?
     } else {
-        crate::lift::lift_shared(program, addr, size, &noreturn)
-            .map(Arc::unwrap_or_clone)
-            .ok()?
+        Arc::unwrap_or_clone(super::summary::body(program, addr, &noreturn)?)
     };
     super::lifted::tail_calls_through_pointers(&mut blocks, image, addr);
     Some(blocks)

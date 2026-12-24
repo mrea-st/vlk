@@ -136,22 +136,7 @@ fn value_at(value: &Expr, ctx: &Ctx<'_>, bits: u32, integer: bool) -> Printed {
         }
         // Only a top-level constant becomes a function name: an immediate inside
         // arithmetic can coincidentally equal a function address.
-        Expr::Const(..)
-            if let Some(address) = value.place()
-                && let address = if address & 1 != 0
-                    && ctx.symbols.thumb_functions.contains(&(address - 1))
-                {
-                    address - 1
-                } else {
-                    address
-                }
-                && !ctx.symbols.unnamed_functions.contains(&address)
-                && let Some(name) = ctx.symbols.functions.get(&address) =>
-        {
-            let name = sanitize(name);
-            ctx.taken.borrow_mut().insert(name.clone());
-            Printed::pointer(name, 13, Some(function_type(address, ctx)))
-        }
+        Expr::Const(..) if let Some(function) = function_at(value, ctx) => function,
         // Each arm of a choice between addresses is a value of its own.
         Expr::Select {
             cond,
@@ -174,6 +159,26 @@ fn value_at(value: &Expr, ctx: &Ctx<'_>, bits: u32, integer: bool) -> Printed {
         }
         _ => print(value, ctx, bits),
     }
+}
+
+/// The function whose address is `value`.
+fn function_at(value: &Expr, ctx: &Ctx<'_>) -> Option<Printed> {
+    let address = value.place()?;
+    let address = if address & 1 != 0 && ctx.symbols.thumb_functions.contains(&(address - 1)) {
+        address - 1
+    } else {
+        address
+    };
+    if ctx.symbols.unnamed_functions.contains(&address) {
+        return None;
+    }
+    let name = sanitize(ctx.symbols.functions.get(&address)?);
+    ctx.taken.borrow_mut().insert(name.clone());
+    Some(Printed::pointer(
+        name,
+        13,
+        Some(function_type(address, ctx)),
+    ))
 }
 
 /// The address `value` of data, that of its first byte where its type is not known.
@@ -490,6 +495,12 @@ fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Print
     match value {
         Expr::Apply { op, args } => operation(*op, args, ctx),
         Expr::Reg { index, width } => register(*index, *width, ctx),
+        Expr::Const(..)
+            if value.is_address()
+                && let Some(function) = function_at(value, ctx) =>
+        {
+            function.address_integer()
+        }
         // An address page may start in code even when it addresses data
         // later in the page. Express the base through that data object.
         Expr::Const(..)

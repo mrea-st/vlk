@@ -278,7 +278,7 @@ impl CallerFrame {
                     {
                         uses.last = uses.last.max(Some(self.slot(needed)));
                     }
-                } else if (at - self.start) % self.slot_bytes == 0 {
+                } else {
                     // A read wider than a slot reads the slots after it too.
                     let end = at.saturating_add(i64::from(width).max(1) - 1);
                     uses.last = uses.last.max(Some(self.slot(end)));

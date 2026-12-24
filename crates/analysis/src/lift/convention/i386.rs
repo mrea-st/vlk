@@ -8,7 +8,7 @@ use iced_x86::{
     OpKind, Register, UsedMemory,
 };
 
-use vlk_loader::loader::{Image, NameSource};
+use vlk_loader::loader::{Function, Image, NameSource};
 use vlk_program::program::{I386Inputs, I386Scan, Program};
 use vlk_types::types::Convention;
 
@@ -32,7 +32,7 @@ pub(super) fn properties(program: &Program, addr: u64) -> (Convention, Option<u1
             .name
             .as_deref()
             .and_then(|name| vlk_prototypes::prototypes::i386_import(image, name))
-            .or_else(|| decoration(function))
+            .or_else(|| decorated(program, function))
     {
         return (properties.0, Some(properties.1));
     }
@@ -109,13 +109,75 @@ fn declared_registers(program: &Program) -> &FxHashMap<u64, u32> {
 }
 
 /// The convention a decorated name tells.
-fn named_convention(function: &vlk_loader::loader::Function) -> Option<Convention> {
+fn named_convention(function: &Function) -> Option<Convention> {
     decoration(function).map(|(convention, _)| convention)
 }
 
-/// The convention a decorated name tells, and the bytes the function removes: those of its
-/// arguments, of which `__fastcall` passes the first two words in registers.
-fn decoration(function: &vlk_loader::loader::Function) -> Option<(Convention, u16)> {
+/// The convention the decorated name of a function without code tells, and the bytes the
+/// function removes.
+fn decorated(program: &Program, function: &Function) -> Option<(Convention, u16)> {
+    let (convention, bytes) = decoration(function)?;
+    if convention != Convention::Fastcall {
+        return Some((convention, bytes));
+    }
+    let removed = program.facts().i386.removed.get_or(function.addr, || {
+        on_the_stack(program, function.addr, bytes)
+    });
+    Some((convention, removed?))
+}
+
+/// How many of the `bytes` of arguments a `__fastcall` function without code takes from the
+/// stack. ecx and edx hold the first two words of those that fit in one; an argument of 64
+/// bits is on the stack and may leave a register out. The calls tell: the stack is where
+/// the function was entered when it returns, and else the registers written for the call.
+fn on_the_stack(program: &Program, target: u64, bytes: u16) -> Option<u16> {
+    let image = program.image();
+    let usual = bytes.saturating_sub(8);
+    // An argument of 64 bits takes no less.
+    if bytes < 8 {
+        return Some(usual);
+    }
+    for caller in crate::analysis::results::callers(program, target).iter() {
+        let function = image.functions.get(caller);
+        let size = function.and_then(|function| function.size);
+        let hands_on = function.and_then(named_convention) == Some(Convention::Fastcall);
+        let flow_with = |removed: u16| {
+            flow_calling(program, *caller, size?, |called| {
+                if called == target {
+                    return removed_from_stack(removed);
+                }
+                let function = image.functions.get(&called);
+                match function.and_then(decoration) {
+                    Some((Convention::Fastcall, bytes)) => {
+                        removed_from_stack(bytes.saturating_sub(8))
+                    }
+                    _ => callee(program, called),
+                }
+            })
+        };
+        let mut balanced = [usual, bytes - 4, bytes]
+            .into_iter()
+            .filter(|removed| flow_with(*removed).is_some_and(|flow| flow.balanced));
+        match (balanced.next(), balanced.next()) {
+            (None, _) => {}
+            (Some(only), None) => return Some(only),
+            _ => {
+                let flow = flow_with(usual)?;
+                let call = flow.calls.iter().find(|site| site.target == target)?;
+                let written = |register: u16| call.state.unread & register != 0;
+                return Some(match (written(ECX), written(EDX)) {
+                    (true, false) => bytes - 4,
+                    (false, false) if !hands_on => bytes,
+                    _ => usual,
+                });
+            }
+        }
+    }
+    Some(usual)
+}
+
+/// The convention a decorated name tells, and the bytes of its arguments.
+fn decoration(function: &Function) -> Option<(Convention, u16)> {
     function
         .name
         .iter()
@@ -126,7 +188,7 @@ fn decoration(function: &vlk_loader::loader::Function) -> Option<(Convention, u1
             };
             let bytes = bytes.parse::<u16>().ok()?;
             if prefix.starts_with('@') {
-                Some((Convention::Fastcall, bytes.saturating_sub(8)))
+                Some((Convention::Fastcall, bytes))
             } else if prefix.starts_with('_') {
                 Some((Convention::Stdcall, bytes))
             } else {
@@ -150,6 +212,8 @@ struct Flow {
     /// The words of its stack arguments the function reads, one bit each.
     arguments: u64,
     cleanup: Option<u16>,
+    /// Whether the stack is known to be where the function was entered at each return.
+    balanced: bool,
     calls: Vec<Site>,
 }
 
@@ -589,13 +653,22 @@ fn sets_constant(instruction: &Instruction) -> bool {
 }
 
 fn flow(program: &Program, addr: u64, size: u64) -> Option<Flow> {
+    flow_calling(program, addr, size, |target| callee(program, target))
+}
+
+fn flow_calling(
+    program: &Program,
+    addr: u64,
+    size: u64,
+    callee: impl Fn(u64) -> Callee,
+) -> Option<Flow> {
     let image = program.image();
     let bytes = image.read_vaddr(addr, size)?;
     Some(flow_in(
         bytes,
         addr,
         |site| image.relocations.get(&site).copied(),
-        |target| callee(program, target),
+        callee,
         |instructions| cases(image, instructions, &(addr..addr + size)),
     ))
 }
@@ -631,6 +704,15 @@ fn cases(image: &Image, instructions: &[Instruction], code: &Range<u64>) -> Vec<
     found
 }
 
+/// What a function shows that removes `removed` bytes of arguments.
+fn removed_from_stack(removed: u16) -> Callee {
+    Callee {
+        removed: Some(removed),
+        // One that removes nothing may take any number of words.
+        words: (removed > 0).then(|| (1u64 << (removed / 4).min(63)) - 1),
+    }
+}
+
 /// What the code or the prototype of the function at `target` tells of a call of it.
 fn callee(program: &Program, target: u64) -> Callee {
     let image = program.image();
@@ -642,15 +724,9 @@ fn callee(program: &Program, target: u64) -> Callee {
             .name
             .as_deref()
             .and_then(|name| vlk_prototypes::prototypes::i386_import(image, name))
-            .or_else(|| decoration(function))
+            .or_else(|| decorated(program, function))
             .map(|(_, removed)| removed);
-        return Callee {
-            removed,
-            // One that removes nothing may take any number of words.
-            words: removed
-                .filter(|removed| *removed > 0)
-                .map(|removed| (1u64 << (removed / 4).min(63)) - 1),
-        };
+        return removed.map_or_else(Callee::default, removed_from_stack);
     }
     let removed = program.facts().i386.removed.get_or(target, || {
         let bytes = image.read_vaddr(target, function.size?)?;
@@ -683,7 +759,10 @@ fn flow_in(
     let instructions: Vec<_> = Decoder::with_ip(32, bytes, addr, DecoderOptions::NONE)
         .into_iter()
         .collect();
-    let mut flow = Flow::default();
+    let mut flow = Flow {
+        balanced: true,
+        ..Flow::default()
+    };
     if instructions.is_empty() {
         return flow;
     }
@@ -752,6 +831,7 @@ fn flow_in(
             FlowControl::Return => {
                 // A pop into eax may only take the room back.
                 flow.passed |= state.held[0];
+                flow.balanced &= state.stack == Some(0);
             }
             _ => {
                 let used = Access::entry(&access.reads) | Access::entry(&access.writes);

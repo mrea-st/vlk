@@ -274,25 +274,32 @@ fn declare_locals(input: Input<'_>, out: &mut Vec<Declaration>) {
         if local.width == 0 || !mentions.contains(&local.name) {
             continue;
         }
+        let alignment = ctx
+            .ir
+            .entry_alignment
+            .filter(|entry| (local.slot as u64).wrapping_add(entry.residue) % entry.modulus == 0)
+            .map_or(16, |entry| entry.modulus.max(16));
         out.push(Declaration::Fixed(format!(
             "{}; /* [sp{}{:x}] */",
             match &local.ty {
                 _ if !local.fields.is_empty() && local.ty.is_none() => {
-                    field_layout(local)
+                    field_layout(local, alignment)
                 }
                 Some(CType::Array(element)) if local.size > 0 => {
                     let size =
                         super::super::locals::scalar_storage_size(element, ctx.isa).unwrap_or(1);
                     format!(
-                        "_Alignas(16) {}[0x{:x}]",
+                        "_Alignas({alignment}) {}[0x{:x}]",
                         declaration(element, &local.name),
                         local.size / i64::from(size)
                     )
                 }
                 Some(ty) if local.size > 0 =>
-                    format!("_Alignas(16) {}", declaration(ty, &local.name)),
-                _ if local.size > 0 =>
-                    format!("_Alignas(16) uint8_t {}[0x{:x}]", local.name, local.size),
+                    format!("_Alignas({alignment}) {}", declaration(ty, &local.name)),
+                _ if local.size > 0 => format!(
+                    "_Alignas({alignment}) uint8_t {}[0x{:x}]",
+                    local.name, local.size
+                ),
                 Some(ty) => declaration(ty, &local.name),
                 None => format!("{} {}", type_of(local.width, local.signed), local.name),
             },
@@ -302,7 +309,7 @@ fn declare_locals(input: Input<'_>, out: &mut Vec<Declaration>) {
     }
 }
 
-fn field_layout(local: &super::super::locals::Local) -> String {
+fn field_layout(local: &super::super::locals::Local, alignment: u64) -> String {
     let mut fields = Vec::new();
     let mut end = 0;
     for field in &local.fields {
@@ -329,7 +336,7 @@ fn field_layout(local: &super::super::locals::Local) -> String {
         fields.push(format!("uint8_t gap_{end:x}[0x{:x}];", local.size - end));
     }
     format!(
-        "_Alignas(16) struct __attribute__((packed)) {{ {} }} {}",
+        "_Alignas({alignment}) struct __attribute__((packed)) {{ {} }} {}",
         fields.join(" "),
         local.name
     )

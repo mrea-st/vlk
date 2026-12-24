@@ -501,7 +501,7 @@ pub(crate) fn integer_results_of(
 /// The integer result registers of a function declared to pass a scalar in two registers.
 fn wide_scalar_results(program: &Program, target: u64) -> Option<usize> {
     use vlk_types::types::{AbiPiece, Passing, RegisterClass};
-    let signature = crate::analysis::abi::composite_result(program, target)?;
+    let signature = crate::analysis::abi::composite_call(program, target)?;
     let Some(result) = &signature.abi.as_ref().ok()?.result else {
         return Some(0);
     };

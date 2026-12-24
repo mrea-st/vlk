@@ -428,12 +428,13 @@ fn powerpc_stubs(file: &ObjFile, slots: &FxHashMap<u64, String>) -> Vec<(u64, St
                 _ => continue,
             };
             let address = section.address().wrapping_add(index as u64 * 4);
-            let bases = if absolute {
-                &[0][..]
+            // A linker counts from the table as well where the callers were not compiled for that.
+            let (first, others) = if absolute {
+                (None, &[0][..])
             } else {
-                callers.get(&address).unwrap_or(&bases)
+                (callers.get(&address), &bases[..])
             };
-            if let Some(name) = bases.iter().find_map(|base| {
+            if let Some(name) = first.into_iter().flatten().chain(others).find_map(|base| {
                 let slot = base.wrapping_add(u64::from(offset)) & 0xffff_ffff;
                 slots.get(&slot)
             }) {
@@ -980,6 +981,12 @@ mod tests {
         }
         let file = object::File::parse(bytes.as_slice()).unwrap();
         let slots = [(0x9000, "one".to_owned()), (0x9004, "two".to_owned())];
+        assert_eq!(
+            super::powerpc_stubs(&file, &slots.into_iter().collect()),
+            [(0x1040, "one".to_owned()), (0x1050, "two".to_owned())]
+        );
+        // Where r30 leads the callers of the second stub to no slot, it counts from `.got2`.
+        let slots = [(0x9000, "one".to_owned()), (0x8ff4, "two".to_owned())];
         assert_eq!(
             super::powerpc_stubs(&file, &slots.into_iter().collect()),
             [(0x1040, "one".to_owned()), (0x1050, "two".to_owned())]

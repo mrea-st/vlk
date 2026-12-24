@@ -62,6 +62,9 @@ pub(super) fn optimize(
     let (uniform_32, returned, mut simplification) =
         simplify_registers(&mut ir, program, &reached, deadline)?;
     split_into_variables(&mut ir, program, declared.as_ref(), &consumed, deadline)?;
+    passes::checked("analysis::tables::mark", &mut ir, |ir| {
+        super::tables::mark(ir, image)
+    });
     apply_types(
         &mut ir,
         program,
@@ -80,7 +83,10 @@ pub(super) fn optimize(
     let dropped = checked_in_time(deadline, "analysis::drop_folded_away", &mut ir, |ir| {
         drop_folded_away(ir, &reached)
     })?;
-    if changed || dropped {
+    let ended = passes::checked("analysis::ends::name", &mut ir, |ir| {
+        super::ends::name(ir, image)
+    });
+    if changed || dropped || ended {
         references = refs::collect(&ir, program);
         ir.addresses = refs::addresses(&references);
     }

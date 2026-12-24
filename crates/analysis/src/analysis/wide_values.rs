@@ -301,8 +301,7 @@ fn called(program: &Program, stmt: &mut Stmt, passes: u8) -> Option<Arc<WideValu
         return None;
     };
     let target = target.filter(|_| through.is_none());
-    if let Some(signature) = target.and_then(|target| super::abi::composite_result(program, target))
-    {
+    if let Some(signature) = target.and_then(|target| super::abi::composite_call(program, target)) {
         return declared(program.image().isa, &signature).map(Arc::new);
     }
     let values = target.and_then(|target| found(program, target, passes.checked_sub(1)?));

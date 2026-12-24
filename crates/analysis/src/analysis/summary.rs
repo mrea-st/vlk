@@ -484,6 +484,7 @@ pub(super) fn body(
         extent,
         &mut starts,
         blocks.as_ref().clone(),
+        summaries,
         |starts| {
             let lifted = lift(starts).ok_or(())?;
             lifts.push((starts.clone(), Arc::downgrade(&lifted)));

@@ -14,6 +14,8 @@ use vlk_program::program::Program;
 use vlk_program::program::pairs32::{CallEvidence, Calls};
 use vlk_types::types::Convention;
 
+use crate::analysis::lifted::lift_unpaired;
+
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Evidence {
     pub pairs: u64,
@@ -737,11 +739,9 @@ fn lifted_calls(program: &Program, address: u64) -> Calls {
         out.complete = false;
         return out;
     };
-    let Ok(blocks) =
-        super::super::lift_unpaired(program, function.addr, size, &FxHashSet::default(), &|_| {
-            vlk_program::program::Summary::default()
-        })
-    else {
+    let Ok(blocks) = lift_unpaired(program, function.addr, size, FxHashSet::default(), &|_| {
+        vlk_program::program::Summary::default()
+    }) else {
         out.complete = false;
         return out;
     };

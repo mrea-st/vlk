@@ -176,10 +176,46 @@ pub fn holds(cond: Cond, a: u64, b: u64, bits: u32) -> bool {
 /// A value and where it comes from.
 pub type Constant = (u64, Origin);
 
-/// `a op b` of `bits` bits, and where it comes from.
+/// `a op b` of `bits` bits, and where it comes from. None for part of an address.
 pub(super) fn combined(op: BinOp, a: Constant, b: Constant, bits: u32) -> Option<Constant> {
     let result = scalar(op, a.0, b.0, bits)?;
-    Some(a.1.computing(op, a.0, b, result))
+    (!takes_apart(op, a, b, result)).then(|| a.1.computing(op, a.0, b, result))
+}
+
+/// The low `bits` of `value`. None for part of an address.
+pub(super) fn low(value: Constant, bits: u32) -> Option<Constant> {
+    combined(BinOp::And, value, (mask(bits), Origin::Number), 64)
+}
+
+/// Whether the mask `by` rounds the address `value` down to a boundary, or keeps the word an
+/// address fits in.
+pub(super) fn keeps_place(value: u64, by: u64) -> bool {
+    let word = u64::from(u32::MAX);
+    by == word
+        || (!by).wrapping_add(1).is_power_of_two()
+        || value <= word && by <= word && (!by & word).wrapping_add(1).is_power_of_two()
+}
+
+/// Whether `op`, which gives `result`, makes of an address what is no place itself: some of
+/// its bits, or a multiple. Only the operation then tells what the value is, as the address
+/// in the image may not be the one the code runs at.
+fn takes_apart(op: BinOp, (a, first): Constant, (b, second): Constant, result: u64) -> bool {
+    let (value, by) = match (first, second) {
+        (Origin::Address, _) => (a, b),
+        (_, Origin::Address) => (b, a),
+        _ => return false,
+    };
+    match op {
+        BinOp::Add => false,
+        BinOp::Or => result != a.wrapping_add(b),
+        BinOp::Sub => first != Origin::Address,
+        // The first part of an address makes room for the next.
+        BinOp::Shl if first == Origin::Address => by >= 48,
+        // ARM code sets the low half of an address, and keeps it as it sets the high one.
+        BinOp::And if by == 0xffff && result == value => false,
+        BinOp::And => by != 0 && !keeps_place(value, by),
+        _ => result != value,
+    }
 }
 
 /// `a + b` of 64 bits.
@@ -209,12 +245,8 @@ pub fn constant(
     load: &dyn Fn(&Expr) -> Option<Constant>,
 ) -> Option<Constant> {
     let value = |expr: &Expr| constant(expr, register, load);
-    let masked = |(value, origin): Constant, width: u8| {
-        let kept = mask(u32::from(width));
-        origin.computing(BinOp::And, value, (kept, Origin::Number), value & kept)
-    };
     match expr {
-        Expr::Reg { index, width } => Some(masked(register(*index)?, *width)),
+        Expr::Reg { index, width } => low(register(*index)?, u32::from(*width)),
         Expr::Const(value, origin) => Some((*value, *origin)),
         Expr::Load { .. } => load(expr),
         Expr::SignExtend {

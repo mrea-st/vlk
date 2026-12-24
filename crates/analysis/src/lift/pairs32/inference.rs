@@ -6,6 +6,8 @@ use vlk_program::program::Program;
 use vlk_program::program::pairs32::Declaration;
 use vlk_types::types::{CType, Convention, Precision};
 
+use crate::analysis::lifted::lift_unpaired;
+
 pub(super) fn types(program: &Program, address: u64) -> Option<(Vec<CType>, CType)> {
     let Some(Declaration { params, ret, .. }) = declaration(program, address, 2) else {
         return None;
@@ -2059,11 +2061,9 @@ impl Evidence {
 
 fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declaration> {
     let image = program.image();
-    let Ok(mut blocks) =
-        crate::lift::lift_unpaired(program, address, size, &FxHashSet::default(), &|_| {
-            vlk_program::program::Summary::default()
-        })
-    else {
+    let Ok(mut blocks) = lift_unpaired(program, address, size, FxHashSet::default(), &|_| {
+        vlk_program::program::Summary::default()
+    }) else {
         return None;
     };
     if blocks.is_empty()
@@ -2340,9 +2340,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
                 let named = summary::by_name(image, target);
                 import_arguments::shown(program, target, named)
             };
-            blocks =
-                crate::lift::lift_unpaired(program, address, size, &FxHashSet::default(), &shown)
-                    .ok()?;
+            blocks = lift_unpaired(program, address, size, FxHashSet::default(), &shown).ok()?;
             let unseen = import_arguments::handed_unseen(program, &shown, &blocks);
             import_arguments::hand_on(program, unseen, &mut blocks);
         }

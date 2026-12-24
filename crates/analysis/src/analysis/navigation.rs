@@ -15,7 +15,7 @@ pub fn blocks(program: &Program, function: &Function) -> Result<Vec<Block>, Lift
     // Navigation needs no inferred argument or return types from other functions.
     let summaries = |_| Summary::default();
     let (mut blocks, _) =
-        match super::lifted::lift_with_tables(program, extent, targets, |targets| {
+        match super::lifted::lift_with_tables(program, extent, targets, &summaries, |targets| {
             crate::lift::lift_shared_with_targets(program, function.addr, size, targets, &summaries)
                 .map(|blocks| (*blocks).clone())
         }) {

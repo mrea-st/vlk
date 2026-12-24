@@ -61,10 +61,10 @@ pub struct Facts {
     /// How many floats each function returns.
     #[serde(skip)]
     pub float_results: Memo<u64, usize>,
-    /// The declaration of each function called that is declared to return a
+    /// The declaration of each function called that is declared to take or return a
     /// value of several words, with where its convention places each word.
     #[serde(skip)]
-    pub composite_results: Memo<u64, Option<Arc<vlk_types::types::DeclaredSignature>>>,
+    pub composite_calls: Memo<u64, Option<Arc<vlk_types::types::DeclaredSignature>>>,
     /// The values of 16 bytes each function shows it passes in vector registers, for each
     /// number of calls in a row that may pass one on.
     #[serde(skip)]

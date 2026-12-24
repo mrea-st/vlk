@@ -843,7 +843,7 @@ mips32/divmod_x64.O2.elf: 120 lines, 6 prelude lines, 42 variables, 36 casts, 0 
 mips32/divmod_x64.O2.nodebug.elf: 108 lines, 6 prelude lines, 33 variables, 23 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 mips32/float.O0.elf: 30 lines, 14 prelude lines, 2 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 2 nesting
 mips32/float.O2.elf: 31 lines, 14 prelude lines, 4 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
-mips32/float.O2.nodebug.elf: 31 lines, 14 prelude lines, 4 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
+mips32/float.O2.nodebug.elf: 31 lines, 14 prelude lines, 4 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 mips32/frame_bounds.O0.elf: 46 lines, 7 prelude lines, 18 variables, 14 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 1 unknowns, 1 nesting
 mips32/frame_bounds.O2.elf: 26 lines, 3 prelude lines, 8 variables, 13 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 mips32/frame_bounds.O2.nodebug.elf: 25 lines, 3 prelude lines, 8 variables, 9 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
@@ -927,7 +927,7 @@ mips32be/divmod_x64.O2.elf: 120 lines, 6 prelude lines, 42 variables, 36 casts, 
 mips32be/divmod_x64.O2.nodebug.elf: 108 lines, 6 prelude lines, 33 variables, 23 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 mips32be/float.O0.elf: 30 lines, 14 prelude lines, 2 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 2 nesting
 mips32be/float.O2.elf: 31 lines, 14 prelude lines, 4 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
-mips32be/float.O2.nodebug.elf: 31 lines, 14 prelude lines, 4 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
+mips32be/float.O2.nodebug.elf: 31 lines, 14 prelude lines, 4 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 mips32be/frame_bounds.O0.elf: 46 lines, 7 prelude lines, 18 variables, 14 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 1 unknowns, 1 nesting
 mips32be/frame_bounds.O2.elf: 26 lines, 3 prelude lines, 8 variables, 13 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 mips32be/frame_bounds.O2.nodebug.elf: 25 lines, 3 prelude lines, 8 variables, 9 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
@@ -1011,7 +1011,7 @@ mips32r6/divmod_x64.O2.elf: 118 lines, 6 prelude lines, 40 variables, 36 casts, 
 mips32r6/divmod_x64.O2.nodebug.elf: 106 lines, 6 prelude lines, 31 variables, 23 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 mips32r6/float.O0.elf: 31 lines, 14 prelude lines, 3 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 2 nesting
 mips32r6/float.O2.elf: 32 lines, 13 prelude lines, 5 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
-mips32r6/float.O2.nodebug.elf: 32 lines, 13 prelude lines, 5 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
+mips32r6/float.O2.nodebug.elf: 32 lines, 13 prelude lines, 5 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 mips32r6/frame_bounds.O0.elf: 46 lines, 5 prelude lines, 18 variables, 18 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 mips32r6/frame_bounds.O2.elf: 26 lines, 3 prelude lines, 8 variables, 13 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 mips32r6/frame_bounds.O2.nodebug.elf: 25 lines, 3 prelude lines, 8 variables, 9 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
@@ -1092,7 +1092,7 @@ mips32r6be/divmod_x64.O2.elf: 118 lines, 6 prelude lines, 40 variables, 36 casts
 mips32r6be/divmod_x64.O2.nodebug.elf: 106 lines, 6 prelude lines, 31 variables, 23 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 mips32r6be/float.O0.elf: 31 lines, 14 prelude lines, 3 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 2 nesting
 mips32r6be/float.O2.elf: 32 lines, 13 prelude lines, 5 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
-mips32r6be/float.O2.nodebug.elf: 32 lines, 13 prelude lines, 5 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
+mips32r6be/float.O2.nodebug.elf: 32 lines, 13 prelude lines, 5 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 mips32r6be/frame_bounds.O0.elf: 46 lines, 5 prelude lines, 18 variables, 18 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 mips32r6be/frame_bounds.O2.elf: 26 lines, 3 prelude lines, 8 variables, 13 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 mips32r6be/frame_bounds.O2.nodebug.elf: 25 lines, 3 prelude lines, 8 variables, 9 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
@@ -1840,10 +1840,10 @@ riscv64/tail_indirect.O0.elf: 11 lines, 3 prelude lines, 1 variables, 2 casts, 0
 riscv64/tail_indirect.O2.elf: 11 lines, 3 prelude lines, 1 variables, 2 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 riscv64/tail_indirect.O2.nodebug.elf: 8 lines, 3 prelude lines, 0 variables, 2 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 1 indirect calls, 0 unknowns, 0 nesting
 rust_demo: 51010 lines, 2953 prelude lines, 9752 variables, 10947 casts, 12 registers, 0 unsigned, 36 traps, 723 gotos, 126 indirect calls, 28 unknowns, 1383 nesting
-rust_demo_arm64: 47054 lines, 3324 prelude lines, 9419 variables, 8793 casts, 0 registers, 0 unsigned, 31 traps, 780 gotos, 126 indirect calls, 24 unknowns, 1370 nesting
+rust_demo_arm64: 47043 lines, 3323 prelude lines, 9417 variables, 8755 casts, 0 registers, 0 unsigned, 31 traps, 780 gotos, 126 indirect calls, 24 unknowns, 1370 nesting
 rust_probe: 51010 lines, 2953 prelude lines, 9752 variables, 10947 casts, 12 registers, 0 unsigned, 36 traps, 723 gotos, 126 indirect calls, 28 unknowns, 1383 nesting
-rust_probe_arm64: 47054 lines, 3324 prelude lines, 9419 variables, 8793 casts, 0 registers, 0 unsigned, 31 traps, 780 gotos, 126 indirect calls, 24 unknowns, 1370 nesting
-rust_probe_arm64_stripped: 47018 lines, 3233 prelude lines, 9400 variables, 8771 casts, 0 registers, 0 unsigned, 31 traps, 780 gotos, 126 indirect calls, 26 unknowns, 1370 nesting
+rust_probe_arm64: 47043 lines, 3323 prelude lines, 9417 variables, 8755 casts, 0 registers, 0 unsigned, 31 traps, 780 gotos, 126 indirect calls, 24 unknowns, 1370 nesting
+rust_probe_arm64_stripped: 47007 lines, 3232 prelude lines, 9398 variables, 8733 casts, 0 registers, 0 unsigned, 31 traps, 780 gotos, 126 indirect calls, 26 unknowns, 1370 nesting
 rust_probe_stripped: 50798 lines, 2991 prelude lines, 9574 variables, 10967 casts, 12 registers, 0 unsigned, 36 traps, 719 gotos, 126 indirect calls, 28 unknowns, 1382 nesting
 seh.O0.dll: 92 lines, 8 prelude lines, 15 variables, 11 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 seh.O2.dll: 66 lines, 8 prelude lines, 4 variables, 2 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting

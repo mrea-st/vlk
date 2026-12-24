@@ -1,7 +1,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_ir::ir::memory::{NARROW_FRAME, split_offset};
-use vlk_ir::ir::{BinOp, Call, Cond, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Call, Cond, Expr, FunctionIr, Operation, Origin, Stmt, StmtKind};
 
 mod words;
 
@@ -365,12 +365,69 @@ fn simplify_comparison(cond: &mut Cond, width: &mut u8, lhs: &mut Expr, rhs: &mu
             *side = taken(side).low(*width);
         }
     }
+    if let Some(tested) = tests_zero(*cond, lhs, rhs) {
+        if matches!(lhs, Expr::Const(0, _)) {
+            std::mem::swap(lhs, rhs);
+        }
+        (*cond, *rhs) = (tested, Expr::number(0));
+    }
     if matches!(cond, Cond::Eq | Cond::Ne) {
         move_offset_across(lhs, rhs, *width);
+        move_flip_across(lhs, rhs, *width);
+    }
+    if let Some(chosen) = tests_choice(*cond, *width, lhs, rhs) {
+        (*cond, *width, *lhs, *rhs) = chosen;
     }
     if let Some((tested, at, bits)) = shifted_bits_test(*cond, *width, lhs, rhs) {
         (*cond, *width, *lhs) = (tested, at, bits);
     }
+}
+
+/// Whether an unsigned comparison is one of a value with zero: `x < 1` is `x == 0`.
+fn tests_zero(cond: Cond, lhs: &Expr, rhs: &Expr) -> Option<Cond> {
+    if lhs.is_address() || rhs.is_address() {
+        return None;
+    }
+    match (cond, lhs, rhs) {
+        (Cond::Cc, _, Expr::Const(1, _))
+        | (Cond::Ls, _, Expr::Const(0, _))
+        | (Cond::Cs, Expr::Const(0, _), _) => Some(Cond::Eq),
+        (Cond::Cs, _, Expr::Const(1, _))
+        | (Cond::Hi, _, Expr::Const(0, _))
+        | (Cond::Cc, Expr::Const(0, _), _) => Some(Cond::Ne),
+        _ => None,
+    }
+}
+
+/// The comparison that a choice between two constants makes, or its opposite, where which of
+/// them it gave is what a comparison with a third tells.
+fn tests_choice(cond: Cond, width: u8, lhs: &Expr, rhs: &Expr) -> Option<(Cond, u8, Expr, Expr)> {
+    let Expr::Select {
+        cond: inner,
+        width: read,
+        lhs,
+        rhs: by,
+        then,
+        els,
+    } = vlk_ir::ir::visit::unmasked(lhs, u32::from(width))
+    else {
+        return None;
+    };
+    let holds = |arm: &Expr| match (arm, rhs) {
+        (Expr::Const(arm, _), Expr::Const(value, _)) => Some(vlk_ir::ir::semantics::holds(
+            cond,
+            *arm,
+            *value,
+            u32::from(width),
+        )),
+        _ => None,
+    };
+    let inner = match (holds(then)?, holds(els)?) {
+        (true, false) => *inner,
+        (false, true) => inner.invert(),
+        _ => return None,
+    };
+    Some((inner, *read, lhs.as_ref().clone(), by.as_ref().clone()))
 }
 
 /// Drops from both sides of each comparison in `stmt` what they add and take away.
@@ -480,6 +537,58 @@ fn move_offset_across(lhs: &mut Expr, rhs: &mut Expr, width: u8) {
     };
     *rhs = Expr::bin(back, rhs.clone(), offset.as_ref().clone()).low(width);
     *lhs = inner.as_ref().clone();
+}
+
+/// `x ^ y == 0` is `x == y`, and `x ^ c == k` is `x == k ^ c`.
+fn move_flip_across(lhs: &mut Expr, rhs: &mut Expr, width: u8) {
+    let Expr::Bin {
+        op: BinOp::Xor,
+        lhs: value,
+        rhs: flip,
+        ..
+    } = vlk_ir::ir::visit::unmasked(lhs, u32::from(width))
+    else {
+        return;
+    };
+    let other = match (&*rhs, flip.as_ref()) {
+        (Expr::Const(0, _), Expr::Const(..)) => flip.as_ref().clone().low(width),
+        (Expr::Const(0, _), _) => flip.as_ref().clone(),
+        (Expr::Const(..), Expr::Const(..)) => {
+            Expr::bin(BinOp::Xor, rhs.clone(), flip.as_ref().clone()).low(width)
+        }
+        _ => return,
+    };
+    (*lhs, *rhs) = (value.as_ref().clone(), other);
+}
+
+/// `clz(x) >> 5` of a word, or `>> 6` of 64 bits, which is one for zero alone.
+fn counts_only_zeros(expr: &Expr) -> Option<Expr> {
+    let Expr::Bin {
+        op: BinOp::Shr,
+        lhs,
+        rhs,
+        ..
+    } = expr
+    else {
+        return None;
+    };
+    let Expr::Apply {
+        op: Operation::CountLeadingZeros(bits),
+        args,
+    } = vlk_ir::ir::visit::unmasked(lhs, 7)
+    else {
+        return None;
+    };
+    let [value] = &args[..] else {
+        return None;
+    };
+    if **rhs != Expr::number(u64::from(bits.trailing_zeros())) || !bits.is_power_of_two() {
+        return None;
+    }
+    let (mut cond, mut width) = (Cond::Eq, *bits);
+    let (mut lhs, mut rhs) = (value.clone(), Expr::number(0));
+    simplify_comparison(&mut cond, &mut width, &mut lhs, &mut rhs);
+    Some(Expr::holds(cond, width, lhs, rhs))
 }
 
 fn simplify_expr(expr: &mut Expr, constants: &FxHashMap<u16, Expr>) {
@@ -1154,7 +1263,8 @@ pub fn algebraic(expr: Expr) -> Expr {
             combined_words(lhs).map(|sum| algebraic(Expr::bin(BinOp::And, sum, Expr::number(WORD))))
         }
         BinOp::Mul | BinOp::Shl => scaled(&expr),
-        BinOp::Shr => shifted_back(&expr, |term| Some(crate::ssa::ranges::of(term).hi)),
+        BinOp::Shr => counts_only_zeros(&expr)
+            .or_else(|| shifted_back(&expr, |term| Some(crate::ssa::ranges::of(term).hi))),
         _ => None,
     };
     if let Some(whole) = whole {
@@ -1166,10 +1276,17 @@ pub fn algebraic(expr: Expr) -> Expr {
     on_undefined(&expr)
         .or_else(|| match op {
             BinOp::Or => reassembled(&expr).or_else(|| own_bits(lhs, rhs)),
-            BinOp::Add | BinOp::Sub if **rhs == Expr::number(0) => Some(lhs.as_ref().clone()),
+            BinOp::Add | BinOp::Sub if matches!(**rhs, Expr::Const(0, Origin::Number)) => {
+                Some(lhs.as_ref().clone())
+            }
             BinOp::Sub if **lhs == Expr::number(0) => negated_twice(rhs),
             BinOp::Sub => distance(lhs, rhs),
-            BinOp::And if let Expr::Const(mask, _) = **rhs => masked(lhs, mask),
+            BinOp::And => kept_or_none(lhs, rhs)
+                .or_else(|| kept_or_none(rhs, lhs))
+                .or_else(|| match **rhs {
+                    Expr::Const(mask, _) => masked(lhs, mask),
+                    _ => None,
+                }),
             _ => None,
         })
         .unwrap_or(expr)
@@ -1231,6 +1348,61 @@ fn own_bits(lhs: &Expr, rhs: &Expr) -> Option<Expr> {
         return Some(lhs.clone());
     }
     None
+}
+
+/// `(holds - 1) & value` as `holds ? 0 : value`, `-holds & value` as `holds ? value : 0`, and
+/// so for the mask they make.
+fn kept_or_none(mask: &Expr, value: &Expr) -> Option<Expr> {
+    if *value == Expr::number(WORD)
+        || vlk_ir::ir::visit::reads_memory(value)
+        || vlk_ir::ir::visit::faults(value)
+    {
+        return None;
+    }
+    let bits = if crate::ssa::ranges::of(value).hi <= WORD {
+        32
+    } else {
+        64
+    };
+    let whole = vlk_ir::ir::visit::unmasked(mask, bits);
+    // What each arm of the choice is multiplied by, and what is added to that.
+    let (choice, sign, offset) = match whole {
+        Expr::Bin { op, lhs, rhs, .. } => match (op, lhs.as_ref(), rhs.as_ref()) {
+            (BinOp::Add, choice, Expr::Const(offset, _)) => (choice, 1, *offset),
+            (BinOp::Sub, choice, Expr::Const(offset, _)) => (choice, 1, offset.wrapping_neg()),
+            (BinOp::Sub, Expr::Const(offset, _), choice) => (choice, u64::MAX, *offset),
+            _ => return None,
+        },
+        choice => (choice, 1, 0),
+    };
+    let Expr::Select {
+        cond,
+        width,
+        lhs,
+        rhs,
+        then,
+        els,
+    } = choice
+    else {
+        return None;
+    };
+    let all = vlk_ir::ir::semantics::mask(bits);
+    let arm = |arm: &Expr| match arm {
+        Expr::Const(arm, _) => match arm.wrapping_mul(sign).wrapping_add(offset) & all {
+            0 => Some(Expr::number(0)),
+            kept if kept == all => Some(value.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    Some(Expr::select(
+        *cond,
+        *width,
+        lhs.as_ref().clone(),
+        rhs.as_ref().clone(),
+        arm(then)?,
+        arm(els)?,
+    ))
 }
 
 /// `value & mask` without what the mask makes no difference to.
@@ -1314,7 +1486,7 @@ fn fold_offsets(expr: Expr) -> Expr {
     let Expr::Const(delta, _) = rhs.as_ref() else {
         return Expr::op(op, width, *lhs, *rhs);
     };
-    if op == BinOp::Sub && (*delta as i64) < 0 && *delta != i64::MIN as u64 {
+    if op == BinOp::Sub && !rhs.is_address() && (*delta as i64) < 0 && *delta != i64::MIN as u64 {
         return fold_offsets(Expr::bin(
             BinOp::Add,
             *lhs,
@@ -1346,6 +1518,18 @@ fn fold_offsets(expr: Expr) -> Expr {
         );
     }
     let (first, second) = (inner.as_ref().clone(), rhs.as_ref().clone());
+    // The distance from an address is one from the address the offset moves it to.
+    if *inner_op == BinOp::Sub && matches!(op, BinOp::Add | BinOp::Sub) {
+        let back = if op == BinOp::Add {
+            BinOp::Sub
+        } else {
+            BinOp::Add
+        };
+        let from = Expr::bin(back, first.clone(), second.clone());
+        if from.is_address() {
+            return Expr::bin(BinOp::Sub, base.as_ref().clone(), from);
+        }
+    }
     let total = match (inner_op, op) {
         (BinOp::Add, BinOp::Add | BinOp::Sub) => Expr::bin(op, first, second),
         (BinOp::Sub, BinOp::Add) => Expr::bin(BinOp::Sub, second, first),
@@ -1381,6 +1565,15 @@ fn decided_alternative(
         {
             let taken = if holds == (inner == cond) { then } else { els };
             decided_alternative(cond, width, lhs, rhs, *taken, holds)
+        }
+        // Where the sides are equal, the one is the constant it was compared with.
+        Expr::Reg { width: read, .. }
+            if read <= width
+                && alternative == *lhs
+                && matches!(rhs, Expr::Const(..))
+                && cond == if holds { Cond::Eq } else { Cond::Ne } =>
+        {
+            rhs.clone()
         }
         other => other,
     }

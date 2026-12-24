@@ -210,10 +210,25 @@ pub(super) fn lift_with_tables<E>(
     program: &Program,
     extent: std::ops::Range<u64>,
     mut starts: FxHashSet<u64>,
+    summaries: lift::Summaries<'_>,
     mut lift: impl FnMut(&FxHashSet<u64>) -> Result<Vec<Block>, E>,
 ) -> Result<(Vec<Block>, Vec<jump_table::Recovered>), E> {
     let blocks = lift(&starts)?;
-    tables_of(program, extent, &mut starts, blocks, lift)
+    tables_of(program, extent, &mut starts, blocks, summaries, lift)
+}
+
+/// The code of a function with the switches it holds, before 64-bit values are found in
+/// pairs of registers: what they are found from.
+pub(crate) fn lift_unpaired(
+    program: &Program,
+    addr: u64,
+    size: u64,
+    starts: FxHashSet<u64>,
+    summaries: lift::Summaries<'_>,
+) -> Result<Vec<Block>, LiftError> {
+    let extent = addr..addr.saturating_add(size);
+    let lift = |starts: &_| lift::lift_unpaired(program, addr, size, starts, summaries);
+    lift_with_tables(program, extent, starts, summaries, lift).map(|(blocks, _)| blocks)
 }
 
 /// As `lift_with_tables`, from the blocks already lifted from `starts`.
@@ -222,6 +237,7 @@ pub(super) fn tables_of<E>(
     extent: std::ops::Range<u64>,
     starts: &mut FxHashSet<u64>,
     mut blocks: Vec<Block>,
+    summaries: lift::Summaries<'_>,
     mut lift: impl FnMut(&FxHashSet<u64>) -> Result<Vec<Block>, E>,
 ) -> Result<(Vec<Block>, Vec<jump_table::Recovered>), E> {
     let known = starts.clone();
@@ -252,7 +268,11 @@ pub(super) fn tables_of<E>(
         blocks = lift(starts)?;
     };
     let held = jump_table::apply(&mut blocks, &tables);
-    results::forget_jump_targets(program.image().isa, &mut blocks, &held);
+    results::forget_jump_targets(program.image(), &mut blocks, &held);
+    if !tables.is_empty() {
+        // The stack in the cases is only known now.
+        lift::place_stack_arguments(program, summaries, extent.start, &mut blocks);
+    }
     Ok((blocks, tables))
 }
 
@@ -719,9 +739,13 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     let extent = function.addr..function.addr.saturating_add(size);
     let landing_pads = image.landing_pads_of(extent.clone());
     let starts = exception_starts(&landing_pads, extent.clone());
-    let (mut blocks, tables) = match lift_with_tables(program, extent, starts, |starts| {
-        lift::lift(program, function.addr, size, starts)
-    }) {
+    let (mut blocks, tables) = match lift_with_tables(
+        program,
+        extent,
+        starts,
+        &|target| summary::summary(program, target),
+        |starts| lift::lift(program, function.addr, size, starts),
+    ) {
         Ok(lifted) => lifted,
         Err(error) => return Err(error),
     };

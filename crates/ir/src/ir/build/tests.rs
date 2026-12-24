@@ -114,3 +114,33 @@ fn expressions_are_equal_by_value_and_told_apart_by_origin() {
         Expr::bin(BinOp::Sub, Expr::reg(0, 64), Expr::number(0x1000))
     );
 }
+
+#[test]
+fn a_part_of_an_address_is_no_constant() {
+    let at = |op, by| Expr::bin(op, Expr::address(0x12344), Expr::number(by));
+    for part in [
+        at(BinOp::Shr, 12),
+        at(BinOp::Shl, 48),
+        at(BinOp::And, 0xff),
+        at(BinOp::Mul, 3),
+        at(BinOp::Xor, 1),
+        at(BinOp::Or, 4),
+        Expr::address(0x12344).low(8),
+        Expr::address(0x12344).low(16),
+        Expr::bin(BinOp::Sub, Expr::number(8), Expr::address(0x12344)),
+    ] {
+        assert!(!matches!(part, Expr::Const(..)), "{part:?}");
+    }
+    for (whole, value) in [
+        (at(BinOp::Add, 4), 0x12348),
+        (at(BinOp::Sub, 4), 0x12340),
+        (at(BinOp::Or, 3), 0x12347),
+        (at(BinOp::And, !0xfff), 0x12000),
+        (at(BinOp::And, 0xffff_f000), 0x12000),
+        (at(BinOp::Shl, 16), 0x1_2344_0000),
+        (Expr::address(0x12344).low(32), 0x12344),
+    ] {
+        assert!(whole.is_address(), "{whole:?}");
+        assert_eq!(whole, Expr::number(value));
+    }
+}

@@ -698,6 +698,11 @@ fn recover_reads(ir: &mut FunctionIr, layout: Variadic, facts: &Facts<'_>) -> Op
             let Some(areas) = initial_areas(candidate, &initial, &list) else {
                 continue;
             };
+            // The area starts with room for the named arguments, which is not saved to.
+            let named = areas
+                .first()
+                .filter(|_| layout.list == ListLayout::SysV && list.named > 0)
+                .and_then(|area| Some((slot(area, sp)?, u8::try_from(8 * list.named).ok()?)));
             let Some(start) = start(candidate, &list, saves.as_ref(), areas) else {
                 continue;
             };
@@ -733,9 +738,10 @@ fn recover_reads(ir: &mut FunctionIr, layout: Variadic, facts: &Facts<'_>) -> Op
             }
             ways::join(&mut rewritten, &list);
             super::dce::dce(&mut rewritten);
-            let Some(saved_ranges) = saved_places(candidate, saves.as_ref(), sp) else {
+            let Some(mut saved_ranges) = saved_places(candidate, saves.as_ref(), sp) else {
                 continue;
             };
+            saved_ranges.extend(named);
             // A slot that holds the address of the list or of the saves, as
             // unoptimized code keeps one, goes when nothing reads it.
             let mut addressed = saved_ranges.clone();

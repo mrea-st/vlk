@@ -1,4 +1,5 @@
-use vlk_ir::ir::{Expr, FunctionIr};
+use vlk_base::target::Isa;
+use vlk_ir::ir::{BinOp, Expr, FunctionIr};
 use vlk_loader::loader::Image;
 
 /// Loads whose value is the same on every run. Printed as a reference instead, such a
@@ -31,13 +32,31 @@ pub(crate) fn fixed_load(image: &Image, addr: &Expr, width: u8, signed: bool) ->
     let Expr::Const(address, _) = addr else {
         return None;
     };
-    let value = constant(image, *address, width)
-        .map(|value| crate::lift::origins::word(image, *address, value))
-        .or_else(|| {
-            (width == vlk_arch::arch::pointer_bytes(image.isa))
-                .then(|| table_entry(image, *address))
-                .flatten()
-        })?;
+    let bytes = vlk_arch::arch::pointer_bytes(image.isa);
+    let whole = |address, width| {
+        constant(image, address, width)
+            .map(|value| crate::lift::origins::word(image, address, value))
+            .or_else(|| {
+                (width == bytes)
+                    .then(|| table_entry(image, address))
+                    .flatten()
+            })
+    };
+    let within = address % u64::from(bytes);
+    let value = if width < bytes
+        && within + u64::from(width) <= u64::from(bytes)
+        && let Some(word) = whole(address - within, bytes)
+        && word.is_address()
+    {
+        let below = if image.byte_order() == Some(object::Endianness::Big) {
+            u64::from(bytes - width) - within
+        } else {
+            within
+        };
+        Expr::bin(BinOp::Shr, word, Expr::number(8 * below)).low(8 * width)
+    } else {
+        whole(*address, width)?
+    };
     Some(if signed {
         Expr::SignExtend {
             value: Box::new(value),
@@ -53,12 +72,27 @@ pub(crate) fn fixed_load(image: &Image, addr: &Expr, width: u8, signed: bool) ->
 fn table_entry(image: &Image, address: u64) -> Option<Expr> {
     let value = image.fixed_table_entry(address)?;
     Some(
-        if image.local_entry(address) || image.section_at(value).is_some() {
+        if image.local_entry(address)
+            || image.section_at(value).is_some()
+            || holds_mips_page(image, value)
+        {
             Expr::address(value)
         } else {
             Expr::number(value)
         },
     )
+}
+
+/// Whether an entry of `value` gives what MIPS code reaches around it, up to 32 KiB away,
+/// with the low half of an address: nothing need lie there itself.
+fn holds_mips_page(image: &Image, value: u64) -> bool {
+    matches!(image.isa, Isa::Mips32 | Isa::Mips64)
+        && value != 0
+        && value.trailing_zeros() >= 16
+        && image.sections.iter().any(|section| {
+            section.vaddr < value.saturating_add(0x8000)
+                && section.vaddr.saturating_add(section.size) > value - 0x8000
+        })
 }
 
 /// The value at `address` that is the same on every run: constant data outside the import
@@ -93,8 +127,7 @@ pub(crate) fn constant(image: &Image, address: u64, width: u8) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vlk_base::target::Isa;
-    use vlk_ir::ir::{BinOp, Stmt, StmtKind};
+    use vlk_ir::ir::{Stmt, StmtKind};
     use vlk_loader::loader::Section;
 
     const DATA: u64 = 0x2000;
@@ -179,7 +212,12 @@ mod tests {
         image.sections[1].name = ".got".to_owned();
         image.bytes[16..24].copy_from_slice(&0x1004u64.to_le_bytes());
         assert_eq!(folded(&image, load(DATA, 8, false)), Expr::address(0x1004));
-        assert_eq!(folded(&image, load(DATA, 4, false)), load(DATA, 4, false));
+        // Its low word is one where an address fits in it, and a byte of it none.
+        assert_eq!(folded(&image, load(DATA, 4, false)), Expr::address(0x1004));
+        let byte = folded(&image, load(DATA + 1, 1, false));
+        let shifted = Expr::bin(BinOp::Shr, Expr::address(0x1004), Expr::number(8));
+        assert_eq!(byte, shifted.low(8));
+        assert!(!matches!(byte, Expr::Const(..)));
         // The distance of a thread's variable from its block.
         assert_eq!(
             folded(&image, load(DATA + 8, 8, false)),
@@ -187,6 +225,23 @@ mod tests {
         );
         image.sections[1].read_only = false;
         assert_eq!(folded(&image, load(DATA, 8, false)), load(DATA, 8, false));
+    }
+
+    #[test]
+    fn a_mips_entry_of_a_page_is_an_address_though_nothing_lies_there() {
+        let mut image = data_image();
+        image.isa = Isa::Mips64;
+        image.constant_sections.clear();
+        image.sections[1].name = ".got".to_owned();
+        for (section, near) in [(0x1_0208, true), (0x2_fff8, true), (0x3_8000, false)] {
+            image.sections[0].vaddr = section;
+            let page = (section + 0x8000) & !0xffff;
+            let page = if near { page } else { 0x3_0000 };
+            image.bytes[16..24].copy_from_slice(&page.to_le_bytes());
+            let found = folded(&image, load(DATA, 8, false));
+            assert_eq!(found, Expr::number(page));
+            assert_eq!(found.is_address(), near, "{section:#x}");
+        }
     }
 
     #[test]

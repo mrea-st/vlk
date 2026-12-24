@@ -1,7 +1,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::lift::pairs32::Declared;
-use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
 use vlk_types::types::abi::LayoutKind;
 use vlk_types::types::{CType, CallKind, Convention, Registers};
 
@@ -462,10 +462,22 @@ pub(super) fn set_up_arguments(
                     vlk_ir::ir::visit::statement_reads_register(stmt, *register)
                 }));
                 let at = stmt.at;
+                let undefined = matches!(
+                    &stmt.kind,
+                    StmtKind::Assign {
+                        value: Expr::Apply {
+                            op: Operation::Undefined,
+                            ..
+                        },
+                        ..
+                    }
+                );
                 for register in vlk_ir::ir::visit::statement_writes(stmt) {
                     addressed.remove(&register);
                     if at.is_some_and(|at| consumed.writes.contains(&(at, register))) {
                         used = true;
+                    } else if undefined {
+                        written.remove(&register);
                     } else {
                         written.insert(register);
                     }
@@ -549,6 +561,10 @@ pub(super) fn set_up_arguments(
             // arguments, and one too few gives a wrong value. Where the
             // callee removes them, it would move the stack too far.
             let stacked = (certain || !convention.callee_removes_arguments()).then_some(stacked);
+            // An argument of 64 bits is there though registers are left.
+            let beside_registers = certain
+                && *convention == Convention::Fastcall
+                && stacked.as_ref().is_some_and(|stacked| !stacked.is_empty());
             let in_memory = stacked
                 .as_deref()
                 .filter(|_| {
@@ -561,12 +577,14 @@ pub(super) fn set_up_arguments(
             if args.is_none()
                 && let Some(count) = declared
                     .or(set.max(fixed))
+                    .or(beside_registers.then_some(0))
                     .filter(|count| *count <= registers.len())
-                && let (Some(stacked), sure) = if declared.is_none() && count == registers.len() {
-                    (stacked, certain)
-                } else {
-                    (Some(Vec::new()), true)
-                }
+                && let (Some(stacked), sure) =
+                    if declared.is_none() && (count == registers.len() || beside_registers) {
+                        (stacked, certain)
+                    } else {
+                        (Some(Vec::new()), true)
+                    }
             {
                 *undecided |= !sure || cut;
                 *args = Some(

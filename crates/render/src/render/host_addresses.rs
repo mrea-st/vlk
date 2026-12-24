@@ -175,7 +175,13 @@ impl<'a> Addresses<'a> {
         });
         Some(match offset {
             0 => sum,
-            offset => Expr::bin(BinOp::Add, sum, Expr::number(offset as u64)),
+            // Not folded: the end of an object is written by the object.
+            offset => Expr::Bin {
+                op: BinOp::Add,
+                width: 64,
+                lhs: Box::new(sum),
+                rhs: Box::new(Expr::number(offset as u64)),
+            },
         })
     }
 

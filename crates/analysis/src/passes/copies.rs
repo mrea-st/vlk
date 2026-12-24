@@ -436,12 +436,11 @@ pub(crate) fn substitute_in(expr: &mut Expr, dest: u16, value: &Expr) {
             lhs,
             rhs,
             ..
-        } if let (Expr::Reg { index, width }, Expr::Const(mask, _)) =
+        } if let (Expr::Reg { index, width }, kept @ Expr::Const(..)) =
             (lhs.as_ref(), rhs.as_ref())
             && *index == dest =>
         {
-            let kept = mask & vlk_ir::ir::semantics::mask(u32::from(*width));
-            *expr = Expr::bin(BinOp::And, value.clone(), Expr::number(kept));
+            *expr = Expr::bin(BinOp::And, value.clone(), kept.clone().low(*width));
         }
         _ => {
             for child in children_mut(expr) {

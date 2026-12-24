@@ -1626,3 +1626,87 @@ fn a_register_read_in_part_is_put_together_with_the_rest_of_it() {
     super::simplify_expr(&mut apart, &rustc_hash::FxHashMap::default());
     assert_ne!(apart, Expr::reg(1, 64));
 }
+
+fn simplified(mut expr: Expr) -> Expr {
+    super::simplify_expr(&mut expr, &rustc_hash::FxHashMap::default());
+    expr
+}
+
+/// Machines without an instruction that sets a register where two are equal compute it.
+#[test]
+fn a_computed_comparison_keeps_the_address_it_is_with() {
+    use vlk_ir::ir::semantics::evaluate;
+    use vlk_ir::ir::{Cond, Operation};
+    const PLACE: u64 = 0x5010;
+    let x = || Expr::reg(1, 64);
+    let place = || Expr::address(PLACE);
+    let flipped = || Expr::unfolded(BinOp::Xor, x(), place());
+    let apart = || {
+        let whole = Expr::unfolded(BinOp::Sub, x(), Expr::address(PLACE - 0x10));
+        Expr::unfolded(BinOp::Sub, whole, Expr::number(0x10))
+    };
+    let zeros = |value| Expr::apply(Operation::CountLeadingZeros(64), vec![value]);
+    let shifted = |value| Expr::unfolded(BinOp::Shr, value, Expr::number(6));
+    for (computed, cond) in [
+        (
+            Expr::holds(Cond::Cc, 64, flipped(), Expr::number(1)),
+            Cond::Eq,
+        ),
+        (
+            Expr::holds(Cond::Cc, 64, Expr::number(0), flipped()),
+            Cond::Ne,
+        ),
+        (
+            Expr::holds(Cond::Eq, 64, flipped(), Expr::number(0)),
+            Cond::Eq,
+        ),
+        (shifted(zeros(flipped())), Cond::Eq),
+        (shifted(zeros(apart())), Cond::Eq),
+    ] {
+        let found = simplified(computed.clone());
+        assert_eq!(found, Expr::holds(cond, 64, x(), place()), "{computed:?}");
+        let Expr::Select { rhs, .. } = &found else {
+            panic!("{found:?}");
+        };
+        assert!(rhs.is_address(), "{found:?}");
+        for value in [0, 1, PLACE - 1, PLACE, PLACE + 1, u64::MAX] {
+            let register = |_| Some(value);
+            assert_eq!(evaluate(&found, &register), evaluate(&computed, &register));
+        }
+    }
+}
+
+#[test]
+fn a_mask_made_of_a_comparison_chooses() {
+    use vlk_ir::ir::Cond;
+    use vlk_ir::ir::semantics::evaluate;
+    let holds = || Expr::holds(Cond::Cc, 64, Expr::reg(1, 64), Expr::reg(2, 64));
+    let less = || Expr::unfolded(BinOp::Sub, holds(), Expr::number(1));
+    let negated = || Expr::unfolded(BinOp::Sub, Expr::number(0), holds());
+    let word = |value| Expr::unfolded(BinOp::And, value, Expr::number(0xffff_ffff));
+    let whole = Expr::reg(3, 64);
+    let place = Expr::address(0x5010);
+    for (mask, value, chosen) in [
+        (less(), &whole, true),
+        (negated(), &whole, true),
+        (less(), &place, true),
+        (word(negated()), &place, true),
+        // The mask takes away what the wider value has above it.
+        (word(negated()), &whole, false),
+    ] {
+        let computed = Expr::unfolded(BinOp::And, mask, value.clone());
+        let found = simplified(computed.clone());
+        assert_eq!(matches!(found, Expr::Select { .. }), chosen, "{found:?}");
+        if let Expr::Select { then, els, .. } = &found {
+            assert_eq!(then.is_address() || els.is_address(), value.is_address());
+        }
+        for (one, other) in [(1, 2), (2, 1)] {
+            let register = |index| match index {
+                1 => Some(one),
+                2 => Some(other),
+                _ => Some(0x1234_5678_9abc_def0),
+            };
+            assert_eq!(evaluate(&found, &register), evaluate(&computed, &register));
+        }
+    }
+}

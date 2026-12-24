@@ -1,7 +1,6 @@
-//! i386 functions that round their stack pointer down.
+//! Functions that round their stack pointer down further than their callers align it.
 //!
-//! Such a function takes no more alignment on entry than a word, so how far
-//! the rounding moves the stack pointer, and with it the distance from the
+//! How far the rounding moves the stack pointer, and with it the distance from the
 //! locals to the arguments, is not known. Where nothing it computes depends
 //! on that, the function works the same from any alignment, and is read from
 //! one that is chosen for it.
@@ -12,17 +11,25 @@ use vlk_ir::ir::cfg::{Cfg, analysis, forward, replace};
 use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::EntryAlignment;
 
-/// The alignment compilers keep where they keep more than a word: the
-/// arguments at a multiple of 16, past the return address.
-const CHOSEN: EntryAlignment = EntryAlignment {
-    residue: 12,
-    modulus: 16,
-};
+/// The alignment that puts the arguments at a multiple of `rounded`, or of the 16 bytes
+/// compilers keep, past the return address where the stack holds one.
+fn chosen(isa: Isa, rounded: u32) -> EntryAlignment {
+    let modulus = u64::from(rounded.max(16));
+    let address = match isa {
+        Isa::I386 => 4,
+        Isa::X86_64 => 8,
+        _ => 0,
+    };
+    EntryAlignment {
+        residue: (modulus - address) % modulus,
+        modulus,
+    }
+}
 
-/// Chooses the alignment on entry of an i386 function that rounds its stack
-/// pointer down, where the choice shows nowhere.
+/// Chooses the alignment on entry of a function that rounds its stack pointer down to
+/// more than what is known of it, where the choice shows nowhere.
 pub(super) fn choose_alignment(ir: &mut FunctionIr) {
-    if ir.isa != Isa::I386 || ir.blocks.iter().any(vlk_ir::ir::cfg::opaque) {
+    if ir.blocks.iter().any(vlk_ir::ir::cfg::opaque) {
         return;
     }
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
@@ -34,8 +41,10 @@ pub(super) fn choose_alignment(ir: &mut FunctionIr) {
     let (Some(rounded), None) = (roundings.next(), roundings.next()) else {
         return;
     };
-    if unobserved(&ir.blocks, &Cfg::of(ir), sp, rounded) {
-        ir.entry_alignment = Some(CHOSEN);
+    let narrow = vlk_arch::arch::pointer_bytes(ir.isa) == 4;
+    let known = ir.entry_alignment.map_or(1, |entry| entry.modulus);
+    if u64::from(rounded) > known && unobserved(&ir.blocks, &Cfg::of(ir), (sp, narrow), rounded) {
+        ir.entry_alignment = Some(chosen(ir.isa, rounded));
     }
 }
 
@@ -198,6 +207,8 @@ impl Saved {
 
 struct Follow {
     sp: u16,
+    /// Whether an address has 32 bits.
+    narrow: bool,
     multiple: u32,
     saved: Saved,
 }
@@ -217,7 +228,10 @@ impl Follow {
             Expr::Load { addr, .. } => self.saved.at(value(addr)?),
             Expr::Bin { op, lhs, rhs, .. } => {
                 let constant = match rhs.as_ref() {
-                    Expr::Const(constant, _) => Some(i64::from(*constant as u32 as i32)),
+                    Expr::Const(constant, _) if self.narrow => {
+                        Some(i64::from(*constant as u32 as i32))
+                    }
+                    Expr::Const(constant, _) => Some(*constant as i64),
                     _ => None,
                 };
                 match (op, value(lhs)?, value(rhs)?) {
@@ -334,9 +348,10 @@ impl Follow {
 /// moves where it is rounded down to `multiple`: its addresses on one side
 /// are not compared with those on the other, and no bit of one is looked at
 /// that the rounding does not clear.
-fn unobserved(blocks: &[Block], cfg: &Cfg, sp: u16, multiple: u32) -> bool {
+fn unobserved(blocks: &[Block], cfg: &Cfg, (sp, narrow): (u16, bool), multiple: u32) -> bool {
     let mut follow = Follow {
         sp,
+        narrow,
         multiple,
         saved: Saved::default(),
     };

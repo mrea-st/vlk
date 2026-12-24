@@ -402,6 +402,27 @@ pub(super) fn recover_for(
     if called {
         declare_registers_before_stack(&mut signature, image.isa, convention);
     }
+    if let Some(count) = super::import_arguments::named_registers(image, function, convention) {
+        let arguments = convention.arguments();
+        let declared = arguments
+            .iter()
+            .rposition(|register| {
+                signature
+                    .params
+                    .iter()
+                    .any(|param| param.index == *register)
+            })
+            .map_or(0, |last| last + 1);
+        if declared < count {
+            let after = arguments[..declared].to_vec();
+            declare_registers(
+                &mut signature,
+                image.isa,
+                &arguments[declared..count],
+                |param| after.contains(&param.index),
+            );
+        }
+    }
     signature
 }
 
@@ -474,15 +495,28 @@ pub(super) fn declare_registers_before_stack(
         return;
     }
     // A register left out to align a pair has no parameter.
+    declare_registers(signature, isa, &arguments[count..], |param| {
+        arguments[..count].contains(&param.index) || leading(param)
+    });
+}
+
+/// Declares a parameter in each of `registers`, which the body does not read, after those
+/// that come `before`.
+fn declare_registers(
+    signature: &mut Signature,
+    isa: Isa,
+    registers: &[u16],
+    before: impl Fn(&Param) -> bool,
+) {
     let held = signature
         .params
         .iter()
-        .rposition(|param| arguments[..count].contains(&param.index) || leading(param))
+        .rposition(before)
         .map_or(0, |last| last + 1);
     let floats = signature.params.split_off(held);
     signature
         .params
-        .extend(arguments[count..].iter().map(|register| Param {
+        .extend(registers.iter().map(|register| Param {
             index: *register,
             name: String::new(),
             ty: register_word(isa),

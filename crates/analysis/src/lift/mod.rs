@@ -45,7 +45,7 @@ mod windows;
 mod x86_64;
 pub(crate) use x86_64::{
     float_result as x87_float_result, leaves_extended,
-    long_double_result as x87_long_double_result, offset_table,
+    long_double_result as x87_long_double_result, offset_table, place_stack_arguments,
 };
 
 use build::{Request, lift_continuing};

@@ -80,6 +80,12 @@ impl Named {
         self.params.iter().filter_map(CType::precision).collect()
     }
 
+    /// How many integer registers the parameters take at least.
+    pub(super) fn integer_registers(&self, image: &Image, convention: Convention) -> Option<usize> {
+        let taken = self.taken(image, convention, *self.before.start())?;
+        Some(taken.integers.iter().max().map_or(0, |last| last + 1))
+    }
+
     fn with(&self, before: usize) -> Vec<CType> {
         std::iter::repeat_n(CType::pointer_to(CType::Void), before)
             .chain(self.params.iter().cloned())

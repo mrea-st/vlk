@@ -1292,9 +1292,15 @@ fn a_table_ends_at_an_entry_that_leads_between_two_instructions() {
         Ok::<_, ()>(blocks)
     };
     let blocks = lift(&starts).expect("it lifts");
-    let (_, tables) =
-        super::super::lifted::tables_of(&table_of(6), START..TABLE, &mut starts, blocks, lift)
-            .expect("it lifts");
+    let (_, tables) = super::super::lifted::tables_of(
+        &table_of(6),
+        START..TABLE,
+        &mut starts,
+        blocks,
+        &|_| vlk_program::program::Summary::default(),
+        lift,
+    )
+    .expect("it lifts");
     let [table] = &tables[..] else {
         panic!("{tables:?}");
     };

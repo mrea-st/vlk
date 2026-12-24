@@ -795,7 +795,11 @@ fn a_register_a_table_jump_went_through_holds_no_result() {
             vec![vec![assign(rax, Expr::number(0x10)), switch], first, second],
         )
         .blocks;
-        super::forget_jump_targets(Isa::X86_64, &mut blocks, &[(0, rax)]);
+        super::forget_jump_targets(
+            &vlk_loader::loader::Image::from_code(Isa::X86_64, 0, vec![0xc3]),
+            &mut blocks,
+            &[(0, rax)],
+        );
         let left = blocks[0].stmts.iter().rev().nth(1).unwrap();
         let found = matches!(
             &left.kind,
