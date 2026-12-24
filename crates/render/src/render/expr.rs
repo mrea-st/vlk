@@ -607,11 +607,11 @@ fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Print
             lhs,
             rhs,
             ..
-        } if let Expr::Const(mask, _) = rhs.as_ref()
+        } if let Some(mask) = rhs.known_bits()
             && mask.wrapping_add(1).is_power_of_two()
-            && *mask != 0 =>
+            && mask != 0 =>
         {
-            masked(lhs, *mask, ctx, bits)
+            masked(lhs, mask, ctx, bits)
         }
         Expr::Bin {
             op: op @ (BinOp::Add | BinOp::Sub),
@@ -724,16 +724,16 @@ fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Print
         } => shift(*op, u32::from(*width), lhs, rhs, ctx, bits),
         Expr::Bin { op, lhs, rhs, .. } => {
             // A mask reads no bits of the other side above its own.
-            let read = match (op, lhs.as_ref(), rhs.as_ref()) {
-                (BinOp::And, Expr::Const(mask, _), _) | (BinOp::And, _, Expr::Const(mask, _)) => {
-                    bits.min(64 - mask.leading_zeros())
-                }
+            let read = match lhs.known_bits().or_else(|| rhs.known_bits()) {
+                Some(mask) if *op == BinOp::And => bits.min(64 - mask.leading_zeros()),
                 _ => bits,
             };
             let side = |side: &Expr| match side {
                 // A bitwise operation reads a constant as its bits.
-                Expr::Const(value, _) if matches!(op, BinOp::And | BinOp::Or | BinOp::Xor) => {
-                    constant(*value, ConstantUse::Bits)
+                side if matches!(op, BinOp::And | BinOp::Or | BinOp::Xor)
+                    && let Some(value) = side.known_bits() =>
+                {
+                    constant(value, ConstantUse::Bits)
                 }
                 // An address with a tag in its low bits.
                 _ if *op == BinOp::Or
@@ -1484,6 +1484,7 @@ fn value_range(expr: &Expr, ctx: &Ctx<'_>) -> Option<vlk_analysis::ssa::ranges::
             width.min(known).min(parameter),
         ))
     })
+    .map(vlk_analysis::ssa::ranges::Fact::anywhere)
 }
 
 #[cfg(test)]

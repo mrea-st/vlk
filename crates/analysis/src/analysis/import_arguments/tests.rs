@@ -278,6 +278,7 @@ fn floating_point_arguments_take_the_positions_no_integer_does() {
         floats: registers(4, floats),
         result_address: None,
         full: false,
+        unused: 0,
     };
     fn registers(count: usize, set: &[usize]) -> Vec<Register> {
         (0..count)
@@ -494,6 +495,39 @@ fn a_register_also_kept_in_the_frame_counts_as_the_other_calls_show() {
 }
 
 #[test]
+fn the_address_of_a_local_may_be_an_argument_though_the_local_is_reached_by_it() {
+    let local = || Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::number(8));
+    let shown = |use_of_it: Stmt| {
+        integers(vec![vec![
+            assign(0, load(19)),
+            assign(1, local()),
+            use_of_it,
+            call(IMPORT),
+            ret(),
+        ]])[1]
+    };
+    let through = Stmt::store(Expr::reg(1, 64), Expr::number(0), 4);
+    assert_eq!(shown(through), Register::Shared);
+    // Its address is a value of its own once something else has it.
+    let elsewhere = Stmt::store(Expr::reg(19, 64), Expr::reg(1, 64), 8);
+    assert_eq!(shown(elsewhere), Register::Held);
+}
+
+#[test]
+fn a_value_copied_to_another_argument_of_the_call_may_be_an_argument_itself() {
+    let shown = |after: Vec<Stmt>| {
+        let mut code = vec![assign(1, load(SP)), assign(0, Expr::reg(1, 64))];
+        code.extend(after);
+        code.extend([call(IMPORT), ret()]);
+        integers(vec![code])
+    };
+    assert_eq!(shown(vec![])[..2], [Register::Set, Register::Shared]);
+    // Not where what else is copied from it is no argument of the call.
+    let kept = Stmt::store(Expr::reg(19, 64), Expr::reg(0, 64), 8);
+    assert_eq!(shown(vec![kept])[..2], [Register::Held, Register::Held]);
+}
+
+#[test]
 fn the_register_that_holds_where_a_call_goes_is_no_argument() {
     let slot = || Expr::Load {
         addr: Box::new(Expr::number(IMPORT)),
@@ -527,6 +561,7 @@ fn site(integers: [Register; 4], floats: [Register; 3]) -> Site {
         floats: floats.to_vec(),
         result_address: None,
         full: false,
+        unused: 0,
     }
 }
 
@@ -549,7 +584,7 @@ fn a_register_as_the_function_was_entered_yields_to_a_float_and_to_other_calls()
 
 #[test]
 fn a_parameter_handed_on_is_passed_before_a_later_argument_and_open_after_the_last() {
-    use Register::{Handed, Held, Lost, Set};
+    use Register::{Entered, Handed, Held, Lost, Set};
     let open = |sites: &[Site], convention: Convention| {
         let floats = convention.float_arguments();
         let known = super::arguments(sites, convention, floats);
@@ -577,13 +612,28 @@ fn a_parameter_handed_on_is_passed_before_a_later_argument_and_open_after_the_la
         Some((0b101, 3))
     );
     assert_eq!(open(&[call], Convention::Win64), None);
-    // Under the PowerPC ELF v2 ABI a float may come before or after it, unless another
-    // call sets all three.
+    // Under the PowerPC ELF v2 ABI a float takes the place of an integer though not its
+    // register: a third integer would be in the register after. Another call that sets all
+    // three settles it, but not one in a function nothing shows to have the parameter.
     let call = site([Held, Handed, Held, Held], [Handed, Set, Held]);
-    assert_eq!(
-        open(std::slice::from_ref(&call), Convention::Elfv2),
-        Some(2)
-    );
+    let read = [call.clone()];
+    assert_eq!(positions(&read, Convention::Elfv2), Some((0b11, 2)));
+    assert_eq!(open(&read, Convention::Elfv2), Some(2));
+    // Nothing else explains a parameter the function does not read.
+    let call = Site {
+        unused: 0b10,
+        ..call
+    };
+    let untouched = site([Entered; 4], [Handed, Set, Entered]);
+    for sites in [vec![call.clone()], vec![call.clone(), untouched]] {
+        assert_eq!(positions(&sites, Convention::Elfv2), Some((0b101, 3)));
+        assert_eq!(open(&sites, Convention::Elfv2), Some(3));
+    }
+    // One that leaves the register changed passes two floats.
+    let floats = site([Held, Lost, Held, Held], [Set, Set, Held]);
+    let sites = [call.clone(), floats];
+    assert_eq!(positions(&sites, Convention::Elfv2), Some((0b11, 2)));
+    assert_eq!(open(&sites, Convention::Elfv2), None);
     let sets = site([Held, Set, Held, Held], [Set, Set, Held]);
     let sites = [call, sets];
     assert_eq!(positions(&sites, Convention::Elfv2), Some((0b101, 3)));

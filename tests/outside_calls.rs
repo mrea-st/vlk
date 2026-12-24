@@ -520,6 +520,10 @@ fn a_frame_rounded_to_more_than_the_callers_keep_has_its_locals() {
         "armv7-linux-gnueabihf",
         "riscv64-linux-gnu",
         "x86_64-w64-mingw32",
+        "mips-linux-gnu",
+        "mips64el-linux-gnuabi64",
+        "powerpc-linux-gnu",
+        "powerpc64le-linux-gnu",
     ] {
         let flag = format!("--target={target}");
         let flags = [flag.as_str(), "-O2"];
@@ -533,5 +537,200 @@ fn a_frame_rounded_to_more_than_the_callers_keep_has_its_locals() {
             !code.contains("vlk_entry_stack_pointer"),
             "{target}:\n{code}"
         );
+    }
+}
+
+#[test]
+fn the_address_of_a_list_the_function_still_reaches_is_an_argument() {
+    let source = "void sink();\n\
+        void list(int x, ...) { __builtin_va_list ap; __builtin_va_start(ap, x);\n\
+        sink(&ap); __builtin_va_end(ap); }\n";
+    let flags = ["--target=arm64-apple-macos", "-O0"];
+    let Some(mut binary) = common::compiler::object("address-of-list", &flags, source) else {
+        return;
+    };
+    let addr = binary.find("list").unwrap().addr;
+    let code = binary.decompile(addr, None).unwrap();
+    assert!(
+        code.contains("/* unknown call arguments */ sink(&"),
+        "{code}"
+    );
+}
+
+#[test]
+fn an_address_is_no_number_wherever_the_code_takes_its_bits() {
+    let source = "extern int data[];\n\
+        typedef __UINTPTR_TYPE__ word;\n\
+        word and(word x) { return x & (word)&data[1]; }\n\
+        word or(word x) { return x | (word)&data[1]; }\n\
+        unsigned half(void) { return (unsigned short)(word)&data[1]; }\n\
+        word up(void) { return (word)&data[1] << 5; }\n\
+        unsigned mid(void) { return (word)&data[1] >> 3 & 31; }\n";
+    for target in [
+        "x86_64-linux-gnu",
+        "i386-linux-gnu",
+        "aarch64-linux-gnu",
+        "armv7-linux-gnueabihf",
+        "riscv32-linux-gnu",
+        "riscv64-linux-gnu",
+        "mips-none-elf",
+        "powerpc64le-linux-gnu",
+        "powerpc-linux-gnu",
+        "arm64-apple-macos",
+    ] {
+        let flag = format!("--target={target}");
+        let flags = [flag.as_str(), "-O2"];
+        let Some(mut binary) = common::compiler::object("address-bits", &flags, source) else {
+            continue;
+        };
+        for (name, parts) in [
+            ("and", &["&"][..]),
+            ("or", &["|"]),
+            ("half", &["& 0xffff", ">> 16", ">> 48"]),
+            ("up", &["<< 5"]),
+            ("mid", &["& 0x1f", ">> 27", ">> 59"]),
+        ] {
+            let addr = binary.find(name).unwrap().addr;
+            let code = binary.decompile(addr, None).unwrap();
+            let body = code.split_once('{').unwrap().1;
+            assert!(
+                (body.contains("(uintptr_t)(data") || body.contains("(uintptr_t)&"))
+                    && parts.iter().any(|part| body.contains(part)),
+                "{target}:\n{code}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_parameter_left_in_place_is_an_argument_where_something_shows_it() {
+    // By another call of the function, and by the name of the caller.
+    let called = "int ext(int, int);\n\
+        int f(int a, int b) { return ext(a + 1, b); }\n\
+        int g(int a) { return ext(a, 5); }\n";
+    let named = "extern \"C\" int ext(int, int);\n\
+        int f(int a, int b) { return ext(a + 1, b); }\n";
+    for target in [
+        "x86_64-linux-gnu",
+        "aarch64-linux-gnu",
+        "riscv64-linux-gnu",
+        "mips-linux-gnu",
+        "mips64el-linux-gnuabi64",
+        "powerpc64le-linux-gnu",
+        "x86_64-w64-mingw32",
+    ] {
+        let flag = format!("--target={target}");
+        for (source, language) in [(called, "-xc"), (named, "-xc++")] {
+            let flags = [flag.as_str(), "-O2", language];
+            let Some(mut binary) = common::compiler::object("left-in-place", &flags, source) else {
+                continue;
+            };
+            let addr = binary.find("f").unwrap().addr;
+            let code = binary.decompile(addr, None).unwrap();
+            assert!(
+                code.contains("/* unknown call arguments */ ext(") && code.contains(", a1);"),
+                "{target} {language}:\n{code}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_call_passes_each_register_unoptimized_code_sets_for_it() {
+    let source = "void plot(double, int, int);\n\
+        void f(int x) { plot(1.0, x, x); }\n\
+        void h(int x, int y) { plot(1.0, x + 1, y); }\n";
+    for target in [
+        "x86_64-linux-gnu",
+        "aarch64-linux-gnu",
+        "riscv32-linux-gnu",
+        "riscv64-linux-gnu",
+        "mips-linux-gnu",
+        "mips64el-linux-gnuabi64",
+        "powerpc-linux-gnu",
+    ] {
+        let flag = format!("--target={target}");
+        let flags = [flag.as_str(), "-O0"];
+        let Some(mut binary) = common::compiler::object("each-register", &flags, source) else {
+            continue;
+        };
+        for name in ["f", "h"] {
+            let addr = binary.find(name).unwrap().addr;
+            let code = binary.decompile(addr, None).unwrap();
+            let call = code.lines().find(|line| line.contains("return")).unwrap();
+            let passed = call.split_once("plot(").unwrap().1;
+            assert_eq!(passed.split(',').count(), 3, "{target}:\n{code}");
+            assert!(!passed.contains("0x3ff"), "{target}:\n{code}");
+        }
+    }
+}
+
+/// Under the PowerPC ELF v2 ABI the integer between two floats is in the second register. That
+/// of a float may hold what the function reads for something else.
+#[test]
+fn an_integer_left_in_place_between_floats_is_passed_between_them() {
+    let source = "double three(double, long, double);\n\
+        double plot(double, int, int); double two(double, double);\n\
+        __attribute__((noinline)) double f(double x, long k) { return three(x, k, 2.0); }\n\
+        double g(double x) { return f(x, 9) + 1.0; }\n\
+        double copied(int x) { return plot(1.0, x, x); }\n\
+        double beside(int x, int y) { return plot(1.0, x + 1, y); }\n\
+        double kept(double x, long k) { return two(x, 2.0) * k; }\n";
+    let flags = ["--target=powerpc64le-linux-gnu", "-O2"];
+    let Some(mut binary) = common::compiler::object("between-floats", &flags, source) else {
+        return;
+    };
+    for (name, call) in [
+        ("f", "/* unknown call arguments */ three(a0, a1, 2.0)"),
+        ("g", " f(a0, 9)"),
+        ("copied", " plot(1.0, a0, a0)"),
+        ("beside", " a1)"),
+        ("kept", "/* unknown call arguments */ two(a0, 2.0)"),
+    ] {
+        let addr = binary.find(name).unwrap().addr;
+        let code = binary.decompile(addr, None).unwrap();
+        assert!(code.contains(call), "{code}");
+    }
+}
+
+#[test]
+fn an_index_into_a_table_is_as_wide_as_its_values() {
+    let source = "static const char digits[] = \"0123456789abcdef\"; void sink(char *);\n\
+        void hex(const unsigned long *p) { char b[16]; char *to = b + 16; unsigned long x = *p;\n\
+        do { unsigned d = x & 15; x >>= 4; *--to = digits[d]; } while (x); sink(to); }\n";
+    for target in ["x86_64-linux-gnu", "aarch64-linux-gnu"] {
+        let flag = format!("--target={target}");
+        let flags = [flag.as_str(), "-O1", "-fno-unroll-loops", "-fPIC"];
+        let Some(mut binary) = common::compiler::object("table-index", &flags, source) else {
+            continue;
+        };
+        let addr = binary.find("hex").unwrap().addr;
+        let code = binary.decompile(addr, None).unwrap();
+        let index = code.lines().find(|line| line.contains("& 0xf;")).unwrap();
+        assert!(index.contains("uint8_t"), "{target}:\n{code}");
+    }
+}
+
+/// The calls of a function need not pass equally many arguments, and a float among them is
+/// one in each.
+#[test]
+fn a_call_that_passes_more_integers_than_another_keeps_its_float() {
+    let source = "int log_all();\n\
+        int one(int a) { return log_all(a + 1, 2.5) + 1; }\n\
+        int two(int a) { return log_all(a + 2, 7, 2.5) + 1; }\n";
+    for target in [
+        "x86_64-linux-gnu",
+        "aarch64-linux-gnu",
+        "riscv64-linux-gnu",
+        "powerpc-linux-gnu",
+    ] {
+        let flag = format!("--target={target}");
+        let flags = [flag.as_str(), "-O2", "-std=c89"];
+        let Some(mut binary) = common::compiler::object("more-integers", &flags, source) else {
+            continue;
+        };
+        let addr = binary.find("two").unwrap().addr;
+        let code = binary.decompile(addr, None).unwrap();
+        assert!(code.contains(", 7, 2.5e0)"), "{target}:\n{code}");
     }
 }

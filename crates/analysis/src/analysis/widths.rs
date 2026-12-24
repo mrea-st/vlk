@@ -267,7 +267,9 @@ impl Reads<'_> {
             return;
         };
         let narrow_other = match other {
-            None | Some(Expr::Const(..)) => true,
+            None => true,
+            // A sum with an address is as wide as a pointer.
+            Some(Expr::Const(_, origin)) => !origin.is_place(),
             Some(Expr::Reg { index, .. }) => {
                 self.ints.contains(index) || self.narrow_params.contains(index)
             }
@@ -336,8 +338,8 @@ impl Reads<'_> {
                 ..
             } => match op {
                 BinOp::And
-                    if let Expr::Const(mask, _) = rhs.as_ref()
-                        && *mask != 0 =>
+                    if let Some(mask) = rhs.known_bits()
+                        && mask != 0 =>
                 {
                     let kept = 64 - mask.leading_zeros();
                     if bits > kept
@@ -460,7 +462,7 @@ pub(crate) fn collect_register_read_widths(
             lhs,
             rhs,
             ..
-        } if matches!(rhs.as_ref(), Expr::Const(mask, _) if *mask <= 0xffff_ffff)
+        } if rhs.known_bits().is_some_and(|mask| mask <= 0xffff_ffff)
             && let Expr::Reg { index, .. } = lhs.as_ref() =>
         {
             seen.insert(*index);

@@ -143,7 +143,7 @@ fn joined_members<'e>(
                 lhs,
                 rhs,
                 ..
-            } if let Expr::Const(kept, _) = rhs.as_ref() => (lhs.as_ref(), *kept),
+            } if let Some(kept) = rhs.known_bits() => (lhs.as_ref(), kept),
             value => (value, u64::MAX),
         }
     }

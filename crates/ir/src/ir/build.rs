@@ -14,6 +14,9 @@ pub enum Origin {
     Number,
     /// Formed from a relocation, the program counter, or a base register that holds one.
     Address,
+    /// The first part of an address, which the code shifts or masks to put the others beside
+    /// it.
+    Part,
     /// An immediate of code at a fixed address, where either is written the same.
     Unknown,
 }
@@ -46,7 +49,17 @@ impl Expr {
     /// to it is a distance.
     #[must_use]
     pub fn is_address(&self) -> bool {
-        matches!(self, Expr::Const(_, Origin::Address))
+        matches!(self, Expr::Const(_, origin) if origin.is_place())
+    }
+
+    /// The bits of a constant, unless it names a place: those of an address are known only
+    /// where the code runs.
+    #[must_use]
+    pub fn known_bits(&self) -> Option<u64> {
+        match self {
+            Expr::Const(value, _) if !self.is_address() => Some(*value),
+            _ => None,
+        }
     }
 
     #[must_use]
@@ -184,7 +197,10 @@ impl Expr {
                 op: BinOp::And,
                 ref rhs,
                 ..
-            } if matches!(rhs.as_ref(), Expr::Const(kept, _) if *kept <= semantics::mask(bits)) => {
+            } if rhs
+                .known_bits()
+                .is_some_and(|kept| kept <= semantics::mask(bits)) =>
+            {
                 self
             }
             _ if bits >= 64 => self,
@@ -244,13 +260,17 @@ impl Origin {
             {
                 one
             }
+            // The high half, which ARM code sets last, makes the address whole.
+            (BinOp::Or, Origin::Part, Origin::Number) if by > 0xffff && by & 0xffff == 0 => {
+                Origin::Address
+            }
             (BinOp::Add | BinOp::Or, one, Origin::Number)
             | (BinOp::Add | BinOp::Or, Origin::Number, one)
             // Shifted up, the first part of an address makes room for the next.
             | (BinOp::Sub | BinOp::Shl, one, Origin::Number) => one,
-            (BinOp::Add, Origin::Address, Origin::Unknown)
-            | (BinOp::Add, Origin::Unknown, Origin::Address)
-            | (BinOp::Sub, Origin::Address, Origin::Unknown) => Origin::Address,
+            (BinOp::Add, one @ (Origin::Address | Origin::Part), Origin::Unknown)
+            | (BinOp::Add, Origin::Unknown, one @ (Origin::Address | Origin::Part))
+            | (BinOp::Sub, one @ (Origin::Address | Origin::Part), Origin::Unknown) => one,
             (BinOp::Add | BinOp::Or | BinOp::Sub, Origin::Unknown, Origin::Unknown) => {
                 Origin::Unknown
             }
@@ -260,6 +280,12 @@ impl Origin {
             _ => Origin::Number,
         };
         (result, origin)
+    }
+
+    /// Whether a value from here names a place, wherever the code lies.
+    #[must_use]
+    pub fn is_place(self) -> bool {
+        matches!(self, Origin::Address | Origin::Part)
     }
 
     /// The origin of a value that comes from here on one way and from `other` on another.

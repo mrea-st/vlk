@@ -441,7 +441,9 @@ impl SignEvidence {
         match expr {
             Expr::Bin { op, lhs, rhs, .. } => {
                 let (left, right) = match (op, rhs.as_ref()) {
-                    (BinOp::And, Expr::Const(mask, _)) => (demanded & mask, u64::MAX),
+                    (BinOp::And, rhs) if let Some(mask) = rhs.known_bits() => {
+                        (demanded & mask, u64::MAX)
+                    }
                     (BinOp::Or | BinOp::Xor, _) => (demanded, demanded),
                     // Carries only move up.
                     (BinOp::Add | BinOp::Sub | BinOp::Mul, _) => {
@@ -486,7 +488,7 @@ impl SignEvidence {
                 op: BinOp::And,
                 rhs,
                 ..
-            } if matches!(rhs.as_ref(), Expr::Const(mask, _) if *mask < 1 << 31) => {}
+            } if rhs.known_bits().is_some_and(|mask| mask < 1 << 31) => {}
             Expr::Reg { index, .. } => {
                 self.wrapping.insert(*index);
             }
@@ -1114,7 +1116,7 @@ fn apply_partial_return_with(ir: &mut FunctionIr, read_alone: &dyn Fn(u64, bool)
                 rhs,
                 ..
             } => match (lhs.as_ref(), rhs.as_ref()) {
-                (Expr::Reg { index, .. }, Expr::Const(mask, _)) => Some((*index, *mask)),
+                (Expr::Reg { index, .. }, mask) => Some((*index, mask.known_bits()?)),
                 _ => None,
             },
             _ => None,

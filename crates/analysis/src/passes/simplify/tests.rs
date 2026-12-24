@@ -1710,3 +1710,18 @@ fn a_mask_made_of_a_comparison_chooses() {
         }
     }
 }
+
+/// Code that sets the low byte of a register leaves the rest of an address in it.
+#[test]
+fn a_byte_beside_the_rest_of_an_address_is_the_byte() {
+    let byte = || Expr::bin(BinOp::And, Expr::reg(1, 64), Expr::number(0xff));
+    let read = |rest| {
+        let whole = Expr::unfolded(BinOp::Or, rest, byte());
+        simplified(Expr::unfolded(BinOp::And, whole, Expr::number(0xff)))
+    };
+    let place = || Expr::address(0x50_ee00);
+    let rest = Expr::bin(BinOp::And, place(), Expr::number(!0xff));
+    assert_eq!(read(rest), byte());
+    // The image alone does not tell the alignment of the place.
+    assert_ne!(read(place()), byte());
+}

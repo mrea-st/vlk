@@ -588,6 +588,7 @@ pub(super) fn render_node(node: &Node, depth: usize, out: &mut Body, ctx: &Ctx<'
                             zeros: !mask,
                             ones: 0,
                             lo: 0,
+                            origin: vlk_ir::ir::Origin::Number,
                             hi: mask,
                         }
                         .values()

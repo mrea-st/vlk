@@ -47,6 +47,9 @@ enum Register {
     /// Written for this call and stored to the frame as well: an argument
     /// kept for later, or a variable whose value the register still holds.
     Kept,
+    /// Written for this call, though the function also reaches the local through it whose
+    /// address it is, or copies it to another argument register of the call.
+    Shared,
     Held,
     /// Still what the function was entered with, whether or not that is a parameter of it.
     Entered,
@@ -56,6 +59,14 @@ enum Register {
     Given,
     /// Left changed by another call on some path, or never a parameter of the function.
     Lost,
+}
+
+impl Register {
+    /// Whether it holds something the call may well pass, which the function did not put
+    /// there for the call alone.
+    fn in_place(self) -> bool {
+        matches!(self, Self::Handed | Self::Shared)
+    }
 }
 
 /// What one call shows: its integer and its floating-point argument
@@ -70,6 +81,9 @@ struct Site {
     /// Whether it passes an argument on the stack once these registers are taken, each by
     /// an argument or to align one.
     full: bool,
+    /// The integer registers, from the lowest bit, of parameters the function has no other
+    /// use for than to hand them on.
+    unused: u16,
 }
 
 /// Whether the calls of an import show that it returns its result in memory: the
@@ -99,7 +113,7 @@ fn count<'a>(sites: impl Iterator<Item = &'a [Register]> + Clone) -> Option<usiz
             let count = last_set(registers)?;
             let handed = registers[count..]
                 .iter()
-                .take_while(|register| **register == Register::Handed);
+                .take_while(|register| register.in_place());
             (registers[count..].contains(&Register::Kept) == may_pass_more)
                 .then(|| (count, count + handed.count()))
         })
@@ -158,17 +172,19 @@ fn placed(site: &Site, convention: Convention) -> Placed {
     for (position, integer) in site.integers.iter().enumerate() {
         let place = if in_order { taken } else { position };
         let float = site.floats.get(place).copied().unwrap_or(Register::Held);
-        let known = matches!(integer, Register::Set | Register::Handed);
+        let known = *integer == Register::Set || integer.in_place();
         // Written, if not for this call alone, while nothing writes or reads the other.
         let written = !in_order
             && matches!(integer, Register::Entered | Register::Lost)
             && site.floats.get(position) == Some(&Register::Held);
+        // The register of a position a float takes holds no argument.
+        let only_use = in_order && site.unused >> position & 1 != 0;
         let float_here = if in_order {
-            *integer != Register::Set && (place < passed || !known && float == Register::Handed)
+            *integer != Register::Set && !only_use && (place < passed || !known && float.in_place())
         } else {
-            float == Register::Set || written || !known && float == Register::Handed
+            float == Register::Set || written || !known && float.in_place()
         };
-        placed.open |= in_order && float_here && *integer == Register::Handed;
+        placed.open |= in_order && place < passed && *integer == Register::Handed;
         if (in_order && float_here || written) && *integer == Register::Entered {
             placed.unread |= 1 << position;
         }
@@ -176,7 +192,7 @@ fn placed(site: &Site, convention: Convention) -> Placed {
             taken += 1;
             placed.floats |= 1 << position;
         }
-        if *integer == Register::Set {
+        if *integer == Register::Set || only_use {
             placed.integers |= 1 << position;
         }
         placed.registers.push(match (float_here, *integer, float) {
@@ -247,14 +263,17 @@ fn leading_floats(sites: &[Site]) -> Option<Leading> {
         return None;
     }
     // A double takes two words, and the next argument tells which each float is.
-    let next = sites
+    let set: Vec<_> = sites
         .iter()
-        .filter_map(|site| {
-            let last = last_set(&site.integers)?;
-            (count..last)
-                .find(|word| matches!(site.integers[*word], Register::Set | Register::Handed))
-        })
-        .min();
+        .filter_map(|site| Some(&site.integers[..last_set(&site.integers)?]))
+        .collect();
+    let most = set.iter().map(|words| words.len()).max().unwrap_or(0);
+    // A parameter in place before an argument is one too, unless another call shows that
+    // the word is none.
+    let next = (count..most).find(|word| {
+        let mut states = set.iter().filter_map(|words| words.get(*word));
+        states.clone().any(|state| *state == Register::Set) || states.all(|state| state.in_place())
+    });
     let words = next.map_or(2 * count, |next| next.min(2 * count));
     let floats = match words - count {
         0 => vec![Precision::Single; count],
@@ -402,28 +421,27 @@ fn undecided(
             .enumerate()
             .skip(count)
             .take_while(|(at, register)| {
-                **register == Register::Handed
-                    && !sites
-                        .iter()
-                        .any(|registers| registers.get(*at) == Some(&Register::Lost))
+                let states = || sites.iter().filter_map(|registers| registers.get(*at));
+                let set = || states().any(|state| *state == Register::Set);
+                (register.in_place() || **register == Register::Entered && set())
+                    && !states().any(|state| *state == Register::Lost)
             })
             .count()
     };
     let further = arguments.map_or(0, |arguments| arguments.counted(convention));
     if convention.counts_floats_with_integers() {
-        let sets = |site: &Site| {
-            let placed = placed(site, convention);
-            !placed.open && last_set(&placed.registers).is_some()
-        };
+        let all: Vec<Placed> = sites.iter().map(|site| placed(site, convention)).collect();
+        let handed = all
+            .iter()
+            .filter(|site| site.open)
+            .fold(0, |handed, site| handed | site.integers);
+        let open_at = |site: &Placed| site.open || site.unread & handed != 0;
+        let sets = |site: &Placed| !open_at(site) && last_set(&site.registers).is_some();
         let here = placed(site, convention);
-        let known = further.max(last_set(&here.registers).unwrap_or(0));
+        let between = open_at(&here) && !all.iter().any(sets);
+        let own = last_set(&here.registers).filter(|_| between || !open_at(&here));
+        let known = further.max(own.unwrap_or(0));
         let more = open(known, &|site| placed(site, convention).registers);
-        let between = here.open && !sites.iter().any(sets);
-        // A parameter in place before one of the floats may be an argument between them.
-        let before = (0..known).filter_map(|position| {
-            let handed = between && site.integers.get(position) == Some(&Register::Handed);
-            handed.then(|| convention.arguments().get(position))?
-        });
         let handed = (known..known + more)
             .filter_map(|position| {
                 if here.floats >> position & 1 == 0 {
@@ -436,7 +454,6 @@ fn undecided(
                 };
                 float_registers.get(place)
             })
-            .chain(before)
             .copied()
             .collect();
         return (between || more != 0).then_some(Undecided { known, handed });
@@ -740,6 +757,21 @@ pub(crate) fn handed_registers<'a>(program: &'a Program, stmt: &Stmt) -> &'a [u1
     may_pass_more(program, stmt).map_or(&[], |call| &call.handed)
 }
 
+/// Whether a float takes the place of one integer argument or more.
+fn gives_floats_places(convention: Convention) -> bool {
+    convention.counts_floats_with_integers() || convention == Convention::O32
+}
+
+/// How many integers and floats the call `stmt` of an import passes, where the calls of that
+/// differ in it.
+fn passed_of(program: &Program, stmt: &Stmt) -> Option<(usize, usize)> {
+    let calls = program
+        .facts()
+        .import_arguments
+        .get_or_init(|| all(program));
+    calls.passed.get(&stmt.at?).copied()
+}
+
 fn may_pass_more<'a>(program: &'a Program, stmt: &Stmt) -> Option<&'a Undecided> {
     let Stmt {
         at: Some(at),
@@ -826,10 +858,14 @@ pub(super) fn floats(
                 args, floats_named, ..
             }) if crate::lift::called(program.image(), stmt) == Some(addr) => {
                 let handed = may_pass_more(program, stmt).map_or(0, |call| call.handed.len());
+                // The further ones come after where a float takes the place of an integer.
+                let further = gives_floats_places(convention) && passed_of(program, stmt).is_some();
                 *floats_named
                     && args.as_ref().is_some_and(|args| {
                         let passed = args.len() - usize::from(indirect_result).min(args.len());
-                        passed == params.len() || passed == params.len() + handed
+                        passed == params.len()
+                            || passed == params.len() + handed
+                            || further && passed > params.len()
                     })
             }
             _ => true,
@@ -860,7 +896,7 @@ pub(super) fn parameter_types(
             let mut stmts = blocks.iter().flat_map(|block| &block.stmts);
             stmts.all(|stmt| {
                 crate::lift::called(image, stmt) != Some(addr)
-                    || may_pass_more(program, stmt).is_none()
+                    || may_pass_more(program, stmt).is_none() && passed_of(program, stmt).is_none()
             })
         })
     };
@@ -878,8 +914,28 @@ pub(super) fn parameter_types(
 }
 
 /// Marks the calls in `ir` of imports nothing declares that may pass more than is known,
-/// and the parameters they hand on in floating-point registers as doubles.
+/// and the parameters they hand on in floating-point registers as doubles. So are the floats
+/// of a call that passes more integers before them than others of its function do.
 pub(super) fn mark_undecided(program: &Program, ir: &mut FunctionIr) {
+    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        if let Stmt {
+            at: Some(at),
+            kind:
+                StmtKind::Call(Call {
+                    args: Some(args),
+                    convention,
+                    floats_named: true,
+                    ..
+                }),
+        } = stmt
+            && !gives_floats_places(*convention)
+            && let Some((integers, floats)) = passed_of(program, stmt)
+            && args.len() >= integers + floats
+        {
+            let doubles = ir.double_arguments.entry(*at).or_default();
+            doubles.extend(integers..integers + floats);
+        }
+    }
     for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         let Some(call) = may_pass_more(program, stmt) else {
             continue;
@@ -1037,6 +1093,28 @@ fn all(program: &Program) -> ImportArguments {
             Some(named) => Some(named.arguments.clone()),
             None => arguments(&different, convention, float_registers),
         };
+        if named.is_none()
+            && let Some(shown) = &shown
+        {
+            let floats = count_floats(shown);
+            let passed: Vec<(usize, usize)> = different
+                .iter()
+                .map(|site| {
+                    if convention.counts_floats_with_integers() {
+                        let set = last_set(&placed(site, convention).registers);
+                        return (shown.values.len().max(set.unwrap_or(0)), 0);
+                    }
+                    let set =
+                        |kind: &[Register], least: usize| last_set(kind).unwrap_or(0).max(least);
+                    let integers = set(&site.integers, shown.counted(convention));
+                    (integers, set(&site.floats, floats))
+                })
+                .collect();
+            if floats != 0 && passed.iter().any(|other| *other != passed[0]) {
+                let calls = calls.iter().map(|(at, place)| (*at, passed[*place]));
+                found.passed.extend(calls);
+            }
+        }
         let undecided: Vec<Option<Undecided>> = different
             .iter()
             .map(|site| {
@@ -1079,14 +1157,13 @@ fn all(program: &Program) -> ImportArguments {
     found
 }
 
-/// How many integer registers the mangled name of a function shows its callers to pass at
-/// least. A compiler may leave out what a function known only to its own module does not
-/// read, and so may a clone.
-pub(super) fn named_registers(
+/// The parameters the mangled name of a function shows its callers to pass. A compiler may
+/// leave out what a function known only to its own module does not read, and so may a clone.
+fn named_parameters(
     image: &Image,
     function: &vlk_loader::loader::Function,
     convention: Convention,
-) -> Option<usize> {
+) -> Option<Named> {
     let outside = image.global_functions.contains(&function.addr)
         || function
             .sources
@@ -1094,7 +1171,22 @@ pub(super) fn named_registers(
     if !outside || function.name.as_ref()?.contains('.') {
         return None;
     }
-    Named::of(image, function.addr, convention)?.integer_registers(image, convention)
+    Named::of(image, function.addr, convention)
+}
+
+/// The registers the mangled name of a function shows its callers to pass its parameters in.
+pub(super) fn named_registers(
+    image: &Image,
+    function: &vlk_loader::loader::Function,
+    convention: Convention,
+    read: &FxHashSet<u16>,
+) -> Option<FxHashSet<u16>> {
+    let named = named_parameters(image, function, convention)?;
+    let taken = |read: &FxHashSet<u16>| {
+        let taken = named.registers(image, convention, |taken| read.is_subset(taken));
+        taken.into_iter().next()
+    };
+    taken(read).or_else(|| taken(&FxHashSet::default()))
 }
 
 /// Whether the calls of the function at `addr` show that nothing passes an argument in
@@ -1300,6 +1392,27 @@ impl Parameters<'_> {
                 self.known.insert(function, known.collect());
                 continue;
             }
+            let convention = crate::lift::convention_of(self.program, function);
+            if let Some([taken, possible]) = image
+                .functions
+                .get(&function)
+                .and_then(|function| named_parameters(image, function, convention))
+                .and_then(|named| {
+                    let read = self.read.get(&function).cloned().unwrap_or_default();
+                    named.parameters(image, convention, &read)
+                })
+            {
+                let known: FxHashMap<u16, bool> = asked
+                    .iter()
+                    .filter(|register| taken.contains(register) || !possible.contains(register))
+                    .map(|register| (*register, taken.contains(register)))
+                    .collect();
+                let every = known.len() == asked.len();
+                self.known.insert(function, known);
+                if every {
+                    continue;
+                }
+            }
             wanted.push(function);
             if self
                 .read
@@ -1328,8 +1441,11 @@ impl Parameters<'_> {
             }
         }
         for function in wanted {
-            let known = self.shown(function);
-            self.known.insert(function, known);
+            let shown = self.shown(function);
+            let known = self.known.entry(function).or_default();
+            for (register, parameter) in shown {
+                known.entry(register).or_insert(parameter);
+            }
         }
     }
 
@@ -1398,6 +1514,16 @@ impl Parameters<'_> {
                     None => Register::Entered,
                 };
             }
+        }
+        if let Some(read) = self.read.get(&caller) {
+            site.unused = registers
+                .iter()
+                .zip(&site.integers)
+                .enumerate()
+                .filter(|(_, (register, state))| {
+                    **state == Register::Handed && !read.contains(register)
+                })
+                .fold(0, |unused, (position, _)| unused | 1 << position);
         }
         if site.full {
             for state in &mut site.integers {
@@ -1758,6 +1884,9 @@ fn sites_of(
         FxHashSet::default()
     };
     let mut kept: FxHashSet<(usize, usize)> = FxHashSet::default();
+    let mut locals: FxHashSet<(usize, usize)> = FxHashSet::default();
+    // The writes that set an argument register to what another one holds, by that of it.
+    let mut copies: FxHashMap<(usize, usize), Vec<(usize, usize)>> = FxHashMap::default();
     let mut readers: FxHashMap<(usize, usize), Reader> = FxHashMap::default();
     let mut calls = Vec::new();
     for (block, entry) in entries.into_iter().enumerate() {
@@ -1789,8 +1918,33 @@ fn sites_of(
                     }));
                     continue;
                 }
+                // The access could name the local by the stack pointer itself.
+                if only_addressed(stmt, *register)
+                    && sources.iter().all(|source| {
+                        matches!(source, Source::Write(at, write)
+                            if matches!(&blocks[*at].stmts[*write].kind, StmtKind::Assign { value, .. }
+                                if based_on(value, &frame)))
+                    })
+                {
+                    locals.extend(sources.iter().filter_map(|source| match source {
+                        Source::Write(at, write) => Some((*at, *write)),
+                        _ => None,
+                    }));
+                    continue;
+                }
+                // Between registers of one kind: a float may be made in an integer register.
+                let copied = matches!(&stmt.kind, StmtKind::Assign { dest, value, .. }
+                    if dest.index != *register
+                        && registers.contains(&dest.index)
+                        && integers.contains(&dest.index) == integers.contains(register)
+                        && matches!(vlk_ir::ir::visit::low_word(value), Expr::Reg { .. }));
                 for source in sources {
                     if let Source::Write(at, write) = source {
+                        if copied {
+                            let of = copies.entry((*at, *write)).or_default();
+                            of.push((block, position));
+                            continue;
+                        }
                         readers
                             .entry((*at, *write))
                             .and_modify(|known| {
@@ -1833,19 +1987,35 @@ fn sites_of(
                     if sources.iter().eq([&Source::Given]) {
                         return Register::Given;
                     }
-                    let alone = sources.iter().all(|source| {
-                        matches!(source, Source::Write(block, position)
-                            if readers.get(&(*block, *position)) == Some(&Reader::Call(at.0, at.1))
-                                && passes_a_value(blocks, (*block, *position), at, kind, convention))
+                    let writes: Option<Vec<(usize, usize)>> = sources
+                        .iter()
+                        .map(|source| match source {
+                            Source::Write(block, position) => Some((*block, *position)),
+                            _ => None,
+                        })
+                        .collect();
+                    let Some(writes) = writes else {
+                        return Register::Held;
+                    };
+                    let read_here = |write: &(usize, usize)| {
+                        readers.get(write) == Some(&Reader::Call(at.0, at.1))
+                    };
+                    let alone = writes.iter().all(|write| {
+                        read_here(write)
+                            && copies.get(write).into_iter().flatten().all(read_here)
+                            && passes_a_value(blocks, *write, at, kind, convention)
                     });
-                    let stored = sources.iter().any(|source| {
-                        matches!(source, Source::Write(block, position)
-                            if kept.contains(&(*block, *position)))
-                    });
-                    match (alone, stored) {
-                        (true, false) => Register::Set,
-                        (true, true) => Register::Kept,
-                        (false, _) => Register::Held,
+                    if !alone {
+                        Register::Held
+                    } else if writes.iter().any(|write| kept.contains(write)) {
+                        Register::Kept
+                    } else if writes
+                        .iter()
+                        .any(|write| locals.contains(write) || copies.contains_key(write))
+                    {
+                        Register::Shared
+                    } else {
+                        Register::Set
                     }
                 })
                 .collect();
@@ -1855,7 +2025,11 @@ fn sites_of(
                 if let [Some(one), Some(other)] = places
                     && (shown[one] == Register::Entered) != (shown[other] == Register::Entered)
                 {
-                    let left = if shown[one] == Register::Entered { one } else { other };
+                    let left = if shown[one] == Register::Entered {
+                        one
+                    } else {
+                        other
+                    };
                     shown[left] = Register::Lost;
                 }
             }
@@ -1868,6 +2042,7 @@ fn sites_of(
                 floats,
                 result_address,
                 full: full.contains(&at),
+                unused: 0,
             }
         })
         .collect()
@@ -1922,6 +2097,27 @@ fn stores_to_frame(stmt: &Stmt, register: u16, frame: &[u16]) -> bool {
         _ => value,
     };
     matches!(stored, Expr::Reg { index, .. } if *index == register) && based_on(addr, frame)
+}
+
+/// Whether `stmt` reads `register` only as the place of what it loads or stores.
+fn only_addressed(stmt: &Stmt, register: u16) -> bool {
+    fn elsewhere(expr: &Expr, register: u16) -> bool {
+        match expr {
+            Expr::Reg { index, .. } => *index == register,
+            Expr::Load { addr, .. } if based_on(addr, &[register]) => false,
+            _ => vlk_ir::ir::visit::children(expr)
+                .into_iter()
+                .any(|child| elsewhere(child, register)),
+        }
+    }
+    match &stmt.kind {
+        StmtKind::Store { addr, value, .. } => {
+            (based_on(addr, &[register]) || !elsewhere(addr, register))
+                && !elsewhere(value, register)
+        }
+        StmtKind::Assign { value, .. } => !elsewhere(value, register),
+        _ => false,
+    }
 }
 
 /// Whether `stmt` may read `register`, the registers it reads unnamed too.

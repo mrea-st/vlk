@@ -120,8 +120,11 @@ fn a_part_of_an_address_is_no_constant() {
     let at = |op, by| Expr::bin(op, Expr::address(0x12344), Expr::number(by));
     for part in [
         at(BinOp::Shr, 12),
+        at(BinOp::Shl, 5),
+        at(BinOp::Shl, 16),
         at(BinOp::Shl, 48),
         at(BinOp::And, 0xff),
+        at(BinOp::And, !0xff),
         at(BinOp::Mul, 3),
         at(BinOp::Xor, 1),
         at(BinOp::Or, 4),
@@ -137,10 +140,31 @@ fn a_part_of_an_address_is_no_constant() {
         (at(BinOp::Or, 3), 0x12347),
         (at(BinOp::And, !0xfff), 0x12000),
         (at(BinOp::And, 0xffff_f000), 0x12000),
-        (at(BinOp::Shl, 16), 0x1_2344_0000),
         (Expr::address(0x12344).low(32), 0x12344),
     ] {
         assert!(whole.is_address(), "{whole:?}");
         assert_eq!(whole, Expr::number(value));
     }
+}
+
+#[test]
+fn the_first_part_of_an_address_makes_room_for_the_next() {
+    let part = || Expr::literal(0x12, Origin::Part);
+    let up = Expr::bin(BinOp::Shl, part(), Expr::number(16));
+    assert!(up.is_address());
+    assert_eq!(up, Expr::number(0x12_0000));
+    assert!(
+        Expr::bin(BinOp::Shl, part(), Expr::number(5))
+            .known_bits()
+            .is_none()
+    );
+    assert!(!matches!(
+        Expr::bin(BinOp::Shl, part(), Expr::number(5)),
+        Expr::Const(..)
+    ));
+    // As ARM code does, which sets the low half first.
+    let low = || Expr::literal(0x2344, Origin::Part).low(16);
+    assert_eq!(low(), Expr::number(0x2344));
+    let whole = Expr::bin(BinOp::Or, low(), Expr::number(0x1_0000));
+    assert!(whole.same_origins(&Expr::address(0x1_2344)));
 }

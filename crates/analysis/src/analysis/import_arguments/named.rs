@@ -4,6 +4,7 @@
 
 use std::ops::RangeInclusive;
 
+use rustc_hash::FxHashSet;
 use vlk_loader::loader::Image;
 use vlk_program::program::{Arguments, Undecided};
 use vlk_types::types::{
@@ -80,10 +81,53 @@ impl Named {
         self.params.iter().filter_map(CType::precision).collect()
     }
 
-    /// How many integer registers the parameters take at least.
-    pub(super) fn integer_registers(&self, image: &Image, convention: Convention) -> Option<usize> {
-        let taken = self.taken(image, convention, *self.before.start())?;
-        Some(taken.integers.iter().max().map_or(0, |last| last + 1))
+    /// The registers its parameters take, for each number of pointers before them that the
+    /// function, whose code reads the parameters in `read`, may take.
+    pub(super) fn registers(
+        &self,
+        image: &Image,
+        convention: Convention,
+        read: impl Fn(&FxHashSet<u16>) -> bool,
+    ) -> Vec<FxHashSet<u16>> {
+        let floats = float_registers(image, convention);
+        self.before
+            .clone()
+            .filter_map(|before| {
+                let taken = self.taken(image, convention, before)?;
+                let integers = taken.integers.iter().map(|at| convention.arguments()[*at]);
+                Some(
+                    integers
+                        .chain(taken.floats.iter().map(|at| floats[*at]))
+                        .collect(),
+                )
+            })
+            .filter(read)
+            .collect()
+    }
+
+    /// The registers its parameters take, and those they may take, as far as it and `read`
+    /// tell.
+    pub(super) fn parameters(
+        &self,
+        image: &Image,
+        convention: Convention,
+        read: &FxHashSet<u16>,
+    ) -> Option<[FxHashSet<u16>; 2]> {
+        let mut found = self
+            .registers(image, convention, |taken| {
+                self.variadic || read.is_subset(taken)
+            })
+            .into_iter();
+        let first = found.next()?;
+        let [mut taken, mut possible] = [first.clone(), first];
+        for registers in found {
+            taken.retain(|register| registers.contains(register));
+            possible.extend(registers);
+        }
+        if self.variadic {
+            possible.extend(super::argument_registers(image, convention));
+        }
+        Some([taken, possible])
     }
 
     fn with(&self, before: usize) -> Vec<CType> {

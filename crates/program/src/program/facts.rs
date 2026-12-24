@@ -217,6 +217,9 @@ pub struct ImportArguments {
     pub shown: BTreeMap<u64, Summary>,
     /// The calls, by address, whose next argument register may be one more argument.
     pub undecided: BTreeMap<u64, Undecided>,
+    /// How many integers and then how many floats the calls of an import pass, by address,
+    /// where they differ in it.
+    pub passed: BTreeMap<u64, (usize, usize)>,
 }
 
 /// A call that may pass more than it is known to.

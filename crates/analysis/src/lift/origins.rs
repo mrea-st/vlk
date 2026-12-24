@@ -13,7 +13,8 @@ use super::flags::Flags;
 /// An x86 instruction holds an address whole. Elsewhere it takes several instructions:
 /// the one that sets a register has the first part, and the others add numbers to it.
 /// `AArch64` code forms an address from the program counter, wherever it lies, unless it
-/// sets all four parts of the register.
+/// sets all four parts of the register, as ARM code sets both. Code for 64-bit MIPS and
+/// PowerPC shifts the first parts of an address up.
 pub(super) fn mark(
     image: &Image,
     at: u64,
@@ -44,7 +45,19 @@ pub(super) fn mark(
             _ => !addresses.is_empty(),
         };
         if relocated {
-            *origin = Origin::Address;
+            let part = match image.isa {
+                Isa::Mips64 | Isa::PowerPc64 => {
+                    // The last part adds 16 bits, with a sign or without.
+                    let rest = addresses
+                        .first()
+                        .map_or(0, |address| address.wrapping_sub(value));
+                    rest > 0xffff && rest.wrapping_neg() > 0x8000
+                }
+                Isa::Arm32 => true,
+                Isa::AArch64 => sets_every_part(image, at),
+                _ => false,
+            };
+            *origin = if part { Origin::Part } else { Origin::Address };
         } else if !image.relocated.complete {
             *origin = Origin::Unknown;
         }

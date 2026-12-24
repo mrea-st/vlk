@@ -146,9 +146,7 @@ pub fn unmasked(expr: &Expr, bits: u32) -> &Expr {
             lhs,
             rhs,
             ..
-        } if matches!(rhs.as_ref(), Expr::Const(mask, _) if mask & kept == kept) => {
-            unmasked(lhs, bits)
-        }
+        } if rhs.known_bits().is_some_and(|mask| mask & kept == kept) => unmasked(lhs, bits),
         _ => expr,
     }
 }

@@ -106,14 +106,14 @@ fn the_halves_of_an_address_are_put_together_as_one() {
     let halves = [(0x1000, 0x1234), (0x1004, 0x1234)];
     assert_eq!(
         assigned(Isa::Arm32, &code, &halves)[0],
-        (0x1234, Origin::Address)
+        (0x1234, Origin::Part)
     );
-    let low = Expr::bin(
-        vlk_ir::ir::BinOp::And,
-        Expr::address(0x1234),
-        Expr::number(0xffff),
-    );
-    assert!(low == Expr::address(0x1234) && low.same_origins(&Expr::address(0x1234)));
+    let first = Expr::Const(0x1234, Origin::Part);
+    let low = Expr::bin(vlk_ir::ir::BinOp::And, first.clone(), Expr::number(0xffff));
+    assert!(low == first && low.same_origins(&first));
+    let whole = Expr::bin(vlk_ir::ir::BinOp::Or, low, Expr::number(0x5_0000));
+    let address = Expr::address(0x5_1234);
+    assert!(whole == address && whole.same_origins(&address));
 }
 
 #[test]

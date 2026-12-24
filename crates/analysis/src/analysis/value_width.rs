@@ -1,7 +1,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_ir::ir::visit::{for_each_write, statement_destinations};
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Operation, Origin, StmtKind};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, Operation, StmtKind};
 
 /// How many low bits can be set in what each variable holds. An address
 /// takes a whole pointer however small its value: in a position-independent
@@ -128,7 +128,7 @@ pub fn sign_extended(ir: &FunctionIr) -> FxHashMap<u16, SignExtended> {
 /// the code does not say, it is one of the `addresses` the output names.
 pub(crate) fn address(expr: &Expr, addresses: &std::collections::BTreeSet<u64>) -> bool {
     match expr {
-        Expr::Const(_, Origin::Address) => true,
+        _ if expr.is_address() => true,
         Expr::Const(..) => expr.place().is_some_and(|value| addresses.contains(&value)),
         Expr::Select { then, els, .. } => address(then, addresses) || address(els, addresses),
         Expr::Bin {
@@ -147,7 +147,8 @@ fn range_bits(expr: &Expr, known: &FxHashMap<u16, u32>) -> u32 {
             width.min(known.get(&index).copied().unwrap_or(64)),
         ))
     };
-    crate::ssa::ranges::expression(expr, &read).map_or(64, |fact| 64 - fact.hi.leading_zeros())
+    crate::ssa::ranges::expression(expr, &read)
+        .map_or(64, |fact| 64 - fact.anywhere().hi.leading_zeros())
 }
 
 pub fn value_width_in(expr: &Expr, known: &FxHashMap<u16, u32>) -> u32 {
@@ -156,7 +157,7 @@ pub fn value_width_in(expr: &Expr, known: &FxHashMap<u16, u32>) -> u32 {
         Expr::Reg { index, width } => {
             u32::from(*width).min(known.get(index).copied().unwrap_or(64))
         }
-        Expr::Const(value, _) => 64 - value.leading_zeros(),
+        Expr::Const(..) => 64 - crate::ssa::ranges::of(expr).hi.leading_zeros(),
         Expr::Load { width, signed, .. } => {
             if *signed {
                 64

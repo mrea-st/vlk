@@ -1175,6 +1175,18 @@ impl<'a> Handed<'a> {
     }
 }
 
+/// How many places for integers the arguments `taken` take under a convention that has one
+/// for a float as well.
+fn places_taken(taken: &vlk_program::program::Arguments, convention: Convention) -> usize {
+    if convention != Convention::O32 {
+        return taken.values.len();
+    }
+    taken.pieces().fold(0, |words, piece| {
+        let size = (piece.bytes as usize).div_ceil(4);
+        words.next_multiple_of(size) + size
+    })
+}
+
 /// Gives a call to a function of the program that takes further arguments
 /// those its caller passes: what the last named one asks for, where it is a
 /// constant format that covers every argument register the caller sets, or
@@ -1220,10 +1232,11 @@ fn count_further(
         return;
     }
     let named = taken.counted(*convention);
-    let sets_past = |registers: &[u16], count: usize| {
-        registers[count..]
+    let last_set = |registers: &[u16]| {
+        registers
             .iter()
-            .any(|register| held.set.contains(*register))
+            .rposition(|register| held.set.contains(*register))
+            .map_or(0, |last| last + 1)
     };
     // What the calls of an import show is the least it takes; one that sets
     // more tells its own count.
@@ -1244,8 +1257,14 @@ fn count_further(
         let by_position =
             convention.counts_floats_with_integers() || *convention == Convention::O32;
         if by_position && floats != 0 {
+            let mut passed: Vec<u16> = taken.registers().collect();
+            if taken.further.is_some_and(|further| further.integers) {
+                let from = places_taken(&taken, *convention);
+                let last = last_set(registers);
+                passed.extend(registers.get(from..last).unwrap_or_default());
+            }
             if held.set.iter().all(|register| {
-                taken.registers().any(|passed| passed == register)
+                passed.contains(&register)
                     || !registers.contains(&register) && !float_registers.contains(&register)
             }) {
                 let word = vlk_arch::arch::pointer_bits(image.isa);
@@ -1257,18 +1276,18 @@ fn count_further(
                     }
                 };
                 *args = Some(
-                    taken
-                        .registers()
+                    passed
+                        .into_iter()
                         .map(|register| Expr::reg(register, width(register)))
                         .collect(),
                 );
                 *floats_named = true;
             }
-        } else if !sets_past(registers, named) {
-            *args = arguments(*kind, *convention, image.isa, Some(named), 0);
+        } else if last_set(registers) <= named || floats != 0 {
+            let count = named.max(last_set(registers));
+            *args = arguments(*kind, *convention, image.isa, Some(count), 0);
             let known = taken.further.is_none_or(|further| !further.floats);
-            let floats =
-                Some(floats).filter(|floats| known && !sets_past(float_registers, *floats));
+            let floats = known.then(|| floats.max(last_set(float_registers)));
             *floats_named = append_float_arguments(args, *convention, floats);
             if let Some(args) = args {
                 args.extend(address);
@@ -1308,12 +1327,6 @@ fn count_further(
             return;
         }
     }
-    let last_set = |registers: &[u16]| {
-        registers
-            .iter()
-            .rposition(|register| held.set.contains(*register))
-            .map_or(0, |last| last + 1)
-    };
     let mut hand_on = |registers: &[u16], all: bool| {
         let (count, certain) = handed.count(registers, held, all);
         *undecided |= !certain;

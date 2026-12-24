@@ -177,7 +177,7 @@ pub fn holds(cond: Cond, a: u64, b: u64, bits: u32) -> bool {
 pub type Constant = (u64, Origin);
 
 /// `a op b` of `bits` bits, and where it comes from. None for part of an address.
-pub(super) fn combined(op: BinOp, a: Constant, b: Constant, bits: u32) -> Option<Constant> {
+pub fn combined(op: BinOp, a: Constant, b: Constant, bits: u32) -> Option<Constant> {
     let result = scalar(op, a.0, b.0, bits)?;
     (!takes_apart(op, a, b, result)).then(|| a.1.computing(op, a.0, b, result))
 }
@@ -187,32 +187,31 @@ pub(super) fn low(value: Constant, bits: u32) -> Option<Constant> {
     combined(BinOp::And, value, (mask(bits), Origin::Number), 64)
 }
 
-/// Whether the mask `by` rounds the address `value` down to a boundary, or keeps the word an
-/// address fits in.
+/// Whether the mask `by` rounds the address `value` down to a page, or keeps the word an
+/// address fits in. A smaller boundary is not one of the place it is rounded from.
 pub(super) fn keeps_place(value: u64, by: u64) -> bool {
     let word = u64::from(u32::MAX);
-    by == word
-        || (!by).wrapping_add(1).is_power_of_two()
-        || value <= word && by <= word && (!by & word).wrapping_add(1).is_power_of_two()
+    let page = |cleared: u64| cleared >= 0xfff && cleared.wrapping_add(1).is_power_of_two();
+    by == word || by == u64::MAX || page(!by) || value <= word && by <= word && page(!by & word)
 }
 
 /// Whether `op`, which gives `result`, makes of an address what is no place itself: some of
 /// its bits, or a multiple. Only the operation then tells what the value is, as the address
 /// in the image may not be the one the code runs at.
 fn takes_apart(op: BinOp, (a, first): Constant, (b, second): Constant, result: u64) -> bool {
-    let (value, by) = match (first, second) {
-        (Origin::Address, _) => (a, b),
-        (_, Origin::Address) => (b, a),
+    let (place, value, by) = match (first, second) {
+        (Origin::Address | Origin::Part, _) => (first, a, b),
+        (_, Origin::Address | Origin::Part) => (second, b, a),
         _ => return false,
     };
     match op {
         BinOp::Add => false,
         BinOp::Or => result != a.wrapping_add(b),
-        BinOp::Sub => first != Origin::Address,
-        // The first part of an address makes room for the next.
-        BinOp::Shl if first == Origin::Address => by >= 48,
+        BinOp::Sub => !matches!(first, Origin::Address | Origin::Part),
+        // The first part of an address makes room for the next, which has 16 bits or 32.
+        BinOp::Shl if first == Origin::Part => !matches!(by, 16 | 32),
         // ARM code sets the low half of an address, and keeps it as it sets the high one.
-        BinOp::And if by == 0xffff && result == value => false,
+        BinOp::And if by == 0xffff && result == value && place == Origin::Part => false,
         BinOp::And => by != 0 && !keeps_place(value, by),
         _ => result != value,
     }

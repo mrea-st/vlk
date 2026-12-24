@@ -299,6 +299,7 @@ impl Rules {
     /// `address & mask`, or `address | mask`, where that is known: the low bits
     /// of the stack pointer on entry are, as far as its alignment tells.
     pub fn with_bits(self, op: BinOp, address: Address, mask: u64) -> Option<Value> {
+        let low = mask;
         // The mask that keeps a 32-bit address to its width.
         if self.narrow && op == BinOp::And && mask as u32 == u32::MAX {
             return Some(Value::At(address));
@@ -315,6 +316,7 @@ impl Rules {
         };
         let bits = residue.wrapping_add(address.offset as u64) & modulus.wrapping_sub(1);
         let changed = match op {
+            BinOp::And if low < modulus => return Some(Value::of_number(bits & low)),
             BinOp::And if !mask < modulus => bits & mask,
             BinOp::Or if mask < modulus => bits | mask,
             _ => return None,
@@ -657,8 +659,10 @@ impl State {
             // The caller's part of the stack may be written through any pointer,
             // the function's own only through one into it.
             let reaches = addr == Value::MayPoint || self.escaped;
-            self.slots
-                .retain(|slot, held| !reaches && slot.below_entry(held.bytes));
+            let link = self.link();
+            self.slots.retain(|slot, held| {
+                !reaches && slot.below_entry(held.bytes) || Some(*slot) == link
+            });
             return;
         };
         self.slots
@@ -673,13 +677,24 @@ impl State {
         }
     }
 
+    /// Where the frame links to the caller's under the PowerPC ABIs: no code but the
+    /// function's own writes there.
+    fn link(&self) -> Option<Address> {
+        matches!(
+            self.rules.convention,
+            Convention::PowerPc | Convention::Elfv2
+        )
+        .then(|| self.stack_pointer())?
+    }
+
     /// Applies what code this function does not show may do to its frame while
     /// `stmt`, a call or a machine instruction, runs.
     fn leave(&mut self, stmt: &Stmt) {
         self.escaped = self.escaped_after(stmt);
         if self.escaped {
             self.stored = true;
-            self.slots.clear();
+            let link = self.link();
+            self.slots.retain(|slot, _| Some(*slot) == link);
             return;
         }
         if let Some((addr, accessed)) = stmt.plain_machine_memory()

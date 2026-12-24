@@ -185,7 +185,7 @@ fn extended_word(value: &Expr, words: &rustc_hash::FxHashSet<u16>) -> bool {
             op: BinOp::And,
             rhs,
             ..
-        } if matches!(rhs.as_ref(), Expr::Const(mask, _) if *mask <= 0x7fff_ffff) => true,
+        } if rhs.known_bits().is_some_and(|mask| mask <= 0x7fff_ffff) => true,
         Expr::Bin {
             op: BinOp::And | BinOp::Or | BinOp::Xor,
             lhs,

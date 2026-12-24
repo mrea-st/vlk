@@ -7,9 +7,10 @@
 
 use rustc_hash::FxHashMap;
 use vlk_base::target::Isa;
-use vlk_ir::ir::cfg::{Cfg, analysis, forward, replace};
+use vlk_ir::ir::cfg::{Cfg, Place, analysis, forward, replace};
+use vlk_ir::ir::visit::{collect_reads, low_word, statement_writes_register, substitute_values};
 use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Stmt, StmtKind};
-use vlk_types::types::EntryAlignment;
+use vlk_types::types::{Convention, EntryAlignment};
 
 /// The alignment that puts the arguments at a multiple of `rounded`, or of the 16 bytes
 /// compilers keep, past the return address where the stack holds one.
@@ -33,42 +34,148 @@ pub(super) fn choose_alignment(ir: &mut FunctionIr) {
         return;
     }
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let mut roundings = ir
-        .blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .filter_map(|stmt| rounding(stmt, sp));
-    let (Some(rounded), None) = (roundings.next(), roundings.next()) else {
+    let mut roundings = ir.blocks.iter().enumerate().flat_map(|(block, code)| {
+        (0..code.stmts.len()).filter_map(move |at| {
+            let place = Place {
+                block,
+                position: at,
+            };
+            Some((place, rounding(&code.stmts, at, sp)?))
+        })
+    });
+    let (Some((place, rounding)), None) = (roundings.next(), roundings.next()) else {
         return;
     };
+    let rounded = rounding.multiple;
     let narrow = vlk_arch::arch::pointer_bytes(ir.isa) == 4;
     let known = ir.entry_alignment.map_or(1, |entry| entry.modulus);
-    if u64::from(rounded) > known && unobserved(&ir.blocks, &Cfg::of(ir), (sp, narrow), rounded) {
+    let follow = Follow {
+        sp,
+        narrow,
+        multiple: rounded,
+        masked: rounding.masked.then_some(place),
+        saved: Saved::default(),
+    };
+    if u64::from(rounded) > known && follow.unobserved(&ir.blocks, &Cfg::of(ir), ir.convention) {
         ir.entry_alignment = Some(chosen(ir.isa, rounded));
     }
 }
 
-/// The multiple `stmt` rounds the stack pointer down to.
-fn rounding(stmt: &Stmt, sp: u16) -> Option<u32> {
-    let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
+/// How a statement rounds the stack pointer down.
+struct Rounding {
+    multiple: u32,
+    /// Whether it masks the stack pointer, or else adds what takes it to the multiple.
+    masked: bool,
+}
+
+/// How the statement `at` of a block rounds the stack pointer down, by a mask or by the bits
+/// a multiple leaves, either of which the block may compute first.
+fn rounding(stmts: &[Stmt], at: usize, sp: u16) -> Option<Rounding> {
+    let StmtKind::Assign { dest, value, .. } = &stmts[at].kind else {
         return None;
     };
-    let mut value = value;
+    if dest.index != sp {
+        return None;
+    }
+    let value = computed(&stmts[..at], value, sp, 3);
+    let mut masked = &value;
     while let Expr::Bin {
         op: BinOp::And,
         lhs,
         rhs,
         ..
-    } = value
+    } = masked
         && let Expr::Const(mask, _) = rhs.as_ref()
     {
         let multiple = (*mask as u32).wrapping_neg();
-        if dest.index == sp && multiple > 1 && multiple.is_power_of_two() {
-            return Some(multiple);
+        if multiple > 1 && multiple.is_power_of_two() {
+            return Some(Rounding {
+                multiple,
+                masked: true,
+            });
         }
-        value = lhs;
+        masked = lhs;
     }
-    None
+    let Expr::Bin {
+        op: BinOp::Add,
+        lhs,
+        rhs,
+        ..
+    } = masked
+    else {
+        return None;
+    };
+    let pointer = |expr: &Expr| matches!(expr, Expr::Reg { index, .. } if *index == sp);
+    fn word(expr: &Expr) -> &Expr {
+        match expr {
+            Expr::SignExtend { value, width: 4 } => low_word(value),
+            _ => low_word(expr),
+        }
+    }
+    let down = match (lhs.as_ref(), rhs.as_ref()) {
+        (base, down) | (down, base) if pointer(base) => word(down),
+        _ => return None,
+    };
+    let Expr::Bin {
+        op: BinOp::Sub,
+        lhs: size,
+        rhs: over,
+        ..
+    } = down
+    else {
+        return None;
+    };
+    match (size.as_ref(), low_word(over)) {
+        (
+            Expr::Const(size, _),
+            Expr::Bin {
+                op: BinOp::And,
+                lhs,
+                rhs,
+                ..
+            },
+        ) if pointer(lhs)
+            && let Expr::Const(mask, _) = **rhs
+            && let Ok(mask @ 1..) = u32::try_from(mask)
+            && mask.wrapping_add(1).is_power_of_two()
+            && size & u64::from(mask) == 0 =>
+        {
+            Some(Rounding {
+                multiple: mask + 1,
+                masked: false,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// `expr` after `stmts` of its block, with what they last assign for the registers other
+/// than the stack pointer, through `depth` assignments.
+fn computed(stmts: &[Stmt], expr: &Expr, sp: u16, depth: u8) -> Expr {
+    let mut read = rustc_hash::FxHashSet::default();
+    collect_reads(expr, &mut read);
+    let values: Vec<(u16, Expr)> = read
+        .into_iter()
+        .filter(|register| *register != sp && depth != 0)
+        .filter_map(|register| {
+            let at = stmts
+                .iter()
+                .rposition(|stmt| statement_writes_register(stmt, register))?;
+            let StmtKind::Assign { value, .. } = &stmts[at].kind else {
+                return None;
+            };
+            let value = computed(&stmts[..at], value, sp, depth - 1);
+            let mut read = rustc_hash::FxHashSet::default();
+            collect_reads(&value, &mut read);
+            let kept = !read.iter().any(|register| {
+                stmts[at..]
+                    .iter()
+                    .any(|stmt| statement_writes_register(stmt, *register))
+            });
+            kept.then_some((register, value))
+        })
+        .collect();
+    substitute_values(expr.clone(), &values)
 }
 
 /// The least and the greatest distance an address may have.
@@ -81,6 +188,13 @@ enum Held {
     Other,
     Entry(Option<Span>),
     Rounded(Option<Span>),
+    /// How far the stack pointer on entry, moved this far, is above the multiple it is
+    /// rounded to.
+    Over(i64),
+    /// The second number less that.
+    Down(i64, i64),
+    /// Another number that depends on it.
+    Observed,
     /// Either of the two, or a part of one.
     Unclear,
 }
@@ -89,6 +203,7 @@ impl Held {
     fn joined(self, other: Self) -> Self {
         match (self, other) {
             (a, b) if a == b => a,
+            (a, b) if a.observes() || b.observes() => Self::Observed,
             (Self::Entry(_), Self::Entry(_) | Self::Other) | (Self::Other, Self::Entry(_)) => {
                 Self::Entry(None)
             }
@@ -109,6 +224,11 @@ impl Held {
             (Self::Rounded(a), Self::Rounded(b)) => Self::Rounded(span(a, b)),
             _ => self.joined(other),
         }
+    }
+
+    /// Whether it is a number that the rounding decides.
+    fn observes(self) -> bool {
+        matches!(self, Self::Over(_) | Self::Down(..) | Self::Observed)
     }
 
     fn moved(self, by: Option<i64>) -> Self {
@@ -152,7 +272,7 @@ impl Saved {
             Held::Other => return Held::Other,
             Held::Entry(at) => (false, at),
             Held::Rounded(at) => (true, at),
-            Held::Unclear => return Held::Unclear,
+            _ => return Held::Unclear,
         };
         if self.anywhere {
             return Held::Unclear;
@@ -190,7 +310,7 @@ impl Saved {
             Held::Other => return,
             Held::Entry(at) => (false, at),
             Held::Rounded(at) => (true, at),
-            Held::Unclear => (false, None),
+            _ => (false, None),
         };
         match at {
             _ if value == Held::Other => {}
@@ -210,10 +330,20 @@ struct Follow {
     /// Whether an address has 32 bits.
     narrow: bool,
     multiple: u32,
+    /// The statement that masks the stack pointer.
+    masked: Option<Place>,
     saved: Saved,
 }
 
 impl Follow {
+    fn constant(&self, expr: &Expr) -> Option<i64> {
+        match expr {
+            Expr::Const(constant, _) if self.narrow => Some(i64::from(*constant as u32 as i32)),
+            Expr::Const(constant, _) => Some(*constant as i64),
+            _ => None,
+        }
+    }
+
     /// Whether the rounding clears each bit of `mask`.
     fn cleared(&self, mask: i64) -> bool {
         mask >= 0 && mask < i64::from(self.multiple)
@@ -221,26 +351,44 @@ impl Follow {
 
     /// What `expr` holds; None where it depends on the rounding.
     fn value(&self, expr: &Expr, registers: &Registers) -> Option<Held> {
+        self.number(expr, registers).filter(|held| !held.observes())
+    }
+
+    /// As [`Follow::value`], with the numbers that take the stack pointer to the multiple.
+    fn number(&self, expr: &Expr, registers: &Registers) -> Option<Held> {
         let value = |expr: &Expr| self.value(expr, registers);
         Some(match expr {
             Expr::Reg { index, .. } => registers.get(index).copied().unwrap_or(Held::Other),
             Expr::Const(..) => Held::Other,
             Expr::Load { addr, .. } => self.saved.at(value(addr)?),
             Expr::Bin { op, lhs, rhs, .. } => {
-                let constant = match rhs.as_ref() {
-                    Expr::Const(constant, _) if self.narrow => {
-                        Some(i64::from(*constant as u32 as i32))
+                let constant = self.constant(rhs);
+                let (left, right) = (self.number(lhs, registers)?, self.number(rhs, registers)?);
+                match (op, left, right) {
+                    (BinOp::And, held, Held::Other) if constant == Some(-1) => held,
+                    (BinOp::And, Held::Entry(Some((at, last))), Held::Other)
+                        if at == last && constant == Some(i64::from(self.multiple) - 1) =>
+                    {
+                        Held::Over(at)
                     }
-                    Expr::Const(constant, _) => Some(*constant as i64),
-                    _ => None,
-                };
-                match (op, value(lhs)?, value(rhs)?) {
+                    (BinOp::Sub, Held::Other, Held::Over(at)) => {
+                        Held::Down(at, self.constant(lhs)?)
+                    }
+                    (BinOp::Add, Held::Entry(Some((at, last))), Held::Down(from, by))
+                    | (BinOp::Add, Held::Down(from, by), Held::Entry(Some((at, last))))
+                        if at == last && at == from =>
+                    {
+                        Held::Rounded(Some((by, by)))
+                    }
+                    (BinOp::Sub, Held::Rounded(at), Held::Down(from, by)) => {
+                        Held::Entry(at).moved(from.checked_sub(by))
+                    }
+                    (_, a, b) if a.observes() || b.observes() => return None,
                     (_, Held::Other, Held::Other) => Held::Other,
                     (BinOp::Add, held, Held::Other) => held.moved(constant),
                     (BinOp::Add, Held::Other, held) => held.moved(None),
                     (BinOp::Sub, held, Held::Other) => held.moved(constant.map(i64::wrapping_neg)),
                     (BinOp::Sub, a, b) if a != Held::Other && a.comparable(b) => Held::Other,
-                    (BinOp::And, held, Held::Other) if constant == Some(-1) => held,
                     // The bits the rounding clears are known.
                     (BinOp::And, Held::Rounded(_), Held::Other)
                         if constant.is_some_and(|mask| self.cleared(mask)) =>
@@ -262,6 +410,11 @@ impl Follow {
                 }
                 value(then)?.either(value(els)?)
             }
+            // A word is a whole address where addresses have 32 bits.
+            Expr::SignExtend {
+                value: inner,
+                width: 4,
+            } if self.narrow => self.number(inner, registers)?,
             Expr::SignExtend { value: inner, .. } => self.plain([inner.as_ref()], registers)?,
             Expr::Apply { args, .. } => self.plain(args, registers)?,
         })
@@ -280,20 +433,39 @@ impl Follow {
     }
 
     /// Follows `stmt`; None where it depends on the rounding.
-    fn step(&mut self, stmt: &Stmt, registers: &mut Registers) -> Option<()> {
+    fn step(
+        &mut self,
+        stmt: &Stmt,
+        place: Place,
+        convention: Convention,
+        registers: &mut Registers,
+    ) -> Option<()> {
+        // A call and a return read registers they do not name.
+        if matches!(&stmt.kind, StmtKind::Call(_) | StmtKind::Ret { .. })
+            && convention
+                .arguments()
+                .iter()
+                .any(|register| registers.get(register).is_some_and(|held| held.observes()))
+        {
+            return None;
+        }
         let mut assigned = None;
         match stmt {
             Stmt {
                 kind: StmtKind::Assign { dest, .. },
                 ..
-            } if rounding(stmt, self.sp).is_some() => {
+            } if self.masked == Some(place) => {
                 assigned = Some((dest.index, Held::Rounded(Some((0, 0)))));
             }
             Stmt {
                 kind: StmtKind::Assign { dest, value, .. },
                 ..
             } => {
-                assigned = Some((dest.index, self.value(value, registers)?));
+                let held = self.number(value, registers).unwrap_or(Held::Observed);
+                if dest.index == self.sp && held.observes() {
+                    return None;
+                }
+                assigned = Some((dest.index, held));
             }
             Stmt {
                 kind: StmtKind::Store { addr, value, .. },
@@ -342,44 +514,38 @@ impl Follow {
         }
         Some(())
     }
-}
 
-/// Whether nothing the blocks compute depends on how far the stack pointer
-/// moves where it is rounded down to `multiple`: its addresses on one side
-/// are not compared with those on the other, and no bit of one is looked at
-/// that the rounding does not clear.
-fn unobserved(blocks: &[Block], cfg: &Cfg, (sp, narrow): (u16, bool), multiple: u32) -> bool {
-    let mut follow = Follow {
-        sp,
-        narrow,
-        multiple,
-        saved: Saved::default(),
-    };
-    loop {
-        let before = follow.saved.clone();
-        let mut observed = false;
-        let step = |registers: &mut Registers, _, stmt: &Stmt| {
-            observed |= follow.step(stmt, registers).is_none();
-        };
-        let join = |known: &mut Registers, other: &Registers| {
-            let held = |of: &Registers, register| of.get(register).copied().unwrap_or(Held::Other);
-            let joined = known
-                .keys()
-                .chain(other.keys())
-                .map(|register| {
-                    let joined = held(known, register).joined(held(other, register));
-                    (*register, joined)
-                })
-                .collect();
-            replace(known, joined)
-        };
-        let start = Registers::from_iter([(sp, Held::Entry(Some((0, 0))))]);
-        forward(&mut analysis(step, join), blocks, cfg, [(0, start)]);
-        if observed {
-            return false;
-        }
-        if follow.saved == before {
-            return true;
+    /// Whether nothing the blocks compute depends on how far the stack pointer moves where it
+    /// is rounded down: its addresses on one side are not compared with those on the other,
+    /// and no bit of one is looked at that the rounding does not clear.
+    fn unobserved(mut self, blocks: &[Block], cfg: &Cfg, convention: Convention) -> bool {
+        loop {
+            let before = self.saved.clone();
+            let mut observed = false;
+            let start = Registers::from_iter([(self.sp, Held::Entry(Some((0, 0))))]);
+            let step = |registers: &mut Registers, place, stmt: &Stmt| {
+                observed |= self.step(stmt, place, convention, registers).is_none();
+            };
+            let join = |known: &mut Registers, other: &Registers| {
+                let held =
+                    |of: &Registers, register| of.get(register).copied().unwrap_or(Held::Other);
+                let joined = known
+                    .keys()
+                    .chain(other.keys())
+                    .map(|register| {
+                        let joined = held(known, register).joined(held(other, register));
+                        (*register, joined)
+                    })
+                    .collect();
+                replace(known, joined)
+            };
+            forward(&mut analysis(step, join), blocks, cfg, [(0, start)]);
+            if observed {
+                return false;
+            }
+            if self.saved == before {
+                return true;
+            }
         }
     }
 }

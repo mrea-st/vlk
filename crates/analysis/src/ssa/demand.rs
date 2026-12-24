@@ -56,8 +56,12 @@ pub(crate) fn operand_demand(expr: &Expr, needed: u64) -> Needs {
                 .checked_ilog2()
                 .map_or(0, |highest| mask(highest + 1));
             match (op, lhs.as_ref(), rhs.as_ref()) {
-                (BinOp::And, _, Expr::Const(kept, _)) => ([needed & kept, 0], 0),
-                (BinOp::And, Expr::Const(kept, _), _) => ([0, needed & kept], 0),
+                (BinOp::And, _, rhs) if let Some(kept) = rhs.known_bits() => {
+                    ([needed & kept, 0], 0)
+                }
+                (BinOp::And, lhs, _) if let Some(kept) = lhs.known_bits() => {
+                    ([0, needed & kept], 0)
+                }
                 (BinOp::And | BinOp::Or | BinOp::Xor, ..) => ([needed; 2], 0),
                 (BinOp::Shr, _, Expr::Const(count, _)) => ([needed << (count & 63), ALL], 0),
                 (BinOp::Shl, _, Expr::Const(count, _)) => ([needed >> (count & 63), ALL], 0),
@@ -577,15 +581,12 @@ fn drop_unread(expr: &mut Expr, needed: u64, volatile: &MayBeVolatile) -> bool {
     /// The bits that may be set.
     fn set(expr: &Expr) -> u64 {
         match expr {
-            Expr::Const(value, _) => *value,
             Expr::Bin {
                 op: BinOp::And,
                 rhs,
                 ..
-            } => match rhs.as_ref() {
-                Expr::Const(kept, _) => *kept,
-                _ => u64::MAX,
-            },
+            } => rhs.known_bits().unwrap_or(u64::MAX),
+            Expr::Const(..) => super::ranges::of(expr).possible(),
             _ => u64::MAX,
         }
     }

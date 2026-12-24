@@ -123,3 +123,34 @@ fn what_either_of_two_locals_holds_is_no_address_kept_elsewhere() {
     assert!(chosen(code(0)));
     assert!(!chosen(code(12)));
 }
+
+#[test]
+fn the_stack_pointer_may_be_rounded_by_what_a_register_holds() {
+    // r11, which passes nothing.
+    const R11: u16 = 8;
+    let chosen = |code: Vec<Stmt>, result: Expr| {
+        let sp = vlk_arch::arch::stack_pointer(Isa::PowerPc64);
+        let mut stmts = vec![assign(30, reg(sp))];
+        stmts.extend(code);
+        stmts.extend([assign(sp, reg(30)), Stmt::ret(result)]);
+        let mut ir = FunctionIr::single_block(Isa::PowerPc64, stmts);
+        choose_alignment(&mut ir);
+        ir.entry_alignment.map(|entry| entry.modulus)
+    };
+    let sp = vlk_arch::arch::stack_pointer(Isa::PowerPc64);
+    let masked = vec![
+        assign(R11, Expr::number(-32i64 as u64)),
+        assign(sp, bin(BinOp::And, reg(sp), reg(R11))),
+    ];
+    assert_eq!(chosen(masked, Expr::number(0)), Some(32));
+    let moved = || {
+        vec![
+            assign(R11, bin(BinOp::And, reg(sp), Expr::number(31))),
+            assign(R11, bin(BinOp::Sub, Expr::number(-96i64 as u64), reg(R11))),
+            assign(sp, bin(BinOp::Add, reg(sp), reg(R11))),
+        ]
+    };
+    assert_eq!(chosen(moved(), Expr::number(0)), Some(32));
+    // The result tells how far the stack pointer was from the multiple.
+    assert_eq!(chosen(moved(), reg(R11)), None);
+}

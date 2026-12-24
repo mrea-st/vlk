@@ -233,8 +233,8 @@ fn narrow_divisions(expr: &mut Expr, signs: &Signs) {
 fn low_bits(expr: &Expr, bits: u32) -> &Expr {
     let above = |part: &Expr| {
         matches!(part, Expr::Bin { op: BinOp::And, rhs, .. }
-            if matches!(rhs.as_ref(), Expr::Const(mask, _)
-                if mask & vlk_ir::ir::semantics::mask(bits) == 0))
+            if rhs.known_bits()
+                .is_some_and(|mask| mask & vlk_ir::ir::semantics::mask(bits) == 0))
     };
     match vlk_ir::ir::visit::unmasked(expr, bits) {
         Expr::Bin {
@@ -348,10 +348,10 @@ fn read_in(expr: &mut Expr, kept: u64) {
             && !vlk_ir::ir::visit::faults(part)
     };
     while let Expr::Bin { op, lhs, rhs, .. } = expr {
-        let read = match (op, rhs.as_ref()) {
-            (BinOp::And, Expr::Const(mask, _)) if mask & kept == kept => lhs,
-            (BinOp::Or, _) if outside(lhs) => rhs,
-            (BinOp::Or, _) if outside(rhs) => lhs,
+        let read = match op {
+            BinOp::And if rhs.known_bits().is_some_and(|mask| mask & kept == kept) => lhs,
+            BinOp::Or if outside(lhs) => rhs,
+            BinOp::Or if outside(rhs) => lhs,
             _ => return,
         };
         *expr = taken(read);
@@ -735,12 +735,7 @@ fn reassembled(expr: &Expr) -> Option<Expr> {
                 rhs,
                 ..
             } => {
-                let Expr::Const(mask, _) = rhs.as_ref() else {
-                    return None;
-                };
-                let Some((low, ones)) = run(*mask) else {
-                    return None;
-                };
+                let (low, ones) = run(rhs.known_bits()?)?;
                 Some((lhs.as_ref().clone(), low, ones))
             }
             Expr::Bin {
@@ -1283,10 +1278,7 @@ pub fn algebraic(expr: Expr) -> Expr {
             BinOp::Sub => distance(lhs, rhs),
             BinOp::And => kept_or_none(lhs, rhs)
                 .or_else(|| kept_or_none(rhs, lhs))
-                .or_else(|| match **rhs {
-                    Expr::Const(mask, _) => masked(lhs, mask),
-                    _ => None,
-                }),
+                .or_else(|| masked(lhs, rhs.known_bits()?)),
             _ => None,
         })
         .unwrap_or(expr)
@@ -1438,7 +1430,7 @@ fn masked(value: &Expr, mask: u64) -> Option<Expr> {
             lhs: inner,
             rhs: inner_mask,
             ..
-        } if let Expr::Const(inner_mask, _) = **inner_mask => {
+        } if let Some(inner_mask) = inner_mask.known_bits() => {
             and(inner.as_ref().clone(), mask & inner_mask)
         }
         // The low 32 bits of a sum, difference, product or bitwise operation
@@ -1596,10 +1588,7 @@ fn shifted_bits_test(cond: Cond, width: u8, lhs: &Expr, rhs: &Expr) -> Option<(C
             lhs: shifted,
             rhs: kept,
             ..
-        } => match kept.as_ref() {
-            Expr::Const(kept, _) => (shifted.as_ref(), kept & mask(bits)),
-            _ => return None,
-        },
+        } => (shifted.as_ref(), kept.known_bits()? & mask(bits)),
         _ => (lhs, mask(bits)),
     };
     let Expr::Bin {

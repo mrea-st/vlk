@@ -18,6 +18,9 @@ pub struct Fact {
     pub ones: u64,
     pub lo: u64,
     pub hi: u64,
+    /// `Address` or `Part` where this describes an address as the image has it, else
+    /// `Number`.
+    pub origin: Origin,
 }
 
 #[derive(Clone, Copy)]
@@ -32,6 +35,7 @@ impl Fact {
         ones: 0,
         lo: 0,
         hi: u64::MAX,
+        origin: Origin::Number,
     };
 
     #[must_use]
@@ -41,7 +45,36 @@ impl Fact {
             ones: value,
             lo: value,
             hi: value,
+            origin: Origin::Number,
         }
+    }
+
+    fn from(self, origin: Origin) -> Fact {
+        let origin = if origin.is_place() {
+            origin
+        } else {
+            Origin::Number
+        };
+        Fact { origin, ..self }
+    }
+
+    /// The origin of what may come from either.
+    fn either(self, other: Fact) -> Origin {
+        if self.origin == other.origin {
+            self.origin
+        } else {
+            Origin::Address
+        }
+    }
+
+    /// What holds wherever the code lies: no address is null.
+    #[must_use]
+    pub fn anywhere(self) -> Fact {
+        if !self.origin.is_place() {
+            return self;
+        }
+        let word = mask(if self.hi <= mask(32) { 32 } else { 64 });
+        Fact::new(!word, 0, self.lo.min(1), word).unwrap_or(Fact::TOP)
     }
 
     /// The values satisfying both views, or None when there are none.
@@ -69,6 +102,7 @@ impl Fact {
             ones,
             lo,
             hi,
+            origin: Origin::Number,
         })
     }
 
@@ -131,6 +165,7 @@ impl Fact {
             self.hi.max(other.hi),
         )
         .unwrap_or(Fact::TOP)
+        .from(self.either(other))
     }
 
     #[must_use]
@@ -141,6 +176,7 @@ impl Fact {
             self.lo.max(other.lo),
             self.hi.min(other.hi),
         )
+        .map(|fact| fact.from(self.either(other)))
     }
 
     #[must_use]
@@ -149,6 +185,9 @@ impl Fact {
             return self;
         }
         let low = mask(bits);
+        if bits < 32 && self.origin.is_place() {
+            return self.anywhere().truncate(bits);
+        }
         let (lo, hi) = if self.hi <= low {
             (self.lo, self.hi)
         } else if self.lo >> bits == self.hi >> bits {
@@ -156,12 +195,15 @@ impl Fact {
         } else {
             (0, low)
         };
-        Fact::new(self.zeros | !low, self.ones & low, lo, hi).unwrap_or(Fact {
-            zeros: !low,
-            ones: 0,
-            lo: 0,
-            hi: low,
-        })
+        Fact::new(self.zeros | !low, self.ones & low, lo, hi)
+            .unwrap_or(Fact {
+                zeros: !low,
+                ones: 0,
+                lo: 0,
+                hi: low,
+                origin: Origin::Number,
+            })
+            .from(self.origin)
     }
 
     /// The values of `self` that hold their low bits as `extension` says.
@@ -210,7 +252,8 @@ impl Fact {
                 low.lo | !kept,
                 low.hi | !kept,
             )
-            .unwrap_or(Fact::TOP);
+            .unwrap_or(Fact::TOP)
+            .from(low.origin);
         }
         Fact::bits(low.zeros & (kept >> 1), low.ones & (kept >> 1)).unwrap_or(Fact::TOP)
     }
@@ -233,7 +276,9 @@ impl Fact {
     /// The known low bits alone, which are those a step of a loop leaves as they are.
     fn low_bits(self) -> Fact {
         let low = mask(self.known_low_bit_count());
-        Fact::bits(self.zeros & low, self.ones & low).unwrap_or(Fact::TOP)
+        Fact::bits(self.zeros & low, self.ones & low)
+            .unwrap_or(Fact::TOP)
+            .from(self.origin)
     }
 
     /// The low bits a sum, difference or product of two facts determines
@@ -396,7 +441,7 @@ pub fn expression(expr: &Expr, read: &dyn Fn(u16, u32) -> Option<Fact>) -> Optio
             Some(value) => value,
             None => return None,
         },
-        Expr::Const(value, _) => Fact::constant(*value),
+        Expr::Const(value, origin) => Fact::constant(*value).from(*origin),
         Expr::Load {
             addr,
             width,
@@ -462,8 +507,8 @@ pub fn expression(expr: &Expr, read: &dyn Fn(u16, u32) -> Option<Fact>) -> Optio
             lhs,
             rhs,
             ..
-        } if let Expr::Const(low, _) = rhs.as_ref()
-            && *low != 0
+        } if let Some(low) = rhs.known_bits()
+            && low != 0
             && low.wrapping_add(1).is_power_of_two() =>
         {
             low_part(lhs, low.count_ones(), read)?
@@ -475,18 +520,24 @@ pub fn expression(expr: &Expr, read: &dyn Fn(u16, u32) -> Option<Fact>) -> Optio
             rhs,
             ..
         } => {
-            let Some(a) = expression(lhs, read) else {
-                return None;
-            };
-            let Some(b) = expression(rhs, read) else {
-                return None;
-            };
+            let (a, b) = (expression(lhs, read)?, expression(rhs, read)?);
             let bits = u32::from(*width);
-            if let (Some(a), Some(b)) = (a.singleton(), b.singleton())
-                && let Some(value) = vlk_ir::ir::semantics::scalar(*op, a, b, bits)
+            if let (Some(x), Some(y)) = (a.singleton(), b.singleton())
+                && let Some((value, origin)) =
+                    semantics::combined(*op, (x, a.origin), (y, b.origin), bits)
             {
-                return Some(Fact::constant(value));
+                return Some(Fact::constant(value).from(origin));
             }
+            let origin = match op {
+                BinOp::Add => a.either(b),
+                BinOp::Sub if !b.origin.is_place() => a.origin,
+                _ => Origin::Number,
+            };
+            // Only the distance between places is the same wherever the code lies.
+            let (a, b) = match op {
+                BinOp::Add | BinOp::Sub if origin.is_place() || a.origin == b.origin => (a, b),
+                _ => (a.anywhere(), b.anywhere()),
+            };
             let whole = match op {
                 BinOp::Add => a.plus(b),
                 BinOp::Sub => a.minus(b),
@@ -514,7 +565,7 @@ pub fn expression(expr: &Expr, read: &dyn Fn(u16, u32) -> Option<Fact>) -> Optio
                     }
                 }
             };
-            whole.truncate(bits)
+            whole.from(origin).truncate(bits)
         }
     })
 }
@@ -543,7 +594,7 @@ fn low_part(expr: &Expr, bits: u32, read: &dyn Fn(u16, u32) -> Option<Fact>) -> 
     if u32::from(width) <= bits {
         return Some(whole);
     }
-    read(register, bits)?.meet(whole)
+    read(register, bits)?.truncate(bits).meet(whole)
 }
 
 fn applied(op: Operation) -> Fact {
@@ -574,7 +625,9 @@ fn applied(op: Operation) -> Fact {
 
 #[must_use]
 pub fn of(expr: &Expr) -> Fact {
-    expression(expr, &|_, bits| Some(Fact::width(bits))).unwrap_or(Fact::TOP)
+    expression(expr, &|_, bits| Some(Fact::width(bits)))
+        .unwrap_or(Fact::TOP)
+        .anywhere()
 }
 
 /// Whether `cond` holds between values of the two facts at `bits`, when
@@ -1208,7 +1261,9 @@ impl<'a> Ranges<'a> {
                 if new.lo < old.lo {
                     new.lo = 0;
                 }
-                new = Fact::new(new.zeros, new.ones, new.lo, new.hi).unwrap_or(Fact::TOP);
+                new = Fact::new(new.zeros, new.ones, new.lo, new.hi)
+                    .unwrap_or(Fact::TOP)
+                    .from(new.origin);
             }
         }
         if old == Some(new) {
@@ -1939,9 +1994,10 @@ fn rewrite(expr: &mut Expr, ranges: &Ranges, block: usize, context: Width, chang
             rewrite(lhs, ranges, block, part, changes);
             rewrite(rhs, ranges, block, part, changes);
             if *op == BinOp::And
-                && let Expr::Const(kept, _) = rhs.as_ref()
+                && let Some(kept) = rhs.known_bits()
                 && let Some(fact) = ranges.eval(lhs, block, MAX_GUARD_DEPTH)
             {
+                let fact = fact.anywhere();
                 if fact.possible() & !kept == 0
                     && (vlk_ir::ir::semantics::width(lhs) == outer || context == Width::Free)
                 {
@@ -1959,7 +2015,8 @@ fn rewrite(expr: &mut Expr, ranges: &Ranges, block: usize, context: Width, chang
             if let (Expr::Const(..), Expr::Const(..)) = (lhs.as_ref(), rhs.as_ref()) {
                 *expr = Expr::op(*op, *width, (**lhs).clone(), (**rhs).clone());
             }
-            let highest = |term: &Expr| Some(ranges.eval(term, block, MAX_GUARD_DEPTH)?.hi);
+            let highest =
+                |term: &Expr| Some(ranges.eval(term, block, MAX_GUARD_DEPTH)?.anywhere().hi);
             if shifted
                 && let Some(shorter) = crate::passes::simplify::shifted_back(expr, highest)
                 && (vlk_ir::ir::semantics::width(&shorter) == outer || context == Width::Free)

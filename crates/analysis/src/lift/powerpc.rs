@@ -1005,14 +1005,16 @@ impl<'a> Lifter<'a> {
                 let addr = address(self, indexed);
                 // Opening a frame stores the caller's stack pointer at its
                 // bottom, a link for walking the stack that C code does not
-                // read: the frame is opened without it.
-                let links = update && rt == 1 && ra == 1 && bytes == self.pointer_bytes();
+                // read: the frame is opened without it. Where its size is computed, the
+                // function finds the caller's by the link as it returns.
+                let links =
+                    update && !indexed && rt == 1 && ra == 1 && bytes == self.pointer_bytes();
                 if !links {
                     self.out
                         .stmts
                         .push(Stmt::store(addr.clone(), self.operand(rt), bytes));
                 }
-                if links && !indexed {
+                if links {
                     self.opened = -instruction.displacement();
                 }
                 if update {

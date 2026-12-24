@@ -413,8 +413,12 @@ pub(super) fn recover_for(
     if called {
         declare_registers_before_stack(&mut signature, image.isa, convention);
     }
-    if let Some(count) = super::import_arguments::named_registers(image, function, convention) {
+    let read = signature.params.iter().map(|param| param.index).collect();
+    if let Some(named) =
+        super::import_arguments::named_registers(image, function, convention, &read)
+    {
         let arguments = convention.arguments();
+        let floats = convention.float_arguments();
         let declared = arguments
             .iter()
             .rposition(|register| {
@@ -424,14 +428,25 @@ pub(super) fn recover_for(
                     .any(|param| param.index == *register)
             })
             .map_or(0, |last| last + 1);
-        if declared < count {
-            let after = arguments[..declared].to_vec();
-            declare_registers(
-                &mut signature,
-                image.isa,
-                &arguments[declared..count],
-                |param| after.contains(&param.index),
-            );
+        for (position, register) in arguments.iter().enumerate().skip(declared) {
+            if !named.contains(register) {
+                continue;
+            }
+            let before = &arguments[..position];
+            // The places before it that no integer takes are those of floats.
+            let floats = match convention {
+                Convention::Elfv2 => {
+                    let left = before.iter().filter(|other| !named.contains(other));
+                    &floats[..left.count().min(floats.len())]
+                }
+                _ if convention.counts_floats_with_integers() => {
+                    &floats[..position.min(floats.len())]
+                }
+                _ => &[],
+            };
+            declare_registers(&mut signature, image.isa, &[*register], |param| {
+                before.contains(&param.index) || floats.contains(&param.index)
+            });
         }
     }
     signature

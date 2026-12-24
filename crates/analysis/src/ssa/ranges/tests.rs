@@ -2,7 +2,7 @@ use super::{Changes, Fact, MAX_GUARD_DEPTH, Ranges, decide, expression, refine, 
 use crate::testing::{self, assign};
 use vlk_base::target::Isa;
 use vlk_ir::ir::semantics::{evaluate, holds, mask};
-use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Origin, Stmt, StmtKind};
 
 /// A small deterministic generator, so a failure reproduces.
 struct Random(u64);
@@ -174,6 +174,7 @@ fn a_fact_gives_each_value_it_allows_in_order() {
         ones: 0b10,
         lo: 3,
         hi: 0b1_0101,
+        ..Fact::TOP
     };
     assert_eq!(fact.values().collect::<Vec<_>>(), [0b110, 0b1_0010]);
     // The largest value of all ends them.
@@ -978,4 +979,20 @@ fn a_switch_whose_cases_are_all_known_leads_nowhere_else() {
         "{}",
         ir.render()
     );
+}
+
+#[test]
+fn a_fact_of_an_address_tells_no_bits_of_it() {
+    let x = || Expr::reg(1, 64);
+    let at = |op, by| Expr::bin(op, x(), Expr::number(by));
+    let address = |_, _| Some(Fact::constant(0x1234).from(Origin::Address));
+    let of = |expr: &Expr| expression(expr, &address).unwrap();
+    assert_eq!(of(&at(BinOp::Add, 4)).singleton(), Some(0x1238));
+    for part in [at(BinOp::Shr, 4), at(BinOp::And, 0xffff), at(BinOp::Mul, 3)] {
+        assert_eq!(of(&part).singleton(), None, "{part:?}");
+    }
+    let known = of(&x()).anywhere();
+    assert_eq!(known.possible(), 0xffff_ffff);
+    assert_ne!(known.lo, 0);
+    assert_eq!(of(&at(BinOp::And, 3)).singleton(), None);
 }

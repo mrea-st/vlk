@@ -99,7 +99,7 @@ fn joined_words(expr: &Expr) -> Option<(Expr, Expr)> {
             lhs,
             rhs,
             ..
-        } if let Expr::Const(mask, _) = rhs.as_ref() => {
+        } if let Some(mask) = rhs.known_bits() => {
             let (low, high) = joined_words(lhs)?;
             Some((
                 Expr::bin(BinOp::And, low, Expr::number(mask & 0xffff_ffff)),
