@@ -1,7 +1,9 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 
 use super::super::{BITS, Script};
+use vlk_smt::smt::term::{Term, Terms};
 use vlk_smt::smt::{constant, low};
 
 /// What z3 answers to each query, each with a bound of its own on the work.
@@ -167,67 +169,54 @@ impl Numbers {
 
 /// The low `bits` bits of `value` as an extract and an extension, also for all 64,
 /// as an operation on whole words writes them.
-fn extracted(value: &str, bits: u32) -> String {
-    format!(
-        "((_ zero_extend {}) ((_ extract {} 0) {value}))",
-        64 - bits,
-        bits - 1
-    )
+fn extracted(t: &Terms, value: Term, bits: u32) -> Term {
+    t.zero_extend(t.extract(value, bits - 1, 0), 64 - bits)
 }
 
-/// A random term over `a` and `b`, as text and as the definitions of `script` read it,
-/// with some of its parts defined there rather than written out.
-fn random(numbers: &mut Numbers, script: &mut Script, depth: u32) -> (String, String) {
-    let leaf = depth == 0 || numbers.below(4) == 0;
-    let (text, defined) = if leaf {
-        let text = match numbers.below(4) {
-            0 => "a".to_owned(),
-            1 => "b".to_owned(),
-            2 => constant(u64::MAX >> numbers.below(64)),
-            _ => constant(numbers.below(1 << 20)),
+/// A random term over `a` and `b`, written out and as the definitions of `script` read it,
+/// with some of its parts defined there.
+fn random(numbers: &mut Numbers, script: &mut Script, depth: u32) -> [Term; 2] {
+    let t = Rc::clone(&script.terms);
+    if depth == 0 || numbers.below(4) == 0 {
+        let leaf = match numbers.below(4) {
+            0 => t.symbol("a", BITS),
+            1 => t.symbol("b", BITS),
+            2 => t.constant(u64::MAX >> numbers.below(64)),
+            _ => t.constant(numbers.below(1 << 20)),
         };
-        (text.clone(), text)
-    } else {
-        match numbers.below(8) {
-            0 => {
-                let bits = WIDTHS[numbers.below(WIDTHS.len() as u64) as usize];
-                let (text, defined) = random(numbers, script, depth - 1);
-                (extracted(&text, bits), extracted(&defined, bits))
-            }
-            1 => {
-                let (text, defined) = random(numbers, script, depth - 1);
-                let count = constant(numbers.below(64));
-                (
-                    format!("(bvshl {text} {count})"),
-                    format!("(bvshl {defined} {count})"),
-                )
-            }
-            2 => {
-                // Products by a constant, as of a shift: products of two variables are
-                // kept as they are, and the solver shows little about them.
-                let (text, defined) = random(numbers, script, depth - 1);
-                let factor = constant(numbers.below(1 << 8) << numbers.below(48));
-                (
-                    format!("(bvmul {text} {factor})"),
-                    format!("(bvmul {defined} {factor})"),
-                )
-            }
-            choice => {
-                let op = ["bvadd", "bvsub", "bvand", "bvor", "bvxor"][(choice - 3) as usize];
-                let (first, first_defined) = random(numbers, script, depth - 1);
-                let (second, second_defined) = random(numbers, script, depth - 1);
-                (
-                    format!("({op} {first} {second})"),
-                    format!("({op} {first_defined} {second_defined})"),
-                )
-            }
+        return [leaf; 2];
+    }
+    let [written, defined] = match numbers.below(8) {
+        0 => {
+            let bits = WIDTHS[numbers.below(WIDTHS.len() as u64) as usize];
+            random(numbers, script, depth - 1).map(|value| extracted(&t, value, bits))
+        }
+        1 => {
+            let values = random(numbers, script, depth - 1);
+            let count = t.constant(numbers.below(64));
+            values.map(|value| t.apply("bvshl", &[value, count]))
+        }
+        2 => {
+            // Products by a constant, as of a shift: products of two variables are
+            // kept as they are, and the solver shows little about them.
+            let values = random(numbers, script, depth - 1);
+            let factor = t.constant(numbers.below(1 << 8) << numbers.below(48));
+            values.map(|value| t.apply("bvmul", &[value, factor]))
+        }
+        choice => {
+            let op = ["bvadd", "bvsub", "bvand", "bvor", "bvxor"][(choice - 3) as usize];
+            let [first, first_defined] = random(numbers, script, depth - 1);
+            let [second, second_defined] = random(numbers, script, depth - 1);
+            [
+                t.apply(op, &[first, second]),
+                t.apply(op, &[first_defined, second_defined]),
+            ]
         }
     };
-    if !leaf && numbers.below(2) == 0 {
-        let name = script.define(BITS, defined);
-        (text, name)
+    if numbers.below(2) == 0 {
+        [written, script.define(defined)]
     } else {
-        (text, defined)
+        [written, defined]
     }
 }
 
@@ -243,14 +232,15 @@ fn normalized_terms_equal_the_terms_they_come_from() {
         let mut script = Script::default();
         script.declare("a", BITS);
         script.declare("b", BITS);
-        let (text, defined) = random(&mut numbers, &mut script, 5);
+        let t = Rc::clone(&script.terms);
+        let values = random(&mut numbers, &mut script, 5);
         let bits = WIDTHS[numbers.below(WIDTHS.len() as u64) as usize];
-        let name = script.define(BITS, extracted(&defined, bits));
-        let named = &script.definitions[script.named[&name]].2;
-        if *named != extracted(&defined, bits) {
+        let [written, defined] = values.map(|value| extracted(&t, value, bits));
+        let name = script.define(defined);
+        if script.definitions[script.named[&name]].body != defined {
             narrowed += 1;
         }
-        let (query, _) = script.query(&format!("(not (= {name} {}))", extracted(&text, bits)));
+        let (query, _) = script.query(t.not(t.equal(name, written)));
         queries.push(query);
     }
     // Many of the terms have something to drop, so the rules are exercised.
@@ -265,63 +255,73 @@ fn normalized_terms_equal_the_terms_they_come_from() {
 #[test]
 fn a_mask_the_low_part_drops_reads_as_the_value_masked() {
     let mut script = Script::default();
-    script.declare("a", BITS);
-    script.declare("b", BITS);
-    let sum = script.define(BITS, "(bvadd a b)".to_owned());
-    let held = script.define(BITS, format!("(bvand {sum} {})", constant(0xffff_ffff)));
-    let masked = script.define(BITS, low(&format!("(bvxor {held} a)"), 32));
-    let plain = script.define(BITS, low(&format!("(bvxor {sum} a)"), 32));
-    assert_eq!(masked, plain);
+    let t = Rc::clone(&script.terms);
+    let [a, b] = ["a", "b"].map(|name| script.declare(name, BITS));
+    let sum = script.define(t.apply("bvadd", &[a, b]));
+    let held = script.define(t.apply("bvand", &[sum, t.constant(0xffff_ffff)]));
+    let half = |op, value| t.low(t.apply(op, &[value, a]), 32);
+    let masked = script.define(half("bvxor", held));
+    assert_eq!(masked, script.define(half("bvxor", sum)));
     // Bits above the low part keep the mask.
-    let wide = script.define(BITS, format!("(bvxor {held} a)"));
-    assert_ne!(wide, script.define(BITS, format!("(bvxor {sum} a)")));
+    let wide = script.define(t.apply("bvxor", &[held, a]));
+    assert_ne!(wide, script.define(t.apply("bvxor", &[sum, a])));
     // So does a product of two variables, read alike wherever it is.
-    let product = script.define(BITS, low(&format!("(bvmul {held} a)"), 32));
-    assert_ne!(
-        product,
-        script.define(BITS, low(&format!("(bvmul {sum} a)"), 32))
-    );
+    let product = script.define(half("bvmul", held));
+    assert_ne!(product, script.define(half("bvmul", sum)));
 }
 
 #[test]
 fn a_whole_word_read_as_its_low_bits_keeps_a_mask() {
     let mut script = Script::default();
-    script.declare("a", BITS);
-    let whole = format!(
-        "((_ zero_extend 0) ((_ extract 63 0) (bvand a {})))",
-        constant(0x0101_0101_0101_0101)
-    );
-    let name = script.define(BITS, whole.clone());
-    assert_eq!(script.definitions[script.named[&name]].2, whole);
+    let t = Rc::clone(&script.terms);
+    let a = script.declare("a", BITS);
+    let masked = t.apply("bvand", &[a, t.constant(0x0101_0101_0101_0101)]);
+    let whole = extracted(&t, masked, 64);
+    let name = script.define(whole);
+    assert_eq!(script.definitions[script.named[&name]].body, whole);
 }
 
 #[test]
 fn a_body_normalized_again_gets_the_same_form_and_defines_nothing() {
     let mut script = Script::default();
-    script.declare("x", BITS);
-    let sum = script.define(BITS, format!("(bvadd {} {})", low("x", 32), constant(1)));
+    let t = Rc::clone(&script.terms);
+    let x = script.declare("x", BITS);
+    let sum = script.define(t.apply("bvadd", &[t.low(x, 32), t.constant(1)]));
     for body in [
-        low(&sum, 8),
-        format!("(bvand {sum} {})", constant(0xff)),
-        format!("(bvadd {sum} {})", low("x", 64)),
-        format!("(bvand {sum} {})", constant(0xff00)),
+        t.low(sum, 8),
+        t.apply("bvand", &[sum, t.constant(0xff)]),
+        t.apply("bvadd", &[sum, x]),
+        t.apply("bvand", &[sum, t.constant(0xff00)]),
     ] {
-        let first = script.normalized(body.clone());
+        let first = script.normalized(body);
         let defined = script.definitions.len();
+        script.normal_forms.clear();
         assert_eq!(script.normalized(body), first);
         assert_eq!(script.definitions.len(), defined);
     }
 }
 
-/// The quotient `x * factor >> shift` is written as, for an `x` of `bits` bits.
-fn quotient(bits: u32, factor: u64, shift: u32) -> Option<(String, u64)> {
+/// The divisor of the quotient of `dividend` that `term` is written as.
+fn divisor(script: &mut Script, dividend: Term, term: Term) -> Option<u64> {
+    let quotient = script.normalized(term);
+    let node = script.terms.node(quotient);
+    match (node.plain(), &*node.args) {
+        (Some("bvudiv"), &[divided, by]) if divided == dividend => script.terms.word(by),
+        _ => None,
+    }
+}
+
+/// The divisor for `x * factor >> shift` with an `x` of `bits` bits.
+fn quotient(bits: u32, factor: u64, shift: u64) -> Option<u64> {
     let mut script = Script::default();
-    let product = format!("(bvmul {} {})", low("x", bits), constant(factor));
-    let before = format!("(bvlshr {product} {})", constant(u64::from(shift)));
-    let after = script.normalized(before);
-    let divisor = after.strip_prefix(&format!("(bvudiv {} (_ bv", low("x", bits)))?;
-    let divisor = divisor.strip_suffix(" 64))")?.parse().expect("a constant");
-    Some((after, divisor))
+    let t = Rc::clone(&script.terms);
+    let x = t.low(script.declare("x", BITS), bits);
+    let product = t.apply("bvmul", &[x, t.constant(factor)]);
+    divisor(
+        &mut script,
+        x,
+        t.apply("bvlshr", &[product, t.constant(shift)]),
+    )
 }
 
 #[test]
@@ -334,8 +334,11 @@ fn a_product_and_a_shift_are_a_quotient_only_where_they_are_for_every_dividend()
         (14, 0x147b, 19, 100),
         (14, 0x147b, 17, 25),
     ] {
-        let found = quotient(bits, factor, shift).map(|(_, divisor)| divisor);
-        assert_eq!(found, Some(divisor), "{factor:#x} >> {shift}");
+        assert_eq!(
+            quotient(bits, factor, shift),
+            Some(divisor),
+            "{factor:#x} >> {shift}"
+        );
     }
     // Products that pass 64 bits, a factor one off, and a dividend too large for its factor.
     assert_eq!(quotient(33, 0xd1b7_1759, 45), None);
@@ -349,7 +352,7 @@ fn a_product_and_a_shift_are_a_quotient_only_where_they_are_for_every_dividend()
             for shift in 1..=12 {
                 let value = |x: u64| (x * factor) >> shift;
                 let dividends = 0..1_u64 << bits;
-                if let Some((_, divisor)) = quotient(bits, factor, shift) {
+                if let Some(divisor) = quotient(bits, factor, shift) {
                     found += 1;
                     let mut dividends = dividends;
                     assert!(
@@ -367,12 +370,15 @@ fn a_product_and_a_shift_are_a_quotient_only_where_they_are_for_every_dividend()
 fn the_high_half_of_a_product_shifted_is_a_quotient_of_a_whole_word() {
     let quotient = |factor: u64, shift: u64| {
         let mut script = Script::default();
-        let extended = |term: &str| format!("((_ zero_extend 64) {term})");
-        let product = format!("(bvmul {} {})", extended("x"), extended(&constant(factor)));
-        let high = format!("((_ extract 127 64) {product})");
-        let after = script.normalized(format!("(bvlshr {high} {})", constant(shift)));
-        let divisor = after.strip_prefix("(bvudiv x (_ bv")?;
-        divisor.strip_suffix(" 64))")?.parse::<u64>().ok()
+        let t = Rc::clone(&script.terms);
+        let x = script.declare("x", BITS);
+        let factors = [x, t.constant(factor)].map(|term| t.zero_extend(term, 64));
+        let high = t.extract(t.apply("bvmul", &factors), 127, 64);
+        divisor(
+            &mut script,
+            x,
+            t.apply("bvlshr", &[high, t.constant(shift)]),
+        )
     };
     assert_eq!(quotient(0x346d_c5d6_3886_594b, 11), Some(10_000));
     assert_eq!(quotient(0xcccc_cccc_cccc_cccd, 3), Some(10));

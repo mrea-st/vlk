@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use vlk_smt::smt::constant;
+use vlk_smt::smt::term::{Term, Terms};
 
 thread_local! {
     static CONSTANT_READS: std::cell::RefCell<BTreeMap<u64, u8>> =
@@ -20,7 +20,7 @@ pub(crate) fn with<R>(reads: &BTreeMap<u64, u8>, f: impl FnOnce() -> R) -> R {
 
 /// That the byte at `address` is one of the constant bytes, which a store
 /// leaves as it is; none when there are none.
-pub(crate) fn within(address: &str) -> Option<String> {
+pub(crate) fn within(terms: &Terms, address: Term) -> Option<Term> {
     CONSTANT_READS.with_borrow(|reads| {
         let mut runs: Vec<(u64, u64)> = Vec::new();
         for &at in reads.keys() {
@@ -30,16 +30,16 @@ pub(crate) fn within(address: &str) -> Option<String> {
             }
         }
         (!runs.is_empty()).then(|| {
-            let mut within = String::from("(or");
-            for (first, last) in runs {
-                within.push_str(&format!(
-                    " (and (bvuge {address} {}) (bvule {address} {}))",
-                    constant(first),
-                    constant(last)
-                ));
-            }
-            within.push(')');
-            within
+            let within: Vec<Term> = runs
+                .into_iter()
+                .map(|(first, last)| {
+                    let bounds = [("bvuge", first), ("bvule", last)];
+                    let bounds =
+                        bounds.map(|(op, bound)| terms.test(op, &[address, terms.constant(bound)]));
+                    terms.test("and", &bounds)
+                })
+                .collect();
+            terms.test("or", &within)
         })
     })
 }
@@ -51,18 +51,17 @@ pub(crate) fn byte(address: u64) -> Option<u8> {
 
 /// That the memory `memory` holds the constant bytes, as a conjunction; none
 /// when there are none.
-pub(crate) fn holds(memory: &str) -> Option<String> {
+pub(crate) fn holds(terms: &Terms, memory: Term) -> Option<Term> {
     CONSTANT_READS.with_borrow(|reads| {
         (!reads.is_empty()).then(|| {
-            let mut held = String::from("(and");
-            for (address, value) in reads {
-                held.push_str(&format!(
-                    " (= (select {memory} {}) #x{value:02x})",
-                    constant(*address)
-                ));
-            }
-            held.push(')');
-            held
+            let held: Vec<Term> = reads
+                .iter()
+                .map(|(&address, &value)| {
+                    let byte = terms.select(memory, terms.constant(address));
+                    terms.equal(byte, terms.number(value.into(), 8))
+                })
+                .collect();
+            terms.test("and", &held)
         })
     })
 }

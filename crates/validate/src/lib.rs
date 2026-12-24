@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -18,8 +19,11 @@ pub mod objects;
 mod observer;
 pub mod product;
 
+use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::{BinOp, Cond, Expr, ExtendedOp, FunctionIr, Operation, Stmt, StmtKind};
-use vlk_smt::smt::{COUNT8, Value, condition, constant, low};
+use vlk_smt::smt::term::{Op, Sort, Term, Terms};
+use vlk_smt::smt::{self, COUNT8, memory_meaning};
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static STATE: Mutex<State> = Mutex::new(State {
@@ -1260,7 +1264,7 @@ fn guard_divisions(expr: &mut Expr, zero: ZeroDivisor) {
         ZeroDivisor::Undefined => Expr::apply(Operation::Undefined, Vec::new()),
         ZeroDivisor::Zero | ZeroDivisor::AllOnes if !quotient => lhs.as_ref().clone().low(width),
         ZeroDivisor::Zero => Expr::number(0),
-        ZeroDivisor::AllOnes => Expr::number(vlk_ir::ir::semantics::mask(u32::from(width))),
+        ZeroDivisor::AllOnes => Expr::number(mask(u32::from(width))),
     };
     let divisor = rhs.as_ref().clone();
     let division = std::mem::replace(expr, Expr::number(0));
@@ -1453,40 +1457,51 @@ pub(crate) fn registers_read(expr: &Expr, out: &mut BTreeSet<u16>) {
     });
 }
 
-const BITS: &str = "(_ BitVec 64)";
-const MEMORY: &str = "(Array (_ BitVec 64) (_ BitVec 8))";
+const BITS: Sort = Sort::Bits(64);
+const MEMORY: Sort = Sort::Memory;
 
-/// An operation the solver does not model, applied: the function that stands for it, and
-/// its arguments.
+/// An operation the solver does not model, applied to its arguments.
 struct Applied {
     op: Operation,
-    function: String,
-    args: Vec<String>,
+    args: Vec<Term>,
+}
+
+struct Definition {
+    name: Term,
+    body: Term,
+}
+
+/// What some terms refer to, through the definitions.
+struct Reached {
+    definitions: BTreeSet<usize>,
+    /// The symbols no statement determines, by their names.
+    free: BTreeMap<Rc<str>, Term>,
+    /// Whether they need the bit-counting function.
+    counts: bool,
 }
 
 #[derive(Default)]
 struct Script {
-    definitions: Vec<(String, &'static str, String)>,
-    named: BTreeMap<String, usize>,
-    /// Symbols no statement determines, with their sorts.
-    free: BTreeMap<String, &'static str>,
+    terms: Rc<Terms>,
+    definitions: Vec<Definition>,
+    named: FxHashMap<Term, usize>,
+    /// The definitions by their bodies, so that a term defined again is the definition it
+    /// repeats.
+    bodies: FxHashMap<Term, usize>,
+    /// Symbols no statement determines.
+    free: FxHashSet<Term>,
     /// Functions of bit-vectors standing for operations the solver does not
     /// model, with the number of arguments each takes.
     functions: BTreeMap<String, usize>,
     /// The definitions that apply one of them.
     applied: BTreeMap<usize, Applied>,
-    /// The definitions by a digest of their sort and body, so that a term
-    /// defined again is the definition it repeats.
-    bodies: rustc_hash::FxHashMap<u64, Vec<usize>>,
     /// Bodies the Horn clauses take for definitions instead of theirs, each equal to the
     /// definition's own in every model.
-    horn_bodies: rustc_hash::FxHashMap<usize, String>,
+    horn_bodies: FxHashMap<usize, Term>,
     /// Each definition and width it is read in the low bits of, with the definition
     /// written by what those bits depend on where that differs from it.
-    narrowed: rustc_hash::FxHashMap<(String, u32), Option<String>>,
-    /// Each body normalized so far with its normal form, none for one already normal. The
-    /// names in a body keep their definitions, so its normal form stays what it was.
-    normal_forms: rustc_hash::FxHashMap<String, Option<String>>,
+    narrowed: FxHashMap<(Term, u32), Option<Term>>,
+    normal_forms: FxHashMap<Term, Term>,
     fresh: usize,
     /// What the terms written so far take on trust.
     assumed: BTreeSet<product::Assumption>,
@@ -1497,46 +1512,44 @@ impl Script {
         self.assumed.insert(assumption);
     }
 
-    fn define(&mut self, sort: &'static str, body: String) -> String {
+    fn define(&mut self, body: Term) -> Term {
+        let sort = self.terms.sort(body);
         let body = if sort == MEMORY {
             body
         } else {
             self.normalized(body)
         };
-        let digest = {
-            let mut hasher = rustc_hash::FxHasher::default();
-            (sort, &body).hash(&mut hasher);
-            hasher.finish()
-        };
-        let same = self.bodies.entry(digest).or_default();
-        if let Some(&index) = same.iter().find(|&&index| {
-            let (_, defined_sort, defined) = &self.definitions[index];
-            *defined_sort == sort && *defined == body
-        }) {
-            return self.definitions[index].0.clone();
+        if let Some(&index) = self.bodies.get(&body) {
+            return self.definitions[index].name;
         }
-        same.push(self.definitions.len());
-        let name = format!("d{}", self.fresh);
-        self.fresh += 1;
-        self.named.insert(name.clone(), self.definitions.len());
-        self.definitions.push((name.clone(), sort, body));
+        let name = self.named_anew("d", sort);
+        self.bodies.insert(body, self.definitions.len());
+        self.named.insert(name, self.definitions.len());
+        self.definitions.push(Definition { name, body });
         name
     }
 
-    fn havoc(&mut self, sort: &'static str) -> String {
-        let name = format!("h{}", self.fresh);
+    fn named_anew(&mut self, prefix: &str, sort: Sort) -> Term {
+        let name = self.terms.symbol(&format!("{prefix}{}", self.fresh), sort);
         self.fresh += 1;
-        self.free.insert(name.clone(), sort);
         name
     }
 
-    fn declare(&mut self, name: &str, sort: &'static str) {
-        self.free.insert(name.to_owned(), sort);
+    fn havoc(&mut self, sort: Sort) -> Term {
+        let name = self.named_anew("h", sort);
+        self.free.insert(name);
+        name
+    }
+
+    fn declare(&mut self, name: &str, sort: Sort) -> Term {
+        let name = self.terms.symbol(name, sort);
+        self.free.insert(name);
+        name
     }
 
     /// `op`, which the solver does not model, applied to `args`: one
     /// function of its arguments, whatever it is, wherever it is applied.
-    fn function(&mut self, op: Operation, args: &[String]) -> String {
+    fn function(&mut self, op: Operation, args: &[Term]) -> Term {
         // The name spells the operation out, so two operations never share
         // one: each character not a letter or digit is escaped.
         let mut name = format!("op{}_", args.len());
@@ -1547,17 +1560,11 @@ impl Script {
                 write!(name, "_{:02x}", u32::from(c)).expect("writing to a String");
             }
         }
-        self.functions.insert(name.clone(), args.len());
-        let body = if args.is_empty() {
-            name.clone()
-        } else {
-            format!("({name} {})", args.join(" "))
-        };
-        let defined = self.define(BITS, body);
+        let defined = self.define(self.terms.function(&name, args, BITS));
+        self.functions.insert(name, args.len());
         let index = self.named[&defined];
         self.applied.entry(index).or_insert(Applied {
             op,
-            function: name,
             args: args.to_vec(),
         });
         defined
@@ -1569,7 +1576,7 @@ impl Script {
             writeln!(
                 text,
                 "(declare-fun {name} ({}) {BITS})",
-                vec![BITS; *arity].join(" ")
+                vec![BITS.to_string(); *arity].join(" ")
             )
             .expect("writing to a String");
         }
@@ -1579,161 +1586,158 @@ impl Script {
     /// The address `term` as a base term plus a constant, through the definitions and what
     /// keeps its low `pointer_bits` bits: two addresses with one base are of one byte
     /// exactly when their constants are equal.
-    fn offset<'a>(&'a self, mut term: &'a str, pointer_bits: u32) -> (&'a str, u64) {
+    fn offset(&self, mut term: Term, pointer_bits: u32) -> (Term, u64) {
         let mut offset = 0u64;
         loop {
-            if let Some(&index) = self.named.get(term)
-                && self.definitions[index].1 == BITS
-            {
-                term = &self.definitions[index].2;
+            if let Some(&index) = self.named.get(&term) {
+                term = self.definitions[index].body;
                 continue;
             }
             if pointer_bits == 32
-                && let Some(word) = extended_word(term)
+                && let Some(word) = extended_word(&self.terms, term)
             {
                 term = word;
                 continue;
             }
-            let Some((op, base, constant)) = constant_operand(term) else {
-                return (term, offset & vlk_ir::ir::semantics::mask(pointer_bits));
+            let node = self.terms.node(term);
+            let (sum, &[base, constant]) = (node.plain(), &*node.args) else {
+                return (term, offset & mask(pointer_bits));
             };
-            offset = match op {
-                "bvadd" => offset.wrapping_add(constant),
-                _ => offset.wrapping_sub(constant),
+            offset = match (sum, self.terms.word(constant)) {
+                (Some("bvadd"), Some(constant)) => offset.wrapping_add(constant),
+                (Some("bvsub"), Some(constant)) => offset.wrapping_sub(constant),
+                _ => return (term, offset & mask(pointer_bits)),
             };
             term = base;
         }
     }
 
-    fn query(&self, assertion: &str) -> (String, Vec<String>) {
-        let (needed, free) = self.needed(&[assertion]);
+    fn text(&self, term: Term) -> String {
+        self.terms.text(term)
+    }
+
+    fn query(&self, assertion: Term) -> (String, Vec<String>) {
+        let reached = self.reached(&[assertion], false);
         let mut script = String::from(PREAMBLE);
-        if self.counts(&needed, &[assertion], false) {
+        if reached.counts {
             script.push_str(COUNT8);
         }
         script.push_str(&Self::declarations(&self.functions));
         let mut symbols = Vec::new();
-        for name in &free {
-            let sort = self.free[*name];
+        for (name, &symbol) in &reached.free {
+            let sort = self.terms.sort(symbol);
             writeln!(script, "(declare-const {name} {sort})").expect("writing to a String");
             if sort == BITS {
-                symbols.push((*name).to_owned());
+                symbols.push(name.to_string());
             }
         }
-        for index in needed {
-            let (name, sort, body) = &self.definitions[index];
-            writeln!(script, "(define-fun {name} () {sort} {body})").expect("writing to a String");
+        for index in reached.definitions {
+            let Definition { name, body } = self.definitions[index];
+            let (sort, body) = (self.terms.sort(name), self.text(body));
+            writeln!(script, "(define-fun {} () {sort} {body})", self.text(name))
+                .expect("writing to a String");
         }
-        for name in &free {
-            if self.free[*name] == MEMORY
-                && let Some(held) = constants::holds(name)
-            {
-                writeln!(script, "(assert {held})").expect("writing to a String");
-            }
+        let held = self.constants_held(&reached.free);
+        for assertion in held.into_iter().chain([assertion]) {
+            writeln!(script, "(assert {})", self.text(assertion)).expect("writing to a String");
         }
-        writeln!(script, "(assert {assertion})").expect("writing to a String");
         (script, symbols)
+    }
+
+    /// That each memory among `symbols` holds the constant data.
+    fn constants_held(&self, symbols: &BTreeMap<Rc<str>, Term>) -> Vec<Term> {
+        symbols
+            .values()
+            .filter(|&&symbol| self.terms.sort(symbol) == MEMORY)
+            .filter_map(|&memory| constants::holds(&self.terms, memory))
+            .collect()
     }
 
     /// Gives the Horn clauses `body` for the definition `name`, which must equal it in
     /// every model; a definition keeps the first such body.
-    fn horn_body(&mut self, name: &str, body: String) {
-        let index = self.named[name];
+    fn horn_body(&mut self, name: Term, body: Term) {
+        let index = self.named[&name];
         self.horn_bodies.entry(index).or_insert(body);
     }
 
-    fn body(&self, index: usize, horn: bool) -> &str {
+    fn body(&self, index: usize, horn: bool) -> Term {
         match self.horn_bodies.get(&index) {
-            Some(body) if horn => body,
-            _ => &self.definitions[index].2,
+            Some(&body) if horn => body,
+            _ => self.definitions[index].body,
         }
     }
 
-    fn needed<'a>(&'a self, texts: &[&'a str]) -> (BTreeSet<usize>, BTreeSet<&'a str>) {
-        self.reached(texts, false)
-    }
-
-    /// The definitions and free symbols `texts` refer to, through the bodies the Horn
-    /// clauses take where `horn`.
-    fn reached<'a>(
-        &'a self,
-        texts: &[&'a str],
-        horn: bool,
-    ) -> (BTreeSet<usize>, BTreeSet<&'a str>) {
-        let mut needed = BTreeSet::new();
-        let mut free = BTreeSet::new();
-        let mut work = texts.to_vec();
-        while let Some(text) = work.pop() {
-            for token in tokens(text) {
-                if let Some(&index) = self.named.get(token) {
-                    if needed.insert(index) {
-                        work.push(self.body(index, horn));
-                    }
-                } else if self.free.contains_key(token) {
-                    free.insert(token);
-                }
+    /// What `terms` refer to, through the bodies the Horn clauses take where `horn`.
+    fn reached(&self, terms: &[Term], horn: bool) -> Reached {
+        let mut reached = Reached {
+            definitions: BTreeSet::new(),
+            free: BTreeMap::new(),
+            counts: false,
+        };
+        let mut seen = FxHashSet::default();
+        let mut work = terms.to_vec();
+        while let Some(term) = work.pop() {
+            if !seen.insert(term) {
+                continue;
             }
+            let node = self.terms.node(term);
+            if let Op::Symbol(name) = &node.op {
+                if let Some(&index) = self.named.get(&term) {
+                    reached.definitions.insert(index);
+                    work.push(self.body(index, horn));
+                } else if self.free.contains(&term) {
+                    reached.free.insert(Rc::clone(name), term);
+                }
+                reached.counts |= **name == *"count8";
+            }
+            work.extend(&node.args);
         }
-        (needed, free)
-    }
-
-    fn counts(&self, needed: &BTreeSet<usize>, texts: &[&str], horn: bool) -> bool {
-        texts.iter().any(|text| text.contains("count8"))
-            || needed
-                .iter()
-                .any(|&index| self.body(index, horn).contains("count8"))
+        reached
     }
 
     /// The Horn clause `body => head` over the free symbols, and whether it needs the
     /// bit-counting function. An unmodeled operation's applications are values of their own,
     /// equal where their arguments are, so the solver cannot choose the function; the last
     /// says whether there are any, as those of two clauses may then be of two functions.
-    fn clause(&self, body: &str, head: &str) -> (String, bool, bool) {
-        let (needed, free) = self.reached(&[body, head], true);
-        let mut variables = String::new();
-        let mut premises = String::new();
-        for name in &free {
-            write!(variables, "({name} {})", self.free[*name]).expect("writing to a String");
-            if self.free[*name] == MEMORY
-                && let Some(held) = constants::holds(name)
-            {
-                write!(premises, "{held} ").expect("writing to a String");
-            }
-        }
-        let mut applications: Vec<(&str, &str, &[String])> = Vec::new();
-        for &index in &needed {
-            let (name, sort, _) = &self.definitions[index];
-            let body = self.body(index, true);
-            write!(variables, "({name} {sort})").expect("writing to a String");
-            if let Some(Applied { function, args, .. }) = self.applied.get(&index) {
-                for &(other, other_function, other_args) in &applications {
-                    if other_function == function {
-                        let same: Vec<String> = args
-                            .iter()
-                            .zip(other_args)
-                            .map(|(a, b)| format!("(= {a} {b})"))
-                            .collect();
-                        write!(
-                            premises,
-                            "(=> (and true {}) (= {name} {other})) ",
-                            same.join(" ")
-                        )
-                        .expect("writing to a String");
-                    }
-                }
-                applications.push((name, function, args));
+    fn clause(&self, body: Term, head: Term) -> (String, bool, bool) {
+        let terms = &self.terms;
+        let reached = self.reached(&[body, head], true);
+        let mut variables: Vec<Term> = reached.free.values().copied().collect();
+        let mut premises = self.constants_held(&reached.free);
+        let mut applications: Vec<(Term, &Applied)> = Vec::new();
+        for &index in &reached.definitions {
+            let name = self.definitions[index].name;
+            variables.push(name);
+            let Some(applied) = self.applied.get(&index) else {
+                premises.push(terms.equal(name, self.body(index, true)));
                 continue;
+            };
+            for &(other, known) in &applications {
+                if (known.op, known.args.len()) == (applied.op, applied.args.len()) {
+                    let same: Vec<Term> = applied
+                        .args
+                        .iter()
+                        .zip(&known.args)
+                        .map(|(&a, &b)| terms.equal(a, b))
+                        .collect();
+                    premises
+                        .push(terms.test("=>", &[terms.every(&same), terms.equal(name, other)]));
+                }
             }
-            write!(premises, "(= {name} {body}) ").expect("writing to a String");
+            applications.push((name, applied));
         }
-        let implication = format!("(=> (and {premises}{body}) {head})");
+        premises.push(body);
+        let implication = self.text(terms.test("=>", &[terms.test("and", &premises), head]));
+        let variables: String = variables
+            .into_iter()
+            .map(|name| format!("({} {})", self.text(name), terms.sort(name)))
+            .collect();
         let clause = if variables.is_empty() {
             format!("(assert {implication})\n")
         } else {
             format!("(assert (forall ({variables}) {implication}))\n")
         };
-        let counts = self.counts(&needed, &[body, head], true);
-        (clause, counts, !applications.is_empty())
+        (clause, reached.counts, !applications.is_empty())
     }
 }
 
@@ -1742,13 +1746,13 @@ impl Script {
 /// the next statement reads.
 pub(crate) struct Block {
     script: Script,
-    registers: BTreeMap<u16, String>,
+    registers: BTreeMap<u16, Term>,
     /// After a call, the prefix of the fresh symbols registers read as.
     clobbered: Option<String>,
-    memory: String,
+    memory: Term,
     pointer_bits: u32,
     big_endian: bool,
-    defined: String,
+    defined: Term,
     /// Why the state no longer describes the block, once it does not.
     lost: Option<&'static str>,
 }
@@ -1756,15 +1760,16 @@ pub(crate) struct Block {
 impl Block {
     pub(crate) fn new((pointer_bits, big_endian): (u32, bool)) -> Self {
         let mut script = Script::default();
-        script.declare("memory", MEMORY);
+        let memory = script.declare("memory", MEMORY);
+        let defined = script.terms.boolean(true);
         Self {
             script,
             registers: BTreeMap::new(),
             clobbered: None,
-            memory: "memory".to_owned(),
+            memory,
             pointer_bits,
             big_endian,
-            defined: "true".to_owned(),
+            defined,
             lost: None,
         }
     }
@@ -1780,11 +1785,11 @@ impl Block {
         block
     }
 
-    fn define(&mut self, sort: &'static str, body: String) -> String {
-        self.script.define(sort, body)
+    fn define(&mut self, body: Term) -> Term {
+        self.script.define(body)
     }
 
-    fn havoc(&mut self, sort: &'static str) -> String {
+    fn havoc(&mut self, sort: Sort) -> Term {
         self.script.havoc(sort)
     }
 
@@ -1801,12 +1806,12 @@ impl Block {
                 Some(prefix) => format!("{prefix}r{index}"),
                 None => format!("r{index}"),
             };
-            self.script.declare(&name, BITS);
-            self.registers.insert(index, name);
+            let entry = self.script.declare(&name, BITS);
+            self.registers.insert(index, entry);
         }
     }
 
-    fn read(&mut self, expr: &Expr) -> Value {
+    fn read(&mut self, expr: &Expr) -> smt::Meaning {
         self.prepare(expr);
         let mut named = Vec::new();
         if written_size(expr) > WRITTEN_WHOLE {
@@ -1815,26 +1820,22 @@ impl Block {
         self.written(expr, &named)
     }
 
-    fn written(&mut self, expr: &Expr, named: &[(&Expr, String)]) -> Value {
-        let target = (self.pointer_bits, self.big_endian);
-        let named: Vec<(&Expr, &str)> = named
-            .iter()
-            .map(|(part, name)| (*part, name.as_str()))
-            .collect();
-        let value = vlk_smt::smt::memory_value_resolved(
+    fn written(&mut self, expr: &Expr, named: &[(&Expr, Term)]) -> smt::Meaning {
+        let meaning = memory_meaning(
+            &self.script.terms,
             expr,
             &self.registers,
-            &self.memory,
-            target,
+            self.memory,
+            (self.pointer_bits, self.big_endian),
             &constants::byte,
-            &named,
+            named,
         );
-        self.script.normal_value(value)
+        self.script.normal_meaning(meaning)
     }
 
     /// Gives the largest parts of `expr` that are defined on every input names of their
     /// own in `named`, and returns the size of its term with those names in it.
-    fn name_parts<'e>(&mut self, expr: &'e Expr, named: &mut Vec<(&'e Expr, String)>) -> usize {
+    fn name_parts<'e>(&mut self, expr: &'e Expr, named: &mut Vec<(&'e Expr, Term)>) -> usize {
         let parts: Vec<usize> = vlk_ir::ir::visit::children(expr)
             .into_iter()
             .map(|part| self.name_parts(part, named))
@@ -1844,16 +1845,16 @@ impl Block {
             return size;
         }
         let term = self.written(expr, named).term;
-        let name = self.define(BITS, term);
-        let size = name.len();
+        let name = self.define(term);
+        let size = self.script.text(name).len();
         named.push((expr, name));
         size
     }
 
-    fn assume_defined(&mut self, defined: &str) {
-        if defined != "(and true )" {
-            let conjunction = format!("(and {} {defined})", self.defined);
-            self.defined = self.define("Bool", conjunction);
+    fn assume_defined(&mut self, defined: Term) {
+        let terms = &self.script.terms;
+        if defined != terms.every(&[]) {
+            self.defined = self.define(terms.test("and", &[self.defined, defined]));
         }
     }
 
@@ -1868,11 +1869,11 @@ impl Block {
                     self.havoc(BITS)
                 } else {
                     let value = self.read(value);
-                    self.assume_defined(&value.defined);
-                    self.define(BITS, value.term)
+                    self.assume_defined(value.defined);
+                    self.define(value.term)
                 };
-                self.registers
-                    .insert(dest.index, low(&term, u32::from(dest.width)));
+                let term = self.script.terms.low(term, u32::from(dest.width));
+                self.registers.insert(dest.index, term);
             }
             StmtKind::Store {
                 addr, value, width, ..
@@ -1883,11 +1884,12 @@ impl Block {
                 }
                 let addr = self.read(addr);
                 let value = self.read(value);
-                self.assume_defined(&addr.defined);
-                self.assume_defined(&value.defined);
-                let address = self.define(BITS, addr.term);
-                let stored = self.define(BITS, value.term);
-                let mut memory = self.memory.clone();
+                self.assume_defined(addr.defined);
+                self.assume_defined(value.defined);
+                let address = self.define(addr.term);
+                let stored = self.define(value.term);
+                let terms = Rc::clone(&self.script.terms);
+                let mut memory = self.memory;
                 for byte in 0..*width {
                     let first = u32::from(byte) * 8;
                     let place = if self.big_endian {
@@ -1895,26 +1897,26 @@ impl Block {
                     } else {
                         byte
                     };
-                    let at = format!("(bvadd {address} {})", constant(u64::from(place)));
-                    let at = vlk_smt::smt::wrapped(&at, self.pointer_bits);
-                    let value = format!("((_ extract {} {first}) {stored})", first + 7);
-                    memory = match constants::within("at") {
+                    let at = terms.apply("bvadd", &[address, terms.constant(u64::from(place))]);
+                    let at = terms.low(at, self.pointer_bits);
+                    let value = terms.extract(stored, first + 7, first);
+                    let name = terms.symbol("at", BITS);
+                    memory = match constants::within(&terms, name) {
                         Some(within) => {
-                            let before = self.define(MEMORY, memory);
-                            format!(
-                                "(let ((at {at})) (ite {within} {before} (store {before} at {value})))"
-                            )
+                            let before = self.define(memory);
+                            let stored = terms.apply("store", &[before, name, value]);
+                            terms.bound(&[(name, at)], terms.choose(within, before, stored))
                         }
-                        None => format!("(store {memory} {at} {value})"),
+                        None => terms.apply("store", &[memory, at, value]),
                     };
                 }
-                self.memory = self.define(MEMORY, memory);
+                self.memory = self.define(memory);
             }
             StmtKind::Machine { outputs, .. } => {
                 for output in outputs {
                     let term = self.havoc(BITS);
-                    self.registers
-                        .insert(output.index, low(&term, u32::from(output.width)));
+                    let term = self.script.terms.low(term, u32::from(output.width));
+                    self.registers.insert(output.index, term);
                 }
                 self.memory = self.havoc(MEMORY);
             }
@@ -1980,21 +1982,21 @@ impl Block {
             self.lost = Some("after a rewrite that was not checked");
             return;
         }
+        let terms = Rc::clone(&self.script.terms);
         let mut differences = Vec::new();
         let bits = self.pointer_bits;
         for (old, new) in effects(before, bits).into_iter().zip(effects(after, bits)) {
             let (old, new) = match (old, new) {
                 (Effect::Bits(old, bits), Effect::Bits(new, _)) => {
-                    let old = self.read(old);
-                    let new = self.read(new);
+                    let [old, new] = [old, new].map(|value| self.read(value));
                     (
-                        Value {
-                            term: low(&old.term, bits),
-                            defined: old.defined,
+                        smt::Meaning {
+                            term: terms.low(old.term, bits),
+                            ..old
                         },
-                        Value {
-                            term: low(&new.term, bits),
-                            defined: new.defined,
+                        smt::Meaning {
+                            term: terms.low(new.term, bits),
+                            ..new
                         },
                     )
                 }
@@ -2003,20 +2005,24 @@ impl Block {
                 }
                 _ => unreachable!("statements of one shape have the same effects"),
             };
-            if old.term == new.term && old.defined == new.defined {
+            if old == new {
                 continue;
             }
-            differences.push(format!(
-                "(or (not (= {} {})) (and {} (not (= {} {}))))",
-                old.defined, new.defined, old.defined, old.term, new.term
+            let other = terms.not(terms.equal(old.term, new.term));
+            differences.push(terms.test(
+                "or",
+                &[
+                    terms.not(terms.equal(old.defined, new.defined)),
+                    terms.test("and", &[old.defined, other]),
+                ],
             ));
         }
         if differences.is_empty() {
             STATE.lock().expect("validation state").unchanged += 1;
             return;
         }
-        let mismatch = format!("(and {} (or {}))", self.defined, differences.join(" "));
-        let (query, symbols) = self.query(&mismatch);
+        let mismatch = terms.test("and", &[self.defined, terms.test("or", &differences)]);
+        let (query, symbols) = self.script.query(mismatch);
         let key: Digest = {
             use sha2::Digest as _;
             sha2::Sha256::digest(query.as_bytes()).into()
@@ -2043,56 +2049,22 @@ impl Block {
         }
     }
 
-    fn truth(&mut self, (cond, width): (Cond, u8), lhs: &Expr, rhs: &Expr) -> Value {
-        let a = self.read(lhs);
-        let b = self.read(rhs);
-        let bits = u32::from(width);
-        Value {
-            term: condition(cond, &a.term, &b.term, bits),
-            defined: format!("(and {} {})", a.defined, b.defined),
+    fn truth(&mut self, (cond, width): (Cond, u8), lhs: &Expr, rhs: &Expr) -> smt::Meaning {
+        let [a, b] = [lhs, rhs].map(|value| self.read(value));
+        let terms = &self.script.terms;
+        smt::Meaning {
+            term: smt::holds(terms, cond, a.term, b.term, u32::from(width)),
+            defined: terms.test("and", &[a.defined, b.defined]),
         }
-    }
-
-    fn query(&self, mismatch: &str) -> (String, Vec<String>) {
-        self.script.query(mismatch)
     }
 }
 
 /// The term whose low 32 bits `term` extends.
-fn extended_word(term: &str) -> Option<&str> {
-    ["zero", "sign"].iter().find_map(|kind| {
-        term.strip_prefix(&format!("((_ {kind}_extend 32) ((_ extract 31 0) "))?
-            .strip_suffix("))")
-    })
-}
-
-/// The operation, the other operand and the constant of `(bvadd t c)` or `(bvsub t c)`,
-/// `c` a 64-bit constant and `t` one term.
-fn constant_operand(term: &str) -> Option<(&str, &str, u64)> {
-    let (op, rest) = term
-        .strip_prefix("(bvadd ")
-        .map(|rest| ("bvadd", rest))
-        .or_else(|| term.strip_prefix("(bvsub ").map(|rest| ("bvsub", rest)))?;
-    let (base, constant) = rest.strip_suffix(" 64))")?.rsplit_once(" (_ bv")?;
-    let constant = constant.parse().ok()?;
-    let mut depth = 0i32;
-    for (at, c) in base.char_indices() {
-        match c {
-            '(' => depth += 1,
-            ')' => depth -= 1,
-            ' ' if depth == 0 => return None,
-            _ => {}
-        }
-        if depth == 0 && at + 1 < base.len() && c == ')' {
-            return None;
-        }
-    }
-    (depth == 0).then_some((op, base, constant))
-}
-
-fn tokens(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| c.is_whitespace() || c == '(' || c == ')')
-        .filter(|token| !token.is_empty())
+fn extended_word(terms: &Terms, term: Term) -> Option<Term> {
+    let mut extensions = ["zero_extend", "sign_extend"].into_iter();
+    let (by, half) = extensions.find_map(|extension| terms.indexed(extension, term))?;
+    let (bits, word) = terms.indexed("extract", half)?;
+    (*by == [32] && *bits == [31, 0]).then_some(word)
 }
 
 const PREAMBLE: &str = "(set-option :produce-models true)\n";

@@ -3,10 +3,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::frame::FrameAddresses;
-use crate::{BITS, MEMORY, Script, modeled, registers_read};
+use crate::{BITS, Script, modeled, registers_read};
 use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::{Expr, RegRef, Stmt};
-use vlk_smt::smt::{Value, constant, low, memory_value_read, signed, wrapped};
+use vlk_smt::smt::term::{Term, Terms};
+use vlk_smt::smt::{Meaning, read_meaning};
 
 /// The most stores a load compares its address with, and changes of memory it tests for
 /// keeping its bytes, while the query is built. Each is at most a term for each pair of a
@@ -23,11 +24,11 @@ pub(super) struct Side {
     /// The symbols of registers the block's invariants make equal to registers of the
     /// other side on entry, which both sides read as one symbol.
     pub(super) shared: Rc<BTreeMap<u16, String>>,
-    pub(super) registers: BTreeMap<u16, String>,
-    pub(super) memory: String,
+    pub(super) registers: BTreeMap<u16, Term>,
+    pub(super) memory: Term,
     pub(super) pointer_bits: u32,
     pub(super) big_endian: bool,
-    pub(super) defined: String,
+    pub(super) defined: Term,
     /// The changes of memory so far in the block, which both sides share.
     pub(super) layers: Rc<RefCell<Vec<Layer>>>,
     /// What the registers and memory hold of the frame, where the side's
@@ -35,7 +36,7 @@ pub(super) struct Side {
     pub(super) frame: Option<FrameAddresses>,
     /// The stack pointer with the pointers' width, and what each side's was on entry to the
     /// function, where both are known.
-    pub(super) stacks: Option<((u16, u8), (String, String))>,
+    pub(super) stacks: Option<((u16, u8), [Term; 2])>,
     /// The registers that take variable arguments, which lie apart from the list they are
     /// read through.
     pub(super) arguments: Rc<BTreeSet<u16>>,
@@ -65,33 +66,33 @@ fn through_lists<'e>(expr: &'e Expr, found: &mut Vec<[(&'e Expr, u8); 2]>) {
 
 /// A change of memory from `inner` to `memory`, with what it may write.
 pub(super) struct Layer {
-    pub(super) memory: String,
-    pub(super) inner: String,
+    pub(super) memory: Term,
+    pub(super) inner: Term,
     pub(super) writes: Option<Writes>,
     pub(super) stored: Option<Stored>,
 }
 
 /// A store of the `width` low bytes of `value` at `base` plus `offset`.
 pub(super) struct Stored {
-    base: String,
+    base: Term,
     offset: u64,
-    value: String,
+    value: Term,
     width: u8,
     /// For each byte it writes, whether its address lies in constant data, which the store
     /// leaves as it was, when the binary has constant data.
-    within: Vec<Option<String>>,
+    within: Vec<Option<Term>>,
 }
 
 impl Stored {
     /// The byte the store wrote `past` bytes from its address.
-    fn byte(&self, past: u8, big_endian: bool) -> String {
+    fn byte(&self, t: &Terms, past: u8, big_endian: bool) -> Term {
         let byte = if big_endian {
             self.width - 1 - past
         } else {
             past
         };
         let first = u32::from(byte) * 8;
-        format!("((_ extract {} {first}) {})", first + 7, self.value)
+        t.extract(self.value, first + 7, first)
     }
 }
 
@@ -105,11 +106,7 @@ pub(super) enum Writes {
     /// that an address outside the frame reaches.
     Frame(i64, i64),
     /// The `width` bytes `offset` past a base term.
-    Span {
-        base: String,
-        offset: u64,
-        width: u8,
-    },
+    Span { base: Term, offset: u64, width: u8 },
     /// Every byte but those `kept` keeps past each side's `stack`, offset `origin` from
     /// the entry where known: a call, an atomic, a barrier, or a store through an
     /// address outside a frame only its bases reach.
@@ -117,7 +114,7 @@ pub(super) enum Writes {
         /// The stack pointer and the pointer width: a 32-bit architecture may follow its
         /// stack pointer at 64 bits.
         sp: (u16, u8),
-        stack: (String, String),
+        stack: [Term; 2],
         origin: [Option<i64>; 2],
         kept: Kept,
     },
@@ -141,34 +138,28 @@ impl Kept {
         }
     }
 
-    fn term(self, at: &str, stack: &str, pointer_bits: u32) -> String {
-        let mut past = format!("(bvsub {at} {stack})");
-        if pointer_bits < 64 {
-            past = signed(&wrapped(&past, pointer_bits), pointer_bits);
-        }
+    fn term(self, t: &Terms, at: Term, stack: Term, pointer_bits: u32) -> Term {
+        let past = t.low(t.apply("bvsub", &[at, stack]), pointer_bits);
+        let past = t.signed(past, pointer_bits);
+        let from = |bound: i64| t.test("bvsge", &[past, t.constant(bound as u64)]);
+        let below = |bound: i64| t.test("bvslt", &[past, t.constant(bound as u64)]);
         match self {
-            Kept::Past { bound, gap } => {
-                let kept = format!("(bvsge {past} {})", constant(bound as u64));
-                if gap.0 < gap.1 {
-                    format!(
-                        "(or {kept} (and (bvsge {past} {}) (bvslt {past} {})))",
-                        constant(gap.0 as u64),
-                        constant(gap.1 as u64)
-                    )
-                } else {
-                    kept
-                }
+            Kept::Past { bound, gap } if gap.0 < gap.1 => {
+                let within = t.test("and", &[from(gap.0), below(gap.1)]);
+                t.test("or", &[from(bound), within])
             }
-            Kept::Below => format!("(bvslt {past} {})", constant(0)),
+            Kept::Past { bound, .. } => from(bound),
+            Kept::Below => below(0),
         }
     }
 }
 
 impl Side {
     pub(super) fn new(
+        t: &Terms,
         entry: &'static str,
         shared: &Rc<BTreeMap<u16, String>>,
-        memory: &str,
+        memory: Term,
         (pointer_bits, big_endian): (u32, bool),
         layers: &Rc<RefCell<Vec<Layer>>>,
     ) -> Self {
@@ -176,10 +167,10 @@ impl Side {
             entry,
             shared: Rc::clone(shared),
             registers: BTreeMap::new(),
-            memory: memory.to_owned(),
+            memory,
             pointer_bits,
             big_endian,
-            defined: "true".to_owned(),
+            defined: t.boolean(true),
             layers: Rc::clone(layers),
             frame: None,
             stacks: None,
@@ -192,14 +183,15 @@ impl Side {
         &self,
         script: &mut Script,
         expr: &Expr,
-        resolved: &[(&Expr, &str)],
-    ) -> Value {
-        let mut read = |addr: &Expr, address: &str, width: u8| {
+        resolved: &[(&Expr, Term)],
+    ) -> Meaning {
+        let t = Rc::clone(&script.terms);
+        let mut read = |addr: &Expr, address: Term, width: u8| {
             let place = self.place(script, addr, address, width);
             self.loaded(script, &place)
         };
-        let value = memory_value_read(expr, &self.registers, &mut read, resolved);
-        script.normal_value(value)
+        let meaning = read_meaning(&t, expr, &self.registers, &mut read, resolved);
+        script.normal_meaning(meaning)
     }
 
     /// The `width` bytes at `addr`, whose value is `address`.
@@ -207,12 +199,11 @@ impl Side {
         &self,
         script: &mut Script,
         addr: &Expr,
-        address: &str,
+        address: Term,
         width: u8,
     ) -> Place {
-        let address = script.define(BITS, wrapped(address, self.pointer_bits));
-        let (base, offset) = script.offset(&address, self.pointer_bits);
-        let base = base.to_owned();
+        let address = script.define(script.terms.low(address, self.pointer_bits));
+        let (base, offset) = script.offset(address, self.pointer_bits);
         let frame = self.frame.as_ref();
         let through = match vlk_ir::ir::memory::split_offset(addr).0 {
             &Expr::Reg { index, width } => Some((index, width)),
@@ -223,7 +214,7 @@ impl Side {
                 Expr::Const(at, _) => Some(*at),
                 _ => None,
             },
-            base: script.define(BITS, base),
+            base: script.define(base),
             offset,
             frame: frame.and_then(|frame| frame.offset(addr)),
             outside: frame.is_some_and(|frame| frame.outside(addr)),
@@ -237,7 +228,7 @@ impl Side {
     }
 
     /// What memory holds at `place`, read through the changes of memory so far.
-    pub(super) fn loaded(&self, script: &mut Script, place: &Place) -> String {
+    pub(super) fn loaded(&self, script: &mut Script, place: &Place) -> Term {
         let layers = self.layers.borrow();
         let mut found = Vec::new();
         let mut pending = Vec::new();
@@ -247,7 +238,7 @@ impl Side {
                 crate::constants::byte(at)
             });
             match held {
-                Some(value) => found.push((byte, format!("#x{value:02x}"))),
+                Some(value) => found.push((byte, script.terms.number(value.into(), 8))),
                 None => pending.push(byte),
             }
         }
@@ -257,7 +248,7 @@ impl Side {
                     script,
                     &layers,
                     place,
-                    (&self.memory, layers.len()),
+                    (self.memory, layers.len()),
                     pending.clone(),
                     budget,
                 )
@@ -273,11 +264,11 @@ impl Side {
             }
         };
         let value = self.assemble(script, place, &found, held);
-        let name = script.define(BITS, value);
+        let name = script.define(value);
         if compared > 0 {
-            let read = self.selected(script, place, &self.memory, &pending);
+            let read = self.selected(script, place, self.memory, &pending);
             let read = self.assemble(script, place, &found, Some(read));
-            script.horn_body(&name, read);
+            script.horn_body(name, read);
         }
         name
     }
@@ -296,11 +287,12 @@ impl Side {
         script: &mut Script,
         layers: &[Layer],
         load: &Place,
-        (mut memory, mut end): (&str, usize),
+        (mut memory, mut end): (Term, usize),
         mut pending: Vec<u8>,
         budget: &mut Option<usize>,
-    ) -> String {
-        let mut found: Vec<(u8, String)> = Vec::new();
+    ) -> Term {
+        let t = Rc::clone(&script.terms);
+        let mut found: Vec<(u8, Term)> = Vec::new();
         let rest = loop {
             let Some(position) = layers[..end]
                 .iter()
@@ -309,19 +301,19 @@ impl Side {
                 break Some(self.selected(script, load, memory, &pending));
             };
             let layer = &layers[position];
-            let below = (layer.inner.as_str(), position);
+            let below = (layer.inner, position);
             if let Some(stored) = &layer.stored {
                 let mut undecided = false;
                 let mut left = Vec::new();
                 for &byte in &pending {
-                    match self.placed(load, stored, layer.writes.as_ref(), byte) {
+                    match self.placed(&t, load, stored, layer.writes.as_ref(), byte) {
                         Some(Some(written)) => {
-                            let value = stored.byte(written, self.big_endian);
-                            let value = match &stored.within[usize::from(written)] {
-                                Some(within) => format!(
-                                    "(ite {within} {} {value})",
-                                    self.select(&layer.memory, load, byte)
-                                ),
+                            let value = stored.byte(&t, written, self.big_endian);
+                            let value = match stored.within[usize::from(written)] {
+                                Some(within) => {
+                                    let kept = self.select(&t, layer.memory, load, byte);
+                                    t.choose(within, kept, value)
+                                }
                                 None => value,
                             };
                             found.push((byte, value));
@@ -348,14 +340,15 @@ impl Side {
                 let mut left = Vec::new();
                 let mut tests = Vec::new();
                 for &byte in &pending {
-                    let at = self.byte_address(&load.address, byte, load.width);
-                    match self.keeps(writes, load, byte, &at).as_str() {
-                        "true" => left.push(byte),
-                        "false" => found.push((byte, self.select(&layer.memory, load, byte))),
-                        kept => {
-                            left.push(byte);
-                            tests.push(kept.to_owned());
-                        }
+                    let at = self.byte_address(&t, load.address, byte, load.width);
+                    let kept = self.keeps(&t, writes, load, byte, at);
+                    if kept == t.boolean(false) {
+                        found.push((byte, self.select(&t, layer.memory, load, byte)));
+                        continue;
+                    }
+                    left.push(byte);
+                    if kept != t.boolean(true) {
+                        tests.push(kept);
                     }
                 }
                 pending = left;
@@ -368,7 +361,7 @@ impl Side {
                     }
                     let before = self.held(script, layers, load, below, pending.clone(), budget);
                     let here = self.selected(script, load, memory, &pending);
-                    break Some(format!("(ite (and {}) {before} {here})", tests.join(" ")));
+                    break Some(t.choose(t.test("and", &tests), before, here));
                 }
             }
             (memory, end) = below;
@@ -382,6 +375,7 @@ impl Side {
     /// the entry stack pointer place them.
     fn placed(
         &self,
+        t: &Terms,
         load: &Place,
         stored: &Stored,
         writes: Option<&Writes>,
@@ -402,13 +396,10 @@ impl Side {
             (Writes::Frame(start, _), Some(offset)) => Some(within(
                 (offset + i64::from(byte)).wrapping_sub(*start) as u64,
             )),
-            (writes, _) => (self.keeps(
-                writes,
-                load,
-                byte,
-                &self.byte_address(&load.address, byte, load.width),
-            ) == "true")
-                .then_some(None),
+            (writes, _) => {
+                let at = self.byte_address(t, load.address, byte, load.width);
+                (self.keeps(t, writes, load, byte, at) == t.boolean(true)).then_some(None)
+            }
         }
     }
 
@@ -424,11 +415,12 @@ impl Side {
         load: &Place,
         stored: &Stored,
         pending: &[u8],
-        before: String,
-    ) -> String {
-        let distance = distance(script, &load.address, &stored.base, self.pointer_bits);
-        let before = script.define(BITS, before);
-        let bytes: Vec<(u8, String)> = pending
+        before: Term,
+    ) -> Term {
+        let t = Rc::clone(&script.terms);
+        let distance = distance(script, load.address, stored.base, self.pointer_bits);
+        let before = script.define(before);
+        let bytes: Vec<(u8, Term)> = pending
             .iter()
             .map(|&byte| {
                 let place = u32::from(if self.big_endian {
@@ -436,7 +428,7 @@ impl Side {
                 } else {
                     byte
                 });
-                let mut held = format!("((_ extract {} {}) {before})", place * 8 + 7, place * 8);
+                let mut held = t.extract(before, place * 8 + 7, place * 8);
                 // The load's byte is the store's `past` exactly when the load's address is
                 // `past - byte` past the store's, modulo the pointers' range, so
                 // `offset + past - byte` past the store's base.
@@ -445,12 +437,11 @@ impl Side {
                         .offset
                         .wrapping_add(u64::from(past))
                         .wrapping_sub(u64::from(byte));
-                    let at = distant(&distance, past_base, self.pointer_bits);
-                    let at = match &stored.within[usize::from(past)] {
-                        Some(within) => format!("(and {at} (not {within}))"),
-                        None => at,
-                    };
-                    held = format!("(ite {at} {} {held})", stored.byte(past, self.big_endian));
+                    let mut at = distant(&t, distance, past_base, self.pointer_bits);
+                    if let Some(within) = stored.within[usize::from(past)] {
+                        at = t.test("and", &[at, t.not(within)]);
+                    }
+                    held = t.choose(at, stored.byte(&t, past, self.big_endian), held);
                 }
                 (byte, held)
             })
@@ -459,10 +450,10 @@ impl Side {
     }
 
     /// The bytes `pending` of `load` as `memory` holds them, the others zero.
-    fn selected(&self, script: &mut Script, load: &Place, memory: &str, pending: &[u8]) -> String {
-        let bytes: Vec<(u8, String)> = pending
+    fn selected(&self, script: &mut Script, load: &Place, memory: Term, pending: &[u8]) -> Term {
+        let bytes: Vec<(u8, Term)> = pending
             .iter()
-            .map(|&byte| (byte, self.select(memory, load, byte)))
+            .map(|&byte| (byte, self.select(&script.terms, memory, load, byte)))
             .collect();
         self.assemble(script, load, &bytes, None)
     }
@@ -476,67 +467,64 @@ impl Side {
         &self,
         script: &mut Script,
         load: &Place,
-        found: &[(u8, String)],
-        rest: Option<String>,
-    ) -> String {
+        found: &[(u8, Term)],
+        rest: Option<Term>,
+    ) -> Term {
         if found.is_empty()
             && let Some(rest) = rest
         {
             return rest;
         }
-        let rest = rest.map(|rest| script.define(BITS, rest));
-        let mut places: Vec<Option<String>> = (0..u32::from(load.width))
-            .map(|place| {
-                rest.as_ref()
-                    .map(|rest| format!("((_ extract {} {}) {rest})", place * 8 + 7, place * 8))
-            })
+        let t = Rc::clone(&script.terms);
+        let rest = rest.map(|rest| script.define(rest));
+        let mut places: Vec<Option<Term>> = (0..u32::from(load.width))
+            .map(|place| rest.map(|rest| t.extract(rest, place * 8 + 7, place * 8)))
             .collect();
-        for (byte, value) in found {
+        for &(byte, value) in found {
             let place = if self.big_endian {
                 load.width - 1 - byte
             } else {
-                *byte
+                byte
             };
-            places[usize::from(place)] = Some(value.clone());
+            places[usize::from(place)] = Some(value);
         }
-        if let Some(whole) = whole(&places) {
-            return low(whole, u32::from(load.width) * 8);
+        if let Some(whole) = whole(&t, &places) {
+            return t.low(whole, u32::from(load.width) * 8);
         }
-        let mut value = constant(0);
-        for (place, byte) in places.into_iter().enumerate() {
-            if let Some(byte) = byte {
-                value = format!(
-                    "(bvor {value} (bvshl ((_ zero_extend 56) {byte}) {}))",
-                    constant(place as u64 * 8)
-                );
-            }
-        }
-        value
+        (0..)
+            .step_by(8)
+            .zip(places)
+            .fold(t.constant(0), |value, (first, byte)| {
+                let Some(byte) = byte else {
+                    return value;
+                };
+                let byte = t.apply("bvshl", &[t.zero_extend(byte, 56), t.constant(first)]);
+                t.apply("bvor", &[value, byte])
+            })
     }
 
     /// The byte `byte` past `address`, which is one the target has, of an access of `width`
     /// bytes. Only an access at the end of the address space wraps; elsewhere its bytes are
     /// written from its whole address, so that they are equal on both sides once that is.
-    fn byte_address(&self, address: &str, byte: u8, width: u8) -> String {
+    fn byte_address(&self, t: &Terms, address: Term, byte: u8, width: u8) -> Term {
         if byte == 0 {
-            return address.to_owned();
+            return address;
         }
-        let at = format!("(bvadd {address} {})", constant(u64::from(byte)));
+        let at = t.apply("bvadd", &[address, t.constant(byte.into())]);
         if self.pointer_bits == 64 {
             return at;
         }
         let last = (1 << self.pointer_bits) - u64::from(width);
-        let turned = wrapped(&at, self.pointer_bits);
-        format!("(ite (bvule {address} {}) {at} {turned})", constant(last))
+        let turned = t.low(at, self.pointer_bits);
+        t.choose(t.test("bvule", &[address, t.constant(last)]), at, turned)
     }
 
-    fn select(&self, memory: &str, load: &Place, byte: u8) -> String {
-        let at = self.byte_address(&load.address, byte, load.width);
-        format!("(select {memory} {at})")
+    fn select(&self, t: &Terms, memory: Term, load: &Place, byte: u8) -> Term {
+        t.select(memory, self.byte_address(t, load.address, byte, load.width))
     }
 
     /// Whether a change of memory that `writes` keeps the byte `byte` of `load`, at `at`.
-    fn keeps(&self, writes: &Writes, load: &Place, byte: u8, at: &str) -> String {
+    fn keeps(&self, t: &Terms, writes: &Writes, load: &Place, byte: u8, at: Term) -> Term {
         let offset = load.frame.map(|offset| offset + i64::from(byte));
         let kept = match (writes, offset) {
             (Writes::Frame(start, end), Some(offset)) => offset < *start || offset >= *end,
@@ -574,53 +562,49 @@ impl Side {
                         .through
                         .is_some_and(|(index, width)| index == sp.0 && width >= sp.1);
                 if !through_frame {
-                    return "false".to_owned();
+                    return t.boolean(false);
                 }
-                return format!(
-                    "(and {} {})",
-                    kept.term(at, &stack.0, self.pointer_bits),
-                    kept.term(at, &stack.1, self.pointer_bits)
-                );
+                let kept = stack.map(|stack| kept.term(t, at, stack, self.pointer_bits));
+                return t.test("and", &kept);
             }
         };
-        kept.to_string()
+        t.boolean(kept)
     }
 
-    pub(super) fn term(&mut self, script: &mut Script, index: u16) -> String {
-        if let Some(term) = self.registers.get(&index) {
-            return term.clone();
-        }
-        let name = match self.shared.get(&index) {
-            Some(name) => name.clone(),
-            None if super::poison::is(index) => format!("s{index}"),
-            None => format!("{}{index}", self.entry),
-        };
-        script.declare(&name, BITS);
-        self.registers.insert(index, name.clone());
-        name
+    pub(super) fn term(&mut self, script: &mut Script, index: u16) -> Term {
+        *self.registers.entry(index).or_insert_with(|| {
+            let name = match self.shared.get(&index) {
+                Some(name) => name.clone(),
+                None if super::poison::is(index) => format!("s{index}"),
+                None => format!("{}{index}", self.entry),
+            };
+            script.declare(&name, BITS)
+        })
     }
 
-    pub(super) fn read(&mut self, script: &mut Script, expr: &Expr) -> Value {
+    pub(super) fn read(&mut self, script: &mut Script, expr: &Expr) -> Meaning {
         // Most candidates equate registers, whose values need no translation.
         if let Expr::Reg { index, width } = expr {
-            let term = low(&self.term(script, *index), u32::from(*width));
-            return Value {
+            let term = self.term(script, *index);
+            let term = script.terms.low(term, u32::from(*width));
+            return Meaning {
                 term: script.normalized(term),
-                defined: "(and true )".to_owned(),
+                defined: script.terms.every(&[]),
             };
         }
         self.evaluate(script, expr, &[])
     }
 
-    pub(super) fn assume(&mut self, script: &mut Script, defined: &str) {
-        if defined != "(and true )" && defined != "true" {
-            self.defined = script.define("Bool", format!("(and {} {defined})", self.defined));
+    pub(super) fn assume(&mut self, script: &mut Script, defined: Term) {
+        let t = &script.terms;
+        if defined != t.every(&[]) && defined != t.boolean(true) {
+            self.defined = script.define(t.test("and", &[self.defined, defined]));
         }
     }
 
-    pub(super) fn set(&mut self, dest: RegRef, term: &str) {
+    pub(super) fn set(&mut self, t: &Terms, dest: RegRef, term: Term) {
         self.registers
-            .insert(dest.index, low(term, u32::from(dest.width)));
+            .insert(dest.index, t.low(term, u32::from(dest.width)));
     }
 
     /// Assigns `value` to `dest`, its undefined values being `undefined` in
@@ -630,12 +614,12 @@ impl Side {
         script: &mut Script,
         dest: RegRef,
         value: &Expr,
-        undefined: &[String],
+        undefined: &[Term],
     ) {
         let evaluated = self.evaluate(script, value, undefined);
-        self.assume(script, &evaluated.defined);
-        let term = script.define(BITS, evaluated.term);
-        self.set(dest, &term);
+        self.assume(script, evaluated.defined);
+        let term = script.define(evaluated.term);
+        self.set(&script.terms, dest, term);
         if let Some(frame) = &mut self.frame {
             frame.assign(dest, value);
         }
@@ -643,7 +627,8 @@ impl Side {
 
     /// That the variable argument `dest = value` loads, if it loads one, shares no byte with
     /// the list.
-    pub(super) fn apart(&mut self, script: &mut Script, dest: RegRef, value: &Expr) -> Vec<String> {
+    pub(super) fn apart(&mut self, script: &mut Script, dest: RegRef, value: &Expr) -> Vec<Term> {
+        let t = Rc::clone(&script.terms);
         let mut pairs = Vec::new();
         if self.arguments.contains(&dest.index) {
             through_lists(value, &mut pairs);
@@ -652,17 +637,17 @@ impl Side {
         for [(argument, width), (list, list_width)] in pairs {
             let [argument, list] = [argument, list].map(|addr| {
                 let address = self.evaluate(script, addr, &[]);
-                script.define(BITS, address.term)
+                script.define(address.term)
             });
-            let clear = |from: &str, to: &str, width: u8| {
-                let distance = wrapped(&format!("(bvsub {to} {from})"), self.pointer_bits);
-                format!("(bvuge {distance} {})", constant(width.into()))
+            let clear = |from: Term, to: Term, width: u8| {
+                let distance = t.low(t.apply("bvsub", &[to, from]), self.pointer_bits);
+                t.test("bvuge", &[distance, t.constant(width.into())])
             };
-            found.push(format!(
-                "(and {} {})",
-                clear(&argument, &list, width),
-                clear(&list, &argument, list_width)
-            ));
+            let clear = [
+                clear(argument, list, width),
+                clear(list, argument, list_width),
+            ];
+            found.push(t.test("and", &clear));
         }
         found
     }
@@ -683,8 +668,9 @@ impl Side {
         &mut self,
         script: &mut Script,
         expr: &Expr,
-        undefined: &[String],
-    ) -> Value {
+        undefined: &[Term],
+    ) -> Meaning {
+        let t = Rc::clone(&script.terms);
         let mut read = BTreeSet::new();
         registers_read(expr, &mut read);
         for index in read {
@@ -695,7 +681,7 @@ impl Side {
         // arguments on both sides.
         let mut unmodeled = Vec::new();
         opaque(expr, &mut unmodeled);
-        let mut operands: Vec<(&Expr, String)> = Vec::new();
+        let mut operands: Vec<(&Expr, Term)> = Vec::new();
         let mut defined = Vec::new();
         let mut given = undefined.iter();
         for node in unmodeled {
@@ -703,50 +689,43 @@ impl Side {
                 unreachable!("an unmodeled operation is an application");
             };
             let term = if *op == vlk_ir::ir::Operation::Undefined {
-                given.next().cloned().unwrap_or_else(|| script.havoc(BITS))
+                given.next().copied().unwrap_or_else(|| script.havoc(BITS))
             } else {
-                let terms: Vec<String> = args
+                let args: Vec<Term> = args
                     .iter()
                     .enumerate()
                     .map(|(position, arg)| {
-                        let resolved: Vec<(&Expr, &str)> = operands
-                            .iter()
-                            .map(|(node, term)| (*node, term.as_str()))
-                            .collect();
-                        let arg = self.value(script, arg, &resolved);
+                        let arg = self.value(script, arg, &operands);
                         defined.push(arg.defined);
-                        low(&arg.term, bits_read(*op, position))
+                        t.low(arg.term, bits_read(*op, position))
                     })
                     .collect();
-                let applied = script.function(*op, &terms);
-                match narrow_division(*op, &terms) {
-                    Some((narrow, quotient, divides)) => {
+                let applied = script.function(*op, &args);
+                match narrow_division(&t, *op, &args) {
+                    Some([narrow, quotient, divides]) => {
                         defined.push(divides);
-                        script.define(BITS, format!("(ite {narrow} {quotient} {applied})"))
+                        script.define(t.choose(narrow, quotient, applied))
                     }
                     None => applied,
                 }
             };
             operands.push((node, term));
         }
-        let resolved: Vec<(&Expr, &str)> = operands
-            .iter()
-            .map(|(node, term)| (*node, term.as_str()))
-            .collect();
-        let value = self.value(script, expr, &resolved);
+        let value = self.value(script, expr, &operands);
         defined.push(value.defined);
-        Value {
+        Meaning {
             term: value.term,
-            defined: format!("(and true {})", defined.join(" ")),
+            defined: t.every(&defined),
         }
     }
 
     /// Stores `value` at `place` and adds the store to the layers.
-    pub(super) fn store(&mut self, script: &mut Script, place: &Place, value: &str) {
-        let (address, width) = (&place.address, place.width);
-        let stored = script.define(BITS, value.to_owned());
-        let inner = self.memory.clone();
-        let mut memory = self.memory.clone();
+    pub(super) fn store(&mut self, script: &mut Script, place: &Place, value: Term) {
+        let t = Rc::clone(&script.terms);
+        let (address, width) = (place.address, place.width);
+        let stored = script.define(value);
+        let inner = self.memory;
+        let mut memory = self.memory;
         let mut within = vec![None; usize::from(width)];
         for byte in 0..width {
             let first = u32::from(byte) * 8;
@@ -757,29 +736,31 @@ impl Side {
             };
             // Written as the loads' addresses are.
             let at = if self.pointer_bits == 64 {
-                format!("(bvadd {address} {})", constant(u64::from(nth)))
+                t.apply("bvadd", &[address, t.constant(nth.into())])
             } else {
-                self.byte_address(address, nth, width)
+                self.byte_address(&t, address, nth, width)
             };
             let at = script.normalized(at);
-            let value = format!("((_ extract {} {first}) {stored})", first + 7);
-            memory = match crate::constants::within("at") {
+            let value = t.extract(stored, first + 7, first);
+            memory = match crate::constants::within(&t, at) {
                 Some(inside) => {
-                    within[usize::from(nth)] =
-                        crate::constants::within(&at).map(|inside| script.define("Bool", inside));
-                    let before = script.define(MEMORY, memory);
-                    format!("(let ((at {at})) (ite {inside} {before} (store {before} at {value})))")
+                    let name = t.symbol("at", BITS);
+                    let named = crate::constants::within(&t, name).expect("constant data");
+                    within[usize::from(nth)] = Some(script.define(inside));
+                    let before = script.define(memory);
+                    let stored = t.apply("store", &[before, name, value]);
+                    t.bound(&[(name, at)], t.choose(named, before, stored))
                 }
-                None => format!("(store {memory} {at} {value})"),
+                None => t.apply("store", &[memory, at, value]),
             };
         }
-        self.memory = script.define(MEMORY, memory);
+        self.memory = script.define(memory);
         self.layers.borrow_mut().push(Layer {
-            memory: self.memory.clone(),
+            memory: self.memory,
             inner,
             writes: self.writes(place),
             stored: Some(Stored {
-                base: place.base.clone(),
+                base: place.base,
                 offset: place.offset,
                 value: stored,
                 width,
@@ -789,15 +770,15 @@ impl Side {
     }
 
     /// Goes on with `memory`, which differs from what was held only in bytes of `place`.
-    pub(super) fn change(&mut self, place: &Place, memory: String) {
+    pub(super) fn change(&mut self, place: &Place, memory: Term) {
         let span = Writes::Span {
-            base: place.base.clone(),
+            base: place.base,
             offset: place.offset,
             width: place.width,
         };
         let writes = self.writes(place).unwrap_or(span);
         self.layers.borrow_mut().push(Layer {
-            memory: memory.clone(),
+            memory,
             inner: std::mem::replace(&mut self.memory, memory),
             writes: Some(writes),
             stored: None,
@@ -811,7 +792,7 @@ impl Side {
             (Some(_), Some(start)) => Some(Writes::Frame(start, start + i64::from(place.width))),
             (Some((sp, stack)), None) if place.outside => Some(Writes::Keeps {
                 sp: *sp,
-                stack: stack.clone(),
+                stack: *stack,
                 origin: [Some(0); 2],
                 kept: Kept::Below,
             }),
@@ -823,8 +804,8 @@ impl Side {
 /// The bytes an access reaches: its address, as a whole and as a base term plus a
 /// constant, its width, and what the side it is made on knows of where it lies.
 pub(super) struct Place {
-    address: String,
-    base: String,
+    address: Term,
+    base: Term,
     offset: u64,
     width: u8,
     constant: Option<u64>,
@@ -838,8 +819,8 @@ pub(super) struct Place {
 }
 
 impl Place {
-    pub(super) fn span(&self) -> (&str, u8) {
-        (&self.address, self.width)
+    pub(super) fn span(&self) -> (Term, u8) {
+        (self.address, self.width)
     }
 
     /// Whether the two places start a known distance other than zero from each other.
@@ -849,44 +830,46 @@ impl Place {
 
     /// That the two places share no byte, in the comparisons a load at this one makes with a
     /// store at `other`, so that the solver need not relate two forms of one distance.
-    pub(super) fn disjoint(&self, script: &mut Script, other: &Self, pointer_bits: u32) -> String {
-        let distance = distance(script, &self.address, &other.base, pointer_bits);
+    pub(super) fn disjoint(&self, script: &mut Script, other: &Self, pointer_bits: u32) -> Term {
+        let distance = distance(script, self.address, other.base, pointer_bits);
+        let t = &script.terms;
         let [width, stored] = [self.width, other.width].map(i64::from);
-        let meeting: Vec<String> = (1 - width..stored)
+        let meeting: Vec<Term> = (1 - width..stored)
             .map(|past| {
                 distant(
-                    &distance,
+                    t,
+                    distance,
                     other.offset.wrapping_add_signed(past),
                     pointer_bits,
                 )
             })
             .collect();
-        format!("(not (or {}))", meeting.join(" "))
+        t.not(t.test("or", &meeting))
     }
 }
 
 /// How far `address` is past `base`.
-fn distance(script: &mut Script, address: &str, base: &str, pointer_bits: u32) -> String {
+fn distance(script: &mut Script, address: Term, base: Term, pointer_bits: u32) -> Term {
     // Of two whole addresses, as the solver looks through the low bits of a difference and
     // the two sides' would no longer be of one address.
     let base = if pointer_bits < 64 {
-        script.define(BITS, wrapped(base, pointer_bits))
+        script.define(script.terms.low(base, pointer_bits))
     } else {
-        base.to_owned()
+        base
     };
-    script.define(BITS, format!("(bvsub {address} {base})"))
+    script.define(script.terms.apply("bvsub", &[address, base]))
 }
 
 /// That `distance` is `past`, modulo the pointers' range.
-fn distant(distance: &str, past: u64, pointer_bits: u32) -> String {
+fn distant(t: &Terms, distance: Term, past: u64, pointer_bits: u32) -> Term {
     let past = past & mask(pointer_bits);
-    let at = format!("(= {distance} {})", constant(past));
+    let at = t.equal(distance, t.constant(past));
     if pointer_bits == 64 {
         return at;
     }
     // Or a turn less, where the address is below the base.
     let below = past.wrapping_sub(1 << pointer_bits);
-    format!("(or {at} (= {distance} {}))", constant(below))
+    t.test("or", &[at, t.equal(distance, t.constant(below))])
 }
 
 /// How many low bits of its argument at `position` an operation the solver does not model
@@ -902,7 +885,7 @@ fn bits_read(op: vlk_ir::ir::Operation, position: usize) -> u32 {
 
 /// Of a wide division, when the high half of its dividend only extends the low one, what it
 /// then gives, and that it does not divide by zero.
-fn narrow_division(op: vlk_ir::ir::Operation, args: &[String]) -> Option<(String, String, String)> {
+fn narrow_division(t: &Terms, op: vlk_ir::ir::Operation, args: &[Term]) -> Option<[Term; 3]> {
     let vlk_ir::ir::Operation::WideDivide {
         signed: signs,
         remainder,
@@ -912,18 +895,15 @@ fn narrow_division(op: vlk_ir::ir::Operation, args: &[String]) -> Option<(String
         return None;
     };
     let bits = u32::from(bits);
-    let [high, dividend, divisor] = args else {
+    let &[high, dividend, divisor] = args else {
         return None;
     };
     let (extension, dividend, divisor) = if signs {
-        let dividend = signed(dividend, bits);
-        (
-            low(&format!("(bvashr {dividend} {})", constant(63)), bits),
-            dividend,
-            signed(divisor, bits),
-        )
+        let dividend = t.signed(dividend, bits);
+        let sign = t.apply("bvashr", &[dividend, t.constant(63)]);
+        (t.low(sign, bits), dividend, t.signed(divisor, bits))
     } else {
-        (constant(0), low(dividend, bits), low(divisor, bits))
+        (t.constant(0), t.low(dividend, bits), t.low(divisor, bits))
     };
     let divided = match (signs, remainder) {
         (true, false) => "bvsdiv",
@@ -933,13 +913,13 @@ fn narrow_division(op: vlk_ir::ir::Operation, args: &[String]) -> Option<(String
     };
     // A narrow quotient without a sign fits as it is, and the query of the narrow division
     // names it without a mask.
-    let whole = format!("({divided} {dividend} {divisor})");
-    let quotient = if signs { low(&whole, bits) } else { whole };
-    Some((
-        format!("(= {} {extension})", low(high, bits)),
+    let whole = t.apply(divided, &[dividend, divisor]);
+    let quotient = if signs { t.low(whole, bits) } else { whole };
+    Some([
+        t.equal(t.low(high, bits), extension),
         quotient,
-        format!("(not (= {divisor} {}))", constant(0)),
-    ))
+        t.not(t.equal(divisor, t.constant(0))),
+    ])
 }
 
 /// Takes one of the comparisons left in `budget`, or, when none is left, marks it passed.
@@ -957,20 +937,11 @@ fn compare(budget: &mut Option<usize>) -> bool {
 }
 
 /// The term whose bytes `places` are, each in its own place, if they are one term's.
-fn whole(places: &[Option<String>]) -> Option<&str> {
-    let first = places.first()?.as_deref()?;
-    let term = first.strip_prefix("((_ extract 7 0) ")?.strip_suffix(')')?;
-    places
-        .iter()
-        .enumerate()
-        .all(|(place, byte)| {
-            byte.as_deref()
-                == Some(&format!(
-                    "((_ extract {} {}) {term})",
-                    place * 8 + 7,
-                    place * 8
-                ))
-        })
+fn whole(t: &Terms, places: &[Option<Term>]) -> Option<Term> {
+    let (_, term) = t.indexed("extract", (*places.first()?)?)?;
+    (0..)
+        .zip(places)
+        .all(|(place, &byte)| byte == Some(t.extract(term, place * 8 + 7, place * 8)))
         .then_some(term)
 }
 

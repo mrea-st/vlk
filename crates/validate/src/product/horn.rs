@@ -10,7 +10,7 @@ use super::abstraction::opaque_clause;
 use super::solver::{Reply, faulted, units};
 use super::{Application, Checked};
 use crate::{BITS, MEMORY};
-use vlk_smt::smt::constant;
+use vlk_smt::smt::term::{Sort, Term, Terms};
 
 /// Besides the resource limit, which the Horn engine does not always heed. A stopped
 /// query leaves the equations' verdict, so the bound can only turn a proof into that.
@@ -174,11 +174,11 @@ pub(super) fn horn(
             all
         })
         .collect();
-    let entries = |block: usize, texts: &[&str]| -> BTreeSet<String> {
-        let (_, free) = checked[block].run.script.reached(texts, true);
+    let entries = |block: usize, terms: &[Term]| -> BTreeSet<String> {
+        let reached = checked[block].run.script.reached(terms, true);
         arguments[block]
             .iter()
-            .filter(|(name, _)| free.contains(name.as_str()))
+            .filter(|(name, _)| reached.free.contains_key(name.as_str()))
             .map(|(name, _)| name.clone())
             .collect()
     };
@@ -186,13 +186,10 @@ pub(super) fn horn(
         .iter()
         .enumerate()
         .map(|(block, checked)| {
-            let mut texts: Vec<&str> = checked
-                .open
-                .iter()
-                .map(|&number| checked.run.obligations[number].1.as_str())
-                .collect();
-            texts.extend(checked.run.edges.iter().map(|edge| edge.path.as_str()));
-            entries(block, &texts)
+            let open = checked.open.iter();
+            let open = open.map(|&number| checked.run.obligations[number].1);
+            let paths = checked.run.edges.iter().map(|edge| edge.path);
+            entries(block, &open.chain(paths).collect::<Vec<_>>())
         })
         .collect();
     loop {
@@ -200,10 +197,10 @@ pub(super) fn horn(
         for block in 0..checked.len() {
             for edge in &checked[block].run.edges {
                 let target = position[&edge.target];
-                let exits: Vec<&str> = arguments[target]
+                let exits: Vec<Term> = arguments[target]
                     .iter()
                     .filter(|(name, _)| needed[target].contains(name))
-                    .map(|(_, at)| edge.exit[*at].as_str())
+                    .map(|(_, at)| edge.exit[*at])
                     .collect();
                 for name in entries(block, &exits) {
                     grew |= needed[block].insert(name);
@@ -220,12 +217,12 @@ pub(super) fn horn(
             .filter(|(name, _)| needed[block].contains(name))
             .collect()
     };
-    let relation = |block: usize, values: &[&str]| -> String {
-        if values.is_empty() {
-            format!("block{}", checked[block].index)
-        } else {
-            format!("(block{} {})", checked[block].index, values.join(" "))
-        }
+    let relation = |t: &Terms, block: usize, values: &[Term]| {
+        t.function(
+            &format!("block{}", checked[block].index),
+            values,
+            Sort::Bool,
+        )
     };
     let sort = |name: &str| if name == "m" { MEMORY } else { BITS };
 
@@ -233,7 +230,10 @@ pub(super) fn horn(
     let mut clauses = String::new();
     let mut counts = false;
     for (block, checked_block) in checked.iter().enumerate() {
-        let sorts: Vec<&str> = taken(block).iter().map(|(name, _)| sort(name)).collect();
+        let sorts: Vec<String> = taken(block)
+            .iter()
+            .map(|(name, _)| sort(name).to_string())
+            .collect();
         writeln!(
             text,
             "(declare-fun block{} ({}) Bool)",
@@ -244,39 +244,40 @@ pub(super) fn horn(
     }
     let first = position[&0];
     let mut entered = BTreeSet::new();
-    let start: Vec<String> = taken(first)
+    let terms = Terms::default();
+    let entry = |register: u16| terms.symbol(&format!("r{register}"), BITS);
+    let memory = terms.symbol("m", MEMORY);
+    let start: Vec<Term> = taken(first)
         .iter()
         .map(|(name, _)| {
             if name == "m" {
-                return "m".to_owned();
+                return memory;
             }
             let register = name[1..].parse().expect("a register's entry symbol");
             // No bit of a register is undefined where the function starts.
             if super::poison::is(register) {
-                constant(0)
+                terms.constant(0)
             } else {
                 entered.insert(register);
-                format!("r{register}")
+                entry(register)
             }
         })
         .collect();
     let facts = super::entry::facts(application, &entered);
     entered.extend(facts.iter().flat_map(|fact| fact.registers()));
-    let bounds: Vec<String> = facts
+    let bounds: Vec<Term> = facts.iter().map(|fact| fact.term(&terms, entry)).collect();
+    let declared: String = entered
         .iter()
-        .map(|fact| fact.term(|register| format!("r{register}")))
+        .map(|&register| entry(register))
+        .chain([memory])
+        .map(|name| format!("({} {})", terms.text(name), terms.sort(name)))
         .collect();
-    let mut variables: Vec<String> = entered.iter().map(|index| format!("r{index}")).collect();
-    variables.push("m".to_owned());
-    let declared: String = variables
-        .iter()
-        .map(|name| format!("({name} {})", sort(name)))
-        .collect();
-    let head = relation(first, &start.iter().map(String::as_str).collect::<Vec<_>>());
+    let head = relation(&terms, first, &start);
+    let implication = terms.test("=>", &[terms.every(&bounds), head]);
     writeln!(
         clauses,
-        "(assert (forall ({declared}) (=> (and true {}) {head})))",
-        bounds.join(" ")
+        "(assert (forall ({declared}) {}))",
+        terms.text(implication)
     )
     .expect("writing to a String");
     let mut exact = true;
@@ -291,44 +292,30 @@ pub(super) fn horn(
         }
     };
     for (block, checked_block) in checked.iter().enumerate() {
-        let names: Vec<&str> = taken(block).iter().map(|(name, _)| name.as_str()).collect();
-        let held: Vec<&str> = checked_block
-            .invariant
+        let script = &checked_block.run.script;
+        let t = &script.terms;
+        let names: Vec<Term> = taken(block)
             .iter()
-            .filter(|invariant| {
-                let (_, free) = checked_block
-                    .run
-                    .script
-                    .reached(&[invariant.as_str()], true);
-                free.iter()
-                    .all(|name| needed[block].contains(*name) || !is_entry(name))
-            })
-            .map(String::as_str)
+            .map(|(name, _)| t.symbol(name, sort(name)))
             .collect();
-        let holds = format!(
-            "(and {} {} {})",
-            relation(block, &names),
-            checked_block.run.facts,
-            held.join(" ")
-        );
+        let mut holds = vec![relation(t, block, &names), checked_block.run.facts];
+        holds.extend(checked_block.invariant.iter().filter(|&&invariant| {
+            let free = script.reached(&[invariant], true).free;
+            free.keys()
+                .all(|name| needed[block].contains(&**name) || !is_entry(name))
+        }));
+        let holds = t.test("and", &holds);
         for edge in &checked_block.run.edges {
             let target = position[&edge.target];
-            let values: Vec<&str> = taken(target)
-                .iter()
-                .map(|(_, at)| edge.exit[*at].as_str())
-                .collect();
-            let body = format!("(and {holds} {})", edge.path);
-            let (clause, count, applies) = checked_block
-                .run
-                .script
-                .clause(&body, &relation(target, &values));
+            let values: Vec<Term> = taken(target).iter().map(|(_, at)| edge.exit[*at]).collect();
+            let body = t.test("and", &[holds, edge.path]);
+            let (clause, count, applies) = script.clause(body, relation(t, target, &values));
             push(&clause, applies);
             counts |= count;
         }
         for &number in &checked_block.open {
-            let mismatch = &checked_block.run.obligations[number].1;
-            let body = format!("(and {holds} {mismatch})");
-            let (clause, count, applies) = checked_block.run.script.clause(&body, "false");
+            let body = t.test("and", &[holds, checked_block.run.obligations[number].1]);
+            let (clause, count, applies) = script.clause(body, t.boolean(false));
             push(&clause, applies);
             counts |= count;
         }

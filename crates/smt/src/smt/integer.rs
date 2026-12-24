@@ -1,243 +1,216 @@
-use super::{Value, binary, constant, field, low, signed};
+use super::term::{Sort, Term, Terms};
 use vlk_ir::ir::{Estimated, Operation};
 
 /// The low or the high half of the product of two values below `2^bits` whose partial
 /// products are added without a carry.
-pub(super) fn carryless(a: &str, b: &str, bits: u32, high: bool) -> String {
-    let product = (0..bits).fold(constant(0), |product, index| {
+pub(super) fn carryless(t: &Terms, a: Term, b: Term, bits: u32, high: bool) -> Term {
+    let [x, y] = ["x", "y"].map(|name| t.symbol(name, Sort::Bits(64)));
+    let product = (0..bits).fold(t.constant(0), |product, index| {
         let partial = if high {
-            binary("bvlshr", "x", &constant(u64::from(bits - index)))
+            t.apply("bvlshr", &[x, t.constant(u64::from(bits - index))])
         } else {
-            binary("bvshl", "x", &constant(u64::from(index)))
+            t.apply("bvshl", &[x, t.constant(u64::from(index))])
         };
-        let added = format!(
-            "(ite (= ((_ extract {index} {index}) y) #b1) {partial} {})",
-            constant(0)
-        );
-        binary("bvxor", &product, &added)
+        let added = t.choose(t.set(y, index), partial, t.constant(0));
+        t.apply("bvxor", &[product, added])
     });
-    format!("(let ((x {a}) (y {b})) {product})")
+    t.bound(&[(x, a), (y, b)], product)
 }
 
-pub(super) fn zero_count(a: &str, bits: u32, leading: bool) -> String {
-    let mut result = constant(u64::from(bits));
-    for bit in 0..bits {
+pub(super) fn zero_count(t: &Terms, a: Term, bits: u32, leading: bool) -> Term {
+    (0..bits).fold(t.constant(u64::from(bits)), |result, bit| {
         let index = if leading { bit } else { bits - 1 - bit };
         let count = bits - 1 - bit;
-        result = format!(
-            "(ite (= ((_ extract {index} {index}) {a}) #b1) {} {result})",
-            constant(u64::from(count))
-        );
-    }
-    result
+        t.choose(t.set(a, index), t.constant(u64::from(count)), result)
+    })
 }
 
 /// The 8-bit estimate the 9-bit `index` term chooses, as a decision on its
 /// bits from the top. The index is bound to a name, since the decision reads
 /// it at each of its hundreds of branches.
-fn estimate_table(index: &str, square_root: bool) -> String {
-    fn decide(square_root: bool, bit: i32, chosen: u32) -> String {
-        if bit < 0 {
+fn estimate_table(t: &Terms, index: Term, square_root: bool) -> Term {
+    fn decide(t: &Terms, index: Term, square_root: bool, bit: i32, chosen: u32) -> Term {
+        let Ok(place) = u32::try_from(bit) else {
             let lowest = if square_root { 128 } else { 256 };
             let value = if chosen < lowest {
                 0
             } else {
                 vlk_ir::ir::semantics::estimate(chosen, square_root)
             };
-            return constant(u64::from(value));
-        }
-        let one = decide(square_root, bit - 1, chosen | 1 << bit);
-        let zero = decide(square_root, bit - 1, chosen);
+            return t.constant(u64::from(value));
+        };
+        let one = decide(t, index, square_root, bit - 1, chosen | 1 << bit);
+        let zero = decide(t, index, square_root, bit - 1, chosen);
         if one == zero {
             return one;
         }
-        format!("(ite (= ((_ extract {bit} {bit}) index) #b1) {one} {zero})")
+        t.choose(t.set(index, place), one, zero)
     }
-    format!("(let ((index {index})) {})", decide(square_root, 8, 0))
+    let name = t.symbol("index", Sort::Bits(64));
+    t.bound(&[(name, index)], decide(t, name, square_root, 8, 0))
 }
 
-fn shift(value: String, by: u64) -> String {
-    format!("(bvshl {value} {})", constant(by))
+fn shift(t: &Terms, value: Term, by: u64) -> Term {
+    t.apply("bvshl", &[value, t.constant(by)])
 }
 
-fn integer_estimate(a: &str, square_root: bool) -> String {
-    let top = field(a, 23, 9);
-    format!(
-        "(ite (bvult {top} {}) {} {})",
-        constant(if square_root { 128 } else { 256 }),
-        constant(0xffff_ffff),
-        shift(estimate_table(&top, square_root), 23)
+/// `value` moved up to `offset` beside the bits of `result`.
+pub(super) fn placed(t: &Terms, result: Term, value: Term, offset: u32) -> Term {
+    t.apply("bvor", &[result, shift(t, value, u64::from(offset))])
+}
+
+fn integer_estimate(t: &Terms, a: Term, square_root: bool) -> Term {
+    let top = t.field(a, 23, 9);
+    t.choose(
+        t.test(
+            "bvult",
+            &[top, t.constant(if square_root { 128 } else { 256 })],
+        ),
+        t.constant(0xffff_ffff),
+        shift(t, estimate_table(t, top, square_root), 23),
     )
 }
 
-fn float_estimate(a: &str, square_root: bool, of: Estimated) -> String {
+fn float_estimate(t: &Terms, a: Term, square_root: bool, of: Estimated) -> Term {
     let flushed = of == Estimated::Single { flushed: true };
     // The bits of the fraction and of the exponent.
-    let (fraction, exponent) = if of == Estimated::Double {
+    let (fraction_bits, exponent_bits) = if of == Estimated::Double {
         (52, 11)
     } else {
         (23, 8)
     };
-    let one = 1u64 << fraction;
-    let exponents = (1u64 << exponent) - 1;
+    let one = 1u64 << fraction_bits;
+    let exponents = (1u64 << exponent_bits) - 1;
     let bias = exponents >> 1;
-    let number = |value: u64| constant(value);
-    let estimate = |index: String| {
-        shift(
-            format!(
-                "(bvand {} {})",
-                estimate_table(&index, square_root),
-                number(255)
-            ),
-            u64::from(fraction - 8),
-        )
+    let number = |value: u64| t.constant(value);
+    let [sign, exponent, fraction, first] =
+        ["sign", "exponent", "fraction", "first"].map(|name| t.symbol(name, Sort::Bits(64)));
+    let estimate = |index: Term| {
+        let estimate = t.apply(
+            "bvand",
+            &[estimate_table(t, index, square_root), number(255)],
+        );
+        shift(t, estimate, u64::from(fraction_bits - 8))
     };
     // The fraction's top eight bits after a one, or its top seven after 01.
     let top = |from: u32| {
-        format!(
-            "(bvor {} (bvlshr fraction {}))",
-            number(one >> from),
-            number(from.into())
-        )
+        let moved = t.apply("bvlshr", &[fraction, number(from.into())]);
+        t.apply("bvor", &[number(one >> from), moved])
     };
     let finite = if square_root {
-        let scaled = format!(
-            "(ite (= ((_ extract 0 0) exponent) #b1) {} {})",
-            top(fraction - 7),
-            top(fraction - 8)
+        let scaled = t.choose(
+            t.set(exponent, 0),
+            top(fraction_bits - 7),
+            top(fraction_bits - 8),
         );
-        let power = format!(
-            "(bvudiv (bvsub {} exponent) {})",
-            number(3 * bias - 1),
-            number(2)
-        );
-        format!(
-            "(bvor {} {})",
-            shift(power, fraction.into()),
-            estimate(scaled)
+        let doubled = t.apply("bvsub", &[number(3 * bias - 1), exponent]);
+        let power = t.apply("bvudiv", &[doubled, number(2)]);
+        t.apply(
+            "bvor",
+            &[shift(t, power, fraction_bits.into()), estimate(scaled)],
         )
     } else {
-        let normal = format!(
-            "(bvor sign {} fraction)",
-            shift(
-                format!("(bvsub {} exponent)", number(2 * bias - 1)),
-                fraction.into()
-            )
+        let power = t.apply("bvsub", &[number(2 * bias - 1), exponent]);
+        let normal = t.apply(
+            "bvor",
+            &[sign, shift(t, power, fraction_bits.into()), fraction],
         );
-        let least = |exponent: u64, by: u64, otherwise: String| {
+        let least = |at: u64, by: u64, otherwise: Term| {
             let result = if flushed {
-                "sign".to_owned()
+                sign
             } else {
-                format!(
-                    "(bvor sign (bvlshr (bvor fraction {}) {}))",
-                    number(one),
-                    number(by)
-                )
+                let whole = t.apply("bvor", &[fraction, number(one)]);
+                t.apply("bvor", &[sign, t.apply("bvlshr", &[whole, number(by)])])
             };
-            format!(
-                "(ite (= exponent {}) {result} {otherwise})",
-                number(exponent)
-            )
+            t.choose(t.equal(exponent, number(at)), result, otherwise)
         };
         let result = least(2 * bias - 1, 1, least(2 * bias, 2, normal));
-        format!(
-            "(let ((fraction {})) {result})",
-            estimate(top(fraction - 8))
-        )
+        t.bound(&[(fraction, estimate(top(fraction_bits - 8)))], result)
     };
     // A subnormal has the exponent and the fraction it would have with its first one before
     // the point.
     let finite = if flushed {
         finite
     } else {
-        let first = (0..fraction).fold(number(0), |found, bit| {
-            format!(
-                "(ite (= ((_ extract {bit} {bit}) fraction) #b1) {} {found})",
-                number(u64::from(fraction - bit))
-            )
+        let found = (0..fraction_bits).fold(number(0), |found, bit| {
+            let moved = number(u64::from(fraction_bits - bit));
+            t.choose(t.set(fraction, bit), moved, found)
         });
-        format!(
-            "(let ((first (ite (= exponent {}) {first} {}))) (let ((exponent (ite (= exponent {}) (bvsub {} first) exponent)) (fraction (bvand (bvshl fraction first) {}))) {finite}))",
-            number(0),
-            number(0),
-            number(0),
-            number(1),
-            number(one - 1)
+        let subnormal = t.equal(exponent, number(0));
+        let moved = t.choose(subnormal, t.apply("bvsub", &[number(1), first]), exponent);
+        let normal = t.apply(
+            "bvand",
+            &[t.apply("bvshl", &[fraction, first]), number(one - 1)],
+        );
+        t.bound(
+            &[(first, t.choose(subnormal, found, number(0)))],
+            t.bound(&[(exponent, moved), (fraction, normal)], finite),
         )
     };
-    let infinity = format!("(bvor sign {})", number(exponents << fraction));
-    let default_nan = number(exponents << fraction | one >> 1);
+    let infinity = t.apply("bvor", &[sign, number(exponents << fraction_bits)]);
+    let default_nan = number(exponents << fraction_bits | one >> 1);
     let nan = if flushed {
-        default_nan.clone()
+        default_nan
     } else {
-        format!("(bvor sign {default_nan} fraction)")
+        t.apply("bvor", &[sign, default_nan, fraction])
     };
     let least = match (flushed, square_root) {
         (true, _) => number(one),
         (false, true) => number(1),
         (false, false) => number(one >> 2),
     };
-    let zero = format!("(and (= exponent {}) (bvult fraction {least}))", number(0));
-    let special = format!(
-        "(ite (= fraction {}) {} {nan})",
-        number(0),
-        if square_root {
-            format!("(ite (= sign {}) {} {default_nan})", number(0), number(0))
-        } else {
-            "sign".to_owned()
-        }
+    let zero = t.test(
+        "and",
+        &[
+            t.equal(exponent, number(0)),
+            t.test("bvult", &[fraction, least]),
+        ],
     );
+    let positive = t.equal(sign, number(0));
+    let of_infinity = if square_root {
+        t.choose(positive, number(0), default_nan)
+    } else {
+        sign
+    };
+    let special = t.choose(t.equal(fraction, number(0)), of_infinity, nan);
     let finite = if square_root {
-        format!("(ite (= sign {}) {finite} {default_nan})", number(0))
+        t.choose(positive, finite, default_nan)
     } else {
         finite
     };
-    format!(
-        "(let ((sign (bvand {a} {})) (exponent {}) (fraction {})) (ite (= exponent {}) {special} (ite {zero} {infinity} {finite})))",
-        number(1 << (fraction + exponent)),
-        field(a, fraction, exponent),
-        field(a, 0, fraction),
-        number(exponents)
+    let sign_bit = number(1 << (fraction_bits + exponent_bits));
+    t.bound(
+        &[
+            (sign, t.apply("bvand", &[a, sign_bit])),
+            (exponent, t.field(a, fraction_bits, exponent_bits)),
+            (fraction, t.field(a, 0, fraction_bits)),
+        ],
+        t.choose(
+            t.equal(exponent, number(exponents)),
+            special,
+            t.choose(zero, infinity, finite),
+        ),
     )
 }
 
-pub(super) fn operation(op: Operation, args: &[Value]) -> Option<String> {
-    let a = &args[0].term;
-    let mut result = constant(0);
+pub(super) fn operation(t: &Terms, op: Operation, args: &[Term]) -> Option<Term> {
+    let a = args[0];
+    let mut result = t.constant(0);
     match op {
         Operation::CountLeadingZeros(bits) | Operation::CountTrailingZeros(bits) => {
-            return Some(zero_count(
-                a,
-                u32::from(bits),
-                matches!(op, Operation::CountLeadingZeros(_)),
-            ));
+            let leading = matches!(op, Operation::CountLeadingZeros(_));
+            return Some(zero_count(t, a, u32::from(bits), leading));
         }
         Operation::ReverseBits(bits) => {
             let bits = u32::from(bits);
             for index in 0..bits {
-                result = binary(
-                    "bvor",
-                    &result,
-                    &binary(
-                        "bvshl",
-                        &field(a, index, 1),
-                        &constant(u64::from(bits - 1 - index)),
-                    ),
-                );
+                result = placed(t, result, t.field(a, index, 1), bits - 1 - index);
             }
         }
         Operation::SignBits(bits) => {
             let bits = u32::from(bits);
             for index in 0..64 / bits {
-                result = binary(
-                    "bvor",
-                    &result,
-                    &binary(
-                        "bvshl",
-                        &field(a, (index + 1) * bits - 1, 1),
-                        &constant(u64::from(index)),
-                    ),
-                );
+                result = placed(t, result, t.field(a, (index + 1) * bits - 1, 1), index);
             }
         }
         Operation::InterleaveLow(bits) | Operation::InterleaveHigh(bits) => {
@@ -248,17 +221,9 @@ pub(super) fn operation(op: Operation, args: &[Value]) -> Option<String> {
                 0
             };
             for index in 0..32 / bits {
-                for (half, value) in args.iter().enumerate() {
-                    let lane = field(&value.term, start + index * bits, bits);
-                    result = binary(
-                        "bvor",
-                        &result,
-                        &binary(
-                            "bvshl",
-                            &lane,
-                            &constant(u64::from(2 * index * bits) + half as u64 * u64::from(bits)),
-                        ),
-                    );
+                for (half, &value) in (0..).zip(args) {
+                    let lane = t.field(value, start + index * bits, bits);
+                    result = placed(t, result, lane, (2 * index + half) * bits);
                 }
             }
         }
@@ -270,63 +235,45 @@ pub(super) fn operation(op: Operation, args: &[Value]) -> Option<String> {
             let bits = u32::from(bits);
             let start = if high { 32 } else { 0 };
             for index in 0..32 / bits {
-                let lane = field(a, start + index * bits, bits);
+                let lane = t.field(a, start + index * bits, bits);
                 let wide = if is_signed {
-                    low(&signed(&lane, bits), 2 * bits)
+                    t.low(t.signed(lane, bits), 2 * bits)
                 } else {
                     lane
                 };
-                result = binary(
-                    "bvor",
-                    &result,
-                    &binary("bvshl", &wide, &constant(u64::from(index * 2 * bits))),
-                );
+                result = placed(t, result, wide, index * 2 * bits);
             }
         }
         Operation::Narrow(from) => {
             let from = u32::from(from);
             for index in 0..128 / from {
-                let source = if index < 64 / from { a } else { &args[1].term };
-                let lane = field(source, (index % (64 / from)) * from, from / 2);
-                result = binary(
-                    "bvor",
-                    &result,
-                    &binary("bvshl", &lane, &constant(u64::from(index * from / 2))),
-                );
+                let source = if index < 64 / from { a } else { args[1] };
+                let lane = t.field(source, (index % (64 / from)) * from, from / 2);
+                result = placed(t, result, lane, index * from / 2);
             }
         }
         Operation::Pack { from, unsigned } => {
             let from = u32::from(from);
             let narrow = from / 2;
-            let minimum = if unsigned {
+            let minimum = t.constant(if unsigned {
                 0
             } else {
                 -(1i64 << (narrow - 1)) as u64
-            };
-            let maximum = if unsigned {
+            });
+            let maximum = t.constant(if unsigned {
                 vlk_ir::ir::semantics::mask(narrow)
             } else {
                 (1u64 << (narrow - 1)) - 1
-            };
+            });
             for index in 0..128 / from {
-                let source = if index < 64 / from { a } else { &args[1].term };
-                let lane = signed(&field(source, (index % (64 / from)) * from, from), from);
-                let held = format!(
-                    "(ite (bvslt {lane} {}) {} (ite (bvsgt {lane} {}) {} {lane}))",
-                    constant(minimum),
-                    constant(minimum),
-                    constant(maximum),
-                    constant(maximum)
+                let source = if index < 64 / from { a } else { args[1] };
+                let lane = t.signed(t.field(source, (index % (64 / from)) * from, from), from);
+                let held = t.choose(
+                    t.test("bvslt", &[lane, minimum]),
+                    minimum,
+                    t.choose(t.test("bvsgt", &[lane, maximum]), maximum, lane),
                 );
-                result = binary(
-                    "bvor",
-                    &result,
-                    &binary(
-                        "bvshl",
-                        &low(&held, narrow),
-                        &constant(u64::from(index * narrow)),
-                    ),
-                );
+                result = placed(t, result, t.low(held, narrow), index * narrow);
             }
         }
         Operation::Permute { bits, tables } => {
@@ -335,80 +282,54 @@ pub(super) fn operation(op: Operation, args: &[Value]) -> Option<String> {
             let count = width / bits;
             // The table as one value, lowest half in the lowest bits, shifted
             // down to each chosen lane.
-            let table = args[1..]
-                .iter()
-                .rev()
-                .map(|value| value.term.clone())
-                .reduce(|high, low| format!("(concat {high} {low})"))
-                .unwrap_or_else(|| constant(0));
+            let table = joined(t, &args[1..]);
             let index_bits = count.trailing_zeros();
             for lane in 0..64 / bits {
-                let chosen = format!(
-                    "((_ zero_extend {}) ((_ extract {} {}) {a}))",
-                    width - index_bits,
-                    lane * bits + index_bits - 1,
-                    lane * bits
-                );
-                let offset = format!("(bvmul {chosen} (_ bv{bits} {width}))");
-                let value = format!(
-                    "((_ zero_extend {}) ((_ extract {} 0) (bvlshr {table} {offset})))",
-                    64 - bits,
-                    bits - 1
-                );
-                result = binary(
-                    "bvor",
-                    &result,
-                    &binary("bvshl", &value, &constant(u64::from(lane * bits))),
-                );
+                let chosen = t.extract(a, lane * bits + index_bits - 1, lane * bits);
+                let chosen = t.zero_extend(chosen, width - index_bits);
+                let offset = t.apply("bvmul", &[chosen, t.number(bits.into(), width)]);
+                let value = t.extract(t.apply("bvlshr", &[table, offset]), bits - 1, 0);
+                let value = t.zero_extend(value, 64 - bits);
+                result = placed(t, result, value, lane * bits);
             }
         }
         Operation::Lookup { tables } => {
             let width = 64 * u32::from(tables);
-            let table = args[2..]
-                .iter()
-                .rev()
-                .map(|value| value.term.clone())
-                .reduce(|high, low| format!("(concat {high} {low})"))
-                .unwrap_or_else(|| constant(0));
+            let table = joined(t, &args[2..]);
             for lane in 0..8u32 {
-                let byte =
-                    |value: &str| format!("((_ extract {} {}) {value})", 8 * lane + 7, 8 * lane);
-                let (index, outside) = (byte(a), byte(&args[1].term));
-                let offset = format!(
-                    "(bvmul ((_ zero_extend {}) {index}) (_ bv8 {width}))",
-                    width - 8
+                let byte = |value: Term| t.extract(value, 8 * lane + 7, 8 * lane);
+                let (index, outside) = (byte(a), byte(args[1]));
+                let offset = t.apply(
+                    "bvmul",
+                    &[t.zero_extend(index, width - 8), t.number(8, width)],
                 );
-                let value = format!(
-                    "((_ zero_extend 56) (ite (bvult {index} (_ bv{} 8)) ((_ extract 7 0) (bvlshr {table} {offset})) {outside}))",
-                    8 * tables
-                );
-                result = binary(
-                    "bvor",
-                    &result,
-                    &binary("bvshl", &value, &constant(u64::from(8 * lane))),
-                );
+                let found = t.extract(t.apply("bvlshr", &[table, offset]), 7, 0);
+                let within = t.test("bvult", &[index, t.number((8 * tables).into(), 8)]);
+                let value = t.zero_extend(t.choose(within, found, outside), 56);
+                result = placed(t, result, value, 8 * lane);
             }
         }
         Operation::Gf2Affine(transform_constant) => {
-            let matrix = &args[1].term;
+            let matrix = args[1];
             let mut bits = Vec::new();
             for byte in (0..8).rev() {
                 for bit in (0..8).rev() {
-                    let terms = (0..8)
+                    let sum = (0..8)
                         .map(|k| {
-                            format!(
-                                "(bvand ((_ extract {0} {0}) {matrix}) ((_ extract {1} {1}) {a}))",
-                                8 * (7 - bit) + k,
-                                8 * byte + k
+                            let row = 8 * (7 - bit) + k;
+                            let column = 8 * byte + k;
+                            t.apply(
+                                "bvand",
+                                &[t.extract(matrix, row, row), t.extract(a, column, column)],
                             )
                         })
-                        .reduce(|x, y| format!("(bvxor {x} {y})"))
-                        .unwrap_or_default();
+                        .reduce(|x, y| t.apply("bvxor", &[x, y]))
+                        .expect("eight products");
                     let flip = (transform_constant >> bit) & 1;
-                    bits.push(format!("(bvxor {terms} #b{flip})"));
+                    bits.push(t.apply("bvxor", &[sum, t.number(flip.into(), 1)]));
                 }
             }
-            return Some(format!("(concat {})", bits.join(" ")));
+            return Some(t.concat(&bits));
         }
         Operation::Compress {
             bits,
@@ -423,17 +344,19 @@ pub(super) fn operation(op: Operation, args: &[Value]) -> Option<String> {
             let bits = u32::from(bits);
             let per_part = 64 / bits;
             let lanes = u32::from(parts) * per_part;
-            let rest = &args[1 + usize::from(parts)].term;
-            // `below{lane}` is the number of selected lanes below it.
+            let rest = args[1 + usize::from(parts)];
+            // The number of selected lanes below each.
+            let below: Vec<Term> = (0..lanes)
+                .map(|lane| t.symbol(&format!("below{lane}"), Sort::Bits(64)))
+                .collect();
             let moves = |selected: u32, count: u32| {
-                format!(
-                    "(and (= ((_ extract {selected} {selected}) {a}) #b1) (= below{selected} {}))",
-                    constant(u64::from(count))
-                )
+                let count = t.constant(u64::from(count));
+                let counted = t.equal(below[selected as usize], count);
+                t.test("and", &[t.set(a, selected), counted])
             };
             for lane in 0..per_part {
                 let to = u32::from(position) * per_part + lane;
-                let mut value = field(rest, lane * bits, bits);
+                let mut value = t.field(rest, lane * bits, bits);
                 for from in 0..lanes {
                     // A lane has at most as many below it as its number.
                     let moved = match op {
@@ -441,60 +364,65 @@ pub(super) fn operation(op: Operation, args: &[Value]) -> Option<String> {
                         Operation::Expand { .. } if from <= to => moves(to, from),
                         _ => continue,
                     };
-                    let source = &args[1 + (from / per_part) as usize].term;
-                    let source = field(source, from % per_part * bits, bits);
-                    value = format!("(ite {moved} {source} {value})");
+                    let source = args[1 + (from / per_part) as usize];
+                    let source = t.field(source, from % per_part * bits, bits);
+                    value = t.choose(moved, source, value);
                 }
-                result = binary(
-                    "bvor",
-                    &result,
-                    &binary("bvshl", &value, &constant(u64::from(lane * bits))),
-                );
+                result = placed(t, result, value, lane * bits);
             }
             for lane in (1..lanes).rev() {
-                let below = lane - 1;
-                let count = format!("(bvadd below{below} {})", field(a, below, 1));
-                result = format!("(let ((below{lane} {count})) {result})");
+                let before = below[lane as usize - 1];
+                let count = t.apply("bvadd", &[before, t.field(a, lane - 1, 1)]);
+                result = t.bound(&[(below[lane as usize], count)], result);
             }
-            return Some(format!("(let ((below0 {})) {result})", constant(0)));
+            return Some(t.bound(&[(below[0], t.constant(0))], result));
         }
         Operation::SumAbsoluteDifferences => {
-            let b = &args[1].term;
             for index in 0..8 {
-                let (x, y) = (field(a, 8 * index, 8), field(b, 8 * index, 8));
-                result = format!(
-                    "(bvadd {result} (ite (bvuge {x} {y}) (bvsub {x} {y}) (bvsub {y} {x})))"
+                let [x, y] = [a, args[1]].map(|value| t.field(value, 8 * index, 8));
+                let difference = t.choose(
+                    t.test("bvuge", &[x, y]),
+                    t.apply("bvsub", &[x, y]),
+                    t.apply("bvsub", &[y, x]),
                 );
+                result = t.apply("bvadd", &[result, difference]);
             }
         }
         Operation::LaneMask(bits) => {
             let bits = u32::from(bits);
             for lane in 0..64 / bits {
                 let ones = vlk_ir::ir::semantics::mask(bits) << (lane * bits);
-                result = format!(
-                    "(bvor {result} (ite (= ((_ extract {lane} {lane}) {a}) #b1) {} {}))",
-                    constant(ones),
-                    constant(0)
-                );
+                let chosen = t.choose(t.set(a, lane), t.constant(ones), t.constant(0));
+                result = t.apply("bvor", &[result, chosen]);
             }
         }
         Operation::ReciprocalEstimate {
             square_root,
             of: Estimated::Fraction,
-        } => return Some(integer_estimate(a, square_root)),
+        } => return Some(integer_estimate(t, a, square_root)),
         Operation::ReciprocalEstimate { square_root, of } => {
-            return Some(float_estimate(a, square_root, of));
+            return Some(float_estimate(t, a, square_root, of));
         }
         Operation::SumLanes(bits) => {
             let bits = u32::from(bits);
-            for value in args {
+            for &value in args {
                 for index in 0..64 / bits {
-                    result = binary("bvadd", &result, &field(&value.term, index * bits, bits));
+                    result = t.apply("bvadd", &[result, t.field(value, index * bits, bits)]);
                 }
             }
-            result = low(&result, bits);
+            result = t.low(result, bits);
         }
         _ => return None,
     }
     Some(result)
+}
+
+/// The words of a table as one value, the first in the lowest bits.
+fn joined(t: &Terms, words: &[Term]) -> Term {
+    words
+        .iter()
+        .rev()
+        .copied()
+        .reduce(|high, low| t.concat(&[high, low]))
+        .unwrap_or_else(|| t.constant(0))
 }

@@ -2,7 +2,7 @@ use super::frame::stack_offsets;
 use super::*;
 use crate::Replies as _;
 use vlk_ir::ir::{BinOp, Call, Cond, RegRef, Stmt, StmtKind};
-use vlk_smt::smt::constant;
+use vlk_smt::smt::term::{Sort, Term};
 use vlk_types::types::Convention;
 
 /// The candidates a check starts with.
@@ -39,7 +39,7 @@ fn store(addr: Expr, value: Expr) -> Stmt {
 }
 
 /// Stores `value` over the `width` bytes at the term `addr`, whose expression is not known.
-fn store_at(side: &mut side::Side, script: &mut crate::Script, addr: &str, value: &str, width: u8) {
+fn store_at(side: &mut side::Side, script: &mut crate::Script, addr: Term, value: Term, width: u8) {
     let unknown = Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new());
     let place = side.place(script, &unknown, addr, width);
     side.store(script, &place, value);
@@ -4734,11 +4734,12 @@ fn select(cond: Cond, lhs: Expr, rhs: Expr, then: Expr, els: Expr) -> Expr {
 fn loading() -> (crate::Script, side::Side) {
     use crate::{MEMORY, Script};
     let mut script = Script::default();
-    script.declare("m", MEMORY);
+    let memory = script.declare("m", MEMORY);
     let side = side::Side::new(
+        &script.terms,
         "b",
         &std::rc::Rc::default(),
-        "m",
+        memory,
         (64, false),
         &std::rc::Rc::default(),
     );
@@ -4746,24 +4747,27 @@ fn loading() -> (crate::Script, side::Side) {
 }
 
 /// The definitions `term` needs, but those of memory and what only they need.
-fn needed_text(script: &crate::Script, term: &str) -> String {
+fn needed_text(script: &crate::Script, term: Term) -> String {
     let mut text = String::new();
     let mut seen = BTreeSet::new();
-    let mut work = vec![term.to_owned()];
-    while let Some(next) = work.pop() {
-        for token in next.split(|c: char| c.is_whitespace() || c == '(' || c == ')') {
-            if let Some(&index) = script.named.get(token)
-                && seen.insert(index)
-            {
-                let (name, sort, body) = &script.definitions[index];
-                if *sort != crate::MEMORY {
-                    text.push_str(&format!("{name} {body}\n"));
-                    work.push(body.clone());
-                }
+    let mut work = vec![term];
+    while let Some(term) = work.pop() {
+        if let Some(&index) = script.named.get(&term) {
+            let body = script.definitions[index].body;
+            if script.terms.sort(body) != Sort::Memory && seen.insert(index) {
+                text.push_str(&format!("{} {}\n", script.text(term), script.text(body)));
+                work.push(body);
             }
         }
+        work.extend(&script.terms.node(term).args);
     }
     text
+}
+
+/// The address `past` bytes from `base`.
+fn past(script: &crate::Script, base: Term, past: u64) -> Term {
+    let t = &script.terms;
+    t.apply("bvadd", &[base, t.constant(past)])
 }
 
 #[test]
@@ -4773,22 +4777,18 @@ fn horn_clauses_read_a_load_that_compares_addresses_from_the_memory_at_it() {
     }
     let (mut script, mut side) = loading();
     let (p, x) = (side.term(&mut script, 1), side.term(&mut script, 2));
-    store_at(
-        &mut side,
-        &mut script,
-        &format!("(bvadd {p} {})", constant(8)),
-        &x,
-        8,
-    );
+    let addr = past(&script, p, 8);
+    store_at(&mut side, &mut script, addr, x, 8);
     for (addr, width) in [(r(5), 8), (r(5), 4), (plus(1, 8), 8)] {
         let term = side.read(&mut script, &load_of(addr.clone(), width)).term;
-        let index = script.named[term.as_str()];
+        let index = script.named[&term];
         // The body the clauses take is the load's value in every model, shown a byte at a
         // time, which takes the solver a small part of the work the whole value does.
-        let horn = script.body(index, true).to_owned();
+        let horn = script.body(index, true);
         for byte in 0..8 {
-            let part = |value: &str| format!("((_ extract {} {}) {value})", 8 * byte + 7, 8 * byte);
-            let (query, _) = script.query(&format!("(distinct {} {})", part(&term), part(&horn)));
+            let t = &script.terms;
+            let parts = [term, horn].map(|value| t.extract(value, 8 * byte + 7, 8 * byte));
+            let (query, _) = script.query(t.test("distinct", &parts));
             let mut z3 = std::process::Command::new("z3")
                 .args(["-in", "-smt2"])
                 .stdin(std::process::Stdio::piped())
@@ -4818,12 +4818,12 @@ fn the_size_of_a_load_past_stores_is_bounded() {
         let (mut script, mut side) = loading();
         let (p, x) = (side.term(&mut script, 1), side.term(&mut script, 2));
         for k in 0..stores {
-            let addr = format!("(bvadd {p} {})", constant(8 * k as u64));
-            store_at(&mut side, &mut script, &addr, &x, 8);
+            let addr = past(&script, p, 8 * k as u64);
+            store_at(&mut side, &mut script, addr, x, 8);
         }
         let addr = if nested { load_of(r(5), 8) } else { r(5) };
         let term = side.read(&mut script, &load_of(addr, 8)).term;
-        needed_text(&script, &term).len()
+        needed_text(&script, term).len()
     };
     let most = size(side::COMPARED, false);
     assert!(size(side::COMPARED, true) <= 3 * most);
@@ -4845,27 +4845,21 @@ fn a_load_past_more_stores_than_the_bound_keeps_the_bytes_decided_above_them() {
         side.term(&mut script, 3),
     );
     for k in 0..=side::COMPARED {
-        let addr = format!("(bvadd {q} {})", constant(8 * k as u64));
-        store_at(&mut side, &mut script, &addr, &y, 8);
+        let addr = past(&script, q, 8 * k as u64);
+        store_at(&mut side, &mut script, addr, y, 8);
     }
-    store_at(&mut side, &mut script, &p, &x, 4);
+    store_at(&mut side, &mut script, p, x, 4);
     let term = side.read(&mut script, &load_of(r(1), 8)).term;
     // Its upper half is the memory every store leaves, which is the load's value too.
-    let memory = side.memory.clone();
-    let read = |byte: u64| format!("(select {memory} (bvadd {p} {}))", constant(byte));
-    let expected = format!(
-        "(concat {} {} {} {} ((_ extract 31 0) {x}))",
-        read(7),
-        read(6),
-        read(5),
-        read(4)
-    );
-    assert_equal(&script, &term, &expected);
+    let t = &script.terms;
+    let read = |byte: u64| t.select(side.memory, past(&script, p, byte));
+    let expected = t.concat(&[read(7), read(6), read(5), read(4), t.extract(x, 31, 0)]);
+    assert_equal(&script, term, expected);
 }
 
 /// Asserts that z3 finds `term` equal to `expected` in every model of `script`.
-fn assert_equal(script: &crate::Script, term: &str, expected: &str) {
-    let (query, _) = script.query(&format!("(distinct {term} {expected})"));
+fn assert_equal(script: &crate::Script, term: Term, expected: Term) {
+    let (query, _) = script.query(script.terms.test("distinct", &[term, expected]));
     let mut z3 = std::process::Command::new("z3")
         .args(["-in", "-smt2"])
         .stdin(std::process::Stdio::piped())
@@ -4887,27 +4881,23 @@ fn a_load_compared_with_a_store_at_another_base_reads_what_memory_holds() {
     }
     let at = |side: &mut side::Side, script: &mut crate::Script, index, k: i64| {
         let base = side.term(script, index);
-        format!("(bvadd {base} {})", constant(k as u64))
+        past(script, base, k as u64)
     };
     for (stored, k, width) in [(4, 8, 4), (6, -5, 2), (4, -3, 1)] {
         for (loaded, l, size) in [(5, 3, 4), (5, -7, 2), (6, 0, 2)] {
             let (mut script, mut side) = loading();
             let x = side.term(&mut script, 2);
             let addr = at(&mut side, &mut script, stored, k);
-            store_at(&mut side, &mut script, &addr, &x, width);
+            store_at(&mut side, &mut script, addr, x, width);
             let term = side.read(&mut script, &load_of(plus(loaded, l), size)).term;
             let addr = at(&mut side, &mut script, loaded, l);
-            let memory = side.memory.clone();
-            let bytes: Vec<String> = (0..u64::from(size))
+            let t = &script.terms;
+            let bytes: Vec<Term> = (0..u64::from(size))
                 .rev()
-                .map(|byte| format!("(select {memory} (bvadd {addr} {}))", constant(byte)))
+                .map(|byte| t.select(side.memory, past(&script, addr, byte)))
                 .collect();
-            let expected = format!(
-                "((_ zero_extend {}) (concat {}))",
-                64 - 8 * u32::from(size),
-                bytes.join(" ")
-            );
-            assert_equal(&script, &term, &expected);
+            let expected = t.zero_extend(t.concat(&bytes), 64 - 8 * u32::from(size));
+            assert_equal(&script, term, expected);
         }
     }
 }
@@ -5291,21 +5281,17 @@ fn loads_read_through_stores_translate_to_integers() {
         side.term(&mut script, 2),
         side.term(&mut script, 3),
     );
-    store_at(
-        &mut side,
-        &mut script,
-        &format!("(bvadd {p} {})", constant(8)),
-        &x,
-        8,
-    );
-    store_at(&mut side, &mut script, &y, &x, 4);
-    let loads: Vec<String> = [plus(1, 4), plus(1, 10), r(5)]
+    let addr = past(&script, p, 8);
+    store_at(&mut side, &mut script, addr, x, 8);
+    store_at(&mut side, &mut script, y, x, 4);
+    let loads: Vec<Term> = [plus(1, 4), plus(1, 10), r(5)]
         .into_iter()
         .map(|addr| side.read(&mut script, &load_of(addr, 8)).term)
         .collect();
-    let (query, _) = script.query(&format!("(not (= {} {}))", loads[0], loads[2]));
+    let t = &script.terms;
+    let (query, _) = script.query(t.not(t.equal(loads[0], loads[2])));
     assert!(crate::integer::translate(&query).is_some(), "{query}");
-    let (query, _) = script.query(&format!("(not (= {} {}))", loads[1], loads[2]));
+    let (query, _) = script.query(t.not(t.equal(loads[1], loads[2])));
     assert!(crate::integer::translate(&query).is_some());
 }
 

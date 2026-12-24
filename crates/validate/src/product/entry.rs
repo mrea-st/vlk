@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use vlk_smt::smt::constant;
+use vlk_smt::smt::term::{Term, Terms};
 use vlk_types::types::{EntryAlignment, Extension};
 
 use super::{Application, Assumption, NARROW_STACK};
@@ -75,42 +75,37 @@ impl Fact {
     }
 
     /// The fact, `name` giving the term of each register.
-    pub(super) fn term(&self, mut name: impl FnMut(u16) -> String) -> String {
+    pub(super) fn term(&self, t: &Terms, mut name: impl FnMut(u16) -> Term) -> Term {
+        let half = t.constant(0xffff_ffff);
         match *self {
-            Self::Narrow(register) => format!("(bvult {} {})", name(register), constant(1 << 32)),
+            Self::Narrow(register) => t.test("bvult", &[name(register), t.constant(1 << 32)]),
             Self::Extended(register, extension) => {
                 let register = name(register);
-                format!("(= {register} {})", extended(&register, extension))
+                t.equal(register, extended(t, register, extension))
             }
             Self::StackPlace(sp) => {
                 let sp = name(sp);
-                format!(
-                    "(and (bvuge {sp} {}) (bvule {sp} {}))",
-                    constant(NARROW_STACK.0),
-                    constant(NARROW_STACK.1)
-                )
+                let bounds = [
+                    t.test("bvuge", &[sp, t.constant(NARROW_STACK.0)]),
+                    t.test("bvule", &[sp, t.constant(NARROW_STACK.1)]),
+                ];
+                t.test("and", &bounds)
             }
-            Self::Aligned(sp, alignment) => format!(
-                "(= (bvand {} {}) {})",
-                name(sp),
-                constant(alignment.modulus - 1),
-                constant(alignment.residue)
-            ),
-            Self::Joined(register, [low, high]) => format!(
-                "(= {} (bvor (bvshl {} {}) (bvand {} {})))",
-                name(register),
-                name(high),
-                constant(32),
-                name(low),
-                constant(0xffff_ffff)
-            ),
-            Self::Half(register, (whole, shift)) => format!(
-                "(= {} (bvand (bvlshr {} {}) {}))",
-                name(register),
-                name(whole),
-                constant(u64::from(shift)),
-                constant(0xffff_ffff)
-            ),
+            Self::Aligned(sp, alignment) => {
+                let past = t.apply("bvand", &[name(sp), t.constant(alignment.modulus - 1)]);
+                t.equal(past, t.constant(alignment.residue))
+            }
+            Self::Joined(register, [low, high]) => {
+                let register = name(register);
+                let high = t.apply("bvshl", &[name(high), t.constant(32)]);
+                let low = t.apply("bvand", &[name(low), half]);
+                t.equal(register, t.apply("bvor", &[high, low]))
+            }
+            Self::Half(register, (whole, shift)) => {
+                let register = name(register);
+                let shifted = t.apply("bvlshr", &[name(whole), t.constant(shift.into())]);
+                t.equal(register, t.apply("bvand", &[shifted, half]))
+            }
         }
     }
 
@@ -161,21 +156,17 @@ impl Fact {
 
 /// The 64-bit term of `value` with its low bits extended as `extension`
 /// says, and the bits above the extension's width kept.
-pub(super) fn extended(value: &str, extension: Extension) -> String {
+pub(super) fn extended(t: &Terms, value: Term, extension: Extension) -> Term {
     let (bits, width) = (u32::from(extension.bits), u32::from(extension.width));
-    let low = format!(
-        "((_ {} {}) ((_ extract {} 0) {value}))",
-        if extension.signed {
-            "sign_extend"
-        } else {
-            "zero_extend"
-        },
-        width - bits,
-        bits - 1
-    );
+    let op = if extension.signed {
+        "sign_extend"
+    } else {
+        "zero_extend"
+    };
+    let low = t.extend(op, t.extract(value, bits - 1, 0), width - bits);
     if width == 64 {
         low
     } else {
-        format!("(concat ((_ extract 63 {width}) {value}) {low})")
+        t.concat(&[t.extract(value, 63, width), low])
     }
 }

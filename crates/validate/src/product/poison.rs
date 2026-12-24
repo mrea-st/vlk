@@ -4,14 +4,16 @@
 //! handed on may differ in masked bits; branches, addresses and stores are compared whole.
 
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 use super::side::Side;
 use super::walk::unwinds;
 use super::{Application, Candidate};
-use crate::{BITS, Script};
+use crate::Script;
 use vlk_ir::ir::cfg::{self, Cfg};
 use vlk_ir::ir::{BinOp, Cond, Expr, Operation, Stmt, StmtKind};
-use vlk_smt::smt::{condition, constant, low};
+use vlk_smt::smt::holds;
+use vlk_smt::smt::term::{Term, Terms};
 
 /// Where the masks' registers start: the mask of register `r` is `r` past it.
 const BASE: u16 = 0x8000;
@@ -153,9 +155,11 @@ pub(super) fn mask(
     side: &mut Side,
     (expr, bits): (&Expr, u32),
     masked: &BTreeSet<u16>,
-    undefined: &[String],
-) -> Option<String> {
+    undefined: &[Term],
+) -> Option<Term> {
+    let terms = Rc::clone(&script.terms);
     let mut masks = Masks {
+        terms: &terms,
         script,
         side,
         masked,
@@ -163,38 +167,40 @@ pub(super) fn mask(
         undefined,
     };
     let mask = masks.of(expr, bits)?;
-    Some(script.define(BITS, low(&mask, bits)))
+    Some(script.define(terms.low(mask, bits)))
 }
 
 struct Masks<'a> {
+    terms: &'a Terms,
     script: &'a mut Script,
     side: &'a mut Side,
     masked: &'a BTreeSet<u16>,
     root: &'a Expr,
-    undefined: &'a [String],
+    undefined: &'a [Term],
 }
 
 impl Masks<'_> {
     /// The mask of `expr`, of which the low `bits` bits count.
-    fn of(&mut self, expr: &Expr, bits: u32) -> Option<String> {
+    fn of(&mut self, expr: &Expr, bits: u32) -> Option<Term> {
+        let t = self.terms;
         let mask = match expr {
             Expr::Reg { index, width } => {
                 if !self.masked.contains(index) {
                     return None;
                 }
-                low(&self.side.term(self.script, of(*index)), u32::from(*width))
+                t.low(self.side.term(self.script, of(*index)), u32::from(*width))
             }
             Expr::Apply {
                 op: Operation::Undefined,
                 ..
-            } => constant(u64::MAX),
+            } => t.constant(u64::MAX),
             Expr::SignExtend { value, width } => {
                 let width = u32::from(*width) * 8;
                 let mask = self.of(value, bits.min(width))?;
                 if bits <= width {
                     mask
                 } else {
-                    low(&mask, width - 1)
+                    t.low(mask, width - 1)
                 }
             }
             Expr::Bin {
@@ -213,7 +219,7 @@ impl Masks<'_> {
             } => self.choice((*cond, *width), [lhs, rhs], [then, els], bits)?,
             _ => return None,
         };
-        Some(self.script.define(BITS, mask))
+        Some(self.script.define(mask))
     }
 
     fn operation(
@@ -222,7 +228,8 @@ impl Masks<'_> {
         (lhs, rhs): (&Expr, &Expr),
         width: u32,
         bits: u32,
-    ) -> Option<String> {
+    ) -> Option<Term> {
+        let t = self.terms;
         let count = match rhs {
             Expr::Const(count, _) => Some((count & 63) as u32),
             _ => None,
@@ -231,41 +238,41 @@ impl Masks<'_> {
             (BinOp::And, Expr::Const(kept, _)) => bits.min(64 - kept.leading_zeros()),
             _ => bits,
         };
-        let shifted = |mask: String, shift: &str, count: String| {
-            format!("({shift} {mask} {})", low(&count, 6))
-        };
+        let shifted =
+            |mask: Term, shift: &'static str, count: Term| t.apply(shift, &[mask, t.low(count, 6)]);
         let mask = match op {
             BinOp::And | BinOp::Or | BinOp::Xor | BinOp::Add | BinOp::Sub | BinOp::Mul => {
                 let sides = [(lhs, rhs), (rhs, lhs)];
                 let masks = sides.map(|(one, other)| self.of(one, read(other)));
                 let mut parts = Vec::new();
                 for (number, (_, other)) in sides.into_iter().enumerate() {
-                    let Some(mask) = &masks[number] else {
+                    let Some(mask) = masks[number] else {
                         continue;
                     };
                     parts.push(match op {
-                        BinOp::Xor => mask.clone(),
+                        BinOp::Xor => mask,
                         BinOp::Add | BinOp::Sub => self.upper(mask, bits),
                         BinOp::Mul => {
                             let (upper, other) = (self.upper(mask, bits), self.value(other));
-                            format!("(bvmul {upper} (bvand {other} (bvneg {other})))")
+                            let lowest = t.apply("bvand", &[other, t.apply("bvneg", &[other])]);
+                            t.apply("bvmul", &[upper, lowest])
                         }
                         _ => {
                             let mut passes = self.value(other);
                             if op == BinOp::Or {
-                                passes = format!("(bvnot {passes})");
+                                passes = t.apply("bvnot", &[passes]);
                             }
-                            if let Some(free) = &masks[1 - number] {
-                                passes = format!("(bvor {passes} {free})");
+                            if let Some(free) = masks[1 - number] {
+                                passes = t.apply("bvor", &[passes, free]);
                             }
-                            format!("(bvand {mask} {passes})")
+                            t.apply("bvand", &[mask, passes])
                         }
                     });
                 }
-                match &parts[..] {
+                match parts[..] {
                     [] => return None,
-                    [one] => one.clone(),
-                    _ => format!("(bvor {})", parts.join(" ")),
+                    [one] => one,
+                    _ => t.apply("bvor", &parts),
                 }
             }
             BinOp::Shl => {
@@ -279,12 +286,12 @@ impl Masks<'_> {
             // The sign and its copies are one value.
             BinOp::Sar => {
                 let mask = self.of(lhs, width)?;
-                shifted(low(&mask, width - 1), "bvlshr", self.value(rhs))
+                shifted(t.low(mask, width - 1), "bvlshr", self.value(rhs))
             }
             _ => return None,
         };
         let apart = self.apart(lhs, rhs);
-        Some(when(&apart, &mask))
+        Some(self.when(apart, mask))
     }
 
     /// The mask of the arm taken. Where undefined bits decide which one is, the only bit the
@@ -295,133 +302,128 @@ impl Masks<'_> {
         compared: [&Expr; 2],
         arms: [&Expr; 2],
         bits: u32,
-    ) -> Option<String> {
+    ) -> Option<Term> {
+        let t = self.terms;
+        let zero = t.constant(0);
         let width = u32::from(width);
         let deciding = compared.map(|expr| self.of(expr, width));
         let masks = arms.map(|expr| self.of(expr, bits));
         if deciding.iter().chain(&masks).all(Option::is_none) {
             return None;
         }
-        let [then, els] = masks.map(|mask| mask.unwrap_or_else(|| constant(0)));
+        let [then, els] = masks.map(|mask| mask.unwrap_or(zero));
         let [lhs, rhs] = compared.map(|expr| self.value(expr));
-        let taken = condition(cond, &lhs, &rhs, width);
-        let arm = format!("(ite {taken} {then} {els})");
+        let arm = t.choose(holds(t, cond, lhs, rhs, width), then, els);
         if deciding.iter().all(Option::is_none) {
             return Some(arm);
         }
         // What the undefined bits of one operand reach: its extremes, and the other operand.
-        let sign = constant(1 << (width - 1));
+        let sign = t.constant(1 << (width - 1));
         let mut outcomes = Vec::new();
-        for (number, mask) in deciding.iter().enumerate() {
+        for (number, mask) in deciding.into_iter().enumerate() {
             let Some(mask) = mask else { continue };
-            let (value, other) = if number == 0 {
-                (&lhs, &rhs)
-            } else {
-                (&rhs, &lhs)
-            };
-            let least = format!("(bvand {value} (bvnot {mask}))");
-            let most = format!("(bvor {value} {mask})");
+            let (value, other) = if number == 0 { (lhs, rhs) } else { (rhs, lhs) };
+            let least = t.apply("bvand", &[value, t.apply("bvnot", &[mask])]);
+            let most = t.apply("bvor", &[value, mask]);
+            let top = t.apply("bvand", &[mask, sign]);
             for reached in [
-                format!("(bvor {least} (bvand {mask} {sign}))"),
-                format!("(bvand {most} (bvnot (bvand {mask} {sign})))"),
-                format!("(bvor {least} (bvand {mask} {other}))"),
+                t.apply("bvor", &[least, top]),
+                t.apply("bvand", &[most, t.apply("bvnot", &[top])]),
+                t.apply("bvor", &[least, t.apply("bvand", &[mask, other])]),
                 least,
                 most,
             ] {
-                let reached = self.script.define(BITS, reached);
+                let reached = self.script.define(reached);
                 let (lhs, rhs) = if number == 0 {
-                    (&reached, &rhs)
+                    (reached, rhs)
                 } else {
-                    (&lhs, &reached)
+                    (lhs, reached)
                 };
-                let outcome = condition(cond, lhs, rhs, width);
-                outcomes.push(self.script.define("Bool", outcome));
+                outcomes.push(self.script.define(holds(t, cond, lhs, rhs, width)));
             }
         }
-        let refused: Vec<String> = outcomes.iter().map(|it| format!("(not {it})")).collect();
+        let refused: Vec<Term> = outcomes.iter().map(|&it| t.not(it)).collect();
         let [first, second] = arms.map(|expr| self.value(expr));
-        let common = self.script.define(BITS, format!("(bvand {then} {els})"));
-        let apart_bits = low(
-            &format!("(bvand (bvxor {first} {second}) (bvnot {common}))"),
-            bits,
-        );
-        let bit = self.script.define(BITS, apart_bits);
-        let mut independent = vec!["true".to_owned()];
+        let common = self.script.define(t.apply("bvand", &[then, els]));
+        let apart = t.apply("bvxor", &[first, second]);
+        let apart = t.apply("bvand", &[apart, t.apply("bvnot", &[common])]);
+        let bit = self.script.define(t.low(apart, bits));
+        let mut independent = Vec::new();
         for expr in compared {
             independent.extend(arms.map(|arm| self.apart(expr, arm)));
         }
-        let independent = format!("(and {})", independent.join(" "));
-        let either = format!(
-            "(and {independent} {} (or {}) (or {}) (= (bvand {bit} (bvsub {bit} {})) {}))",
+        let independent = t.every(&independent);
+        let below = t.apply("bvsub", &[bit, t.constant(1)]);
+        let either = [
+            independent,
             self.apart(compared[0], compared[1]),
-            outcomes.join(" "),
-            refused.join(" "),
-            constant(1),
-            constant(0)
-        );
-        let decided: Vec<String> = deciding
-            .iter()
+            t.test("or", &outcomes),
+            t.test("or", &refused),
+            t.equal(t.apply("bvand", &[bit, below]), zero),
+        ];
+        let decided: Vec<Term> = deciding
+            .into_iter()
             .flatten()
-            .map(|mask| format!("(= {} {})", low(mask, width), constant(0)))
+            .map(|mask| t.equal(t.low(mask, width), zero))
             .collect();
-        let settled = format!("(or {independent} (and {}))", decided.join(" "));
-        Some(format!(
-            "(ite {either} (bvor {common} {bit}) {})",
-            when(&settled, &arm)
-        ))
+        let settled = t.test("or", &[independent, t.test("and", &decided)]);
+        let arm = self.when(settled, arm);
+        Some(t.choose(t.test("and", &either), t.apply("bvor", &[common, bit]), arm))
     }
 
-    fn value(&mut self, expr: &Expr) -> String {
+    fn value(&mut self, expr: &Expr) -> Term {
         let before = super::run::undefined_before(self.root, expr)
             .expect("an operand is part of the value it is read for");
         let value = self
             .side
             .evaluate(self.script, expr, &self.undefined[before..]);
-        self.script.define(BITS, value.term)
+        self.script.define(value.term)
     }
 
     /// `mask` where it is every bit from one up to the last of `bits`: a sum with such an
     /// operand reaches every value there, and carries nothing past it.
-    fn upper(&mut self, mask: &str, bits: u32) -> String {
-        let top = format!("(bvshl {mask} {})", constant(u64::from(64 - bits)));
-        let top = self.script.define(BITS, top);
-        when(
-            &format!("(= (bvand {top} (bvneg {top})) (bvneg {top}))"),
-            mask,
-        )
+    fn upper(&mut self, mask: Term, bits: u32) -> Term {
+        let t = self.terms;
+        let top = t.apply("bvshl", &[mask, t.constant(u64::from(64 - bits))]);
+        let top = self.script.define(top);
+        let lowest = t.apply("bvneg", &[top]);
+        let whole = t.equal(t.apply("bvand", &[top, lowest]), lowest);
+        self.when(whole, mask)
     }
 
     /// That no undefined bits are read by both expressions, which could not be chosen apart.
-    fn apart(&mut self, one: &Expr, other: &Expr) -> String {
+    fn apart(&mut self, one: &Expr, other: &Expr) -> Term {
+        let t = self.terms;
         let [one, other] = [one, other].map(|expr| {
             let mut read = BTreeSet::new();
             crate::registers_read(expr, &mut read);
             read
         });
-        let mut defined = vec!["true".to_owned()];
+        let mut defined = Vec::new();
         for register in one.intersection(&other) {
             if self.masked.contains(register) {
                 let mask = self.side.term(self.script, of(*register));
-                defined.push(format!("(= {mask} {})", constant(0)));
+                defined.push(t.equal(mask, t.constant(0)));
             }
         }
-        match &defined[..] {
-            [always] => always.clone(),
-            _ => format!("(and {})", defined.join(" ")),
+        match defined[..] {
+            [] => t.boolean(true),
+            _ => t.every(&defined),
+        }
+    }
+
+    fn when(&self, condition: Term, mask: Term) -> Term {
+        let t = self.terms;
+        if condition == t.boolean(true) {
+            mask
+        } else {
+            t.choose(condition, mask, t.constant(0))
         }
     }
 }
 
-fn when(condition: &str, mask: &str) -> String {
-    if condition == "true" {
-        mask.to_owned()
-    } else {
-        format!("(ite {condition} {mask} {})", constant(0))
-    }
-}
-
-pub(super) fn set(before: &mut Side, after: &mut Side, register: u16, term: &str) {
+pub(super) fn set(before: &mut Side, after: &mut Side, register: u16, term: Term) {
     for side in [before, after] {
-        side.registers.insert(of(register), term.to_owned());
+        side.registers.insert(of(register), term);
     }
 }

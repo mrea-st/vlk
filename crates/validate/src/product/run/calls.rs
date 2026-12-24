@@ -1,10 +1,11 @@
 //! What both sides do at a call.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use vlk_ir::ir::memory::{CallReach, call_reach, sp_offset};
 use vlk_ir::ir::{Call, Expr, RegRef, Stmt, StmtKind};
-use vlk_smt::smt::{constant, low};
+use vlk_smt::smt::term::{Sort, Term};
 
 use super::{Execution, UNRELATED_STACK, stack_origin};
 use crate::product::side::{Kept, Layer, Side, Writes};
@@ -196,7 +197,7 @@ impl Execution<'_> {
                 .map(|output| output.register)
                 .collect()
         });
-        let dropped: BTreeMap<u16, String> = routed
+        let dropped: BTreeMap<u16, Term> = routed
             .difference(&kept)
             .filter(|register| fresh.contains_key(register))
             .map(|&register| (register, self.script.havoc(BITS)))
@@ -211,25 +212,25 @@ impl Execution<'_> {
         let unwound = (!pads.is_empty())
             .then(|| [self.before.registers.clone(), self.after.registers.clone()]);
         for (side, stmt) in [(&mut self.before, old_stmt), (&mut self.after, new_stmt)] {
-            let outputs: Vec<(RegRef, String)> = stmt
+            let outputs: Vec<(RegRef, Term)> = stmt
                 .call_outputs()
                 .iter()
                 .map(|output| {
                     let value = fresh
                         .get(&output.register)
-                        .cloned()
+                        .copied()
                         .unwrap_or_else(|| side.term(&mut self.script, output.register));
                     (output.dest, value)
                 })
                 .collect();
-            for (&register, term) in &fresh {
+            for (&register, &term) in &fresh {
                 if !routed.contains(&register) {
-                    side.registers.insert(register, term.clone());
-                    self.left_by_calls.insert(term.clone());
+                    side.registers.insert(register, term);
+                    self.left_by_calls.insert(term);
                 }
             }
             for (dest, value) in outputs {
-                side.set(dest, &value);
+                side.set(&self.script.terms, dest, value);
             }
         }
         self.after.registers.extend(dropped);
@@ -241,12 +242,13 @@ impl Execution<'_> {
                 .map(|output| output.dest.index),
         );
         for register in written.filter(|register| masked.contains(register)) {
-            poison::set(&mut self.before, &mut self.after, register, &constant(0));
+            let none = self.script.terms.constant(0);
+            poison::set(&mut self.before, &mut self.after, register, none);
         }
         self.stack_slots((at_old, at_new), more)?;
         let memory = self.script.havoc(MEMORY);
-        self.keep_frame(old_stmt, new_stmt, (at_old, at_new), &memory);
-        self.before.memory.clone_from(&memory);
+        self.keep_frame(old_stmt, new_stmt, (at_old, at_new), memory);
+        self.before.memory = memory;
         self.after.memory = memory;
         if let Some(registers) = unwound {
             self.unwind(old_stmt, new_stmt, registers, fresh, &pads)?;
@@ -261,8 +263,8 @@ impl Execution<'_> {
         &mut self,
         old_stmt: &Stmt,
         new_stmt: &Stmt,
-        [old_registers, new_registers]: [BTreeMap<u16, String>; 2],
-        mut fresh: BTreeMap<u16, String>,
+        [old_registers, new_registers]: [BTreeMap<u16, Term>; 2],
+        mut fresh: BTreeMap<u16, Term>,
         pads: &[u64],
     ) -> Result<(), &'static str> {
         let (masked, sp, pointer_bits) = (self.masked, self.sp, self.pointer_bits);
@@ -285,9 +287,9 @@ impl Execution<'_> {
             .zip([old_stmt, new_stmt])
         {
             side.registers = registers;
-            for (&register, term) in fresh.iter().chain(thrown.iter().map(|(r, t)| (r, t))) {
+            for (register, term) in fresh.iter().map(|(&r, &t)| (r, t)).chain(thrown) {
                 if register != sp {
-                    side.registers.insert(register, term.clone());
+                    side.registers.insert(register, term);
                 }
             }
             side.follow_frame(stmt, sp);
@@ -318,15 +320,15 @@ impl Execution<'_> {
         for register in fresh.keys().copied().chain(given) {
             if masked.contains(&register) {
                 let undefined = lost.contains(&register);
-                let undefined = constant(if undefined { u64::MAX } else { 0 });
-                poison::set(&mut old_side, &mut new_side, register, &undefined);
+                let undefined = if undefined { u64::MAX } else { 0 };
+                let undefined = self.script.terms.constant(undefined);
+                poison::set(&mut old_side, &mut new_side, register, undefined);
             }
         }
-        let throws = self.script.havoc("Bool");
+        let throws = self.script.havoc(Sort::Bool);
+        let t = Rc::clone(&self.script.terms);
         for &pad in pads {
-            let taken = self
-                .script
-                .define("Bool", format!("(and {} {throws})", self.path));
+            let taken = self.script.define(t.test("and", &[self.path, throws]));
             self.edges.push((
                 self.target(pad)
                     .map_err(|_| "exceptions unwind outside the blocks")?,
@@ -337,7 +339,7 @@ impl Execution<'_> {
         }
         self.path = self
             .script
-            .define("Bool", format!("(and {} (not {throws}))", self.path));
+            .define(t.test("and", &[self.path, t.not(throws)]));
         Ok(())
     }
 
@@ -372,8 +374,8 @@ impl Execution<'_> {
         }
         for (old, new, bits) in &inputs {
             let (a, b) = self.compare(old, new, *bits, true);
-            self.before.assume(&mut self.script, &a.defined);
-            self.after.assume(&mut self.script, &b.defined);
+            self.before.assume(&mut self.script, a.defined);
+            self.after.assume(&mut self.script, b.defined);
         }
         Ok(paired)
     }
@@ -386,11 +388,9 @@ impl Execution<'_> {
         let depth = (stack_depth(old_stmt), stack_depth(new_stmt));
         let stack = application.stack_entries.0;
         let entering = |side: &mut Side, script: &mut Script, depth: i64| {
-            format!(
-                "(bvsub {} {})",
-                side.term(script, stack),
-                constant(depth as u64)
-            )
+            let stack = side.term(script, stack);
+            let depth = script.terms.constant(depth as u64);
+            script.terms.apply("bvsub", &[stack, depth])
         };
         let old = entering(&mut self.before, &mut self.script, depth.0);
         let new = entering(&mut self.after, &mut self.script, depth.1);
@@ -402,14 +402,15 @@ impl Execution<'_> {
             if !self.related && depth.0 == depth.1 {
                 entered = format!("{entered}, {UNRELATED_STACK}");
             }
-            self.obligations.push((
-                entered,
-                format!(
-                    "(and {} {} (not (= {old} {new})))",
-                    self.path, self.before.defined
-                ),
-            ));
+            self.obligations.push((entered, self.unequal(old, new)));
         }
+    }
+
+    /// That the original side comes this far, defined, and the two terms differ.
+    fn unequal(&self, old: Term, new: Term) -> Term {
+        let t = &self.script.terms;
+        let differ = t.not(t.equal(old, new));
+        t.test("and", &[self.path, self.before.defined, differ])
     }
 
     fn callee_reads(&mut self, old_stmt: &Stmt, at_old: usize, paired: &[u16]) {
@@ -473,44 +474,35 @@ impl Execution<'_> {
             let old = self.before.term(&mut self.script, register);
             let new = self.after.term(&mut self.script, register);
             if old != new {
-                let (old, new) = match undefined {
-                    Some(undefined) => {
-                        self.script.trust(Assumption::UndefinedApart);
-                        (
-                            format!("(bvand {old} (bvnot {undefined}))"),
-                            format!("(bvand {new} (bvnot {undefined}))"),
-                        )
-                    }
-                    None => (old, new),
-                };
+                if undefined.is_some() {
+                    self.script.trust(Assumption::UndefinedApart);
+                }
                 let bits = old_stmt
                     .call()
                     .map_or(u64::MAX, |call| call.convention.unnamed_bits(register));
-                let (old, new) = if bits == u64::MAX {
-                    (old, new)
-                } else {
-                    let bits = constant(bits);
-                    (
-                        format!("(bvand {old} {bits})"),
-                        format!("(bvand {new} {bits})"),
-                    )
-                };
+                let t = &self.script.terms;
+                let [old, new] = [old, new].map(|mut term| {
+                    if let Some(undefined) = undefined {
+                        term = t.apply("bvand", &[term, t.apply("bvnot", &[undefined])]);
+                    }
+                    if bits != u64::MAX {
+                        term = t.apply("bvand", &[term, t.constant(bits)]);
+                    }
+                    term
+                });
                 self.obligations.push((
                     format!("{}: register {register} read by the callee", self.what),
-                    format!(
-                        "(and {} {} (not (= {old} {new})))",
-                        self.path, self.before.defined
-                    ),
+                    self.unequal(old, new),
                 ));
             }
         }
     }
 
     /// What the registers the call changes hold after it.
-    fn call_results(&mut self, old_stmt: &Stmt) -> BTreeMap<u16, String> {
+    fn call_results(&mut self, old_stmt: &Stmt) -> BTreeMap<u16, Term> {
         let application = self.application;
         let changed = old_stmt.call_clobbers();
-        let mut fresh: BTreeMap<u16, String> = changed
+        let mut fresh: BTreeMap<u16, Term> = changed
             .iter()
             .map(|&register| (register, self.script.havoc(BITS)))
             .collect();
@@ -522,17 +514,17 @@ impl Execution<'_> {
             && let Some(primary) = old_stmt.primary_call_output()
             && let Some(value) = fresh.get_mut(&primary.register)
         {
-            let low = self.script.havoc("(_ BitVec 32)");
+            let low = self.script.havoc(Sort::Bits(32));
             self.script.trust(Assumption::NarrowCallee);
-            *value = self
-                .script
-                .define(BITS, format!("((_ zero_extend 32) {low})"));
+            *value = self.script.define(self.script.terms.zero_extend(low, 32));
         }
         if let Some(extension) = application.result_extensions.of(old_stmt)
             && let Some(primary) = old_stmt.primary_call_output()
             && let Some(value) = fresh.get_mut(&primary.register)
         {
-            *value = self.script.define(BITS, entry::extended(value, extension));
+            *value = self
+                .script
+                .define(entry::extended(&self.script.terms, *value, extension));
             self.script.trust(Assumption::ExtendedResult);
         }
         fresh
@@ -569,15 +561,12 @@ impl Execution<'_> {
                     let old = self.before.term(&mut self.script, slot.register);
                     let new = self.after.term(&mut self.script, slot.register);
                     if old != new {
+                        let t = &self.script.terms;
+                        let [old, new] =
+                            [old, new].map(|term| t.low(term, u32::from(slot.width) * 8));
                         self.obligations.push((
                             format!("{}: {}", self.what, slots::UNSEEN_STACK_READ),
-                            format!(
-                                "(and {} {} (not (= {} {})))",
-                                self.path,
-                                self.before.defined,
-                                low(&old, u32::from(slot.width) * 8),
-                                low(&new, u32::from(slot.width) * 8)
-                            ),
+                            self.unequal(old, new),
                         ));
                     }
                 }
@@ -588,8 +577,8 @@ impl Execution<'_> {
                     index: slot.register,
                     width: slot.width * 8,
                 };
-                self.before.set(dest, &term);
-                self.after.set(dest, &term);
+                self.before.set(&self.script.terms, dest, term);
+                self.after.set(&self.script.terms, dest, term);
             }
             for slot in &separated.slots {
                 if masked.contains(&slot.register) {
@@ -597,7 +586,7 @@ impl Execution<'_> {
                         &mut self.before,
                         &mut self.after,
                         slot.register,
-                        &constant(0),
+                        self.script.terms.constant(0),
                     );
                 }
             }
@@ -611,7 +600,7 @@ impl Execution<'_> {
         old_stmt: &Stmt,
         new_stmt: &Stmt,
         (at_old, at_new): (usize, usize),
-        memory: &str,
+        memory: Term,
     ) {
         let (application, index) = (self.application, self.index);
         let (sp, pointer_bits) = (self.sp, self.pointer_bits);
@@ -662,20 +651,21 @@ impl Execution<'_> {
         // byte is kept only where both sides place it so.
         if let Some((sp, (old_offset, new_offset), owned)) = owned {
             self.script.trust(Assumption::KeptFrame);
-            let entry = |term: String, offset: i64| {
+            let t = Rc::clone(&self.script.terms);
+            let entry = |term: Term, offset: i64| {
                 if offset == 0 {
                     term
                 } else {
-                    format!("(bvsub {term} {})", constant(offset as u64))
+                    t.apply("bvsub", &[term, t.constant(offset as u64)])
                 }
             };
-            let stack = (
+            let stack = [
                 entry(self.before.term(&mut self.script, sp), old_offset),
                 entry(self.after.term(&mut self.script, sp), new_offset),
-            );
+            ];
             self.before.layers.borrow_mut().push(Layer {
-                memory: memory.to_owned(),
-                inner: self.before.memory.clone(),
+                memory,
+                inner: self.before.memory,
                 writes: Some(Writes::Keeps {
                     sp: (sp, pointer_bits),
                     stack,

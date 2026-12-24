@@ -1,13 +1,15 @@
 //! What both sides do at one statement that is not an assignment, by its kind.
 
+use std::rc::Rc;
+
 use vlk_ir::ir::memory::{MayWrite, may_write};
 use vlk_ir::ir::semantics::{case, case_taken};
 use vlk_ir::ir::{Cond, Expr, RegRef, Stmt};
-use vlk_smt::smt::constant;
+use vlk_smt::smt::term::Term;
 
 use super::{
-    Execution, MAY_BE_READ, UNFOLLOWED_RETURN, arguments_apart, frame_outside, same, stack_origin,
-    truth, undefined_after,
+    Execution, MAY_BE_READ, UNFOLLOWED_RETURN, arguments_apart, differs, frame_outside, same,
+    stack_origin, truth, undefined_after,
 };
 use crate::product::side::{Kept, Layer, Side, Writes};
 use crate::product::{Assumption, Compared, frame, poison};
@@ -27,8 +29,8 @@ impl Execution<'_> {
             let [a, b] = [(&mut self.before, addr), (&mut self.after, new_addr)]
                 .map(|(side, addr)| side.evaluate(&mut self.script, addr, &[]).term);
             [
-                self.before.place(&mut self.script, addr, &a, width),
-                self.after.place(&mut self.script, new_addr, &b, width),
+                self.before.place(&mut self.script, addr, a, width),
+                self.after.place(&mut self.script, new_addr, b, width),
             ]
         };
         if places[0].apart(&places[1]) {
@@ -36,10 +38,10 @@ impl Execution<'_> {
         }
         let (a, b) = self.compare(addr, new_addr, application.pointer_bits(), false);
         let (v, w) = self.compare(value, new_value, u32::from(width) * 8, false);
-        self.before.assume(&mut self.script, &a.defined);
-        self.before.assume(&mut self.script, &v.defined);
-        self.after.assume(&mut self.script, &b.defined);
-        self.after.assume(&mut self.script, &w.defined);
+        self.before.assume(&mut self.script, a.defined);
+        self.before.assume(&mut self.script, v.defined);
+        self.after.assume(&mut self.script, b.defined);
+        self.after.assume(&mut self.script, w.defined);
         if let Some(outside) = frame_outside(
             &mut self.script,
             &self.before,
@@ -47,20 +49,20 @@ impl Execution<'_> {
             &places[0],
             &application.loaded,
         ) {
-            self.before.assume(&mut self.script, &outside);
-            self.after.assume(&mut self.script, &outside);
+            self.before.assume(&mut self.script, outside);
+            self.after.assume(&mut self.script, outside);
         }
         if let Some(apart) = application
             .own_arguments
             .and_then(|own| arguments_apart(&mut self.script, &self.before, addr, &places[0], own))
         {
-            self.before.assume(&mut self.script, &apart);
-            self.after.assume(&mut self.script, &apart);
+            self.before.assume(&mut self.script, apart);
+            self.after.assume(&mut self.script, apart);
         }
         // The obligations above make the rewritten store write the original's bytes,
         // so both sides go on with one memory, as they enter each block with one.
-        self.before.store(&mut self.script, &places[0], &v.term);
-        self.after.memory.clone_from(&self.before.memory);
+        self.before.store(&mut self.script, &places[0], v.term);
+        self.after.memory = self.before.memory;
         true
     }
 
@@ -79,26 +81,15 @@ impl Execution<'_> {
             new_lhs,
             new_rhs,
         );
-        if !same(&self.before, &self.after, &old, &new) {
-            self.obligations.push((
-                self.what.clone(),
-                format!(
-                    "(and {} {} {} (or (not {}) (not {}) (not (= {} {}))))",
-                    self.path,
-                    self.before.defined,
-                    old.defined,
-                    self.after.defined,
-                    new.defined,
-                    old.term,
-                    new.term
-                ),
-            ));
+        let t = Rc::clone(&self.script.terms);
+        let sides = (&self.before, &self.after);
+        if !same(sides.0, sides.1, old, new) {
+            self.obligations
+                .push((self.what.clone(), differs(&t, self.path, sides, old, new)));
         }
-        self.before.assume(&mut self.script, &old.defined);
-        self.after.assume(&mut self.script, &new.defined);
-        let taken = self
-            .script
-            .define("Bool", format!("(and {} {})", self.path, old.term));
+        self.before.assume(&mut self.script, old.defined);
+        self.after.assume(&mut self.script, new.defined);
+        let taken = self.script.define(t.test("and", &[self.path, old.term]));
         self.edges.push((
             self.target(address)?,
             taken,
@@ -107,14 +98,14 @@ impl Execution<'_> {
         ));
         self.path = self
             .script
-            .define("Bool", format!("(and {} (not {}))", self.path, old.term));
+            .define(t.test("and", &[self.path, t.not(old.term)]));
         Ok(())
     }
 
     pub(super) fn jump(&mut self, address: u64) -> Result<(), &'static str> {
         self.edges.push((
             self.target(address)?,
-            self.path.clone(),
+            self.path,
             self.before.clone(),
             self.after.clone(),
         ));
@@ -128,24 +119,25 @@ impl Execution<'_> {
         cases: &[(i64, u64)],
         (default, new_default): (Option<u64>, Option<u64>),
     ) -> Result<(), &'static str> {
+        let t = Rc::clone(&self.script.terms);
+        let is = |index: Term, number| t.equal(index, t.constant(case(number, width)));
         let tests = |script: &mut Script, before: &mut Side, chosen: &Expr| {
             let Expr::Const(number, _) = chosen else {
                 return None;
             };
             let way = case_taken(*number, width, cases, default)?;
             let old = before.evaluate(script, &index.clone().low(width), &[]);
-            let is = |number| format!("(= {} {})", old.term, constant(case(number, width)));
-            let mut goes = vec!["false".to_owned()];
+            let mut goes = vec![t.boolean(false)];
             goes.extend(
                 cases
                     .iter()
                     .filter(|(_, target)| *target == way)
-                    .map(|(number, _)| is(*number)),
+                    .map(|(number, _)| is(old.term, *number)),
             );
             if default == Some(way) {
-                let others = cases.iter().map(|(number, _)| is(*number));
-                let others: Vec<String> = others.collect();
-                goes.push(format!("(not (or false {}))", others.join(" ")));
+                let mut others = vec![t.boolean(false)];
+                others.extend(cases.iter().map(|(number, _)| is(old.term, *number)));
+                goes.push(t.not(t.test("or", &others)));
             }
             Some((old, goes))
         };
@@ -153,41 +145,35 @@ impl Execution<'_> {
         let old = if let Some((old, goes)) = tests(&mut self.script, &mut self.before, &new_index) {
             // A rewritten side that goes one way needs no more than that the original
             // goes there.
+            let elsewhere = t.not(t.test("or", &goes));
             self.obligations.push((
                 self.what.clone(),
-                format!(
-                    "(and {} {} {} (not (or {})))",
-                    self.path,
-                    self.before.defined,
-                    old.defined,
-                    goes.join(" ")
+                t.test(
+                    "and",
+                    &[self.path, self.before.defined, old.defined, elsewhere],
                 ),
             ));
             old
         } else {
             let (old, new) = self.compare(&old_index, &new_index, 64, false);
-            self.after.assume(&mut self.script, &new.defined);
+            self.after.assume(&mut self.script, new.defined);
             old
         };
-        self.before.assume(&mut self.script, &old.defined);
-        let mut others = Vec::new();
+        self.before.assume(&mut self.script, old.defined);
+        let mut others = vec![self.path];
         for (number, address) in cases {
-            let test = format!("(= {} {})", old.term, constant(case(*number, width)));
-            let taken = self
-                .script
-                .define("Bool", format!("(and {} {test})", self.path));
+            let test = is(old.term, *number);
+            let taken = self.script.define(t.test("and", &[self.path, test]));
             self.edges.push((
                 self.target(*address)?,
                 taken,
                 self.before.clone(),
                 self.after.clone(),
             ));
-            others.push(format!("(not {test})"));
+            others.push(t.not(test));
         }
         if let Some(address) = default {
-            let taken = self
-                .script
-                .define("Bool", format!("(and {} {})", self.path, others.join(" ")));
+            let taken = self.script.define(t.test("and", &others));
             if new_default.is_some() {
                 self.edges.push((
                     self.target(address)?,
@@ -198,7 +184,7 @@ impl Execution<'_> {
             } else {
                 self.obligations.push((
                     format!("{}: the index is one of its cases", self.what),
-                    format!("(and {taken} {})", self.before.defined),
+                    t.test("and", &[taken, self.before.defined]),
                 ));
             }
         }
@@ -209,7 +195,9 @@ impl Execution<'_> {
         let application = self.application;
         if let Some(bits) = application.returned {
             self.compare(value, new_value, bits, true);
-        } else if let Some(undefined) = undefined_after(&self.path, &self.before, &self.after) {
+        } else if let Some(undefined) =
+            undefined_after(&self.script.terms, self.path, &self.before, &self.after)
+        {
             self.obligations.push((self.what.clone(), undefined));
         }
         if application.addressed_saves {
@@ -239,19 +227,20 @@ impl Execution<'_> {
     }
 
     pub(super) fn exception_return(&mut self) {
-        if let Some(undefined) = undefined_after(&self.path, &self.before, &self.after) {
+        if let Some(undefined) =
+            undefined_after(&self.script.terms, self.path, &self.before, &self.after)
+        {
             self.obligations.push((self.what.clone(), undefined));
         }
         self.script.trust(Assumption::ResumedRegisters);
     }
 
     pub(super) fn trap(&mut self) {
+        let t = &self.script.terms;
+        let undefined = t.not(self.after.defined);
         self.obligations.push((
             self.what.clone(),
-            format!(
-                "(and {} {} (not {}))",
-                self.path, self.before.defined, self.after.defined
-            ),
+            t.test("and", &[self.path, self.before.defined, undefined]),
         ));
     }
 
@@ -264,23 +253,24 @@ impl Execution<'_> {
     ) {
         let application = self.application;
         let (index, masked, pointer_bits) = (self.index, self.masked, self.pointer_bits);
+        let t = Rc::clone(&self.script.terms);
         let mut given = Vec::new();
         for (old, new) in inputs.iter().zip(new_inputs) {
             let (a, b) = self.compare(old, new, 64, false);
-            self.before.assume(&mut self.script, &a.defined);
-            self.after.assume(&mut self.script, &b.defined);
+            self.before.assume(&mut self.script, a.defined);
+            self.after.assume(&mut self.script, b.defined);
             given.push(a.term);
         }
         for output in outputs {
             let term = self.script.havoc(BITS);
-            self.before.set(*output, &term);
-            self.after.set(*output, &term);
+            self.before.set(&t, *output, term);
+            self.after.set(&t, *output, term);
             if masked.contains(&output.index) {
                 poison::set(
                     &mut self.before,
                     &mut self.after,
                     output.index,
-                    &constant(0),
+                    t.constant(0),
                 );
             }
         }
@@ -288,10 +278,10 @@ impl Execution<'_> {
         match may_write(old_stmt) {
             MayWrite::Nothing => {}
             MayWrite::Bytes(addr, bytes) => {
-                let place = self.before.place(&mut self.script, addr, &given[0], bytes);
+                let place = self.before.place(&mut self.script, addr, given[0], bytes);
                 let memory = self.script.havoc(MEMORY);
                 self.before.change(&place, memory);
-                self.after.memory.clone_from(&self.before.memory);
+                self.after.memory = self.before.memory;
             }
             MayWrite::Anything => {
                 let memory = self.script.havoc(MEMORY);
@@ -318,21 +308,16 @@ impl Execution<'_> {
                 if let Some((Some(old_offset), Some(new_offset))) = offsets
                     && vlk_ir::ir::memory::memory_ordering_barrier(old_stmt)
                 {
-                    let stack = (
-                        format!(
-                            "(bvsub {} {})",
-                            self.before.term(&mut self.script, sp),
-                            constant(old_offset as u64)
-                        ),
-                        format!(
-                            "(bvsub {} {})",
-                            self.after.term(&mut self.script, sp),
-                            constant(new_offset as u64)
-                        ),
-                    );
+                    let from = |stack: Term, offset: i64| {
+                        t.apply("bvsub", &[stack, t.constant(offset as u64)])
+                    };
+                    let stack = [
+                        from(self.before.term(&mut self.script, sp), old_offset),
+                        from(self.after.term(&mut self.script, sp), new_offset),
+                    ];
                     self.before.layers.borrow_mut().push(Layer {
-                        memory: memory.clone(),
-                        inner: self.before.memory.clone(),
+                        memory,
+                        inner: self.before.memory,
                         writes: Some(Writes::Keeps {
                             sp: (sp, pointer_bits),
                             stack,
@@ -345,7 +330,7 @@ impl Execution<'_> {
                         stored: None,
                     });
                 }
-                self.before.memory.clone_from(&memory);
+                self.before.memory = memory;
                 self.after.memory = memory;
             }
         }

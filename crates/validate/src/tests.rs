@@ -4,17 +4,18 @@ use vlk_ir::ir::RegRef;
 #[test]
 fn horn_clauses_relate_unmodeled_applications_by_their_arguments() {
     let mut script = Script::default();
-    script.declare("x", BITS);
-    script.declare("y", BITS);
+    let [x, y] = ["x", "y"].map(|name| script.declare(name, BITS));
     let op = Operation::Crc32 {
         castagnoli: false,
         bits: 8,
     };
-    let a = script.function(op, &["x".to_owned()]);
-    let b = script.function(op, &["y".to_owned()]);
-    let (query, _) = script.query(&format!("(distinct {a} {b})"));
+    let a = script.function(op, &[x]);
+    let b = script.function(op, &[y]);
+    let (query, _) = script.query(script.terms.test("distinct", &[a, b]));
     assert!(query.contains("(declare-fun op1_Crc32"), "{query}");
-    let (clause, ..) = script.clause("true", &format!("(= {a} {b})"));
+    let t = &script.terms;
+    let (clause, ..) = script.clause(t.boolean(true), t.equal(a, b));
+    let [a, b] = [a, b].map(|term| t.text(term));
     assert!(!clause.contains("op1_"), "{clause}");
     assert!(
         clause.contains(&format!("(=> (and true (= y x)) (= {b} {a}))")),

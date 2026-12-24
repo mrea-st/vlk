@@ -45,7 +45,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{Applied, Script, Strategy};
 use vlk_ir::ir::semantics::fold;
 use vlk_ir::ir::{Block, Expr, Operation};
-use vlk_smt::smt::constant;
+use vlk_smt::smt::term::{Term, Terms};
 
 /// How far each statement of each side finds the stack pointer from its
 /// value on entry; none in a block no edge from the entry reaches.
@@ -1310,8 +1310,8 @@ impl Product {
                 let (script, assumed, path, holds, target) = match source {
                     None => (
                         &self.start.script,
-                        self.start.assumed.clone(),
-                        "true",
+                        self.start.assumed,
+                        self.start.script.terms.boolean(true),
                         &self.start.holds,
                         0,
                     ),
@@ -1328,23 +1328,26 @@ impl Product {
                         let edge = &run.edges[edge];
                         (
                             &run.script,
-                            format!(
-                                "(and {} {})",
-                                conjunction(&invariants[source], &run.assumed),
-                                run.facts
-                            ),
-                            edge.path.as_str(),
+                            run.assuming(&invariants[source]),
+                            edge.path,
                             &edge.holds,
                             edge.target,
                         )
                     }
+                };
+                let t = &script.terms;
+                let named = |group: &BTreeSet<usize>| -> Vec<String> {
+                    let holds = group.iter().filter_map(|&candidate| holds[candidate]);
+                    holds.map(|holds| t.text(holds)).collect()
                 };
                 let open = |invariant: &BTreeSet<usize>| -> BTreeSet<usize> {
                     invariant
                         .iter()
                         .copied()
                         .filter(|candidate| !self.settled[target].contains(candidate))
-                        .filter(|&candidate| holds[candidate] != "true")
+                        .filter(|&candidate| {
+                            holds[candidate].is_some_and(|it| it != t.boolean(true))
+                        })
                         .collect()
                 };
                 // Most candidates in a large group fail in states cheap to find by guessing,
@@ -1354,16 +1357,13 @@ impl Product {
                     && open(&invariants[target]).len() >= SAMPLED
                     && !barren.contains(&(source, edge))
                 {
-                    let (query, _) = script.query(&format!(
-                        "(and {assumed} {path} (or true {}))",
-                        conjunction(&open(&invariants[target]), holds)
-                    ));
+                    let all = conjunction(t, &open(&invariants[target]), holds);
+                    let any = t.test("or", &[t.boolean(true), all]);
+                    let (query, _) = script.query(t.test("and", &[assumed, path, any]));
                     for seed in 0..SAMPLES {
-                        let group: Vec<usize> = open(&invariants[target]).into_iter().collect();
-                        let names: Vec<&str> = group
-                            .iter()
-                            .map(|&candidate| holds[candidate].as_str())
-                            .collect();
+                        let group = open(&invariants[target]);
+                        let names = named(&group);
+                        let names: Vec<&str> = names.iter().map(String::as_str).collect();
                         let edge_seed =
                             (source.map_or(0, |source| source + 1) as u64) << 32 | edge as u64;
                         let Some(values) = solver.sample(
@@ -1412,13 +1412,10 @@ impl Product {
                             settled: None,
                         };
                     }
-                    let kept = conjunction(&group, holds);
-                    let assertion = format!("(and {assumed} {path} (not {kept}))");
-                    let (query, _) = script.query(&assertion);
-                    let names: Vec<&str> = group
-                        .iter()
-                        .map(|&candidate| holds[candidate].as_str())
-                        .collect();
+                    let broken = t.not(conjunction(t, &group, holds));
+                    let (query, _) = script.query(t.test("and", &[assumed, path, broken]));
+                    let names = named(&group);
+                    let names: Vec<&str> = names.iter().map(String::as_str).collect();
                     let all = group.len() == whole || (group.len() == 1 && thorough);
                     let share = if group.len() > 1 { share } else { 1 };
                     match ask(solver, &query, &names, all, group.len() > 1, share) {
@@ -1509,8 +1506,8 @@ impl Product {
                     open.push(number);
                     continue;
                 }
-                let assertion = format!("(and {assumed} {mismatch})");
-                let (query, symbols) = run.script.query(&assertion);
+                let assertion = run.script.terms.test("and", &[assumed, *mismatch]);
+                let (query, symbols) = run.script.query(assertion);
                 // The steps take less than the bounded strategy's limit.
                 let (last, quicker) = strategies.split_last().expect("a strategy");
                 if last.0 == Strategy::Bounded
@@ -1559,7 +1556,7 @@ impl Product {
                 shared,
                 invariant: invariant
                     .iter()
-                    .map(|&candidate| run.assumed[candidate].clone())
+                    .filter_map(|&candidate| run.assumed[candidate])
                     .collect(),
                 open,
                 run,
@@ -1610,17 +1607,19 @@ impl Product {
 /// another, as an argument may hold the result of one before.
 fn happens(
     script: &Script,
-    mut assertion: String,
+    mut assertion: Term,
     solver: &mut Solver,
     strategies: &[(Strategy, u64)],
 ) -> bool {
     use crate::integer::{Sexp, parse};
-    let (needed, _) = script.needed(&[assertion.as_str()]);
-    let applied: Vec<(&str, &Applied)> = needed
+    let t = &script.terms;
+    let applied: Vec<(Term, &Applied)> = script
+        .reached(&[assertion], false)
+        .definitions
         .into_iter()
         .filter_map(|index| {
             let applied = script.applied.get(&index)?;
-            Some((script.definitions[index].0.as_str(), applied))
+            Some((script.definitions[index].name, applied))
         })
         // These only hold their arguments together, so other arguments are another value.
         .filter(|(_, applied)| {
@@ -1640,12 +1639,13 @@ fn happens(
             .find(|reply| !matches!(reply, Reply::Unknown(_)))
             .is_some_and(|reply| matches!(reply, Reply::Sat(_)))
     };
-    for (name, Applied { op, args, .. }) in applied {
-        let (query, _) = script.query(&assertion);
+    for (name, Applied { op, args }) in applied {
+        let named: Vec<String> = args.iter().map(|&arg| t.text(arg)).collect();
+        let (query, _) = script.query(assertion);
         if !satisfied(&query, solver) {
             return false;
         }
-        let model = parse(&solver.model(&query, args));
+        let model = parse(&solver.model(&query, &named));
         let Some([Sexp::List(pairs)]) = model.as_deref() else {
             return false;
         };
@@ -1661,14 +1661,12 @@ fn happens(
         else {
             return false;
         };
-        let held: String = args
-            .iter()
-            .zip(values)
-            .map(|(arg, value)| format!(" (= {arg} {})", constant(value)))
-            .collect();
-        assertion = format!("(and {assertion} (= {name} {}){held})", constant(result));
+        let mut held = vec![assertion, t.equal(name, t.constant(result))];
+        let values = args.iter().zip(values);
+        held.extend(values.map(|(&arg, value)| t.equal(arg, t.constant(value))));
+        assertion = t.test("and", &held);
     }
-    let (query, _) = script.query(&assertion);
+    let (query, _) = script.query(assertion);
     satisfied(&query, solver)
 }
 
@@ -1829,8 +1827,8 @@ impl Product {
                 return false;
             }
             next = meeting.number + 1;
-            let assertion = format!("(and {assumed} {})", meeting.mismatch);
-            let query = abstraction::shifting(&run.script.query(&assertion).0);
+            let assertion = run.script.terms.test("and", &[assumed, meeting.mismatch]);
+            let query = abstraction::shifting(&run.script.query(assertion).0);
             match solver.values(&query, rlimit / 10, strategy, &[]) {
                 Reply::Unsat => {
                     met.insert(meeting.number);
@@ -1845,8 +1843,8 @@ impl Product {
         }
         !met.is_empty()
             && run.obligations.iter().all(|(_, mismatch)| {
-                let assertion = format!("(and {assumed} {mismatch})");
-                let query = abstraction::shifting(&run.script.query(&assertion).0);
+                let assertion = run.script.terms.test("and", &[assumed, *mismatch]);
+                let query = abstraction::shifting(&run.script.query(assertion).0);
                 strategies.iter().any(|&(strategy, rlimit)| {
                     !solver.expired()
                         && matches!(solver.values(&query, rlimit, strategy, &[]), Reply::Unsat)
@@ -1865,18 +1863,25 @@ impl Product {
         application: &Application,
         (index, shared, invariant): (usize, &Shared, &BTreeSet<usize>),
         run: &mut Run,
-    ) -> String {
-        let assumed = format!(
-            "(and {} {})",
-            conjunction(invariant, &run.assumed),
-            run.facts
-        );
+    ) -> Term {
+        let assumed = run.assuming(invariant);
         // A first block no edge leads back to starts as the function does.
         if self.starts(index) {
             let facts = starting(application, &self.registers, shared, &mut run.script);
-            return format!("(and {assumed} {facts})");
+            return run.script.terms.test("and", &[assumed, facts]);
         }
         assumed
+    }
+}
+
+impl Run {
+    /// That the candidates `invariant` and the facts of the entry states hold.
+    fn assuming(&self, invariant: &BTreeSet<usize>) -> Term {
+        let t = &self.script.terms;
+        t.test(
+            "and",
+            &[conjunction(t, invariant, &self.assumed), self.facts],
+        )
     }
 }
 
@@ -1885,22 +1890,17 @@ struct Checked {
     index: usize,
     /// The registers the invariants make equal, one symbol on both sides.
     shared: Shared,
-    invariant: Vec<String>,
+    invariant: Vec<Term>,
     /// The obligations the equations do not prove, by their place in the run: the
     /// first that failed and those after it, which were not asked.
     open: Vec<usize>,
     run: Run,
 }
 
-fn conjunction(chosen: &BTreeSet<usize>, terms: &[String]) -> String {
+fn conjunction(t: &Terms, chosen: &BTreeSet<usize>, terms: &[Option<Term>]) -> Term {
+    let chosen: Vec<Term> = chosen.iter().filter_map(|&index| terms[index]).collect();
     if chosen.is_empty() {
-        return "true".to_owned();
+        return t.boolean(true);
     }
-    let mut text = String::from("(and");
-    for &index in chosen {
-        text.push(' ');
-        text.push_str(&terms[index]);
-    }
-    text.push(')');
-    text
+    t.test("and", &chosen)
 }

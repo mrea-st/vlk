@@ -540,11 +540,10 @@ fn an_operation_names_a_long_argument_and_means_what_it_does_inline() {
         return;
     }
     let mut proofs = Proofs::default();
-    let long = Value {
-        term: "(bvadd (bvmul r0 #x9e3779b97f4a7c15) (bvxor r1 (bvlshr r2 #x0000000000000007)))"
-            .to_owned(),
-        defined: "true".to_owned(),
-    };
+    let terms = Terms::default();
+    let word = |text: &str| terms.symbol(text, Sort::Bits(64));
+    let long =
+        word("(bvadd (bvmul r0 #x9e3779b97f4a7c15) (bvxor r1 (bvlshr r2 #x0000000000000007)))");
     for op in [
         Operation::CountLeadingZeros(64),
         Operation::CountLeadingZeros(32),
@@ -552,33 +551,22 @@ fn an_operation_names_a_long_argument_and_means_what_it_does_inline() {
         Operation::ReverseBits(32),
         Operation::PopCount(64),
     ] {
-        let named = applied(op, std::slice::from_ref(&long));
-        let inline = operation(op, std::slice::from_ref(&long));
-        proofs.predicate(format!("{op:?} of a named argument"), &named, &inline);
+        let mut same = |name: String, named, inline| {
+            proofs.predicate(name, &terms.text(named), &terms.text(inline));
+        };
+        let named = applied(&terms, op, &[long]);
+        let inline = operation(&terms, op, &[long]);
+        same(format!("{op:?} of a named argument"), named, inline);
         // A name inside the argument of another is the inner one's own.
-        let outer = applied(
-            op,
-            &[Value {
-                term: named.clone(),
-                defined: "true".to_owned(),
-            }],
-        );
-        let outer_inline = operation(
-            op,
-            &[Value {
-                term: inline,
-                defined: "true".to_owned(),
-            }],
-        );
-        proofs.predicate(format!("{op:?} of itself"), &outer, &outer_inline);
+        let outer = applied(&terms, op, &[named]);
+        let outer_inline = operation(&terms, op, &[inline]);
+        same(format!("{op:?} of itself"), outer, outer_inline);
     }
-    let short = Value {
-        term: "r0".to_owned(),
-        defined: "true".to_owned(),
-    };
+    let short = word("r0");
+    let reversed = Operation::ReverseBits(8);
     assert_eq!(
-        applied(Operation::ReverseBits(8), std::slice::from_ref(&short)),
-        operation(Operation::ReverseBits(8), std::slice::from_ref(&short))
+        applied(&terms, reversed, &[short]),
+        operation(&terms, reversed, &[short])
     );
     proofs.check();
 }

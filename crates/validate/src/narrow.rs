@@ -14,357 +14,194 @@
 //! its definition for every divisor. A quotient by a constant computed as a product and a
 //! right shift is written as the quotient.
 
-use super::{BITS, Script};
-use vlk_smt::smt::Value;
-
-#[derive(Clone, PartialEq)]
-enum Term {
-    Atom(String),
-    List(Vec<Term>),
-}
-
-fn parse(text: &str) -> Term {
-    let mut stack: Vec<Vec<Term>> = vec![Vec::new()];
-    let mut atom = String::new();
-    let end = |atom: &mut String, stack: &mut Vec<Vec<Term>>| {
-        if !atom.is_empty() {
-            stack
-                .last_mut()
-                .expect("an open list")
-                .push(Term::Atom(std::mem::take(atom)));
-        }
-    };
-    for c in text.chars() {
-        match c {
-            '(' => {
-                end(&mut atom, &mut stack);
-                stack.push(Vec::new());
-            }
-            ')' => {
-                end(&mut atom, &mut stack);
-                let list = stack.pop().expect("an open list");
-                stack
-                    .last_mut()
-                    .expect("an enclosing list")
-                    .push(Term::List(list));
-            }
-            c if c.is_whitespace() => end(&mut atom, &mut stack),
-            c => atom.push(c),
-        }
-    }
-    end(&mut atom, &mut stack);
-    let mut top = stack.pop().expect("the top level");
-    match top.len() {
-        1 => top.pop().expect("one term"),
-        _ => Term::List(top),
-    }
-}
-
-fn print(term: &Term, out: &mut String) {
-    match term {
-        Term::Atom(atom) => out.push_str(atom),
-        Term::List(items) => {
-            out.push('(');
-            for (at, item) in items.iter().enumerate() {
-                if at > 0 {
-                    out.push(' ');
-                }
-                print(item, out);
-            }
-            out.push(')');
-        }
-    }
-}
-
-fn text(term: &Term) -> String {
-    let mut out = String::new();
-    print(term, &mut out);
-    out
-}
-
-fn atom(term: &Term) -> Option<&str> {
-    match term {
-        Term::Atom(atom) => Some(atom),
-        Term::List(_) => None,
-    }
-}
-
-/// The width `k` and operand of `low(operand, k)` for `k < 64`.
-fn low(term: &Term) -> Option<(u32, &Term)> {
-    let Term::List(outer) = term else {
-        return None;
-    };
-    let [Term::List(extend), Term::List(inner)] = outer.as_slice() else {
-        return None;
-    };
-    let [Term::List(extract), operand] = inner.as_slice() else {
-        return None;
-    };
-    let [under, zero_extend, extension] = extend.as_slice() else {
-        return None;
-    };
-    let [under2, name, high, zero] = extract.as_slice() else {
-        return None;
-    };
-    if atom(under)? != "_"
-        || atom(under2)? != "_"
-        || atom(zero_extend)? != "zero_extend"
-        || atom(name)? != "extract"
-        || atom(zero)? != "0"
-    {
-        return None;
-    }
-    let extension: u32 = atom(extension)?.parse().ok()?;
-    let high: u32 = atom(high)?.parse().ok()?;
-    (extension > 0 && extension + high + 1 == 64).then_some((high + 1, operand))
-}
+use super::Script;
+use vlk_ir::ir::semantics::mask;
+use vlk_smt::smt::Meaning;
+use vlk_smt::smt::term::{Op, Sort, Term, Terms};
 
 /// `(bvand x 2^k-1)` as `low(x, k)`, the one form of the low bits.
-fn masked(term: &Term) -> Option<Term> {
-    let Term::List(items) = term else {
+fn masked(terms: &Terms, term: Term) -> Option<Term> {
+    let node = terms.node(term);
+    let (Some("bvand"), &[first, second]) = (node.plain(), &*node.args) else {
         return None;
     };
-    let [op, first, second] = items.as_slice() else {
-        return None;
+    let (kept, operand) = match terms.word(second) {
+        Some(kept) => (kept, first),
+        None => (terms.word(first)?, second),
     };
-    if atom(op)? != "bvand" {
-        return None;
-    }
-    let (mask, operand) = match constant(second) {
-        Some(mask) => (mask, first),
-        None => (constant(first)?, second),
-    };
-    let bits = mask.trailing_ones();
-    (mask != u64::MAX && mask >> bits == 0).then(|| low_term(operand.clone(), bits))
+    let bits = kept.trailing_ones();
+    (bits < 64 && kept >> bits == 0).then(|| terms.low(operand, bits))
 }
 
 /// The 64-bit operands of the product whose high half `term` is.
-fn high_product(term: &Term) -> Option<(Term, Term)> {
-    let list = |term: &Term| match term {
-        Term::List(items) => <[Term; 2]>::try_from(items.clone()).ok(),
-        Term::Atom(_) => None,
+fn high_product(terms: &Terms, term: Term) -> Option<(Term, Term)> {
+    let half = |term, op, of: &[u32]| {
+        let (indices, operand) = terms.indexed(op, term)?;
+        (*indices == *of).then_some(operand)
     };
-    let [half, Term::List(product)] = list(term)? else {
+    let product = terms.node(half(term, "extract", &[127, 64])?);
+    let (Some("bvmul"), &[a, b]) = (product.plain(), &*product.args) else {
         return None;
     };
-    let [times, a, b] = product.as_slice() else {
-        return None;
-    };
-    let extended = |term: &Term| {
-        let [extension, operand] = list(term)?;
-        (text(&extension) == "(_ zero_extend 64)").then_some(operand)
-    };
-    (text(&half) == "(_ extract 127 64)" && atom(times) == Some("bvmul"))
-        .then_some((extended(a)?, extended(b)?))
-}
-
-fn low_term(operand: Term, bits: u32) -> Term {
-    if bits == 0 {
-        return constant_term(0);
-    }
-    let a = |text: &str| Term::Atom(text.to_owned());
-    Term::List(vec![
-        Term::List(vec![a("_"), a("zero_extend"), a(&(64 - bits).to_string())]),
-        Term::List(vec![
-            Term::List(vec![
-                a("_"),
-                a("extract"),
-                a(&(bits - 1).to_string()),
-                a("0"),
-            ]),
-            operand,
-        ]),
-    ])
-}
-
-fn constant_term(value: u64) -> Term {
-    parse(&vlk_smt::smt::constant(value))
-}
-
-/// The value of the 64-bit constant `(_ bvN 64)`.
-fn constant(term: &Term) -> Option<u64> {
-    let Term::List(items) = term else {
-        return None;
-    };
-    let [under, value, width] = items.as_slice() else {
-        return None;
-    };
-    if atom(under)? != "_" || atom(width)? != "64" {
-        return None;
-    }
-    atom(value)?.strip_prefix("bv")?.parse().ok()
+    Some((
+        half(a, "zero_extend", &[64])?,
+        half(b, "zero_extend", &[64])?,
+    ))
 }
 
 impl Script {
-    /// `value` with its term and the condition it is defined under normalized.
-    pub(super) fn normal_value(&mut self, value: Value) -> Value {
-        Value {
-            term: self.normalized(value.term),
-            defined: self.normalized(value.defined),
+    /// `meaning` with its term and the condition it is defined under normalized.
+    pub(super) fn normal_meaning(&mut self, meaning: Meaning) -> Meaning {
+        Meaning {
+            term: self.normalized(meaning.term),
+            defined: self.normalized(meaning.defined),
         }
     }
 
-    /// `body` with each operand of a `low(.., k)` in it written by its low `k` bits alone.
-    pub(super) fn normalized(&mut self, body: String) -> String {
-        if !["zero_extend", "bvmul", "bvand", "bvlshr", "rem "]
-            .iter()
-            .any(|op| body.contains(op))
-        {
-            return body;
+    /// `term` with each operand of a `low(.., k)` in it written by its low `k` bits alone.
+    pub(super) fn normalized(&mut self, term: Term) -> Term {
+        if let Some(&normal) = self.normal_forms.get(&term) {
+            return normal;
         }
-        if let Some(normal) = self.normal_forms.get(&body) {
-            return normal.clone().unwrap_or(body);
-        }
-        let term = parse(&body);
-        let normal = self.normal(&term);
-        let normal = (normal != term).then(|| text(&normal));
-        self.normal_forms.insert(body.clone(), normal.clone());
-        normal.unwrap_or(body)
+        let args = self.terms.node(term).args.clone();
+        let args: Vec<Term> = args.into_iter().map(|arg| self.normalized(arg)).collect();
+        let whole = self.terms.with_args(term, &args);
+        let normal = self.normal(whole);
+        self.normal_forms.insert(term, normal);
+        normal
     }
 
-    fn normal(&mut self, term: &Term) -> Term {
-        let Term::List(items) = term else {
-            return term.clone();
-        };
-        let mut term = Term::List(items.iter().map(|item| self.normal(item)).collect());
-        if let Some(low) = masked(&term) {
+    /// `term`, whose arguments are normalized, normalized.
+    fn normal(&mut self, mut term: Term) -> Term {
+        if let Some(low) = masked(&self.terms, term) {
             term = low;
         }
-        if let Some((bits, operand)) = low(&term) {
-            if let Some(value) = constant(operand) {
-                return constant_term(value & ((1 << bits) - 1));
+        if let Some((bits, operand)) = self.terms.low_of(term) {
+            if let Some(value) = self.terms.word(operand) {
+                return self.terms.constant(value & mask(bits));
             }
             let narrowed = self.narrow(operand, bits);
-            if let Term::List(outer) = &mut term
-                && let Term::List(inner) = &mut outer[1]
-            {
-                inner[1] = narrowed;
-            }
-            return term;
+            return self.terms.low(narrowed, bits);
         }
-        let Term::List(items) = &mut term else {
-            unreachable!("built as a list")
-        };
         if let Some(remainder) = self
-            .remainder(items)
-            .or_else(|| self.guarded_remainder(items))
+            .remainder(term)
+            .or_else(|| self.guarded_remainder(term))
         {
-            return self.normal(&remainder);
+            return self.normalized(remainder);
         }
-        if let Some(quotient) = self.constant_quotient(items) {
+        if let Some(quotient) = self.constant_quotient(term) {
             return quotient;
         }
         // A product by a multiple of 2^s reads its other operand in the low 64 - s bits.
-        if let [op, first, second] = items.as_mut_slice()
-            && atom(op) == Some("bvmul")
-        {
-            let (factor, operand) = match constant(first) {
+        if let Some(("bvmul", first, second)) = self.operands(term) {
+            let (factor, operand) = match self.terms.word(first) {
                 Some(factor) => (factor, second),
-                None => (constant(second).unwrap_or(1), first),
+                None => (self.terms.word(second).unwrap_or(1), first),
             };
-            if let 1..64 = factor.trailing_zeros() {
-                *operand = self.narrow(operand, 64 - factor.trailing_zeros());
+            if let shift @ 1..64 = factor.trailing_zeros() {
+                let narrowed = self.narrow(operand, 64 - shift);
+                let args = if operand == second {
+                    [first, narrowed]
+                } else {
+                    [narrowed, second]
+                };
+                return self.terms.with_args(term, &args);
             }
         }
         term
     }
 
-    /// `term`, or the body it names if it names a value.
-    fn expanded(&self, term: &Term) -> Term {
-        atom(term)
-            .and_then(|name| self.named.get(name))
-            .map(|&index| &self.definitions[index])
-            .filter(|(_, sort, _)| *sort == BITS)
-            .map_or_else(|| term.clone(), |(_, _, body)| parse(body))
+    /// The operator and operands of `term` where it is of two operands.
+    fn operands(&self, term: Term) -> Option<(&'static str, Term, Term)> {
+        let node = self.terms.node(term);
+        match *node.args {
+            [a, b] => Some((node.plain()?, a, b)),
+            _ => None,
+        }
     }
 
-    fn same(&self, a: &Term, b: &Term) -> bool {
-        a == b || self.expanded(a) == self.expanded(b)
+    /// `term`, or the body it names if it names a value.
+    fn expanded(&self, term: Term) -> Term {
+        match self.named.get(&term) {
+            Some(&index) if matches!(self.terms.sort(term), Sort::Bits(_)) => {
+                self.definitions[index].body
+            }
+            _ => term,
+        }
+    }
+
+    fn same(&self, a: Term, b: Term) -> bool {
+        self.expanded(a) == self.expanded(b)
     }
 
     /// The operand `x` of the test `(= x 0)`.
-    fn zero_test(&self, test: &Term) -> Option<Term> {
-        let Term::List(items) = test else {
+    fn zero_test(&self, test: Term) -> Option<Term> {
+        let ("=", a, b) = self.operands(test)? else {
             return None;
         };
-        match items.as_slice() {
-            [eq, a, b] if atom(eq) == Some("=") && constant(b) == Some(0) => Some(a.clone()),
-            [eq, a, b] if atom(eq) == Some("=") && constant(a) == Some(0) => Some(b.clone()),
+        match [a, b].map(|operand| self.terms.word(operand)) {
+            [_, Some(0)] => Some(a),
+            [Some(0), _] => Some(b),
             _ => None,
         }
     }
 
     /// The operator and operands of `term`, written out or named, of two operands.
-    fn binary(&self, term: &Term) -> Option<(String, Term, Term)> {
-        let Term::List(items) = self.expanded(term) else {
-            return None;
-        };
-        let [op, a, b] = items.as_slice() else {
-            return None;
-        };
-        Some((atom(op)?.to_owned(), a.clone(), b.clone()))
+    fn binary(&self, term: Term) -> Option<(&'static str, Term, Term)> {
+        self.operands(self.expanded(term))
     }
 
-    /// `items` written as the remainder they are, or a product by `b` with what it
+    /// `term` written as the remainder it is, or a product by `b` with what it
     /// multiplies where `b` is zero left out, by the remainders' definitions, which
     /// SMT-LIB gives for every divisor: `a` less `b` times the quotient, and `a` for a
     /// divisor of zero. A target that divides with a quotient of zero for a divisor of
     /// zero and takes the remainder by multiplying back and subtracting, and a pass that
     /// writes that as the remainder, give the solver one term.
-    fn remainder(&self, items: &[Term]) -> Option<Term> {
-        let [op, first, second] = items else {
-            return None;
-        };
-        let list = |op: &str, a: &Term, b: &Term| {
-            Term::List(vec![Term::Atom(op.to_owned()), a.clone(), b.clone()])
-        };
-        match atom(op)? {
+    fn remainder(&self, term: Term) -> Option<Term> {
+        let (op, first, second) = self.operands(term)?;
+        match op {
             "bvmul" => {
                 for (conditional, factor) in [(first, second), (second, first)] {
                     // Also under the low bits of the conditional, which are zero for zero.
                     let expanded = self.expanded(conditional);
-                    let (bits, chosen) = match low(&expanded) {
-                        Some((bits, operand)) => (Some(bits), self.expanded(operand)),
-                        None => (None, expanded),
+                    let (bits, chosen) = match self.terms.low_of(expanded) {
+                        Some((bits, operand)) => (bits, self.expanded(operand)),
+                        None => (64, expanded),
                     };
-                    let Term::List(ite) = chosen else {
+                    let node = self.terms.node(chosen);
+                    let (Some("ite"), &[test, _, value]) = (node.plain(), &*node.args) else {
                         continue;
                     };
-                    if let [name, test, _, value] = ite.as_slice()
-                        && atom(name) == Some("ite")
-                        && self
-                            .zero_test(test)
-                            .is_some_and(|tested| self.same(&tested, factor))
+                    if self
+                        .zero_test(test)
+                        .is_some_and(|tested| self.same(tested, factor))
                     {
-                        let value = match bits {
-                            Some(bits) => low_term(value.clone(), bits),
-                            None => value.clone(),
-                        };
-                        return Some(if conditional == first {
-                            list("bvmul", &value, factor)
+                        let value = self.terms.low(value, bits);
+                        let args = if conditional == first {
+                            [value, factor]
                         } else {
-                            list("bvmul", factor, &value)
-                        });
+                            [factor, value]
+                        };
+                        return Some(self.terms.apply("bvmul", &args));
                     }
                 }
                 None
             }
             "bvsub" => {
-                let (times, x, y) = self.binary(second)?;
-                if times != "bvmul" {
+                let ("bvmul", x, y) = self.binary(second)? else {
                     return None;
-                }
-                [(x.clone(), y.clone()), (y, x)]
+                };
+                [(x, y), (y, x)]
                     .into_iter()
                     .find_map(|(quotient, divisor)| {
-                        let (division, dividend, by) = self.quotient(&quotient)?;
-                        let remainder = match division.as_str() {
+                        let (division, dividend, by) = self.quotient(quotient)?;
+                        let remainder = match division {
                             "bvudiv" => "bvurem",
                             "bvsdiv" => "bvsrem",
                             _ => return None,
                         };
-                        (self.same(&dividend, first) && self.same(&by, &divisor))
-                            .then(|| list(remainder, first, &divisor))
+                        (self.same(dividend, first) && self.same(by, divisor))
+                            .then(|| self.terms.apply(remainder, &[first, divisor]))
                     })
             }
             _ => None,
@@ -374,11 +211,11 @@ impl Script {
     /// The division and operands of `term`, a quotient, or the low bits of an unsigned
     /// quotient whose dividend has no more bits, which are all of the quotient but for a
     /// divisor of zero, where the product by the divisor this is taken for is zero alike.
-    fn quotient(&self, term: &Term) -> Option<(String, Term, Term)> {
-        let expanded = self.expanded(term);
-        if let Some((bits, operand)) = low(&expanded) {
+    fn quotient(&self, term: Term) -> Option<(&'static str, Term, Term)> {
+        if let Some((bits, operand)) = self.terms.low_of(self.expanded(term)) {
             let (division, dividend, divisor) = self.binary(operand)?;
-            let narrow = low(&self.expanded(&dividend)).is_some_and(|(width, _)| width <= bits);
+            let dividend_bits = self.terms.low_of(self.expanded(dividend));
+            let narrow = dividend_bits.is_some_and(|(width, _)| width <= bits);
             return (division == "bvudiv" && narrow).then_some((division, dividend, divisor));
         }
         self.binary(term)
@@ -387,35 +224,28 @@ impl Script {
     /// `x * k >> n` as the quotient of `x` by a constant `d` it is, for an `x` below `2^w`:
     /// where `k * d` is `2^n + e` with `e <= 2^(n - w)`, `x * k / 2^n` exceeds `x / d` by
     /// `x * e / (d * 2^n)`, which is less than `1 / d` and so reaches no next integer.
-    fn constant_quotient(&self, items: &[Term]) -> Option<Term> {
-        let [op, product, shift] = items else {
+    fn constant_quotient(&self, term: Term) -> Option<Term> {
+        let ("bvlshr", product, shift) = self.operands(term)? else {
             return None;
         };
-        let shift = constant(shift).filter(|shift| *shift < 64)?;
-        if atom(op)? != "bvlshr" {
-            return None;
-        }
+        let shift = self.terms.word(shift).filter(|shift| *shift < 64)?;
         let product = self.expanded(product);
-        let (bits, a, b) = if let Some((a, b)) = high_product(&product) {
+        let (bits, a, b) = if let Some((a, b)) = high_product(&self.terms, product) {
             (128, a, b)
         } else {
-            let (bits, product) = match low(&product) {
-                Some((bits, operand)) => (bits, self.expanded(operand)),
-                None => (64, product),
-            };
-            let (times, a, b) = self.binary(&product)?;
-            if times != "bvmul" {
+            let (bits, product) = self.terms.low_of(product).unwrap_or((64, product));
+            let ("bvmul", a, b) = self.binary(product)? else {
                 return None;
-            }
+            };
             (bits, a, b)
         };
-        let (dividend, factor) = match (constant(&a), constant(&b)) {
+        let (dividend, factor) = match (self.terms.word(a), self.terms.word(b)) {
             (None, Some(factor)) => (a, u128::from(factor)),
             (Some(factor), None) => (b, u128::from(factor)),
             _ => return None,
         };
         let shift = if bits == 128 { 64 + shift } else { shift };
-        let width = u64::from(self.width(&dividend));
+        let width = u64::from(self.width(dividend));
         let whole = bits == 128 || factor * ((1 << width) - 1) < 1 << bits;
         if !whole || factor < 2 || width > shift {
             return None;
@@ -424,24 +254,20 @@ impl Script {
         let divisor = u64::try_from(power.div_ceil(factor)).ok()?;
         let excess = factor * u128::from(divisor) - power;
         (divisor > 1 && excess <= 1 << (shift - width)).then(|| {
-            Term::List(vec![
-                Term::Atom("bvudiv".to_owned()),
-                dividend,
-                constant_term(divisor),
-            ])
+            self.terms
+                .apply("bvudiv", &[dividend, self.terms.constant(divisor)])
         })
     }
 
     /// The bits `term` has at most, as its form shows.
-    fn width(&self, term: &Term) -> u32 {
-        let term = self.expanded(term);
-        if let Some((bits, operand)) = low(&term) {
+    fn width(&self, term: Term) -> u32 {
+        if let Some((bits, operand)) = self.terms.low_of(self.expanded(term)) {
             return bits.min(self.width(operand));
         }
-        match self.binary(&term) {
-            Some((op, a, by)) if op == "bvlshr" => match constant(&by) {
+        match self.binary(term) {
+            Some(("bvlshr", a, by)) => match self.terms.word(by) {
                 Some(by) => self
-                    .width(&a)
+                    .width(a)
                     .saturating_sub(u32::try_from(by).unwrap_or(64)),
                 None => 64,
             },
@@ -450,93 +276,77 @@ impl Script {
     }
 
     /// `(ite (= b 0) a (rem a b))` as the remainder it is.
-    fn guarded_remainder(&self, items: &[Term]) -> Option<Term> {
-        let [ite, test, then, otherwise] = items else {
+    fn guarded_remainder(&self, term: Term) -> Option<Term> {
+        let node = self.terms.node(term);
+        let (Some("ite"), &[test, then, otherwise]) = (node.plain(), &*node.args) else {
             return None;
         };
-        if atom(ite)? != "ite" {
-            return None;
-        }
         let tested = self.zero_test(test)?;
         let (remainder, dividend, divisor) = self.binary(otherwise)?;
-        (matches!(remainder.as_str(), "bvurem" | "bvsrem")
-            && self.same(&dividend, then)
-            && self.same(&divisor, &tested))
-        .then(|| otherwise.clone())
+        (matches!(remainder, "bvurem" | "bvsrem")
+            && self.same(dividend, then)
+            && self.same(divisor, tested))
+        .then_some(otherwise)
     }
 
     /// `term` written by what its low `bits` bits depend on, equal to it in those bits.
-    fn narrow(&mut self, term: &Term, bits: u32) -> Term {
-        let Term::List(items) = term else {
-            let Some(name) = atom(term) else {
-                return term.clone();
-            };
-            return self
-                .narrow_definition(name, bits)
-                .unwrap_or_else(|| term.clone());
-        };
-        if let Some((inner, operand)) = low(term)
+    fn narrow(&mut self, term: Term, bits: u32) -> Term {
+        let node = self.terms.node(term);
+        if let Op::Symbol(_) = node.op {
+            return self.narrow_definition(term, bits).unwrap_or(term);
+        }
+        if let Some((inner, operand)) = self.terms.low_of(term)
             && inner >= bits
         {
             return self.narrow(operand, bits);
         }
-        let Some(op) = items.first().and_then(atom) else {
-            return term.clone();
-        };
-        let mask = (1u64 << bits) - 1;
-        match op {
+        let mut args = node.args.to_vec();
+        match node.plain() {
             // A product of two variables stays as it is: the word-level strategy reads it
             // as a function of its operands, which then must be the same in every context.
-            "bvmul" if items[1..].iter().all(|item| constant(item).is_none()) => term.clone(),
-            "bvadd" | "bvsub" | "bvmul" | "bvor" | "bvxor" => {
-                let mut narrowed = vec![items[0].clone()];
-                narrowed.extend(items[1..].iter().map(|item| self.narrow(item, bits)));
-                Term::List(narrowed)
-            }
-            "bvand" => {
-                let kept: Vec<&Term> = items[1..]
-                    .iter()
-                    .filter(|item| constant(item).is_none_or(|value| value & mask != mask))
-                    .collect();
-                match kept.as_slice() {
-                    [] => term.clone(),
-                    [only] => self.narrow(only, bits),
-                    _ => {
-                        let mut narrowed = vec![items[0].clone()];
-                        narrowed.extend(kept.iter().map(|item| self.narrow(item, bits)));
-                        Term::List(narrowed)
-                    }
+            Some("bvmul") if args.iter().all(|&arg| self.terms.word(arg).is_none()) => return term,
+            Some("bvadd" | "bvsub" | "bvmul" | "bvor" | "bvxor") => {}
+            Some("bvand") => {
+                args.retain(|&arg| {
+                    let value = self.terms.word(arg);
+                    value.is_none_or(|value| value & mask(bits) != mask(bits))
+                });
+                match *args {
+                    [] => return term,
+                    [only] => return self.narrow(only, bits),
+                    _ => {}
                 }
             }
-            "bvshl" if items.len() == 3 => Term::List(vec![
-                items[0].clone(),
-                self.narrow(&items[1], bits),
-                items[2].clone(),
-            ]),
-            _ => term.clone(),
+            Some("bvshl") => {
+                args[0] = self.narrow(args[0], bits);
+                return self.terms.with_args(term, &args);
+            }
+            _ => return term,
         }
+        for arg in &mut args {
+            *arg = self.narrow(*arg, bits);
+        }
+        self.terms.with_args(term, &args)
     }
 
     /// The name for the definition `name` written by its low `bits` bits, if that
     /// differs from it.
-    fn narrow_definition(&mut self, name: &str, bits: u32) -> Option<Term> {
-        let key = (name.to_owned(), bits);
-        if let Some(found) = self.narrowed.get(&key) {
-            return found.clone().map(Term::Atom);
+    fn narrow_definition(&mut self, name: Term, bits: u32) -> Option<Term> {
+        if let Some(&found) = self.narrowed.get(&(name, bits)) {
+            return found;
         }
-        let &index = self.named.get(name)?;
-        let (_, sort, body) = &self.definitions[index];
-        if *sort != BITS || self.applied.contains_key(&index) {
+        let &index = self.named.get(&name)?;
+        if self.applied.contains_key(&index) {
             return None;
         }
-        let body = parse(body);
-        let narrowed = self.narrow(&body, bits);
-        let found = (narrowed != body).then(|| match narrowed {
-            Term::Atom(atom) => atom,
-            Term::List(_) => self.define(BITS, text(&narrowed)),
+        let body = self.definitions[index].body;
+        let narrowed = self.narrow(body, bits);
+        let found = (narrowed != body).then(|| match self.terms.node(narrowed).op {
+            Op::Symbol(_) => narrowed,
+            _ => self.define(narrowed),
         });
-        self.narrowed.insert(key, found.clone());
-        found.map(Term::Atom)
+        self.narrowed.insert((name, bits), found);
+        found
     }
 }
 

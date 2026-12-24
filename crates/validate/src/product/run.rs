@@ -14,7 +14,8 @@ use super::{entry, poison};
 use crate::{BITS, MEMORY, Script, registers_read, shape};
 use vlk_ir::ir::visit::statement_reads;
 use vlk_ir::ir::{Block, Call, Cond, Expr, MachineInstruction, RegRef, Stmt, StmtKind};
-use vlk_smt::smt::{Value, condition, constant, low};
+use vlk_smt::smt::term::{Term, Terms};
+use vlk_smt::smt::{Meaning, holds};
 
 mod calls;
 mod statements;
@@ -22,21 +23,21 @@ mod statements;
 pub(super) struct Edge {
     pub(super) target: usize,
     /// When the original side takes it.
-    pub(super) path: String,
-    pub(super) holds: Vec<String>,
+    pub(super) path: Term,
+    pub(super) holds: Vec<Option<Term>>,
     /// Each register of the original side, then of the rewritten side, and
     /// the memory, in these states.
-    pub(super) exit: Vec<String>,
+    pub(super) exit: Vec<Term>,
 }
 
 pub(super) struct Run {
     pub(super) script: Script,
-    pub(super) assumed: Vec<String>,
+    pub(super) assumed: Vec<Option<Term>>,
     /// What the entry states meet on every path from the function's start.
-    pub(super) facts: String,
+    pub(super) facts: Term,
     pub(super) edges: Vec<Edge>,
     /// What each obligation compares, and the assertion that it differs.
-    pub(super) obligations: Vec<(String, String)>,
+    pub(super) obligations: Vec<(String, Term)>,
     pub(super) meetings: Vec<Meeting>,
 }
 
@@ -59,7 +60,7 @@ pub(super) struct Meeting {
     /// Its place among the pairs of assignments the block makes.
     pub(super) number: usize,
     /// The assertion that the values differ.
-    pub(super) mismatch: String,
+    pub(super) mismatch: Term,
 }
 
 /// The pairs of assignments of a block so far, and those of them shown to assign one value,
@@ -77,36 +78,33 @@ pub(super) fn starting(
     registers: &[u16],
     shared: &Shared,
     script: &mut Script,
-) -> String {
-    let mut name = |side: usize, register: u16| {
-        let name = shared[side]
-            .get(&register)
-            .cloned()
-            .unwrap_or_else(|| format!("{}{register}", ["b", "a"][side]));
-        script.declare(&name, BITS);
-        name
+) -> Term {
+    let t = Rc::clone(&script.terms);
+    let mut name = |side: usize, register: u16| match shared[side].get(&register) {
+        Some(name) => script.declare(name, BITS),
+        None => script.declare(&format!("{}{register}", ["b", "a"][side]), BITS),
     };
     let mut held = Vec::new();
     let mut own = BTreeSet::new();
     for &register in registers {
         if poison::is(register) {
-            held.push(format!("(= {} {})", name(0, register), constant(0)));
+            held.push(t.equal(name(0, register), t.constant(0)));
             continue;
         }
         own.insert(register);
         let (before, after) = (name(0, register), name(1, register));
         if before != after {
-            held.push(format!("(= {before} {after})"));
+            held.push(t.equal(before, after));
         }
     }
     let facts = entry::facts(application, &own);
     held.extend(
         facts
             .iter()
-            .map(|fact| fact.term(|register| name(0, register))),
+            .map(|fact| fact.term(&t, |register| name(0, register))),
     );
     trust_all(script, application, &facts);
-    format!("(and true {})", held.join(" "))
+    t.every(&held)
 }
 
 fn trust_all(script: &mut Script, application: &Application, facts: &[entry::Fact]) {
@@ -119,36 +117,37 @@ fn trust_all(script: &mut Script, application: &Application, facts: &[entry::Fac
 /// entry symbols `r{index}`, which the two sides share.
 pub(super) struct Start {
     pub(super) script: Script,
-    pub(super) assumed: String,
-    pub(super) holds: Vec<String>,
+    pub(super) assumed: Term,
+    pub(super) holds: Vec<Option<Term>>,
 }
 
 pub(super) fn start(application: &Application, candidates: &[Candidate]) -> Start {
     let mut script = Script::default();
-    script.declare("m", MEMORY);
+    let memory = script.declare("m", MEMORY);
+    let t = Rc::clone(&script.terms);
     let unshared = Rc::default();
     let layers = Rc::default();
     let target = (application.pointer_bits(), application.big_endian);
-    let mut before = Side::new("r", &unshared, "m", target, &layers);
-    let mut after = Side::new("r", &unshared, "m", target, &layers);
+    let mut before = Side::new(&t, "r", &unshared, memory, target, &layers);
+    let mut after = Side::new(&t, "r", &unshared, memory, target, &layers);
     let mut entered = BTreeSet::new();
     for (old, new) in candidates {
         registers_read(old, &mut entered);
         registers_read(new, &mut entered);
     }
     let facts = entry::facts(application, &entered);
-    let held: Vec<String> = facts
+    let held: Vec<Term> = facts
         .iter()
-        .map(|fact| fact.term(|register| before.term(&mut script, register)))
+        .map(|fact| fact.term(&t, |register| before.term(&mut script, register)))
         .collect();
     trust_all(&mut script, application, &facts);
     let holds = candidates
         .iter()
-        .map(|candidate| instantiate(&mut script, &mut before, &mut after, candidate))
+        .map(|candidate| Some(instantiate(&mut script, &mut before, &mut after, candidate)))
         .collect();
     Start {
         script,
-        assumed: format!("(and true {})", held.join(" ")),
+        assumed: t.every(&held),
         holds,
     }
 }
@@ -158,13 +157,13 @@ pub(super) fn instantiate(
     before: &mut Side,
     after: &mut Side,
     (old, new): &Candidate,
-) -> String {
+) -> Term {
     let old = before.read(script, old);
     let new = after.read(script, new);
     if old.term == new.term {
-        return "true".to_owned();
+        return script.terms.boolean(true);
     }
-    script.define("Bool", format!("(= {} {})", old.term, new.term))
+    script.define(script.terms.equal(old.term, new.term))
 }
 
 /// Whether two statements at one place are of one kind: a call may name the
@@ -243,40 +242,34 @@ fn stretch(stmts: &[Stmt], from: usize) -> (usize, Vec<u8>) {
 
 /// Whether the two values are the same terms with the same definedness, so
 /// that they cannot differ.
-pub(super) fn same(before: &Side, after: &Side, old: &Value, new: &Value) -> bool {
-    old.term == new.term && old.defined == new.defined && before.defined == after.defined
+pub(super) fn same(before: &Side, after: &Side, old: Meaning, new: Meaning) -> bool {
+    old == new && before.defined == after.defined
 }
 
 pub(super) fn differs(
-    path: &str,
-    before: &Side,
-    after: &Side,
-    old: &Value,
-    new: &Value,
-    bits: u32,
-    undefined: Option<&str>,
-) -> String {
-    let compared = |term: &str| match undefined {
-        Some(undefined) => format!("(bvand {} (bvnot {undefined}))", low(term, bits)),
-        None => low(term, bits),
-    };
-    format!(
-        "(and {path} {} {} (or (not {}) (not {}) (not (= {} {}))))",
-        before.defined,
-        old.defined,
-        after.defined,
-        new.defined,
-        compared(&old.term),
-        compared(&new.term)
+    t: &Terms,
+    path: Term,
+    (before, after): (&Side, &Side),
+    old: Meaning,
+    new: Meaning,
+) -> Term {
+    let wrong = [
+        t.not(after.defined),
+        t.not(new.defined),
+        t.not(t.equal(old.term, new.term)),
+    ];
+    t.test(
+        "and",
+        &[path, before.defined, old.defined, t.test("or", &wrong)],
     )
 }
 
 /// That the rewritten side, defined wherever the original is, is defined
 /// where `path` leaves the block; none when nothing can make it undefined
 /// that the original's definedness does not.
-fn undefined_after(path: &str, before: &Side, after: &Side) -> Option<String> {
-    (after.defined != "true" && after.defined != before.defined)
-        .then(|| format!("(and {path} {} (not {}))", before.defined, after.defined))
+fn undefined_after(t: &Terms, path: Term, before: &Side, after: &Side) -> Option<Term> {
+    (after.defined != t.boolean(true) && after.defined != before.defined)
+        .then(|| t.test("and", &[path, before.defined, t.not(after.defined)]))
 }
 
 /// Compares what the stores each side made alone, at `stored`, leave in memory, which both
@@ -285,12 +278,13 @@ fn undefined_after(path: &str, before: &Side, after: &Side) -> Option<String> {
 /// sides go on with one memory, and the rewritten one defined where the original is.
 fn compare_memory(
     script: &mut Script,
-    path: &str,
+    path: Term,
     before: &mut Side,
     after: &mut Side,
     stored: &[Place],
     left: impl Fn(usize) -> Option<String>,
-) -> Vec<(String, String)> {
+) -> Vec<(String, Term)> {
+    let t = Rc::clone(&script.terms);
     let mut obligations = Vec::new();
     if before.memory != after.memory {
         script.trust(Assumption::UnseenStores);
@@ -303,21 +297,19 @@ fn compare_memory(
             if old != new
                 && let Some(what) = left(number)
             {
-                obligations.push((
-                    what,
-                    format!("(and {path} {} (not (= {old} {new})))", before.defined),
-                ));
+                let differ = t.not(t.equal(old, new));
+                obligations.push((what, t.test("and", &[path, before.defined, differ])));
             }
         }
-        after.memory.clone_from(&before.memory);
+        after.memory = before.memory;
     }
-    if let Some(undefined) = undefined_after(path, before, after) {
+    if let Some(undefined) = undefined_after(&t, path, before, after) {
         obligations.push((
             "the rewritten side is defined where its stores are compared".to_owned(),
             undefined,
         ));
     }
-    after.defined.clone_from(&before.defined);
+    after.defined = before.defined;
     obligations
 }
 
@@ -330,8 +322,8 @@ fn frame_apart(
     stored: &[Place],
     pointer_bits: u32,
     reaches: impl Fn(&(usize, usize, &Stmt)) -> Option<bool>,
-) -> String {
-    let places = |own: bool| -> BTreeMap<(&str, u8), &Place> {
+) -> Term {
+    let places = |own: bool| -> BTreeMap<(Term, u8), &Place> {
         let stores = stores.iter().zip(stored);
         stores
             .filter(|(store, _)| reaches(store) == Some(own))
@@ -346,7 +338,7 @@ fn frame_apart(
             apart.push(slot.disjoint(script, place, pointer_bits));
         }
     }
-    format!("(and true {})", apart.join(" "))
+    script.terms.every(&apart)
 }
 
 /// That a store at `place`, the address `addr` of `side`, reaches no loaded section, where
@@ -357,13 +349,18 @@ fn frame_outside(
     addr: &Expr,
     place: &Place,
     loaded: &[(u64, u64)],
-) -> Option<String> {
+) -> Option<Term> {
     if loaded.is_empty() || side.frame.as_ref()?.offset(addr).is_none() {
         return None;
     }
     script.trust(Assumption::StackOutsideSections);
     let (address, width) = place.span();
-    Some(outside_loaded(address, width, loaded, side.pointer_bits))
+    Some(outside_loaded(
+        &script.terms,
+        (address, width),
+        loaded,
+        side.pointer_bits,
+    ))
 }
 
 /// That a store of the original at `place`, the address `addr` of `side`, reaches none of
@@ -374,17 +371,17 @@ fn arguments_apart(
     addr: &Expr,
     place: &Place,
     (start, end): (i64, i64),
-) -> Option<String> {
+) -> Option<Term> {
     if !side.frame.as_ref()?.outside(addr) {
         return None;
     }
-    let (_, (entered, _)) = side.stacks.as_ref()?;
+    let (_, [entered, _]) = side.stacks?;
     let (address, width) = place.span();
     script.trust(Assumption::OwnArguments);
-    let distance = format!("(bvsub {address} {entered})");
+    let t = &script.terms;
     Some(outside_loaded(
-        &distance,
-        width,
+        t,
+        (t.apply("bvsub", &[address, entered]), width),
         &[(start as u64, end as u64)],
         side.pointer_bits,
     ))
@@ -393,20 +390,22 @@ fn arguments_apart(
 /// That none of the `width` bytes from `address` lies in a range of `loaded`: the first
 /// byte is not among the addresses, which wrap at `pointer_bits`, from `width - 1` before a range's
 /// start up to its end.
-fn outside_loaded(address: &str, width: u8, loaded: &[(u64, u64)], pointer_bits: u32) -> String {
+fn outside_loaded(
+    t: &Terms,
+    (address, width): (Term, u8),
+    loaded: &[(u64, u64)],
+    pointer_bits: u32,
+) -> Term {
     let reach = u64::from(width) - 1;
-    let outside: Vec<String> = loaded
+    let outside: Vec<Term> = loaded
         .iter()
         .map(|&(start, end)| {
-            let past = format!("(bvsub {address} {})", constant(start.wrapping_sub(reach)));
-            format!(
-                "(bvuge {} {})",
-                vlk_smt::smt::wrapped(&past, pointer_bits),
-                constant(end - start + reach)
-            )
+            let first = t.constant(start.wrapping_sub(reach));
+            let past = t.low(t.apply("bvsub", &[address, first]), pointer_bits);
+            t.test("bvuge", &[past, t.constant(end - start + reach)])
         })
         .collect();
-    format!("(and true {})", outside.join(" "))
+    t.every(&outside)
 }
 
 /// Both sides of a block as far as they are run.
@@ -424,13 +423,13 @@ struct Execution<'a> {
     before: Side,
     after: Side,
     /// When the original side comes this far.
-    path: String,
-    edges: Vec<(usize, String, Side, Side)>,
-    obligations: Vec<(String, String)>,
+    path: Term,
+    edges: Vec<(usize, Term, Side, Side)>,
+    obligations: Vec<(String, Term)>,
     /// What calls leave in registers they change and no output takes, on
     /// the original side: any value. Those the block enters with are left so
     /// on every path to it.
-    left_by_calls: BTreeSet<String>,
+    left_by_calls: BTreeSet<Term>,
     /// The two statements at hand, as an obligation names them.
     what: String,
 }
@@ -451,7 +450,8 @@ pub(super) fn run(
     let new = &application.after[index].stmts;
     let pointer_bits = application.pointer_bits() as u8;
     let mut script = Script::default();
-    script.declare("m", MEMORY);
+    let memory = script.declare("m", MEMORY);
+    let t = Rc::clone(&script.terms);
     for &register in registers {
         script.declare(&format!("b{register}"), BITS);
         script.declare(&format!("a{register}"), BITS);
@@ -459,8 +459,8 @@ pub(super) fn run(
     let layers = Rc::default();
     let target = (application.pointer_bits(), application.big_endian);
     let [before, after] = shared.clone().map(Rc::new);
-    let mut before = Side::new("b", &before, "m", target, &layers);
-    let mut after = Side::new("a", &after, "m", target, &layers);
+    let mut before = Side::new(&t, "b", &before, memory, target, &layers);
+    let mut after = Side::new(&t, "a", &after, memory, target, &layers);
     after.arguments = Rc::new(application.variable_arguments.clone());
     for (side, entries) in [&mut before, &mut after]
         .into_iter()
@@ -468,7 +468,7 @@ pub(super) fn run(
     {
         side.frame = entries.as_ref().and_then(|entries| entries[index].clone());
     }
-    let mut facts = vec!["true".to_owned()];
+    let mut facts = vec![t.boolean(true)];
     // The value stands in the terms, where they are written in one form by it.
     for ((side, stmts), entries) in [(&mut before, old), (&mut after, new)]
         .into_iter()
@@ -477,8 +477,8 @@ pub(super) fn run(
         let read: BTreeSet<u16> = stmts.iter().flat_map(statement_reads).collect();
         for (&register, &value) in &entries[index] {
             if read.contains(&register) {
-                let (held, value) = (side.term(&mut script, register), constant(value));
-                facts.push(format!("(= {held} {value})"));
+                let (held, value) = (side.term(&mut script, register), t.constant(value));
+                facts.push(t.equal(held, value));
                 side.registers.insert(register, value);
             }
         }
@@ -498,33 +498,30 @@ pub(super) fn run(
     // lies clear of the ends of the address space, and is aligned as the
     // convention aligns it on entry.
     let (sp, entries) = &application.stack_entries;
-    let entered: Vec<Option<String>> = [&mut before, &mut after]
+    let entered: Vec<Option<Term>> = [&mut before, &mut after]
         .into_iter()
         .zip(entries)
         .map(|(side, entries)| {
             let offset = (*entries.get(index)?)?;
-            Some(format!(
-                "(bvsub {} {})",
-                side.term(&mut script, *sp),
-                constant(offset as u64)
-            ))
+            let stack = side.term(&mut script, *sp);
+            Some(t.apply("bvsub", &[stack, t.constant(offset as u64)]))
         })
         .collect();
-    let related = if let [Some(old), Some(new)] = &entered[..] {
-        facts.push(format!("(= {old} {new})"));
+    let related = if let [Some(old), Some(new)] = entered[..] {
+        facts.push(t.equal(old, new));
         true
     } else {
         false
     };
     let stack = entry::stack_facts(application, *sp);
     trust_all(&mut script, application, &stack);
-    for entered in entered.iter().flatten() {
-        facts.extend(stack.iter().map(|fact| fact.term(|_| entered.clone())));
+    for &entered in entered.iter().flatten() {
+        facts.extend(stack.iter().map(|fact| fact.term(&t, |_| entered)));
     }
-    let facts = format!("(and {})", facts.join(" "));
-    if let [Some(old), Some(new)] = &entered[..] {
+    let facts = t.test("and", &facts);
+    if let [Some(old), Some(new)] = entered[..] {
         for side in [&mut before, &mut after] {
-            side.stacks = Some(((*sp, pointer_bits), (old.clone(), new.clone())));
+            side.stacks = Some(((*sp, pointer_bits), [old, new]));
         }
     }
     let left_by_calls = left
@@ -542,7 +539,7 @@ pub(super) fn run(
         script,
         before,
         after,
-        path: "true".to_owned(),
+        path: t.boolean(true),
         edges: Vec::new(),
         obligations: Vec::new(),
         left_by_calls,
@@ -585,7 +582,7 @@ pub(super) fn run(
             &mut execution.after,
             &old[next_old..at_old],
             &new[next_new..at_new],
-            (&mut execution.left_by_calls, &execution.path, &mut meetings),
+            (&mut execution.left_by_calls, execution.path, &mut meetings),
             (masked, *sp, &application.loaded, application.own_arguments),
         )?;
         if alone {
@@ -723,7 +720,7 @@ pub(super) fn run(
     if !ended {
         if index + 1 < application.before.len() {
             edges.push((index + 1, path, before, after));
-        } else if let Some(undefined) = undefined_after(&path, &before, &after) {
+        } else if let Some(undefined) = undefined_after(&t, path, &before, &after) {
             obligations.push((
                 "the rewritten side is defined at the end of the blocks".to_owned(),
                 undefined,
@@ -748,13 +745,13 @@ pub(super) fn run(
         if !goes_on {
             obligations.push((
                 format!("the way to block {start:#x}, where only the original goes"),
-                format!("(and {path} {})", before.defined),
+                t.test("and", &[*path, before.defined]),
             ));
         }
         goes_on
     });
     for (target, path, before, after) in &edges {
-        if let Some(undefined) = undefined_after(path, before, after) {
+        if let Some(undefined) = undefined_after(&t, *path, before, after) {
             obligations.push((
                 format!(
                     "the rewritten side is defined on the way to block {:#x}",
@@ -774,14 +771,14 @@ pub(super) fn run(
                 candidates,
                 &kept[target],
             );
-            let mut exit: Vec<String> = Vec::with_capacity(2 * registers.len() + 1);
+            let mut exit: Vec<Term> = Vec::with_capacity(2 * registers.len() + 1);
             for side in [&mut before, &mut after] {
                 for &register in registers {
                     exit.push(side.term(&mut script, register));
                 }
             }
-            exit.push(before.memory.clone());
-            let path = format!("(and {path} {})", before.defined);
+            exit.push(before.memory);
+            let path = t.test("and", &[path, before.defined]);
             Edge {
                 target,
                 path,
@@ -812,7 +809,13 @@ impl Execution<'_> {
 
     /// The two values, and the obligation that their low `bits` do not differ; where they are
     /// `handed_on`, only in the bits the original's defines.
-    fn compare(&mut self, old: &Expr, new: &Expr, bits: u32, handed_on: bool) -> (Value, Value) {
+    fn compare(
+        &mut self,
+        old: &Expr,
+        new: &Expr,
+        bits: u32,
+        handed_on: bool,
+    ) -> (Meaning, Meaning) {
         let undefined = handed_on
             .then(|| {
                 poison::mask(
@@ -829,20 +832,19 @@ impl Execution<'_> {
         }
         let old = self.before.evaluate(&mut self.script, old, &[]);
         let new = self.after.evaluate(&mut self.script, new, &[]);
-        if !same(&self.before, &self.after, &old, &new) {
-            let (before, after) = (&self.before, &self.after);
-            self.obligations.push((
-                self.what.clone(),
-                differs(
-                    &self.path,
-                    before,
-                    after,
-                    &old,
-                    &new,
-                    bits,
-                    undefined.as_deref(),
-                ),
-            ));
+        let sides = (&self.before, &self.after);
+        if !same(sides.0, sides.1, old, new) {
+            let t = &self.script.terms;
+            let [compared, other] = [old, new].map(|value| {
+                let term = t.low(value.term, bits);
+                let term = match undefined {
+                    Some(undefined) => t.apply("bvand", &[term, t.apply("bvnot", &[undefined])]),
+                    None => term,
+                };
+                Meaning { term, ..value }
+            });
+            let differs = differs(t, self.path, sides, compared, other);
+            self.obligations.push((self.what.clone(), differs));
         }
         (old, new)
     }
@@ -874,8 +876,8 @@ impl Execution<'_> {
                 self.before.pointer_bits,
                 |store| reread.reaches(application, store, index),
             );
-            self.before.assume(&mut self.script, &apart);
-            self.after.assume(&mut self.script, &apart);
+            self.before.assume(&mut self.script, apart);
+            self.after.assume(&mut self.script, apart);
         }
         let trusted = std::cell::RefCell::new(BTreeSet::new());
         let left = |number: usize| {
@@ -924,7 +926,7 @@ impl Execution<'_> {
         };
         self.obligations.extend(compare_memory(
             &mut self.script,
-            &self.path,
+            self.path,
             &mut self.before,
             &mut self.after,
             stored,
@@ -936,7 +938,7 @@ impl Execution<'_> {
     }
 }
 
-/// Each candidate in these states, by its number: empty for one not in `kept`, which a
+/// Each candidate in these states, by its number: none for one not in `kept`, which a
 /// block it does not start does not state.
 fn stated(
     script: &mut Script,
@@ -944,16 +946,13 @@ fn stated(
     after: &mut Side,
     candidates: &[Candidate],
     kept: &BTreeSet<usize>,
-) -> Vec<String> {
+) -> Vec<Option<Term>> {
     candidates
         .iter()
         .enumerate()
         .map(|(number, candidate)| {
-            if kept.contains(&number) {
-                instantiate(script, before, after, candidate)
-            } else {
-                String::new()
-            }
+            kept.contains(&number)
+                .then(|| instantiate(script, before, after, candidate))
         })
         .collect()
 }
@@ -972,11 +971,12 @@ fn run_stretch<'a>(
     after: &mut Side,
     old: &'a [Stmt],
     new: &'a [Stmt],
-    (left_by_calls, path, meetings): (&mut BTreeSet<String>, &str, &mut Meetings),
+    (left_by_calls, path, meetings): (&mut BTreeSet<Term>, Term, &mut Meetings),
     (masked, sp, loaded, own): Known<'_>,
 ) -> Result<Vec<Place>, &'static str> {
+    let t = Rc::clone(&script.terms);
     let mut stored = Vec::new();
-    let mut read: FxHashMap<(Option<u64>, MachineInstruction), Vec<Vec<String>>> =
+    let mut read: FxHashMap<(Option<u64>, MachineInstruction), Vec<Vec<Term>>> =
         FxHashMap::default();
     type Key<'a> = (Option<u64>, RegRef, &'a Expr);
     fn key(stmt: &Stmt) -> Option<Key<'_>> {
@@ -995,14 +995,14 @@ fn run_stretch<'a>(
             .count()
             == 1
     };
-    let mut given: Vec<(Key, Vec<String>)> = Vec::new();
+    let mut given: Vec<(Key, Vec<Term>)> = Vec::new();
     for wanted in old.iter().filter_map(key) {
         let count = undefined_count(wanted.2);
         if count > 0 && once(old, wanted) && once(new, wanted) {
             given.push((wanted, (0..count).map(|_| script.havoc(BITS)).collect()));
         }
     }
-    let names = |stmt: &Stmt| -> Vec<String> {
+    let names = |stmt: &Stmt| -> Vec<Term> {
         let wanted = key(stmt);
         given
             .iter()
@@ -1071,23 +1071,23 @@ fn run_stretch<'a>(
     };
     let old_free: Vec<usize> = old.iter().map(|stmt| free(stmt, true)).collect();
     let new_free: Vec<usize> = new.iter().map(|stmt| free(stmt, false)).collect();
-    let mut shared_old: Vec<Vec<String>> = vec![Vec::new(); old.len()];
-    let mut shared_new: Vec<Vec<String>> = vec![Vec::new(); new.len()];
+    let mut shared_old: Vec<Vec<Term>> = vec![Vec::new(); old.len()];
+    let mut shared_new: Vec<Vec<Term>> = vec![Vec::new(); new.len()];
     let total: usize = old_free.iter().sum();
     if total > 0 && total == new_free.iter().sum::<usize>() {
-        let values: Vec<String> = (0..total).map(|_| script.havoc(BITS)).collect();
+        let values: Vec<Term> = (0..total).map(|_| script.havoc(BITS)).collect();
         for (free, shared) in [(&old_free, &mut shared_old), (&new_free, &mut shared_new)] {
             let mut next = values.iter();
             for (count, names) in free.iter().zip(shared.iter_mut()) {
-                names.extend(next.by_ref().take(*count).cloned());
+                names.extend(next.by_ref().take(*count).copied());
             }
         }
     }
     // What each place is assigned on the original side, in order.
-    let mut assigned: BTreeMap<(Option<u64>, u16, u8), Vec<String>> = BTreeMap::new();
-    let mut chosen: Vec<(&Expr, Vec<String>)> = Vec::new();
+    let mut assigned: BTreeMap<(Option<u64>, u16, u8), Vec<Term>> = BTreeMap::new();
+    let mut chosen: Vec<(&Expr, Vec<Term>)> = Vec::new();
     // What the original's undefined values took, which the rewritten side may take too.
-    let mut undefined_terms: BTreeSet<String> = BTreeSet::new();
+    let mut undefined_terms: BTreeSet<Term> = BTreeSet::new();
     for (position, stmt) in old.iter().enumerate() {
         if let StmtKind::Machine {
             instruction,
@@ -1095,11 +1095,11 @@ fn run_stretch<'a>(
             ..
         } = &stmt.kind
         {
-            let terms: Vec<String> = outputs.iter().map(|_| script.havoc(BITS)).collect();
-            for (output, term) in outputs.iter().zip(&terms) {
-                before.set(*output, term);
+            let terms: Vec<Term> = outputs.iter().map(|_| script.havoc(BITS)).collect();
+            for (output, &term) in outputs.iter().zip(&terms) {
+                before.set(&t, *output, term);
                 if masked.contains(&output.index) {
-                    poison::set(before, after, output.index, &constant(0));
+                    poison::set(before, after, output.index, t.constant(0));
                 }
             }
             before.follow_frame(stmt, sp);
@@ -1110,7 +1110,7 @@ fn run_stretch<'a>(
         if matches!(&stmt.kind, StmtKind::Store { .. }) {
             let (place, outside) = store_alone(script, before, stmt, loaded, own)?;
             if let Some(outside) = outside {
-                after.assume(script, &outside);
+                after.assume(script, outside);
             }
             before.follow_frame(stmt, sp);
             stored.push(place);
@@ -1125,7 +1125,7 @@ fn run_stretch<'a>(
                 .collect();
             let mut holes = Vec::new();
             if filled(value, other, &mut holes) && !holes.is_empty() {
-                let terms: Vec<String> = holes
+                let terms: Vec<Term> = holes
                     .into_iter()
                     .map(|hole| match hole {
                         Expr::Reg { index, width: 64 } => {
@@ -1138,7 +1138,7 @@ fn run_stretch<'a>(
                         } => {
                             let first = undefined_before(value, hole)
                                 .expect("a hole is part of the original's value");
-                            own[first].clone()
+                            own[first]
                         }
                         _ => script.havoc(BITS),
                     })
@@ -1183,8 +1183,8 @@ fn run_stretch<'a>(
                 undefined_terms.insert(before.term(script, dest.index));
             }
             if let Some(undefined) = undefined {
-                let term = undefined.unwrap_or_else(|| constant(0));
-                poison::set(before, after, dest.index, &term);
+                let term = undefined.unwrap_or_else(|| t.constant(0));
+                poison::set(before, after, dest.index, term);
             }
             if !masked.contains(&dest.index) {
                 let term = before.term(script, dest.index);
@@ -1209,8 +1209,8 @@ fn run_stretch<'a>(
                 .get_mut(&(stmt.at, *instruction))
                 .and_then(Iterator::next)
                 .unwrap_or_else(|| outputs.iter().map(|_| script.havoc(BITS)).collect());
-            for (output, term) in outputs.iter().zip(&terms) {
-                after.set(*output, term);
+            for (output, &term) in outputs.iter().zip(&terms) {
+                after.set(&t, *output, term);
             }
             after.follow_frame(stmt, sp);
             continue;
@@ -1218,7 +1218,7 @@ fn run_stretch<'a>(
         if matches!(&stmt.kind, StmtKind::Store { .. }) {
             let (place, outside) = store_alone(script, after, stmt, loaded, None)?;
             if let Some(outside) = outside {
-                before.assume(script, &outside);
+                before.assume(script, outside);
             }
             after.follow_frame(stmt, sp);
             stored.push(place);
@@ -1241,23 +1241,21 @@ fn run_stretch<'a>(
             // whose operations have to be defined wherever the original's are.
             for apart in after.apart(script, *dest, value) {
                 script.trust(Assumption::ApartArguments);
-                before.assume(script, &apart);
-                after.assume(script, &apart);
+                before.assume(script, apart);
+                after.assume(script, apart);
             }
             after.assign(script, *dest, value, &terms);
             let place = (stmt.at, dest.index, dest.width);
             let nth = seen.entry(place).or_default();
-            if let Some(old) = assigned.get(&place).and_then(|terms| terms.get(*nth)) {
+            if let Some(&old) = assigned.get(&place).and_then(|terms| terms.get(*nth)) {
                 let number = meetings.count;
                 meetings.count += 1;
                 let new = after.term(script, dest.index);
                 if meetings.met.contains(&number) {
-                    after.registers.insert(dest.index, old.clone());
-                } else if new != *old {
-                    let mismatch = format!(
-                        "(and {path} {} {} (not (= {old} {new})))",
-                        before.defined, after.defined
-                    );
+                    after.registers.insert(dest.index, old);
+                } else if new != old {
+                    let differ = t.not(t.equal(old, new));
+                    let mismatch = t.test("and", &[path, before.defined, after.defined, differ]);
                     meetings.open.push(Meeting { number, mismatch });
                 }
             }
@@ -1269,7 +1267,7 @@ fn run_stretch<'a>(
 
 /// What an undefined value of the rewritten side is where the original has `term`: that one,
 /// where nothing says what it is. A second undefined value in its place need not be the same.
-fn take(script: &mut Script, term: String, unknown: [&mut BTreeSet<String>; 2]) -> String {
+fn take(script: &mut Script, term: Term, unknown: [&mut BTreeSet<Term>; 2]) -> Term {
     if unknown.into_iter().any(|terms| terms.remove(&term)) {
         script.trust(Assumption::UndefinedApart);
         term
@@ -1287,7 +1285,7 @@ fn store_alone(
     stmt: &Stmt,
     loaded: &[(u64, u64)],
     own: Option<(i64, i64)>,
-) -> Result<(Place, Option<String>), &'static str> {
+) -> Result<(Place, Option<Term>), &'static str> {
     let StmtKind::Store {
         addr, value, width, ..
     } = &stmt.kind
@@ -1299,18 +1297,18 @@ fn store_alone(
     }
     let [address, value] = [addr, value].map(|expr| {
         let value = side.evaluate(script, expr, &[]);
-        side.assume(script, &value.defined);
+        side.assume(script, value.defined);
         value.term
     });
-    let place = side.place(script, addr, &address, *width);
+    let place = side.place(script, addr, address, *width);
     let outside = frame_outside(script, side, addr, &place, loaded);
-    if let Some(outside) = &outside {
+    if let Some(outside) = outside {
         side.assume(script, outside);
     }
     if let Some(apart) = own.and_then(|own| arguments_apart(script, side, addr, &place, own)) {
-        side.assume(script, &apart);
+        side.assume(script, apart);
     }
-    side.store(script, &place, &value);
+    side.store(script, &place, value);
     Ok((place, outside))
 }
 
@@ -1517,13 +1515,13 @@ pub(super) fn truth(
     width: u8,
     lhs: &Expr,
     rhs: &Expr,
-) -> Value {
+) -> Meaning {
     let a = side.evaluate(script, lhs, &[]);
     let b = side.evaluate(script, rhs, &[]);
-    let bits = u32::from(width);
-    Value {
-        term: condition(cond, &a.term, &b.term, bits),
-        defined: format!("(and {} {})", a.defined, b.defined),
+    let t = &script.terms;
+    Meaning {
+        term: holds(t, cond, a.term, b.term, u32::from(width)),
+        defined: t.test("and", &[a.defined, b.defined]),
     }
 }
 
