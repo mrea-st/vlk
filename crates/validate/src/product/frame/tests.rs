@@ -201,6 +201,7 @@ fn entry(narrow: bool) -> FrameAddresses {
         bases: FrameBases::from([(SP, 0)]),
         others: BTreeSet::new(),
         slots: BTreeSet::new(),
+        clear: BTreeMap::new(),
         escaped: false,
         narrow,
     }
@@ -302,6 +303,63 @@ fn frame_addresses_track_values_loaded_after_an_escape_and_registers_a_call_writ
     );
     assert!(!state.others.contains(&RBX), "rbx is preserved");
     assert_eq!(state.step(&assign(SP, Expr::reg(RAX, 64)), SP), None);
+}
+
+#[test]
+fn a_slot_holds_no_frame_address_from_a_store_of_another_value_to_a_write_that_may_reach_it() {
+    let handed = || {
+        vec![
+            assign(SP, sp_minus(64)),
+            call(Convention::SysV, Some(vec![sp_plus(8)])),
+        ]
+    };
+    let kept = || store(sp_plus(32), Expr::reg(12, 64));
+    let outside = |after: Vec<Stmt>, read: Expr| {
+        let mut state = entry(false);
+        for stmt in handed().iter().chain(&after) {
+            state.step(stmt, SP).unwrap();
+        }
+        state.outside(&read)
+    };
+    let read = || load(sp_plus(32), 8);
+    assert!(!outside(vec![], read()), "a callee may have stored one");
+    assert!(outside(vec![kept()], read()));
+    assert!(outside(vec![kept()], load(sp_plus(36), 4)));
+    assert!(!outside(vec![kept()], load(sp_plus(36), 8)));
+    // A store elsewhere leaves it, also one through an address that is not of the frame.
+    assert!(outside(
+        vec![kept(), store(sp_plus(24), sp_plus(8))],
+        read()
+    ));
+    assert!(outside(
+        vec![kept(), store(Expr::reg(12, 64), sp_plus(8))],
+        read()
+    ));
+    for (row, written) in [
+        ("a frame address over it", store(sp_plus(32), sp_plus(8))),
+        ("one over a part of it", store(sp_plus(28), sp_plus(8))),
+        (
+            "a store that may reach it",
+            store(Expr::reg(RAX, 64), sp_plus(8)),
+        ),
+        ("a callee", call(Convention::SysV, values(0))),
+    ] {
+        assert!(!outside(vec![kept(), written], read()), "{row}");
+    }
+    // The caller may write its own part of the stack.
+    let above = || store(sp_plus(64), Expr::reg(12, 64));
+    assert!(!outside(vec![above()], load(sp_plus(64), 8)));
+    // Where two ways meet, both have to leave it so.
+    let after = |stmts: &[Stmt]| {
+        let mut state = entry(false);
+        for stmt in handed().iter().chain(stmts) {
+            state.step(stmt, SP).unwrap();
+        }
+        state
+    };
+    let (with, without) = (after(&[kept()]), after(&[]));
+    assert!(with.join(&with).outside(&read()));
+    assert!(!with.join(&without).outside(&read()));
 }
 
 #[test]

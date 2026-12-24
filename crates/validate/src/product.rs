@@ -975,6 +975,8 @@ struct Product {
     /// Whether concrete runs follow both sides, and the candidates they follow.
     runnable: bool,
     followed: Vec<bool>,
+    /// Where the frame's accesses start, past the stack pointer on entry.
+    lowest: i64,
 }
 
 /// The fewest candidates on an edge that are sampled before they are asked
@@ -1121,6 +1123,7 @@ impl Product {
             broken,
             runnable: samples::runnable(application),
             followed,
+            lowest: samples::lowest(application),
         })
     }
 
@@ -1601,6 +1604,7 @@ impl Product {
             states,
             source,
             invariants,
+            self.lowest,
         );
     }
 }

@@ -1410,9 +1410,9 @@ fn a_pass_that_drops_unread_stores_from_a_kept_frame_is_checked_in_two_halves() 
         let ret = Stmt::ret(value);
         FunctionIr::single_block(vlk_base::target::Isa::X86_64, [stmts, vec![ret]].concat())
     };
-    // The high half of a slot is read, so the slots are no registers of the frame.
+    // A load reaches past a slot, and the two together no register holds.
     let kept = || list_store(sp(-24), Expr::reg(7, 64), 8);
-    let part = || list_load(sp(-20), 4);
+    let part = || list_load(sp(-28), 8);
     let before = |stored: i64| {
         function(
             vec![

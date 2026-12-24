@@ -7521,7 +7521,7 @@ fn a_slot_filled_from_another_is_related_to_what_that_one_holds() {
 }
 
 #[test]
-fn the_private_frame_is_slots_where_every_access_is_one_whole() {
+fn the_private_frame_is_slots_where_every_run_of_accesses_fits_a_register() {
     let separated = |stmts: Vec<Stmt>, after: Vec<Stmt>| {
         let (before, after) = (vec![block(0, stmts)], vec![block(0, after)]);
         slots::separated(&Application {
@@ -7563,16 +7563,142 @@ fn the_private_frame_is_slots_where_every_access_is_one_whole() {
             })
         ]
     );
-    // Bytes two accesses share but do not both span, or reaching past the entry stack
-    // pointer, stay in memory.
-    let overlapping = vec![entered(), narrow.clone(), ret(load_of(plus(4, 8), 8))];
-    assert!(separated(overlapping.clone(), overlapping).is_none());
+    // Accesses that share bytes are of one slot.
+    let overlapping = vec![entered(), narrow.clone(), ret(load_of(plus(4, 6), 4))];
+    let apart = separated(overlapping.clone(), overlapping).expect("slots");
+    let [
+        slots::Slot {
+            offset: -26,
+            width: 6,
+            ..
+        },
+    ] = apart.separated.expect("slots").slots[..]
+    else {
+        panic!("one slot");
+    };
+    // More than a register holds, or bytes past the entry stack pointer, stay in memory.
+    let long = vec![
+        entered(),
+        narrow.clone(),
+        store(plus(4, 11), r(3)),
+        ret(r(3)),
+    ];
+    assert!(separated(long.clone(), long).is_none());
     let straddling = vec![entered(), ret(load_of(plus(4, 28), 8))];
     assert!(separated(straddling.clone(), straddling).is_none());
     // As does a frame the rewritten side hands out.
     let kept = vec![entered(), narrow.clone(), ret(Expr::number(0))];
     let leaked = vec![entered(), narrow, store(r(2), r(4)), ret(Expr::number(0))];
     assert!(separated(kept, leaked).is_none());
+}
+
+#[test]
+fn bytes_of_the_frame_accesses_share_in_part_are_followed() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    // Three narrow stores make a value that is loaded whole and shares a byte with a store
+    // only the original makes before it.
+    let checked = |big_endian: bool, last: Expr, unread: bool| {
+        let function = |shared: bool, last: Expr| {
+            let part = |at, value: Expr, width| Stmt::store(plus(4, at), value, width);
+            let mut first = vec![assign(4, plus(4, -32))];
+            if shared {
+                first.push(part(8, Expr::number(0), 4));
+            }
+            first.extend([
+                part(11, r(1), 1),
+                part(12, r(2), 2),
+                store(r(12), r(3)),
+                br(1),
+            ]);
+            let mut second = vec![part(14, last, 1)];
+            if !unread {
+                second.push(assign(0, Expr::load(plus(4, 8), 1)));
+            }
+            second.push(assign(9, Expr::load(plus(4, 11), 4)));
+            second.push(ret(Expr::bin(BinOp::Add, r(0), r(9))));
+            vec![block(0, first), block(1, second)]
+        };
+        let (before, after) = (function(true, r(3)), function(false, last));
+        let application = Application {
+            private_frame: private_frame(&before, &[], 4),
+            big_endian,
+            ..followed(before, after)
+        };
+        let separated = slots::separated(&application).expect("slots");
+        check(&separated, 50_000_000, 1_000_000_000)
+    };
+    for big_endian in [false, true] {
+        assert_eq!(checked(big_endian, r(3), true), Verdict::Proved);
+        assert!(not_proved(&checked(big_endian, r(5), true)));
+        assert!(not_proved(&checked(big_endian, r(3), false)));
+    }
+}
+
+#[test]
+fn a_slot_past_an_escape_is_read_alike_from_memory_and_from_what_was_stored() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    // Once the frame is handed out, an address stored to a slot and read back lies outside
+    // the frame as the value the rewritten side reads does.
+    let checked = |forwarded: Expr| {
+        let function = |address: Expr| {
+            vec![block(
+                0,
+                vec![
+                    assign(4, plus(4, -64)),
+                    call_of(Convention::SysV, Some(vec![plus(4, 8)])),
+                    store(plus(4, 32), r(12)),
+                    store(plus(4, 40), r(3)),
+                    assign(9, address),
+                    ret(load_of(r(9), 8)),
+                ],
+            )]
+        };
+        let application = followed(function(load_of(plus(4, 32), 8)), function(forwarded));
+        check(&application, 50_000_000, 1_000_000_000)
+    };
+    assert_eq!(checked(r(12)), Verdict::Proved);
+    assert!(not_proved(&checked(r(13))));
+}
+
+#[test]
+fn a_callee_that_may_write_a_part_of_a_slot_leaves_the_rest() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    // The seventh argument is the callee's, eight bytes from the stack pointer on, where the
+    // slot's first half lies.
+    let checked = |arguments: usize, kept: Expr| {
+        let function = |value: Expr| {
+            let slot = || plus(4, 4);
+            let passed = vec![Expr::number(0); arguments];
+            vec![block(
+                0,
+                vec![
+                    assign(4, plus(4, -32)),
+                    store(slot(), value),
+                    call_of(Convention::SysV, Some(passed)),
+                    assign(9, load_of(slot(), 8)),
+                    ret(Expr::bin(BinOp::Shr, r(9), Expr::number(32))),
+                ],
+            )]
+        };
+        let (before, after) = (function(r(3)), function(kept));
+        let application = Application {
+            private_frame: private_frame(&before, &[], 4),
+            ..followed(before, after)
+        };
+        let separated = slots::separated(&application).expect("slots");
+        check(&separated, 50_000_000, 1_000_000_000)
+    };
+    assert_eq!(checked(6, r(3)), Verdict::Proved);
+    assert!(not_proved(&checked(6, r(5))));
+    assert!(not_proved(&checked(7, r(5))));
+    // Both halves are the callee's.
+    assert_eq!(checked(8, r(3)), Verdict::Proved);
 }
 
 /// The room the convention has a caller leave for register arguments is part of the
@@ -8709,6 +8835,7 @@ fn a_model_breaking_an_invariant_of_its_source_is_run_no_farther() {
             states,
             0,
             &mut invariants,
+            0,
         );
         invariants
     };
@@ -8722,6 +8849,55 @@ fn a_model_breaking_an_invariant_of_its_source_is_run_no_farther() {
         run("((b1 #x0000000000000005) (a2 #x0000000000000005))")[1],
         BTreeSet::from([0])
     );
+}
+
+#[test]
+fn a_model_with_a_pointer_from_outside_the_frame_into_it_is_run_no_farther() {
+    // A slot keeps x across a store through a pointer, which the model has point to the slot.
+    let checked = |pointer: u16, read: Expr| {
+        let blocks = vec![
+            block(
+                0,
+                vec![
+                    assign(4, plus(4, -32)),
+                    assign(6, plus(4, 8)),
+                    store(r(6), r(3)),
+                    br(1),
+                ],
+            ),
+            block(1, vec![store(r(pointer), Expr::number(1)), br(2)]),
+            block(2, vec![ret(r(3))]),
+        ];
+        let application = followed(blocks.clone(), blocks);
+        let candidates = [(read, r(3))];
+        let states = samples::modelled(
+            &application,
+            &Default::default(),
+            "((b3 #x0707070707070707) (a3 #x0707070707070707) \
+              (b4 #x0000000000001000) (a4 #x0000000000001000) \
+              (b5 #x0000000000001008) (a5 #x0000000000001008) \
+              (b6 #x0000000000001008) (a6 #x0000000000001008) \
+              (m ((as const (Array (_ BitVec 64) (_ BitVec 8))) #x07)))",
+            0,
+        )
+        .expect("a model");
+        let mut invariants = vec![BTreeSet::from([0]); 3];
+        samples::propagate(
+            &application,
+            &candidates,
+            &samples::followed(&candidates),
+            states,
+            1,
+            &mut invariants,
+            samples::lowest(&application),
+        );
+        invariants[2].contains(&0)
+    };
+    assert!(checked(5, load_of(plus(4, 8), 8)));
+    // Through an address of the frame the slot is written over.
+    assert!(!checked(6, load_of(plus(4, 8), 8)));
+    // A store to the slot leaves what a pointer from outside points to.
+    assert!(checked(6, load_of(r(5), 8)));
 }
 
 #[test]

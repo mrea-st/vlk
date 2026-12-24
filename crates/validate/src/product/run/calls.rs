@@ -581,7 +581,7 @@ impl Execution<'_> {
             let written = slots::written(&separated.slots, reaches[0], at);
             if entire || more {
                 // Up to where its listed arguments end, the callee reads those alone.
-                let listed = |slot| !entire && at.is_some() && written.contains(&slot);
+                let listed = |slot| !entire && at.is_some() && written.contains(&(slot, true));
                 for slot in separated.slots.iter().filter(|slot| !listed(*slot)) {
                     let old = self.before.term(&mut self.script, slot.register);
                     let new = self.after.term(&mut self.script, slot.register);
@@ -596,14 +596,16 @@ impl Execution<'_> {
                     }
                 }
             }
-            for slot in written {
+            for (slot, whole) in written {
                 let term = self.script.havoc(BITS);
+                // The bytes the callee leaves may differ between the sides.
+                let other = if whole { term } else { self.script.havoc(BITS) };
                 let dest = RegRef {
                     index: slot.register,
                     width: slot.width * 8,
                 };
                 self.before.set(&self.script.terms, dest, term);
-                self.after.set(&self.script.terms, dest, term);
+                self.after.set(&self.script.terms, dest, other);
             }
             for slot in &separated.slots {
                 if masked.contains(&slot.register) {

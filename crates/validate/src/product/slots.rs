@@ -8,14 +8,15 @@
 //! for the function to keep its register arguments. Nothing but the function then reaches those bytes,
 //! and a callee only from its own stack pointer, as far as [`call_reach`] says. Each slot,
 //! the bytes such accesses reach, is a register both sides have: a store to it assigns the
-//! register and a load reads it, or its low part, so that a pass that adds or removes such stores changes
-//! only assignments, private to each side. The registers enter the function as the frame's
-//! bytes do, alike on both sides.
+//! register, or its bits where the bytes lie, and a load reads those, so that a pass that
+//! adds or removes such stores changes only assignments, private to each side. The registers
+//! enter the function as the frame's bytes do, alike on both sides.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use vlk_ir::ir::memory::{CallReach, call_reach, sp_offset};
-use vlk_ir::ir::{Block, Expr, FunctionIr, RegRef, Stmt, StmtKind};
+use vlk_ir::ir::semantics::mask;
+use vlk_ir::ir::{BinOp, Block, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 
 use super::Application;
 use super::facts::frame_private;
@@ -109,14 +110,23 @@ fn accesses(state: &Frame<'_>, stmt: &Stmt) -> Vec<Option<Place>> {
     found
 }
 
-/// Which of `slots` the `width` bytes at `addr` are.
-fn slot<'a>(state: &Frame<'_>, addr: &Expr, width: u8, slots: &'a [Slot]) -> Option<&'a Slot> {
+/// Which of `slots` the `width` bytes at `addr` lie in, and by how many bits its register
+/// has them shifted.
+fn slot<'a>(
+    state: &Frame<'_>,
+    addr: &Expr,
+    width: u8,
+    slots: &'a [Slot],
+    big_endian: bool,
+) -> Option<(&'a Slot, u8)> {
     let Some(Place::Slot(offset, _)) = place(state, addr, width) else {
         return None;
     };
-    slots
-        .iter()
-        .find(|slot| slot.offset == offset && width <= slot.width)
+    slots.iter().find_map(|slot| {
+        let past = u8::try_from(offset.checked_sub(slot.offset)?).ok()?;
+        let after = slot.width.checked_sub(past.checked_add(width)?)?;
+        Some((slot, if big_endian { after } else { past } * 8))
+    })
 }
 
 /// Whether the bytes a function reaches at a distance and in a width are loaded, and stored.
@@ -155,19 +165,47 @@ fn is_slot(found: &Found, (offset, width): (i64, u8), big_endian: bool) -> bool 
         })
 }
 
+/// The runs of bytes the accesses found reach, each where it starts and how many it has: an
+/// access that shares a byte with another is of the same run. None where one is too long for
+/// a register.
+fn runs(found: &Found) -> Option<Vec<(i64, u8)>> {
+    let mut runs: Vec<(i64, i64)> = Vec::new();
+    for &(offset, width) in found.keys() {
+        let end = offset + i64::from(width);
+        match runs.last_mut() {
+            Some((_, last)) if offset < *last => *last = end.max(*last),
+            _ => runs.push((offset, end)),
+        }
+    }
+    let run = |(start, end)| match u8::try_from(end - start) {
+        Ok(width @ 1..=8) => Some((start, width)),
+        _ => None,
+    };
+    runs.into_iter().map(run).collect()
+}
+
 /// Replaces the loads of slots in `expr` by their registers.
-fn read(state: &Frame<'_>, expr: &mut Expr, slots: &[Slot]) {
+fn read(state: &Frame<'_>, expr: &mut Expr, slots: &[Slot], big_endian: bool) {
     for child in vlk_ir::ir::visit::children_mut(expr) {
-        read(state, child, slots);
+        read(state, child, slots, big_endian);
     }
     if let Expr::Load {
         addr,
         width,
         signed,
     } = expr
-        && let Some(slot) = slot(state, addr, *width, slots)
+        && let Some((slot, shift)) = slot(state, addr, *width, slots, big_endian)
     {
-        let value = Expr::reg(slot.register, *width * 8);
+        let value = if shift == 0 {
+            Expr::reg(slot.register, *width * 8)
+        } else {
+            let shifted = Expr::bin(
+                BinOp::Shr,
+                Expr::reg(slot.register, 64),
+                Expr::number(shift.into()),
+            );
+            shifted.low(*width * 8)
+        };
         *expr = if *signed {
             Expr::SignExtend {
                 value: Box::new(value),
@@ -180,8 +218,7 @@ fn read(state: &Frame<'_>, expr: &mut Expr, slots: &[Slot]) {
 }
 
 /// The application with each side's slots as registers, when both sides keep their frames
-/// private and every access the function makes is a slot whole, a slot no access overlaps
-/// otherwise, or memory past the frame.
+/// private and every access the function makes is in a slot or in memory past the frame.
 pub fn separated(application: &Application) -> Option<Application> {
     let apart = keeping_apart(application, None);
     let Some(spills) = application.spills else {
@@ -239,19 +276,8 @@ fn keeping_apart(application: &Application, spills: Option<(i64, i64)>) -> Optio
     if found.is_empty() {
         return None;
     }
-    // Each byte is in one slot at most, and a slot fits a register.
-    let big_endian = application.big_endian;
-    let whole: Vec<(i64, u8)> = found
-        .keys()
-        .copied()
-        .filter(|&bytes| is_slot(&found, bytes, big_endian))
-        .collect();
-    let starts: BTreeSet<i64> = whole.iter().map(|&(offset, _)| offset).collect();
-    if !found.keys().all(|(offset, _)| starts.contains(offset)) {
-        return None;
-    }
     let base = highest.checked_add(1)?;
-    let slots: Vec<Slot> = whole
+    let slots: Vec<Slot> = runs(&found)?
         .into_iter()
         .zip(base..)
         .map(|((offset, width), register)| Slot {
@@ -266,7 +292,15 @@ fn keeping_apart(application: &Application, spills: Option<(i64, i64)>) -> Optio
     {
         return None;
     }
-    let rewrite = |blocks, entries| in_registers(blocks, entries, spills, sp, &slots);
+    let rewrite = |blocks, entries| {
+        in_registers(
+            blocks,
+            entries,
+            (spills, sp),
+            &slots,
+            application.big_endian,
+        )
+    };
     Some(Application {
         before: rewrite(&application.before, &old),
         after: rewrite(&application.after, &new),
@@ -279,29 +313,44 @@ fn keeping_apart(application: &Application, spills: Option<(i64, i64)>) -> Optio
     })
 }
 
+/// `register` with its `bits` bits from `shift` on replaced by the low ones of `value`.
+fn inserted(register: u16, value: Expr, bits: u8, shift: u8) -> Expr {
+    let part = mask(bits.into()) << shift;
+    let kept = Expr::bin(BinOp::And, Expr::reg(register, 64), Expr::number(!part));
+    let low = Expr::bin(BinOp::And, value, Expr::number(mask(bits.into())));
+    let placed = Expr::bin(BinOp::Shl, low, Expr::number(shift.into()));
+    Expr::bin(BinOp::Or, kept, placed)
+}
+
 /// `blocks`, entered with the frame as `entries` holds it, with the accesses to `slots` on
 /// their registers.
 fn in_registers(
     blocks: &[Block],
     entries: &[FrameAddresses],
-    spills: Option<(i64, i64)>,
-    sp: u16,
+    (spills, sp): (Option<(i64, i64)>, u16),
     slots: &[Slot],
+    big_endian: bool,
 ) -> Vec<Block> {
     let rewritten = |state: &FrameAddresses, stmt: &Stmt| {
         let mut rewritten = stmt.clone();
         for expr in rewritten.operands_mut() {
-            read(&Frame(state, spills), expr, slots);
+            read(&Frame(state, spills), expr, slots, big_endian);
         }
         if let StmtKind::Store { addr, value, width } = &rewritten.kind
-            && let Some(slot) = slot(&Frame(state, spills), addr, *width, slots)
+            && let Some((slot, shift)) =
+                slot(&Frame(state, spills), addr, *width, slots, big_endian)
         {
+            let (width, value) = if *width == slot.width {
+                (width * 8, value.clone())
+            } else {
+                (64, inserted(slot.register, value.clone(), width * 8, shift))
+            };
             rewritten.kind = StmtKind::Assign {
                 dest: RegRef {
                     index: slot.register,
-                    width: slot.width * 8,
+                    width,
                 },
-                value: value.clone(),
+                value,
             };
         }
         rewritten
@@ -384,7 +433,13 @@ pub fn spilled(ir: &FunctionIr) -> Option<Vec<Block>> {
     {
         return None;
     }
-    Some(in_registers(&ir.blocks, &entries, None, sp, &slots))
+    Some(in_registers(
+        &ir.blocks,
+        &entries,
+        (None, sp),
+        &slots,
+        ir.big_endian,
+    ))
 }
 
 /// The highest register `stmt` names.
@@ -400,15 +455,20 @@ fn highest_register(stmt: &Stmt) -> u16 {
 }
 
 /// The slots a call may write, from the stack pointer `at` past its value on entry, where
-/// known: those `call_reach` gives, or every slot.
-pub fn written(slots: &[Slot], reach: CallReach, at: Option<i64>) -> Vec<&Slot> {
+/// known: those `call_reach` gives, or every slot. With each, whether the call may write all
+/// its bytes.
+pub fn written(slots: &[Slot], reach: CallReach, at: Option<i64>) -> Vec<(&Slot, bool)> {
+    let kept = |byte: i64| {
+        at.and_then(|at| {
+            let start = byte.checked_sub(at)?;
+            reach.keeps(start, start.saturating_add(1))
+        }) == Some(true)
+    };
     slots
         .iter()
-        .filter(|slot| {
-            at.and_then(|at| {
-                let start = slot.offset.checked_sub(at)?;
-                reach.keeps(start, start.saturating_add(i64::from(slot.width)))
-            }) != Some(true)
+        .filter_map(|slot| {
+            let mut bytes = slot.offset..slot.offset + i64::from(slot.width);
+            (!bytes.clone().all(kept)).then(|| (slot, !bytes.any(kept)))
         })
         .collect()
 }

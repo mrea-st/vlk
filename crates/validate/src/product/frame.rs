@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 
 use super::walk::{Graph, Walk, Way, walk};
-use vlk_ir::ir::memory::{CallReach, NARROW_FRAME, call_reach};
+use vlk_ir::ir::memory::{CallReach, MayWrite, NARROW_FRAME, call_reach, may_write};
 use vlk_ir::ir::{
     BinOp, Block, Call, Expr, MachineInstruction, RegRef, Stmt, StmtKind, cfg, visit,
 };
@@ -86,6 +86,10 @@ pub struct FrameAddresses {
     pub others: BTreeSet<u16>,
     /// Where past the stack pointer's entry value the words lie that may hold one.
     pub slots: BTreeSet<i64>,
+    /// The bytes that hold what was last stored there and is no frame address, by where past
+    /// the stack pointer's entry value they start, and how many: only the function writes them
+    /// until a callee may.
+    pub clear: BTreeMap<i64, u8>,
     /// Whether memory and callees may hold a frame address.
     pub escaped: bool,
     /// Whether addresses are 32 bits wide.
@@ -99,6 +103,7 @@ impl FrameAddresses {
             bases: FrameBases::from([(sp, 0)]),
             others: BTreeSet::new(),
             slots: BTreeSet::new(),
+            clear: BTreeMap::new(),
             escaped: false,
             narrow,
         }
@@ -114,18 +119,69 @@ impl FrameAddresses {
                 !self.bases.contains_key(index) && !self.others.contains(index)
             }
             Expr::Load { addr, width, .. } => {
-                !self.escaped
-                    && match self.offset(addr) {
-                        Some(read) => !self.slots.iter().any(|&slot| {
-                            slot < read + i64::from(*width) && read < slot + self.word()
-                        }),
-                        None => self.slots.is_empty() || self.outside(addr),
-                    }
+                let read = self.offset(addr);
+                read.is_some_and(|read| self.holds_clear(read, *width))
+                    || !self.escaped
+                        && match read {
+                            Some(read) => !self.slots.iter().any(|&slot| {
+                                slot < read + i64::from(*width) && read < slot + self.word()
+                            }),
+                            None => self.slots.is_empty() || self.outside(addr),
+                        }
             }
             Expr::Select { then, els, .. } => self.outside(then) && self.outside(els),
             _ => visit::children(value)
                 .into_iter()
                 .all(|child| self.outside(child)),
+        }
+    }
+
+    /// Whether the `width` bytes at `read` are among those of one entry of `clear`.
+    fn holds_clear(&self, read: i64, width: u8) -> bool {
+        self.clear
+            .range(..=read)
+            .next_back()
+            .is_some_and(|(at, held)| read + i64::from(width) <= at + i64::from(*held))
+    }
+
+    /// Follows what the frame's bytes hold past a store of `value` to `width` bytes at `addr`.
+    fn overwrite(&mut self, addr: &Expr, value: &Expr, width: u8) {
+        let Some(at) = self.offset(addr) else {
+            if !self.outside(addr) {
+                self.clear.clear();
+            }
+            return;
+        };
+        let clear = self.outside(value);
+        let end = at.saturating_add(i64::from(width));
+        self.clear
+            .retain(|other, held| other + i64::from(*held) <= at || end <= *other);
+        // An address from elsewhere may reach the caller's bytes.
+        if clear && end <= 0 {
+            self.clear.insert(at, width);
+        }
+    }
+
+    /// Forgets the bytes `stmt`, a call or a machine instruction, may write.
+    fn overwritten(&mut self, stmt: &Stmt, sp: u16) {
+        if matches!(stmt.kind, StmtKind::Machine { .. })
+            && matches!(may_write(stmt), MayWrite::Nothing)
+        {
+            return;
+        }
+        let from = match (stmt.call(), self.bases.get(&sp)) {
+            (Some(call), Some(at)) if !self.escaped => {
+                let past = |addr: &Expr| Some(self.offset(addr)? - at);
+                match call_reach(stmt, call.convention, past) {
+                    Some(CallReach::Stack { past, .. }) => at.checked_add(past),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        match from {
+            Some(from) => self.clear.retain(|at, _| from <= *at),
+            None => self.clear.clear(),
         }
     }
 
@@ -278,6 +334,7 @@ impl FrameAddresses {
             StmtKind::Assign { dest, value, .. } => self.assign(*dest, value),
             StmtKind::Store { addr, value, width } => {
                 self.escaped |= self.stores(addr, value, *width);
+                self.overwrite(addr, value, *width);
             }
             StmtKind::Call(_) | StmtKind::Machine { .. } => {
                 // A callee reads the registers its convention names besides
@@ -296,6 +353,7 @@ impl FrameAddresses {
                         self.bases.contains_key(&register) || self.others.contains(&register)
                     })
                     || self.passes(stmt, sp);
+                self.overwritten(stmt, sp);
                 visit::for_each_write(stmt, |register| {
                     self.bases.remove(&register);
                     if self.escaped {
@@ -362,6 +420,12 @@ impl FrameAddresses {
             bases: FrameBases::new(),
             others: self.others.union(&other.others).copied().collect(),
             slots: self.slots.union(&other.slots).copied().collect(),
+            clear: self
+                .clear
+                .iter()
+                .filter(|(at, held)| other.clear.get(at) == Some(held))
+                .map(|(at, held)| (*at, *held))
+                .collect(),
             narrow: self.narrow,
             escaped: self.escaped || other.escaped,
         };

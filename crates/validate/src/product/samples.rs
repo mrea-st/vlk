@@ -7,9 +7,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use vlk_base::random;
 use vlk_ir::ir::semantics::{case_taken, faults, fold, holds, mask, scalar, sign_extend};
-use vlk_ir::ir::visit::reads_memory;
+use vlk_ir::ir::visit::{loads, reads_memory, statement_loads};
 use vlk_ir::ir::{Block, Expr, Operation, RegRef, Stmt, StmtKind};
 
+use super::frame::FrameAddresses;
 use super::{Application, Candidate, entry};
 use crate::modeled;
 
@@ -210,6 +211,90 @@ pub(super) struct State {
     constants: std::rc::Rc<BTreeMap<u64, u8>>,
     pointer_bits: u32,
     big_endian: bool,
+    own: Option<Own>,
+}
+
+/// The bytes of the function's frame in a state, what holds their addresses there, and the
+/// stack pointer.
+#[derive(Clone)]
+struct Own {
+    followed: FrameAddresses,
+    sp: u16,
+    from: u64,
+    bytes: u64,
+}
+
+impl Own {
+    /// The frame of `side` in `state`, entering `block`, whose accesses start `lowest` past
+    /// the stack pointer on entry; none where it is not followed there.
+    fn entered(
+        application: &Application,
+        (side, lowest): (usize, i64),
+        block: usize,
+        state: &State,
+    ) -> Option<Self> {
+        let followed = application.frame_addresses[side].as_ref()?[block].clone()?;
+        let (sp, entries) = &application.stack_entries;
+        let past = lowest.checked_sub((*entries[side].get(block)?)?)?;
+        Some(Self {
+            followed,
+            sp: *sp,
+            from: state.register(*sp).wrapping_add(past as u64),
+            bytes: lowest
+                .checked_neg()?
+                .try_into()
+                .ok()
+                .filter(|&bytes| bytes > 0)?,
+        })
+    }
+
+    /// Whether one of `accesses` in `state` is at an address from outside the frame and
+    /// reaches it: the queries take none to.
+    fn reached(&self, state: &State, accesses: &[(&Expr, u8)]) -> bool {
+        accesses.iter().any(|&(addr, width)| {
+            let last = u64::from(width) - 1;
+            self.followed.outside(addr)
+                && state.evaluate(addr, &mut || 0).is_some_and(|address| {
+                    let past = address.wrapping_add(last).wrapping_sub(self.from);
+                    past & mask(state.pointer_bits) < self.bytes + last
+                })
+        })
+    }
+}
+
+/// How far past the stack pointer on entry the first byte lies that an access of either side
+/// at a known place of the frame reaches, or 0.
+pub(super) fn lowest(application: &Application) -> i64 {
+    let sp = application.stack_entries.0;
+    let mut lowest = 0;
+    for (blocks, entries) in [&application.before, &application.after]
+        .into_iter()
+        .zip(&application.frame_addresses)
+    {
+        for (block, entry) in blocks.iter().zip(entries.iter().flatten()) {
+            let Some(mut state) = entry.clone() else {
+                continue;
+            };
+            for stmt in &block.stmts {
+                let places = accesses(stmt);
+                let places = places.iter().filter_map(|(addr, _)| state.offset(addr));
+                lowest = places.fold(lowest, i64::min);
+                if state.step(stmt, sp).is_none() {
+                    break;
+                }
+            }
+        }
+    }
+    lowest
+}
+
+/// Where `stmt` loads and stores.
+fn accesses(stmt: &Stmt) -> Vec<(&Expr, u8)> {
+    let mut found = statement_loads(stmt);
+    if let StmtKind::Store { addr, width, .. } = &stmt.kind {
+        found.push((addr, *width));
+    }
+    found
 }
 
 impl State {
@@ -551,6 +636,7 @@ pub(super) fn modelled(
             constants: std::rc::Rc::new(application.constant_reads.clone()),
             pointer_bits: application.pointer_bits(),
             big_endian: application.big_endian,
+            own: None,
         })
     };
     Some([state("b", &shared[0])?, state("a", &shared[1])?])
@@ -583,7 +669,8 @@ pub(super) fn number(value: &crate::integer::Sexp) -> Option<u64> {
 /// there. Each such state is one the solver could have given for the edge it takes, as it
 /// keeps the invariants left where it starts and the facts of the blocks it enters. The run
 /// stops at a block where it breaks none, past the first, where it may break a candidate it
-/// does not follow, or whose facts it does not meet; where the function returns; and after
+/// does not follow, or whose facts it does not meet; where an address from outside the frame,
+/// whose accesses start at `lowest`, points into it; where the function returns; and after
 /// so many steps.
 pub(super) fn propagate(
     application: &Application,
@@ -592,6 +679,7 @@ pub(super) fn propagate(
     states: [State; 2],
     mut block: usize,
     invariants: &mut [BTreeSet<usize>],
+    lowest: i64,
 ) -> bool {
     let index = vlk_ir::ir::cfg::index(&application.before);
     let [mut old, mut new] = states;
@@ -605,6 +693,12 @@ pub(super) fn propagate(
     {
         return false;
     }
+    let enter = |block: usize, old: &mut State, new: &mut State| {
+        for (side, state) in [old, new].into_iter().enumerate() {
+            state.own = Own::entered(application, (side, lowest), block, state);
+        }
+    };
+    enter(block, &mut old, &mut new);
     let mut steps = 0;
     let mut visits: BTreeMap<usize, u64> = BTreeMap::new();
     let mut weakened = false;
@@ -648,6 +742,11 @@ pub(super) fn propagate(
         if !meets_facts(application, block, &old, &new) {
             break;
         }
+        enter(block, &mut old, &mut new);
+        let into_frame = |state: &State, expr: &Expr| {
+            let own = state.own.as_ref();
+            own.is_some_and(|own| own.reached(state, &loads(expr)))
+        };
         let mut none = || chosen(&[seed, 3]);
         // The candidates the state breaks, and whether it keeps the rest: a state that may
         // break one not followed is run no farther.
@@ -657,7 +756,7 @@ pub(super) fn propagate(
             .copied()
             .filter(|&number| {
                 let (old_expr, new_expr) = &candidates[number];
-                if !followed[number] {
+                if !followed[number] || into_frame(&old, old_expr) || into_frame(&new, new_expr) {
                     kept = false;
                     return false;
                 }
@@ -881,6 +980,7 @@ fn starting(application: &Application, seed: u64) -> Option<State> {
         fill: None,
         constants: std::rc::Rc::new(application.constant_reads.clone()),
         big_endian: application.big_endian,
+        own: None,
     };
     // The frame lies apart from the small values other registers and memory
     // may start with, which address nothing in it.
@@ -933,6 +1033,12 @@ fn run(
     let mut undefined_values = 0u64;
     let jump = |target: u64| index.get(&target).map(|&next| Some(next));
     for (number, stmt) in block.stmts.iter().enumerate() {
+        if let Some(mut own) = state.own.take() {
+            if own.reached(state, &accesses(stmt)) {
+                return None;
+            }
+            state.own = own.followed.step(stmt, own.sp).map(|()| own);
+        }
         let mut undefined = || {
             undefined_values += 1;
             chosen(&[key[0], key[1], key[2], 4, number as u64, undefined_values])
