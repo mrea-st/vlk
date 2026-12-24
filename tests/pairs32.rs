@@ -1139,6 +1139,37 @@ fn floats_beside_wide_integers_are_parameters_without_debug_information() {
     }
 }
 
+/// Under o32 the words of floats in registers leave the general registers unused, and what
+/// follows on the stack shows no parameter in one.
+#[test]
+fn an_argument_on_the_stack_follows_the_words_of_leading_floats() {
+    for target in ["mipsel-linux-gnu", "mips-linux-gnu"] {
+        printed_functions_run(
+            "floats-before-the-stack",
+            target,
+            &["-mhard-float", "-mno-abicalls"],
+            "int two(float a, double b, int c) { return (int)a + (int)b + c; }\n\
+             int after(float a, int b, int c, int d, int e) { return (int)a + e * 2; }\n",
+            &["two", "after"],
+            "two(1.5f, 2.5, 3) == 6 && after(1.5f, 0, 0, 0, 4) == 9",
+        );
+    }
+}
+
+/// The store may go anywhere, but the word on the stack is an argument all the same.
+#[test]
+fn an_argument_loaded_from_the_stack_after_a_store_is_one() {
+    printed_functions_run(
+        "stack-after-store",
+        "armv7-linux-gnueabi",
+        &["-mfloat-abi=soft"],
+        "double late(int *to, double x, int y) {\n\
+         to[0] = 1; __asm__ volatile(\"\" : : : \"memory\"); to[1] = y; return x + 1; }\n",
+        &["late"],
+        "({ int to[2]; late((void *)to, 1.5, 7) == 2.5 && to[0] == 1 && to[1] == 7; })",
+    );
+}
+
 /// The compiler stores the double in the frame and loads its two words.
 #[test]
 fn a_double_returned_as_its_bits_through_the_frame_is_whole() {
@@ -1222,6 +1253,34 @@ fn a_second_word_with_another_use_is_no_result() {
     }
 }
 
+/// A barrier, a hint and a read of the float status leave the registers beside them alone.
+#[test]
+fn hard_float_functions_with_machine_instructions_take_and_return_pairs() {
+    let Some(mut binary) = common::compiler::object(
+        "hard-float-machine",
+        &["-target", "armv7-linux-gnueabihf", "-O2"],
+        "long long fenced(double x, long long y) { __asm__(\"dmb ish\"); return y + (int)x; }\n\
+         long long yielding(float f, long long x) { __asm__(\"yield\"); return x + (int)f; }\n\
+         double status(double a) {\n\
+         unsigned s; __asm__(\"vmrs %0, fpscr\" : \"=r\"(s)); return a * 2 + s; }\n",
+    ) else {
+        return;
+    };
+    for (name, declared) in [
+        (
+            "fenced",
+            "uint64_t fenced(uint32_t a0, uint32_t a1, double a2)",
+        ),
+        ("yielding", "uint64_t yielding("),
+        ("status", "double status(double a0)"),
+    ] {
+        let address = binary.find(name).unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        assert!(code.contains(declared), "{code}");
+        assert!(!code.contains("unsupported"), "{code}");
+    }
+}
+
 /// The conversion sets the rounding of the x87 unit around its store of both words.
 #[test]
 fn a_double_converted_by_the_x87_unit_is_whole() {
@@ -1235,7 +1294,7 @@ fn a_double_converted_by_the_x87_unit_is_whole() {
     );
 }
 
-/// A constant passed to a division helper keeps its high word where the names of the target
+/// A constant passed to a division helper keeps its high word where the symbols of the target
 /// begin with an underscore.
 #[test]
 fn a_division_helper_of_a_windows_object_is_declared() {
@@ -1249,6 +1308,6 @@ fn a_division_helper_of_a_windows_object_is_declared() {
     };
     let address = binary.find("_inverse").unwrap().addr;
     let code = binary.decompile(address, None).unwrap();
-    let declared = "int64_t (___divdi3_plt)(int64_t, int64_t);";
+    let declared = "int64_t (__divdi3)(int64_t, int64_t);";
     assert!(code.contains(declared), "{code}");
 }

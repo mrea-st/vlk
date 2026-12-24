@@ -8,11 +8,8 @@ use vlk_types::types::sanitize;
 /// when no other function has that name too.
 pub fn callee_names(program: &Program) -> Symbols {
     let image = program.image();
-    let import_wrappers = image.isa == vlk_base::target::Isa::I386
-        && matches!(
-            image.format,
-            vlk_base::target::Format::Pe | vlk_base::target::Format::Coff
-        );
+    let import_wrappers =
+        image.isa == vlk_base::target::Isa::I386 && image.format == vlk_base::target::Format::Pe;
     let named = named_functions(image, import_wrappers);
     let imports = printed_imports(image, &named, import_wrappers);
     let functions = distinct_names(&named, &imports, import_wrappers);

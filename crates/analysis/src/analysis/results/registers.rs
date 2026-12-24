@@ -481,12 +481,18 @@ fn floats_made(program: &Program, addr: u64, passes: u8) -> usize {
             let (of_integers, of_floats) = made.split_at(integers.len().min(made.len()));
             let last = of_floats.iter().rposition(|made| made.shown());
             let left_alone = |one, other| super::left_alone_by_callers(program, addr, one, other);
+            // What only comes with the first integer, as a remainder with its quotient, is no
+            // second one, which no result has beside a float.
+            let second = || {
+                of_integers[1..].iter().any(|made| made.shown())
+                    && super::returned::leaves_unread(image.isa, &blocks, integers[1], true)
+            };
             match last {
                 Some(0)
                     if mixed
                         && of_floats[0] == Made::Own
                         && of_integers[0] == Made::Own
-                        && !of_integers[1..].iter().any(|made| made.shown())
+                        && !second()
                         && !left_alone(integers[0], floats[0])
                         && !left_alone(floats[0], integers[0]) =>
                 {
@@ -631,6 +637,10 @@ mod tests {
         let results = results_of_code(Isa::X86_64, &passed_on, &[0, 9]);
         assert_eq!(results[0], named(&[(0, "int64_t"), (18, "double")]));
         assert_eq!(results[1], results[0]);
+        // mov eax, edi; cdq; idiv esi; addsd xmm0, xmm0; ret
+        let quotient = [0x89, 0xf8, 0x99, 0xf7, 0xfe, 0xf2, 0x0f, 0x58, 0xc0, 0xc3];
+        let results = results_of_code(Isa::X86_64, &quotient, &[0]);
+        assert_eq!(results[0], named(&[(0, "int64_t"), (18, "double")]));
         // lea rax, [rdi + 1]; cvtsi2sd xmm0, rax; ret
         let one = [0x48, 0x8d, 0x47, 0x01, 0xf2, 0x48, 0x0f, 0x2a, 0xc0, 0xc3];
         let results = results_of_code(Isa::X86_64, &one, &[0]);

@@ -1614,6 +1614,59 @@ fn the_closure_of_a_call_is_compared_wherever_it_is_named() {
     assert!(matches!(settled(vec![r(0)]), Verdict::Unchecked(_)));
 }
 
+/// Whichever side names what a call passes, both hand its callee the same addresses.
+#[test]
+fn a_call_named_on_one_side_hands_out_the_frame_on_both() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let closure = Convention::GoAmd64.closure().expect("a register");
+    // A slot's address goes out in `register`, and a load through what the call returns may
+    // then read the frame.
+    let function = |register: u16, call: Call, result: Expr| {
+        vec![block(
+            0x1000,
+            vec![
+                assign(4, plus(4, -32)),
+                assign(register, plus(4, 8)),
+                Stmt {
+                    at: Some(0x1008),
+                    kind: StmtKind::Call(call),
+                },
+                store(plus(4, 16), r(9)),
+                ret(result),
+            ],
+        )]
+    };
+    let calling = |args: Option<Vec<Expr>>, closure: Option<Expr>| Call {
+        through: Some(r(6)),
+        args,
+        closure,
+        ..Call::new(vlk_types::types::CallKind::Invoke, Convention::GoAmd64)
+    };
+    let read = || load_of(r(10), 8);
+    let checked = |register, old: Call, new: Call, result: Expr| {
+        let (before, after) = (
+            function(register, old, read()),
+            function(register, new, result),
+        );
+        let mut application = followed(before, after);
+        let blocks = frame::with_named_calls(&application.before, &application.after);
+        application.frame_addresses[0] = frame::partly_followed(&blocks, 4, false, &[]);
+        check(&application, 50_000_000, 1_000_000_000)
+    };
+    let named = || calling(None, Some(r(closure)));
+    assert_eq!(
+        checked(closure, calling(None, None), named(), read()),
+        Verdict::Proved
+    );
+    // No argument is handed the slot in the register of the first.
+    let settled = || calling(Some(vec![r(closure)]), None);
+    assert_eq!(checked(0, named(), settled(), read()), Verdict::Proved);
+    let other = load_of(plus(10, 8), 8);
+    assert!(not_proved(&checked(0, named(), settled(), other)));
+}
+
 #[test]
 fn an_undefined_value_beside_an_inlined_copy_is_the_originals() {
     if !vlk_smt::smt::z3_available("product validation") {
@@ -3981,6 +4034,16 @@ fn only_what_undefined_bits_reach_may_be_anything() {
         (op(BinOp::Or, number(6)), 7, 1),
         (op(BinOp::Xor, r(1)), 0, 1),
         (op(BinOp::Sub, r(1)), 0, 1),
+        // Other bits of it in each part.
+        (
+            Expr::unfolded(
+                BinOp::Or,
+                op(BinOp::And, number(!0xff)),
+                op(BinOp::And, number(1)),
+            ),
+            0x1201,
+            2,
+        ),
         (
             Expr::unfolded(BinOp::And, op(BinOp::And, r(6)), number(1)),
             0,

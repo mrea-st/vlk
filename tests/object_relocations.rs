@@ -94,9 +94,46 @@ fn check(name: &str, binary: &mut Binary) {
     holds(&of("far"), &["once(", "twice("], &["calls("]);
 }
 
-/// Whether the symbols of the target begin with an underscore.
+/// Whether the functions of the target go by symbols that begin with an underscore.
 fn underscored(target: &str) -> bool {
-    target.contains("apple") || target.contains("i686-pc-windows")
+    target.contains("apple")
+}
+
+/// The symbols of a Windows object for i386 are written otherwise than the names in C, and
+/// those of the conventions whose callee removes the arguments tell how many it takes.
+#[test]
+fn functions_of_windows_objects_go_by_their_names_in_c() {
+    let source = "__declspec(dllimport) int puts(const char *);\n\
+                  int __stdcall both(int, int);\n\
+                  int __fastcall quick(int, int, int);\n\
+                  int plain(int);\n\
+                  extern int table[4];\n\
+                  int __stdcall start(int a) {\n\
+                  puts(\"x\");\n\
+                  return both(a, 1) + quick(a, 2, 3) + plain(4) + table[1];\n}\n";
+    let flags = ["--target=i686-pc-windows-msvc", "-O1"];
+    let Some(mut binary) = common::compiler::object("windows-names", &flags, source) else {
+        return;
+    };
+    for symbol in ["start", "_start@4"] {
+        let code = printed(&mut binary, symbol);
+        for text in [
+            "start(uint32_t a0)",
+            "puts(\"x\")",
+            "both(",
+            ", 1)",
+            "quick(",
+            ", 2, 3)",
+            "plain(4)",
+            "table[1]",
+        ] {
+            assert!(code.contains(text), "no {text} in\n{code}");
+        }
+        assert!(
+            !code.contains("unknown") && !code.contains("_plt"),
+            "{code}"
+        );
+    }
 }
 
 #[test]

@@ -639,7 +639,10 @@ impl Execution<'_> {
                 .frame
                 .as_ref()
                 .filter(|_| application.private_first)?;
-            frame.kept_past(old_stmt, sp).then_some(sp)
+            let named = crate::product::frame::named(old_stmt, new_stmt);
+            frame
+                .kept_past(named.as_ref().unwrap_or(old_stmt), sp)
+                .then_some(sp)
         };
         let owned = application
             .private_frame

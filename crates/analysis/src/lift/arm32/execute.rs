@@ -1,7 +1,8 @@
 //! What each instruction does, in IR.
 
 use super::instruction::{
-    Accumulate, Address, Alu, Amount, Index, Instruction, Offset, Op, Operand, Reversal, Shift,
+    Accumulate, Address, Alu, Amount, Barrier, Index, Instruction, Offset, Op, Operand, Reversal,
+    Shift,
 };
 use super::{
     BinOp, CallKind, Cond, Expr, Flags, FxHashSet, Isa, Lifter, Stmt, StmtKind, Write, divide,
@@ -698,6 +699,19 @@ impl Lifter<'_> {
                     self.out.stmts.push(hint);
                 }
             }
+            Op::Barrier { kind, option } => {
+                let kind = match kind {
+                    Barrier::Memory => 0,
+                    Barrier::Synchronization => 1,
+                    Barrier::Instruction => 2,
+                };
+                self.out.preserve(Write::Memory);
+                self.out.stmts.push(Stmt::machine(
+                    MachineInstruction::ArmBarrier { kind, option },
+                    Vec::new(),
+                    Vec::new(),
+                ));
+            }
             Op::IfThen { .. } | Op::Preload { .. } => {}
             Op::Breakpoint(number) if place.thumb && number == SEMIHOST => {
                 self.out.preserve(Write::Memory);
@@ -725,7 +739,6 @@ impl Lifter<'_> {
             | Op::Synchronize { .. }
             | Op::Swap { .. }
             | Op::Checksum { .. }
-            | Op::Barrier { .. }
             | Op::ClearExclusive
             | Op::SupervisorCall(_)
             | Op::HypervisorCall(_)

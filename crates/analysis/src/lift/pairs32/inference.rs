@@ -731,14 +731,21 @@ impl Evidence {
     }
 
     /// What the stack holds at `offset` where the function wrote nothing: one
-    /// of its arguments, past the return address.
+    /// of its arguments, past the return address. A store that may have changed it leaves
+    /// it an argument.
     fn unwritten(&self, offset: i64, state: &State) -> Value {
         let first = super::stack_first(self.isa);
-        if state.unknown_stack || offset < first || offset - first >= 128 {
+        if offset < first || offset - first >= 128 {
             return Value::default();
         }
         let registers = i64::from(super::register_words(self.convention));
         let mut value = Value::input(((offset - first) / 4 + registers) as u32);
+        if state.unknown_stack {
+            return Value {
+                inputs: value.inputs,
+                ..Value::default()
+            };
+        }
         if (offset - first) % 4 != 0 {
             value.word = None;
         }
@@ -1191,10 +1198,6 @@ impl Evidence {
                 inputs,
                 outputs,
             } => {
-                // The floats it reads and writes are not followed.
-                if self.floats.is_some() {
-                    return None;
-                }
                 state.conditions.clear();
                 for input in inputs {
                     self.used |= self.eval(input, state).inputs;
@@ -1708,6 +1711,21 @@ impl Evidence {
                     let reads = super::vfp::reads(operand);
                     floats.read(reads, state);
                     state.results.read(reads);
+                }
+            }
+            StmtKind::Machine {
+                inputs, outputs, ..
+            } => {
+                for operand in inputs {
+                    let reads = super::vfp::reads(operand);
+                    floats.read(reads, state);
+                    state.results.read(reads);
+                }
+                for output in outputs {
+                    let (written, _) = super::vfp::written(output.index, &Expr::number(0));
+                    state.floats_written |= written;
+                    state.results.write(written);
+                    state.results.core |= output.index == 0;
                 }
             }
             StmtKind::Ret { .. } => floats.returns.push(state.results),

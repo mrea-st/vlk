@@ -823,7 +823,8 @@ fn whole(
         .collect();
     let before = &original.blocks;
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let private_frame = product::private_frame(before, &original.landing_pads, sp);
+    let named = product::frame::with_named_calls(before, &ir.blocks);
+    let private_frame = product::private_frame(&named, &original.landing_pads, sp);
     let exclusive = before.iter().flat_map(|block| &block.stmts).any(|stmt| {
         matches!(
             &stmt.kind,
@@ -874,7 +875,7 @@ fn whole(
     .map(|(blocks, landing_pads)| product::frame::stack_entries(blocks, sp, landing_pads));
     let narrow = vlk_arch::arch::pointer_bytes(ir.isa) == 4;
     let frame_addresses = [
-        (before, &original.landing_pads),
+        (&*named, &original.landing_pads),
         (&ir.blocks, &ir.landing_pads),
     ]
     .map(|(blocks, landing_pads)| {
@@ -883,7 +884,7 @@ fn whole(
     let private_first = private_frame.is_none()
         && frame_addresses[0]
             .as_ref()
-            .is_some_and(|entries| product::frame::private_first(before, entries, sp));
+            .is_some_and(|entries| product::frame::private_first(&named, entries, sp));
     let scratch_reads = product::scratch_reads(before, &original.landing_pads, original.isa);
     let frame_disputed = private_frame.is_none()
         && (!vlk_ir::ir::memory::frame_addresses_escape(before, sp)
@@ -964,7 +965,7 @@ fn whole(
         stack_entries: (sp, stack_entries),
         private_frame,
         unseen_frame: (private_frame.is_none()
-            && product::frame_unseen(before, &original.landing_pads, sp, original.convention))
+            && product::frame_unseen(&named, &original.landing_pads, sp, original.convention))
         .then_some(sp),
         private_first,
         frame_addresses,

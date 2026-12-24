@@ -552,6 +552,33 @@ fn a_call_that_shows_no_argument_is_open_while_the_first_register_is_untouched()
 }
 
 #[test]
+fn an_integer_may_follow_the_words_of_the_floats_of_o32() {
+    use Register::{Entered, Held, Lost, Set};
+    let open = |integers| {
+        let sites = [site(integers, [Set, Entered, Held])];
+        let shown = arguments(&sites, Convention::O32);
+        unshown(&sites[0], &sites, Some(&shown), Convention::O32).is_some()
+    };
+    assert!(open([Entered; 4]));
+    assert!(open([Lost, Lost, Entered, Entered]));
+    assert!(!open([Entered, Entered, Lost, Lost]));
+}
+
+#[test]
+fn a_call_that_hands_on_its_float_may_hand_on_an_integer() {
+    use Register::{Entered, Set};
+    let handed = site([Entered; 4], [Entered; 3]);
+    let sites = [handed.clone(), site([Entered; 4], [Set, Entered, Entered])];
+    for convention in [Convention::SysV, Convention::O32] {
+        let shown = arguments(&sites, convention);
+        assert!(
+            unshown(&handed, &sites, Some(&shown), convention).is_some(),
+            "{convention:?}"
+        );
+    }
+}
+
+#[test]
 fn an_open_call_hands_on_the_parameters_up_to_the_first_other_register() {
     use Register::{Handed, Held, Lost, Set};
     let handed = |sites: &[Site], convention: Convention| {

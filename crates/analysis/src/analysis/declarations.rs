@@ -82,12 +82,7 @@ pub fn recover(program: &Program, functions: &mut [Analysis]) {
 }
 
 pub fn unknown_import(image: &Image, target: u64) -> bool {
-    if image.isa == vlk_base::target::Isa::I386
-        && matches!(
-            image.format,
-            vlk_base::target::Format::Pe | vlk_base::target::Format::Coff
-        )
-    {
+    if image.isa == vlk_base::target::Isa::I386 && image.format == vlk_base::target::Format::Pe {
         return false;
     }
     let Some(function) = image.functions.get(&target) else {

@@ -480,7 +480,7 @@ fn undecided(
 /// The call at `site`, which shows no argument, where its first argument register is
 /// untouched since its function was entered or holds the result of another call: it may
 /// pass a parameter nothing tells of, or that result. Not where the calls together show
-/// the `arguments`, which it passes too. One that sets a float may pass an integer that
+/// the `arguments`, which it passes too. Where one sets a float, all may pass an integer that
 /// nothing tells of as well.
 fn unshown(
     site: &Site,
@@ -496,7 +496,7 @@ fn unshown(
         }
     };
     if let Some(arguments) = arguments
-        && last_set(&site.floats).is_some()
+        && sites.iter().any(|site| last_set(&site.floats).is_some())
         && last_set(&site.integers).is_none()
         && beside_floats(sites, arguments.counted(convention), convention)
     {
@@ -519,7 +519,9 @@ fn unshown(
 fn beside_floats(sites: &[Site], count: usize, convention: Convention) -> bool {
     let entered = |site: &Site, at: usize| site.integers.get(at) == Some(&Register::Entered);
     match convention {
-        Convention::O32 => false,
+        Convention::O32 => leading_floats(sites).is_some_and(|leading| {
+            leading.integers == 0 && sites.iter().all(|site| entered(site, leading.words))
+        }),
         // Before the last float, or in place of one.
         Convention::Elfv2 => sites.iter().all(|site| entered(site, 0)),
         _ if convention.counts_floats_with_integers() => (0..count).any(|at| {

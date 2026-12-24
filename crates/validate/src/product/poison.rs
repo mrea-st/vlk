@@ -394,15 +394,17 @@ impl Masks<'_> {
     /// That no undefined bits are read by both expressions, which could not be chosen apart.
     fn apart(&mut self, one: &Expr, other: &Expr) -> Term {
         let t = self.terms;
-        let [one, other] = [one, other].map(|expr| {
-            let mut read = BTreeSet::new();
-            crate::registers_read(expr, &mut read);
-            read
-        });
+        let mut read = BTreeSet::new();
+        crate::registers_read(one, &mut read);
         let mut defined = Vec::new();
-        for register in one.intersection(&other) {
-            if self.masked.contains(register) {
-                let mask = self.side.term(self.script, of(*register));
+        for &register in read
+            .iter()
+            .filter(|&register| self.masked.contains(register))
+        {
+            let shared = bits_read(one, register, u64::MAX) & bits_read(other, register, u64::MAX);
+            if shared != 0 {
+                let mask = self.side.term(self.script, of(register));
+                let mask = t.apply("bvand", &[mask, t.constant(shared)]);
                 defined.push(t.equal(mask, t.constant(0)));
             }
         }
@@ -419,6 +421,30 @@ impl Masks<'_> {
         } else {
             t.choose(condition, mask, t.constant(0))
         }
+    }
+}
+
+/// The bits of `register` that the bits `wanted` of `expr` may depend on.
+fn bits_read(expr: &Expr, register: u16, wanted: u64) -> u64 {
+    match expr {
+        Expr::Reg { index, width } if *index == register => {
+            wanted & vlk_ir::ir::semantics::mask(u32::from(*width))
+        }
+        Expr::Bin {
+            op: op @ (BinOp::And | BinOp::Or | BinOp::Xor),
+            lhs,
+            rhs,
+            ..
+        } => {
+            let kept = |other: &Expr| match (op, other) {
+                (BinOp::And, Expr::Const(kept, _)) => wanted & kept,
+                _ => wanted,
+            };
+            bits_read(lhs, register, kept(rhs)) | bits_read(rhs, register, kept(lhs))
+        }
+        _ => vlk_ir::ir::visit::children(expr)
+            .into_iter()
+            .fold(0, |read, child| read | bits_read(child, register, u64::MAX)),
     }
 }
 

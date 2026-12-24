@@ -587,6 +587,65 @@ impl Walk for Addresses<'_> {
     }
 }
 
+/// The call `old` as the rewritten one names what it passes in registers: one callee is handed
+/// the same addresses whichever side says so. None where that tells nothing more.
+pub(super) fn named(old: &Stmt, new: &Stmt) -> Option<Stmt> {
+    let (call, new) = (old.call()?, new.call()?);
+    let register = |index: &u16| Expr::reg(*index, 64);
+    let mut args = new.args.clone().filter(|_| call.args.is_none());
+    if let (Some(args), Some(closure), None) = (&mut args, &call.closure, &new.closure) {
+        args.remove(args.iter().rposition(|arg| arg == closure)?);
+    }
+    let closure = new.closure.as_ref().filter(|_| call.closure.is_none());
+    if args.is_none() && closure.is_none() {
+        return None;
+    }
+    let convention = call.convention;
+    let args = match args {
+        Some(args) if args.len() > convention.arguments().len() => return None,
+        Some(args) => Some(
+            convention
+                .arguments()
+                .iter()
+                .take(args.len())
+                .map(register)
+                .collect(),
+        ),
+        None => call.args.clone(),
+    };
+    let closure = match closure {
+        Some(_) => convention.closure().as_ref().map(register),
+        None => call.closure.clone(),
+    };
+    Some(Stmt {
+        at: old.at,
+        kind: StmtKind::Call(Call {
+            args,
+            closure,
+            undecided: new.undecided,
+            ..call.clone()
+        }),
+    })
+}
+
+/// `before` with each call as [`named`] has it beside its own in `after`.
+pub fn with_named_calls<'a>(before: &'a [Block], after: &[Block]) -> std::borrow::Cow<'a, [Block]> {
+    let mut blocks = std::borrow::Cow::Borrowed(before);
+    for (index, (old, new)) in before.iter().zip(after).enumerate() {
+        for (position, stmt) in old.stmts.iter().enumerate() {
+            let same = |other: &&Stmt| stmt.at.is_some() && other.at == stmt.at;
+            let named = stmt.call().and_then(|_| {
+                let mut paired = new.stmts.iter().filter(same);
+                named(stmt, paired.find(|other| other.call().is_some())?)
+            });
+            if let Some(named) = named {
+                blocks.to_mut()[index].stmts[position] = named;
+            }
+        }
+    }
+    blocks
+}
+
 /// Whether no statement lets a frame address escape, where [`frame_addresses`] follows
 /// the function: the frame bases are its only frame addresses, and no callee is handed one.
 /// `narrow` is whether addresses are 32 bits wide.

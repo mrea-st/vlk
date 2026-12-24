@@ -17,7 +17,9 @@ use vlk_types::types::{CType, Convention};
 /// Whether an assignment gives `register` a value that every path from there returns with
 /// and none reads: compilers leave no such value but a result, or what an instruction gives
 /// besides what it is there for. One that also writes memory or another register tells nothing,
-/// unless it loads both, nor does one whose flags are used. A constant counts with `constants`.
+/// unless it loads both or the register gets the high word of a product: for the low one alone
+/// there is a multiplication that leaves no other. Nor does one whose flags are used. A constant
+/// counts with `constants`.
 pub(crate) fn leaves_unread(isa: Isa, blocks: &[Block], register: u16, constants: bool) -> bool {
     let cfg = Cfg::normal(blocks);
     // Whether some path may read the register, or not return with what it holds.
@@ -57,6 +59,14 @@ pub(crate) fn leaves_unread(isa: Isa, blocks: &[Block], register: u16, constants
     blocks.iter().enumerate().any(|(index, block)| {
         let mut after = out(index, &entries);
         block.stmts.iter().enumerate().rev().any(|(position, stmt)| {
+            let product = matches!(&stmt.kind, StmtKind::Assign {
+                value: Expr::Bin { op: BinOp::MulHigh | BinOp::MulHighS, .. },
+                ..
+            });
+            let low = |other: &Stmt| {
+                matches!(&other.kind, StmtKind::Assign { dest, value }
+                    if is_temp(dest.index) || matches!(value, Expr::Bin { op: BinOp::Mul, .. }))
+            };
             let assigned = !after
                 && matches!(&stmt.kind, StmtKind::Assign { dest, value } if dest.index == register
                     && !matches!(value, Expr::Apply { op: Operation::Undefined, .. })
@@ -66,7 +76,9 @@ pub(crate) fn leaves_unread(isa: Isa, blocks: &[Block], register: u16, constants
                 && !block
                     .stmts
                     .iter()
-                    .any(|other| other.at == stmt.at && besides(block, other));
+                    .any(|other| {
+                        other.at == stmt.at && besides(block, other) && !(product && low(other))
+                    });
             after = before(stmt, after);
             assigned
         })

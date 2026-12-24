@@ -704,7 +704,9 @@ pub(super) fn run(
             (StmtKind::Unsupported { .. }, _) => return Err("an unsupported statement"),
             _ => unreachable!("statements of one shape are of one kind"),
         }
-        execution.before.follow_frame(old_stmt, *sp);
+        let named = super::frame::named(old_stmt, new_stmt);
+        let followed = named.as_ref().unwrap_or(old_stmt);
+        execution.before.follow_frame(followed, *sp);
         execution.after.follow_frame(new_stmt, *sp);
         (next_old, next_new) = (at_old + 1, at_new + 1);
         if ended {

@@ -921,6 +921,22 @@ fn a_value_left_unread_is_a_result_where_nothing_else_needs_its_instruction() {
     };
     let undefined = Expr::apply(Operation::Undefined, Vec::new());
     let moved = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(8));
+    let of = |op| Expr::bin(op, Expr::reg(rax, 64), Expr::reg(TEMP_BASE, 64));
+    let product = [
+        at(1, assign(TEMP_BASE, Expr::reg(rsi, 64))),
+        at(1, assign(rdx, of(BinOp::MulHigh))),
+        at(1, assign(rax, of(BinOp::Mul))),
+    ];
+    let too_wide = Stmt {
+        at: Some(2),
+        kind: StmtKind::Brif {
+            cond: Cond::Ne,
+            width: 64,
+            lhs: Expr::reg(rdx, 64),
+            rhs: Expr::number(0),
+            target: 0x20,
+        },
+    };
     for (name, first, second, expected) in [
         ("a sum", vec![at(1, assign(rdx, sum()))], vec![], true),
         (
@@ -956,6 +972,13 @@ fn a_value_left_unread_is_a_result_where_nothing_else_needs_its_instruction() {
                 at(1, assign(rdx, load(0))),
                 at(1, assign(rax, Expr::reg(TEMP_BASE, 64))),
             ],
+            vec![],
+            false,
+        ),
+        ("the high word of a product", product.to_vec(), vec![], true),
+        (
+            "the high word of a product that may be too wide",
+            product.into_iter().chain([too_wide]).collect(),
             vec![],
             false,
         ),

@@ -324,9 +324,12 @@ impl Application {
 
     /// What `side` holds of the frame on entry to each block, where it is followed throughout.
     fn followed(&self, side: usize) -> Option<Vec<frame::FrameAddresses>> {
-        let blocks = [&self.before, &self.after][side];
         let entries = self.frame_addresses[side].clone()?;
-        frame::throughout(blocks, self.stack_entries.0, entries)
+        let blocks = match side {
+            0 => frame::with_named_calls(&self.before, &self.after),
+            _ => self.after.as_slice().into(),
+        };
+        frame::throughout(&blocks, self.stack_entries.0, entries)
     }
 }
 

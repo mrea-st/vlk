@@ -15,7 +15,7 @@ use super::{
 };
 use super::{
     bytes, classes, codeview, container, dyld_cache, img4, input, macho, objc, packed, pe, plt,
-    relocate, seh, swift, universal, unwind,
+    relocate, seh, swift, symbols, universal, unwind,
 };
 
 pub(crate) fn limited_exports<T>(exports: impl Iterator<Item = T>) -> impl Iterator<Item = T> {
@@ -210,8 +210,18 @@ pub fn load_input(
             read_only: false,
         });
     }
+    let mut import_slots = Vec::new();
     for (place, name) in &externals.named {
-        data_symbols.entry(*place).or_insert_with(|| name.clone());
+        // The word through which a Windows object reaches what a library exports.
+        if file.format() == object::BinaryFormat::Coff
+            && let Some(name) = name.strip_prefix("__imp_")
+        {
+            import_slots.push((*place, c_name(&file, name).unwrap_or(name).to_owned()));
+            continue;
+        }
+        data_symbols
+            .entry(*place)
+            .or_insert_with(|| c_name(&file, name).unwrap_or(name).to_owned());
         data_sizes.entry(*place).or_insert(externals.extent());
     }
 
@@ -396,6 +406,7 @@ pub fn load_input(
             image.relocated.addresses.insert(field, address);
         }
     }
+    image.imports.extend(import_slots);
     image.imports.extend(got.imports);
     image.imports.extend(outside.pointers);
     if let Some(table) = mips_table {
@@ -1034,6 +1045,7 @@ fn data_symbols(
             && let Some(name) = symbol_name(&sym)
         {
             let address = relocate::symbol_address(file, &sym, bases);
+            let name = c_name(file, &name).map(str::to_owned).unwrap_or(name);
             data_symbols.entry(address).or_insert(name);
             if sym.size() != 0 {
                 sizes.entry(address).or_insert(sym.size());
@@ -1093,6 +1105,15 @@ fn global_functions(file: &ObjFile, bases: &relocate::Bases, arm: bool) -> FxHas
         .collect()
 }
 
+/// The name C gives what `symbol` names, where the file is an object whose symbols are
+/// written otherwise. What a linked file exports or imports has the name of the library.
+fn c_name<'name>(file: &ObjFile, symbol: &'name str) -> Option<&'name str> {
+    (file.format() == object::BinaryFormat::Coff
+        && file.architecture() == object::Architecture::I386)
+        .then(|| symbols::i386_windows(symbol))
+        .flatten()
+}
+
 /// The name of the function at a symbol's address. An indirect function's symbol is at the
 /// function that picks it, which compilers name so where they write it themselves.
 fn function_name<'data>(symbol: &impl ObjectSymbol<'data>) -> Option<String> {
@@ -1121,6 +1142,9 @@ fn symbol_functions(
                    size: Option<u64>,
                    source: NameSource| {
         let name = name.filter(|name| named.insert((address, name.clone())));
+        if let Some(name) = name.as_deref().and_then(|name| c_name(file, name)) {
+            upsert(functions, address, Some(name.to_owned()), size, source);
+        }
         upsert(functions, address, name, size, source);
     };
     // A linker may give a stub a symbol of its own; its name is the import's.

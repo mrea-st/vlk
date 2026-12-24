@@ -272,12 +272,8 @@ fn homogeneous_types(params: Vec<CType>, precision: Precision, count: u8, abi: A
 /// entry it is, and whether another module defines it.
 pub(crate) fn callee_name(image: &Image, address: u64) -> Option<(&str, bool)> {
     let (name, outside) = symbol_name(image, address)?;
-    // Windows puts an underscore before each C name on i386.
-    let decorated = image.isa == Isa::I386
-        && matches!(
-            image.format,
-            vlk_base::target::Format::Pe | vlk_base::target::Format::Coff
-        );
+    // Symbols of Windows have an underscore before each C name on i386.
+    let decorated = image.isa == Isa::I386 && image.format == vlk_base::target::Format::Pe;
     let helper = name
         .strip_prefix('_')
         .filter(|name| decorated && vlk_prototypes::prototypes::runtime(name).is_some());
@@ -1422,7 +1418,7 @@ mod tests {
             .collect()
     }
 
-    /// `long long f(long long a) { return a % 3; }` calls `___moddi3` on
+    /// `long long f(long long a) { return a % 3; }` calls `___moddi3` in a program for
     /// Windows and `__moddi3` elsewhere; a function of the program that only
     /// starts with an underscore keeps its name.
     #[test]
@@ -1434,7 +1430,6 @@ mod tests {
             callee_name(&image, 0x2000).map(|(name, _)| name.to_owned())
         };
         assert_eq!(name(Format::Pe, "___moddi3").as_deref(), Some("__moddi3"));
-        assert_eq!(name(Format::Coff, "___moddi3").as_deref(), Some("__moddi3"));
         assert_eq!(name(Format::Elf, "___moddi3").as_deref(), Some("___moddi3"));
         assert_eq!(name(Format::Pe, "_own").as_deref(), Some("_own"));
     }

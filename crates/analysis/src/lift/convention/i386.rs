@@ -32,6 +32,7 @@ pub(super) fn properties(program: &Program, addr: u64) -> (Convention, Option<u1
             .name
             .as_deref()
             .and_then(|name| vlk_prototypes::prototypes::i386_import(image, name))
+            .or_else(|| decoration(function))
     {
         return (properties.0, Some(properties.1));
     }
@@ -109,6 +110,12 @@ fn declared_registers(program: &Program) -> &FxHashMap<u64, u32> {
 
 /// The convention a decorated name tells.
 fn named_convention(function: &vlk_loader::loader::Function) -> Option<Convention> {
+    decoration(function).map(|(convention, _)| convention)
+}
+
+/// The convention a decorated name tells, and the bytes the function removes: those of its
+/// arguments, of which `__fastcall` passes the first two words in registers.
+fn decoration(function: &vlk_loader::loader::Function) -> Option<(Convention, u16)> {
     function
         .name
         .iter()
@@ -117,13 +124,11 @@ fn named_convention(function: &vlk_loader::loader::Function) -> Option<Conventio
             let Some((prefix, bytes)) = name.rsplit_once('@') else {
                 return None;
             };
-            if bytes.parse::<u16>().is_err() {
-                return None;
-            }
+            let bytes = bytes.parse::<u16>().ok()?;
             if prefix.starts_with('@') {
-                Some(Convention::Fastcall)
+                Some((Convention::Fastcall, bytes.saturating_sub(8)))
             } else if prefix.starts_with('_') {
-                Some(Convention::Stdcall)
+                Some((Convention::Stdcall, bytes))
             } else {
                 None
             }
@@ -637,6 +642,7 @@ fn callee(program: &Program, target: u64) -> Callee {
             .name
             .as_deref()
             .and_then(|name| vlk_prototypes::prototypes::i386_import(image, name))
+            .or_else(|| decoration(function))
             .map(|(_, removed)| removed);
         return Callee {
             removed,

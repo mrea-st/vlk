@@ -410,7 +410,8 @@ pub(super) fn recover_for(
 /// own registers, once those are: a stack argument while some of the
 /// floating-point registers are free comes after every general one, even
 /// one the body never reads. Under n64 and on Windows x64 every argument has
-/// its place in either kind, and the stack follows the last place.
+/// its place in either kind, and the stack follows the last place. Under o32 the
+/// floats in registers come first and leave the general ones of their words unused.
 pub(super) fn declare_registers_before_stack(
     signature: &mut Signature,
     isa: Isa,
@@ -440,10 +441,23 @@ pub(super) fn declare_registers_before_stack(
         | Convention::PowerPc => !every_float,
         _ => false,
     };
+    let leading = |param: &Param| convention == Convention::O32 && floats.contains(&param.index);
+    let leading_words =
+        signature
+            .params
+            .iter()
+            .filter(|param| leading(param))
+            .fold(0usize, |words, param| {
+                let taken =
+                    usize::from(param.ty.precision() == Some(vlk_types::types::Precision::Double))
+                        + 1;
+                words.next_multiple_of(taken) + taken
+            });
     let count = arguments
         .iter()
         .rposition(declared)
-        .map_or(0, |last| last + 1);
+        .map_or(0, |last| last + 1)
+        .max(leading_words.min(arguments.len()));
     if signature.stack.is_empty() || !follows || count == arguments.len() {
         return;
     }
@@ -463,7 +477,7 @@ pub(super) fn declare_registers_before_stack(
     let held = signature
         .params
         .iter()
-        .rposition(|param| arguments[..count].contains(&param.index))
+        .rposition(|param| arguments[..count].contains(&param.index) || leading(param))
         .map_or(0, |last| last + 1);
     let floats = signature.params.split_off(held);
     signature

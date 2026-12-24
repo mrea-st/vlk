@@ -17,6 +17,21 @@ impl std::fmt::Write for Bounded {
     }
 }
 
+/// The name in C of what a symbol of a Windows object for i386 names. An underscore comes
+/// before it, or an at sign where `__fastcall` passes arguments in registers, and the
+/// bytes of the arguments after it where the callee removes them.
+pub(super) fn i386_windows(symbol: &str) -> Option<&str> {
+    let counted = symbol
+        .rsplit_once('@')
+        .filter(|(_, bytes)| bytes.parse::<u16>().is_ok());
+    let name = match counted {
+        Some((name, _)) => name.strip_prefix(['_', '@'])?,
+        None => symbol.strip_prefix('_')?,
+    };
+    name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        .then_some(name)
+}
+
 /// A mangled name without the underscore Mach-O puts before every symbol.
 fn without_underscore(name: &str) -> &str {
     name.strip_prefix('_')
