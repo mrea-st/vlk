@@ -1296,12 +1296,13 @@ fn case(
             }
         }
     }
+    let names = identifiers(&code);
     let inline: BTreeSet<&str> = rendered
         .inline_functions
         .iter()
         .map(|inline| inline.function.as_str())
+        .filter(|name| !names.contains(&format!("__builtin_{name}")))
         .collect();
-    let names = identifiers(&code);
     let host = if cfg!(target_arch = "x86_64") && lifted.isa == Isa::I386 {
         Some(Isa::I386)
     } else if cfg!(target_arch = "x86_64") {

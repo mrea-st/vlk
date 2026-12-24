@@ -130,8 +130,19 @@ impl<'a> Kept<'a> {
         {
             return;
         }
+        let sum = matches!(
+            value,
+            Expr::Bin {
+                op: BinOp::Add | BinOp::Sub,
+                ..
+            }
+        );
         for child in vlk_ir::ir::visit::children(value) {
-            merge(found, &self.addresses(child, state, registers));
+            let mut held = self.addresses(child, state, registers);
+            if sum {
+                held.values_mut().for_each(|offset| *offset = None);
+            }
+            merge(found, &held);
             self.lost(child, state, registers, found);
         }
     }
@@ -256,12 +267,12 @@ impl<'a> Solved<'a> {
     /// The ranges of the frame that accesses through kept addresses make one object, each
     /// from the lowest byte reached or the address kept to the highest. `end_of` gives
     /// where an object starting at a slot ends when nothing says how far it is reached, and
-    /// `handed_end` where one does whose address leaves the function. `saves` is where a
-    /// variadic function saves registers.
+    /// `handed_end` where one does whose address leaves the function, `indexed_end` where one
+    /// does with an index added to it. `saves` is where a variadic function saves registers.
     pub fn ranges(
         &self,
         end_of: &dyn Fn(i64) -> i64,
-        handed_end: &dyn Fn(i64) -> i64,
+        [handed_end, indexed_end]: [&dyn Fn(i64) -> i64; 2],
         bounded: &Bounded,
         saves: &[(i64, i64)],
     ) -> Vec<(i64, i64)> {
@@ -336,10 +347,13 @@ impl<'a> Solved<'a> {
         let mut handed = BTreeSet::new();
         while let Some((start, offset)) = pending.pop() {
             let start = start.min(start.saturating_add(offset.unwrap_or(0)));
-            if start >= 0 || !handed.insert(start) {
+            if start >= 0 || !handed.insert((start, offset.is_none())) {
                 continue;
             }
-            let end = handed_end(start);
+            let end = match offset {
+                Some(_) => handed_end(start),
+                None => indexed_end(start),
+            };
             ranges.push((start, end));
             let inside = kept.slots.range(start..end.max(start));
             pending.extend(inside.flat_map(|(_, held)| held.clone()));

@@ -12,7 +12,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use named::Named;
 use vlk_base::target::Isa;
-use vlk_ir::ir::cfg::{Cfg, Place, analysis, forward};
+use vlk_ir::ir::cfg::{Cfg, Place, analysis, forward, visit};
 use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::{Arguments, Further, ImportArguments, Program, Summary, Undecided};
@@ -183,7 +183,8 @@ fn placed(site: &Site, convention: Convention) -> Placed {
 
 /// The positions of the floating-point arguments, from the lowest bit, among those
 /// every call passes, and how many those are. None where one call sets the integer and
-/// one the floating-point register of a position.
+/// one the floating-point register of a position. A call that only hands parameters on
+/// tells which of the two registers a position takes where no other call does.
 fn positions(sites: &[Site], convention: Convention) -> Option<(u16, usize)> {
     let sites: Vec<Placed> = sites.iter().map(|site| placed(site, convention)).collect();
     let certain = sites
@@ -197,7 +198,10 @@ fn positions(sites: &[Site], convention: Convention) -> Option<(u16, usize)> {
         .fold((0, 0), |(integers, floats), site| {
             (integers | site.integers, floats | site.floats)
         });
-    (integers & floats & within == 0).then_some((floats & within, count))
+    let handed = sites()
+        .filter(|site| !site.open && last_set(&site.registers).is_none())
+        .fold(0, |handed, site| handed | site.floats);
+    (integers & floats & within == 0).then_some(((floats | handed & !integers) & within, count))
 }
 
 /// The leading floats a call under o32 passes in floating-point registers.
@@ -946,6 +950,13 @@ fn all(program: &Program) -> ImportArguments {
                     .or_default()
                     .insert(precision.bits() / 8);
             }
+            let returned = returned_results(image, &blocks, slot, &imports);
+            if !returned.is_empty() {
+                let sizes = float_sizes_read(program, caller, slot, &mut FxHashSet::default());
+                for target in returned {
+                    results.entry(target).or_default().extend(&sizes);
+                }
+            }
         }
         read.insert(caller, parameters_read(image, &blocks, convention));
         let through = super::indirect::register_calls(program, &blocks);
@@ -1449,6 +1460,86 @@ pub(super) fn results_of(
                 !vlk_ir::ir::visit::statement_writes_register(stmt, *register)
             });
             held.extend(copied);
+        }
+    }
+    found
+}
+
+/// The functions among `targets` whose result in the register `slot` the function returns as
+/// the call left it, on some path.
+fn returned_results(
+    image: &Image,
+    blocks: &[Block],
+    slot: u16,
+    targets: &FxHashSet<u64>,
+) -> BTreeSet<u64> {
+    let step = |held: &mut BTreeSet<u64>, _: Place, stmt: &Stmt| {
+        if let StmtKind::Call(Call {
+            convention,
+            clobbers,
+            ..
+        }) = &stmt.kind
+        {
+            let target = crate::lift::called(image, stmt).filter(|target| targets.contains(target));
+            if target.is_some() || convention.clobbers_register(*clobbers, slot) {
+                held.clear();
+                held.extend(target);
+            }
+        } else if vlk_ir::ir::visit::statement_writes_register(stmt, slot) {
+            held.clear();
+        }
+    };
+    let join = |known: &mut BTreeSet<u64>, other: &BTreeSet<u64>| {
+        let before = known.len();
+        known.extend(other);
+        known.len() != before
+    };
+    let mut analysis = analysis(step, join);
+    let start = [(0, BTreeSet::new())];
+    let entries = forward(&mut analysis, blocks, &Cfg::normal(blocks), start);
+    let mut found = BTreeSet::new();
+    visit(&mut analysis, blocks, &entries, |held, _, stmt| {
+        if matches!(&stmt.kind, StmtKind::Ret { .. }) {
+            found.extend(held.iter().copied());
+        }
+    });
+    for stmt in blocks.iter().flat_map(|block| &block.stmts) {
+        if matches!(&stmt.kind, StmtKind::Call(call) if call.kind == CallKind::Tail) {
+            found
+                .extend(crate::lift::called(image, stmt).filter(|target| targets.contains(target)));
+        }
+    }
+    found
+}
+
+/// The sizes of the floats that the function at `addr` returns in the register `slot`, as its
+/// declaration or what its callers read there tells.
+fn float_sizes_read(
+    program: &Program,
+    addr: u64,
+    slot: u16,
+    seen: &mut FxHashSet<u64>,
+) -> BTreeSet<u8> {
+    let mut found = BTreeSet::new();
+    if !seen.insert(addr) {
+        return found;
+    }
+    let image = program.image();
+    if let Some(ret) =
+        vlk_loader::loader::dwarf::function_types(image, addr).and_then(|types| types.ret.clone())
+    {
+        found.extend(ret.precision().map(|precision| precision.bits() / 8));
+        return found;
+    }
+    let targets = FxHashSet::from_iter([addr]);
+    for &caller in super::results::callers(program, addr).iter() {
+        let Some(blocks) = lifted(program, caller) else {
+            continue;
+        };
+        let read = results_of(image, &blocks, slot, &targets);
+        found.extend(read.iter().map(|(_, precision)| precision.bits() / 8));
+        if !returned_results(image, &blocks, slot, &targets).is_empty() {
+            found.extend(float_sizes_read(program, caller, slot, seen));
         }
     }
     found

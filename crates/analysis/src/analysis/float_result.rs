@@ -32,45 +32,75 @@ pub(super) fn float_result_of(
             |register| read_after_calls(program, addr, register, &mut FxHashSet::default());
         float_return_slot(image).is_some_and(after_calls) && !after_calls(vlk_arch::arch::RETURN)
     };
-    let serving = |results: CallResults| {
-        let slot = float_return_slot(image)?;
-        let integers = crate::lift::language_convention(image, addr).integer_results();
-        let mut registers = vec![vlk_arch::arch::RETURN, slot];
-        registers.extend(integers.iter().skip(1));
-        let made = made_to_return(
-            super::summary::whole(image, addr, blocks),
-            addr,
-            &registers,
-            &|stmt| {
-                returned_precision(image, stmt, callee_float).map(|_| match results {
-                    CallResults::Returned => vec![slot],
-                    CallResults::Dropped => Vec::new(),
-                })
-            },
-        )?;
-        // What a call or an instruction made for another value leaves in the integer
-        // register may be nobody's result; a float the function itself puts in the register
-        // for nothing else is one.
-        let integer = vlk_arch::arch::RETURN;
-        match made[..2] {
-            [Made::Own, Made::Nothing] => Some(Returned::Integer),
-            [_, Made::Nothing] => None,
-            [Made::Nothing, _] => Some(Returned::Float),
-            [Made::Beside | Made::Call, Made::Own] => {
-                left_alone_by_callers(program, addr, integer, slot).then_some(Returned::Float)
-            }
-            _ => None,
-        }
-    };
     let ignored = || {
         float_return_slot(image)
             .is_some_and(|slot| left_alone_by_callers(program, addr, slot, vlk_arch::arch::RETURN))
     };
-    float_result_read(blocks, image, callee_float, read, ignored, serving).filter(|precision| {
+    let integer_ignored = |slot| left_alone_by_callers(program, addr, vlk_arch::arch::RETURN, slot);
+    let serving = |results| serving(blocks, image, addr, callee_float, results, integer_ignored);
+    in_registers(
+        image,
+        float_result_read(blocks, image, callee_float, read, ignored, serving),
+    )
+}
+
+/// The float the function at `addr` returns in a register, as far as its code alone tells.
+pub(crate) fn float_result_shown(
+    blocks: &[Block],
+    image: &Image,
+    addr: u64,
+    callee_float: &dyn Fn(u64) -> u8,
+) -> Option<Precision> {
+    let serving = |results| serving(blocks, image, addr, callee_float, results, |_| false);
+    in_registers(
+        image,
+        float_result_read(blocks, image, callee_float, || false, || false, serving),
+    )
+}
+
+fn in_registers(image: &Image, float: Option<Precision>) -> Option<Precision> {
+    float.filter(|precision| {
         image
             .float_abi
             .in_registers(u64::from(precision.bits() / 8))
     })
+}
+
+/// Which return register of the function at `addr` holds a value that serves nothing else.
+/// `integer_ignored` tells whether its callers leave the integer one alone, given the other.
+fn serving(
+    blocks: &[Block],
+    image: &Image,
+    addr: u64,
+    callee_float: &dyn Fn(u64) -> u8,
+    results: CallResults,
+    integer_ignored: impl Fn(u16) -> bool,
+) -> Option<Returned> {
+    let slot = float_return_slot(image)?;
+    let integers = crate::lift::language_convention(image, addr).integer_results();
+    let mut registers = vec![vlk_arch::arch::RETURN, slot];
+    registers.extend(integers.iter().skip(1));
+    let made = made_to_return(
+        super::summary::whole(image, addr, blocks),
+        addr,
+        &registers,
+        &|stmt| {
+            returned_precision(image, stmt, callee_float).map(|_| match results {
+                CallResults::Returned => vec![slot],
+                CallResults::Dropped => Vec::new(),
+            })
+        },
+    )?;
+    // What a call or an instruction made for another value leaves in the integer
+    // register may be nobody's result; a float the function itself puts in the register
+    // for nothing else is one.
+    match made[..2] {
+        [Made::Own, Made::Nothing] => Some(Returned::Integer),
+        [_, Made::Nothing] => None,
+        [Made::Nothing, _] => Some(Returned::Float),
+        [Made::Beside | Made::Call, Made::Own] => integer_ignored(slot).then_some(Returned::Float),
+        _ => None,
+    }
 }
 
 /// Whether a caller of the function at `addr` reads what the function leaves in
@@ -194,6 +224,8 @@ pub(super) fn made_to_return(
     // The values each instruction leaves in registers, and whether it only loads them.
     let mut together: FxHashMap<(usize, u64), Vec<(u16, bool)>> = FxHashMap::default();
     let mut held: FxHashMap<u16, &Expr> = FxHashMap::default();
+    // The single in a temporary that a double holds the value of, as the instruction left both.
+    let mut kept: FxHashMap<u16, u16> = FxHashMap::default();
     let mut returned: Vec<Vec<u16>> = vec![Vec::new(); registers.len()];
     let mut pending = Vec::new();
     for (block, body) in ssa.ir.blocks.iter().enumerate() {
@@ -219,6 +251,19 @@ pub(super) fn made_to_return(
                         Expr::Reg { index, .. } => held.get(index).copied().unwrap_or(value),
                         value => value,
                     };
+                    if let Expr::Apply {
+                        op:
+                            vlk_ir::ir::Operation::FloatConvert {
+                                from: Precision::Single,
+                                to: Precision::Double,
+                            },
+                        args,
+                    } = value
+                        && let [Expr::Reg { index, .. }] = args.as_slice()
+                        && ssa.register_of(*index) >= vlk_ir::ir::TEMP_BASE
+                    {
+                        kept.insert(dest.index, *index);
+                    }
                     if ssa.register_of(dest.index) >= vlk_ir::ir::TEMP_BASE {
                         held.insert(dest.index, whole);
                     } else if let Some(at) = at {
@@ -343,8 +388,10 @@ pub(super) fn made_to_return(
             if joined.contains(&value) {
                 pending.extend(&sources[&value]);
             } else if let Some(by) = made.get(&value)
-                && !used.contains(&value)
-                && !serves_another(value)
+                && ![Some(value), kept.get(&value).copied()]
+                    .into_iter()
+                    .flatten()
+                    .any(|value| used.contains(&value) || serves_another(value))
             {
                 most = most.max(*by);
             }
@@ -465,16 +512,9 @@ fn returned_precision(
 ) -> Option<Precision> {
     match prototypes::called(image, stmt) {
         Some(prototype) => prototype.ret.precision(),
-        None => match &stmt.kind {
-            StmtKind::Call(Call {
-                target: Some(target),
-                through: None,
-                ..
-            }) => match callee_float(*target) {
-                4 => Some(Precision::Single),
-                8 => Some(Precision::Double),
-                _ => None,
-            },
+        None => match callee_float(crate::lift::called(image, stmt)?) {
+            4 => Some(Precision::Single),
+            8 => Some(Precision::Double),
             _ => None,
         },
     }

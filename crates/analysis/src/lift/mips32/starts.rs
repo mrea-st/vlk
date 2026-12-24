@@ -35,6 +35,9 @@ pub(crate) fn function_loads(image: &vlk_loader::loader::Image) -> Vec<(u64, u64
                 } else if let Some(vlk_loader::loader::Pointer::Address(target)) =
                     image.read_pointer(slot)
                     && image.functions.contains_key(&target)
+                    // An entry for the page of some data holds a multiple of 64 KiB, where a
+                    // function may start. A call goes through $t9.
+                    && (target & 0xffff != 0 || instruction.rt == PointerHolders::T9)
                 {
                     found.push((section.vaddr + index as u64 * 4, target));
                 }

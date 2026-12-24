@@ -74,7 +74,7 @@ pub const TARGETS: &[Target] = &[
 
 /// What the compilers' own libraries provide on the targets.
 const HELPERS: &str = "\
-long long ___moddi3_plt(long long a, long long b) { return a % b; }
+long long __moddi3(long long a, long long b) { return a % b; }
 long long __aeabi_ldivmod(long long a, long long b) { return a / b; }
 ";
 

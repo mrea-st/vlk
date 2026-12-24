@@ -131,6 +131,13 @@ pub fn load_input(
         &mut relocated,
     );
     relocated_addresses.extend(&got.places);
+    let filled = relocate::fill_pointers(
+        &file,
+        &bases,
+        plt::pointers_to_fill(&file),
+        &mut relocated,
+        &mut relocated_addresses,
+    );
     // A MIPS object: its table follows the file's bytes.
     let mips_table = relocate::apply_mips(
         &file,
@@ -163,7 +170,7 @@ pub fn load_input(
     if !got.bytes.is_empty() {
         sections.push(Section {
             name: ".got".to_owned(),
-            vaddr: got.address,
+            vaddr: got.start,
             size: got.bytes.len() as u64,
             file_offset: got_offset.checked_add(slice_offset),
             file_size: got.bytes.len() as u64,
@@ -191,7 +198,7 @@ pub fn load_input(
         relocation_symbols,
         outside: outside_symbols,
         unplaced,
-    } = branch_relocations(&file, &bases, bytes, &mut unresolved, &mut sections);
+    } = branch_relocations(&file, &bases, &got, bytes, &mut unresolved, &mut sections);
     let decoder = scan(isa_of(file.architecture())).and_then(Scan::decoder);
     let stubs = plt::stubs(&file, decoder);
     let local_stubs = plt::local_stubs(&file, &stubs);
@@ -307,9 +314,10 @@ pub fn load_input(
         .any(|function| function.name.is_some() && function.sources.contains(&NameSource::Symtab));
     let (literal_sections, literal_relocations) = literal_regions(&file, &bases, &unresolved);
     let mut constant_sections = constant_regions(&file, &bases);
+    constant_sections.extend(filled);
     // What the table holds is known: nothing writes it.
     if !got.bytes.is_empty() {
-        constant_sections.push(got.address..got.address.saturating_add(got.bytes.len() as u64));
+        constant_sections.push(got.start..got.start.saturating_add(got.bytes.len() as u64));
     }
     let uncompressed = compressed_sections(&file, &mut unread);
     let mut image = Image {
@@ -328,6 +336,11 @@ pub fn load_input(
             file.symbols()
                 .find(|symbol| matches!(symbol.name(), Ok("__global_pointer$" | "_gp" | ".TOC.")))
                 .map(|symbol| symbol.address())
+                .or_else(|| plt::powerpc_table(&file))
+                .or_else(|| {
+                    let powerpc = file.architecture() == object::Architecture::PowerPc;
+                    (powerpc && !got.bytes.is_empty()).then_some(got.address)
+                })
         }),
         arm_modes,
         literal_sections,
@@ -746,6 +759,7 @@ struct BranchRelocations {
 fn branch_relocations(
     file: &ObjFile,
     bases: &relocate::Bases,
+    got: &relocate::got::Got,
     bytes: &[u8],
     unresolved: &mut BTreeMap<u64, String>,
     sections: &mut Vec<Section>,
@@ -821,6 +835,9 @@ fn branch_relocations(
             let added = place
                 .and_then(|place| relocate::branch_addend(file, &relocation, bytes, place, field));
             let target = match added {
+                Some(added) if relocate::got::names_table(file, &symbol) => {
+                    Some(got.address.wrapping_add_signed(added))
+                }
                 Some(0) if imported => symbol_name(&symbol).and_then(&mut place_of),
                 Some(added) if !imported => Some(physical(
                     relocate::symbol_address(file, &symbol, bases).wrapping_add_signed(added),

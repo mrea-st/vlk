@@ -190,8 +190,94 @@ pub(super) fn undefined<'data>(file: &ObjFile<'data>, symbol: &impl ObjectSymbol
             default.section(),
             SymbolSection::Section(_) | SymbolSection::Common
         ),
-        None => symbol.is_undefined(),
+        None => {
+            symbol.is_undefined()
+                || special_section(file, symbol) == Some(object::elf::SHN_MIPS_SUNDEFINED)
+        }
     }
+}
+
+/// The index an ELF symbol of MIPS or x86-64 has in place of a section's where only its
+/// machine gives that a meaning.
+fn special_section<'data>(
+    file: &ObjFile<'data>,
+    symbol: &impl ObjectSymbol<'data>,
+) -> Option<object::elf::SymbolSection> {
+    use object::Architecture;
+    use object::elf::{SHN_HIPROC, SHN_LOPROC, SymbolSection};
+    use object::read::elf::{ElfFile, FileHeader, Sym};
+    fn index<Elf: FileHeader>(elf: &ElfFile<'_, Elf>, index: SymbolIndex) -> Option<SymbolSection> {
+        let symbol = elf.elf_symbol_table().symbol(index).ok()?;
+        Some(symbol.st_shndx(elf.endian()))
+    }
+    if !matches!(
+        file.architecture(),
+        Architecture::Mips | Architecture::Mips64 | Architecture::X86_64
+    ) || symbol.section() != object::SymbolSection::Unknown
+    {
+        return None;
+    }
+    let section = match file {
+        ObjFile::Elf32(elf) => index(elf, symbol.index()),
+        ObjFile::Elf64(elf) => index(elf, symbol.index()),
+        _ => None,
+    }?;
+    (SHN_LOPROC..=SHN_HIPROC)
+        .contains(&section.0)
+        .then_some(section)
+}
+
+/// Whether the linker reserves the room of `symbol`: in the common section, or in the one
+/// of MIPS for small or of x86-64 for large symbols.
+fn common<'data>(file: &ObjFile<'data>, symbol: &impl ObjectSymbol<'data>) -> bool {
+    const SHN_X86_64_LCOMMON: object::elf::SymbolSection = object::elf::SymbolSection(0xff02);
+    let special = if file.architecture() == object::Architecture::X86_64 {
+        SHN_X86_64_LCOMMON
+    } else {
+        object::elf::SHN_MIPS_SCOMMON
+    };
+    symbol.is_common() || special_section(file, symbol) == Some(special)
+}
+
+/// Fills the pointers of a Mach-O object to symbols it defines, as a linker does. Returns
+/// where they are.
+pub(super) fn fill_pointers(
+    file: &ObjFile,
+    bases: &Bases,
+    pointers: Vec<(u64, SymbolIndex)>,
+    bytes: &mut Cow<'_, [u8]>,
+    addresses: &mut BTreeMap<u64, u64>,
+) -> Vec<Range<u64>> {
+    let width = if file.is_64() { 8 } else { 4 };
+    let mut filled = Vec::new();
+    for (at, index) in pointers {
+        let Ok(symbol) = file.symbol_by_index(index) else {
+            continue;
+        };
+        if placed_at_load(file, &symbol) {
+            continue;
+        }
+        let place = file.sections().find_map(|section| {
+            let within = at.checked_sub(section.address())?;
+            let (start, size) = section.file_range()?;
+            (within < size).then(|| usize::try_from(start.checked_add(within)?).ok())?
+        });
+        let value = symbol_address(file, &symbol, bases) | u64::from(thumb(file, &symbol));
+        let written = place.and_then(|place| {
+            write_field(
+                bytes.to_mut(),
+                place,
+                width,
+                !file.is_little_endian(),
+                value,
+            )
+        });
+        if written.is_some() {
+            addresses.insert(at, value);
+            filled.push(at..at + width as u64);
+        }
+    }
+    filled
 }
 
 /// The symbol that the COFF weak external `symbol` stands for where no other module defines
@@ -516,7 +602,7 @@ fn place_commons(file: &ObjFile, bases: &mut Bases) {
     }
     let commons: Vec<_> = file
         .symbols()
-        .filter(|symbol| symbol.is_common() && symbol.kind() != object::SymbolKind::Tls)
+        .filter(|symbol| common(file, symbol) && symbol.kind() != object::SymbolKind::Tls)
         .map(|symbol| {
             (
                 symbol.index(),
@@ -906,6 +992,7 @@ pub(super) fn apply(
                         {
                             toc
                         }
+                        Ok(symbol) if got::names_table(file, &symbol) => got.address,
                         _ => match externals.places.get(&index) {
                             Some(place) if !branch(&section, offset, &relocation) => *place,
                             _ => break 'applied false,

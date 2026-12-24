@@ -493,6 +493,11 @@ impl<'a> Lifter<'a> {
                     return false;
                 };
                 if link {
+                    // The word before the table is a `blrl`, which leaves the table's address.
+                    if !wide && self.image.global_pointer == Some(target.wrapping_add(4)) {
+                        self.assign(LR, Expr::address(target.wrapping_add(4)));
+                        return false;
+                    }
                     self.assign(LR, Expr::address(next));
                     if !links_only(self.image, target, next) {
                         self.call(Some(target), None);

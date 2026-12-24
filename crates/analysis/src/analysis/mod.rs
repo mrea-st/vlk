@@ -14,7 +14,7 @@ pub mod declarations;
 mod declared_result;
 mod exceptions;
 mod extensions;
-mod float_result;
+pub(crate) mod float_result;
 mod go_entry;
 pub mod go_types;
 pub(crate) mod import_arguments;

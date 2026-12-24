@@ -12,6 +12,9 @@ use rustc_hash::FxHashMap;
 use super::{Bases, Externals, placed_at_load, read_u32, symbol_address, write_u32};
 
 pub(in crate::loader) struct Got {
+    /// Where `bytes` are.
+    pub start: u64,
+    /// What `_GLOBAL_OFFSET_TABLE_` names.
     pub address: u64,
     pub slots: FxHashMap<SymbolIndex, u64>,
     pub bytes: Vec<u8>,
@@ -38,6 +41,21 @@ enum Use {
     AArch64Page,
     AArch64Offset,
     RiscvHigh,
+    /// The entry from the table's start, or a half of that distance.
+    PowerPcEntry,
+}
+
+/// The `blrl` before the table of 32-bit PowerPC code, which finds the table by calling it.
+const POWERPC_HEADER: [u8; 4] = [0x4e, 0x80, 0, 0x21];
+
+/// Whether `symbol` names the table itself where relocations of any kind may refer to it.
+pub(in crate::loader) fn names_table<'data>(
+    file: &ObjFile<'data>,
+    symbol: &impl ObjectSymbol<'data>,
+) -> bool {
+    file.architecture() == object::Architecture::PowerPc
+        && symbol.is_undefined()
+        && symbol.name() == Ok("_GLOBAL_OFFSET_TABLE_")
 }
 
 fn usage(architecture: object::Architecture, r_type: elf::RelocationType) -> Option<Use> {
@@ -61,6 +79,10 @@ fn usage(architecture: object::Architecture, r_type: elf::RelocationType) -> Opt
         (Architecture::Riscv32 | Architecture::Riscv64, elf::R_RISCV_GOT_HI20) => {
             Some(Use::RiscvHigh)
         }
+        (
+            Architecture::PowerPc,
+            elf::R_PPC_GOT16 | elf::R_PPC_GOT16_LO | elf::R_PPC_GOT16_HI | elf::R_PPC_GOT16_HA,
+        ) => Some(Use::PowerPcEntry),
         _ => None,
     }
 }
@@ -126,6 +148,7 @@ fn entry_use(use_: Use) -> bool {
             | Use::AArch64Page
             | Use::AArch64Offset
             | Use::RiscvHigh
+            | Use::PowerPcEntry
     )
 }
 
@@ -144,6 +167,8 @@ pub(in crate::loader) fn build(
             continue;
         }
         for (_, relocation) in section.relocations() {
+            any |= matches!(relocation.target(), RelocationTarget::Symbol(index)
+                if file.symbol_by_index(index).is_ok_and(|symbol| names_table(file, &symbol)));
             let Some(r_type) = super::elf_type(file.architecture(), &relocation, || None) else {
                 continue;
             };
@@ -164,6 +189,7 @@ pub(in crate::loader) fn build(
     let big = !file.is_little_endian();
     let width = if wide { 8 } else { 4 };
     let mut got = Got {
+        start: address,
         address,
         slots: FxHashMap::default(),
         bytes: Vec::new(),
@@ -174,6 +200,11 @@ pub(in crate::loader) fn build(
     if !any {
         return got;
     }
+    if file.architecture() == object::Architecture::PowerPc {
+        got.bytes.extend(POWERPC_HEADER);
+        got.address = address.wrapping_add(4);
+    }
+    let header = got.bytes.len();
     for index in used {
         let Ok(symbol) = file.symbol_by_index(index) else {
             continue;
@@ -216,8 +247,8 @@ pub(in crate::loader) fn build(
     }
     // A table holds at least its first word, which a reference to the table
     // itself may name.
-    if got.bytes.is_empty() {
-        got.bytes.resize(width, 0);
+    if got.bytes.len() == header {
+        got.bytes.resize(header + width, 0);
     }
     got
 }
@@ -301,6 +332,19 @@ pub(in crate::loader) fn patch(
                 );
             }
             return entry.is_some();
+        }
+        Use::PowerPcEntry => {
+            let half = match r_type {
+                elf::R_PPC_GOT16_LO => elf::R_PPC_ADDR16_LO,
+                elf::R_PPC_GOT16_HI => elf::R_PPC_ADDR16_HI,
+                elf::R_PPC_GOT16_HA => elf::R_PPC_ADDR16_HA,
+                _ => elf::R_PPC_ADDR16,
+            };
+            let patched = entry.and_then(|entry| {
+                let distance = entry.wrapping_add_signed(addend).wrapping_sub(got.address);
+                super::patch_powerpc(bytes, at.place, at.pc, distance, half)
+            });
+            return patched.is_some();
         }
         // The low part names the instruction this is at, whose entry
         // `high_parts` gives it.

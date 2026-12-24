@@ -591,6 +591,26 @@ mod tests {
     }
 
     #[test]
+    fn a_double_whose_single_another_value_is_made_of_is_no_result() {
+        // float f(float a, int b, float c, int d) { return a * b + c * d; }
+        // mtfprwa 0, 4; xscvsxdsp 3, 0; mtfprwa 0, 6; xscvsxdsp 0, 0; xsmulsp 0, 2, 0;
+        // xsmaddasp 0, 1, 3; fmr 1, 0; blr
+        let words = [
+            0x7c04_01a6_u32,
+            0xf060_04e0,
+            0x7c06_01a6,
+            0xf000_04e0,
+            0xf002_0080,
+            0xf001_1808,
+            0xfc20_0090,
+            0x4e80_0020,
+        ];
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let results = results_of_code(Isa::PowerPc64, &code, &[0]);
+        assert!(results[0].len() < 2, "{:?}", results[0]);
+    }
+
+    #[test]
     fn an_integer_and_a_float_a_caller_reads_are_both_returned() {
         let code = [
             // lea rax, [rdi + 1]; addsd xmm0, xmm0; ret

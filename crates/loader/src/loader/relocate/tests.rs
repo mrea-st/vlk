@@ -838,3 +838,217 @@ fn the_slots_of_an_indirect_function_have_its_name_and_no_known_value() {
         .collect();
     assert_eq!(unknown, [0x10200, 0x10208]);
 }
+
+/// Puts `new` in the place of `old`, which `bytes` hold once.
+fn exchange(bytes: &mut [u8], old: &[u8], new: &[u8]) {
+    let places: Vec<usize> = bytes
+        .windows(old.len())
+        .enumerate()
+        .filter_map(|(at, window)| (window == old).then_some(at))
+        .collect();
+    assert_eq!(places.len(), 1);
+    bytes[places[0]..][..new.len()].copy_from_slice(new);
+}
+
+/// An object whose code holds the address of the common symbol `shared` of 0x120 bytes, of
+/// alignment 16, whose section index is then `index`.
+fn common_object(
+    architecture: object::Architecture,
+    order: object::Endianness,
+    relocations: &[(u64, elf::RelocationType)],
+    index: u16,
+) -> Vec<u8> {
+    use object::write::{Object, Relocation, StandardSection, Symbol, SymbolSection};
+    let mut object = Object::new(object::BinaryFormat::Elf, architecture, order);
+    let text = object.section_id(StandardSection::Text);
+    object.append_section_data(text, &[0; 32], 16);
+    let symbol = object.add_symbol(Symbol {
+        name: b"shared".to_vec(),
+        value: 16,
+        size: 0x120,
+        kind: object::SymbolKind::Data,
+        scope: object::SymbolScope::Dynamic,
+        weak: false,
+        section: SymbolSection::Common,
+        flags: object::SymbolFlags::None,
+    });
+    for &(offset, r_type) in relocations {
+        let relocation = Relocation {
+            offset,
+            symbol,
+            addend: 0,
+            flags: object::RelocationFlags::Elf { r_type },
+        };
+        object.add_relocation(text, relocation).unwrap();
+    }
+    let mut bytes = object.write().unwrap();
+    // Compilers give the symbol the type of an object.
+    let entry = |kind: u8, index: u16| match order {
+        object::Endianness::Little => [
+            &[0x10 | kind, 0][..],
+            &index.to_le_bytes(),
+            &16u64.to_le_bytes(),
+            &0x120u64.to_le_bytes(),
+        ]
+        .concat(),
+        object::Endianness::Big => [
+            &16u32.to_be_bytes()[..],
+            &0x120u32.to_be_bytes(),
+            &[0x10 | kind, 0],
+            &index.to_be_bytes(),
+        ]
+        .concat(),
+    };
+    exchange(&mut bytes, &entry(5, 0xfff2), &entry(1, index));
+    bytes
+}
+
+#[test]
+fn the_common_symbols_of_one_machine_have_a_place_of_their_own() {
+    use object::{Architecture, Endianness};
+    let mips = &[(0, elf::R_MIPS_HI16), (4, elf::R_MIPS_LO16)][..];
+    let x86 = &[(4, elf::R_X86_64_64)][..];
+    for (architecture, order, relocations, index) in [
+        (Architecture::Mips, Endianness::Big, mips, 0xff03),
+        (Architecture::X86_64, Endianness::Little, x86, 0xff02),
+    ] {
+        let load = |index: u16| {
+            let bytes = common_object(architecture, order, relocations, index);
+            let image = loaded(&bytes, &format!("common-{architecture:?}-{index:x}"));
+            let place = image
+                .data_symbols
+                .iter()
+                .find(|(_, name)| *name == "shared");
+            (place.map(|(at, _)| *at), image.relocated.addresses)
+        };
+        let common = load(0xfff2);
+        assert!(common.0.is_some_and(|at| at % 16 == 0 && at != 16));
+        assert_eq!(load(index), common, "{architecture:?}");
+    }
+    // The small undefined symbol of MIPS is one that another file defines.
+    let load = |index: u16| {
+        let bytes = common_object(Architecture::Mips, Endianness::Big, mips, index);
+        let image = loaded(&bytes, &format!("undefined-{index:x}"));
+        (image.data_symbols, image.relocated.addresses)
+    };
+    assert_eq!(load(0xff04), load(0));
+}
+
+#[test]
+fn the_pointers_of_a_mach_o_object_hold_the_symbols_the_indirect_table_names() {
+    let name = |name: &str| {
+        let mut bytes = [0; 16];
+        bytes[..name.len()].copy_from_slice(name.as_bytes());
+        bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|word| u32::from_le_bytes(*word))
+            .collect::<Vec<u32>>()
+    };
+    let section = |section, segment, address, size, kind| {
+        let place = 324 + address;
+        [
+            name(section),
+            name(segment),
+            vec![address, size, place, 2, 0, 0, kind, 0, 0],
+        ]
+        .concat()
+    };
+    let words = [
+        // An i386 object with three load commands.
+        vec![0xfeed_face, 7, 3, 1, 3, 192 + 24 + 80, 0],
+        vec![1, 192, 0, 0, 0, 0, 0, 16, 324, 16, 7, 7, 2, 0],
+        section("__text", "__TEXT", 0, 4, 0x8000_0400),
+        section("__pointers", "__IMPORT", 4, 12, 6),
+        // The symbols are at 340, the indirect table at 376, and the names at 388.
+        vec![2, 24, 340, 3, 388, 19],
+        vec![
+            0xb, 80, 0, 0, 0, 1, 1, 2, 0, 0, 0, 0, 0, 0, 376, 3, 0, 0, 0, 0,
+        ],
+        // ret, and the pointers.
+        vec![0x9090_90c3, 0, 0, 0],
+        // _own in the first section, _table of 64 common bytes, and _out.
+        vec![1, 0x010f, 0, 6, 0x0001, 64, 13, 0x0001, 0],
+        vec![0, 1, 2],
+    ]
+    .concat();
+    let mut bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    assert_eq!(bytes.len(), 388);
+    bytes.extend(b"\0_own\0_table\0_out\0\0");
+    let image = loaded(&bytes, "pointers");
+    let start = crate::loader::named(&image, "_own").addr;
+    let table = *image
+        .data_symbols
+        .iter()
+        .find(|(_, name)| *name == "_table")
+        .unwrap()
+        .0;
+    let held = |at| {
+        let bytes = image.read_vaddr(start + at, 4).unwrap();
+        u64::from(u32::from_le_bytes(bytes.try_into().unwrap()))
+    };
+    assert_ne!(table, 0);
+    assert_eq!([held(4), held(8), held(12)], [start, table, 0]);
+    assert_eq!(image.relocated.addresses.get(&(start + 8)), Some(&table));
+    let constant = |at| {
+        let mut sections = image.constant_sections.iter();
+        sections.any(|section| section.contains(&at))
+    };
+    assert_eq!([start + 8, start + 12].map(constant), [true, false]);
+}
+
+#[test]
+fn a_powerpc_object_finds_its_table_by_calling_the_word_before_it() {
+    use object::write::{Object, Relocation, StandardSection, Symbol, SymbolSection};
+    let mut object = Object::new(
+        object::BinaryFormat::Elf,
+        object::Architecture::PowerPc,
+        object::Endianness::Big,
+    );
+    let text = object.section_id(StandardSection::Text);
+    // bl _GLOBAL_OFFSET_TABLE_-4; mflr 30; lwz 3, own@got(30); blr
+    let code = [0x4800_0001u32, 0x7fc8_02a6, 0x807e_0000, 0x4e80_0020];
+    let bytes: Vec<u8> = code.iter().flat_map(|word| word.to_be_bytes()).collect();
+    object.append_section_data(text, &bytes, 4);
+    for (name, section, offset, addend, r_type) in [
+        (
+            "_GLOBAL_OFFSET_TABLE_",
+            SymbolSection::Undefined,
+            0,
+            -4,
+            elf::R_PPC_LOCAL24PC,
+        ),
+        ("own", SymbolSection::Section(text), 10, 0, elf::R_PPC_GOT16),
+    ] {
+        let symbol = object.add_symbol(Symbol {
+            name: name.into(),
+            value: 0,
+            size: 16,
+            kind: object::SymbolKind::Text,
+            scope: object::SymbolScope::Linkage,
+            weak: false,
+            section,
+            flags: object::SymbolFlags::None,
+        });
+        let relocation = Relocation {
+            offset,
+            symbol,
+            addend,
+            flags: object::RelocationFlags::Elf { r_type },
+        };
+        object.add_relocation(text, relocation).unwrap();
+    }
+    let image = loaded(&object.write().unwrap(), "powerpc-table");
+    assert_eq!(image.unresolved_relocations, Default::default());
+    let own = crate::loader::named(&image, "own").addr;
+    let word = |at| {
+        let bytes = image.read_vaddr(at, 4).unwrap();
+        u32::from_be_bytes(bytes.try_into().unwrap())
+    };
+    let table = image.global_pointer.unwrap();
+    assert_eq!(word(table - 4), 0x4e80_0021);
+    assert_eq!(image.relocations.get(&own), Some(&(table - 4)));
+    let offset = u64::from(word(own + 8) & 0xffff);
+    assert_eq!(u64::from(word(table + offset)), own);
+}

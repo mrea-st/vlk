@@ -378,18 +378,17 @@ fn x86_stub_runs(
 /// `(stub address, imported name)` for each call stub the linker puts among
 /// the code: it loads what a slot holds into r11 and jumps there. The slot's
 /// address is absolute or counted from r30, which holds the address of the
-/// global offset table, or of the middle of `.got2`; a slot within reach of
-/// one displacement needs no upper half.
+/// global offset table, or 0x8000 past the start of the `.got2` that the object of
+/// its callers brought; a slot within reach of one displacement needs no upper half.
 fn powerpc_stubs(file: &ObjFile, slots: &FxHashMap<u64, String>) -> Vec<(u64, String)> {
     const TAIL: [u32; 2] = [0x7d69_03a6, 0x4e80_0420];
-    let section = |name| file.section_by_name(name).map(|section| section.address());
-    let bases: Vec<u64> = [
-        section(".got"),
-        section(".got2").map(|got2| got2.wrapping_add(0x8000)),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
+    let table = powerpc_table(file);
+    let second = file.section_by_name(".got2");
+    let bases: Vec<u64> = table
+        .into_iter()
+        .chain(second.map(|section| section.address().wrapping_add(0x8000)))
+        .collect();
+    let callers = powerpc_callers(file, table);
     let low = |word: u32| word as u16 as i16 as u32;
     let mut stubs = Vec::new();
     for section in file.sections() {
@@ -424,17 +423,102 @@ fn powerpc_stubs(file: &ObjFile, slots: &FxHashMap<u64, String>) -> Vec<(u64, St
                 }
                 _ => continue,
             };
-            let bases = if absolute { &[0][..] } else { &bases };
+            let address = section.address().wrapping_add(index as u64 * 4);
+            let bases = if absolute {
+                &[0][..]
+            } else {
+                callers.get(&address).unwrap_or(&bases)
+            };
             if let Some(name) = bases.iter().find_map(|base| {
                 let slot = base.wrapping_add(u64::from(offset)) & 0xffff_ffff;
                 slots.get(&slot)
             }) {
-                let address = section.address().wrapping_add(index as u64 * 4);
                 stubs.push((address, name.clone()));
             }
         }
     }
     stubs
+}
+
+/// The address of `_GLOBAL_OFFSET_TABLE_` in a linked 32-bit PowerPC file. A table that code
+/// finds by calling it begins with the `blrl` before that address.
+pub(super) fn powerpc_table(file: &ObjFile) -> Option<u64> {
+    const BLRL: [u8; 4] = [0x4e, 0x80, 0, 0x21];
+    if file.architecture() != object::Architecture::PowerPc
+        || file.kind() == object::ObjectKind::Relocatable
+    {
+        return None;
+    }
+    file.symbols()
+        .find(|symbol| symbol.name() == Ok("_GLOBAL_OFFSET_TABLE_"))
+        .map(|symbol| symbol.address())
+        .or_else(|| {
+            let table = file.section_by_name(".got")?;
+            let called = table.data().is_ok_and(|data| data.starts_with(&BLRL));
+            Some(table.address().wrapping_add(if called { 4 } else { 0 }))
+        })
+}
+
+/// What r30 holds at the calls of 32-bit PowerPC code, by the address called. A function
+/// sets it from its own address, or to `table` by a call to the word before that.
+fn powerpc_callers(file: &ObjFile, table: Option<u64>) -> FxHashMap<u64, Vec<u64>> {
+    use super::segments::{POWERPC_LINK, POWERPC_WINDOW, powerpc_distance};
+    const TAKE: u32 = 0x7fc8_02a6; // mflr r30
+    let held = |at: u64| {
+        let section = file
+            .sections()
+            .filter(super::relocate::allocated)
+            .find(|section| at.wrapping_sub(section.address()) < section.size())?;
+        let bytes = section.data_range(at, 4).ok()??;
+        Some(u32::from_be_bytes(bytes.try_into().ok()?))
+    };
+    let mut found: FxHashMap<u64, Vec<u64>> = FxHashMap::default();
+    for section in file.sections() {
+        if section.kind() != object::SectionKind::Text {
+            continue;
+        }
+        let Ok(bytes) = section.data() else {
+            continue;
+        };
+        let words: Vec<u32> = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|word| u32::from_be_bytes(*word))
+            .collect();
+        let mut pointer = None;
+        // What the link register holds, but for the return addresses of calls.
+        let mut link = None;
+        for (index, &word) in words.iter().enumerate() {
+            let at = section.address().wrapping_add(index as u64 * 4);
+            if word >> 16 == 0x9421 {
+                pointer = None; // stwu r1, a new frame
+            } else if word == POWERPC_LINK {
+                link = Some(at.wrapping_add(4));
+            } else if word == TAKE
+                && let Some(address) = link
+            {
+                let after = &words[index + 1..words.len().min(index + 1 + POWERPC_WINDOW)];
+                pointer = if link == table {
+                    table
+                } else {
+                    powerpc_distance(after, 30, address, held)
+                        .map(|distance| address.wrapping_add_signed(distance) & 0xffff_ffff)
+                };
+            } else if word & 0xfc00_0003 == 0x4800_0001 {
+                let distance = ((word & 0x03ff_fffc) << 6) as i32 >> 6;
+                let target = at.wrapping_add_signed(distance.into()) & 0xffff_ffff;
+                link = table.filter(|table| target == table.wrapping_sub(4));
+                if let (Some(pointer), None) = (pointer, link) {
+                    let bases = found.entry(target).or_default();
+                    if !bases.contains(&pointer) {
+                        bases.push(pointer);
+                    }
+                }
+            }
+        }
+    }
+    found
 }
 
 /// `(stub address, imported name)` for each call stub of 64-bit PowerPC code:
@@ -637,6 +721,41 @@ fn indirect_entries<Mach>(
 where
     Mach: object::read::macho::MachHeader<Endian = object::Endianness>,
 {
+    let stub = |kind| kind == object::macho::S_SYMBOL_STUBS;
+    let entries = indirect_symbols(macho, |kind| stub(kind) == stubs);
+    let named = entries.into_iter().filter_map(|(address, index)| {
+        // A slot the linker bound to a local definition names no import, but a stub
+        // may reach a weak definition of this file.
+        let symbol = macho.symbol_by_index(index).ok()?;
+        let name = symbol.name().ok()?;
+        (!name.is_empty() && (stubs || symbol.is_undefined())).then(|| (address, name.to_owned()))
+    });
+    named.collect()
+}
+
+/// `(address, symbol)` for each pointer of a Mach-O object that a linker fills with the
+/// address of a symbol.
+pub(super) fn pointers_to_fill(file: &ObjFile) -> Vec<(u64, SymbolIndex)> {
+    if file.kind() != object::ObjectKind::Relocatable {
+        return Vec::new();
+    }
+    let pointers = |kind| kind == object::macho::S_NON_LAZY_SYMBOL_POINTERS;
+    match file {
+        ObjFile::MachO32(macho) => indirect_symbols(macho, pointers),
+        ObjFile::MachO64(macho) => indirect_symbols(macho, pointers),
+        _ => Vec::new(),
+    }
+}
+
+/// `(address, symbol)` for each entry of the sections of the types `wanted` that the
+/// indirect symbol table gives a symbol.
+fn indirect_symbols<Mach>(
+    macho: &object::read::macho::MachOFile<'_, Mach>,
+    wanted: impl Fn(object::macho::SectionType) -> bool,
+) -> Vec<(u64, SymbolIndex)>
+where
+    Mach: object::read::macho::MachHeader<Endian = object::Endianness>,
+{
     use object::read::macho::Section as _;
     let endian = macho.endian();
     let Ok(mut commands) = macho.macho_load_commands() else {
@@ -655,13 +774,14 @@ where
     let mut entries = Vec::new();
     for section in macho.sections() {
         let header = section.macho_section();
-        if (header.section_type(endian) == object::macho::S_SYMBOL_STUBS) != stubs {
+        let kind = header.section_type(endian);
+        if !wanted(kind) {
             continue;
         }
         let Ok(indices) = header.indirect_symbols(endian, table) else {
             continue;
         };
-        let stride = if stubs {
+        let stride = if kind == object::macho::S_SYMBOL_STUBS {
             u64::from(header.symbol_stub_size(endian))
         } else if macho.is_64() {
             8
@@ -669,27 +789,12 @@ where
             4
         };
         for (position, entry) in indices.iter().enumerate() {
-            // A slot the linker bound to a local definition names no import, but a stub
-            // may reach a weak definition of this file.
-            let Some(index) = entry.get(endian).index() else {
-                continue;
-            };
-            let Ok(symbol) = macho.symbol_by_index(SymbolIndex(index as usize)) else {
-                continue;
-            };
-            let Ok(name) = symbol.name() else {
-                continue;
-            };
-            if name.is_empty() || !stubs && !symbol.is_undefined() {
-                continue;
-            }
-            let Some(address) = (position as u64)
+            let address = (position as u64)
                 .checked_mul(stride)
-                .and_then(|offset| header.addr(endian).into().checked_add(offset))
-            else {
-                continue;
-            };
-            entries.push((address, name.to_owned()));
+                .and_then(|offset| header.addr(endian).into().checked_add(offset));
+            if let (Some(address), Some(index)) = (address, entry.get(endian).index()) {
+                entries.push((address, SymbolIndex(index as usize)));
+            }
         }
     }
     entries
@@ -806,6 +911,76 @@ pub(super) fn local_branches(
 #[cfg(test)]
 mod tests {
     use super::{aarch64_slots, x86_slots};
+
+    #[test]
+    fn powerpc_stubs_count_from_the_table_of_the_object_that_calls_them() {
+        use object::write::{Object, StandardSegment};
+        let mut object = Object::new(
+            object::BinaryFormat::Elf,
+            object::Architecture::PowerPc,
+            object::Endianness::Big,
+        );
+        // Each of two functions: stwu 1, -16(1); bcl 20, 31, .+4; mflr 30;
+        // addis 30, 30, 1; addi 30, 30, low; bl stub; blr; nop
+        let caller = |low: u32, call: u32| {
+            [
+                0x9421_fff0,
+                0x429f_0005,
+                0x7fc8_02a6,
+                0x3fde_0001,
+                0x3bde_0000 | low & 0xffff,
+                0x4800_0001 | call,
+                0x4e80_0020,
+                0x6000_0000,
+            ]
+        };
+        // lwz 11, low(30); mtctr 11; bctr; nop
+        let stub = |low: u32| [0x817e_0000 | low, 0x7d69_03a6, 0x4e80_0420, 0x6000_0000];
+        // The functions are at 0x1000 and 0x1020, the stubs at 0x1040 and 0x1050, and the
+        // tables 0x8000 before 0xa000 and 0xa010.
+        let first = 0xa000u32.wrapping_sub(0x1008 + 0x10000);
+        let second = 0xa010u32.wrapping_sub(0x1028 + 0x10000);
+        let words = [
+            &caller(first, 0x1040 - 0x1014)[..],
+            &caller(second, 0x1050 - 0x1034),
+            &stub(0xf000),
+            &stub(0xeff4),
+        ]
+        .concat();
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+        let sections = [
+            (
+                ".text",
+                StandardSegment::Text,
+                object::SectionKind::Text,
+                bytes,
+            ),
+            (
+                ".got2",
+                StandardSegment::Data,
+                object::SectionKind::Data,
+                vec![0; 32],
+            ),
+        ];
+        for (name, segment, kind, bytes) in sections {
+            let segment = object.segment_name(segment).to_vec();
+            let section = object.add_section(segment, name.into(), kind);
+            object.append_section_data(section, &bytes, 16);
+        }
+        let mut bytes = object.write().unwrap();
+        // The file is a shared object, and its sections have addresses.
+        bytes[17] = 3;
+        let table = u32::from_be_bytes(bytes[32..36].try_into().unwrap()) as usize;
+        for (at, address) in [(1, 0x1000u32), (2, 0x2000)] {
+            bytes[table + at * 40 + 12..][..4].copy_from_slice(&address.to_be_bytes());
+        }
+        let file = object::File::parse(bytes.as_slice()).unwrap();
+        let slots = [(0x9000, "one".to_owned()), (0x9004, "two".to_owned())];
+        assert_eq!(
+            super::powerpc_stubs(&file, &slots.into_iter().collect()),
+            [(0x1040, "one".to_owned()), (0x1050, "two".to_owned())]
+        );
+    }
 
     #[test]
     fn i386_stubs_reach_slots_in_a_table_without_a_section_of_its_own() {

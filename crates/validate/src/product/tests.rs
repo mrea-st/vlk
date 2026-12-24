@@ -4203,6 +4203,23 @@ fn only_what_undefined_bits_reach_may_be_anything() {
             assert!(not_proved(&returned(old.clone(), missed)), "{old:?}");
         }
     }
+    // Each of several results on its own.
+    let both = |value: Expr| Expr::apply(vlk_ir::ir::Operation::Results, vec![value, r(6)]);
+    let old = op(BinOp::And, number(6));
+    assert_eq!(
+        verdict(
+            vec![block(
+                0,
+                vec![assign(1, undefined()), ret(both(old.clone()))]
+            )],
+            vec![block(0, vec![ret(both(number(4)))])],
+        ),
+        Verdict::Proved
+    );
+    assert!(not_proved(&verdict(
+        vec![block(0, vec![assign(1, undefined()), ret(both(old))])],
+        vec![block(0, vec![ret(both(number(1)))])],
+    )));
     let side = |value: Expr| vec![block(0, vec![assign(1, undefined()), ret(value)])];
     let given = assumed(&application(side(r(1)), side(number(0))));
     assert!(given.contains(&Assumption::UndefinedApart));

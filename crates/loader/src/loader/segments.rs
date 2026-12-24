@@ -736,8 +736,6 @@ impl<'data> File<'data> {
     /// as far as the code reads those among `filled`. A function computes the address 0x8000
     /// past the start from its own, by a distance in its instructions or in a word before it.
     fn second_table(&self, filled: &BTreeSet<u64>, first: Range<u64>) -> Option<Range<u64>> {
-        const LINK: u32 = 0x429f_0005; // bcl 20, 31, .+4
-        const WINDOW: usize = 12;
         let mut found: Option<Range<u64>> = None;
         let code = self
             .loaded()
@@ -754,12 +752,15 @@ impl<'data> File<'data> {
             let mut pointer = None;
             for (index, &word) in words.iter().enumerate() {
                 let low = i64::from(word as u16 as i16);
-                if index > 0 && words[index - 1] == LINK && word & 0xfc1f_ffff == 0x7c08_02a6 {
+                if index > 0
+                    && words[index - 1] == POWERPC_LINK
+                    && word & 0xfc1f_ffff == 0x7c08_02a6
+                {
                     let register = word >> 21 & 31;
                     let here = segment.address + index as u64 * 4;
-                    let after = &words[index + 1..words.len().min(index + 1 + WINDOW)];
-                    pointer = self
-                        .distance(after, register, here)
+                    let after = &words[index + 1..words.len().min(index + 1 + POWERPC_WINDOW)];
+                    let held = |at| Some(unsigned(self.held(at, 4)?, self.little) as u32);
+                    pointer = powerpc_distance(after, register, here, held)
                         .map(|distance| (register, here.wrapping_add_signed(distance) as u32));
                 } else if let Some((register, address)) = pointer
                     // lwz
@@ -776,34 +777,6 @@ impl<'data> File<'data> {
             }
         }
         found
-    }
-
-    /// What `code` adds to `register`, which holds the address `here`.
-    fn distance(&self, code: &[u32], register: u32, here: u64) -> Option<i64> {
-        let own = register << 21 | register << 16;
-        let mut upper = 0;
-        // The other register of the sum, and the word it holds.
-        let mut held = None;
-        for &word in code {
-            let low = i64::from(word as u16 as i16);
-            if word & 0xffff_0000 == 0x3c00_0000 | own {
-                upper = low << 16; // addis
-            } else if word & 0xffff_0000 == 0x3800_0000 | own {
-                return Some(upper + low); // addi
-            } else if word >> 26 == 32 && word >> 16 & 31 == register && held.is_none() {
-                let bytes = self.held(here.wrapping_add_signed(low), 4)?;
-                let distance = unsigned(bytes, self.little) as u32 as i32;
-                held = Some((word >> 21 & 31, i64::from(distance)));
-            } else if let Some((other, distance)) = held {
-                let sum = 0x7c00_0214 | register << 21;
-                if word == sum | other << 16 | register << 11
-                    || word == sum | register << 16 | other << 11
-                {
-                    return Some(distance); // add
-                }
-            }
-        }
-        None
     }
 
     /// The start of the table of contents of 64-bit PowerPC code. A function that is called
@@ -1206,6 +1179,44 @@ impl<'data> File<'data> {
             out.extend(&value.to_be_bytes()[8 - width..]);
         }
     }
+}
+
+/// `bcl 20, 31, .+4`, which puts the address of the next instruction in the link register.
+pub(super) const POWERPC_LINK: u32 = 0x429f_0005;
+
+/// How far after that instruction 32-bit PowerPC code makes the address of its table of it.
+pub(super) const POWERPC_WINDOW: usize = 12;
+
+/// What `code` adds to `register`, which holds the address `here`. `held` reads a word.
+pub(super) fn powerpc_distance(
+    code: &[u32],
+    register: u32,
+    here: u64,
+    held: impl Fn(u64) -> Option<u32>,
+) -> Option<i64> {
+    let own = register << 21 | register << 16;
+    let mut upper = 0;
+    // The other register of the sum, and the word it holds.
+    let mut added = None;
+    for &word in code {
+        let low = i64::from(word as u16 as i16);
+        if word & 0xffff_0000 == 0x3c00_0000 | own {
+            upper = low << 16; // addis
+        } else if word & 0xffff_0000 == 0x3800_0000 | own {
+            return Some(upper + low); // addi
+        } else if word >> 26 == 32 && word >> 16 & 31 == register && added.is_none() {
+            let distance = held(here.wrapping_add_signed(low))? as i32;
+            added = Some((word >> 21 & 31, i64::from(distance)));
+        } else if let Some((other, distance)) = added {
+            let sum = 0x7c00_0214 | register << 21;
+            if word == sum | other << 16 | register << 11
+                || word == sum | register << 16 | other << 11
+            {
+                return Some(distance); // add
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]

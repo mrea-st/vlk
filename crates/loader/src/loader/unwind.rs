@@ -41,6 +41,13 @@ pub(super) struct Architecture {
     pub(super) entry_offset: i64,
 }
 
+impl Architecture {
+    /// Whether the frame address `cfa` leaves the stack pointer where it is on entry.
+    fn at_entry(&self, cfa: (Register, i64)) -> bool {
+        cfa == (self.stack, self.entry_offset)
+    }
+}
+
 pub(super) fn architecture(isa: Isa) -> Option<Architecture> {
     let (stack, return_address, entry_offset) = match isa {
         Isa::I386 => (Register(4), Register(8), 4),
@@ -57,6 +64,17 @@ pub(super) fn architecture(isa: Isa) -> Option<Architecture> {
         return_address,
         entry_offset,
     })
+}
+
+/// The register of the debug information that `register` of the `.eh_frame` section names:
+/// that of a 32-bit x86 Mach-O file has the numbers of esp and ebp the other way round.
+fn eh_frame_register(image: &Image, register: Register) -> Register {
+    let swapped = image.isa == Isa::I386 && image.format == vlk_base::target::Format::MachO;
+    match register {
+        Register(4) if swapped => Register(5),
+        Register(5) if swapped => Register(4),
+        _ => register,
+    }
 }
 
 type Slice<'data> = gimli::EndianSlice<'data, RunTimeEndian>;
@@ -126,7 +144,7 @@ pub fn frames(image: &Image) -> Vec<Frame> {
             Ok(mut rows) => match rows.next_row() {
                 Ok(Some(row)) => match row.cfa() {
                     CfaRule::RegisterAndOffset { register, offset }
-                        if *register == stack
+                        if eh_frame_register(image, *register) == stack
                             && *offset == entry_offset
                             && row.registers().all(|(register, _)| {
                                 *register == return_address || register.0 > 32
@@ -176,7 +194,12 @@ pub(crate) fn stack_rows(image: &Image) -> Vec<StackRow> {
     };
     let mut rows = eh_frame_and_bases(image).map_or_else(Vec::new, |(eh_frame, bases)| {
         let mut left = lsda::Rows::of(image);
-        section_rows(&eh_frame, &bases, &architecture, &mut left)
+        let mut rows = section_rows(&eh_frame, &bases, &architecture, &mut left);
+        for row in &mut rows {
+            row.cfa.0 = eh_frame_register(image, row.cfa.0);
+            row.at_entry = architecture.at_entry(row.cfa);
+        }
+        rows
     });
     let debug = super::dwarf::section(image, gimli::SectionId::DebugFrame);
     let mut debug_frame = DebugFrame::new(debug, super::dwarf::order(image));
@@ -200,11 +223,6 @@ fn section_rows<'data, S: UnwindSection<Slice<'data>>>(
     architecture: &Architecture,
     left: &mut lsda::Rows,
 ) -> Vec<StackRow> {
-    let Architecture {
-        stack,
-        entry_offset,
-        ..
-    } = architecture;
     let mut context = Box::new(UnwindContext::new());
     let mut rows = Vec::new();
     for fde in descriptions(section, bases, left) {
@@ -215,11 +233,12 @@ fn section_rows<'data, S: UnwindSection<Slice<'data>>>(
             let CfaRule::RegisterAndOffset { register, offset } = row.cfa() else {
                 continue;
             };
+            let cfa = (*register, *offset);
             rows.push(StackRow {
                 start: row.start_address(),
                 end: row.end_address(),
-                at_entry: register == stack && offset == entry_offset,
-                cfa: (*register, *offset),
+                at_entry: architecture.at_entry(cfa),
+                cfa,
                 args_size: row.saved_args_size(),
             });
         }
@@ -290,6 +309,55 @@ mod tests {
         assert_eq!(image.stack_at_entry(0x12fa), Some(false));
         assert_eq!(image.stack_at_entry(0x12fc), Some(true));
         assert_eq!(image.stack_at_entry(0), None);
+    }
+
+    #[test]
+    fn the_table_of_a_32_bit_mach_o_file_has_esp_and_ebp_the_other_way_round() {
+        // Return address in eip, and the frame address `register` + 4 on entry; the
+        // frame description covers 16 bytes at 0x1000.
+        let image = |register: u8, format| {
+            let word = u32::to_le_bytes;
+            let cie = [
+                &word(0)[..],
+                &[1, 0, 1, 0x7c, 8, 0x0c, register, 4, 0x88, 1, 0, 0],
+            ]
+            .concat();
+            let mut table = [&word(cie.len() as u32)[..], &cie].concat();
+            let fde = [word(table.len() as u32 + 4), word(0x1000), word(16)].concat();
+            table.extend(word(fde.len() as u32));
+            table.extend(fde);
+            table.extend(word(0));
+            let bytes = [&[0; 16][..], &table].concat();
+            let mut image = crate::loader::Image::from_code(super::Isa::I386, 0x1000, bytes);
+            image.byte_order = Some(object::Endianness::Little);
+            image.format = format;
+            image.sections.push(crate::loader::Section {
+                name: "__eh_frame".to_owned(),
+                vaddr: 0x2000,
+                size: table.len() as u64,
+                file_offset: Some(16),
+                file_size: table.len() as u64,
+                executable: false,
+                loaded: true,
+                read_only: true,
+            });
+            image
+        };
+        use super::FrameKind::{Entry, Fragment};
+        use vlk_base::target::Format::{Elf, MachO};
+        for (register, format, kind) in [
+            (5, MachO, Entry),
+            (4, MachO, Fragment),
+            (4, Elf, Entry),
+            (5, Elf, Fragment),
+        ] {
+            let image = image(register, format);
+            let frames = super::frames(&image);
+            assert_eq!(frames.len(), 1);
+            assert_eq!(frames[0].kind, kind, "{register} {format:?}");
+            let rows = super::stack_rows(&image);
+            assert_eq!(rows[0].at_entry, kind == Entry, "{register} {format:?}");
+        }
     }
 
     /// A 32-bit MIPS image of `order` whose code at 0x1000 one frame

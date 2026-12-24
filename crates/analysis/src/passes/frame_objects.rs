@@ -187,6 +187,15 @@ pub fn layout(
             slots.handed_end(slot, &handed).min(next.unwrap_or(0))
         })
     };
+    // An index added to an address where no object starts may lead into any object above.
+    let indexed_end = |slot: i64| {
+        if declared_end(slot).is_some() || slots.names_object(slot) {
+            return handed_end(slot);
+        }
+        let saved = saves.iter().map(|(start, _)| *start);
+        let saved = saved.filter(|start| *start > slot).min().unwrap_or(0);
+        slots.handed_end(slot, &Default::default()).min(saved)
+    };
     let (extents, reaches, bounded) = buffer_extents(ir, &frame, call_names, &handed_end);
     // Buffers read at an index may reach one another, as the fields of an
     // array of records each indexed from their own address do.
@@ -215,7 +224,7 @@ pub fn layout(
         .filter(|(start, end)| slot_names.keys().any(|slot| (*start..*end).contains(slot)))
         .collect();
     if let Some(kept) = &kept {
-        for (start, end) in kept.ranges(&end_of, &handed_end, &bounded, &saves) {
+        for (start, end) in kept.ranges(&end_of, [&handed_end, &indexed_end], &bounded, &saves) {
             match slot_names.get_mut(&start) {
                 // A slot reached only as it is accessed by name is no wider for it.
                 Some(local) if end - start <= i64::from(local.width) => {}

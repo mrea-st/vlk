@@ -2319,7 +2319,18 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
     }
     if undecided {
         evidence.pairs &= evidence.parameter_pairs | evidence.carry_pairs;
-        if ret.is_none() && evidence.pairs == 0 && evidence.stack_floats.is_empty() {
+        // Under o32 the words that leading floats take stay unused, also before the stack's.
+        let words = 64 - evidence.reads.leading_zeros();
+        let after_floats = || {
+            convention == Convention::O32
+                && words > u32::from(super::register_words(convention))
+                && float_params(program, &blocks, &evidence, words, address).is_some()
+        };
+        if ret.is_none()
+            && evidence.pairs == 0
+            && evidence.stack_floats.is_empty()
+            && !after_floats()
+        {
             return None;
         }
         // A call of a function nothing declares takes what the calls of it show.
@@ -2383,6 +2394,20 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         }
         words = words.max(taken);
     }
+    let ret = ret.or_else(|| {
+        let sizes = |target| {
+            let ret = match super::declared_types(program, target) {
+                Some((_, ret)) => Some(ret),
+                None => depth
+                    .checked_sub(1)
+                    .and_then(|depth| declaration(program, target, depth)?.ret),
+            };
+            let precision = ret.and_then(|ret| ret.precision());
+            precision.map_or(0, |precision| precision.bits() / 8)
+        };
+        crate::analysis::float_result::float_result_shown(&blocks, image, address, &sizes)
+            .map(super::vfp::float)
+    });
     Some(Declaration {
         params: float_params(program, &blocks, &evidence, words, address)
             .unwrap_or_else(|| word_params(&evidence, words, 0)),

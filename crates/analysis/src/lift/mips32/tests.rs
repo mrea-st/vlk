@@ -1611,6 +1611,21 @@ fn a_load_reads_the_table_only_through_the_global_pointer() {
 }
 
 #[test]
+fn a_load_of_the_page_of_some_data_reaches_no_function_that_starts_there() {
+    // lw $at, 0x20($gp); lw $a0, 4($at); lw $t9, 0x20($gp); jr $ra; nop
+    let words = [0x8f81_0020, 0x8c24_0004, 0x8f99_0020, RETURN, NOP];
+    let mut bytes = code(&words);
+    bytes.resize(0x20, 0);
+    bytes.extend(0x1_0000u32.to_le_bytes());
+    let mut image = Image::from_code(Isa::Mips32, 0x1_0000, bytes);
+    image.global_pointer = Some(0x1_0000);
+    image
+        .functions
+        .insert(0x1_0000, testing::function(0x1_0000));
+    assert_eq!(super::function_loads(&image), [(0x1_0008, 0x1_0000)]);
+}
+
+#[test]
 fn a_load_reads_the_table_through_the_sum_of_a_constant_and_the_entry_address() {
     // lui $v0, 0; addiu $v0, $v0, 0; addu $s0, $v0, $t9; lw $t9, 0x20($s0); jalr $t9;
     // nop; lw $t9, 0x20($s0); lw $a0, 0x20($v0); jr $ra; nop; lw $a0, 0x20($s0)

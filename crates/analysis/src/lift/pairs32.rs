@@ -501,9 +501,12 @@ pub fn listed_as_declared(program: &Program, address: u64) -> bool {
     let convention = super::convention_of(program, address);
     let abi = super::soft_float::float_abi_at(image, address);
     convention.splits_wide_arguments()
-        && declared_types(program, address).is_some_and(|(params, _)| {
-            call_locations(program, Some(address), convention, abi, &params).is_some()
-        })
+        && types(program, address)
+            .map(|(params, _)| params)
+            .or_else(|| inference::parameters(program, address))
+            .is_some_and(|params| {
+                call_locations(program, Some(address), convention, abi, &params).is_some()
+            })
 }
 
 /// The bytes of the stack arguments at `locations` take.

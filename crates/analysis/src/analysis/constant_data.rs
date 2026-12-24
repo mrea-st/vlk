@@ -75,7 +75,8 @@ pub(crate) fn constant(image: &Image, address: u64, width: u8) -> Option<u64> {
             .iter()
             .any(|section| section.start <= address && end <= section.end)
     };
-    let written = address.saturating_sub(7)..end;
+    let slot = u64::from(vlk_arch::arch::pointer_bytes(image.isa));
+    let written = address.saturating_sub(slot - 1)..end;
     let fixed = within(&image.constant_sections)
         && image.imports.range(written.clone()).next().is_none()
         || within(&image.literal_sections)
@@ -138,6 +139,16 @@ mod tests {
             panic!("the return stays");
         };
         value
+    }
+
+    #[test]
+    fn the_word_after_an_import_slot_of_a_32_bit_file_is_constant() {
+        let mut image = data_image();
+        image.isa = Isa::I386;
+        image.imports.insert(DATA, "ext".to_owned());
+        assert_eq!(constant(&image, DATA, 4), None);
+        assert_eq!(constant(&image, DATA + 2, 4), None);
+        assert_eq!(constant(&image, DATA + 4, 4), Some(0x4433_2211));
     }
 
     #[test]

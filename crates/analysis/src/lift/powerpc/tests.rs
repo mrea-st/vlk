@@ -248,6 +248,16 @@ fn the_frame_link_and_the_saved_return_address_are_not_stores() {
 }
 
 #[test]
+fn a_call_of_the_word_before_the_table_leaves_the_address_of_the_table() {
+    // At 0x1000: mflr 0; bl 0x10fc; mflr 3; mtlr 0; blr
+    let words = [0x7c08_02a6, 0x4800_00f9, 0x7c68_02a6, 0x7c08_03a6, RETURN];
+    let mut image = Image::from_code(Isa::PowerPc, 0x1000, code(&words));
+    image.global_pointer = Some(0x1100);
+    let ir = testing::lifted_image(image);
+    assert_eq!(run(&ir, 0, 0), 0x1100);
+}
+
+#[test]
 fn a_call_to_a_local_entry_starts_the_function_at_its_global_entry() {
     let little = super::Variant {
         wide: true,

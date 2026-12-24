@@ -811,6 +811,61 @@ fn a_double_in_general_registers_is_returned_in_both_words() {
     }
 }
 
+#[test]
+fn an_o32_function_takes_its_leading_double_and_one_on_the_stack() {
+    // double f(double a, int b, double c) { return a * b + c; }
+    // mtc1 $6, $f0; cvt.d.w $f0, $f0; ldc1 $f2, 16($sp); jr $ra; madd.d $f0, $f2, $f12, $f0
+    let words = [
+        0x4486_0000,
+        0x4680_0021,
+        0xd7a2_0010,
+        0x03e0_0008,
+        0x4c40_6021,
+    ];
+    let program = program_of(Isa::Mips32, FloatAbi::Double, &words, &[(0, "f")]);
+    let double = CType::Named("double".into());
+    let found = declaration(&program, 0, 2).expect("a declaration");
+    assert_eq!(found.ret, Some(double.clone()));
+    assert_eq!(found.params.len(), 3, "{:?}", found.params);
+    assert_eq!([&found.params[0], &found.params[2]], [&double, &double]);
+}
+
+#[test]
+fn the_words_after_the_floats_of_an_o32_function_are_on_the_stack() {
+    // double f(float a, double b, int c, int d) { sink = c + d; return a * b; }
+    // lw $1, 20($sp); lw $2, 16($sp); addu $1, $1, $2; sw $1, 0($zero); cvt.d.s $f0, $f12;
+    // jr $ra; mul.d $f0, $f14, $f0
+    let words = [
+        0x8fa1_0014,
+        0x8fa2_0010,
+        0x0022_0821,
+        0xac01_0000,
+        0x4600_6021,
+        0x03e0_0008,
+        0x4620_7002,
+    ];
+    let program = program_of(Isa::Mips32, FloatAbi::Double, &words, &[(0, "f")]);
+    let found = declaration(&program, 0, 2).expect("a declaration");
+    let [single, double] = ["float", "double"].map(|name| CType::Named(name.into()));
+    assert_eq!(found.ret, Some(double.clone()));
+    assert_eq!(found.params, [single, double, CType::U32, CType::U32]);
+}
+
+/// The caller's arguments are in the order of the declaration already, floats first.
+#[test]
+fn a_call_of_an_o32_function_with_leading_floats_lists_them_first() {
+    // double f(double a, int b, double c) { return a * b + c; }
+    let words = [
+        0x4486_0000,
+        0x4680_0021,
+        0xd7a2_0010,
+        0x03e0_0008,
+        0x4c40_6021,
+    ];
+    let program = program_of(Isa::Mips32, FloatAbi::Double, &words, &[(0, "f")]);
+    assert!(crate::lift::pairs32::listed_as_declared(&program, 0));
+}
+
 /// The register of the high word is one any function may write.
 #[test]
 fn what_a_division_or_a_loop_leaves_in_the_second_result_register_is_not_returned() {

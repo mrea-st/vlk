@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use vlk_base::target::Isa;
 use vlk_ir::ir::cfg::{Cfg, Forward, Place, analysis, forward};
 use vlk_ir::ir::frame::{Frame, State};
-use vlk_ir::ir::visit::{children, children_mut, for_each_write};
-use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::visit::{children, children_mut, for_each_write, statement_writes_register};
+use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
 use vlk_types::types::{Convention, Precision};
 
 /// Bytes of the stack, by how far they are past the stack pointer on entry.
@@ -70,7 +70,7 @@ pub(super) fn arguments(
     }
     let mut ir = kept_in_variables(FunctionIr {
         big_endian: high_first,
-        ..FunctionIr::new(isa, convention, blocks.to_vec())
+        ..FunctionIr::new(isa, convention, with_float_returned(convention, blocks))
     });
     let mut uses = Uses {
         high_first,
@@ -95,6 +95,18 @@ pub(super) fn arguments(
         };
         for (position, stmt) in ir.blocks[block].stmts.iter().enumerate() {
             match &stmt.kind {
+                StmtKind::Ret {
+                    value:
+                        Expr::Apply {
+                            op: Operation::Results,
+                            args,
+                        },
+                    ..
+                } => {
+                    for value in args {
+                        uses.walk(value, Use::Copy, &held);
+                    }
+                }
                 StmtKind::Assign { value, .. } | StmtKind::Ret { value, .. } => {
                     uses.walk(value, Use::Copy, &held);
                 }
@@ -120,6 +132,26 @@ pub(super) fn arguments(
         }
     }
     uses.settled()
+}
+
+/// `blocks` whose returns read the float return register as well, where the code writes it:
+/// what is computed for that alone is not dead.
+fn with_float_returned(convention: Convention, blocks: &[Block]) -> Vec<Block> {
+    let mut blocks = blocks.to_vec();
+    let Some(slot) = convention.float_result() else {
+        return blocks;
+    };
+    let mut stmts = blocks.iter().flat_map(|block| &block.stmts);
+    if !stmts.any(|stmt| statement_writes_register(stmt, slot)) {
+        return blocks;
+    }
+    for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        if let StmtKind::Ret { value, .. } = &mut stmt.kind {
+            let results = vec![value.clone(), Expr::reg(slot, 64)];
+            *value = Expr::apply(Operation::Results, results);
+        }
+    }
+    blocks
 }
 
 /// `ir` with the slots of its frame as variables.
@@ -485,7 +517,7 @@ impl Uses {
 mod tests {
     use super::*;
     use vlk_arch::arch::x86::RSP;
-    use vlk_ir::ir::{Operation, RegRef, Stmt};
+    use vlk_ir::ir::RegRef;
 
     fn load(offset: u64, width: u8) -> Expr {
         Expr::Load {

@@ -552,3 +552,38 @@ fn slots_above_an_address_handed_out_are_in_its_object() {
     assert_eq!(both(-8, 4), Some(-16));
     assert_eq!(both(-8, 8), None);
 }
+
+/// `use(x); use(y); v = sp + i * 4; use(v + 32)`, where `y` is 32 bytes past `sp` and `x`
+/// lies between: the index may be one of `y`, though the code adds it to an address below.
+#[test]
+fn an_index_added_where_no_object_starts_may_be_of_any_above() {
+    let use_of = |argument: Expr| Stmt {
+        at: Some(0x200),
+        kind: StmtKind::Call(Call {
+            target: Some(0x300),
+            args: Some(vec![argument]),
+            ..Call::new(
+                vlk_types::types::CallKind::Invoke,
+                vlk_types::types::Convention::Aapcs64,
+            )
+        }),
+    };
+    let index = Expr::bin(BinOp::Mul, Expr::reg(0, 64), Expr::number(4));
+    let joined = |before: Vec<Stmt>| {
+        let mut body = before;
+        body.extend([
+            use_of(slot(-32)),
+            use_of(slot(-16)),
+            Stmt::assign(
+                vlk_ir::ir::RegRef::new(9, 64),
+                Expr::bin(BinOp::Add, slot(-48), index.clone()),
+            ),
+            use_of(Expr::bin(BinOp::Add, Expr::reg(9, 64), Expr::number(32))),
+        ]);
+        let ir = FunctionIr::single_block(Isa::AArch64, body);
+        let layout = layout(&ir, displacements(&ir), &|_| None);
+        layout.enclosing.get(&-16).copied()
+    };
+    assert_eq!(joined(vec![store(-48, 4)]), Some(-48));
+    assert_eq!(joined(vec![use_of(slot(-48))]), None);
+}

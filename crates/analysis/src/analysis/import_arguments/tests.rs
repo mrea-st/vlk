@@ -352,6 +352,85 @@ fn a_float_used_right_after_the_call_is_its_result() {
 }
 
 #[test]
+fn a_float_a_wrapper_hands_back_is_the_result_of_its_import() {
+    // wrapper: str x30, [sp, #-16]!; bl 0x1000; ldr x30, [sp], #16; ret
+    // user: the same with a call of the wrapper, then fadd d0, d0, d0
+    let words = [
+        0xf81f_0ffe_u32,
+        0x9400_03ff,
+        0xf841_07fe,
+        0xd65f_03c0,
+        0xf81f_0ffe,
+        0x97ff_fffb,
+        0x1e60_2800,
+        0xf841_07fe,
+        0xd65f_03c0,
+    ];
+    let returned = |words: &[u32]| {
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let isa = vlk_base::target::Isa::AArch64;
+        let mut image = vlk_loader::loader::Image::from_code(isa, 0, code);
+        image.imports.insert(0x1000, "make".to_owned());
+        for (addr, size) in [(0, 16), (16, words.len() as u64 * 4 - 16)] {
+            let function = vlk_loader::loader::Function {
+                addr,
+                size: Some(size),
+                size_estimated: false,
+                name: None,
+                aliases: Vec::new(),
+                library: None,
+                sources: Vec::new(),
+            };
+            image.functions.insert(addr, function);
+        }
+        let program = vlk_program::program::Program::new(image);
+        crate::analysis::summary::summary(&program, 0x1000).float_return
+    };
+    assert_eq!(returned(&words), 8);
+    // The user leaves the register alone.
+    let unread = words.map(|word| {
+        if word == 0x1e60_2800 {
+            0xd503_201f
+        } else {
+            word
+        }
+    });
+    assert_eq!(returned(&unread), 0);
+}
+
+#[test]
+fn a_float_an_import_called_through_its_slot_returns_is_returned() {
+    let code = [
+        // push rax; call [rip + 0xffa], the slot at 0x1001; pop rcx; ret
+        &[0x50, 0xff, 0x15, 0xfa, 0x0f, 0, 0, 0x59, 0xc3][..],
+        // push rax; call 0; addsd xmm0, xmm0; pop rcx; ret
+        &[0x50, 0xe8, 0xf1, 0xff, 0xff, 0xff],
+        &[0xf2, 0x0f, 0x58, 0xc0, 0x59, 0xc3],
+        // push rax; call [rip + 0xfe5]; pop rcx; ret
+        &[0x50, 0xff, 0x15, 0xe5, 0x0f, 0, 0, 0x59, 0xc3],
+    ]
+    .concat();
+    let isa = vlk_base::target::Isa::X86_64;
+    let mut image = vlk_loader::loader::Image::from_code(isa, 0, code);
+    image.imports.insert(0x1001, "make".to_owned());
+    for (addr, size) in [(0, 9), (9, 12), (21, 9)] {
+        let function = vlk_loader::loader::Function {
+            addr,
+            size: Some(size),
+            size_estimated: false,
+            name: None,
+            aliases: Vec::new(),
+            library: None,
+            sources: Vec::new(),
+        };
+        image.functions.insert(addr, function);
+    }
+    let program = vlk_program::program::Program::new(image);
+    let returned = |addr| crate::analysis::summary::summary(&program, addr).float_return;
+    assert_eq!([0, 9, 21].map(returned), [8; 3]);
+}
+
+#[test]
 fn a_float_write_that_clears_the_rest_of_its_register_shows_an_argument() {
     // ldr d0, [x19]
     let slot = Convention::Aapcs64.float_arguments()[0];

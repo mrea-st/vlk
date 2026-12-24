@@ -11,6 +11,7 @@ use super::{
     Execution, MAY_BE_READ, UNFOLLOWED_RETURN, arguments_apart, differs, frame_outside, same,
     stack_origin, truth, undefined_after,
 };
+use crate::boundary::returned_values;
 use crate::product::side::{Kept, Layer, Side, Writes};
 use crate::product::{Assumption, Compared, frame, poison};
 use crate::{BITS, MEMORY, Script};
@@ -194,7 +195,14 @@ impl Execution<'_> {
     pub(super) fn ret(&mut self, value: &Expr, new_value: &Expr) {
         let application = self.application;
         if let Some(bits) = application.returned {
-            self.compare(value, new_value, bits, true);
+            let (values, new_values) = (returned_values(value), returned_values(new_value));
+            if values.len() == new_values.len() {
+                for (value, new_value) in values.iter().zip(new_values) {
+                    self.compare(value, new_value, bits, true);
+                }
+            } else {
+                self.compare(value, new_value, bits, true);
+            }
         } else if let Some(undefined) =
             undefined_after(&self.script.terms, self.path, &self.before, &self.after)
         {
